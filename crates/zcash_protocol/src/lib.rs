@@ -26,6 +26,7 @@ extern crate std;
 
 use core::fmt;
 
+pub mod address;
 pub mod consensus;
 pub mod constants;
 pub mod encoding;
