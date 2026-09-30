@@ -497,7 +497,7 @@ pub(crate) mod private {
     };
     use zcash_protocol::address::Revision;
     use zcash_protocol::consensus::NetworkType;
-    use zcash_protocol::encoding::CompactSize;
+    use zcash_protocol::encoding::{CompactSize, MAX_COMPACT_SIZE};
 
     /// A raw address or viewing key (data item).
     pub trait SealedItem: Clone {
@@ -764,6 +764,14 @@ pub(crate) mod private {
                     Uitem::Data(d) => Typecode::Data(d.typecode()),
                     Uitem::Metadata(m) => m.combined_typecode(),
                 };
+                // A typecode is encoded as a CompactSize, so it cannot exceed the
+                // CompactSize bound.
+                if t.typecode_value() > MAX_COMPACT_SIZE {
+                    return Err(ParseError::InvalidTypecodeValue(u64::from(
+                        t.typecode_value(),
+                    )));
+                }
+
                 let t_code = Some(t.typecode_value());
 
                 if t_code < prev_code {
