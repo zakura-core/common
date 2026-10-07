@@ -19,11 +19,12 @@ mod f4jumble;
 pub(crate) mod address;
 pub(crate) mod fvk;
 pub(crate) mod ivk;
+mod revision;
 
 pub use address::{Address, Receiver};
 pub use fvk::{Fvk, Ufvk};
 pub use ivk::{Ivk, Uivk};
-pub use zcash_protocol::address::Revision;
+pub use revision::Revision;
 
 #[cfg(feature = "test-dependencies")]
 pub use address::testing;
@@ -518,7 +519,7 @@ pub(crate) mod private {
         MUST_UNDERSTAND_METADATA_MIN, MetadataItem, MetadataTypecode, PADDING_LEN, ParseError,
         Typecode, Uitem, f4jumble,
     };
-    use zcash_protocol::address::Revision;
+    use crate::unified::Revision;
     use zcash_protocol::consensus::NetworkType;
     use zcash_protocol::encoding::{CompactSize, MAX_COMPACT_SIZE};
 
