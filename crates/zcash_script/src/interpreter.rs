@@ -74,6 +74,38 @@ pub enum Error {
     #[error("public key type error")]
     PubKeyType,
 
+    /// PQ encodings have a fixed signature size.
+    #[cfg(feature = "pq")]
+    #[error("invalid PQ signature length")]
+    PqSignatureSize,
+
+    /// The PQ evaluator bounds bytes as well as the legacy item count.
+    #[cfg(feature = "pq")]
+    #[error("PQ script stack byte limit exceeded")]
+    StackBytes,
+
+    /// `OP_CHECKMULTISIG` and `OP_CHECKMULTISIGVERIFY` are invalid anywhere in a PQ
+    /// script: they cannot say in advance how many checks they will run.
+    #[cfg(feature = "pq")]
+    #[error("multisig opcodes are invalid in PQ scripts; use OP_CHECKSIGADD")]
+    PqMultisig,
+
+    /// A PQ spend ran more signature checks than its input pays for.
+    #[cfg(feature = "pq")]
+    #[error("PQ signature checks exceed the input's byte budget")]
+    PqCheckBudget,
+
+    /// A non-empty PQ signature failed. Only an empty signature may evaluate to false.
+    #[cfg(feature = "pq")]
+    #[error("non-empty PQ signature failed")]
+    PqNullFail,
+
+    /// A PQ `IF` or `NOTIF` was given something other than an empty item or `0x01`, so a
+    /// third party could have swapped it for another value of the same truth.
+    #[cfg(feature = "pq")]
+    #[error("PQ IF/NOTIF argument must be empty or 0x01")]
+    PqMinimalIf,
+
     // softfork safeness
     #[error("discouraged upgradable NOP encountered")]
     DiscourageUpgradableNOPs,
@@ -191,11 +223,58 @@ bitflags::bitflags! {
         /// sighash variant 0 ([ZIP 248](https://zips.z.cash/zip-0248)): the variant 0 digest
         /// does not depend on the hash type, so any other hash type would be malleable.
         const SigHashAllOnly = 1 << 10;
+
+        /// Refuse to evaluate a `scriptPubKey` in the post-quantum output namespace: a
+        /// format opcode, a scheme opcode, then one direct push and nothing after, 4 to 78
+        /// bytes in all; [`crate::script::is_pq_namespace`] is the definition.
+        ///
+        /// Such a script is three pushes, so under legacy rules it leaves a truthy value on
+        /// top of the stack and is satisfied by an *empty* scriptSig. It is spendable only
+        /// under the post-quantum rules, which this evaluator does not implement, so
+        /// evaluating it here would hand the output to anyone. With this flag set the
+        /// evaluator returns [`crate::script::Error::PqNamespace`] instead, for every shape
+        /// in the namespace whether or not anything defines it.
+        ///
+        /// The refusal applies to the output script only. A namespace script revealed as a
+        /// P2SH redeem script keeps the legacy rules, so this flag cannot freeze a P2SH
+        /// output whose hidden script has that shape. Such a script is not PQ-protected:
+        /// no arguments at all satisfy it.
+        ///
+        /// Note: this must be set uniformly once the post-quantum rules activate. Setting
+        /// it for some inputs and not others makes the same output spendable or not
+        /// depending on the verifier. `CleanStack` happens to reject these scripts too, but
+        /// it is a policy flag with no guarantee of being set and is not a substitute. This
+        /// flag also only covers the two-component entry points; code that evaluates a
+        /// script component directly is not protected by it.
+        ///
+        /// Note: this bit is `SCRIPT_VERIFY_CHECKSEQUENCEVERIFY` in Bitcoin Core, which
+        /// Zcash does not implement. Where it was previously unknown and rejected by
+        /// [`Flags::from_bits`], a caller forwarding a Bitcoin-derived flag integer will now
+        /// set this rule instead of erroring. The direction is safe — it refuses to
+        /// evaluate rather than accepting — but a boundary that forwards raw script flags
+        /// should mask the bits it does not mean.
+        const PqOutputs = 1 << 10;
     }
 }
 
 /// This verifies that a signature is correct for the given pubkey and script code.
 pub trait SignatureChecker {
+    /// Decode and check a signature argument under this checker's rules.
+    ///
+    /// The default preserves legacy ECDSA decoding, encoding errors, and verification
+    /// order. Alternative implementations must be selected by trusted validation
+    /// context, never by script arguments. This does not select parsing limits or
+    /// activate a new output type.
+    fn check_signature(
+        &self,
+        signature: &[u8],
+        public_key: &[u8],
+        flags: Flags,
+        script_code: &script::Code,
+    ) -> Result<bool, Error> {
+        crate::opcode::Operation::is_sig_valid(signature, public_key, flags, script_code, self)
+    }
+
     /// Check that the signature is valid.
     fn check_sig(
         &self,
@@ -444,6 +523,15 @@ impl State {
     /// Extract the altstack from the state.
     pub(crate) fn altstack(&self) -> &Stack<Vec<u8>> {
         &self.altstack
+    }
+
+    #[cfg(feature = "pq")]
+    pub(crate) fn check_stack_bytes(&self, limit: usize) -> Result<(), Error> {
+        let mut remaining = limit;
+        for item in self.stack.iter().chain(self.altstack.iter()) {
+            remaining = remaining.checked_sub(item.len()).ok_or(Error::StackBytes)?;
+        }
+        Ok(())
     }
 }
 
