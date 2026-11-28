@@ -65,11 +65,6 @@ pub const PRE_NU7_DEFAULT_TX_EXPIRY_DELTA: u32 = 40;
 pub const NU7_DEFAULT_TX_EXPIRY_DELTA: u32 =
     consensus::NU7_POW_TARGET_SPACING_RATIO * PRE_NU7_DEFAULT_TX_EXPIRY_DELTA;
 
-/// The largest `nExpiryHeight` that [ZIP 203] permits.
-///
-/// [ZIP 203]: https://zips.z.cash/zip-0203
-const MAX_EXPIRY_HEIGHT: u32 = 499_999_999;
-
 /// Returns the ordinary transaction expiry delta at the candidate inclusion height.
 /// Explicit expiry overrides and coinbase expiry are independent of this default.
 pub fn default_tx_expiry_delta<P: consensus::Parameters>(
@@ -204,8 +199,9 @@ pub enum Error<FE> {
     V7Bundle(v7::BundleRuleError),
     /// The assembled v7 transaction violates a transaction-wide consensus rule.
     V7Transaction(v7::TransactionRuleError),
-    /// A v7 transaction has more transparent inputs, or a shielded bundle more spends,
-    /// than a v7 signature context can address.
+    /// A signature digest could not be computed. For a v7 transaction this means it has
+    /// more transparent inputs, or a shielded bundle more spends, than a v7 signature
+    /// context can address.
     Sighash(SighashError),
     /// Partially created transactions (PCZTs) do not support this transaction version.
     PcztUnsupported(TxVersion),
@@ -267,7 +263,8 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             ),
             Error::InvalidExpiryHeight { expiry_height } => write!(
                 f,
-                "Transaction expiry height {expiry_height} is above the limit of {MAX_EXPIRY_HEIGHT}"
+                "Transaction expiry height {expiry_height} is above the limit of {}",
+                v7::MAX_V7_HEIGHT
             ),
             Error::CoinbaseVersionMismatch(version) => write!(
                 f,
@@ -1014,7 +1011,7 @@ impl<P, U> Builder<P, U> {
                 None,
             ));
         }
-        if version == TxVersion::V7 && u32::from(self.expiry_height) > MAX_EXPIRY_HEIGHT {
+        if version == TxVersion::V7 && u32::from(self.expiry_height) > v7::MAX_V7_HEIGHT {
             return Err(Error::InvalidExpiryHeight {
                 expiry_height: self.expiry_height,
             });
@@ -1311,6 +1308,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// This uses [`orchard::note::NoteVersion::V3`], the Ironwood note
     /// plaintext format.
+    ///
     /// Coinbase outputs always use the all-zero outgoing viewing key required by ZIP 213.
     pub fn add_ironwood_output<FE>(
         &mut self,
@@ -1355,6 +1353,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     }
 
     /// Adds a Sapling address to send funds to.
+    ///
     /// Coinbase outputs always use the all-zero outgoing viewing key required by ZIP 213.
     pub fn add_sapling_output<FE>(
         &mut self,

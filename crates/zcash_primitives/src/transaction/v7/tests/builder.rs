@@ -324,8 +324,9 @@ fn v7_rejects_a_spend_that_pays_only_the_fee() {
     );
 }
 
-/// A shielding transaction's Ironwood bundle, with real proofs, verifies only against the
-/// per-signature v7 digests.
+/// A shielding transaction's Orchard and Ironwood bundles, with real proofs, each verify
+/// only against the per-signature v7 digests of their own pool. The two bundles have the
+/// same number of actions, so only the pool distinguishes their digests.
 #[cfg(feature = "transparent-inputs")]
 #[test]
 fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
@@ -342,10 +343,37 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
     };
     use zcash_protocol::memo::MemoBytes;
 
+    // An Orchard note to spend. Orchard no longer pays other addresses, so an Orchard
+    // bundle needs a spend.
+    let orchard_sk = ::orchard::keys::SpendingKey::from_bytes([7; 32]).unwrap();
+    let orchard_fvk = ::orchard::keys::FullViewingKey::from(&orchard_sk);
+    let rho = ::orchard::note::Rho::from_bytes(&[1; 32]).unwrap();
+    let rseed = (0u8..=255)
+        .find_map(|b| ::orchard::note::RandomSeed::from_bytes([b; 32], &rho).into_option())
+        .expect("at least one test rseed is valid");
+    let orchard_note = ::orchard::Note::from_parts(
+        orchard_fvk.address_at(0u32, ::orchard::keys::Scope::External),
+        ::orchard::value::NoteValue::from_raw(30_000),
+        rho,
+        rseed,
+        ::orchard::note::NoteVersion::V2,
+    )
+    .unwrap();
+    let orchard_path = ::orchard::tree::MerklePath::from_parts(
+        0,
+        [::orchard::tree::MerkleHashOrchard::from_bytes(&[0; 32]).unwrap(); 32],
+    );
+
     let mut builder = Builder::new(
         network(),
         NU7_1.into(),
-        standard(Some(::orchard::Anchor::empty_tree())),
+        BuildConfig::Standard {
+            sapling_anchor: None,
+            orchard_anchor: Some(orchard_path.root(orchard_note.commitment().into())),
+            ironwood_anchor: Some(::orchard::Anchor::empty_tree()),
+            orchard_padding: BundlePadding::DEFAULT,
+            ironwood_padding: BundlePadding::DEFAULT,
+        },
     );
     builder
         .propose_version::<Infallible>(TxVersion::V7)
@@ -372,13 +400,21 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
         .add_ironwood_output::<Infallible>(
             None,
             recipient,
-            Zatoshis::const_from_u64(85_000),
+            Zatoshis::const_from_u64(105_000),
             MemoBytes::empty(),
         )
         .unwrap();
+    builder
+        .add_orchard_spend::<Infallible>(orchard_fvk, orchard_note, orchard_path)
+        .unwrap();
 
     let tx = builder
-        .mock_build(&signing_set, &[], &[], thread_rng())
+        .mock_build(
+            &signing_set,
+            &[],
+            &[::orchard::keys::SpendAuthorizingKey::from(&orchard_sk)],
+            thread_rng(),
+        )
         .unwrap()
         .transaction()
         .clone();
@@ -386,6 +422,8 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
     assert_eq!(delta_sum(&tx), 0);
     let ironwood = tx.ironwood_bundle().unwrap();
     assert!(ironwood.actions().len() >= 2, "padding adds a dummy spend");
+    let orchard_bundle = tx.orchard_bundle().unwrap();
+    assert_eq!(orchard_bundle.actions().len(), ironwood.actions().len());
 
     let verifying = with_spent_outputs(
         &tx,
@@ -395,9 +433,12 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
             script_pubkeys: vec![prev_coin.script_pubkey().clone()],
         },
     );
-    let sighashes = V7SignatureHashes::new(&verifying)
-        .unwrap()
+    let prepared = V7SignatureHashes::new(&verifying).unwrap();
+    let sighashes = prepared
         .shielded_sighashes(ShieldedBundleType::Ironwood)
+        .unwrap();
+    let orchard_sighashes = prepared
+        .shielded_sighashes(ShieldedBundleType::Orchard)
         .unwrap();
     let circuit =
         orchard::bundle_version_for_branch(BranchId::Nu7_1, ::orchard::ValuePool::Ironwood)
@@ -413,6 +454,17 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
         .add_bundle(ironwood, sighashes.clone())
         .unwrap()));
     assert!(!validates(&|v| v.add_bundle(ironwood, [0; 32]).unwrap()));
+
+    // Each pool's bundle verifies against its own digests and not against the other's.
+    assert!(validates(&|v| v
+        .add_bundle(orchard_bundle, orchard_sighashes.clone())
+        .unwrap()));
+    assert!(!validates(&|v| v
+        .add_bundle(orchard_bundle, sighashes.clone())
+        .unwrap()));
+    assert!(!validates(&|v| v
+        .add_bundle(ironwood, orchard_sighashes.clone())
+        .unwrap()));
 }
 
 fn v7_coinbase(fees: u64) -> V7CoinbaseConfig {
@@ -961,4 +1013,16 @@ fn sapling_spends_sign_their_own_digests() {
             );
         }
     }
+
+    // The binding signature signs the binding digest, not a spend's digest.
+    let bundle = tx.sapling_bundle().unwrap();
+    let bvk = (::sapling::value::CommitmentSum::try_sum(spends.iter().map(|s| s.cv())).unwrap()
+        - ::sapling::value::CommitmentSum::try_sum(
+            bundle.shielded_outputs().iter().map(|o| o.cv()),
+        )
+        .unwrap())
+    .into_bvk(*bundle.value_balance());
+    let binding_sig = &bundle.authorization().binding_sig;
+    assert!(bvk.verify(&sighashes.binding(), binding_sig).is_ok());
+    assert!(bvk.verify(&sighashes.spend_auth()[0], binding_sig).is_err());
 }
