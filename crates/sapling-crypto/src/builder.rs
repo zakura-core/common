@@ -1486,6 +1486,61 @@ mod tests {
         );
     }
 
+    /// A bundle with outputs and no spends has no spend authorization digest. Its binding
+    /// signature signs the binding digest, and a digest for a spend it does not have is
+    /// rejected.
+    #[cfg(feature = "wallet")]
+    #[test]
+    fn an_output_only_bundle_signs_only_the_binding_digest() {
+        use super::{Error, ExtendedSpendingKey};
+        use crate::{
+            Diversifier,
+            value::{CommitmentSum, NoteValue},
+        };
+
+        let mut rng = StdRng::seed_from_u64(2);
+        let recipient = ExtendedSpendingKey::master(&[1; 32])
+            .to_diversifiable_full_viewing_key()
+            .diversified_address(Diversifier([0; 11]))
+            .expect("the all-zero Sapling diversifier is valid");
+        let mut builder = Builder::new(
+            Zip212Enforcement::On,
+            BundleType::Transactional {
+                bundle_required: false,
+            },
+            Anchor::empty_tree(),
+        );
+        builder
+            .add_output(None, recipient, NoteValue::from_raw(1), [0; 512])
+            .unwrap();
+        let (bundle, _) = builder
+            .build::<MockSpendProver, MockOutputProver, _, i64>(&[], &mut rng)
+            .unwrap()
+            .unwrap();
+        let proven = bundle.create_proofs(&MockSpendProver, &MockOutputProver, &mut rng, ());
+        assert!(proven.shielded_spends().is_empty());
+
+        assert!(matches!(
+            proven
+                .clone()
+                .apply_signatures(&mut rng, position_digests(1), &[]),
+            Err(Error::SignatureDigestCount {
+                expected: 0,
+                actual: 1
+            })
+        ));
+        let bundle = proven
+            .apply_signatures(&mut rng, position_digests(0), &[])
+            .unwrap();
+        let bvk = (CommitmentSum::try_sum(bundle.shielded_spends().iter().map(|s| s.cv()))
+            .unwrap()
+            - CommitmentSum::try_sum(bundle.shielded_outputs().iter().map(|o| o.cv())).unwrap())
+        .into_bvk(*bundle.value_balance());
+        let binding_sig = &bundle.authorization().binding_sig;
+        assert!(bvk.verify(&BINDING_DIGEST, binding_sig).is_ok());
+        assert!(bvk.verify(&position_digest(0), binding_sig).is_err());
+    }
+
     /// A real spend signs the digest for its own position, whether its key signs in `sign`
     /// or its signature arrives through `append_signatures`. Each key takes each role, so
     /// both paths sign at both positions wherever the builder's shuffle puts the spends.

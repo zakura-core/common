@@ -3558,6 +3558,8 @@ mod tests {
                 );
             }
         }
+        // The two keys sit on different actions, so signing inside the bundle with each
+        // key in turn covered both positions.
         signed_locally_at.sort_unstable();
         assert_eq!(signed_locally_at, [0, 1]);
     }
