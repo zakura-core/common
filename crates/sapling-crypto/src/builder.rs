@@ -1188,7 +1188,7 @@ impl SigningParts {
     /// the note it spends.
     fn sign(
         &self,
-        rng: impl Rng + CryptoRng,
+        rng: impl CryptoRng,
         ask: &SpendAuthorizingKey,
     ) -> redjubjub::Signature<SpendAuth> {
         ask.randomize(&self.alpha).sign(rng, &self.sighash)

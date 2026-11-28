@@ -1696,7 +1696,7 @@ impl SigningParts {
     /// the note the action spends.
     fn sign(
         &self,
-        rng: impl Rng + CryptoRng,
+        rng: impl CryptoRng,
         ask: &SpendAuthorizingKey,
     ) -> redpallas::Signature<SpendAuth> {
         ask.randomize_with_rk(&self.alpha, &self.rk)
