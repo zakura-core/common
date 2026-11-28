@@ -200,6 +200,8 @@ pub enum Error<FE> {
     CoinbaseVersionMismatch(TxVersion),
     /// The coinbase bundle of a v7 coinbase transaction is invalid.
     V7Coinbase(v7::CoinbaseError),
+    /// The v7 transaction parts violate a bundle-local rule, such as matching Sapling anchors.
+    V7Bundle(v7::BundleRuleError),
     /// The assembled v7 transaction violates a transaction-wide consensus rule.
     V7Transaction(v7::TransactionRuleError),
     /// The ZIP 235 fee contribution of a v7 coinbase transaction exceeds its fees.
@@ -274,6 +276,7 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
                 "The coinbase configuration cannot build transaction version {version:?}"
             ),
             Error::V7Coinbase(err) => write!(f, "Invalid v7 coinbase bundle: {err}"),
+            Error::V7Bundle(err) => write!(f, "Invalid v7 bundle: {err}"),
             Error::V7Transaction(err) => write!(f, "Invalid v7 transaction: {err}"),
             Error::NsmFeeContributionExceedsFees => write!(
                 f,
@@ -1326,6 +1329,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// This uses [`orchard::note::NoteVersion::V3`], the Ironwood note
     /// plaintext format.
+    /// Coinbase outputs always use the all-zero outgoing viewing key required by ZIP 213.
     pub fn add_ironwood_output<FE>(
         &mut self,
         ovk: Option<orchard::keys::OutgoingViewingKey>,
@@ -1333,6 +1337,11 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         value: Zatoshis,
         memo: MemoBytes,
     ) -> Result<(), Error<FE>> {
+        let ovk = if self.build_config.is_coinbase() {
+            Some(orchard::keys::OutgoingViewingKey::from([0; 32]))
+        } else {
+            ovk
+        };
         self.ironwood_builder
             .as_mut()
             .ok_or(Error::IronwoodBuilderNotAvailable)?
@@ -1364,6 +1373,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     }
 
     /// Adds a Sapling address to send funds to.
+    /// Coinbase outputs always use the all-zero outgoing viewing key required by ZIP 213.
     pub fn add_sapling_output<FE>(
         &mut self,
         ovk: Option<sapling::keys::OutgoingViewingKey>,
@@ -1371,6 +1381,11 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         value: Zatoshis,
         memo: MemoBytes,
     ) -> Result<(), Error<FE>> {
+        let ovk = if self.build_config.is_coinbase() {
+            Some(sapling::keys::OutgoingViewingKey([0; 32]))
+        } else {
+            ovk
+        };
         self.sapling_builder
             .as_mut()
             .ok_or(Error::SaplingBuilderNotAvailable)?
@@ -1839,12 +1854,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 ironwood_bundle,
                 fields,
             )
-            .expect(
-                "the builder derives each delta from its own bundle, builds Orchard and \
-                 Ironwood bundles with the versions of their pools in this branch, and in a \
-                 coinbase configuration rejects transparent inputs and builds shielded \
-                 bundles without spends",
-            ),
+            .map_err(Error::V7Bundle)?,
             None => TransactionData {
                 version,
                 consensus_branch_id: self.consensus_branch_id,
@@ -1898,13 +1908,17 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .transpose()
             .map_err(Error::TransparentBuild)?;
 
+        // Every shielded pool signs the same digest before v7.
+        let legacy_shielded = core::cell::LazyCell::new(|| {
+            signature_hash(&unauthed_tx, &SignableInput::Shielded, &legacy_txid)
+                .map(|hash| *hash.as_ref())
+        });
         let shielded_sighashes = |bundle_type| {
             match &prepared {
                 Some(prepared) => prepared
                     .shielded_sighashes(bundle_type)
                     .map(ShieldedSighashes::PerSignature),
-                None => signature_hash(&unauthed_tx, &SignableInput::Shielded, &legacy_txid)
-                    .map(|hash| ShieldedSighashes::Shared(*hash.as_ref())),
+                None => legacy_shielded.map(ShieldedSighashes::Shared),
             }
             .map_err(Error::Sighash)
         };
@@ -3888,11 +3902,11 @@ mod coinbase_tests {
             (
                 true,
                 [
-                    138, 135, 142, 91, 56, 234, 215, 61, 209, 11, 63, 177, 25, 253, 77, 29, 83, 65,
-                    183, 35, 251, 144, 239, 247, 143, 136, 171, 54, 40, 54, 151, 237,
+                    166, 192, 146, 101, 195, 169, 91, 132, 32, 107, 138, 164, 58, 177, 54, 121,
+                    180, 183, 152, 182, 181, 165, 1, 253, 0, 71, 128, 33, 90, 0, 87, 74,
                 ],
                 1120,
-                1125747333697870160,
+                9618448918181517992,
             ),
         ] {
             let mut builder = builder();

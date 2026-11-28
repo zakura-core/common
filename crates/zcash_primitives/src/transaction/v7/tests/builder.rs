@@ -639,6 +639,76 @@ fn v7_coinbase_delta_can_be_negative() {
     );
 }
 
+#[test]
+fn shielded_coinbase_payouts_are_publicly_recoverable() {
+    use ::sapling::{
+        Diversifier,
+        keys::OutgoingViewingKey,
+        note_encryption::{Zip212Enforcement, try_sapling_output_recovery},
+        zip32::ExtendedSpendingKey,
+    };
+    use zcash_protocol::memo::MemoBytes;
+
+    let sapling_recipient = ExtendedSpendingKey::master(&[7; 32])
+        .to_diversifiable_full_viewing_key()
+        .diversified_address(Diversifier([0; 11]))
+        .unwrap();
+    let ironwood_recipient = ::orchard::keys::FullViewingKey::from(
+        &::orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap(),
+    )
+    .address_at(0u32, ::orchard::keys::Scope::External);
+
+    for config in [
+        BuildConfig::Coinbase { miner_data: None },
+        BuildConfig::V7Coinbase(v7_coinbase(0, 0)),
+    ] {
+        let mut builder = Builder::new(network(), NU7_1.into(), config);
+        builder
+            .add_sapling_output::<Infallible>(
+                Some(OutgoingViewingKey([1; 32])),
+                sapling_recipient,
+                Zatoshis::const_from_u64(100_000),
+                MemoBytes::empty(),
+            )
+            .unwrap();
+        builder
+            .add_ironwood_output::<Infallible>(
+                None,
+                ironwood_recipient,
+                Zatoshis::const_from_u64(miner_reward(0, 0) - 100_000),
+                MemoBytes::empty(),
+            )
+            .unwrap();
+        #[cfg(feature = "std")]
+        let before = crate::transaction::sighash_v6::SHIELDED_DIGESTS_COMPUTED.get();
+        let tx = round_trip(&build_coinbase(builder).unwrap());
+        #[cfg(feature = "std")]
+        assert_eq!(
+            crate::transaction::sighash_v6::SHIELDED_DIGESTS_COMPUTED.get() - before,
+            usize::from(tx.version() == TxVersion::V6),
+            "the two pre-v7 shielded pools share one digest"
+        );
+
+        let outputs = tx.sapling_bundle().unwrap().shielded_outputs();
+        assert_eq!(outputs.len(), 1);
+        let (note, recipient, _) = try_sapling_output_recovery(
+            &OutgoingViewingKey([0; 32]),
+            &outputs[0],
+            Zip212Enforcement::On,
+        )
+        .unwrap();
+        assert_eq!(recipient, sapling_recipient);
+        assert_eq!(note.value().inner(), 100_000);
+        let ironwood = tx.ironwood_bundle().unwrap();
+        assert_eq!(ironwood.actions().len(), 1);
+        let (note, recipient, _) = ironwood
+            .recover_output_with_ovk(0, &[0; 32].into())
+            .unwrap();
+        assert_eq!(recipient, ironwood_recipient);
+        assert_eq!(note.value().inner(), miner_reward(0, 0) - 100_000);
+    }
+}
+
 /// A v7 coinbase transaction can pay its miner in the Ironwood pool, whose dummy spends
 /// and binding signature sign their own v7 digests.
 #[test]
@@ -703,6 +773,66 @@ fn pczt_does_not_support_v7() {
             &crate::transaction::fees::zip317::FeeRule::standard()
         ),
         Err(Error::PcztUnsupported(TxVersion::V7))
+    );
+}
+
+#[test]
+fn v7_builder_returns_mixed_sapling_anchors() {
+    use ::sapling::{
+        CommitmentTree, Diversifier, IncrementalWitness, Node, Rseed, zip32::ExtendedSpendingKey,
+    };
+    use ::transparent::builder::TransparentSigningSet;
+
+    let key = ExtendedSpendingKey::master(&[7; 32]);
+    let viewing_key = key.to_diversifiable_full_viewing_key();
+    let recipient = viewing_key
+        .diversified_address(Diversifier([0; 11]))
+        .unwrap();
+    let spends = [40_000, 0].map(|value| {
+        let note = recipient.create_note(
+            ::sapling::value::NoteValue::from_raw(value),
+            Rseed::AfterZip212([3; 32]),
+        );
+        let mut tree = CommitmentTree::empty();
+        tree.append(Node::from_cmu(&note.cmu())).unwrap();
+        (note, IncrementalWitness::from_tree(tree).unwrap())
+    });
+    assert_ne!(spends[0].1.root(), spends[1].1.root());
+    let mut builder = Builder::new(
+        network(),
+        NU7_1.into(),
+        BuildConfig::Standard {
+            sapling_anchor: Some(spends[0].1.root().into()),
+            orchard_anchor: None,
+            ironwood_anchor: None,
+            orchard_padding: BundlePadding::DEFAULT,
+            ironwood_padding: BundlePadding::DEFAULT,
+        },
+    );
+    builder
+        .propose_version::<Infallible>(TxVersion::V7)
+        .unwrap();
+    // Sapling accepts the zero-valued spend's witness even though it has another root.
+    for (note, witness) in spends {
+        builder
+            .add_sapling_spend::<Infallible>(
+                viewing_key.fvk().clone(),
+                note,
+                witness.path().unwrap(),
+            )
+            .unwrap();
+    }
+    builder
+        .add_transparent_output(
+            &TransparentAddress::PublicKeyHash([0; 20]),
+            Zatoshis::const_from_u64(40_000 - 15_000),
+        )
+        .unwrap();
+    assert_matches!(
+        builder.mock_build(&TransparentSigningSet::new(), &[key], &[], thread_rng()),
+        Err(Error::V7Bundle(
+            crate::transaction::v7::BundleRuleError::MixedSaplingAnchors
+        ))
     );
 }
 
