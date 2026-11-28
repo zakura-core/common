@@ -1,0 +1,18 @@
+{
+  "steps": [
+    {
+      "name": "format",
+      "argv": ["cargo", "fmt", "--all", "--check"]
+    }
+  ],
+  "focused": [
+    {
+      "name": "v7-transactions",
+      "paths": [
+        "crates/zcash_primitives/src/transaction/mod.rs",
+        "crates/zcash_primitives/src/transaction/v7/rules.rs"
+      ],
+      "argv": ["cargo", "test", "--locked", "-p", "zakura-primitives", "--features", "transparent-inputs", "--lib", "transaction::v7::tests"]
+    }
+  ]
+}
