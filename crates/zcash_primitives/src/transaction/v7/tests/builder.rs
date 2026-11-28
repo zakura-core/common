@@ -169,21 +169,31 @@ fn transparent_v7_transaction_balances_and_signs() {
         Zatoshis::const_from_u64(50_000),
         TransparentAddress::from_pubkey(&pubkey).script().into(),
     );
-    builder
-        .add_transparent_p2pkh_input(pubkey, OutPoint::fake(), prev_coin.clone())
-        .unwrap();
+    for index in 0..2 {
+        builder
+            .add_transparent_p2pkh_input(pubkey, OutPoint::new([1; 32], index), prev_coin.clone())
+            .unwrap();
+    }
     builder
         .add_transparent_output(
             &TransparentAddress::PublicKeyHash([0; 20]),
-            Zatoshis::const_from_u64(40_000),
+            Zatoshis::const_from_u64(90_000),
         )
         .unwrap();
 
+    #[cfg(feature = "std")]
+    let before = crate::transaction::sighash_v7::PREFIXES_COMPUTED.get();
     let tx = builder
         .mock_build(&signing_set, &[], &[], thread_rng())
         .unwrap()
         .transaction()
         .clone();
+    #[cfg(feature = "std")]
+    assert_eq!(
+        crate::transaction::sighash_v7::PREFIXES_COMPUTED.get() - before,
+        1,
+        "both transparent inputs must reuse one transaction-wide signing prefix"
+    );
     let tx = round_trip(&tx);
     assert_eq!(tx.version(), TxVersion::V7);
     let fields = tx.v7_fields().unwrap();
@@ -201,60 +211,65 @@ fn transparent_v7_transaction_balances_and_signs() {
         &tx,
         SpentOutputs {
             reads: Default::default(),
-            amounts: vec![prev_coin.value()],
-            script_pubkeys: vec![prev_coin.script_pubkey().clone()],
+            amounts: vec![prev_coin.value(); 2],
+            script_pubkeys: vec![prev_coin.script_pubkey().clone(); 2],
         },
     );
     let txid_parts = verifying.digest(TxIdDigester);
     let bundle = verifying.transparent_bundle().unwrap();
-    let sighash = signature_hash(
-        &verifying,
-        &SignableInput::Transparent(
-            TransparentSignableInput::from_parts(
-                bundle,
-                SighashType::ALL,
-                0,
-                prev_coin.script_pubkey(),
-                prev_coin.script_pubkey(),
-                prev_coin.value(),
-            )
-            .unwrap(),
-        ),
-        &txid_parts,
-    )
-    .unwrap();
-    let script_sig = &bundle.vin[0].script_sig().0.0;
-    let sig_len = usize::from(script_sig[0]);
-    let (der, hash_type) = script_sig[1..=sig_len].split_at(sig_len - 1);
-    assert_eq!(hash_type, [SighashType::ALL.encode()]);
-    let signature = secp256k1::ecdsa::Signature::from_der(der).unwrap();
-    let message = secp256k1::Message::from_digest(*sighash.as_ref());
-    signature.verify(message, &pubkey).unwrap();
+    assert_eq!(bundle.vin.len(), 2);
+    for (index, txin) in bundle.vin.iter().enumerate() {
+        let sighash = signature_hash(
+            &verifying,
+            &SignableInput::Transparent(
+                TransparentSignableInput::from_parts(
+                    bundle,
+                    SighashType::ALL,
+                    index,
+                    prev_coin.script_pubkey(),
+                    prev_coin.script_pubkey(),
+                    prev_coin.value(),
+                )
+                .unwrap(),
+            ),
+            &txid_parts,
+        )
+        .unwrap();
+        let script_sig = &txin.script_sig().0.0;
+        let sig_len = usize::from(script_sig[0]);
+        let (der, hash_type) = script_sig[1..=sig_len].split_at(sig_len - 1);
+        assert_eq!(hash_type, [SighashType::ALL.encode()]);
+        let signature = secp256k1::ecdsa::Signature::from_der(der).unwrap();
+        let message = secp256k1::Message::from_digest(*sighash.as_ref());
+        signature.verify(message, &pubkey).unwrap();
 
-    // The input passes the script interpreter under the v7 rules, which require
-    // SIGHASH_ALL, with the v7 digest of whatever hash type a signature states.
-    let checker = zcash_script::interpreter::CallbackTransactionSignatureChecker {
-        sighash: &|script_code, hash_type| {
-            let script_code = ::transparent::address::Script(script_code.clone());
-            let hash_type = u8::try_from(hash_type.raw_bits()).ok()?;
-            let input = TransparentSignableInput::from_parts(
-                bundle,
-                SighashType::parse(hash_type)?,
-                0,
-                &script_code,
-                prev_coin.script_pubkey(),
-                prev_coin.value(),
+        // The input passes the script interpreter under the v7 rules, which require
+        // SIGHASH_ALL, with the v7 digest of whatever hash type a signature states.
+        let checker = zcash_script::interpreter::CallbackTransactionSignatureChecker {
+            sighash: &|script_code, hash_type| {
+                let script_code = ::transparent::address::Script(script_code.clone());
+                let hash_type = u8::try_from(hash_type.raw_bits()).ok()?;
+                let input = TransparentSignableInput::from_parts(
+                    bundle,
+                    SighashType::parse(hash_type)?,
+                    index,
+                    &script_code,
+                    prev_coin.script_pubkey(),
+                    prev_coin.value(),
+                )
+                .ok()?;
+                signature_hash(&verifying, &SignableInput::Transparent(input), &txid_parts)
+                    .ok()
+                    .map(|sighash| *sighash.as_ref())
+            },
+            lock_time: tx.lock_time().into(),
+            is_final: txin.sequence() == u32::MAX,
+        };
+        let spend = |script_sig: Vec<u8>| {
+            zcash_script::script::Raw::from_raw_parts(
+                script_sig,
+                prev_coin.script_pubkey().0.0.clone(),
             )
-            .ok()?;
-            signature_hash(&verifying, &SignableInput::Transparent(input), &txid_parts)
-                .ok()
-                .map(|sighash| *sighash.as_ref())
-        },
-        lock_time: tx.lock_time().into(),
-        is_final: bundle.vin[0].sequence() == u32::MAX,
-    };
-    let spend = |script_sig: Vec<u8>| {
-        zcash_script::script::Raw::from_raw_parts(script_sig, prev_coin.script_pubkey().0.0.clone())
             .eval(
                 zcash_script::interpreter::Flags::P2SH
                     | zcash_script::interpreter::Flags::CHECKLOCKTIMEVERIFY
@@ -262,17 +277,49 @@ fn transparent_v7_transaction_balances_and_signs() {
                 &checker,
             )
             .map_err(|(_, e)| e)
-    };
-    assert_eq!(spend(script_sig.clone()), Ok(true));
+        };
+        assert_eq!(spend(script_sig.clone()), Ok(true));
 
-    // The same signature with another hash type byte fails the SIGHASH_ALL rule.
-    let mut other_hash_type = script_sig.clone();
-    other_hash_type[sig_len] = SighashType::ALL_ANYONECANPAY.encode();
+        // The same signature with another hash type byte fails the SIGHASH_ALL rule.
+        let mut other_hash_type = script_sig.clone();
+        other_hash_type[sig_len] = SighashType::ALL_ANYONECANPAY.encode();
+        assert_matches!(
+            spend(other_hash_type),
+            Err(zcash_script::script::Error::Interpreter(
+                _,
+                zcash_script::interpreter::Error::SigHashNotAll
+            ))
+        );
+    }
+}
+
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn v7_rejects_a_spend_that_pays_only_the_fee() {
+    use ::transparent::{
+        builder::TransparentSigningSet,
+        bundle::{OutPoint, TxOut},
+    };
+    let mut signing_set = TransparentSigningSet::new();
+    let pubkey = signing_set.add_key(secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap());
+    let mut builder = Builder::new(network(), NU7_1.into(), standard(None));
+    builder
+        .propose_version::<Infallible>(TxVersion::V7)
+        .unwrap();
+    builder
+        .add_transparent_p2pkh_input(
+            pubkey,
+            OutPoint::new([1; 32], 0),
+            TxOut::new(
+                Zatoshis::const_from_u64(10_000),
+                TransparentAddress::from_pubkey(&pubkey).script().into(),
+            ),
+        )
+        .unwrap();
     assert_matches!(
-        spend(other_hash_type),
-        Err(zcash_script::script::Error::Interpreter(
-            _,
-            zcash_script::interpreter::Error::SigHashNotAll
+        builder.mock_build(&signing_set, &[], &[], thread_rng()),
+        Err(Error::V7Transaction(
+            crate::transaction::v7::TransactionRuleError::NoOutputs
         ))
     );
 }
@@ -437,6 +484,31 @@ fn v7_coinbase_states_its_block_and_balances() {
         }),
         Ok(Some(Zatoshis::ZERO))
     );
+}
+
+#[test]
+fn v7_coinbase_checks_the_rounded_zip235_contribution() {
+    for (fees, required) in [(0, 0), (1, 0), (10_000, 6_000), (10_003, 6_001)] {
+        let build = |contribution| {
+            build_coinbase(coinbase_builder(
+                v7_coinbase(fees, contribution),
+                miner_reward(fees, contribution),
+            ))
+        };
+        assert!(build(required).is_ok());
+        for wrong in [required.checked_sub(1), Some(required + 1)]
+            .into_iter()
+            .flatten()
+            .filter(|n| *n <= fees)
+        {
+            assert_matches!(
+                build(wrong),
+                Err(Error::V7Transaction(
+                    crate::transaction::v7::TransactionRuleError::CoinbaseDeltaMismatch
+                ))
+            );
+        }
+    }
 }
 
 #[test]

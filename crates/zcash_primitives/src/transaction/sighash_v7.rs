@@ -43,12 +43,29 @@ fn hasher(personal: &[u8; 16]) -> StateWrite {
 /// and context, so the transaction-wide digests are computed once per transaction.
 pub(crate) struct SighashPrefix(State);
 
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "circuits",
+    feature = "transparent-inputs"
+))]
+std::thread_local! {
+    pub(super) static PREFIXES_COMPUTED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 impl SighashPrefix {
     pub(crate) fn new(
         consensus_branch_id: BranchId,
         txid_parts: &TxDigests<Blake2bHash>,
         spent: &SpentOutputs,
     ) -> Result<Self, SighashError> {
+        #[cfg(all(
+            test,
+            feature = "std",
+            feature = "circuits",
+            feature = "transparent-inputs"
+        ))]
+        PREFIXES_COMPUTED.with(|count| count.set(count.get() + 1));
         let txid =
             to_hash_v7(consensus_branch_id, txid_parts).ok_or(SighashError::MissingV7Digests)?;
         let mut h = hasher(SIGHASH_V7_PERSONALIZATION);

@@ -37,7 +37,7 @@ use {
 #[cfg(feature = "circuits")]
 use {
     crate::transaction::{
-        Authorization, Coinbase, TransactionData, TxDigests,
+        Authorization, Coinbase, TransactionData,
         sighash::{SignableInput, V7ShieldedSighashes, V7SignatureHashes, signature_hash},
         txid::TxIdDigester,
     },
@@ -200,6 +200,8 @@ pub enum Error<FE> {
     CoinbaseVersionMismatch(TxVersion),
     /// The coinbase bundle of a v7 coinbase transaction is invalid.
     V7Coinbase(v7::CoinbaseError),
+    /// The assembled v7 transaction violates a transaction-wide consensus rule.
+    V7Transaction(v7::TransactionRuleError),
     /// The ZIP 235 fee contribution of a v7 coinbase transaction exceeds its fees.
     NsmFeeContributionExceedsFees,
     /// A v7 transaction has more transparent inputs, or a shielded bundle more spends,
@@ -272,6 +274,7 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
                 "The coinbase configuration cannot build transaction version {version:?}"
             ),
             Error::V7Coinbase(err) => write!(f, "Invalid v7 coinbase bundle: {err}"),
+            Error::V7Transaction(err) => write!(f, "Invalid v7 transaction: {err}"),
             Error::NsmFeeContributionExceedsFees => write!(
                 f,
                 "The fee contribution removed from circulation exceeds the block's fees"
@@ -434,8 +437,8 @@ pub enum BuildConfig {
 /// requires the outputs to pay exactly the subsidy left after the lockbox deposit, plus
 /// the fees left after the ZIP 235 contribution.
 ///
-/// Consensus checks every field against the block, so a wrong value builds a
-/// transaction that the block cannot contain.
+/// The builder checks the ZIP 235 contribution against the supplied fees. Full validators
+/// also check the subsidy, lockbox deposit, and fees against the block.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct V7CoinbaseConfig {
@@ -1628,9 +1631,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
 
                 self.build_internal::<Unauthorized, _, _, _, _>(
                     |b| Ok(b.build()),
-                    |b, unauthed_tx, txid_parts| {
-                        authorize_transparent(b, unauthed_tx, txid_parts, transparent_signing_set)
-                    },
+                    |b, sighash| b.clone().apply_signatures(sighash, transparent_signing_set),
                     sapling_extsks,
                     orchard_saks,
                     rng,
@@ -1685,7 +1686,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                     .map_err(Error::Coinbase),
                 None => b.build_v7_coinbase().map_err(Error::Coinbase),
             },
-            |b, _, _| Ok(b.clone().map_authorization(transparent::builder::Coinbase)),
+            |b, _| Ok(b.clone().map_authorization(transparent::builder::Coinbase)),
             #[cfg(feature = "wallet")]
             &[],
             &[],
@@ -1708,8 +1709,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         >,
         authorize_transparent: impl FnOnce(
             &transparent::bundle::Bundle<A::TransparentAuth>,
-            &TransactionData<A>,
-            &TxDigests<blake2b_simd::Hash>,
+            &dyn Fn(transparent::sighash::SignableInput<'_>) -> [u8; 32],
         ) -> Result<
             transparent::bundle::Bundle<transparent::bundle::Authorized>,
             transparent::builder::Error,
@@ -1871,25 +1871,39 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         //
         // Signatures -- everything but the signatures must already have been added.
         //
-        let txid_parts = unauthed_tx.digest(TxIdDigester);
-
-        let transparent_bundle = unauthed_tx
-            .transparent_bundle
-            .as_ref()
-            .map(|b| authorize_transparent(b, &unauthed_tx, &txid_parts))
-            .transpose()
-            .map_err(Error::TransparentBuild)?;
-
+        unauthed_tx
+            .check_v7_transaction_rules()
+            .map_err(Error::V7Transaction)?;
         let prepared = (version == TxVersion::V7)
             .then(|| V7SignatureHashes::new(&unauthed_tx))
             .transpose()
             .map_err(Error::Sighash)?;
+        // Preparing v7 already computed the txid. Only earlier formats need its parts here.
+        let legacy_txid = core::cell::LazyCell::new(|| unauthed_tx.digest(TxIdDigester));
+        let transparent_sighash = |input: transparent::sighash::SignableInput<'_>| {
+            let input = SignableInput::Transparent(input);
+            *match &prepared {
+                Some(prepared) => prepared.signature_hash(&input),
+                None => signature_hash(&unauthed_tx, &input, &legacy_txid),
+            }
+            .expect(
+                "the builder signs its own inputs with SIGHASH_ALL and checks the v7 index limit",
+            )
+            .as_ref()
+        };
+        let transparent_bundle = unauthed_tx
+            .transparent_bundle
+            .as_ref()
+            .map(|b| authorize_transparent(b, &transparent_sighash))
+            .transpose()
+            .map_err(Error::TransparentBuild)?;
+
         let shielded_sighashes = |bundle_type| {
             match &prepared {
                 Some(prepared) => prepared
                     .shielded_sighashes(bundle_type)
                     .map(ShieldedSighashes::PerSignature),
-                None => signature_hash(&unauthed_tx, &SignableInput::Shielded, &txid_parts)
+                None => signature_hash(&unauthed_tx, &SignableInput::Shielded, &legacy_txid)
                     .map(|hash| ShieldedSighashes::Shared(*hash.as_ref())),
             }
             .map_err(Error::Sighash)
@@ -2188,27 +2202,6 @@ pub fn cached_orchard_proving_key(
         ProvingKey::build(OrchardCircuitVersion::PostNu6_3)
             .expect("current circuit supports proving")
     }))
-}
-
-#[cfg(all(feature = "circuits", feature = "wallet"))]
-fn authorize_transparent(
-    b: &transparent::bundle::Bundle<transparent::builder::Unauthorized>,
-    unauthed_tx: &TransactionData<Unauthorized>,
-    txid_parts: &TxDigests<blake2b_simd::Hash>,
-    transparent_signing_set: &TransparentSigningSet,
-) -> Result<transparent::bundle::Bundle<transparent::bundle::Authorized>, transparent::builder::Error>
-{
-    b.clone().apply_signatures(
-        |input| {
-            *signature_hash(unauthed_tx, &SignableInput::Transparent(input), txid_parts)
-                .expect(
-                    "the builder signs with SIGHASH_ALL over its own spent outputs, and limits a \
-                     v7 transaction's inputs to those a signature context can address",
-                )
-                .as_ref()
-        },
-        transparent_signing_set,
-    )
 }
 
 #[cfg(all(
