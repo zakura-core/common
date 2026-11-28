@@ -14,6 +14,12 @@ use zcash_protocol::{
 use super::digest::hasher;
 use crate::encoding::{ReadBytesExt, WriteBytesExt};
 
+/// The ZIP 235 contribution is 60% of gross fees, rounded down to whole zatoshis.
+pub(crate) fn nsm_fee_contribution(fees: Zatoshis) -> Zatoshis {
+    // Six times MAX_MONEY fits in u64, and the contribution is at most the gross fees.
+    Zatoshis::const_from_u64(fees.into_u64() * 6 / 10)
+}
+
 /// T.3.1 `coinbase_effects_digest`.
 const COINBASE_PERSONALIZATION: &[u8; 16] = b"ZTxIdCoinbasHash";
 

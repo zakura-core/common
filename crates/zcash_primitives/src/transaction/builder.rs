@@ -204,8 +204,6 @@ pub enum Error<FE> {
     V7Bundle(v7::BundleRuleError),
     /// The assembled v7 transaction violates a transaction-wide consensus rule.
     V7Transaction(v7::TransactionRuleError),
-    /// The ZIP 235 fee contribution of a v7 coinbase transaction exceeds its fees.
-    NsmFeeContributionExceedsFees,
     /// A v7 transaction has more transparent inputs, or a shielded bundle more spends,
     /// than a v7 signature context can address.
     Sighash(SighashError),
@@ -278,10 +276,6 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             Error::V7Coinbase(err) => write!(f, "Invalid v7 coinbase bundle: {err}"),
             Error::V7Bundle(err) => write!(f, "Invalid v7 bundle: {err}"),
             Error::V7Transaction(err) => write!(f, "Invalid v7 transaction: {err}"),
-            Error::NsmFeeContributionExceedsFees => write!(
-                f,
-                "The fee contribution removed from circulation exceeds the block's fees"
-            ),
             Error::Sighash(err) => write!(f, "Could not compute a signature digest: {err}"),
             Error::PcztUnsupported(version) => write!(
                 f,
@@ -440,7 +434,7 @@ pub enum BuildConfig {
 /// requires the outputs to pay exactly the subsidy left after the lockbox deposit, plus
 /// the fees left after the ZIP 235 contribution.
 ///
-/// The builder checks the ZIP 235 contribution against the supplied fees. Full validators
+/// The builder derives the ZIP 235 contribution from the supplied gross fees. Full validators
 /// also check the subsidy, lockbox deposit, and fees against the block.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -452,9 +446,6 @@ pub struct V7CoinbaseConfig {
     /// The fees paid by the other transactions in the block, before ZIP 235 removes a
     /// part of them from circulation.
     pub fees: Zatoshis,
-    /// `NSMFeeContribution(height)`: the part of `fees` that ZIP 235 removes from
-    /// circulation.
-    pub nsm_fee_contribution: Zatoshis,
     /// Data chosen by the miner, at most [`v7::MAX_COINBASE_DATA_LEN`] bytes.
     pub coinbase_data: alloc::vec::Vec<u8>,
     /// The miner's response to a poll.
@@ -463,20 +454,11 @@ pub struct V7CoinbaseConfig {
 
 impl V7CoinbaseConfig {
     /// Describes a block's issuance and fees, with no coinbase data and no poll response.
-    ///
-    /// `nsm_fee_contribution` must be the ZIP 235 `NSMFeeContribution` of the block, which
-    /// the caller computes from `fees`.
-    pub fn new(
-        block_subsidy: Zatoshis,
-        lockbox_value: Zatoshis,
-        fees: Zatoshis,
-        nsm_fee_contribution: Zatoshis,
-    ) -> Self {
+    pub fn new(block_subsidy: Zatoshis, lockbox_value: Zatoshis, fees: Zatoshis) -> Self {
         Self {
             block_subsidy,
             lockbox_value,
             fees,
-            nsm_fee_contribution,
             coinbase_data: alloc::vec::Vec::new(),
             miner_poll: None,
         }
@@ -1503,15 +1485,12 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                     config.miner_poll.clone(),
                 )
                 .map_err(Error::V7Coinbase)?;
-                if config.nsm_fee_contribution > config.fees {
-                    return Err(Error::NsmFeeContributionExceedsFees);
-                }
                 // ZIP 248: the coinbase bundle contributes the subsidy less the lockbox
                 // deposit and the ZIP 235 fee contribution, and the fee bundle the gross
                 // fees.
                 let coinbase = (ZatBalance::from(config.block_subsidy)
                     - ZatBalance::from(config.lockbox_value)
-                    - ZatBalance::from(config.nsm_fee_contribution))
+                    - ZatBalance::from(v7::nsm_fee_contribution(config.fees)))
                 .ok_or(BalanceError::Underflow)?;
                 let fee = ZatBalance::from(config.fees);
                 let balance =
@@ -1537,14 +1516,14 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
 
     /// Returns the sum of the transparent, Sapling, Orchard, and Ironwood value balances.
     #[cfg(any(feature = "circuits", feature = "pczt"))]
-    fn value_balance(&self) -> Result<ZatBalance, BalanceError> {
+    fn value_balance<FE>(&self) -> Result<ZatBalance, Error<FE>> {
         let value_balances = [
             self.transparent_builder.value_balance()?,
-            self.sapling_builder
-                .as_ref()
-                .map_or_else(ZatBalance::zero, |builder| {
-                    builder.value_balance::<ZatBalance>()
-                }),
+            ZatBalance::from_i64(
+                self.sapling_builder
+                    .as_ref()
+                    .map_or(Ok(0), |builder| builder.try_value_balance::<i64>())?,
+            )?,
             self.orchard_builder.as_ref().map_or_else(
                 || Ok(ZatBalance::zero()),
                 |builder| {
@@ -1566,7 +1545,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         value_balances
             .into_iter()
             .sum::<Option<_>>()
-            .ok_or(BalanceError::Overflow)
+            .ok_or(Error::Balance(BalanceError::Overflow))
     }
 
     /// Reports the calculated fee given the specified fee rule.

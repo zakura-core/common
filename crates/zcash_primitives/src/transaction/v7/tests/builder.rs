@@ -415,12 +415,11 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
     assert!(!validates(&|v| v.add_bundle(ironwood, [0; 32]).unwrap()));
 }
 
-fn v7_coinbase(fees: u64, nsm: u64) -> V7CoinbaseConfig {
+fn v7_coinbase(fees: u64) -> V7CoinbaseConfig {
     let mut config = V7CoinbaseConfig::new(
         Zatoshis::const_from_u64(312_500_000),
         Zatoshis::const_from_u64(37_500_000),
         Zatoshis::const_from_u64(fees),
-        Zatoshis::const_from_u64(nsm),
     );
     config.coinbase_data = b"zakura".to_vec();
     config
@@ -455,11 +454,7 @@ fn build_coinbase(builder: Builder<LocalNetwork, ()>) -> Result<Transaction, Err
 #[test]
 fn v7_coinbase_states_its_block_and_balances() {
     let (fees, nsm) = (10_000, 6_000);
-    let tx = build_coinbase(coinbase_builder(
-        v7_coinbase(fees, nsm),
-        miner_reward(fees, nsm),
-    ))
-    .unwrap();
+    let tx = build_coinbase(coinbase_builder(v7_coinbase(fees), miner_reward(fees, nsm))).unwrap();
     let tx = round_trip(&tx);
 
     assert_eq!(tx.version(), TxVersion::V7);
@@ -487,28 +482,70 @@ fn v7_coinbase_states_its_block_and_balances() {
 }
 
 #[test]
-fn v7_coinbase_checks_the_rounded_zip235_contribution() {
-    for (fees, required) in [(0, 0), (1, 0), (10_000, 6_000), (10_003, 6_001)] {
-        let build = |contribution| {
-            build_coinbase(coinbase_builder(
-                v7_coinbase(fees, contribution),
-                miner_reward(fees, contribution),
-            ))
-        };
-        assert!(build(required).is_ok());
-        for wrong in [required.checked_sub(1), Some(required + 1)]
-            .into_iter()
-            .flatten()
-            .filter(|n| *n <= fees)
-        {
-            assert_matches!(
-                build(wrong),
-                Err(Error::V7Transaction(
-                    crate::transaction::v7::TransactionRuleError::CoinbaseDeltaMismatch
-                ))
-            );
-        }
+fn v7_coinbase_derives_the_rounded_zip235_contribution() {
+    use zcash_protocol::value::MAX_MONEY;
+    for (fees, contribution) in [
+        (0, 0),
+        (10_000, 6_000),
+        (10_001, 6_000),
+        (10_002, 6_001),
+        (10_003, 6_001),
+        (10_004, 6_002),
+        (10_005, 6_003),
+        (10_006, 6_003),
+        (10_007, 6_004),
+        (10_008, 6_004),
+        (10_009, 6_005),
+        (MAX_MONEY, 1_260_000_000_000_000),
+    ] {
+        let payout = miner_reward(fees, contribution);
+        let tx = build_coinbase(coinbase_builder(v7_coinbase(fees), payout)).unwrap();
+        let deltas = &tx.v7_fields().unwrap().value_deltas;
+        assert_eq!(
+            i64::from(deltas.coinbase),
+            275_000_000 - contribution as i64
+        );
+        assert_eq!(
+            tx.transparent_bundle().unwrap().vout[0].value().into_u64(),
+            payout
+        );
+        assert_eq!(tx.check_v7_transaction_rules(), Ok(()));
     }
+}
+
+#[test]
+fn v7_coinbase_checks_the_total_value_of_sapling_outputs() {
+    use ::sapling::{Diversifier, zip32::ExtendedSpendingKey};
+    use zcash_protocol::{
+        memo::MemoBytes,
+        value::{BalanceError, MAX_MONEY},
+    };
+
+    let recipient = ExtendedSpendingKey::master(&[7; 32])
+        .to_diversifiable_full_viewing_key()
+        .diversified_address(Diversifier([0; 11]))
+        .unwrap();
+    let build = |last_output| {
+        let config = V7CoinbaseConfig::new(
+            Zatoshis::const_from_u64(MAX_MONEY),
+            Zatoshis::ZERO,
+            Zatoshis::ZERO,
+        );
+        let mut builder = Builder::new(network(), NU7_1.into(), BuildConfig::V7Coinbase(config));
+        for amount in [MAX_MONEY - 1, last_output] {
+            builder
+                .add_sapling_output::<Infallible>(
+                    None,
+                    recipient,
+                    Zatoshis::const_from_u64(amount),
+                    MemoBytes::empty(),
+                )
+                .unwrap();
+        }
+        build_coinbase(builder)
+    };
+    assert_matches!(build(2), Err(Error::Balance(BalanceError::Underflow)));
+    assert_eq!(build(1).unwrap().check_v7_transaction_rules(), Ok(()));
 }
 
 #[test]
@@ -516,24 +553,20 @@ fn v7_coinbase_builder_rejects_inconsistent_inputs() {
     let (fees, nsm) = (10_000, 6_000);
     let reward = miner_reward(fees, nsm);
     assert_matches!(
-        build_coinbase(coinbase_builder(v7_coinbase(fees, nsm), reward - 1)),
+        build_coinbase(coinbase_builder(v7_coinbase(fees), reward - 1)),
         Err(Error::ChangeRequired(_))
     );
     assert_matches!(
-        build_coinbase(coinbase_builder(v7_coinbase(fees, nsm), reward + 1)),
+        build_coinbase(coinbase_builder(v7_coinbase(fees), reward + 1)),
         Err(Error::InsufficientFunds(_))
     );
-    assert_matches!(
-        build_coinbase(coinbase_builder(v7_coinbase(fees, fees + 1), reward)),
-        Err(Error::NsmFeeContributionExceedsFees)
-    );
-    let mut overdrawn = v7_coinbase(fees, nsm);
+    let mut overdrawn = v7_coinbase(fees);
     overdrawn.lockbox_value = Zatoshis::const_from_u64(312_500_001);
     assert_matches!(
         build_coinbase(coinbase_builder(overdrawn, reward)),
         Err(Error::V7Coinbase(CoinbaseError::LockboxExceedsSubsidy))
     );
-    let mut chatty = v7_coinbase(fees, nsm);
+    let mut chatty = v7_coinbase(fees);
     chatty.coinbase_data = vec![0; 95];
     assert_matches!(
         build_coinbase(coinbase_builder(chatty, reward)),
@@ -544,7 +577,7 @@ fn v7_coinbase_builder_rejects_inconsistent_inputs() {
     let early = Builder::new(
         network(),
         (NU7_1 - 1).into(),
-        BuildConfig::V7Coinbase(v7_coinbase(fees, nsm)),
+        BuildConfig::V7Coinbase(v7_coinbase(fees)),
     );
     assert_matches!(
         build_coinbase(early),
@@ -565,7 +598,7 @@ fn v7_coinbase_builder_rejects_inconsistent_inputs() {
         legacy.propose_version::<Infallible>(TxVersion::V7),
         Err(Error::CoinbaseVersionMismatch(TxVersion::V7))
     );
-    let mut v7 = coinbase_builder(v7_coinbase(fees, nsm), reward);
+    let mut v7 = coinbase_builder(v7_coinbase(fees), reward);
     assert_matches!(
         v7.propose_version::<Infallible>(TxVersion::V6),
         Err(Error::CoinbaseVersionMismatch(TxVersion::V6))
@@ -585,7 +618,7 @@ fn v7_coinbase_builder_rejects_transparent_inputs() {
     use zip32::AccountId;
 
     let (fees, nsm) = (10_000, 6_000);
-    let mut builder = coinbase_builder(v7_coinbase(fees, nsm), miner_reward(fees, nsm));
+    let mut builder = coinbase_builder(v7_coinbase(fees), miner_reward(fees, nsm));
     let tsk = AccountPrivKey::from_seed(&network(), &[0u8; 32], AccountId::ZERO).unwrap();
     let pubkey = TransparentSigningSet::new().add_key(
         tsk.derive_external_secret_key(NonHardenedChildIndex::ZERO)
@@ -614,7 +647,6 @@ fn v7_coinbase_delta_can_be_negative() {
         Zatoshis::const_from_u64(1_000),
         Zatoshis::ZERO,
         Zatoshis::const_from_u64(10_000),
-        Zatoshis::const_from_u64(6_000),
     );
     config.miner_poll = Some(
         crate::transaction::v7::MinerPoll::new(
@@ -660,7 +692,7 @@ fn shielded_coinbase_payouts_are_publicly_recoverable() {
 
     for config in [
         BuildConfig::Coinbase { miner_data: None },
-        BuildConfig::V7Coinbase(v7_coinbase(0, 0)),
+        BuildConfig::V7Coinbase(v7_coinbase(0)),
     ] {
         let mut builder = Builder::new(network(), NU7_1.into(), config);
         builder
@@ -720,7 +752,7 @@ fn v7_coinbase_with_ironwood_reward_verifies() {
 
     let (fees, nsm) = (10_000, 6_000);
     let reward = miner_reward(fees, nsm);
-    let mut builder = coinbase_builder(v7_coinbase(fees, nsm), reward - 100_000);
+    let mut builder = coinbase_builder(v7_coinbase(fees), reward - 100_000);
     let recipient = ::orchard::keys::FullViewingKey::from(
         &::orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap(),
     )
