@@ -607,53 +607,29 @@ fn ironwood_post_nu6_3_unrestricted_bundle_proves_and_verifies() {
     verify_bundle(&bundle, post_nu6_3_vk, TxVersion::V6);
 }
 
-/// Signature digests that differ for every signature, as in a v7 transaction.
-struct PerSignatureDigests;
-
-impl SignatureDigests for PerSignatureDigests {
-    fn spend_auth(&self, index: usize) -> Option<[u8; 32]> {
-        Some([u8::try_from(index).unwrap() + 1; 32])
-    }
-
-    fn binding(&self) -> [u8; 32] {
-        [0xbb; 32]
-    }
+/// The digest the spend authorization signature at `position` signs in the per-signature
+/// test: distinct for every position, as in a v7 transaction.
+fn position_digest(position: usize) -> [u8; 32] {
+    [u8::try_from(position).unwrap() + 1; 32]
 }
 
-/// Signature digests that swap the first two spend authorization digests.
-struct SwappedDigests;
+/// The digest the binding signature signs in the per-signature test: distinct from every
+/// [`position_digest`].
+const BINDING_DIGEST: [u8; 32] = [0xbb; 32];
 
-impl SignatureDigests for SwappedDigests {
-    fn spend_auth(&self, index: usize) -> Option<[u8; 32]> {
-        PerSignatureDigests.spend_auth(match index {
-            0 => 1,
-            1 => 0,
-            i => i,
-        })
-    }
-
-    fn binding(&self) -> [u8; 32] {
-        PerSignatureDigests.binding()
-    }
-}
-
-/// Signature digests for a single action, too few for a padded bundle.
-struct OneActionDigests;
-
-impl SignatureDigests for OneActionDigests {
-    fn spend_auth(&self, index: usize) -> Option<[u8; 32]> {
-        (index == 0).then(|| PerSignatureDigests.spend_auth(0).unwrap())
-    }
-
-    fn binding(&self) -> [u8; 32] {
-        PerSignatureDigests.binding()
-    }
+/// Per-signature digests that give each action, in order, the digest for one of
+/// `positions`.
+fn digests_for(positions: impl IntoIterator<Item = usize>) -> SignatureDigests {
+    SignatureDigests::per_signature(
+        positions.into_iter().map(position_digest).collect(),
+        BINDING_DIGEST,
+    )
 }
 
 fn validates(
     bundle: &Bundle<Authorized, i64>,
     vk: &VerifyingKey,
-    digests: impl SignatureDigests,
+    digests: impl Into<SignatureDigests>,
 ) -> bool {
     let mut validator = BatchValidator::new(vk);
     validator.add_bundle(bundle, digests).unwrap();
@@ -665,7 +641,7 @@ fn validates(
 fn signed_at_own_position(bundle: &Bundle<Authorized, i64>, index: usize) {
     let action = &bundle.actions()[index];
     for position in 0..bundle.actions().len() {
-        let digest = PerSignatureDigests.spend_auth(position).unwrap();
+        let digest = position_digest(position);
         assert_eq!(
             action.rk().verify(&digest, action.authorization()).is_ok(),
             position == index,
@@ -692,38 +668,52 @@ fn per_signature_digests_sign_and_verify() {
         Scope::External,
     );
 
+    // Both bundles below are padded to two actions.
+    let actions = 2;
+    let swapped = || digests_for([1, 0]);
+
     // Every action of a shielding bundle spends a dummy note, which `prepare` signs.
     let shielding_bundle: Bundle<_, i64> = {
         let builder =
             output_only_builder(BundleVersion::ironwood_v3(), BundleType::DEFAULT, recipient);
         let (unauthorized, _) = builder.build(&mut rng).unwrap().unwrap();
         let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
-        assert_eq!(proven.actions().len(), 2);
-        assert!(matches!(
-            proven.clone().prepare(&mut rng, OneActionDigests),
-            Err(orchard::builder::BuildError::MissingSignatureDigest { index: 1 })
-        ));
-        assert!(matches!(
-            proven
-                .clone()
-                .apply_signatures(&mut rng, OneActionDigests, &[]),
-            Err(orchard::builder::BuildError::MissingSignatureDigest { index: 1 })
-        ));
+        assert_eq!(proven.actions().len(), actions);
+        // Digests for a smaller or a larger bundle are rejected before anything is signed.
+        for supplied in [actions - 1, actions + 1] {
+            assert!(matches!(
+                proven.clone().prepare(&mut rng, digests_for(0..supplied)),
+                Err(orchard::builder::BuildError::SignatureDigestCount { expected, actual })
+                    if expected == actions && actual == supplied
+            ));
+            assert!(matches!(
+                proven
+                    .clone()
+                    .apply_signatures(&mut rng, digests_for(0..supplied), &[]),
+                Err(orchard::builder::BuildError::SignatureDigestCount { expected, actual })
+                    if expected == actions && actual == supplied
+            ));
+        }
         proven
-            .apply_signatures(&mut rng, PerSignatureDigests, &[])
+            .apply_signatures(&mut rng, digests_for(0..actions), &[])
             .unwrap()
     };
     for index in 0..shielding_bundle.actions().len() {
         signed_at_own_position(&shielding_bundle, index);
     }
-    assert!(validates(&shielding_bundle, vk, PerSignatureDigests));
-    assert!(!validates(&shielding_bundle, vk, [0xbb; 32]));
-    assert!(!validates(&shielding_bundle, vk, SwappedDigests));
-    let mut validator = BatchValidator::new(vk);
-    assert_eq!(
-        validator.add_bundle(&shielding_bundle, OneActionDigests),
-        Err(orchard::bundle::BatchError::MissingSignatureDigest)
-    );
+    assert!(validates(&shielding_bundle, vk, digests_for(0..actions)));
+    assert!(!validates(&shielding_bundle, vk, BINDING_DIGEST));
+    assert!(!validates(&shielding_bundle, vk, swapped()));
+    for supplied in [actions - 1, actions + 1] {
+        let mut validator = BatchValidator::new(vk);
+        assert_eq!(
+            validator.add_bundle(&shielding_bundle, digests_for(0..supplied)),
+            Err(orchard::bundle::BatchError::SignatureDigestCount {
+                expected: actions,
+                actual: supplied,
+            })
+        );
+    }
 
     // A bundle spending a real note, which `sign` or `append_signatures` signs.
     let ivk = PreparedIncomingViewingKey::new(&fvk.to_ivk(Scope::External));
@@ -747,32 +737,33 @@ fn per_signature_digests_sign_and_verify() {
     let (unauthorized, meta) = builder.build(&mut rng).unwrap().unwrap();
     let real_spend = meta.spend_action_index(0).unwrap();
     let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+    assert_eq!(proven.actions().len(), actions);
 
     let signed: Bundle<_, i64> = proven
         .clone()
-        .apply_signatures(&mut rng, PerSignatureDigests, &[ask])
+        .apply_signatures(&mut rng, digests_for(0..actions), &[ask])
         .unwrap();
     for index in 0..signed.actions().len() {
         signed_at_own_position(&signed, index);
     }
-    assert!(validates(&signed, vk, PerSignatureDigests));
-    assert!(!validates(&signed, vk, SwappedDigests));
+    assert!(validates(&signed, vk, digests_for(0..actions)));
+    assert!(!validates(&signed, vk, swapped()));
 
     // An external signature is accepted at the position whose digest it signs.
     let external = signed.actions()[real_spend].authorization().clone();
     let appended: Bundle<_, i64> = proven
         .clone()
-        .prepare(&mut rng, PerSignatureDigests)
+        .prepare(&mut rng, digests_for(0..actions))
         .unwrap()
         .append_signatures(core::slice::from_ref(&external))
         .unwrap()
         .finalize()
         .unwrap();
     signed_at_own_position(&appended, real_spend);
-    assert!(validates(&appended, vk, PerSignatureDigests));
+    assert!(validates(&appended, vk, digests_for(0..actions)));
     assert!(matches!(
         proven
-            .prepare(&mut rng, SwappedDigests)
+            .prepare(&mut rng, swapped())
             .unwrap()
             .append_signatures(&[external]),
         Err(orchard::builder::BuildError::InvalidExternalSignature)

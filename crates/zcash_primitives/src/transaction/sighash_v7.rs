@@ -300,7 +300,8 @@ fn index_bytes(index: usize) -> Result<[u8; 2], SighashError> {
 /// signature.
 ///
 /// Obtain these digests from [`V7SignatureHashes::shielded_sighashes`] and pass them
-/// to the corresponding bundle's builder or batch validator.
+/// to the corresponding bundle's builder or batch validator, which accept them only for
+/// a bundle with as many spends or actions as these digests describe.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct V7ShieldedSighashes {
     spend_auth: Vec<[u8; 32]>,
@@ -308,27 +309,38 @@ pub struct V7ShieldedSighashes {
 }
 
 impl V7ShieldedSighashes {
-    fn spend_auth_digest(&self, index: usize) -> Option<[u8; 32]> {
-        self.spend_auth.get(index).copied()
-    }
-}
-
-impl sapling::bundle::SignatureDigests for V7ShieldedSighashes {
-    fn spend_auth(&self, index: usize) -> Option<[u8; 32]> {
-        self.spend_auth_digest(index)
+    /// Returns the digest that each spend authorization signature signs, in the order of
+    /// the bundle's spends (Sapling) or actions (Orchard and Ironwood).
+    pub fn spend_auth(&self) -> &[[u8; 32]] {
+        &self.spend_auth
     }
 
-    fn binding(&self) -> [u8; 32] {
+    /// Returns the digest that the binding signature signs.
+    pub fn binding(&self) -> [u8; 32] {
         self.binding
     }
 }
 
-impl orchard::bundle::SignatureDigests for V7ShieldedSighashes {
-    fn spend_auth(&self, index: usize) -> Option<[u8; 32]> {
-        self.spend_auth_digest(index)
+impl From<V7ShieldedSighashes> for sapling::bundle::SignatureDigests {
+    fn from(sighashes: V7ShieldedSighashes) -> Self {
+        Self::per_signature(sighashes.spend_auth, sighashes.binding)
     }
+}
 
-    fn binding(&self) -> [u8; 32] {
-        self.binding
+impl From<&V7ShieldedSighashes> for sapling::bundle::SignatureDigests {
+    fn from(sighashes: &V7ShieldedSighashes) -> Self {
+        sighashes.clone().into()
+    }
+}
+
+impl From<V7ShieldedSighashes> for orchard::bundle::SignatureDigests {
+    fn from(sighashes: V7ShieldedSighashes) -> Self {
+        Self::per_signature(sighashes.spend_auth, sighashes.binding)
+    }
+}
+
+impl From<&V7ShieldedSighashes> for orchard::bundle::SignatureDigests {
+    fn from(sighashes: &V7ShieldedSighashes) -> Self {
+        sighashes.clone().into()
     }
 }

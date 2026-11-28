@@ -1874,7 +1874,6 @@ fn typed_decoding_rejects_a_zip_233_delta() {
 #[test]
 fn shielded_sighashes_match_each_signature_digest() {
     use crate::transaction::sighash::V7SignatureHashes;
-    use orchard::bundle::SignatureDigests as _;
 
     for tv in super::vectors::TEST_VECTORS {
         let (_, verifying) = verifying_vector(tv);
@@ -1906,15 +1905,26 @@ fn shielded_sighashes_match_each_signature_digest() {
             };
             let sighashes = sighashes.unwrap();
             let pool = BundleType::from(bundle_type).id();
-            for index in 0..count {
+            assert_eq!(sighashes.spend_auth().len(), count);
+            for (index, spend_auth) in sighashes.spend_auth().iter().enumerate() {
                 let (label, digest) = expected.next().unwrap();
                 assert_eq!(*label, alloc::format!("s {pool} {index}"));
-                assert_eq!(hex::encode(sighashes.spend_auth(index).unwrap()), *digest);
+                assert_eq!(hex::encode(spend_auth), *digest);
             }
             let (label, digest) = expected.next().unwrap();
             assert_eq!(*label, alloc::format!("s {pool} b"));
             assert_eq!(hex::encode(sighashes.binding()), *digest);
-            assert_eq!(sighashes.spend_auth(count), None);
+
+            // The builders and batch validators receive exactly these digests, in order.
+            let (spend_auth, binding) = (sighashes.spend_auth().to_vec(), sighashes.binding());
+            assert_eq!(
+                sapling::bundle::SignatureDigests::from(&sighashes),
+                sapling::bundle::SignatureDigests::per_signature(spend_auth.clone(), binding)
+            );
+            assert_eq!(
+                orchard::bundle::SignatureDigests::from(sighashes),
+                orchard::bundle::SignatureDigests::per_signature(spend_auth, binding)
+            );
         }
         assert!(expected.next().is_none());
     }
