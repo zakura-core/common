@@ -247,13 +247,16 @@ bitflags::bitflags! {
         /// flag also only covers the two-component entry points; code that evaluates a
         /// script component directly is not protected by it.
         ///
-        /// Note: this bit is `SCRIPT_VERIFY_CHECKSEQUENCEVERIFY` in Bitcoin Core, which
-        /// Zcash does not implement. Where it was previously unknown and rejected by
+        /// Note: this bit is `SCRIPT_VERIFY_WITNESS` in Bitcoin Core, which Zcash does not
+        /// implement. Where it was previously unknown and rejected by
         /// [`Flags::from_bits`], a caller forwarding a Bitcoin-derived flag integer will now
-        /// set this rule instead of erroring. The direction is safe — it refuses to
-        /// evaluate rather than accepting — but a boundary that forwards raw script flags
-        /// should mask the bits it does not mean.
-        const PqOutputs = 1 << 10;
+        /// set this rule instead of erroring. The direction is safe (it refuses to evaluate
+        /// rather than accepting), but a boundary that forwards raw script flags should
+        /// mask the bits it does not mean.
+        ///
+        /// This rule is independent of [`Flags::SigHashAllOnly`]: neither flag implies the
+        /// other.
+        const PqOutputs = 1 << 11;
     }
 }
 
@@ -796,6 +799,47 @@ mod sighash_all_only_tests {
             branch(OP_1),
             Flags::SigHashAllOnly
         )));
+    }
+
+    /// The post-quantum namespace rule and the `SIGHASH_ALL` rule are separate flags, and
+    /// each applies only when its own flag is set.
+    #[test]
+    fn the_pq_namespace_flag_and_the_sighash_all_flag_are_independent() {
+        assert!(!Flags::PqOutputs.intersects(Flags::SigHashAllOnly));
+
+        // A legacy script given a signature with another hash type.
+        let legacy = alloc::vec![1, 0x00, OP_CHECKSIG, OP_NOT];
+        // A post-quantum namespace output: a format opcode, a scheme opcode, and one
+        // 32-byte push.
+        let mut namespace = alloc::vec![OP_0, OP_1, 32];
+        namespace.extend_from_slice(&[7; 32]);
+        assert!(script::is_pq_namespace(&namespace));
+        let is_namespace_refusal = |result| result == Err(script::Error::PqNamespace);
+
+        // The namespace flag alone does not require SIGHASH_ALL of a legacy script.
+        assert_eq!(eval(sig(0x81), legacy.clone(), Flags::PqOutputs), Ok(true));
+        assert!(is_namespace_refusal(eval(
+            Vec::new(),
+            namespace.clone(),
+            Flags::PqOutputs
+        )));
+
+        // The SIGHASH_ALL flag alone does not refuse a namespace output script, which
+        // legacy evaluation accepts with an empty scriptSig.
+        assert!(is_not_all(eval(
+            sig(0x81),
+            legacy.clone(),
+            Flags::SigHashAllOnly
+        )));
+        assert_eq!(
+            eval(Vec::new(), namespace.clone(), Flags::SigHashAllOnly),
+            Ok(true)
+        );
+
+        // Together, each rule still applies to its own kind of script.
+        let both = Flags::PqOutputs | Flags::SigHashAllOnly;
+        assert!(is_not_all(eval(sig(0x81), legacy, both)));
+        assert!(is_namespace_refusal(eval(Vec::new(), namespace, both)));
     }
 
     #[test]
