@@ -178,6 +178,13 @@ output and therefore directly to both header bytes and the commitment. A v4 dige
 only
 to the script code it is handed, and not to the other inputs' outputs and amounts.
 
+In a v5 or v6 transaction a signature signs the ZIP 244 digest for its hash type. In a v7
+transaction (ZIP 248) it signs the sighash variant 0 digest for its input, which commits to
+the whole transaction, to every spent output and to the input's position. That digest is
+defined for `SIGHASH_ALL` only: for any other hash type the caller's digest callback
+returns nothing, and a non-empty signature stating one fails the spend. Whole-transaction
+signing is therefore the only mode a PQ spend has in v7.
+
 ## Signature checks and their budget
 
 The size of a signature limits how many fit in a block, about 117 for 128f in 2 MB. That

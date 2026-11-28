@@ -79,6 +79,15 @@
 //! binds only the script code it is handed. This is a proposed library integration, not
 //! node activation or relay policy.
 //!
+//! Which message a signature signs is the transaction version's to define, and these rules
+//! take it from the caller's digest callback. In a v5 or v6 transaction it is the ZIP 244
+//! digest for the signature's hash type. In a v7 transaction it is the ZIP 248 sighash
+//! variant 0 digest for the input, which commits to the whole transaction, to every spent
+//! output, and to the input's own position. That digest is defined for `SIGHASH_ALL`
+//! only, so a v7 caller's callback returns no digest for any other hash type and a
+//! non-empty signature stating one fails the spend like any other failed signature. The
+//! legacy evaluator's `SigHashAllOnly` flag plays no part here: these rules take no flags.
+//!
 //! No output rule can check the committed body, which is hidden until the spend:
 //! committing to an unsatisfiable or anyone-can-spend body remains possible, and remains
 //! the receiver's responsibility.
@@ -274,9 +283,12 @@ impl PqOutput {
     /// the shared operation-count limit, so it takes no legacy interpreter flags.
     ///
     /// The digest callback receives the executed script, which is exactly the script this
-    /// output commits to. For v5 the retained digest also commits to the previous output,
-    /// hence directly to the header bytes and commitment, and through the commitment to the
-    /// body.
+    /// output commits to. From v5 on the digest also commits to the previous output, hence
+    /// directly to the header bytes and commitment, and through the commitment to the body.
+    ///
+    /// The callback must return `None` for a hash type the transaction's version defines
+    /// no digest for, which in a v7 transaction is every hash type but `SIGHASH_ALL`. A
+    /// non-empty signature with no digest fails the spend.
     pub fn verify_spend(
         &self,
         network: NetworkType,

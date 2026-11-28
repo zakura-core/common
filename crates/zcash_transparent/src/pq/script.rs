@@ -88,7 +88,8 @@ impl SignatureChecker for Checker<'_, '_> {
 ///
 /// Malformed signatures, keys, and selectors abort, and so does a non-empty signature
 /// that is cryptographically incorrect or has no digest (such as `SIGHASH_SINGLE` without
-/// a corresponding output). Only an empty signature with a valid-length key is false.
+/// a corresponding output, or any hash type but `SIGHASH_ALL` in a v7 transaction). Only an
+/// empty signature with a valid-length key is false.
 pub fn verify_script(
     parameters: ParameterSet,
     arguments: &[u8],
