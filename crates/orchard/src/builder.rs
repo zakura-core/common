@@ -3467,8 +3467,10 @@ mod tests {
     }
 
     /// A real spend signs the digest for its own position, whether its key signs in `sign`
-    /// or its signature arrives through `append_signatures`. Each key takes each role, so
-    /// both paths sign at both positions wherever the builder's shuffle puts the spends.
+    /// or its signature arrives through `append_signatures`, and the binding signature
+    /// signs the binding digest. One bundle is signed twice with the two keys trading
+    /// roles, so both paths sign at both positions wherever the builder's shuffle put the
+    /// spends.
     #[test]
     fn real_spends_sign_the_digest_for_their_own_position() {
         let mut rng = OsRng;
@@ -3476,10 +3478,15 @@ mod tests {
         let asks = sks.each_ref().map(SpendAuthorizingKey::from);
 
         type Prepared = Bundle<super::InProgress<super::Unproven, super::PartiallyAuthorized>, i64>;
+        // Built once: the builder shuffles the actions, and both role orders below must
+        // sign the same arrangement.
+        let unauthorized = spend_and_change_bundle(rng, &sks[0], &sks[1]);
+        assert_eq!(unauthorized.actions().len(), asks.len());
         let prepared = || -> Prepared {
-            let bundle = spend_and_change_bundle(rng, &sks[0], &sks[1]);
-            assert_eq!(bundle.actions().len(), asks.len());
-            bundle.prepare(rng, position_digests(asks.len())).unwrap()
+            unauthorized
+                .clone()
+                .prepare(rng, position_digests(asks.len()))
+                .unwrap()
         };
         // The position of the action that `ask` signs, with the parts to sign it.
         let unsigned = |bundle: &Prepared, ask: &SpendAuthorizingKey| {
@@ -3503,10 +3510,12 @@ mod tests {
                 .sign(rng, &position_digest(position))
         };
 
+        let mut signed_locally_at = alloc::vec::Vec::new();
         for (local, external) in [(0, 1), (1, 0)] {
             // A signature over another position's digest is not accepted.
             let bundle = prepared();
             let (local_position, _) = unsigned(&bundle, &asks[local]);
+            signed_locally_at.push(local_position);
             let misplaced = external_signature(&bundle, &asks[external], local_position);
             assert!(matches!(
                 bundle
@@ -3537,7 +3546,20 @@ mod tests {
                     );
                 }
             }
+
+            // The binding signature signs the binding digest, not a spend's digest.
+            let bvk = bundle.binding_validating_key();
+            let binding_signature = &bundle.authorization().sigs.binding_signature;
+            assert!(bvk.verify(&BINDING_DIGEST, binding_signature).is_ok());
+            for position in 0..asks.len() {
+                assert!(
+                    bvk.verify(&position_digest(position), binding_signature)
+                        .is_err()
+                );
+            }
         }
+        signed_locally_at.sort_unstable();
+        assert_eq!(signed_locally_at, [0, 1]);
     }
 
     /// Per-signature digests for a smaller or a larger bundle are rejected before anything

@@ -650,9 +650,21 @@ fn signed_at_own_position(bundle: &Bundle<Authorized, i64>, index: usize) {
     }
 }
 
+/// Asserts that the binding signature is signed over the binding digest, and not over the
+/// digest for any action's position.
+fn binding_signed_over_binding_digest(bundle: &Bundle<Authorized, i64>) {
+    let bvk = bundle.binding_validating_key();
+    let signature = bundle.authorization().binding_signature();
+    assert!(bvk.verify(&BINDING_DIGEST, signature).is_ok());
+    for position in 0..bundle.actions().len() {
+        assert!(bvk.verify(&position_digest(position), signature).is_err());
+    }
+}
+
 /// Each signature signs the digest for its own position, both for the dummy spends that
-/// `prepare` signs and for the real spend that `sign` or `append_signatures` adds, and
-/// the batch validator checks each signature against the digest for its position.
+/// `prepare` signs and for the real spend that `sign` or `append_signatures` adds, the
+/// binding signature signs the binding digest, and the batch validator checks each
+/// signature against its own digest.
 #[test]
 fn per_signature_digests_sign_and_verify() {
     let mut rng = rng();
@@ -671,6 +683,14 @@ fn per_signature_digests_sign_and_verify() {
     // Both bundles below are padded to two actions.
     let actions = 2;
     let swapped = || digests_for([1, 0]);
+    // The right digest for every action, with another position's digest for the binding
+    // signature.
+    let wrong_binding = || {
+        SignatureDigests::per_signature(
+            (0..actions).map(position_digest).collect(),
+            position_digest(0),
+        )
+    };
 
     // Every action of a shielding bundle spends a dummy note, which `prepare` signs.
     let shielding_bundle: Bundle<_, i64> = {
@@ -701,9 +721,11 @@ fn per_signature_digests_sign_and_verify() {
     for index in 0..shielding_bundle.actions().len() {
         signed_at_own_position(&shielding_bundle, index);
     }
+    binding_signed_over_binding_digest(&shielding_bundle);
     assert!(validates(&shielding_bundle, vk, digests_for(0..actions)));
     assert!(!validates(&shielding_bundle, vk, BINDING_DIGEST));
     assert!(!validates(&shielding_bundle, vk, swapped()));
+    assert!(!validates(&shielding_bundle, vk, wrong_binding()));
     for supplied in [actions - 1, actions + 1] {
         let mut validator = BatchValidator::new(vk);
         assert_eq!(
@@ -746,8 +768,10 @@ fn per_signature_digests_sign_and_verify() {
     for index in 0..signed.actions().len() {
         signed_at_own_position(&signed, index);
     }
+    binding_signed_over_binding_digest(&signed);
     assert!(validates(&signed, vk, digests_for(0..actions)));
     assert!(!validates(&signed, vk, swapped()));
+    assert!(!validates(&signed, vk, wrong_binding()));
 
     // An external signature is accepted at the position whose digest it signs.
     let external = signed.actions()[real_spend].authorization().clone();
