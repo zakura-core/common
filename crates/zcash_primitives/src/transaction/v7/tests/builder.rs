@@ -842,7 +842,6 @@ fn sapling_spends_sign_their_own_digests() {
     use ::sapling::{Node, Rseed, zip32::ExtendedSpendingKey};
     use incrementalmerkletree::{frontier::CommitmentTree, witness::IncrementalWitness};
     use rand::RngExt;
-    use sapling::bundle::SignatureDigests;
 
     use super::transaction::{SpentOutputs, with_spent_outputs};
     use crate::transaction::{sighash::V7SignatureHashes, v7::ShieldedBundleType};
@@ -923,10 +922,7 @@ fn sapling_spends_sign_their_own_digests() {
             assert_eq!(
                 spend
                     .rk()
-                    .verify(
-                        &sighashes.spend_auth(position).unwrap(),
-                        spend.spend_auth_sig()
-                    )
+                    .verify(&sighashes.spend_auth()[position], spend.spend_auth_sig())
                     .is_ok(),
                 position == index,
                 "spend {index} checked against the digest for position {position}"
