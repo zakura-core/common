@@ -248,12 +248,16 @@ where
     ///   inputs that sign individually, have no digest.
     ///
     /// This checks the request against the declared signing modes only, not the other
-    /// rules on groups: that the first input has a `scriptSig` and the others none, and
-    /// that their sequence numbers are equal. A decoded or frozen transaction satisfies
-    /// them. For data that was constructed and not frozen, such as a transaction being
-    /// signed, check them first with [`TransactionData::transparent_input_groups`] or
-    /// [`transparent_input_groups`](crate::transaction::v7::transparent_input_groups).
-    /// A verifier obtains the groups from the former, and passes each group's
+    /// rules on groups. It does not check that the first input has a `scriptSig` and
+    /// the others none, or that their sequence numbers are equal. A decoded or frozen
+    /// transaction satisfies those, and
+    /// [`TransactionData::transparent_input_groups`] checks them for data that was
+    /// constructed and not frozen, such as a transaction being signed. It does not
+    /// check the rules on the spent outputs either: that the inputs of a group spend
+    /// outputs with one script, and that the script is a PQ output. So a digest from
+    /// here is not enough to verify a group. A verifier calls
+    /// `pq_authorization::verify_pq_authorization`, which applies every rule and
+    /// passes each group's
     /// [`positions`](crate::transaction::v7::TransparentInputGroup::positions) here.
     ///
     /// The work is proportional to the number of positions, up to a logarithmic factor

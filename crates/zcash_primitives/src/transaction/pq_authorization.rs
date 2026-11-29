@@ -33,7 +33,10 @@
 //! `scriptSig`s and not the spent outputs, and the types that know the spent outputs,
 //! which are used while a transaction is built, do not keep each `scriptSig` as a
 //! script. A node supplies its own type, which pairs a decoded transaction's inputs
-//! with the outputs it looked up for them.
+//! with the outputs it looked up for them. It puts the data of a decoded transaction in
+//! that form with [`TransactionData::map_authorization`], which replaces the
+//! authorization types and keeps everything else: each `scriptSig`, and the v7 fields,
+//! so the signing modes of the inputs.
 //!
 //! # Security argument
 //!
@@ -42,33 +45,39 @@
 //! The adversary chooses every byte of the transaction that is verified: its inputs,
 //! outputs and other effects, the signing mode of each input, and each `scriptSig`.
 //! They have seen every signature that the holders of the keys ever made, for any
-//! transaction on any network. They do not hold the secret keys, cannot forge an
-//! SLH-DSA signature (make one that verifies for a message its key holder did not
-//! sign), and cannot find collisions or second preimages for SHA-256 or collisions for
-//! BLAKE2b-256. They do not choose what the verifier supplies: the network, and the
-//! authorizing context, which describes the outputs that the inputs really spend.
+//! transaction on any network. They do not hold the secret keys. SLH-DSA is assumed to
+//! be existentially unforgeable under chosen-message attack: having seen signatures on
+//! any messages they chose, they cannot make a signature that verifies for a message
+//! its key holder did not sign. They cannot find collisions or second preimages for
+//! SHA-256 or collisions for BLAKE2b-256. They do not choose what the verifier
+//! supplies: the network, and the authorizing context, which describes the outputs
+//! that the inputs really spend.
 //!
 //! The claim: if [`verify_pq_authorization`] returns a report for a v7 transaction,
 //! then for every input that the report gives as
 //! [`Individual`](PqInputAuthorization::Individual) or
 //! [`Group`](PqInputAuthorization::Group), the script that the input's spent output
 //! commits to ran to true once in that call, and every signature that the run accepted
-//! was made by the holder of a key in that script, over a message that names this
+//! was made by the holder of a key the script accepts, over a message that names this
 //! transaction, the values and scripts of all the outputs it spends, and exactly the
 //! inputs that the run authorizes: the one input, or every position of its group. The
 //! signature was also made for this network and for the output's format and scheme.
+//! Which keys the script accepts is the rule of its body, and
+//! [no claim is made about it](#what-is-not-claimed).
 //!
 //! In a v5 or v6 transaction the same holds with the ZIP 244 digest as the message,
 //! which names as much of the transaction as the hash type that the signer chose says.
 //!
 //! The claim rests on these:
 //!
-//! - **The key is one the output commits to.** The output holds the SHA-256 hash of the
-//!   script, and the keys are bytes of that script. The script that runs is the one
-//!   revealed in the `scriptSig`, accepted only if it has that hash. So this rests on
-//!   the second-preimage resistance of SHA-256 against a spender, and on its collision
-//!   resistance against whoever chose the script.
-//! - **The signature is for the message.** This is the unforgeability of SLH-DSA.
+//! - **The script that accepts the key is the one the output commits to.** The output
+//!   holds the SHA-256 hash of the script. The script that runs is the one revealed in
+//!   the `scriptSig`, accepted only if it has that hash. So this rests on the
+//!   second-preimage resistance of SHA-256 against a spender, and on its collision
+//!   resistance against whoever chose the script. A body that embeds its keys accepts
+//!   those keys only, since they are bytes of the committed script.
+//! - **The signature is for the message.** This is the unforgeability of SLH-DSA
+//!   assumed above.
 //! - **Different authorizations have different messages.** This is the collision
 //!   resistance of BLAKE2b-256, with the cases in
 //!   [A signature cannot move](#a-signature-cannot-move).
@@ -140,8 +149,8 @@
 //!
 //! ## A signature cannot move
 //!
-//! A signature verifies only for the message it was made for, under a key the output
-//! commits to, in a context that names the network, format and scheme. So it is enough
+//! A signature verifies only for the message it was made for, under a key the committed
+//! script accepts, in a context that names the network, format and scheme. So it is enough
 //! that the messages differ, which holds unless BLAKE2b-256 collides:
 //!
 //! - **Between an individual spend and a group**, in either direction: `m(i)` begins
@@ -191,10 +200,10 @@
 //! A verifier that accepts groups at decoding must therefore call
 //! [`verify_pq_authorization`] on every transaction that it validates with the PQ rules
 //! in force, accept such a transaction only if it returns `Ok`, and run its own script
-//! verification on exactly the inputs reported as `NotPq`. Among those transactions the
-//! call is safe for every one: one with no transparent input has an empty report, and
-//! the input of a coinbase transaction before v7, which spends no output, is reported
-//! as `NotPq`.
+//! verification on exactly the inputs reported as `NotPq`, other than a coinbase input.
+//! Among those transactions the call is safe for every one: one with no transparent
+//! input has an empty report, and the input of a coinbase transaction before v7 is
+//! reported as `NotPq` although it spends no output and has no script to verify.
 //!
 //! The entry point does not know the height. It treats every output in the PQ script
 //! namespace as a PQ output, whatever rules were in force when the transaction is
@@ -221,6 +230,10 @@
 //!   scope: nothing is shared between scripts, and each needs its own authorization.
 //! - The committed script is the receiver's choice. A script that checks no signature
 //!   authorizes its group as easily as it authorizes a single input.
+//! - Which keys a script accepts is its body's own rule. A body need not embed its
+//!   keys: it may take a key from the arguments of the `scriptSig`, which the spender
+//!   chooses and the output does not commit to. Nothing here says that such a key
+//!   belongs to anyone in particular, only that the committed script accepted it.
 //! - Fees and block limits are not defined here. [`pq_sig_op_counts`] only reports
 //!   counts.
 //! - This is a prototype of a proposed extension to ZIP 248, not an accepted rule.
@@ -824,7 +837,8 @@ where
 ///   the group have, and the budget of signature checks came from the size of the first
 ///   input's `scriptSig` alone.
 /// - [`PqInputAuthorization::NotPq`]: the input does not spend a PQ output. Nothing was
-///   verified for it. The caller must verify it under its own script rules, with
+///   verified for it. Unless it is the input of a coinbase transaction, which spends
+///   no output, the caller must verify it under its own script rules, with
 ///   `zcash_script`'s `Flags::PqOutputs` set, so that no script in the PQ namespace is
 ///   run as a legacy script. In a v7 transaction the caller must also set
 ///   `Flags::SigHashAllOnly`, since ZIP 248 lets a v7 signature name `SIGHASH_ALL`
@@ -841,7 +855,13 @@ where
 /// - a group whose inputs do not all spend outputs with one script, or whose script is
 ///   not a PQ output. So an input that does not spend a PQ output is never in a group;
 /// - an input that spends an output in the PQ namespace that is not defined;
-/// - an input that spends a PQ output in a transaction before v5.
+/// - an input that spends a PQ output in a transaction before v5;
+/// - a v7 input or group whose message cannot be computed
+///   ([`PqAuthorizationError::Digest`]). The message is computed before the run,
+///   whether or not the script goes on to check a signature. So an input that signs
+///   individually at position 65,536 or higher is an error even if its script checks no
+///   signature: the position does not fit the two bytes that the message has for it.
+///   No transaction within the block size limit has that many inputs.
 ///
 /// An input is reported as [`PqInputAuthorization::Group`] only if the single run of
 /// its group returned true in this call: the report is built after every run has
@@ -887,8 +907,9 @@ where
 /// [`transparent_input_groups`](super::v7::transparent_input_groups): the
 /// transaction-wide digests are computed once, and each group's message once. No
 /// digest is computed for a transaction in which no input spends a PQ output. For a v5
-/// or v6 transaction each signature check computes the ZIP 244 digest, which is linear
-/// in the number of inputs, as it is for any transparent input of those versions.
+/// or v6 transaction each signature check computes the ZIP 244 digest. That reads the
+/// authorizing context again and is linear in the number of inputs, as it is for any
+/// transparent input of those versions.
 ///
 /// See the [module documentation](self) for why this is sound.
 pub fn verify_pq_authorization<TA, SA, A>(
@@ -1095,10 +1116,18 @@ where
 /// however many inputs it covers. No fee or limit is defined here: the counts are for
 /// the caller's accounting.
 ///
-/// No script runs. This applies the rules that need none, exactly as
-/// [`verify_pq_authorization`] does and with the same errors, and checks that each
-/// revealed script is the one its output commits to. An input whose `scriptSig` does not
-/// reveal the committed script is an error, since it has no count.
+/// No script runs and no message is computed. This shares two things with
+/// [`verify_pq_authorization`], and returns the same error for each: the rules that
+/// need no script run (on the groups, on the description of the spent outputs, and on
+/// the outputs that the inputs and groups spend), and the check that each revealed
+/// script is the one its output commits to. An input whose `scriptSig` does not reveal
+/// the committed script is an error, since it has no count.
+///
+/// The counts are not a verdict. This can return counts for a transaction that
+/// verification rejects: one in which a script fails, or one with a message that
+/// cannot be computed. When a transaction breaks more than one rule the two functions
+/// may name different ones, because verification runs each script in input order, and
+/// stops at the first that fails, where this only reads what each `scriptSig` reveals.
 ///
 /// The work is linear in the size of the transaction.
 pub fn pq_sig_op_counts<TA, A>(
