@@ -149,6 +149,7 @@ where
             .map(|digest| *digest.as_ref())
         };
         Ok(V7ShieldedSighashes {
+            bundle_type,
             spend_auth: (0..count)
                 .map(|index| digest(ShieldedSignature::SpendAuth { index }))
                 .collect::<Result<_, _>>()?,
@@ -318,9 +319,11 @@ fn index_bytes(index: usize) -> Result<[u8; 2], SighashError> {
 ///
 /// Obtain these digests from [`V7SignatureHashes::shielded_sighashes`] and pass them
 /// to the corresponding bundle's builder or batch validator, which accept them only for
-/// a bundle with as many spends or actions as these digests describe.
+/// a bundle with as many spends or actions as these digests describe. The Orchard
+/// conversion preserves the pool for Orchard and Ironwood digests.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct V7ShieldedSighashes {
+    bundle_type: ShieldedBundleType,
     spend_auth: Vec<[u8; 32]>,
     binding: [u8; 32],
 }
@@ -352,7 +355,14 @@ impl From<&V7ShieldedSighashes> for sapling::bundle::SignatureDigests {
 
 impl From<V7ShieldedSighashes> for orchard::bundle::SignatureDigests {
     fn from(sighashes: V7ShieldedSighashes) -> Self {
-        Self::per_signature(sighashes.spend_auth, sighashes.binding)
+        let pool = match sighashes.bundle_type {
+            ShieldedBundleType::Orchard => orchard::ValuePool::Orchard,
+            ShieldedBundleType::Ironwood => orchard::ValuePool::Ironwood,
+            ShieldedBundleType::Sapling => {
+                return Self::per_signature(sighashes.spend_auth, sighashes.binding);
+            }
+        };
+        Self::per_signature_for_pool(pool, sighashes.spend_auth, sighashes.binding)
     }
 }
 
