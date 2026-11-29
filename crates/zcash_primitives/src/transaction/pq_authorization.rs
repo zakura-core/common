@@ -675,28 +675,35 @@ impl<'a, TA: TransparentAuthorizingContext> ClassifiedInputs<'a, TA> {
     /// spends a PQ output and signs individually, and the first input of each group.
     /// These are the inputs that a script runs for, once each.
     fn revealing_inputs(&self) -> impl Iterator<Item = RevealingInput<'_, TA>> {
-        // The four lists have one entry for each input, which `Self::new` checked. The
-        // one exception is the input of a coinbase transaction before v7, which has no
-        // spent output and reveals nothing.
-        self.bundle
-            .vin
+        let inputs = &self.bundle.vin;
+        // A missing role would leave an input without a run, so the roles are counted
+        // and not zipped with the inputs.
+        assert_eq!(
+            self.roles.len(),
+            inputs.len(),
+            "`Self::new` gives each input one role"
+        );
+        let (amounts, script_pubkeys) = (self.spent.amounts(), self.spent.script_pubkeys());
+        self.roles
             .iter()
-            .zip(&self.roles)
-            .zip(self.spent.amounts().iter().zip(self.spent.script_pubkeys()))
             .enumerate()
-            .filter_map(|(position, ((txin, role), (amount, script_pubkey)))| {
+            .filter_map(move |(position, role)| {
                 let (output, group) = match *role {
                     InputRole::NotPq | InputRole::Covered { .. } => return None,
                     InputRole::Individual(output) => (output, None),
                     // `group` is the index that `input_roles` took from these groups.
                     InputRole::GroupFirst { output, group } => (output, Some(&self.groups[group])),
                 };
+                // `Self::new` gives an input one of these two roles only when it has
+                // read one spent output for each input. The lists are indexed, not
+                // zipped: if one were shorter, this would stop with a panic, and never
+                // pass over an input whose script must run.
                 Some(RevealingInput {
                     position,
-                    txin,
+                    txin: &inputs[position],
                     output,
-                    amount: *amount,
-                    script_pubkey,
+                    amount: amounts[position],
+                    script_pubkey: &script_pubkeys[position],
                     group,
                 })
             })
@@ -900,10 +907,11 @@ where
         return Ok(Vec::new());
     };
     match pq_signed_hash_types(tx.version()) {
-        // Classification returns an error for an input that spends a PQ output in a
-        // transaction of such a version, and for any group, so no input reveals a
-        // script and nothing runs.
-        None => {}
+        // Nothing runs for a version before v5. Classification returns an error for an
+        // input that spends a PQ output in a transaction of such a version, and for
+        // any group, so no input has a role that needs a run. That is checked here and
+        // not trusted: the report below is built from the roles alone.
+        None => roles_need_no_run(&classified.roles)?,
         Some(SignedHashTypes::AllOnly) => run_v7_scripts(tx, network, &classified)?,
         Some(SignedHashTypes::Zip244) => run_zip_244_scripts(tx, network, &classified)?,
     }
@@ -919,6 +927,28 @@ where
             InputRole::Covered { first } => PqInputAuthorization::Group { first },
         })
         .collect())
+}
+
+/// Returns an error unless every one of `roles`, the roles of the inputs of a
+/// transaction in input order, is [`InputRole::NotPq`]: the only role that an input is
+/// reported for without a script run.
+///
+/// The error is the one that classification returns for such an input: for an input
+/// that spends a PQ output and signs individually,
+/// [`PqAuthorizationError::PqSpendBeforeV5`], and for an input in a group,
+/// [`PqAuthorizationError::GroupOutsideV7`].
+fn roles_need_no_run(roles: &[InputRole]) -> Result<(), PqAuthorizationError> {
+    roles
+        .iter()
+        .enumerate()
+        .try_for_each(|(position, role)| match *role {
+            InputRole::NotPq => Ok(()),
+            InputRole::Individual(_) => Err(PqAuthorizationError::PqSpendBeforeV5 { position }),
+            InputRole::GroupFirst { .. } => {
+                Err(PqAuthorizationError::GroupOutsideV7 { first: position })
+            }
+            InputRole::Covered { first } => Err(PqAuthorizationError::GroupOutsideV7 { first }),
+        })
 }
 
 /// Runs the revealed script of every group and of every individually signing PQ input
@@ -1108,15 +1138,22 @@ mod tests {
     use ::transparent::{
         address::Script,
         bundle::{Authorization, Bundle, OutPoint, TxIn},
+        pq::{
+            ParameterSet,
+            output::{self, PqOutput},
+        },
         sighash::TransparentAuthorizingContext,
     };
     use zcash_protocol::value::Zatoshis;
 
-    use zcash_script::signature::HashType;
+    use zcash_script::{script::Code, signature::HashType};
 
-    use super::{ClassifiedInputs, PqAuthorizationError, v7_message_for};
+    use super::{
+        ClassifiedInputs, InputRole, PqAuthorizationError, roles_need_no_run, v7_message_for,
+    };
     use crate::transaction::{
         TxVersion,
+        sighash_v7::SpentOutputs,
         v7::{
             GroupingInput, TransparentInputGroup, TransparentSigningMode, transparent_input_groups,
         },
@@ -1163,13 +1200,7 @@ mod tests {
     /// derive no group for a transaction of another version.
     #[test]
     fn a_group_in_a_transaction_that_is_not_v7_is_an_error() {
-        let bundle = Bundle {
-            vin: (0..INPUTS)
-                .map(|index| TxIn::from_parts(OutPoint::new([7; 32], index), Script::default(), 0))
-                .collect(),
-            vout: Vec::new(),
-            authorization: EmptyScripts,
-        };
+        let bundle = bundle();
         let classify = |version, groups| ClassifiedInputs::new(version, &bundle, groups).map(drop);
         for version in [
             TxVersion::Sprout(1),
@@ -1193,6 +1224,80 @@ mod tests {
             classify(TxVersion::V7, one_group()),
             Err(PqAuthorizationError::GroupNotPqOutput { first: 0 })
         );
+    }
+
+    /// A bundle of [`INPUTS`] inputs with no `scriptSig`.
+    fn bundle() -> Bundle<EmptyScripts> {
+        Bundle {
+            vin: (0..INPUTS)
+                .map(|index| TxIn::from_parts(OutPoint::new([7; 32], index), Script::default(), 0))
+                .collect(),
+            vout: Vec::new(),
+            authorization: EmptyScripts,
+        }
+    }
+
+    /// A PQ output, which commits to the script `OP_1`.
+    fn pq_output() -> PqOutput {
+        let script = output::output_script(ParameterSet::Sha2_128f, &Code(alloc::vec![0x51]))
+            .expect("a body of one byte is within the size limit");
+        output::parse_output(&script)
+            .expect("the script was built as a defined PQ output")
+            .expect("the script is in the PQ namespace")
+    }
+
+    /// The public functions cannot reach this: classification gives no role that needs
+    /// a run to an input of a transaction before v5, so the check is called directly.
+    #[test]
+    fn a_role_that_needs_a_run_is_refused_where_no_script_runs() {
+        let output = pq_output();
+        assert_eq!(roles_need_no_run(&[InputRole::NotPq; 3]), Ok(()));
+        assert_eq!(roles_need_no_run(&[]), Ok(()));
+        assert_eq!(
+            roles_need_no_run(&[InputRole::NotPq, InputRole::Individual(output)]),
+            Err(PqAuthorizationError::PqSpendBeforeV5 { position: 1 })
+        );
+        assert_eq!(
+            roles_need_no_run(&[InputRole::NotPq, InputRole::GroupFirst { output, group: 0 }]),
+            Err(PqAuthorizationError::GroupOutsideV7 { first: 1 })
+        );
+        assert_eq!(
+            roles_need_no_run(&[InputRole::NotPq, InputRole::Covered { first: 0 }]),
+            Err(PqAuthorizationError::GroupOutsideV7 { first: 0 })
+        );
+    }
+
+    /// `ClassifiedInputs::new` never builds this, so it is built by hand: an input that
+    /// reveals a script, and no description of the output it spends.
+    #[test]
+    #[should_panic(expected = "index out of bounds")]
+    fn an_input_that_reveals_a_script_is_not_passed_over_for_lack_of_a_spent_output() {
+        let bundle = bundle();
+        let classified = ClassifiedInputs {
+            bundle: &bundle,
+            spent: SpentOutputs::default(),
+            groups: Vec::new(),
+            roles: alloc::vec![
+                InputRole::NotPq,
+                InputRole::NotPq,
+                InputRole::Individual(pq_output()),
+            ],
+        };
+        let _ = classified.revealing_inputs().count();
+    }
+
+    /// `ClassifiedInputs::new` never builds this either: fewer roles than inputs.
+    #[test]
+    #[should_panic(expected = "gives each input one role")]
+    fn an_input_without_a_role_is_not_passed_over() {
+        let bundle = bundle();
+        let classified = ClassifiedInputs {
+            bundle: &bundle,
+            spent: SpentOutputs::read(&bundle),
+            groups: Vec::new(),
+            roles: alloc::vec![InputRole::NotPq; 2],
+        };
+        let _ = classified.revealing_inputs().count();
     }
 
     /// No run reaches the refusal, since the evaluator refuses the hash type first, so
