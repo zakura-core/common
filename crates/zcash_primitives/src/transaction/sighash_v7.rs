@@ -554,3 +554,128 @@ impl From<&V7ShieldedSighashes> for orchard::bundle::SignatureDigests {
         sighashes.clone().into()
     }
 }
+
+#[cfg(all(test, feature = "pq"))]
+mod tests {
+    use alloc::vec::Vec;
+
+    use ::transparent::{
+        address::Script,
+        bundle::{Bundle, OutPoint, TxIn},
+        sighash::TransparentAuthorizingContext,
+    };
+    use zcash_protocol::{
+        consensus::BranchId,
+        value::{ZatBalance, Zatoshis},
+    };
+
+    use super::{SpentOutputs, V7SignatureHashes};
+    use crate::transaction::{
+        Authorization, TransactionData, TxVersion, sighash::SighashError, v7::V7Fields,
+    };
+
+    const INPUTS: u32 = 2;
+
+    /// A context that describes one 100-zatoshi output with an empty script for each
+    /// input.
+    #[derive(Debug)]
+    struct SpendsHundreds;
+
+    impl ::transparent::bundle::Authorization for SpendsHundreds {
+        type ScriptSig = Script;
+    }
+
+    impl TransparentAuthorizingContext for SpendsHundreds {
+        fn input_amounts(&self) -> Vec<Zatoshis> {
+            (0..INPUTS).map(|_| Zatoshis::const_from_u64(100)).collect()
+        }
+
+        fn input_scriptpubkeys(&self) -> Vec<Script> {
+            (0..INPUTS).map(|_| Script::default()).collect()
+        }
+    }
+
+    struct Unauthorized;
+
+    impl Authorization for Unauthorized {
+        type TransparentAuth = SpendsHundreds;
+        type SaplingAuth = ::sapling::bundle::Authorized;
+        type OrchardAuth = ::orchard::bundle::Authorized;
+    }
+
+    /// A bundle of [`INPUTS`] inputs and no output.
+    fn bundle() -> Bundle<SpendsHundreds> {
+        Bundle {
+            vin: (0..INPUTS)
+                .map(|index| TxIn::from_parts(OutPoint::new([7; 32], index), Script::default(), 0))
+                .collect(),
+            vout: Vec::new(),
+            authorization: SpendsHundreds,
+        }
+    }
+
+    /// A v7 transaction that spends the bundle and pays all of it as the fee.
+    fn v7() -> TransactionData<Unauthorized> {
+        let released = i64::from(INPUTS) * 100;
+        let mut fields = V7Fields::default();
+        fields.value_deltas.transparent = ZatBalance::const_from_i64(released);
+        fields.value_deltas.fee = ZatBalance::const_from_i64(-released);
+        TransactionData::from_parts_v7(
+            BranchId::Nu7_1,
+            0,
+            100u32.into(),
+            Some(bundle()),
+            None,
+            None,
+            None,
+            fields,
+        )
+        .expect("a transparent-only transaction with a matching delta meets the v7 rules")
+    }
+
+    /// Why hashes cannot be prepared for `tx` from `spent`, if they cannot.
+    fn refusal(tx: &TransactionData<Unauthorized>, spent: &SpentOutputs) -> Option<SighashError> {
+        V7SignatureHashes::with_spent_outputs(tx, spent).err()
+    }
+
+    #[test]
+    fn hashes_are_prepared_from_spent_outputs_for_a_v7_transaction_only() {
+        let spent = SpentOutputs::read(&bundle());
+        assert_eq!(refusal(&v7(), &spent), None);
+
+        let v5: TransactionData<Unauthorized> = TransactionData::from_parts(
+            TxVersion::V5,
+            BranchId::Nu5,
+            0,
+            100u32.into(),
+            Some(bundle()),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            refusal(&v5, &spent),
+            Some(SighashError::SignerVersionMismatch)
+        );
+    }
+
+    #[test]
+    fn hashes_are_not_prepared_from_spent_outputs_that_are_not_one_for_each_input() {
+        type Change = fn(&mut SpentOutputs);
+        let changes: [Change; 4] = [
+            |spent| spent.amounts.truncate(1),
+            |spent| spent.script_pubkeys.truncate(1),
+            |spent| spent.amounts.push(Zatoshis::const_from_u64(100)),
+            |spent| *spent = SpentOutputs::default(),
+        ];
+        for (case, change) in changes.into_iter().enumerate() {
+            let mut spent = SpentOutputs::read(&bundle());
+            change(&mut spent);
+            assert_eq!(
+                refusal(&v7(), &spent),
+                Some(SighashError::SpentOutputMismatch),
+                "change {case}"
+            );
+        }
+    }
+}

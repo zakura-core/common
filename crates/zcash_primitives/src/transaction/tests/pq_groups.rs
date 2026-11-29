@@ -294,14 +294,10 @@ mod grouped_authorization {
         );
     }
 
-    /// The same two outputs are spent as a group and input by input, with the same
-    /// arguments made from each message. The group is authorized exactly when the inputs
-    /// are, and a failure is the same failure, for a single-key script, a two-of-three
-    /// script and a script with a lock time.
+    /// Grouping is a choice: five inputs that could form one group are authorized as two
+    /// groups and one input that signs individually, each by its own `scriptSig`.
     #[test]
     fn one_script_may_be_spent_by_two_groups_and_an_individual_input() {
-        // Grouping is a choice: five inputs that could form one group are authorized as
-        // two groups and one input that signs individually, each by its own `scriptSig`.
         let body = open_body();
         let spent = pq_output(&body);
         let mut tx = v7_spending(&[&spent; 5]);
@@ -331,6 +327,10 @@ mod grouped_authorization {
         );
     }
 
+    /// The same two outputs are spent as a group and input by input, with the same
+    /// arguments made from each message. The group is authorized exactly when the inputs
+    /// are, and a failure is the same failure, for a single-key script, a two-of-three
+    /// script and a script with a lock time.
     #[test]
     fn a_group_is_authorized_exactly_when_its_inputs_signed_one_by_one_are() {
         use alloc::collections::BTreeMap;
@@ -1067,6 +1067,115 @@ mod grouped_authorization {
         assert_eq!(pq_signing_messages(&v5), Err(PqSigningError::NotV7));
     }
 
+    /// Signing modes can outlive the inputs they were chosen for: the data keeps its v7
+    /// fields when its transparent bundle is replaced. The verifier rejects modes that
+    /// put an input in a group at a position with no input, and the signer refuses them
+    /// with the same error, whether the bundle was cut short or removed.
+    #[test]
+    fn signing_modes_for_inputs_that_the_transaction_does_not_have_are_refused() {
+        let body = open_body();
+        let spent = pq_output(&body);
+        let no_such_input =
+            PqAuthorizationError::InputGroups(TransparentGroupError::NoSuchInput { position: 2 });
+        // Three inputs, the last two in a group, and then the bundle as `replace` leaves
+        // it.
+        let replaced = |replace: fn(Bundle<TestTransparentAuth>) -> Option<_>| -> Tx {
+            let mut tx = v7_spending(&[&spent; 3]);
+            set_groups(&mut tx, &[&[1, 2]]);
+            // The first input signs individually and is authorized, so nothing but the
+            // modes can fail the transaction.
+            set_script_sig(&mut tx, 0, revealing(&[], &body));
+            assert_eq!(
+                pq_signing_messages(&tx).map(|messages| messages.len()),
+                Ok(2)
+            );
+            tx.map_bundles(
+                |bundle| bundle.and_then(replace),
+                |sapling| sapling,
+                |orchard| orchard,
+            )
+        };
+        let cut_to_one_input = replaced(|mut bundle| {
+            bundle.vin.truncate(1);
+            bundle.authorization.input_amounts.truncate(1);
+            bundle.authorization.input_scriptpubkeys.truncate(1);
+            Some(bundle)
+        });
+        let removed = replaced(|_| None);
+        assert!(removed.transparent_bundle().is_none());
+
+        for (case, tx) in [
+            ("cut to one input", &cut_to_one_input),
+            ("removed", &removed),
+        ] {
+            assert_eq!(verify(tx), Err(no_such_input.clone()), "{case}");
+            assert_eq!(pq_sig_op_counts(tx), Err(no_such_input.clone()), "{case}");
+            assert_eq!(
+                pq_signing_messages(tx),
+                Err(PqSigningError::Rejected(no_such_input.clone())),
+                "{case}"
+            );
+        }
+
+        // With modes for the one input that is left, the same data is signed and
+        // authorized.
+        let mut one_input = cut_to_one_input;
+        set_groups(&mut one_input, &[]);
+        assert_eq!(
+            pq_signing_messages(&one_input).map(|messages| messages.len()),
+            Ok(1)
+        );
+        assert_eq!(verify(&one_input), Ok(vec![Individual]));
+    }
+
+    #[test]
+    fn an_input_that_spends_a_legacy_output_has_no_signing_message() {
+        let (spent, legacy) = (pq_output(&open_body()), legacy_output());
+        let tx = v7_spending(&[&legacy, &spent, &legacy]);
+        assert_eq!(
+            pq_signing_messages(&tx),
+            Ok(vec![PqSigningMessage {
+                position: 1,
+                authorizes: vec![1],
+                digest: input_message(&tx, 1),
+            }])
+        );
+        // A transaction that spends no PQ output has nothing to sign here.
+        assert_eq!(
+            pq_signing_messages(&v7_spending(&[&legacy, &legacy])),
+            Ok(Vec::new())
+        );
+    }
+
+    /// The first position of a group is stored in two bytes, so a group cannot start
+    /// above 65,535. The inputs are unsigned placeholders: choosing modes signs nothing.
+    #[test]
+    fn a_group_whose_first_position_does_not_fit_two_bytes_is_refused() {
+        const INPUTS: usize = 0x1_0002;
+        let spent = pq_output(&open_body());
+        let tx = v7_spending(&vec![&spent; INPUTS]);
+        let bundle = tx.transparent_bundle().unwrap();
+        assert_eq!(
+            pq_signing_modes(bundle, &[&[0x1_0000, 0x1_0001]]),
+            Err(PqSigningError::InvalidGroup { group: 0 })
+        );
+        // A group that starts at the last position that fits is not refused as a choice.
+        // The rules on groups refuse it, since the position of every input of a group
+        // must fit, and the input it covers is above that too.
+        assert_eq!(
+            pq_signing_modes(bundle, &[&[0xffff, 0x1_0000]]),
+            Err(PqSigningError::Rejected(PqAuthorizationError::InputGroups(
+                TransparentGroupError::PositionOutOfRange { position: 0x1_0000 }
+            )))
+        );
+        // The last two positions that fit form a group.
+        let modes = pq_signing_modes(bundle, &[&[0xfffe, 0xffff]]).unwrap();
+        assert_eq!(
+            modes.get(0xffff),
+            TransparentSigningMode::Group { first: 0xfffe }
+        );
+    }
+
     #[test]
     fn an_assembled_script_sig_uses_the_shortest_push_of_each_item() {
         let body = open_body();
@@ -1737,39 +1846,52 @@ mod grouped_authorization {
         type OrchardAuth = ::orchard::bundle::Authorized;
     }
 
-    /// The v7 transaction `tx` with a context that has not been read yet.
+    /// The v5 or v7 transaction `tx` with a context that has not been read yet.
     fn with_unsteady_context(tx: &Tx) -> TransactionData<UnsteadyUnauthorized> {
         let bundle = tx.transparent_bundle().unwrap();
-        TransactionData::from_parts_v7(
-            tx.consensus_branch_id(),
-            tx.lock_time(),
-            tx.expiry_height(),
-            Some(Bundle {
-                vin: bundle
-                    .vin
-                    .iter()
-                    .map(|txin| {
-                        TxIn::from_parts(
-                            txin.prevout().clone(),
-                            txin.script_sig().clone(),
-                            txin.sequence(),
-                        )
-                    })
-                    .collect(),
-                vout: bundle.vout.clone(),
-                authorization: UnsteadyContext {
-                    amount_reads: Default::default(),
-                    script_reads: Default::default(),
-                    amounts: bundle.authorization.input_amounts.clone(),
-                    script_pubkeys: bundle.authorization.input_scriptpubkeys.clone(),
-                },
-            }),
-            None,
-            None,
-            None,
-            tx.v7_fields().cloned().unwrap(),
-        )
-        .unwrap()
+        let bundle = Some(Bundle {
+            vin: bundle
+                .vin
+                .iter()
+                .map(|txin| {
+                    TxIn::from_parts(
+                        txin.prevout().clone(),
+                        txin.script_sig().clone(),
+                        txin.sequence(),
+                    )
+                })
+                .collect(),
+            vout: bundle.vout.clone(),
+            authorization: UnsteadyContext {
+                amount_reads: Default::default(),
+                script_reads: Default::default(),
+                amounts: bundle.authorization.input_amounts.clone(),
+                script_pubkeys: bundle.authorization.input_scriptpubkeys.clone(),
+            },
+        });
+        match tx.v7_fields() {
+            Some(fields) => TransactionData::from_parts_v7(
+                tx.consensus_branch_id(),
+                tx.lock_time(),
+                tx.expiry_height(),
+                bundle,
+                None,
+                None,
+                None,
+                fields.clone(),
+            )
+            .unwrap(),
+            None => TransactionData::from_parts(
+                tx.version(),
+                tx.consensus_branch_id(),
+                tx.lock_time(),
+                tx.expiry_height(),
+                bundle,
+                None,
+                None,
+                None,
+            ),
+        }
     }
 
     /// The scripts that the rules compare and the scripts that the signatures commit to
@@ -1806,6 +1928,34 @@ mod grouped_authorization {
             Ok(vec![Group { first: 0 }, Group { first: 0 }, Individual])
         );
         assert_eq!(reads(&signed), (1, 1));
+    }
+
+    /// A v5 spend reads the context once for the rules and again for each digest. With a
+    /// context that answers differently the second time, the digest that is checked is
+    /// not the one that was signed, and the spend is refused: nothing is authorized on
+    /// the strength of the first answer alone.
+    #[test]
+    fn a_v5_spend_fails_when_the_context_answers_differently_on_a_second_reading() {
+        let key = key(3);
+        let body = program(&key.public_key());
+        let mut tx = spending(TxVersion::V5, BranchId::Nu5, &[&pq_output(&body)]);
+        let message = input_digest(&tx, 0, sighash::SIGHASH_ALL, &Script(body.clone()))
+            .expect("SIGHASH_ALL is a hash type")
+            .expect("ZIP 244 defines its digest");
+        set_script_sig(&mut tx, 0, revealing(&[&sign(&key, &message)], &body));
+        // With a context that always gives the same answer the spend is authorized.
+        assert_eq!(verify(&tx), Ok(vec![Individual]));
+
+        let unsteady = with_unsteady_context(&tx);
+        assert_eq!(
+            verify_pq_authorization(&unsteady, NETWORK),
+            Err(PqAuthorizationError::IndividualSpend {
+                position: 0,
+                failure: signature_does_not_verify(),
+            })
+        );
+        let context = &unsteady.transparent_bundle().unwrap().authorization;
+        assert!(context.script_reads.get() > 1);
     }
 
     /// The verifier's own reading of an assembled `scriptSig`: the committed body is
