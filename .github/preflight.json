@@ -1,0 +1,16 @@
+{
+  "steps": [
+    {"name": "fmt", "argv": ["cargo", "fmt", "--all", "--", "--check"]}
+  ],
+  "focused": [
+    {
+      "name": "primitives-v7",
+      "paths": ["crates/zcash_primitives/src/transaction/*"],
+      "argv": [
+        "cargo", "test", "--locked", "-p", "zakura-primitives",
+        "--features", "transparent-inputs,test-dependencies",
+        "--lib", "transaction::v7"
+      ]
+    }
+  ]
+}
