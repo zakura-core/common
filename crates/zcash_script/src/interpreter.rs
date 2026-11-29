@@ -788,29 +788,36 @@ mod sighash_all_only_tests {
         )));
     }
 
-    /// Every named flag is one bit and no two flags share a bit, so no rule can be switched
-    /// on by setting another.
+    /// Every declared flag is one bit and no two flags share a bit, so no rule can be
+    /// switched on by setting another.
+    ///
+    /// This reads the declared table and not `Flags::all().iter_names()`, which leaves out
+    /// a flag whose bits an earlier flag already yielded and so cannot see a shared bit.
     #[test]
     fn every_flag_has_a_bit_of_its_own() {
+        let declared = <Flags as bitflags::Flags>::FLAGS;
         let mut claimed = Flags::empty();
-        let mut count = 0;
-        for (name, flag) in Flags::all().iter_names() {
+        for flag in declared {
+            let name = flag.name();
+            let value = *flag.value();
             assert_eq!(
-                flag.bits().count_ones(),
+                value.bits().count_ones(),
                 1,
                 "{name} is not a single bit: {:#b}",
-                flag.bits()
+                value.bits()
             );
             assert!(
-                !claimed.intersects(flag),
-                "{name} shares its bit with another flag"
+                !claimed.intersects(value),
+                "{name} shares bit {} with an earlier flag",
+                value.bits().trailing_zeros()
             );
-            claimed |= flag;
-            count += 1;
+            claimed |= value;
         }
-        // The loop saw every flag: together they are all the bits any flag defines.
-        assert_eq!(claimed, Flags::all());
-        assert_eq!(count, Flags::all().bits().count_ones());
+        assert_eq!(
+            u32::try_from(declared.len()).unwrap(),
+            Flags::all().bits().count_ones(),
+            "there are not as many distinct bits as declared flags"
+        );
     }
 
     /// The post-quantum namespace rule and the `SIGHASH_ALL` rule are separate flags, and
