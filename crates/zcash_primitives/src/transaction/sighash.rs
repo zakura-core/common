@@ -56,9 +56,9 @@ impl SignableInput<'_> {
 ///
 /// The answer follows the version's transparent signature digest. A v5 or v6 transaction
 /// signs the ZIP 244 digest, which is defined for each of the six hash types. A v7
-/// transaction signed with sighash variant 0 of ZIP 248 signs a digest that does not
-/// depend on the hash type and is defined for `SIGHASH_ALL` only. Variant 0 is the only
-/// sighash variant a typed v7 transaction can carry.
+/// transaction signs a digest that does not depend on the hash type and is defined for
+/// `SIGHASH_ALL` only, both for an input signed on its own (sighash variant 0 of ZIP 248)
+/// and for a group of inputs signed together (variant 1).
 ///
 /// Returns `None` for the versions before v5, in which a post-quantum output must not be
 /// spent: a digest before ZIP 244 commits only to the script code it is handed, which for
