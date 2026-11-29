@@ -132,6 +132,7 @@ where
             .map(|digest| *digest.as_ref())
         };
         Ok(V7ShieldedSighashes {
+            bundle_type,
             spend_auth: (0..count)
                 .map(|index| digest(ShieldedSignature::SpendAuth { index }))
                 .collect::<Result<_, _>>()?,
@@ -300,10 +301,11 @@ fn index_bytes(index: usize) -> Result<[u8; 2], SighashError> {
 /// signature.
 ///
 /// Obtain these digests from [`V7SignatureHashes::shielded_sighashes`] and pass them
-/// to the corresponding bundle's builder or batch validator, which accept them only for
-/// a bundle with as many spends or actions as these digests describe.
+/// to the corresponding bundle's v7 builder or batch validator. Conversion to a
+/// pool's digest type fails when it cannot represent the originating pool.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct V7ShieldedSighashes {
+    bundle_type: ShieldedBundleType,
     spend_auth: Vec<[u8; 32]>,
     binding: [u8; 32],
 }
@@ -321,26 +323,48 @@ impl V7ShieldedSighashes {
     }
 }
 
-impl From<V7ShieldedSighashes> for sapling::bundle::SignatureDigests {
-    fn from(sighashes: V7ShieldedSighashes) -> Self {
-        Self::per_signature(sighashes.spend_auth, sighashes.binding)
+impl TryFrom<V7ShieldedSighashes> for sapling::bundle::SignatureDigests {
+    type Error = ShieldedBundleType;
+
+    /// Returns the originating pool as an error if these digests are not for Sapling.
+    fn try_from(sighashes: V7ShieldedSighashes) -> Result<Self, Self::Error> {
+        if sighashes.bundle_type != ShieldedBundleType::Sapling {
+            return Err(sighashes.bundle_type);
+        }
+        Ok(Self::per_signature(sighashes.spend_auth, sighashes.binding))
     }
 }
 
-impl From<&V7ShieldedSighashes> for sapling::bundle::SignatureDigests {
-    fn from(sighashes: &V7ShieldedSighashes) -> Self {
-        sighashes.clone().into()
+impl TryFrom<&V7ShieldedSighashes> for sapling::bundle::SignatureDigests {
+    type Error = ShieldedBundleType;
+
+    fn try_from(sighashes: &V7ShieldedSighashes) -> Result<Self, Self::Error> {
+        sighashes.clone().try_into()
     }
 }
 
-impl From<V7ShieldedSighashes> for orchard::bundle::SignatureDigests {
-    fn from(sighashes: V7ShieldedSighashes) -> Self {
-        Self::per_signature(sighashes.spend_auth, sighashes.binding)
+impl TryFrom<V7ShieldedSighashes> for orchard::bundle::SignatureDigests {
+    type Error = ShieldedBundleType;
+
+    /// Preserves the Orchard or Ironwood pool, or returns Sapling as an error.
+    fn try_from(sighashes: V7ShieldedSighashes) -> Result<Self, Self::Error> {
+        let pool = match sighashes.bundle_type {
+            ShieldedBundleType::Orchard => orchard::ValuePool::Orchard,
+            ShieldedBundleType::Ironwood => orchard::ValuePool::Ironwood,
+            ShieldedBundleType::Sapling => return Err(ShieldedBundleType::Sapling),
+        };
+        Ok(Self::per_signature(
+            pool,
+            sighashes.spend_auth,
+            sighashes.binding,
+        ))
     }
 }
 
-impl From<&V7ShieldedSighashes> for orchard::bundle::SignatureDigests {
-    fn from(sighashes: &V7ShieldedSighashes) -> Self {
-        sighashes.clone().into()
+impl TryFrom<&V7ShieldedSighashes> for orchard::bundle::SignatureDigests {
+    type Error = ShieldedBundleType;
+
+    fn try_from(sighashes: &V7ShieldedSighashes) -> Result<Self, Self::Error> {
+        sighashes.clone().try_into()
     }
 }

@@ -1982,16 +1982,30 @@ fn shielded_sighashes_match_each_signature_digest() {
             assert_eq!(*label, alloc::format!("s {pool} b"));
             assert_eq!(hex::encode(sighashes.binding()), *digest);
 
-            // The builders and batch validators receive exactly these digests, in order.
             let (spend_auth, binding) = (sighashes.spend_auth().to_vec(), sighashes.binding());
-            assert_eq!(
-                sapling::bundle::SignatureDigests::from(&sighashes),
-                sapling::bundle::SignatureDigests::per_signature(spend_auth.clone(), binding)
-            );
-            assert_eq!(
-                orchard::bundle::SignatureDigests::from(sighashes),
-                orchard::bundle::SignatureDigests::per_signature(spend_auth, binding)
-            );
+            let sapling_digests = sapling::bundle::SignatureDigests::try_from(&sighashes);
+            let orchard_digests = orchard::bundle::SignatureDigests::try_from(sighashes);
+            match bundle_type {
+                ShieldedBundleType::Sapling => {
+                    assert_eq!(
+                        sapling_digests.unwrap(),
+                        sapling::bundle::SignatureDigests::per_signature(spend_auth, binding)
+                    );
+                    assert_eq!(orchard_digests, Err(bundle_type));
+                }
+                ShieldedBundleType::Orchard | ShieldedBundleType::Ironwood => {
+                    let pool = if bundle_type == ShieldedBundleType::Orchard {
+                        orchard::ValuePool::Orchard
+                    } else {
+                        orchard::ValuePool::Ironwood
+                    };
+                    assert_eq!(
+                        orchard_digests.unwrap(),
+                        orchard::bundle::SignatureDigests::per_signature(pool, spend_auth, binding)
+                    );
+                    assert_eq!(sapling_digests, Err(bundle_type));
+                }
+            }
         }
         assert!(expected.next().is_none());
     }

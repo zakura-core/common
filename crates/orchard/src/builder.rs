@@ -13,10 +13,11 @@ use rand::{CryptoRng, Rng, prelude::SliceRandom};
 use zcash_note_encryption::ENC_CIPHERTEXT_SIZE;
 
 use crate::{
-    Proof, ProtocolVersion,
+    Proof, ProtocolVersion, ValuePool,
     address::Address,
     bundle::{
-        Authorization, Authorized, Bundle, BundleVersion, Flags, SignatureDigests, TxVersion,
+        Authorization, Authorized, Bundle, BundleDigests, BundleVersion, DigestMismatch, Flags,
+        SignatureDigests, TxVersion,
     },
     keys::{
         Diversifier, FullViewingKey, OutgoingViewingKey, Scope, SpendAuthorizingKey,
@@ -192,6 +193,13 @@ pub enum BuildError {
         /// The number of spend authorization digests supplied.
         actual: usize,
     },
+    /// The v7 signature digests commit to a different value pool.
+    SignatureDigestPool {
+        /// The bundle's value pool.
+        expected: ValuePool,
+        /// The pool committed to by the digests.
+        actual: ValuePool,
+    },
     /// A bundle could not be built because required signatures were missing.
     MissingSignatures,
     /// An error occurred in the process of producing a proof for a bundle.
@@ -235,6 +243,10 @@ impl fmt::Display for BuildError {
             UnsupportedProtocolVersion(version) => write!(
                 f,
                 "Orchard bundle construction is not supported for {version:?}"
+            ),
+            BuildError::SignatureDigestPool { expected, actual } => write!(
+                f,
+                "the bundle is in {expected:?}, but the signature digests are for {actual:?}"
             ),
             BuildError::SignatureDigestCount { expected, actual } => write!(
                 f,
@@ -1772,31 +1784,49 @@ impl MaybeSigned {
 }
 
 impl<P: fmt::Debug, V> Bundle<InProgress<P, Unauthorized>, V> {
-    /// Loads the signature digests into this bundle, preparing it for signing.
-    ///
-    /// `sighashes` supplies the digest each signature signs: a `[u8; 32]` for a bundle
-    /// of a v5 or v6 transaction, whose signatures share one digest, or
-    /// [`SignatureDigests::per_signature`] for a bundle of a v7 transaction.
-    ///
-    /// Returns [`BuildError::SignatureDigestCount`] if per-signature digests describe a
-    /// bundle with another number of actions.
+    /// Prepares the bundle for signing in a pre-v7 transaction with a shared digest.
+    /// Use [`Self::prepare_v7`] for ZIP 248 transactions.
     pub fn prepare<R: Rng + CryptoRng>(
         self,
-        mut rng: R,
-        sighashes: impl Into<SignatureDigests>,
+        rng: R,
+        sighash: [u8; 32],
+    ) -> Bundle<InProgress<P, PartiallyAuthorized>, V> {
+        let count = self.actions().len();
+        self.prepare_with_digests(rng, BundleDigests::shared(sighash, count))
+    }
+
+    /// Prepares the bundle for signing in a v7 transaction.
+    ///
+    /// Returns [`BuildError::SignatureDigestCount`] for a different number of actions. Returns [`BuildError::SignatureDigestPool`] for digests
+    /// from a different value pool.
+    pub fn prepare_v7<R: Rng + CryptoRng>(
+        self,
+        rng: R,
+        sighashes: SignatureDigests,
     ) -> Result<Bundle<InProgress<P, PartiallyAuthorized>, V>, BuildError> {
         let digests = sighashes
-            .into()
-            .for_bundle(self.actions().len())
-            .map_err(|e| BuildError::SignatureDigestCount {
-                expected: e.expected,
-                actual: e.actual,
+            .for_bundle(self.bundle_version().value_pool(), self.actions().len())
+            .map_err(|e| match e {
+                DigestMismatch::Pool { expected, actual } => {
+                    BuildError::SignatureDigestPool { expected, actual }
+                }
+                DigestMismatch::Count { expected, actual } => {
+                    BuildError::SignatureDigestCount { expected, actual }
+                }
             })?;
+        Ok(self.prepare_with_digests(rng, digests))
+    }
+
+    fn prepare_with_digests<R: Rng + CryptoRng>(
+        self,
+        mut rng: R,
+        digests: BundleDigests,
+    ) -> Bundle<InProgress<P, PartiallyAuthorized>, V> {
         let binding_sighash = digests.binding;
         // `map_authorization` visits the actions in order, so each action takes the next
         // digest. From here on an unsigned action carries its own digest.
         let mut context = (&mut rng, digests.spend_auth.into_iter());
-        Ok(self.map_authorization(
+        self.map_authorization(
             &mut context,
             |(rng, sighashes),
              _,
@@ -1826,29 +1856,45 @@ impl<P: fmt::Debug, V> Bundle<InProgress<P, Unauthorized>, V> {
                     binding_signature: auth.sigs.bsk.sign(&mut **rng, &binding_sighash),
                 },
             },
-        ))
+        )
     }
 }
 
 impl<V> Bundle<InProgress<Proof, Unauthorized>, V> {
-    /// Applies signatures to this bundle, in order to authorize it.
-    ///
-    /// This is a helper method that wraps [`Bundle::prepare`], [`Bundle::sign`], and
-    /// [`Bundle::finalize`].
-    ///
-    /// Returns [`BuildError::SignatureDigestCount`] if per-signature digests describe a
-    /// bundle with another number of actions.
+    /// Authorizes a pre-v7 bundle using a shared digest and the supplied keys.
     pub fn apply_signatures<R: Rng + CryptoRng>(
         self,
         mut rng: R,
-        sighashes: impl Into<SignatureDigests>,
+        sighash: [u8; 32],
+        signing_keys: &[SpendAuthorizingKey],
+    ) -> Result<Bundle<Authorized, V>, BuildError> {
+        let partial = self.prepare(&mut rng, sighash);
+        partial.sign_with_keys(rng, signing_keys)
+    }
+
+    /// Authorizes a v7 bundle using its per-signature digests and the supplied keys.
+    ///
+    /// See [`Self::prepare_v7`] for digest validation errors.
+    pub fn apply_signatures_v7<R: Rng + CryptoRng>(
+        self,
+        mut rng: R,
+        sighashes: SignatureDigests,
+        signing_keys: &[SpendAuthorizingKey],
+    ) -> Result<Bundle<Authorized, V>, BuildError> {
+        let partial = self.prepare_v7(&mut rng, sighashes)?;
+        partial.sign_with_keys(rng, signing_keys)
+    }
+}
+
+impl<V> Bundle<InProgress<Proof, PartiallyAuthorized>, V> {
+    fn sign_with_keys<R: Rng + CryptoRng>(
+        self,
+        mut rng: R,
         signing_keys: &[SpendAuthorizingKey],
     ) -> Result<Bundle<Authorized, V>, BuildError> {
         signing_keys
             .iter()
-            .fold(self.prepare(&mut rng, sighashes)?, |partial, ask| {
-                partial.sign(&mut rng, ask)
-            })
+            .fold(self, |partial, ask| partial.sign(&mut rng, ask))
             .finalize()
     }
 }
@@ -2116,7 +2162,6 @@ pub mod testing {
                 .create_proof(current_proving_key(), &mut self.rng)
                 .unwrap()
                 .prepare(&mut self.rng, [0; 32])
-                .unwrap()
                 .sign(&mut self.rng, &SpendAuthorizingKey::from(&self.sk))
                 .finalize()
                 .unwrap()
@@ -2824,7 +2869,6 @@ mod tests {
             .create_proof(pk, &mut rng)
             .unwrap()
             .prepare(rng, [0; 32])
-            .unwrap()
             .finalize()
             .unwrap();
         assert_eq!(bundle.value_balance(), &(-5000))
@@ -3463,7 +3507,11 @@ mod tests {
 
     /// Per-signature digests for a bundle with `actions` actions.
     fn position_digests(actions: usize) -> SignatureDigests {
-        SignatureDigests::per_signature((0..actions).map(position_digest).collect(), BINDING_DIGEST)
+        SignatureDigests::per_signature(
+            crate::ValuePool::Orchard,
+            (0..actions).map(position_digest).collect(),
+            BINDING_DIGEST,
+        )
     }
 
     /// A real spend signs the digest for its own position, whether its key signs in `sign`
@@ -3485,7 +3533,7 @@ mod tests {
         let prepared = || -> Prepared {
             unauthorized
                 .clone()
-                .prepare(rng, position_digests(asks.len()))
+                .prepare_v7(rng, position_digests(asks.len()))
                 .unwrap()
         };
         // The position of the action that `ask` signs, with the parts to sign it.
@@ -3575,7 +3623,7 @@ mod tests {
             let actions = bundle.actions().len();
             assert_ne!(actions, supplied);
             assert!(matches!(
-                bundle.prepare(rng, position_digests(supplied)),
+                bundle.prepare_v7(rng, position_digests(supplied)),
                 Err(BuildError::SignatureDigestCount { expected, actual })
                     if expected == actions && actual == supplied
             ));
@@ -3606,7 +3654,7 @@ mod tests {
         }
 
         // Both the real spend and the fabricated change spend require real signatures.
-        let bundle = bundle.prepare(rng, [0; 32]).unwrap();
+        let bundle = bundle.prepare(rng, [0; 32]);
         assert_eq!(num_unsigned(&bundle), 2);
 
         let bundle = bundle.sign(rng, &SpendAuthorizingKey::from(&spend_sk));
@@ -3639,8 +3687,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .0
-            .prepare(rng, [0; 32])
-            .unwrap();
+            .prepare(rng, [0; 32]);
         assert_eq!(bundle.actions().len(), 2);
         assert_eq!(num_unsigned(&bundle), 1);
 

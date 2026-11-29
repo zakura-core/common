@@ -15,7 +15,7 @@ use zcash_note_encryption::EphemeralKeyBytes;
 use crate::{
     Anchor, Diversifier, MerklePath, NOTE_COMMITMENT_TREE_DEPTH, Node, Note, Nullifier,
     PaymentAddress, SaplingIvk,
-    bundle::{Authorization, Authorized, Bundle, GrothProofBytes, SignatureDigests},
+    bundle::{Authorization, Authorized, Bundle, BundleDigests, GrothProofBytes, SignatureDigests},
     keys::{
         EphemeralSecretKey, ExpandedSpendingKey, FullViewingKey, OutgoingViewingKey,
         SpendAuthorizingKey, SpendValidatingKey,
@@ -1250,30 +1250,43 @@ impl MaybeSigned {
 }
 
 impl<P: InProgressProofs, V> Bundle<InProgress<P, Unsigned>, V> {
-    /// Loads the signature digests into this bundle, preparing it for signing.
-    ///
-    /// `sighashes` supplies the digest each signature signs: a `[u8; 32]` for a bundle of
-    /// a transaction before v7, whose signatures share one digest, or
-    /// [`SignatureDigests::per_signature`] for a bundle of a v7 transaction.
-    ///
-    /// Returns [`Error::SignatureDigestCount`] if per-signature digests describe a bundle
-    /// with another number of spends.
+    /// Prepares the bundle for signing in a pre-v7 transaction with a shared digest.
+    /// Use [`Self::prepare_v7`] for ZIP 248 transactions.
     pub fn prepare<R: Rng + CryptoRng>(
         self,
-        mut rng: R,
-        sighashes: impl Into<SignatureDigests>,
+        rng: R,
+        sighash: [u8; 32],
+    ) -> Bundle<InProgress<P, PartiallyAuthorized>, V> {
+        let count = self.shielded_spends().len();
+        self.prepare_with_digests(rng, BundleDigests::shared(sighash, count))
+    }
+
+    /// Prepares the bundle for signing in a v7 transaction.
+    ///
+    /// Returns [`Error::SignatureDigestCount`] for a different number of spends.
+    pub fn prepare_v7<R: Rng + CryptoRng>(
+        self,
+        rng: R,
+        sighashes: SignatureDigests,
     ) -> Result<Bundle<InProgress<P, PartiallyAuthorized>, V>, Error> {
         let digests = sighashes
-            .into()
             .for_bundle(self.shielded_spends().len())
             .map_err(|e| Error::SignatureDigestCount {
                 expected: e.expected,
                 actual: e.actual,
             })?;
+        Ok(self.prepare_with_digests(rng, digests))
+    }
+
+    fn prepare_with_digests<R: Rng + CryptoRng>(
+        self,
+        mut rng: R,
+        digests: BundleDigests,
+    ) -> Bundle<InProgress<P, PartiallyAuthorized>, V> {
         let binding_sighash = digests.binding;
         // `map_authorization` visits the spends in order, so each spend takes the next
         // digest. From here on an unsigned spend carries its own digest.
-        Ok(self.map_authorization(
+        self.map_authorization(
             (&mut rng, digests.spend_auth.into_iter()),
             |_, proof| proof,
             |_, proof| proof,
@@ -1301,29 +1314,45 @@ impl<P: InProgressProofs, V> Bundle<InProgress<P, Unsigned>, V> {
                 },
                 _proof_state: PhantomData,
             },
-        ))
+        )
     }
 }
 
 impl<V> Bundle<InProgress<Proven, Unsigned>, V> {
-    /// Applies signatures to this bundle, in order to authorize it.
-    ///
-    /// This is a helper method that wraps [`Bundle::prepare`], [`Bundle::sign`], and
-    /// [`Bundle::finalize`].
-    ///
-    /// Returns [`Error::SignatureDigestCount`] if per-signature digests describe a bundle
-    /// with another number of spends.
+    /// Authorizes a pre-v7 bundle using a shared digest and the supplied keys.
     pub fn apply_signatures<R: Rng + CryptoRng>(
         self,
         mut rng: R,
-        sighashes: impl Into<SignatureDigests>,
+        sighash: [u8; 32],
+        signing_keys: &[SpendAuthorizingKey],
+    ) -> Result<Bundle<Authorized, V>, Error> {
+        let partial = self.prepare(&mut rng, sighash);
+        partial.sign_with_keys(rng, signing_keys)
+    }
+
+    /// Authorizes a v7 bundle using its per-signature digests and the supplied keys.
+    ///
+    /// See [`Self::prepare_v7`] for digest validation errors.
+    pub fn apply_signatures_v7<R: Rng + CryptoRng>(
+        self,
+        mut rng: R,
+        sighashes: SignatureDigests,
+        signing_keys: &[SpendAuthorizingKey],
+    ) -> Result<Bundle<Authorized, V>, Error> {
+        let partial = self.prepare_v7(&mut rng, sighashes)?;
+        partial.sign_with_keys(rng, signing_keys)
+    }
+}
+
+impl<V> Bundle<InProgress<Proven, PartiallyAuthorized>, V> {
+    fn sign_with_keys<R: Rng + CryptoRng>(
+        self,
+        mut rng: R,
         signing_keys: &[SpendAuthorizingKey],
     ) -> Result<Bundle<Authorized, V>, Error> {
         signing_keys
             .iter()
-            .fold(self.prepare(&mut rng, sighashes)?, |partial, ask| {
-                partial.sign(&mut rng, ask)
-            })
+            .fold(self, |partial, ask| partial.sign(&mut rng, ask))
             .finalize()
     }
 }
@@ -1456,7 +1485,7 @@ mod tests {
         let proven = bundle.create_proofs(&MockSpendProver, &MockOutputProver, &mut rng, ());
         let spends = proven.shielded_spends().len();
         let bundle = proven
-            .apply_signatures(&mut rng, position_digests(spends), &[])
+            .apply_signatures_v7(&mut rng, position_digests(spends), &[])
             .unwrap();
 
         // A bundle that is required but spends nothing gets one dummy spend.
@@ -1523,14 +1552,14 @@ mod tests {
         assert!(matches!(
             proven
                 .clone()
-                .apply_signatures(&mut rng, position_digests(1), &[]),
+                .apply_signatures_v7(&mut rng, position_digests(1), &[]),
             Err(Error::SignatureDigestCount {
                 expected: 0,
                 actual: 1
             })
         ));
         let bundle = proven
-            .apply_signatures(&mut rng, position_digests(0), &[])
+            .apply_signatures_v7(&mut rng, position_digests(0), &[])
             .unwrap();
         let bvk = (CommitmentSum::try_sum(bundle.shielded_spends().iter().map(|s| s.cv()))
             .unwrap()
@@ -1597,14 +1626,14 @@ mod tests {
         // Digests for a smaller or a larger bundle are rejected before anything is signed.
         for supplied in [spends - 1, spends + 1] {
             assert!(matches!(
-                proven.clone().prepare(&mut rng, position_digests(supplied)),
+                proven.clone().prepare_v7(&mut rng, position_digests(supplied)),
                 Err(Error::SignatureDigestCount { expected, actual })
                     if expected == spends && actual == supplied
             ));
             assert!(matches!(
                 proven
                     .clone()
-                    .apply_signatures(&mut rng, position_digests(supplied), &[]),
+                    .apply_signatures_v7(&mut rng, position_digests(supplied), &[]),
                 Err(Error::SignatureDigestCount { expected, actual })
                     if expected == spends && actual == supplied
             ));
@@ -1612,7 +1641,7 @@ mod tests {
 
         let prepared = proven
             .clone()
-            .prepare(&mut rng, position_digests(spends))
+            .prepare_v7(&mut rng, position_digests(spends))
             .unwrap();
         for (local, external) in [(0, 1), (1, 0)] {
             let local_position = order.spend_index(local).unwrap();
