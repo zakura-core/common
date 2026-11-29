@@ -189,11 +189,24 @@
 //!    group. Any failure fails the whole call, and no report is returned.
 //!
 //! A verifier that accepts groups at decoding must therefore call
-//! [`verify_pq_authorization`] on every transaction, accept a transaction only if it
-//! returns `Ok`, and run its own script verification on exactly the inputs reported as
-//! `NotPq`. The call is safe for every transaction: one with no transparent input has an
-//! empty report, and the input of a coinbase transaction before v7, which spends no
-//! output, is reported as `NotPq`. A covered input that is passed to
+//! [`verify_pq_authorization`] on every transaction that it validates with the PQ rules
+//! in force, accept such a transaction only if it returns `Ok`, and run its own script
+//! verification on exactly the inputs reported as `NotPq`. Among those transactions the
+//! call is safe for every one: one with no transparent input has an empty report, and
+//! the input of a coinbase transaction before v7, which spends no output, is reported
+//! as `NotPq`.
+//!
+//! The entry point does not know the height. It treats every output in the PQ script
+//! namespace as a PQ output, whatever rules were in force when the transaction is
+//! validated. So a node must not call it, or must ignore its answer, for a transaction
+//! that it validates under earlier rules, in which such a script is an ordinary one.
+//!
+//! A report is for the exact authorizing data it was computed from. The signing modes
+//! and the `scriptSig`s are outside the transaction ID, so two transactions with one ID
+//! can have different reports, and one can be authorized while the other is not. A
+//! result must not be cached or reused by transaction ID alone.
+//!
+//! A covered input that is passed to
 //! [`PqOutput::verify_spend`] by itself fails, because an empty `scriptSig` reveals no
 //! script, and one passed to the legacy evaluator fails under `zcash_script`'s
 //! `Flags::PqOutputs`, which refuses every script in the PQ namespace. In a v7
@@ -316,7 +329,9 @@ impl fmt::Display for SpendFailure {
 
 /// A transaction whose transparent inputs the PQ rules do not authorize.
 ///
-/// Every variant names the input or the group at fault. The first failure found is
+/// Every variant names the input or the group at fault, except
+/// [`PreviousOutputCount`](Self::PreviousOutputCount), which is about the description
+/// of the spent outputs as a whole. The first failure found is
 /// returned: the rules that need no script run are checked for every group and input
 /// first, and then the scripts run in input order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -832,9 +847,20 @@ where
 /// commits only to the script code and not to the output being spent, and one that
 /// spends none has every input reported as `NotPq`.
 ///
+/// # Which transactions to call this for
+///
+/// Call this for every transaction that the node validates with the PQ rules in force,
+/// and for no other. Every output in the PQ script namespace is treated as a PQ output
+/// here, whatever the height, so a node must not call this, or must ignore its answer,
+/// for a transaction that it validates under earlier rules.
+///
+/// The answer is for this exact authorizing data. Signing modes and `scriptSig`s are
+/// outside the transaction ID, so a result must not be cached or reused by transaction
+/// ID alone.
+///
 /// # Coinbase transactions
 ///
-/// This is safe to call for every transaction. A coinbase transaction before v7 has one
+/// A coinbase transaction needs no special handling by the caller. One before v7 has one
 /// transparent input, with a null previous output, which spends no output. It is
 /// reported as `NotPq`, no script runs, and the context is not asked to describe an
 /// output for it. A v7 coinbase transaction has a coinbase bundle in place of that
@@ -923,19 +949,19 @@ where
                 V7SignatureHashes::with_spent_outputs(tx, &classified.spent).map_err(no_message)?,
             ),
         };
+        // The message is computed here, before the run, whether or not the script goes
+        // on to check a signature. The v5 and v6 path computes its digest only when a
+        // signature check asks for one. The difference changes no verdict that depends
+        // on a signature: the only error this computation can add is for a position
+        // that does not fit in the two bytes of the message, above 65,535, and such a
+        // transaction is rejected here rather than run.
         let message = input
             .v7_message(classified.bundle, hashes)
             .map_err(no_message)?;
-        // A second line of defence. Under `SignedHashTypes::AllOnly` the evaluator
-        // refuses a hash type other than `SIGHASH_ALL` before it asks for a message, so
-        // that rule makes the refusal below unreachable. It is kept so that the one
-        // message of this input or group is never handed out for another hash type,
-        // whatever the evaluator does.
         let sighash = |_: &Code, hash_type: &HashType| {
-            (hash_type.raw_bits() == i32::from(SIGHASH_ALL)).then(|| {
-                count_digest_given();
-                message
-            })
+            let message = v7_message_for(hash_type, message)?;
+            count_digest_given();
+            Some(message)
         };
         run_revealed_script(
             &input.output,
@@ -948,6 +974,18 @@ where
         .map_err(|failure| input.not_authorized(failure))?;
     }
     Ok(())
+}
+
+/// Returns `message`, the one message of a v7 input or group, to a signature check
+/// whose signature names `hash_type`, or `None` unless that is `SIGHASH_ALL`, the only
+/// hash type the message is defined for.
+///
+/// This is a second line of defence. Under [`SignedHashTypes::AllOnly`] the evaluator
+/// refuses any other hash type before it asks for a message, so a run never reaches the
+/// refusal here. It is kept so that the message is never handed out for another hash
+/// type, whatever the evaluator does.
+fn v7_message_for(hash_type: &HashType, message: [u8; 32]) -> Option<[u8; 32]> {
+    (hash_type.raw_bits() == i32::from(SIGHASH_ALL)).then_some(message)
 }
 
 /// Runs the revealed script of every PQ input of a v5 or v6 transaction, in input
@@ -1074,7 +1112,9 @@ mod tests {
     };
     use zcash_protocol::value::Zatoshis;
 
-    use super::{ClassifiedInputs, PqAuthorizationError};
+    use zcash_script::signature::HashType;
+
+    use super::{ClassifiedInputs, PqAuthorizationError, v7_message_for};
     use crate::transaction::{
         TxVersion,
         v7::{
@@ -1153,5 +1193,19 @@ mod tests {
             classify(TxVersion::V7, one_group()),
             Err(PqAuthorizationError::GroupNotPqOutput { first: 0 })
         );
+    }
+
+    /// No run reaches the refusal, since the evaluator refuses the hash type first, so
+    /// it is called here directly.
+    #[test]
+    fn the_v7_message_is_given_to_a_sighash_all_signature_only() {
+        let message = [9; 32];
+        let named = |bits| HashType::from_bits(bits, false).expect("not a strict reading");
+        assert_eq!(v7_message_for(&named(0x01), message), Some(message));
+        // The other hash types of ZIP 244, and bits that only a reading that is not
+        // strict accepts.
+        for bits in [0x02, 0x03, 0x81, 0x82, 0x83, 0x00, 0x41, 0x101] {
+            assert_eq!(v7_message_for(&named(bits), message), None, "{bits:#x}");
+        }
     }
 }
