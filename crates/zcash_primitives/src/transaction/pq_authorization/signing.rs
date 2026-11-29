@@ -13,7 +13,11 @@
 //!
 //! The first two refuse what
 //! [`verify_pq_authorization`](super::verify_pq_authorization) would reject before
-//! running a script, by applying the same rules.
+//! running a script, by applying the same rules. The third refuses a `scriptSig` that
+//! the verifier's own scan would reject for its size.
+//!
+//! These functions are for v7 transactions that spend outputs. A v7 coinbase
+//! transaction has no transparent input, so it has nothing to sign here.
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -26,8 +30,8 @@ use crate::transaction::{
     Authorization, TransactionData, TxVersion,
     sighash::V7SignatureHashes,
     v7::{
-        GroupingInput, TransparentGroupError, TransparentInputGroup, TransparentSigningMode,
-        TransparentSigningModes, transparent_input_groups,
+        TransparentGroupError, TransparentInputGroup, TransparentSigningMode,
+        TransparentSigningModes, grouping_inputs, transparent_input_groups,
     },
 };
 
@@ -57,6 +61,10 @@ pub enum PqSigningError {
         /// The length of the item.
         len: usize,
     },
+    /// The assembled `scriptSig` is one that no verifier accepts, although each of its
+    /// items fits: it has too many bytes or too many pushes. The error is the one that
+    /// the verifier's scan of the `scriptSig` returns.
+    ScriptSigRefused(pq::Error),
 }
 
 impl fmt::Display for PqSigningError {
@@ -72,6 +80,9 @@ impl fmt::Display for PqSigningError {
             Self::PushTooLarge { len } => {
                 write!(f, "an item of {len} bytes is too large for a PQ scriptSig")
             }
+            Self::ScriptSigRefused(error) => {
+                write!(f, "the assembled PQ scriptSig is refused: {error}")
+            }
         }
     }
 }
@@ -80,6 +91,7 @@ impl core::error::Error for PqSigningError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Rejected(error) => Some(error),
+            Self::ScriptSigRefused(error) => Some(error),
             _ => None,
         }
     }
@@ -99,6 +111,7 @@ impl From<TransparentGroupError> for PqSigningError {
 
 /// The message that the signatures in one `scriptSig` of a v7 transaction sign.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PqSigningMessage {
     /// The position of the input whose `scriptSig` carries the signatures: the input
     /// itself if it signs individually, or the first input of a group.
@@ -114,27 +127,21 @@ pub struct PqSigningMessage {
 /// Derives the groups that `signing_modes` declare for the inputs of `bundle`, as they
 /// will be once the `scriptSig`s are assembled: the first input of each group with a
 /// `scriptSig`, and every other input of a group without one.
+///
+/// The inputs are described to the group rules by the function that describes them for
+/// the verifier. Only the answer about each `scriptSig` differs, since a signer's
+/// inputs have none yet.
 fn groups_once_assembled<TA: ::transparent::bundle::Authorization>(
     bundle: &Bundle<TA>,
     signing_modes: &TransparentSigningModes,
 ) -> Result<Vec<TransparentInputGroup>, TransparentGroupError> {
-    let inputs: Vec<_> = bundle
-        .vin
-        .iter()
-        .enumerate()
-        .map(|(position, txin)| {
-            let signing_mode = signing_modes.get(position);
-            let is_first = matches!(
-                signing_mode,
-                TransparentSigningMode::Group { first } if usize::from(first) == position
-            );
-            GroupingInput {
-                signing_mode,
-                sequence: txin.sequence(),
-                script_sig_is_empty: !is_first,
-            }
-        })
-        .collect();
+    let inputs = grouping_inputs(bundle, signing_modes, |position, _| {
+        let is_first = matches!(
+            signing_modes.get(position),
+            TransparentSigningMode::Group { first } if usize::from(first) == position
+        );
+        !is_first
+    });
     transparent_input_groups(&inputs)
 }
 
@@ -222,7 +229,10 @@ where
             let no_message = |error| PqAuthorizationError::Digest { position, error };
             let hashes = match &mut prepared {
                 Some(hashes) => hashes,
-                none => none.insert(V7SignatureHashes::new(tx).map_err(no_message)?),
+                none => none.insert(
+                    V7SignatureHashes::with_spent_outputs(tx, &classified.spent)
+                        .map_err(no_message)?,
+                ),
             };
             Ok(PqSigningMessage {
                 position,
@@ -277,14 +287,25 @@ fn push_item(script_sig: &mut Vec<u8>, item: &[u8], limit: usize) -> Result<(), 
 /// or empty to decline that check. Every other input of a group keeps an empty
 /// `scriptSig`.
 ///
-/// Returns an error for an argument longer than a PQ `scriptSig` may push, or a body
-/// longer than a script may be. Nothing else is checked: whether the result
-/// authorizes anything is for verification to say.
+/// Returns an error for:
+///
+/// - an argument longer than a PQ `scriptSig` may push, or a body longer than a script
+///   may be ([`PqSigningError::PushTooLarge`]);
+/// - a result that the verifier refuses for its size, whatever it holds: more bytes
+///   than a PQ `scriptSig` may have, or more pushes, the body included, than the
+///   evaluator's stack holds ([`PqSigningError::ScriptSigRefused`]). The limits are
+///   the verifier's: the result is put through the scan that verification starts with.
+///
+/// Nothing else is checked: whether the result authorizes anything is for verification
+/// to say.
 pub fn pq_script_sig(arguments: &[&[u8]], body: &Code) -> Result<Script, PqSigningError> {
     let mut script_sig = Vec::new();
     for argument in arguments {
         push_item(&mut script_sig, argument, pq::MAX_PUSH_BYTES)?;
     }
     push_item(&mut script_sig, &body.0, pq::MAX_SCRIPT_BYTES)?;
+    pq::SpendingInput::scan(&script_sig)
+        .and_then(|scanned| scanned.pq_arguments().map(drop))
+        .map_err(PqSigningError::ScriptSigRefused)?;
     Ok(Script(Code(script_sig)))
 }

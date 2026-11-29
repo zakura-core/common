@@ -9,20 +9,107 @@
 //! `scriptSig`. The revealed script runs once, with every signature check using one
 //! message that commits to the transaction and to the positions of all the group's inputs.
 //!
+//! Grouping is permitted, not required. Inputs that could form one group may also sign
+//! individually, or form several groups: a transaction may spend one script with two
+//! groups, or with a group and an input that signs individually. Each group and each
+//! such input is authorized on its own, by its own `scriptSig`.
+//!
 //! [`verify_pq_authorization`] is the one entry point for a verifier. It pairs each rule
 //! with the digest the rule is for, so a caller cannot run a group under the digest of a
 //! single input or the reverse. [`pq_sig_op_counts`] gives the signature-operation count
 //! of each input under the same rules, and [`signing`] is the signer's side.
 //!
 //! The outputs that the inputs spend come from the transaction's transparent authorizing
-//! context ([`TransparentAuthorizingContext`]), in input order. The signature digests read
-//! the same context, so the scripts that the rules compare and the scripts that the
-//! signatures commit to cannot differ. The caller answers for the context describing the
-//! outputs that the inputs really spend.
+//! context ([`TransparentAuthorizingContext`]), in input order. The caller answers for
+//! the context describing the outputs that the inputs really spend. [One reading of the
+//! spent outputs](#one-reading-of-the-spent-outputs) says how the scripts that the rules
+//! compare are kept the same as the scripts that the signatures commit to.
+//!
+//! # For integrators
+//!
+//! The entry point needs a transparent authorization type that knows the spent outputs
+//! and keeps each `scriptSig` as a script: `TransparentAuthorizingContext<ScriptSig =
+//! Script>`. No type in this crate provides that. The authorized type has the
+//! `scriptSig`s and not the spent outputs, and the types that know the spent outputs,
+//! which are used while a transaction is built, do not keep each `scriptSig` as a
+//! script. A node supplies its own type, which pairs a decoded transaction's inputs
+//! with the outputs it looked up for them.
 //!
 //! # Security argument
 //!
-//! Names: `G` is a group with positions `p_0 < p_1 < ... < p_k`, and `m(G)` its message,
+//! ## What is claimed, and against whom
+//!
+//! The adversary chooses every byte of the transaction that is verified: its inputs,
+//! outputs and other effects, the signing mode of each input, and each `scriptSig`.
+//! They have seen every signature that the holders of the keys ever made, for any
+//! transaction on any network. They do not hold the secret keys, cannot forge an
+//! SLH-DSA signature (make one that verifies for a message its key holder did not
+//! sign), and cannot find collisions or second preimages for SHA-256 or collisions for
+//! BLAKE2b-256. They do not choose what the verifier supplies: the network, and the
+//! authorizing context, which describes the outputs that the inputs really spend.
+//!
+//! The claim: if [`verify_pq_authorization`] returns a report for a v7 transaction,
+//! then for every input that the report gives as
+//! [`Individual`](PqInputAuthorization::Individual) or
+//! [`Group`](PqInputAuthorization::Group), the script that the input's spent output
+//! commits to ran to true once in that call, and every signature that the run accepted
+//! was made by the holder of a key in that script, over a message that names this
+//! transaction, the values and scripts of all the outputs it spends, and exactly the
+//! inputs that the run authorizes: the one input, or every position of its group. The
+//! signature was also made for this network and for the output's format and scheme.
+//!
+//! In a v5 or v6 transaction the same holds with the ZIP 244 digest as the message,
+//! which names as much of the transaction as the hash type that the signer chose says.
+//!
+//! The claim rests on these:
+//!
+//! - **The key is one the output commits to.** The output holds the SHA-256 hash of the
+//!   script, and the keys are bytes of that script. The script that runs is the one
+//!   revealed in the `scriptSig`, accepted only if it has that hash. So this rests on
+//!   the second-preimage resistance of SHA-256 against a spender, and on its collision
+//!   resistance against whoever chose the script.
+//! - **The signature is for the message.** This is the unforgeability of SLH-DSA.
+//! - **Different authorizations have different messages.** This is the collision
+//!   resistance of BLAKE2b-256, with the cases in
+//!   [A signature cannot move](#a-signature-cannot-move).
+//! - **The scripts compared are the scripts signed.** See
+//!   [One reading of the spent outputs](#one-reading-of-the-spent-outputs).
+//! - **A key signs only messages of this kind under this context.** Every signature is
+//!   checked under an SLH-DSA context string that names the network, the output format
+//!   and the scheme, so a signature made under any other context string does not verify
+//!   here. It is assumed that the holder of a key signs, under this context string,
+//!   only the digests defined here and in ZIP 244 and ZIP 248. If the holder also signs
+//!   other 32-byte values under the same context string for another purpose, nothing
+//!   here tells them apart. One key may be in several scripts: a signature by it is
+//!   still for one transaction and one input or one list of positions.
+//!
+//! ## One reading of the spent outputs
+//!
+//! The rules compare the scripts of the spent outputs, and the signatures commit to
+//! them. If the two could come from different answers of the authorizing context, a
+//! group could be checked against one script and signed over another.
+//!
+//! For a v7 transaction they cannot. Each call reads the values and the scripts from
+//! the context once. The rules run on those lists, and the same lists are handed to
+//! the digest computation, which does not read the context again.
+//!
+//! For a v5 or v6 transaction the rules read the context once, and the ZIP 244 digest
+//! reads it again for each signature check. Verification of these versions relies on
+//! the context giving the same lists every time it is asked. An implementation of
+//! [`TransparentAuthorizingContext`] must therefore answer from data that does not
+//! change while a transaction is verified.
+//!
+//! ## Only a v7 transaction has groups
+//!
+//! Signing modes exist only in v7 data, so the groups derived from data of any other
+//! version are empty. The step that gives each input its role does not rely on that:
+//! it returns [`PqAuthorizationError::GroupOutsideV7`] for a group in a transaction of
+//! another version. So the v5 and v6 path, which knows nothing of groups, never meets
+//! an input that a group covers.
+//!
+//! ## Names
+//!
+//! `G` is a group with positions `p_0 < p_1 < ... < p_k`, and `m(G)` its message,
 //! the digest of
 //! [`V7SignatureHashes::transparent_group_signature_hash`]:
 //! `BLAKE2b-256("ZcashSigHash_v7_", 0x01 || txid_digest || amounts_sig_digest ||
@@ -53,10 +140,9 @@
 //!
 //! ## A signature cannot move
 //!
-//! A signature verifies only for the message it was made for (the unforgeability of
-//! SLH-DSA), under a key the output commits to, in a context that names the network,
-//! format and scheme. So it is enough that the messages differ, which holds unless
-//! BLAKE2b-256 collides:
+//! A signature verifies only for the message it was made for, under a key the output
+//! commits to, in a context that names the network, format and scheme. So it is enough
+//! that the messages differ, which holds unless BLAKE2b-256 collides:
 //!
 //! - **Between an individual spend and a group**, in either direction: `m(i)` begins
 //!   with `sighashVariant = 0x00` and `m(G)` with `0x01`. Before v7 the digest is the
@@ -103,12 +189,16 @@
 //!    group. Any failure fails the whole call, and no report is returned.
 //!
 //! A verifier that accepts groups at decoding must therefore call
-//! [`verify_pq_authorization`] on every transaction with transparent inputs, accept a
-//! transaction only if it returns `Ok`, and run its own script verification on exactly
-//! the inputs reported as `NotPq`. A covered input that is passed to
+//! [`verify_pq_authorization`] on every transaction, accept a transaction only if it
+//! returns `Ok`, and run its own script verification on exactly the inputs reported as
+//! `NotPq`. The call is safe for every transaction: one with no transparent input has an
+//! empty report, and the input of a coinbase transaction before v7, which spends no
+//! output, is reported as `NotPq`. A covered input that is passed to
 //! [`PqOutput::verify_spend`] by itself fails, because an empty `scriptSig` reveals no
 //! script, and one passed to the legacy evaluator fails under `zcash_script`'s
-//! `Flags::PqOutputs`, which refuses every script in the PQ namespace.
+//! `Flags::PqOutputs`, which refuses every script in the PQ namespace. In a v7
+//! transaction the legacy evaluator must also run with `Flags::SigHashAllOnly`, since
+//! every signature of a v7 transparent input names `SIGHASH_ALL`.
 //!
 //! ## What is not claimed
 //!
@@ -150,6 +240,7 @@ use super::{
     sighash::{
         SighashError, SignableInput, V7SignatureHashes, pq_signed_hash_types, signature_hash,
     },
+    sighash_v7::SpentOutputs,
     v7::{TransparentGroupError, TransparentInputGroup, transparent_input_groups_of},
 };
 
@@ -157,29 +248,38 @@ pub mod signing;
 
 #[cfg(all(test, feature = "std"))]
 std::thread_local! {
-    /// The number of message digests given to signature checks on this thread. Each is
-    /// followed by one signature verification.
+    /// The number of messages that the digest callbacks of this module have handed to
+    /// signature checks on this thread. The evaluator asks for a message only for a
+    /// signature it is about to verify, but this counts the messages, not the
+    /// verifications.
     pub(super) static DIGESTS_GIVEN_TO_SIGNATURE_CHECKS: core::cell::Cell<usize> =
         const { core::cell::Cell::new(0) };
 }
 
-/// Records that a signature check was given a message digest.
+/// Records that a digest callback handed a message to a signature check.
 #[cfg(all(test, feature = "std"))]
 fn count_digest_given() {
     DIGESTS_GIVEN_TO_SIGNATURE_CHECKS.with(|count| count.set(count.get() + 1));
 }
 
-/// Records that a signature check was given a message digest. Only tests count them.
+/// Records that a digest callback handed a message to a signature check. Only tests
+/// count them.
 #[cfg(not(all(test, feature = "std")))]
 fn count_digest_given() {}
 
 /// How the PQ rules authorize one transparent input, as [`verify_pq_authorization`]
 /// reports it.
+///
+/// This enum is exhaustive on purpose, unlike the error types here. A node must handle
+/// each answer explicitly, because each one says what the node still has to verify. A
+/// catch-all arm in consensus code would hide a new answer, so a new answer should fail
+/// to compile there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PqInputAuthorization {
     /// The input does not spend a PQ output, so the PQ rules say nothing about it and
     /// the caller's own script verification decides. It signs individually: an input
-    /// that does not spend a PQ output is never in a group.
+    /// that does not spend a PQ output is never in a group. The input of a coinbase
+    /// transaction before v7, which spends no output, is reported this way too.
     NotPq,
     /// The input spends a PQ output and its own `scriptSig` authorizes it: the revealed
     /// script ran with the digest of this input and returned true.
@@ -195,6 +295,7 @@ pub enum PqInputAuthorization {
 
 /// Why the run of a revealed PQ script did not authorize its input or group.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SpendFailure {
     /// The `scriptSig` does not reveal the committed script, or the script was aborted:
     /// by a signature that does not verify, a hash type that is not permitted, an
@@ -225,7 +326,8 @@ pub enum PqAuthorizationError {
     /// [`TransparentGroupError`].
     InputGroups(TransparentGroupError),
     /// The authorizing context does not describe one previous output for each
-    /// transparent input.
+    /// transparent input. The input of a coinbase transaction before v7 spends no
+    /// output, and needs none.
     PreviousOutputCount {
         /// The number of transparent inputs.
         inputs: usize,
@@ -246,6 +348,13 @@ pub enum PqAuthorizationError {
     /// The inputs of the group whose first input is at `first` spend outputs whose
     /// script is not a PQ output. Only PQ outputs can be authorized as a group.
     GroupNotPqOutput {
+        /// The position of the group's first input.
+        first: usize,
+    },
+    /// The transaction is not a v7 transaction, and has a group whose first input is at
+    /// `first`. Only a v7 transaction has signing modes, so this is data that no decoder
+    /// or constructor of this crate produces.
+    GroupOutsideV7 {
         /// The position of the group's first input.
         first: usize,
     },
@@ -311,6 +420,10 @@ impl fmt::Display for PqAuthorizationError {
                 f,
                 "the group of transparent input {first} does not spend PQ outputs"
             ),
+            Self::GroupOutsideV7 { first } => write!(
+                f,
+                "the group of transparent input {first} is in a transaction that is not v7"
+            ),
             Self::UndefinedPqOutput { position, error } => write!(
                 f,
                 "transparent input {position} spends an undefined PQ output: {error}"
@@ -360,6 +473,40 @@ impl From<TransparentGroupError> for PqAuthorizationError {
     }
 }
 
+/// Returns an error if a transaction of `version` has any of `groups`, unless it is a v7
+/// transaction.
+///
+/// Only v7 data has signing modes, so the groups derived from other data are empty and
+/// this never fails for a transaction that this crate decoded or constructed. It is
+/// checked all the same: the scripts of v5 and v6 transactions are run input by input,
+/// by code that knows nothing of groups, and an input that a group covers must never
+/// reach it with a role.
+fn groups_are_of_v7(
+    version: TxVersion,
+    groups: &[TransparentInputGroup],
+) -> Result<(), PqAuthorizationError> {
+    match (version, groups.first()) {
+        (TxVersion::V7, _) | (_, None) => Ok(()),
+        (_, Some(group)) => Err(PqAuthorizationError::GroupOutsideV7 {
+            first: group.first(),
+        }),
+    }
+}
+
+/// Whether the single transparent input of `bundle` is the input of a coinbase
+/// transaction of `version`, which spends no output.
+///
+/// Before v7 a coinbase transaction has one transparent input, whose previous output is
+/// null. A v7 coinbase transaction has a coinbase bundle in its place and no transparent
+/// input, so a v7 input is never of this kind: an input of a v7 transaction with a null
+/// previous output is treated as any other input.
+fn is_coinbase_input<TA: ::transparent::bundle::Authorization>(
+    version: TxVersion,
+    bundle: &Bundle<TA>,
+) -> bool {
+    version != TxVersion::V7 && bundle.is_coinbase()
+}
+
 /// What the PQ rules make of one transparent input before any script runs.
 #[derive(Clone, Copy, Debug)]
 enum InputRole {
@@ -380,7 +527,8 @@ enum InputRole {
 ///
 /// `script_pubkeys` are the scripts of the outputs that the inputs spend, one for each
 /// input in input order, and `groups` the groups derived from those same inputs, so
-/// every position in a group has a script. Returns an error unless:
+/// every position in a group has a script. The caller has checked that only a v7
+/// transaction has groups ([`groups_are_of_v7`]). Returns an error unless:
 ///
 /// - every input that a group covers spends an output whose script equals, byte for
 ///   byte, the script of the output that the group's first input spends;
@@ -444,10 +592,11 @@ fn input_roles(
 /// PQ rules give each of them.
 struct ClassifiedInputs<'a, TA: ::transparent::bundle::Authorization> {
     bundle: &'a Bundle<TA>,
-    /// The values of the outputs that the inputs spend, in input order.
-    amounts: Vec<Zatoshis>,
-    /// The scripts of the outputs that the inputs spend, in input order.
-    script_pubkeys: Vec<Script>,
+    /// The values and scripts of the outputs that the inputs spend, in input order, as
+    /// the authorizing context gave them when it was read, once. The roles were decided
+    /// from these scripts, and the v7 digests are computed from this same description.
+    /// It is empty for the input of a coinbase transaction before v7.
+    spent: SpentOutputs,
     groups: Vec<TransparentInputGroup>,
     /// The role of each input, in input order.
     roles: Vec<InputRole>,
@@ -470,28 +619,38 @@ impl<'a, TA: TransparentAuthorizingContext> ClassifiedInputs<'a, TA> {
     }
 
     /// Reads the outputs that the inputs of `bundle` spend from its authorizing context,
-    /// one for each input, and applies the rules of [`input_roles`]. `groups` are the
-    /// groups of the inputs of `bundle`, in a transaction of `version`.
+    /// once and one for each input, and applies the rules of [`input_roles`]. `groups`
+    /// are the groups of the inputs of `bundle`, in a transaction of `version`.
+    ///
+    /// The input of a coinbase transaction before v7 spends no output. The context is
+    /// not read for it, and its role is [`InputRole::NotPq`].
     fn new(
         version: TxVersion,
         bundle: &'a Bundle<TA>,
         groups: Vec<TransparentInputGroup>,
     ) -> Result<Self, PqAuthorizationError> {
-        let amounts = bundle.authorization.input_amounts();
-        let script_pubkeys = bundle.authorization.input_scriptpubkeys();
-        let inputs = bundle.vin.len();
-        if amounts.len() != inputs || script_pubkeys.len() != inputs {
-            return Err(PqAuthorizationError::PreviousOutputCount {
-                inputs,
-                amounts: amounts.len(),
-                script_pubkeys: script_pubkeys.len(),
+        groups_are_of_v7(version, &groups)?;
+        if is_coinbase_input(version, bundle) {
+            return Ok(Self {
+                bundle,
+                spent: SpentOutputs::default(),
+                groups,
+                roles: alloc::vec![InputRole::NotPq],
             });
         }
-        let roles = input_roles(version, &script_pubkeys, &groups)?;
+        let spent = SpentOutputs::read(bundle);
+        let inputs = bundle.vin.len();
+        if !spent.describes(inputs) {
+            return Err(PqAuthorizationError::PreviousOutputCount {
+                inputs,
+                amounts: spent.amounts().len(),
+                script_pubkeys: spent.script_pubkeys().len(),
+            });
+        }
+        let roles = input_roles(version, spent.script_pubkeys(), &groups)?;
         Ok(Self {
             bundle,
-            amounts,
-            script_pubkeys,
+            spent,
             groups,
             roles,
         })
@@ -501,12 +660,14 @@ impl<'a, TA: TransparentAuthorizingContext> ClassifiedInputs<'a, TA> {
     /// spends a PQ output and signs individually, and the first input of each group.
     /// These are the inputs that a script runs for, once each.
     fn revealing_inputs(&self) -> impl Iterator<Item = RevealingInput<'_, TA>> {
-        // The four lists have one entry for each input, which `Self::new` checked.
+        // The four lists have one entry for each input, which `Self::new` checked. The
+        // one exception is the input of a coinbase transaction before v7, which has no
+        // spent output and reveals nothing.
         self.bundle
             .vin
             .iter()
             .zip(&self.roles)
-            .zip(self.amounts.iter().zip(&self.script_pubkeys))
+            .zip(self.spent.amounts().iter().zip(self.spent.script_pubkeys()))
             .enumerate()
             .filter_map(|(position, ((txin, role), (amount, script_pubkey)))| {
                 let (output, group) = match *role {
@@ -642,7 +803,10 @@ where
 ///   input's `scriptSig` alone.
 /// - [`PqInputAuthorization::NotPq`]: the input does not spend a PQ output. Nothing was
 ///   verified for it. The caller must verify it under its own script rules, with
-///   `zcash_script`'s `Flags::PqOutputs` set.
+///   `zcash_script`'s `Flags::PqOutputs` set, so that no script in the PQ namespace is
+///   run as a legacy script. In a v7 transaction the caller must also set
+///   `Flags::SigHashAllOnly`, since ZIP 248 lets a v7 signature name `SIGHASH_ALL`
+///   only: `Flags::PqOutputs` alone does not enforce that for a legacy input.
 ///
 /// Returns an error, and no report, unless every input that spends a PQ output is
 /// authorized. Besides a failed run, these are errors:
@@ -650,7 +814,8 @@ where
 /// - groups that break a rule of
 ///   [`transparent_input_groups`](super::v7::transparent_input_groups), which is
 ///   checked here again, whatever decoding checked;
-/// - a context that does not describe one output for each input;
+/// - a context that does not describe one output for each input, except for the input
+///   of a coinbase transaction before v7;
 /// - a group whose inputs do not all spend outputs with one script, or whose script is
 ///   not a PQ output. So an input that does not spend a PQ output is never in a group;
 /// - an input that spends an output in the PQ namespace that is not defined;
@@ -665,9 +830,21 @@ where
 /// Only a v7 transaction has groups. In a v5 or v6 transaction every input signs
 /// individually. A transaction before v5 cannot spend a PQ output, because its digest
 /// commits only to the script code and not to the output being spent, and one that
-/// spends none has every input reported as `NotPq`. A coinbase transaction before v7
-/// has an input that spends no output: do not call this for one, since its context
-/// cannot describe an output for that input.
+/// spends none has every input reported as `NotPq`.
+///
+/// # Coinbase transactions
+///
+/// This is safe to call for every transaction. A coinbase transaction before v7 has one
+/// transparent input, with a null previous output, which spends no output. It is
+/// reported as `NotPq`, no script runs, and the context is not asked to describe an
+/// output for it. A v7 coinbase transaction has a coinbase bundle in place of that
+/// input and no transparent input, so its report is empty.
+///
+/// # The authorizing context
+///
+/// `TA` must know the spent outputs and keep each `scriptSig` as a script. No type in
+/// this crate does both, so a node supplies its own: see the
+/// [module documentation](self#for-integrators).
 ///
 /// # Cost
 ///
@@ -697,8 +874,9 @@ where
         return Ok(Vec::new());
     };
     match pq_signed_hash_types(tx.version()) {
-        // `input_roles` returns an error for an input that spends a PQ output in a
-        // transaction of such a version, so no input reveals a script and nothing runs.
+        // Classification returns an error for an input that spends a PQ output in a
+        // transaction of such a version, and for any group, so no input reveals a
+        // script and nothing runs.
         None => {}
         Some(SignedHashTypes::AllOnly) => run_v7_scripts(tx, network, &classified)?,
         Some(SignedHashTypes::Zip244) => run_zip_244_scripts(tx, network, &classified)?,
@@ -730,7 +908,9 @@ where
     A: Authorization<TransparentAuth = TA>,
 {
     // The transaction-wide digests are computed for the first run and shared by the
-    // rest, so a transaction in which no input spends a PQ output is not hashed.
+    // rest, so a transaction in which no input spends a PQ output is not hashed. They
+    // are computed from the description of the spent outputs that the roles were
+    // decided from, not from another reading of the context.
     let mut prepared: Option<V7SignatureHashes<'_, A>> = None;
     for input in classified.revealing_inputs() {
         let no_message = |error| PqAuthorizationError::Digest {
@@ -739,13 +919,18 @@ where
         };
         let hashes = match &mut prepared {
             Some(hashes) => hashes,
-            none => none.insert(V7SignatureHashes::new(tx).map_err(no_message)?),
+            none => none.insert(
+                V7SignatureHashes::with_spent_outputs(tx, &classified.spent).map_err(no_message)?,
+            ),
         };
         let message = input
             .v7_message(classified.bundle, hashes)
             .map_err(no_message)?;
-        // The evaluator refuses a hash type other than `SIGHASH_ALL` before it asks for
-        // a message, and no message is given for one here either.
+        // A second line of defence. Under `SignedHashTypes::AllOnly` the evaluator
+        // refuses a hash type other than `SIGHASH_ALL` before it asks for a message, so
+        // that rule makes the refusal below unreachable. It is kept so that the one
+        // message of this input or group is never handed out for another hash type,
+        // whatever the evaluator does.
         let sighash = |_: &Code, hash_type: &HashType| {
             (hash_type.raw_bits() == i32::from(SIGHASH_ALL)).then(|| {
                 count_digest_given();
@@ -829,7 +1014,8 @@ where
 /// contributes under the PQ rules, in input order.
 ///
 /// - `None` for an input that does not spend a PQ output: the PQ rules count nothing
-///   for it, and the caller's own count applies.
+///   for it, and the caller's own count applies. The input of a coinbase transaction
+///   before v7, which spends no output, has `None` too.
 /// - For an input that spends a PQ output and signs individually, and for the first
 ///   input of a group, the count of the script it reveals:
 ///   [`PqSpend::sig_op_count`](output::PqSpend::sig_op_count), which is bounded by the
@@ -875,4 +1061,97 @@ where
         counts[input.position] = Some(spend.sig_op_count());
     }
     Ok(counts)
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use ::transparent::{
+        address::Script,
+        bundle::{Authorization, Bundle, OutPoint, TxIn},
+        sighash::TransparentAuthorizingContext,
+    };
+    use zcash_protocol::value::Zatoshis;
+
+    use super::{ClassifiedInputs, PqAuthorizationError};
+    use crate::transaction::{
+        TxVersion,
+        v7::{
+            GroupingInput, TransparentInputGroup, TransparentSigningMode, transparent_input_groups,
+        },
+    };
+
+    const INPUTS: u32 = 3;
+
+    /// A context whose inputs each spend 100 zatoshis from an output with an empty
+    /// script, which is not a PQ output.
+    #[derive(Debug)]
+    struct EmptyScripts;
+
+    impl Authorization for EmptyScripts {
+        type ScriptSig = Script;
+    }
+
+    impl TransparentAuthorizingContext for EmptyScripts {
+        fn input_amounts(&self) -> Vec<Zatoshis> {
+            (0..INPUTS).map(|_| Zatoshis::const_from_u64(100)).collect()
+        }
+
+        fn input_scriptpubkeys(&self) -> Vec<Script> {
+            (0..INPUTS).map(|_| Script::default()).collect()
+        }
+    }
+
+    /// One group of the first two of the three inputs.
+    fn one_group() -> Vec<TransparentInputGroup> {
+        let input = |signing_mode, script_sig_is_empty| GroupingInput {
+            signing_mode,
+            sequence: 0,
+            script_sig_is_empty,
+        };
+        let grouped = TransparentSigningMode::Group { first: 0 };
+        transparent_input_groups(&[
+            input(grouped, false),
+            input(grouped, true),
+            input(TransparentSigningMode::Individual, true),
+        ])
+        .expect("two inputs with one sequence number, the first with a scriptSig")
+    }
+
+    /// The public functions cannot reach this: only v7 data has signing modes, so they
+    /// derive no group for a transaction of another version.
+    #[test]
+    fn a_group_in_a_transaction_that_is_not_v7_is_an_error() {
+        let bundle = Bundle {
+            vin: (0..INPUTS)
+                .map(|index| TxIn::from_parts(OutPoint::new([7; 32], index), Script::default(), 0))
+                .collect(),
+            vout: Vec::new(),
+            authorization: EmptyScripts,
+        };
+        let classify = |version, groups| ClassifiedInputs::new(version, &bundle, groups).map(drop);
+        for version in [
+            TxVersion::Sprout(1),
+            TxVersion::Sprout(2),
+            TxVersion::V3,
+            TxVersion::V4,
+            TxVersion::V5,
+            TxVersion::V6,
+        ] {
+            assert_eq!(
+                classify(version, one_group()),
+                Err(PqAuthorizationError::GroupOutsideV7 { first: 0 }),
+                "{version:?}"
+            );
+            // Without a group there is nothing to refuse.
+            assert_eq!(classify(version, Vec::new()), Ok(()), "{version:?}");
+        }
+        // In a v7 transaction the group is classified, and fails for the outputs it
+        // spends, which are not PQ outputs.
+        assert_eq!(
+            classify(TxVersion::V7, one_group()),
+            Err(PqAuthorizationError::GroupNotPqOutput { first: 0 })
+        );
+    }
 }

@@ -3,13 +3,14 @@
 //!
 //! [ZIP 248]: https://zips.z.cash/zip-0248
 
-use alloc::vec::Vec;
+use alloc::{borrow::Cow, vec::Vec};
 
 use blake2b_simd::{Hash as Blake2bHash, Params, State};
 use corez::io::Write;
 
 use ::transparent::{
     address::Script,
+    bundle::Bundle,
     sighash::{SighashType, TransparentAuthorizingContext},
 };
 use zcash_protocol::{consensus::BranchId, encoding::Array, value::Zatoshis};
@@ -139,7 +140,7 @@ pub(crate) fn v7_signature_hash<
 /// must supply the actual spent outputs through that context, in input order.
 pub struct V7SignatureHashes<'a, A: Authorization> {
     tx: &'a TransactionData<A>,
-    spent: SpentOutputs,
+    spent: Cow<'a, SpentOutputs>,
     prefix: SighashPrefix,
 }
 
@@ -155,13 +156,48 @@ where
         Self::from_parts(tx, &tx.digest(super::TxIdDigester))
     }
 
+    /// Prepares the signature hashes of `tx` from `spent`, a description of the outputs
+    /// that its transparent inputs spend that the caller has already read from its
+    /// authorizing context. The context is not read again, so a caller that applies
+    /// rules to `spent` and takes digests from the result has both from one read.
+    ///
+    /// Returns an error if `tx` is not a v7 transaction, or if `spent` does not describe
+    /// one output for each transparent input of `tx`.
+    #[cfg(feature = "pq")]
+    pub(crate) fn with_spent_outputs(
+        tx: &'a TransactionData<A>,
+        spent: &'a SpentOutputs,
+    ) -> Result<Self, SighashError> {
+        if tx.version() != super::TxVersion::V7 {
+            return Err(SighashError::SignerVersionMismatch);
+        }
+        let inputs = tx.transparent_bundle.as_ref().map_or(0, |b| b.vin.len());
+        if !spent.describes(inputs) {
+            return Err(SighashError::SpentOutputMismatch);
+        }
+        let prefix = SighashPrefix::new(
+            tx.consensus_branch_id,
+            &tx.digest(super::TxIdDigester),
+            spent,
+        )?;
+        Ok(Self {
+            tx,
+            spent: Cow::Borrowed(spent),
+            prefix,
+        })
+    }
+
     fn from_parts(
         tx: &'a TransactionData<A>,
         txid_parts: &TxDigests<Blake2bHash>,
     ) -> Result<Self, SighashError> {
         let spent = SpentOutputs::of(tx)?;
         let prefix = SighashPrefix::new(tx.consensus_branch_id, txid_parts, &spent)?;
-        Ok(Self { tx, spent, prefix })
+        Ok(Self {
+            tx,
+            spent: Cow::Owned(spent),
+            prefix,
+        })
     }
 
     /// Collects the spend authorization and binding digests of one shielded bundle.
@@ -288,7 +324,7 @@ where
         signable_input: &SignableInput<'_>,
     ) -> Result<super::sighash::SignatureHash, SighashError> {
         let tx = self.tx;
-        let spent = &self.spent;
+        let spent: &SpentOutputs = &self.spent;
         let (bundle, context) = match signable_input {
             SignableInput::Shielded => return Err(SighashError::SignerVersionMismatch),
             SignableInput::Transparent(input) => {
@@ -341,32 +377,53 @@ where
 
 /// The amounts and script public keys of the outputs that a transaction's transparent
 /// inputs spend, in input order.
+#[derive(Clone, Default)]
 pub(crate) struct SpentOutputs {
     amounts: Vec<Zatoshis>,
     script_pubkeys: Vec<Script>,
 }
 
 impl SpentOutputs {
+    /// Reads the outputs that the inputs of `bundle` spend from its authorizing context,
+    /// each list once. Nothing is checked: the caller asks [`Self::describes`] whether
+    /// there is one output for each input.
+    pub(crate) fn read<TA: TransparentAuthorizingContext>(bundle: &Bundle<TA>) -> Self {
+        Self {
+            amounts: bundle.authorization.input_amounts(),
+            script_pubkeys: bundle.authorization.input_scriptpubkeys(),
+        }
+    }
+
     /// Reads the spent outputs from the transaction's authorizing context, which must
     /// describe one output per input.
     pub(crate) fn of<TA: TransparentAuthorizingContext, A: Authorization<TransparentAuth = TA>>(
         tx: &TransactionData<A>,
     ) -> Result<Self, SighashError> {
         let Some(bundle) = &tx.transparent_bundle else {
-            return Ok(Self {
-                amounts: Vec::new(),
-                script_pubkeys: Vec::new(),
-            });
+            return Ok(Self::default());
         };
-        let amounts = bundle.authorization.input_amounts();
-        let script_pubkeys = bundle.authorization.input_scriptpubkeys();
-        if amounts.len() != bundle.vin.len() || script_pubkeys.len() != bundle.vin.len() {
+        let spent = Self::read(bundle);
+        if !spent.describes(bundle.vin.len()) {
             return Err(SighashError::SpentOutputMismatch);
         }
-        Ok(Self {
-            amounts,
-            script_pubkeys,
-        })
+        Ok(spent)
+    }
+
+    /// Whether this describes one output for each of `inputs` transparent inputs.
+    pub(crate) fn describes(&self, inputs: usize) -> bool {
+        self.amounts.len() == inputs && self.script_pubkeys.len() == inputs
+    }
+
+    /// The values of the spent outputs, in input order.
+    #[cfg(feature = "pq")]
+    pub(crate) fn amounts(&self) -> &[Zatoshis] {
+        &self.amounts
+    }
+
+    /// The scripts of the spent outputs, in input order.
+    #[cfg(feature = "pq")]
+    pub(crate) fn script_pubkeys(&self) -> &[Script] {
+        &self.script_pubkeys
     }
 
     /// S.3: the amounts of the coins spent by all transparent inputs.

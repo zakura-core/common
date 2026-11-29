@@ -11,7 +11,8 @@
 //! post-quantum rules' `SignedHashTypes::AllOnly` for a post-quantum output.
 //!
 //! The rules on groups of transparent inputs, a proposed extension to ZIP 248, read each
-//! input's `scriptSig`, which only authorized data has. Decoding and
+//! input's `scriptSig`. Authorized data has them, and so does data with a transparent
+//! authorizing context that keeps the `scriptSig`s as scripts. Decoding and
 //! [`TransactionData::freeze`] check them with [`check_transparent_input_groups`], so
 //! every decoded transaction and every [`Transaction`](crate::transaction::Transaction)
 //! satisfies them too. Decoding accepts a group at all only when its caller asks for
@@ -26,7 +27,10 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use ::transparent::address::Script;
+use ::transparent::{
+    address::Script,
+    bundle::{Bundle, TxIn},
+};
 use zcash_protocol::{
     consensus::BranchId,
     value::{ZatBalance, Zatoshis},
@@ -38,6 +42,7 @@ use super::{
         GroupingInput, TransparentGroupError, TransparentInputGroup, transparent_input_groups,
     },
     registry::BundleType,
+    signing_mode::TransparentSigningModes,
     transparent,
 };
 use crate::transaction::{
@@ -234,17 +239,33 @@ where
     if signing_modes.is_all_individual() {
         return Ok(Vec::new());
     }
-    let inputs: Vec<_> = bundle
+    let inputs = grouping_inputs(bundle, signing_modes, |_, txin| {
+        txin.script_sig().0.0.is_empty()
+    });
+    transparent_input_groups(&inputs)
+}
+
+/// Describes each transparent input of `bundle` to the group rules, in input order: its
+/// mode among `signing_modes`, its sequence number, and whether its `scriptSig` is
+/// empty, which `script_sig_is_empty` answers for the input at a position.
+///
+/// A verifier answers from the `scriptSig` the input has. A signer, whose inputs have
+/// none yet, answers what each will be once it is assembled.
+pub(crate) fn grouping_inputs<TA: ::transparent::bundle::Authorization>(
+    bundle: &Bundle<TA>,
+    signing_modes: &TransparentSigningModes,
+    script_sig_is_empty: impl Fn(usize, &TxIn<TA>) -> bool,
+) -> Vec<GroupingInput> {
+    bundle
         .vin
         .iter()
         .enumerate()
         .map(|(position, txin)| GroupingInput {
             signing_mode: signing_modes.get(position),
             sequence: txin.sequence(),
-            script_sig_is_empty: txin.script_sig().0.0.is_empty(),
+            script_sig_is_empty: script_sig_is_empty(position, txin),
         })
-        .collect();
-    transparent_input_groups(&inputs)
+        .collect()
 }
 
 /// Checks the rules on groups of transparent inputs that a transaction decides by itself:
