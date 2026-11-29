@@ -81,6 +81,12 @@ pub enum TransparentGroupError {
         /// The position it names.
         first: usize,
     },
+    /// The group's first input at `first` has an empty `scriptSig`, but it is the one
+    /// that authorizes the group.
+    FirstInputHasNoScriptSig {
+        /// The position of the group's first input.
+        first: usize,
+    },
     /// The input at `position` is covered by a group whose first input is another input,
     /// and has a non-empty `scriptSig`.
     CoveredInputHasScriptSig {
@@ -129,6 +135,10 @@ impl fmt::Display for TransparentGroupError {
                 f,
                 "transparent input {position} names input {first}, which is not a group's first"
             ),
+            Self::FirstInputHasNoScriptSig { first } => write!(
+                f,
+                "transparent input {first} is a group's first input but has no scriptSig"
+            ),
             Self::CoveredInputHasScriptSig { position } => write!(
                 f,
                 "transparent input {position} is covered by a group but has a scriptSig"
@@ -161,7 +171,8 @@ impl core::error::Error for TransparentGroupError {}
 /// - each input in a group names a first input at its own position or an earlier one;
 /// - the input it names is in a group and names itself;
 /// - every group has at least two inputs;
-/// - every input of a group other than the first has an empty `scriptSig`;
+/// - the first input of a group has a non-empty `scriptSig`, and every other input of
+///   the group an empty one;
 /// - all the inputs of a group have the same sequence number;
 /// - the position of each input in a group, and the number of inputs of each group, fit
 ///   in the two bytes the signed message allots to them.
@@ -195,6 +206,9 @@ pub fn transparent_input_groups(
             return Err(TransparentGroupError::PositionOutOfRange { position });
         }
         if first == position {
+            if input.script_sig_is_empty {
+                return Err(TransparentGroupError::FirstInputHasNoScriptSig { first });
+            }
             groups.push(TransparentInputGroup {
                 positions: vec![position],
             });

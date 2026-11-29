@@ -21,6 +21,8 @@ use super::{
 };
 use crate::transaction::{Authorization, Authorized, TransactionData, TxVersion};
 
+/// The opcode `OP_1`, the `scriptSig` given to a group's first input that has none.
+const OP_1: u8 = 0x51;
 /// The label of an input that signs individually in an [`arb_group_labels`] assignment.
 const INDIVIDUAL_LABEL: u8 = 0;
 /// The largest label of an [`arb_group_labels`] assignment, and so the most groups it
@@ -41,8 +43,8 @@ pub fn arb_group_labels() -> impl Strategy<Value = Vec<u8>> {
 ///
 /// `labels` gives a label to each input position. Inputs that share a label other than
 /// [`INDIVIDUAL_LABEL`] form a group when there are at least two of them: the earliest is
-/// its first input, and the others take its sequence number and lose their `scriptSig`.
-/// Every other input signs individually.
+/// its first input, which is given a `scriptSig` if it has none, and the others take its
+/// sequence number and lose their `scriptSig`. Every other input signs individually.
 pub fn group_transparent_inputs(tx: &mut TransactionData<Authorized>, labels: &[u8]) {
     let (Some(fields), Some(bundle)) = (&mut tx.v7, &mut tx.transparent_bundle) else {
         return;
@@ -60,6 +62,13 @@ pub fn group_transparent_inputs(tx: &mut TransactionData<Authorized>, labels: &[
             first: u16::try_from(first).expect("an arbitrary bundle has few inputs"),
         };
         modes[first] = mode;
+        if bundle.vin[first].script_sig().0.0.is_empty() {
+            bundle.vin[first] = TxIn::from_parts(
+                bundle.vin[first].prevout().clone(),
+                Script(zcash_script::script::Code(alloc::vec![OP_1])),
+                bundle.vin[first].sequence(),
+            );
+        }
         for position in &positions[1..] {
             modes[*position] = mode;
             bundle.vin[*position] = TxIn::from_parts(

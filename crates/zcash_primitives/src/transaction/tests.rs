@@ -871,7 +871,13 @@ fn v6_orchard_non_anchor_bundle_data_still_changes_txid_and_sighash() {
 fn check_roundtrip(tx: Transaction) -> Result<(), TestCaseError> {
     let mut txn_bytes = vec![];
     tx.write(&mut txn_bytes).unwrap();
-    let txo = Transaction::read(&txn_bytes[..], tx.consensus_branch_id).unwrap();
+    // An arbitrary v7 transaction may have groups of transparent inputs.
+    let txo = Transaction::read_with_grouped_authorization(
+        &txn_bytes[..],
+        tx.consensus_branch_id,
+        super::v7::GroupedAuthorization::Accepted,
+    )
+    .unwrap();
 
     prop_assert_eq!(tx.v7_fields(), txo.v7_fields());
     // The v5 generator may give spends different anchors even though the wire format

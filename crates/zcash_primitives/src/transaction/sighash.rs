@@ -135,6 +135,11 @@ pub enum SighashError {
     /// The digest of a single transparent input was requested for an input whose signing
     /// mode puts it in a group. Its group's digest authorizes it instead: see
     /// [`V7SignatureHashes::transparent_group_signature_hash`].
+    ///
+    /// This is defence in depth, not what keeps a verifier that does not know about
+    /// groups from accepting one: a script without a signature check requests no digest.
+    /// Decoding does that, by rejecting groups unless asked to accept them
+    /// ([`v7::GroupedAuthorization`]).
     InputInGroup,
     /// The positions given for a group are not exactly a group that the transaction's
     /// signing modes declare: an input among them is not in the group whose first input

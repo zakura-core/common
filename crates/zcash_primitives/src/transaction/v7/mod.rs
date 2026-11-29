@@ -51,7 +51,7 @@ pub(crate) use rules::{
     transparent_input_groups_of,
 };
 pub use sighash_info::SIGHASH_INFO_V0;
-pub use signing_mode::{TransparentSigningMode, TransparentSigningModes};
+pub use signing_mode::{GroupedAuthorization, TransparentSigningMode, TransparentSigningModes};
 
 /// A v7 bundle whose signatures each sign their own digest: the Sapling, Orchard, or
 /// Ironwood bundle.

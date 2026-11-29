@@ -22,16 +22,25 @@ const MAX_FIELD_LEN: usize = 4;
 /// authorization, in which inputs that spend outputs with one script are authorized
 /// together by the `scriptSig` of the first of them.
 ///
-/// The mode selects the digest that authorizes the input, so a verifier cannot ignore it.
-/// A verifier must either verify groups, with
+/// A verifier that knows nothing about groups would accept a transaction with one: an
+/// input that a group covers has an empty `scriptSig`, which satisfies any script that
+/// needs no data. So decoding rejects a transaction with an input in a group unless the
+/// caller asks for [`GroupedAuthorization::Accepted`], and a caller of
+/// [`Transaction::read`] or [`TransactionData::read`] sees none. A node asks for it only
+/// where its rules put sighash variant 1 in force, and where it verifies groups with
 /// [`TransactionData::transparent_input_groups`] and
-/// [`V7SignatureHashes::transparent_group_signature_hash`], or reject every transaction
-/// for which [`TransparentSigningModes::is_all_individual`] is `false`. The digest of a
-/// single input is refused for an input in a group, so a verifier that does neither
-/// rejects such a transaction instead of accepting it. Whether variant 1 is in force at a
-/// height is a rule of the node, not of this library, which decodes it in any v7
-/// transaction.
+/// [`V7SignatureHashes::transparent_group_signature_hash`]. Whether the variant is in
+/// force at a height is a rule of the node, not of this library.
 ///
+/// Data that is constructed, not decoded, may carry groups without asking: setting the
+/// modes of [`V7Fields`](super::V7Fields) is the choice.
+///
+/// The digest of a single input is also refused for an input in a group. That is defence
+/// in depth only: it stops a verifier that requests a digest for that input, which a
+/// script without a signature check never does.
+///
+/// [`Transaction::read`]: crate::transaction::Transaction::read
+/// [`TransactionData::read`]: crate::transaction::TransactionData::read
 /// [`TransactionData::transparent_input_groups`]: crate::transaction::TransactionData::transparent_input_groups
 /// [`V7SignatureHashes::transparent_group_signature_hash`]: crate::transaction::sighash::V7SignatureHashes::transparent_group_signature_hash
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +61,21 @@ pub enum TransparentSigningMode {
         /// inputs.
         first: u16,
     },
+}
+
+/// Whether decoding a v7 transaction accepts transparent inputs in groups, which use
+/// sighash variant 1, a proposed extension to ZIP 248.
+///
+/// See [`TransparentSigningMode`] for why a verifier must choose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupedAuthorization {
+    /// A transaction with a transparent input in a group does not decode. This is what
+    /// the decoders that take no choice do, so a caller that does not verify groups
+    /// never sees one.
+    Rejected,
+    /// A transaction with groups of transparent inputs decodes, if the groups satisfy
+    /// the rules that the transaction decides by itself. The caller verifies each group.
+    Accepted,
 }
 
 /// The field encoding of a transparent input's `sighashInfo`.

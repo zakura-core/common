@@ -14,7 +14,8 @@
 //! input's `scriptSig`, which only authorized data has. Decoding and
 //! [`TransactionData::freeze`] check them with [`check_transparent_input_groups`], so
 //! every decoded transaction and every [`Transaction`](crate::transaction::Transaction)
-//! satisfies them too.
+//! satisfies them too. Decoding accepts a group at all only when its caller asks for
+//! [`GroupedAuthorization::Accepted`](super::GroupedAuthorization::Accepted).
 //!
 //! The rules that relate the values of a transaction's bundles to each other are not
 //! bundle-local: a transaction that breaks one is well-formed, and still decodes.
@@ -69,6 +70,10 @@ pub enum BundleRuleError {
     /// branch. The version fixes the bundle's flag rules, such as the Orchard pool's
     /// `enableCrossAddress = 0`, and its circuit.
     WrongBundleVersion(BundleType),
+    /// A transparent input is in a group, which uses sighash variant 1, and the caller
+    /// did not ask decoding to accept grouped authorization. Only decoding returns this
+    /// error: see [`GroupedAuthorization`](super::GroupedAuthorization).
+    GroupedAuthorizationRejected,
     /// The groups of the transparent inputs break a rule that the transaction decides by
     /// itself. Data of any authorization is checked for a signing mode without its input
     /// ([`TransparentGroupError::NoSuchInput`]). Only decoding and
@@ -101,6 +106,9 @@ impl fmt::Display for BundleRuleError {
             Self::WrongBundleVersion(t) => write!(
                 f,
                 "the bundle of type {t} has the version of another pool or branch"
+            ),
+            Self::GroupedAuthorizationRejected => f.write_str(
+                "a transparent input is in a group, and grouped authorization was not accepted",
             ),
             Self::TransparentGroup(error) => error.fmt(f),
         }

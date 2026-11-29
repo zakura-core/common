@@ -60,6 +60,7 @@ class FrozenVectorsTest(unittest.TestCase):
             "names a later input": ([(b"\x03\x01\x01\x00", script), (covered, b"")], [7, 7]),
             "names an input that starts no group": ([(individual, script), (covered, b"")], [7, 7]),
             "a group of one input": ([(first, script), (individual, script)], [7, 7]),
+            "a first input has no scriptSig": ([(first, b""), (covered, b"")], [7, 7]),
             "a covered input has a scriptSig": ([(first, script), (covered, script)], [7, 7]),
             "sequence numbers differ": ([(first, script), (covered, b"")], [7, 8]),
         }

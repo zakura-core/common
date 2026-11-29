@@ -211,9 +211,13 @@ where
     ///   other input's mode does. A subset or a superset of a group, and a list of
     ///   inputs that sign individually, have no digest.
     ///
-    /// This does not check the other rules on groups. A verifier obtains the groups from
-    /// [`TransactionData::transparent_input_groups`], which checks those that the
-    /// transaction decides by itself, and passes each group's
+    /// This checks the request against the declared signing modes only, not the other
+    /// rules on groups: that the first input has a `scriptSig` and the others none, and
+    /// that their sequence numbers are equal. A decoded or frozen transaction satisfies
+    /// them. For data that was constructed and not frozen, such as a transaction being
+    /// signed, check them first with [`TransactionData::transparent_input_groups`] or
+    /// [`transparent_input_groups`](crate::transaction::v7::transparent_input_groups).
+    /// A verifier obtains the groups from the former, and passes each group's
     /// [`positions`](crate::transaction::v7::TransparentInputGroup::positions) here.
     ///
     /// The work is proportional to the number of positions, up to a logarithmic factor
@@ -274,6 +278,11 @@ where
     /// The digest follows the signing mode that the transaction declares for the signer,
     /// as ZIP 248 requires: a transparent input in a group has no variant 0 digest, so
     /// [`SignableInput::Transparent`] returns [`SighashError::InputInGroup`] for it.
+    ///
+    /// That refusal is defence in depth. It reaches only an input whose script requests
+    /// a digest, so it does not make a verifier that ignores groups safe: decoding does,
+    /// by rejecting groups unless asked to accept them
+    /// ([`GroupedAuthorization`](crate::transaction::v7::GroupedAuthorization)).
     pub fn signature_hash(
         &self,
         signable_input: &SignableInput<'_>,
@@ -291,9 +300,9 @@ where
                     ));
                 }
                 let index = *input.index();
-                // The input's sighashInfo selects its digest. Returning the variant 0
-                // digest for an input in a group would let a verifier that checks every
-                // input on its own accept a transaction it has not verified.
+                // The input's sighashInfo selects its digest, so an input in a group has
+                // no variant 0 digest. A script that checks no signature never asks, so
+                // this does not replace the decoder's rejection of groups.
                 if self.signing_modes().get(index) != TransparentSigningMode::Individual {
                     return Err(SighashError::InputInGroup);
                 }

@@ -33,9 +33,10 @@ use crate::transaction::{
     components::{orchard::testing as orchard_testing, sapling::testing as sapling_testing},
     sighash::{SighashError, SignableInput, signature_hash},
     v7::{
-        BundleData, BundleId, BundleType, BundleVariant, CoinbaseBundle, Envelope, GroupingInput,
-        MinerPoll, MinerSignal, ShieldedBundleType, ShieldedSignature, TransparentSigningMode,
-        V7Fields, ValueDeltas, ValuePoolDelta, transparent_input_groups,
+        BundleData, BundleId, BundleType, BundleVariant, CoinbaseBundle, Envelope,
+        GroupedAuthorization, GroupingInput, MinerPoll, MinerSignal, ShieldedBundleType,
+        ShieldedSignature, TransparentSigningMode, V7Fields, ValueDeltas, ValuePoolDelta,
+        transparent_input_groups,
     },
 };
 
@@ -659,11 +660,21 @@ fn dump_vectors_for_oracle() {
     std::fs::write(std::env::var("V7_VECTOR_DUMP").unwrap(), out).unwrap();
 }
 
+/// Reads a transaction as a verifier of groups does. Some vectors have groups of
+/// transparent inputs, which the decoders that take no choice reject.
+pub(super) fn read_accepting_groups(bytes: &[u8]) -> std::io::Result<Transaction> {
+    Transaction::read_with_grouped_authorization(
+        bytes,
+        BranchId::Nu7_1,
+        GroupedAuthorization::Accepted,
+    )
+}
+
 pub(super) fn verifying_vector(
     tv: &super::vectors::TestVector,
 ) -> (Transaction, TransactionData<Verifying>) {
     let bytes = hex::decode(tv.tx.as_bytes()).unwrap();
-    let tx = Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap();
+    let tx = read_accepting_groups(&bytes).unwrap();
     let spent = SpentOutputs {
         reads: Default::default(),
         amounts: tv
@@ -720,7 +731,7 @@ pub(super) const GROUPED: usize = 5;
 pub(super) const INTERLEAVED_GROUPS: usize = 6;
 
 /// Re-encodes the vector at `index` after `edit` changes its envelope, and decodes it as a
-/// typed transaction.
+/// typed transaction, accepting groups of transparent inputs.
 pub(super) fn decode_edited(
     index: usize,
     edit: impl FnOnce(&mut Vec<ValuePoolDelta>, &mut Vec<BundleData>, &mut Vec<BundleData>),
@@ -734,7 +745,11 @@ pub(super) fn decode_edited(
         .unwrap()
         .write(&mut edited)
         .unwrap();
-    TransactionData::read(&edited[..], BranchId::Nu7_1)
+    TransactionData::read_with_grouped_authorization(
+        &edited[..],
+        BranchId::Nu7_1,
+        GroupedAuthorization::Accepted,
+    )
 }
 
 pub(super) fn position(map: &[BundleData], bundle_type: BundleType) -> usize {
@@ -1105,7 +1120,7 @@ fn envelope_digests_match_the_typed_digests() {
     for tv in super::vectors::TEST_VECTORS {
         let bytes = hex::decode(tv.tx.as_bytes()).unwrap();
         let envelope = Envelope::read(&bytes[..]).unwrap();
-        let tx = Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap();
+        let tx = read_accepting_groups(&bytes).unwrap();
         assert_eq!(
             envelope.txid(|_| None).unwrap(),
             tx.txid(),
@@ -1233,7 +1248,8 @@ fn envelope_digests_take_supplied_digests_for_unregistered_bundles() {
     effect_digests.push((unknown, [0x77; 32]));
     let auth = BlockTxCommitmentDigester;
     let mut auth_digests = v7_bundle_auth_digests(
-        auth.digest_v7_transparent(
+        auth.digest_transparent(
+            TxVersion::V7,
             tx.transparent_bundle(),
             &tx.v7_fields().unwrap().transparent_signing_modes,
         ),
@@ -1757,7 +1773,7 @@ fn v7_data_needs_its_v7_fields() {
 /// Reads the frozen vector at `index` as transaction data.
 pub(super) fn vector_data(index: usize) -> TransactionData<Authorized> {
     let tv = &super::vectors::TEST_VECTORS[index];
-    Transaction::read(&hex::decode(tv.tx.as_bytes()).unwrap()[..], BranchId::Nu7_1)
+    read_accepting_groups(&hex::decode(tv.tx.as_bytes()).unwrap())
         .unwrap()
         .into_data()
 }

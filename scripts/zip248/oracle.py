@@ -205,7 +205,8 @@ def orchard_effects_digest(t, payload):
 # A transparent input's sighashInfo is [0x00] to sign individually (sighash variant 0), or,
 # as a proposed extension to ZIP 248, [0x01] followed by the two-byte little-endian
 # position of the first input of the group that the input belongs to (sighash variant 1).
-# The first input of a group names itself, and its scriptSig authorizes the whole group.
+# The first input of a group names itself, and its scriptSig, which is not empty,
+# authorizes the whole group. Every other input of the group has an empty scriptSig.
 
 def sighash_info(r, variant0_only, group_allowed=False):
     """Reads a sighashInfo field and returns its field encoding."""
@@ -223,7 +224,8 @@ def signature_field(r, variant0_only):
 def transparent_auth(payload, n_inputs, variant0_only):
     """Reads the sighashInfo field encoding and the scriptSig of each transparent input.
 
-    With `variant0_only`, an input may still be in a group: the typed layer accepts both.
+    With `variant0_only`, an input may still be in a group: the typed layer represents
+    both, and decodes a group when its caller asks it to.
     """
     r = R(payload)
     inputs = []
@@ -255,6 +257,7 @@ def transparent_groups(auth, sequences):
     for i, first in sorted(first_of.items()):
         assert first <= i, ("names a later input", i)
         assert first_of.get(first) == first, ("names an input that starts no group", i)
+        assert i != first or auth[i][1] != b"", ("a first input has no scriptSig", i)
         assert i == first or auth[i][1] == b"", ("a covered input has a scriptSig", i)
         assert sequences[i] == sequences[first], ("sequence numbers differ", i)
         groups.setdefault(first, []).append(i)

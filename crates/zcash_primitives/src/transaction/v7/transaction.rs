@@ -9,10 +9,11 @@
 //! [`TransparentSigningMode`](super::TransparentSigningMode). Such a transaction can
 //! still be parsed with [`Envelope::read`], and identified with [`Envelope::txid`].
 //!
-//! Decoding accepts sighash variant 1 on transparent inputs, a proposed extension to
-//! ZIP 248, in any v7 transaction: whether it is in force at a height is the node's rule.
-//! A verifier of a decoded transaction must either verify its groups or reject it when
-//! its signing modes are not all individual; see
+//! A transparent input in a group uses sighash variant 1, a proposed extension to
+//! ZIP 248. Decoding rejects a transaction that has one unless its caller asks for
+//! [`GroupedAuthorization::Accepted`]: a verifier that does not know about groups would
+//! otherwise accept an input that a group covers, whose `scriptSig` is empty, wherever
+//! the script it spends needs no data. See
 //! [`TransparentSigningMode`](super::TransparentSigningMode).
 //!
 //! Decoding also enforces the other ZIP 248 bundle-local rules: those on each bundle's own
@@ -42,6 +43,7 @@ use super::{
     fields::{ShieldedBalances, V7Fields, ValueDeltas, value_pool_deltas},
     registry::{BundleId, BundleType, Registration},
     rules::{self, BundleRuleError},
+    signing_mode::GroupedAuthorization,
     transparent,
 };
 use crate::transaction::{
@@ -50,9 +52,13 @@ use crate::transaction::{
 };
 
 /// Reads a v7 transaction whose `header` and `nVersionGroupId` fields have already been
-/// read.
-pub(crate) fn read<R: Read>(reader: R) -> io::Result<TransactionData<Authorized>> {
-    from_envelope(Envelope::read_after_version(reader)?)
+/// read. A transaction with a transparent input in a group is rejected unless
+/// `grouped_authorization` accepts it.
+pub(crate) fn read<R: Read>(
+    reader: R,
+    grouped_authorization: GroupedAuthorization,
+) -> io::Result<TransactionData<Authorized>> {
+    from_envelope(Envelope::read_after_version(reader)?, grouped_authorization)
 }
 
 /// Writes a v7 transaction.
@@ -60,7 +66,10 @@ pub(crate) fn write<W: Write>(tx: &TransactionData<Authorized>, writer: W) -> io
     to_envelope(tx)?.write(writer)
 }
 
-fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> {
+fn from_envelope(
+    envelope: Envelope,
+    grouped_authorization: GroupedAuthorization,
+) -> io::Result<TransactionData<Authorized>> {
     let header = *envelope.header();
     let consensus_branch_id = BranchId::try_from(header.consensus_branch_id)
         .map_err(|_| invalid("unknown consensus branch ID"))?;
@@ -130,6 +139,14 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
         })
         .transpose()?
         .unzip();
+    let transparent_signing_modes = transparent_signing_modes.unwrap_or_default();
+    if grouped_authorization == GroupedAuthorization::Rejected
+        && !transparent_signing_modes.is_all_individual()
+    {
+        return Err(rule_violation(
+            BundleRuleError::GroupedAuthorizationRejected,
+        ));
+    }
 
     let coinbase_bundle = effect(BundleType::COINBASE)
         .map(|effect| effect.decode(CoinbaseBundle::read))
@@ -172,7 +189,7 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
         V7Fields {
             value_deltas,
             coinbase_bundle,
-            transparent_signing_modes: transparent_signing_modes.unwrap_or_default(),
+            transparent_signing_modes,
         },
     )
     .map_err(rule_violation)?;

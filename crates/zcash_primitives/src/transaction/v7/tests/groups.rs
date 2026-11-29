@@ -17,16 +17,19 @@ use zcash_protocol::consensus::{BlockHeight, BranchId};
 
 use super::transaction::{
     GROUPED, INTERLEAVED_GROUPS, SpentOutputs, Verifying, all_signature_digests, decode_edited,
-    position, vector_data, verifying_vector, with_spent_outputs,
+    position, read_accepting_groups, vector_data, verifying_vector, with_spent_outputs,
 };
 use crate::transaction::{
     Authorized, Transaction, TransactionData, TxIdDigester,
     sighash::{SighashError, SignableInput, V7SignatureHashes, signature_hash},
     v7::{
-        BundleRuleError, BundleType, Envelope, GroupingInput, TransparentGroupError,
-        TransparentSigningMode, TransparentSigningModes, transparent_input_groups,
+        BundleRuleError, BundleType, Envelope, GroupedAuthorization, GroupingInput,
+        TransparentGroupError, TransparentSigningMode, TransparentSigningModes,
+        transparent_input_groups,
     },
 };
+
+use crate::transaction::v7::testing::group_transparent_inputs;
 
 use TransparentSigningMode::{Group, Individual};
 
@@ -123,7 +126,7 @@ fn typed_decoding_rejects_a_transparent_input_with_a_malformed_sighash_info() {
 fn a_transaction_with_a_group_round_trips() {
     let tv = &super::vectors::TEST_VECTORS[GROUPED];
     let bytes = hex::decode(tv.tx.as_bytes()).unwrap();
-    let tx = Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap();
+    let tx = read_accepting_groups(&bytes).unwrap();
 
     let modes = &tx.v7_fields().unwrap().transparent_signing_modes;
     assert!(!modes.is_all_individual());
@@ -231,6 +234,11 @@ fn each_group_rule_violation_has_its_own_error() {
             TransparentGroupError::SingleInputGroup { first: 0 },
         ),
         (
+            "a first input has no scriptSig",
+            vec![input(Group { first: 0 }, 7, true), covered],
+            TransparentGroupError::FirstInputHasNoScriptSig { first: 0 },
+        ),
+        (
             "a covered input has a scriptSig",
             vec![first, input(Group { first: 0 }, 7, false)],
             TransparentGroupError::CoveredInputHasScriptSig { position: 1 },
@@ -280,7 +288,12 @@ fn freezing_rejects_each_group_rule_violation() {
     fn first_sequence(tx: &TransactionData<Authorized>) -> u32 {
         tx.transparent_bundle().unwrap().vin[0].sequence()
     }
-    let cases: [(&str, Edit, TransparentGroupError); 5] = [
+    let cases: [(&str, Edit, TransparentGroupError); 6] = [
+        (
+            "a first input has no scriptSig",
+            |tx| set_input(tx, 0, Script::default(), first_sequence(tx)),
+            TransparentGroupError::FirstInputHasNoScriptSig { first: 0 },
+        ),
         (
             "an input names a later input",
             |tx| set_modes(tx, &[Group { first: 0 }, Group { first: 2 }, Individual]),
@@ -343,6 +356,32 @@ fn decoding_rejects_a_group_rule_violation() {
         BundleRuleError::TransparentGroup(TransparentGroupError::NotAFirstInput {
             position: 2,
             first: 1,
+        })
+    );
+}
+
+/// The first input's four-byte sighashInfo starts the authorizing data, followed by its
+/// `scriptSig`: a one-byte length and that many bytes. Decoding rejects the group when
+/// that `scriptSig` is replaced by an empty one.
+#[test]
+fn decoding_rejects_a_group_whose_first_input_has_no_script_sig() {
+    const SIGHASH_INFO_LEN: usize = 4;
+    let error = decode_edited(GROUPED, |_, _, auths| {
+        let i = position(auths, BundleType::TRANSPARENT);
+        let script_sig_len = usize::from(auths[i].data[SIGHASH_INFO_LEN]);
+        assert!(
+            script_sig_len > 0,
+            "the vector's first input has a scriptSig"
+        );
+        auths[i]
+            .data
+            .splice(SIGHASH_INFO_LEN..=SIGHASH_INFO_LEN + script_sig_len, [0]);
+    })
+    .expect_err("a first input without a scriptSig");
+    assert_eq!(
+        bundle_rule(error),
+        BundleRuleError::TransparentGroup(TransparentGroupError::FirstInputHasNoScriptSig {
+            first: 0
         })
     );
 }
@@ -428,7 +467,7 @@ fn envelope_and_typed_digests_agree_for_a_transaction_with_a_group() {
     let tv = &super::vectors::TEST_VECTORS[GROUPED];
     let bytes = hex::decode(tv.tx.as_bytes()).unwrap();
     let envelope = Envelope::read(&bytes[..]).unwrap();
-    let tx = Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap();
+    let tx = read_accepting_groups(&bytes).unwrap();
     assert!(
         !tx.v7_fields()
             .unwrap()
@@ -759,36 +798,55 @@ fn group_digest_rejects_invalid_requests() {
 
 /// The number of inputs of the many-input transaction: enough for positions whose
 /// two-byte encoding has a non-zero high byte.
-const MANY_INPUTS: usize = 300;
-/// The group of the many-input transaction. Its last two positions are 256 and 299, so
-/// both bytes of a position matter, and its first is not the first input.
-const MANY_INPUTS_GROUP: [usize; 4] = [7, 255, 256, 299];
+const MANY_INPUTS: usize = 600;
+/// The groups of the many-input transaction. The first has positions on both sides of
+/// 255. The second starts at 258 (`02 01` as two little-endian bytes) and covers 513
+/// (`01 02`) and 599 (`57 02`), so both bytes of a first position and of a covered
+/// position matter, and swapping them changes the value.
+const MANY_INPUTS_GROUPS: [&[usize]; 2] = [&[7, 255, 256, 299], &[258, 513, 599]];
+/// The sequence number of every input of the many-input transaction.
+const MANY_INPUTS_SEQUENCE: u32 = 0xffff_fffe;
+/// The previous transaction that every input of the many-input transaction spends from.
+const MANY_INPUTS_PREVIOUS_TXID: [u8; 32] = [0xab; 32];
+/// The value of the many-input transaction's output, and of each output it spends.
+const MANY_INPUTS_VALUE: u64 = 1_000;
+/// The expiry height of the many-input transaction.
+const MANY_INPUTS_EXPIRY_HEIGHT: u32 = 3_000_040;
 
-/// A transaction with [`MANY_INPUTS`] transparent inputs, of which those at
-/// [`MANY_INPUTS_GROUP`] form a group, and the value and script public key of the output
-/// that each input spends.
+/// The group of the many-input transaction that the input at `position` is in, if any.
+fn many_inputs_group(position: usize) -> Option<&'static [usize]> {
+    MANY_INPUTS_GROUPS
+        .into_iter()
+        .find(|group| group.contains(&position))
+}
+
+/// A transaction with [`MANY_INPUTS`] transparent inputs that form
+/// [`MANY_INPUTS_GROUPS`], and the value and script public key of the output that each
+/// input spends.
 fn many_input_tx() -> (Transaction, SpentOutputs) {
     use ::transparent::bundle::{Authorized as TransparentAuthorized, Bundle, OutPoint, TxOut};
     use zcash_protocol::value::{ZatBalance, Zatoshis};
 
-    let first = MANY_INPUTS_GROUP[0];
-    let covered = &MANY_INPUTS_GROUP[1..];
     let vin = (0..MANY_INPUTS)
         .map(|position| {
-            let n = u32::try_from(position).unwrap();
-            match covered.contains(&position) {
-                true => TxIn::from_parts(OutPoint::new([0xab; 32], n), Script::default(), 0),
-                false => TxIn::from_parts(OutPoint::new([0xab; 32], n), non_empty_script_sig(), 0),
-            }
+            let covered = many_inputs_group(position).is_some_and(|group| group[0] != position);
+            TxIn::from_parts(
+                OutPoint::new(MANY_INPUTS_PREVIOUS_TXID, u32::try_from(position).unwrap()),
+                match covered {
+                    true => Script::default(),
+                    false => non_empty_script_sig(),
+                },
+                MANY_INPUTS_SEQUENCE,
+            )
         })
         .collect();
-    let modes = (0..MANY_INPUTS).map(|position| match MANY_INPUTS_GROUP.contains(&position) {
-        true => Group {
-            first: u16::try_from(first).unwrap(),
+    let modes = (0..MANY_INPUTS).map(|position| match many_inputs_group(position) {
+        Some(group) => Group {
+            first: u16::try_from(group[0]).unwrap(),
         },
-        false => Individual,
+        None => Individual,
     });
-    let value = Zatoshis::const_from_u64(1_000);
+    let value = Zatoshis::const_from_u64(MANY_INPUTS_VALUE);
     let mut fields = vector_data(GROUPED).v7_fields().unwrap().clone();
     fields.transparent_signing_modes = modes.collect();
     fields.value_deltas.transparent = ZatBalance::zero();
@@ -796,7 +854,7 @@ fn many_input_tx() -> (Transaction, SpentOutputs) {
     let tx = TransactionData::<Authorized>::from_parts_v7(
         BranchId::Nu7_1,
         0,
-        BlockHeight::from_u32(3_000_040),
+        BlockHeight::from_u32(MANY_INPUTS_EXPIRY_HEIGHT),
         Some(Bundle {
             vin,
             vout: vec![TxOut::new(value, non_empty_script_sig())],
@@ -835,22 +893,33 @@ fn blake2b_256(personalization: &[u8; 16], data: &[u8]) -> [u8; 32] {
         .expect("the hash length is 32 bytes")
 }
 
-/// Recomputes a group digest whose positions need both of their two bytes, by a
-/// straight-line reading of the definition that shares nothing with the library but the
-/// transaction identifier, which the frozen vectors check.
-#[test]
-fn group_digest_encodes_positions_past_255_in_two_bytes() {
-    let (tx, spent) = many_input_tx();
+/// A personalization that ends with the consensus branch ID, as those of the transaction
+/// identifier and the authorizing data commitment do.
+fn branch_personalization(prefix: &[u8; 12]) -> [u8; 16] {
+    let mut personalization = [0; 16];
+    personalization[..12].copy_from_slice(prefix);
+    personalization[12..].copy_from_slice(&u32::from(BranchId::Nu7_1).to_le_bytes());
+    personalization
+}
 
-    // The transaction and its group survive encoding, and both digest paths agree.
+/// Recomputes the identifier, the authorizing data commitment and both group digests of
+/// a transaction whose positions need both of their two bytes, by a straight-line reading
+/// of ZIP 248 and of the definition of sighash variant 1. From the library it takes only
+/// the 20 bytes of the common fields that start the encoding, and the constants above.
+#[test]
+fn many_input_digests_match_a_straight_line_computation() {
+    let (tx, spent) = many_input_tx();
     let mut bytes = Vec::new();
     tx.write(&mut bytes).unwrap();
-    let decoded = Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap();
+
+    // The transaction and its groups survive encoding, and both digest paths agree.
+    let decoded = read_accepting_groups(&bytes).unwrap();
     assert_eq!(decoded.v7_fields(), tx.v7_fields());
-    assert_eq!(decoded.auth_commitment(), tx.auth_commitment());
     let groups = decoded.transparent_input_groups().unwrap();
-    assert_eq!(groups.len(), 1);
-    assert_eq!(groups[0].positions(), MANY_INPUTS_GROUP);
+    assert_eq!(
+        groups.iter().map(|g| g.positions()).collect::<Vec<_>>(),
+        MANY_INPUTS_GROUPS
+    );
     assert_eq!(
         Envelope::read(&bytes[..])
             .unwrap()
@@ -859,26 +928,112 @@ fn group_digest_encodes_positions_past_255_in_two_bytes() {
         tx.auth_commitment()
     );
 
+    let script_sig = non_empty_script_sig().0.0;
+    let position_bytes = |position: usize| u16::try_from(position).unwrap().to_le_bytes();
+
+    // T.3.0: the transparent effects, from each input's previous output and sequence
+    // number and from the single output.
+    let mut prevouts = Vec::new();
+    let mut sequences = Vec::new();
+    for position in 0..MANY_INPUTS {
+        prevouts.extend(MANY_INPUTS_PREVIOUS_TXID);
+        prevouts.extend(u32::try_from(position).unwrap().to_le_bytes());
+        sequences.extend(MANY_INPUTS_SEQUENCE.to_le_bytes());
+    }
+    let mut outputs = MANY_INPUTS_VALUE.to_le_bytes().to_vec();
+    outputs.push(u8::try_from(script_sig.len()).unwrap());
+    outputs.extend(&script_sig);
+    let transparent_effects = blake2b_256(
+        b"ZTxIdTranspaHash",
+        &[
+            blake2b_256(b"ZTxIdPrevoutHash", &prevouts),
+            blake2b_256(b"ZTxIdSequencHash", &sequences),
+            blake2b_256(b"ZTxIdOutputsHash", &outputs),
+        ]
+        .concat(),
+    );
+    // The transaction identifier: the common fields, no value pool deltas since the
+    // inputs spend exactly what the output pays, and the transparent bundle (type 0,
+    // variant 0) as the only effecting bundle.
+    let txid = blake2b_256(
+        &branch_personalization(b"ZcashTxHash_"),
+        &[
+            blake2b_256(b"ZTxIdHeadersHash", &bytes[..20]),
+            blake2b_256(b"ZTxIdVPDeltaHash", &[]),
+            blake2b_256(
+                b"ZTxIdEffBnd_Hash",
+                &[&[0x00, 0x00][..], &transparent_effects].concat(),
+            ),
+        ]
+        .concat(),
+    );
+    assert_eq!(tx.txid().as_ref(), &txid);
+
+    // A.1.0: each input's sighashInfo field and scriptSig.
+    let mut transparent_auth = Vec::new();
+    for position in 0..MANY_INPUTS {
+        match many_inputs_group(position) {
+            // sizeSighashInfo 3, sighashVariant 1, then the first input's position.
+            Some(group) => {
+                transparent_auth.extend([0x03, 0x01]);
+                transparent_auth.extend(position_bytes(group[0]));
+                match group[0] == position {
+                    true => {
+                        transparent_auth.push(u8::try_from(script_sig.len()).unwrap());
+                        transparent_auth.extend(&script_sig);
+                    }
+                    false => transparent_auth.push(0x00),
+                }
+            }
+            // sizeSighashInfo 1, sighashVariant 0.
+            None => {
+                transparent_auth.extend([0x01, 0x00]);
+                transparent_auth.push(u8::try_from(script_sig.len()).unwrap());
+                transparent_auth.extend(&script_sig);
+            }
+        }
+    }
+    let auth_commitment = blake2b_256(
+        &branch_personalization(b"ZTxAuthHash_"),
+        &blake2b_256(
+            b"ZTxAuthBnd__Hash",
+            &[
+                &[0x00, 0x00][..],
+                &blake2b_256(b"ZTxAuthTransHash", &transparent_auth),
+            ]
+            .concat(),
+        ),
+    );
+    assert_eq!(tx.auth_commitment().as_bytes(), &auth_commitment);
+
+    // The group message: sighash variant 1, the identifier, the two spent-output
+    // digests, the transparent bundle's type and variant, the number of positions, and
+    // each position.
     let mut amounts = Vec::new();
     let mut script_pubkeys = Vec::new();
-    for (amount, script) in spent.amounts.iter().zip(&spent.script_pubkeys) {
-        amounts.extend(amount.to_i64_le_bytes());
-        // A compactSize length below 253 is one byte.
-        script_pubkeys.push(u8::try_from(script.0.0.len()).unwrap());
-        script_pubkeys.extend(&script.0.0);
+    for position in 0..MANY_INPUTS {
+        amounts.extend(MANY_INPUTS_VALUE.to_le_bytes());
+        // Each spent script is its position's two bytes, after its one-byte length.
+        script_pubkeys.push(0x02);
+        script_pubkeys.extend(position_bytes(position));
     }
-    let mut message = vec![0x01];
-    message.extend(tx.txid().as_ref());
-    message.extend(blake2b_256(b"ZTxTrAmountsHash", &amounts));
-    message.extend(blake2b_256(b"ZTxTrScriptsHash", &script_pubkeys));
-    // The transparent bundle's type and variant, then the number of positions.
-    message.extend([0x00, 0x00, 0x04, 0x00]);
-    // Positions 7, 255, 256 and 299, each as two little-endian bytes.
-    message.extend([0x07, 0x00, 0xff, 0x00, 0x00, 0x01, 0x2b, 0x01]);
-    let expected = blake2b_256(b"ZcashSigHash_v7_", &message);
-
     let verifying = with_spent_outputs(&tx, spent);
-    assert_eq!(group_digest(&verifying, &MANY_INPUTS_GROUP), expected);
+    for group in MANY_INPUTS_GROUPS {
+        let mut message = vec![0x01];
+        message.extend(txid);
+        message.extend(blake2b_256(b"ZTxTrAmountsHash", &amounts));
+        message.extend(blake2b_256(b"ZTxTrScriptsHash", &script_pubkeys));
+        message.extend([0x00, 0x00]);
+        message.extend(position_bytes(group.len()));
+        for position in group {
+            message.extend(position_bytes(*position));
+        }
+        assert_eq!(
+            group_digest(&verifying, group),
+            blake2b_256(b"ZcashSigHash_v7_", &message),
+            "the group {group:?}"
+        );
+    }
 }
 
 /// Decoding enforces the two-byte limits of the group message: on the position of an
@@ -934,7 +1089,13 @@ fn decoding_rejects_groups_past_the_two_byte_limits() {
         crate::transaction::v7::transaction::write(&tx, &mut bytes).unwrap();
         bytes
     };
-    let decode = |bytes: Vec<u8>| TransactionData::read(&bytes[..], BranchId::Nu7_1);
+    let decode = |bytes: Vec<u8>| {
+        TransactionData::read_with_grouped_authorization(
+            &bytes[..],
+            BranchId::Nu7_1,
+            GroupedAuthorization::Accepted,
+        )
+    };
 
     // Every position that fits in two bytes is in the group: one more input than its
     // two-byte count can state.
@@ -989,5 +1150,330 @@ fn group_digests_exist_only_in_v7_transactions() {
     assert_eq!(
         signature_hash(&tx, &signer, &txid_parts).err(),
         Some(SighashError::SignerVersionMismatch)
+    );
+}
+
+/// The opcode `OP_1`, alone a script that anyone can spend: it asks for no signature.
+const OP_1: u8 = 0x51;
+
+/// The smallest transaction with a group: two inputs, of which the first authorizes
+/// both, and one output.
+fn minimal_grouped_tx() -> Transaction {
+    grouped_tx(
+        vec![(MANY_INPUTS_SEQUENCE, vec![OP_1]); 2],
+        &[Group { first: 0 }; 2],
+    )
+}
+
+/// A transaction with one input for each `(sequence number, scriptSig)` of `inputs` and
+/// one output, whose inputs have `modes`.
+fn grouped_tx(inputs: Vec<(u32, Vec<u8>)>, modes: &[TransparentSigningMode]) -> Transaction {
+    let mut tx = ungrouped_data(inputs);
+    for (position, mode) in modes.iter().enumerate() {
+        if matches!(mode, Group { first } if usize::from(*first) != position) {
+            let sequence = tx.transparent_bundle().unwrap().vin[position].sequence();
+            set_input(&mut tx, position, Script::default(), sequence);
+        }
+    }
+    set_modes(&mut tx, modes);
+    tx.freeze().unwrap()
+}
+
+/// Transaction data with one input for each `(sequence number, scriptSig)` of `inputs`
+/// and one output, whose inputs all sign individually.
+fn ungrouped_data(inputs: Vec<(u32, Vec<u8>)>) -> TransactionData<Authorized> {
+    use ::transparent::bundle::{Authorized as TransparentAuthorized, Bundle, OutPoint, TxOut};
+    use zcash_protocol::value::Zatoshis;
+
+    let vin = inputs
+        .into_iter()
+        .zip(0..)
+        .map(|((sequence, script_sig), n)| {
+            TxIn::from_parts(
+                OutPoint::new(MANY_INPUTS_PREVIOUS_TXID, n),
+                Script(zcash_script::script::Code(script_sig)),
+                sequence,
+            )
+        })
+        .collect();
+    TransactionData::<Authorized>::from_parts_v7(
+        BranchId::Nu7_1,
+        0,
+        BlockHeight::from_u32(MANY_INPUTS_EXPIRY_HEIGHT),
+        Some(Bundle {
+            vin,
+            vout: vec![TxOut::new(
+                Zatoshis::const_from_u64(MANY_INPUTS_VALUE),
+                non_empty_script_sig(),
+            )],
+            authorization: TransparentAuthorized,
+        }),
+        None,
+        None,
+        None,
+        crate::transaction::v7::V7Fields::default(),
+    )
+    .unwrap()
+}
+
+fn encoded(tx: &Transaction) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    tx.write(&mut bytes).unwrap();
+    bytes
+}
+
+/// Asserts that the decoders that take no choice reject `bytes` because a transparent
+/// input is in a group, and that asking to reject does the same.
+fn assert_default_decoding_rejects_groups(bytes: &[u8], name: &str) {
+    let rejected = BundleRuleError::GroupedAuthorizationRejected;
+    assert_eq!(
+        bundle_rule(Transaction::read(bytes, BranchId::Nu7_1).expect_err(name)),
+        rejected,
+        "{name}"
+    );
+    assert_eq!(
+        bundle_rule(TransactionData::read(bytes, BranchId::Nu7_1).expect_err(name)),
+        rejected,
+        "{name}"
+    );
+    assert_eq!(
+        bundle_rule(
+            Transaction::read_with_grouped_authorization(
+                bytes,
+                BranchId::Nu7_1,
+                GroupedAuthorization::Rejected
+            )
+            .expect_err(name)
+        ),
+        rejected,
+        "{name}"
+    );
+}
+
+/// A caller that does not ask for groups never decodes one, so a verifier that knows
+/// nothing about them behaves as it did before they existed.
+#[test]
+fn default_decoding_rejects_transactions_with_groups() {
+    for index in [GROUPED, INTERLEAVED_GROUPS] {
+        let tv = &super::vectors::TEST_VECTORS[index];
+        assert_default_decoding_rejects_groups(&hex::decode(tv.tx.as_bytes()).unwrap(), tv.bundles);
+    }
+    assert_default_decoding_rejects_groups(
+        &encoded(&minimal_grouped_tx()),
+        "the minimal transaction with a group",
+    );
+    assert_default_decoding_rejects_groups(
+        &encoded(&many_input_tx().0),
+        "a transaction with groups past position 255",
+    );
+
+    // The same inputs, each signing individually, decode by default.
+    let individual = grouped_tx(
+        vec![(MANY_INPUTS_SEQUENCE, vec![OP_1]); 2],
+        &[Individual; 2],
+    );
+    let decoded = Transaction::read(&encoded(&individual)[..], BranchId::Nu7_1).unwrap();
+    assert_eq!(decoded.txid(), minimal_grouped_tx().txid());
+}
+
+#[test]
+fn decoding_that_accepts_groups_round_trips_them() {
+    let vectors = [GROUPED, INTERLEAVED_GROUPS]
+        .map(|index| hex::decode(super::vectors::TEST_VECTORS[index].tx.as_bytes()).unwrap());
+    for bytes in vectors.into_iter().chain([encoded(&minimal_grouped_tx())]) {
+        let tx = read_accepting_groups(&bytes).unwrap();
+        assert!(!tx.transparent_input_groups().unwrap().is_empty());
+        assert_eq!(encoded(&tx), bytes);
+        let data = TransactionData::read_with_grouped_authorization(
+            &bytes[..],
+            BranchId::Nu7_1,
+            GroupedAuthorization::Accepted,
+        )
+        .unwrap();
+        assert_eq!(data.v7_fields(), tx.v7_fields());
+    }
+}
+
+/// A signature checker that counts the signature checks a script asks for, and fails
+/// them all.
+struct CountingChecker {
+    checks: core::cell::Cell<usize>,
+}
+
+impl zcash_script::interpreter::SignatureChecker for CountingChecker {
+    fn check_sig(
+        &self,
+        _script_sig: &zcash_script::signature::Decoded,
+        _vch_pub_key: &[u8],
+        _script_code: &zcash_script::script::Code,
+    ) -> bool {
+        self.checks.set(self.checks.get() + 1);
+        false
+    }
+
+    fn check_lock_time(&self, _lock_time: i64) -> bool {
+        false
+    }
+}
+
+/// Why decoding must reject groups by default. The refusal of a single input's digest
+/// stops only a verifier that asks for one, and a script without a signature check never
+/// asks: every input of this group spends an output that anyone can spend, so a verifier
+/// that runs each input's script on its own accepts them all without requesting a digest.
+#[test]
+fn the_digest_refusal_does_not_reach_scripts_without_a_signature_check() {
+    let tx = minimal_grouped_tx();
+    let anyone_can_spend = vec![OP_1];
+    let checker = CountingChecker {
+        checks: Default::default(),
+    };
+    for txin in &tx.transparent_bundle().unwrap().vin {
+        let script = zcash_script::script::Raw::from_raw_parts(
+            txin.script_sig().0.0.clone(),
+            anyone_can_spend.clone(),
+        );
+        assert_eq!(
+            script
+                .eval(zcash_script::interpreter::Flags::empty(), &checker)
+                .ok(),
+            Some(true),
+            "each input's script succeeds on its own"
+        );
+    }
+    assert_eq!(checker.checks.get(), 0, "no script asked for a digest");
+
+    // Had a script asked, the digest would have been refused.
+    let spent = SpentOutputs {
+        reads: Default::default(),
+        amounts: vec![zcash_protocol::value::Zatoshis::const_from_u64(MANY_INPUTS_VALUE); 2],
+        script_pubkeys: vec![Script(zcash_script::script::Code(anyone_can_spend)); 2],
+    };
+    let verifying = with_spent_outputs(&tx, spent);
+    let prepared = V7SignatureHashes::new(&verifying).unwrap();
+    for position in 0..2 {
+        assert_eq!(
+            individual_digest(&verifying, &prepared, position),
+            Err(SighashError::InputInGroup)
+        );
+    }
+
+    // What protects such a verifier is that it never decodes the transaction.
+    assert_default_decoding_rejects_groups(&encoded(&tx), "the minimal transaction with a group");
+}
+
+/// The most inputs of an arbitrary transaction with groups.
+const MAX_ARB_INPUTS: usize = 12;
+/// The largest group label of an arbitrary transaction with groups; see
+/// [`group_transparent_inputs`].
+const MAX_ARB_LABEL: u8 = 3;
+/// The label that the two inputs chosen to form a group are given.
+const FORCED_LABEL: u8 = 1;
+
+proptest::prop_compose! {
+    /// An arbitrary transaction with at least one group of transparent inputs, and the
+    /// transaction with the same effects whose inputs all sign individually, each with
+    /// the `scriptSig` it had before the groups were formed.
+    fn arb_grouped_and_individual()(
+        inputs in proptest::collection::vec(
+            (proptest::prelude::any::<u32>(), proptest::collection::vec(proptest::prelude::any::<u8>(), 1..20)),
+            2..=MAX_ARB_INPUTS,
+        ),
+        mut labels in proptest::collection::vec(0..=MAX_ARB_LABEL, MAX_ARB_INPUTS),
+        one in proptest::prelude::any::<proptest::sample::Index>(),
+        other in proptest::prelude::any::<proptest::sample::Index>(),
+    ) -> (Transaction, Transaction) {
+        // Two distinct inputs share a label, so that there is always a group.
+        let one = one.index(inputs.len());
+        let other = (one + 1 + other.index(inputs.len() - 1)) % inputs.len();
+        labels[one] = FORCED_LABEL;
+        labels[other] = FORCED_LABEL;
+
+        let mut grouped = ungrouped_data(inputs.clone());
+        group_transparent_inputs(&mut grouped, &labels);
+        let grouped = grouped.freeze().unwrap();
+
+        // Forming groups changes sequence numbers, which are effects, so the individual
+        // transaction keeps them, and takes back only the scriptSigs.
+        let sequences = grouped.transparent_bundle().unwrap().vin.iter().map(|txin| txin.sequence());
+        let individual = ungrouped_data(
+            sequences.zip(inputs).map(|(sequence, (_, script_sig))| (sequence, script_sig)).collect(),
+        )
+        .freeze()
+        .unwrap();
+        (grouped, individual)
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+    /// A transaction with groups round-trips through the decoder that accepts them, its
+    /// typed digests equal those computed from its bytes alone, and its identifier is
+    /// that of the same transaction with every input signing individually.
+    #[test]
+    fn transactions_with_groups_round_trip((grouped, individual) in arb_grouped_and_individual()) {
+        use proptest::prelude::*;
+
+        prop_assert!(!grouped.transparent_input_groups().unwrap().is_empty());
+        let bytes = encoded(&grouped);
+        let decoded = read_accepting_groups(&bytes).unwrap();
+        prop_assert_eq!(decoded.v7_fields(), grouped.v7_fields());
+        prop_assert_eq!(decoded.transparent_bundle(), grouped.transparent_bundle());
+        prop_assert_eq!(decoded.txid(), grouped.txid());
+        prop_assert_eq!(decoded.auth_commitment(), grouped.auth_commitment());
+        prop_assert_eq!(&encoded(&decoded), &bytes);
+        prop_assert_eq!(
+            decoded.transparent_input_groups().unwrap(),
+            grouped.transparent_input_groups().unwrap()
+        );
+
+        let envelope = Envelope::read(&bytes[..]).unwrap();
+        prop_assert_eq!(envelope.txid(|_| None).unwrap(), grouped.txid());
+        prop_assert_eq!(envelope.auth_digest(|_| None).unwrap(), grouped.auth_commitment());
+
+        prop_assert_eq!(
+            bundle_rule(Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap_err()),
+            BundleRuleError::GroupedAuthorizationRejected
+        );
+
+        prop_assert_eq!(individual.txid(), grouped.txid());
+        prop_assert_ne!(individual.auth_commitment(), grouped.auth_commitment());
+        prop_assert!(Transaction::read(&encoded(&individual)[..], BranchId::Nu7_1).is_ok());
+    }
+}
+
+/// The arbitrary transactions with groups include those the property is meant to cover:
+/// several groups, groups that interleave, and groups that do not start at the first
+/// input.
+#[test]
+fn arbitrary_transactions_with_groups_cover_the_interesting_shapes() {
+    use proptest::{
+        strategy::{Strategy, ValueTree},
+        test_runner::TestRunner,
+    };
+
+    /// The number of transactions sampled, enough for each shape to appear.
+    const SAMPLES: usize = 64;
+    let mut runner = TestRunner::deterministic();
+    let (mut several, mut interleaved, mut later_first) = (false, false, false);
+    for _ in 0..SAMPLES {
+        let (grouped, _) = arb_grouped_and_individual()
+            .new_tree(&mut runner)
+            .unwrap()
+            .current();
+        let groups = grouped.transparent_input_groups().unwrap();
+        assert!(!groups.is_empty(), "every sample has a group");
+        several |= groups.len() > 1;
+        later_first |= groups.iter().any(|group| group.first() != 0);
+        // The groups are in the order of their first inputs.
+        interleaved |= groups
+            .windows(2)
+            .any(|pair| pair[1].first() < *pair[0].positions().last().expect("a group has inputs"));
+    }
+    assert!(several, "a sample has several groups");
+    assert!(interleaved, "a sample has interleaved groups");
+    assert!(
+        later_first,
+        "a sample has a group that starts after the first input"
     );
 }
