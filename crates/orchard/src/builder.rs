@@ -13,10 +13,11 @@ use rand::{CryptoRng, Rng, prelude::SliceRandom};
 use zcash_note_encryption::ENC_CIPHERTEXT_SIZE;
 
 use crate::{
-    Proof, ProtocolVersion,
+    Proof, ProtocolVersion, ValuePool,
     address::Address,
     bundle::{
-        Authorization, Authorized, Bundle, BundleVersion, Flags, SignatureDigests, TxVersion,
+        Authorization, Authorized, Bundle, BundleVersion, DigestMismatch, Flags, SignatureDigests,
+        TxVersion,
     },
     keys::{
         Diversifier, FullViewingKey, OutgoingViewingKey, Scope, SpendAuthorizingKey,
@@ -192,6 +193,13 @@ pub enum BuildError {
         /// The number of spend authorization digests supplied.
         actual: usize,
     },
+    /// The per-signature digests commit to a different value pool.
+    SignatureDigestPool {
+        /// The bundle's value pool.
+        expected: ValuePool,
+        /// The pool committed to by the digests.
+        actual: ValuePool,
+    },
     /// A bundle could not be built because required signatures were missing.
     MissingSignatures,
     /// An error occurred in the process of producing a proof for a bundle.
@@ -235,6 +243,10 @@ impl fmt::Display for BuildError {
             UnsupportedProtocolVersion(version) => write!(
                 f,
                 "Orchard bundle construction is not supported for {version:?}"
+            ),
+            BuildError::SignatureDigestPool { expected, actual } => write!(
+                f,
+                "the bundle is in {expected:?}, but the signature digests are for {actual:?}"
             ),
             BuildError::SignatureDigestCount { expected, actual } => write!(
                 f,
@@ -1778,6 +1790,7 @@ impl<P: fmt::Debug, V> Bundle<InProgress<P, Unauthorized>, V> {
     /// of a v5 or v6 transaction, whose signatures share one digest, or
     /// [`SignatureDigests::per_signature`] for a bundle of a v7 transaction.
     ///
+    /// Returns [`BuildError::SignatureDigestPool`] for digests tagged with a different pool.
     /// Returns [`BuildError::SignatureDigestCount`] if per-signature digests describe a
     /// bundle with another number of actions.
     pub fn prepare<R: Rng + CryptoRng>(
@@ -1787,10 +1800,14 @@ impl<P: fmt::Debug, V> Bundle<InProgress<P, Unauthorized>, V> {
     ) -> Result<Bundle<InProgress<P, PartiallyAuthorized>, V>, BuildError> {
         let digests = sighashes
             .into()
-            .for_bundle(self.actions().len())
-            .map_err(|e| BuildError::SignatureDigestCount {
-                expected: e.expected,
-                actual: e.actual,
+            .for_bundle(self.bundle_version().value_pool(), self.actions().len())
+            .map_err(|e| match e {
+                DigestMismatch::Count { expected, actual } => {
+                    BuildError::SignatureDigestCount { expected, actual }
+                }
+                DigestMismatch::Pool { expected, actual } => {
+                    BuildError::SignatureDigestPool { expected, actual }
+                }
             })?;
         let binding_sighash = digests.binding;
         // `map_authorization` visits the actions in order, so each action takes the next
@@ -1836,6 +1853,7 @@ impl<V> Bundle<InProgress<Proof, Unauthorized>, V> {
     /// This is a helper method that wraps [`Bundle::prepare`], [`Bundle::sign`], and
     /// [`Bundle::finalize`].
     ///
+    /// Returns [`BuildError::SignatureDigestPool`] for digests tagged with a different pool.
     /// Returns [`BuildError::SignatureDigestCount`] if per-signature digests describe a
     /// bundle with another number of actions.
     pub fn apply_signatures<R: Rng + CryptoRng>(

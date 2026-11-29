@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 pub mod commitments;
 mod signature_digests;
 
+pub(crate) use signature_digests::DigestMismatch;
 pub use signature_digests::SignatureDigests;
 
 #[cfg(feature = "verifier")]
