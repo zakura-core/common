@@ -115,6 +115,31 @@ where
         Ok(Self { tx, spent, prefix })
     }
 
+    /// Collects the spend authorization and binding digests of one shielded bundle.
+    /// Reuse this prepared transaction to request the digests for each pool.
+    ///
+    /// Returns an error if the pool is absent or a spend index exceeds two bytes.
+    pub fn shielded_sighashes(
+        &self,
+        bundle_type: ShieldedBundleType,
+    ) -> Result<V7ShieldedSighashes, SighashError> {
+        let count = shielded_signature_count(self.tx, bundle_type)?;
+        let digest = |signature| {
+            self.signature_hash(&SignableInput::V7Shielded {
+                bundle_type,
+                signature,
+            })
+            .map(|digest| *digest.as_ref())
+        };
+        Ok(V7ShieldedSighashes {
+            bundle_type,
+            spend_auth: (0..count)
+                .map(|index| digest(ShieldedSignature::SpendAuth { index }))
+                .collect::<Result<_, _>>()?,
+            binding: digest(ShieldedSignature::Binding)?,
+        })
+    }
+
     /// Computes the digest for a single signer using the prepared commitments.
     pub fn signature_hash(
         &self,
@@ -269,4 +294,63 @@ fn index_bytes(index: usize) -> Result<[u8; 2], SighashError> {
     u16::try_from(index)
         .map(u16::to_le_bytes)
         .map_err(|_| SighashError::IndexOutOfRange)
+}
+
+/// The digests that the signatures of one Sapling, Orchard, or Ironwood bundle of a v7
+/// transaction sign: one per spend authorization signature, and one for the binding
+/// signature.
+///
+/// Obtain these digests from [`V7SignatureHashes::shielded_sighashes`] and pass them
+/// to the corresponding bundle's builder or batch validator, which accept them only for
+/// a bundle with as many spends or actions as these digests describe. The Orchard
+/// conversion preserves the pool for Orchard and Ironwood digests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct V7ShieldedSighashes {
+    bundle_type: ShieldedBundleType,
+    spend_auth: Vec<[u8; 32]>,
+    binding: [u8; 32],
+}
+
+impl V7ShieldedSighashes {
+    /// Returns the digest that each spend authorization signature signs, in the order of
+    /// the bundle's spends (Sapling) or actions (Orchard and Ironwood).
+    pub fn spend_auth(&self) -> &[[u8; 32]] {
+        &self.spend_auth
+    }
+
+    /// Returns the digest that the binding signature signs.
+    pub fn binding(&self) -> [u8; 32] {
+        self.binding
+    }
+}
+
+impl From<V7ShieldedSighashes> for sapling::bundle::SignatureDigests {
+    fn from(sighashes: V7ShieldedSighashes) -> Self {
+        Self::per_signature(sighashes.spend_auth, sighashes.binding)
+    }
+}
+
+impl From<&V7ShieldedSighashes> for sapling::bundle::SignatureDigests {
+    fn from(sighashes: &V7ShieldedSighashes) -> Self {
+        sighashes.clone().into()
+    }
+}
+
+impl From<V7ShieldedSighashes> for orchard::bundle::SignatureDigests {
+    fn from(sighashes: V7ShieldedSighashes) -> Self {
+        let pool = match sighashes.bundle_type {
+            ShieldedBundleType::Orchard => orchard::ValuePool::Orchard,
+            ShieldedBundleType::Ironwood => orchard::ValuePool::Ironwood,
+            ShieldedBundleType::Sapling => {
+                return Self::per_signature(sighashes.spend_auth, sighashes.binding);
+            }
+        };
+        Self::per_signature_for_pool(pool, sighashes.spend_auth, sighashes.binding)
+    }
+}
+
+impl From<&V7ShieldedSighashes> for orchard::bundle::SignatureDigests {
+    fn from(sighashes: &V7ShieldedSighashes) -> Self {
+        sighashes.clone().into()
+    }
 }
