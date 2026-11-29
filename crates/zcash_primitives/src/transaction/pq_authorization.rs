@@ -12,7 +12,7 @@
 //! [`verify_pq_authorization`] is the one entry point for a verifier. It pairs each rule
 //! with the digest the rule is for, so a caller cannot run a group under the digest of a
 //! single input or the reverse. [`pq_sig_op_counts`] gives the signature-operation count
-//! of each input under the same rules.
+//! of each input under the same rules, and [`signing`] is the signer's side.
 //!
 //! The outputs that the inputs spend come from the transaction's transparent authorizing
 //! context ([`TransparentAuthorizingContext`]), in input order. The signature digests read
@@ -152,6 +152,8 @@ use super::{
     },
     v7::{TransparentGroupError, TransparentInputGroup, transparent_input_groups_of},
 };
+
+pub mod signing;
 
 #[cfg(all(test, feature = "std"))]
 std::thread_local! {

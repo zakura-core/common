@@ -8,6 +8,10 @@ mod grouped_authorization {
     use crate::transaction::{
         pq_authorization::{
             PqAuthorizationError, PqInputAuthorization, SpendFailure, pq_sig_op_counts,
+            signing::{
+                PqSigningError, PqSigningMessage, pq_script_sig, pq_signing_messages,
+                pq_signing_modes,
+            },
             verify_pq_authorization,
         },
         v7::{TransparentGroupError, TransparentSigningMode},
@@ -773,6 +777,162 @@ mod grouped_authorization {
         let mut alone = v7_spending(&[&to_single]);
         set_script_sig(&mut alone, 0, single_spend);
         assert_eq!(pq_sig_op_counts(&alone), Ok(vec![Some(1)]));
+    }
+
+    #[test]
+    fn the_signing_functions_produce_spends_that_verify() {
+        let (alice, bob) = (key(3), key(4));
+        let (alice_body, bob_body) = (program(&alice.public_key()), program(&bob.public_key()));
+        let (to_alice, to_bob) = (pq_output(&alice_body), pq_output(&bob_body));
+        let mut tx = v7_spending(&[&to_alice, &to_alice, &to_bob]);
+
+        let modes = pq_signing_modes(tx.transparent_bundle().unwrap(), &[&[0, 1]]).unwrap();
+        tx.v7.as_mut().unwrap().transparent_signing_modes = modes;
+        let messages = pq_signing_messages(&tx).unwrap();
+        assert_eq!(
+            messages,
+            vec![
+                PqSigningMessage {
+                    position: 0,
+                    authorizes: vec![0, 1],
+                    digest: group_message(&tx, &[0, 1]),
+                },
+                PqSigningMessage {
+                    position: 2,
+                    authorizes: vec![2],
+                    digest: input_message(&tx, 2),
+                },
+            ]
+        );
+
+        for (message, (key, body)) in messages
+            .iter()
+            .zip([(&alice, &alice_body), (&bob, &bob_body)])
+        {
+            let signature = sign(key, &message.digest);
+            let script_sig = pq_script_sig(&[&signature], body).unwrap();
+            set_script_sig(&mut tx, message.position, script_sig.0.0);
+        }
+        assert_eq!(
+            verify(&tx),
+            Ok(vec![Group { first: 0 }, Group { first: 0 }, Individual])
+        );
+    }
+
+    #[test]
+    fn the_signing_functions_refuse_inputs_that_cannot_form_a_group() {
+        let body = open_body();
+        let spent = pq_output(&body);
+        let other = pq_output(&Code([&[OP_NOP][..], &body.0].concat()));
+        let legacy = legacy_output();
+        let mut tx = v7_spending(&[&spent, &spent, &other, &legacy, &legacy]);
+        let modes_for = |tx: &Tx, groups: &[&[usize]]| {
+            pq_signing_modes(tx.transparent_bundle().unwrap(), groups)
+        };
+
+        // The first two inputs can form a group.
+        let modes = modes_for(&tx, &[&[0, 1]]).unwrap();
+        let grouped = TransparentSigningMode::Group { first: 0 };
+        let expected = [
+            grouped,
+            grouped,
+            TransparentSigningMode::Individual,
+            TransparentSigningMode::Individual,
+            TransparentSigningMode::Individual,
+        ];
+        for (position, mode) in expected.into_iter().enumerate() {
+            assert_eq!(modes.get(position), mode, "input {position}");
+        }
+
+        // Inputs that spend outputs with different scripts, or that are not PQ outputs.
+        assert_eq!(
+            modes_for(&tx, &[&[0, 2]]),
+            Err(PqSigningError::Rejected(
+                PqAuthorizationError::GroupScriptMismatch {
+                    position: 2,
+                    first: 0,
+                }
+            ))
+        );
+        assert_eq!(
+            modes_for(&tx, &[&[3, 4]]),
+            Err(PqSigningError::Rejected(
+                PqAuthorizationError::GroupNotPqOutput { first: 3 }
+            ))
+        );
+
+        // A choice that is not a list of two or more inputs in increasing order, each
+        // in one group.
+        let invalid: [(&[&[usize]], usize); 5] = [
+            (&[&[0]], 0),
+            (&[&[1, 0]], 0),
+            (&[&[0, 0]], 0),
+            (&[&[0, 5]], 0),
+            (&[&[0, 1], &[1, 2]], 1),
+        ];
+        for (groups, group) in invalid {
+            assert_eq!(
+                modes_for(&tx, groups),
+                Err(PqSigningError::InvalidGroup { group }),
+                "{groups:?}"
+            );
+        }
+
+        // Inputs with different sequence numbers.
+        set_sequence(&mut tx, 1, 1);
+        let unequal = PqSigningError::Rejected(PqAuthorizationError::InputGroups(
+            TransparentGroupError::SequenceMismatch {
+                position: 1,
+                first: 0,
+            },
+        ));
+        assert_eq!(modes_for(&tx, &[&[0, 1]]), Err(unequal.clone()));
+        // The messages are refused too, for a transaction that declares such a group.
+        set_groups(&mut tx, &[&[0, 1]]);
+        assert_eq!(pq_signing_messages(&tx), Err(unequal));
+
+        // Only a v7 transaction is signed this way.
+        let v5 = spending(TxVersion::V5, BranchId::Nu5, &[&spent]);
+        assert_eq!(pq_signing_messages(&v5), Err(PqSigningError::NotV7));
+    }
+
+    #[test]
+    fn an_assembled_script_sig_uses_the_shortest_push_of_each_item() {
+        let body = open_body();
+        let items: [&[u8]; 9] = [
+            &[],
+            &[0x81],
+            &[1],
+            &[16],
+            &[0],
+            &[17],
+            &[7; 0x4b],
+            &[7; 0x4c],
+            &[7; 0x100],
+        ];
+        assert_eq!(
+            pq_script_sig(&items, &body).unwrap().0.0,
+            revealing(&items, &body)
+        );
+        // What the assembled `scriptSig` reveals is the body.
+        let (mut tx, _) = authorized_open_pair();
+        set_script_sig(&mut tx, 0, pq_script_sig(&[], &body).unwrap().0.0);
+        assert_eq!(verify(&tx), Ok(vec![Group { first: 0 }; 2]));
+
+        let too_long = vec![0; pq_script::MAX_PUSH_BYTES + 1];
+        assert_eq!(
+            pq_script_sig(&[&too_long], &body),
+            Err(PqSigningError::PushTooLarge {
+                len: too_long.len()
+            })
+        );
+        let too_long = Code(vec![OP_1; pq_script::MAX_SCRIPT_BYTES + 1]);
+        assert_eq!(
+            pq_script_sig(&[], &too_long),
+            Err(PqSigningError::PushTooLarge {
+                len: too_long.0.len()
+            })
+        );
     }
 
     /// One signature, and one signature verification, authorize a group that covers two
