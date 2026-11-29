@@ -21,6 +21,8 @@ use crate::transaction::{
         FeeRule,
         transparent::{InputView, OutputView},
     },
+    sighash::SighashError,
+    v7,
 };
 
 #[cfg(feature = "std")]
@@ -35,8 +37,8 @@ use {
 #[cfg(feature = "circuits")]
 use {
     crate::transaction::{
-        Authorization, Coinbase, TransactionData, TxDigests,
-        sighash::{SignableInput, signature_hash},
+        Authorization, Coinbase, TransactionData,
+        sighash::{SignableInput, V7ShieldedSighashes, V7SignatureHashes, signature_hash},
         txid::TxIdDigester,
     },
     ::sapling::prover::{OutputProver, SpendProver},
@@ -63,20 +65,25 @@ pub const PRE_NU7_DEFAULT_TX_EXPIRY_DELTA: u32 = 40;
 pub const NU7_DEFAULT_TX_EXPIRY_DELTA: u32 =
     consensus::NU7_POW_TARGET_SPACING_RATIO * PRE_NU7_DEFAULT_TX_EXPIRY_DELTA;
 
+/// ZIP 223's default expiry delta at 20 seconds per block (about 50 minutes).
+pub const NU7_1_DEFAULT_TX_EXPIRY_DELTA: u32 = 150;
+
 /// Returns the ordinary transaction expiry delta at the candidate inclusion height.
 /// Explicit expiry overrides and coinbase expiry are independent of this default.
 pub fn default_tx_expiry_delta<P: consensus::Parameters>(
     params: &P,
     target_height: BlockHeight,
 ) -> u32 {
-    if params.is_nu_active(consensus::NetworkUpgrade::Nu7, target_height) {
+    if params.is_nu_active(consensus::NetworkUpgrade::Nu7_1, target_height) {
+        NU7_1_DEFAULT_TX_EXPIRY_DELTA
+    } else if consensus::nu7_activation_height(params).is_some_and(|h| h <= target_height) {
         NU7_DEFAULT_TX_EXPIRY_DELTA
     } else {
         PRE_NU7_DEFAULT_TX_EXPIRY_DELTA
     }
 }
 
-/// Checks the NU7 per-transaction shielded budget using final, padded bundle counts.
+/// Checks final, padded bundle counts against the shielded block limits at the target height.
 /// Each Sapling spend/output and each Orchard/Ironwood action costs one unit.
 /// This construction policy prevents transactions that cannot fit in any NU7 block.
 pub fn check_shielded_budget<P: consensus::Parameters>(
@@ -87,24 +94,36 @@ pub fn check_shielded_budget<P: consensus::Parameters>(
     orchard_actions: usize,
     ironwood_actions: usize,
 ) -> Result<(), &'static str> {
-    if !params.is_nu_active(consensus::NetworkUpgrade::Nu7, target_height) {
-        return Ok(());
-    }
+    let (sapling_limit, orchard_limit, combined_limit) =
+        if params.is_nu_active(consensus::NetworkUpgrade::Nu7_1, target_height) {
+            // ZIP 223 scales each ZIP 218 limit by 4/5 at 20-second spacing.
+            (
+                consensus::NU7_1_SAPLING_BLOCK_IO_LIMIT,
+                consensus::NU7_1_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT,
+                consensus::NU7_1_GLOBAL_SHIELDED_BUDGET,
+            )
+        } else if consensus::nu7_activation_height(params).is_some_and(|h| h <= target_height) {
+            (
+                consensus::NU7_SAPLING_BLOCK_IO_LIMIT,
+                consensus::NU7_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT,
+                consensus::NU7_GLOBAL_SHIELDED_BUDGET,
+            )
+        } else {
+            return Ok(());
+        };
     let sapling = sapling_spends
         .checked_add(sapling_outputs)
         .ok_or("Sapling count overflow")?;
-    if sapling > consensus::NU7_SAPLING_BLOCK_IO_LIMIT {
+    if sapling > sapling_limit {
         return Err("NU7 Sapling spends plus outputs exceed the per-pool limit");
     }
-    if orchard_actions > consensus::NU7_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT
-        || ironwood_actions > consensus::NU7_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT
-    {
+    if orchard_actions > orchard_limit || ironwood_actions > orchard_limit {
         return Err("NU7 Orchard or Ironwood actions exceed the per-pool limit");
     }
     if sapling
         .checked_add(orchard_actions)
         .and_then(|n| n.checked_add(ironwood_actions))
-        .is_none_or(|n| n > consensus::NU7_GLOBAL_SHIELDED_BUDGET)
+        .is_none_or(|n| n > combined_limit)
     {
         return Err("NU7 combined shielded budget exceeds the block limit");
     }
@@ -179,10 +198,30 @@ pub enum Error<FE> {
         target_height: BlockHeight,
         expiry_height: BlockHeight,
     },
+    /// A v7 transaction's expiry height is above [ZIP 203]'s limit of 499999999.
+    ///
+    /// [ZIP 203]: https://zips.z.cash/zip-0203
+    InvalidExpiryHeight { expiry_height: BlockHeight },
     /// The proposed transaction version or the consensus branch id for the target height does not
     /// support a feature required by the transaction under construction, or the proposed
     /// transaction version is not supported on the given consensus branch.
     TargetIncompatible(BranchId, TxVersion, Option<PoolType>),
+    /// The coinbase configuration does not allow the proposed transaction version: a v7
+    /// coinbase transaction needs [`BuildConfig::V7Coinbase`], and an earlier one
+    /// [`BuildConfig::Coinbase`].
+    CoinbaseVersionMismatch(TxVersion),
+    /// The coinbase bundle of a v7 coinbase transaction is invalid.
+    V7Coinbase(v7::CoinbaseError),
+    /// The v7 transaction parts violate a bundle-local rule, such as matching Sapling anchors.
+    V7Bundle(v7::BundleRuleError),
+    /// The assembled v7 transaction violates a transaction-wide consensus rule.
+    V7Transaction(v7::TransactionRuleError),
+    /// A signature digest could not be computed. For a v7 transaction this means it has
+    /// more transparent inputs, or a shielded bundle more spends, than a v7 signature
+    /// context can address.
+    Sighash(SighashError),
+    /// Partially created transactions (PCZTs) do not support this transaction version.
+    PcztUnsupported(TxVersion),
 }
 
 impl<FE: fmt::Display> fmt::Display for Error<FE> {
@@ -238,6 +277,23 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             } => write!(
                 f,
                 "Coinbase transaction expiry height {expiry_height} does not match target block height {target_height}"
+            ),
+            Error::InvalidExpiryHeight { expiry_height } => write!(
+                f,
+                "Transaction expiry height {expiry_height} is above the limit of {}",
+                v7::MAX_V7_HEIGHT
+            ),
+            Error::CoinbaseVersionMismatch(version) => write!(
+                f,
+                "The coinbase configuration cannot build transaction version {version:?}"
+            ),
+            Error::V7Coinbase(err) => write!(f, "Invalid v7 coinbase bundle: {err}"),
+            Error::V7Bundle(err) => write!(f, "Invalid v7 bundle: {err}"),
+            Error::V7Transaction(err) => write!(f, "Invalid v7 transaction: {err}"),
+            Error::Sighash(err) => write!(f, "Could not compute a signature digest: {err}"),
+            Error::PcztUnsupported(version) => write!(
+                f,
+                "Partially created transactions do not support transaction version {version:?}"
             ),
             Error::TargetIncompatible(branch_id, version, pool_type) => match pool_type {
                 None => write!(
@@ -376,9 +432,51 @@ pub enum BuildConfig {
         orchard_padding: BundlePadding,
         ironwood_padding: BundlePadding,
     },
-    Coinbase {
-        miner_data: Option<PushValue>,
-    },
+    /// A coinbase transaction before v7, which identifies itself with a coinbase input
+    /// carrying the block height and `miner_data`.
+    Coinbase { miner_data: Option<PushValue> },
+    /// A v7 coinbase transaction ([ZIP 248]), whose coinbase bundle states the block
+    /// height and the block's issuance. The builder builds it in the v7 format.
+    ///
+    /// [ZIP 248]: https://zips.z.cash/zip-0248
+    V7Coinbase(V7CoinbaseConfig),
+}
+
+/// What a v7 coinbase transaction states about its block, besides its outputs.
+///
+/// The builder derives the coinbase bundle and the value pool deltas from it, and
+/// requires the outputs to pay exactly the subsidy left after the lockbox deposit, plus
+/// the fees left after the ZIP 235 contribution.
+///
+/// The builder derives the ZIP 235 contribution from the supplied gross fees. Full validators
+/// also check the subsidy, lockbox deposit, and fees against the block.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct V7CoinbaseConfig {
+    /// The block subsidy.
+    pub block_subsidy: Zatoshis,
+    /// The part of the block subsidy that funding streams deposit into the lockbox.
+    pub lockbox_value: Zatoshis,
+    /// The fees paid by the other transactions in the block, before ZIP 235 removes a
+    /// part of them from circulation.
+    pub fees: Zatoshis,
+    /// Data chosen by the miner, at most [`v7::MAX_COINBASE_DATA_LEN`] bytes.
+    pub coinbase_data: alloc::vec::Vec<u8>,
+    /// The miner's response to a poll.
+    pub miner_poll: Option<v7::MinerPoll>,
+}
+
+impl V7CoinbaseConfig {
+    /// Describes a block's issuance and fees, with no coinbase data and no poll response.
+    pub fn new(block_subsidy: Zatoshis, lockbox_value: Zatoshis, fees: Zatoshis) -> Self {
+        Self {
+            block_subsidy,
+            lockbox_value,
+            fees,
+            coinbase_data: alloc::vec::Vec::new(),
+            miner_poll: None,
+        }
+    }
 }
 
 impl BuildConfig {
@@ -390,7 +488,7 @@ impl BuildConfig {
             BuildConfig::Standard { sapling_anchor, .. } => sapling_anchor
                 .as_ref()
                 .map(|a| (sapling::builder::BundleType::DEFAULT, *a)),
-            BuildConfig::Coinbase { .. } => Some((
+            BuildConfig::Coinbase { .. } | BuildConfig::V7Coinbase(_) => Some((
                 sapling::builder::BundleType::Coinbase,
                 sapling::Anchor::empty_tree(),
             )),
@@ -420,7 +518,7 @@ impl BuildConfig {
                 .expect("a transactional bundle type with default flags is always representable")
             }),
             // Current Orchard requires spends; coinbase outputs can use Ironwood.
-            BuildConfig::Coinbase { .. } => None,
+            BuildConfig::Coinbase { .. } | BuildConfig::V7Coinbase(_) => None,
         }
     }
 
@@ -441,7 +539,7 @@ impl BuildConfig {
                 )
                 .expect("a transactional bundle type with default flags is always representable")
             }),
-            BuildConfig::Coinbase { .. } => Some(
+            BuildConfig::Coinbase { .. } | BuildConfig::V7Coinbase(_) => Some(
                 orchard::builder::Builder::new(
                     orchard::builder::BundleType::Coinbase,
                     bundle_version,
@@ -455,37 +553,17 @@ impl BuildConfig {
 
     /// Returns `true` if this configuration is for building a coinbase transaction.
     pub fn is_coinbase(&self) -> bool {
-        matches!(self, BuildConfig::Coinbase { .. })
+        matches!(
+            self,
+            BuildConfig::Coinbase { .. } | BuildConfig::V7Coinbase(_)
+        )
     }
 }
 
 fn orchard_action_count(
-    builder: &orchard::builder::Builder,
-    is_coinbase: bool,
-    bundle_version: orchard::bundle::BundleVersion,
+    builder: Option<&orchard::builder::Builder>,
 ) -> Result<usize, &'static str> {
-    let num_spends = builder.spends().len();
-    let num_outputs = builder
-        .outputs()
-        .len()
-        .checked_add(builder.changes().len())
-        .ok_or("num_outputs + num_changes overflowed")?;
-
-    // The bundle type must match the one the builder was constructed with (see
-    // `orchard_builder` / `ironwood_builder`); read it back from the builder so
-    // the two cannot drift.
-    let bundle_type = builder.bundle_type();
-
-    // The flags must match those the builder constructs for each configuration (see
-    // `orchard_builder`). For a `Coinbase` bundle `num_actions` ignores the flags, but supplying
-    // the matching set keeps the two paths consistent.
-    let flags = if is_coinbase {
-        orchard::bundle::Flags::SPENDS_DISABLED
-    } else {
-        bundle_version.default_flags()
-    };
-
-    bundle_type.num_actions(flags, num_spends, num_outputs)
+    builder.map_or(Ok(0), orchard::builder::Builder::num_actions)
 }
 
 /// A builder for V6 (NU6.3 onward) transactions constructed as PCZTs with their
@@ -520,7 +598,6 @@ pub struct DeferredPcztBuilder<P> {
     target_height: BlockHeight,
     expiry_height: BlockHeight,
     orchard_builder: orchard::builder::Builder,
-    orchard_bundle_version: orchard::bundle::BundleVersion,
     ironwood_builder: orchard::builder::Builder,
 }
 
@@ -573,7 +650,6 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
             target_height,
             expiry_height,
             orchard_builder,
-            orchard_bundle_version,
             ironwood_builder,
         })
     }
@@ -680,20 +756,22 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     /// spends and outputs added so far (each pool's action count includes the padding its
     /// bundle type prescribes).
     pub fn get_fee<FR: FeeRule>(&self, fee_rule: &FR) -> Result<Zatoshis, FeeError<FR::Error>> {
+        let orchard_actions = self
+            .orchard_builder
+            .num_actions()
+            .map_err(FeeError::Bundle)?;
+        let ironwood_actions = self
+            .ironwood_builder
+            .num_actions()
+            .map_err(FeeError::Bundle)?;
         check_shielded_budget(
             &self.params,
             self.target_height,
             // This builder supports only Orchard and Ironwood, so both Sapling counts are zero.
             0,
             0,
-            orchard_action_count(&self.orchard_builder, false, self.orchard_bundle_version)
-                .map_err(FeeError::Bundle)?,
-            orchard_action_count(
-                &self.ironwood_builder,
-                false,
-                orchard::bundle::BundleVersion::ironwood_v3(),
-            )
-            .map_err(FeeError::Bundle)?,
+            orchard_actions,
+            ironwood_actions,
         )
         .map_err(FeeError::Bundle)?;
         fee_rule
@@ -704,14 +782,8 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
                 core::iter::empty::<usize>(),
                 0,
                 0,
-                orchard_action_count(&self.orchard_builder, false, self.orchard_bundle_version)
-                    .map_err(FeeError::Bundle)?,
-                orchard_action_count(
-                    &self.ironwood_builder,
-                    false,
-                    orchard::bundle::BundleVersion::ironwood_v3(),
-                )
-                .map_err(FeeError::Bundle)?,
+                orchard_actions,
+                ironwood_actions,
             )
             .map_err(FeeError::FeeRule)
     }
@@ -726,12 +798,6 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
         mut rng: R,
         fee_rule: &FR,
     ) -> Result<PcztResult<P>, Error<FR::Error>> {
-        fn in_use(builder: &orchard::builder::Builder) -> bool {
-            !builder.spends().is_empty()
-                || !builder.outputs().is_empty()
-                || !builder.changes().is_empty()
-        }
-
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
 
         // After fees are accounted for, the value balance of the transaction must be zero.
@@ -757,7 +823,12 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
             Ordering::Equal => (),
         };
 
-        let (orchard_bundle, orchard_meta) = if in_use(&self.orchard_builder) {
+        let (orchard_bundle, orchard_meta) = if self
+            .orchard_builder
+            .num_actions()
+            .map_err(|e| Error::Fee(FeeError::Bundle(e)))?
+            > 0
+        {
             let (bundle, meta) = self
                 .orchard_builder
                 .build_for_pczt(&mut rng)
@@ -766,7 +837,12 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
         } else {
             (None, orchard::builder::BundleMetadata::empty())
         };
-        let (ironwood_bundle, ironwood_meta) = if in_use(&self.ironwood_builder) {
+        let (ironwood_bundle, ironwood_meta) = if self
+            .ironwood_builder
+            .num_actions()
+            .map_err(|e| Error::Fee(FeeError::Bundle(e)))?
+            > 0
+        {
             let (bundle, meta) = self
                 .ironwood_builder
                 .build_for_pczt(&mut rng)
@@ -863,7 +939,7 @@ pub struct PcztParts<P: consensus::Parameters> {
 /// Generates a [`Transaction`] from its inputs and outputs.
 pub struct Builder<P, U> {
     params: P,
-    tx_version: TxVersion,
+    proposed_version: Option<TxVersion>,
     consensus_branch_id: BranchId,
     build_config: BuildConfig,
     target_height: BlockHeight,
@@ -871,7 +947,6 @@ pub struct Builder<P, U> {
     transparent_builder: TransparentBuilder,
     sapling_builder: Option<sapling::builder::Builder>,
     orchard_builder: Option<orchard::builder::Builder>,
-    orchard_bundle_version: Option<orchard::bundle::BundleVersion>,
     ironwood_builder: Option<orchard::builder::Builder>,
     _progress_notifier: U,
 }
@@ -916,31 +991,47 @@ impl<P, U> Builder<P, U> {
             .map_or_else(|| &[][..], |b| b.outputs())
     }
 
-    /// Returns `true` if any Orchard spend, output, or change output has been
-    /// added to this builder (i.e. the transaction will carry an Orchard bundle).
-    fn orchard_in_use(&self) -> bool {
-        self.orchard_builder.as_ref().is_some_and(|b| {
-            !b.spends().is_empty() || !b.outputs().is_empty() || !b.changes().is_empty()
-        })
-    }
-
-    /// Returns `true` if any Ironwood spend, output, or change output has been
-    /// added to this builder (i.e. the transaction will carry an Ironwood bundle).
-    fn ironwood_in_use(&self) -> bool {
-        self.ironwood_builder.as_ref().is_some_and(|b| {
-            !b.spends().is_empty() || !b.outputs().is_empty() || !b.changes().is_empty()
-        })
+    /// At NU7.1 a wallet can send v5 unless the transaction needs Ironwood.
+    #[cfg(any(feature = "circuits", feature = "pczt"))]
+    fn transaction_version<FE>(&self) -> Result<TxVersion, Error<FE>> {
+        if let Some(version) = self.proposed_version {
+            Ok(version)
+        } else if self.consensus_branch_id == BranchId::Nu7_1
+            && !self.build_config.is_coinbase()
+            && orchard_action_count(self.ironwood_builder.as_ref())
+                .map_err(|e| Error::Fee(FeeError::Bundle(e)))?
+                == 0
+        {
+            Ok(TxVersion::V5)
+        } else {
+            Ok(TxVersion::suggested_for_branch(self.consensus_branch_id))
+        }
     }
 
     /// Checks that the given version supports all features required by the inputs and
     /// outputs already added to the builder.
     fn check_version_compatibility<FE>(&self, version: TxVersion) -> Result<(), Error<FE>> {
+        // A v7 coinbase transaction states its height in a coinbase bundle, and an earlier
+        // one in a coinbase input, so the coinbase configuration fixes the version.
+        let coinbase_version_mismatch = match self.build_config {
+            BuildConfig::Coinbase { .. } => version == TxVersion::V7,
+            BuildConfig::V7Coinbase(_) => version != TxVersion::V7,
+            BuildConfig::Standard { .. } => false,
+        };
+        if coinbase_version_mismatch {
+            return Err(Error::CoinbaseVersionMismatch(version));
+        }
         if !version.valid_in_branch(self.consensus_branch_id) {
             return Err(Error::TargetIncompatible(
                 self.consensus_branch_id,
                 version,
                 None,
             ));
+        }
+        if version == TxVersion::V7 && u32::from(self.expiry_height) > v7::MAX_V7_HEIGHT {
+            return Err(Error::InvalidExpiryHeight {
+                expiry_height: self.expiry_height,
+            });
         }
 
         let sapling_available = version.has_sapling() && self.consensus_branch_id.has_sapling();
@@ -955,7 +1046,11 @@ impl<P, U> Builder<P, U> {
         }
 
         let orchard_available = version.has_orchard() && self.consensus_branch_id.has_orchard();
-        if !orchard_available && self.orchard_in_use() {
+        if !orchard_available
+            && orchard_action_count(self.orchard_builder.as_ref())
+                .map_err(|e| Error::Fee(FeeError::Bundle(e)))?
+                > 0
+        {
             return Err(Error::TargetIncompatible(
                 self.consensus_branch_id,
                 version,
@@ -965,11 +1060,16 @@ impl<P, U> Builder<P, U> {
 
         {
             // Ironwood is available only when the target version carries an Ironwood bundle
-            // (V6) and the consensus branch is one in which Ironwood is active.
+            // and the consensus branch is one in which Ironwood is active.
             let ironwood_branch =
-                matches!(self.consensus_branch_id, BranchId::Nu6_3 | BranchId::Nu7);
+                bundle_version_for_branch(self.consensus_branch_id, orchard::ValuePool::Ironwood)
+                    .is_some();
             let ironwood_available = version.has_ironwood() && ironwood_branch;
-            if !ironwood_available && self.ironwood_in_use() {
+            if !ironwood_available
+                && orchard_action_count(self.ironwood_builder.as_ref())
+                    .map_err(|e| Error::Fee(FeeError::Bundle(e)))?
+                    > 0
+            {
                 return Err(Error::TargetIncompatible(
                     self.consensus_branch_id,
                     version,
@@ -985,13 +1085,15 @@ impl<P, U> Builder<P, U> {
     ///
     /// Validates that the proposed version supports all features required by
     /// the inputs and outputs already added to the builder. Returns
-    /// [`Error::TargetIncompatible`] if validation fails.
+    /// [`Error::TargetIncompatible`] if validation fails, or
+    /// [`Error::CoinbaseVersionMismatch`] if the coinbase configuration fixes another
+    /// version.
     ///
     /// The same validation is performed at build time to catch inputs/outputs
     /// added after this call.
     pub fn propose_version<FE>(&mut self, version: TxVersion) -> Result<(), Error<FE>> {
         self.check_version_compatibility(version)?;
-        self.tx_version = version;
+        self.proposed_version = Some(version);
         Ok(())
     }
 }
@@ -1003,18 +1105,21 @@ impl<P: consensus::Parameters> Builder<P, ()> {
     /// # Default values
     ///
     /// The expiry height will be set to the given height plus the default transaction
-    /// expiry delta (40 blocks before NU7; 120 blocks from NU7).
+    /// expiry delta (40 blocks before NU7, 120 at NU7, and 150 at NU7.1).
     pub fn new(params: P, target_height: BlockHeight, build_config: BuildConfig) -> Self {
         let consensus_branch_id = BranchId::for_height(&params, target_height);
         // Historical bundle versions remain available to readers; construction
         // is enabled only for the current proving protocol (NU6.3 onward).
         let bundle_version =
             bundle_version_for_branch(consensus_branch_id, orchard::ValuePool::Orchard);
-        // Default transaction version for the branch (V6 from NU6.3 onward).
-        let tx_version = TxVersion::suggested_for_branch(consensus_branch_id);
+        // Default transaction version for the branch (V6 from NU6.3 onward), except that a
+        // v7 coinbase configuration is v7.
+        let tx_version = match build_config {
+            BuildConfig::V7Coinbase(_) => TxVersion::V7,
+            _ => TxVersion::suggested_for_branch(consensus_branch_id),
+        };
 
         let orchard_builder = bundle_version.and_then(|v| build_config.orchard_builder(v));
-        let orchard_bundle_version = orchard_builder.as_ref().and(bundle_version);
 
         // The Ironwood builder exists exactly when the branch's transaction version
         // carries an Ironwood bundle (V6, i.e. NU6.3 onward).
@@ -1051,7 +1156,8 @@ impl<P: consensus::Parameters> Builder<P, ()> {
 
         Builder {
             params,
-            tx_version,
+            proposed_version: matches!(build_config, BuildConfig::V7Coinbase(_))
+                .then_some(TxVersion::V7),
             consensus_branch_id,
             build_config,
             target_height,
@@ -1059,7 +1165,6 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             transparent_builder: TransparentBuilder::empty(),
             sapling_builder,
             orchard_builder,
-            orchard_bundle_version,
             ironwood_builder,
             _progress_notifier: (),
         }
@@ -1078,7 +1183,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
     ) -> Builder<P, Sender<Progress>> {
         Builder {
             params: self.params,
-            tx_version: self.tx_version,
+            proposed_version: self.proposed_version,
             consensus_branch_id: self.consensus_branch_id,
             build_config: self.build_config,
             target_height: self.target_height,
@@ -1086,7 +1191,6 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             transparent_builder: self.transparent_builder,
             sapling_builder: self.sapling_builder,
             orchard_builder: self.orchard_builder,
-            orchard_bundle_version: self.orchard_bundle_version,
             ironwood_builder: self.ironwood_builder,
             _progress_notifier,
         }
@@ -1221,6 +1325,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// This uses [`orchard::note::NoteVersion::V3`], the Ironwood note
     /// plaintext format.
+    ///
+    /// Coinbase outputs always use the all-zero outgoing viewing key required by ZIP 213.
     pub fn add_ironwood_output<FE>(
         &mut self,
         ovk: Option<orchard::keys::OutgoingViewingKey>,
@@ -1228,6 +1334,11 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         value: Zatoshis,
         memo: MemoBytes,
     ) -> Result<(), Error<FE>> {
+        let ovk = if self.build_config.is_coinbase() {
+            Some(orchard::keys::OutgoingViewingKey::from([0; 32]))
+        } else {
+            ovk
+        };
         self.ironwood_builder
             .as_mut()
             .ok_or(Error::IronwoodBuilderNotAvailable)?
@@ -1259,6 +1370,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     }
 
     /// Adds a Sapling address to send funds to.
+    ///
+    /// Coinbase outputs always use the all-zero outgoing viewing key required by ZIP 213.
     pub fn add_sapling_output<FE>(
         &mut self,
         ovk: Option<sapling::keys::OutgoingViewingKey>,
@@ -1266,6 +1379,11 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         value: Zatoshis,
         memo: MemoBytes,
     ) -> Result<(), Error<FE>> {
+        let ovk = if self.build_config.is_coinbase() {
+            Some(sapling::keys::OutgoingViewingKey([0; 32]))
+        } else {
+            ovk
+        };
         self.sapling_builder
             .as_mut()
             .ok_or(Error::SaplingBuilderNotAvailable)?
@@ -1348,36 +1466,94 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                     kind.num_outputs(b.inputs().len(), b.outputs().len())?,
                 ))
             })?;
-        let count = |builder: &orchard::builder::Builder, version| {
-            orchard_action_count(builder, self.build_config.is_coinbase(), version)
-        };
         check_shielded_budget(
             &self.params,
             self.target_height,
             spends,
             outputs,
-            self.orchard_builder.as_ref().map_or(Ok(0), |b| {
-                count(
-                    b,
-                    self.orchard_bundle_version.expect("builder has a version"),
-                )
-            })?,
-            self.ironwood_builder.as_ref().map_or(Ok(0), |b| {
-                count(b, orchard::bundle::BundleVersion::ironwood_v3())
-            })?,
+            orchard_action_count(self.orchard_builder.as_ref())?,
+            orchard_action_count(self.ironwood_builder.as_ref())?,
         )
+    }
+
+    /// Derives the parts of a v7 transaction that earlier versions lack: the value pool
+    /// deltas that no bundle carries as its value balance, and the coinbase bundle.
+    ///
+    /// For a coinbase transaction this also checks that its outputs pay exactly what its
+    /// coinbase and fee bundles contribute, so that the deltas balance.
+    #[cfg(feature = "circuits")]
+    fn v7_fields<FE>(&self, fee: Option<Zatoshis>) -> Result<v7::V7Fields, Error<FE>> {
+        #[cfg(feature = "transparent-inputs")]
+        {
+            let inputs = self.transparent_builder.inputs().len();
+            // A v7 coinbase transaction spends nothing: its coinbase bundle replaces the
+            // coinbase input.
+            if matches!(self.build_config, BuildConfig::V7Coinbase(_)) && inputs > 0 {
+                return Err(Error::Coinbase(coinbase::Error::UnexpectedInputs));
+            }
+            // Each v7 signature commits to its input's position in two bytes.
+            if inputs > usize::from(u16::MAX) + 1 {
+                return Err(Error::Sighash(SighashError::IndexOutOfRange));
+            }
+        }
+        let transparent = self.transparent_builder.value_balance()?;
+        match &self.build_config {
+            BuildConfig::Standard { .. } => Ok(v7::V7Fields {
+                value_deltas: v7::ValueDeltas {
+                    transparent,
+                    fee: -ZatBalance::from(fee.expect("a standard transaction pays a fee")),
+                    ..v7::ValueDeltas::default()
+                },
+                coinbase_bundle: None,
+            }),
+            BuildConfig::V7Coinbase(config) => {
+                let coinbase_bundle = v7::CoinbaseBundle::new(
+                    self.target_height,
+                    config.block_subsidy,
+                    config.lockbox_value,
+                    config.coinbase_data.clone(),
+                    config.miner_poll.clone(),
+                )
+                .map_err(Error::V7Coinbase)?;
+                // ZIP 248: the coinbase bundle contributes the subsidy less the lockbox
+                // deposit and the ZIP 235 fee contribution, and the fee bundle the gross
+                // fees.
+                let coinbase = (ZatBalance::from(config.block_subsidy)
+                    - ZatBalance::from(config.lockbox_value)
+                    - ZatBalance::from(v7::nsm_fee_contribution(config.fees)))
+                .ok_or(BalanceError::Underflow)?;
+                let fee = ZatBalance::from(config.fees);
+                let balance =
+                    (self.value_balance()? + coinbase + fee).ok_or(BalanceError::Overflow)?;
+                match balance.cmp(&ZatBalance::zero()) {
+                    Ordering::Less => return Err(Error::InsufficientFunds(-balance)),
+                    Ordering::Greater => return Err(Error::ChangeRequired(balance)),
+                    Ordering::Equal => (),
+                }
+                Ok(v7::V7Fields {
+                    value_deltas: v7::ValueDeltas {
+                        transparent,
+                        coinbase,
+                        fee,
+                        ..v7::ValueDeltas::default()
+                    },
+                    coinbase_bundle: Some(coinbase_bundle),
+                })
+            }
+            BuildConfig::Coinbase { .. } => Err(Error::CoinbaseVersionMismatch(TxVersion::V7)),
+        }
     }
 
     /// Returns the sum of the transparent, Sapling, Orchard, and Ironwood value balances.
     #[cfg(any(feature = "circuits", feature = "pczt"))]
-    fn value_balance(&self) -> Result<ZatBalance, BalanceError> {
+    fn value_balance<FE>(&self) -> Result<ZatBalance, Error<FE>> {
         let value_balances = [
             self.transparent_builder.value_balance()?,
-            self.sapling_builder
-                .as_ref()
-                .map_or_else(ZatBalance::zero, |builder| {
-                    builder.value_balance::<ZatBalance>()
-                }),
+            ZatBalance::from_i64(
+                self.sapling_builder
+                    .as_ref()
+                    .map_or(Ok(0), |builder| builder.try_value_balance::<i64>())?,
+            )?,
             self.orchard_builder.as_ref().map_or_else(
                 || Ok(ZatBalance::zero()),
                 |builder| {
@@ -1399,7 +1575,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         value_balances
             .into_iter()
             .sum::<Option<_>>()
-            .ok_or(BalanceError::Overflow)
+            .ok_or(Error::Balance(BalanceError::Overflow))
     }
 
     /// Reports the calculated fee given the specified fee rule.
@@ -1419,18 +1595,6 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             .as_ref()
             .map_or(0, |builder| builder.inputs().len());
 
-        let ironwood_actions = self
-            .ironwood_builder
-            .as_ref()
-            .map_or(Ok(0), |builder| {
-                orchard_action_count(
-                    builder,
-                    self.build_config.is_coinbase(),
-                    orchard::bundle::BundleVersion::ironwood_v3(),
-                )
-            })
-            .map_err(FeeError::Bundle)?;
-
         fee_rule
             .fee_required(
                 &self.params,
@@ -1449,18 +1613,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                             .num_outputs(sapling_spends, builder.outputs().len())
                             .map_err(FeeError::Bundle)
                     })?,
-                self.orchard_builder
-                    .as_ref()
-                    .map_or(Ok(0), |builder| {
-                        orchard_action_count(
-                            builder,
-                            self.build_config.is_coinbase(),
-                            self.orchard_bundle_version
-                                .expect("orchard builder present implies bundle version"),
-                        )
-                    })
-                    .map_err(FeeError::Bundle)?,
-                ironwood_actions,
+                orchard_action_count(self.orchard_builder.as_ref()).map_err(FeeError::Bundle)?,
+                orchard_action_count(self.ironwood_builder.as_ref()).map_err(FeeError::Bundle)?,
             )
             .map_err(FeeError::FeeRule)
     }
@@ -1493,7 +1647,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         fee_rule: &FR,
     ) -> Result<BuildResult, Error<FR::Error>> {
         match &self.build_config {
-            BuildConfig::Coinbase { .. } => {
+            BuildConfig::Coinbase { .. } | BuildConfig::V7Coinbase(_) => {
                 self.build_coinbase_internal(rng, spend_prover, output_prover)
             }
             BuildConfig::Standard { .. } => {
@@ -1501,9 +1655,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
 
                 self.build_internal::<Unauthorized, _, _, _, _>(
                     |b| Ok(b.build()),
-                    |b, unauthed_tx, txid_parts| {
-                        authorize_transparent(b, unauthed_tx, txid_parts, transparent_signing_set)
-                    },
+                    |b, sighash| b.clone().apply_signatures(sighash, transparent_signing_set),
                     sapling_extsks,
                     orchard_saks,
                     rng,
@@ -1517,9 +1669,10 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
 
     /// Builds a coinbase transaction without wallet spending keys or fee calculation.
     ///
-    /// The builder must have been constructed with [`BuildConfig::Coinbase`].
-    /// Other configurations return [`coinbase::Error::InvalidBuilderConfiguration`]. All
-    /// version, expiry-height, proof, and signature checks are shared with the wallet transaction builder.
+    /// The builder must have been constructed with [`BuildConfig::Coinbase`] or
+    /// [`BuildConfig::V7Coinbase`]. Other configurations return
+    /// [`coinbase::Error::InvalidBuilderConfiguration`]. All version, expiry-height, proof,
+    /// and signature checks are shared with the wallet transaction builder.
     #[cfg(feature = "circuits")]
     pub fn build_coinbase<R: Rng + CryptoRng, SP: SpendProver, OP: OutputProver>(
         self,
@@ -1537,20 +1690,27 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         spend_prover: &SP,
         output_prover: &OP,
     ) -> Result<BuildResult, Error<FE>> {
-        let BuildConfig::Coinbase { miner_data } = &self.build_config else {
-            return Err(Error::Coinbase(
-                coinbase::Error::InvalidBuilderConfiguration,
-            ));
+        // Before v7, the coinbase input carries the height and the miner's data; a v7
+        // coinbase transaction states them in its coinbase bundle instead.
+        let coinbase_input_miner_data = match &self.build_config {
+            BuildConfig::Coinbase { miner_data } => Some(miner_data.clone()),
+            BuildConfig::V7Coinbase(_) => None,
+            BuildConfig::Standard { .. } => {
+                return Err(Error::Coinbase(
+                    coinbase::Error::InvalidBuilderConfiguration,
+                ));
+            }
         };
         let target_height = self.target_height;
-        let miner_data = miner_data.clone();
         self.build_internal::<Coinbase, _, _, _, _>(
-            |b| {
-                b.build_coinbase(target_height, miner_data)
+            move |b| match coinbase_input_miner_data {
+                Some(miner_data) => b
+                    .build_coinbase(target_height, miner_data)
                     .map(Some)
-                    .map_err(Error::Coinbase)
+                    .map_err(Error::Coinbase),
+                None => b.build_v7_coinbase().map_err(Error::Coinbase),
             },
-            |b, _, _| Ok(b.clone().map_authorization(transparent::builder::Coinbase)),
+            |b, _| Ok(b.clone().map_authorization(transparent::builder::Coinbase)),
             #[cfg(feature = "wallet")]
             &[],
             &[],
@@ -1573,8 +1733,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         >,
         authorize_transparent: impl FnOnce(
             &transparent::bundle::Bundle<A::TransparentAuth>,
-            &TransactionData<A>,
-            &TxDigests<blake2b_simd::Hash>,
+            &dyn Fn(transparent::sighash::SignableInput<'_>) -> [u8; 32],
         ) -> Result<
             transparent::bundle::Bundle<transparent::bundle::Authorized>,
             transparent::builder::Error,
@@ -1602,7 +1761,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         SP: SpendProver,
         OP: OutputProver,
     {
-        self.check_version_compatibility::<FE>(self.tx_version)?;
+        let version = self.transaction_version()?;
+        self.check_version_compatibility::<FE>(version)?;
         self.check_coinbase_expiry_height::<FE>()?;
         self.check_shielded_budget()
             .map_err(|e| Error::Fee(FeeError::Bundle(e)))?;
@@ -1627,6 +1787,10 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 Ordering::Equal => (),
             };
         }
+
+        let v7_fields = (version == TxVersion::V7)
+            .then(|| self.v7_fields(fee))
+            .transpose()?;
 
         let transparent_bundle = build_transparent(self.transparent_builder)?;
 
@@ -1688,44 +1852,106 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             None => (None, orchard::builder::BundleMetadata::empty()),
         };
 
-        let unauthed_tx: TransactionData<A> = TransactionData {
-            version: self.tx_version,
-            consensus_branch_id: self.consensus_branch_id,
-            lock_time: 0,
-            expiry_height: self.expiry_height,
-            transparent_bundle,
-            // We don't support constructing Sprout bundles.
-            //
-            // # Consensus
-            //
-            // > A coinbase transaction MUST NOT have any JoinSplit descriptions.
-            //
-            // > A coinbase transaction MUST NOT have any Spend descriptions.
-            //
-            // <https://zips.z.cash/protocol/protocol.pdf#txnconsensus>
-            sprout_bundle: None,
-            sapling_bundle,
-            orchard_bundle,
-            ironwood_bundle,
+        let unauthed_tx: TransactionData<A> = match v7_fields {
+            Some(fields) => TransactionData::from_parts_v7(
+                self.consensus_branch_id,
+                0,
+                self.expiry_height,
+                transparent_bundle,
+                sapling_bundle,
+                orchard_bundle,
+                ironwood_bundle,
+                fields,
+            )
+            .map_err(Error::V7Bundle)?,
+            None => TransactionData {
+                version,
+                consensus_branch_id: self.consensus_branch_id,
+                lock_time: 0,
+                expiry_height: self.expiry_height,
+                transparent_bundle,
+                // We don't support constructing Sprout bundles.
+                //
+                // # Consensus
+                //
+                // > A coinbase transaction MUST NOT have any JoinSplit descriptions.
+                //
+                // > A coinbase transaction MUST NOT have any Spend descriptions.
+                //
+                // <https://zips.z.cash/protocol/protocol.pdf#txnconsensus>
+                sprout_bundle: None,
+                sapling_bundle,
+                orchard_bundle,
+                ironwood_bundle,
+                v7: None,
+            },
         };
 
         //
         // Signatures -- everything but the signatures must already have been added.
         //
-        let txid_parts = unauthed_tx.digest(TxIdDigester);
-
+        unauthed_tx
+            .check_v7_transaction_rules()
+            .map_err(Error::V7Transaction)?;
+        let prepared = (version == TxVersion::V7)
+            .then(|| V7SignatureHashes::new(&unauthed_tx))
+            .transpose()
+            .map_err(Error::Sighash)?;
+        // Preparing v7 already computed the txid. Only earlier formats need its parts here.
+        let legacy_txid = core::cell::LazyCell::new(|| unauthed_tx.digest(TxIdDigester));
+        let transparent_sighash = |input: transparent::sighash::SignableInput<'_>| {
+            let input = SignableInput::Transparent(input);
+            *match &prepared {
+                Some(prepared) => prepared.signature_hash(&input),
+                None => signature_hash(&unauthed_tx, &input, &legacy_txid),
+            }
+            .expect(
+                "the builder signs its own inputs with SIGHASH_ALL and checks the v7 index limit",
+            )
+            .as_ref()
+        };
         let transparent_bundle = unauthed_tx
             .transparent_bundle
             .as_ref()
-            .map(|b| authorize_transparent(b, &unauthed_tx, &txid_parts))
+            .map(|b| authorize_transparent(b, &transparent_sighash))
             .transpose()
             .map_err(Error::TransparentBuild)?;
 
-        // the commitment being signed is shared across all Sapling inputs; once
-        // V4 transactions are deprecated this should just be the txid, but
-        // for now we need to continue to compute it here.
-        let shielded_sig_commitment =
-            signature_hash(&unauthed_tx, &SignableInput::Shielded, &txid_parts);
+        // Every shielded pool signs the same digest before v7.
+        let legacy_shielded = core::cell::LazyCell::new(|| {
+            signature_hash(&unauthed_tx, &SignableInput::Shielded, &legacy_txid)
+                .map(|hash| *hash.as_ref())
+        });
+        let sapling_sighashes: Option<sapling::bundle::SignatureDigests> = unauthed_tx
+            .sapling_bundle
+            .as_ref()
+            .map(|_| {
+                shielded_digests(prepared.as_ref(), v7::ShieldedBundleType::Sapling, || {
+                    *legacy_shielded
+                })
+            })
+            .transpose()
+            .map_err(Error::Sighash)?;
+        let orchard_sighashes: Option<orchard::bundle::SignatureDigests> = unauthed_tx
+            .orchard_bundle
+            .as_ref()
+            .map(|_| {
+                shielded_digests(prepared.as_ref(), v7::ShieldedBundleType::Orchard, || {
+                    *legacy_shielded
+                })
+            })
+            .transpose()
+            .map_err(Error::Sighash)?;
+        let ironwood_sighashes: Option<orchard::bundle::SignatureDigests> = unauthed_tx
+            .ironwood_bundle
+            .as_ref()
+            .map(|_| {
+                shielded_digests(prepared.as_ref(), v7::ShieldedBundleType::Ironwood, || {
+                    *legacy_shielded
+                })
+            })
+            .transpose()
+            .map_err(Error::Sighash)?;
 
         #[cfg(feature = "wallet")]
         let sapling_asks = sapling_extsks
@@ -1736,7 +1962,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         let sapling_asks = Vec::new();
         let sapling_bundle = unauthed_tx
             .sapling_bundle
-            .map(|b| b.apply_signatures(&mut rng, *shielded_sig_commitment.as_ref(), &sapling_asks))
+            .zip(sapling_sighashes)
+            .map(|(b, sighashes)| b.apply_signatures(&mut rng, sighashes, &sapling_asks))
             .transpose()
             .map_err(Error::SaplingBuild)?;
 
@@ -1779,22 +2006,22 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
 
         let orchard_bundle = unauthed_tx
             .orchard_bundle
-            .map(|b| {
+            .zip(orchard_sighashes)
+            .map(|(b, sighashes)| {
                 b.create_proof(
                     orchard_proving_key
                         .expect("proving key is built when an Orchard bundle is present"),
                     &mut rng,
                 )
-                .and_then(|b| {
-                    b.apply_signatures(&mut rng, *shielded_sig_commitment.as_ref(), orchard_saks)
-                })
+                .and_then(|b| b.apply_signatures(&mut rng, sighashes, orchard_saks))
             })
             .transpose()
             .map_err(Error::OrchardBuild)?;
 
         let ironwood_bundle = unauthed_tx
             .ironwood_bundle
-            .map(|b| {
+            .zip(ironwood_sighashes)
+            .map(|(b, sighashes)| {
                 b.create_proof(
                     orchard_proving_key
                         .expect("proving key is built when an Ironwood bundle is present"),
@@ -1806,7 +2033,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                     // restrictions select the Ironwood circuit and flag rules;
                     // `apply_signatures` only signs actions whose `ak` matches
                     // a supplied spend authorizing key.
-                    b.apply_signatures(&mut rng, *shielded_sig_commitment.as_ref(), orchard_saks)
+                    b.apply_signatures(&mut rng, sighashes, orchard_saks)
                 })
             })
             .transpose()
@@ -1822,10 +2049,12 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             sapling_bundle,
             orchard_bundle,
             ironwood_bundle,
+            v7: unauthed_tx.v7,
         };
 
-        // The unwrap() here is safe because the txid hashing
-        // of freeze() should be infalliable.
+        // The unwrap() here is safe because the txid hashing of freeze() should be
+        // infallible, and signing keeps the bundles whose v7 data already passed the
+        // bundle-local rules in from_parts_v7, so freeze() accepts them again.
         Ok(BuildResult {
             transaction: authorized_tx.freeze().unwrap(),
             sapling_meta,
@@ -1847,8 +2076,13 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         mut rng: R,
         fee_rule: &FR,
     ) -> Result<PcztResult<P>, Error<FR::Error>> {
+        // PCZTs do not represent the v7 format's fields yet.
+        let version = self.transaction_version()?;
+        if version == TxVersion::V7 {
+            return Err(Error::PcztUnsupported(version));
+        }
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
-        self.check_version_compatibility::<FR::Error>(self.tx_version)?;
+        self.check_version_compatibility::<FR::Error>(version)?;
         self.check_coinbase_expiry_height::<FR::Error>()?;
 
         //
@@ -1899,7 +2133,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         // The Ironwood bundle is only carried by V6 transactions; for any other version it is
         // left empty (and `check_version_compatibility` above rejects an in-use Ironwood
         // builder paired with a non-V6 version).
-        let (ironwood_bundle, ironwood_meta) = if self.tx_version.has_ironwood() {
+        let (ironwood_bundle, ironwood_meta) = if version.has_ironwood() {
             match self
                 .ironwood_builder
                 .map(|builder| {
@@ -1919,7 +2153,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         Ok(PcztResult {
             pczt_parts: PcztParts {
                 params: self.params,
-                version: self.tx_version,
+                version,
                 consensus_branch_id: self.consensus_branch_id,
                 lock_time: 0,
                 expiry_height: self.expiry_height,
@@ -1935,10 +2169,31 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     }
 }
 
+/// Returns the digests that the signatures of one shielded bundle sign.
+///
+/// A v7 transaction (`prepared`) has one digest per signature. Earlier formats have one
+/// digest that every shielded signature shares, which `legacy` computes.
+#[cfg(feature = "circuits")]
+fn shielded_digests<D, A>(
+    prepared: Option<&V7SignatureHashes<'_, A>>,
+    bundle_type: v7::ShieldedBundleType,
+    legacy: impl FnOnce() -> Result<[u8; 32], SighashError>,
+) -> Result<D, SighashError>
+where
+    D: From<[u8; 32]> + From<V7ShieldedSighashes>,
+    A: Authorization,
+    A::TransparentAuth: transparent::sighash::TransparentAuthorizingContext,
+{
+    match prepared {
+        Some(prepared) => prepared.shielded_sighashes(bundle_type).map(D::from),
+        None => legacy().map(D::from),
+    }
+}
+
+#[cfg(all(feature = "circuits", feature = "std"))]
 /// Returns the shared proving key for the current Orchard and Ironwood circuit.
 ///
 /// Historical versions return an error before any key is built or cached.
-#[cfg(all(feature = "circuits", feature = "std"))]
 pub fn cached_orchard_proving_key(
     circuit_version: orchard::circuit::OrchardCircuitVersion,
 ) -> Result<&'static orchard::circuit::ProvingKey, orchard::circuit::UnsupportedCircuitVersion> {
@@ -1951,22 +2206,6 @@ pub fn cached_orchard_proving_key(
         ProvingKey::build(OrchardCircuitVersion::PostNu6_3)
             .expect("current circuit supports proving")
     }))
-}
-
-#[cfg(all(feature = "circuits", feature = "wallet"))]
-fn authorize_transparent(
-    b: &transparent::bundle::Bundle<transparent::builder::Unauthorized>,
-    unauthed_tx: &TransactionData<Unauthorized>,
-    txid_parts: &TxDigests<blake2b_simd::Hash>,
-    transparent_signing_set: &TransparentSigningSet,
-) -> Result<transparent::bundle::Bundle<transparent::bundle::Authorized>, transparent::builder::Error>
-{
-    b.clone().apply_signatures(
-        |input| {
-            *signature_hash(unauthed_tx, &SignableInput::Transparent(input), txid_parts).as_ref()
-        },
-        transparent_signing_set,
-    )
 }
 
 #[cfg(all(
@@ -2034,7 +2273,10 @@ mod tests {
     #[cfg(feature = "circuits")]
     use {
         super::{Builder, Error},
-        crate::transaction::builder::{BuildConfig, BundlePadding},
+        crate::transaction::{
+            TxVersion,
+            builder::{BuildConfig, BundlePadding},
+        },
         ::sapling::{Node, Rseed, zip32::ExtendedSpendingKey},
         ::transparent::{address::TransparentAddress, builder::TransparentSigningSet},
         assert_matches::assert_matches,
@@ -2051,22 +2293,81 @@ mod tests {
 
     #[cfg(feature = "transparent-inputs")]
     use {
-        crate::transaction::{
-            OutPoint, TxOut, TxVersion, builder::PRE_NU7_DEFAULT_TX_EXPIRY_DELTA,
-        },
+        crate::transaction::{OutPoint, TxOut, builder::PRE_NU7_DEFAULT_TX_EXPIRY_DELTA},
         ::transparent::keys::{AccountPrivKey, IncomingViewingKey},
         zcash_protocol::consensus::BranchId,
         zip32::AccountId,
     };
 
-    // The Ironwood tests below reference `TxVersion`/`BranchId` directly; without the
-    // `transparent-inputs` feature these are not otherwise in scope.
     #[cfg(all(
         feature = "circuits",
         feature = "pczt",
         not(feature = "transparent-inputs")
     ))]
-    use {crate::transaction::TxVersion, zcash_protocol::consensus::BranchId};
+    use zcash_protocol::consensus::BranchId;
+
+    #[test]
+    #[cfg(feature = "circuits")]
+    fn wallet_policy_follows_the_active_spacing_even_when_local_upgrades_coincide() {
+        use zcash_protocol::zip318::BlockSpacing;
+        for (nu7, nu7_1, middle_expiry, middle_seconds) in [
+            (None, 12, 150, 20),
+            (Some(12), 12, 150, 20),
+            (Some(13), 12, 150, 20),
+            (Some(12), 13, 120, 25),
+        ] {
+            let mut network = nu7_test_network();
+            network.nu7 = nu7.map(Into::into);
+            network.nu7_1 = Some(nu7_1.into());
+            let spacing = BlockSpacing::for_network(&network);
+            for (height, expiry, seconds) in [
+                (11, 40, 75),
+                (12, middle_expiry, middle_seconds),
+                (13, 150, 20),
+            ] {
+                let height = height.into();
+                assert_eq!(super::default_tx_expiry_delta(&network, height), expiry);
+                assert_eq!(spacing.target_spacing_seconds(height), seconds);
+                assert_eq!(
+                    super::check_shielded_budget(&network, height, 0, 0, 331, 0).is_ok(),
+                    seconds == 75
+                );
+                assert_eq!(
+                    super::check_shielded_budget(&network, height, 0, 0, 300, 0).is_ok(),
+                    seconds != 20
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "circuits")]
+    fn twenty_second_shielded_limits_apply_at_candidate_height() {
+        let mut network = nu7_test_network();
+        network.nu7_1 = Some(20u32.into());
+        for (spends, outputs, orchard, ironwood, allowed) in [
+            (239, 1, 24, 0, true),
+            (240, 1, 0, 0, false),
+            (0, 0, 264, 0, true),
+            (0, 0, 265, 0, false),
+            (0, 0, 0, 264, true),
+            (0, 0, 0, 265, false),
+            (0, 0, 132, 132, true),
+            (0, 0, 132, 133, false),
+        ] {
+            for height in [19u32, 20, 21] {
+                let result = super::check_shielded_budget(
+                    &network,
+                    height.into(),
+                    spends,
+                    outputs,
+                    orchard,
+                    ironwood,
+                );
+                assert_eq!(result.is_ok(), height < 20 || allowed);
+            }
+        }
+    }
 
     #[test]
     #[cfg(feature = "circuits")]
@@ -2117,6 +2418,45 @@ mod tests {
                     counts.3
                 )
                 .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(all(feature = "circuits", feature = "pczt", feature = "non-standard-fees"))]
+    fn deferred_pczt_emits_required_padding_in_each_pool() {
+        let required = BundlePadding {
+            bundle_required: true,
+            pad_to_minimum: Some(3),
+        };
+        for (orchard, ironwood) in [
+            (required, BundlePadding::DEFAULT),
+            (BundlePadding::DEFAULT, required),
+        ] {
+            let builder = super::DeferredPcztBuilder::new::<Infallible>(
+                nu6_3_test_network(),
+                10u32.into(),
+                orchard,
+                ironwood,
+            )
+            .unwrap();
+            let fee = crate::transaction::fees::zip317::FeeRule::standard();
+            assert_eq!(
+                builder.get_fee(&fee).unwrap(),
+                Zatoshis::const_from_u64(15_000)
+            );
+            let zero_fee = crate::transaction::fees::fixed::FeeRule::non_standard(Zatoshis::ZERO);
+            let parts = builder
+                .build_for_pczt(thread_rng(), &zero_fee)
+                .unwrap()
+                .pczt_parts;
+            assert_eq!(
+                parts.orchard.map(|b| b.actions().len()),
+                orchard.bundle_required.then_some(3)
+            );
+            assert_eq!(
+                parts.ironwood.map(|b| b.actions().len()),
+                ironwood.bundle_required.then_some(3)
             );
         }
     }
@@ -2230,15 +2570,17 @@ mod tests {
 
     #[test]
     #[cfg(feature = "circuits")]
-    fn nu7_default_expiry_uses_target_height() {
-        // Pin the ZIP 218 value independently of the ratio used by the constant.
-        assert_eq!(super::NU7_DEFAULT_TX_EXPIRY_DELTA, 120);
-        let params = nu7_test_network();
+    fn ordinary_and_deferred_expiry_use_the_target_height() {
+        let mut params = nu7_test_network();
         let activation = params.activation_height(NetworkUpgrade::Nu7).unwrap();
+        let twenty_seconds = activation + 10;
+        params.nu7_1 = Some(twenty_seconds);
         for (target, delta) in [
             (activation - 1, 40),
             (activation, 120),
-            (activation + 1, 120),
+            (twenty_seconds - 1, 120),
+            (twenty_seconds, 150),
+            (twenty_seconds + 1, 150),
         ] {
             let builder = Builder::new(
                 params,
@@ -2319,6 +2661,7 @@ mod tests {
             nu6_2: Some(BlockHeight::from_u32(9)),
             nu6_3: Some(BlockHeight::from_u32(10)),
             nu7: None,
+            nu7_1: None,
         }
     }
 
@@ -2338,6 +2681,7 @@ mod tests {
             nu6_2: Some(BlockHeight::from_u32(9)),
             nu6_3: Some(BlockHeight::from_u32(10)),
             nu7: Some(BlockHeight::from_u32(11)),
+            nu7_1: None,
         }
     }
 
@@ -2365,7 +2709,6 @@ mod tests {
                 ] {
                     let mut builder = Builder::new(params, params.activation_height(upgrade).unwrap(), config);
                     proptest::prop_assert!(builder.orchard_builder.is_none());
-                    proptest::prop_assert!(builder.orchard_bundle_version.is_none());
                     proptest::prop_assert!(builder.sapling_builder.is_some());
                     proptest::prop_assert!(matches!(builder.add_orchard_spend::<Infallible>(fvk.clone(), note, path.clone()), Err(Error::OrchardBuilderNotAvailable)));
                     proptest::prop_assert!(matches!(builder.add_orchard_output::<Infallible>(None, note.recipient(), Zatoshis::ZERO, MemoBytes::empty()), Err(Error::OrchardBuilderNotAvailable)));
@@ -2390,9 +2733,12 @@ mod tests {
             },
         );
 
-        assert_eq!(builder.tx_version, crate::transaction::TxVersion::V6);
         assert_eq!(
-            builder.orchard_bundle_version,
+            builder.transaction_version::<Infallible>().unwrap(),
+            crate::transaction::TxVersion::V6
+        );
+        assert_eq!(
+            builder.orchard_builder.as_ref().map(|b| b.bundle_version()),
             Some(orchard::bundle::BundleVersion::orchard_v3())
         );
     }
@@ -2417,7 +2763,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            builder.orchard_bundle_version,
+            builder.orchard_builder.as_ref().map(|b| b.bundle_version()),
             Some(orchard::bundle::BundleVersion::orchard_v3())
         );
     }
@@ -2501,74 +2847,82 @@ mod tests {
             Some(1)
         );
         assert_eq!(
-            super::orchard_action_count(
-                builder.ironwood_builder.as_ref().unwrap(),
-                true,
-                orchard::bundle::BundleVersion::ironwood_v3()
-            )
-            .unwrap(),
+            builder
+                .ironwood_builder
+                .as_ref()
+                .unwrap()
+                .num_actions()
+                .unwrap(),
             1
         );
     }
 
     #[test]
     #[cfg(all(feature = "circuits", feature = "transparent-inputs"))]
-    fn build_for_pczt_preserves_explicit_v6_without_ironwood() {
+    fn nu7_1_transparent_pczt_uses_v5_unless_v6_is_requested() {
         use ::transparent::keys::NonHardenedChildIndex;
 
-        let mut builder = Builder::new(
-            nu6_3_test_network(),
-            10u32.into(),
-            BuildConfig::Standard {
-                sapling_anchor: None,
-                orchard_anchor: None,
-                ironwood_anchor: None,
-                orchard_padding: BundlePadding::DEFAULT,
-                ironwood_padding: BundlePadding::DEFAULT,
-            },
-        );
-        builder
-            .propose_version::<Infallible>(TxVersion::V6)
-            .unwrap();
+        let mut network = nu7_test_network();
+        network.nu7_1 = Some(12u32.into());
+        for explicit_version in [None, Some(TxVersion::V6)] {
+            let mut builder = Builder::new(
+                network,
+                12u32.into(),
+                BuildConfig::Standard {
+                    sapling_anchor: None,
+                    orchard_anchor: None,
+                    ironwood_anchor: None,
+                    orchard_padding: BundlePadding::DEFAULT,
+                    ironwood_padding: BundlePadding::DEFAULT,
+                },
+            );
+            if let Some(version) = explicit_version {
+                builder.propose_version::<Infallible>(version).unwrap();
+            }
 
-        let mut transparent_signing_set = TransparentSigningSet::new();
-        let tsk = AccountPrivKey::from_seed(&TEST_NETWORK, &[0u8; 32], AccountId::ZERO).unwrap();
-        let sk = tsk
-            .derive_external_secret_key(NonHardenedChildIndex::ZERO)
-            .unwrap();
-        let pubkey = transparent_signing_set.add_key(sk);
-        let prev_coin = TxOut::new(
-            Zatoshis::const_from_u64(50000),
-            tsk.to_account_pubkey()
-                .derive_external_ivk()
-                .unwrap()
-                .derive_address(NonHardenedChildIndex::ZERO)
-                .unwrap()
-                .script()
-                .into(),
-        );
+            let mut transparent_signing_set = TransparentSigningSet::new();
+            let tsk =
+                AccountPrivKey::from_seed(&TEST_NETWORK, &[0u8; 32], AccountId::ZERO).unwrap();
+            let sk = tsk
+                .derive_external_secret_key(NonHardenedChildIndex::ZERO)
+                .unwrap();
+            let pubkey = transparent_signing_set.add_key(sk);
+            let prev_coin = TxOut::new(
+                Zatoshis::const_from_u64(50000),
+                tsk.to_account_pubkey()
+                    .derive_external_ivk()
+                    .unwrap()
+                    .derive_address(NonHardenedChildIndex::ZERO)
+                    .unwrap()
+                    .script()
+                    .into(),
+            );
 
-        builder
-            .add_transparent_p2pkh_input(pubkey, OutPoint::fake(), prev_coin)
-            .unwrap();
-        builder
-            .add_transparent_output(
-                &TransparentAddress::PublicKeyHash([0; 20]),
-                Zatoshis::const_from_u64(40000),
-            )
-            .unwrap();
+            builder
+                .add_transparent_p2pkh_input(pubkey, OutPoint::fake(), prev_coin)
+                .unwrap();
+            builder
+                .add_transparent_output(
+                    &TransparentAddress::PublicKeyHash([0; 20]),
+                    Zatoshis::const_from_u64(40000),
+                )
+                .unwrap();
 
-        let res = builder
-            .build_for_pczt(
-                thread_rng(),
-                &crate::transaction::fees::zip317::FeeRule::standard(),
-            )
-            .unwrap();
-        assert_eq!(res.pczt_parts.version, TxVersion::V6);
-        assert_eq!(
-            res.pczt_parts.consensus_branch_id,
-            zcash_protocol::consensus::BranchId::Nu6_3
-        );
+            let res = builder
+                .build_for_pczt(
+                    thread_rng(),
+                    &crate::transaction::fees::zip317::FeeRule::standard(),
+                )
+                .unwrap();
+            assert_eq!(
+                res.pczt_parts.version,
+                explicit_version.unwrap_or(TxVersion::V5)
+            );
+            assert_eq!(
+                res.pczt_parts.consensus_branch_id,
+                zcash_protocol::consensus::BranchId::Nu7_1
+            );
+        }
     }
 
     #[test]
@@ -2598,6 +2952,79 @@ mod tests {
             )
             .unwrap();
 
+        assert_matches!(
+            builder.build_for_pczt(
+                thread_rng(),
+                &crate::transaction::fees::zip317::FeeRule::standard(),
+            ),
+            Err(Error::InsufficientFunds(_))
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "circuits")]
+    fn required_ironwood_padding_needs_v6_at_nu7_1() {
+        let mut network = nu7_test_network();
+        network.nu7_1 = Some(12u32.into());
+        let mut builder = Builder::new(
+            network,
+            12u32.into(),
+            BuildConfig::Standard {
+                sapling_anchor: None,
+                orchard_anchor: None,
+                ironwood_anchor: Some(orchard::Anchor::empty_tree()),
+                orchard_padding: BundlePadding::DEFAULT,
+                ironwood_padding: BundlePadding {
+                    bundle_required: true,
+                    ..BundlePadding::DEFAULT
+                },
+            },
+        );
+        assert_eq!(
+            builder.transaction_version::<Infallible>().unwrap(),
+            TxVersion::V6
+        );
+        assert!(
+            builder
+                .propose_version::<Infallible>(TxVersion::V5)
+                .is_err()
+        );
+    }
+
+    #[test]
+    #[cfg(all(feature = "circuits", feature = "pczt"))]
+    fn build_for_pczt_accepts_ironwood_under_nu7_1() {
+        let mut network = nu7_test_network();
+        network.nu7_1 = Some(12u32.into());
+        let mut builder = Builder::new(
+            network,
+            12u32.into(),
+            BuildConfig::Standard {
+                sapling_anchor: None,
+                orchard_anchor: None,
+                ironwood_anchor: Some(orchard::Anchor::empty_tree()),
+                orchard_padding: BundlePadding::DEFAULT,
+                ironwood_padding: BundlePadding::DEFAULT,
+            },
+        );
+        let recipient = orchard::keys::FullViewingKey::from(
+            &orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap(),
+        )
+        .address_at(0u32, orchard::keys::Scope::External);
+        builder
+            .add_ironwood_output::<crate::transaction::fees::zip317::FeeRule>(
+                None,
+                recipient,
+                Zatoshis::const_from_u64(10_000),
+                MemoBytes::empty(),
+            )
+            .unwrap();
+
+        assert_eq!(
+            builder.transaction_version::<Infallible>().unwrap(),
+            TxVersion::V6
+        );
+        // The Ironwood output is accepted; only the missing funds stop the build.
         assert_matches!(
             builder.build_for_pczt(
                 thread_rng(),
@@ -2773,15 +3200,10 @@ mod tests {
 
         assert_eq!(builder.spends().len(), 1);
         assert_eq!(builder.changes().len(), 2);
-        assert_eq!(
-            super::orchard_action_count(
-                &builder,
-                false,
-                orchard::bundle::BundleVersion::orchard_v3(),
-            )
-            .unwrap(),
-            3
-        );
+        let predicted = builder.num_actions().unwrap();
+        assert_eq!(predicted, 3);
+        let (bundle, _) = builder.build_for_pczt(rand::rng()).unwrap();
+        assert_eq!(bundle.actions().len(), predicted);
     }
 
     /// `BuildConfig::Standard`'s `orchard_padding` controls padding: the
@@ -2819,12 +3241,7 @@ mod tests {
                     [0u8; 512],
                 )
                 .unwrap();
-            super::orchard_action_count(
-                &builder,
-                false,
-                orchard::bundle::BundleVersion::orchard_v3(),
-            )
-            .unwrap()
+            builder.num_actions().unwrap()
         };
 
         assert_eq!(count_for(BundlePadding::DEFAULT), 2);
@@ -2994,7 +3411,7 @@ mod tests {
         let consensus_branch_id = BranchId::for_height(&TEST_NETWORK, sapling_activation_height);
         let mut builder = builder::Builder {
             params: TEST_NETWORK,
-            tx_version: TxVersion::suggested_for_branch(consensus_branch_id),
+            proposed_version: None,
             consensus_branch_id,
             build_config: BuildConfig::Standard {
                 sapling_anchor: Some(sapling::Anchor::empty_tree()),
@@ -3008,7 +3425,6 @@ mod tests {
             transparent_builder: TransparentBuilder::empty(),
             sapling_builder: None,
             orchard_builder: None,
-            orchard_bundle_version: None,
             ironwood_builder: None,
             _progress_notifier: (),
         };
@@ -3510,11 +3926,11 @@ mod coinbase_tests {
             (
                 true,
                 [
-                    138, 135, 142, 91, 56, 234, 215, 61, 209, 11, 63, 177, 25, 253, 77, 29, 83, 65,
-                    183, 35, 251, 144, 239, 247, 143, 136, 171, 54, 40, 54, 151, 237,
+                    166, 192, 146, 101, 195, 169, 91, 132, 32, 107, 138, 164, 58, 177, 54, 121,
+                    180, 183, 152, 182, 181, 165, 1, 253, 0, 71, 128, 33, 90, 0, 87, 74,
                 ],
                 1120,
-                1125747333697870160,
+                9618448918181517992,
             ),
         ] {
             let mut builder = builder();
