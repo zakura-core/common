@@ -26,6 +26,7 @@
 use alloc::vec::Vec;
 use core::fmt;
 
+use ::transparent::address::Script;
 use zcash_protocol::{
     consensus::BranchId,
     value::{ZatBalance, Zatoshis},
@@ -214,9 +215,16 @@ fn check_signing_modes_have_inputs<A: Authorization>(
 /// Derives the groups of the transparent inputs of `tx` from their signing modes, as
 /// [`transparent_input_groups`] does, after checking that every input in a group exists.
 /// A transaction of an earlier version has none.
-pub(crate) fn transparent_input_groups_of(
-    tx: &TransactionData<Authorized>,
-) -> Result<Vec<TransparentInputGroup>, TransparentGroupError> {
+///
+/// The rules read each input's `scriptSig`, so the data must have them: authorized data,
+/// or data with a transparent authorizing context that keeps the `scriptSig`s.
+pub(crate) fn transparent_input_groups_of<A>(
+    tx: &TransactionData<A>,
+) -> Result<Vec<TransparentInputGroup>, TransparentGroupError>
+where
+    A: Authorization,
+    A::TransparentAuth: ::transparent::bundle::Authorization<ScriptSig = Script>,
+{
     check_signing_modes_have_inputs(tx)?;
     let (Some(fields), Some(bundle)) = (&tx.v7, &tx.transparent_bundle) else {
         return Ok(Vec::new());
