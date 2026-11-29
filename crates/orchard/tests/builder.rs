@@ -2,9 +2,9 @@
 
 use incrementalmerkletree::{Hashable, Marking, Retention};
 use orchard::{
-    Address, Bundle,
+    Address, Bundle, ValuePool,
     builder::{Builder, BundleType},
-    bundle::{Authorized, BatchValidator, BundleVersion, Flags, TxVersion},
+    bundle::{Authorized, BatchValidator, BundleVersion, Flags, SignatureDigests, TxVersion},
     circuit::{OrchardCircuitVersion, ProvingKey, VerifyingKey},
     keys::{FullViewingKey, PreparedIncomingViewingKey, Scope, SpendAuthorizingKey, SpendingKey},
     note::{ExtractedNoteCommitment, NoteVersion},
@@ -157,7 +157,7 @@ fn bundle_chain() {
             Some(NoteValue::from_raw(5000))
         );
 
-        let sighash = unauthorized
+        let sighash: [u8; 32] = unauthorized
             .commitment(TxVersion::V6)
             .expect("bundle flags are representable in this format")
             .into();
@@ -197,7 +197,7 @@ fn bundle_chain() {
             Ok(())
         );
         let (unauthorized, _) = builder.build(&mut rng).unwrap().unwrap();
-        let sighash = unauthorized
+        let sighash: [u8; 32] = unauthorized
             .commitment(TxVersion::V6)
             .expect("bundle flags are representable in this format")
             .into();
@@ -478,7 +478,7 @@ fn post_nu6_3_restricted_bundle_chain() {
                 .is_none()
         );
 
-        let sighash = unauthorized
+        let sighash: [u8; 32] = unauthorized
             .commitment(TxVersion::V5)
             .expect("bundle flags are representable in this format")
             .into();
@@ -496,10 +496,11 @@ fn post_nu6_3_restricted_bundle_chain() {
     validator
         .add_bundle(
             &restricted_bundle,
-            restricted_bundle
-                .commitment(TxVersion::V5)
-                .expect("bundle flags are representable in this format")
-                .into(),
+            <[u8; 32]>::from(
+                restricted_bundle
+                    .commitment(TxVersion::V5)
+                    .expect("bundle flags are representable in this format"),
+            ),
         )
         .unwrap();
     assert!(validator.validate(&mut rng));
@@ -511,10 +512,11 @@ fn post_nu6_3_restricted_bundle_chain() {
         validator
             .add_bundle(
                 &restricted_bundle,
-                restricted_bundle
-                    .commitment(TxVersion::V5)
-                    .expect("bundle flags are representable in this format")
-                    .into(),
+                <[u8; 32]>::from(
+                    restricted_bundle
+                        .commitment(TxVersion::V5)
+                        .expect("bundle flags are representable in this format"),
+                ),
             )
             .is_err()
     );
@@ -593,7 +595,7 @@ fn ironwood_post_nu6_3_unrestricted_bundle_proves_and_verifies() {
         .expect("flags are representable under Ironwood");
     assert_eq!(flag_byte & 0b100, 0b100);
 
-    let sighash = unauthorized
+    let sighash: [u8; 32] = unauthorized
         .commitment(TxVersion::V6)
         .expect("bundle flags are representable in this format")
         .into();
@@ -603,4 +605,226 @@ fn ironwood_post_nu6_3_unrestricted_bundle_proves_and_verifies() {
         .unwrap();
 
     verify_bundle(&bundle, post_nu6_3_vk, TxVersion::V6);
+}
+
+/// The digest the spend authorization signature at `position` signs in the per-signature
+/// test: distinct for every position, as in a v7 transaction.
+fn position_digest(position: usize) -> [u8; 32] {
+    [u8::try_from(position).unwrap() + 1; 32]
+}
+
+/// The digest the binding signature signs in the per-signature test: distinct from every
+/// [`position_digest`].
+const BINDING_DIGEST: [u8; 32] = [0xbb; 32];
+
+/// Per-signature digests that give each action, in order, the digest for one of
+/// `positions`.
+fn digests_for(positions: impl IntoIterator<Item = usize>) -> SignatureDigests {
+    SignatureDigests::per_signature(
+        positions.into_iter().map(position_digest).collect(),
+        BINDING_DIGEST,
+    )
+}
+
+fn validates(
+    bundle: &Bundle<Authorized, i64>,
+    vk: &VerifyingKey,
+    digests: impl Into<SignatureDigests>,
+) -> bool {
+    let mut validator = BatchValidator::new(vk);
+    validator.add_bundle(bundle, digests).unwrap();
+    validator.validate(rng())
+}
+
+/// Asserts that the action at `index` is signed over the digest for its own position, and
+/// not over the digest for any other position.
+fn signed_at_own_position(bundle: &Bundle<Authorized, i64>, index: usize) {
+    let action = &bundle.actions()[index];
+    for position in 0..bundle.actions().len() {
+        let digest = position_digest(position);
+        assert_eq!(
+            action.rk().verify(&digest, action.authorization()).is_ok(),
+            position == index,
+            "action {index} checked against the digest for position {position}"
+        );
+    }
+}
+
+/// Asserts that the binding signature is signed over the binding digest, and not over the
+/// digest for any action's position.
+fn binding_signed_over_binding_digest(bundle: &Bundle<Authorized, i64>) {
+    let bvk = bundle.binding_validating_key();
+    let signature = bundle.authorization().binding_signature();
+    assert!(bvk.verify(&BINDING_DIGEST, signature).is_ok());
+    for position in 0..bundle.actions().len() {
+        assert!(bvk.verify(&position_digest(position), signature).is_err());
+    }
+}
+
+/// Each signature signs the digest for its own position, both for the dummy spends that
+/// `prepare` signs and for the real spend that `sign` or `append_signatures` adds, the
+/// binding signature signs the binding digest, and the batch validator checks each
+/// signature against its own digest.
+#[test]
+fn per_signature_digests_sign_and_verify() {
+    let mut rng = rng();
+    let keys = cached_test_keys(OrchardCircuitVersion::PostNu6_3);
+    let pk = keys.proving_key();
+    let vk = keys.verifying_key();
+
+    let sk = SpendingKey::from_bytes([0; 32]).unwrap();
+    let ask = SpendAuthorizingKey::from(&sk);
+    let fvk = FullViewingKey::from(&sk);
+    let recipient = fvk.address(
+        orchard::keys::Diversifier::from_bytes(Default::default()),
+        Scope::External,
+    );
+
+    // Both bundles below are padded to two actions.
+    let actions = 2;
+    let swapped = || digests_for([1, 0]);
+    // The right digest for every action, with another position's digest for the binding
+    // signature.
+    let wrong_binding = || {
+        SignatureDigests::per_signature(
+            (0..actions).map(position_digest).collect(),
+            position_digest(0),
+        )
+    };
+
+    let orchard_digests = || {
+        SignatureDigests::per_signature_for_pool(
+            ValuePool::Orchard,
+            (0..actions).map(position_digest).collect(),
+            [0; 32],
+        )
+    };
+
+    // Every action of a shielding bundle spends a dummy note, which `prepare` signs.
+    let shielding_bundle: Bundle<_, i64> = {
+        let builder =
+            output_only_builder(BundleVersion::ironwood_v3(), BundleType::DEFAULT, recipient);
+        let (unauthorized, _) = builder.build(&mut rng).unwrap().unwrap();
+        let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+        assert_eq!(proven.actions().len(), actions);
+        assert!(matches!(
+            proven.clone().prepare(&mut rng, orchard_digests()),
+            Err(orchard::builder::BuildError::SignatureDigestPool {
+                expected: ValuePool::Ironwood,
+                actual: ValuePool::Orchard,
+            })
+        ));
+        // Digests for a smaller or a larger bundle are rejected before anything is signed.
+        for supplied in [actions - 1, actions + 1] {
+            assert!(matches!(
+                proven.clone().prepare(&mut rng, digests_for(0..supplied)),
+                Err(orchard::builder::BuildError::SignatureDigestCount { expected, actual })
+                    if expected == actions && actual == supplied
+            ));
+            assert!(matches!(
+                proven
+                    .clone()
+                    .apply_signatures(&mut rng, digests_for(0..supplied), &[]),
+                Err(orchard::builder::BuildError::SignatureDigestCount { expected, actual })
+                    if expected == actions && actual == supplied
+            ));
+        }
+        proven
+            .apply_signatures(&mut rng, digests_for(0..actions), &[])
+            .unwrap()
+    };
+    for index in 0..shielding_bundle.actions().len() {
+        signed_at_own_position(&shielding_bundle, index);
+    }
+    binding_signed_over_binding_digest(&shielding_bundle);
+    assert!(validates(&shielding_bundle, vk, digests_for(0..actions)));
+    assert!(!validates(&shielding_bundle, vk, BINDING_DIGEST));
+    assert!(!validates(&shielding_bundle, vk, swapped()));
+    assert!(!validates(&shielding_bundle, vk, wrong_binding()));
+    for supplied in [actions - 1, actions + 1] {
+        let mut validator = BatchValidator::new(vk);
+        assert_eq!(
+            validator.add_bundle(&shielding_bundle, digests_for(0..supplied)),
+            Err(orchard::bundle::BatchError::SignatureDigestCount {
+                expected: actions,
+                actual: supplied,
+            })
+        );
+    }
+
+    let mut validator = BatchValidator::new(vk);
+    assert_eq!(
+        validator.add_bundle(&shielding_bundle, orchard_digests()),
+        Err(orchard::bundle::BatchError::SignatureDigestPool {
+            expected: ValuePool::Ironwood,
+            actual: ValuePool::Orchard,
+        })
+    );
+    validator
+        .add_bundle(
+            &shielding_bundle,
+            SignatureDigests::per_signature_for_pool(
+                ValuePool::Ironwood,
+                (0..actions).map(position_digest).collect(),
+                BINDING_DIGEST,
+            ),
+        )
+        .unwrap();
+    assert!(validator.validate(&mut rng));
+
+    // A bundle spending a real note, which `sign` or `append_signatures` signs.
+    let ivk = PreparedIncomingViewingKey::new(&fvk.to_ivk(Scope::External));
+    let (note, _, _) = shielding_bundle
+        .actions()
+        .iter()
+        .find_map(|action| try_note_decryption(&IronwoodDomain::for_action(action), &ivk, action))
+        .unwrap();
+    let (root, merkle_path) = single_leaf_witness(&note.commitment().into());
+    let mut builder = Builder::new(
+        BundleType::DEFAULT,
+        BundleVersion::ironwood_v3(),
+        BundleVersion::ironwood_v3().default_flags(),
+        root.into(),
+    )
+    .unwrap();
+    builder.add_spend(fvk, note, merkle_path).unwrap();
+    builder
+        .add_output(None, recipient, NoteValue::from_raw(5000), [0u8; 512])
+        .unwrap();
+    let (unauthorized, meta) = builder.build(&mut rng).unwrap().unwrap();
+    let real_spend = meta.spend_action_index(0).unwrap();
+    let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
+    assert_eq!(proven.actions().len(), actions);
+
+    let signed: Bundle<_, i64> = proven
+        .clone()
+        .apply_signatures(&mut rng, digests_for(0..actions), &[ask])
+        .unwrap();
+    for index in 0..signed.actions().len() {
+        signed_at_own_position(&signed, index);
+    }
+    binding_signed_over_binding_digest(&signed);
+    assert!(validates(&signed, vk, digests_for(0..actions)));
+    assert!(!validates(&signed, vk, swapped()));
+    assert!(!validates(&signed, vk, wrong_binding()));
+
+    // An external signature is accepted at the position whose digest it signs.
+    let external = signed.actions()[real_spend].authorization().clone();
+    let appended: Bundle<_, i64> = proven
+        .clone()
+        .prepare(&mut rng, digests_for(0..actions))
+        .unwrap()
+        .append_signatures(core::slice::from_ref(&external))
+        .unwrap()
+        .finalize()
+        .unwrap();
+    signed_at_own_position(&appended, real_spend);
+    assert!(validates(&appended, vk, digests_for(0..actions)));
+    assert!(matches!(
+        proven
+            .prepare(&mut rng, swapped())
+            .unwrap()
+            .append_signatures(&[external]),
+        Err(orchard::builder::BuildError::InvalidExternalSignature)
+    ));
 }

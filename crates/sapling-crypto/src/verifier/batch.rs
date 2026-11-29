@@ -6,7 +6,7 @@ use rand_core::{CryptoRng, Rng};
 
 use super::SaplingVerificationContextInner;
 use crate::{
-    bundle::{Authorized, Bundle},
+    bundle::{Authorized, Bundle, SignatureDigests},
     circuit::{OutputVerifyingKey, SpendVerifyingKey},
 };
 
@@ -86,10 +86,16 @@ impl BatchValidator {
     /// `BatchValidator` can continue to be used regardless, but some or all of the proofs
     /// and signatures from this bundle may have already been added to the batch even if
     /// it fails other consensus rules.
+    ///
+    /// `sighashes` supplies the digest each signature signs: a `[u8; 32]` for a bundle of
+    /// a transaction before v7, whose signatures share one digest, or
+    /// [`SignatureDigests::per_signature`] for a bundle of a v7 transaction. Per-signature
+    /// digests that describe a bundle with another number of spends make the bundle
+    /// invalid.
     pub fn check_bundle<V: Copy + Into<i64>>(
         &mut self,
         bundle: Bundle<Authorized, V>,
-        sighash: [u8; 32],
+        sighashes: impl Into<SignatureDigests>,
     ) -> bool {
         self.bundles_added = true;
 
@@ -100,7 +106,17 @@ impl BatchValidator {
         let spend_proofs = read_proofs(bundle.shielded_spends().iter().map(|s| s.zkproof()));
         let output_proofs = read_proofs(bundle.shielded_outputs().iter().map(|o| o.zkproof()));
 
-        for (spend, zkproof) in bundle.shielded_spends().iter().zip(spend_proofs) {
+        // Digests that describe another bundle cannot make this one valid.
+        let Ok(digests) = sighashes.into().for_bundle(bundle.shielded_spends().len()) else {
+            return false;
+        };
+
+        for ((spend, zkproof), sighash) in bundle
+            .shielded_spends()
+            .iter()
+            .zip(spend_proofs)
+            .zip(&digests.spend_auth)
+        {
             let zkproof = match zkproof {
                 Some(p) => p,
                 None => return false,
@@ -120,7 +136,7 @@ impl BatchValidator {
                         .queue(redjubjub::batch::Item::from_spendauth_key(
                             *rk,
                             *spend.spend_auth_sig(),
-                            &sighash,
+                            sighash,
                         ));
                     true
                 },
@@ -170,7 +186,7 @@ impl BatchValidator {
                 .queue(redjubjub::batch::Item::from_binding_key(
                     bvk,
                     bundle.authorization().binding_sig,
-                    &sighash,
+                    &digests.binding,
                 ));
             true
         })
@@ -440,6 +456,78 @@ mod tests {
                 assert_eq!(validator.signatures.verify(&mut rng).is_ok(), valid);
             }
         }
+    }
+
+    /// Each spend authorization signature is checked against the digest for its own
+    /// position, and the binding signature against its own digest.
+    #[test]
+    fn signatures_are_checked_against_their_own_digests() {
+        use crate::{
+            Nullifier,
+            bundle::{Authorized, Bundle, SignatureDigests, SpendDescription},
+            constants::GROTH_PROOF_SIZE,
+            value::{NoteValue, TrapdoorSum, ValueCommitTrapdoor, ValueCommitment},
+        };
+
+        // The digests the two spend authorization signatures and the binding signature
+        // sign, all distinct, and a digest that none of them signs.
+        const SPEND_AUTH: [[u8; 32]; 2] = [[1; 32], [2; 32]];
+        const BINDING: [u8; 32] = [3; 32];
+        const UNSIGNED: [u8; 32] = [4; 32];
+        let digests = |spend_auth: &[[u8; 32]], binding| {
+            SignatureDigests::per_signature(spend_auth.to_vec(), binding)
+        };
+
+        let mut rng = rand::rng();
+        let proof = groth16::Proof::<Bls12> {
+            a: bls12_381::G1Affine::generator(),
+            b: G2Affine::generator(),
+            c: bls12_381::G1Affine::generator(),
+        };
+        let mut proof_bytes = [0; GROTH_PROOF_SIZE];
+        proof.write(&mut proof_bytes[..]).unwrap();
+        let mut trapdoor_sum = TrapdoorSum::zero();
+        let spends = (0..SPEND_AUTH.len())
+            .map(|index| {
+                let sk = redjubjub::SigningKey::<redjubjub::SpendAuth>::new(&mut rng);
+                let trapdoor = ValueCommitTrapdoor::from_bytes([7 + index as u8; 32]).unwrap();
+                trapdoor_sum += &trapdoor;
+                SpendDescription::<Authorized>::from_parts(
+                    ValueCommitment::derive(NoteValue::ZERO, trapdoor),
+                    Scalar::zero(),
+                    Nullifier([index as u8; 32]),
+                    redjubjub::VerificationKey::from(&sk),
+                    proof_bytes,
+                    sk.sign(&mut rng, &SPEND_AUTH[index]),
+                )
+            })
+            .collect();
+        let bundle = Bundle::from_parts(
+            spends,
+            vec![],
+            0i64,
+            Authorized {
+                binding_sig: trapdoor_sum.into_bsk().sign(&mut rng, &BINDING),
+            },
+        )
+        .unwrap();
+
+        // Whether the bundle passes the consensus checks with `sighashes`, and whether the
+        // signatures queued for it then verify.
+        let check = |sighashes: SignatureDigests| {
+            let mut validator = BatchValidator::new();
+            let accepted = validator.check_bundle(bundle.clone(), sighashes);
+            (accepted, validator.signatures.verify(rand::rng()).is_ok())
+        };
+        assert_eq!(check(digests(&SPEND_AUTH, BINDING)), (true, true));
+        // Swapped spend digests, a shared digest, and a wrong binding digest all fail.
+        let [first, second] = SPEND_AUTH;
+        assert_eq!(check(digests(&[second, first], BINDING)), (true, false));
+        assert_eq!(check(first.into()), (true, false));
+        assert_eq!(check(digests(&SPEND_AUTH, UNSIGNED)), (true, false));
+        // Digests for a smaller or a larger bundle make the bundle invalid.
+        assert!(!check(digests(&[first], BINDING)).0);
+        assert!(!check(digests(&[first, second, UNSIGNED], BINDING)).0);
     }
 
     #[test]

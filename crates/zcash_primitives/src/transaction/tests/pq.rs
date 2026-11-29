@@ -119,14 +119,14 @@ fn digest_with_script(
         bundle.authorization.input_amounts[0],
     )
     .unwrap();
-    Some(
-        *signature_hash(
-            tx,
-            &SignableInput::Transparent(input),
-            &tx.digest(TxIdDigester),
-        )
-        .as_ref(),
+    // A digest the transaction's version does not define means there is nothing to sign.
+    signature_hash(
+        tx,
+        &SignableInput::Transparent(input),
+        &tx.digest(TxIdDigester),
     )
+    .ok()
+    .map(|digest| *digest.as_ref())
 }
 
 mod output_spends {

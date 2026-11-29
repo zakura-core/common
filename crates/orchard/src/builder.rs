@@ -13,9 +13,12 @@ use rand::{CryptoRng, Rng, prelude::SliceRandom};
 use zcash_note_encryption::ENC_CIPHERTEXT_SIZE;
 
 use crate::{
-    Proof, ProtocolVersion,
+    Proof, ProtocolVersion, ValuePool,
     address::Address,
-    bundle::{Authorization, Authorized, Bundle, BundleVersion, Flags, TxVersion},
+    bundle::{
+        Authorization, Authorized, Bundle, BundleVersion, DigestMismatch, Flags, SignatureDigests,
+        TxVersion,
+    },
     keys::{
         Diversifier, FullViewingKey, OutgoingViewingKey, Scope, SpendAuthorizingKey,
         SpendValidatingKey, SpendingKey,
@@ -183,6 +186,20 @@ pub enum BuildError {
     OutputsDisabled,
     /// The anchor provided to this builder doesn't match the Merkle path used to add a spend.
     AnchorMismatch,
+    /// The per-signature digests describe a bundle with another number of actions.
+    SignatureDigestCount {
+        /// The number of actions in the bundle.
+        expected: usize,
+        /// The number of spend authorization digests supplied.
+        actual: usize,
+    },
+    /// The per-signature digests commit to a different value pool.
+    SignatureDigestPool {
+        /// The bundle's value pool.
+        expected: ValuePool,
+        /// The pool committed to by the digests.
+        actual: ValuePool,
+    },
     /// A bundle could not be built because required signatures were missing.
     MissingSignatures,
     /// An error occurred in the process of producing a proof for a bundle.
@@ -226,6 +243,14 @@ impl fmt::Display for BuildError {
             UnsupportedProtocolVersion(version) => write!(
                 f,
                 "Orchard bundle construction is not supported for {version:?}"
+            ),
+            BuildError::SignatureDigestPool { expected, actual } => write!(
+                f,
+                "the bundle is in {expected:?}, but the signature digests are for {actual:?}"
+            ),
+            BuildError::SignatureDigestCount { expected, actual } => write!(
+                f,
+                "The bundle has {expected} actions, but {actual} spend authorization digests were supplied"
             ),
             MissingSignatures => f.write_str("Required signatures were missing during build"),
             #[cfg(feature = "prover")]
@@ -737,7 +762,9 @@ impl ActionInfo {
                 cv_net,
                 SigningMetadata {
                     dummy_ask: self.spend.dummy_sk.as_ref().map(SpendAuthorizingKey::from),
-                    parts: SigningParts { ak, alpha, rk },
+                    ak,
+                    alpha,
+                    rk,
                 },
             )
             .expect(
@@ -940,12 +967,24 @@ impl Builder {
     }
 
     /// Returns the bundle type this builder was constructed with.
-    ///
-    /// Lets callers that must predict the builder's action count (e.g. fee
-    /// calculation) read back the exact [`BundleType`] the bundle will be built
-    /// with, so the two cannot drift.
     pub fn bundle_type(&self) -> BundleType {
         self.bundle_type
+    }
+
+    /// Returns the padded number of actions for the spends, outputs, and change added so far.
+    pub fn num_actions(&self) -> Result<usize, &'static str> {
+        let outputs = self
+            .outputs
+            .len()
+            .checked_add(self.changes.len())
+            .ok_or("num_outputs + num_changes overflowed")?;
+        self.bundle_type
+            .num_actions(self.flags, self.spends.len(), outputs)
+    }
+
+    /// Returns the bundle version used to construct notes and actions.
+    pub fn bundle_version(&self) -> BundleVersion {
+        self.bundle_version
     }
 
     /// Returns the note version associated with this builder's bundle version.
@@ -1649,7 +1688,8 @@ impl<S: InProgressSignatures, V> Bundle<InProgress<Unproven, S>, V> {
     }
 }
 
-/// The parts needed to sign an [`Action`](crate::Action).
+/// The parts needed to sign an [`Action`](crate::Action), including the digest its spend
+/// authorization signature signs.
 #[derive(Clone, Debug)]
 pub struct SigningParts {
     /// The spend validating key for this action. Used to match spend authorizing keys to
@@ -1659,6 +1699,27 @@ pub struct SigningParts {
     alpha: crate::primitives::redpallas::SpendAuthRandomizer,
     /// The randomized verification key `ak + [alpha]G`, as stored in the action.
     rk: redpallas::VerificationKey<SpendAuth>,
+    /// The digest that this action's spend authorization signature signs.
+    sighash: [u8; 32],
+}
+
+impl SigningParts {
+    /// Signs this action's digest with `ask`, which must be the spend authorizing key of
+    /// the note the action spends.
+    fn sign(
+        &self,
+        rng: impl CryptoRng,
+        ask: &SpendAuthorizingKey,
+    ) -> redpallas::Signature<SpendAuth> {
+        ask.randomize_with_rk(&self.alpha, &self.rk)
+            .sign(rng, &self.sighash)
+    }
+
+    /// Returns whether `signature` is this action's spend authorization signature: a
+    /// signature over this action's digest that verifies under its `rk`.
+    fn accepts(&self, signature: &redpallas::Signature<SpendAuth>) -> bool {
+        self.rk.verify(&self.sighash[..], signature).is_ok()
+    }
 }
 
 /// Marker for an unauthorized bundle with no signatures.
@@ -1680,14 +1741,18 @@ pub struct SigningMetadata {
     /// These keys are used automatically in [`Bundle<Unauthorized>::prepare`] or
     /// [`Bundle<Unauthorized>::apply_signatures`] to sign dummy spends.
     dummy_ask: Option<SpendAuthorizingKey>,
-    parts: SigningParts,
+    /// The spend validating key for this action.
+    ak: SpendValidatingKey,
+    /// The randomization needed to derive the actual signing key for this note.
+    alpha: crate::primitives::redpallas::SpendAuthRandomizer,
+    /// The randomized verification key `ak + [alpha]G`, as stored in the action.
+    rk: redpallas::VerificationKey<SpendAuth>,
 }
 
 /// Marker for a partially-authorized bundle, in the process of being signed.
 #[derive(Debug)]
 pub struct PartiallyAuthorized {
     binding_signature: redpallas::Signature<Binding>,
-    sighash: [u8; 32],
 }
 
 impl InProgressSignatures for PartiallyAuthorized {
@@ -1719,34 +1784,66 @@ impl MaybeSigned {
 }
 
 impl<P: fmt::Debug, V> Bundle<InProgress<P, Unauthorized>, V> {
-    /// Loads the sighash into this bundle, preparing it for signing.
+    /// Loads the signature digests into this bundle, preparing it for signing.
     ///
-    /// This API ensures that all signatures are created over the same sighash.
+    /// `sighashes` supplies the digest each signature signs: a `[u8; 32]` for a bundle
+    /// of a v5 or v6 transaction, whose signatures share one digest, or
+    /// [`SignatureDigests::per_signature`] for a bundle of a v7 transaction.
+    ///
+    /// Returns [`BuildError::SignatureDigestPool`] for digests tagged with a different pool.
+    /// Returns [`BuildError::SignatureDigestCount`] if per-signature digests describe a
+    /// bundle with another number of actions.
     pub fn prepare<R: Rng + CryptoRng>(
         self,
         mut rng: R,
-        sighash: [u8; 32],
-    ) -> Bundle<InProgress<P, PartiallyAuthorized>, V> {
-        self.map_authorization(
-            &mut rng,
-            |rng, _, SigningMetadata { dummy_ask, parts }| {
+        sighashes: impl Into<SignatureDigests>,
+    ) -> Result<Bundle<InProgress<P, PartiallyAuthorized>, V>, BuildError> {
+        let digests = sighashes
+            .into()
+            .for_bundle(self.bundle_version().value_pool(), self.actions().len())
+            .map_err(|e| match e {
+                DigestMismatch::Count { expected, actual } => {
+                    BuildError::SignatureDigestCount { expected, actual }
+                }
+                DigestMismatch::Pool { expected, actual } => {
+                    BuildError::SignatureDigestPool { expected, actual }
+                }
+            })?;
+        let binding_sighash = digests.binding;
+        // `map_authorization` visits the actions in order, so each action takes the next
+        // digest. From here on an unsigned action carries its own digest.
+        let mut context = (&mut rng, digests.spend_auth.into_iter());
+        Ok(self.map_authorization(
+            &mut context,
+            |(rng, sighashes),
+             _,
+             SigningMetadata {
+                 dummy_ask,
+                 ak,
+                 alpha,
+                 rk,
+             }| {
+                let parts = SigningParts {
+                    ak,
+                    alpha,
+                    rk,
+                    sighash: sighashes
+                        .next()
+                        .expect("the digests were matched to this bundle's actions"),
+                };
                 // We can create signatures for dummy spends immediately.
-                dummy_ask
-                    .map(|ask| {
-                        ask.randomize_with_rk(&parts.alpha, &parts.rk)
-                            .sign(rng, &sighash)
-                    })
-                    .map(MaybeSigned::Signature)
-                    .unwrap_or(MaybeSigned::SigningMetadata(parts))
+                match dummy_ask {
+                    Some(ask) => MaybeSigned::Signature(parts.sign(&mut **rng, &ask)),
+                    None => MaybeSigned::SigningMetadata(parts),
+                }
             },
-            |rng, auth| InProgress {
+            |(rng, _), auth| InProgress {
                 proof: auth.proof,
                 sigs: PartiallyAuthorized {
-                    binding_signature: auth.sigs.bsk.sign(rng, &sighash),
-                    sighash,
+                    binding_signature: auth.sigs.bsk.sign(&mut **rng, &binding_sighash),
                 },
             },
-        )
+        ))
     }
 }
 
@@ -1755,15 +1852,19 @@ impl<V> Bundle<InProgress<Proof, Unauthorized>, V> {
     ///
     /// This is a helper method that wraps [`Bundle::prepare`], [`Bundle::sign`], and
     /// [`Bundle::finalize`].
+    ///
+    /// Returns [`BuildError::SignatureDigestPool`] for digests tagged with a different pool.
+    /// Returns [`BuildError::SignatureDigestCount`] if per-signature digests describe a
+    /// bundle with another number of actions.
     pub fn apply_signatures<R: Rng + CryptoRng>(
         self,
         mut rng: R,
-        sighash: [u8; 32],
+        sighashes: impl Into<SignatureDigests>,
         signing_keys: &[SpendAuthorizingKey],
     ) -> Result<Bundle<Authorized, V>, BuildError> {
         signing_keys
             .iter()
-            .fold(self.prepare(&mut rng, sighash), |partial, ask| {
+            .fold(self.prepare(&mut rng, sighashes)?, |partial, ask| {
                 partial.sign(&mut rng, ask)
             })
             .finalize()
@@ -1778,12 +1879,9 @@ impl<P: fmt::Debug, V> Bundle<InProgress<P, PartiallyAuthorized>, V> {
         let expected_ak = ask.into();
         self.map_authorization(
             &mut rng,
-            |rng, partial, maybe| match maybe {
+            |rng, _, maybe| match maybe {
                 MaybeSigned::SigningMetadata(parts) if parts.ak == expected_ak => {
-                    MaybeSigned::Signature(
-                        ask.randomize_with_rk(&parts.alpha, &parts.rk)
-                            .sign(rng, &partial.sigs.sighash),
-                    )
+                    MaybeSigned::Signature(parts.sign(rng, ask))
                 }
                 s => s,
             },
@@ -1811,20 +1909,12 @@ impl<P: fmt::Debug, V> Bundle<InProgress<P, PartiallyAuthorized>, V> {
         let mut signature_valid_for = 0usize;
         let bundle = self.map_authorization(
             &mut signature_valid_for,
-            |valid_for, partial, maybe| match maybe {
-                MaybeSigned::SigningMetadata(parts) => {
-                    if parts
-                        .rk
-                        .verify(&partial.sigs.sighash[..], signature)
-                        .is_ok()
-                    {
-                        *valid_for += 1;
-                        MaybeSigned::Signature(signature.clone())
-                    } else {
-                        // Signature isn't for this input.
-                        MaybeSigned::SigningMetadata(parts)
-                    }
+            |valid_for, _, maybe| match maybe {
+                MaybeSigned::SigningMetadata(parts) if parts.accepts(signature) => {
+                    *valid_for += 1;
+                    MaybeSigned::Signature(signature.clone())
                 }
+                // Already signed, or the signature isn't for this input.
                 s => s,
             },
             |_, partial| partial,
@@ -2044,6 +2134,7 @@ pub mod testing {
                 .create_proof(current_proving_key(), &mut self.rng)
                 .unwrap()
                 .prepare(&mut self.rng, [0; 32])
+                .unwrap()
                 .sign(&mut self.rng, &SpendAuthorizingKey::from(&self.sk))
                 .finalize()
                 .unwrap()
@@ -2301,7 +2392,7 @@ mod tests {
     use crate::{
         Address, Anchor, Note,
         builder::BundleType,
-        bundle::{Authorized, Bundle, BundleVersion, Flags, TxVersion},
+        bundle::{Authorized, Bundle, BundleVersion, Flags, SignatureDigests, TxVersion},
         circuit::OrchardCircuitVersion,
         constants::MERKLE_DEPTH_ORCHARD,
         keys::{FullViewingKey, Scope, SpendAuthorizingKey, SpendingKey},
@@ -2751,6 +2842,7 @@ mod tests {
             .create_proof(pk, &mut rng)
             .unwrap()
             .prepare(rng, [0; 32])
+            .unwrap()
             .finalize()
             .unwrap();
         assert_eq!(bundle.value_balance(), &(-5000))
@@ -3330,17 +3422,20 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cross_address_disabled_non_pczt_signing_flow() {
-        let mut rng = OsRng;
-        let spend_sk = SpendingKey::random(&mut rng);
-        let spend_fvk = FullViewingKey::from(&spend_sk);
+    /// Builds an unproven bundle of two actions that each need the signature of another
+    /// key: the spend of a note of `spend_sk`, and the spend fabricated for a change
+    /// output of `change_sk`.
+    fn spend_and_change_bundle(
+        mut rng: OsRng,
+        spend_sk: &SpendingKey,
+        change_sk: &SpendingKey,
+    ) -> Bundle<super::InProgress<super::Unproven, super::Unauthorized>, i64> {
+        let spend_fvk = FullViewingKey::from(spend_sk);
         let spend_recipient = spend_fvk.address(
             crate::keys::Diversifier::from_bytes(Default::default()),
             Scope::External,
         );
-        let change_sk = SpendingKey::random(&mut rng);
-        let change_fvk = FullViewingKey::from(&change_sk);
+        let change_fvk = FullViewingKey::from(change_sk);
         let change_recipient = change_fvk.address(
             crate::keys::Diversifier::from_bytes(Default::default()),
             Scope::Internal,
@@ -3363,7 +3458,7 @@ mod tests {
         builder.add_spend(spend_fvk, note, merkle_path).unwrap();
         builder
             .add_change_output(
-                change_fvk.clone(),
+                change_fvk,
                 None,
                 change_recipient,
                 NoteValue::from_raw(5_000),
@@ -3371,7 +3466,152 @@ mod tests {
             )
             .unwrap();
 
-        let bundle = builder.build::<i64>(&mut rng).unwrap().unwrap().0;
+        builder.build::<i64>(&mut rng).unwrap().unwrap().0
+    }
+
+    /// The digest the spend authorization signature at `position` signs in the
+    /// per-signature tests: distinct for every position.
+    fn position_digest(position: usize) -> [u8; 32] {
+        [u8::try_from(position).unwrap() + 1; 32]
+    }
+
+    /// The digest the binding signature signs in the per-signature tests: distinct from
+    /// every [`position_digest`].
+    const BINDING_DIGEST: [u8; 32] = [0xbb; 32];
+
+    /// Per-signature digests for a bundle with `actions` actions.
+    fn position_digests(actions: usize) -> SignatureDigests {
+        SignatureDigests::per_signature((0..actions).map(position_digest).collect(), BINDING_DIGEST)
+    }
+
+    /// A real spend signs the digest for its own position, whether its key signs in `sign`
+    /// or its signature arrives through `append_signatures`, and the binding signature
+    /// signs the binding digest. One bundle is signed twice with the two keys trading
+    /// roles, so both paths sign at both positions wherever the builder's shuffle put the
+    /// spends.
+    #[test]
+    fn real_spends_sign_the_digest_for_their_own_position() {
+        let mut rng = OsRng;
+        let sks = [SpendingKey::random(&mut rng), SpendingKey::random(&mut rng)];
+        let asks = sks.each_ref().map(SpendAuthorizingKey::from);
+
+        type Prepared = Bundle<super::InProgress<super::Unproven, super::PartiallyAuthorized>, i64>;
+        // Built once: the builder shuffles the actions, and both role orders below must
+        // sign the same arrangement.
+        let unauthorized = spend_and_change_bundle(rng, &sks[0], &sks[1]);
+        assert_eq!(unauthorized.actions().len(), asks.len());
+        let prepared = || -> Prepared {
+            unauthorized
+                .clone()
+                .prepare(rng, position_digests(asks.len()))
+                .unwrap()
+        };
+        // The position of the action that `ask` signs, with the parts to sign it.
+        let unsigned = |bundle: &Prepared, ask: &SpendAuthorizingKey| {
+            bundle
+                .actions()
+                .iter()
+                .enumerate()
+                .find_map(|(position, action)| match action.authorization() {
+                    MaybeSigned::SigningMetadata(parts) if parts.ak == ask.into() => {
+                        Some((position, parts.clone()))
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        // A signature for the action that `ask` signs, made outside the bundle over the
+        // digest for `position`.
+        let external_signature = |bundle: &Prepared, ask: &SpendAuthorizingKey, position| {
+            let (_, parts) = unsigned(bundle, ask);
+            ask.randomize_with_rk(&parts.alpha, &parts.rk)
+                .sign(rng, &position_digest(position))
+        };
+
+        let mut signed_locally_at = alloc::vec::Vec::new();
+        for (local, external) in [(0, 1), (1, 0)] {
+            // A signature over another position's digest is not accepted.
+            let bundle = prepared();
+            let (local_position, _) = unsigned(&bundle, &asks[local]);
+            signed_locally_at.push(local_position);
+            let misplaced = external_signature(&bundle, &asks[external], local_position);
+            assert!(matches!(
+                bundle
+                    .sign(rng, &asks[local])
+                    .append_signatures(&[misplaced]),
+                Err(BuildError::InvalidExternalSignature)
+            ));
+
+            let bundle = prepared();
+            let (external_position, _) = unsigned(&bundle, &asks[external]);
+            let signature = external_signature(&bundle, &asks[external], external_position);
+            let bundle = bundle
+                .sign(rng, &asks[local])
+                .append_signatures(&[signature])
+                .unwrap();
+            for (position, action) in bundle.actions().iter().enumerate() {
+                let MaybeSigned::Signature(signature) = action.authorization() else {
+                    panic!("action {position} is unsigned");
+                };
+                for other in 0..asks.len() {
+                    assert_eq!(
+                        action
+                            .rk()
+                            .verify(&position_digest(other), signature)
+                            .is_ok(),
+                        other == position,
+                        "action {position} checked against the digest for position {other}"
+                    );
+                }
+            }
+
+            // The binding signature signs the binding digest, not a spend's digest.
+            let bvk = bundle.binding_validating_key();
+            let binding_signature = &bundle.authorization().sigs.binding_signature;
+            assert!(bvk.verify(&BINDING_DIGEST, binding_signature).is_ok());
+            for position in 0..asks.len() {
+                assert!(
+                    bvk.verify(&position_digest(position), binding_signature)
+                        .is_err()
+                );
+            }
+        }
+        // The two keys sit on different actions, so signing inside the bundle with each
+        // key in turn covered both positions.
+        signed_locally_at.sort_unstable();
+        assert_eq!(signed_locally_at, [0, 1]);
+    }
+
+    /// Per-signature digests for a smaller or a larger bundle are rejected before anything
+    /// is signed.
+    #[test]
+    fn prepare_rejects_digests_for_another_number_of_actions() {
+        let mut rng = OsRng;
+        let sks = [SpendingKey::random(&mut rng), SpendingKey::random(&mut rng)];
+        for supplied in [1, 3] {
+            let bundle = spend_and_change_bundle(rng, &sks[0], &sks[1]);
+            let actions = bundle.actions().len();
+            assert_ne!(actions, supplied);
+            assert!(matches!(
+                bundle.prepare(rng, position_digests(supplied)),
+                Err(BuildError::SignatureDigestCount { expected, actual })
+                    if expected == actions && actual == supplied
+            ));
+        }
+    }
+
+    #[test]
+    fn cross_address_disabled_non_pczt_signing_flow() {
+        let mut rng = OsRng;
+        let spend_sk = SpendingKey::random(&mut rng);
+        let change_sk = SpendingKey::random(&mut rng);
+        let change_fvk = FullViewingKey::from(&change_sk);
+        let change_recipient = change_fvk.address(
+            crate::keys::Diversifier::from_bytes(Default::default()),
+            Scope::Internal,
+        );
+
+        let bundle = spend_and_change_bundle(rng, &spend_sk, &change_sk);
 
         fn num_unsigned<P: core::fmt::Debug>(
             bundle: &Bundle<super::InProgress<P, super::PartiallyAuthorized>, i64>,
@@ -3384,7 +3624,7 @@ mod tests {
         }
 
         // Both the real spend and the fabricated change spend require real signatures.
-        let bundle = bundle.prepare(rng, [0; 32]);
+        let bundle = bundle.prepare(rng, [0; 32]).unwrap();
         assert_eq!(num_unsigned(&bundle), 2);
 
         let bundle = bundle.sign(rng, &SpendAuthorizingKey::from(&spend_sk));
@@ -3417,7 +3657,8 @@ mod tests {
             .unwrap()
             .unwrap()
             .0
-            .prepare(rng, [0; 32]);
+            .prepare(rng, [0; 32])
+            .unwrap();
         assert_eq!(bundle.actions().len(), 2);
         assert_eq!(num_unsigned(&bundle), 1);
 

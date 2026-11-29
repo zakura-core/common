@@ -6,9 +6,9 @@ use core::fmt;
 use rand::{CryptoRng, Rng};
 use tracing::debug;
 
-use super::{Authorized, Bundle};
+use super::{Authorized, Bundle, DigestMismatch, SignatureDigests};
 use crate::{
-    Proof,
+    Proof, ValuePool,
     backend::pallas,
     circuit::{Instance, VerifyingKey},
     primitives::redpallas::{self, Binding, SpendAuth},
@@ -35,7 +35,9 @@ struct QueuedBundle {
     spend_auth_signatures: Vec<redpallas::Signature<SpendAuth>>,
     binding_signature: redpallas::Signature<Binding>,
     value_balance: i64,
-    sighash: [u8; 32],
+    /// The digest each spend authorization signature signs, in Action order.
+    spend_auth_sighashes: Vec<[u8; 32]>,
+    binding_sighash: [u8; 32],
     proof: Proof,
 }
 
@@ -100,8 +102,8 @@ fn normalize(points: &[pallas::Point], bundles: usize) -> Vec<pallas::Affine> {
     affine
 }
 
-/// Error returned by [`BatchValidator::add_bundle`] when a bundle's flags require a circuit
-/// capability the validator's verifying key does not provide.
+/// Error returned by [`BatchValidator::add_bundle`] when it cannot add a bundle to the
+/// batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BatchError {
@@ -111,11 +113,35 @@ pub enum BatchError {
     ///
     /// [`OrchardCircuitVersion::supports_cross_address_restriction`]: crate::circuit::OrchardCircuitVersion::supports_cross_address_restriction
     RestrictionUnsupportedByKey,
+    /// The per-signature digests describe a bundle with another number of actions, as
+    /// when they belong to another bundle.
+    SignatureDigestCount {
+        /// The number of actions in the bundle.
+        expected: usize,
+        /// The number of spend authorization digests supplied.
+        actual: usize,
+    },
+    /// The per-signature digests commit to a different value pool.
+    SignatureDigestPool {
+        /// The bundle's value pool.
+        expected: ValuePool,
+        /// The pool committed to by the digests.
+        actual: ValuePool,
+    },
 }
 
 impl fmt::Display for BatchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            BatchError::SignatureDigestPool { expected, actual } => write!(
+                f,
+                "the bundle is in {expected:?}, but the signature digests are for {actual:?}"
+            ),
+            BatchError::SignatureDigestCount { expected, actual } => write!(
+                f,
+                "the bundle has {expected} actions, but {actual} spend authorization digests \
+                 were supplied"
+            ),
             BatchError::RestrictionUnsupportedByKey => write!(
                 f,
                 "bundle disables cross-address transfers, but the verifying key's circuit \
@@ -152,19 +178,39 @@ impl<'a> BatchValidator<'a> {
 
     /// Adds the proof and RedPallas signatures from the given bundle to the validator.
     ///
+    /// `sighashes` supplies the digest each signature signs: a `[u8; 32]` for a bundle
+    /// of a v5 or v6 transaction, whose signatures share one digest, or
+    /// [`SignatureDigests::per_signature`] for a bundle of a v7 transaction.
+    ///
+    /// Returns [`BatchError::SignatureDigestPool`] for digests tagged with a different pool.
+    /// Returns [`BatchError::SignatureDigestCount`] if per-signature digests describe a
+    /// bundle with another number of actions; in that case the bundle is not added to the
+    /// batch.
+    ///
     /// Returns [`BatchError::RestrictionUnsupportedByKey`] if the bundle disables cross-address
     /// transfers but the validator's verifying key's circuit version does not support the
     /// cross-address restriction; in that case the bundle is not added to the batch.
     pub fn add_bundle<V: Copy + Into<i64>>(
         &mut self,
         bundle: &Bundle<Authorized, V>,
-        sighash: [u8; 32],
+        sighashes: impl Into<SignatureDigests>,
     ) -> Result<(), BatchError> {
         if !bundle.flags().cross_address_enabled() && !self.vk.supports_cross_address_restriction()
         {
             return Err(BatchError::RestrictionUnsupportedByKey);
         }
 
+        let digests = sighashes
+            .into()
+            .for_bundle(bundle.bundle_version().value_pool(), bundle.actions().len())
+            .map_err(|e| match e {
+                DigestMismatch::Count { expected, actual } => {
+                    BatchError::SignatureDigestCount { expected, actual }
+                }
+                DigestMismatch::Pool { expected, actual } => {
+                    BatchError::SignatureDigestPool { expected, actual }
+                }
+            })?;
         self.bundles.push(QueuedBundle {
             instances: bundle.to_instances(),
             spend_auth_signatures: bundle
@@ -174,7 +220,8 @@ impl<'a> BatchValidator<'a> {
                 .collect(),
             binding_signature: bundle.authorization().binding_signature().clone(),
             value_balance: (*bundle.value_balance()).into(),
-            sighash,
+            spend_auth_sighashes: digests.spend_auth,
+            binding_sighash: digests.binding,
             proof: bundle.authorization().proof().clone(),
         });
         Ok(())
@@ -230,7 +277,8 @@ impl<'a> BatchValidator<'a> {
                     instances,
                     spend_auth_signatures,
                     binding_signature,
-                    sighash,
+                    spend_auth_sighashes,
+                    binding_sighash,
                     proof,
                     ..
                 } = bundle;
@@ -239,11 +287,14 @@ impl<'a> BatchValidator<'a> {
                     instances
                         .iter()
                         .zip(spend_auth_signatures)
-                        .map(|(instance, sig)| instance.rk().create_batch_item(sig, &sighash)),
+                        .zip(&spend_auth_sighashes)
+                        .map(|((instance, sig), sighash)| {
+                            instance.rk().create_batch_item(sig, sighash)
+                        }),
                 );
                 signatures.push(
                     redpallas::VerificationKey::<Binding>::from_affine(affine[start])
-                        .create_batch_item(binding_signature, &sighash),
+                        .create_batch_item(binding_signature, &binding_sighash),
                 );
 
                 #[cfg(feature = "backend-halo2")]
