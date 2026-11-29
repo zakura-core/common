@@ -391,6 +391,10 @@ fn v7_rejects_a_spend_that_pays_only_the_fee() {
 #[cfg(feature = "transparent-inputs")]
 #[test]
 fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
+    use ::orchard::{
+        ValuePool,
+        bundle::{BatchError, BatchValidator},
+    };
     use ::transparent::{
         builder::TransparentSigningSet,
         bundle::{OutPoint, TxOut},
@@ -506,8 +510,8 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
             .unwrap()
             .circuit_version();
     let vk = ::orchard::circuit::VerifyingKey::build(circuit);
-    let validates = |sighashes: &dyn Fn(&mut ::orchard::bundle::BatchValidator<'_>)| {
-        let mut validator = ::orchard::bundle::BatchValidator::new(&vk);
+    let validates = |sighashes: &dyn Fn(&mut BatchValidator<'_>)| {
+        let mut validator = BatchValidator::new(&vk);
         sighashes(&mut validator);
         validator.validate(thread_rng())
     };
@@ -516,16 +520,27 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
         .unwrap()));
     assert!(!validates(&|v| v.add_bundle(ironwood, [0; 32]).unwrap()));
 
-    // Each pool's bundle verifies against its own digests and not against the other's.
+    // Each pool's bundle verifies against its own digests.
     assert!(validates(&|v| v
         .add_bundle(orchard_bundle, orchard_sighashes.clone())
         .unwrap()));
-    assert!(!validates(&|v| v
-        .add_bundle(orchard_bundle, sighashes.clone())
-        .unwrap()));
-    assert!(!validates(&|v| v
-        .add_bundle(ironwood, orchard_sighashes.clone())
-        .unwrap()));
+
+    // The validator rejects the other pool's digests before queuing a bundle.
+    let mut validator = BatchValidator::new(&vk);
+    assert_eq!(
+        validator.add_bundle(orchard_bundle, sighashes),
+        Err(BatchError::SignatureDigestPool {
+            expected: ValuePool::Orchard,
+            actual: ValuePool::Ironwood,
+        })
+    );
+    assert_eq!(
+        validator.add_bundle(ironwood, orchard_sighashes),
+        Err(BatchError::SignatureDigestPool {
+            expected: ValuePool::Ironwood,
+            actual: ValuePool::Orchard,
+        })
+    );
 }
 
 fn v7_coinbase(fees: u64) -> V7CoinbaseConfig {

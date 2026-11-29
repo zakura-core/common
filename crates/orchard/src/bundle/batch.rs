@@ -6,9 +6,9 @@ use core::fmt;
 use rand::{CryptoRng, Rng};
 use tracing::debug;
 
-use super::{Authorized, Bundle, SignatureDigests};
+use super::{Authorized, Bundle, DigestMismatch, SignatureDigests};
 use crate::{
-    Proof,
+    Proof, ValuePool,
     backend::pallas,
     circuit::{Instance, VerifyingKey},
     primitives::redpallas::{self, Binding, SpendAuth},
@@ -121,11 +121,22 @@ pub enum BatchError {
         /// The number of spend authorization digests supplied.
         actual: usize,
     },
+    /// The per-signature digests commit to a different value pool.
+    SignatureDigestPool {
+        /// The bundle's value pool.
+        expected: ValuePool,
+        /// The pool committed to by the digests.
+        actual: ValuePool,
+    },
 }
 
 impl fmt::Display for BatchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            BatchError::SignatureDigestPool { expected, actual } => write!(
+                f,
+                "the bundle is in {expected:?}, but the signature digests are for {actual:?}"
+            ),
             BatchError::SignatureDigestCount { expected, actual } => write!(
                 f,
                 "the bundle has {expected} actions, but {actual} spend authorization digests \
@@ -171,6 +182,7 @@ impl<'a> BatchValidator<'a> {
     /// of a v5 or v6 transaction, whose signatures share one digest, or
     /// [`SignatureDigests::per_signature`] for a bundle of a v7 transaction.
     ///
+    /// Returns [`BatchError::SignatureDigestPool`] for digests tagged with a different pool.
     /// Returns [`BatchError::SignatureDigestCount`] if per-signature digests describe a
     /// bundle with another number of actions; in that case the bundle is not added to the
     /// batch.
@@ -190,10 +202,14 @@ impl<'a> BatchValidator<'a> {
 
         let digests = sighashes
             .into()
-            .for_bundle(bundle.actions().len())
-            .map_err(|e| BatchError::SignatureDigestCount {
-                expected: e.expected,
-                actual: e.actual,
+            .for_bundle(bundle.bundle_version().value_pool(), bundle.actions().len())
+            .map_err(|e| match e {
+                DigestMismatch::Count { expected, actual } => {
+                    BatchError::SignatureDigestCount { expected, actual }
+                }
+                DigestMismatch::Pool { expected, actual } => {
+                    BatchError::SignatureDigestPool { expected, actual }
+                }
             })?;
         self.bundles.push(QueuedBundle {
             instances: bundle.to_instances(),
