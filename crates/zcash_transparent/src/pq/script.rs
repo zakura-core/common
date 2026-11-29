@@ -3,8 +3,11 @@
 //! The caller authenticates the spending script, selects this path explicitly, and
 //! supplies the real transaction digest callback. The context is also caller-supplied:
 //! this module deliberately does not freeze a protocol context, marker, or address.
-//! All current strict signing-mode selectors are decoded; transaction-dependent rules
-//! (including SINGLE's corresponding output) remain the digest callback's responsibility.
+//! Every signature's hash type byte is decoded strictly, and the caller's
+//! [`SignedHashTypes`] then says which of the six defined hash types a signature may name.
+//! Transaction-dependent rules (including SINGLE's corresponding output) remain the digest
+//! callback's responsibility, as does supplying the digest the transaction's version
+//! defines.
 //! Use [`super::output::parse_output`] and [`super::output::PqOutput::verify_spend`] to
 //! authenticate a script against the output that commits to it before selecting PQ
 //! execution and its fixed context.
@@ -18,12 +21,35 @@ use zcash_script::{
 
 use super::ParameterSet;
 
+/// The hash types a signature in a PQ spend may name, which the version of the spending
+/// transaction decides.
+///
+/// This is a rule of its own, checked here, and not left to the digest callback: a digest
+/// that does not depend on the hash type would otherwise verify under every hash type
+/// byte, and anyone relaying the transaction could change that byte without invalidating
+/// the signature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignedHashTypes {
+    /// The six hash types of ZIP 244: `SIGHASH_ALL`, `SIGHASH_NONE` and `SIGHASH_SINGLE`,
+    /// each with or without `SIGHASH_ANYONECANPAY`. For a transaction whose signature
+    /// digest is defined per hash type, as the ZIP 244 digest of a v5 transaction is.
+    Zip244,
+    /// `SIGHASH_ALL` only. For a v7 transaction signed with sighash variant 0 of ZIP 248,
+    /// whose digest commits to the whole transaction and does not depend on the hash
+    /// type.
+    AllOnly,
+}
+
+/// `SIGHASH_ALL`, the hash type that signs the whole transaction.
+const SIGHASH_ALL: i32 = 0x01;
+
 // Keep this private: callers enter through verify_script, which selects the
 // bounded PQ parser and shared evaluator together.
 struct Checker<'a, 'tx> {
     transaction: &'a CallbackTransactionSignatureChecker<'tx>,
     context: &'a [u8],
     parameters: ParameterSet,
+    hash_types: SignedHashTypes,
 }
 
 impl SignatureChecker for Checker<'_, '_> {
@@ -52,6 +78,14 @@ impl SignatureChecker for Checker<'_, '_> {
         let hash_type =
             HashType::from_bits(i32::from(argument[self.parameters.signature_bytes()]), true)
                 .map_err(|e| Error::from(signature::Error::from(e)))?;
+        // After the strict decode, so a byte that is no hash type at all is reported as
+        // that, and before any digest is requested, so the rule does not depend on what
+        // the callback does with a hash type it should never have been asked about. The
+        // evaluator has already charged this check to the input's budget by now, as it
+        // charges every check given a non-empty signature before the signature is examined.
+        if self.hash_types == SignedHashTypes::AllOnly && hash_type.raw_bits() != SIGHASH_ALL {
+            return Err(Error::SigHashNotAll);
+        }
         let Some(digest) = (self.transaction.sighash)(program, &hash_type) else {
             return Ok(false);
         };
@@ -88,13 +122,21 @@ impl SignatureChecker for Checker<'_, '_> {
 ///
 /// Malformed signatures, keys, and selectors abort, and so does a non-empty signature
 /// that is cryptographically incorrect or has no digest (such as `SIGHASH_SINGLE` without
-/// a corresponding output, or any hash type but `SIGHASH_ALL` in a v7 transaction). Only an
-/// empty signature with a valid-length key is false.
+/// a corresponding output). Only an empty signature with a valid-length key is false.
+///
+/// `hash_types` says which hash types a non-empty signature may name. A signature naming
+/// a defined hash type outside that set aborts with
+/// [`SigHashNotAll`](zcash_script::interpreter::Error::SigHashNotAll), before any digest
+/// is requested and after the check has been charged to the budget, so a spend that is
+/// also over budget reports the budget. An empty signature names no hash type and is
+/// unaffected. `transaction` must still supply the digest that the spending transaction's
+/// version defines for the input; nothing here can check that it does.
 pub fn verify_script(
     parameters: ParameterSet,
     arguments: &[u8],
     program: &Code,
     context: &[u8],
+    hash_types: SignedHashTypes,
     transaction: &CallbackTransactionSignatureChecker<'_>,
     input_bytes: usize,
 ) -> Result<bool, pq::Error> {
@@ -108,6 +150,7 @@ pub fn verify_script(
             transaction,
             context,
             parameters,
+            hash_types,
         },
         parameters.check_budget(input_bytes),
     )

@@ -56,12 +56,12 @@ instead of needing a namespace of its own.
 
 The two header bytes appear once, in the output. An earlier draft repeated them inside the
 committed script so the commitment would cover them too; that cost three bytes in every spend and a
-rule that the two copies agree, to bind something the signing context and the v5 digest
-already bind. What it gave up by removing it: the committed bytes are not self-describing,
+rule that the two copies agree, to bind something the signing context and the transaction's
+signature digest (from v5 on) already bind. What it gave up by removing it: the committed bytes are not self-describing,
 and the same thirty-two bytes can appear in an output of either scheme. Those are separate
 outputs, separately funded, and each is spent only by the rules its own output selects, so
 nothing crosses between them — a signature made for one cannot authorize another, because
-the context names both bytes and the v5 digest covers the whole previous output.
+the context names both bytes and the signature digest covers the whole previous output.
 
 Format 0, whose commitment is `SHA-256(body)`:
 
@@ -178,11 +178,18 @@ output and therefore directly to both header bytes and the commitment. A v4 dige
 only
 to the script code it is handed, and not to the other inputs' outputs and amounts.
 
-In a v5 or v6 transaction a signature signs the ZIP 244 digest for its hash type. In a v7
-transaction (ZIP 248) it signs the sighash variant 0 digest for its input, which commits to
-the whole transaction, to every spent output and to the input's position. That digest is
-defined for `SIGHASH_ALL` only: for any other hash type the caller's digest callback
-returns nothing, and a non-empty signature stating one fails the spend. Whole-transaction
+The message a signature signs comes from the caller's digest callback, and supplying the
+digest the spending transaction's version defines is the caller's duty. In a v5 transaction
+that is the ZIP 244 digest for the signature's hash type. In a v7 transaction (ZIP 248) it
+is the sighash variant 0 digest for the input, which commits to the whole transaction, to
+every spent output and to the input's position.
+
+Which hash types a signature may name is enforced here and not left to that callback.
+`verify_spend` takes a `SignedHashTypes`: `Zip244` allows the six ZIP 244 hash types, and
+`AllOnly` allows `SIGHASH_ALL` alone, which is the rule for v7. The variant 0 digest does
+not depend on the hash type, so without the rule anyone relaying a transaction could change
+a signature's hash type byte and leave it valid. Under `AllOnly` a non-empty signature
+naming another hash type fails the spend before any digest is requested. Whole-transaction
 signing is therefore the only mode a PQ spend has in v7.
 
 ## Signature checks and their budget

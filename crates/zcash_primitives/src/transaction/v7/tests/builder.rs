@@ -293,8 +293,8 @@ fn transparent_v7_transaction_balances_and_signs() {
     }
 }
 
-/// The builder writes a post-quantum output into a v7 transaction as it does into
-/// earlier versions: the 35-byte script naming the format, the scheme and the commitment.
+/// The builder writes a post-quantum output into a v7 transaction: the 35-byte script
+/// naming the format, the scheme and the commitment, which survives a wire round trip.
 #[cfg(all(feature = "transparent-inputs", feature = "pq"))]
 #[test]
 fn v7_builder_creates_a_post_quantum_output() {
