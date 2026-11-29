@@ -31,7 +31,7 @@ use crate::transaction::{
     sighash::V7SignatureHashes,
     v7::{
         TransparentGroupError, TransparentInputGroup, TransparentSigningMode,
-        TransparentSigningModes, grouping_inputs, transparent_input_groups,
+        TransparentSigningModes, groups_declared_by,
     },
 };
 
@@ -126,23 +126,23 @@ pub struct PqSigningMessage {
 
 /// Derives the groups that `signing_modes` declare for the inputs of `bundle`, as they
 /// will be once the `scriptSig`s are assembled: the first input of each group with a
-/// `scriptSig`, and every other input of a group without one.
+/// `scriptSig`, and every other input of a group without one. `bundle` is the
+/// transparent bundle of the transaction, which has no input if it is `None`.
 ///
-/// The inputs are described to the group rules by the function that describes them for
-/// the verifier. Only the answer about each `scriptSig` differs, since a signer's
-/// inputs have none yet.
+/// The rules are applied by the function that applies them for the verifier, so a
+/// signer refuses what the verifier rejects, with the same error. Only the answer about
+/// each `scriptSig` differs, since a signer's inputs have none yet.
 fn groups_once_assembled<TA: ::transparent::bundle::Authorization>(
-    bundle: &Bundle<TA>,
+    bundle: Option<&Bundle<TA>>,
     signing_modes: &TransparentSigningModes,
 ) -> Result<Vec<TransparentInputGroup>, TransparentGroupError> {
-    let inputs = grouping_inputs(bundle, signing_modes, |position, _| {
+    groups_declared_by(signing_modes, bundle, |position, _| {
         let is_first = matches!(
             signing_modes.get(position),
             TransparentSigningMode::Group { first } if usize::from(first) == position
         );
         !is_first
-    });
-    transparent_input_groups(&inputs)
+    })
 }
 
 /// Returns the signing modes that put the inputs of `bundle` in the chosen `groups`,
@@ -189,7 +189,7 @@ pub fn pq_signing_modes<TA: TransparentAuthorizingContext>(
         }
     }
     let signing_modes: TransparentSigningModes = modes.into_iter().collect();
-    let groups = groups_once_assembled(bundle, &signing_modes)?;
+    let groups = groups_once_assembled(Some(bundle), &signing_modes)?;
     ClassifiedInputs::new(TxVersion::V7, bundle, groups)?;
     Ok(signing_modes)
 }
@@ -205,7 +205,8 @@ pub fn pq_signing_modes<TA: TransparentAuthorizingContext>(
 /// will be once each first input has its `scriptSig`.
 ///
 /// Returns an error if `tx` is not a v7 transaction, or if verification would reject
-/// its groups or the outputs they spend before running a script.
+/// its groups or the outputs they spend before running a script. That includes signing
+/// modes that put an input in a group at a position where `tx` has no input.
 pub fn pq_signing_messages<TA, A>(
     tx: &TransactionData<A>,
 ) -> Result<Vec<PqSigningMessage>, PqSigningError>
@@ -216,10 +217,13 @@ where
     let (TxVersion::V7, Some(fields)) = (tx.version(), tx.v7_fields()) else {
         return Err(PqSigningError::NotV7);
     };
+    // The groups are derived before anything else, as the verifier derives them, so
+    // that signing modes for inputs that the transaction does not have are refused
+    // even when it has no transparent bundle at all.
+    let groups = groups_once_assembled(tx.transparent_bundle(), &fields.transparent_signing_modes)?;
     let Some(bundle) = tx.transparent_bundle() else {
         return Ok(Vec::new());
     };
-    let groups = groups_once_assembled(bundle, &fields.transparent_signing_modes)?;
     let classified = ClassifiedInputs::new(TxVersion::V7, bundle, groups)?;
     let mut prepared = None;
     classified

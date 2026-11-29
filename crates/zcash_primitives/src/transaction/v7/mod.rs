@@ -46,7 +46,7 @@ pub use input_groups::{
 };
 pub use registry::{BundleId, BundleType, BundleVariant, Registration};
 #[cfg(feature = "pq")]
-pub(crate) use rules::grouping_inputs;
+pub(crate) use rules::groups_declared_by;
 pub use rules::{BundleRuleError, TransactionRuleError};
 pub(crate) use rules::{
     check_transaction_local_rules, check_transparent_input_groups, conform,
