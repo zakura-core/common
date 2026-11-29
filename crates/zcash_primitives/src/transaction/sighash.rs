@@ -43,11 +43,18 @@ impl SignableInput<'_> {
 /// The answer follows the version's transparent signature digest. A v5 or v6 transaction
 /// signs the ZIP 244 digest, which is defined for each of the six hash types. A v7
 /// transaction signed with sighash variant 0 of ZIP 248 signs a digest that does not
-/// depend on the hash type and is defined for `SIGHASH_ALL` only.
+/// depend on the hash type and is defined for `SIGHASH_ALL` only. Variant 0 is the only
+/// sighash variant a typed v7 transaction can carry.
 ///
-/// Returns `None` for the versions before v5, which cannot carry a post-quantum spend:
-/// their digests do not commit to the output an input spends, so nothing would bind a
-/// signature to the output's format and scheme.
+/// Returns `None` for the versions before v5, in which a post-quantum output must not be
+/// spent: a digest before ZIP 244 commits only to the script code it is handed, which for
+/// a post-quantum spend is the revealed body, and not to the script of the output being
+/// spent or to the amounts and scripts of the other inputs. Nothing here refuses such a
+/// spend, so a caller that gets `None` must reject it.
+///
+/// Pass the result to `verify_spend` together with a digest callback for the same
+/// transaction; the two are supplied separately, and a rule taken from one version with a
+/// digest from another is not checked.
 #[cfg(feature = "pq")]
 pub fn pq_signed_hash_types(
     version: TxVersion,
@@ -58,6 +65,30 @@ pub fn pq_signed_hash_types(
         TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => None,
         TxVersion::V5 | TxVersion::V6 => Some(SignedHashTypes::Zip244),
         TxVersion::V7 => Some(SignedHashTypes::AllOnly),
+    }
+}
+
+#[cfg(all(test, feature = "pq"))]
+mod pq_signed_hash_types_tests {
+    use ::transparent::pq::output::SignedHashTypes;
+
+    use super::{TxVersion, pq_signed_hash_types};
+
+    /// Each transaction version maps to the rule its transparent digest supports, and the
+    /// versions before v5 to none.
+    #[test]
+    fn every_transaction_version_has_its_rule() {
+        for (version, expected) in [
+            (TxVersion::Sprout(1), None),
+            (TxVersion::Sprout(2), None),
+            (TxVersion::V3, None),
+            (TxVersion::V4, None),
+            (TxVersion::V5, Some(SignedHashTypes::Zip244)),
+            (TxVersion::V6, Some(SignedHashTypes::Zip244)),
+            (TxVersion::V7, Some(SignedHashTypes::AllOnly)),
+        ] {
+            assert_eq!(pq_signed_hash_types(version), expected, "{version:?}");
+        }
     }
 }
 

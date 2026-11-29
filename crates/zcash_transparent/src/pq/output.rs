@@ -96,9 +96,10 @@
 //! `OP_CHECKSIG`, `OP_CHECKSIGVERIFY` and `OP_CHECKSIGADD` alike; ZIP 248 names only the
 //! legacy opcodes. Signing every effect of the transaction is therefore the only mode a
 //! PQ spend has in v7. The legacy evaluator's `SigHashAllOnly` flag plays no part here:
-//! these rules take no flags. One reported error differs from that flag's: a byte that is
-//! no defined hash type is an undefined hash type here and not `SIGHASH_ALL` there, with
-//! the same validity.
+//! these rules take no flags. The two can report different errors for one invalid spend,
+//! with the same validity: that flag reports a hash type other than `SIGHASH_ALL` before
+//! anything else, while these rules first charge the check to the budget, check the key
+//! and signature lengths, and report a byte that is no defined hash type as undefined.
 //!
 //! No output rule can check the committed body, which is hidden until the spend:
 //! committing to an unsatisfiable or anyone-can-spend body remains possible, and remains

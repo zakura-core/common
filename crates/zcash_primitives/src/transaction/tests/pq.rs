@@ -461,7 +461,8 @@ mod output_spends {
     }
 
     /// A v6 transaction signs the same per-hash-type transparent digest as v5, so a PQ
-    /// spend there may name any of the six hash types.
+    /// spend there may name any of the six hash types. This spends with `SIGHASH_ALL` and
+    /// with one other hash type, which signs a different digest.
     #[test]
     fn a_v6_spend_signs_the_digest_of_its_hash_type() {
         let key = SigningKey::from_seed(&[3; crypto::SEED_BYTES]);
