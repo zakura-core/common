@@ -23,6 +23,22 @@ mod grouped_authorization {
     type Tx = TransactionData<TestUnauthorized>;
 
     const NETWORK: NetworkType = NetworkType::Main;
+    /// The versions whose PQ spends sign the ZIP 244 digest, each with a branch it is
+    /// valid in.
+    const ZIP_244_VERSIONS: [(TxVersion, BranchId); 2] = [
+        (TxVersion::V5, BranchId::Nu5),
+        (TxVersion::V6, BranchId::Nu6_3),
+    ];
+    /// A lock time, a sequence number for every input, and whether a script locked until
+    /// 100 is satisfied by them.
+    const LOCK_TIME_CASES: [(u32, u32, bool); 5] = [
+        (99, 0, false),
+        (100, 0, true),
+        (101, 0, true),
+        (100, u32::MAX - 1, true),
+        // A final sequence number disables the lock time, so the check fails.
+        (100, u32::MAX, false),
+    ];
     /// `OP_NOP`.
     const OP_NOP: u8 = 0x61;
     /// `OP_1`.
@@ -145,13 +161,24 @@ mod grouped_authorization {
             .expect("the input signs individually, so it has a digest")
     }
 
-    /// A signature by `key` over `message` followed by the hash type byte `selector`.
-    fn sign_as(key: &SigningKey, message: &[u8; 32], selector: u8) -> Vec<u8> {
+    /// A signature by `key` over `message` for `network`, followed by the hash type byte
+    /// `selector`.
+    fn sign_on(
+        network: NetworkType,
+        key: &SigningKey,
+        message: &[u8; 32],
+        selector: u8,
+    ) -> Vec<u8> {
         let mut signature = key
-            .sign(message, output::signing_context(NETWORK, PARAMETERS))
+            .sign(message, output::signing_context(network, PARAMETERS))
             .unwrap();
         signature.push(selector);
         signature
+    }
+
+    /// A signature by `key` over `message` followed by the hash type byte `selector`.
+    fn sign_as(key: &SigningKey, message: &[u8; 32], selector: u8) -> Vec<u8> {
+        sign_on(NETWORK, key, message, selector)
     }
 
     /// A signature by `key` over `message` followed by the hash type byte `SIGHASH_ALL`.
@@ -267,66 +294,217 @@ mod grouped_authorization {
         );
     }
 
+    /// The same two outputs are spent as a group and input by input, with the same
+    /// arguments made from each message. The group is authorized exactly when the inputs
+    /// are, and a failure is the same failure, for a single-key script, a two-of-three
+    /// script and a script with a lock time.
+    #[test]
+    fn one_script_may_be_spent_by_two_groups_and_an_individual_input() {
+        // Grouping is a choice: five inputs that could form one group are authorized as
+        // two groups and one input that signs individually, each by its own `scriptSig`.
+        let body = open_body();
+        let spent = pq_output(&body);
+        let mut tx = v7_spending(&[&spent; 5]);
+        set_groups(&mut tx, &[&[0, 3], &[1, 4]]);
+        for position in [0, 1, 2] {
+            set_script_sig(&mut tx, position, revealing(&[], &body));
+        }
+        assert_eq!(
+            verify(&tx),
+            Ok(vec![
+                Group { first: 0 },
+                Group { first: 1 },
+                Individual,
+                Group { first: 0 },
+                Group { first: 1 },
+            ])
+        );
+
+        // Each needs its own: without the second group's `scriptSig` that group is not
+        // one at all, since its first input reveals nothing.
+        set_script_sig(&mut tx, 1, Vec::new());
+        assert_eq!(
+            verify(&tx),
+            Err(PqAuthorizationError::InputGroups(
+                TransparentGroupError::FirstInputHasNoScriptSig { first: 1 }
+            ))
+        );
+    }
+
     #[test]
     fn a_group_is_authorized_exactly_when_its_inputs_signed_one_by_one_are() {
-        let key = key(3);
-        let body = program(&key.public_key());
-        let spent = pq_output(&body);
-        // The same outputs spent twice: once as a group, once input by input.
-        let mut grouped = v7_spending(&[&spent, &spent]);
-        set_groups(&mut grouped, &[&[0, 1]]);
-        let mut one_by_one = v7_spending(&[&spent, &spent]);
-        let for_group = sign(&key, &group_message(&grouped, &[0, 1]));
-        let for_inputs = [0, 1].map(|position| sign(&key, &input_message(&one_by_one, position)));
+        use alloc::collections::BTreeMap;
+        use core::cell::RefCell;
 
-        type Change = fn(&mut Vec<u8>);
-        let cases: [(&str, Change, Option<SpendFailure>); 5] = [
-            ("the signatures as made", |_| {}, None),
+        /// What both ways of spending are expected to do.
+        enum Expected {
+            Authorized,
+            Fails(SpendFailure),
+            /// The two fail in the same way, whatever it is.
+            FailsAlike,
+        }
+        use Expected::{Authorized, Fails, FailsAlike};
+
+        /// The arguments of a `scriptSig`, in the order they are pushed, made from a
+        /// signer and the message of the input or group.
+        type Arguments = fn(&dyn Fn(u8, &[u8; 32]) -> Vec<u8>, &[u8; 32]) -> Vec<Vec<u8>>;
+
+        // Each key signs each message once, however many cases use the signature.
+        let signatures = RefCell::new(BTreeMap::<(u8, [u8; 32]), Vec<u8>>::new());
+        let signed = |seed: u8, message: &[u8; 32]| {
+            signatures
+                .borrow_mut()
+                .entry((seed, *message))
+                .or_insert_with(|| sign(&key(seed), message))
+                .clone()
+        };
+
+        let single = program(&key(3).public_key());
+        let two_of_three =
+            threshold_program(2, &[3, 4, 5].map(|seed| key(seed).public_key()), false);
+        // `<100> OP_CHECKLOCKTIMEVERIFY OP_DROP <key> OP_CHECKSIG`.
+        let timelocked = {
+            let mut bytes = pushed(&zcash_script::num::serialize(100));
+            bytes.extend_from_slice(&[0xb1, 0x75]);
+            bytes.extend_from_slice(&single.0);
+            Code(bytes)
+        };
+
+        let cases: [(&str, &Code, u32, Arguments, Expected); 10] = [
             (
-                "a changed signature",
-                |signature| signature[0] ^= 1,
-                Some(signature_does_not_verify()),
+                "one key, the signature as made",
+                &single,
+                0,
+                |sign, message| vec![sign(3, message)],
+                Authorized,
             ),
             (
-                "a hash type other than SIGHASH_ALL",
-                |signature| *signature.last_mut().unwrap() = sighash::SIGHASH_NONE,
-                Some(checksig_aborted(InterpreterError::SigHashNotAll)),
+                "one key, a changed signature",
+                &single,
+                0,
+                |sign, message| {
+                    let mut signature = sign(3, message);
+                    signature[0] ^= 1;
+                    vec![signature]
+                },
+                Fails(signature_does_not_verify()),
             ),
             (
-                "a signature without its hash type byte",
-                |signature| signature.truncate(signature.len() - 1),
-                Some(checksig_aborted(InterpreterError::PqSignatureSize)),
+                "one key, a hash type other than SIGHASH_ALL",
+                &single,
+                0,
+                |sign, message| {
+                    let mut signature = sign(3, message);
+                    *signature.last_mut().unwrap() = sighash::SIGHASH_NONE;
+                    vec![signature]
+                },
+                Fails(checksig_aborted(InterpreterError::SigHashNotAll)),
             ),
             (
-                "no signature",
-                Vec::clear,
-                Some(SpendFailure::EvaluatedFalse),
+                "one key, a signature without its hash type byte",
+                &single,
+                0,
+                |sign, message| {
+                    let mut signature = sign(3, message);
+                    signature.truncate(signature.len() - 1);
+                    vec![signature]
+                },
+                Fails(checksig_aborted(InterpreterError::PqSignatureSize)),
+            ),
+            (
+                "one key, no signature",
+                &single,
+                0,
+                |_, _| vec![Vec::new()],
+                Fails(SpendFailure::EvaluatedFalse),
+            ),
+            // The arguments of the two-of-three script are pushed last key first.
+            (
+                "two of three keys, two signatures",
+                &two_of_three,
+                0,
+                |sign, message| vec![Vec::new(), sign(4, message), sign(3, message)],
+                Authorized,
+            ),
+            (
+                "two of three keys, one signature",
+                &two_of_three,
+                0,
+                |sign, message| vec![Vec::new(), Vec::new(), sign(3, message)],
+                Fails(SpendFailure::EvaluatedFalse),
+            ),
+            (
+                "two of three keys, two signatures, one of them changed",
+                &two_of_three,
+                0,
+                |sign, message| {
+                    let mut second = sign(4, message);
+                    second[0] ^= 1;
+                    vec![Vec::new(), second, sign(3, message)]
+                },
+                FailsAlike,
+            ),
+            (
+                "a lock time that is reached",
+                &timelocked,
+                100,
+                |sign, message| vec![sign(3, message)],
+                Authorized,
+            ),
+            // The signature is valid, so only the lock time fails the spend.
+            (
+                "a lock time that is not reached",
+                &timelocked,
+                99,
+                |sign, message| vec![sign(3, message)],
+                FailsAlike,
             ),
         ];
-        for (case, change, failure) in cases {
-            let mut argument = for_group.clone();
-            change(&mut argument);
-            set_script_sig(&mut grouped, 0, revealing(&[&argument], &body));
-            for (position, signature) in for_inputs.iter().enumerate() {
-                let mut argument = signature.clone();
-                change(&mut argument);
-                set_script_sig(&mut one_by_one, position, revealing(&[&argument], &body));
+        for (case, body, lock_time, arguments, expected) in cases {
+            let spent = pq_output(body);
+            let script_sig = |message: &[u8; 32]| {
+                let arguments = arguments(&signed, message);
+                let arguments: Vec<&[u8]> = arguments.iter().map(Vec::as_slice).collect();
+                revealing(&arguments, body)
+            };
+            // The same outputs spent twice: once as a group, once input by input.
+            let mut grouped = v7_spending(&[&spent, &spent]);
+            grouped.lock_time = lock_time;
+            set_groups(&mut grouped, &[&[0, 1]]);
+            let for_group = script_sig(&group_message(&grouped, &[0, 1]));
+            set_script_sig(&mut grouped, 0, for_group);
+            let mut one_by_one = v7_spending(&[&spent, &spent]);
+            one_by_one.lock_time = lock_time;
+            for position in [0, 1] {
+                let for_input = script_sig(&input_message(&one_by_one, position));
+                set_script_sig(&mut one_by_one, position, for_input);
             }
-            let (as_group, as_inputs) = match failure {
-                None => (Ok(vec![Group { first: 0 }; 2]), Ok(vec![Individual; 2])),
-                Some(failure) => (
+
+            match (verify(&grouped), verify(&one_by_one), expected) {
+                (Ok(as_group), Ok(as_inputs), Authorized) => {
+                    assert_eq!(as_group, vec![Group { first: 0 }; 2], "{case}");
+                    assert_eq!(as_inputs, vec![Individual; 2], "{case}");
+                }
+                (
                     Err(PqAuthorizationError::GroupSpend {
                         first: 0,
-                        failure: failure.clone(),
+                        failure: as_group,
                     }),
                     Err(PqAuthorizationError::IndividualSpend {
                         position: 0,
-                        failure,
+                        failure: as_inputs,
                     }),
-                ),
-            };
-            assert_eq!(verify(&grouped), as_group, "{case}, as a group");
-            assert_eq!(verify(&one_by_one), as_inputs, "{case}, input by input");
+                    expected @ (Fails(_) | FailsAlike),
+                ) => {
+                    assert_eq!(as_group, as_inputs, "{case}");
+                    if let Fails(failure) = expected {
+                        assert_eq!(as_group, failure, "{case}");
+                    }
+                }
+                (as_group, as_inputs, _) => {
+                    panic!("{case}: the group gave {as_group:?} and the inputs gave {as_inputs:?}")
+                }
+            }
         }
     }
 
@@ -674,14 +852,7 @@ mod grouped_authorization {
     fn a_timelocked_script_in_a_group_follows_the_lock_time_and_the_group_sequence_number() {
         let body = timelocked_body(100);
         let spent = pq_output(&body);
-        for (lock_time, sequence, satisfied) in [
-            (99, 0, false),
-            (100, 0, true),
-            (101, 0, true),
-            (100, u32::MAX - 1, true),
-            // A final sequence number disables the lock time, so the check fails.
-            (100, u32::MAX, false),
-        ] {
+        for (lock_time, sequence, satisfied) in LOCK_TIME_CASES {
             let case = format!("lock time {lock_time}, sequence number {sequence}");
             // The same outputs spent as a group and input by input.
             let mut grouped = v7_spending(&[&spent, &spent]);
@@ -935,11 +1106,13 @@ mod grouped_authorization {
         );
     }
 
-    /// One signature, and one signature verification, authorize a group that covers two
-    /// thousand inputs besides its first.
+    /// One signature authorizes a group that covers two thousand inputs besides its
+    /// first, and the run asks for one message. The count is of the messages that the
+    /// digest callback hands to signature checks, not of signature verifications: the
+    /// evaluator verifies one signature for each message it asks for.
     #[cfg(feature = "std")]
     #[test]
-    fn a_group_of_two_thousand_and_one_inputs_takes_one_signature_verification() {
+    fn a_group_of_two_thousand_and_one_inputs_asks_for_one_message_to_check() {
         use crate::transaction::pq_authorization::DIGESTS_GIVEN_TO_SIGNATURE_CHECKS;
 
         const INPUTS: usize = 2001;
@@ -954,7 +1127,6 @@ mod grouped_authorization {
 
         DIGESTS_GIVEN_TO_SIGNATURE_CHECKS.with(|count| count.set(0));
         assert_eq!(verify(&tx), Ok(vec![Group { first: 0 }; INPUTS]));
-        // Each message given to a signature check is followed by one verification.
         assert_eq!(
             DIGESTS_GIVEN_TO_SIGNATURE_CHECKS.with(|count| count.get()),
             1
@@ -970,49 +1142,56 @@ mod grouped_authorization {
         let key = key(3);
         let body = program(&key.public_key());
         let spent = pq_output(&body);
-        // SIGHASH_NONE with ANYONECANPAY: a hash type that only these versions accept.
-        let selector = 0x82;
-        for (version, branch) in [
-            (TxVersion::V5, BranchId::Nu5),
-            (TxVersion::V6, BranchId::Nu6_3),
-        ] {
-            let mut tx = spending(version, branch, &[&legacy_output(), &spent]);
-            let message = input_digest(&tx, 1, selector, &Script(body.clone()))
-                .expect("the hash type can be stated")
-                .expect("ZIP 244 defines a digest for the hash type");
-            let signature = sign_as(&key, &message, selector);
-            set_script_sig(&mut tx, 1, revealing(&[&signature], &body));
-            assert_eq!(verify(&tx), Ok(vec![NotPq, Individual]), "{version:?}");
+        // The six hash types of ZIP 244. The input is the first, so that the transaction's
+        // one output is at its position for the two that sign a single output.
+        let selectors = [0x01, 0x02, 0x03, 0x81, 0x82, 0x83];
+        for (version, branch) in ZIP_244_VERSIONS {
+            let mut tx = spending(version, branch, &[&spent, &legacy_output()]);
+            let messages = selectors.map(|selector| {
+                input_digest(&tx, 0, selector, &Script(body.clone()))
+                    .expect("the hash type can be stated")
+                    .expect("ZIP 244 defines a digest for the hash type")
+            });
+            for (index, selector) in selectors.into_iter().enumerate() {
+                let case = format!("{version:?}, hash type {selector:#04x}");
+                // Each hash type has its own digest.
+                for other in &messages[..index] {
+                    assert_ne!(messages[index], *other, "{case}");
+                }
+                let signature = sign_as(&key, &messages[index], selector);
+                set_script_sig(&mut tx, 0, revealing(&[&signature], &body));
+                assert_eq!(verify(&tx), Ok(vec![Individual, NotPq]), "{case}");
 
-            // The same signature under the hash type it was not made for.
-            let mut renamed = signature.clone();
-            *renamed.last_mut().unwrap() = sighash::SIGHASH_ALL;
-            set_script_sig(&mut tx, 1, revealing(&[&renamed], &body));
-            assert_eq!(
-                verify(&tx),
-                Err(PqAuthorizationError::IndividualSpend {
-                    position: 1,
-                    failure: signature_does_not_verify(),
-                }),
-                "{version:?}"
-            );
+                // The same signature under a hash type it was not made for.
+                let mut renamed = signature;
+                *renamed.last_mut().unwrap() = selectors[(index + 1) % selectors.len()];
+                set_script_sig(&mut tx, 0, revealing(&[&renamed], &body));
+                assert_eq!(
+                    verify(&tx),
+                    Err(PqAuthorizationError::IndividualSpend {
+                        position: 0,
+                        failure: signature_does_not_verify(),
+                    }),
+                    "{case}"
+                );
+            }
         }
     }
 
     #[test]
-    fn a_v5_sighash_single_signature_needs_an_output_at_its_position() {
+    fn a_v5_or_v6_sighash_single_signature_needs_an_output_at_its_position() {
         let key = key(3);
         let body = program(&key.public_key());
         let spent = pq_output(&body);
-        let selector = sighash::SIGHASH_SINGLE;
-        // The digest function gives a digest for the second input although the
-        // transaction has one output, so the signature below is valid for it.
-        let single_digest = |tx: &Tx| {
+        // What the digest function returns for the second input. It gives a digest
+        // although the transaction has one output, so each signature below is valid for
+        // it, and only the rule can refuse the spend.
+        let single_digest = |tx: &Tx, hash_type: SighashType| {
             let bundle = tx.transparent_bundle().unwrap();
             let script_code = Script(body.clone());
             let signable = sighash::SignableInput::from_parts(
                 bundle,
-                SighashType::SINGLE,
+                hash_type,
                 1,
                 &script_code,
                 &bundle.authorization.input_scriptpubkeys[1],
@@ -1028,34 +1207,123 @@ mod grouped_authorization {
             .as_ref()
         };
 
-        let mut tx = spending(TxVersion::V5, BranchId::Nu5, &[&legacy_output(), &spent]);
-        assert_eq!(tx.transparent_bundle().unwrap().vout.len(), 1);
-        let signature = sign_as(&key, &single_digest(&tx), selector);
-        set_script_sig(&mut tx, 1, revealing(&[&signature], &body));
+        for (version, branch) in ZIP_244_VERSIONS {
+            // With and without SIGHASH_ANYONECANPAY.
+            for hash_type in [SighashType::SINGLE, SighashType::SINGLE_ANYONECANPAY] {
+                let selector = hash_type.encode();
+                let case = format!("{version:?}, hash type {selector:#04x}");
+                let mut tx = spending(version, branch, &[&legacy_output(), &spent]);
+                assert_eq!(tx.transparent_bundle().unwrap().vout.len(), 1);
+                let signature = sign_as(&key, &single_digest(&tx, hash_type), selector);
+                set_script_sig(&mut tx, 1, revealing(&[&signature], &body));
+                assert_eq!(
+                    verify(&tx),
+                    Err(PqAuthorizationError::IndividualSpend {
+                        position: 1,
+                        failure: signature_does_not_verify(),
+                    }),
+                    "{case}"
+                );
+
+                // With an output at the input's position, a signature made the same way
+                // spends.
+                let outputs = &mut tx.transparent_bundle.as_mut().unwrap().vout;
+                outputs.push(outputs[0].clone());
+                let signature = sign_as(&key, &single_digest(&tx, hash_type), selector);
+                set_script_sig(&mut tx, 1, revealing(&[&signature], &body));
+                assert_eq!(verify(&tx), Ok(vec![NotPq, Individual]), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_timelocked_script_in_a_v5_or_v6_spend_follows_the_lock_time_and_the_sequence_number() {
+        let body = timelocked_body(100);
+        let spent = pq_output(&body);
+        for (version, branch) in ZIP_244_VERSIONS {
+            for (lock_time, sequence, satisfied) in LOCK_TIME_CASES {
+                let case =
+                    format!("{version:?}, lock time {lock_time}, sequence number {sequence}");
+                let mut tx = spending(version, branch, &[&spent]);
+                tx.lock_time = lock_time;
+                set_sequence(&mut tx, 0, sequence);
+                set_script_sig(&mut tx, 0, revealing(&[], &body));
+                if satisfied {
+                    assert_eq!(verify(&tx), Ok(vec![Individual]), "{case}");
+                } else {
+                    assert!(
+                        matches!(
+                            verify(&tx),
+                            Err(PqAuthorizationError::IndividualSpend { position: 0, failure })
+                                if is_unsatisfied_lock_time(&failure)
+                        ),
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_signature_made_for_another_network_does_not_authorize() {
+        let signed_for = NetworkType::Test;
+        let key = key(3);
+        let body = program(&key.public_key());
+        let spent = pq_output(&body);
+        let does_not_verify = signature_does_not_verify;
+
+        // An input that signs individually.
+        let mut alone = v7_spending(&[&spent]);
+        let signature = sign_on(
+            signed_for,
+            &key,
+            &input_message(&alone, 0),
+            sighash::SIGHASH_ALL,
+        );
+        set_script_sig(&mut alone, 0, revealing(&[&signature], &body));
         assert_eq!(
-            verify(&tx),
+            verify_pq_authorization(&alone, NETWORK),
             Err(PqAuthorizationError::IndividualSpend {
-                position: 1,
-                failure: signature_does_not_verify(),
+                position: 0,
+                failure: does_not_verify(),
             })
         );
+        assert_eq!(
+            verify_pq_authorization(&alone, signed_for),
+            Ok(vec![Individual])
+        );
 
-        // With an output at the input's position, a signature made the same way spends.
-        let outputs = &mut tx.transparent_bundle.as_mut().unwrap().vout;
-        outputs.push(outputs[0].clone());
-        let signature = sign_as(&key, &single_digest(&tx), selector);
-        set_script_sig(&mut tx, 1, revealing(&[&signature], &body));
-        assert_eq!(verify(&tx), Ok(vec![NotPq, Individual]));
+        // A group.
+        let mut grouped = v7_spending(&[&spent, &spent]);
+        set_groups(&mut grouped, &[&[0, 1]]);
+        let signature = sign_on(
+            signed_for,
+            &key,
+            &group_message(&grouped, &[0, 1]),
+            sighash::SIGHASH_ALL,
+        );
+        set_script_sig(&mut grouped, 0, revealing(&[&signature], &body));
+        assert_eq!(
+            verify_pq_authorization(&grouped, NETWORK),
+            Err(PqAuthorizationError::GroupSpend {
+                first: 0,
+                failure: does_not_verify(),
+            })
+        );
+        assert_eq!(
+            verify_pq_authorization(&grouped, signed_for),
+            Ok(vec![Group { first: 0 }; 2])
+        );
     }
 
     #[test]
     fn a_pq_output_cannot_be_spent_before_v5() {
         let body = open_body();
-        let v4_spending = |spent: &Code| {
+        let spending_before_v5 = |version: TxVersion, branch: BranchId, spent: &Code| {
             let v5 = spending(TxVersion::V5, BranchId::Nu5, &[&legacy_output(), spent]);
             let mut tx: Tx = TransactionData::from_parts(
-                TxVersion::V4,
-                BranchId::Canopy,
+                version,
+                branch,
                 0,
                 100u32.into(),
                 v5.transparent_bundle,
@@ -1067,14 +1335,585 @@ mod grouped_authorization {
             tx
         };
 
-        let tx = v4_spending(&pq_output(&body));
-        let refused = Err(PqAuthorizationError::PqSpendBeforeV5 { position: 1 });
-        assert_eq!(verify(&tx), refused);
-        assert_eq!(pq_sig_op_counts(&tx), refused.map(|_| Vec::new()));
+        for (version, branch) in [
+            (TxVersion::Sprout(1), BranchId::Sprout),
+            (TxVersion::Sprout(2), BranchId::Sprout),
+            (TxVersion::V3, BranchId::Overwinter),
+            (TxVersion::V4, BranchId::Canopy),
+        ] {
+            let tx = spending_before_v5(version, branch, &pq_output(&body));
+            let refused = Err(PqAuthorizationError::PqSpendBeforeV5 { position: 1 });
+            assert_eq!(verify(&tx), refused, "{version:?}");
+            assert_eq!(
+                pq_sig_op_counts(&tx),
+                refused.map(|_| Vec::new()),
+                "{version:?}"
+            );
 
-        // The same transaction spending no PQ output is left to the caller's rules.
-        let tx = v4_spending(&legacy_output());
-        assert_eq!(verify(&tx), Ok(vec![NotPq, NotPq]));
-        assert_eq!(pq_sig_op_counts(&tx), Ok(vec![None, None]));
+            // The same transaction spending no PQ output is left to the caller's rules.
+            let tx = spending_before_v5(version, branch, &legacy_output());
+            assert_eq!(verify(&tx), Ok(vec![NotPq, NotPq]), "{version:?}");
+            assert_eq!(pq_sig_op_counts(&tx), Ok(vec![None, None]), "{version:?}");
+        }
+    }
+
+    #[test]
+    fn an_input_in_no_group_that_spends_an_undefined_pq_output_is_rejected() {
+        let body = open_body();
+        let spent = pq_output(&body);
+        // Scripts in the PQ namespace that no rule defines: another format, another
+        // scheme, and a commitment of another length.
+        let mut other_format = spent.clone();
+        other_format.0[0] = OP_1;
+        let mut other_scheme = spent.clone();
+        other_scheme.0[1] = 0x53; // OP_3: scheme 3
+        let mut shorter_commitment = spent.clone();
+        shorter_commitment.0.pop();
+        shorter_commitment.0[2] = 31;
+        let cases = [
+            (other_format, output::Error::UnsupportedFormat(OP_1)),
+            (other_scheme, output::Error::UnsupportedScheme(3)),
+            (
+                shorter_commitment,
+                output::Error::UnsupportedCommitmentLength(31),
+            ),
+        ];
+        for (undefined, error) in cases {
+            assert!(undefined.is_pq_namespace(), "{error:?}");
+            let rejected = PqAuthorizationError::UndefinedPqOutput {
+                position: 3,
+                error: error.clone(),
+            };
+
+            // A group that is authorized, an input that is not a PQ output, and the
+            // input in question, which no group has.
+            let mut tx = v7_spending(&[&spent, &spent, &legacy_output(), &undefined]);
+            // The signer refuses to choose modes for the transaction, and to give
+            // messages for it once it has them.
+            assert_eq!(
+                pq_signing_modes(tx.transparent_bundle().unwrap(), &[&[0, 1]]),
+                Err(PqSigningError::Rejected(rejected.clone())),
+                "{error:?}"
+            );
+            set_groups(&mut tx, &[&[0, 1]]);
+            assert_eq!(
+                pq_signing_messages(&tx),
+                Err(PqSigningError::Rejected(rejected.clone())),
+                "{error:?}"
+            );
+            set_script_sig(&mut tx, 0, revealing(&[], &body));
+            set_script_sig(&mut tx, 3, revealing(&[], &body));
+            assert_eq!(verify(&tx), Err(rejected.clone()), "{error:?}");
+            assert_eq!(pq_sig_op_counts(&tx), Err(rejected), "{error:?}");
+
+            // With a defined output in its place, the same transaction is authorized.
+            set_spent_script(&mut tx, 3, &spent);
+            assert_eq!(
+                verify(&tx),
+                Ok(vec![
+                    Group { first: 0 },
+                    Group { first: 0 },
+                    NotPq,
+                    Individual
+                ]),
+                "{error:?}"
+            );
+
+            // The versions without groups refuse it too.
+            for (version, branch) in ZIP_244_VERSIONS {
+                let mut tx = spending(version, branch, &[&legacy_output(), &undefined]);
+                set_script_sig(&mut tx, 1, revealing(&[], &body));
+                let rejected = PqAuthorizationError::UndefinedPqOutput {
+                    position: 1,
+                    error: error.clone(),
+                };
+                assert_eq!(verify(&tx), Err(rejected.clone()), "{version:?}, {error:?}");
+                assert_eq!(
+                    pq_sig_op_counts(&tx),
+                    Err(rejected),
+                    "{version:?}, {error:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_transaction_with_no_transparent_bundle_has_an_empty_report() {
+        let v5: Tx = TransactionData::from_parts(
+            TxVersion::V5,
+            BranchId::Nu5,
+            0,
+            100u32.into(),
+            None,
+            None,
+            None,
+            None,
+        );
+        let v7: Tx = TransactionData::from_parts_v7(
+            BranchId::Nu7_1,
+            0,
+            100u32.into(),
+            None,
+            None,
+            None,
+            None,
+            V7Fields::default(),
+        )
+        .expect("data with no bundle and no value delta meets the v7 bundle rules");
+        for tx in [&v5, &v7] {
+            assert_eq!(verify(tx), Ok(Vec::new()));
+            assert_eq!(pq_sig_op_counts(tx), Ok(Vec::new()));
+        }
+        assert_eq!(pq_signing_messages(&v7), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn the_input_of_a_coinbase_transaction_before_v7_is_not_a_pq_spend() {
+        let spent = pq_output(&open_body());
+        for (version, branch) in ZIP_244_VERSIONS {
+            // What a node has for a coinbase transaction: one input with a null previous
+            // output, and no spent output to describe.
+            let mut coinbase = spending(version, branch, &[&legacy_output()]);
+            let bundle = coinbase.transparent_bundle.as_mut().unwrap();
+            bundle.vin[0] =
+                TxIn::from_parts(OutPoint::NULL, Script(Code(vec![0x01, 0x64])), u32::MAX);
+            bundle.authorization.input_amounts.clear();
+            bundle.authorization.input_scriptpubkeys.clear();
+            assert!(coinbase.is_coinbase(), "{version:?}");
+            assert_eq!(verify(&coinbase), Ok(vec![NotPq]), "{version:?}");
+            assert_eq!(pq_sig_op_counts(&coinbase), Ok(vec![None]), "{version:?}");
+
+            // Whatever a context says the input spends, it spends nothing, so nothing
+            // is run for it.
+            let bundle = coinbase.transparent_bundle.as_mut().unwrap();
+            bundle.authorization.input_amounts = vec![Zatoshis::const_from_u64(100)];
+            bundle.authorization.input_scriptpubkeys = vec![Script(spent.clone())];
+            assert_eq!(verify(&coinbase), Ok(vec![NotPq]), "{version:?}");
+            assert_eq!(pq_sig_op_counts(&coinbase), Ok(vec![None]), "{version:?}");
+
+            // An input that is not a coinbase input still needs its spent output.
+            let mut spending_one = spending(version, branch, &[&legacy_output()]);
+            let authorization = &mut spending_one
+                .transparent_bundle
+                .as_mut()
+                .unwrap()
+                .authorization;
+            authorization.input_amounts.clear();
+            authorization.input_scriptpubkeys.clear();
+            assert_eq!(
+                verify(&spending_one),
+                Err(PqAuthorizationError::PreviousOutputCount {
+                    inputs: 1,
+                    amounts: 0,
+                    script_pubkeys: 0,
+                }),
+                "{version:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_v7_coinbase_transaction_has_no_transparent_input_to_report() {
+        use crate::transaction::v7::CoinbaseBundle;
+
+        // A v7 coinbase transaction has a coinbase bundle in place of the coinbase input
+        // of earlier versions, and its transparent bundle only pays outputs.
+        let paid = Zatoshis::const_from_u64(90);
+        let mut fields = V7Fields {
+            coinbase_bundle: Some(
+                CoinbaseBundle::new(100u32.into(), paid, Zatoshis::ZERO, Vec::new(), None)
+                    .expect("a height and a subsidy in range, and no lockbox deposit"),
+            ),
+            ..Default::default()
+        };
+        fields.value_deltas.coinbase = ZatBalance::const_from_i64(90);
+        fields.value_deltas.transparent = ZatBalance::const_from_i64(-90);
+        let coinbase: Tx = TransactionData::from_parts_v7(
+            BranchId::Nu7_1,
+            0,
+            100u32.into(),
+            Some(Bundle {
+                vin: Vec::new(),
+                vout: vec![TxOut::new(paid, Script(legacy_output()))],
+                authorization: TestTransparentAuth {
+                    input_amounts: Vec::new(),
+                    input_scriptpubkeys: Vec::new(),
+                },
+            }),
+            None,
+            None,
+            None,
+            fields,
+        )
+        .expect("a coinbase bundle and a transparent bundle that spends nothing");
+        assert!(coinbase.is_coinbase());
+        assert_eq!(verify(&coinbase), Ok(Vec::new()));
+        assert_eq!(pq_sig_op_counts(&coinbase), Ok(Vec::new()));
+        assert_eq!(pq_signing_messages(&coinbase), Ok(Vec::new()));
+
+        // A null previous output does not make a v7 input a coinbase input: the input is
+        // classified by the output that the context says it spends, like any other.
+        let body = open_body();
+        let mut tx = v7_spending(&[&pq_output(&body)]);
+        let vin = &mut tx.transparent_bundle.as_mut().unwrap().vin;
+        vin[0] = TxIn::from_parts(OutPoint::NULL, Script::default(), u32::MAX);
+        assert!(!tx.is_coinbase());
+        assert_eq!(
+            verify(&tx),
+            Err(PqAuthorizationError::IndividualSpend {
+                position: 0,
+                failure: reveals_nothing(),
+            })
+        );
+        set_script_sig(&mut tx, 0, revealing(&[], &body));
+        assert_eq!(verify(&tx), Ok(vec![Individual]));
+    }
+
+    /// A transaction with a group and an input that signs individually is written, read
+    /// back by a reader that accepts groups, given the outputs it spends, and verified.
+    #[test]
+    fn a_grouped_transaction_that_is_written_and_read_back_is_authorized() {
+        use crate::transaction::{
+            Authorized as AuthorizedTransaction, Transaction, v7::GroupedAuthorization,
+        };
+        use transparent::bundle::Authorized;
+
+        let key = key(3);
+        let body = program(&key.public_key());
+        let spent = pq_output(&body);
+        let mut tx = v7_spending(&[&spent, &spent, &spent]);
+        set_groups(&mut tx, &[&[0, 2]]);
+        let for_group = sign(&key, &group_message(&tx, &[0, 2]));
+        let for_input = sign(&key, &input_message(&tx, 1));
+        set_script_sig(&mut tx, 0, revealing(&[&for_group], &body));
+        set_script_sig(&mut tx, 1, revealing(&[&for_input], &body));
+        let report = vec![Group { first: 0 }, Individual, Group { first: 0 }];
+        assert_eq!(verify(&tx), Ok(report.clone()));
+
+        /// The same inputs for a bundle with another authorization.
+        fn inputs<A, B>(vin: &[TxIn<A>]) -> Vec<TxIn<B>>
+        where
+            A: transparent::bundle::Authorization<ScriptSig = Script>,
+            B: transparent::bundle::Authorization<ScriptSig = Script>,
+        {
+            vin.iter()
+                .map(|txin| {
+                    TxIn::from_parts(
+                        txin.prevout().clone(),
+                        txin.script_sig().clone(),
+                        txin.sequence(),
+                    )
+                })
+                .collect()
+        }
+
+        // The transaction as it is sent: without the outputs it spends.
+        let bundle = tx.transparent_bundle().unwrap();
+        let sent = TransactionData::<AuthorizedTransaction>::from_parts_v7(
+            tx.consensus_branch_id(),
+            tx.lock_time(),
+            tx.expiry_height(),
+            Some(Bundle {
+                vin: inputs(&bundle.vin),
+                vout: bundle.vout.clone(),
+                authorization: Authorized,
+            }),
+            None,
+            None,
+            None,
+            tx.v7_fields().cloned().unwrap(),
+        )
+        .unwrap()
+        .freeze()
+        .unwrap();
+        let mut wire = Vec::new();
+        sent.write(&mut wire).unwrap();
+
+        // A reader that was not asked to accept groups refuses it.
+        assert!(Transaction::read(&wire[..], BranchId::Nu7_1).is_err());
+        let received = Transaction::read_with_grouped_authorization(
+            &wire[..],
+            BranchId::Nu7_1,
+            GroupedAuthorization::Accepted,
+        )
+        .unwrap();
+        assert_eq!(received.txid(), sent.txid());
+
+        // The verifier pairs what it read with the outputs it looked up.
+        let received_bundle = received.transparent_bundle().unwrap();
+        let verifying: Tx = TransactionData::from_parts_v7(
+            received.consensus_branch_id(),
+            received.lock_time(),
+            received.expiry_height(),
+            Some(Bundle {
+                vin: inputs(&received_bundle.vin),
+                vout: received_bundle.vout.clone(),
+                authorization: TestTransparentAuth {
+                    input_amounts: bundle.authorization.input_amounts.clone(),
+                    input_scriptpubkeys: bundle.authorization.input_scriptpubkeys.clone(),
+                },
+            }),
+            None,
+            None,
+            None,
+            received.v7_fields().cloned().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(verify(&verifying), Ok(report));
+        assert_eq!(
+            pq_sig_op_counts(&verifying),
+            Ok(vec![Some(1), Some(1), Some(0)])
+        );
+    }
+
+    /// The transaction-wide digests are computed only once an input reveals a script.
+    #[cfg(all(feature = "std", feature = "circuits", feature = "transparent-inputs"))]
+    #[test]
+    fn no_transaction_digest_is_computed_for_a_v7_transaction_without_a_pq_input() {
+        use crate::transaction::sighash_v7::PREFIXES_COMPUTED;
+
+        let computed_by = |tx: &Tx, report: Vec<PqInputAuthorization>| {
+            let before = PREFIXES_COMPUTED.get();
+            assert_eq!(verify(tx), Ok(report));
+            PREFIXES_COMPUTED.get() - before
+        };
+
+        let legacy = legacy_output();
+        let without = v7_spending(&[&legacy, &legacy, &legacy]);
+        assert_eq!(computed_by(&without, vec![NotPq; 3]), 0);
+
+        // With a group and an input that signs individually, they are computed once
+        // and shared.
+        let body = open_body();
+        let spent = pq_output(&body);
+        let mut with = v7_spending(&[&legacy, &spent, &spent, &spent]);
+        set_groups(&mut with, &[&[1, 3]]);
+        set_script_sig(&mut with, 1, revealing(&[], &body));
+        set_script_sig(&mut with, 2, revealing(&[], &body));
+        assert_eq!(
+            computed_by(
+                &with,
+                vec![NotPq, Group { first: 1 }, Individual, Group { first: 1 }]
+            ),
+            1
+        );
+    }
+
+    /// A context that counts how often it is read, and that describes the spent outputs
+    /// truthfully only the first time: every later reading gives other scripts.
+    #[derive(Debug)]
+    struct UnsteadyContext {
+        amount_reads: core::cell::Cell<usize>,
+        script_reads: core::cell::Cell<usize>,
+        amounts: Vec<Zatoshis>,
+        script_pubkeys: Vec<Script>,
+    }
+
+    impl transparent::bundle::Authorization for UnsteadyContext {
+        type ScriptSig = Script;
+    }
+
+    impl sighash::TransparentAuthorizingContext for UnsteadyContext {
+        fn input_amounts(&self) -> Vec<Zatoshis> {
+            self.amount_reads.set(self.amount_reads.get() + 1);
+            self.amounts.clone()
+        }
+
+        fn input_scriptpubkeys(&self) -> Vec<Script> {
+            self.script_reads.set(self.script_reads.get() + 1);
+            if self.script_reads.get() == 1 {
+                self.script_pubkeys.clone()
+            } else {
+                vec![Script(legacy_output()); self.script_pubkeys.len()]
+            }
+        }
+    }
+
+    struct UnsteadyUnauthorized;
+
+    impl crate::transaction::Authorization for UnsteadyUnauthorized {
+        type TransparentAuth = UnsteadyContext;
+        type SaplingAuth = ::sapling::bundle::Authorized;
+        type OrchardAuth = ::orchard::bundle::Authorized;
+    }
+
+    /// The v7 transaction `tx` with a context that has not been read yet.
+    fn with_unsteady_context(tx: &Tx) -> TransactionData<UnsteadyUnauthorized> {
+        let bundle = tx.transparent_bundle().unwrap();
+        TransactionData::from_parts_v7(
+            tx.consensus_branch_id(),
+            tx.lock_time(),
+            tx.expiry_height(),
+            Some(Bundle {
+                vin: bundle
+                    .vin
+                    .iter()
+                    .map(|txin| {
+                        TxIn::from_parts(
+                            txin.prevout().clone(),
+                            txin.script_sig().clone(),
+                            txin.sequence(),
+                        )
+                    })
+                    .collect(),
+                vout: bundle.vout.clone(),
+                authorization: UnsteadyContext {
+                    amount_reads: Default::default(),
+                    script_reads: Default::default(),
+                    amounts: bundle.authorization.input_amounts.clone(),
+                    script_pubkeys: bundle.authorization.input_scriptpubkeys.clone(),
+                },
+            }),
+            None,
+            None,
+            None,
+            tx.v7_fields().cloned().unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// The scripts that the rules compare and the scripts that the signatures commit to
+    /// come from one reading of the context, so a context that would answer differently
+    /// the second time cannot make them differ.
+    #[test]
+    fn a_v7_transaction_is_verified_and_signed_from_one_reading_of_the_spent_outputs() {
+        let key = key(3);
+        let body = program(&key.public_key());
+        let spent = pq_output(&body);
+        let mut tx = v7_spending(&[&spent, &spent, &spent]);
+        set_groups(&mut tx, &[&[0, 1]]);
+        let messages = [group_message(&tx, &[0, 1]), input_message(&tx, 2)];
+        let reads = |tx: &TransactionData<UnsteadyUnauthorized>| {
+            let context = &tx.transparent_bundle().unwrap().authorization;
+            (context.amount_reads.get(), context.script_reads.get())
+        };
+
+        // The signer's messages are those of the outputs as first read.
+        let unsigned = with_unsteady_context(&tx);
+        let signing: Vec<_> = pq_signing_messages(&unsigned)
+            .unwrap()
+            .into_iter()
+            .map(|message| message.digest)
+            .collect();
+        assert_eq!(signing, messages);
+        assert_eq!(reads(&unsigned), (1, 1));
+
+        set_script_sig(&mut tx, 0, revealing(&[&sign(&key, &messages[0])], &body));
+        set_script_sig(&mut tx, 2, revealing(&[&sign(&key, &messages[1])], &body));
+        let signed = with_unsteady_context(&tx);
+        assert_eq!(
+            verify_pq_authorization(&signed, NETWORK),
+            Ok(vec![Group { first: 0 }, Group { first: 0 }, Individual])
+        );
+        assert_eq!(reads(&signed), (1, 1));
+    }
+
+    /// The verifier's own reading of an assembled `scriptSig`: the committed body is
+    /// revealed, by pushes that it accepts as the shortest.
+    fn reveals_to_the_verifier(script_sig: &Script, body: &Code) -> Result<(), output::Error> {
+        let output = output::parse_output(&pq_output(body))
+            .unwrap()
+            .expect("the output commits to the body");
+        let spend = output.authenticate_spend(&script_sig.0.0)?;
+        assert_eq!(spend.body(), &body.0[..]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_verifier_reads_back_every_item_that_an_assembled_script_sig_pushes() {
+        // `OP_SIZE <length> OP_EQUALVERIFY <item> OP_EQUAL` for an item short enough to
+        // be in a body, and `OP_SIZE <length> OP_EQUAL OP_NIP` for a longer one.
+        let expecting = |item: &[u8]| {
+            let length = i64::try_from(item.len()).unwrap();
+            let mut bytes = vec![0x82];
+            bytes.extend(pushed(&zcash_script::num::serialize(length)));
+            if item.len() <= 520 {
+                bytes.push(0x88);
+                bytes.extend(pushed(item));
+                bytes.push(0x87);
+            } else {
+                bytes.extend_from_slice(&[0x87, 0x77]);
+            }
+            Code(bytes)
+        };
+        // Every item of one byte, and items around each change of push encoding.
+        let mut items: Vec<Vec<u8>> = (0..=u8::MAX).map(|byte| vec![byte]).collect();
+        for length in [
+            0,
+            2,
+            0x4b,
+            0x4c,
+            0xff,
+            0x100,
+            520,
+            pq_script::MAX_PUSH_BYTES,
+        ] {
+            items.push(vec![7; length]);
+        }
+        for item in items {
+            let case = format!(
+                "an item of {} bytes starting {:?}",
+                item.len(),
+                item.first()
+            );
+            let body = expecting(&item);
+            let script_sig = pq_script_sig(&[&item], &body).unwrap();
+            // The verifier's scan accepts each push as the shortest for its item.
+            assert_eq!(
+                reveals_to_the_verifier(&script_sig, &body),
+                Ok(()),
+                "{case}"
+            );
+            // And its evaluator finds the item itself on the stack.
+            let mut tx = v7_spending(&[&pq_output(&body)]);
+            set_script_sig(&mut tx, 0, script_sig.0.0);
+            assert_eq!(verify(&tx), Ok(vec![Individual]), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_script_sig_larger_than_the_verifier_accepts_is_not_assembled() {
+        let body = open_body();
+        let refused_as = |script_sig: Result<Script, PqSigningError>| match script_sig {
+            Err(PqSigningError::ScriptSigRefused(error)) => output::Error::Pq(error),
+            other => panic!("expected a scriptSig that is refused for its size, got {other:?}"),
+        };
+
+        // The evaluator's stack holds a thousand items, the revealed script included.
+        const MOST_PUSHES: usize = 1000;
+        let most_arguments: Vec<&[u8]> = vec![&[]; MOST_PUSHES - 1];
+        let fits = pq_script_sig(&most_arguments, &body).unwrap();
+        assert_eq!(reveals_to_the_verifier(&fits, &body), Ok(()));
+        let one_more: Vec<&[u8]> = vec![&[]; MOST_PUSHES];
+        // The verifier refuses the same `scriptSig` assembled by hand, for the same
+        // reason.
+        let by_hand = Script(Code(revealing(&one_more, &body)));
+        let refusal = reveals_to_the_verifier(&by_hand, &body).unwrap_err();
+        assert_eq!(refused_as(pq_script_sig(&one_more, &body)), refusal);
+
+        // The most bytes: full arguments, then one that fills what is left.
+        let full = vec![0; pq_script::MAX_PUSH_BYTES];
+        let pushed_body = pushed(&body.0).len();
+        let mut arguments: Vec<&[u8]> = Vec::new();
+        let mut len = pushed_body;
+        while len + pushed(&full).len() + 3 < pq_script::MAX_INPUT_BYTES {
+            arguments.push(&full);
+            len += pushed(&full).len();
+        }
+        // The last argument is long enough for a three-byte push prefix.
+        let last = vec![0; pq_script::MAX_INPUT_BYTES - len - 3];
+        assert!(last.len() >= 0x100 && last.len() <= pq_script::MAX_PUSH_BYTES);
+        arguments.push(&last);
+        let fits = pq_script_sig(&arguments, &body).unwrap();
+        assert_eq!(fits.0.0.len(), pq_script::MAX_INPUT_BYTES);
+        assert_eq!(reveals_to_the_verifier(&fits, &body), Ok(()));
+
+        let one_byte_more = vec![0; last.len() + 1];
+        *arguments.last_mut().unwrap() = &one_byte_more;
+        let by_hand = Script(Code(revealing(&arguments, &body)));
+        assert_eq!(by_hand.0.0.len(), pq_script::MAX_INPUT_BYTES + 1);
+        let refusal = reveals_to_the_verifier(&by_hand, &body).unwrap_err();
+        assert_eq!(refusal, output::Error::Pq(pq_script::Error::InputSize));
+        assert_eq!(refused_as(pq_script_sig(&arguments, &body)), refusal);
     }
 }
