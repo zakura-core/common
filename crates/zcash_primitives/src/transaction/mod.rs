@@ -448,6 +448,12 @@ impl<A: Authorization> TransactionData<A> {
     /// has chosen grouped authorization, which decoding accepts only on request
     /// ([`v7::GroupedAuthorization`]).
     ///
+    /// Code that rebuilds a v7 transaction from another must carry over its signing modes
+    /// with the other v7 fields, by cloning [`TransactionData::v7_fields`]. If it starts
+    /// from [`v7::V7Fields::default`] and copies only the fields it knows, the copy
+    /// declares every input individual, and per-input digests are then computed for
+    /// inputs that the original transaction grouped.
+    ///
     /// These are the rules that data of any authorization can be checked for. The other
     /// rules on groups of transparent inputs read each input's `scriptSig`, which only
     /// authorized data has: decoding and [`TransactionData::freeze`] check them, and
@@ -937,9 +943,13 @@ impl Transaction {
     /// Reads a transaction.
     ///
     /// A v7 transaction with a transparent input in a group, which uses sighash variant
-    /// 1, a proposed extension to ZIP 248, is rejected: a verifier that does not know
-    /// about groups would accept inputs that nothing it checked authorizes. A verifier of
-    /// groups reads with [`Transaction::read_with_grouped_authorization`].
+    /// 1, a proposed extension to ZIP 248, is rejected. A verifier that does not know
+    /// about groups would accept such a transaction when every input of the group, the
+    /// first included, spends a script that checks no signature, and reject it otherwise,
+    /// because the first input's request for a per-input digest is refused. Anyone can
+    /// spend such outputs anyway, so the hazard is that nodes disagree about whether the
+    /// transaction is valid, not theft. A verifier of groups reads with
+    /// [`Transaction::read_with_grouped_authorization`].
     pub fn read<R: Read>(reader: R, consensus_branch_id: BranchId) -> io::Result<Self> {
         Self::read_with_grouped_authorization(
             reader,
@@ -1493,6 +1503,14 @@ pub mod testing {
     }
 
     prop_compose! {
+        /// Arbitrary authorized transaction data of a version that `consensus_branch_id`
+        /// allows.
+        ///
+        /// The v7 data it generates may have transparent inputs in groups, so a round
+        /// trip must decode with a reader that accepts them:
+        /// [`TransactionData::read_with_grouped_authorization`] or
+        /// [`Transaction::read_with_grouped_authorization`], with
+        /// [`v7::GroupedAuthorization::Accepted`]. [`Transaction::read`] rejects those.
         pub fn arb_txdata(consensus_branch_id: BranchId)(
             version in arb_tx_version(consensus_branch_id)
         )(
@@ -1529,6 +1547,12 @@ pub mod testing {
     }
 
     prop_compose! {
+        /// An arbitrary transaction, from [`arb_txdata`].
+        ///
+        /// The v7 transactions it generates may have transparent inputs in groups, so a
+        /// round trip must decode with
+        /// [`Transaction::read_with_grouped_authorization`] and
+        /// [`v7::GroupedAuthorization::Accepted`]; [`Transaction::read`] rejects those.
         pub fn arb_tx(branch_id: BranchId)(tx_data in arb_txdata(branch_id)) -> Transaction {
             Transaction::from_data(tx_data).unwrap()
         }

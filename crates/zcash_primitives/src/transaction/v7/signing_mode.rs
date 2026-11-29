@@ -22,10 +22,16 @@ const MAX_FIELD_LEN: usize = 4;
 /// authorization, in which inputs that spend outputs with one script are authorized
 /// together by the `scriptSig` of the first of them.
 ///
-/// A verifier that knows nothing about groups would accept a transaction with one: an
-/// input that a group covers has an empty `scriptSig`, which satisfies any script that
-/// needs no data. So decoding rejects a transaction with an input in a group unless the
-/// caller asks for [`GroupedAuthorization::Accepted`], and a caller of
+/// A verifier that knows nothing about groups treats every input as signing
+/// individually. It would accept a transaction with a group only when every input of
+/// the group, the first included, spends a script that checks no signature: an input
+/// that the group covers has an empty `scriptSig`, which satisfies only a script that
+/// needs no data, and any signature check asks for the digest of a single input, which
+/// is refused for an input in a group. Anyone can spend such outputs anyway, so nothing
+/// can be stolen this way. The hazard is that nodes disagree about whether the
+/// transaction is valid: a verifier of groups applies the rules on groups, which that
+/// verifier does not. So decoding rejects a transaction with an input in a group unless
+/// the caller asks for [`GroupedAuthorization::Accepted`], and a caller of
 /// [`Transaction::read`] or [`TransactionData::read`] sees none. A node asks for it only
 /// where its rules put sighash variant 1 in force, and where it verifies groups with
 /// [`TransactionData::transparent_input_groups`] and
@@ -35,9 +41,9 @@ const MAX_FIELD_LEN: usize = 4;
 /// Data that is constructed, not decoded, may carry groups without asking: setting the
 /// modes of [`V7Fields`](super::V7Fields) is the choice.
 ///
-/// The digest of a single input is also refused for an input in a group. That is defence
-/// in depth only: it stops a verifier that requests a digest for that input, which a
-/// script without a signature check never does.
+/// The digest of a single input is also refused for an input in a group. That stops a
+/// verifier that requests a digest for that input, which a script without a signature
+/// check never does, so it does not replace the choice at decoding.
 ///
 /// [`Transaction::read`]: crate::transaction::Transaction::read
 /// [`TransactionData::read`]: crate::transaction::TransactionData::read

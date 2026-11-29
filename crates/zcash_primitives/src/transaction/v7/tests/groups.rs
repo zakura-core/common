@@ -1276,6 +1276,88 @@ fn default_decoding_rejects_transactions_with_groups() {
     assert_eq!(decoded.txid(), minimal_grouped_tx().txid());
 }
 
+/// A block with `transactions` after a v7 coinbase transaction, encoded, and the network
+/// whose consensus branch at the coinbase's height is the transactions'.
+fn encoded_block(
+    transactions: &[&Transaction],
+) -> (Vec<u8>, zcash_protocol::local_consensus::LocalNetwork) {
+    use crate::block::{BlockHash, BlockHeaderData};
+    use zcash_protocol::{encoding::CompactSize, local_consensus::LocalNetwork};
+
+    let at_genesis = Some(BlockHeight::from_u32(1));
+    let network = LocalNetwork {
+        overwinter: at_genesis,
+        sapling: at_genesis,
+        blossom: at_genesis,
+        heartwood: at_genesis,
+        canopy: at_genesis,
+        nu5: at_genesis,
+        nu6: at_genesis,
+        nu6_1: at_genesis,
+        nu6_2: at_genesis,
+        nu6_3: at_genesis,
+        nu7: at_genesis,
+        nu7_1: at_genesis,
+    };
+    let coinbase = super::vectors::TEST_VECTORS
+        .iter()
+        .map(|tv| hex::decode(tv.tx.as_bytes()).unwrap())
+        .find(|tx| read_accepting_groups(tx).unwrap().is_coinbase())
+        .expect("the vectors include a coinbase transaction");
+    // Block decoding checks nothing of the header but its encoding.
+    let header = BlockHeaderData {
+        version: 4,
+        prev_block: BlockHash([0; 32]),
+        merkle_root: [0; 32],
+        final_sapling_root: [0; 32],
+        time: 0,
+        bits: 0,
+        nonce: [0; 32],
+        solution: Vec::new(),
+    }
+    .freeze()
+    .unwrap();
+
+    let mut block = Vec::new();
+    header.write(&mut block).unwrap();
+    CompactSize::write(&mut block, 1 + transactions.len()).unwrap();
+    block.extend_from_slice(&coinbase);
+    for tx in transactions {
+        tx.write(&mut block).unwrap();
+    }
+    (block, network)
+}
+
+/// Block decoding reads its transactions with the decoder that takes no choice, so a
+/// block with a transaction that has a group is rejected, for that reason, and the same
+/// block is decoded when the inputs of that transaction each sign individually.
+#[test]
+fn block_decoding_rejects_a_transaction_with_a_group() {
+    use crate::block::Block;
+
+    let inputs = vec![(MANY_INPUTS_SEQUENCE, vec![OP_1]); 2];
+    let individual = grouped_tx(inputs.clone(), &[Individual; 2]);
+    let grouped = grouped_tx(inputs, &[Group { first: 0 }; 2]);
+    assert!(!grouped.transparent_input_groups().unwrap().is_empty());
+
+    let (block, network) = encoded_block(&[&individual]);
+    let decoded = Block::read(&block[..], &network).unwrap();
+    assert_eq!(decoded.vtx().len(), 2);
+    assert_eq!(decoded.vtx().last().txid(), individual.txid());
+
+    let (block, network) = encoded_block(&[&grouped]);
+    assert_eq!(
+        bundle_rule(Block::read(&block[..], &network).expect_err("a block with a group")),
+        BundleRuleError::GroupedAuthorizationRejected,
+    );
+    // A group anywhere among the block's transactions is enough.
+    let (block, network) = encoded_block(&[&individual, &grouped]);
+    assert_eq!(
+        bundle_rule(Block::read(&block[..], &network).expect_err("a block with a group")),
+        BundleRuleError::GroupedAuthorizationRejected,
+    );
+}
+
 #[test]
 fn decoding_that_accepts_groups_round_trips_them() {
     let vectors = [GROUPED, INTERLEAVED_GROUPS]

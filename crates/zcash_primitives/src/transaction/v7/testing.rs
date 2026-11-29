@@ -42,9 +42,10 @@ pub fn arb_group_labels() -> impl Strategy<Value = Vec<u8>> {
 /// groups that a transaction decides by itself. Data of earlier versions is unchanged.
 ///
 /// `labels` gives a label to each input position. Inputs that share a label other than
-/// [`INDIVIDUAL_LABEL`] form a group when there are at least two of them: the earliest is
-/// its first input, which is given a `scriptSig` if it has none, and the others take its
-/// sequence number and lose their `scriptSig`. Every other input signs individually.
+/// `0`, the label of an input that signs individually, form a group when there are at
+/// least two of them: the earliest is its first input, which is given a `scriptSig` if it
+/// has none, and the others take its sequence number and lose their `scriptSig`. Every
+/// other input signs individually.
 pub fn group_transparent_inputs(tx: &mut TransactionData<Authorized>, labels: &[u8]) {
     let (Some(fields), Some(bundle)) = (&mut tx.v7, &mut tx.transparent_bundle) else {
         return;

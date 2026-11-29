@@ -11,9 +11,12 @@
 //!
 //! A transparent input in a group uses sighash variant 1, a proposed extension to
 //! ZIP 248. Decoding rejects a transaction that has one unless its caller asks for
-//! [`GroupedAuthorization::Accepted`]: a verifier that does not know about groups would
-//! otherwise accept an input that a group covers, whose `scriptSig` is empty, wherever
-//! the script it spends needs no data. See
+//! [`GroupedAuthorization::Accepted`]. A verifier that does not know about groups would
+//! otherwise accept such a transaction when every input of the group, the first
+//! included, spends a script that checks no signature, and reject it in every other
+//! case, because the digest of a single input is refused for an input in a group. Anyone
+//! can spend such outputs anyway, so the hazard is not theft: it is that nodes disagree
+//! about whether the transaction is valid. See
 //! [`TransparentSigningMode`](super::TransparentSigningMode).
 //!
 //! Decoding also enforces the other ZIP 248 bundle-local rules: those on each bundle's own
