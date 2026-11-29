@@ -10,12 +10,54 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [6.0.0-rc.1] - 2026-11-29
+
 ### Added
 
 - Added the `batch_validation` benchmark target, which measures isolated and
   concurrent `BatchValidator` latency, and the first validation after setup,
   over a corpus of two-Action payments for whichever proof backend is
   compiled in ([#735](https://github.com/zakura-core/common/pull/735)).
+- Added `bundle::TxVersion::V7` and its Orchard and Ironwood commitment formats
+  for ZIP 248 v7 transactions. Their effects digests commit to the flags but
+  not to the value balance, and their authorizing digests commit to the anchor
+  first and include each signature's `sighashInfo`
+  (`bundle::commitments::V7_SIGHASH_INFO_V0`). `hash_bundle_txid_empty` and
+  `hash_bundle_auth_empty` return `CommitmentError::InvalidTransactionVersion`
+  for v7, which omits absent bundles from its digests
+  ([#752](https://github.com/zakura-core/common/pull/752)).
+- Added `bundle::commitments::hash_v7_bundle_effects` and
+  `bundle::commitments::hash_v7_bundle_auth`, with
+  `bundle::commitments::V7SignatureField`, which compute the v7 effects and
+  authorizing digests of an Orchard or Ironwood bundle from its encoded fields,
+  without a `Bundle`. They compute the same digests as `Bundle::commitment`
+  and `Bundle::authorizing_commitment` for v7, hash the flag byte and each
+  `sighashInfo` as given, and need no bundle version
+  ([#752](https://github.com/zakura-core/common/pull/752)).
+- Added `bundle::SignatureDigests`, the digests that the signatures of a bundle
+  sign. A `[u8; 32]` converts into it for bundles whose signatures share one
+  digest. `SignatureDigests::per_signature` holds one digest per action and one
+  for the binding signature, as a ZIP 248 v7 transaction needs.
+  `SignatureDigests::per_signature_for_pool` also records the Orchard or
+  Ironwood pool. Signing and batch verification reject a different pool even
+  when the action count matches
+  ([#753](https://github.com/zakura-core/common/pull/753)).
+
+### Changed
+
+- Changed `Bundle::prepare`, `Bundle::apply_signatures`, and
+  `BatchValidator::add_bundle` to take anything that converts into
+  `bundle::SignatureDigests` instead of a `[u8; 32]` sighash, and `Bundle::sign`
+  and `Bundle::append_signatures` to use each action's own digest. Callers that
+  pass a `[u8; 32]` keep their behaviour; a sighash produced with `.into()` now
+  needs its type stated. `Bundle::prepare` now returns a `Result`.
+  Per-signature digests must describe exactly as many actions as the bundle
+  has: otherwise both signing entry points return the new
+  `BuildError::SignatureDigestCount { expected, actual }`, and
+  `BatchValidator::add_bundle` returns the new
+  `BatchError::SignatureDigestCount { expected, actual }`. The PCZT roles still
+  sign one shared digest, so they do not support v7 transactions yet
+  ([#753](https://github.com/zakura-core/common/pull/753)).
 
 ## [5.4.0] - 2026-11-10
 

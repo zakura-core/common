@@ -10,6 +10,12 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.3.0-rc.1] - 2026-11-29
+
+### Changed
+
+- Build artifacts with Udon 0.4 and Sensei Shared 0.3.
+
 ## [0.2.0] - 2026-11-10
 
 ### Changed

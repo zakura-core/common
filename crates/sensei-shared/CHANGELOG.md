@@ -10,6 +10,12 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.3.0-rc.1] - 2026-11-29
+
+### Changed
+
+- Use Udon 0.4 for shared field and curve types.
+
 ## [0.2.0] - 2026-11-10
 
 ### Changed

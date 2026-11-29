@@ -10,6 +10,33 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [6.0.0-rc.1] - 2026-11-29
+
+### Added
+
+- Added `bundle::SignatureDigests`, the digests that the signatures of a bundle
+  sign. A `[u8; 32]` converts into it for bundles whose signatures share one
+  digest. `SignatureDigests::per_signature` holds one digest per spend and one
+  for the binding signature, as a ZIP 248 v7 transaction needs
+  ([#753](https://github.com/zakura-core/common/pull/753)).
+- `Builder::try_value_balance` returns an error when the requested amount type
+  cannot represent the net balance ([#754](https://github.com/zakura-core/common/pull/754)).
+
+### Changed
+
+- Changed `Bundle::prepare`, `Bundle::apply_signatures`, and
+  `BatchValidator::check_bundle` to take anything that converts into
+  `bundle::SignatureDigests` instead of a `[u8; 32]` sighash, and `Bundle::sign`
+  and `Bundle::append_signatures` to use each spend's own digest. Callers that
+  pass a `[u8; 32]` keep their behaviour; a sighash produced with `.into()` now
+  needs its type stated. `Bundle::prepare` now returns a `Result`.
+  Per-signature digests must describe exactly as many spends as the bundle has:
+  otherwise both signing entry points return the new
+  `Error::SignatureDigestCount { expected, actual }`, and
+  `BatchValidator::check_bundle` returns `false`. The PCZT roles still sign one
+  shared digest, so they do not support v7 transactions yet
+  ([#753](https://github.com/zakura-core/common/pull/753)).
+
 ## [5.1.0] - 2026-11-03
 
 ### Changed
