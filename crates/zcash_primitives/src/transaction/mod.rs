@@ -2,6 +2,8 @@
 pub mod builder;
 pub mod components;
 pub mod fees;
+#[cfg(feature = "pq")]
+pub mod pq_authorization;
 pub mod sighash;
 pub mod sighash_v4;
 mod sighash_v5;
