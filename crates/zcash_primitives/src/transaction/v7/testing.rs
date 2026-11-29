@@ -1,6 +1,11 @@
 //! Proptest strategies for the parts of a v7 transaction that earlier versions lack.
 
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+
 use proptest::prelude::*;
+
+use ::transparent::{address::Script, bundle::TxIn};
 
 use zcash_protocol::{
     consensus::BlockHeight,
@@ -11,10 +16,61 @@ use zcash_protocol::{
 };
 
 use super::{
-    CoinbaseBundle, MAX_COINBASE_DATA_LEN, MinerPoll, MinerSignal, V7Fields, ValueDeltas,
-    rules::check_bundle_local_rules, transparent::has_effects,
+    CoinbaseBundle, MAX_COINBASE_DATA_LEN, MinerPoll, MinerSignal, TransparentSigningMode,
+    V7Fields, ValueDeltas, rules::check_bundle_local_rules, transparent::has_effects,
 };
-use crate::transaction::{Authorization, TransactionData, TxVersion};
+use crate::transaction::{Authorization, Authorized, TransactionData, TxVersion};
+
+/// The label of an input that signs individually in an [`arb_group_labels`] assignment.
+const INDIVIDUAL_LABEL: u8 = 0;
+/// The largest label of an [`arb_group_labels`] assignment, and so the most groups it
+/// forms. It is small so that the few inputs of an arbitrary bundle often share a label.
+const MAX_GROUP_LABEL: u8 = 2;
+/// The most inputs an [`arb_group_labels`] assignment covers, which is the most inputs of
+/// an arbitrary transparent bundle.
+const MAX_LABELLED_INPUTS: usize = 10;
+
+/// An arbitrary assignment of transparent inputs to groups, for
+/// [`group_transparent_inputs`]: a label for each input position.
+pub fn arb_group_labels() -> impl Strategy<Value = Vec<u8>> {
+    proptest::collection::vec(INDIVIDUAL_LABEL..=MAX_GROUP_LABEL, 0..=MAX_LABELLED_INPUTS)
+}
+
+/// Forms groups of the transparent inputs of v7 data, so that it satisfies the rules on
+/// groups that a transaction decides by itself. Data of earlier versions is unchanged.
+///
+/// `labels` gives a label to each input position. Inputs that share a label other than
+/// [`INDIVIDUAL_LABEL`] form a group when there are at least two of them: the earliest is
+/// its first input, and the others take its sequence number and lose their `scriptSig`.
+/// Every other input signs individually.
+pub fn group_transparent_inputs(tx: &mut TransactionData<Authorized>, labels: &[u8]) {
+    let (Some(fields), Some(bundle)) = (&mut tx.v7, &mut tx.transparent_bundle) else {
+        return;
+    };
+    let mut members: BTreeMap<u8, Vec<usize>> = BTreeMap::new();
+    for (position, label) in labels.iter().enumerate().take(bundle.vin.len()) {
+        if *label != INDIVIDUAL_LABEL {
+            members.entry(*label).or_default().push(position);
+        }
+    }
+    let mut modes = alloc::vec![TransparentSigningMode::Individual; bundle.vin.len()];
+    for positions in members.values().filter(|positions| positions.len() >= 2) {
+        let first = positions[0];
+        let mode = TransparentSigningMode::Group {
+            first: u16::try_from(first).expect("an arbitrary bundle has few inputs"),
+        };
+        modes[first] = mode;
+        for position in &positions[1..] {
+            modes[*position] = mode;
+            bundle.vin[*position] = TxIn::from_parts(
+                bundle.vin[*position].prevout().clone(),
+                Script::default(),
+                bundle.vin[first].sequence(),
+            );
+        }
+    }
+    fields.transparent_signing_modes = modes.into_iter().collect();
+}
 
 prop_compose! {
     /// An arbitrary response to a miner poll, with strictly ascending signal codes.
@@ -67,7 +123,9 @@ prop_compose! {
 
 prop_compose! {
     /// Arbitrary v7 fields, which need not satisfy the rules relating them to the bundles
-    /// of a transaction that [`TransactionData::from_parts_v7`] checks.
+    /// of a transaction that [`TransactionData::from_parts_v7`] checks. Every transparent
+    /// input signs individually: [`group_transparent_inputs`] forms groups once the
+    /// inputs are known.
     pub fn arb_v7_fields()(
         value_deltas in arb_value_deltas(),
         coinbase_bundle in proptest::option::of(arb_coinbase_bundle()),

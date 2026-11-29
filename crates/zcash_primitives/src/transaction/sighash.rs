@@ -14,7 +14,8 @@ pub enum SignableInput<'a> {
     /// A Sapling or Orchard signature in a transaction before v7, which signs the
     /// transaction-wide digest with `SIGHASH_ALL`.
     Shielded,
-    /// A signature on a transparent input.
+    /// A signature on a transparent input. In a v7 transaction the input must sign
+    /// individually: an input in a group has no digest of its own.
     Transparent(transparent::sighash::SignableInput<'a>),
     /// A Sapling, Orchard, or Ironwood signature in a v7 transaction, which commits to the
     /// bundle containing it and to its position there.
@@ -26,7 +27,8 @@ pub enum SignableInput<'a> {
     },
     /// The signatures that authorize a group of transparent inputs of a v7 transaction,
     /// a proposed extension to ZIP 248 (sighash variant 1): they commit to the positions
-    /// of all the inputs of the group. See
+    /// of all the inputs of the group, which must be a group that the transaction's
+    /// signing modes declare. See
     /// [`V7SignatureHashes::transparent_group_signature_hash`].
     V7TransparentGroup {
         /// The sighash type of the signature, which must be `SIGHASH_ALL`.
@@ -130,6 +132,14 @@ pub enum SighashError {
     /// The positions of a group of transparent inputs are fewer than two, or not in
     /// strictly increasing order.
     InvalidGroupPositions,
+    /// The digest of a single transparent input was requested for an input whose signing
+    /// mode puts it in a group. Its group's digest authorizes it instead: see
+    /// [`V7SignatureHashes::transparent_group_signature_hash`].
+    InputInGroup,
+    /// The positions given for a group are not exactly a group that the transaction's
+    /// signing modes declare: an input among them is not in the group whose first input
+    /// is the first of them, or the group has other inputs.
+    UndeclaredGroup,
 }
 
 impl fmt::Display for SighashError {
@@ -149,6 +159,14 @@ impl fmt::Display for SighashError {
                 write!(f, "the spent outputs do not match the transparent inputs")
             }
             Self::MissingV7Digests => write!(f, "the digests lack the v7 transaction parts"),
+            Self::InputInGroup => write!(
+                f,
+                "the input is in a group, which its group's digest authorizes"
+            ),
+            Self::UndeclaredGroup => write!(
+                f,
+                "the positions are not a group that the transaction declares"
+            ),
             Self::InvalidGroupPositions => write!(
                 f,
                 "a group needs at least two input positions in strictly increasing order"

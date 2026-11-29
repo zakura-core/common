@@ -442,6 +442,16 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
             .map(|b| transparent_digests(&b.vin, &b.vout))
     }
 
+    /// The transaction identifier commits to effecting data only. The signing modes are
+    /// authorizing data, like the `scriptSig`s, so they are deliberately left out.
+    fn digest_v7_transparent(
+        &self,
+        transparent_bundle: Option<&transparent::Bundle<A::TransparentAuth>>,
+        _signing_modes: &v7::TransparentSigningModes,
+    ) -> Self::TransparentDigest {
+        <Self as TransactionDigest<A>>::digest_transparent(self, TxVersion::V7, transparent_bundle)
+    }
+
     fn digest_sapling(
         &self,
         version: TxVersion,
@@ -734,17 +744,23 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         (version, consensus_branch_id)
     }
 
+    /// # Panics
+    ///
+    /// Panics if `version` is v7. The authorizing digest of a v7 transparent bundle
+    /// covers each input's signing mode, which this method does not take, so there is no
+    /// right answer to give: use
+    /// [`digest_v7_transparent`](TransactionDigest::digest_v7_transparent).
     fn digest_transparent(
         &self,
         version: TxVersion,
         transparent_bundle: Option<&transparent::Bundle<transparent::Authorized>>,
     ) -> Self::TransparentDigest {
-        if version == TxVersion::V7 {
-            return self.digest_v7_transparent(
-                transparent_bundle,
-                &v7::TransparentSigningModes::default(),
-            );
-        }
+        assert_ne!(
+            version,
+            TxVersion::V7,
+            "the authorizing digest of a v7 transparent bundle covers its signing modes: \
+             use digest_v7_transparent"
+        );
         let bundle = transparent_bundle?;
         let mut h = hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION);
         for txin in &bundle.vin {

@@ -39,6 +39,9 @@ class FrozenVectorsTest(unittest.TestCase):
                   for label, _ in vector["sigs"]]
         self.assertIn("g 0,2", labels)
         self.assertIn("t 1", labels)
+        # Two interleaved groups, neither of which starts at the first input.
+        self.assertIn("g 1,3,5", labels)
+        self.assertIn("g 2,4", labels)
 
     def test_oracle_rejects_a_changed_group_digest(self):
         vector = next(v for v in oracle.read_vectors(str(VECTORS))

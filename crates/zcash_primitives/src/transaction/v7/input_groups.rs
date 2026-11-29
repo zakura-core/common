@@ -15,6 +15,9 @@ use super::signing_mode::TransparentSigningMode;
 const MAX_GROUP_INPUTS: usize = u16::MAX as usize;
 
 /// What the group rules need to know about one transparent input.
+///
+/// [`transparent_input_groups`] trusts these facts: its result describes the transaction
+/// only if they are that transaction's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GroupingInput {
     /// The input's signing mode.
@@ -50,6 +53,12 @@ impl TransparentInputGroup {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TransparentGroupError {
+    /// A signing mode puts the input at `position` in a group, but the transaction has
+    /// no transparent input there.
+    NoSuchInput {
+        /// The position that the signing mode is for.
+        position: usize,
+    },
     /// The input at `position` names a later position as its group's first input, which
     /// may not exist.
     FirstInputIsLater {
@@ -103,6 +112,11 @@ pub enum TransparentGroupError {
 impl fmt::Display for TransparentGroupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NoSuchInput { position } => write!(
+                f,
+                "a signing mode puts transparent input {position} in a group, but there is no \
+                 such input"
+            ),
             Self::FirstInputIsLater { position, first } => write!(
                 f,
                 "transparent input {position} names the later input {first} as its group's first"
@@ -152,11 +166,18 @@ impl core::error::Error for TransparentGroupError {}
 /// - the position of each input in a group, and the number of inputs of each group, fit
 ///   in the two bytes the signed message allots to them.
 ///
+/// The result is only as good as `inputs`: the function sees no transaction, so the
+/// caller answers for each input's mode, sequence number and `scriptSig`. For a decoded
+/// transaction, call [`TransactionData::transparent_input_groups`], which reads them
+/// from the transaction.
+///
 /// The rules that need the spent outputs are not checked here: that the inputs of a group
 /// spend outputs with one script, and that the script permits grouped authorization.
 ///
 /// The work is linear in the number of inputs, up to a logarithmic factor in the number
 /// of groups, and nothing is allocated for a transaction without groups.
+///
+/// [`TransactionData::transparent_input_groups`]: crate::transaction::TransactionData::transparent_input_groups
 pub fn transparent_input_groups(
     inputs: &[GroupingInput],
 ) -> Result<Vec<TransparentInputGroup>, TransparentGroupError> {

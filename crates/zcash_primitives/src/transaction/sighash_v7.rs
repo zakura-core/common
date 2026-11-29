@@ -20,7 +20,10 @@ use crate::{
         Authorization, TransactionData, TxDigests,
         sighash::{SighashError, SignableInput},
         txid::to_hash_v7,
-        v7::{BundleId, BundleVariant, ShieldedBundleType, ShieldedSignature, write_bundle_id},
+        v7::{
+            BundleId, BundleVariant, ShieldedBundleType, ShieldedSignature, TransparentSigningMode,
+            TransparentSigningModes, write_bundle_id,
+        },
     },
 };
 
@@ -197,10 +200,25 @@ where
     /// public key and sequence number of every input through the transaction identifier
     /// and the two spent-output digests.
     ///
-    /// Returns an error unless `hash_type` is `SIGHASH_ALL`, there are at least two
-    /// positions, they are in strictly increasing order, and each is the position of a
-    /// transparent input of the transaction. The order is part of the message, so a list
-    /// in another order is rejected, not sorted.
+    /// Returns an error unless:
+    ///
+    /// - `hash_type` is `SIGHASH_ALL`;
+    /// - there are at least two positions, in strictly increasing order: the order is
+    ///   part of the message, so a list in another order is rejected, not sorted;
+    /// - each is the position of a transparent input of the transaction;
+    /// - the positions are exactly a group that the transaction's signing modes declare:
+    ///   the mode of each names the first of them as its group's first input, and no
+    ///   other input's mode does. A subset or a superset of a group, and a list of
+    ///   inputs that sign individually, have no digest.
+    ///
+    /// This does not check the other rules on groups. A verifier obtains the groups from
+    /// [`TransactionData::transparent_input_groups`], which checks those that the
+    /// transaction decides by itself, and passes each group's
+    /// [`positions`](crate::transaction::v7::TransparentInputGroup::positions) here.
+    ///
+    /// The work is proportional to the number of positions, up to a logarithmic factor
+    /// in the number of inputs in groups, so the digests of all the groups of a
+    /// transaction take time that is near-linear in its number of inputs.
     pub fn transparent_group_signature_hash(
         &self,
         hash_type: SighashType,
@@ -219,6 +237,18 @@ where
         {
             return Err(SighashError::IndexOutOfRange);
         }
+        let first = u16::try_from(positions[0]).map_err(|_| SighashError::IndexOutOfRange)?;
+        let declared = TransparentSigningMode::Group { first };
+        let signing_modes = self.signing_modes();
+        // Every listed input is in the group, and the group has no input that is not
+        // listed: the positions are distinct, and as many as the group's inputs.
+        if signing_modes.group_size(first) != positions.len()
+            || positions
+                .iter()
+                .any(|position| signing_modes.get(*position) != declared)
+        {
+            return Err(SighashError::UndeclaredGroup);
+        }
         let mut context = Vec::with_capacity((1 + positions.len()) * size_of::<u16>());
         context.extend(index_bytes(positions.len())?);
         for position in positions {
@@ -229,7 +259,21 @@ where
         ))
     }
 
+    /// The signing modes of the transaction's transparent inputs.
+    fn signing_modes(&self) -> &TransparentSigningModes {
+        &self
+            .tx
+            .v7
+            .as_ref()
+            .expect("the prepared transaction is a v7 transaction, which has v7 fields")
+            .transparent_signing_modes
+    }
+
     /// Computes the digest for a single signer using the prepared commitments.
+    ///
+    /// The digest follows the signing mode that the transaction declares for the signer,
+    /// as ZIP 248 requires: a transparent input in a group has no variant 0 digest, so
+    /// [`SignableInput::Transparent`] returns [`SighashError::InputInGroup`] for it.
     pub fn signature_hash(
         &self,
         signable_input: &SignableInput<'_>,
@@ -247,6 +291,12 @@ where
                     ));
                 }
                 let index = *input.index();
+                // The input's sighashInfo selects its digest. Returning the variant 0
+                // digest for an input in a group would let a verifier that checks every
+                // input on its own accept a transaction it has not verified.
+                if self.signing_modes().get(index) != TransparentSigningMode::Individual {
+                    return Err(SighashError::InputInGroup);
+                }
                 // The signer's description of the spent output must agree with the one that
                 // every signature commits to through S.3 and S.4.
                 if spent.amounts.get(index) != Some(input.value())

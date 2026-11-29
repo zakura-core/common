@@ -21,6 +21,19 @@ const MAX_FIELD_LEN: usize = 4;
 /// ZIP 248 defines sighash variant 0 only. Variant 1 is a proposed extension for grouped
 /// authorization, in which inputs that spend outputs with one script are authorized
 /// together by the `scriptSig` of the first of them.
+///
+/// The mode selects the digest that authorizes the input, so a verifier cannot ignore it.
+/// A verifier must either verify groups, with
+/// [`TransactionData::transparent_input_groups`] and
+/// [`V7SignatureHashes::transparent_group_signature_hash`], or reject every transaction
+/// for which [`TransparentSigningModes::is_all_individual`] is `false`. The digest of a
+/// single input is refused for an input in a group, so a verifier that does neither
+/// rejects such a transaction instead of accepting it. Whether variant 1 is in force at a
+/// height is a rule of the node, not of this library, which decodes it in any v7
+/// transaction.
+///
+/// [`TransactionData::transparent_input_groups`]: crate::transaction::TransactionData::transparent_input_groups
+/// [`V7SignatureHashes::transparent_group_signature_hash`]: crate::transaction::sighash::V7SignatureHashes::transparent_group_signature_hash
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransparentSigningMode {
     /// Sighash variant 0, with no associated data: the input's own `scriptSig` authorizes
@@ -117,6 +130,10 @@ pub struct TransparentSigningModes {
     /// The position of the group's first input, for each input in a group, by the
     /// input's own position.
     group_firsts: BTreeMap<usize, u16>,
+    /// The number of inputs that name each first input, by its position. It is derived
+    /// from `group_firsts`, and lets the size of a group be read without visiting every
+    /// input.
+    group_sizes: BTreeMap<u16, usize>,
 }
 
 impl TransparentSigningModes {
@@ -133,6 +150,11 @@ impl TransparentSigningModes {
         self.group_firsts.is_empty()
     }
 
+    /// Returns the number of inputs whose mode names `first` as their group's first input.
+    pub(crate) fn group_size(&self, first: u16) -> usize {
+        self.group_sizes.get(&first).copied().unwrap_or(0)
+    }
+
     /// Returns the position of the last input in a group, if any input is in one.
     pub(crate) fn last_group_position(&self) -> Option<usize> {
         self.group_firsts.keys().next_back().copied()
@@ -143,15 +165,13 @@ impl TransparentSigningModes {
 /// order.
 impl FromIterator<TransparentSigningMode> for TransparentSigningModes {
     fn from_iter<I: IntoIterator<Item = TransparentSigningMode>>(modes: I) -> Self {
-        Self {
-            group_firsts: modes
-                .into_iter()
-                .enumerate()
-                .filter_map(|(position, mode)| match mode {
-                    TransparentSigningMode::Individual => None,
-                    TransparentSigningMode::Group { first } => Some((position, first)),
-                })
-                .collect(),
+        let mut collected = Self::default();
+        for (position, mode) in modes.into_iter().enumerate() {
+            if let TransparentSigningMode::Group { first } = mode {
+                collected.group_firsts.insert(position, first);
+                *collected.group_sizes.entry(first).or_default() += 1;
+            }
         }
+        collected
     }
 }

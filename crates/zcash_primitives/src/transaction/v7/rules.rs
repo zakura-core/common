@@ -69,12 +69,11 @@ pub enum BundleRuleError {
     /// branch. The version fixes the bundle's flag rules, such as the Orchard pool's
     /// `enableCrossAddress = 0`, and its circuit.
     WrongBundleVersion(BundleType),
-    /// A signing mode puts a transparent input in a group, but the transaction has no
-    /// transparent input at that position.
-    SigningModeWithoutInput,
     /// The groups of the transparent inputs break a rule that the transaction decides by
-    /// itself. Only decoding and [`TransactionData::freeze`] return this error, since the
-    /// rules read each input's `scriptSig`.
+    /// itself. Data of any authorization is checked for a signing mode without its input
+    /// ([`TransparentGroupError::NoSuchInput`]). Only decoding and
+    /// [`TransactionData::freeze`] check the other rules, which read each input's
+    /// `scriptSig`.
     TransparentGroup(TransparentGroupError),
 }
 
@@ -103,9 +102,6 @@ impl fmt::Display for BundleRuleError {
                 f,
                 "the bundle of type {t} has the version of another pool or branch"
             ),
-            Self::SigningModeWithoutInput => {
-                f.write_str("a signing mode names a transparent input that does not exist")
-            }
             Self::TransparentGroup(error) => error.fmt(f),
         }
     }
@@ -155,14 +151,7 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
     }) {
         return Err(BundleRuleError::MixedSaplingAnchors);
     }
-    let transparent_inputs = tx.transparent_bundle.as_ref().map_or(0, |b| b.vin.len());
-    if fields
-        .transparent_signing_modes
-        .last_group_position()
-        .is_some_and(|position| position >= transparent_inputs)
-    {
-        return Err(BundleRuleError::SigningModeWithoutInput);
-    }
+    check_signing_modes_have_inputs(tx).map_err(BundleRuleError::TransparentGroup)?;
     let deltas = &fields.value_deltas;
     if deltas.transparent != ZatBalance::zero() && tx.transparent_bundle.is_none() {
         return Err(BundleRuleError::DeltaWithoutBundle(BundleType::TRANSPARENT));
@@ -196,11 +185,31 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
     }
 }
 
+/// Checks that every input that a signing mode puts in a group exists. Transactions of
+/// earlier versions have no signing modes.
+fn check_signing_modes_have_inputs<A: Authorization>(
+    tx: &TransactionData<A>,
+) -> Result<(), TransparentGroupError> {
+    let inputs = tx.transparent_bundle.as_ref().map_or(0, |b| b.vin.len());
+    match tx
+        .v7
+        .as_ref()
+        .and_then(|fields| fields.transparent_signing_modes.last_group_position())
+    {
+        Some(position) if position >= inputs => {
+            Err(TransparentGroupError::NoSuchInput { position })
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Derives the groups of the transparent inputs of `tx` from their signing modes, as
-/// [`transparent_input_groups`] does. A transaction of an earlier version has none.
+/// [`transparent_input_groups`] does, after checking that every input in a group exists.
+/// A transaction of an earlier version has none.
 pub(crate) fn transparent_input_groups_of(
     tx: &TransactionData<Authorized>,
 ) -> Result<Vec<TransparentInputGroup>, TransparentGroupError> {
+    check_signing_modes_have_inputs(tx)?;
     let (Some(fields), Some(bundle)) = (&tx.v7, &tx.transparent_bundle) else {
         return Ok(Vec::new());
     };

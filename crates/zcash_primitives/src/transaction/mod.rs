@@ -441,7 +441,14 @@ impl<A: Authorization> TransactionData<A> {
     /// violate a ZIP 248 bundle-local rule: a transparent or coinbase value pool delta
     /// without its bundle, a coinbase transaction that spends, Sapling spends with
     /// different anchors, or an Orchard or Ironwood bundle with the wrong version for this
-    /// consensus branch. The rules that relate the values of the bundles to each other or to the
+    /// consensus branch. It also rejects a signing mode that puts a transparent input in a
+    /// group where the transaction has no input.
+    ///
+    /// These are the rules that data of any authorization can be checked for. The other
+    /// rules on groups of transparent inputs read each input's `scriptSig`, which only
+    /// authorized data has: decoding and [`TransactionData::freeze`] check them, and
+    /// [`TransactionData::transparent_input_groups`] reports them for authorized data
+    /// that is not frozen. The rules that relate the values of the bundles to each other or to the
     /// chain, such as the balance of the value pool deltas, are left to full validators;
     /// [`TransactionData::check_v7_transaction_rules`] checks those that need only the
     /// transaction.
@@ -822,9 +829,14 @@ impl TransactionData<Authorized> {
     /// modes, as [`v7::transparent_input_groups`] does. Only a v7 transaction can have
     /// groups.
     ///
+    /// This is the entry point for a verifier: each group's positions are what
+    /// [`V7SignatureHashes::transparent_group_signature_hash`](sighash::V7SignatureHashes::transparent_group_signature_hash)
+    /// takes.
+    ///
     /// Every decoded v7 transaction and every v7 [`Transaction`] satisfies the rules this
-    /// checks, so it returns an error only for data that was constructed or changed
-    /// since.
+    /// checks, so it returns an error only for data that was constructed, or changed with
+    /// [`TransactionData::map_bundles`], and not frozen since: one that breaks a rule of
+    /// [`v7::transparent_input_groups`], or has a signing mode for an input it lacks.
     pub fn transparent_input_groups(
         &self,
     ) -> Result<Vec<v7::TransparentInputGroup>, v7::TransparentGroupError> {
@@ -1325,6 +1337,10 @@ pub trait TransactionDigest<A: Authorization> {
         expiry_height: BlockHeight,
     ) -> Self::HeaderDigest;
 
+    /// Computes the digest of the transparent bundle of a transaction before version 7.
+    /// A version 7 transaction's is computed by
+    /// [`TransactionDigest::digest_v7_transparent`], which also takes the signing mode of
+    /// each input.
     fn digest_transparent(
         &self,
         version: TxVersion,
@@ -1332,19 +1348,17 @@ pub trait TransactionDigest<A: Authorization> {
     ) -> Self::TransparentDigest;
 
     /// Computes the digest of the transparent bundle of a version 7 transaction whose
-    /// inputs have `signing_modes`. It is called only for version 7 transactions.
+    /// inputs have `signing_modes`. [`TransactionData::digest`] calls it for every
+    /// version 7 transaction, in place of [`TransactionDigest::digest_transparent`].
     ///
-    /// The default ignores the signing modes, which is right for a digest that does not
-    /// cover authorizing data, such as the transaction identifier. A digest of
-    /// authorizing data must cover them: they are each input's `sighashInfo`.
+    /// The signing modes are each input's `sighashInfo`, which is authorizing data. A
+    /// digest of authorizing data must cover them, and a digest of effecting data, such
+    /// as the transaction identifier, must not.
     fn digest_v7_transparent(
         &self,
         transparent_bundle: Option<&transparent::Bundle<A::TransparentAuth>>,
         signing_modes: &v7::TransparentSigningModes,
-    ) -> Self::TransparentDigest {
-        let _ = signing_modes;
-        self.digest_transparent(TxVersion::V7, transparent_bundle)
-    }
+    ) -> Self::TransparentDigest;
 
     fn digest_sapling(
         &self,
@@ -1445,6 +1459,7 @@ pub mod testing {
             orchard_bundle in orchard::arb_bundle_for_version(version),
             ironwood_bundle in orchard::arb_ironwood_bundle_for_version(version),
             v7 in v7::testing::arb_v7_fields_for_version(version),
+            group_labels in v7::testing::arb_group_labels(),
             version in Just(version),
         ) -> TransactionData<Authorized> {
             let mut tx = TransactionData {
@@ -1464,6 +1479,7 @@ pub mod testing {
                 v7,
             };
             v7::testing::fit_v7_fields(&mut tx);
+            v7::testing::group_transparent_inputs(&mut tx, &group_labels);
             tx
         }
     }

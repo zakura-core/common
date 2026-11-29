@@ -133,13 +133,15 @@ fn sapling_outputs_hash(outputs: &[OutputDescription<GrothProofBytes>]) -> Blake
 /// [ZIP 143](https://zips.z.cash/zip-0143) for v3.
 ///
 /// [`signature_hash`](super::sighash::signature_hash) returns an error for a
-/// [`SignableInput::V7Shielded`] signature instead of panicking.
+/// [`SignableInput::V7Shielded`] or [`SignableInput::V7TransparentGroup`] signature
+/// instead of panicking.
 ///
 /// # Panics
 ///
 /// Panics if the transaction predates Overwinter, if `signable_input` is a transparent
 /// input of a transaction without a transparent bundle, or if it is a
-/// [`SignableInput::V7Shielded`] signature, which exists only in v7 transactions.
+/// [`SignableInput::V7Shielded`] or [`SignableInput::V7TransparentGroup`] signature,
+/// which exist only in v7 transactions.
 pub fn v4_signature_hash<
     SA: sapling::bundle::Authorization<SpendProof = GrothProofBytes, OutputProof = GrothProofBytes>,
     A: Authorization<SaplingAuth = SA>,
