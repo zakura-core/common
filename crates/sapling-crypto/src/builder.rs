@@ -615,9 +615,8 @@ impl Builder {
     }
 
     /// Returns the net value represented by the spends and outputs added to this builder,
-    /// or an error if the values added to this builder overflow the range of a Zcash
-    /// monetary amount.
-    fn try_value_balance<V: TryFrom<i64>>(&self) -> Result<V, Error> {
+    /// or an error if the balance cannot be represented as an `i64` or as `V`.
+    pub fn try_value_balance<V: TryFrom<i64>>(&self) -> Result<V, Error> {
         self.value_balance
             .try_into()
             .map_err(|_| ())

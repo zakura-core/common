@@ -30,6 +30,7 @@ pub(crate) mod sighash_info;
 pub(crate) mod transaction;
 pub(crate) mod transparent;
 
+pub(crate) use coinbase::nsm_fee_contribution;
 pub use coinbase::{CoinbaseBundle, CoinbaseError, MAX_COINBASE_DATA_LEN, MinerPoll, MinerSignal};
 pub use digest::DigestError;
 pub(crate) use envelope::write_bundle_id;

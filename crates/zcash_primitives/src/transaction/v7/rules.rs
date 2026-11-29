@@ -18,7 +18,10 @@
 
 use core::fmt;
 
-use zcash_protocol::{consensus::BranchId, value::ZatBalance};
+use zcash_protocol::{
+    consensus::BranchId,
+    value::{ZatBalance, Zatoshis},
+};
 
 use super::{fields::value_pool_deltas, registry::BundleType, transparent};
 use crate::transaction::{
@@ -313,16 +316,11 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
 
     match &fields.coinbase_bundle {
         Some(coinbase) => {
-            if fee < 0 {
-                return Err(TransactionRuleError::CoinbaseFeeNegative);
-            }
-            // ZIP 235: `NSMFeeContribution = floor(6 * TransactionFees / 10)`, in force
-            // from NU7, whose rules NU7.1, the only branch that permits v7, inherits. The
-            // fee delta of a coinbase transaction is its block's `TransactionFees`.
-            let fee_contribution = 6 * fee / 10;
+            let gross_fees = Zatoshis::try_from(deltas.fee)
+                .map_err(|_| TransactionRuleError::CoinbaseFeeNegative)?;
             let expected = i128::from(coinbase.block_subsidy().into_u64())
                 - i128::from(coinbase.lockbox_value().into_u64())
-                - fee_contribution;
+                - i128::from(super::nsm_fee_contribution(gross_fees).into_u64());
             if zat(deltas.coinbase) != expected {
                 return Err(TransactionRuleError::CoinbaseDeltaMismatch);
             }

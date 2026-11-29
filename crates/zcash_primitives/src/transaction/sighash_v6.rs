@@ -7,6 +7,11 @@ use crate::transaction::{
     sighash_v5::transparent_sig_digest, txid::to_hash_v6,
 };
 
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    pub(super) static SHIELDED_DIGESTS_COMPUTED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// Computes the signature digest of a v6 transaction.
 ///
 /// [`signature_hash`](super::sighash::signature_hash) is the public entry point; it
@@ -19,6 +24,11 @@ pub(crate) fn v6_signature_hash<
     signable_input: &SignableInput<'_>,
     txid_parts: &TxDigests<Blake2bHash>,
 ) -> Blake2bHash {
+    #[cfg(all(test, feature = "std"))]
+    if matches!(signable_input, SignableInput::Shielded) {
+        SHIELDED_DIGESTS_COMPUTED.set(SHIELDED_DIGESTS_COMPUTED.get() + 1);
+    }
+
     // The caller must provide the transparent digests if and only if the
     // transaction has a transparent component.
     assert_eq!(
