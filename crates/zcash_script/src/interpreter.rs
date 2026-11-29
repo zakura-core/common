@@ -222,6 +222,13 @@ bitflags::bitflags! {
         /// This is the consensus rule for transparent inputs of a v7 transaction signed with
         /// sighash variant 0 ([ZIP 248](https://zips.z.cash/zip-0248)): the variant 0 digest
         /// does not depend on the hash type, so any other hash type would be malleable.
+        ///
+        /// Note: this bit is `SCRIPT_VERIFY_CHECKSEQUENCEVERIFY` in Bitcoin Core, which
+        /// Zcash does not implement. A caller forwarding a Bitcoin-derived flag integer
+        /// through [`Flags::from_bits`] would set this rule and reject signatures that are
+        /// valid without it. A validator that does so disagrees with the network about
+        /// which transactions are valid, so a boundary that forwards raw script flags must
+        /// mask the bits it does not mean.
         const SigHashAllOnly = 1 << 10;
 
         /// Refuse to evaluate a `scriptPubKey` in the post-quantum output namespace: a
@@ -250,9 +257,11 @@ bitflags::bitflags! {
         /// Note: this bit is `SCRIPT_VERIFY_WITNESS` in Bitcoin Core, which Zcash does not
         /// implement. Where it was previously unknown and rejected by
         /// [`Flags::from_bits`], a caller forwarding a Bitcoin-derived flag integer will now
-        /// set this rule instead of erroring. The direction is safe (it refuses to evaluate
-        /// rather than accepting), but a boundary that forwards raw script flags should
-        /// mask the bits it does not mean.
+        /// set this rule instead of erroring. Setting it by mistake cannot let anyone take
+        /// an output, since it only refuses. It is not harmless: a validator that refuses
+        /// an input the active rules accept disagrees with the network about which
+        /// transactions are valid. A boundary that forwards raw script flags must mask the
+        /// bits it does not mean.
         ///
         /// This rule is independent of [`Flags::SigHashAllOnly`]: neither flag implies the
         /// other.
@@ -799,6 +808,31 @@ mod sighash_all_only_tests {
             branch(OP_1),
             Flags::SigHashAllOnly
         )));
+    }
+
+    /// Every named flag is one bit and no two flags share a bit, so no rule can be switched
+    /// on by setting another.
+    #[test]
+    fn every_flag_has_a_bit_of_its_own() {
+        let mut claimed = Flags::empty();
+        let mut count = 0;
+        for (name, flag) in Flags::all().iter_names() {
+            assert_eq!(
+                flag.bits().count_ones(),
+                1,
+                "{name} is not a single bit: {:#b}",
+                flag.bits()
+            );
+            assert!(
+                !claimed.intersects(flag),
+                "{name} shares its bit with another flag"
+            );
+            claimed |= flag;
+            count += 1;
+        }
+        // The loop saw every flag: together they are all the bits any flag defines.
+        assert_eq!(claimed, Flags::all());
+        assert_eq!(count, Flags::all().bits().count_ones());
     }
 
     /// The post-quantum namespace rule and the `SIGHASH_ALL` rule are separate flags, and
