@@ -245,6 +245,8 @@ pub mod testing {
         // The C++ implementation has no post-quantum namespace rule, so a comparison against
         // it must never set this flag, or the two sides disagree by construction.
         let flags = flags - interpreter::Flags::PqOutputs;
+        // Nor does it have the v7 rule that every signature names `SIGHASH_ALL`.
+        let flags = flags - interpreter::Flags::SigHashAllOnly;
         // TODO: The C++ implementation fails an assert (interpreter.cpp:1097) if `CleanStack` is
         //       set without `P2SH`.
         if flags.contains(interpreter::Flags::CleanStack) {
