@@ -11,7 +11,10 @@ use ::transparent::{
 };
 use zcash_protocol::encoding::{Array, CompactSize, Vector};
 
-use super::sighash_info::{self, SighashInfo};
+use super::{
+    sighash_info::SighashInfo,
+    signing_mode::{TransparentSigningMode, TransparentSigningModes},
+};
 use crate::{
     encoding::{ReadBytesExt, WriteBytesExt},
     transaction::txid,
@@ -81,34 +84,40 @@ impl Effects {
     }
 
     /// Assembles the bundle from these effects and the authorizing data of each input,
-    /// which must use sighash variant 0.
+    /// and returns it with the signing mode of each input. Every `sighashInfo` must
+    /// encode a [`TransparentSigningMode`].
     pub(crate) fn into_bundle(
         self,
         auth: Vec<InputAuth>,
-    ) -> io::Result<transparent::Bundle<transparent::Authorized>> {
+    ) -> io::Result<(
+        transparent::Bundle<transparent::Authorized>,
+        TransparentSigningModes,
+    )> {
         assert_eq!(
             self.inputs.len(),
             auth.len(),
             "the authorizing data was read with one scriptSig per input"
         );
+        let signing_modes = auth
+            .iter()
+            .map(|auth| TransparentSigningMode::from_sighash_info(&auth.sighash_info))
+            .collect::<io::Result<_>>()?;
         let vin = self
             .inputs
             .into_iter()
             .zip(auth)
             .map(|(input, auth)| {
-                auth.sighash_info.require_v0()?;
-                Ok(TxIn::from_parts(
-                    input.prevout().clone(),
-                    auth.script_sig,
-                    input.sequence(),
-                ))
+                TxIn::from_parts(input.prevout().clone(), auth.script_sig, input.sequence())
             })
-            .collect::<io::Result<_>>()?;
-        Ok(transparent::Bundle {
-            vin,
-            vout: self.outputs,
-            authorization: transparent::Authorized,
-        })
+            .collect();
+        Ok((
+            transparent::Bundle {
+                vin,
+                vout: self.outputs,
+                authorization: transparent::Authorized,
+            },
+            signing_modes,
+        ))
     }
 }
 
@@ -139,13 +148,15 @@ pub(crate) fn write_effects<W: Write, A: transparent::Authorization>(
     Vector::write(&mut writer, &bundle.vout, |w, out| out.write(w))
 }
 
-/// Writes the authorizing data of a v7 transparent bundle.
+/// Writes the authorizing data of a v7 transparent bundle whose inputs have
+/// `signing_modes`.
 pub(crate) fn write_auth<W: Write>(
     mut writer: W,
     bundle: &transparent::Bundle<transparent::Authorized>,
+    signing_modes: &TransparentSigningModes,
 ) -> io::Result<()> {
-    for txin in &bundle.vin {
-        sighash_info::write_v0(&mut writer)?;
+    for (position, txin) in bundle.vin.iter().enumerate() {
+        signing_modes.get(position).write(&mut writer)?;
         txin.script_sig().write(&mut writer)?;
     }
     Ok(())

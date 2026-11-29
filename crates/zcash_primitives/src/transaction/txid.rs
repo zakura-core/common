@@ -273,12 +273,12 @@ pub(crate) fn transparent_digests<A: transparent::Authorization>(
 /// a v7 transparent bundle: the field encoding of its `sighashInfo`, and its `scriptSig`.
 ///
 /// [ZIP 248]: https://zips.z.cash/zip-0248
-pub(crate) fn transparent_v7_auth_digest<'a>(
-    inputs: impl IntoIterator<Item = (&'a [u8], &'a Script)>,
+pub(crate) fn transparent_v7_auth_digest<'a, I: AsRef<[u8]>>(
+    inputs: impl IntoIterator<Item = (I, &'a Script)>,
 ) -> Blake2bHash {
     let mut h = hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION);
     for (sighash_info, script_sig) in inputs {
-        h.write_all(sighash_info).unwrap();
+        h.write_all(sighash_info.as_ref()).unwrap();
         script_sig.write(&mut h).unwrap();
     }
     h.finalize()
@@ -739,22 +739,38 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         version: TxVersion,
         transparent_bundle: Option<&transparent::Bundle<transparent::Authorized>>,
     ) -> Self::TransparentDigest {
-        let bundle = transparent_bundle?;
         if version == TxVersion::V7 {
-            return v7::transparent::has_auth(bundle).then(|| {
-                transparent_v7_auth_digest(
-                    bundle
-                        .vin
-                        .iter()
-                        .map(|txin| (&v7::SIGHASH_INFO_V0[..], txin.script_sig())),
-                )
-            });
+            return self.digest_v7_transparent(
+                transparent_bundle,
+                &v7::TransparentSigningModes::default(),
+            );
         }
+        let bundle = transparent_bundle?;
         let mut h = hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION);
         for txin in &bundle.vin {
             txin.script_sig().write(&mut h).unwrap();
         }
         Some(h.finalize())
+    }
+
+    /// [ZIP 248] A.1.0 `transparent_auth_digest`, over the field encoding of each
+    /// input's `sighashInfo`, which is that of its signing mode, and its `scriptSig`.
+    ///
+    /// [ZIP 248]: https://zips.z.cash/zip-0248
+    fn digest_v7_transparent(
+        &self,
+        transparent_bundle: Option<&transparent::Bundle<transparent::Authorized>>,
+        signing_modes: &v7::TransparentSigningModes,
+    ) -> Self::TransparentDigest {
+        let bundle = transparent_bundle.filter(|b| v7::transparent::has_auth(b))?;
+        Some(transparent_v7_auth_digest(
+            bundle.vin.iter().enumerate().map(|(position, txin)| {
+                (
+                    signing_modes.get(position).field_encoding(),
+                    txin.script_sig(),
+                )
+            }),
+        ))
     }
 
     fn digest_sapling(

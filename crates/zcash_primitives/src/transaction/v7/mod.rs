@@ -8,7 +8,8 @@
 //!
 //! The typed layer represents the bundles ZIP 248 registers in a
 //! [`TransactionData`](super::TransactionData): the coinbase bundle and the value pool
-//! deltas that no bundle carries as its value balance are its [`V7Fields`]. Every v7
+//! deltas that no bundle carries as its value balance are its [`V7Fields`], with the
+//! signing mode of each transparent input. Every v7
 //! [`Transaction`](super::Transaction) satisfies the ZIP 248 bundle-local rules
 //! ([`BundleRuleError`]), except the rule that transparent signatures use `SIGHASH_ALL`,
 //! which only script verification can check: under `zcash_script`'s
@@ -25,9 +26,11 @@ mod coinbase;
 pub(crate) mod digest;
 mod envelope;
 mod fields;
+mod input_groups;
 mod registry;
 mod rules;
 pub(crate) mod sighash_info;
+mod signing_mode;
 pub(crate) mod transaction;
 pub(crate) mod transparent;
 
@@ -38,10 +41,17 @@ pub(crate) use envelope::write_bundle_id;
 pub use envelope::{BundleData, Envelope, EnvelopeError, Header, MapKind, ValuePoolDelta};
 pub(crate) use fields::{ShieldedBalances, value_pool_deltas};
 pub use fields::{V7Fields, ValueDeltas};
+pub use input_groups::{
+    GroupingInput, TransparentGroupError, TransparentInputGroup, transparent_input_groups,
+};
 pub use registry::{BundleId, BundleType, BundleVariant, Registration};
 pub use rules::{BundleRuleError, TransactionRuleError};
-pub(crate) use rules::{check_transaction_local_rules, conform};
+pub(crate) use rules::{
+    check_transaction_local_rules, check_transparent_input_groups, conform,
+    transparent_input_groups_of,
+};
 pub use sighash_info::SIGHASH_INFO_V0;
+pub use signing_mode::{TransparentSigningMode, TransparentSigningModes};
 
 /// A v7 bundle whose signatures each sign their own digest: the Sapling, Orchard, or
 /// Ironwood bundle.

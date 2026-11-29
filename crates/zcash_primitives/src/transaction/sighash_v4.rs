@@ -243,8 +243,8 @@ pub fn v4_signature_hash<
 
         match signable_input {
             SignableInput::Shielded => (),
-            SignableInput::V7Shielded { .. } => {
-                panic!("v7 shielded signatures exist only in v7 transactions")
+            SignableInput::V7Shielded { .. } | SignableInput::V7TransparentGroup { .. } => {
+                panic!("v7 signatures exist only in v7 transactions")
             }
             SignableInput::Transparent(input) => {
                 if let Some(bundle) = tx.transparent_bundle.as_ref() {

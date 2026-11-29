@@ -34,6 +34,38 @@ class FrozenVectorsTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             oracle.check_vector(vector)
 
+    def test_a_vector_has_a_group_of_transparent_inputs(self):
+        labels = [label for vector in oracle.read_vectors(str(VECTORS))
+                  for label, _ in vector["sigs"]]
+        self.assertIn("g 0,2", labels)
+        self.assertIn("t 1", labels)
+
+    def test_oracle_rejects_a_changed_group_digest(self):
+        vector = next(v for v in oracle.read_vectors(str(VECTORS))
+                      if any(label.startswith("g ") for label, _ in v["sigs"]))
+        vector["sigs"] = [(label, "00" * 32 if label.startswith("g ") else digest)
+                          for label, digest in vector["sigs"]]
+        with self.assertRaises(AssertionError):
+            oracle.check_vector(vector)
+
+    def test_oracle_rejects_a_group_whose_inputs_break_a_rule(self):
+        individual, first, covered = b"\x01\x00", b"\x03\x01\x00\x00", b"\x03\x01\x00\x00"
+        script = b"\x51"
+        valid = [(first, script), (individual, script), (covered, b"")]
+        self.assertEqual(oracle.transparent_groups(valid, [7, 8, 7]), {0: [0, 2]})
+        broken = {
+            "names a later input": ([(b"\x03\x01\x01\x00", script), (covered, b"")], [7, 7]),
+            "names an input that starts no group": ([(individual, script), (covered, b"")], [7, 7]),
+            "a group of one input": ([(first, script), (individual, script)], [7, 7]),
+            "a covered input has a scriptSig": ([(first, script), (covered, script)], [7, 7]),
+            "sequence numbers differ": ([(first, script), (covered, b"")], [7, 8]),
+        }
+        for rule, (auth, sequences) in broken.items():
+            with self.subTest(rule=rule):
+                with self.assertRaises(AssertionError) as raised:
+                    oracle.transparent_groups(auth, sequences)
+                self.assertEqual(raised.exception.args[0][0], rule)
+
     def test_oracle_agrees_with_the_envelope_vectors(self):
         vectors = oracle.envelope_vectors_from_rust(ENVELOPE_VECTORS.read_text())
         self.assertEqual(len(vectors), 6)

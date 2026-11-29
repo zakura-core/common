@@ -643,6 +643,13 @@ impl<A: Authorization> TransactionData<A> {
                 fields.coinbase_bundle.as_ref(),
             )
         });
+        let transparent_digest = match &self.v7 {
+            Some(fields) => digester.digest_v7_transparent(
+                self.transparent_bundle.as_ref(),
+                &fields.transparent_signing_modes,
+            ),
+            None => digester.digest_transparent(self.version, self.transparent_bundle.as_ref()),
+        };
         digester.combine(
             digester.digest_header(
                 self.version,
@@ -650,7 +657,7 @@ impl<A: Authorization> TransactionData<A> {
                 self.lock_time,
                 self.expiry_height,
             ),
-            digester.digest_transparent(self.version, self.transparent_bundle.as_ref()),
+            transparent_digest,
             digester.digest_sapling(self.version, self.sapling_bundle.as_ref()),
             digester.digest_orchard(self.version, self.orchard_bundle.as_ref()),
             digester.digest_ironwood(self.version, self.ironwood_bundle.as_ref()),
@@ -811,6 +818,19 @@ impl TransactionData<Authorized> {
         Transaction::from_data(self)
     }
 
+    /// Derives the groups of this transaction's transparent inputs from their signing
+    /// modes, as [`v7::transparent_input_groups`] does. Only a v7 transaction can have
+    /// groups.
+    ///
+    /// Every decoded v7 transaction and every v7 [`Transaction`] satisfies the rules this
+    /// checks, so it returns an error only for data that was constructed or changed
+    /// since.
+    pub fn transparent_input_groups(
+        &self,
+    ) -> Result<Vec<v7::TransparentInputGroup>, v7::TransparentGroupError> {
+        v7::transparent_input_groups_of(self)
+    }
+
     /// Reads a transaction's data without computing its transaction ID.
     ///
     /// This parses exactly what [`Transaction::read`] parses. Use it when the caller already
@@ -839,7 +859,9 @@ impl Transaction {
     /// may have changed since it was constructed. For v7 data this checks the ZIP 248
     /// bundle-local rules again, so that no transaction violates them.
     fn from_data(data: TransactionData<Authorized>) -> io::Result<Self> {
-        let data = v7::conform(data).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
+        let data = v7::conform(data).map_err(invalid)?;
+        v7::check_transparent_input_groups(&data).map_err(invalid)?;
         match data.version {
             TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => Self::from_data_v4(data),
             TxVersion::V5 | TxVersion::V6 | TxVersion::V7 => Ok(Self::from_data_v5(data)),
@@ -1308,6 +1330,21 @@ pub trait TransactionDigest<A: Authorization> {
         version: TxVersion,
         transparent_bundle: Option<&transparent::Bundle<A::TransparentAuth>>,
     ) -> Self::TransparentDigest;
+
+    /// Computes the digest of the transparent bundle of a version 7 transaction whose
+    /// inputs have `signing_modes`. It is called only for version 7 transactions.
+    ///
+    /// The default ignores the signing modes, which is right for a digest that does not
+    /// cover authorizing data, such as the transaction identifier. A digest of
+    /// authorizing data must cover them: they are each input's `sighashInfo`.
+    fn digest_v7_transparent(
+        &self,
+        transparent_bundle: Option<&transparent::Bundle<A::TransparentAuth>>,
+        signing_modes: &v7::TransparentSigningModes,
+    ) -> Self::TransparentDigest {
+        let _ = signing_modes;
+        self.digest_transparent(TxVersion::V7, transparent_bundle)
+    }
 
     fn digest_sapling(
         &self,

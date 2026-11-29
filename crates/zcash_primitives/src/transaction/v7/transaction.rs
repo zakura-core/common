@@ -4,12 +4,16 @@
 //! transaction it cannot represent: one with an unregistered pair, an entry in a map
 //! the registry forbids for that pair, a registered bundle that its consensus branch is
 //! assumed not to activate (the ZIP 233 bundle), a bundle without the authorizing data it
-//! needs, or a signature that does not use sighash variant 0. Such a transaction can
+//! needs, a shielded signature that does not use sighash variant 0, or a transparent input
+//! whose `sighashInfo` is not a
+//! [`TransparentSigningMode`](super::TransparentSigningMode). Such a transaction can
 //! still be parsed with [`Envelope::read`], and identified with [`Envelope::txid`].
 //!
 //! Decoding also enforces the other ZIP 248 bundle-local rules: those on each bundle's own
 //! fields, such as the coinbase bundle's, and those [`TransactionData::from_parts_v7`]
-//! checks, such as that a value pool delta has its effecting bundle. The exception is the
+//! checks, such as that a value pool delta has its effecting bundle, and the rules on
+//! groups of transparent inputs that [`transparent_input_groups`](super::transparent_input_groups)
+//! checks. The exception is the
 //! rule that transparent signatures use `SIGHASH_ALL`, which only script verification can
 //! check (under `zcash_script`'s `Flags::SigHashAllOnly` for a legacy script, and under the
 //! post-quantum rules' `SignedHashTypes::AllOnly` for a post-quantum output). Decoding
@@ -31,7 +35,7 @@ use super::{
     envelope::{BundleData, Envelope, Header},
     fields::{ShieldedBalances, V7Fields, ValueDeltas, value_pool_deltas},
     registry::{BundleId, BundleType, Registration},
-    rules::BundleRuleError,
+    rules::{self, BundleRuleError},
     transparent,
 };
 use crate::transaction::{
@@ -103,7 +107,7 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
             .map(|i| &effects[i])
     };
 
-    let transparent_bundle = effect(BundleType::TRANSPARENT)
+    let (transparent_bundle, transparent_signing_modes) = effect(BundleType::TRANSPARENT)
         .map(|effect| {
             let effects = effect.decode(|r| transparent::Effects::read(r))?;
             let input_auth = match (effects.has_inputs(), auth(BundleType::TRANSPARENT)) {
@@ -118,7 +122,8 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
             };
             effects.into_bundle(input_auth)
         })
-        .transpose()?;
+        .transpose()?
+        .unzip();
 
     let coinbase_bundle = effect(BundleType::COINBASE)
         .map(|effect| effect.decode(CoinbaseBundle::read))
@@ -150,7 +155,7 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
         shielded.ironwood,
     )?;
 
-    TransactionData::from_parts_v7(
+    let tx = TransactionData::from_parts_v7(
         consensus_branch_id,
         header.lock_time,
         BlockHeight::from_u32(header.expiry_height),
@@ -161,9 +166,12 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
         V7Fields {
             value_deltas,
             coinbase_bundle,
+            transparent_signing_modes: transparent_signing_modes.unwrap_or_default(),
         },
     )
-    .map_err(rule_violation)
+    .map_err(rule_violation)?;
+    rules::check_transparent_input_groups(&tx).map_err(rule_violation)?;
+    Ok(tx)
 }
 
 /// Decodes a Sapling, Orchard, or Ironwood bundle, which has both effecting and
@@ -241,7 +249,7 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
         })?);
         if transparent::has_auth(bundle) {
             auths.push(payload(BundleId::TRANSPARENT, |w| {
-                transparent::write_auth(w, bundle)
+                transparent::write_auth(w, bundle, &fields.transparent_signing_modes)
             })?);
         }
     }

@@ -10,12 +10,19 @@
 //! `zcash_script`'s `Flags::SigHashAllOnly` for a legacy script, and under the
 //! post-quantum rules' `SignedHashTypes::AllOnly` for a post-quantum output.
 //!
+//! The rules on groups of transparent inputs, a proposed extension to ZIP 248, read each
+//! input's `scriptSig`, which only authorized data has. Decoding and
+//! [`TransactionData::freeze`] check them with [`check_transparent_input_groups`], so
+//! every decoded transaction and every [`Transaction`](crate::transaction::Transaction)
+//! satisfies them too.
+//!
 //! The rules that relate the values of a transaction's bundles to each other are not
 //! bundle-local: a transaction that breaks one is well-formed, and still decodes.
 //! [`TransactionData::check_v7_transaction_rules`] checks those of them that one
 //! transaction decides by itself, which full validators call before the checks that need
 //! the block or the spent outputs.
 
+use alloc::vec::Vec;
 use core::fmt;
 
 use zcash_protocol::{
@@ -23,9 +30,16 @@ use zcash_protocol::{
     value::{ZatBalance, Zatoshis},
 };
 
-use super::{fields::value_pool_deltas, registry::BundleType, transparent};
+use super::{
+    fields::value_pool_deltas,
+    input_groups::{
+        GroupingInput, TransparentGroupError, TransparentInputGroup, transparent_input_groups,
+    },
+    registry::BundleType,
+    transparent,
+};
 use crate::transaction::{
-    Authorization, TransactionData, components::orchard::bundle_version_for_branch,
+    Authorization, Authorized, TransactionData, components::orchard::bundle_version_for_branch,
 };
 
 /// A violation of a ZIP 248 bundle-local rule by the parts of a v7 transaction, or a
@@ -55,6 +69,13 @@ pub enum BundleRuleError {
     /// branch. The version fixes the bundle's flag rules, such as the Orchard pool's
     /// `enableCrossAddress = 0`, and its circuit.
     WrongBundleVersion(BundleType),
+    /// A signing mode puts a transparent input in a group, but the transaction has no
+    /// transparent input at that position.
+    SigningModeWithoutInput,
+    /// The groups of the transparent inputs break a rule that the transaction decides by
+    /// itself. Only decoding and [`TransactionData::freeze`] return this error, since the
+    /// rules read each input's `scriptSig`.
+    TransparentGroup(TransparentGroupError),
 }
 
 impl fmt::Display for BundleRuleError {
@@ -82,6 +103,10 @@ impl fmt::Display for BundleRuleError {
                 f,
                 "the bundle of type {t} has the version of another pool or branch"
             ),
+            Self::SigningModeWithoutInput => {
+                f.write_str("a signing mode names a transparent input that does not exist")
+            }
+            Self::TransparentGroup(error) => error.fmt(f),
         }
     }
 }
@@ -130,6 +155,14 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
     }) {
         return Err(BundleRuleError::MixedSaplingAnchors);
     }
+    let transparent_inputs = tx.transparent_bundle.as_ref().map_or(0, |b| b.vin.len());
+    if fields
+        .transparent_signing_modes
+        .last_group_position()
+        .is_some_and(|position| position >= transparent_inputs)
+    {
+        return Err(BundleRuleError::SigningModeWithoutInput);
+    }
     let deltas = &fields.value_deltas;
     if deltas.transparent != ZatBalance::zero() && tx.transparent_bundle.is_none() {
         return Err(BundleRuleError::DeltaWithoutBundle(BundleType::TRANSPARENT));
@@ -161,6 +194,42 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
         }
         _ => Ok(()),
     }
+}
+
+/// Derives the groups of the transparent inputs of `tx` from their signing modes, as
+/// [`transparent_input_groups`] does. A transaction of an earlier version has none.
+pub(crate) fn transparent_input_groups_of(
+    tx: &TransactionData<Authorized>,
+) -> Result<Vec<TransparentInputGroup>, TransparentGroupError> {
+    let (Some(fields), Some(bundle)) = (&tx.v7, &tx.transparent_bundle) else {
+        return Ok(Vec::new());
+    };
+    let signing_modes = &fields.transparent_signing_modes;
+    // Nearly every transaction has no groups, and needs no description of its inputs.
+    if signing_modes.is_all_individual() {
+        return Ok(Vec::new());
+    }
+    let inputs: Vec<_> = bundle
+        .vin
+        .iter()
+        .enumerate()
+        .map(|(position, txin)| GroupingInput {
+            signing_mode: signing_modes.get(position),
+            sequence: txin.sequence(),
+            script_sig_is_empty: txin.script_sig().0.0.is_empty(),
+        })
+        .collect();
+    transparent_input_groups(&inputs)
+}
+
+/// Checks the rules on groups of transparent inputs that a transaction decides by itself:
+/// those of [`transparent_input_groups`].
+pub(crate) fn check_transparent_input_groups(
+    tx: &TransactionData<Authorized>,
+) -> Result<(), BundleRuleError> {
+    transparent_input_groups_of(tx)
+        .map(drop)
+        .map_err(BundleRuleError::TransparentGroup)
 }
 
 /// Returns the first pool that the transaction spends from, if any.

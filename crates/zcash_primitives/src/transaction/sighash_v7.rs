@@ -1,4 +1,5 @@
-//! The sighash variant 0 signature digest of [ZIP 248].
+//! The sighash variant 0 signature digest of [ZIP 248], and the variant 1 digest of a
+//! group of transparent inputs, a proposed extension to it.
 //!
 //! [ZIP 248]: https://zips.z.cash/zip-0248
 
@@ -31,17 +32,26 @@ const AMOUNTS_PERSONALIZATION: &[u8; 16] = b"ZTxTrAmountsHash";
 const SCRIPTS_PERSONALIZATION: &[u8; 16] = b"ZTxTrScriptsHash";
 /// `sighashVariant` of the only variant ZIP 248 defines.
 const SIGHASH_VARIANT_0: u8 = 0;
+/// `sighashVariant` of the group variant, a proposed extension to ZIP 248.
+const SIGHASH_VARIANT_GROUP: u8 = 1;
+/// The fewest inputs a group covers.
+const MIN_GROUP_INPUTS: usize = 2;
 
 fn hasher(personal: &[u8; 16]) -> StateWrite {
     StateWrite(Params::new().hash_length(32).personal(personal).to_state())
 }
 
-/// The part of the variant 0 signature digest that every signature of a transaction
-/// shares: S.1 through S.4.
+/// The part of the signature digest that every signature of a transaction shares: S.1
+/// through S.4.
 ///
-/// Each signature digest continues a copy of this hash state with the signature's bundle
-/// and context, so the transaction-wide digests are computed once per transaction.
-pub(crate) struct SighashPrefix(State);
+/// Each signature digest continues a copy of the hash state of its sighash variant with
+/// the signature's bundle and context, so the transaction-wide digests are computed once
+/// per transaction. The variant is the first byte hashed, so each variant has its own
+/// state over the same digests.
+pub(crate) struct SighashPrefix {
+    variant_0: State,
+    group: State,
+}
 
 #[cfg(all(
     test,
@@ -68,25 +78,44 @@ impl SighashPrefix {
         PREFIXES_COMPUTED.with(|count| count.set(count.get() + 1));
         let txid =
             to_hash_v7(consensus_branch_id, txid_parts).ok_or(SighashError::MissingV7Digests)?;
-        let mut h = hasher(SIGHASH_V7_PERSONALIZATION);
-        h.write_all(&[SIGHASH_VARIANT_0]).unwrap();
-        h.write_all(txid.as_bytes()).unwrap();
-        h.write_all(spent.amounts_sig_digest().as_bytes()).unwrap();
-        h.write_all(spent.scriptpubkeys_sig_digest().as_bytes())
-            .unwrap();
-        Ok(Self(h.0))
+        let amounts = spent.amounts_sig_digest();
+        let script_pubkeys = spent.scriptpubkeys_sig_digest();
+        let state = |sighash_variant: u8| {
+            let mut h = hasher(SIGHASH_V7_PERSONALIZATION);
+            h.write_all(&[sighash_variant]).unwrap();
+            h.write_all(txid.as_bytes()).unwrap();
+            h.write_all(amounts.as_bytes()).unwrap();
+            h.write_all(script_pubkeys.as_bytes()).unwrap();
+            h.0
+        };
+        Ok(Self {
+            variant_0: state(SIGHASH_VARIANT_0),
+            group: state(SIGHASH_VARIANT_GROUP),
+        })
     }
 
-    /// Completes the digest of a signature in `bundle` with `signature_context` (S.5-S.7).
+    /// Completes the variant 0 digest of a signature in `bundle` with `signature_context`
+    /// (S.5-S.7).
     pub(crate) fn digest(&self, bundle: BundleId, signature_context: &[u8]) -> Blake2bHash {
-        let mut h = StateWrite(self.0.clone());
+        Self::complete(&self.variant_0, bundle, signature_context)
+    }
+
+    /// Completes the digest that authorizes a group of transparent inputs, whose
+    /// `signature_context` lists the inputs of the group.
+    fn group_digest(&self, signature_context: &[u8]) -> Blake2bHash {
+        Self::complete(&self.group, BundleId::TRANSPARENT, signature_context)
+    }
+
+    fn complete(state: &State, bundle: BundleId, signature_context: &[u8]) -> Blake2bHash {
+        let mut h = StateWrite(state.clone());
         write_bundle_id(&mut h, bundle).unwrap();
         h.write_all(signature_context).unwrap();
         h.finalize()
     }
 }
 
-/// Computes the variant 0 signature digest of a signature in a v7 transaction.
+/// Computes the signature digest of a signature in a v7 transaction: the variant 0
+/// digest, or for [`SignableInput::V7TransparentGroup`] the digest of a group.
 ///
 /// Every signature commits to the transaction identifier, to the amounts and script
 /// public keys of all transparent inputs, to the bundle that contains it, and to its
@@ -102,7 +131,7 @@ pub(crate) fn v7_signature_hash<
     V7SignatureHashes::from_parts(tx, txid_parts)?.signature_hash(signable_input)
 }
 
-/// Prepared variant-0 signature hashes for one v7 transaction. Preparation reads
+/// Prepared signature hashes for one v7 transaction. Preparation reads
 /// the previous outputs from its transparent authorizing context once. The caller
 /// must supply the actual spent outputs through that context, in input order.
 pub struct V7SignatureHashes<'a, A: Authorization> {
@@ -156,6 +185,50 @@ where
         })
     }
 
+    /// Computes the digest that the signatures authorizing a group of transparent inputs
+    /// sign, using the prepared commitments. Groups are a proposed extension to ZIP 248,
+    /// which gives them sighash variant 1.
+    ///
+    /// `positions` are the positions of all the inputs of the group among the
+    /// transparent inputs, the first included. The digest is the ZIP 248 signature
+    /// digest with `sighashVariant = 1`, the transparent bundle's type and variant, and
+    /// as `signature_context` the number of positions followed by each position, all as
+    /// two-byte little-endian integers. It commits to the previous output, value, script
+    /// public key and sequence number of every input through the transaction identifier
+    /// and the two spent-output digests.
+    ///
+    /// Returns an error unless `hash_type` is `SIGHASH_ALL`, there are at least two
+    /// positions, they are in strictly increasing order, and each is the position of a
+    /// transparent input of the transaction. The order is part of the message, so a list
+    /// in another order is rejected, not sorted.
+    pub fn transparent_group_signature_hash(
+        &self,
+        hash_type: SighashType,
+        positions: &[usize],
+    ) -> Result<super::sighash::SignatureHash, SighashError> {
+        if hash_type != SighashType::ALL {
+            return Err(SighashError::UnsupportedHashType(hash_type.encode()));
+        }
+        if positions.len() < MIN_GROUP_INPUTS || !positions.is_sorted_by(|a, b| a < b) {
+            return Err(SighashError::InvalidGroupPositions);
+        }
+        // The positions increase, so the last is the largest.
+        if positions
+            .last()
+            .is_some_and(|last| *last >= self.spent.amounts.len())
+        {
+            return Err(SighashError::IndexOutOfRange);
+        }
+        let mut context = Vec::with_capacity((1 + positions.len()) * size_of::<u16>());
+        context.extend(index_bytes(positions.len())?);
+        for position in positions {
+            context.extend(index_bytes(*position)?);
+        }
+        Ok(super::sighash::SignatureHash(
+            self.prefix.group_digest(&context),
+        ))
+    }
+
     /// Computes the digest for a single signer using the prepared commitments.
     pub fn signature_hash(
         &self,
@@ -186,6 +259,10 @@ where
                     transparent_context(tx, spent, index)?,
                 )
             }
+            SignableInput::V7TransparentGroup {
+                hash_type,
+                positions,
+            } => return self.transparent_group_signature_hash(*hash_type, positions),
             SignableInput::V7Shielded {
                 bundle_type,
                 signature,
@@ -304,8 +381,8 @@ fn transparent_context<A: Authorization>(
     Ok(context)
 }
 
-/// Encodes a signature's position in its bundle as the two-byte little-endian integer
-/// of its context.
+/// Encodes a signature's position in its bundle, or a count of positions, as the
+/// two-byte little-endian integer of its context.
 fn index_bytes(index: usize) -> Result<[u8; 2], SighashError> {
     u16::try_from(index)
         .map(u16::to_le_bytes)

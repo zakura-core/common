@@ -24,6 +24,17 @@ pub enum SignableInput<'a> {
         /// Which signature in the bundle it is.
         signature: v7::ShieldedSignature,
     },
+    /// The signatures that authorize a group of transparent inputs of a v7 transaction,
+    /// a proposed extension to ZIP 248 (sighash variant 1): they commit to the positions
+    /// of all the inputs of the group. See
+    /// [`V7SignatureHashes::transparent_group_signature_hash`].
+    V7TransparentGroup {
+        /// The sighash type of the signature, which must be `SIGHASH_ALL`.
+        hash_type: ::transparent::sighash::SighashType,
+        /// The positions of the group's inputs among the transparent inputs, in strictly
+        /// increasing order.
+        positions: &'a [usize],
+    },
 }
 
 impl SignableInput<'_> {
@@ -33,6 +44,7 @@ impl SignableInput<'_> {
                 ::transparent::sighash::SIGHASH_ALL
             }
             SignableInput::Transparent(input) => input.hash_type().encode(),
+            SignableInput::V7TransparentGroup { hash_type, .. } => hash_type.encode(),
         }
     }
 }
@@ -97,11 +109,12 @@ mod pq_signed_hash_types_tests {
 #[non_exhaustive]
 pub enum SighashError {
     /// The signable input describes a signature of another transaction version: a
-    /// [`SignableInput::V7Shielded`] signature in a transaction before v7, or a
-    /// [`SignableInput::Shielded`] signature in a v7 transaction.
+    /// [`SignableInput::V7Shielded`] or [`SignableInput::V7TransparentGroup`] signature
+    /// in a transaction before v7, or a [`SignableInput::Shielded`] signature in a v7
+    /// transaction.
     SignerVersionMismatch,
     /// A v7 signature with a transparent sighash type other than `SIGHASH_ALL`, which
-    /// sighash variant 0 does not support.
+    /// no sighash variant supports.
     UnsupportedHashType(u8),
     /// The signature's input, spend, or action is not in its bundle, or its position does
     /// not fit in the two bytes the v7 signature context allots to it.
@@ -114,6 +127,9 @@ pub enum SighashError {
     /// The transaction digests lack the parts of a v7 transaction, which
     /// [`TxIdDigester`](super::txid::TxIdDigester) computes for every v7 transaction.
     MissingV7Digests,
+    /// The positions of a group of transparent inputs are fewer than two, or not in
+    /// strictly increasing order.
+    InvalidGroupPositions,
 }
 
 impl fmt::Display for SighashError {
@@ -133,6 +149,10 @@ impl fmt::Display for SighashError {
                 write!(f, "the spent outputs do not match the transparent inputs")
             }
             Self::MissingV7Digests => write!(f, "the digests lack the v7 transaction parts"),
+            Self::InvalidGroupPositions => write!(
+                f,
+                "a group needs at least two input positions in strictly increasing order"
+            ),
         }
     }
 }
@@ -158,7 +178,8 @@ impl AsRef<[u8; 32]> for SignatureHash {
 /// to reuse the transaction ID and spent-output commitments.
 ///
 /// Returns an error if `signable_input` cannot be signed in this transaction: see
-/// [`SighashError`]. Before v7, only [`SignableInput::V7Shielded`] is rejected.
+/// [`SighashError`]. Before v7, only [`SignableInput::V7Shielded`] and
+/// [`SignableInput::V7TransparentGroup`] are rejected.
 pub fn signature_hash<
     TA: ::transparent::sighash::TransparentAuthorizingContext,
     SA: sapling::bundle::Authorization<SpendProof = GrothProofBytes, OutputProof = GrothProofBytes>,
@@ -168,7 +189,12 @@ pub fn signature_hash<
     signable_input: &SignableInput,
     txid_parts: &TxDigests<Blake2bHash>,
 ) -> Result<SignatureHash, SighashError> {
-    if tx.version != TxVersion::V7 && matches!(signable_input, SignableInput::V7Shielded { .. }) {
+    if tx.version != TxVersion::V7
+        && matches!(
+            signable_input,
+            SignableInput::V7Shielded { .. } | SignableInput::V7TransparentGroup { .. }
+        )
+    {
         return Err(SighashError::SignerVersionMismatch);
     }
     Ok(SignatureHash(match tx.version {

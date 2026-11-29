@@ -72,7 +72,7 @@ prop_compose! {
         value_deltas in arb_value_deltas(),
         coinbase_bundle in proptest::option::of(arb_coinbase_bundle()),
     ) -> V7Fields {
-        V7Fields { value_deltas, coinbase_bundle }
+        V7Fields { value_deltas, coinbase_bundle, ..V7Fields::default() }
     }
 }
 
