@@ -2,7 +2,7 @@
 
 use incrementalmerkletree::{Hashable, Marking, Retention};
 use orchard::{
-    Address, Bundle,
+    Address, Bundle, ValuePool,
     builder::{Builder, BundleType},
     bundle::{Authorized, BatchValidator, BundleVersion, Flags, SignatureDigests, TxVersion},
     circuit::{OrchardCircuitVersion, ProvingKey, VerifyingKey},
@@ -692,6 +692,14 @@ fn per_signature_digests_sign_and_verify() {
         )
     };
 
+    let orchard_digests = || {
+        SignatureDigests::per_signature_for_pool(
+            ValuePool::Orchard,
+            (0..actions).map(position_digest).collect(),
+            [0; 32],
+        )
+    };
+
     // Every action of a shielding bundle spends a dummy note, which `prepare` signs.
     let shielding_bundle: Bundle<_, i64> = {
         let builder =
@@ -699,6 +707,13 @@ fn per_signature_digests_sign_and_verify() {
         let (unauthorized, _) = builder.build(&mut rng).unwrap().unwrap();
         let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
         assert_eq!(proven.actions().len(), actions);
+        assert!(matches!(
+            proven.clone().prepare(&mut rng, orchard_digests()),
+            Err(orchard::builder::BuildError::SignatureDigestPool {
+                expected: ValuePool::Ironwood,
+                actual: ValuePool::Orchard,
+            })
+        ));
         // Digests for a smaller or a larger bundle are rejected before anything is signed.
         for supplied in [actions - 1, actions + 1] {
             assert!(matches!(
@@ -736,6 +751,26 @@ fn per_signature_digests_sign_and_verify() {
             })
         );
     }
+
+    let mut validator = BatchValidator::new(vk);
+    assert_eq!(
+        validator.add_bundle(&shielding_bundle, orchard_digests()),
+        Err(orchard::bundle::BatchError::SignatureDigestPool {
+            expected: ValuePool::Ironwood,
+            actual: ValuePool::Orchard,
+        })
+    );
+    validator
+        .add_bundle(
+            &shielding_bundle,
+            SignatureDigests::per_signature_for_pool(
+                ValuePool::Ironwood,
+                (0..actions).map(position_digest).collect(),
+                BINDING_DIGEST,
+            ),
+        )
+        .unwrap();
+    assert!(validator.validate(&mut rng));
 
     // A bundle spending a real note, which `sign` or `append_signatures` signs.
     let ivk = PreparedIncomingViewingKey::new(&fvk.to_ivk(Scope::External));
