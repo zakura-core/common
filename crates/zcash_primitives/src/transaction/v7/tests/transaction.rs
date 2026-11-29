@@ -1988,9 +1988,32 @@ fn shielded_sighashes_match_each_signature_digest() {
                 sapling::bundle::SignatureDigests::from(&sighashes),
                 sapling::bundle::SignatureDigests::per_signature(spend_auth.clone(), binding)
             );
+            let orchard_digests = match bundle_type {
+                ShieldedBundleType::Orchard => {
+                    orchard::bundle::SignatureDigests::per_signature_for_pool(
+                        orchard::ValuePool::Orchard,
+                        spend_auth,
+                        binding,
+                    )
+                }
+                ShieldedBundleType::Ironwood => {
+                    orchard::bundle::SignatureDigests::per_signature_for_pool(
+                        orchard::ValuePool::Ironwood,
+                        spend_auth,
+                        binding,
+                    )
+                }
+                ShieldedBundleType::Sapling => {
+                    orchard::bundle::SignatureDigests::per_signature(spend_auth, binding)
+                }
+            };
+            assert_eq!(
+                orchard::bundle::SignatureDigests::from(&sighashes),
+                orchard_digests
+            );
             assert_eq!(
                 orchard::bundle::SignatureDigests::from(sighashes),
-                orchard::bundle::SignatureDigests::per_signature(spend_auth, binding)
+                orchard_digests
             );
         }
         assert!(expected.next().is_none());
