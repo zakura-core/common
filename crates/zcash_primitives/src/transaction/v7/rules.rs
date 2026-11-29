@@ -6,8 +6,9 @@
 //! [`TransactionData::map_bundles`] can replace the bundles of checked data. The rules
 //! that only constrain one bundle's own fields are held by that bundle's type or checked
 //! when it is decoded. The rule that every signature a transparent input supplies to a
-//! checksig operation uses `SIGHASH_ALL` can only be checked by running its scripts, under
-//! `zcash_script`'s `Flags::SigHashAllOnly`.
+//! checksig operation uses `SIGHASH_ALL` can only be checked by running its scripts: under
+//! `zcash_script`'s `Flags::SigHashAllOnly` for a legacy script, and under the
+//! post-quantum rules' `SignedHashTypes::AllOnly` for a post-quantum output.
 //!
 //! The rules that relate the values of a transaction's bundles to each other are not
 //! bundle-local: a transaction that breaks one is well-formed, and still decodes.

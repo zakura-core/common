@@ -55,10 +55,11 @@ namespace rather than left free, which is what keeps a future format inside one 
 instead of needing a namespace of its own.
 
 The two header bytes appear once, in the output. An earlier draft repeated them inside the
-committed script so the commitment would cover them too; that cost three bytes in every spend and a
-rule that the two copies agree, to bind something the signing context and the transaction's
-signature digest (from v5 on) already bind. What it gave up by removing it: the committed bytes are not self-describing,
-and the same thirty-two bytes can appear in an output of either scheme. Those are separate
+committed script so the commitment would cover them too; that cost three bytes in every
+spend and a rule that the two copies agree, to bind something the signing context and the
+transaction's signature digest (from v5 on) already bind. What it gave up by removing it:
+the committed bytes are not self-describing, and the same thirty-two bytes can appear in an
+output of either scheme. Those are separate
 outputs, separately funded, and each is spent only by the rules its own output selects, so
 nothing crosses between them — a signature made for one cannot authorize another, because
 the context names both bytes and the signature digest covers the whole previous output.
@@ -78,7 +79,8 @@ only the scheme would let a signature made under one format verify under another
 `<network>` is `main`, `test` or `regtest`. Consensus branch identifiers are scoped to a
 network upgrade rather than to a network, so no transaction digest separates mainnet from
 testnet; the context does. A signature argument appends one strict transparent sighash
-selector: ALL, NONE, SINGLE, or any of those with ANYONECANPAY. The caller supplies the
+selector. In a v5 or v6 transaction that is ALL, NONE, SINGLE, or any of those with
+ANYONECANPAY; in a v7 transaction it is ALL alone. The caller supplies the
 existing transaction signature digest; Pure SLH-DSA signs those 32 bytes with the
 scheme's context, and there is no additional application hash.
 
@@ -181,16 +183,24 @@ to the script code it is handed, and not to the other inputs' outputs and amount
 The message a signature signs comes from the caller's digest callback, and supplying the
 digest the spending transaction's version defines is the caller's duty. In a v5 transaction
 that is the ZIP 244 digest for the signature's hash type. In a v7 transaction (ZIP 248) it
-is the sighash variant 0 digest for the input, which commits to the whole transaction, to
-every spent output and to the input's position.
+is the sighash variant 0 digest for the input, which commits to every effect of the
+transaction (through the transaction identifier), to the amount and script of every spent
+output, and to the input's position. It does not commit to the input scripts of other
+inputs.
 
 Which hash types a signature may name is enforced here and not left to that callback.
 `verify_spend` takes a `SignedHashTypes`: `Zip244` allows the six ZIP 244 hash types, and
 `AllOnly` allows `SIGHASH_ALL` alone, which is the rule for v7. The variant 0 digest does
 not depend on the hash type, so without the rule anyone relaying a transaction could change
 a signature's hash type byte and leave it valid. Under `AllOnly` a non-empty signature
-naming another hash type fails the spend before any digest is requested. Whole-transaction
-signing is therefore the only mode a PQ spend has in v7.
+naming another hash type fails the spend before any digest is requested. Signing every
+effect of the transaction is therefore the only mode a PQ spend has in v7.
+
+The rule covers all three checking opcodes of a PQ body: `OP_CHECKSIG`,
+`OP_CHECKSIGVERIFY` and `OP_CHECKSIGADD`. ZIP 248 names only the legacy opcodes. A byte
+that is none of the six defined hash types is reported as an undefined hash type, where the
+legacy evaluator's `SigHashAllOnly` flag reports it as not `SIGHASH_ALL`; the spend is
+invalid either way.
 
 ## Signature checks and their budget
 

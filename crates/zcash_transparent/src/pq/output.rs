@@ -57,9 +57,9 @@
 //! Because the commitment covers the body alone, the same thirty-two bytes can appear in
 //! an output of either scheme. Those are separate outputs, separately funded, and the
 //! output alone decides which rules spend it, while the signing context and the
-//! transaction's signature digest (from v5 on) both bind the pair a signature was made for. What committing to the body alone gives
-//! up is that the committed bytes are not self-describing, and do not fail by construction
-//! if some other output commits to them.
+//! transaction's signature digest (from v5 on) both bind the pair a signature was made
+//! for. What committing to the body alone gives up is that the committed bytes are not
+//! self-describing, and do not fail by construction if some other output commits to them.
 //!
 //! These rules define PQ outputs and nothing else. [`parse_output`] recognizes one, and
 //! every spend check is a method on the recognized output, so an output outside this
@@ -84,15 +84,21 @@
 //! spending transaction's version defines, and nothing here can check that it does. In a
 //! v5 transaction that is the ZIP 244 digest for the signature's hash type. In a v7
 //! transaction it is the ZIP 248 sighash variant 0 digest for the input, which commits to
-//! the whole transaction, to every spent output, and to the input's own position.
+//! every effect of the transaction (through the transaction identifier), to the amount
+//! and script of every spent output, and to the input's own position. It does not commit
+//! to the input scripts of other inputs.
 //!
 //! Which hash types a signature may name is a rule these checks enforce themselves, from
 //! the [`SignedHashTypes`] the caller passes for the transaction's version. The variant 0
 //! digest does not depend on the hash type, so under [`SignedHashTypes::AllOnly`] a
 //! non-empty signature naming any hash type but `SIGHASH_ALL` fails the spend before a
-//! digest is requested, whatever the callback would have returned. Whole-transaction
-//! signing is therefore the only mode a PQ spend has in v7. The legacy evaluator's
-//! `SigHashAllOnly` flag plays no part here: these rules take no flags.
+//! digest is requested, whatever the callback would have returned. That holds for
+//! `OP_CHECKSIG`, `OP_CHECKSIGVERIFY` and `OP_CHECKSIGADD` alike; ZIP 248 names only the
+//! legacy opcodes. Signing every effect of the transaction is therefore the only mode a
+//! PQ spend has in v7. The legacy evaluator's `SigHashAllOnly` flag plays no part here:
+//! these rules take no flags. One reported error differs from that flag's: a byte that is
+//! no defined hash type is an undefined hash type here and not `SIGHASH_ALL` there, with
+//! the same validity.
 //!
 //! No output rule can check the committed body, which is hidden until the spend:
 //! committing to an unsatisfiable or anyone-can-spend body remains possible, and remains
@@ -110,7 +116,9 @@ use zcash_script::{
 
 use crate::util::sha256;
 
-use super::{ParameterSet, script::SignedHashTypes};
+use super::ParameterSet;
+
+pub use super::script::SignedHashTypes;
 
 /// `OP_0`, the only format this module defines. It does not fail under legacy execution.
 const FORMAT: u8 = 0x00;
@@ -295,12 +303,15 @@ impl PqOutput {
     /// `hash_types` is the set of hash types a signature may name in the spending
     /// transaction's version: [`SignedHashTypes::Zip244`] where the digest is defined per
     /// hash type, as in v5, and [`SignedHashTypes::AllOnly`] for a v7 transaction signed
-    /// with sighash variant 0. A non-empty signature naming a hash type outside that set
-    /// fails the spend with
-    /// [`SigHashNotAll`](zcash_script::interpreter::Error::SigHashNotAll), and no digest
-    /// is requested for it. Supplying the digest that version defines remains the
-    /// callback's duty; it returns `None` where there is none, and a non-empty signature
-    /// with no digest fails the spend.
+    /// with sighash variant 0. A non-empty signature naming a defined hash type outside
+    /// that set fails the spend, and no digest is requested for it. The error is
+    /// [`SigHashNotAll`](zcash_script::interpreter::Error::SigHashNotAll) unless an
+    /// earlier check already failed: the check is charged to the input's byte budget
+    /// first, then the key and signature lengths are checked, then the hash type byte is
+    /// decoded, so an input over budget, a wrong length or an undefined byte reports
+    /// that instead. An empty signature names no hash type. Supplying the digest that
+    /// version defines remains the callback's duty; it returns `None` where there is
+    /// none, and a non-empty signature with no digest fails the spend.
     pub fn verify_spend(
         &self,
         network: NetworkType,

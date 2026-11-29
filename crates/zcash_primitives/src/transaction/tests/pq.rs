@@ -71,8 +71,8 @@ fn transaction_with_program(code: &Code) -> TransactionData<TestUnauthorized> {
 }
 
 /// A transaction of `version` with `inputs` transparent inputs, each spending its own
-/// 100-zatoshi output locked by `code`, and one 90-zatoshi output. Only v5 and v7 are
-/// built here.
+/// 100-zatoshi output locked by `code`, and one 90-zatoshi output. Only v5, v6 and v7
+/// are built here.
 fn spending_transaction(
     version: TxVersion,
     branch: BranchId,
@@ -104,6 +104,9 @@ fn spending_transaction(
             None,
             None,
         ),
+        TxVersion::V6 => {
+            TransactionData::from_parts_v6(branch, 0, 100u32.into(), Some(bundle), None, None, None)
+        }
         TxVersion::V7 => {
             // A v7 transaction states what its transparent bundle releases and the fee
             // that takes it.
@@ -125,7 +128,7 @@ fn spending_transaction(
                 "a transparent-only transaction with a matching delta meets the v7 bundle rules",
             )
         }
-        other => panic!("these tests build only v5 and v7 transactions, not {other:?}"),
+        other => panic!("these tests build only v5, v6 and v7 transactions, not {other:?}"),
     }
 }
 
@@ -184,10 +187,7 @@ fn input_digest(
 
 mod output_spends {
     use super::*;
-    use transparent::{
-        bundle::Authorized,
-        pq::{output, script::SignedHashTypes},
-    };
+    use transparent::{bundle::Authorized, pq::output};
     use zcash_protocol::consensus::NetworkType;
 
     const NETWORK: NetworkType = NetworkType::Main;
@@ -294,15 +294,6 @@ mod output_spends {
         )))
     }
 
-    /// The hash types a signature may name in a transaction of this version: only
-    /// `SIGHASH_ALL` in v7, whose digest does not depend on the hash type.
-    fn signed_hash_types(version: TxVersion) -> SignedHashTypes {
-        match version {
-            TxVersion::V7 => SignedHashTypes::AllOnly,
-            _ => SignedHashTypes::Zip244,
-        }
-    }
-
     fn check(
         tx: &TransactionData<TestUnauthorized>,
         body: &Code,
@@ -334,7 +325,8 @@ mod output_spends {
             .expect("these tests spend PQ outputs")
             .verify_spend(
                 NETWORK,
-                signed_hash_types(tx.version()),
+                crate::transaction::sighash::pq_signed_hash_types(tx.version())
+                    .expect("these tests spend from v5, v6 and v7 transactions"),
                 &bundle.vin[index].script_sig().0.0,
                 &CallbackTransactionSignatureChecker {
                     sighash: &sighash,
@@ -404,7 +396,8 @@ mod output_spends {
         changed
     }
 
-    /// Every hash type byte a v7 signature can carry, apart from `SIGHASH_ALL`.
+    /// Every value the hash type byte of a v7 signature can take: only `SIGHASH_ALL`
+    /// spends.
     #[test]
     fn a_v7_signature_must_name_sighash_all() {
         use zcash_script::signature::{Error as SignatureError, InvalidHashType};
@@ -413,69 +406,97 @@ mod output_spends {
         let body = program(&key.public_key());
         let mut tx = v7_transaction(&body, 1);
         let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
-
-        // NONE, SINGLE, and the ANYONECANPAY forms of all three: hash types ZIP 244
-        // defines, which a v7 signature may not name.
-        for selector in [2, 3, 0x81, 0x82, 0x83] {
-            // The v7 digest is not defined for this hash type.
-            assert_eq!(
-                input_digest(&tx, 0, selector, &Script(body.clone())),
-                Some(Err(SighashError::UnsupportedHashType(selector))),
-                "hash type {selector:#04x}"
-            );
-            // A valid whole-transaction signature restated with this hash type is refused
-            // for the hash type, before any digest is looked for.
-            install_input(&mut tx, &with_hash_type(&input, &body, selector));
-            assert_eq!(
-                check(&tx, &body),
-                checksig_error(InterpreterError::SigHashNotAll),
-                "hash type {selector:#04x}"
-            );
-        }
-
-        // Bytes that are not a hash type in any version: no output selection, or bits no
-        // hash type uses. Each is refused as an undefined hash type, in v7 and in v5
-        // alike. The signature is not looked at, so the v5 transaction can carry the one
-        // made for v7.
+        // The same signature in a v5 transaction, where it verifies under no hash type,
+        // to compare how each version treats the byte.
         let mut v5 = transaction(&body);
-        for (selector, invalid) in [
-            (0x00, InvalidHashType::InvalidSignedOutputs),
-            (0x04, InvalidHashType::ExtraBitsSet(0x04)),
-            (0x80, InvalidHashType::InvalidSignedOutputs),
-            (0xff, InvalidHashType::ExtraBitsSet(0x7c)),
-        ] {
-            let renamed = with_hash_type(&input, &body, selector);
-            let refused = checksig_error(InterpreterError::from(SignatureError::from(invalid)));
-            install_input(&mut tx, &renamed);
-            assert_eq!(
-                check(&tx, &body),
-                refused,
-                "hash type {selector:#04x} in v7"
-            );
-            install_input(&mut v5, &renamed);
-            assert_eq!(
-                check(&v5, &body),
-                refused,
-                "hash type {selector:#04x} in v5"
-            );
-        }
 
-        // Restoring the hash type restores the spend, so every rejection above was for
-        // the hash type byte alone.
-        install_input(
-            &mut tx,
-            &with_hash_type(&input, &body, sighash::SIGHASH_ALL),
-        );
+        let undefined =
+            |invalid| checksig_error(InterpreterError::from(SignatureError::from(invalid)));
+        let (mut refused_for_the_rule, mut refused_as_undefined) = (0, 0);
+        for selector in 0..=u8::MAX {
+            // The signature is valid for the v7 transaction, so each rejection there is
+            // for the hash type byte alone.
+            install_input(&mut tx, &with_hash_type(&input, &body, selector));
+            install_input(&mut v5, &with_hash_type(&input, &body, selector));
+            let in_v7 = check(&tx, &body);
+            let in_v5 = check(&v5, &body);
+            let case = format!("hash type {selector:#04x}");
+            // Bits no hash type uses.
+            let extra_bits = selector & 0x7c;
+            if selector == sighash::SIGHASH_ALL {
+                assert_eq!(in_v7, Ok(true), "{case}");
+            } else if extra_bits != 0 {
+                // Not a hash type in any version.
+                let expected = undefined(InvalidHashType::ExtraBitsSet(i32::from(extra_bits)));
+                assert_eq!(in_v7, expected, "{case}");
+                assert_eq!(in_v5, expected, "{case}");
+                refused_as_undefined += 1;
+            } else if selector & 0x03 == 0 {
+                // No output selection (0x00 and 0x80): not a hash type in any version.
+                let expected = undefined(InvalidHashType::InvalidSignedOutputs);
+                assert_eq!(in_v7, expected, "{case}");
+                assert_eq!(in_v5, expected, "{case}");
+                refused_as_undefined += 1;
+            } else {
+                // NONE, SINGLE, and the ANYONECANPAY forms of all three: hash types
+                // ZIP 244 defines, which a v7 signature may not name. The v7 digest is
+                // not defined for them, and the spend is refused for the hash type
+                // before any digest is looked for. In v5 the byte is accepted and the
+                // signature, made for another digest, is what fails.
+                assert_eq!(
+                    input_digest(&tx, 0, selector, &Script(body.clone())),
+                    Some(Err(SighashError::UnsupportedHashType(selector))),
+                    "{case}"
+                );
+                assert_eq!(
+                    in_v7,
+                    checksig_error(InterpreterError::SigHashNotAll),
+                    "{case}"
+                );
+                assert_eq!(in_v5, spend_null_fail(), "{case}");
+                refused_for_the_rule += 1;
+            }
+        }
+        assert_eq!((refused_for_the_rule, refused_as_undefined), (5, 250));
+    }
+
+    /// A v6 transaction signs the same per-hash-type transparent digest as v5, so a PQ
+    /// spend there may name any of the six hash types.
+    #[test]
+    fn a_v6_spend_signs_the_digest_of_its_hash_type() {
+        let key = SigningKey::from_seed(&[3; crypto::SEED_BYTES]);
+        let body = program(&key.public_key());
+        let mut tx = transaction_of(TxVersion::V6, BranchId::Nu6_3, &body, 1);
+        assert_eq!(tx.version(), TxVersion::V6);
+        let all = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
+        install_input(&mut tx, &all);
         assert_eq!(check(&tx, &body), Ok(true));
+
+        // SIGHASH_NONE with ANYONECANPAY is accepted, and signs a different digest.
+        let selector = 0x82;
+        assert_ne!(digest(&tx, selector), digest(&tx, sighash::SIGHASH_ALL));
+        install_input(&mut tx, &with_hash_type(&all, &body, selector));
+        assert_eq!(check(&tx, &body), spend_null_fail());
+        let none = signed_input(&key, &tx, &body, selector, context());
+        install_input(&mut tx, &none);
+        assert_eq!(check(&tx, &body), Ok(true));
+
+        // The signature covers the transaction: it does not spend once the lock time
+        // changes.
+        tx.lock_time += 1;
+        assert_eq!(check(&tx, &body), spend_null_fail());
     }
 
     #[test]
     fn a_signature_over_the_v5_digest_does_not_spend_in_v7_nor_the_reverse() {
         let key = SigningKey::from_seed(&[3; crypto::SEED_BYTES]);
         let body = program(&key.public_key());
-        // The same inputs, outputs, lock time, expiry height and consensus branch in each
-        // version. The v7 transaction also states its value pool deltas, which v5 has no
-        // field for.
+        // Two transactions with the same inputs, outputs, lock time, expiry height and
+        // consensus branch, one in each version. They are not the same content: the
+        // version is itself signed, and the v7 transaction also states its value pool
+        // deltas, which v5 has no field for. So this shows only that a signature made for
+        // one does not spend in the other. What pins the construction of the v7 digest is
+        // the known-answer vectors in `transaction/v7/tests/vectors.rs`.
         let mut v5 = transaction_of(TxVersion::V5, BranchId::Nu7_1, &body, 1);
         let mut v7 = v7_transaction(&body, 1);
         let for_v5 = signed_input(&key, &v5, &body, sighash::SIGHASH_ALL, context());
@@ -701,9 +722,23 @@ mod output_spends {
                     TxIn::from_parts(OutPoint::new([7; 32], 0), Script::default(), 1);
             },
         ];
+        let signed_digest = input_digest(&tx, 0, sighash::SIGHASH_ALL, &Script(body.clone()));
+        assert!(matches!(signed_digest, Some(Ok(_))));
         for (index, mutate) in mutations.into_iter().enumerate() {
             let mut changed = transaction_of(version, branch, &body, 1);
             mutate(&mut changed);
+            // The change leaves the digest defined and makes it a different one, so the
+            // rejection below is a signature over another message and not a missing one.
+            let changed_digest =
+                input_digest(&changed, 0, sighash::SIGHASH_ALL, &Script(body.clone()));
+            assert!(
+                matches!(changed_digest, Some(Ok(_))),
+                "change {index} to a {version:?} transaction left no digest: {changed_digest:?}"
+            );
+            assert_ne!(
+                changed_digest, signed_digest,
+                "change {index} to a {version:?} transaction did not change the digest"
+            );
             install_input(&mut changed, &input);
             assert_eq!(
                 check(&changed, &body),

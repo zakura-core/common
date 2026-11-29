@@ -3,8 +3,10 @@
 //! The caller authenticates the spending script, selects this path explicitly, and
 //! supplies the real transaction digest callback. The context is also caller-supplied:
 //! this module deliberately does not freeze a protocol context, marker, or address.
-//! Every signature's hash type byte is decoded strictly, and the caller's
-//! [`SignedHashTypes`] then says which of the six defined hash types a signature may name.
+//! The hash type byte of every non-empty signature that reaches an executed check is
+//! decoded strictly, and the caller's [`SignedHashTypes`] then says which of the six
+//! defined hash types that signature may name. The rule applies to all three checking
+//! opcodes of a PQ script: `OP_CHECKSIG`, `OP_CHECKSIGVERIFY` and `OP_CHECKSIGADD`.
 //! Transaction-dependent rules (including SINGLE's corresponding output) remain the digest
 //! callback's responsibility, as does supplying the digest the transaction's version
 //! defines.
@@ -35,13 +37,16 @@ pub enum SignedHashTypes {
     /// digest is defined per hash type, as the ZIP 244 digest of a v5 transaction is.
     Zip244,
     /// `SIGHASH_ALL` only. For a v7 transaction signed with sighash variant 0 of ZIP 248,
-    /// whose digest commits to the whole transaction and does not depend on the hash
-    /// type.
+    /// whose digest commits to every effect of the transaction and to every spent output,
+    /// and does not depend on the hash type.
+    ///
+    /// ZIP 248 states this rule for the legacy checking opcodes. Here it covers
+    /// `OP_CHECKSIGADD` as well, the third checking opcode of a PQ script. A byte that is
+    /// none of the six defined hash types is reported as an undefined hash type, where the
+    /// legacy evaluator's `SigHashAllOnly` flag reports it as not `SIGHASH_ALL`: the spend
+    /// is invalid either way, and only the error differs.
     AllOnly,
 }
-
-/// `SIGHASH_ALL`, the hash type that signs the whole transaction.
-const SIGHASH_ALL: i32 = 0x01;
 
 // Keep this private: callers enter through verify_script, which selects the
 // bounded PQ parser and shared evaluator together.
@@ -83,8 +88,13 @@ impl SignatureChecker for Checker<'_, '_> {
         // the callback does with a hash type it should never have been asked about. The
         // evaluator has already charged this check to the input's budget by now, as it
         // charges every check given a non-empty signature before the signature is examined.
-        if self.hash_types == SignedHashTypes::AllOnly && hash_type.raw_bits() != SIGHASH_ALL {
-            return Err(Error::SigHashNotAll);
+        match self.hash_types {
+            SignedHashTypes::Zip244 => {}
+            SignedHashTypes::AllOnly => {
+                if hash_type.raw_bits() != i32::from(crate::sighash::SIGHASH_ALL) {
+                    return Err(Error::SigHashNotAll);
+                }
+            }
         }
         let Some(digest) = (self.transaction.sighash)(program, &hash_type) else {
             return Ok(false);

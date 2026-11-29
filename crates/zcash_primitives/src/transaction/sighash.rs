@@ -37,6 +37,30 @@ impl SignableInput<'_> {
     }
 }
 
+/// The hash types a signature may name in a post-quantum spend by a transaction of
+/// `version`, for [`PqOutput::verify_spend`](::transparent::pq::output::PqOutput::verify_spend).
+///
+/// The answer follows the version's transparent signature digest. A v5 or v6 transaction
+/// signs the ZIP 244 digest, which is defined for each of the six hash types. A v7
+/// transaction signed with sighash variant 0 of ZIP 248 signs a digest that does not
+/// depend on the hash type and is defined for `SIGHASH_ALL` only.
+///
+/// Returns `None` for the versions before v5, which cannot carry a post-quantum spend:
+/// their digests do not commit to the output an input spends, so nothing would bind a
+/// signature to the output's format and scheme.
+#[cfg(feature = "pq")]
+pub fn pq_signed_hash_types(
+    version: TxVersion,
+) -> Option<::transparent::pq::output::SignedHashTypes> {
+    use ::transparent::pq::output::SignedHashTypes;
+
+    match version {
+        TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => None,
+        TxVersion::V5 | TxVersion::V6 => Some(SignedHashTypes::Zip244),
+        TxVersion::V7 => Some(SignedHashTypes::AllOnly),
+    }
+}
+
 /// An error in computing a signature digest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
