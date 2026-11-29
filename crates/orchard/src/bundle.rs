@@ -8,7 +8,6 @@ pub mod commitments;
 mod signature_digests;
 
 pub use signature_digests::SignatureDigests;
-pub(crate) use signature_digests::{BundleDigests, DigestMismatch};
 
 #[cfg(feature = "verifier")]
 mod batch;

@@ -6,7 +6,7 @@ use rand_core::{CryptoRng, Rng};
 
 use super::SaplingVerificationContextInner;
 use crate::{
-    bundle::{Authorized, Bundle, BundleDigests, SignatureDigests},
+    bundle::{Authorized, Bundle, SignatureDigests},
     circuit::{OutputVerifyingKey, SpendVerifyingKey},
 };
 
@@ -87,36 +87,15 @@ impl BatchValidator {
     /// and signatures from this bundle may have already been added to the batch even if
     /// it fails other consensus rules.
     ///
-    /// This entry point uses the shared pre-v7 signature digest. Use
-    /// [`Self::check_bundle_v7`] for ZIP 248 transactions.
+    /// `sighashes` supplies the digest each signature signs: a `[u8; 32]` for a bundle of
+    /// a transaction before v7, whose signatures share one digest, or
+    /// [`SignatureDigests::per_signature`] for a bundle of a v7 transaction. Per-signature
+    /// digests that describe a bundle with another number of spends make the bundle
+    /// invalid.
     pub fn check_bundle<V: Copy + Into<i64>>(
         &mut self,
         bundle: Bundle<Authorized, V>,
-        sighash: [u8; 32],
-    ) -> bool {
-        let count = bundle.shielded_spends().len();
-        self.check_bundle_with_digests(bundle, BundleDigests::shared(sighash, count))
-    }
-
-    /// Checks and queues a v7 bundle using its per-signature digests.
-    ///
-    /// A spend count mismatch returns `false` before changing the batch. For other
-    /// failures, see [`Self::check_bundle`].
-    pub fn check_bundle_v7<V: Copy + Into<i64>>(
-        &mut self,
-        bundle: Bundle<Authorized, V>,
-        sighashes: SignatureDigests,
-    ) -> bool {
-        let Ok(digests) = sighashes.for_bundle(bundle.shielded_spends().len()) else {
-            return false;
-        };
-        self.check_bundle_with_digests(bundle, digests)
-    }
-
-    fn check_bundle_with_digests<V: Copy + Into<i64>>(
-        &mut self,
-        bundle: Bundle<Authorized, V>,
-        digests: BundleDigests,
+        sighashes: impl Into<SignatureDigests>,
     ) -> bool {
         self.bundles_added = true;
 
@@ -126,6 +105,11 @@ impl BatchValidator {
         // preparation, so parse large bundles' proofs in parallel before the ordered checks.
         let spend_proofs = read_proofs(bundle.shielded_spends().iter().map(|s| s.zkproof()));
         let output_proofs = read_proofs(bundle.shielded_outputs().iter().map(|o| o.zkproof()));
+
+        // Digests that describe another bundle cannot make this one valid.
+        let Ok(digests) = sighashes.into().for_bundle(bundle.shielded_spends().len()) else {
+            return false;
+        };
 
         for ((spend, zkproof), sighash) in bundle
             .shielded_spends()
@@ -532,13 +516,14 @@ mod tests {
         // signatures queued for it then verify.
         let check = |sighashes: SignatureDigests| {
             let mut validator = BatchValidator::new();
-            let accepted = validator.check_bundle_v7(bundle.clone(), sighashes);
+            let accepted = validator.check_bundle(bundle.clone(), sighashes);
             (accepted, validator.signatures.verify(rand::rng()).is_ok())
         };
         assert_eq!(check(digests(&SPEND_AUTH, BINDING)), (true, true));
-        // Swapped spend digests and a wrong binding digest both fail.
+        // Swapped spend digests, a shared digest, and a wrong binding digest all fail.
         let [first, second] = SPEND_AUTH;
         assert_eq!(check(digests(&[second, first], BINDING)), (true, false));
+        assert_eq!(check(first.into()), (true, false));
         assert_eq!(check(digests(&SPEND_AUTH, UNSIGNED)), (true, false));
         // Digests for a smaller or a larger bundle make the bundle invalid.
         assert!(!check(digests(&[first], BINDING)).0);

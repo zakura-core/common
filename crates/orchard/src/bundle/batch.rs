@@ -6,9 +6,9 @@ use core::fmt;
 use rand::{CryptoRng, Rng};
 use tracing::debug;
 
-use super::{Authorized, Bundle, BundleDigests, DigestMismatch, SignatureDigests};
+use super::{Authorized, Bundle, SignatureDigests};
 use crate::{
-    Proof, ValuePool,
+    Proof,
     backend::pallas,
     circuit::{Instance, VerifyingKey},
     primitives::redpallas::{self, Binding, SpendAuth},
@@ -121,22 +121,11 @@ pub enum BatchError {
         /// The number of spend authorization digests supplied.
         actual: usize,
     },
-    /// The v7 signature digests commit to a different value pool.
-    SignatureDigestPool {
-        /// The bundle's value pool.
-        expected: ValuePool,
-        /// The pool committed to by the digests.
-        actual: ValuePool,
-    },
 }
 
 impl fmt::Display for BatchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            BatchError::SignatureDigestPool { expected, actual } => write!(
-                f,
-                "the bundle is in {expected:?}, but the signature digests are for {actual:?}"
-            ),
             BatchError::SignatureDigestCount { expected, actual } => write!(
                 f,
                 "the bundle has {expected} actions, but {actual} spend authorization digests \
@@ -176,54 +165,36 @@ impl<'a> BatchValidator<'a> {
         }
     }
 
-    /// Queues a pre-v7 bundle with the shared signature digest.
-    /// Use [`Self::add_bundle_v7`] for ZIP 248 transactions.
+    /// Adds the proof and RedPallas signatures from the given bundle to the validator.
     ///
-    /// Returns [`BatchError::RestrictionUnsupportedByKey`] for a bundle whose
-    /// cross-address restriction the verifying key cannot enforce.
+    /// `sighashes` supplies the digest each signature signs: a `[u8; 32]` for a bundle
+    /// of a v5 or v6 transaction, whose signatures share one digest, or
+    /// [`SignatureDigests::per_signature`] for a bundle of a v7 transaction.
+    ///
+    /// Returns [`BatchError::SignatureDigestCount`] if per-signature digests describe a
+    /// bundle with another number of actions; in that case the bundle is not added to the
+    /// batch.
+    ///
+    /// Returns [`BatchError::RestrictionUnsupportedByKey`] if the bundle disables cross-address
+    /// transfers but the validator's verifying key's circuit version does not support the
+    /// cross-address restriction; in that case the bundle is not added to the batch.
     pub fn add_bundle<V: Copy + Into<i64>>(
         &mut self,
         bundle: &Bundle<Authorized, V>,
-        sighash: [u8; 32],
-    ) -> Result<(), BatchError> {
-        self.add_bundle_with_digests(
-            bundle,
-            BundleDigests::shared(sighash, bundle.actions().len()),
-        )
-    }
-
-    /// Queues a v7 bundle with its per-signature digests.
-    ///
-    /// Returns an error before queuing if the digests describe a different value
-    /// pool or number of actions, or if the key cannot enforce the bundle's
-    /// cross-address restriction.
-    pub fn add_bundle_v7<V: Copy + Into<i64>>(
-        &mut self,
-        bundle: &Bundle<Authorized, V>,
-        sighashes: SignatureDigests,
-    ) -> Result<(), BatchError> {
-        let digests = sighashes
-            .for_bundle(bundle.bundle_version().value_pool(), bundle.actions().len())
-            .map_err(|e| match e {
-                DigestMismatch::Pool { expected, actual } => {
-                    BatchError::SignatureDigestPool { expected, actual }
-                }
-                DigestMismatch::Count { expected, actual } => {
-                    BatchError::SignatureDigestCount { expected, actual }
-                }
-            })?;
-        self.add_bundle_with_digests(bundle, digests)
-    }
-
-    fn add_bundle_with_digests<V: Copy + Into<i64>>(
-        &mut self,
-        bundle: &Bundle<Authorized, V>,
-        digests: BundleDigests,
+        sighashes: impl Into<SignatureDigests>,
     ) -> Result<(), BatchError> {
         if !bundle.flags().cross_address_enabled() && !self.vk.supports_cross_address_restriction()
         {
             return Err(BatchError::RestrictionUnsupportedByKey);
         }
+
+        let digests = sighashes
+            .into()
+            .for_bundle(bundle.actions().len())
+            .map_err(|e| BatchError::SignatureDigestCount {
+                expected: e.expected,
+                actual: e.actual,
+            })?;
         self.bundles.push(QueuedBundle {
             instances: bundle.to_instances(),
             spend_auth_signatures: bundle

@@ -2,7 +2,7 @@
 
 use incrementalmerkletree::{Hashable, Marking, Retention};
 use orchard::{
-    Address, Bundle, ValuePool,
+    Address, Bundle,
     builder::{Builder, BundleType},
     bundle::{Authorized, BatchValidator, BundleVersion, Flags, SignatureDigests, TxVersion},
     circuit::{OrchardCircuitVersion, ProvingKey, VerifyingKey},
@@ -621,7 +621,6 @@ const BINDING_DIGEST: [u8; 32] = [0xbb; 32];
 /// `positions`.
 fn digests_for(positions: impl IntoIterator<Item = usize>) -> SignatureDigests {
     SignatureDigests::per_signature(
-        ValuePool::Ironwood,
         positions.into_iter().map(position_digest).collect(),
         BINDING_DIGEST,
     )
@@ -630,10 +629,10 @@ fn digests_for(positions: impl IntoIterator<Item = usize>) -> SignatureDigests {
 fn validates(
     bundle: &Bundle<Authorized, i64>,
     vk: &VerifyingKey,
-    digests: SignatureDigests,
+    digests: impl Into<SignatureDigests>,
 ) -> bool {
     let mut validator = BatchValidator::new(vk);
-    validator.add_bundle_v7(bundle, digests).unwrap();
+    validator.add_bundle(bundle, digests).unwrap();
     validator.validate(rng())
 }
 
@@ -688,17 +687,8 @@ fn per_signature_digests_sign_and_verify() {
     // signature.
     let wrong_binding = || {
         SignatureDigests::per_signature(
-            ValuePool::Ironwood,
             (0..actions).map(position_digest).collect(),
             position_digest(0),
-        )
-    };
-
-    let other_pool = || {
-        SignatureDigests::per_signature(
-            ValuePool::Orchard,
-            (0..actions).map(position_digest).collect(),
-            BINDING_DIGEST,
         )
     };
 
@@ -709,30 +699,23 @@ fn per_signature_digests_sign_and_verify() {
         let (unauthorized, _) = builder.build(&mut rng).unwrap().unwrap();
         let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
         assert_eq!(proven.actions().len(), actions);
-        assert!(matches!(
-            proven.clone().prepare_v7(&mut rng, other_pool()),
-            Err(orchard::builder::BuildError::SignatureDigestPool {
-                expected: ValuePool::Ironwood,
-                actual: ValuePool::Orchard,
-            })
-        ));
         // Digests for a smaller or a larger bundle are rejected before anything is signed.
         for supplied in [actions - 1, actions + 1] {
             assert!(matches!(
-                proven.clone().prepare_v7(&mut rng, digests_for(0..supplied)),
+                proven.clone().prepare(&mut rng, digests_for(0..supplied)),
                 Err(orchard::builder::BuildError::SignatureDigestCount { expected, actual })
                     if expected == actions && actual == supplied
             ));
             assert!(matches!(
                 proven
                     .clone()
-                    .apply_signatures_v7(&mut rng, digests_for(0..supplied), &[]),
+                    .apply_signatures(&mut rng, digests_for(0..supplied), &[]),
                 Err(orchard::builder::BuildError::SignatureDigestCount { expected, actual })
                     if expected == actions && actual == supplied
             ));
         }
         proven
-            .apply_signatures_v7(&mut rng, digests_for(0..actions), &[])
+            .apply_signatures(&mut rng, digests_for(0..actions), &[])
             .unwrap()
     };
     for index in 0..shielding_bundle.actions().len() {
@@ -740,31 +723,19 @@ fn per_signature_digests_sign_and_verify() {
     }
     binding_signed_over_binding_digest(&shielding_bundle);
     assert!(validates(&shielding_bundle, vk, digests_for(0..actions)));
+    assert!(!validates(&shielding_bundle, vk, BINDING_DIGEST));
     assert!(!validates(&shielding_bundle, vk, swapped()));
     assert!(!validates(&shielding_bundle, vk, wrong_binding()));
     for supplied in [actions - 1, actions + 1] {
         let mut validator = BatchValidator::new(vk);
         assert_eq!(
-            validator.add_bundle_v7(&shielding_bundle, digests_for(0..supplied)),
+            validator.add_bundle(&shielding_bundle, digests_for(0..supplied)),
             Err(orchard::bundle::BatchError::SignatureDigestCount {
                 expected: actions,
                 actual: supplied,
             })
         );
     }
-
-    let mut validator = BatchValidator::new(vk);
-    assert_eq!(
-        validator.add_bundle_v7(&shielding_bundle, other_pool()),
-        Err(orchard::bundle::BatchError::SignatureDigestPool {
-            expected: ValuePool::Ironwood,
-            actual: ValuePool::Orchard,
-        })
-    );
-    validator
-        .add_bundle_v7(&shielding_bundle, digests_for(0..actions))
-        .unwrap();
-    assert!(validator.validate(&mut rng));
 
     // A bundle spending a real note, which `sign` or `append_signatures` signs.
     let ivk = PreparedIncomingViewingKey::new(&fvk.to_ivk(Scope::External));
@@ -792,7 +763,7 @@ fn per_signature_digests_sign_and_verify() {
 
     let signed: Bundle<_, i64> = proven
         .clone()
-        .apply_signatures_v7(&mut rng, digests_for(0..actions), &[ask])
+        .apply_signatures(&mut rng, digests_for(0..actions), &[ask])
         .unwrap();
     for index in 0..signed.actions().len() {
         signed_at_own_position(&signed, index);
@@ -806,7 +777,7 @@ fn per_signature_digests_sign_and_verify() {
     let external = signed.actions()[real_spend].authorization().clone();
     let appended: Bundle<_, i64> = proven
         .clone()
-        .prepare_v7(&mut rng, digests_for(0..actions))
+        .prepare(&mut rng, digests_for(0..actions))
         .unwrap()
         .append_signatures(core::slice::from_ref(&external))
         .unwrap()
@@ -816,7 +787,7 @@ fn per_signature_digests_sign_and_verify() {
     assert!(validates(&appended, vk, digests_for(0..actions)));
     assert!(matches!(
         proven
-            .prepare_v7(&mut rng, swapped())
+            .prepare(&mut rng, swapped())
             .unwrap()
             .append_signatures(&[external]),
         Err(orchard::builder::BuildError::InvalidExternalSignature)

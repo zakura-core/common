@@ -48,42 +48,75 @@ impl Authorization for Authorized {
     type AuthSig = redjubjub::Signature<SpendAuth>;
 }
 
-/// The per-signature digests for one Sapling bundle in a v7 transaction.
+/// The digests that the signatures of a bundle sign.
 ///
-/// Supply one digest per spend and one for the binding signature.
-/// Shared pre-v7 digests cannot be passed through the v7 signing or verification API.
+/// In v4, v5, and v6 transactions every signature of a bundle signs one transaction-wide
+/// digest: a `[u8; 32]` converts into that. In a v7 transaction ([ZIP 248]) each
+/// signature signs a digest that commits to its position in the bundle, which
+/// [`SignatureDigests::per_signature`] holds.
 ///
-/// ```compile_fail
-/// use sapling_crypto::bundle::SignatureDigests;
-/// let _: SignatureDigests = [0u8; 32].into();
-/// ```
+/// Builders and verifiers accept per-signature digests only for a bundle with exactly as
+/// many spends as there are spend authorization digests, so the digests of another bundle
+/// are rejected unless it has the same number of spends.
+///
+/// [ZIP 248]: https://zips.z.cash/zip-0248
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SignatureDigests {
-    spend_auth: Vec<[u8; 32]>,
-    binding: [u8; 32],
+pub struct SignatureDigests(SignatureDigestsRepr);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SignatureDigestsRepr {
+    /// One digest that every signature of the bundle signs.
+    Shared([u8; 32]),
+    /// One digest per spend authorization signature, in spend order, and one for the
+    /// binding signature.
+    PerSignature {
+        spend_auth: Vec<[u8; 32]>,
+        binding: [u8; 32],
+    },
 }
 
 impl SignatureDigests {
-    /// Returns the v7 signature digests in spend order, with the binding digest separate.
+    /// Returns the digests of a bundle whose signatures each sign their own digest.
+    ///
+    /// `spend_auth` holds the digest that the spend authorization signature of each spend
+    /// signs, in spend order. `binding` is the digest the binding signature signs.
     pub fn per_signature(spend_auth: Vec<[u8; 32]>, binding: [u8; 32]) -> Self {
-        Self {
+        Self(SignatureDigestsRepr::PerSignature {
             spend_auth,
             binding,
-        }
+        })
     }
 
-    /// Checks the digests against the bundle before any signatures are made or queued.
+    /// Matches these digests to a bundle with `spends` spends.
+    ///
+    /// This is the one place that pairs digests with a bundle. One shared digest fits a
+    /// bundle of any size. Per-signature digests fit only a bundle with exactly as many
+    /// spends as there are spend authorization digests.
     pub(crate) fn for_bundle(self, spends: usize) -> Result<BundleDigests, DigestCountMismatch> {
-        if self.spend_auth.len() != spends {
-            return Err(DigestCountMismatch {
+        match self.0 {
+            SignatureDigestsRepr::Shared(sighash) => Ok(BundleDigests {
+                spend_auth: vec![sighash; spends],
+                binding: sighash,
+            }),
+            SignatureDigestsRepr::PerSignature {
+                spend_auth,
+                binding,
+            } if spend_auth.len() == spends => Ok(BundleDigests {
+                spend_auth,
+                binding,
+            }),
+            SignatureDigestsRepr::PerSignature { spend_auth, .. } => Err(DigestCountMismatch {
                 expected: spends,
-                actual: self.spend_auth.len(),
-            });
+                actual: spend_auth.len(),
+            }),
         }
-        Ok(BundleDigests {
-            spend_auth: self.spend_auth,
-            binding: self.binding,
-        })
+    }
+}
+
+impl From<[u8; 32]> for SignatureDigests {
+    /// Returns the digests of a bundle whose signatures all sign `sighash`.
+    fn from(sighash: [u8; 32]) -> Self {
+        Self(SignatureDigestsRepr::Shared(sighash))
     }
 }
 
@@ -94,15 +127,6 @@ pub(crate) struct BundleDigests {
     pub(crate) spend_auth: Vec<[u8; 32]>,
     /// The digest the binding signature signs.
     pub(crate) binding: [u8; 32],
-}
-
-impl BundleDigests {
-    pub(crate) fn shared(sighash: [u8; 32], spends: usize) -> Self {
-        Self {
-            spend_auth: vec![sighash; spends],
-            binding: sighash,
-        }
-    }
 }
 
 /// Per-signature digests that describe a bundle with another number of spends.
