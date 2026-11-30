@@ -58,8 +58,8 @@ The two header bytes appear once, in the output. An earlier draft repeated them 
 committed script so the commitment would cover them too; that cost three bytes in every spend and a
 rule that the two copies agree, to bind something the signing context and the v5 digest
 already bind. What it gave up by removing it: the committed bytes are not self-describing,
-and the same thirty-two bytes can appear in an output of either scheme. Those are separate
-outputs, separately funded, and each is spent only by the rules its own output selects, so
+and the same thirty-two bytes could appear in outputs of two schemes once a second is
+defined. Those would be separate outputs, separately funded, and each is spent only by the rules its own output selects, so
 nothing crosses between them — a signature made for one cannot authorize another, because
 the context names both bytes and the v5 digest covers the whole previous output.
 
@@ -67,9 +67,12 @@ Format 0, whose commitment is `SHA-256(body)`:
 
 | Scheme | Parameter set | Public key | Signature | Commitment | Pure signing context |
 | --- | --- | --- | --- | --- | --- |
-| 1 | SLH-DSA-SHA2-128f | 32 bytes | 17,088 bytes | `SHA-256(body)` | `ZCASH/PQ/OUT/<network>` + `00 01` |
-| 2 | SLH-DSA-SHA2-192s | 48 bytes | 16,224 bytes | `SHA-256(body)` | `ZCASH/PQ/OUT/<network>` + `00 02` |
-| 3–16 | undefined | — | — | — | — |
+| 1 | SLH-DSA-SHA2-192s | 48 bytes | 16,224 bytes | `SHA-256(body)` | `ZCASH/PQ/OUT/<network>` + `00 01` |
+| 2–16 | undefined | — | — | — | — |
+
+One parameter set is defined for now. SLH-DSA-SHA2-192s is NIST Category 3 and the smaller of
+the SHA2 signatures at that level; a further parameter set would take the next free scheme
+number in this table.
 
 The context's last two bytes are the format and the scheme. Both are there because scheme
 numbering restarts in each format, so two formats will reuse scheme numbers; a context naming
@@ -91,8 +94,9 @@ that ends it. Such a row must carry both bytes through `PqOutput` and key the si
 on both, or two schemes would share a context.
 
 Because the body carries no header, nothing in it says which parameter set may spend it.
-The output decides, and the two parameter sets have different key lengths, so a body
-written for one is unspendable under the other.
+The output decides: its scheme byte selects the parameter set, and the signing context and
+the v5 digest both bind that byte, so a signature made under one scheme cannot authorize a
+spend of an output naming another.
 
 ## The body
 
@@ -134,7 +138,7 @@ it. Coins paid to a legacy output stay spendable under exactly the rules that sp
 today.
 
 Everything the namespace claims and format 0 does not define — the other sixteen formats,
-schemes 3 through 16, and every commitment length but 32 — is restricted in four places, so
+schemes 2 through 16, and every commitment length but 32 — is restricted in four places, so
 none of them is a way in: a transaction creating one is rejected, such an output cannot be
 spent, the legacy guard below covers the whole claimed shape rather than only what is
 defined, and `ParameterSet` has no variant for an undefined scheme — the builder takes a
@@ -180,12 +184,12 @@ to the script code it is handed, and not to the other inputs' outputs and amount
 
 ## Signature checks and their budget
 
-The size of a signature limits how many fit in a block, about 117 for 128f in 2 MB. That
+The size of a signature limits how many fit in a block, about 123 in 2 MB. That
 bounds the verification work only if one signature means one check, which legacy script
 does not guarantee: a script can copy a signature and check it again, and `CHECKMULTISIG`
 tries keys in turn, so a 1-of-20 signed by the first key listed runs twenty checks. Within
-the 201-operation limit one input could run 182 checks, a block about 133 times the checks
-of an ordinary full one. PQ bodies therefore have two rules legacy scripts do not:
+the 201-operation limit one input could run 182 checks, a block more than a hundred times
+the checks of an ordinary full one. PQ bodies therefore have two rules legacy scripts do not:
 
 1. **`OP_CHECKSIGADD` replaces multisig.** `CHECKMULTISIG` and `CHECKMULTISIGVERIFY` are
    invalid anywhere in a PQ body, executed or not. `CHECKSIGADD` (`0xba`, as in Bitcoin's
@@ -201,12 +205,12 @@ of an ordinary full one. PQ bodies therefore have two rules legacy scripts do no
    exactly k checks for k signatures, has no twenty-key limit, and costs one byte for each
    key that does not sign.
 2. **A byte budget.** Each check run with a non-empty signature costs the scheme's
-   signature size (17,088 bytes for 128f, 16,224 for 192s), charged before the check runs.
+   signature size (16,224 bytes), charged before the check runs.
    A spend whose checks cost more than its whole serialized input, revealed body included,
    is invalid. An honest check is paid for by its own signature; a copy is a check with no
    bytes behind it; junk bytes buy checks only at the price of a signature. However its
    scripts are written, a block can demand at most its size divided by the signature size:
-   about 117 checks for 128f, against 116 in an ordinary full block.
+   about 123 checks, against 122 in an ordinary full block.
 
 Scripts that check one signature twice stop working; no known script does it on purpose.
 Wallets need the slot shape above for multisig, as Bitcoin wallets did for Tapscript.
@@ -224,11 +228,11 @@ scripts with 520-byte items already allow.
 ## Resource rules
 
 The committed body is limited to 10,000 bytes, as any script is. Serialized input
-arguments are limited to 512 KiB with at most 17,089 payload bytes per push. The main and
+arguments are limited to 512 KiB with at most 16,225 payload bytes per push (one signature and its mode byte). The main and
 alternate stacks together retain the 1,000-item limit and additionally have a 1 MiB
 payload limit, checked initially and after each instruction. The 201-operation limit is
 unchanged, and `CHECKSIGADD` counts as one operation, executed or not. Fees use ZIP 317's
-existing size rule, which already charges a 17 kB input for its bytes.
+existing size rule, which already charges a 16 kB input for its bytes.
 
 ## Security argument and limits
 
