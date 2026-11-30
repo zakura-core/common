@@ -10,6 +10,23 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.4.0-rc.1] - 2026-11-29
+
+### Changed
+
+- Changed x86-64 builds that enable AVX2, and builds that force the x86-64
+  backend with `x86_64-asm`, to decode batches of points and to sum buckets of
+  points with AVX2. The `x86_64-asm` feature now requires a CPU with AVX2 as
+  well as BMI2 and ADX; `portable` still disables all of it
+  ([#749](https://github.com/zakura-core/common/pull/749)).
+
+### Fixed
+
+- Fixed a build failure ("inline assembly requires more registers than
+  available") of the x86-64 backend when a dependent crate is built with thin
+  LTO and one codegen unit
+  ([#749](https://github.com/zakura-core/common/pull/749)).
+
 ## [0.3.0] - 2026-11-10
 
 ### Added
