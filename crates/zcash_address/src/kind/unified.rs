@@ -132,8 +132,9 @@ impl Typecode {
 
             // A PQ receiver outranks legacy transparent, being strictly stronger
             // authorization, and ranks below both shielded pools, being transparent. Should a
-            // second PQ scheme be defined, the one declared later wins; a well-formed address
-            // offers only one, so this is a tiebreak rather than guidance.
+            // second PQ scheme be defined, the one declared later wins. An address carries two only
+            // while a wallet rolls out a newer scheme, so this is a tiebreak rather than
+            // guidance.
             (Self::PqTransparent(a), Self::PqTransparent(b)) => b.cmp(a),
             (Self::PqTransparent(_), _) => cmp::Ordering::Less,
             (_, Self::PqTransparent(_)) => cmp::Ordering::Greater,

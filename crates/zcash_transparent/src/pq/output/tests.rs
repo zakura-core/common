@@ -116,7 +116,6 @@ fn schemes_bind_parameters_context_and_exact_encodings() {
     for scheme in (1..=16u8).filter(|scheme| ParameterSet::from_scheme(*scheme).is_none()) {
         let mut crossed = previous_output.clone();
         crossed.0[1] = 0x50 + scheme;
-        assert_eq!(crossed.0[HEADER_BYTES..], previous_output.0[HEADER_BYTES..]);
         assert_eq!(
             parse_output(&crossed),
             Err(Error::UnsupportedScheme(scheme))
