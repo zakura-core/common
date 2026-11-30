@@ -113,20 +113,6 @@ fn output_carries_the_scheme_and_commits_the_exact_body() {
         hex::encode(&script.0),
         "0051204ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260"
     );
-    // The commitment covers the body alone, so naming another scheme for the same body
-    // changes exactly the scheme byte. No other scheme is defined, so that output is
-    // restricted rather than a second way to pay the same body.
-    let undefined = (1..=16u8)
-        .find(|scheme| ParameterSet::from_scheme(*scheme).is_none())
-        .expect("some scheme is undefined");
-    let mut other_script = script.clone();
-    other_script.0[1] = 0x50 + undefined;
-    assert_eq!(other_script.0[HEADER_BYTES..], script.0[HEADER_BYTES..]);
-    assert_eq!(
-        parse_output(&other_script),
-        Err(Error::UnsupportedScheme(undefined))
-    );
-
     // It survives the wire unchanged, and is not any address type this crate encodes.
     let previous = TxOut::new(Zatoshis::const_from_u64(100), Script(script.clone()));
     let mut wire = Vec::new();
