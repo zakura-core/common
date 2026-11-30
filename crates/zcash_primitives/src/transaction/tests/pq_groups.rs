@@ -136,6 +136,14 @@ mod grouped_authorization {
             .input_scriptpubkeys[position] = Script(script.clone());
     }
 
+    fn set_spent_value(tx: &mut Tx, position: usize, value: u64) {
+        tx.transparent_bundle
+            .as_mut()
+            .unwrap()
+            .authorization
+            .input_amounts[position] = Zatoshis::const_from_u64(value);
+    }
+
     /// The message of the group of `tx` with these positions, or why it has none.
     fn try_group_message(tx: &Tx, positions: &[usize]) -> Result<[u8; 32], SighashError> {
         signature_hash(
@@ -799,6 +807,87 @@ mod grouped_authorization {
         );
     }
 
+    /// The outputs that a group spends must have one script, and need not have one
+    /// value. The group's message commits to the value of each of them.
+    #[test]
+    fn a_group_may_spend_outputs_of_different_values_and_its_signature_commits_to_each() {
+        let key = key(3);
+        let body = program(&key.public_key());
+        let spent = pq_output(&body);
+        let mut tx = v7_spending(&[&spent, &spent]);
+        set_spent_value(&mut tx, 1, 250);
+        let values = &tx.transparent_bundle().unwrap().authorization.input_amounts;
+        assert_eq!(
+            values
+                .iter()
+                .map(|value| value.into_u64())
+                .collect::<Vec<_>>(),
+            [100, 250]
+        );
+        set_groups(&mut tx, &[&[0, 1]]);
+        let message = group_message(&tx, &[0, 1]);
+        set_script_sig(&mut tx, 0, revealing(&[&sign(&key, &message)], &body));
+        assert_eq!(verify(&tx), Ok(vec![Group { first: 0 }; 2]));
+
+        // The same signature, with the value of one spent output changed afterwards:
+        // the output of the covered input, and then the output of the first input.
+        for (position, signed_value) in [(1, 250), (0, 100)] {
+            set_spent_value(&mut tx, position, signed_value + 1);
+            assert_eq!(
+                verify(&tx),
+                Err(PqAuthorizationError::GroupSpend {
+                    first: 0,
+                    failure: signature_does_not_verify(),
+                }),
+                "the value of the output that input {position} spends"
+            );
+            set_spent_value(&mut tx, position, signed_value);
+        }
+        assert_eq!(verify(&tx), Ok(vec![Group { first: 0 }; 2]));
+    }
+
+    /// The budget of signature checks of a group is the budget of its first input's
+    /// `scriptSig`. The inputs that the group covers add nothing to it, however many
+    /// they are.
+    #[test]
+    fn a_group_has_the_check_budget_of_its_first_script_sig_whatever_its_size() {
+        let key = key(3);
+        let public_key = key.public_key();
+        // `OP_DUP <key> OP_CHECKSIGVERIFY <key> OP_CHECKSIG`: one signature, checked
+        // twice.
+        let body = {
+            let mut bytes = vec![0x76];
+            bytes.extend(pushed(&public_key));
+            bytes.push(0xad);
+            bytes.extend(pushed(&public_key));
+            bytes.push(0xac);
+            Code(bytes)
+        };
+        let spent = pq_output(&body);
+        for inputs in [2, 40] {
+            let positions: Vec<usize> = (0..inputs).collect();
+            let mut tx = v7_spending(&vec![&spent; inputs]);
+            set_groups(&mut tx, &[&positions]);
+            // The signature is valid for the group's message, so the first check
+            // passes, and the `scriptSig` that carries it pays for that check alone.
+            let signature = sign(&key, &group_message(&tx, &positions));
+            set_script_sig(&mut tx, 0, revealing(&[&signature], &body));
+            assert_eq!(
+                verify(&tx),
+                Err(PqAuthorizationError::GroupSpend {
+                    first: 0,
+                    failure: checksig_aborted(InterpreterError::PqCheckBudget),
+                }),
+                "{inputs} inputs"
+            );
+            // The body has two checking opcodes, and the count is the one check that
+            // the first input pays for.
+            let mut counts = vec![Some(0); inputs];
+            counts[0] = Some(1);
+            assert_eq!(pq_sig_op_counts(&tx), Ok(counts), "{inputs} inputs");
+        }
+    }
+
     #[test]
     fn a_group_whose_inputs_spend_different_scripts_is_rejected() {
         let mismatch = Err(PqAuthorizationError::GroupScriptMismatch {
@@ -846,6 +935,16 @@ mod grouped_authorization {
         for position in [0, 1] {
             set_spent_script(&mut tx, position, &legacy_output());
         }
+        assert_eq!(
+            verify(&tx),
+            Err(PqAuthorizationError::GroupNotPqOutput { first: 0 })
+        );
+
+        // The first input's script is read before the others are compared with it, so
+        // a group that also covers an output with another script is refused for the
+        // first input's.
+        let (mut tx, _) = authorized_open_pair();
+        set_spent_script(&mut tx, 0, &legacy_output());
         assert_eq!(
             verify(&tx),
             Err(PqAuthorizationError::GroupNotPqOutput { first: 0 })
@@ -902,8 +1001,68 @@ mod grouped_authorization {
                 script_pubkeys,
             });
             assert_eq!(verify(&tx), miscounted);
-            assert_eq!(pq_sig_op_counts(&tx), miscounted.map(|_| Vec::new()));
+            assert_eq!(
+                pq_sig_op_counts(&tx),
+                miscounted.clone().map(|_| Vec::new())
+            );
+            // The signer is refused its messages for the same reason.
+            assert_eq!(
+                pq_signing_messages(&tx),
+                miscounted
+                    .map(|_| Vec::new())
+                    .map_err(PqSigningError::Rejected)
+            );
         }
+    }
+
+    /// The rules on the groups and on the outputs that the inputs spend are applied to
+    /// every input before any script runs. So an input that breaks one of them is the
+    /// one reported, although the script of an earlier input fails.
+    #[test]
+    fn a_rule_on_the_spent_outputs_is_reported_before_the_failed_run_of_an_earlier_input() {
+        let body = open_body();
+        let spent = pq_output(&body);
+        let mut undefined = spent.clone();
+        undefined.0[1] = 0x53; // OP_3: scheme 3
+        // The first input spends a PQ output and reveals nothing, so its run fails.
+        let failed_run = PqAuthorizationError::IndividualSpend {
+            position: 0,
+            failure: reveals_nothing(),
+        };
+
+        // After it, an input in no group that spends an undefined PQ output.
+        let versions = ZIP_244_VERSIONS
+            .into_iter()
+            .chain([(TxVersion::V7, BranchId::Nu7_1)]);
+        for (version, branch) in versions {
+            let mut tx = spending(version, branch, &[&spent, &undefined]);
+            assert_eq!(
+                verify(&tx),
+                Err(PqAuthorizationError::UndefinedPqOutput {
+                    position: 1,
+                    error: output::Error::UnsupportedScheme(3),
+                }),
+                "{version:?}"
+            );
+            // With a defined output in its place, the failed run is what is reported.
+            set_spent_script(&mut tx, 1, &spent);
+            assert_eq!(verify(&tx), Err(failed_run.clone()), "{version:?}");
+        }
+
+        // After it, a group whose inputs spend outputs with different scripts.
+        let other = pq_output(&Code([&[OP_NOP][..], &body.0].concat()));
+        let mut tx = v7_spending(&[&spent, &spent, &other]);
+        set_groups(&mut tx, &[&[1, 2]]);
+        set_script_sig(&mut tx, 1, revealing(&[], &body));
+        assert_eq!(
+            verify(&tx),
+            Err(PqAuthorizationError::GroupScriptMismatch {
+                position: 2,
+                first: 1,
+            })
+        );
+        set_spent_script(&mut tx, 2, &spent);
+        assert_eq!(verify(&tx), Err(failed_run));
     }
 
     #[test]
@@ -1906,12 +2065,34 @@ mod grouped_authorization {
 
     /// A transaction with a group and an input that signs individually is written, read
     /// back by a reader that accepts groups, given the outputs it spends, and verified.
+    /// The outputs are attached the way the module documentation tells a node to attach
+    /// them: by mapping the authorization of the decoded data.
     #[test]
     fn a_grouped_transaction_that_is_written_and_read_back_is_authorized() {
         use crate::transaction::{
             Authorized as AuthorizedTransaction, Transaction, v7::GroupedAuthorization,
         };
-        use transparent::bundle::Authorized;
+        use transparent::bundle::{Authorized, MapAuth};
+
+        /// Replaces the authorization of a decoded bundle by the description of the
+        /// outputs that its inputs spend, and keeps each `scriptSig` as it is.
+        struct WithSpentOutputs {
+            amounts: Vec<Zatoshis>,
+            script_pubkeys: Vec<Script>,
+        }
+
+        impl MapAuth<Authorized, TestTransparentAuth> for WithSpentOutputs {
+            fn map_script_sig(&self, script_sig: Script) -> Script {
+                script_sig
+            }
+
+            fn map_authorization(&self, _: Authorized) -> TestTransparentAuth {
+                TestTransparentAuth {
+                    input_amounts: self.amounts.clone(),
+                    input_scriptpubkeys: self.script_pubkeys.clone(),
+                }
+            }
+        }
 
         let key = key(3);
         let body = program(&key.public_key());
@@ -1974,26 +2155,17 @@ mod grouped_authorization {
         .unwrap();
         assert_eq!(received.txid(), sent.txid());
 
-        // The verifier pairs what it read with the outputs it looked up.
-        let received_bundle = received.transparent_bundle().unwrap();
-        let verifying: Tx = TransactionData::from_parts_v7(
-            received.consensus_branch_id(),
-            received.lock_time(),
-            received.expiry_height(),
-            Some(Bundle {
-                vin: inputs(&received_bundle.vin),
-                vout: received_bundle.vout.clone(),
-                authorization: TestTransparentAuth {
-                    input_amounts: bundle.authorization.input_amounts.clone(),
-                    input_scriptpubkeys: bundle.authorization.input_scriptpubkeys.clone(),
-                },
-            }),
-            None,
-            None,
-            None,
-            received.v7_fields().cloned().unwrap(),
-        )
-        .unwrap();
+        // The verifier pairs what it read with the outputs it looked up. Mapping the
+        // authorization keeps the signing modes, and the `scriptSig`s because this
+        // mapping returns each one unchanged.
+        let verifying: Tx = received.into_data().map_authorization(
+            WithSpentOutputs {
+                amounts: bundle.authorization.input_amounts.clone(),
+                script_pubkeys: bundle.authorization.input_scriptpubkeys.clone(),
+            },
+            (),
+            (),
+        );
         assert_eq!(verify(&verifying), Ok(report));
         assert_eq!(
             pq_sig_op_counts(&verifying),
@@ -2200,19 +2372,23 @@ mod grouped_authorization {
 
     #[test]
     fn the_verifier_reads_back_every_item_that_an_assembled_script_sig_pushes() {
+        use sha2::{Digest, Sha256};
+
         // `OP_SIZE <length> OP_EQUALVERIFY <item> OP_EQUAL` for an item short enough to
-        // be in a body, and `OP_SIZE <length> OP_EQUAL OP_NIP` for a longer one.
+        // be in a body. A longer one is compared by its hash:
+        // `OP_SIZE <length> OP_EQUALVERIFY OP_SHA256 <hash> OP_EQUAL`.
         let expecting = |item: &[u8]| {
             let length = i64::try_from(item.len()).unwrap();
             let mut bytes = vec![0x82];
             bytes.extend(pushed(&zcash_script::num::serialize(length)));
+            bytes.push(0x88);
             if item.len() <= 520 {
-                bytes.push(0x88);
                 bytes.extend(pushed(item));
-                bytes.push(0x87);
             } else {
-                bytes.extend_from_slice(&[0x87, 0x77]);
+                bytes.push(0xa8);
+                bytes.extend(pushed(&Sha256::digest(item)));
             }
+            bytes.push(0x87);
             Code(bytes)
         };
         // Every item of one byte, and items around each change of push encoding.
@@ -2225,9 +2401,13 @@ mod grouped_authorization {
             0xff,
             0x100,
             520,
+            521,
             pq_script::MAX_PUSH_BYTES,
         ] {
-            items.push(vec![7; length]);
+            // Bytes that differ along the item, so that an item read back cut short or
+            // out of order would not compare equal. The remainder is below 251, so the
+            // cast keeps it.
+            items.push((0..length).map(|index| (index % 251) as u8).collect());
         }
         for item in items {
             let case = format!(
