@@ -460,7 +460,8 @@ mod pq_namespace_tests {
     fn is_pq_namespace_accepts_exactly_the_namespace() {
         assert_eq!(script::PQ_NAMESPACE_MIN_BYTES, 4);
         assert_eq!(script::PQ_NAMESPACE_MAX_BYTES, 78);
-        // Format 0's defined schemes, the shape an output actually takes today.
+        // Format 0 with every scheme opcode, the shape an output takes today whether or not
+        // its scheme is defined.
         for scheme in 1..=16u8 {
             let script = namespace_script(scheme);
             assert_eq!(script.len(), 35);

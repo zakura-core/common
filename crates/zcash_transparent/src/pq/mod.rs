@@ -1,4 +1,4 @@
-//! Standalone SLH-DSA-SHA2-128f and SLH-DSA-SHA2-192s primitives, backed by RustCrypto's `slh-dsa`.
+//! Standalone SLH-DSA-SHA2-192s primitives, backed by RustCrypto's `slh-dsa`.
 //!
 //! This module implements deterministic Pure SLH-DSA as specified in
 //! [FIPS 205](https://doi.org/10.6028/NIST.FIPS.205). The message and context are supplied
@@ -32,9 +32,8 @@ const SCHEME_OPCODE_LAST: u8 = SCHEME_OPCODE_BASE + 16;
 /// an authenticated output's scheme does, through [`ParameterSet::from_scheme`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParameterSet {
-    /// NIST Category 1, optimized for signing speed.
-    Sha2_128f,
-    /// NIST Category 3, optimized for signature size.
+    /// NIST Category 3, optimized for signature size. The only parameter set defined so far;
+    /// a further one arrives as a new variant with a scheme number of its own.
     Sha2_192s,
 }
 
@@ -53,8 +52,7 @@ impl ParameterSet {
     /// contexts.
     pub const fn scheme(self) -> u8 {
         match self {
-            Self::Sha2_128f => 1,
-            Self::Sha2_192s => 2,
+            Self::Sha2_192s => 1,
         }
     }
     /// The parameter set a format-0 scheme selects, if any scheme does.
@@ -63,8 +61,7 @@ impl ParameterSet {
     /// on the mapping being one to one.
     pub const fn from_scheme(scheme: u8) -> Option<Self> {
         match scheme {
-            1 => Some(Self::Sha2_128f),
-            2 => Some(Self::Sha2_192s),
+            1 => Some(Self::Sha2_192s),
             _ => None,
         }
     }
@@ -92,14 +89,12 @@ impl ParameterSet {
     /// Exact public-key encoding length.
     pub const fn public_key_bytes(self) -> usize {
         match self {
-            Self::Sha2_128f => sha2_128f::PUBLIC_KEY_BYTES,
             Self::Sha2_192s => sha2_192s::PUBLIC_KEY_BYTES,
         }
     }
     /// Exact signature length, excluding the transaction signing-mode byte.
     pub const fn signature_bytes(self) -> usize {
         match self {
-            Self::Sha2_128f => sha2_128f::SIGNATURE_BYTES,
             Self::Sha2_192s => sha2_192s::SIGNATURE_BYTES,
         }
     }
@@ -122,7 +117,6 @@ impl ParameterSet {
     /// grow a member the other cannot name.
     pub const fn address_scheme(self) -> PqScheme {
         match self {
-            Self::Sha2_128f => PqScheme::Sha2_128f,
             Self::Sha2_192s => PqScheme::Sha2_192s,
         }
     }
@@ -130,7 +124,6 @@ impl ParameterSet {
     /// The parameter set a unified-address receiver scheme names.
     pub const fn from_address_scheme(scheme: PqScheme) -> Self {
         match scheme {
-            PqScheme::Sha2_128f => Self::Sha2_128f,
             PqScheme::Sha2_192s => Self::Sha2_192s,
         }
     }
@@ -196,19 +189,18 @@ macro_rules! parameter_set {
     };
 }
 parameter_set!(
-    sha2_128f,
-    Sha2_128f,
-    16,
-    17088,
-    "SLH-DSA-SHA2-128f with exact typed seeds and public keys."
-);
-parameter_set!(
     sha2_192s,
     Sha2_192s,
     24,
     16224,
     "SLH-DSA-SHA2-192s with exact typed seeds and public keys."
 );
+
+// The evaluator's per-argument bound is the largest argument a defined scheme needs: one
+// signature and its signing-mode byte. `zcash_script` cannot see the parameter sets, so the
+// two are tied here. A parameter set added later with a larger signature must raise the
+// bound and this check with it, or every spend under it is refused as an oversized push.
+const _: () = assert!(zcash_script::pq::MAX_PUSH_BYTES == sha2_192s::SIGNATURE_BYTES + 1);
 
 /// Verifies using an explicitly selected parameter set; there is no cross-set fallback.
 pub fn verify(
@@ -219,7 +211,6 @@ pub fn verify(
     signature: &[u8],
 ) -> Result<(), Error> {
     match parameters {
-        ParameterSet::Sha2_128f => sha2_128f::verify(public_key, message, context, signature),
         ParameterSet::Sha2_192s => sha2_192s::verify(public_key, message, context, signature),
     }
 }

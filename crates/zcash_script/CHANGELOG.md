@@ -10,6 +10,18 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.0.3-rc.1] - 2026-11-29
+
+### Added
+
+- Added `interpreter::Flags::SigHashAllOnly` and `interpreter::Error::SigHashNotAll`.
+  Under the flag, every nonempty signature passed to `OP_CHECKSIG`,
+  `OP_CHECKSIGVERIFY`, `OP_CHECKMULTISIG`, or `OP_CHECKMULTISIGVERIFY` must use
+  `SIGHASH_ALL`, including signatures the operation does not go on to check.
+  This is the ZIP 248 rule for transparent inputs signed with sighash
+  variant 0. `Error` is exhaustive, so the new variant breaks exhaustive
+  matches ([#752](https://github.com/zakura-core/common/pull/752)).
+
 ## [0.0.2] - 2026-11-13
 
 ### Changed

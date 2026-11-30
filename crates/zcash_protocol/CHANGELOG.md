@@ -10,6 +10,30 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [6.0.0-rc.1] - 2026-11-29
+
+### Added
+
+- Added `NetworkUpgrade::Nu7_1` and `BranchId::Nu7_1`, the upgrade that is
+  expected to deploy the ZIP 248 v7 transaction format. It has no Mainnet or
+  Testnet activation height, and its branch ID `0xfffffffe` is a placeholder
+  until a deployment ZIP assigns one. Both enums are exhaustive, so the new
+  variants break downstream exhaustive matches
+  ([#751](https://github.com/zakura-core/common/pull/751)).
+- Added `LocalNetwork::nu7_1`, which is a breaking change for code that builds
+  `LocalNetwork` with a struct literal
+  ([#751](https://github.com/zakura-core/common/pull/751)).
+- Added `constants::V7_TX_VERSION` and `constants::V7_VERSION_GROUP_ID`. ZIP 248
+  has not assigned the version group ID, so `0xFFFFFFF7` is a placeholder
+  ([#751](https://github.com/zakura-core/common/pull/751)).
+
+### Changed
+
+- ZIP 318 scheduling, anchor boundaries and rolling expiry support 20-second
+  blocks. Use `BlockSpacing::target_spacing_seconds` or the duration methods in
+  place of `blocks_per_reference_block`, whose integer result cannot represent
+  the new spacing ratio ([#755](https://github.com/zakura-core/common/pull/755)).
+
 ## [5.0.0] - 2026-11-02
 
 ### Added

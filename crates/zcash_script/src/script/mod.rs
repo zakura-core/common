@@ -433,7 +433,7 @@ pub const PQ_NAMESPACE_MAX_BYTES: usize = PQ_NAMESPACE_HEADER_BYTES + 0x4b;
 ///   with nothing after them.
 ///
 /// So a script here is [`PQ_NAMESPACE_MIN_BYTES`] to [`PQ_NAMESPACE_MAX_BYTES`] long, and
-/// format 0's defined schemes are the thirty-five-byte `OP_0 <OP_1|OP_2> 0x20 <32 bytes>`.
+/// format 0's only defined scheme is the thirty-five-byte `OP_0 OP_1 0x20 <32 bytes>`.
 ///
 /// This is the *namespace*, not the set of format and scheme pairs anything defines. It
 /// answers for every pair and every commitment length on purpose, so that an undefined pair,

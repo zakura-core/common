@@ -1,5 +1,6 @@
 // These cases are compiled once per parameter set: `output/tests.rs` includes this file in
-// a module for each one, where `PARAMETERS` is that set and `crypto` its primitives.
+// a module for each one, where `PARAMETERS` is that set and `crypto` its primitives. One
+// parameter set is defined so far, so a second one runs every case by adding a module.
 
 use crate::{
     address::{Script, TransparentAddress},
@@ -121,24 +122,8 @@ fn output_carries_the_scheme_and_commits_the_exact_body() {
     // Independently computed using hashlib SHA-256.
     assert_eq!(
         hex::encode(&script.0),
-        if PARAMETERS == ParameterSet::Sha2_128f {
-            "0051204ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260"
-        } else {
-            "0052204ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260"
-        }
+        "0051204ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260"
     );
-    // The commitment covers the body alone, so the other scheme's output for the same
-    // body differs in exactly the scheme byte. Both are spendable only by a key of
-    // their own scheme's length, which is what keeps them apart.
-    let other = match PARAMETERS {
-        ParameterSet::Sha2_128f => ParameterSet::Sha2_192s,
-        ParameterSet::Sha2_192s => ParameterSet::Sha2_128f,
-    };
-    let other_script = output_script(other, &body).unwrap();
-    assert_eq!(other_script.0[1], other.scheme_opcode());
-    assert_eq!(other_script.0[HEADER_BYTES..], script.0[HEADER_BYTES..]);
-    assert_ne!(other_script.0, script.0);
-
     // It survives the wire unchanged, and is not any address type this crate encodes.
     let previous = TxOut::new(Zatoshis::const_from_u64(100), Script(script.clone()));
     let mut wire = Vec::new();
@@ -200,11 +185,7 @@ fn output_carries_the_scheme_and_commits_the_exact_body() {
     }
     assert_eq!(
         signing_context(NETWORK, PARAMETERS),
-        if PARAMETERS == ParameterSet::Sha2_128f {
-            &b"ZCASH/PQ/OUT/main\x00\x01"[..]
-        } else {
-            &b"ZCASH/PQ/OUT/main\x00\x02"[..]
-        }
+        &b"ZCASH/PQ/OUT/main\x00\x01"[..]
     );
 }
 
@@ -213,10 +194,10 @@ fn every_undefined_scheme_is_restricted_at_creation_and_cannot_be_spent() {
     let body = Code(vec![0x51]);
     let script = output_script(PARAMETERS, &body).unwrap();
 
-    // Schemes 3 through 16 are in the namespace and define nothing, so an output naming
-    // one is rejected when it is created and yields no output to spend. All fourteen are
+    // Schemes 2 through 16 are in the namespace and define nothing, so an output naming
+    // one is rejected when it is created and yields no output to spend. All fifteen are
     // checked, not a sample, because each is a separate opcode in the namespace.
-    for scheme in 3..=16u8 {
+    for scheme in 2..=16u8 {
         let mut changed = script.clone();
         changed.0[1] = 0x50 + scheme;
         assert_eq!(
@@ -240,7 +221,7 @@ fn every_undefined_scheme_is_restricted_at_creation_and_cannot_be_spent() {
     }
 
     // The namespace is exactly the sixteen scheme opcodes: every one is recognized as
-    // being in it, while only the two defined ones parse into an output.
+    // being in it, while only the defined one parses into an output.
     for scheme in 1..=16u8 {
         let mut changed = script.clone();
         changed.0[1] = 0x50 + scheme;

@@ -307,7 +307,7 @@ fn v7_builder_creates_a_post_quantum_output() {
     use zip32::AccountId;
 
     let commitment = [9u8; 32];
-    for parameters in [ParameterSet::Sha2_128f, ParameterSet::Sha2_192s] {
+    for parameters in [ParameterSet::Sha2_192s] {
         let mut builder = Builder::new(network(), NU7_1.into(), standard(None));
         builder
             .propose_version::<Infallible>(TxVersion::V7)

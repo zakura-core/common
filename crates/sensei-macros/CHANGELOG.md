@@ -10,6 +10,12 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.1.2-rc.1] - 2026-11-29
+
+### Changed
+
+- Build the procedural macros against Sensei Shared 0.3.
+
 ## [0.1.1] - 2026-11-10
 
 ### Changed
