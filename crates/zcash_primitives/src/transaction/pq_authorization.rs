@@ -558,11 +558,15 @@ enum InputRole {
 /// every position in a group has a script. The caller has checked that only a v7
 /// transaction has groups ([`groups_are_of_v7`]). Returns an error unless:
 ///
-/// - every input that a group covers spends an output whose script equals, byte for
-///   byte, the script of the output that the group's first input spends;
-/// - that script is a PQ output of a defined format and scheme;
+/// - the output that a group's first input spends has a script that is a PQ output of a
+///   defined format and scheme;
+/// - every input that the group covers spends an output whose script equals that
+///   script, byte for byte;
 /// - no input spends an output in the PQ namespace that is not defined;
 /// - `version` is v5 or later, if any input spends a PQ output.
+///
+/// The first two are checked in that order for each group, so a group that breaks both
+/// is reported for the script of its first input.
 ///
 /// The work is linear in the number of inputs and the size of their scripts.
 fn input_roles(
@@ -576,15 +580,8 @@ fn input_roles(
         // The positions of a group are positions of inputs, and there is one script for
         // each input, so the indexing below is in range.
         let first_script = &script_pubkeys[first];
-        for position in input_group.positions().iter().copied() {
-            if position == first {
-                continue;
-            }
-            if script_pubkeys[position] != *first_script {
-                return Err(PqAuthorizationError::GroupScriptMismatch { position, first });
-            }
-            roles[position] = Some(InputRole::Covered { first });
-        }
+        // The first script is read before any script is compared with it, so a group
+        // over scripts that are not PQ outputs is refused without comparing them.
         let output = match output::parse_output(&first_script.0) {
             Ok(Some(output)) => output,
             Ok(None) => return Err(PqAuthorizationError::GroupNotPqOutput { first }),
@@ -596,6 +593,15 @@ fn input_roles(
             }
         };
         roles[first] = Some(InputRole::GroupFirst { output, group });
+        for position in input_group.positions().iter().copied() {
+            if position == first {
+                continue;
+            }
+            if script_pubkeys[position] != *first_script {
+                return Err(PqAuthorizationError::GroupScriptMismatch { position, first });
+            }
+            roles[position] = Some(InputRole::Covered { first });
+        }
     }
     let spendable = pq_signed_hash_types(version).is_some();
     roles
