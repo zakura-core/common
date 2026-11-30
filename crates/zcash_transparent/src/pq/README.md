@@ -138,7 +138,7 @@ it. Coins paid to a legacy output stay spendable under exactly the rules that sp
 today.
 
 Everything the namespace claims and format 0 does not define — the other sixteen formats,
-schemes 3 through 16, and every commitment length but 32 — is restricted in four places, so
+schemes 2 through 16, and every commitment length but 32 — is restricted in four places, so
 none of them is a way in: a transaction creating one is rejected, such an output cannot be
 spent, the legacy guard below covers the whole claimed shape rather than only what is
 defined, and `ParameterSet` has no variant for an undefined scheme — the builder takes a
@@ -190,7 +190,7 @@ Count signature operations with `PqSpend::sig_op_count`, over the committed body
 count them over the serialized input: its signature pushes exceed the legacy push bound,
 where legacy counting stops and would report almost none of the checks the body performs.
 It counts checks, not their cost: one SLH-DSA check costs far more than one ECDSA check.
-Fees use ZIP 317's existing size rule, which already charges a 17 kB input for its bytes.
+Fees use ZIP 317's existing size rule, which already charges a 16 kB input for its bytes.
 These bounds describe this prototype's behavior; the verification work a block can demand
 under them, memory use and relay policy still need qualification.
 

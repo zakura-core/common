@@ -149,9 +149,14 @@ fn schemes_bind_parameters_context_and_exact_encodings() {
         ),
         Ok(true)
     );
+    // One byte past a signature and its mode byte is past the per-argument bound, which is
+    // sized to exactly that, so the input is refused before anything executes.
     let mut extended = signature.clone();
     extended.push(0);
-    assert!(verify(NETWORK, set, &body, &extended, &checker).is_err());
+    assert_eq!(
+        verify(NETWORK, set, &body, &extended, &checker),
+        Err(Error::Pq(pq::Error::PushSize))
+    );
     let mut bad_selector = signature.clone();
     *bad_selector.last_mut().unwrap() = 0;
     assert!(verify(NETWORK, set, &body, &bad_selector, &checker).is_err());
