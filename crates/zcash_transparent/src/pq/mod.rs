@@ -188,8 +188,8 @@ parameter_set!(
 
 // The evaluator's per-argument bound is the largest argument a defined scheme needs: one
 // signature and its signing-mode byte. `zcash_script` cannot see the parameter sets, so the
-// two are tied here, and adding a parameter set with a larger signature fails to compile
-// until the bound is raised.
+// two are tied here. A parameter set added later with a larger signature must raise the
+// bound and this check with it, or every spend under it is refused as an oversized push.
 const _: () = assert!(zcash_script::pq::MAX_PUSH_BYTES == sha2_192s::SIGNATURE_BYTES + 1);
 
 /// Verifies using an explicitly selected parameter set; there is no cross-set fallback.
