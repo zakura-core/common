@@ -10,6 +10,14 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [6.0.0-rc.1] - 2026-11-29
+
+### Added
+
+- Added `builder::TransparentBuilder::build_v7_coinbase`, which builds the
+  outputs-only transparent bundle of a ZIP 248 v7 coinbase transaction
+  ([#754](https://github.com/zakura-core/common/pull/754)).
+
 ## [5.0.0] - 2026-11-02
 
 ### Changed

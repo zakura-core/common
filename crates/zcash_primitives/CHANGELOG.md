@@ -10,6 +10,207 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [6.0.0-rc.1] - 2026-11-29
+
+### Added
+
+- Added `transaction::v7`, the bundle-agnostic layer of the ZIP 248 v7
+  transaction format: the bundle registry (`BundleType`, `BundleVariant`,
+  `BundleId`, `Registration`), and the `Envelope` encoding with opaque bundle
+  payloads, the ZIP 248 parsing rules, and a nonzero consensus branch ID
+  (`EnvelopeError`). `Registration` and `EnvelopeError` are non-exhaustive,
+  since the registry and the rules may grow while ZIP 248 is a draft.
+  `Envelope::txid` and `Envelope::auth_digest` compute the transaction
+  identifier and authorizing data commitment from per-bundle digests, which a
+  caller can supply for bundles it does not understand
+  ([#751](https://github.com/zakura-core/common/pull/751)).
+- Added `TxVersion::V7`, the ZIP 248 v7 transaction format, which is valid
+  only under `BranchId::Nu7_1`. `Transaction::read`, `Transaction::write`, the
+  transaction identifier, the authorizing data commitment, and `Block::read`
+  support it. `TxVersion` is exhaustive, so the new variant breaks exhaustive
+  matches ([#752](https://github.com/zakura-core/common/pull/752)).
+- Added `TransactionData::from_parts_v7`, `TransactionData::v7_fields`,
+  `TransactionData::coinbase_bundle`, `TransactionData::value_pool_deltas`, and
+  `TransactionData::is_coinbase`, with the types `v7::V7Fields`,
+  `v7::ValueDeltas`, `v7::CoinbaseBundle`, `v7::MinerPoll`, `v7::MinerSignal`,
+  `v7::CoinbaseError`, `v7::BundleRuleError`, `v7::MAX_COINBASE_DATA_LEN`, and
+  `v7::SIGHASH_INFO_V0`. `V7Fields`, `ValueDeltas`, `CoinbaseError`, and
+  `BundleRuleError` are non-exhaustive while ZIP 248 is a draft, so
+  `V7Fields` and `ValueDeltas` are built from their `Default` values.
+  `from_parts_v7` returns a `v7::BundleRuleError` for parts that break a
+  ZIP 248 bundle-local rule, specify an unsupported branch, or set an expiry
+  height above 499,999,999.
+  Rejected bundles include Sapling spends with different anchors, a transparent or coinbase value pool delta without
+  its bundle, a coinbase transaction with transparent inputs, Sapling spends,
+  or Orchard or Ironwood spends enabled, or an Orchard or Ironwood bundle whose
+  version is not that of its pool in the transaction's consensus branch.
+  `TransactionData::freeze` checks the same rules again for v7 data, whose
+  bundles `map_bundles` and `try_map_bundles` can replace. The rule that
+  transparent signatures use `SIGHASH_ALL` is checked by script verification
+  under `zcash_script`'s `Flags::SigHashAllOnly` instead. Decoding a v7
+  transaction into `TransactionData` enforces the same rules, and rejects
+  bundles that are not registered or that the registry does not permit in
+  their map, missing authorizing data, and signatures that do not use sighash
+  variant 0; `v7::Envelope` still parses such transactions. Full validators
+  still check the rules that relate the values of bundles to each other or to
+  the chain, such as the balance of the value pool deltas and the sign of the
+  fee ([#752](https://github.com/zakura-core/common/pull/752)).
+- Added `sighash::V7SignatureHashes` to prepare the transaction ID and previous-output
+  commitments once when computing multiple v7 signature hashes.
+- Added the ZIP 248 sighash variant 0 signature digest:
+  `sighash::SignableInput::V7Shielded`, `v7::ShieldedBundleType`,
+  `v7::ShieldedSignature`, and `sighash::SighashError`. `SignableInput` is
+  exhaustive, so the new variant breaks exhaustive matches; `SighashError` is
+  non-exhaustive ([#752](https://github.com/zakura-core/common/pull/752)).
+- Added `v7::Envelope::txid` and `v7::Envelope::auth_digest`, which compute
+  the digest of each bundle whose pair the registry gives an encoding in that
+  map from its payloads alone, and take from the caller, through a
+  `Fn(BundleId) -> Option<[u8; 32]>`, the digests of the others. The
+  identifier reads only the effecting payloads, and the authorizing digest
+  each authorizing payload with its effecting payload, which gives its counts.
+  Unlike `Transaction::read`, neither needs a known consensus branch, the
+  authorizing data, sighash variant 0, or the bundle-local rules that relate
+  bundles; each `sighashInfo` is hashed as its field encoding. The payloads
+  are decoded with the typed field decoders, so they must still pass checks
+  beyond the ZIP 248 parsing rules that only consensus-invalid transactions
+  fail: transparent output values at most `MAX_MONEY`, canonical
+  Sapling `cmu`, `rk` and anchor, and canonical Orchard and Ironwood
+  `nullifier`, `cmx`, `cv`, `rk` and anchor. They return the new
+  `v7::DigestError`: `MissingDigest` if a needed digest is not supplied, and
+  `InvalidPayload`, naming the bundle and map, if a registered payload does
+  not decode
+  ([#752](https://github.com/zakura-core/common/pull/752)).
+- Added `TxDigests::v7_digests` and the non-exhaustive `V7TxIdDigests`. The
+  new public field breaks `TxDigests` struct literals
+  ([#752](https://github.com/zakura-core/common/pull/752)).
+
+- Added `TransactionData::check_v7_transaction_rules` and the non-exhaustive
+  `v7::TransactionRuleError`. The check covers these consensus rules, each
+  of which one v7 transaction decides by itself: the fee delta is not
+  negative in a coinbase transaction and not positive otherwise, the value
+  pool deltas sum to zero, the transaction has an input and an output, an
+  Orchard or Ironwood bundle has spends or outputs enabled, the Orchard pool
+  balance is not negative, no transparent input has a null previous output,
+  the transparent delta is at least the negated total of the transparent
+  outputs and equal to it without transparent inputs, and a coinbase
+  transaction has no Orchard actions, expires at its block height, and has a
+  coinbase delta equal to the block subsidy less the lockbox deposit and the
+  ZIP 235 fee contribution, which is 60% of its fee delta, rounded down. That
+  delta has no term for the value ZIP 271 pays out of the lockbox, which
+  ZIP 248 leaves out. The check does not verify proofs or signatures, or any
+  rule on the contents of a shielded bundle, and it does not check the limit
+  of 65,535 Sapling spends, Sapling outputs, and Orchard or Ironwood actions,
+  a previous output or nullifier that the transaction repeats, or the total
+  value of the transparent outputs of a transaction with transparent inputs.
+  Decoding does not run it, because a transaction that breaks one of these
+  rules is well-formed. Full validators still check the rules that need the
+  block or the spent outputs
+  ([#757](https://github.com/zakura-core/common/pull/757)).
+- Added `sighash::V7ShieldedSighashes`, the signature digests of one Sapling,
+  Orchard, or Ironwood bundle of a v7 transaction. It converts into that
+  bundle's `SignatureDigests`, to pass to its builder or batch validator, and
+  preserves the pool when converting Orchard or Ironwood digests. Its
+  `spend_auth` and `binding` methods read the digests. Prepare the
+  transaction once with `V7SignatureHashes::new`, then call
+  `shielded_sighashes` for each pool. The method returns
+  `SighashError::MissingBundle` if the transaction has no such bundle, and
+  `SighashError::IndexOutOfRange` if the bundle has more spends or actions than
+  a two-byte position can number
+  ([#753](https://github.com/zakura-core/common/pull/753)).
+- Added ZIP 248 v7 transaction construction to `builder::Builder`. A standard
+  transaction is built as v7 after `Builder::propose_version(TxVersion::V7)`,
+  which is valid from NU7.1; its fee is stated in the fee bundle, and each
+  Sapling, Orchard, and Ironwood signature signs its own digest
+  ([#754](https://github.com/zakura-core/common/pull/754)).
+- Added `builder::BuildConfig::V7Coinbase` and `builder::V7CoinbaseConfig` for
+  building a v7 coinbase transaction. The builder derives its coinbase bundle
+  and value pool deltas from the block subsidy, lockbox deposit, and gross fees.
+  It calculates the rounded ZIP 235 contribution and requires the outputs to pay exactly the
+  subsidy less the lockbox deposit, plus the fees less the ZIP 235
+  contribution. `BuildConfig` is exhaustive, so the new variant breaks
+  exhaustive matches ([#754](https://github.com/zakura-core/common/pull/754)).
+- Added the `builder::Error` variants `CoinbaseVersionMismatch`,
+  `InvalidExpiryHeight`, `V7Coinbase`, `V7Bundle`, `V7Transaction`,
+  `Sighash`, and `PcztUnsupported`. `InvalidExpiryHeight` rejects a v7
+  transaction whose expiry height is above ZIP 203's limit of 499999999.
+  `V7Bundle` reports bundle-local errors, including mismatched Sapling spend anchors.
+  `V7Transaction` reports a transaction-wide consensus error before signing.
+  Transparent inputs and shielded bundles share one prepared v7 signing context.
+  `Error` is exhaustive, so they break exhaustive matches
+  ([#754](https://github.com/zakura-core/common/pull/754)).
+
+### Changed
+
+- Changed `TxVersion::valid_in_branch` and `TxVersion::suggested_for_branch` to
+  treat `BranchId::Nu7_1` like `BranchId::Nu7`
+  ([#751](https://github.com/zakura-core/common/pull/751)).
+- On local networks that activate NU7.1 directly, the transaction builder applies
+  the NU7 expiry and shielded action limits, and ZIP 318 uses NU7 block spacing
+  from that height ([#751](https://github.com/zakura-core/common/pull/751)).
+- Decoding a v7 transaction into `TransactionData` now rejects a value pool
+  delta for the ZIP 233 bundle with the new
+  `v7::BundleRuleError::InactiveBundle`, on the assumption that NU7.1 does
+  not activate that bundle. `v7::ValueDeltas` no longer has the `nsm` field,
+  so typed v7 data cannot carry that delta. `v7::Envelope` still parses and
+  identifies such a transaction
+  ([#757](https://github.com/zakura-core/common/pull/757)).
+
+- The v4, v5 and v6 transaction writers return `InvalidInput` before writing
+  any bytes for a v7 transaction. Use `Transaction::write` for automatic
+  format selection.
+
+- At NU7.1 the standard wallet builder selects v5 for a transaction that can use
+  it and v6 when Ironwood is required. Explicit version requests are preserved.
+- Renamed `v7::Envelope::txid` and `v7::Envelope::auth_digest`, which take
+  the digest of every bundle from the caller and so identify any well-formed
+  envelope, to `txid_with_bundle_digests` and `auth_digest_with_bundle_digests`
+  ([#752](https://github.com/zakura-core/common/pull/752)).
+- Changed `sighash::signature_hash` to return
+  `Result<SignatureHash, SighashError>`. It rejects a v7 transparent signature
+  that does not use `SIGHASH_ALL`, a signer that belongs to another
+  transaction version, and spent outputs that do not match the transparent
+  inputs ([#752](https://github.com/zakura-core/common/pull/752)).
+- Changed `TransactionData::from_parts` to panic for `TxVersion::V7`, whose
+  data is constructed with `from_parts_v7`
+  ([#752](https://github.com/zakura-core/common/pull/752)).
+- Changed `TransactionDigest`: `digest_transparent` and `digest_ironwood` take
+  the transaction version, `combine` takes the digest of the v7-only parts,
+  and implementations provide `V7Digest` and `digest_v7`. The bundle digests
+  of `BlockTxCommitmentDigester` are now `None` for a bundle without
+  authorizing data ([#752](https://github.com/zakura-core/common/pull/752)).
+- Changed `TransactionData::fee_paid` to return the explicit fee of a v7
+  transaction without looking up previous outputs, and zero for a v7 coinbase
+  transaction ([#752](https://github.com/zakura-core/common/pull/752)).
+- Changed `txid::to_txid` to support `TxVersion::V7`. It panics for v7
+  digests that lack `TxDigests::v7_digests`, which `txid::TxIdDigester`
+  computes for every v7 transaction
+  ([#752](https://github.com/zakura-core/common/pull/752)).
+- Documented that `sighash_v4::v4_signature_hash` panics for a
+  `SignableInput::V7Shielded` signature, which exists only in v7 transactions;
+  `sighash::signature_hash` returns `SighashError::SignerVersionMismatch` for
+  it instead ([#752](https://github.com/zakura-core/common/pull/752)).
+- The transaction builder uses the all-zero outgoing viewing key for Sapling and
+  Ironwood coinbase payouts so that anyone can recover them as required by ZIP 213.
+  Pre-v7 transactions compute the shared shielded signing digest once across pools
+  ([#754](https://github.com/zakura-core/common/pull/754)).
+- The transaction builder returns an error, for every transaction version, when the
+  Sapling net balance fits in an `i64` but is outside the range of a Zcash amount.
+  It used to panic ([#754](https://github.com/zakura-core/common/pull/754)).
+
+- Changed `Builder::build_for_pczt` to return `Error::PcztUnsupported` for a
+  v7 transaction, which PCZTs cannot represent yet
+  ([#754](https://github.com/zakura-core/common/pull/754)).
+- Wallet builders use a 150-block default expiry and the ZIP 223 shielded action
+  limits from the configured NU7.1 target height
+  ([#755](https://github.com/zakura-core/common/pull/755)).
+
+### Removed
+
+- Removed the public `sighash_v5` and `sighash_v6` modules. Use
+  `sighash::signature_hash`, which computes the same digests and rejects the
+  signers of other transaction versions
+  ([#752](https://github.com/zakura-core/common/pull/752)).
+
 ## [5.4.0] - 2026-11-10
 
 ### Changed

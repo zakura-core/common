@@ -10,6 +10,21 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.2.0-rc.1] - 2026-11-29
+
+### Changed
+
+- Use Udon 0.4 for the field and point types exposed by the native API.
+- Changed Orchard instance commitments to be summed jointly from wider
+  fixed-base tables. Verification accepts and rejects exactly what it did; the
+  verifier's warm-up tables grow from about 245 KiB to about 1.2 MiB
+  ([#749](https://github.com/zakura-core/common/pull/749)).
+- Changed pooled RedPallas batch verification to evaluate the equation of a
+  batch of 15 to 62 signatures across the worker pool instead of on one
+  thread. Verification accepts and rejects exactly what it did and draws the
+  same randomness
+  ([#756](https://github.com/zakura-core/common/pull/756)).
+
 ## [0.1.3] - 2026-11-13
 
 ### Added

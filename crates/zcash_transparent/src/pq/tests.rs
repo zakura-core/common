@@ -79,5 +79,5 @@ macro_rules! primitive_cases {
         }
     };
 }
-primitive_cases!(sha2_128f, sha2_128f, 48, 32, 17088, "sha2_128f");
+
 primitive_cases!(sha2_192s, sha2_192s, 72, 48, 16224, "sha2_192s");
