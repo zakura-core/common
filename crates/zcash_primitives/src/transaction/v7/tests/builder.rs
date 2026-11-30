@@ -307,51 +307,50 @@ fn v7_builder_creates_a_post_quantum_output() {
     use zip32::AccountId;
 
     let commitment = [9u8; 32];
-    for parameters in [ParameterSet::Sha2_192s] {
-        let mut builder = Builder::new(network(), NU7_1.into(), standard(None));
-        builder
-            .propose_version::<Infallible>(TxVersion::V7)
-            .unwrap();
+    let parameters = ParameterSet::Sha2_192s;
+    let mut builder = Builder::new(network(), NU7_1.into(), standard(None));
+    builder
+        .propose_version::<Infallible>(TxVersion::V7)
+        .unwrap();
 
-        let mut signing_set = TransparentSigningSet::new();
-        let tsk = AccountPrivKey::from_seed(&network(), &[0u8; 32], AccountId::ZERO).unwrap();
-        let pubkey = signing_set.add_key(
-            tsk.derive_external_secret_key(NonHardenedChildIndex::ZERO)
-                .unwrap(),
-        );
-        let prev_coin = TxOut::new(
-            Zatoshis::const_from_u64(50_000),
-            TransparentAddress::from_pubkey(&pubkey).script().into(),
-        );
-        builder
-            .add_transparent_p2pkh_input(pubkey, OutPoint::new([1; 32], 0), prev_coin)
-            .unwrap();
-        builder
-            .add_transparent_pq_output(parameters, &commitment, Zatoshis::const_from_u64(40_000))
-            .unwrap();
+    let mut signing_set = TransparentSigningSet::new();
+    let tsk = AccountPrivKey::from_seed(&network(), &[0u8; 32], AccountId::ZERO).unwrap();
+    let pubkey = signing_set.add_key(
+        tsk.derive_external_secret_key(NonHardenedChildIndex::ZERO)
+            .unwrap(),
+    );
+    let prev_coin = TxOut::new(
+        Zatoshis::const_from_u64(50_000),
+        TransparentAddress::from_pubkey(&pubkey).script().into(),
+    );
+    builder
+        .add_transparent_p2pkh_input(pubkey, OutPoint::new([1; 32], 0), prev_coin)
+        .unwrap();
+    builder
+        .add_transparent_pq_output(parameters, &commitment, Zatoshis::const_from_u64(40_000))
+        .unwrap();
 
-        let tx = builder
-            .mock_build(&signing_set, &[], &[], thread_rng())
-            .unwrap()
-            .transaction()
-            .clone();
-        let tx = round_trip(&tx);
-        assert_eq!(tx.version(), TxVersion::V7);
-        assert_eq!(delta_sum(&tx), 0);
+    let tx = builder
+        .mock_build(&signing_set, &[], &[], thread_rng())
+        .unwrap()
+        .transaction()
+        .clone();
+    let tx = round_trip(&tx);
+    assert_eq!(tx.version(), TxVersion::V7);
+    assert_eq!(delta_sum(&tx), 0);
 
-        let outputs = &tx.transparent_bundle().unwrap().vout;
-        assert_eq!(outputs.len(), 1);
-        assert_eq!(outputs[0].value(), Zatoshis::const_from_u64(40_000));
-        let script = &outputs[0].script_pubkey().0;
-        assert_eq!(
-            script.0,
-            output::output_script_from_commitment(parameters, &commitment).0
-        );
-        assert!(
-            matches!(output::parse_output(script), Ok(Some(_))),
-            "the built output is not recognized as a post-quantum output"
-        );
-    }
+    let outputs = &tx.transparent_bundle().unwrap().vout;
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(outputs[0].value(), Zatoshis::const_from_u64(40_000));
+    let script = &outputs[0].script_pubkey().0;
+    assert_eq!(
+        script.0,
+        output::output_script_from_commitment(parameters, &commitment).0
+    );
+    assert!(
+        matches!(output::parse_output(script), Ok(Some(_))),
+        "the built output is not recognized as a post-quantum output"
+    );
 }
 
 #[cfg(feature = "transparent-inputs")]
