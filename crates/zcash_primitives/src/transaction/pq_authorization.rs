@@ -35,8 +35,12 @@
 //! script. A node supplies its own type, which pairs a decoded transaction's inputs
 //! with the outputs it looked up for them. It puts the data of a decoded transaction in
 //! that form with [`TransactionData::map_authorization`], which replaces the
-//! authorization types and keeps everything else: each `scriptSig`, and the v7 fields,
-//! so the signing modes of the inputs.
+//! authorization types and keeps the v7 fields, so the signing modes of the inputs.
+//! Each `scriptSig` goes through the mapping that the node supplies for it
+//! ([`MapAuth::map_script_sig`](::transparent::bundle::MapAuth::map_script_sig)), so
+//! the `scriptSig`s survive only if that mapping is the identity. A mapping that
+//! changes or drops a `scriptSig` gives the verifier something other than what the
+//! transaction carries.
 //!
 //! # Security argument
 //!
@@ -210,6 +214,13 @@
 //! validated. So a node must not call it, or must ignore its answer, for a transaction
 //! that it validates under earlier rules, in which such a script is an ordinary one.
 //!
+//! Nor does it have a switch for groups. It accepts every valid group of a v7
+//! transaction, so grouped authorization is in force wherever a node applies the PQ
+//! rules through it. A node that must accept PQ spends and not groups for some
+//! transaction, for example at heights before groups are in force, has to reject that
+//! transaction itself when its report contains a
+//! [`Group`](PqInputAuthorization::Group).
+//!
 //! A report is for the exact authorizing data it was computed from. The signing modes
 //! and the `scriptSig`s are outside the transaction ID, so two transactions with one ID
 //! can have different reports, and one can be authorized while the other is not. A
@@ -234,6 +245,14 @@
 //!   keys: it may take a key from the arguments of the `scriptSig`, which the spender
 //!   chooses and the output does not commit to. Nothing here says that such a key
 //!   belongs to anyone in particular, only that the committed script accepted it.
+//! - [One run is the same as one run per input](#one-run-is-the-same-as-one-run-per-input)
+//!   assumes that a PQ script can observe nothing about its own input except the
+//!   message, the transaction's lock time and whether the input's sequence number is
+//!   final. That holds for the operations a PQ script has today. An operation added
+//!   later that reads something else of one input, such as a relative lock time or the
+//!   value or age of the output being spent, would let the runs for two inputs of a
+//!   group differ. One run would then no longer decide them all, unless the rule on
+//!   groups is extended to require that value to be equal across the group as well.
 //! - Fees and block limits are not defined here. [`pq_sig_op_counts`] only reports
 //!   counts.
 //! - This is a prototype of a proposed extension to ZIP 248, not an accepted rule.
@@ -345,8 +364,13 @@ impl fmt::Display for SpendFailure {
 /// Every variant names the input or the group at fault, except
 /// [`PreviousOutputCount`](Self::PreviousOutputCount), which is about the description
 /// of the spent outputs as a whole. The first failure found is
-/// returned: the rules that need no script run are checked for every group and input
-/// first, and then the scripts run in input order.
+/// returned. The rules on the groups, on the description of the spent outputs and on
+/// the outputs that the inputs and groups spend are checked for every group and input
+/// first, before any script runs. Then the scripts run in input order. In a v7
+/// transaction the message of each input or group is computed just before its run, so
+/// a message that cannot be computed ([`Digest`](Self::Digest)) is found in input
+/// order among the runs: after the failure of a run for an earlier input, and before
+/// the run of a later one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PqAuthorizationError {
@@ -887,6 +911,12 @@ where
 /// here, whatever the height, so a node must not call this, or must ignore its answer,
 /// for a transaction that it validates under earlier rules.
 ///
+/// A valid group of a v7 transaction is always accepted: this function has no switch
+/// that turns groups off. Grouped authorization is therefore in force wherever the PQ
+/// rules are applied through it. A node that must accept PQ spends and not groups for
+/// some transaction has to reject any transaction whose report contains a
+/// [`PqInputAuthorization::Group`].
+///
 /// The answer is for this exact authorizing data. Signing modes and `scriptSig`s are
 /// outside the transaction ID, so a result must not be cached or reused by transaction
 /// ID alone.
@@ -1135,7 +1165,9 @@ where
 /// may name different ones, because verification runs each script in input order, and
 /// stops at the first that fails, where this only reads what each `scriptSig` reveals.
 ///
-/// The work is linear in the size of the transaction.
+/// The work is linear in the size of the transaction, up to the logarithmic factor of
+/// [`transparent_input_groups`](super::v7::transparent_input_groups), which derives the
+/// groups here as it does for verification.
 pub fn pq_sig_op_counts<TA, A>(
     tx: &TransactionData<A>,
 ) -> Result<Vec<Option<u32>>, PqAuthorizationError>

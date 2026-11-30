@@ -11,9 +11,13 @@
 //! 3. [`pq_script_sig`] assembles the `scriptSig` that carries the signatures. The
 //!    inputs that a group covers keep an empty `scriptSig`.
 //!
-//! The first two refuse what
-//! [`verify_pq_authorization`](super::verify_pq_authorization) would reject before
-//! running a script, by applying the same rules. The third refuses a `scriptSig` that
+//! The first two apply the rules that
+//! [`verify_pq_authorization`](super::verify_pq_authorization) applies before it runs
+//! any script, on the groups and on the outputs that the inputs spend, and refuse what
+//! those rules reject. [`pq_signing_messages`] also computes each message, so it alone
+//! refuses an input that spends a PQ output and signs individually at a position that
+//! does not fit the two bytes its message has for it: [`pq_signing_modes`] computes no
+//! message and gives such a transaction its modes. The third refuses a `scriptSig` that
 //! the verifier's own scan would reject for its size.
 //!
 //! These functions are for v7 transactions that spend outputs. A v7 coinbase
@@ -206,7 +210,9 @@ pub fn pq_signing_modes<TA: TransparentAuthorizingContext>(
 ///
 /// Returns an error if `tx` is not a v7 transaction, or if verification would reject
 /// its groups or the outputs they spend before running a script. That includes signing
-/// modes that put an input in a group at a position where `tx` has no input.
+/// modes that put an input in a group at a position where `tx` has no input. A message
+/// that cannot be computed is an error too ([`PqAuthorizationError::Digest`]), as it is
+/// for the verifier.
 pub fn pq_signing_messages<TA, A>(
     tx: &TransactionData<A>,
 ) -> Result<Vec<PqSigningMessage>, PqSigningError>
