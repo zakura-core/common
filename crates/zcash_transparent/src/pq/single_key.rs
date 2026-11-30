@@ -11,8 +11,7 @@
 //! seed -> derived key -> body -> commitment -> address
 //! ```
 //!
-//! The body is `PUSH<n>(public key) OP_CHECKSIG`, thirty-four bytes for SHA2-128f and fifty for
-//! SHA2-192s. It carries no format or scheme of its own: the output names both and binds them
+//! The body is `PUSH<n>(public key) OP_CHECKSIG`, fifty bytes for SHA2-192s. It carries no format or scheme of its own: the output names both and binds them
 //! into the signing context, so the same body under a different scheme is a different output
 //! that a signature for one cannot authorize.
 //!
@@ -40,7 +39,6 @@ const OP_CHECKSIG: u8 = 0xac;
 /// has one minimal encoding.
 const MAX_DIRECT_PUSH: usize = 0x4b;
 
-const _: () = assert!(ParameterSet::Sha2_128f.public_key_bytes() <= MAX_DIRECT_PUSH);
 const _: () = assert!(ParameterSet::Sha2_192s.public_key_bytes() <= MAX_DIRECT_PUSH);
 
 /// A public key that is not the length its parameter set defines.
@@ -110,13 +108,9 @@ pub fn output_script(parameters: ParameterSet, public_key: &[u8]) -> Result<Code
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pq::{sha2_128f, sha2_192s};
+    use crate::pq::sha2_192s;
     use zcash_address::unified::{Address, Container, Encoding, PqScheme, Receiver};
     use zcash_protocol::consensus::NetworkType;
-
-    fn key_128f() -> [u8; sha2_128f::PUBLIC_KEY_BYTES] {
-        sha2_128f::SigningKey::from_seed(&[9; sha2_128f::SEED_BYTES]).public_key()
-    }
 
     fn key_192s() -> [u8; sha2_192s::PUBLIC_KEY_BYTES] {
         sha2_192s::SigningKey::from_seed(&[9; sha2_192s::SEED_BYTES]).public_key()
@@ -124,10 +118,7 @@ mod tests {
 
     #[test]
     fn body_is_a_minimal_push_and_a_signature_check() {
-        for (parameters, key) in [
-            (ParameterSet::Sha2_128f, key_128f().to_vec()),
-            (ParameterSet::Sha2_192s, key_192s().to_vec()),
-        ] {
+        for (parameters, key) in [(ParameterSet::Sha2_192s, key_192s().to_vec())] {
             let body = body(parameters, &key).expect("key length matches");
             assert_eq!(body.0.len(), key.len() + 2);
             assert_eq!(usize::from(body.0[0]), key.len());
@@ -139,13 +130,6 @@ mod tests {
     #[test]
     fn body_lengths_are_the_documented_ones() {
         assert_eq!(
-            body(ParameterSet::Sha2_128f, &key_128f())
-                .expect("key length matches")
-                .0
-                .len(),
-            34
-        );
-        assert_eq!(
             body(ParameterSet::Sha2_192s, &key_192s())
                 .expect("key length matches")
                 .0
@@ -156,20 +140,17 @@ mod tests {
 
     #[test]
     fn commitment_hashes_the_body_alone() {
-        let key = key_128f();
-        let body = body(ParameterSet::Sha2_128f, &key).expect("key length matches");
+        let key = key_192s();
+        let body = body(ParameterSet::Sha2_192s, &key).expect("key length matches");
         assert_eq!(
-            commitment(ParameterSet::Sha2_128f, &key).expect("key length matches"),
+            commitment(ParameterSet::Sha2_192s, &key).expect("key length matches"),
             sha256::hash(&body.0)
         );
     }
 
     #[test]
     fn output_script_matches_the_payer_path() {
-        for (parameters, key) in [
-            (ParameterSet::Sha2_128f, key_128f().to_vec()),
-            (ParameterSet::Sha2_192s, key_192s().to_vec()),
-        ] {
+        for (parameters, key) in [(ParameterSet::Sha2_192s, key_192s().to_vec())] {
             let commitment = commitment(parameters, &key).expect("key length matches");
             assert_eq!(
                 output_script(parameters, &key)
@@ -182,10 +163,7 @@ mod tests {
 
     #[test]
     fn output_script_parses_as_the_same_output() {
-        for (parameters, key) in [
-            (ParameterSet::Sha2_128f, key_128f().to_vec()),
-            (ParameterSet::Sha2_192s, key_192s().to_vec()),
-        ] {
+        for (parameters, key) in [(ParameterSet::Sha2_192s, key_192s().to_vec())] {
             let script = output_script(parameters, &key).expect("key length matches");
             let parsed = output::parse_output(&script)
                 .expect("the script is a well-formed PQ output")
@@ -199,32 +177,31 @@ mod tests {
     }
 
     #[test]
-    fn the_other_parameter_set_s_key_is_rejected() {
-        assert_eq!(
-            body(ParameterSet::Sha2_128f, &key_192s()).unwrap_err(),
-            Error::PublicKeyLength {
-                expected: sha2_128f::PUBLIC_KEY_BYTES,
-                actual: sha2_192s::PUBLIC_KEY_BYTES,
-            }
-        );
-        assert_eq!(
-            body(ParameterSet::Sha2_192s, &key_128f()).unwrap_err(),
-            Error::PublicKeyLength {
-                expected: sha2_192s::PUBLIC_KEY_BYTES,
-                actual: sha2_128f::PUBLIC_KEY_BYTES,
-            }
-        );
+    fn a_key_of_another_length_is_rejected() {
+        // One byte short, one byte long, and the 32-byte key of a Category 1 parameter set.
+        let key = key_192s();
+        let mut long = key.to_vec();
+        long.push(0);
+        for wrong in [&key[..key.len() - 1], &long[..], &key[..32]] {
+            assert_eq!(
+                body(ParameterSet::Sha2_192s, wrong).unwrap_err(),
+                Error::PublicKeyLength {
+                    expected: sha2_192s::PUBLIC_KEY_BYTES,
+                    actual: wrong.len(),
+                }
+            );
+        }
     }
 
     #[test]
     fn the_address_scheme_mapping_is_total() {
-        for parameters in [ParameterSet::Sha2_128f, ParameterSet::Sha2_192s] {
+        for parameters in [ParameterSet::Sha2_192s] {
             assert_eq!(
                 ParameterSet::from_address_scheme(parameters.address_scheme()),
                 parameters
             );
         }
-        for scheme in [PqScheme::Sha2_128f, PqScheme::Sha2_192s] {
+        for scheme in [PqScheme::Sha2_192s] {
             assert_eq!(
                 ParameterSet::from_address_scheme(scheme).address_scheme(),
                 scheme
@@ -239,10 +216,7 @@ mod tests {
         // address. The last equality is what makes the seed-recovery claim mechanical — an
         // address is a function of the key, so a wallet that can rederive the key can rederive
         // the address and recognize what was paid to it.
-        for (parameters, key) in [
-            (ParameterSet::Sha2_128f, key_128f().to_vec()),
-            (ParameterSet::Sha2_192s, key_192s().to_vec()),
-        ] {
+        for (parameters, key) in [(ParameterSet::Sha2_192s, key_192s().to_vec())] {
             let commitment = commitment(parameters, &key).expect("key length matches");
 
             let ua = Address::try_from_items(vec![
@@ -286,9 +260,9 @@ mod tests {
     #[test]
     fn an_empty_key_is_rejected() {
         assert_eq!(
-            body(ParameterSet::Sha2_128f, &[]).unwrap_err(),
+            body(ParameterSet::Sha2_192s, &[]).unwrap_err(),
             Error::PublicKeyLength {
-                expected: sha2_128f::PUBLIC_KEY_BYTES,
+                expected: sha2_192s::PUBLIC_KEY_BYTES,
                 actual: 0,
             }
         );

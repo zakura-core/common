@@ -212,9 +212,10 @@ impl UnifiedAddress {
     /// Returns every post-quantum transparent receiver this address carries, most preferred
     /// first, at most one per scheme.
     ///
-    /// An address normally carries one. It carries two while a wallet rolls out a newer
-    /// scheme, so that senders that know only the older one still pay a post-quantum
-    /// receiver; dropping either would change what those senders pay.
+    /// One scheme is defined, so an address carries at most one today. Should a later scheme
+    /// be rolled out beside it, an address carries both for a while, so that senders that know
+    /// only the older one still pay a post-quantum receiver; dropping either would change what
+    /// those senders pay.
     pub fn pq_transparent_receivers(&self) -> &[(PqScheme, [u8; 32])] {
         &self.pq_transparent
     }
@@ -229,10 +230,10 @@ impl UnifiedAddress {
     /// one it can still spend: an address offering a receiver nobody can sign for is a way to
     /// lose money.
     ///
-    /// A wallet normally attaches one, for the parameter set its account holds: offering two
-    /// lets the sender decide which signing key has to be present when the funds are spent.
-    /// The exception is rolling out a newer scheme, when a wallet that can sign for both
-    /// attaches the newer one beside the older.
+    /// A wallet attaches one, for the parameter set its account holds. Once more than one
+    /// scheme is defined, offering two lets the sender decide which signing key has to be
+    /// present when the funds are spent, so a second belongs only beside the first while a
+    /// wallet that can sign for both rolls out the newer scheme.
     pub fn with_pq_transparent_receiver(mut self, scheme: PqScheme, commitment: [u8; 32]) -> Self {
         self.pq_transparent
             .retain(|(existing, _)| *existing != scheme);
@@ -717,7 +718,7 @@ mod tests {
 
     #[test]
     #[cfg(feature = "orchard")]
-    fn attaching_a_pq_transparent_receiver_replaces_only_its_own_scheme() {
+    fn attaching_a_pq_transparent_receiver_replaces_one_of_its_scheme() {
         use zcash_address::unified::PqScheme;
 
         use super::UnifiedAddress;
@@ -739,69 +740,14 @@ mod tests {
 
         // A second receiver of the same scheme replaces the first.
         let ua = ua
-            .with_pq_transparent_receiver(PqScheme::Sha2_128f, [1; 32])
-            .with_pq_transparent_receiver(PqScheme::Sha2_128f, [3; 32]);
+            .with_pq_transparent_receiver(PqScheme::Sha2_192s, [1; 32])
+            .with_pq_transparent_receiver(PqScheme::Sha2_192s, [3; 32]);
         assert_eq!(
             ua.pq_transparent_receivers(),
-            &[(PqScheme::Sha2_128f, [3; 32])]
+            &[(PqScheme::Sha2_192s, [3; 32])]
         );
-
-        // A receiver of the other scheme is added beside it, and the preferred one leads
-        // whichever order they were attached in.
-        let ua = ua.with_pq_transparent_receiver(PqScheme::Sha2_192s, [2; 32]);
-        assert_eq!(ua.pq_transparent(), Some((PqScheme::Sha2_192s, &[2; 32])));
-        assert_eq!(
-            ua.pq_transparent_receivers(),
-            &[
-                (PqScheme::Sha2_192s, [2; 32]),
-                (PqScheme::Sha2_128f, [3; 32])
-            ]
-        );
-        assert_eq!(ua.receiver_types().len(), 3);
-    }
-
-    #[test]
-    #[cfg(feature = "orchard")]
-    fn an_address_carrying_both_pq_schemes_round_trips() {
-        use zcash_address::unified::{self, Encoding, PqScheme};
-
-        use super::UnifiedAddress;
-
-        let orchard = test_vectors::UNIFIED
-            .iter()
-            .find_map(|tv| tv.orchard_raw_addr)
-            .expect("a test vector carries an Orchard receiver");
-
-        // Both schemes at once, as during the rollout of a newer one.
-        let parsed = unified::Address::try_from_items(vec![
-            unified::Receiver::Orchard(orchard),
-            unified::Receiver::PqTransparent {
-                scheme: PqScheme::Sha2_128f,
-                commitment: [1; 32],
-            },
-            unified::Receiver::PqTransparent {
-                scheme: PqScheme::Sha2_192s,
-                commitment: [2; 32],
-            },
-        ])
-        .expect("one receiver of each PQ scheme is well formed");
-        let ua = UnifiedAddress::try_from(parsed.clone()).expect("the receivers are valid");
-
-        // Neither receiver is dropped, and a sender is offered the preferred one.
-        assert_eq!(
-            ua.pq_transparent_receivers(),
-            &[
-                (PqScheme::Sha2_192s, [2; 32]),
-                (PqScheme::Sha2_128f, [1; 32])
-            ]
-        );
-        assert_eq!(ua.pq_transparent(), Some((PqScheme::Sha2_192s, &[2; 32])));
-
-        let encoded = ua.encode(&MAIN_NETWORK);
-        let reparsed = unified::Address::decode(&encoded)
-            .map(|(_, address)| address)
-            .expect("the rendered address decodes");
-        assert_eq!(reparsed, parsed);
+        assert_eq!(ua.pq_transparent(), Some((PqScheme::Sha2_192s, &[3; 32])));
+        assert_eq!(ua.receiver_types().len(), 2);
     }
 
     #[test]

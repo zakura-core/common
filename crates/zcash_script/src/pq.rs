@@ -59,8 +59,9 @@ pub const OP_CHECKSIGADD: u8 = 0xba;
 /// pushed script. Room for about thirty full signatures, so it also caps a threshold
 /// spend at about thirty signers; it is a byte bound, not a final consensus parameter.
 pub const MAX_INPUT_BYTES: usize = 512 * 1024;
-/// One SLH-DSA-SHA2-128f signature and its one-byte signing-mode selector.
-pub const MAX_PUSH_BYTES: usize = 17_089;
+/// One SLH-DSA-SHA2-192s signature and its one-byte signing-mode selector, the largest
+/// argument a defined scheme needs.
+pub const MAX_PUSH_BYTES: usize = 16_225;
 /// Combined primary and alternate stack payload bytes, checked after every opcode.
 pub const MAX_STACK_BYTES: usize = 1024 * 1024;
 /// Spending scripts retain the existing script-size bound.
