@@ -1306,7 +1306,7 @@ mod tests {
 
     /// A PQ output, which commits to the script `OP_1`.
     fn pq_output() -> PqOutput {
-        let script = output::output_script(ParameterSet::Sha2_128f, &Code(alloc::vec![0x51]))
+        let script = output::output_script(ParameterSet::Sha2_192s, &Code(alloc::vec![0x51]))
             .expect("a body of one byte is within the size limit");
         output::parse_output(&script)
             .expect("the script was built as a defined PQ output")

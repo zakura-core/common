@@ -1,7 +1,7 @@
 // Tests of the PQ authorization of all the transparent inputs of a transaction, and of one
 // authorization for a group of inputs that spend one output script. This file is included
-// after `pq.rs`, once for each parameter set, and uses its fixtures. `cargo fmt` does not
-// reach it: format it with `rustfmt --edition 2024`.
+// after `pq.rs`, in the test module of the one parameter set, and uses its fixtures.
+// `cargo fmt` does not reach it: format it with `rustfmt --edition 2024`.
 
 mod grouped_authorization {
     use super::*;
@@ -901,13 +901,21 @@ mod grouped_authorization {
         set_spent_script(&mut tx, 1, &pq_output(&same_meaning));
         assert_eq!(verify(&tx), mismatch);
 
-        // The same commitment under the other scheme.
+        // The same commitment under a scheme that nothing defines: the covered input's
+        // script differs from the first input's in the scheme byte alone. The scripts
+        // of a group are compared byte for byte before a covered script is read, so the
+        // group is refused for the mismatch, not for the undefined output it covers.
         let (mut tx, body) = authorized_open_pair();
-        let other = match PARAMETERS {
-            pq::ParameterSet::Sha2_128f => pq::ParameterSet::Sha2_192s,
-            pq::ParameterSet::Sha2_192s => pq::ParameterSet::Sha2_128f,
-        };
-        set_spent_script(&mut tx, 1, &output::output_script(other, &body).unwrap());
+        let undefined_scheme = (1..=16u8)
+            .find(|scheme| pq::ParameterSet::from_scheme(*scheme).is_none())
+            .expect("some scheme is undefined");
+        let mut other = pq_output(&body);
+        other.0[1] = 0x50 + undefined_scheme; // `OP_1` to `OP_16` push 1 to 16
+        assert_eq!(
+            output::parse_output(&other),
+            Err(output::Error::UnsupportedScheme(undefined_scheme))
+        );
+        set_spent_script(&mut tx, 1, &other);
         assert_eq!(verify(&tx), mismatch);
 
         // An output that is not a PQ output, covered by a group of one that is.
