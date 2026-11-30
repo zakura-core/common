@@ -334,10 +334,9 @@ mod output_spends {
 
         // The scheme now sits in the previous output, which the v5 digest commits to
         // directly; under the P2SH form it reached the digest only through the hash.
-        let other = match PARAMETERS {
-            pq::ParameterSet::Sha2_128f => pq::ParameterSet::Sha2_192s,
-            pq::ParameterSet::Sha2_192s => pq::ParameterSet::Sha2_128f,
-        };
+        let other = (1..=16u8)
+            .find(|scheme| pq::ParameterSet::from_scheme(*scheme).is_none())
+            .expect("some scheme is undefined");
         let mut flipped = tx
             .transparent_bundle()
             .unwrap()
@@ -345,22 +344,16 @@ mod output_spends {
             .input_scriptpubkeys[0]
             .0
             .clone();
-        flipped.0[1] = other.scheme_opcode();
+        flipped.0[1] = 0x50 + other;
         tx.transparent_bundle
             .as_mut()
             .unwrap()
             .authorization
             .input_scriptpubkeys[0] = Script(flipped);
         assert_ne!(digest(&tx, sighash::SIGHASH_ALL), signed_digest);
-        // The same commitment still authenticates the same script, because the commitment
-        // covers the body alone. The output's scheme is what selects the rules, so this
-        // spend is now rejected for presenting a key of the wrong length for them.
-        assert!(matches!(
-            check(&tx, &body),
-            Err(output::Error::Pq(pq_script::Error::Script(
-                script::Error::Interpreter(_, InterpreterError::PubKeyType)
-            )))
-        ));
+        // The commitment covers the body alone, so only the output's scheme changed, and it
+        // now names a scheme no rules define: the output is restricted and nothing spends it.
+        assert_eq!(check(&tx, &body), Err(output::Error::UnsupportedScheme(other)));
     }
 
     #[test]
@@ -635,12 +628,12 @@ fn pq_script_preserves_false_and_abort() {
     }
     let mut extended = argument.clone();
     extended.push(0);
-    let result = check(&tx, &pushed(&extended), &code, CONTEXT);
-    if PARAMETERS == pq::ParameterSet::Sha2_128f {
-        assert_eq!(result, Err(pq_script::Error::PushSize));
-    } else {
-        assert_eq!(interpreter_error(result), InterpreterError::PqSignatureSize);
-    }
+    // One byte past a signature and its mode byte is past the per-argument bound, which is
+    // sized to exactly that, so the input is refused before anything executes.
+    assert_eq!(
+        check(&tx, &pushed(&extended), &code, CONTEXT),
+        Err(pq_script::Error::PushSize)
+    );
     let mut bad_selector = argument.clone();
     *bad_selector.last_mut().unwrap() = 0x04;
     assert!(check(&tx, &pushed(&bad_selector), &code, CONTEXT).is_err());

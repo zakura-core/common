@@ -58,8 +58,8 @@ The two header bytes appear once, in the output. An earlier draft repeated them 
 committed script so the commitment would cover them too; that cost three bytes in every spend and a
 rule that the two copies agree, to bind something the signing context and the v5 digest
 already bind. What it gave up by removing it: the committed bytes are not self-describing,
-and the same thirty-two bytes can appear in an output of either scheme. Those are separate
-outputs, separately funded, and each is spent only by the rules its own output selects, so
+and the same thirty-two bytes could appear in outputs of two schemes once a second is
+defined. Those would be separate outputs, separately funded, and each is spent only by the rules its own output selects, so
 nothing crosses between them — a signature made for one cannot authorize another, because
 the context names both bytes and the v5 digest covers the whole previous output.
 
@@ -67,9 +67,12 @@ Format 0, whose commitment is `SHA-256(body)`:
 
 | Scheme | Parameter set | Public key | Signature | Commitment | Pure signing context |
 | --- | --- | --- | --- | --- | --- |
-| 1 | SLH-DSA-SHA2-128f | 32 bytes | 17,088 bytes | `SHA-256(body)` | `ZCASH/PQ/OUT/<network>` + `00 01` |
-| 2 | SLH-DSA-SHA2-192s | 48 bytes | 16,224 bytes | `SHA-256(body)` | `ZCASH/PQ/OUT/<network>` + `00 02` |
-| 3–16 | undefined | — | — | — | — |
+| 1 | SLH-DSA-SHA2-192s | 48 bytes | 16,224 bytes | `SHA-256(body)` | `ZCASH/PQ/OUT/<network>` + `00 01` |
+| 2–16 | undefined | — | — | — | — |
+
+One parameter set is defined for now. SLH-DSA-SHA2-192s is NIST Category 3 and the smaller of
+the SHA2 signatures at that level; a further parameter set would take the next free scheme
+number in this table.
 
 The context's last two bytes are the format and the scheme. Both are there because scheme
 numbering restarts in each format, so two formats will reuse scheme numbers; a context naming
@@ -91,8 +94,9 @@ that ends it. Such a row must carry both bytes through `PqOutput` and key the si
 on both, or two schemes would share a context.
 
 Because the body carries no header, nothing in it says which parameter set may spend it.
-The output decides, and the two parameter sets have different key lengths, so a body
-written for one is unspendable under the other.
+The output decides: its scheme byte selects the parameter set, and the signing context and
+the v5 digest both bind that byte, so a signature made under one scheme cannot authorize a
+spend of an output naming another.
 
 ## The body
 
@@ -176,7 +180,7 @@ to the script code it is handed, and not to the other inputs' outputs and amount
 ## Resource rules
 
 The committed body is limited to 10,000 bytes, as any script is. Serialized input
-arguments are limited to 512 KiB with at most 17,089 payload bytes per push. The main and
+arguments are limited to 512 KiB with at most 16,225 payload bytes per push (one signature and its mode byte). The main and
 alternate stacks together retain the 1,000-item limit and additionally have a 1 MiB
 payload limit, checked initially and after each instruction. The 20-key multisig and
 201-operation limits are unchanged, including the charge for each key before multisig

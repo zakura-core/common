@@ -225,10 +225,7 @@ pub mod testing {
 
     /// A strategy to generate an arbitrary PQ transparent typecode.
     pub fn arb_pq_typecode() -> impl Strategy<Value = Typecode> {
-        select(vec![
-            Typecode::PqTransparent(PqScheme::Sha2_128f),
-            Typecode::PqTransparent(PqScheme::Sha2_192s),
-        ])
+        select(vec![Typecode::PqTransparent(PqScheme::Sha2_192s)])
     }
 
     /// A strategy to generate an arbitrary shielded (Sapling, Orchard, or unknown) typecode.
@@ -472,7 +469,7 @@ mod tests {
         // transparent-only address. Unlike a lone legacy receiver it is long enough for
         // F4Jumble, so this is the first case that reaches the error at all.
         let pq = Receiver::PqTransparent {
-            scheme: PqScheme::Sha2_128f,
+            scheme: PqScheme::Sha2_192s,
             commitment: [1; 32],
         };
         assert_matches!(
@@ -513,23 +510,25 @@ mod tests {
             Address::try_from_items(vec![
                 Receiver::Orchard([0; 43]),
                 Receiver::PqTransparent {
-                    scheme: PqScheme::Sha2_128f,
+                    scheme: PqScheme::Sha2_192s,
                     commitment: [3; 32],
                 },
                 Receiver::PqTransparent {
-                    scheme: PqScheme::Sha2_128f,
+                    scheme: PqScheme::Sha2_192s,
                     commitment: [4; 32],
                 },
             ]),
             Err(ParseError::DuplicateTypecode(Typecode::PqTransparent(
-                PqScheme::Sha2_128f
+                PqScheme::Sha2_192s
             )))
         );
     }
 
     #[test]
     fn a_pq_commitment_has_one_length() {
-        for scheme in [PqScheme::Sha2_128f, PqScheme::Sha2_192s] {
+        // One PQ typecode is defined, so the next code up is still an unknown receiver.
+        assert_eq!(Typecode::try_from(0x05).unwrap(), Typecode::Unknown(0x05));
+        for scheme in [PqScheme::Sha2_192s] {
             assert_eq!(scheme.commitment_bytes(), 32);
             assert_matches!(
                 Receiver::try_from((scheme.typecode(), &[0; 32][..])),
@@ -552,7 +551,6 @@ mod tests {
             Typecode::Unknown(0xff),
             Typecode::P2pkh,
             Typecode::P2sh,
-            Typecode::PqTransparent(PqScheme::Sha2_128f),
             Typecode::PqTransparent(PqScheme::Sha2_192s),
             Typecode::Sapling,
             Typecode::Orchard,
@@ -565,7 +563,6 @@ mod tests {
                 Typecode::Orchard,
                 Typecode::Sapling,
                 Typecode::PqTransparent(PqScheme::Sha2_192s),
-                Typecode::PqTransparent(PqScheme::Sha2_128f),
                 Typecode::P2sh,
                 Typecode::P2pkh,
                 Typecode::Unknown(0xff),

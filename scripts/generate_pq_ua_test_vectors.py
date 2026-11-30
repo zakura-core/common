@@ -26,15 +26,14 @@ UPSTREAM_F4JUMBLE_VECTORS = (
 )
 OUTPUT = REPO_ROOT / "crates/zcash_address/src/kind/unified/pq_test_vectors.rs"
 
-# ZIP 316 typecodes. The two post-quantum codes are provisional: the experimental range
-# cannot hold them, because the shared ZIP 316 vectors use those values as their own
+# ZIP 316 typecodes. The post-quantum code is provisional: the experimental range cannot
+# hold it, because the shared ZIP 316 vectors use those values as their own
 # unknown-receiver cases.
 P2PKH = 0x00
 P2SH = 0x01
 SAPLING = 0x02
 ORCHARD = 0x03
-PQ_SHA2_128F = 0x04
-PQ_SHA2_192S = 0x05
+PQ_SHA2_192S = 0x04
 
 HRPS = {"main": "u", "test": "utest", "regtest": "uregtest"}
 PADDING_LEN = 16
@@ -236,13 +235,8 @@ def label_bytes(label: str, length: int) -> bytes:
 
 CASES = [
     (
-        "orchard_and_pq_128f",
-        "The additive case with no legacy transparent receiver.",
-        {ORCHARD: label_bytes("orchard", 43), PQ_SHA2_128F: label_bytes("128f", 32)},
-    ),
-    (
         "orchard_and_pq_192s",
-        "The same address under the stronger scheme.",
+        "The additive case with no legacy transparent receiver.",
         {ORCHARD: label_bytes("orchard", 43), PQ_SHA2_192S: label_bytes("192s", 32)},
     ),
     (
@@ -255,12 +249,12 @@ CASES = [
         },
     ),
     (
-        "sapling_p2sh_and_pq_128f",
+        "sapling_p2sh_and_pq_192s",
         "A PQ receiver beside P2SH, which ZIP 316 bars P2PKH from accompanying.",
         {
             SAPLING: label_bytes("sapling", 43),
             P2SH: label_bytes("p2sh", 20),
-            PQ_SHA2_128F: label_bytes("128f", 32),
+            PQ_SHA2_192S: label_bytes("192s", 32),
         },
     ),
     (
@@ -280,7 +274,6 @@ NAMES = {
     P2SH: "p2sh",
     SAPLING: "sapling",
     ORCHARD: "orchard",
-    PQ_SHA2_128F: "pq_sha2_128f",
     PQ_SHA2_192S: "pq_sha2_192s",
 }
 
@@ -303,9 +296,9 @@ def render() -> str:
         "//! `f4jumble/test_vectors.rs` before emitting anything. Edit the generator, not",
         "//! this file.",
         "//!",
-        "//! The two post-quantum typecodes are provisional, so these vectors are a",
-        "//! regression fence for the encoding this crate produces today, not a durable",
-        "//! interoperability claim. They move when the ZIP process assigns the codes.",
+        "//! The post-quantum typecode is provisional, so these vectors are a regression",
+        "//! fence for the encoding this crate produces today, not a durable",
+        "//! interoperability claim. They move when the ZIP process assigns the code.",
         "",
         "/// One address, with the receivers it carries and the string it encodes to.",
         "pub(super) struct TestVector {",

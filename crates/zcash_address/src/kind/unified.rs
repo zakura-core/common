@@ -28,7 +28,7 @@ pub use ivk::{Ivk, Uivk};
 
 const PADDING_LEN: usize = 16;
 
-/// Provisional typecode for a format-0 SLH-DSA-SHA2-128f transparent receiver.
+/// Provisional typecode for a format-0 SLH-DSA-SHA2-192s transparent receiver.
 ///
 /// Permanent typecodes are requested through the ZIP process, so an address issued under this
 /// code is not durable, and moving to the assigned code is a change to this constant alone.
@@ -36,27 +36,20 @@ const PADDING_LEN: usize = 16;
 /// The `0xFFFA..=0xFFFF` range reserved for experiments would be the natural place to park a
 /// provisional code, but it cannot hold a *known* one: the shared ZIP 316 test vectors use
 /// those values for their unknown-receiver cases, so claiming one turns those vectors into
-/// malformed PQ receivers. These are the next unassigned codes instead, which also keeps the
+/// malformed PQ receivers. This is the next unassigned code instead, which also keeps the
 /// receiver's typecode a single byte on the wire.
-pub const PQ_SHA2_128F_TYPECODE: u32 = 0x04;
-
-/// Provisional typecode for a format-0 SLH-DSA-SHA2-192s transparent receiver.
-///
-/// See [`PQ_SHA2_128F_TYPECODE`] for what "provisional" costs and why this is not in the
-/// experimental range.
-pub const PQ_SHA2_192S_TYPECODE: u32 = 0x05;
+pub const PQ_SHA2_192S_TYPECODE: u32 = 0x04;
 
 /// The post-quantum signature scheme that a PQ transparent receiver names.
 ///
 /// Each scheme has a typecode of its own, so a wallet that does not know one skips that
 /// receiver under ZIP 316's existing rule for unknown typecodes rather than needing a rule
 /// about scheme numbers. The receiver's data is the commitment from the output that pays it,
-/// and the scheme fixes that commitment's length.
+/// and the scheme fixes that commitment's length. One scheme is defined so far; another
+/// arrives as a new variant with a typecode of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PqScheme {
-    /// SLH-DSA-SHA2-128f, which signs fast enough for a constrained signing device.
-    Sha2_128f,
-    /// SLH-DSA-SHA2-192s, the recommended default where a general-purpose CPU signs.
+    /// SLH-DSA-SHA2-192s.
     Sha2_192s,
 }
 
@@ -64,7 +57,6 @@ impl PqScheme {
     /// The typecode a receiver for this scheme carries.
     pub const fn typecode(self) -> u32 {
         match self {
-            Self::Sha2_128f => PQ_SHA2_128F_TYPECODE,
             Self::Sha2_192s => PQ_SHA2_192S_TYPECODE,
         }
     }
@@ -72,7 +64,6 @@ impl PqScheme {
     /// The scheme a typecode names, for the PQ typecodes alone.
     pub const fn from_typecode(typecode: u32) -> Option<Self> {
         match typecode {
-            PQ_SHA2_128F_TYPECODE => Some(Self::Sha2_128f),
             PQ_SHA2_192S_TYPECODE => Some(Self::Sha2_192s),
             _ => None,
         }
@@ -80,12 +71,12 @@ impl PqScheme {
 
     /// The exact length of a receiver's commitment under this scheme.
     ///
-    /// Both schemes defined so far belong to output format 0, whose commitment is a 32-byte
+    /// The scheme defined so far belongs to output format 0, whose commitment is a 32-byte
     /// SHA-256 hash. A later format with a longer commitment arrives as further schemes here,
     /// each with its own typecode and its own length.
     pub const fn commitment_bytes(self) -> usize {
         match self {
-            Self::Sha2_128f | Self::Sha2_192s => 32,
+            Self::Sha2_192s => 32,
         }
     }
 }
@@ -140,9 +131,9 @@ impl Typecode {
             (_, Self::Sapling) => cmp::Ordering::Greater,
 
             // A PQ receiver outranks legacy transparent, being strictly stronger
-            // authorization, and ranks below both shielded pools, being transparent. Between
-            // the PQ schemes the stronger one wins, reversing their declaration order; a
-            // well-formed address offers only one, so this is a tiebreak rather than guidance.
+            // authorization, and ranks below both shielded pools, being transparent. Should a
+            // second PQ scheme be defined, the one declared later wins; a well-formed address
+            // offers only one, so this is a tiebreak rather than guidance.
             (Self::PqTransparent(a), Self::PqTransparent(b)) => b.cmp(a),
             (Self::PqTransparent(_), _) => cmp::Ordering::Less,
             (_, Self::PqTransparent(_)) => cmp::Ordering::Greater,
