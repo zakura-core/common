@@ -184,12 +184,12 @@ to the script code it is handed, and not to the other inputs' outputs and amount
 
 ## Signature checks and their budget
 
-The size of a signature limits how many fit in a block, about 117 for 128f in 2 MB. That
+The size of a signature limits how many fit in a block, about 123 in 2 MB. That
 bounds the verification work only if one signature means one check, which legacy script
 does not guarantee: a script can copy a signature and check it again, and `CHECKMULTISIG`
 tries keys in turn, so a 1-of-20 signed by the first key listed runs twenty checks. Within
-the 201-operation limit one input could run 182 checks, a block about 133 times the checks
-of an ordinary full one. PQ bodies therefore have two rules legacy scripts do not:
+the 201-operation limit one input could run 182 checks, a block more than a hundred times
+the checks of an ordinary full one. PQ bodies therefore have two rules legacy scripts do not:
 
 1. **`OP_CHECKSIGADD` replaces multisig.** `CHECKMULTISIG` and `CHECKMULTISIGVERIFY` are
    invalid anywhere in a PQ body, executed or not. `CHECKSIGADD` (`0xba`, as in Bitcoin's
@@ -205,12 +205,12 @@ of an ordinary full one. PQ bodies therefore have two rules legacy scripts do no
    exactly k checks for k signatures, has no twenty-key limit, and costs one byte for each
    key that does not sign.
 2. **A byte budget.** Each check run with a non-empty signature costs the scheme's
-   signature size (17,088 bytes for 128f, 16,224 for 192s), charged before the check runs.
+   signature size (16,224 bytes), charged before the check runs.
    A spend whose checks cost more than its whole serialized input, revealed body included,
    is invalid. An honest check is paid for by its own signature; a copy is a check with no
    bytes behind it; junk bytes buy checks only at the price of a signature. However its
    scripts are written, a block can demand at most its size divided by the signature size:
-   about 117 checks for 128f, against 116 in an ordinary full block.
+   about 123 checks, against 122 in an ordinary full block.
 
 Scripts that check one signature twice stop working; no known script does it on purpose.
 Wallets need the slot shape above for multisig, as Bitcoin wallets did for Tapscript.
