@@ -31,26 +31,19 @@ fn hasher(personal: &[u8; 16]) -> StateWrite {
 }
 
 /// Implements [ZIP 244 section S.2](https://zips.z.cash/zip-0244#s-2-transparent-sig-digest).
-pub(super) fn transparent_sig_digest<
-    A: transparent::Authorization,
-    C: TransparentAuthorizingContext,
->(
-    tx_data: Option<(
-        &transparent::Bundle<A>,
-        &TransparentDigests<Blake2bHash>,
-        &C,
-    )>,
+pub(super) fn transparent_sig_digest<A: TransparentAuthorizingContext>(
+    tx_data: Option<(&transparent::Bundle<A>, &TransparentDigests<Blake2bHash>)>,
     input: &SignableInput<'_>,
 ) -> Blake2bHash {
     match tx_data {
         // No transparent inputs or outputs.
         None => hash_transparent_txid_data(None),
         // No transparent inputs, or coinbase.
-        Some((bundle, txid_digests, _)) if bundle.is_coinbase() || bundle.vin.is_empty() => {
+        Some((bundle, txid_digests)) if bundle.is_coinbase() || bundle.vin.is_empty() => {
             hash_transparent_txid_data(Some(txid_digests))
         }
         // Some transparent inputs, and not coinbase.
-        Some((bundle, txid_digests, spent)) => {
+        Some((bundle, txid_digests)) => {
             let hash_type = input.hash_type();
             let flag_anyonecanpay = hash_type & SIGHASH_ANYONECANPAY != 0;
             let flag_single = hash_type & SIGHASH_MASK == SIGHASH_SINGLE;
@@ -65,7 +58,7 @@ pub(super) fn transparent_sig_digest<
             let amounts_digest = {
                 let mut h = hasher(ZCASH_TRANSPARENT_AMOUNTS_HASH_PERSONALIZATION);
                 if !flag_anyonecanpay {
-                    Array::write(&mut h, spent.input_amounts(), |w, amount| {
+                    Array::write(&mut h, bundle.authorization.input_amounts(), |w, amount| {
                         w.write_all(&amount.to_i64_le_bytes())
                     })
                     .unwrap();
@@ -76,9 +69,11 @@ pub(super) fn transparent_sig_digest<
             let scripts_digest = {
                 let mut h = hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION);
                 if !flag_anyonecanpay {
-                    Array::write(&mut h, spent.input_scriptpubkeys(), |w, script| {
-                        script.write(w)
-                    })
+                    Array::write(
+                        &mut h,
+                        bundle.authorization.input_scriptpubkeys(),
+                        |w, script| script.write(w),
+                    )
                     .unwrap();
                 }
                 h.finalize()
@@ -145,22 +140,6 @@ pub(crate) fn v5_signature_hash<
     signable_input: &SignableInput<'_>,
     txid_parts: &TxDigests<Blake2bHash>,
 ) -> Blake2bHash {
-    v5_signature_hash_with_context(tx, signable_input, txid_parts, |bundle| {
-        &bundle.authorization
-    })
-}
-
-/// Computes the same digest when verifying a decoded transaction against supplied UTXOs.
-pub(super) fn v5_signature_hash_with_context<
-    'a,
-    A: Authorization,
-    C: TransparentAuthorizingContext + 'a,
->(
-    tx: &'a TransactionData<A>,
-    signable_input: &SignableInput<'_>,
-    txid_parts: &TxDigests<Blake2bHash>,
-    spent: impl FnOnce(&'a ::transparent::bundle::Bundle<A::TransparentAuth>) -> &'a C,
-) -> Blake2bHash {
     // The caller must provide the transparent digests if and only if the transaction has a
     // transparent component.
     assert_eq!(
@@ -175,8 +154,7 @@ pub(super) fn v5_signature_hash_with_context<
         transparent_sig_digest(
             tx.transparent_bundle
                 .as_ref()
-                .zip(txid_parts.transparent_digests.as_ref())
-                .map(|(bundle, digests)| (bundle, digests, spent(bundle))),
+                .zip(txid_parts.transparent_digests.as_ref()),
             signable_input,
         ),
         txid_parts.sapling_digest,

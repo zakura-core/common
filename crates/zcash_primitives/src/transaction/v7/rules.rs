@@ -8,7 +8,7 @@
 //! when it is decoded. The rule that every signature a transparent input supplies to a
 //! checksig operation uses `SIGHASH_ALL` can only be checked by running its scripts: under
 //! `zcash_script`'s `Flags::SigHashAllOnly` for a legacy script, and under the
-//! post-quantum rules' `SignedHashTypes::AllOnly` for a post-quantum output.
+//! post-quantum rules, which allow `SIGHASH_ALL` alone, for a post-quantum output.
 //!
 //! Most other consensus rules are not bundle-local: a transaction that breaks one is
 //! well-formed, and still decodes. The exceptions are bundles that typed data cannot

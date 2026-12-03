@@ -5,7 +5,7 @@ use core::fmt;
 use transparent::{
     address::Script,
     bundle::{self, TxOut},
-    pq::output::{self, SignedHashTypes},
+    pq::output,
     sighash::{SighashType, TransparentAuthorizingContext},
 };
 use zcash_protocol::{consensus::NetworkType, value::Zatoshis};
@@ -14,8 +14,6 @@ use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 use super::{
     Authorization, TransactionData, TxIdDigester, TxVersion,
     sighash::{SignableInput, V7SignatureHashes},
-    sighash_v5::v5_signature_hash_with_context,
-    sighash_v6::v6_signature_hash_with_context,
     sighash_v7::SpentOutputs,
 };
 
@@ -35,7 +33,7 @@ pub enum PqInputError {
     MissingInput,
     /// Supply exactly one trusted previous output per transparent input, in input order.
     PreviousOutputCount,
-    /// This transaction version cannot spend a PQ output.
+    /// This transaction version cannot spend a PQ output. Only v7 can.
     UnsupportedVersion,
     /// The committed script evaluated to false.
     ScriptFalse,
@@ -87,27 +85,14 @@ impl TransparentAuthorizingContext for PreviousOutputs<'_> {
     }
 }
 
-/// ZIP 244 defines SINGLE only when this input has a corresponding output.
-pub(super) fn zip244_input_hash_type(
-    selector: u8,
-    index: usize,
-    outputs: usize,
-) -> Option<SighashType> {
-    let kind = SighashType::parse(selector)?;
-    if matches!(kind, SighashType::SINGLE | SighashType::SINGLE_ANYONECANPAY) && index >= outputs {
-        None
-    } else {
-        Some(kind)
-    }
-}
-
 impl<A: Authorization> TransactionData<A>
 where
     A::TransparentAuth: bundle::Authorization<ScriptSig = Script>,
 {
     /// Checks the transparent input at `index` against trusted UTXOs in input order.
     /// The caller resolves every outpoint and decides whether PQ rules are active.
-    /// The transaction supplies the signing modes, digest, input script and locktime.
+    /// The transaction supplies the digest, input script and locktime. Only a v7
+    /// transaction can spend a PQ output; any other version is refused.
     ///
     /// Only [`PqInputStatus::Verified`] authorizes a PQ spend. [`PqInputStatus::NotPq`]
     /// directs the caller to ordinary script verification. Every failure within the PQ
@@ -134,75 +119,52 @@ where
         else {
             return Ok(PqInputStatus::NotPq);
         };
+        if self.version() != TxVersion::V7 {
+            return Err(PqInputError::UnsupportedVersion);
+        }
         let spent = PreviousOutputs(previous_outputs);
-        let parts = core::cell::OnceCell::new();
-        let parts = || parts.get_or_init(|| self.digest(TxIdDigester));
-        let verify = |policy, sighash: zcash_script::interpreter::SighashCalculator<'_>| {
-            let valid = output
-                .verify_spend(
-                    network,
-                    policy,
-                    &input.script_sig().0.0,
-                    &CallbackTransactionSignatureChecker {
-                        sighash,
-                        lock_time: i64::from(self.lock_time()),
-                        is_final: input.sequence() == u32::MAX,
-                    },
-                )
-                .map_err(PqInputError::Output)?;
-            if valid {
-                Ok(PqInputStatus::Verified)
-            } else {
-                Err(PqInputError::ScriptFalse)
-            }
-        };
-        let signable = |hash_type| {
-            // Both supported digest formats commit to the previous locking script. Neither
-            // uses the legacy script-code argument.
-            transparent::sighash::SignableInput::from_parts(
-                bundle,
-                hash_type,
-                index,
-                previous.script_pubkey(),
-                previous.script_pubkey(),
-                previous.value(),
-            )
-            .map(SignableInput::Transparent)
-        };
-        match self.version() {
-            TxVersion::V5 | TxVersion::V6 => verify(SignedHashTypes::Zip244, &|_, selector| {
-                let kind = zip244_input_hash_type(
-                    u8::try_from(selector.raw_bits()).ok()?,
+        // The variant 0 digest does not depend on the hash type, so one digest serves every
+        // check in the script; the PQ rules refuse any hash type but `SIGHASH_ALL` first.
+        let digest = core::cell::OnceCell::new();
+        let sighash = |_: &zcash_script::script::Code, _: &zcash_script::signature::HashType| {
+            *digest.get_or_init(|| {
+                let parts = self.digest(TxIdDigester);
+                let spent = SpentOutputs::from_context(bundle.vin.len(), &spent).ok()?;
+                let prepared = V7SignatureHashes::with_spent_outputs(self, &parts, spent).ok()?;
+                // The v7 digest commits to the previous locking script. It does not use the
+                // legacy script-code argument.
+                let signable = transparent::sighash::SignableInput::from_parts(
+                    bundle,
+                    SighashType::ALL,
                     index,
-                    bundle.vout.len(),
-                )?;
-                let signed = signable(kind).ok()?;
-                let digest = if self.version() == TxVersion::V5 {
-                    v5_signature_hash_with_context(self, &signed, parts(), |_| &spent)
-                } else {
-                    v6_signature_hash_with_context(self, &signed, parts(), |_| &spent)
-                };
-                digest.as_bytes().try_into().ok()
-            }),
-            TxVersion::V7 => {
-                let digest = core::cell::OnceCell::new();
-                verify(SignedHashTypes::AllOnly, &|_, _| {
-                    *digest.get_or_init(|| {
-                        let spent = SpentOutputs::from_context(bundle.vin.len(), &spent).ok()?;
-                        let prepared =
-                            V7SignatureHashes::with_spent_outputs(self, parts(), spent).ok()?;
-                        Some(
-                            *prepared
-                                .signature_hash(&signable(SighashType::ALL).ok()?)
-                                .ok()?
-                                .as_ref(),
-                        )
-                    })
-                })
-            }
-            TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
-                Err(PqInputError::UnsupportedVersion)
-            }
+                    previous.script_pubkey(),
+                    previous.script_pubkey(),
+                    previous.value(),
+                )
+                .ok()?;
+                Some(
+                    *prepared
+                        .signature_hash(&SignableInput::Transparent(signable))
+                        .ok()?
+                        .as_ref(),
+                )
+            })
+        };
+        let valid = output
+            .verify_spend(
+                network,
+                &input.script_sig().0.0,
+                &CallbackTransactionSignatureChecker {
+                    sighash: &sighash,
+                    lock_time: i64::from(self.lock_time()),
+                    is_final: input.sequence() == u32::MAX,
+                },
+            )
+            .map_err(PqInputError::Output)?;
+        if valid {
+            Ok(PqInputStatus::Verified)
+        } else {
+            Err(PqInputError::ScriptFalse)
         }
     }
 }

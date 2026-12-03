@@ -75,32 +75,27 @@
 //! The caller must supply a trusted previous output and a transaction checker bound to
 //! that same output, amount and transaction, and must invoke these rules only for
 //! network/transaction versions where they have been activated. The transaction-aware
-//! `TransactionData::verify_pq_input` in `zakura-primitives` supplies this context. These spends assume a v5 or later transaction, whose
-//! digest binds the previous output and therefore both header bytes and the commitment; v4
-//! binds only the script code it is handed. This is a proposed library integration, not
-//! node activation or relay policy.
+//! `TransactionData::verify_pq_input` in `zakura-primitives` supplies this context. Only a
+//! v7 transaction can spend a PQ output. Its digest binds the previous output and therefore
+//! both header bytes and the commitment. This is a proposed library integration, not node
+//! activation or relay policy.
 //!
-//! Which message a signature signs is the transaction version's to define, and these rules
-//! take it from the caller's digest callback: the caller must supply the digest that the
-//! spending transaction's version defines, and nothing here can check that it does. In a
-//! v5 transaction that is the ZIP 244 digest for the signature's hash type. In a v7
-//! transaction it is the ZIP 248 sighash variant 0 digest for the input, which commits to
-//! every effect of the transaction (through the transaction identifier), to the amount
-//! and script of every spent output, and to the input's own position. It does not commit
-//! to the input scripts of other inputs.
+//! These rules take the signed message from the caller's digest callback, which must
+//! supply the ZIP 248 sighash variant 0 digest for the input. That digest commits to every
+//! effect of the transaction (through the transaction identifier), to the amount and
+//! script of every spent output, and to the input's own position. It does not commit to
+//! the input scripts of other inputs, and nothing here can check that the callback
+//! supplies it.
 //!
-//! Which hash types a signature may name is a rule these checks enforce themselves, from
-//! the [`SignedHashTypes`] the caller passes for the transaction's version. The variant 0
-//! digest does not depend on the hash type, so under [`SignedHashTypes::AllOnly`] a
-//! non-empty signature naming any hash type but `SIGHASH_ALL` fails the spend before a
-//! digest is requested, whatever the callback would have returned. That holds for
-//! `OP_CHECKSIG`, `OP_CHECKSIGVERIFY` and `OP_CHECKSIGADD` alike; ZIP 248 names only the
-//! legacy opcodes. Signing every effect of the transaction is therefore the only mode a
-//! PQ spend has in v7. The legacy evaluator's `SigHashAllOnly` flag plays no part here:
-//! these rules take no flags. The two can report different errors for one invalid spend,
-//! with the same validity: that flag reports a hash type other than `SIGHASH_ALL` before
-//! anything else, while these rules first charge the check to the budget, check the key
-//! and signature lengths, and report a byte that is no defined hash type as undefined.
+//! The variant 0 digest does not depend on the hash type, so these checks themselves
+//! require every non-empty signature to name `SIGHASH_ALL`, before a digest is requested.
+//! That holds for `OP_CHECKSIG`, `OP_CHECKSIGVERIFY` and `OP_CHECKSIGADD` alike; ZIP 248
+//! names only the legacy opcodes. The legacy evaluator's `SigHashAllOnly` flag plays no
+//! part here: these rules take no flags. The two can report different errors for one
+//! invalid spend, with the same validity: that flag reports a hash type other than
+//! `SIGHASH_ALL` before anything else, while these rules first charge the check to the
+//! budget, check the key and signature lengths, and report a byte that is no defined hash
+//! type as undefined.
 //!
 //! No output rule can check the committed body, which is hidden until the spend:
 //! committing to an unsatisfiable or anyone-can-spend body remains possible, and remains
@@ -119,8 +114,6 @@ use zcash_script::{
 use crate::util::sha256;
 
 use super::ParameterSet;
-
-pub use super::script::SignedHashTypes;
 
 /// `OP_0`, the only format this module defines. It does not fail under legacy execution.
 const FORMAT: u8 = 0x00;
@@ -296,25 +289,16 @@ impl PqOutput {
     /// the shared operation-count limit, so it takes no legacy interpreter flags.
     ///
     /// The digest callback receives the executed script, which is exactly the script this
-    /// output commits to. From v5 on the digest also commits to the previous output, hence
-    /// directly to the header bytes and commitment, and through the commitment to the body.
+    /// output commits to. The v7 digest also commits to the previous output, hence directly
+    /// to the header bytes and commitment, and through the commitment to the body.
     ///
-    /// `hash_types` is the set of hash types a signature may name in the spending
-    /// transaction's version: [`SignedHashTypes::Zip244`] where the digest is defined per
-    /// hash type, as in v5, and [`SignedHashTypes::AllOnly`] for a v7 transaction signed
-    /// with sighash variant 0. A non-empty signature naming a defined hash type outside
-    /// that set fails the spend, and no digest is requested for it. The error is
-    /// [`SigHashNotAll`](zcash_script::interpreter::Error::SigHashNotAll) unless an
-    /// earlier check already failed: the check is charged to the input's byte budget
-    /// first, then the key and signature lengths are checked, then the hash type byte is
-    /// decoded, so an input over budget, a wrong length or an undefined byte reports
-    /// that instead. An empty signature names no hash type. Supplying the digest that
-    /// version defines remains the callback's duty; it returns `None` where there is
-    /// none, and a non-empty signature with no digest fails the spend.
+    /// A non-empty signature naming a hash type other than `SIGHASH_ALL` fails the spend,
+    /// and no digest is requested for it; see [`super::script::verify_script`] for the order
+    /// of the checks. Supplying the v7 digest remains the callback's duty; it returns `None`
+    /// where there is none, and a non-empty signature with no digest fails the spend.
     pub fn verify_spend(
         &self,
         network: NetworkType,
-        hash_types: SignedHashTypes,
         input: &[u8],
         transaction: &CallbackTransactionSignatureChecker<'_>,
     ) -> Result<bool, Error> {
@@ -327,7 +311,6 @@ impl PqOutput {
             selected.arguments,
             &body,
             signing_context(network, parameters),
-            hash_types,
             transaction,
             selected.input.input_bytes(),
         )

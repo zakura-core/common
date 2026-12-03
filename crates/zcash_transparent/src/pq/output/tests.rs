@@ -54,12 +54,7 @@ fn schemes_bind_parameters_context_and_exact_encodings() {
         parse_output(&output_of(set, body))
             .unwrap()
             .unwrap()
-            .verify_spend(
-                network,
-                SignedHashTypes::Zip244,
-                &input_for(body, signature),
-                checker,
-            )
+            .verify_spend(network, &input_for(body, signature), checker)
     }
     /// `PUSH(key) OP_CHECKSIG`.
     fn key_body(key: &[u8]) -> Code {
@@ -88,7 +83,7 @@ fn schemes_bind_parameters_context_and_exact_encodings() {
     let parsed = parse_output(&previous_output).unwrap().unwrap();
     let serialized = input_for(&body, &signature);
     assert_eq!(
-        parsed.verify_spend(NETWORK, SignedHashTypes::Zip244, &serialized, &checker),
+        parsed.verify_spend(NETWORK, &serialized, &checker),
         Ok(true)
     );
     let selected = parsed.authenticate_spend(&serialized).unwrap();
@@ -138,12 +133,7 @@ fn schemes_bind_parameters_context_and_exact_encodings() {
     // A different body is a different commitment, whatever its contents.
     let other_key_body = key_body(&other_key);
     assert_eq!(
-        parsed.verify_spend(
-            NETWORK,
-            SignedHashTypes::Zip244,
-            &input_for(&other_key_body, &signature),
-            &checker
-        ),
+        parsed.verify_spend(NETWORK, &input_for(&other_key_body, &signature), &checker),
         Err(Error::CommitmentMismatch)
     );
     // Committed to on its own, that body asks for the other key's signature.
