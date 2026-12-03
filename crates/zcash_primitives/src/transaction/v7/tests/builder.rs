@@ -308,7 +308,7 @@ fn v7_builder_creates_a_post_quantum_output() {
     use zip32::AccountId;
 
     let commitment = [9u8; 32];
-    let parameters = ParameterSet::Sha2_192s;
+    let parameters = ParameterSet::Bonsai;
     let mut builder = Builder::new(network(), NU7_1.into(), standard(None));
 
     let mut signing_set = TransparentSigningSet::new();
