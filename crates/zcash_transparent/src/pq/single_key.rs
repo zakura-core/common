@@ -2,14 +2,16 @@
 //!
 //! A PQ output commits to a body and nothing else, so the same thirty-two bytes could stand
 //! for any script at all. That is fine for a receiver who keeps its script, and wrong for an
-//! address: an address a wallet hands out should be reproducible from the wallet's seed, so
-//! that restoring the seed finds the funds without a separate copy of the script. This module
-//! fixes the one body shape that makes that true — a single public key and a signature check —
-//! so an address is a function of the derived key alone:
+//! address: an address a wallet hands out should be reproducible from the wallet's seed and the
+//! key's mode, so that restoring them finds the funds without a separate copy of the script.
+//! This module fixes the one body shape that makes that true — a single public key and a
+//! signature check — so an address is a function of the derived key alone:
 //!
 //! ```text
-//! seed -> derived key -> body -> commitment -> address
+//! seed + mode -> derived key -> body -> commitment -> address
 //! ```
+//!
+//! Restoring the seed in the other mode gives a different key, and so a different address.
 //!
 //! The body is `PUSH<n>(public key) OP_CHECKSIG`, forty-two bytes for Bonsai. It carries no format or scheme of its own: the output names both and binds them
 //! into the signing context, so the same body under a different scheme is a different output

@@ -173,7 +173,10 @@ pub mod bonsai {
 
     impl SigningKey {
         /// Constructs a `mode` key from three concatenated seeds. Callers supply secure
-        /// entropy or derivation, and remain responsible for clearing their seed copy.
+        /// entropy or derivation, and remain responsible for clearing their seed copy. The
+        /// last 20 bytes, the public seed, must be fresh for each key: random, or derived from
+        /// a wallet secret on a path no other key uses. Keys that share a public seed share
+        /// their hash functions, which gives an attacker more targets at once.
         ///
         /// The same seeds give a different public key in each mode, so a wallet must keep the
         /// mode with the seed to restore the key. The two keys share the public seed, the
@@ -200,9 +203,9 @@ pub mod bonsai {
         /// Deterministic signing with a context of at most 255 bytes. The message is used as
         /// supplied, without an additional application hash.
         ///
-        /// A key keeps its full security for about 2^21 signatures in regular mode and 2^28
-        /// in custody mode, and weakens gradually past that. This key keeps no count: the
-        /// caller enforces the limit across every copy and restore of the seed.
+        /// A key must make at most 2^21 signatures in regular mode or 2^28 in custody mode,
+        /// counted across every copy and restore of the seed. Security falls quickly past
+        /// that. This key keeps no count, so the caller enforces the limit.
         pub fn sign(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>, Error> {
             let message = context_message(message, context)?;
             Ok(self.0.sign(&message).to_vec())
