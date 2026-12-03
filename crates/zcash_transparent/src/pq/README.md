@@ -57,7 +57,7 @@ instead of needing a namespace of its own.
 The two header bytes appear once, in the output. An earlier draft repeated them inside the
 committed script so the commitment would cover them too; that cost three bytes in every
 spend and a rule that the two copies agree, to bind something the signing context and the
-transaction's signature digest (from v5 on) already bind. What it gave up by removing it:
+transaction's v7 signature digest already bind. What it gave up by removing it:
 the committed bytes are not self-describing, and the same thirty-two bytes could appear in
 outputs of two schemes once a second is defined. Those would be separate
 outputs, separately funded, and each is spent only by the rules its own output selects, so
@@ -82,9 +82,8 @@ only the scheme would let a signature made under one format verify under another
 `<network>` is `main`, `test` or `regtest`. Consensus branch identifiers are scoped to a
 network upgrade rather than to a network, so no transaction digest separates mainnet from
 testnet; the context does. A signature argument appends one strict transparent sighash
-selector. In a v5 or v6 transaction that is ALL, NONE, SINGLE, or any of those with
-ANYONECANPAY; in a v7 transaction it is ALL alone. The caller supplies the
-existing transaction signature digest; Pure SLH-DSA signs those 32 bytes with the
+selector, which must be ALL, since only a v7 transaction can spend a PQ output. The
+caller supplies the existing transaction signature digest; Pure SLH-DSA signs those 32 bytes with the
 scheme's context, and there is no additional application hash.
 
 These two bytes are the lever for replacing any of this: the scheme selects the parameter
@@ -97,7 +96,7 @@ on both, or two schemes would share a context.
 
 Because the body carries no header, nothing in it says which parameter set may spend it.
 The output decides: its scheme byte selects the parameter set, and the signing context and
-the v5 digest both bind that byte, so a signature made under one scheme cannot authorize a
+the v7 digest both bind that byte, so a signature made under one scheme cannot authorize a
 spend of an output naming another.
 
 ## The body
@@ -128,7 +127,8 @@ Two rules apply at different times, and both are the caller's to enforce.
 of a defined format and scheme, `Malformed` for a script in the namespace that format 0 does
 not define — an undefined format, a commitment length format 0 does not fix, or an undefined
 scheme within it — and `Legacy` for every other output, near misses of the namespace
-included. A node activating this format rejects a transaction containing a `Malformed`
+included. Only a v7 transaction can create a `Pq` output, and the builder selects v7 for
+one. A node activating this format rejects a transaction containing a `Malformed`
 output, so neither a wallet nor a miner can mint one, and no such output can appear after
 activation. This format is deliberately not
 forward-compatible in the way an anyone-can-spend reserved program would be.
@@ -168,7 +168,7 @@ PQ execution rules are fixed rather than flag-driven: `CHECKLOCKTIMEVERIFY` is a
 enforced, every push in the input and every push the body executes must use its shortest
 encoding, every item read as a number must be minimally encoded, `IF` and `NOTIF` take
 only an empty item or `0x01`, and execution must end with exactly one stack item. These
-deny a third party cheap edits to someone else's spend, since ZIP 244 leaves the
+deny a third party cheap edits to someone else's spend, since ZIP 248 leaves the
 serialized input out of the transaction identifier: without them a true `OP_1` given to
 `IF` could be respelled `OP_2`, or a false `OP_0` a pushed `0x00`, and the spend would
 stay valid. The body's own pushes are committed and cannot be edited, but are held to the
@@ -179,33 +179,28 @@ take one from its input. There are no interpreter flags to pass: this module ver
 outputs and nothing else, so every other output keeps the evaluator, flags and limits the
 caller already applies to it.
 
-Transaction version: these spends assume v5 or later, whose digest commits to the previous
-output and therefore directly to both header bytes and the commitment. A v4 digest commits
-only
-to the script code it is handed, and not to the other inputs' outputs and amounts.
+Transaction version: only a v7 transaction can spend a PQ output. Its digest commits to
+the previous output and therefore directly to both header bytes and the commitment, and it
+has a single signing mode, so there is one message to sign and one meaning for an input's
+byte budget.
 
 For a decoded transaction, use `TransactionData::verify_pq_input` in
 `zakura-primitives` with feature `pq`. Supply the network, input index, and one trusted
 previous output for each transparent input in transaction order. The verifier reads the
-input script and locktime from that transaction and derives both the signing policy and
-the digest. Only `PqInputStatus::Verified` accepts a PQ spend. `PqInputStatus::NotPq` identifies an output
+input script and locktime from that transaction and derives the digest, and refuses a
+PQ spend in any version but v7. Only `PqInputStatus::Verified` accepts a PQ spend. `PqInputStatus::NotPq` identifies an output
 outside the PQ namespace for ordinary script verification. The caller controls activation.
 
-At the lower-level script API the message a signature signs comes from the caller's digest callback, and supplying the
-digest the spending transaction's version defines is the caller's duty. In a v5 transaction
-that is the ZIP 244 digest for the signature's hash type. In a v7 transaction (ZIP 248) it
-is the sighash variant 0 digest for the input, which commits to every effect of the
-transaction (through the transaction identifier), to the amount and script of every spent
-output, and to the input's position. It does not commit to the input scripts of other
-inputs.
+At the lower-level script API the message a signature signs comes from the caller's
+digest callback, which must supply the ZIP 248 sighash variant 0 digest for the input. It
+commits to every effect of the transaction (through the transaction identifier), to the
+amount and script of every spent output, and to the input's position. It does not commit to
+the input scripts of other inputs.
 
-Which hash types a signature may name is enforced here and not left to that callback.
-`verify_spend` takes a `SignedHashTypes`: `Zip244` allows the six ZIP 244 hash types, and
-`AllOnly` allows `SIGHASH_ALL` alone, which is the rule for v7. The variant 0 digest does
-not depend on the hash type, so without the rule anyone relaying a transaction could change
-a signature's hash type byte and leave it valid. Under `AllOnly` a non-empty signature
-naming another hash type fails the spend before any digest is requested. Signing every
-effect of the transaction is therefore the only mode a PQ spend has in v7.
+That digest does not depend on the hash type, so `SIGHASH_ALL` is enforced here and not
+left to the callback: without the rule anyone relaying a transaction could change a
+signature's hash type byte and leave it valid. A non-empty signature naming another hash
+type fails the spend before any digest is requested.
 
 The rule covers all three checking opcodes of a PQ body: `OP_CHECKSIG`,
 `OP_CHECKSIGVERIFY` and `OP_CHECKSIGADD`. ZIP 248 names only the legacy opcodes. A byte
@@ -316,8 +311,7 @@ system. Existing transaction hashes, alternative branches, ordinary ECDSA operat
 composed system, and a branch that permits a weaker authorization remains weaker. The
 digest callback is a security boundary: a valid signature authorizes the digest it returns,
 so the caller must supply the authentic previous output and amount and must reject invalid
-transaction structure, including SINGLE without a corresponding output, before returning
-one.
+transaction structure before returning one.
 
 Independent NIST key-generation and OpenSSL signature fixtures are documented in
 `test_vectors/README.md`. Dependency review, network activation, node admission, the

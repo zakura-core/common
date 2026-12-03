@@ -12,7 +12,7 @@
 //! checks, such as that a value pool delta has its effecting bundle. The exception is the
 //! rule that transparent signatures use `SIGHASH_ALL`, which only script verification can
 //! check (under `zcash_script`'s `Flags::SigHashAllOnly` for a legacy script, and under the
-//! post-quantum rules' `SignedHashTypes::AllOnly` for a post-quantum output). Decoding
+//! post-quantum rules, which allow `SIGHASH_ALL` alone, for a post-quantum output). Decoding
 //! leaves the rules that relate bundles to each other's values or to the chain to full
 //! validators: for example, that the deltas balance, and the sign of the fee.
 //! [`TransactionData::check_v7_transaction_rules`] checks those of them that need only

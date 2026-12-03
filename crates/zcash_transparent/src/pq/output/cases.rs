@@ -83,7 +83,7 @@ fn checker() -> CallbackTransactionSignatureChecker<'static> {
 /// Parses a previous output, then verifies this input against it.
 fn check_output(previous_output: &Code, input: &[u8]) -> Result<bool, Error> {
     match parse_output(previous_output)? {
-        Some(parsed) => parsed.verify_spend(NETWORK, SignedHashTypes::Zip244, input, &checker()),
+        Some(parsed) => parsed.verify_spend(NETWORK, input, &checker()),
         None => panic!("this previous output does not claim the PQ namespace"),
     }
 }
@@ -508,7 +508,7 @@ fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
     let parsed = parse_output(&previous_output).unwrap().unwrap();
     // A non-empty signature that fails ends the spend at its first check.
     assert_eq!(
-        parsed.verify_spend(NETWORK, SignedHashTypes::Zip244, &serialized, &checker),
+        parsed.verify_spend(NETWORK, &serialized, &checker),
         Err(null_fail(zcash_script::op::CHECKSIG))
     );
     assert_eq!(calls.get(), 1);
@@ -572,10 +572,7 @@ fn spend(arguments: &[u8], body: &[u8]) -> (Result<bool, Error>, u32) {
     let serialized = input(arguments, body);
     let parsed = parse_output(&output(body).0).unwrap().unwrap();
     let count = parsed.authenticate_spend(&serialized).unwrap().sig_op_count();
-    (
-        parsed.verify_spend(NETWORK, SignedHashTypes::Zip244, &serialized, &checker),
-        count,
-    )
+    (parsed.verify_spend(NETWORK, &serialized, &checker), count)
 }
 
 /// A single-key body and a valid signature for it over [`DIGEST`], hash type byte last.
@@ -593,14 +590,13 @@ fn naming(signature: &[u8], hash_type: u8) -> Vec<u8> {
     renamed
 }
 
-/// The library enforces which hash types a signature may name, and does not leave it to
-/// the digest callback. [`fixed_digest`] is the careless callback: it returns one digest
-/// whatever hash type it is asked for, as a caller might for a transaction version whose
-/// digest does not depend on the hash type.
+/// The library requires `SIGHASH_ALL` itself, and does not leave it to the digest
+/// callback. [`fixed_digest`] is the careless callback: it returns one digest whatever hash
+/// type it is asked for, as the v7 digest does not depend on the hash type.
 #[test]
 fn the_all_only_rule_does_not_depend_on_the_digest_callback() {
     let (body, signature) = single_key_spend();
-    let verify = |hash_types, signature: &[u8]| {
+    let verify = |signature: &[u8]| {
         let checker = CallbackTransactionSignatureChecker {
             sighash: &fixed_digest,
             lock_time: 0,
@@ -609,29 +605,15 @@ fn the_all_only_rule_does_not_depend_on_the_digest_callback() {
         parse_output(&output(&body).0)
             .unwrap()
             .unwrap()
-            .verify_spend(
-                NETWORK,
-                hash_types,
-                &input(&push(signature), &body),
-                &checker,
-            )
+            .verify_spend(NETWORK, &input(&push(signature), &body), &checker)
     };
-    let both = [SignedHashTypes::Zip244, SignedHashTypes::AllOnly];
 
-    for hash_types in both {
-        assert_eq!(verify(hash_types, &signature), Ok(true), "{hash_types:?}");
-    }
-    // NONE, SINGLE, and the ANYONECANPAY forms of all three: accepted where the six
-    // ZIP 244 hash types are allowed, since this callback gives each the signed digest,
-    // and refused where only SIGHASH_ALL is.
+    assert_eq!(verify(&signature), Ok(true));
+    // NONE, SINGLE, and the ANYONECANPAY forms of all three are refused, though this
+    // callback would give each the signed digest.
     for hash_type in [0x02, 0x03, 0x81, 0x82, 0x83] {
         assert_eq!(
-            verify(SignedHashTypes::Zip244, &naming(&signature, hash_type)),
-            Ok(true),
-            "hash type {hash_type:#04x}"
-        );
-        assert_eq!(
-            verify(SignedHashTypes::AllOnly, &naming(&signature, hash_type)),
+            verify(&naming(&signature, hash_type)),
             Err(script_error(
                 zcash_script::op::CHECKSIG,
                 InterpreterError::SigHashNotAll
@@ -639,8 +621,8 @@ fn the_all_only_rule_does_not_depend_on_the_digest_callback() {
             "hash type {hash_type:#04x}"
         );
     }
-    // A byte that is none of the six hash types is refused as an undefined hash type under
-    // either rule, since the byte is decoded before the rule is applied.
+    // A byte that is none of the six hash types is refused as an undefined hash type,
+    // since the byte is decoded before the rule is applied.
     use zcash_script::signature::{Error as SignatureError, InvalidHashType};
     for (hash_type, invalid) in [
         (0x00, InvalidHashType::InvalidSignedOutputs),
@@ -648,22 +630,17 @@ fn the_all_only_rule_does_not_depend_on_the_digest_callback() {
         (0x80, InvalidHashType::InvalidSignedOutputs),
         (0xff, InvalidHashType::ExtraBitsSet(0x7c)),
     ] {
-        for hash_types in both {
-            assert_eq!(
-                verify(hash_types, &naming(&signature, hash_type)),
-                Err(script_error(
-                    zcash_script::op::CHECKSIG,
-                    InterpreterError::from(SignatureError::from(invalid))
-                )),
-                "hash type {hash_type:#04x} under {hash_types:?}"
-            );
-        }
+        assert_eq!(
+            verify(&naming(&signature, hash_type)),
+            Err(script_error(
+                zcash_script::op::CHECKSIG,
+                InterpreterError::from(SignatureError::from(invalid))
+            )),
+            "hash type {hash_type:#04x}"
+        );
     }
-    // An empty signature is a key declining to sign. It names no hash type, so neither
-    // rule has anything to refuse.
-    for hash_types in both {
-        assert_eq!(verify(hash_types, &[]), Ok(false), "{hash_types:?}");
-    }
+    // An empty signature is a key declining to sign. It names no hash type.
+    assert_eq!(verify(&[]), Ok(false));
 }
 
 /// A check is charged to the input's byte budget before its signature is examined, and the
@@ -685,7 +662,6 @@ fn a_refused_hash_type_is_reported_after_the_budget_charge() {
             &arguments,
             &Code(body.clone()),
             signing_context(NETWORK, PARAMETERS),
-            SignedHashTypes::AllOnly,
             &checker,
             input_bytes,
         )
@@ -722,7 +698,7 @@ fn failed_at(result: Result<bool, Error>) -> (Vec<u8>, InterpreterError) {
 /// opcode that checks a signature, not only at `CHECKSIG`.
 #[test]
 fn the_all_only_rule_applies_to_checksigverify_and_checksigadd() {
-    let verify = |hash_types, arguments: &[u8], body: &[u8]| {
+    let verify = |arguments: &[u8], body: &[u8]| {
         let checker = CallbackTransactionSignatureChecker {
             sighash: &fixed_digest,
             lock_time: 0,
@@ -731,7 +707,7 @@ fn the_all_only_rule_applies_to_checksigverify_and_checksigadd() {
         parse_output(&output(body).0)
             .unwrap()
             .unwrap()
-            .verify_spend(NETWORK, hash_types, &input(arguments, body), &checker)
+            .verify_spend(NETWORK, &input(arguments, body), &checker)
     };
 
     // `<K> CHECKSIGVERIFY 1`.
@@ -739,14 +715,10 @@ fn the_all_only_rule_applies_to_checksigverify_and_checksigadd() {
     let mut body = push(&key.public_key());
     body.extend_from_slice(&[0xad, 0x51]);
     let signature = signature_by(&key);
-    assert_eq!(
-        verify(SignedHashTypes::AllOnly, &push(&signature), &body),
-        Ok(true)
-    );
+    assert_eq!(verify(&push(&signature), &body), Ok(true));
     let renamed = push(&naming(&signature, 0x81));
-    assert_eq!(verify(SignedHashTypes::Zip244, &renamed, &body), Ok(true));
     assert_eq!(
-        failed_at(verify(SignedHashTypes::AllOnly, &renamed, &body)),
+        failed_at(verify(&renamed, &body)),
         (vec![0xad], InterpreterError::SigHashNotAll)
     );
 
@@ -762,21 +734,13 @@ fn the_all_only_rule_applies_to_checksigverify_and_checksigadd() {
         ]
         .concat()
     };
-    assert_eq!(
-        verify(SignedHashTypes::AllOnly, &slots(0x01, 0x01), &body),
-        Ok(true)
-    );
+    assert_eq!(verify(&slots(0x01, 0x01), &body), Ok(true));
     // One otherwise valid signature names 0x81 and the other 0x01: the spend fails at
     // the opcode that checks the one naming 0x81, whichever slot it is in.
     for (first, second, opcode) in [(0x01, 0x81, pq::OP_CHECKSIGADD), (0x81, 0x01, 0xac)] {
         let arguments = slots(first, second);
         assert_eq!(
-            verify(SignedHashTypes::Zip244, &arguments, &body),
-            Ok(true),
-            "hash types {first:#04x} and {second:#04x}"
-        );
-        assert_eq!(
-            failed_at(verify(SignedHashTypes::AllOnly, &arguments, &body)),
+            failed_at(verify(&arguments, &body)),
             (vec![opcode], InterpreterError::SigHashNotAll),
             "hash types {first:#04x} and {second:#04x}"
         );
@@ -910,8 +874,7 @@ fn worst_block_under_the_budget() {
         for (arguments, body) in inputs {
             let serialized = input(arguments, body);
             let parsed = parse_output(&output(body).0).unwrap().unwrap();
-            let result =
-                parsed.verify_spend(NETWORK, SignedHashTypes::Zip244, &serialized, &checker);
+            let result = parsed.verify_spend(NETWORK, &serialized, &checker);
             assert_eq!(result.is_ok(), expect_valid, "{result:?}");
         }
         start.elapsed()

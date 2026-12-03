@@ -112,7 +112,7 @@ pub enum Error {
 
     /// A nonempty signature without the `SIGHASH_ALL` hash type, where only that hash
     /// type is allowed: under [`Flags::SigHashAllOnly`] in this evaluator, or in a
-    /// post-quantum spend whose caller allows `SIGHASH_ALL` alone, which takes no flags.
+    /// post-quantum spend, which allows `SIGHASH_ALL` alone and takes no flags.
     #[error("signature hash type is not SIGHASH_ALL")]
     SigHashNotAll,
 

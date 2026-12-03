@@ -471,7 +471,9 @@ impl TransparentBuilder {
     ///
     /// Returns an error if:
     ///
-    /// - any inputs were added to the builder, or if
+    /// - any inputs were added to the builder,
+    /// - an output is a post-quantum output, which only a v7 coinbase can pay (use
+    ///   [`Self::build_v7_coinbase`]), or if
     /// - `miner_data` makes the tx input oversized, vid. [`TxIn::coinbase`].
     pub fn build_coinbase(
         self,
@@ -481,6 +483,15 @@ impl TransparentBuilder {
         #[cfg(feature = "transparent-inputs")]
         if !self.inputs.is_empty() {
             return Err(coinbase::Error::UnexpectedInputs);
+        }
+        #[cfg(feature = "pq")]
+        if self.vout.iter().any(|output| {
+            !matches!(
+                crate::pq::output::classify_created_output(&output.script_pubkey().0),
+                crate::pq::output::CreatedOutput::Legacy
+            )
+        }) {
+            return Err(coinbase::Error::PqOutput);
         }
 
         Ok(Bundle {
@@ -580,7 +591,8 @@ impl TransparentBuilder {
     /// This takes a parameter set rather than a script, so the format and scheme written are
     /// always a defined pair: there is no way through this builder to create an output the
     /// rules restrict. Whether these outputs may be created at all at a given
-    /// height is the caller's to enforce; see [`crate::pq::output`].
+    /// height is the caller's to enforce; see [`crate::pq::output`]. Only a v7 transaction
+    /// may carry one, which this builder cannot check, since it does not choose the version.
     #[cfg(feature = "pq")]
     pub fn add_pq_output(
         &mut self,
@@ -948,6 +960,23 @@ mod tests {
         let outpoint = OutPoint::new(txid, 0);
 
         (sk, pk, txout, outpoint)
+    }
+
+    #[cfg(feature = "pq")]
+    #[test]
+    fn a_legacy_coinbase_cannot_pay_a_pq_output() {
+        let mut builder = TransparentBuilder::empty();
+        builder
+            .add_pq_output(
+                crate::pq::ParameterSet::Sha2_192s,
+                &[9; 32],
+                Zatoshis::from_u64(1000).unwrap(),
+            )
+            .unwrap();
+        assert!(matches!(
+            builder.build_coinbase(zcash_protocol::consensus::BlockHeight::from_u32(10), None),
+            Err(crate::coinbase::Error::PqOutput)
+        ));
     }
 
     #[test]
