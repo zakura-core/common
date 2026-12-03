@@ -1112,9 +1112,10 @@ impl<P, U> Builder<P, U> {
     ///
     /// Validates that the proposed version supports all features required by
     /// the inputs and outputs already added to the builder. Returns
-    /// [`Error::TargetIncompatible`] if validation fails, or
+    /// [`Error::TargetIncompatible`] if validation fails,
     /// [`Error::CoinbaseVersionMismatch`] if the coinbase configuration fixes another
-    /// version.
+    /// version, or [`Error::PqOutputRequiresV7`] if the transaction pays a post-quantum
+    /// output and the version is not v7.
     ///
     /// The same validation is performed at build time to catch inputs/outputs
     /// added after this call.
