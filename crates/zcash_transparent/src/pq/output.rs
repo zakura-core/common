@@ -89,9 +89,15 @@
 //! and script of every spent output, and to the input's own position. It does not commit
 //! to the input scripts of other inputs.
 //!
+//! A proposed follow-up to ZIP 248 lets inputs of one v7 transaction that spend the same
+//! PQ output script share one authorization. The one run for them is an ordinary
+//! [`PqOutput::verify_spend`] under [`SignedHashTypes::AllOnly`], with a digest that
+//! names the positions of all of them in place of the variant 0 digest. Nothing here
+//! changes for it.
+//!
 //! Which hash types a signature may name is a rule these checks enforce themselves, from
-//! the [`SignedHashTypes`] the caller passes for the transaction's version. The variant 0
-//! digest does not depend on the hash type, so under [`SignedHashTypes::AllOnly`] a
+//! the [`SignedHashTypes`] the caller passes for the transaction's version. Neither v7
+//! digest depends on the hash type, so under [`SignedHashTypes::AllOnly`] a
 //! non-empty signature naming any hash type but `SIGHASH_ALL` fails the spend before a
 //! digest is requested, whatever the callback would have returned. That holds for
 //! `OP_CHECKSIG`, `OP_CHECKSIGVERIFY` and `OP_CHECKSIGADD` alike; ZIP 248 names only the
@@ -301,8 +307,9 @@ impl PqOutput {
     ///
     /// `hash_types` is the set of hash types a signature may name in the spending
     /// transaction's version: [`SignedHashTypes::Zip244`] where the digest is defined per
-    /// hash type, as in v5, and [`SignedHashTypes::AllOnly`] for a v7 transaction signed
-    /// with sighash variant 0. A non-empty signature naming a defined hash type outside
+    /// hash type, as in v5, and [`SignedHashTypes::AllOnly`] for a v7 transaction,
+    /// whether the input signs by itself with sighash variant 0 or the run authorizes
+    /// several inputs together. A non-empty signature naming a defined hash type outside
     /// that set fails the spend, and no digest is requested for it. The error is
     /// [`SigHashNotAll`](zcash_script::interpreter::Error::SigHashNotAll) unless an
     /// earlier check already failed: the check is charged to the input's byte budget

@@ -6,6 +6,7 @@ mod pq {
         use transparent::pq::sha2_192s as crypto;
         const PARAMETERS: transparent::pq::ParameterSet = transparent::pq::ParameterSet::Sha2_192s;
         include!("tests/pq.rs");
+        include!("tests/pq_groups.rs");
     }
 }
 

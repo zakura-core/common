@@ -162,7 +162,7 @@ fn input_digest(
     let hash_type = SighashType::parse(selector)?;
     let bundle = tx.transparent_bundle().unwrap();
     // ZIP 244 rejects SINGLE without the corresponding transparent output.
-    if selector & sighash::SIGHASH_MASK == sighash::SIGHASH_SINGLE && bundle.vout.is_empty() {
+    if selector & sighash::SIGHASH_MASK == sighash::SIGHASH_SINGLE && index >= bundle.vout.len() {
         return None;
     }
     let previous = &bundle.authorization.input_scriptpubkeys[index];

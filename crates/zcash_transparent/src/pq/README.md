@@ -192,6 +192,14 @@ transaction (through the transaction identifier), to the amount and script of ev
 output, and to the input's position. It does not commit to the input scripts of other
 inputs.
 
+A proposed follow-up to ZIP 248 lets inputs of one v7 transaction that spend the same PQ
+output script share one authorization. The first of them reveals the body and its
+arguments, the others have empty input scripts, and the body runs once, with every
+signature signing one message that names the positions of all of them. Nothing in this
+crate changes for it: the one run is an ordinary `verify_spend` under `AllOnly`, with the
+check budget of the first input's size. The `pq_authorization` module of the primitives
+crate pairs each input or group with its message, and documents why one run is enough.
+
 Which hash types a signature may name is enforced here and not left to that callback.
 `verify_spend` takes a `SignedHashTypes`: `Zip244` allows the six ZIP 244 hash types, and
 `AllOnly` allows `SIGHASH_ALL` alone, which is the rule for v7. The variant 0 digest does

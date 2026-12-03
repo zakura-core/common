@@ -2,6 +2,8 @@
 pub mod builder;
 pub mod components;
 pub mod fees;
+#[cfg(feature = "pq")]
+pub mod pq_authorization;
 pub mod sighash;
 pub mod sighash_v4;
 mod sighash_v5;
@@ -848,9 +850,13 @@ impl TransactionData<Authorized> {
     /// modes, as [`v7::transparent_input_groups`] does. Only a v7 transaction can have
     /// groups.
     ///
-    /// This is the entry point for a verifier: each group's positions are what
+    /// Each group's positions are what
     /// [`V7SignatureHashes::transparent_group_signature_hash`](sighash::V7SignatureHashes::transparent_group_signature_hash)
-    /// takes.
+    /// takes. The groups alone do not authorize anything, and this checks only the rules
+    /// that the transaction decides by itself. A verifier calls
+    /// `pq_authorization::verify_pq_authorization`, which derives the groups with this,
+    /// applies the rules on the outputs that they spend (one script for a group, which
+    /// is a PQ output), and runs each group's script under its message.
     ///
     /// A transaction has groups only if it was read with
     /// [`v7::GroupedAuthorization::Accepted`] or constructed with them. Every decoded v7
@@ -967,9 +973,11 @@ impl Transaction {
     /// whether a v7 transaction may have transparent inputs in groups.
     ///
     /// Pass [`v7::GroupedAuthorization::Accepted`] only where the caller's rules put
-    /// sighash variant 1 in force and it verifies every group: it obtains them from
-    /// [`TransactionData::transparent_input_groups`], and the digest that authorizes
-    /// each from
+    /// sighash variant 1 in force and it verifies every group, by accepting the
+    /// transaction only if `pq_authorization::verify_pq_authorization` returns `Ok` for
+    /// it. That function derives the groups, applies the rules on the outputs that
+    /// they spend, which decoding cannot see, and runs each group's script once under
+    /// the digest of
     /// [`V7SignatureHashes::transparent_group_signature_hash`](sighash::V7SignatureHashes::transparent_group_signature_hash).
     /// Transactions of earlier versions have no groups, and read the same either way.
     pub fn read_with_grouped_authorization<R: Read>(

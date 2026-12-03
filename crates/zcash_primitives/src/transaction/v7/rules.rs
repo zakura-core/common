@@ -11,7 +11,8 @@
 //! post-quantum rules' `SignedHashTypes::AllOnly` for a post-quantum output.
 //!
 //! The rules on groups of transparent inputs, a proposed extension to ZIP 248, read each
-//! input's `scriptSig`, which only authorized data has. Decoding and
+//! input's `scriptSig`. Authorized data has them, and so does data with a transparent
+//! authorizing context that keeps the `scriptSig`s as scripts. Decoding and
 //! [`TransactionData::freeze`] check them with [`check_transparent_input_groups`], so
 //! every decoded transaction and every [`Transaction`](crate::transaction::Transaction)
 //! satisfies them too. Decoding accepts a group at all only when its caller asks for
@@ -27,6 +28,10 @@
 use alloc::vec::Vec;
 use core::fmt;
 
+use ::transparent::{
+    address::Script,
+    bundle::{Bundle, TxIn},
+};
 use zcash_protocol::{
     consensus::BranchId,
     value::{ZatBalance, Zatoshis},
@@ -38,6 +43,7 @@ use super::{
         GroupingInput, TransparentGroupError, TransparentInputGroup, transparent_input_groups,
     },
     registry::BundleType,
+    signing_mode::TransparentSigningModes,
     transparent,
 };
 use crate::transaction::{
@@ -199,12 +205,24 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
 fn check_signing_modes_have_inputs<A: Authorization>(
     tx: &TransactionData<A>,
 ) -> Result<(), TransparentGroupError> {
-    let inputs = tx.transparent_bundle.as_ref().map_or(0, |b| b.vin.len());
-    match tx
-        .v7
-        .as_ref()
-        .and_then(|fields| fields.transparent_signing_modes.last_group_position())
-    {
+    match &tx.v7 {
+        Some(fields) => signing_modes_have_inputs(
+            &fields.transparent_signing_modes,
+            tx.transparent_bundle.as_ref(),
+        ),
+        None => Ok(()),
+    }
+}
+
+/// Checks that every input that one of `signing_modes` puts in a group is an input of
+/// `bundle`, the transparent bundle of the transaction, which has no input if it is
+/// `None`.
+fn signing_modes_have_inputs<TA: ::transparent::bundle::Authorization>(
+    signing_modes: &TransparentSigningModes,
+    bundle: Option<&Bundle<TA>>,
+) -> Result<(), TransparentGroupError> {
+    let inputs = bundle.map_or(0, |b| b.vin.len());
+    match signing_modes.last_group_position() {
         Some(position) if position >= inputs => {
             Err(TransparentGroupError::NoSuchInput { position })
         }
@@ -215,26 +233,58 @@ fn check_signing_modes_have_inputs<A: Authorization>(
 /// Derives the groups of the transparent inputs of `tx` from their signing modes, as
 /// [`transparent_input_groups`] does, after checking that every input in a group exists.
 /// A transaction of an earlier version has none.
-pub(crate) fn transparent_input_groups_of(
-    tx: &TransactionData<Authorized>,
-) -> Result<Vec<TransparentInputGroup>, TransparentGroupError> {
-    check_signing_modes_have_inputs(tx)?;
-    let (Some(fields), Some(bundle)) = (&tx.v7, &tx.transparent_bundle) else {
+///
+/// The rules read each input's `scriptSig`, so the data must have them: authorized data,
+/// or data with a transparent authorizing context that keeps the `scriptSig`s.
+pub(crate) fn transparent_input_groups_of<A>(
+    tx: &TransactionData<A>,
+) -> Result<Vec<TransparentInputGroup>, TransparentGroupError>
+where
+    A: Authorization,
+    A::TransparentAuth: ::transparent::bundle::Authorization<ScriptSig = Script>,
+{
+    let Some(fields) = &tx.v7 else {
         return Ok(Vec::new());
     };
-    let signing_modes = &fields.transparent_signing_modes;
+    groups_declared_by(
+        &fields.transparent_signing_modes,
+        tx.transparent_bundle.as_ref(),
+        |_, txin| txin.script_sig().0.0.is_empty(),
+    )
+}
+
+/// Derives the groups that `signing_modes` declare for the inputs of `bundle`, the
+/// transparent bundle of a v7 transaction, which has no input if it is `None`.
+///
+/// This is the one place where the rules that a transaction decides by itself are
+/// applied to signing modes, for a verifier and for a signer alike:
+///
+/// 1. every input that a mode puts in a group exists
+///    ([`TransparentGroupError::NoSuchInput`]);
+/// 2. the groups meet the rules of [`transparent_input_groups`].
+///
+/// `script_sig_is_empty` answers, for the input at a position, whether its `scriptSig`
+/// is empty. A verifier answers from the `scriptSig` the input has. A signer, whose
+/// inputs have none yet, answers what each will be once it is assembled.
+pub(crate) fn groups_declared_by<TA: ::transparent::bundle::Authorization>(
+    signing_modes: &TransparentSigningModes,
+    bundle: Option<&Bundle<TA>>,
+    script_sig_is_empty: impl Fn(usize, &TxIn<TA>) -> bool,
+) -> Result<Vec<TransparentInputGroup>, TransparentGroupError> {
+    signing_modes_have_inputs(signing_modes, bundle)?;
     // Nearly every transaction has no groups, and needs no description of its inputs.
-    if signing_modes.is_all_individual() {
+    // With a group there is an input, by the check above, and so a bundle.
+    let (false, Some(bundle)) = (signing_modes.is_all_individual(), bundle) else {
         return Ok(Vec::new());
-    }
-    let inputs: Vec<_> = bundle
+    };
+    let inputs: Vec<GroupingInput> = bundle
         .vin
         .iter()
         .enumerate()
         .map(|(position, txin)| GroupingInput {
             signing_mode: signing_modes.get(position),
             sequence: txin.sequence(),
-            script_sig_is_empty: txin.script_sig().0.0.is_empty(),
+            script_sig_is_empty: script_sig_is_empty(position, txin),
         })
         .collect();
     transparent_input_groups(&inputs)

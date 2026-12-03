@@ -73,7 +73,9 @@ equihash = ["dep:equihash"]
 document-features = []
 expensive-tests = []
 # Enables the post-quantum transparent output support: the version-to-hash-type rule
-# for a spend, and the library-only PQ script integration tests and transparent harness.
+# for a spend, the authorization of a transaction's inputs that spend PQ outputs
+# (`transaction::pq_authorization`), and the library-only PQ script integration tests
+# and transparent harness.
 pq = ["transparent/pq"]
 multicore = ["orchard/multicore", "sapling/multicore"]
 no-expensive-tests = []

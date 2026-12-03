@@ -35,8 +35,10 @@ const MAX_FIELD_LEN: usize = 4;
 /// [`Transaction::read`] or [`TransactionData::read`] sees none. A node asks for it only
 /// where its rules put sighash variant 1 in force, and where it verifies groups with
 /// [`TransactionData::transparent_input_groups`] and
-/// [`V7SignatureHashes::transparent_group_signature_hash`]. Whether the variant is in
-/// force at a height is a rule of the node, not of this library.
+/// [`V7SignatureHashes::transparent_group_signature_hash`]. With the `pq` feature,
+/// `transaction::pq_authorization::verify_pq_authorization` does that for a whole
+/// transaction, and is the way to verify groups. Whether the variant is in force at a
+/// height is a rule of the node, not of this library.
 ///
 /// Data that is constructed, not decoded, may carry groups without asking: setting the
 /// modes of [`V7Fields`](super::V7Fields) is the choice.

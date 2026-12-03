@@ -36,9 +36,10 @@ pub enum SignedHashTypes {
     /// each with or without `SIGHASH_ANYONECANPAY`. For a transaction whose signature
     /// digest is defined per hash type, as the ZIP 244 digest of a v5 transaction is.
     Zip244,
-    /// `SIGHASH_ALL` only. For a v7 transaction signed with sighash variant 0 of ZIP 248,
-    /// whose digest commits to every effect of the transaction and to every spent output,
-    /// and does not depend on the hash type.
+    /// `SIGHASH_ALL` only. For a v7 transaction. An input that signs by itself uses
+    /// sighash variant 0 of ZIP 248, and inputs that share one authorization use the
+    /// group digest of a proposed follow-up to it. Each digest commits to every effect of
+    /// the transaction and to every spent output, and does not depend on the hash type.
     ///
     /// ZIP 248 states this rule for the legacy checking opcodes. Here it covers
     /// `OP_CHECKSIGADD` as well, the third checking opcode of a PQ script. A byte that is
