@@ -7,18 +7,26 @@
 use alloc::{vec, vec::Vec};
 use core::{cell::Cell, num::NonZeroUsize};
 
-use super::{CheckBudget, Error, OP_CHECKSIGADD, eval_script, signature_check_count};
+use super::{
+    CheckBudget, Error, OP_CHECKPQSIG, OP_CHECKPQSIGADD, OP_CHECKPQSIGVERIFY, SignatureChecker,
+    eval_script, signature_check_count,
+};
 use crate::{
-    interpreter::{self, Flags, SignatureChecker},
-    script, signature,
+    interpreter::{self, Flags},
+    script,
 };
 
 /// The stand-in signature size: what each check costs.
 const SIG: usize = 100;
 const KEY: usize = 4;
 
-const CHECKSIG: u8 = 0xac;
-const CHECKSIGVERIFY: u8 = 0xad;
+// The PQ checking opcodes, which the comments below call by these short names.
+const CHECKSIG: u8 = OP_CHECKPQSIG;
+const CHECKSIGVERIFY: u8 = OP_CHECKPQSIGVERIFY;
+const CHECKSIGADD: u8 = OP_CHECKPQSIGADD;
+// The legacy checking opcodes, which a PQ script may not contain.
+const LEGACY_CHECKSIG: u8 = 0xac;
+const LEGACY_CHECKSIGVERIFY: u8 = 0xad;
 const CHECKMULTISIG: u8 = 0xae;
 const CHECKMULTISIGVERIFY: u8 = 0xaf;
 const NUMEQUAL: u8 = 0x9c;
@@ -49,7 +57,6 @@ impl SignatureChecker for Signer {
         &self,
         signature: &[u8],
         public_key: &[u8],
-        _: Flags,
         _: &script::Code,
     ) -> Result<bool, interpreter::Error> {
         if public_key.len() != KEY {
@@ -60,10 +67,6 @@ impl SignatureChecker for Signer {
         }
         self.checks.set(self.checks.get() + 1);
         Ok(signature.len() == SIG && signature.iter().all(|byte| *byte == public_key[0]))
-    }
-
-    fn check_sig(&self, _: &signature::Decoded, _: &[u8], _: &script::Code) -> bool {
-        unreachable!("PQ scripts never decode an ECDSA signature")
     }
 
     fn check_lock_time(&self, _: i64) -> bool {
@@ -128,7 +131,7 @@ fn threshold(keys: &[Vec<u8>], required: u8) -> Vec<u8> {
     let mut body = Vec::new();
     for (index, key) in keys.iter().enumerate() {
         body.extend(push(key));
-        body.push(if index == 0 { CHECKSIG } else { OP_CHECKSIGADD });
+        body.push(if index == 0 { CHECKSIG } else { CHECKSIGADD });
     }
     body.extend(push(&[required]));
     body.push(NUMEQUAL);
@@ -229,7 +232,7 @@ fn the_design_documents_copy_constructions_stop_at_the_budget() {
     for _ in 0..60 {
         add_copies.extend([OVER, SWAP]);
         add_copies.extend(push(&key(1)));
-        add_copies.push(OP_CHECKSIGADD);
+        add_copies.push(CHECKSIGADD);
     }
     add_copies.push(NIP);
     add_copies.extend(push(&[60]));
@@ -346,7 +349,7 @@ fn a_failed_non_empty_signature_invalidates_the_spend() {
     // Nor can CHECKSIGADD count it as a decline.
     let mut added = vec![0x00];
     added.extend(push(&key(1)));
-    added.extend([OP_CHECKSIGADD, 0x00, NUMEQUAL]);
+    added.extend([CHECKSIGADD, 0x00, NUMEQUAL]);
     assert!(failed_with(
         &run(&[wrong], &added).0,
         interpreter::Error::PqNullFail
@@ -354,20 +357,20 @@ fn a_failed_non_empty_signature_invalidates_the_spend() {
 }
 
 #[test]
-fn checksigadd_counts_signers_and_checks_its_operands() {
+fn checkpqsigadd_counts_signers_and_checks_its_operands() {
     // (sig n pubkey -- n'), with n taken from the script.
     let mut body = vec![number(5)];
     body.extend(push(&key(1)));
-    body.extend([OP_CHECKSIGADD, number(6), NUMEQUAL]);
+    body.extend([CHECKSIGADD, number(6), NUMEQUAL]);
     assert_eq!(run(&[sig(1)], &body), (Ok(true), 1));
     let mut declined = vec![number(5)];
     declined.extend(push(&key(1)));
-    declined.extend([OP_CHECKSIGADD, number(5), NUMEQUAL]);
+    declined.extend([CHECKSIGADD, number(5), NUMEQUAL]);
     assert_eq!(run(&[vec![]], &declined), (Ok(true), 0));
 
     // Too few operands.
     let mut short = push(&key(1));
-    short.push(OP_CHECKSIGADD);
+    short.push(CHECKSIGADD);
     assert!(failed_with(
         &run(&[sig(1)], &short).0,
         interpreter::Error::InvalidStackOperation(Some((2, 2)))
@@ -375,7 +378,7 @@ fn checksigadd_counts_signers_and_checks_its_operands() {
     // n is a number of at most four bytes.
     let mut wide = push(&[1, 0, 0, 0, 0]);
     wide.extend(push(&key(1)));
-    wide.push(OP_CHECKSIGADD);
+    wide.push(CHECKSIGADD);
     assert!(matches!(
         run(&[vec![]], &wide).0,
         Err(Error::Script(script::Error::Interpreter(
@@ -385,7 +388,7 @@ fn checksigadd_counts_signers_and_checks_its_operands() {
     ));
     // n is minimally encoded, so a count taken from the input has one spelling.
     let mut from_input = push(&key(1));
-    from_input.extend([OP_CHECKSIGADD, number(1), NUMEQUAL]);
+    from_input.extend([CHECKSIGADD, number(1), NUMEQUAL]);
     assert_eq!(run(&[sig(1), vec![]], &from_input), (Ok(true), 1));
     assert!(matches!(
         run(&[sig(1), vec![0x00]], &from_input).0,
@@ -397,7 +400,7 @@ fn checksigadd_counts_signers_and_checks_its_operands() {
     // A malformed key aborts, as for CHECKSIG.
     let mut bad_key = vec![0x00];
     bad_key.extend(push(&[1; KEY - 1]));
-    bad_key.push(OP_CHECKSIGADD);
+    bad_key.push(CHECKSIGADD);
     assert!(failed_with(
         &run(&[sig(1)], &bad_key).0,
         interpreter::Error::PubKeyType
@@ -405,16 +408,50 @@ fn checksigadd_counts_signers_and_checks_its_operands() {
 }
 
 #[test]
-fn checksigadd_counts_against_the_operation_limit_even_when_skipped() {
-    let skipped = |count: usize| {
-        let mut body = vec![0x00, IF];
-        body.extend(vec![OP_CHECKSIGADD; count]);
-        body.extend([ENDIF, number(1)]);
-        run(&[], &body).0
-    };
-    // IF and ENDIF are two operations of the 201.
-    assert_eq!(skipped(199), Ok(true));
-    assert!(failed_with(&skipped(200), interpreter::Error::OpCount));
+fn pq_checks_count_against_the_operation_limit_even_when_skipped() {
+    for opcode in [CHECKSIG, CHECKSIGVERIFY, CHECKSIGADD] {
+        let skipped = |count: usize| {
+            let mut body = vec![0x00, IF];
+            body.extend(vec![opcode; count]);
+            body.extend([ENDIF, number(1)]);
+            run(&[], &body).0
+        };
+        // IF and ENDIF are two operations of the 201.
+        assert_eq!(skipped(199), Ok(true), "{opcode:#x}");
+        assert!(
+            failed_with(&skipped(200), interpreter::Error::OpCount),
+            "{opcode:#x}"
+        );
+    }
+}
+
+#[test]
+fn checkpqsigverify_fails_on_a_declined_signature() {
+    let mut body = push(&key(1));
+    body.extend([CHECKSIGVERIFY, number(1)]);
+    assert_eq!(run(&[sig(1)], &body), (Ok(true), 1));
+    let (result, checks) = run(&[vec![]], &body);
+    assert!(failed_with(&result, interpreter::Error::Verify));
+    assert_eq!(checks, 0);
+}
+
+#[test]
+fn legacy_signature_checks_are_invalid_anywhere_in_a_pq_script() {
+    for opcode in [LEGACY_CHECKSIG, LEGACY_CHECKSIGVERIFY] {
+        // Executed, with a signature the PQ check would accept.
+        let mut executed = push(&key(1));
+        executed.push(opcode);
+        // Skipped, at the end of an otherwise passing script.
+        let skipped = vec![number(1), 0x00, IF, opcode, ENDIF];
+        for (arguments, body) in [(vec![sig(1)], executed), (vec![], skipped)] {
+            let (result, checks) = run(&arguments, &body);
+            assert!(
+                failed_with(&result, interpreter::Error::PqLegacyCheckSig),
+                "{body:?}"
+            );
+            assert_eq!(checks, 0);
+        }
+    }
 }
 
 #[test]
@@ -442,7 +479,7 @@ fn multisig_is_invalid_anywhere_in_a_pq_script() {
 }
 
 #[test]
-fn legacy_scripts_keep_their_meaning_for_both_opcodes() {
+fn legacy_scripts_keep_their_meaning_for_every_opcode() {
     let legacy = |pub_key: Vec<u8>| {
         script::Raw::from_raw_parts(vec![], pub_key)
             .eval(
@@ -451,23 +488,30 @@ fn legacy_scripts_keep_their_meaning_for_both_opcodes() {
             )
             .map_err(|(_, error)| error)
     };
-    // 0xba stays an unknown opcode: fatal when executed, harmless when skipped.
-    assert!(matches!(
-        legacy(vec![OP_CHECKSIGADD]),
-        Err(script::Error::Interpreter(_, interpreter::Error::BadOpcode))
-    ));
-    assert_eq!(
-        legacy(vec![0x00, IF, OP_CHECKSIGADD, ENDIF, number(1)]),
-        Ok(true)
-    );
-    // And a legacy zero-of-zero multisig still runs.
+    // The PQ opcodes stay unknown opcodes: fatal when executed, harmless when skipped.
+    for opcode in [CHECKSIG, CHECKSIGVERIFY, CHECKSIGADD] {
+        assert!(
+            matches!(
+                legacy(vec![opcode]),
+                Err(script::Error::Interpreter(_, interpreter::Error::BadOpcode))
+            ),
+            "{opcode:#x}"
+        );
+        assert_eq!(
+            legacy(vec![0x00, IF, opcode, ENDIF, number(1)]),
+            Ok(true),
+            "{opcode:#x}"
+        );
+    }
+    // And a legacy zero-of-zero multisig and a declined legacy CHECKSIG still run.
     assert_eq!(legacy(vec![0x00, 0x00, 0x00, CHECKMULTISIG]), Ok(true));
+    assert_eq!(legacy(vec![0x00, 0x00, LEGACY_CHECKSIG, NOT]), Ok(true));
 }
 
 #[test]
 fn the_check_count_covers_every_branch_and_stops_where_parsing_does() {
     let mut body = push(&key(1));
-    body.extend([CHECKSIG, IF, CHECKSIGVERIFY, 0x67, OP_CHECKSIGADD, ENDIF]);
+    body.extend([CHECKSIG, IF, CHECKSIGVERIFY, 0x67, CHECKSIGADD, ENDIF]);
     assert_eq!(signature_check_count(&script::Code(body.clone())), 3);
     // A disabled opcode adds nothing and counting continues past it.
     body.extend([0x7e, CHECKSIG]);

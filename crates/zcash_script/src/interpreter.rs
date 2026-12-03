@@ -84,10 +84,17 @@ pub enum Error {
     #[error("PQ script stack byte limit exceeded")]
     StackBytes,
 
+    /// `OP_CHECKSIG` and `OP_CHECKSIGVERIFY` are invalid anywhere in a PQ script, executed
+    /// or not: a PQ script checks signatures only with its own opcodes, so a legacy opcode
+    /// never takes a second meaning there.
+    #[cfg(feature = "pq")]
+    #[error("OP_CHECKSIG and OP_CHECKSIGVERIFY are invalid in PQ scripts; use OP_CHECKPQSIG")]
+    PqLegacyCheckSig,
+
     /// `OP_CHECKMULTISIG` and `OP_CHECKMULTISIGVERIFY` are invalid anywhere in a PQ
     /// script: they cannot say in advance how many checks they will run.
     #[cfg(feature = "pq")]
-    #[error("multisig opcodes are invalid in PQ scripts; use OP_CHECKSIGADD")]
+    #[error("multisig opcodes are invalid in PQ scripts; use OP_CHECKPQSIGADD")]
     PqMultisig,
 
     /// A PQ spend ran more signature checks than its input pays for.
@@ -272,22 +279,6 @@ bitflags::bitflags! {
 
 /// This verifies that a signature is correct for the given pubkey and script code.
 pub trait SignatureChecker {
-    /// Decode and check a signature argument under this checker's rules.
-    ///
-    /// The default preserves legacy ECDSA decoding, encoding errors, and verification
-    /// order. Alternative implementations must be selected by trusted validation
-    /// context, never by script arguments. This does not select parsing limits or
-    /// activate a new output type.
-    fn check_signature(
-        &self,
-        signature: &[u8],
-        public_key: &[u8],
-        flags: Flags,
-        script_code: &script::Code,
-    ) -> Result<bool, Error> {
-        crate::opcode::Operation::is_sig_valid(signature, public_key, flags, script_code, self)
-    }
-
     /// Check that the signature is valid.
     fn check_sig(
         &self,

@@ -97,15 +97,23 @@ fn clean_stack() -> Error {
     Error::Pq(pq::Error::Script(script::Error::CleanStack))
 }
 
-fn script_error(opcode: zcash_script::Opcode, error: InterpreterError) -> Error {
+fn script_error(
+    opcode: impl Into<zcash_script::opcode::PossiblyBad>,
+    error: InterpreterError,
+) -> Error {
     Error::Pq(pq::Error::Script(script::Error::Interpreter(
-        Some(zcash_script::opcode::PossiblyBad::Good(opcode)),
+        Some(opcode.into()),
         error,
     )))
 }
 
-fn null_fail(opcode: zcash_script::Opcode) -> Error {
+fn null_fail(opcode: impl Into<zcash_script::opcode::PossiblyBad>) -> Error {
     script_error(opcode, InterpreterError::PqNullFail)
+}
+
+/// A PQ checking opcode as a script error names it: a byte legacy decoding does not know.
+fn pq_opcode(byte: u8) -> zcash_script::opcode::Bad {
+    zcash_script::opcode::Bad::Unknown(byte)
 }
 
 #[test]
@@ -472,7 +480,7 @@ fn preliminary_scan_rejects_malformed_input_without_executing_it() {
         (vec![0x4d, 1, 0], pq::Error::TruncatedPush),
         (vec![0x4e, 255, 255, 255, 255], pq::Error::PushSize),
         (vec![0x4c, 1, 0x20], pq::Error::PushEncoding),
-        (vec![0xac], pq::Error::NotPushOnly),
+        (vec![0x76], pq::Error::NotPushOnly),
     ] {
         assert_eq!(
             check_output(&previous_output, &serialized),
@@ -490,9 +498,9 @@ fn preliminary_scan_rejects_malformed_input_without_executing_it() {
 fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
     let mut body = vec![0x76, u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap()]; // DUP argument; push key
     body.extend_from_slice(&[0; crypto::PUBLIC_KEY_BYTES]);
-    body.extend_from_slice(&[0xac, 0x75, u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap()]); // CHECKSIG DROP; push key
+    body.extend_from_slice(&[pq::OP_CHECKPQSIG, 0x75, u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap()]); // CHECKPQSIG DROP; push key
     body.extend_from_slice(&[0; crypto::PUBLIC_KEY_BYTES]);
-    body.push(0xac);
+    body.push(pq::OP_CHECKPQSIG);
     let mut signature = vec![0; crypto::SIGNATURE_BYTES];
     signature.push(1);
     let serialized = input(&push(&signature), &body);
@@ -512,7 +520,7 @@ fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
     // A non-empty signature that fails ends the spend at its first check.
     assert_eq!(
         parsed.verify_spend(NETWORK, &serialized, &checker),
-        Err(null_fail(zcash_script::op::CHECKSIG))
+        Err(null_fail(pq_opcode(pq::OP_CHECKPQSIG)))
     );
     assert_eq!(calls.get(), 1);
     // The body has two checks, but one signature's worth of input pays for only one.
@@ -582,7 +590,7 @@ fn spend(arguments: &[u8], body: &[u8]) -> (Result<bool, Error>, u32) {
 fn single_key_spend() -> (Vec<u8>, Vec<u8>) {
     let key = signing_key(3);
     let mut body = push(&key.public_key());
-    body.push(0xac); // CHECKSIG
+    body.push(pq::OP_CHECKPQSIG); // CHECKPQSIG
     (body, signature_by(&key))
 }
 
@@ -618,7 +626,7 @@ fn the_all_only_rule_does_not_depend_on_the_digest_callback() {
         assert_eq!(
             verify(&naming(&signature, hash_type)),
             Err(script_error(
-                zcash_script::op::CHECKSIG,
+                pq_opcode(pq::OP_CHECKPQSIG),
                 InterpreterError::SigHashNotAll
             )),
             "hash type {hash_type:#04x}"
@@ -636,7 +644,7 @@ fn the_all_only_rule_does_not_depend_on_the_digest_callback() {
         assert_eq!(
             verify(&naming(&signature, hash_type)),
             Err(script_error(
-                zcash_script::op::CHECKSIG,
+                pq_opcode(pq::OP_CHECKPQSIG),
                 InterpreterError::from(SignatureError::from(invalid))
             )),
             "hash type {hash_type:#04x}"
@@ -673,7 +681,7 @@ fn a_refused_hash_type_is_reported_after_the_budget_charge() {
     assert_eq!(
         verify(crypto::SIGNATURE_BYTES - 1),
         Err(script_error(
-            zcash_script::op::CHECKSIG,
+            pq_opcode(pq::OP_CHECKPQSIG),
             InterpreterError::PqCheckBudget
         ))
     );
@@ -681,7 +689,7 @@ fn a_refused_hash_type_is_reported_after_the_budget_charge() {
     assert_eq!(
         verify(crypto::SIGNATURE_BYTES),
         Err(script_error(
-            zcash_script::op::CHECKSIG,
+            pq_opcode(pq::OP_CHECKPQSIG),
             InterpreterError::SigHashNotAll
         ))
     );
@@ -698,9 +706,9 @@ fn failed_at(result: Result<bool, Error>) -> (Vec<u8>, InterpreterError) {
 }
 
 /// The rule that a signature names `SIGHASH_ALL` is the checker's, so it holds at every
-/// opcode that checks a signature, not only at `CHECKSIG`.
+/// opcode that checks a signature, not only at `CHECKPQSIG`.
 #[test]
-fn the_all_only_rule_applies_to_checksigverify_and_checksigadd() {
+fn the_all_only_rule_applies_to_checkpqsigverify_and_checkpqsigadd() {
     let verify = |arguments: &[u8], body: &[u8]| {
         let checker = CallbackTransactionSignatureChecker {
             sighash: &fixed_digest,
@@ -713,16 +721,16 @@ fn the_all_only_rule_applies_to_checksigverify_and_checksigadd() {
             .verify_spend(NETWORK, &input(arguments, body), &checker)
     };
 
-    // `<K> CHECKSIGVERIFY 1`.
+    // `<K> CHECKPQSIGVERIFY 1`.
     let key = signing_key(3);
     let mut body = push(&key.public_key());
-    body.extend_from_slice(&[0xad, 0x51]);
+    body.extend_from_slice(&[pq::OP_CHECKPQSIGVERIFY, 0x51]);
     let signature = signature_by(&key);
     assert_eq!(verify(&push(&signature), &body), Ok(true));
     let renamed = push(&naming(&signature, 0x81));
     assert_eq!(
         failed_at(verify(&renamed, &body)),
-        (vec![0xad], InterpreterError::SigHashNotAll)
+        (vec![pq::OP_CHECKPQSIGVERIFY], InterpreterError::SigHashNotAll)
     );
 
     // A 2-of-3 threshold, signed by the first two keys. The first key's slot is on top,
@@ -740,7 +748,7 @@ fn the_all_only_rule_applies_to_checksigverify_and_checksigadd() {
     assert_eq!(verify(&slots(0x01, 0x01), &body), Ok(true));
     // One otherwise valid signature names 0x81 and the other 0x01: the spend fails at
     // the opcode that checks the one naming 0x81, whichever slot it is in.
-    for (first, second, opcode) in [(0x01, 0x81, pq::OP_CHECKSIGADD), (0x81, 0x01, 0xac)] {
+    for (first, second, opcode) in [(0x01, 0x81, pq::OP_CHECKPQSIGADD), (0x81, 0x01, pq::OP_CHECKPQSIG)] {
         let arguments = slots(first, second);
         assert_eq!(
             failed_at(verify(&arguments, &body)),
@@ -750,12 +758,12 @@ fn the_all_only_rule_applies_to_checksigverify_and_checksigadd() {
     }
 }
 
-/// `<K1> CHECKSIG <K2> CHECKSIGADD ... <Kn> CHECKSIGADD <required> NUMEQUAL`.
+/// `<K1> CHECKPQSIG <K2> CHECKPQSIGADD ... <Kn> CHECKPQSIGADD <required> NUMEQUAL`.
 fn threshold_body(keys: &[crypto::SigningKey], required: u8) -> Vec<u8> {
     let mut body = Vec::new();
     for (index, key) in keys.iter().enumerate() {
         body.extend(push(&key.public_key()));
-        body.push(if index == 0 { 0xac } else { pq::OP_CHECKSIGADD });
+        body.push(if index == 0 { pq::OP_CHECKPQSIG } else { pq::OP_CHECKPQSIGADD });
     }
     body.push(0x50 + required);
     body.push(0x9c); // NUMEQUAL
@@ -763,7 +771,7 @@ fn threshold_body(keys: &[crypto::SigningKey], required: u8) -> Vec<u8> {
 }
 
 #[test]
-fn a_two_of_three_checksigadd_spend_runs_two_checks() {
+fn a_two_of_three_checkpqsigadd_spend_runs_two_checks() {
     let keys = [1, 2, 3].map(signing_key);
     let body = threshold_body(&keys, 2);
     // The first key's slot is on top, so the arguments go in reverse key order.
@@ -786,20 +794,20 @@ fn a_two_of_three_checksigadd_spend_runs_two_checks() {
     swapped.extend(push(&signature_by(&keys[1])));
     assert_eq!(
         spend(&swapped, &body).0,
-        Err(null_fail(zcash_script::op::CHECKSIG))
+        Err(null_fail(pq_opcode(pq::OP_CHECKPQSIG)))
     );
 }
 
 #[test]
 fn a_copied_real_signature_needs_another_signatures_worth_of_bytes() {
     let key = signing_key(1);
-    // SWAP DROP, then DUP <K> CHECKSIGVERIFY <K> CHECKSIG: one signature, two checks,
+    // SWAP DROP, then DUP <K> CHECKPQSIGVERIFY <K> CHECKPQSIG: one signature, two checks,
     // and a junk argument below it the body discards.
     let mut body = vec![0x7c, 0x75, 0x76];
     body.extend(push(&key.public_key()));
-    body.push(0xad);
+    body.push(pq::OP_CHECKPQSIGVERIFY);
     body.extend(push(&key.public_key()));
-    body.push(0xac);
+    body.push(pq::OP_CHECKPQSIG);
     let signature = push(&signature_by(&key));
     let arguments = |junk: usize| {
         let mut arguments = push(&vec![0xee; junk]);
@@ -817,7 +825,7 @@ fn a_copied_real_signature_needs_another_signatures_worth_of_bytes() {
         spend(&arguments(junk - 1), &body),
         (
             Err(script_error(
-                zcash_script::op::CHECKSIG,
+                pq_opcode(pq::OP_CHECKPQSIG),
                 InterpreterError::PqCheckBudget
             )),
             1
@@ -827,12 +835,12 @@ fn a_copied_real_signature_needs_another_signatures_worth_of_bytes() {
 
 #[test]
 fn padding_that_pays_for_more_checks_than_the_script_has_counts_only_its_checks() {
-    // DROP <K> CHECKSIG, with a signature-sized junk argument the body discards: the input
+    // DROP <K> CHECKPQSIG, with a signature-sized junk argument the body discards: the input
     // pays for two checks, but the script can only ever run one.
     let key = signing_key(1);
     let mut body = vec![0x75];
     body.extend(push(&key.public_key()));
-    body.push(0xac);
+    body.push(pq::OP_CHECKPQSIG);
     // The junk goes last, so it is on top for DROP.
     let mut arguments = push(&signature_by(&key));
     arguments.extend(push(&vec![0xee; crypto::SIGNATURE_BYTES]));
@@ -843,10 +851,10 @@ fn padding_that_pays_for_more_checks_than_the_script_has_counts_only_its_checks(
 #[test]
 fn multisig_opcodes_are_refused_even_where_they_never_run() {
     let key = signing_key(1);
-    // <K> CHECKSIG 0 IF CHECKMULTISIG ENDIF: a valid single-signer spend with a multisig
+    // <K> CHECKPQSIG 0 IF CHECKMULTISIG ENDIF: a valid single-signer spend with a multisig
     // in a branch that never executes.
     let mut body = push(&key.public_key());
-    body.extend([0xac, 0x00, 0x63, 0xae, 0x68]);
+    body.extend([pq::OP_CHECKPQSIG, 0x00, 0x63, 0xae, 0x68]);
     assert_eq!(
         spend(&push(&signature_by(&key)), &body).0,
         Err(script_error(
@@ -854,6 +862,29 @@ fn multisig_opcodes_are_refused_even_where_they_never_run() {
             InterpreterError::PqMultisig
         ))
     );
+}
+
+#[test]
+fn legacy_signature_checks_are_refused_even_where_they_never_run() {
+    let key = signing_key(1);
+    let signature = push(&signature_by(&key));
+    for (opcode, legacy_byte) in [
+        (zcash_script::op::CHECKSIG, 0xac),
+        (zcash_script::op::CHECKSIGVERIFY, 0xad),
+    ] {
+        // `<K> <legacy check>` with a signature the PQ check accepts, and a valid
+        // single-signer spend with the legacy check in a branch that never executes.
+        let mut executed = push(&key.public_key());
+        executed.push(legacy_byte);
+        let mut skipped = push(&key.public_key());
+        skipped.extend([pq::OP_CHECKPQSIG, 0x00, 0x63, legacy_byte, 0x68]);
+        for body in [executed, skipped] {
+            assert_eq!(
+                spend(&signature, &body).0,
+                Err(script_error(opcode.clone(), InterpreterError::PqLegacyCheckSig))
+            );
+        }
+    }
 }
 
 
@@ -882,13 +913,13 @@ fn worst_block_under_the_budget() {
         }
         start.elapsed()
     };
-    // `checks` CHECKSIGVERIFYs and a final CHECKSIG, each with its own copy of the signature
+    // `checks` CHECKPQSIGVERIFYs and a final CHECKPQSIG, each with its own copy of the signature
     // in the input: the most checks an input can buy, at one signature's bytes apiece.
     let paid_input = |checks: usize| {
         let mut body = Vec::new();
         for index in 0..checks {
             body.extend(push(&key.public_key()));
-            body.push(if index + 1 == checks { 0xac } else { 0xad });
+            body.push(if index + 1 == checks { pq::OP_CHECKPQSIG } else { pq::OP_CHECKPQSIGVERIFY });
         }
         (signature.repeat(checks), body)
     };
@@ -923,9 +954,9 @@ fn worst_block_under_the_budget() {
     // each input is refused at its second check.
     let mut copies = push(&key.public_key());
     for _ in 0..99 {
-        copies.extend([0x6e, 0xad]); // 2DUP CHECKSIGVERIFY
+        copies.extend([0x6e, pq::OP_CHECKPQSIGVERIFY]); // 2DUP CHECKPQSIGVERIFY
     }
-    copies.push(0xac);
+    copies.push(pq::OP_CHECKPQSIG);
     let copy_entry = (signature.clone(), copies);
     let attack: Vec<_> = core::iter::repeat_n(copy_entry.clone(), BLOCK_BYTES / input(&copy_entry.0, &copy_entry.1).len()).collect();
     let attack_time = verify_block(&attack, false);
