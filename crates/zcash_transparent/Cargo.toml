@@ -36,7 +36,8 @@ bs58 = { version = "0.5", features = ["alloc", "check"], default-features = fals
 hex = { version = "0.4", features = ["alloc"], default-features = false }
 ripemd = { version = "0.1", default-features = false }
 # Bonsai has no crates.io release yet, so it is pinned by revision; it must be published
-# before this crate is.
+# before this crate is. Until then cargo-vet treats it as first-party and asks for no audit,
+# so a change to this revision needs a review of its own.
 zpq-sha2-160 = { version = "0.1.0", git = "https://github.com/valargroup/bonsai.git", rev = "b8e24e25e22a3353007d755ca36e3f3e7f217eb6", default-features = false, features = ["sign"], optional = true }
 
 [dev-dependencies]

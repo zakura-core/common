@@ -239,7 +239,7 @@ fn the_design_documents_copy_constructions_stop_at_the_budget() {
         assert_eq!(signature_check_count(&script::Code(body.clone())), intended);
         // Every byte of the input pays, the revealed script's included, so the long script
         // buys a few checks of its own here; with real signature sizes a script (at most
-        // 10,000 bytes) is worth less than one. What it cannot do is run more checks than
+        // 10,000 bytes) is worth at most one. What it cannot do is run more checks than
         // its bytes pay for.
         let affordable = budget(&[sig(1)], &body).max_checks();
         assert!(affordable < intended as usize);

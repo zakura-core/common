@@ -2,7 +2,8 @@
 //!
 //! Bonsai is a SPHINCS+-style hash-based signature with 160-bit hash values, specified in the
 //! draft ZIP "Post-Quantum Transparent Signature Scheme". It takes no signing context of its
-//! own, so this module binds one by signing [`context_message`] instead of the bare message.
+//! own, so this module binds one by signing the context's length as one byte, the context, then
+//! the message.
 //! The message and context are supplied by the caller; no transaction digest, wallet
 //! derivation, authorization encoding, or address format is defined by these primitives. The
 //! separate [`script`] module provides a library-only script harness, and [`output`] defines a
@@ -174,9 +175,11 @@ pub mod bonsai {
         /// Constructs a `mode` key from three concatenated seeds. Callers supply secure
         /// entropy or derivation, and remain responsible for clearing their seed copy.
         ///
-        /// The same seeds give unrelated public keys in the two modes, so a wallet must keep
-        /// the mode with the seed to restore the key. A regular key builds a 512-leaf slice of
-        /// the top tree; a custody key builds all of it.
+        /// The same seeds give a different public key in each mode, so a wallet must keep the
+        /// mode with the seed to restore the key. The two keys share the public seed, the
+        /// first half of each public key, so revealing both links them; a wallet that issues
+        /// keys in both modes should give each its own seeds. A regular key builds a 512-leaf
+        /// slice of the top tree; a custody key builds all of it.
         pub fn from_seed(mode: KeyMode, seed: &[u8; SEED_BYTES]) -> Self {
             let part = |index: usize| -> [u8; N] {
                 seed[index * N..(index + 1) * N]
@@ -196,6 +199,10 @@ pub mod bonsai {
         }
         /// Deterministic signing with a context of at most 255 bytes. The message is used as
         /// supplied, without an additional application hash.
+        ///
+        /// A key keeps its full security for about 2^21 signatures in regular mode and 2^28
+        /// in custody mode, and weakens gradually past that. This key keeps no count: the
+        /// caller enforces the limit across every copy and restore of the seed.
         pub fn sign(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>, Error> {
             let message = context_message(message, context)?;
             Ok(self.0.sign(&message).to_vec())

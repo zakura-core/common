@@ -116,10 +116,11 @@ the commitment. That is the same bargain as pay-to-script-hash, with the same co
 body nobody kept is a coin nobody can spend.
 
 An address is the one case where that bargain is not enough, because an address a wallet
-hands out should be reproducible from the wallet's seed alone, so that restoring the seed
-finds the funds. `single_key` fixes the body shape that makes that true — one public key and
-one signature check — so the chain runs from the seed to the address with nothing kept beside
-it, and a wallet that hands out addresses should commit to that body. Nothing in the
+hands out should be reproducible from the wallet's seed and the key's mode, so that restoring
+them finds the funds. A key restored in the other mode has a different public key, and so a
+different address. `single_key` fixes the body shape that makes that true — one public key and
+one signature check — so the chain runs from the seed and mode to the address with nothing
+else kept beside them, and a wallet that hands out addresses should commit to that body. Nothing in the
 consensus rules requires it: a wallet that commits to any other body simply owns its backup.
 
 ## Rules
@@ -283,8 +284,7 @@ here. No output rule can detect any of these when the payment is made, and only 
 type carrying its body in the clear could. Behind a commitment, body correctness remains
 the receiver's responsibility.
 
-The standardized signature's security category is not a claim about the whole transaction
-system. Existing transaction hashes, alternative branches, ordinary ECDSA operations, the
+The signature scheme's security level is not a claim about the whole transaction system. Existing transaction hashes, alternative branches, ordinary ECDSA operations, the
 `SHA-256` commitment, caller validation and private-key custody all still constrain the
 composed system, and a branch that permits a weaker authorization remains weaker. The
 digest callback is a security boundary: a valid signature authorizes the digest it returns,
