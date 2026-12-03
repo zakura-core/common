@@ -441,7 +441,24 @@ impl<A: Authorization> TransactionData<A> {
     /// violate a ZIP 248 bundle-local rule: a transparent or coinbase value pool delta
     /// without its bundle, a coinbase transaction that spends, Sapling spends with
     /// different anchors, or an Orchard or Ironwood bundle with the wrong version for this
-    /// consensus branch. The rules that relate the values of the bundles to each other or to the
+    /// consensus branch. It also rejects a signing mode that puts a transparent input in a
+    /// group where the transaction has no input.
+    ///
+    /// Signing modes that put inputs in groups are accepted here: a caller that sets them
+    /// has chosen grouped authorization, which decoding accepts only on request
+    /// ([`v7::GroupedAuthorization`]).
+    ///
+    /// Code that rebuilds a v7 transaction from another must carry over its signing modes
+    /// with the other v7 fields, by cloning [`TransactionData::v7_fields`]. If it starts
+    /// from [`v7::V7Fields::default`] and copies only the fields it knows, the copy
+    /// declares every input individual, and per-input digests are then computed for
+    /// inputs that the original transaction grouped.
+    ///
+    /// These are the rules that data of any authorization can be checked for. The other
+    /// rules on groups of transparent inputs read each input's `scriptSig`, which only
+    /// authorized data has: decoding and [`TransactionData::freeze`] check them, and
+    /// [`TransactionData::transparent_input_groups`] reports them for authorized data
+    /// that is not frozen. The rules that relate the values of the bundles to each other or to the
     /// chain, such as the balance of the value pool deltas, are left to full validators;
     /// [`TransactionData::check_v7_transaction_rules`] checks those that need only the
     /// transaction.
@@ -648,6 +665,17 @@ impl<A: Authorization> TransactionData<A> {
                 fields.coinbase_bundle.as_ref(),
             )
         });
+        // Before v7 every input signs individually, which is the default.
+        let individual = v7::TransparentSigningModes::default();
+        let signing_modes = self
+            .v7
+            .as_ref()
+            .map_or(&individual, |fields| &fields.transparent_signing_modes);
+        let transparent_digest = digester.digest_transparent(
+            self.version,
+            self.transparent_bundle.as_ref(),
+            signing_modes,
+        );
         digester.combine(
             digester.digest_header(
                 self.version,
@@ -655,7 +683,7 @@ impl<A: Authorization> TransactionData<A> {
                 self.lock_time,
                 self.expiry_height,
             ),
-            digester.digest_transparent(self.version, self.transparent_bundle.as_ref()),
+            transparent_digest,
             digester.digest_sapling(self.version, self.sapling_bundle.as_ref()),
             digester.digest_orchard(self.version, self.orchard_bundle.as_ref()),
             digester.digest_ironwood(self.version, self.ironwood_bundle.as_ref()),
@@ -816,11 +844,45 @@ impl TransactionData<Authorized> {
         Transaction::from_data(self)
     }
 
+    /// Derives the groups of this transaction's transparent inputs from their signing
+    /// modes, as [`v7::transparent_input_groups`] does. Only a v7 transaction can have
+    /// groups.
+    ///
+    /// This is the entry point for a verifier: each group's positions are what
+    /// [`V7SignatureHashes::transparent_group_signature_hash`](sighash::V7SignatureHashes::transparent_group_signature_hash)
+    /// takes.
+    ///
+    /// A transaction has groups only if it was read with
+    /// [`v7::GroupedAuthorization::Accepted`] or constructed with them. Every decoded v7
+    /// transaction and every v7 [`Transaction`] satisfies the rules this checks, so it returns an error only for data that was constructed, or changed with
+    /// [`TransactionData::map_bundles`], and not frozen since: one that breaks a rule of
+    /// [`v7::transparent_input_groups`], or has a signing mode for an input it lacks.
+    pub fn transparent_input_groups(
+        &self,
+    ) -> Result<Vec<v7::TransparentInputGroup>, v7::TransparentGroupError> {
+        v7::transparent_input_groups_of(self)
+    }
+
     /// Reads a transaction's data without computing its transaction ID.
     ///
     /// This parses exactly what [`Transaction::read`] parses. Use it when the caller already
     /// knows the ID, or does not need it, to skip hashing the transaction while reading it.
-    pub fn read<R: Read>(mut reader: R, consensus_branch_id: BranchId) -> io::Result<Self> {
+    pub fn read<R: Read>(reader: R, consensus_branch_id: BranchId) -> io::Result<Self> {
+        Self::read_with_grouped_authorization(
+            reader,
+            consensus_branch_id,
+            v7::GroupedAuthorization::Rejected,
+        )
+    }
+
+    /// Reads a transaction's data as [`TransactionData::read`] does, with the caller's
+    /// choice of whether a v7 transaction may have transparent inputs in groups. This
+    /// parses exactly what [`Transaction::read_with_grouped_authorization`] parses.
+    pub fn read_with_grouped_authorization<R: Read>(
+        mut reader: R,
+        consensus_branch_id: BranchId,
+        grouped_authorization: v7::GroupedAuthorization,
+    ) -> io::Result<Self> {
         let version = TxVersion::read(&mut reader)?;
         match version {
             TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
@@ -828,7 +890,7 @@ impl TransactionData<Authorized> {
             }
             TxVersion::V5 => Transaction::read_v5_data(reader, version),
             TxVersion::V6 => Transaction::read_v6_data(reader, version),
-            TxVersion::V7 => v7::transaction::read(reader),
+            TxVersion::V7 => v7::transaction::read(reader, grouped_authorization),
         }
     }
 }
@@ -844,7 +906,9 @@ impl Transaction {
     /// may have changed since it was constructed. For v7 data this checks the ZIP 248
     /// bundle-local rules again, so that no transaction violates them.
     fn from_data(data: TransactionData<Authorized>) -> io::Result<Self> {
-        let data = v7::conform(data).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
+        let data = v7::conform(data).map_err(invalid)?;
+        v7::check_transparent_input_groups(&data).map_err(invalid)?;
         match data.version {
             TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => Self::from_data_v4(data),
             TxVersion::V5 | TxVersion::V6 | TxVersion::V7 => Ok(Self::from_data_v5(data)),
@@ -881,7 +945,38 @@ impl Transaction {
         self.txid
     }
 
+    /// Reads a transaction.
+    ///
+    /// A v7 transaction with a transparent input in a group, which uses sighash variant
+    /// 1, a proposed extension to ZIP 248, is rejected. A verifier that does not know
+    /// about groups would accept such a transaction when every input of the group, the
+    /// first included, spends a script that checks no signature, and reject it otherwise,
+    /// because the first input's request for a per-input digest is refused. Anyone can
+    /// spend such outputs anyway, so the hazard is that nodes disagree about whether the
+    /// transaction is valid, not theft. A verifier of groups reads with
+    /// [`Transaction::read_with_grouped_authorization`].
     pub fn read<R: Read>(reader: R, consensus_branch_id: BranchId) -> io::Result<Self> {
+        Self::read_with_grouped_authorization(
+            reader,
+            consensus_branch_id,
+            v7::GroupedAuthorization::Rejected,
+        )
+    }
+
+    /// Reads a transaction as [`Transaction::read`] does, with the caller's choice of
+    /// whether a v7 transaction may have transparent inputs in groups.
+    ///
+    /// Pass [`v7::GroupedAuthorization::Accepted`] only where the caller's rules put
+    /// sighash variant 1 in force and it verifies every group: it obtains them from
+    /// [`TransactionData::transparent_input_groups`], and the digest that authorizes
+    /// each from
+    /// [`V7SignatureHashes::transparent_group_signature_hash`](sighash::V7SignatureHashes::transparent_group_signature_hash).
+    /// Transactions of earlier versions have no groups, and read the same either way.
+    pub fn read_with_grouped_authorization<R: Read>(
+        reader: R,
+        consensus_branch_id: BranchId,
+        grouped_authorization: v7::GroupedAuthorization,
+    ) -> io::Result<Self> {
         let mut reader = HashReader::new(reader);
 
         let version = TxVersion::read(&mut reader)?;
@@ -905,6 +1000,7 @@ impl Transaction {
             )?)),
             TxVersion::V7 => Ok(Self::from_data_v5(v7::transaction::read(
                 reader.into_base_reader(),
+                grouped_authorization,
             )?)),
         }
     }
@@ -1308,10 +1404,19 @@ pub trait TransactionDigest<A: Authorization> {
         expiry_height: BlockHeight,
     ) -> Self::HeaderDigest;
 
+    /// Computes the digest of the transparent bundle.
+    ///
+    /// `signing_modes` are the signing modes of the transparent inputs of a version 7
+    /// transaction: each input's `sighashInfo`, which is authorizing data. A digest of
+    /// authorizing data must cover them for a version 7 transaction, and a digest of
+    /// effecting data, such as the transaction identifier, must not. Earlier versions
+    /// have no signing modes: pass [`v7::TransparentSigningModes::default`], which a
+    /// digester ignores for them.
     fn digest_transparent(
         &self,
         version: TxVersion,
         transparent_bundle: Option<&transparent::Bundle<A::TransparentAuth>>,
+        signing_modes: &v7::TransparentSigningModes,
     ) -> Self::TransparentDigest;
 
     fn digest_sapling(
@@ -1403,6 +1508,14 @@ pub mod testing {
     }
 
     prop_compose! {
+        /// Arbitrary authorized transaction data of a version that `consensus_branch_id`
+        /// allows.
+        ///
+        /// The v7 data it generates may have transparent inputs in groups, so a round
+        /// trip must decode with a reader that accepts them:
+        /// [`TransactionData::read_with_grouped_authorization`] or
+        /// [`Transaction::read_with_grouped_authorization`], with
+        /// [`v7::GroupedAuthorization::Accepted`]. [`Transaction::read`] rejects those.
         pub fn arb_txdata(consensus_branch_id: BranchId)(
             version in arb_tx_version(consensus_branch_id)
         )(
@@ -1413,6 +1526,7 @@ pub mod testing {
             orchard_bundle in orchard::arb_bundle_for_version(version),
             ironwood_bundle in orchard::arb_ironwood_bundle_for_version(version),
             v7 in v7::testing::arb_v7_fields_for_version(version),
+            group_labels in v7::testing::arb_group_labels(),
             version in Just(version),
         ) -> TransactionData<Authorized> {
             let mut tx = TransactionData {
@@ -1432,11 +1546,18 @@ pub mod testing {
                 v7,
             };
             v7::testing::fit_v7_fields(&mut tx);
+            v7::testing::group_transparent_inputs(&mut tx, &group_labels);
             tx
         }
     }
 
     prop_compose! {
+        /// An arbitrary transaction, from [`arb_txdata`].
+        ///
+        /// The v7 transactions it generates may have transparent inputs in groups, so a
+        /// round trip must decode with
+        /// [`Transaction::read_with_grouped_authorization`] and
+        /// [`v7::GroupedAuthorization::Accepted`]; [`Transaction::read`] rejects those.
         pub fn arb_tx(branch_id: BranchId)(tx_data in arb_txdata(branch_id)) -> Transaction {
             Transaction::from_data(tx_data).unwrap()
         }

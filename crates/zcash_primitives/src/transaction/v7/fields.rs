@@ -5,7 +5,10 @@ use core::num::NonZeroI64;
 
 use zcash_protocol::value::ZatBalance;
 
-use super::{coinbase::CoinbaseBundle, envelope::ValuePoolDelta, registry::BundleId};
+use super::{
+    coinbase::CoinbaseBundle, envelope::ValuePoolDelta, registry::BundleId,
+    signing_mode::TransparentSigningModes,
+};
 
 /// The `mValuePoolDeltas` entries of a v7 transaction other than the Sapling, Orchard
 /// and Ironwood balancing values.
@@ -54,6 +57,9 @@ pub struct V7Fields {
     /// The coinbase bundle, present exactly in a coinbase transaction, which spends
     /// nothing.
     pub coinbase_bundle: Option<CoinbaseBundle>,
+    /// The signing mode of each transparent input. By default every input signs
+    /// individually, with sighash variant 0.
+    pub transparent_signing_modes: TransparentSigningModes,
 }
 
 /// The value balances of a v7 transaction's shielded bundles, which are their entries

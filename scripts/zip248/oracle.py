@@ -2,7 +2,10 @@
 """An independent ZIP 248 oracle for the v7 transaction vectors.
 
 It parses v7 transaction bytes and computes the txid, the authorizing data commitment,
-and every variant 0 signature digest, following the ZIP 248 text only. It also checks
+and every variant 0 signature digest, following the ZIP 248 text only. It also computes
+the signature digest of a group of transparent inputs, which uses sighash variant 1, a
+proposed extension to ZIP 248 that the section on authorizing data below defines, and
+checks the rules on groups that a transaction decides by itself. It also checks
 that each vector is shaped like a transaction consensus could accept: its value pool
 deltas balance and match its transparent values, it has no NSM delta, and a coinbase
 transaction spends from no pool. ZIP 248 only says that registration does not activate
@@ -199,11 +202,18 @@ def orchard_effects_digest(t, payload):
 
 # ---- authorizing data ----
 
-def sighash_info(r, variant0_only):
+# A transparent input's sighashInfo is [0x00] to sign individually (sighash variant 0), or,
+# as a proposed extension to ZIP 248, [0x01] followed by the two-byte little-endian
+# position of the first input of the group that the input belongs to (sighash variant 1).
+# The first input of a group names itself, and its scriptSig, which is not empty,
+# authorizes the whole group. Every other input of the group has an empty scriptSig.
+
+def sighash_info(r, variant0_only, group_allowed=False):
     """Reads a sighashInfo field and returns its field encoding."""
     info = r.take(r.cs())
     assert info, "a sighashInfo starts with its sighash variant"
-    assert not variant0_only or info == b"\x00", info
+    is_group = group_allowed and len(info) == 3 and info[0] == 1
+    assert not variant0_only or info == b"\x00" or is_group, info
     return cs(len(info)) + info
 
 
@@ -211,15 +221,49 @@ def signature_field(r, variant0_only):
     return sighash_info(r, variant0_only) + r.take(64)
 
 
-def transparent_auth_digest(payload, n_inputs, variant0_only):
+def transparent_auth(payload, n_inputs, variant0_only):
+    """Reads the sighashInfo field encoding and the scriptSig of each transparent input.
+
+    With `variant0_only`, an input may still be in a group: the typed layer represents
+    both, and decodes a group when its caller asks it to.
+    """
     r = R(payload)
-    parts = []
+    inputs = []
     for _ in range(n_inputs):
-        info = sighash_info(r, variant0_only)
-        script = r.take(r.cs())
-        parts.append(info + cs(len(script)) + script)
+        info = sighash_info(r, variant0_only, group_allowed=True)
+        inputs.append((info, r.take(r.cs())))
     r.done()
-    return H(b"ZTxAuthTransHash", b"".join(parts))
+    return inputs
+
+
+def transparent_auth_digest(payload, n_inputs, variant0_only):
+    inputs = transparent_auth(payload, n_inputs, variant0_only)
+    return H(b"ZTxAuthTransHash",
+             b"".join(info + cs(len(script)) + script for info, script in inputs))
+
+
+def transparent_groups(auth, sequences):
+    """Returns the groups of the transparent inputs as lists of positions, by first input.
+
+    `auth` is the result of `transparent_auth`. Checks the rules on groups that the
+    transaction decides by itself.
+    """
+    first_of = {}
+    for i, (info, _) in enumerate(auth):
+        if info != b"\x01\x00":
+            assert info[:2] == b"\x03\x01", ("neither individual nor in a group", i)
+            first_of[i] = struct.unpack("<H", info[2:])[0]
+    groups = {}
+    for i, first in sorted(first_of.items()):
+        assert first <= i, ("names a later input", i)
+        assert first_of.get(first) == first, ("names an input that starts no group", i)
+        assert i != first or auth[i][1] != b"", ("a first input has no scriptSig", i)
+        assert i == first or auth[i][1] == b"", ("a covered input has a scriptSig", i)
+        assert sequences[i] == sequences[first], ("sequence numbers differ", i)
+        groups.setdefault(first, []).append(i)
+    for first, positions in groups.items():
+        assert len(positions) >= 2, ("a group of one input", first)
+    return groups
 
 
 def sapling_auth_digest(payload, n_spends, n_outputs, variant0_only):
@@ -282,13 +326,26 @@ def digests(tx, variant0_only=True):
             d = orchard_auth_digest(t, payload, counts[t], variant0_only)
         auth += cs(t) + cs(v) + d
     auth_digest = H(b"ZTxAuthHash_" + bp, H(b"ZTxAuthBnd__Hash", auth))
-    return txid, auth_digest, dict(effects=effects, counts=counts)
+    return txid, auth_digest, dict(effects=effects, auths=auths, counts=counts)
 
 
-def signature_digest(txid, amounts, scripts, t, v, context):
+def signature_digest(txid, amounts, scripts, t, v, context, variant=0):
     amounts_digest = H(b"ZTxTrAmountsHash", b"".join(struct.pack("<q", a) for a in amounts))
     scripts_digest = H(b"ZTxTrScriptsHash", b"".join(cs(len(s)) + s for s in scripts))
-    return H(b"ZcashSigHash_v7_", b"\x00" + txid + amounts_digest + scripts_digest + cs(t) + cs(v) + context)
+    return H(b"ZcashSigHash_v7_", bytes([variant]) + txid + amounts_digest + scripts_digest
+             + cs(t) + cs(v) + context)
+
+
+def group_signature_digest(txid, amounts, scripts, positions):
+    """The digest that authorizes the group of transparent inputs at `positions`.
+
+    It is the signature digest with sighash variant 1 and the transparent bundle's type
+    and variant, whose context is the number of positions and then each position, in
+    increasing order, all as two-byte little-endian integers.
+    """
+    assert len(positions) >= 2 and all(a < b for a, b in zip(positions, positions[1:]))
+    context = struct.pack("<H", len(positions)) + b"".join(struct.pack("<H", p) for p in positions)
+    return signature_digest(txid, amounts, scripts, 0, 0, context, variant=1)
 
 
 NSM_BUNDLE_TYPE = 6
@@ -327,9 +384,22 @@ def check_vector(vector):
     assert auth.hex() == vector["auth"], ("auth", auth.hex(), vector["auth"])
     payloads = dict((t, p) for t, _, p in info["effects"])
     inputs = transparent_effects(payloads[0])[0] if 0 in payloads else []
+    auth_payloads = dict((t, p) for t, _, p in info["auths"])
+    auth = transparent_auth(auth_payloads[0], len(inputs), True) if 0 in auth_payloads else []
+    groups = transparent_groups(auth, [seq for _, seq in inputs])
+    grouped = {i for positions in groups.values() for i in positions}
+    # Each input that signs individually has a digest, and so does each group.
+    labels = {label for label, _ in vector["sigs"]}
+    assert {l for l in labels if l[0] == "t"} == {
+        f"t {i}" for i in range(len(auth)) if i not in grouped}, labels
+    assert {l for l in labels if l[0] == "g"} == {
+        "g " + ",".join(str(i) for i in positions) for positions in groups.values()}, labels
     for label, got in vector["sigs"]:
         sig = label.split(" ")
-        if sig[0] == "t":
+        if sig[0] == "g":
+            positions = [int(i) for i in sig[1].split(",")]
+            expected = group_signature_digest(txid, amounts, scripts, positions)
+        elif sig[0] == "t":
             i = int(sig[1])
             prevout, seq = inputs[i]
             context = (prevout + struct.pack("<q", amounts[i]) + cs(len(scripts[i])) + scripts[i]

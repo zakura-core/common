@@ -33,8 +33,10 @@ use crate::transaction::{
     components::{orchard::testing as orchard_testing, sapling::testing as sapling_testing},
     sighash::{SighashError, SignableInput, signature_hash},
     v7::{
-        BundleData, BundleId, BundleType, BundleVariant, CoinbaseBundle, Envelope, MinerPoll,
-        MinerSignal, ShieldedBundleType, ShieldedSignature, V7Fields, ValueDeltas, ValuePoolDelta,
+        BundleData, BundleId, BundleType, BundleVariant, CoinbaseBundle, Envelope,
+        GroupedAuthorization, GroupingInput, MinerPoll, MinerSignal, ShieldedBundleType,
+        ShieldedSignature, TransparentSigningMode, V7Fields, ValueDeltas, ValuePoolDelta,
+        transparent_input_groups,
     },
 };
 
@@ -44,6 +46,17 @@ pub(super) struct SpentOutputs {
     pub(super) reads: core::cell::Cell<usize>,
     pub(super) amounts: Vec<Zatoshis>,
     pub(super) script_pubkeys: Vec<Script>,
+}
+
+impl SpentOutputs {
+    /// Returns the same spent outputs, with no reads counted.
+    pub(super) fn clone_outputs(&self) -> Self {
+        Self {
+            reads: Default::default(),
+            amounts: self.amounts.clone(),
+            script_pubkeys: self.script_pubkeys.clone(),
+        }
+    }
 }
 
 impl transparent::Authorization for SpentOutputs {
@@ -113,7 +126,12 @@ pub(super) fn all_signature_digests(
     if let Some(bundle) = tx.transparent_bundle() {
         let amounts = bundle.authorization.input_amounts();
         let scripts = bundle.authorization.input_scriptpubkeys();
+        let signing_modes = &tx.v7_fields().unwrap().transparent_signing_modes;
         for index in 0..bundle.vin.len() {
+            // An input in a group has no signature of its own.
+            if signing_modes.get(index) != TransparentSigningMode::Individual {
+                continue;
+            }
             let input = TransparentSignableInput::from_parts(
                 bundle,
                 SighashType::ALL,
@@ -130,6 +148,38 @@ pub(super) fn all_signature_digests(
                 signature_hash(tx, &signer, txid_parts).unwrap().as_ref()
             );
             digests.push((alloc::format!("t {index}"), *digest.as_ref()));
+        }
+        let inputs: Vec<_> = bundle
+            .vin
+            .iter()
+            .enumerate()
+            .map(|(position, txin)| GroupingInput {
+                signing_mode: signing_modes.get(position),
+                sequence: txin.sequence(),
+                script_sig_is_empty: txin.script_sig().0.0.is_empty(),
+            })
+            .collect();
+        for group in transparent_input_groups(&inputs).unwrap() {
+            let digest = prepared
+                .transparent_group_signature_hash(SighashType::ALL, group.positions())
+                .unwrap();
+            let signer = SignableInput::V7TransparentGroup {
+                hash_type: SighashType::ALL,
+                positions: group.positions(),
+            };
+            assert_eq!(
+                digest.as_ref(),
+                signature_hash(tx, &signer, txid_parts).unwrap().as_ref()
+            );
+            let positions: Vec<_> = group
+                .positions()
+                .iter()
+                .map(|position| alloc::format!("{position}"))
+                .collect();
+            digests.push((
+                alloc::format!("g {}", positions.join(",")),
+                *digest.as_ref(),
+            ));
         }
     }
     let shielded = [
@@ -184,11 +234,14 @@ struct VectorParts {
     ironwood: orchard::Bundle<orchard::bundle::Authorized, ZatBalance>,
 }
 
+/// The number of transparent inputs that the vector parts are sure to have.
+const MIN_PART_INPUTS: usize = 3;
+
 prop_compose! {
     fn arb_vector_parts()(
         transparent in transparent::testing::arb_bundle()
             .prop_filter_map("needs 3 inputs and 2 outputs", |b| {
-                b.filter(|b| b.vin.len() >= 3 && b.vout.len() >= 2)
+                b.filter(|b| b.vin.len() >= MIN_PART_INPUTS && b.vout.len() >= 2)
             }),
         sapling in sapling_testing::arb_bundle_for_version(TxVersion::V7)
             .prop_filter_map("needs 2 spends and 2 outputs", |b| {
@@ -225,6 +278,9 @@ struct Shape {
     /// The coinbase bundle and its delta.
     coinbase: Option<(CoinbaseBundle, i64)>,
     fee: i64,
+    /// The groups of transparent inputs, each as the positions of its inputs in
+    /// increasing order, or none for a transaction whose inputs all sign individually.
+    groups: &'static [&'static [usize]],
 }
 
 /// A spend from every pool, with two of everything.
@@ -239,6 +295,7 @@ fn standard_shape() -> Shape {
         ironwood: Some((-1_130_000, true)),
         coinbase: None,
         fee: -20_000,
+        groups: &[],
     }
 }
 
@@ -254,6 +311,7 @@ fn shielding_shape() -> Shape {
         ironwood: Some((-575_000, false)),
         coinbase: None,
         fee: -25_000,
+        groups: &[],
     }
 }
 
@@ -269,6 +327,7 @@ fn deshielding_shape() -> Shape {
         ironwood: None,
         coinbase: None,
         fee: -20_000,
+        groups: &[],
     }
 }
 
@@ -318,6 +377,7 @@ fn rich_coinbase_shape() -> Shape {
         ironwood: Some((-20_000_000, true)),
         coinbase: Some((coinbase, i64::try_from(coinbase_delta).unwrap())),
         fee: i64::try_from(fees).unwrap(),
+        groups: &[],
     }
 }
 
@@ -343,6 +403,41 @@ fn minimal_coinbase_shape() -> Shape {
         ironwood: None,
         coinbase: Some((coinbase, i64::try_from(SUBSIDY - LOCKBOX).unwrap())),
         fee: 0,
+        groups: &[],
+    }
+}
+
+/// Three transparent inputs, the first and last of which form a group that the first
+/// authorizes, paying one transparent output.
+fn grouped_shape() -> Shape {
+    Shape {
+        lock_time: 0,
+        expiry_height: 3_000_040,
+        spent: &[100_000, 200_000, 300_000],
+        outputs: &[550_000],
+        sapling: None,
+        orchard: None,
+        ironwood: None,
+        coinbase: None,
+        fee: -50_000,
+        groups: &[&[0, 2]],
+    }
+}
+
+/// Six transparent inputs with two interleaved groups, neither of which starts at the
+/// first input, which signs individually.
+fn interleaved_groups_shape() -> Shape {
+    Shape {
+        lock_time: 0,
+        expiry_height: 3_000_040,
+        spent: &[100_000, 200_000, 300_000, 400_000, 500_000, 600_000],
+        outputs: &[2_000_000],
+        sapling: None,
+        orchard: None,
+        ironwood: None,
+        coinbase: None,
+        fee: -100_000,
+        groups: &[&[1, 3, 5], &[2, 4]],
     }
 }
 
@@ -363,8 +458,51 @@ fn shaped_tx(parts: &VectorParts, shape: Shape) -> (Transaction, SpentOutputs) {
     let balance = |value: i64| ZatBalance::from_i64(value).unwrap();
     let zats = |value: u64| Zatoshis::from_u64(value).unwrap();
 
+    // The inputs of a group share the sequence number of its first input, which alone
+    // has a `scriptSig`, and spend outputs with its script public key.
+    let group_of = |position: usize| shape.groups.iter().find(|g| g.contains(&position));
+    let covering_first = |position: usize| {
+        group_of(position)
+            .map(|group| group[0])
+            .filter(|first| *first != position)
+    };
+    // A shape with more inputs than the parts are sure to have repeats the first of
+    // them, spending other outputs of the same transactions.
+    let mut vin: Vec<_> = (0..shape.spent.len())
+        .map(|position| match parts.transparent.vin.get(position) {
+            Some(txin) if position < MIN_PART_INPUTS => txin.clone(),
+            _ => {
+                let txin = &parts.transparent.vin[position % MIN_PART_INPUTS];
+                TxIn::from_parts(
+                    transparent::OutPoint::new(
+                        *txin.prevout().hash(),
+                        u32::try_from(position).unwrap(),
+                    ),
+                    txin.script_sig().clone(),
+                    txin.sequence(),
+                )
+            }
+        })
+        .collect();
+    for position in 0..vin.len() {
+        if let Some(first) = covering_first(position) {
+            vin[position] = TxIn::from_parts(
+                vin[position].prevout().clone(),
+                Script::default(),
+                vin[first].sequence(),
+            );
+        }
+    }
+    let transparent_signing_modes = (0..vin.len())
+        .map(|position| match group_of(position) {
+            Some(group) => TransparentSigningMode::Group {
+                first: u16::try_from(group[0]).unwrap(),
+            },
+            None => TransparentSigningMode::Individual,
+        })
+        .collect();
     let transparent = transparent::Bundle {
-        vin: parts.transparent.vin[..shape.spent.len()].to_vec(),
+        vin,
         vout: shape
             .outputs
             .iter()
@@ -377,7 +515,7 @@ fn shaped_tx(parts: &VectorParts, shape: Shape) -> (Transaction, SpentOutputs) {
         reads: Default::default(),
         amounts: shape.spent.iter().map(|v| zats(*v)).collect(),
         script_pubkeys: (0..shape.spent.len())
-            .map(|i| script_pubkey(100 + u8::try_from(i).unwrap()))
+            .map(|i| script_pubkey(100 + u8::try_from(covering_first(i).unwrap_or(i)).unwrap()))
             .collect(),
     };
     let total = |values: &[u64]| i64::try_from(values.iter().sum::<u64>()).unwrap();
@@ -426,6 +564,7 @@ fn shaped_tx(parts: &VectorParts, shape: Shape) -> (Transaction, SpentOutputs) {
             ..ValueDeltas::default()
         },
         coinbase_bundle,
+        transparent_signing_modes,
     };
 
     let tx = TransactionData::from_parts_v7(
@@ -458,7 +597,9 @@ fn shaped_tx(parts: &VectorParts, shape: Shape) -> (Transaction, SpentOutputs) {
     (tx, spent)
 }
 
-/// Writes the vector transactions with their digests for the independent Python oracle,
+/// Writes the vector transactions with their signature digests, the variant 0 digest of
+/// each input that signs individually and the digest of each group, for the independent
+/// Python oracle,
 /// to the file named by `V7_VECTOR_DUMP`. The frozen vectors in `vectors.rs` were made
 /// this way; `scripts/zip248/README.md` describes how to check and format them.
 #[test]
@@ -477,6 +618,8 @@ fn dump_vectors_for_oracle() {
         deshielding_shape(),
         rich_coinbase_shape(),
         minimal_coinbase_shape(),
+        grouped_shape(),
+        interleaved_groups_shape(),
     ] {
         let parts = arb_vector_parts().new_tree(&mut runner).unwrap().current();
         let (tx, spent) = shaped_tx(&parts, shape);
@@ -517,9 +660,21 @@ fn dump_vectors_for_oracle() {
     std::fs::write(std::env::var("V7_VECTOR_DUMP").unwrap(), out).unwrap();
 }
 
-fn verifying_vector(tv: &super::vectors::TestVector) -> (Transaction, TransactionData<Verifying>) {
+/// Reads a transaction as a verifier of groups does. Some vectors have groups of
+/// transparent inputs, which the decoders that take no choice reject.
+pub(super) fn read_accepting_groups(bytes: &[u8]) -> std::io::Result<Transaction> {
+    Transaction::read_with_grouped_authorization(
+        bytes,
+        BranchId::Nu7_1,
+        GroupedAuthorization::Accepted,
+    )
+}
+
+pub(super) fn verifying_vector(
+    tv: &super::vectors::TestVector,
+) -> (Transaction, TransactionData<Verifying>) {
     let bytes = hex::decode(tv.tx.as_bytes()).unwrap();
-    let tx = Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap();
+    let tx = read_accepting_groups(&bytes).unwrap();
     let spent = SpentOutputs {
         reads: Default::default(),
         amounts: tv
@@ -569,10 +724,15 @@ const DESHIELDING: usize = 2;
 const RICH_COINBASE: usize = 3;
 /// The coinbase vector with only a transparent output, and so no authorizing data.
 const MINIMAL_COINBASE: usize = 4;
+/// The vector with three transparent inputs, the first and last of which form a group.
+pub(super) const GROUPED: usize = 5;
+/// The vector with six transparent inputs and two interleaved groups, neither of which
+/// starts at the first input.
+pub(super) const INTERLEAVED_GROUPS: usize = 6;
 
 /// Re-encodes the vector at `index` after `edit` changes its envelope, and decodes it as a
-/// typed transaction.
-fn decode_edited(
+/// typed transaction, accepting groups of transparent inputs.
+pub(super) fn decode_edited(
     index: usize,
     edit: impl FnOnce(&mut Vec<ValuePoolDelta>, &mut Vec<BundleData>, &mut Vec<BundleData>),
 ) -> std::io::Result<TransactionData<Authorized>> {
@@ -585,10 +745,14 @@ fn decode_edited(
         .unwrap()
         .write(&mut edited)
         .unwrap();
-    TransactionData::read(&edited[..], BranchId::Nu7_1)
+    TransactionData::read_with_grouped_authorization(
+        &edited[..],
+        BranchId::Nu7_1,
+        GroupedAuthorization::Accepted,
+    )
 }
 
-fn position(map: &[BundleData], bundle_type: BundleType) -> usize {
+pub(super) fn position(map: &[BundleData], bundle_type: BundleType) -> usize {
     map.iter()
         .position(|b| b.bundle.bundle_type == bundle_type)
         .unwrap()
@@ -956,7 +1120,7 @@ fn envelope_digests_match_the_typed_digests() {
     for tv in super::vectors::TEST_VECTORS {
         let bytes = hex::decode(tv.tx.as_bytes()).unwrap();
         let envelope = Envelope::read(&bytes[..]).unwrap();
-        let tx = Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap();
+        let tx = read_accepting_groups(&bytes).unwrap();
         assert_eq!(
             envelope.txid(|_| None).unwrap(),
             tx.txid(),
@@ -1084,7 +1248,11 @@ fn envelope_digests_take_supplied_digests_for_unregistered_bundles() {
     effect_digests.push((unknown, [0x77; 32]));
     let auth = BlockTxCommitmentDigester;
     let mut auth_digests = v7_bundle_auth_digests(
-        auth.digest_transparent(TxVersion::V7, tx.transparent_bundle()),
+        auth.digest_transparent(
+            TxVersion::V7,
+            tx.transparent_bundle(),
+            &tx.v7_fields().unwrap().transparent_signing_modes,
+        ),
         auth.digest_sapling(TxVersion::V7, tx.sapling_bundle()),
         auth.digest_orchard(TxVersion::V7, tx.orchard_bundle()),
         auth.digest_ironwood(TxVersion::V7, tx.ironwood_bundle()),
@@ -1603,9 +1771,9 @@ fn v7_data_needs_its_v7_fields() {
 }
 
 /// Reads the frozen vector at `index` as transaction data.
-fn vector_data(index: usize) -> TransactionData<Authorized> {
+pub(super) fn vector_data(index: usize) -> TransactionData<Authorized> {
     let tv = &super::vectors::TEST_VECTORS[index];
-    Transaction::read(&hex::decode(tv.tx.as_bytes()).unwrap()[..], BranchId::Nu7_1)
+    read_accepting_groups(&hex::decode(tv.tx.as_bytes()).unwrap())
         .unwrap()
         .into_data()
 }

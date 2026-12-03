@@ -1505,6 +1505,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                     ..v7::ValueDeltas::default()
                 },
                 coinbase_bundle: None,
+                ..v7::V7Fields::default()
             }),
             BuildConfig::V7Coinbase(config) => {
                 let coinbase_bundle = v7::CoinbaseBundle::new(
@@ -1538,6 +1539,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                         ..v7::ValueDeltas::default()
                     },
                     coinbase_bundle: Some(coinbase_bundle),
+                    ..v7::V7Fields::default()
                 })
             }
             BuildConfig::Coinbase { .. } => Err(Error::CoinbaseVersionMismatch(TxVersion::V7)),

@@ -9,14 +9,18 @@ use zcash_protocol::encoding::{Array, CompactSize};
 /// associated data: `sizeSighashInfo = 1` followed by `sighashVariant = 0`.
 ///
 /// Variant 0 is the only sighash variant ZIP 248 defines for the bundle types it
-/// registers, so the typed v7 bundles accept only this encoding and do not store it.
+/// registers, so the typed v7 shielded bundles accept only this encoding and do not
+/// store it. A transparent input's is kept as its
+/// [`TransparentSigningMode`](super::TransparentSigningMode).
 pub use orchard::bundle::commitments::V7_SIGHASH_INFO_V0 as SIGHASH_INFO_V0;
 
 /// A `sighashInfo` field of any sighash variant.
 ///
 /// The authorizing data of a registered bundle is decoded with every `sighashInfo` read
 /// as this, so that its authorizing digest covers signatures of variants that network
-/// upgrades may add within v7. The typed bundles then require [`SighashInfo::V0`].
+/// upgrades may add within v7. The typed shielded bundles then require
+/// [`SighashInfo::V0`], and a typed transparent input a
+/// [`TransparentSigningMode`](super::TransparentSigningMode).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SighashInfo {
     /// Sighash variant 0 with no associated data: [`SIGHASH_INFO_V0`].
@@ -62,7 +66,7 @@ impl SighashInfo {
     }
 
     /// Requires this to select sighash variant 0 with no associated data, the only
-    /// `sighashInfo` that the typed v7 bundles represent.
+    /// `sighashInfo` that the typed v7 shielded bundles represent.
     pub(crate) fn require_v0(&self) -> io::Result<()> {
         match self {
             Self::V0 => Ok(()),

@@ -2,7 +2,11 @@
 
 `oracle.py` is an independent implementation of the ZIP 248 v7 transaction
 identifier, authorizing data commitment, and variant 0 signature digests,
-written from the ZIP text alone. It checks the frozen vectors in
+written from the ZIP text alone. It also implements sighash variant 1, a
+proposed extension to ZIP 248 for groups of transparent inputs that one
+`scriptSig` authorizes: the signing mode in each input's `sighashInfo`, the
+rules on groups that a transaction decides by itself, and the group's
+signature digest. It checks the frozen vectors in
 `crates/zcash_primitives/src/transaction/v7/tests/vectors.rs`, which
 `scripts/tests/test_zip248_vectors.py` runs with the other script tests:
 
