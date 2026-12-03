@@ -3,9 +3,9 @@
 //! Bonsai is a SPHINCS+-style hash-based signature with 160-bit hash values, proposed in the
 //! draft ZIP "Post-Quantum Transparent Signature Scheme". The exact byte layout this crate
 //! verifies is the pinned `zpq-sha2-160` specification,
-//! <https://github.com/valargroup/bonsai/blob/b8e24e25e22a3353007d755ca36e3f3e7f217eb6/docs/spec.md>. It takes no signing context of its
-//! own, so this module binds one by signing the context's length as one byte, the context, then
-//! the message.
+//! <https://github.com/valargroup/bonsai/blob/b8e24e25e22a3353007d755ca36e3f3e7f217eb6/docs/spec.md>.
+//! Bonsai takes no signing context of its own, so this module binds one by signing the
+//! context's length as one byte, the context, then the message.
 //! The message and context are supplied by the caller; no transaction digest, wallet
 //! derivation, authorization encoding, or address format is defined by these primitives. The
 //! separate [`script`] module provides a library-only script harness, and [`output`] defines a
