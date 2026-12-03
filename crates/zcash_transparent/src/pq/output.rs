@@ -58,7 +58,7 @@
 //! outputs of two schemes once a second is defined. Those would be separate outputs,
 //! separately funded, and the
 //! output alone decides which rules spend it, while the signing context and the
-//! transaction's signature digest (from v5 on) both bind the pair a signature was made
+//! transaction's v7 signature digest both bind the pair a signature was made
 //! for. What committing to the body alone gives up is that the committed bytes are not
 //! self-describing, and do not fail by construction if some other output commits to them.
 //!

@@ -293,8 +293,9 @@ fn transparent_v7_transaction_balances_and_signs() {
     }
 }
 
-/// The builder writes a post-quantum output into a v7 transaction: the 35-byte script
-/// naming the format, the scheme and the commitment, which survives a wire round trip.
+/// The builder writes a post-quantum output into a v7 transaction, which it selects on its
+/// own at NU7.1 and requires: the 35-byte script naming the format, the scheme and the
+/// commitment, which survives a wire round trip.
 #[cfg(all(feature = "transparent-inputs", feature = "pq"))]
 #[test]
 fn v7_builder_creates_a_post_quantum_output() {
@@ -309,9 +310,6 @@ fn v7_builder_creates_a_post_quantum_output() {
     let commitment = [9u8; 32];
     let parameters = ParameterSet::Sha2_192s;
     let mut builder = Builder::new(network(), NU7_1.into(), standard(None));
-    builder
-        .propose_version::<Infallible>(TxVersion::V7)
-        .unwrap();
 
     let mut signing_set = TransparentSigningSet::new();
     let tsk = AccountPrivKey::from_seed(&network(), &[0u8; 32], AccountId::ZERO).unwrap();
@@ -329,6 +327,12 @@ fn v7_builder_creates_a_post_quantum_output() {
     builder
         .add_transparent_pq_output(parameters, &commitment, Zatoshis::const_from_u64(40_000))
         .unwrap();
+    for version in [TxVersion::V5, TxVersion::V6] {
+        assert_matches!(
+            builder.propose_version::<Infallible>(version),
+            Err(Error::PqOutputRequiresV7(v)) if v == version
+        );
+    }
 
     let tx = builder
         .mock_build(&signing_set, &[], &[], thread_rng())

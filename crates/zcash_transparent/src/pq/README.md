@@ -127,7 +127,8 @@ Two rules apply at different times, and both are the caller's to enforce.
 of a defined format and scheme, `Malformed` for a script in the namespace that format 0 does
 not define — an undefined format, a commitment length format 0 does not fix, or an undefined
 scheme within it — and `Legacy` for every other output, near misses of the namespace
-included. A node activating this format rejects a transaction containing a `Malformed`
+included. Only a v7 transaction can create a `Pq` output, and the builder selects v7 for
+one. A node activating this format rejects a transaction containing a `Malformed`
 output, so neither a wallet nor a miner can mint one, and no such output can appear after
 activation. This format is deliberately not
 forward-compatible in the way an anyone-can-spend reserved program would be.
@@ -186,8 +187,8 @@ byte budget.
 For a decoded transaction, use `TransactionData::verify_pq_input` in
 `zakura-primitives` with feature `pq`. Supply the network, input index, and one trusted
 previous output for each transparent input in transaction order. The verifier reads the
-input script and locktime from that transaction and derives the digest, and refuses
-every version but v7. Only `PqInputStatus::Verified` accepts a PQ spend. `PqInputStatus::NotPq` identifies an output
+input script and locktime from that transaction and derives the digest, and refuses a
+PQ spend in any version but v7. Only `PqInputStatus::Verified` accepts a PQ spend. `PqInputStatus::NotPq` identifies an output
 outside the PQ namespace for ordinary script verification. The caller controls activation.
 
 At the lower-level script API the message a signature signs comes from the caller's
@@ -310,8 +311,7 @@ system. Existing transaction hashes, alternative branches, ordinary ECDSA operat
 composed system, and a branch that permits a weaker authorization remains weaker. The
 digest callback is a security boundary: a valid signature authorizes the digest it returns,
 so the caller must supply the authentic previous output and amount and must reject invalid
-transaction structure, including SINGLE without a corresponding output, before returning
-one.
+transaction structure before returning one.
 
 Independent NIST key-generation and OpenSSL signature fixtures are documented in
 `test_vectors/README.md`. Dependency review, network activation, node admission, the

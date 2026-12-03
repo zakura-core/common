@@ -9,7 +9,7 @@
 //! opcode parser and shared execution loop. These provisional harness limits are not proposed
 //! consensus limits; transaction/block work and relay qualification remain separate.
 //!
-//! Unlike the legacy evaluator, this one requires a canonical input, because ZIP 244 leaves
+//! Unlike the legacy evaluator, this one requires a canonical input, because ZIP 248 leaves
 //! the serialized input out of the transaction identifier and a third party could otherwise
 //! edit someone else's spend and keep it valid:
 //!
