@@ -72,7 +72,9 @@ Format 0, whose commitment is `SHA-256(body)`:
 
 One parameter set is defined for now. Bonsai is a SPHINCS+-style hash-based signature with
 160-bit hash values, specified in the draft ZIP "Post-Quantum Transparent Signature Scheme"
-and implemented by the `zpq-sha2-160` crate. A regular key (hardware wallets and phones) and
+and implemented by the `zpq-sha2-160` crate, whose pinned
+[specification](https://github.com/valargroup/bonsai/blob/b8e24e25e22a3353007d755ca36e3f3e7f217eb6/docs/spec.md)
+gives the exact byte layout this crate verifies. A regular key (hardware wallets and phones) and
 a custody key (busy servers) make the same signature format and share one verifier, but the
 same seed gives a different public key in each mode, so a wallet keeps the mode with the
 seed. A further parameter set would take the next free scheme number in this table.
@@ -217,9 +219,9 @@ the checks of an ordinary full one. PQ bodies therefore have two rules legacy sc
    scripts are written, a block can demand at most its size divided by the signature size:
    about 256 checks, against 253 in an ordinary full block.
 
-Scripts that check one signature twice fail unless the whole serialized input, arguments and
-revealed body together, is at least two signatures long (15,624 bytes); no known script does
-it on purpose.
+Scripts that check one signature twice fail unless the input's script, its pushed arguments
+and revealed body together, is at least two signatures long (15,624 bytes). The outpoint and
+sequence number around it do not count. No known script does it on purpose.
 Wallets need the slot shape above for multisig, as Bitcoin wallets did for Tapscript.
 
 `PqSpend::sig_op_count` reports the most checks a spend can run: the checking opcodes in
