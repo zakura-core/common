@@ -2,16 +2,18 @@
 //!
 //! A PQ output commits to a body and nothing else, so the same thirty-two bytes could stand
 //! for any script at all. That is fine for a receiver who keeps its script, and wrong for an
-//! address: an address a wallet hands out should be reproducible from the wallet's seed, so
-//! that restoring the seed finds the funds without a separate copy of the script. This module
-//! fixes the one body shape that makes that true — a single public key and a signature check —
-//! so an address is a function of the derived key alone:
+//! address: an address a wallet hands out should be reproducible from the wallet's seed and the
+//! key's mode, so that restoring them finds the funds without a separate copy of the script.
+//! This module fixes the one body shape that makes that true — a single public key and a
+//! signature check — so an address is a function of the derived key alone:
 //!
 //! ```text
-//! seed -> derived key -> body -> commitment -> address
+//! seed + mode -> derived key -> body -> commitment -> address
 //! ```
 //!
-//! The body is `PUSH<n>(public key) OP_CHECKSIG`, fifty bytes for SHA2-192s. It carries no format or scheme of its own: the output names both and binds them
+//! Restoring the seed in the other mode gives a different key, and so a different address.
+//!
+//! The body is `PUSH<n>(public key) OP_CHECKSIG`, forty-two bytes for Bonsai. It carries no format or scheme of its own: the output names both and binds them
 //! into the signing context, so the same body under a different scheme is a different output
 //! that a signature for one cannot authorize.
 //!
@@ -39,7 +41,7 @@ const OP_CHECKSIG: u8 = 0xac;
 /// has one minimal encoding.
 const MAX_DIRECT_PUSH: usize = 0x4b;
 
-const _: () = assert!(ParameterSet::Sha2_192s.public_key_bytes() <= MAX_DIRECT_PUSH);
+const _: () = assert!(ParameterSet::Bonsai.public_key_bytes() <= MAX_DIRECT_PUSH);
 
 /// A public key that is not the length its parameter set defines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,17 +110,18 @@ pub fn output_script(parameters: ParameterSet, public_key: &[u8]) -> Result<Code
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pq::sha2_192s;
+    use crate::pq::bonsai;
     use zcash_address::unified::{Address, Container, Encoding, PqScheme, Receiver};
     use zcash_protocol::consensus::NetworkType;
 
-    fn key_192s() -> [u8; sha2_192s::PUBLIC_KEY_BYTES] {
-        sha2_192s::SigningKey::from_seed(&[9; sha2_192s::SEED_BYTES]).public_key()
+    fn bonsai_key() -> [u8; bonsai::PUBLIC_KEY_BYTES] {
+        bonsai::SigningKey::from_seed(bonsai::KeyMode::Regular, &[9; bonsai::SEED_BYTES])
+            .public_key()
     }
 
     #[test]
     fn body_is_a_minimal_push_and_a_signature_check() {
-        for (parameters, key) in [(ParameterSet::Sha2_192s, key_192s().to_vec())] {
+        for (parameters, key) in [(ParameterSet::Bonsai, bonsai_key().to_vec())] {
             let body = body(parameters, &key).expect("key length matches");
             assert_eq!(body.0.len(), key.len() + 2);
             assert_eq!(usize::from(body.0[0]), key.len());
@@ -130,27 +133,27 @@ mod tests {
     #[test]
     fn body_lengths_are_the_documented_ones() {
         assert_eq!(
-            body(ParameterSet::Sha2_192s, &key_192s())
+            body(ParameterSet::Bonsai, &bonsai_key())
                 .expect("key length matches")
                 .0
                 .len(),
-            50
+            42
         );
     }
 
     #[test]
     fn commitment_hashes_the_body_alone() {
-        let key = key_192s();
-        let body = body(ParameterSet::Sha2_192s, &key).expect("key length matches");
+        let key = bonsai_key();
+        let body = body(ParameterSet::Bonsai, &key).expect("key length matches");
         assert_eq!(
-            commitment(ParameterSet::Sha2_192s, &key).expect("key length matches"),
+            commitment(ParameterSet::Bonsai, &key).expect("key length matches"),
             sha256::hash(&body.0)
         );
     }
 
     #[test]
     fn output_script_matches_the_payer_path() {
-        for (parameters, key) in [(ParameterSet::Sha2_192s, key_192s().to_vec())] {
+        for (parameters, key) in [(ParameterSet::Bonsai, bonsai_key().to_vec())] {
             let commitment = commitment(parameters, &key).expect("key length matches");
             assert_eq!(
                 output_script(parameters, &key)
@@ -163,7 +166,7 @@ mod tests {
 
     #[test]
     fn output_script_parses_as_the_same_output() {
-        for (parameters, key) in [(ParameterSet::Sha2_192s, key_192s().to_vec())] {
+        for (parameters, key) in [(ParameterSet::Bonsai, bonsai_key().to_vec())] {
             let script = output_script(parameters, &key).expect("key length matches");
             let parsed = output::parse_output(&script)
                 .expect("the script is a well-formed PQ output")
@@ -178,15 +181,15 @@ mod tests {
 
     #[test]
     fn a_key_of_another_length_is_rejected() {
-        // One byte short, one byte long, and the 32-byte key of a Category 1 parameter set.
-        let key = key_192s();
+        // One byte short, one byte long, and a 32-byte key.
+        let key = bonsai_key();
         let mut long = key.to_vec();
         long.push(0);
         for wrong in [&key[..key.len() - 1], &long[..], &key[..32]] {
             assert_eq!(
-                body(ParameterSet::Sha2_192s, wrong).unwrap_err(),
+                body(ParameterSet::Bonsai, wrong).unwrap_err(),
                 Error::PublicKeyLength {
-                    expected: sha2_192s::PUBLIC_KEY_BYTES,
+                    expected: bonsai::PUBLIC_KEY_BYTES,
                     actual: wrong.len(),
                 }
             );
@@ -195,13 +198,13 @@ mod tests {
 
     #[test]
     fn the_address_scheme_mapping_is_total() {
-        for parameters in [ParameterSet::Sha2_192s] {
+        for parameters in [ParameterSet::Bonsai] {
             assert_eq!(
                 ParameterSet::from_address_scheme(parameters.address_scheme()),
                 parameters
             );
         }
-        for scheme in [PqScheme::Sha2_192s] {
+        for scheme in [PqScheme::Bonsai] {
             assert_eq!(
                 ParameterSet::from_address_scheme(scheme).address_scheme(),
                 scheme
@@ -216,7 +219,7 @@ mod tests {
         // address. The last equality is what makes the seed-recovery claim mechanical — an
         // address is a function of the key, so a wallet that can rederive the key can rederive
         // the address and recognize what was paid to it.
-        for (parameters, key) in [(ParameterSet::Sha2_192s, key_192s().to_vec())] {
+        for (parameters, key) in [(ParameterSet::Bonsai, bonsai_key().to_vec())] {
             let commitment = commitment(parameters, &key).expect("key length matches");
 
             let ua = Address::try_from_items(vec![
@@ -260,9 +263,9 @@ mod tests {
     #[test]
     fn an_empty_key_is_rejected() {
         assert_eq!(
-            body(ParameterSet::Sha2_192s, &[]).unwrap_err(),
+            body(ParameterSet::Bonsai, &[]).unwrap_err(),
             Error::PublicKeyLength {
-                expected: sha2_192s::PUBLIC_KEY_BYTES,
+                expected: bonsai::PUBLIC_KEY_BYTES,
                 actual: 0,
             }
         );

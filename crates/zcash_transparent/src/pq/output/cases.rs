@@ -387,10 +387,13 @@ fn pq_arguments_and_committed_body_use_larger_bounds_after_authentication() {
     let body = vec![0x75, 0x51];
     let large = push(&vec![1; pq::MAX_PUSH_BYTES]);
     assert_eq!(check(&large, &body), Ok(true));
-    // The same argument exceeds every legacy push bound.
+    // The same argument exceeds the legacy 520-byte push bound.
     assert!(matches!(
         p2sh_raw(&large, &body).eval(flags(), &checker()),
-        Err((_, script::Error::ScriptSize(_)))
+        Err((
+            _,
+            script::Error::Opcode(zcash_script::opcode::Error::PushSize(_))
+        ))
     ));
     let oversized = push(&vec![1; pq::MAX_PUSH_BYTES + 1]);
     assert_eq!(
@@ -543,7 +546,7 @@ fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
 
 /// A key of this scheme, from a seed made of `id`.
 fn signing_key(id: u8) -> crypto::SigningKey {
-    crypto::SigningKey::from_seed(&[id; crypto::SEED_BYTES])
+    crypto::SigningKey::from_seed(crypto::KeyMode::Regular, &[id; crypto::SEED_BYTES])
 }
 
 const DIGEST: [u8; 32] = [42; 32];

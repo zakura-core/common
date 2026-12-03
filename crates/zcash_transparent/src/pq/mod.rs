@@ -1,12 +1,16 @@
-//! Standalone SLH-DSA-SHA2-192s primitives, backed by RustCrypto's `slh-dsa`.
+//! Standalone Bonsai (ZPQ-SHA2-160) primitives, backed by the `zpq-sha2-160` reference crate.
 //!
-//! This module implements deterministic Pure SLH-DSA as specified in
-//! [FIPS 205](https://doi.org/10.6028/NIST.FIPS.205). The message and context are supplied
-//! by the caller; no transaction digest, wallet derivation, authorization encoding,
-//! or address format is defined by these primitives. The separate [`script`] module
-//! provides a library-only script harness, and [`output`] defines a PQ output carrying a
-//! format and a signature scheme, and authenticates the script it commits to. This is not
-//! HashSLH-DSA.
+//! Bonsai is a SPHINCS+-style hash-based signature with 160-bit hash values, proposed in the
+//! draft ZIP "Post-Quantum Transparent Signature Scheme". The exact byte layout this crate
+//! verifies is the pinned `zpq-sha2-160` specification,
+//! <https://github.com/valargroup/bonsai/blob/b8e24e25e22a3353007d755ca36e3f3e7f217eb6/docs/spec.md>.
+//! Bonsai takes no signing context of its own, so this module binds one by signing the
+//! context's length as one byte, the context, then the message.
+//! The message and context are supplied by the caller; no transaction digest, wallet
+//! derivation, authorization encoding, or address format is defined by these primitives. The
+//! separate [`script`] module provides a library-only script harness, and [`output`] defines a
+//! PQ output carrying a format and a signature scheme, and authenticates the script it commits
+//! to.
 //!
 //! Verification authenticates the message only relative to the supplied public key.
 //! The caller must authenticate that key and choose the message and context that bind
@@ -19,7 +23,16 @@ pub mod single_key;
 use zcash_address::unified::PqScheme;
 
 /// A malformed encoding, overlong context, or invalid signature.
-pub use slh_dsa::signature::Error;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Error;
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("post-quantum signature error")
+    }
+}
+
+impl core::error::Error for Error {}
 
 /// One below `OP_1`, so that adding a scheme in 1..=16 gives the opcode that denotes it.
 const SCHEME_OPCODE_BASE: u8 = 0x50;
@@ -28,13 +41,13 @@ const SCHEME_OPCODE_FIRST: u8 = SCHEME_OPCODE_BASE + 1;
 /// `OP_16`, the opcode for the highest scheme number the namespace can express.
 const SCHEME_OPCODE_LAST: u8 = SCHEME_OPCODE_BASE + 16;
 
-/// Explicit SLH-DSA parameter selection. Script arguments never select this value;
+/// Explicit signature scheme selection. Script arguments never select this value;
 /// an authenticated output's scheme does, through [`ParameterSet::from_scheme`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParameterSet {
-    /// NIST Category 3, optimized for signature size. The only parameter set defined so far;
-    /// a further one arrives as a new variant with a scheme number of its own.
-    Sha2_192s,
+    /// Bonsai (ZPQ-SHA2-160). The only parameter set defined so far; a further one arrives as
+    /// a new variant with a scheme number of its own.
+    Bonsai,
 }
 
 impl ParameterSet {
@@ -52,7 +65,7 @@ impl ParameterSet {
     /// contexts.
     pub const fn scheme(self) -> u8 {
         match self {
-            Self::Sha2_192s => 1,
+            Self::Bonsai => 1,
         }
     }
     /// The parameter set a format-0 scheme selects, if any scheme does.
@@ -61,7 +74,7 @@ impl ParameterSet {
     /// on the mapping being one to one.
     pub const fn from_scheme(scheme: u8) -> Option<Self> {
         match scheme {
-            1 => Some(Self::Sha2_192s),
+            1 => Some(Self::Bonsai),
             _ => None,
         }
     }
@@ -89,13 +102,13 @@ impl ParameterSet {
     /// Exact public-key encoding length.
     pub const fn public_key_bytes(self) -> usize {
         match self {
-            Self::Sha2_192s => sha2_192s::PUBLIC_KEY_BYTES,
+            Self::Bonsai => bonsai::PUBLIC_KEY_BYTES,
         }
     }
     /// Exact signature length, excluding the transaction signing-mode byte.
     pub const fn signature_bytes(self) -> usize {
         match self {
-            Self::Sha2_192s => sha2_192s::SIGNATURE_BYTES,
+            Self::Bonsai => bonsai::SIGNATURE_BYTES,
         }
     }
     /// The signature checks a spending input of `input_bytes` may run under this
@@ -117,90 +130,115 @@ impl ParameterSet {
     /// grow a member the other cannot name.
     pub const fn address_scheme(self) -> PqScheme {
         match self {
-            Self::Sha2_192s => PqScheme::Sha2_192s,
+            Self::Bonsai => PqScheme::Bonsai,
         }
     }
 
     /// The parameter set a unified-address receiver scheme names.
     pub const fn from_address_scheme(scheme: PqScheme) -> Self {
         match scheme {
-            PqScheme::Sha2_192s => Self::Sha2_192s,
+            PqScheme::Bonsai => Self::Bonsai,
         }
     }
 }
 
-// A single implementation keeps exact-length parsing and key encapsulation identical.
-macro_rules! parameter_set {
-    ($module:ident, $algorithm:ident, $n:literal, $signature:literal, $description:literal) => {
-        #[doc = $description]
-        pub mod $module {
-            use super::Error;
-            use alloc::vec::Vec;
-            /// Three concatenated seeds: SK.seed, SK.prf and PK.seed.
-            pub const SEED_BYTES: usize = 3 * $n;
-            /// The public seed followed by the public root.
-            pub const PUBLIC_KEY_BYTES: usize = 2 * $n;
-            /// Exact standardized signature encoding length.
-            pub const SIGNATURE_BYTES: usize = $signature;
-            /// Reusable private signing key, with no debug formatting or secret export.
-            /// Stored secret seeds are zeroized by the dependency on drop.
-            pub struct SigningKey(slh_dsa::SigningKey<slh_dsa::$algorithm>);
-            impl SigningKey {
-                /// Constructs a key from three concatenated seeds. Callers supply secure
-                /// entropy/derivation and remain responsible for clearing their seed copy.
-                pub fn from_seed(seed: &[u8; SEED_BYTES]) -> Self {
-                    Self(slh_dsa::SigningKey::slh_keygen_internal(
-                        &seed[..$n],
-                        &seed[$n..2 * $n],
-                        &seed[2 * $n..],
-                    ))
-                }
-                /// Returns the canonical encoded public key.
-                pub fn public_key(&self) -> [u8; PUBLIC_KEY_BYTES] {
-                    self.0.as_ref().to_bytes().into()
-                }
-                /// Deterministic Pure SLH-DSA signing with a context of at most 255 bytes.
-                /// The message is used as supplied, without an additional application hash.
-                pub fn sign(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>, Error> {
-                    self.0
-                        .try_sign_with_context(message, context, None)
-                        .map(|signature| signature.to_bytes().to_vec())
-                }
-            }
-            /// Verifies the exact standardized key/signature encodings using Pure SLH-DSA.
-            /// The caller authenticates the key and binds the message and context.
-            pub fn verify(
-                public_key: &[u8],
-                message: &[u8],
-                context: &[u8],
-                signature: &[u8],
-            ) -> Result<(), Error> {
-                if public_key.len() != PUBLIC_KEY_BYTES
-                    || signature.len() != SIGNATURE_BYTES
-                    || context.len() > 255
-                {
-                    return Err(Error::new());
-                }
-                let key = slh_dsa::VerifyingKey::<slh_dsa::$algorithm>::try_from(public_key)?;
-                let signature = slh_dsa::Signature::<slh_dsa::$algorithm>::try_from(signature)?;
-                key.try_verify_with_context(message, context, &signature)
-            }
-        }
-    };
+/// The message a signature under `context` actually signs: the context's length as one
+/// byte, the context, then `message`.
+///
+/// Bonsai signs exact bytes and has no context input, so this is how the context binds. It
+/// follows the layout FIPS 205 gives Pure SLH-DSA, without that format's leading domain byte,
+/// and the length prefix keeps any two (context, message) pairs apart.
+fn context_message(message: &[u8], context: &[u8]) -> Result<alloc::vec::Vec<u8>, Error> {
+    let length = u8::try_from(context.len()).map_err(|_| Error)?;
+    let mut bytes = alloc::vec::Vec::with_capacity(1 + context.len() + message.len());
+    bytes.push(length);
+    bytes.extend_from_slice(context);
+    bytes.extend_from_slice(message);
+    Ok(bytes)
 }
-parameter_set!(
-    sha2_192s,
-    Sha2_192s,
-    24,
-    16224,
-    "SLH-DSA-SHA2-192s with exact typed seeds and public keys."
-);
+
+/// Bonsai (ZPQ-SHA2-160) with exact typed seeds and public keys.
+pub mod bonsai {
+    use super::{Error, context_message};
+    use alloc::vec::Vec;
+
+    pub use zpq_sha2_160::{KeyMode, PUBLIC_KEY_BYTES, SIGNATURE_BYTES};
+
+    /// Bytes in each seed, and in each half of a public key.
+    const N: usize = zpq_sha2_160::params::N;
+    /// Three concatenated seeds: the two secret inputs, then the public seed.
+    pub const SEED_BYTES: usize = 3 * N;
+
+    /// Reusable private signing key, with no debug formatting or secret export.
+    /// Stored secrets are zeroized by the dependency on drop.
+    pub struct SigningKey(zpq_sha2_160::SigningKey);
+
+    impl SigningKey {
+        /// Constructs a `mode` key from three concatenated seeds. Callers supply secure
+        /// entropy or derivation, and remain responsible for clearing their seed copy. The
+        /// last 20 bytes, the public seed, must be fresh for each key: random, or derived from
+        /// a wallet secret on a path no other key uses. Keys that share a public seed share
+        /// their hash functions, which gives an attacker more targets at once.
+        ///
+        /// The same seeds give a different public key in each mode, so a wallet must keep the
+        /// mode with the seed to restore the key. The two keys share the public seed, the
+        /// first half of each public key, so revealing both links them; a wallet that issues
+        /// keys in both modes should give each its own seeds. A regular key builds a 512-leaf
+        /// slice of the top tree; a custody key builds all of it.
+        pub fn from_seed(mode: KeyMode, seed: &[u8; SEED_BYTES]) -> Self {
+            let part = |index: usize| -> [u8; N] {
+                seed[index * N..(index + 1) * N]
+                    .try_into()
+                    .expect("the seed holds three parts of N bytes")
+            };
+            Self(zpq_sha2_160::SigningKey::from_seeds(
+                mode,
+                part(0),
+                part(1),
+                part(2),
+            ))
+        }
+        /// Returns the canonical encoded public key.
+        pub fn public_key(&self) -> [u8; PUBLIC_KEY_BYTES] {
+            self.0.public_key()
+        }
+        /// Deterministic signing with a context of at most 255 bytes. The message is used as
+        /// supplied, without an additional application hash.
+        ///
+        /// A key must make at most 2^21 signatures in regular mode or 2^28 in custody mode,
+        /// counted across every copy and restore of the seed. Security falls quickly past
+        /// that. This key keeps no count, so the caller enforces the limit.
+        pub fn sign(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>, Error> {
+            let message = context_message(message, context)?;
+            Ok(self.0.sign(&message).to_vec())
+        }
+    }
+
+    /// Verifies the exact key and signature encodings. The caller authenticates the key and
+    /// binds the message and context.
+    pub fn verify(
+        public_key: &[u8],
+        message: &[u8],
+        context: &[u8],
+        signature: &[u8],
+    ) -> Result<(), Error> {
+        if public_key.len() != PUBLIC_KEY_BYTES || signature.len() != SIGNATURE_BYTES {
+            return Err(Error);
+        }
+        let message = context_message(message, context)?;
+        if zpq_sha2_160::verify(public_key, &message, signature) {
+            Ok(())
+        } else {
+            Err(Error)
+        }
+    }
+}
 
 // The evaluator's per-argument bound is the largest argument a defined scheme needs: one
 // signature and its signing-mode byte. `zcash_script` cannot see the parameter sets, so the
 // two are tied here. A parameter set added later with a larger signature must raise the
 // bound and this check with it, or every spend under it is refused as an oversized push.
-const _: () = assert!(zcash_script::pq::MAX_PUSH_BYTES == sha2_192s::SIGNATURE_BYTES + 1);
+const _: () = assert!(zcash_script::pq::MAX_PUSH_BYTES == bonsai::SIGNATURE_BYTES + 1);
 
 /// Verifies using an explicitly selected parameter set; there is no cross-set fallback.
 pub fn verify(
@@ -211,7 +249,7 @@ pub fn verify(
     signature: &[u8],
 ) -> Result<(), Error> {
     match parameters {
-        ParameterSet::Sha2_192s => sha2_192s::verify(public_key, message, context, signature),
+        ParameterSet::Bonsai => bonsai::verify(public_key, message, context, signature),
     }
 }
 

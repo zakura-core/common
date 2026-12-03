@@ -199,3 +199,11 @@ opt-level = 3
 
 [profile.test.package.zakura-bellman]
 opt-level = 3
+
+# Bonsai key setup and signing run a few hundred thousand SHA-2 compressions each, and
+# the post-quantum tests make many keys and signatures.
+[profile.test.package.zpq-sha2-160]
+opt-level = 3
+
+[profile.test.package.sha2]
+opt-level = 3

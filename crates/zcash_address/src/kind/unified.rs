@@ -28,7 +28,7 @@ pub use ivk::{Ivk, Uivk};
 
 const PADDING_LEN: usize = 16;
 
-/// Provisional typecode for a format-0 SLH-DSA-SHA2-192s transparent receiver.
+/// Provisional typecode for a format-0 Bonsai transparent receiver.
 ///
 /// Permanent typecodes are requested through the ZIP process, so an address issued under this
 /// code is not durable, and moving to the assigned code is a change to this constant alone.
@@ -38,7 +38,7 @@ const PADDING_LEN: usize = 16;
 /// those values for their unknown-receiver cases, so claiming one turns those vectors into
 /// malformed PQ receivers. This is the next unassigned code instead, which also keeps the
 /// receiver's typecode a single byte on the wire.
-pub const PQ_SHA2_192S_TYPECODE: u32 = 0x04;
+pub const PQ_BONSAI_TYPECODE: u32 = 0x04;
 
 /// The post-quantum signature scheme that a PQ transparent receiver names.
 ///
@@ -49,22 +49,22 @@ pub const PQ_SHA2_192S_TYPECODE: u32 = 0x04;
 /// arrives as a new variant with a typecode of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PqScheme {
-    /// SLH-DSA-SHA2-192s.
-    Sha2_192s,
+    /// Bonsai (ZPQ-SHA2-160).
+    Bonsai,
 }
 
 impl PqScheme {
     /// The typecode a receiver for this scheme carries.
     pub const fn typecode(self) -> u32 {
         match self {
-            Self::Sha2_192s => PQ_SHA2_192S_TYPECODE,
+            Self::Bonsai => PQ_BONSAI_TYPECODE,
         }
     }
 
     /// The scheme a typecode names, for the PQ typecodes alone.
     pub const fn from_typecode(typecode: u32) -> Option<Self> {
         match typecode {
-            PQ_SHA2_192S_TYPECODE => Some(Self::Sha2_192s),
+            PQ_BONSAI_TYPECODE => Some(Self::Bonsai),
             _ => None,
         }
     }
@@ -76,7 +76,7 @@ impl PqScheme {
     /// each with its own typecode and its own length.
     pub const fn commitment_bytes(self) -> usize {
         match self {
-            Self::Sha2_192s => 32,
+            Self::Bonsai => 32,
         }
     }
 }

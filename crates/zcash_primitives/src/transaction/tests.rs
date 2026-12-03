@@ -2,9 +2,9 @@ use proptest::prelude::*;
 
 #[cfg(all(test, feature = "pq"))]
 mod pq {
-    mod sha2_192s {
-        use transparent::pq::sha2_192s as crypto;
-        const PARAMETERS: transparent::pq::ParameterSet = transparent::pq::ParameterSet::Sha2_192s;
+    mod bonsai {
+        use transparent::pq::bonsai as crypto;
+        const PARAMETERS: transparent::pq::ParameterSet = transparent::pq::ParameterSet::Bonsai;
         include!("tests/pq.rs");
     }
 }

@@ -1,4 +1,4 @@
-//! Library-level PQ script execution under SLH-DSA.
+//! Library-level PQ script execution under the output's signature scheme.
 //!
 //! The caller authenticates the spending script, selects this path explicitly, and
 //! supplies the real transaction digest callback. The context is also caller-supplied:
@@ -75,7 +75,7 @@ impl SignatureChecker for Checker<'_, '_> {
     }
 }
 
-/// Executes a supplied script using SLH-DSA under the PQ script rules.
+/// Executes a supplied script under the PQ script rules, checking signatures with `parameters`.
 ///
 /// This library-only harness parses actual serialized input pushes and runs the script with
 /// `CHECKSIG`, `CHECKSIGVERIFY` and `CHECKSIGADD`; multisig opcodes are invalid. It does not

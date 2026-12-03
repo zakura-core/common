@@ -223,7 +223,7 @@ mod output_spends {
     #[test]
     fn serialized_threshold_authenticates_each_signer_in_its_own_slot() {
         let keys: Vec<_> = (3..=5)
-            .map(|seed| SigningKey::from_seed(&[seed; crypto::SEED_BYTES]))
+            .map(|seed| SigningKey::from_seed(crypto::KeyMode::Regular, &[seed; crypto::SEED_BYTES]))
             .collect();
         let body = threshold_program(
             2,
@@ -262,7 +262,7 @@ mod output_spends {
 
     #[test]
     fn serialized_spend_authenticates_the_committed_script_and_v5_transaction() {
-        let key = SigningKey::from_seed(&[3; crypto::SEED_BYTES]);
+        let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
         let body = program(&key.public_key());
         let mut tx = transaction(&body);
         let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
@@ -326,7 +326,7 @@ mod output_spends {
 
     #[test]
     fn the_output_scheme_is_bound_by_the_v5_digest() {
-        let key = SigningKey::from_seed(&[3; crypto::SEED_BYTES]);
+        let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
         let body = program(&key.public_key());
         let mut tx = transaction(&body);
         let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
@@ -360,7 +360,7 @@ mod output_spends {
 
     #[test]
     fn a_pq_output_is_claimable_under_legacy_rules_and_only_the_flag_refuses_it() {
-        let key = SigningKey::from_seed(&[3; crypto::SEED_BYTES]);
+        let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
         let body = program(&key.public_key());
         let mut tx = transaction(&body);
         let script_pubkey = tx
@@ -411,7 +411,7 @@ mod output_spends {
 
     #[test]
     fn output_spends_retain_six_signing_modes_and_absolute_locktime() {
-        let key = SigningKey::from_seed(&[3; crypto::SEED_BYTES]);
+        let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
         let mut body = vec![0x01, 100, 0xb1, 0x75]; // 100 CLTV DROP
         body.extend_from_slice(&program(&key.public_key()).0);
         let body = Code(body);
@@ -517,7 +517,7 @@ fn interpreter_error(result: Result<bool, pq_script::Error>) -> InterpreterError
 
 #[test]
 fn pq_script_executes_serialized_signature_over_real_v5_digest() {
-    let key = SigningKey::from_seed(&[3; crypto::SEED_BYTES]);
+    let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
     let public_key = key.public_key();
     let mut tx = transaction(&public_key);
     let code = program(&public_key);
@@ -549,7 +549,10 @@ fn pq_script_executes_serialized_signature_over_real_v5_digest() {
     };
     assert!(matches!(
         legacy.eval(Flags::empty(), &checker),
-        Err((script::ComponentType::Sig, script::Error::ScriptSize(_)))
+        Err((
+            script::ComponentType::Sig,
+            script::Error::Opcode(zcash_script::opcode::Error::PushSize(_))
+        ))
     ));
     let legacy = script::Raw::from_raw_parts(pushed(&[1; 521]), vec![0x51]);
     assert!(matches!(
@@ -565,10 +568,10 @@ fn pq_script_executes_serialized_signature_over_real_v5_digest() {
         check(&tx, &input, &code, &[0; 256]),
         Err(pq_script::Error::ContextSize)
     );
-    let other_key = SigningKey::from_seed(&[4; crypto::SEED_BYTES]).public_key();
+    let other_key = SigningKey::from_seed(crypto::KeyMode::Regular, &[4; crypto::SEED_BYTES]).public_key();
     assert_eq!(check(&tx, &input, &program(&other_key), CONTEXT), null_fail());
 
-    for position in [0, 24, crypto::SIGNATURE_BYTES - 1] {
+    for position in [0, 20, crypto::SIGNATURE_BYTES - 1] {
         let mut altered = argument.clone();
         altered[position] ^= 1;
         assert_eq!(check(&tx, &pushed(&altered), &code, CONTEXT), null_fail());
@@ -608,7 +611,7 @@ fn pq_script_executes_serialized_signature_over_real_v5_digest() {
 
 #[test]
 fn pq_script_preserves_false_and_abort() {
-    let key = SigningKey::from_seed(&[3; crypto::SEED_BYTES]);
+    let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
     let tx = transaction(&key.public_key());
     let code = program(&key.public_key());
     let argument = signature(&key, &tx, sighash::SIGHASH_ALL);
@@ -681,7 +684,7 @@ fn threshold_error(result: Result<bool, pq_script::Error>, opcode: u8) -> Interp
 
 #[test]
 fn pq_script_one_of_one_threshold_takes_a_signature_or_an_empty_item() {
-    let key = SigningKey::from_seed(&[3; crypto::SEED_BYTES]);
+    let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
     for verify in [false, true] {
         let mut code = threshold_program(1, &[key.public_key()], verify);
         if verify {
@@ -716,8 +719,8 @@ fn pq_script_one_of_one_threshold_takes_a_signature_or_an_empty_item() {
 
 #[test]
 fn pq_script_one_of_two_checks_only_the_signer() {
-    let alice = SigningKey::from_seed(&[3; crypto::SEED_BYTES]);
-    let bob = SigningKey::from_seed(&[4; crypto::SEED_BYTES]);
+    let alice = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
+    let bob = SigningKey::from_seed(crypto::KeyMode::Regular, &[4; crypto::SEED_BYTES]);
     let code = threshold_program(1, &[alice.public_key(), bob.public_key()], false);
     let tx = transaction_with_program(&code);
     let alice_signature = signature(&alice, &tx, sighash::SIGHASH_ALL);
@@ -744,7 +747,7 @@ fn pq_script_one_of_two_checks_only_the_signer() {
 #[test]
 fn pq_script_two_of_three_accepts_each_pair_and_rejects_misplaced_signatures() {
     let keys: Vec<_> = (3..=5)
-        .map(|seed| SigningKey::from_seed(&[seed; crypto::SEED_BYTES]))
+        .map(|seed| SigningKey::from_seed(crypto::KeyMode::Regular, &[seed; crypto::SEED_BYTES]))
         .collect();
     for verify in [false, true] {
         let mut code = threshold_program(
@@ -792,7 +795,7 @@ fn pq_script_two_of_three_accepts_each_pair_and_rejects_misplaced_signatures() {
 
 #[test]
 fn pq_script_large_thresholds_and_multiple_checks_fit_bounded_resources() {
-    let key = SigningKey::from_seed(&[3; crypto::SEED_BYTES]);
+    let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
     // Past CHECKMULTISIG's twenty keys. Duplicate keys remain legal, as in legacy Script;
     // this fixture measures signature transport and verifications, not ownership.
     let keys = 25;
@@ -896,9 +899,9 @@ fn pq_script_absolute_locktime_checks_boundaries_types_and_sequence() {
 
 #[test]
 fn pq_script_recovery_branch_requires_its_key_and_absolute_locktime() {
-    let owner = SigningKey::from_seed(&[3; crypto::SEED_BYTES]);
-    let recovery = SigningKey::from_seed(&[4; crypto::SEED_BYTES]);
-    let cosigner = SigningKey::from_seed(&[5; crypto::SEED_BYTES]);
+    let owner = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
+    let recovery = SigningKey::from_seed(crypto::KeyMode::Regular, &[4; crypto::SEED_BYTES]);
+    let cosigner = SigningKey::from_seed(crypto::KeyMode::Regular, &[5; crypto::SEED_BYTES]);
     let mut bytes = vec![0x63]; // IF: owner and cosigner may spend before recovery.
     bytes.extend_from_slice(
         &threshold_program(2, &[owner.public_key(), cosigner.public_key()], false).0,
@@ -948,7 +951,7 @@ fn pq_script_recovery_branch_requires_its_key_and_absolute_locktime() {
 
 #[test]
 fn pq_script_uses_existing_branches_and_absolute_locktime() {
-    let key = SigningKey::from_seed(&[3; crypto::SEED_BYTES]);
+    let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
     let public_key = key.public_key();
     let single = program(&public_key);
     let mut bytes = vec![0x63, 0x51, 0xb1, 0x75]; // IF 1 CLTV DROP
@@ -983,7 +986,7 @@ fn pq_script_uses_existing_branches_and_absolute_locktime() {
 
 #[test]
 fn pq_script_accepts_existing_signing_modes_without_an_all_only_rule() {
-    let key = SigningKey::from_seed(&[3; crypto::SEED_BYTES]);
+    let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
     let public_key = key.public_key();
     let tx = transaction(&public_key);
     let code = program(&public_key);

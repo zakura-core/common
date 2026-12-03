@@ -1,6 +1,6 @@
 # PQ transparent outputs
 
-The optional `pq` feature provides SLH-DSA transparent spends behind a dedicated output
+The optional `pq` feature provides Bonsai (ZPQ-SHA2-160) transparent spends behind a dedicated output
 type. Its format and signature scheme are bytes of the output itself, so both are visible on
 chain when the payment is made rather than when the receiver spends. These library APIs
 activate no consensus rule. The Unified Address receiver that carries a commitment lives
@@ -65,14 +65,19 @@ the context names both bytes and the v5 digest covers the whole previous output.
 
 Format 0, whose commitment is `SHA-256(body)`:
 
-| Scheme | Parameter set | Public key | Signature | Commitment | Pure signing context |
+| Scheme | Parameter set | Public key | Signature | Commitment | Signing context |
 | --- | --- | --- | --- | --- | --- |
-| 1 | SLH-DSA-SHA2-192s | 48 bytes | 16,224 bytes | `SHA-256(body)` | `ZCASH/PQ/OUT/<network>` + `00 01` |
+| 1 | Bonsai (ZPQ-SHA2-160) | 40 bytes | 7,812 bytes | `SHA-256(body)` | `ZCASH/PQ/OUT/<network>` + `00 01` |
 | 2–16 | undefined | — | — | — | — |
 
-One parameter set is defined for now. SLH-DSA-SHA2-192s is NIST Category 3 and the smaller of
-the SHA2 signatures at that level; a further parameter set would take the next free scheme
-number in this table.
+One parameter set is defined for now. Bonsai is a SPHINCS+-style hash-based signature with
+160-bit hash values, specified in the draft ZIP "Post-Quantum Transparent Signature Scheme"
+and implemented by the `zpq-sha2-160` crate, whose pinned
+[specification](https://github.com/valargroup/bonsai/blob/b8e24e25e22a3353007d755ca36e3f3e7f217eb6/docs/spec.md)
+gives the exact byte layout this crate verifies. A regular key (hardware wallets and phones) and
+a custody key (busy servers) make the same signature format and share one verifier, but the
+same seed gives a different public key in each mode, so a wallet keeps the mode with the
+seed. A further parameter set would take the next free scheme number in this table.
 
 The context's last two bytes are the format and the scheme. Both are there because scheme
 numbering restarts in each format, so two formats will reuse scheme numbers; a context naming
@@ -82,8 +87,9 @@ only the scheme would let a signature made under one format verify under another
 network upgrade rather than to a network, so no transaction digest separates mainnet from
 testnet; the context does. A signature argument appends one strict transparent sighash
 selector: ALL, NONE, SINGLE, or any of those with ANYONECANPAY. The caller supplies the
-existing transaction signature digest; Pure SLH-DSA signs those 32 bytes with the
-scheme's context, and there is no additional application hash.
+existing transaction signature digest. Bonsai has no context input of its own, so it signs
+the context's length as one byte, the context, then those 32 bytes, the layout FIPS 205 uses
+for Pure SLH-DSA without its leading domain byte. There is no additional application hash.
 
 These two bytes are the lever for replacing any of this: the scheme selects the parameter
 set and the signing context, and the format selects the commitment and the lengths it
@@ -112,10 +118,11 @@ the commitment. That is the same bargain as pay-to-script-hash, with the same co
 body nobody kept is a coin nobody can spend.
 
 An address is the one case where that bargain is not enough, because an address a wallet
-hands out should be reproducible from the wallet's seed alone, so that restoring the seed
-finds the funds. `single_key` fixes the body shape that makes that true — one public key and
-one signature check — so the chain runs from the seed to the address with nothing kept beside
-it, and a wallet that hands out addresses should commit to that body. Nothing in the
+hands out should be reproducible from the wallet's seed and the key's mode, so that restoring
+them finds the funds. A key restored in the other mode has a different public key, and so a
+different address. `single_key` fixes the body shape that makes that true — one public key and
+one signature check — so the chain runs from the seed and mode to the address with nothing
+else kept beside them, and a wallet that hands out addresses should commit to that body. Nothing in the
 consensus rules requires it: a wallet that commits to any other body simply owns its backup.
 
 ## Rules
@@ -151,14 +158,14 @@ Undefined pairs and failed authentication reject; nothing falls back to ECDSA, a
 script argument can select or weaken the verifier. Spendability does not depend on the
 height at which the output was created.
 
-Every signature check in a PQ body is SLH-DSA. The checker requires a public key of
+Every signature check in a PQ body is Bonsai. The checker requires a public key of
 exactly the scheme's length and aborts on anything else, so one body cannot mix
 algorithms: "my PQ key, or my existing ECDSA key after a timelock" is a script that parses
 and then kills the spend when that branch is taken. That is the intent — an adversary who
 can forge ECDSA must have no path to the coins, which is also why no script argument can
 select a verifier — but it costs the usual migration and recovery shape, which a legacy
-P2SH script can express. Build a recovery path from several SLH-DSA keys instead. The same
-check blocks the opposite shape too, a body requiring an SLH-DSA *and* an ECDSA signature,
+P2SH script can express. Build a recovery path from several Bonsai keys instead. The same
+check blocks the opposite shape too, a body requiring a Bonsai *and* an ECDSA signature,
 which would be stronger than either alone; that one falls out of the rule rather than
 having been weighed on its own.
 
@@ -184,7 +191,7 @@ to the script code it is handed, and not to the other inputs' outputs and amount
 
 ## Signature checks and their budget
 
-The size of a signature limits how many fit in a block, about 123 in 2 MB. That
+The size of a signature limits how many fit in a block, about 256 in 2 MB. That
 bounds the verification work only if one signature means one check, which legacy script
 does not guarantee: a script can copy a signature and check it again, and `CHECKMULTISIG`
 tries keys in turn, so a 1-of-20 signed by the first key listed runs twenty checks. Within
@@ -205,14 +212,16 @@ the checks of an ordinary full one. PQ bodies therefore have two rules legacy sc
    exactly k checks for k signatures, has no twenty-key limit, and costs one byte for each
    key that does not sign.
 2. **A byte budget.** Each check run with a non-empty signature costs the scheme's
-   signature size (16,224 bytes), charged before the check runs.
+   signature size (7,812 bytes), charged before the check runs.
    A spend whose checks cost more than its whole serialized input, revealed body included,
    is invalid. An honest check is paid for by its own signature; a copy is a check with no
    bytes behind it; junk bytes buy checks only at the price of a signature. However its
    scripts are written, a block can demand at most its size divided by the signature size:
-   about 123 checks, against 122 in an ordinary full block.
+   about 256 checks, against 253 in an ordinary full block.
 
-Scripts that check one signature twice stop working; no known script does it on purpose.
+Scripts that check one signature twice fail unless the input's script, its pushed arguments
+and revealed body together, is at least two signatures long (15,624 bytes). The outpoint and
+sequence number around it do not count. No known script does it on purpose.
 Wallets need the slot shape above for multisig, as Bitcoin wallets did for Tapscript.
 
 `PqSpend::sig_op_count` reports the most checks a spend can run: the checking opcodes in
@@ -228,11 +237,11 @@ scripts with 520-byte items already allow.
 ## Resource rules
 
 The committed body is limited to 10,000 bytes, as any script is. Serialized input
-arguments are limited to 512 KiB with at most 16,225 payload bytes per push (one signature and its mode byte). The main and
+arguments are limited to 512 KiB with at most 7,813 payload bytes per push (one signature and its mode byte). The main and
 alternate stacks together retain the 1,000-item limit and additionally have a 1 MiB
 payload limit, checked initially and after each instruction. The 201-operation limit is
 unchanged, and `CHECKSIGADD` counts as one operation, executed or not. Fees use ZIP 317's
-existing size rule, which already charges a 16 kB input for its bytes.
+existing size rule, which already charges an 8 kB input for its bytes.
 
 ## Security argument and limits
 
@@ -279,8 +288,7 @@ here. No output rule can detect any of these when the payment is made, and only 
 type carrying its body in the clear could. Behind a commitment, body correctness remains
 the receiver's responsibility.
 
-The standardized signature's security category is not a claim about the whole transaction
-system. Existing transaction hashes, alternative branches, ordinary ECDSA operations, the
+The signature scheme's security level is not a claim about the whole transaction system. Existing transaction hashes, alternative branches, ordinary ECDSA operations, the
 `SHA-256` commitment, caller validation and private-key custody all still constrain the
 composed system, and a branch that permits a weaker authorization remains weaker. The
 digest callback is a security boundary: a valid signature authorizes the digest it returns,
@@ -288,7 +296,7 @@ so the caller must supply the authentic previous output and amount and must reje
 transaction structure, including SINGLE without a corresponding output, before returning
 one.
 
-Independent NIST key-generation and OpenSSL signature fixtures are documented in
-`test_vectors/README.md`. Dependency review, network activation, node admission, the
+Key-generation and signature fixtures from the Bonsai repository, which its Ledger research
+firmware reproduces, are documented in `test_vectors/README.md`. Dependency review, network activation, node admission, the
 standalone address encoding, wallet derivation, signing-device support and production
 resource qualification all remain outside this library change.

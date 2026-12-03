@@ -1,20 +1,21 @@
-mod sha2_192s {
+mod bonsai {
     use super::super::*;
-    use crate::pq::sha2_192s as crypto;
-    const PARAMETERS: ParameterSet = ParameterSet::Sha2_192s;
+    use crate::pq::bonsai as crypto;
+    const PARAMETERS: ParameterSet = ParameterSet::Bonsai;
     include!("cases.rs");
 }
 
 #[test]
 fn schemes_bind_parameters_context_and_exact_encodings() {
     use super::*;
-    use crate::pq::{ParameterSet, sha2_192s};
+    use crate::pq::{ParameterSet, bonsai};
     use zcash_protocol::consensus::NetworkType;
 
     /// A public key from this seed byte and its signature, with the mode byte, over the
     /// fixed digest below.
     fn signed(seed: u8, context: &[u8]) -> (Vec<u8>, Vec<u8>) {
-        let key = sha2_192s::SigningKey::from_seed(&[seed; sha2_192s::SEED_BYTES]);
+        let key =
+            bonsai::SigningKey::from_seed(bonsai::KeyMode::Regular, &[seed; bonsai::SEED_BYTES]);
         let mut signature = key.sign(&[42; 32], context).unwrap();
         signature.push(1);
         (key.public_key().to_vec(), signature)
@@ -63,7 +64,7 @@ fn schemes_bind_parameters_context_and_exact_encodings() {
         Code(body)
     }
     const NETWORK: NetworkType = NetworkType::Main;
-    let set = ParameterSet::Sha2_192s;
+    let set = ParameterSet::Bonsai;
     let (key, signature) = signed(8, signing_context(NETWORK, set));
     let (other_key, other_signature) = signed(7, signing_context(NETWORK, set));
     let body = key_body(&key);
