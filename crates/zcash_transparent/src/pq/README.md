@@ -159,10 +159,17 @@ Undefined pairs and failed authentication reject; nothing falls back to ECDSA, a
 script argument can select or weaken the verifier. Spendability does not depend on the
 height at which the output was created.
 
+A PQ body checks signatures only with opcodes of its own: `OP_CHECKPQSIG` (`0xba`),
+`OP_CHECKPQSIGVERIFY` (`0xbb`) and `OP_CHECKPQSIGADD` (`0xbc`). Legacy scripts read those
+bytes as unknown opcodes, which fail when executed. The legacy `CHECKSIG`,
+`CHECKSIGVERIFY`, `CHECKMULTISIG` and `CHECKMULTISIGVERIFY` are invalid anywhere in a PQ
+body, executed or not, so no opcode means one thing in a legacy script and another in a PQ
+one.
+
 Every signature check in a PQ body is Bonsai. The checker requires a public key of
-exactly the scheme's length and aborts on anything else, so one body cannot mix
-algorithms: "my PQ key, or my existing ECDSA key after a timelock" is a script that parses
-and then kills the spend when that branch is taken. That is the intent — an adversary who
+exactly the scheme's length and aborts on anything else, and the legacy checking opcodes
+are refused, so one body cannot mix algorithms: "my PQ key, or my existing ECDSA key after
+a timelock" is a body that can never be spent, by either branch. That is the intent — an adversary who
 can forge ECDSA must have no path to the coins, which is also why no script argument can
 select a verifier — but it costs the usual migration and recovery shape, which a legacy
 P2SH script can express. Build a recovery path from several Bonsai keys instead. The same
@@ -208,8 +215,8 @@ left to the callback: without the rule anyone relaying a transaction could chang
 signature's hash type byte and leave it valid. A non-empty signature naming another hash
 type fails the spend before any digest is requested.
 
-The rule covers all three checking opcodes of a PQ body: `OP_CHECKSIG`,
-`OP_CHECKSIGVERIFY` and `OP_CHECKSIGADD`. ZIP 248 names only the legacy opcodes. A byte
+The rule covers all three checking opcodes of a PQ body: `OP_CHECKPQSIG`,
+`OP_CHECKPQSIGVERIFY` and `OP_CHECKPQSIGADD`. ZIP 248 names only the legacy opcodes. A byte
 that is none of the six defined hash types is reported as an undefined hash type, where the
 legacy evaluator's `SigHashAllOnly` flag reports it as not `SIGHASH_ALL`; the spend is
 invalid either way.
@@ -223,14 +230,14 @@ tries keys in turn, so a 1-of-20 signed by the first key listed runs twenty chec
 the 201-operation limit one input could run 182 checks, a block more than a hundred times
 the checks of an ordinary full one. PQ bodies therefore have two rules legacy scripts do not:
 
-1. **`OP_CHECKSIGADD` replaces multisig.** `CHECKMULTISIG` and `CHECKMULTISIGVERIFY` are
-   invalid anywhere in a PQ body, executed or not. `CHECKSIGADD` (`0xba`, as in Bitcoin's
-   BIP 342) takes `sig n pubkey` and leaves `n` when `sig` is empty, `n + 1` when it is a
+1. **`OP_CHECKPQSIGADD` replaces multisig.** `CHECKMULTISIG` and `CHECKMULTISIGVERIFY` are
+   invalid anywhere in a PQ body, executed or not. `CHECKPQSIGADD` (as Bitcoin's BIP 342
+   `CHECKSIGADD`) takes `sig n pubkey` and leaves `n` when `sig` is empty, `n + 1` when it is a
    valid signature. A non-empty signature that fails, under any checking opcode, makes the
    spend invalid; only an empty one is false. A 2-of-3 over keys A, B and C is
 
    ```
-   <A> CHECKSIG <B> CHECKSIGADD <C> CHECKSIGADD 2 NUMEQUAL
+   <A> CHECKPQSIG <B> CHECKPQSIGADD <C> CHECKPQSIGADD 2 NUMEQUAL
    ```
 
    and is spent with a signature or an empty item for each key, A's on top. A k-of-n runs
@@ -253,7 +260,7 @@ Wallets need the slot shape above for multisig, as Bitcoin wallets did for Tapsc
 the body, all branches included, or what the budget pays for, whichever is fewer. Both are
 upper bounds, since a body has no loops and no multisig. So a 2-of-20 counts 2. Do not use
 the legacy counter on a PQ input or body: it stops at the input's large pushes and reads
-`CHECKSIGADD` as an unknown opcode worth nothing.
+the PQ checking opcodes as unknown opcodes worth nothing.
 
 Hashing is not covered by the budget. Copying a large stack item and hashing it costs about
 a hundred bytes hashed per input byte within the 201-operation limit, the same ratio legacy
@@ -265,7 +272,7 @@ The committed body is limited to 10,000 bytes, as any script is. Serialized inpu
 arguments are limited to 512 KiB with at most 7,813 payload bytes per push (one signature and its mode byte). The main and
 alternate stacks together retain the 1,000-item limit and additionally have a 1 MiB
 payload limit, checked initially and after each instruction. The 201-operation limit is
-unchanged, and `CHECKSIGADD` counts as one operation, executed or not. Fees use ZIP 317's
+unchanged, and each PQ checking opcode counts as one operation, executed or not. Fees use ZIP 317's
 existing size rule, which already charges an 8 kB input for its bytes.
 
 ## Security argument and limits
