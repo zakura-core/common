@@ -152,7 +152,8 @@ fn digest_with_script(
 
 /// The digest a signature with hash type `selector` signs for the input at `index`, under
 /// the rules of the transaction's own version. `None` is a hash type that cannot be
-/// stated at all; an error is one the transaction's version defines no digest for.
+/// used here (an undefined byte or a ZIP 244 SINGLE with no corresponding output).
+/// An error comes from the transaction's signature digest implementation.
 fn input_digest(
     tx: &TransactionData<TestUnauthorized>,
     index: usize,
@@ -162,7 +163,10 @@ fn input_digest(
     let hash_type = SighashType::parse(selector)?;
     let bundle = tx.transparent_bundle().unwrap();
     // ZIP 244 rejects SINGLE without the corresponding transparent output.
-    if selector & sighash::SIGHASH_MASK == sighash::SIGHASH_SINGLE && bundle.vout.is_empty() {
+    if matches!(tx.version(), TxVersion::V5 | TxVersion::V6)
+        && selector & sighash::SIGHASH_MASK == sighash::SIGHASH_SINGLE
+        && index >= bundle.vout.len()
+    {
         return None;
     }
     let previous = &bundle.authorization.input_scriptpubkeys[index];
@@ -183,6 +187,24 @@ fn input_digest(
         )
         .map(|digest| *digest.as_ref()),
     )
+}
+
+#[test]
+fn zip244_single_requires_an_output_at_the_input_index() {
+    let script = Script(Code(vec![0x51]));
+    for (version, branch) in [
+        (TxVersion::V5, BranchId::Nu5),
+        (TxVersion::V6, BranchId::Nu6_3),
+    ] {
+        let tx = spending_transaction(version, branch, &script.0, 2);
+        for selector in [
+            sighash::SIGHASH_SINGLE,
+            sighash::SIGHASH_SINGLE | sighash::SIGHASH_ANYONECANPAY,
+        ] {
+            assert!(matches!(input_digest(&tx, 0, selector, &script), Some(Ok(_))));
+            assert_eq!(input_digest(&tx, 1, selector, &script), None);
+        }
+    }
 }
 
 mod output_spends {
