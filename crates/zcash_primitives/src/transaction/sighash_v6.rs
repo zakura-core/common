@@ -29,6 +29,22 @@ pub(crate) fn v6_signature_hash<
         SHIELDED_DIGESTS_COMPUTED.set(SHIELDED_DIGESTS_COMPUTED.get() + 1);
     }
 
+    v6_signature_hash_with_context(tx, signable_input, txid_parts, |bundle| {
+        &bundle.authorization
+    })
+}
+
+/// Computes the same digest when verifying a decoded transaction against supplied UTXOs.
+pub(super) fn v6_signature_hash_with_context<
+    'a,
+    A: Authorization,
+    C: TransparentAuthorizingContext + 'a,
+>(
+    tx: &'a TransactionData<A>,
+    signable_input: &SignableInput<'_>,
+    txid_parts: &TxDigests<Blake2bHash>,
+    spent: impl FnOnce(&'a ::transparent::bundle::Bundle<A::TransparentAuth>) -> &'a C,
+) -> Blake2bHash {
     // The caller must provide the transparent digests if and only if the
     // transaction has a transparent component.
     assert_eq!(
@@ -42,7 +58,8 @@ pub(crate) fn v6_signature_hash<
         transparent_sig_digest(
             tx.transparent_bundle
                 .as_ref()
-                .zip(txid_parts.transparent_digests.as_ref()),
+                .zip(txid_parts.transparent_digests.as_ref())
+                .map(|(bundle, digests)| (bundle, digests, spent(bundle))),
             signable_input,
         ),
         txid_parts.sapling_digest,

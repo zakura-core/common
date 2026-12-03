@@ -184,7 +184,14 @@ output and therefore directly to both header bytes and the commitment. A v4 dige
 only
 to the script code it is handed, and not to the other inputs' outputs and amounts.
 
-The message a signature signs comes from the caller's digest callback, and supplying the
+For a decoded transaction, use `TransactionData::verify_pq_input` in
+`zakura-primitives` with feature `pq`. Supply the network, input index, and one trusted
+previous output for each transparent input in transaction order. The verifier reads the
+input script and locktime from that transaction and derives both the signing policy and
+the digest. Only `PqInputStatus::Verified` accepts a PQ spend. `PqInputStatus::NotPq` identifies an output
+outside the PQ namespace for ordinary script verification. The caller controls activation.
+
+At the lower-level script API the message a signature signs comes from the caller's digest callback, and supplying the
 digest the spending transaction's version defines is the caller's duty. In a v5 transaction
 that is the ZIP 244 digest for the signature's hash type. In a v7 transaction (ZIP 248) it
 is the sighash variant 0 digest for the input, which commits to every effect of the

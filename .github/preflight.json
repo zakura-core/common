@@ -9,8 +9,7 @@
       "argv": [
         "cargo", "test", "--locked", "-p", "zakura-primitives",
         "--features", "transparent-inputs,test-dependencies,pq",
-        "--lib", "--", "transaction::v7", "transaction::tests::pq",
-        "transaction::sighash::pq_signed_hash_types_tests"
+        "--lib", "--", "transaction::v7", "transaction::tests::pq"
       ]
     },
     {

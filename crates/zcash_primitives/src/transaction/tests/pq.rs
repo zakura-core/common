@@ -160,15 +160,11 @@ fn input_digest(
     selector: u8,
     script_code: &Script,
 ) -> Option<Result<[u8; 32], SighashError>> {
-    let hash_type = SighashType::parse(selector)?;
     let bundle = tx.transparent_bundle().unwrap();
-    // ZIP 244 rejects SINGLE without the corresponding transparent output.
-    if matches!(tx.version(), TxVersion::V5 | TxVersion::V6)
-        && selector & sighash::SIGHASH_MASK == sighash::SIGHASH_SINGLE
-        && index >= bundle.vout.len()
-    {
-        return None;
-    }
+    let hash_type = match tx.version() {
+        TxVersion::V5 | TxVersion::V6 => crate::transaction::pq::zip244_input_hash_type(selector, index, bundle.vout.len())?,
+        _ => SighashType::parse(selector)?,
+    };
     let previous = &bundle.authorization.input_scriptpubkeys[index];
     let input = sighash::SignableInput::from_parts(
         bundle,
@@ -209,6 +205,7 @@ fn zip244_single_requires_an_output_at_the_input_index() {
 
 mod output_spends {
     use super::*;
+    use crate::transaction::pq::{PqInputError, PqInputStatus};
     use transparent::{bundle::Authorized, pq::output};
     use zcash_protocol::consensus::NetworkType;
 
@@ -316,46 +313,43 @@ mod output_spends {
         )))
     }
 
-    fn check(
-        tx: &TransactionData<TestUnauthorized>,
-        body: &Code,
-    ) -> Result<bool, output::Error> {
-        check_at(tx, 0, body)
+    fn previous_outputs(tx: &TransactionData<TestUnauthorized>) -> Vec<TxOut> {
+        let spent = &tx.transparent_bundle().unwrap().authorization;
+        spent.input_amounts.iter().zip(&spent.input_scriptpubkeys)
+            .map(|(&amount, script)| TxOut::new(amount, script.clone())).collect()
     }
 
-    /// Verifies the spend by the input at `index`, as a validator would: the transaction's
-    /// version decides which hash types a signature may name, and each signature's message
-    /// is the digest that version defines for that input and hash type.
-    fn check_at(
-        tx: &TransactionData<TestUnauthorized>,
-        index: usize,
-        body: &Code,
-    ) -> Result<bool, output::Error> {
-        let bundle = tx.transparent_bundle().unwrap();
-        let sighash = |script_code: &Code, hash_type: &HashType| {
-            // The digest is taken over the body script, which is all that executes.
-            assert_eq!(script_code.0, body.0);
-            input_digest(
-                tx,
-                index,
-                hash_type.raw_bits() as u8,
-                &Script(script_code.clone()),
-            )?
-            .ok()
-        };
-        output::parse_output(&bundle.authorization.input_scriptpubkeys[index].0)?
-            .expect("these tests spend PQ outputs")
-            .verify_spend(
-                NETWORK,
-                crate::transaction::sighash::pq_signed_hash_types(tx.version())
-                    .expect("these tests spend from v5, v6 and v7 transactions"),
-                &bundle.vin[index].script_sig().0.0,
-                &CallbackTransactionSignatureChecker {
-                    sighash: &sighash,
-                    lock_time: i64::from(tx.lock_time()),
-                    is_final: bundle.vin[index].sequence() == u32::MAX,
-                },
-            )
+    fn check(tx: &TransactionData<TestUnauthorized>) -> Result<bool, output::Error> {
+        check_at(tx, 0)
+    }
+
+    fn check_at(tx: &TransactionData<TestUnauthorized>, index: usize) -> Result<bool, output::Error> {
+        match tx.verify_pq_input(NETWORK, index, &previous_outputs(tx)) {
+            Ok(PqInputStatus::Verified) => Ok(true),
+            Err(PqInputError::ScriptFalse) => Ok(false),
+            Err(PqInputError::Output(error)) => Err(error),
+            other => panic!("expected a PQ spend with complete previous outputs: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn transaction_verifier_classifies_the_previous_output_and_checks_its_context() {
+        let body = Code(vec![0x51]);
+        let mut tx = transaction(&body);
+        let spent = previous_outputs(&tx);
+        assert_eq!(tx.verify_pq_input(NETWORK, 1, &spent), Err(PqInputError::MissingInput));
+        assert_eq!(tx.verify_pq_input(NETWORK, 0, &[]), Err(PqInputError::PreviousOutputCount));
+        assert_eq!(tx.verify_pq_input(NETWORK, 0, &[spent[0].clone(), spent[0].clone()]), Err(PqInputError::PreviousOutputCount));
+        let legacy = TxOut::new(spent[0].value(), Script(body.clone()));
+        assert_eq!(tx.verify_pq_input(NETWORK, 0, &[legacy]), Ok(PqInputStatus::NotPq));
+        let false_body = Code(vec![0x00]);
+        let mut declined = transaction(&false_body);
+        install_input(&mut declined, &pushed(&false_body.0));
+        assert_eq!(declined.verify_pq_input(NETWORK, 0, &previous_outputs(&declined)), Err(PqInputError::ScriptFalse));
+        for version in [TxVersion::Sprout(1), TxVersion::Sprout(2), TxVersion::V3, TxVersion::V4] {
+            tx.version = version;
+            assert_eq!(tx.verify_pq_input(NETWORK, 0, &spent), Err(PqInputError::UnsupportedVersion));
+        }
     }
 
     #[test]
@@ -396,17 +390,17 @@ mod output_spends {
                 .map(|index| pair.contains(&index).then(|| &payloads[index]))
                 .collect();
             install_input(&mut tx, &[slots(&chosen), pushed(&body.0)].concat());
-            assert_eq!(check(&tx, &body), Ok(true), "signers {pair:?}");
+            assert_eq!(check(&tx), Ok(true), "signers {pair:?}");
         }
         // A signature in another key's slot is a failed signature, not a skipped one.
         let crossed = [Some(&payloads[1]), Some(&payloads[0]), None];
         install_input(&mut tx, &[slots(&crossed), pushed(&body.0)].concat());
-        assert_eq!(check(&tx, &body), spend_null_fail());
+        assert_eq!(check(&tx), spend_null_fail());
         let mut forged = payloads[0].clone();
         forged[0] ^= 1;
         let forged = [Some(&forged), None, Some(&payloads[2])];
         install_input(&mut tx, &[slots(&forged), pushed(&body.0)].concat());
-        assert_eq!(check(&tx, &body), spend_null_fail());
+        assert_eq!(check(&tx), spend_null_fail());
     }
 
     /// The serialized input with its one signature's hash type byte replaced. The
@@ -440,8 +434,8 @@ mod output_spends {
             // for the hash type byte alone.
             install_input(&mut tx, &with_hash_type(&input, &body, selector));
             install_input(&mut v5, &with_hash_type(&input, &body, selector));
-            let in_v7 = check(&tx, &body);
-            let in_v5 = check(&v5, &body);
+            let in_v7 = check(&tx);
+            let in_v5 = check(&v5);
             let case = format!("hash type {selector:#04x}");
             // Bits no hash type uses.
             let extra_bits = selector & 0x7c;
@@ -493,21 +487,21 @@ mod output_spends {
         assert_eq!(tx.version(), TxVersion::V6);
         let all = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
         install_input(&mut tx, &all);
-        assert_eq!(check(&tx, &body), Ok(true));
+        assert_eq!(check(&tx), Ok(true));
 
         // SIGHASH_NONE with ANYONECANPAY is accepted, and signs a different digest.
         let selector = 0x82;
         assert_ne!(digest(&tx, selector), digest(&tx, sighash::SIGHASH_ALL));
         install_input(&mut tx, &with_hash_type(&all, &body, selector));
-        assert_eq!(check(&tx, &body), spend_null_fail());
+        assert_eq!(check(&tx), spend_null_fail());
         let none = signed_input(&key, &tx, &body, selector, context());
         install_input(&mut tx, &none);
-        assert_eq!(check(&tx, &body), Ok(true));
+        assert_eq!(check(&tx), Ok(true));
 
         // The signature covers the transaction: it does not spend once the lock time
         // changes.
         tx.lock_time += 1;
-        assert_eq!(check(&tx, &body), spend_null_fail());
+        assert_eq!(check(&tx), spend_null_fail());
     }
 
     #[test]
@@ -527,13 +521,13 @@ mod output_spends {
 
         install_input(&mut v5, &for_v5);
         install_input(&mut v7, &for_v7);
-        assert_eq!(check(&v5, &body), Ok(true));
-        assert_eq!(check(&v7, &body), Ok(true));
+        assert_eq!(check(&v5), Ok(true));
+        assert_eq!(check(&v7), Ok(true));
 
         install_input(&mut v5, &for_v7);
         install_input(&mut v7, &for_v5);
-        assert_eq!(check(&v5, &body), spend_null_fail());
-        assert_eq!(check(&v7, &body), spend_null_fail());
+        assert_eq!(check(&v5), spend_null_fail());
+        assert_eq!(check(&v7), spend_null_fail());
     }
 
     #[test]
@@ -576,7 +570,7 @@ mod output_spends {
             install_input_at(&mut tx, index, input);
         }
         for index in 0..2 {
-            assert_eq!(check_at(&tx, index, &body), Ok(true), "input {index}");
+            assert_eq!(check_at(&tx, index), Ok(true), "input {index}");
         }
 
         // Each signature moved to the other position, where everything it signed is the
@@ -586,7 +580,7 @@ mod output_spends {
         }
         for index in 0..2 {
             assert_eq!(
-                check_at(&tx, index, &body),
+                check_at(&tx, index),
                 spend_null_fail(),
                 "input {index}"
             );
@@ -653,38 +647,13 @@ mod output_spends {
         // validator would supply it.
         let parsed_bundle = parsed.transparent_bundle().unwrap();
         assert_eq!(parsed_bundle.vin[0].script_sig().0.0, input);
-        let read_back = TransactionData::<TestUnauthorized>::from_parts_v7(
-            parsed.consensus_branch_id(),
-            parsed.lock_time(),
-            parsed.expiry_height(),
-            Some(Bundle {
-                vin: parsed_bundle
-                    .vin
-                    .iter()
-                    .map(|txin| {
-                        TxIn::from_parts(
-                            txin.prevout().clone(),
-                            txin.script_sig().clone(),
-                            txin.sequence(),
-                        )
-                    })
-                    .collect(),
-                vout: parsed_bundle.vout.clone(),
-                authorization: TestTransparentAuth {
-                    input_amounts: bundle.authorization.input_amounts.clone(),
-                    input_scriptpubkeys: bundle.authorization.input_scriptpubkeys.clone(),
-                },
-            }),
-            None,
-            None,
-            None,
-            parsed
-                .v7_fields()
-                .cloned()
-                .expect("a transaction read as v7 has v7 fields"),
-        )
-        .expect("a transaction that was read met the v7 bundle rules");
-        assert_eq!(check(&read_back, &body), Ok(true));
+        let spent = previous_outputs(&tx);
+        assert_eq!(parsed.verify_pq_input(NETWORK, 0, &spent), Ok(PqInputStatus::Verified));
+        let wrong_amount = TxOut::new(Zatoshis::const_from_u64(101), spent[0].script_pubkey().clone());
+        assert_eq!(
+            parsed.verify_pq_input(NETWORK, 0, &[wrong_amount]),
+            Err(PqInputError::Output(spend_null_fail().unwrap_err()))
+        );
     }
 
     #[test]
@@ -710,7 +679,7 @@ mod output_spends {
         let mut tx = transaction_of(version, branch, &body, 1);
         let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
         install_input(&mut tx, &input);
-        assert_eq!(check(&tx, &body), Ok(true));
+        assert_eq!(check(&tx), Ok(true));
 
         // What only one of the versions has: v5 exists under several consensus branches
         // and v7 under one, and only v7 states its value pool deltas.
@@ -764,7 +733,7 @@ mod output_spends {
             );
             install_input(&mut changed, &input);
             assert_eq!(
-                check(&changed, &body),
+                check(&changed),
                 spend_null_fail(),
                 "change {index} to a {version:?} transaction"
             );
@@ -773,7 +742,7 @@ mod output_spends {
         let mut forged = input.clone();
         forged[3] ^= 1;
         install_input(&mut tx, &forged);
-        assert_eq!(check(&tx, &body), spend_null_fail());
+        assert_eq!(check(&tx), spend_null_fail());
 
         // Equivalent execution with different bytes still needs a different output/signature.
         let mut changed_body = vec![0x61]; // NOP
@@ -783,16 +752,16 @@ mod output_spends {
         substituted.extend_from_slice(&pushed(&changed_body.0));
         install_input(&mut tx, &substituted);
         assert_eq!(
-            check(&tx, &changed_body),
+            check(&tx),
             Err(output::Error::CommitmentMismatch)
         );
         let mut changed_tx = transaction_of(version, branch, &changed_body, 1);
         install_input(&mut changed_tx, &substituted);
-        assert_eq!(check(&changed_tx, &changed_body), spend_null_fail());
+        assert_eq!(check(&changed_tx), spend_null_fail());
 
         let wrong_context = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, CONTEXT);
         install_input(&mut tx, &wrong_context);
-        assert_eq!(check(&tx, &body), spend_null_fail());
+        assert_eq!(check(&tx), spend_null_fail());
     }
 
     #[test]
@@ -811,7 +780,7 @@ mod output_spends {
         let mut tx = transaction_of(version, branch, &body, 1);
         let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
         install_input(&mut tx, &input);
-        assert_eq!(check(&tx, &body), Ok(true));
+        assert_eq!(check(&tx), Ok(true));
         let signed_digest = digest(&tx, sighash::SIGHASH_ALL);
 
         // The scheme now sits in the previous output, which the digest of either version
@@ -836,7 +805,7 @@ mod output_spends {
         assert_ne!(digest(&tx, sighash::SIGHASH_ALL), signed_digest);
         // The commitment covers the body alone, so only the output's scheme changed, and it
         // now names a scheme no rules define: the output is restricted and nothing spends it.
-        assert_eq!(check(&tx, &body), Err(output::Error::UnsupportedScheme(other)));
+        assert_eq!(check(&tx), Err(output::Error::UnsupportedScheme(other)));
     }
 
     #[test]
@@ -883,11 +852,11 @@ mod output_spends {
         // are rejected there, and only a real signature over the committed body spends it.
         for sig in [Vec::new(), vec![0x51]] {
             install_input(&mut tx, &sig);
-            assert!(check(&tx, &body).is_err());
+            assert!(check(&tx).is_err());
         }
         let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
         install_input(&mut tx, &input);
-        assert_eq!(check(&tx, &body), Ok(true));
+        assert_eq!(check(&tx), Ok(true));
     }
 
     #[test]
@@ -901,20 +870,20 @@ mod output_spends {
             tx.lock_time = 100;
             let input = signed_input(&key, &tx, &body, selector, context());
             install_input(&mut tx, &input);
-            assert_eq!(check(&tx, &body), Ok(true));
+            assert_eq!(check(&tx), Ok(true));
             tx.transparent_bundle.as_mut().unwrap().vout[0] =
                 TxOut::new(Zatoshis::const_from_u64(89), Script(Code(vec![0x51])));
             assert_eq!(
-                check(&tx, &body),
+                check(&tx),
                 if selector & sighash::SIGHASH_MASK == sighash::SIGHASH_NONE { Ok(true) } else { spend_null_fail() }
             );
             if selector & sighash::SIGHASH_MASK == sighash::SIGHASH_SINGLE {
                 tx.transparent_bundle.as_mut().unwrap().vout.clear();
-                assert_eq!(check(&tx, &body), spend_null_fail());
+                assert_eq!(check(&tx), spend_null_fail());
             }
             tx.lock_time = 99;
             assert!(matches!(
-                check(&tx, &body),
+                check(&tx),
                 Err(output::Error::Pq(pq_script::Error::Script(
                     script::Error::Interpreter(_, InterpreterError::UnsatisfiedLockTime)
                 )))
@@ -923,7 +892,7 @@ mod output_spends {
             tx.transparent_bundle.as_mut().unwrap().vin[0] =
                 TxIn::from_parts(OutPoint::new([7; 32], 0), Script(Code(input)), u32::MAX);
             assert!(matches!(
-                check(&tx, &body),
+                check(&tx),
                 Err(output::Error::Pq(pq_script::Error::Script(
                     script::Error::Interpreter(_, InterpreterError::UnsatisfiedLockTime)
                 )))

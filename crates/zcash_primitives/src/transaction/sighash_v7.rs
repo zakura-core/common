@@ -128,6 +128,16 @@ where
         txid_parts: &TxDigests<Blake2bHash>,
     ) -> Result<Self, SighashError> {
         let spent = SpentOutputs::of(tx)?;
+        Self::with_spent_outputs(tx, txid_parts, spent)
+    }
+}
+
+impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
+    pub(super) fn with_spent_outputs(
+        tx: &'a TransactionData<A>,
+        txid_parts: &TxDigests<Blake2bHash>,
+        spent: SpentOutputs,
+    ) -> Result<Self, SighashError> {
         let prefix = SighashPrefix::new(tx.consensus_branch_id, txid_parts, &spent)?;
         Ok(Self { tx, spent, prefix })
     }
@@ -223,9 +233,16 @@ impl SpentOutputs {
                 script_pubkeys: Vec::new(),
             });
         };
-        let amounts = bundle.authorization.input_amounts();
-        let script_pubkeys = bundle.authorization.input_scriptpubkeys();
-        if amounts.len() != bundle.vin.len() || script_pubkeys.len() != bundle.vin.len() {
+        Self::from_context(bundle.vin.len(), &bundle.authorization)
+    }
+
+    pub(super) fn from_context(
+        count: usize,
+        context: &impl TransparentAuthorizingContext,
+    ) -> Result<Self, SighashError> {
+        let amounts = context.input_amounts();
+        let script_pubkeys = context.input_scriptpubkeys();
+        if amounts.len() != count || script_pubkeys.len() != count {
             return Err(SighashError::SpentOutputMismatch);
         }
         Ok(Self {

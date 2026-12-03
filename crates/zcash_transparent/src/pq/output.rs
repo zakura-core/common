@@ -74,8 +74,8 @@
 //!
 //! The caller must supply a trusted previous output and a transaction checker bound to
 //! that same output, amount and transaction, and must invoke these rules only for
-//! network/transaction versions where they have been activated. No existing validation
-//! entry point calls this adapter. These spends assume a v5 or later transaction, whose
+//! network/transaction versions where they have been activated. The transaction-aware
+//! `TransactionData::verify_pq_input` in `zakura-primitives` supplies this context. These spends assume a v5 or later transaction, whose
 //! digest binds the previous output and therefore both header bytes and the commitment; v4
 //! binds only the script code it is handed. This is a proposed library integration, not
 //! node activation or relay policy.
