@@ -9,7 +9,7 @@
 //!   [`keys::NonHardenedChildIndex`] and `bip32::ChildNumber`.
 //! - `transparent-inputs`: Transparent key derivation and spending. Implies `pczt`.
 //! - `test-dependencies`: Exposes APIs useful for testing.
-//! - `pq`: SLH-DSA-SHA2-192s primitives and an explicit
+//! - `pq`: Bonsai (ZPQ-SHA2-160) signature primitives and an explicit
 //!   bounded script evaluator, with a proposed PQ output type whose format and
 //!   signature scheme are visible on chain. Does not activate PQ transaction
 //!   validation.

@@ -678,7 +678,7 @@ mod tests {
         let parsed = unified::Address::try_from_items(vec![
             unified::Receiver::Orchard(orchard),
             unified::Receiver::PqTransparent {
-                scheme: PqScheme::Sha2_192s,
+                scheme: PqScheme::Bonsai,
                 commitment,
             },
         ])
@@ -686,13 +686,10 @@ mod tests {
         let ua = UnifiedAddress::try_from(parsed.clone()).expect("the receivers are valid");
 
         assert!(ua.has_pq_transparent());
-        assert_eq!(
-            ua.pq_transparent(),
-            Some((PqScheme::Sha2_192s, &commitment))
-        );
+        assert_eq!(ua.pq_transparent(), Some((PqScheme::Bonsai, &commitment)));
         assert!(
             ua.receiver_types()
-                .contains(&Typecode::PqTransparent(PqScheme::Sha2_192s))
+                .contains(&Typecode::PqTransparent(PqScheme::Bonsai))
         );
         // A PQ receiver pays through the transparent pool, so an address carrying one can
         // receive transparent funds even with no legacy transparent receiver.
@@ -740,13 +737,13 @@ mod tests {
 
         // A second receiver of the same scheme replaces the first.
         let ua = ua
-            .with_pq_transparent_receiver(PqScheme::Sha2_192s, [1; 32])
-            .with_pq_transparent_receiver(PqScheme::Sha2_192s, [3; 32]);
+            .with_pq_transparent_receiver(PqScheme::Bonsai, [1; 32])
+            .with_pq_transparent_receiver(PqScheme::Bonsai, [3; 32]);
         assert_eq!(
             ua.pq_transparent_receivers(),
-            &[(PqScheme::Sha2_192s, [3; 32])]
+            &[(PqScheme::Bonsai, [3; 32])]
         );
-        assert_eq!(ua.pq_transparent(), Some((PqScheme::Sha2_192s, &[3; 32])));
+        assert_eq!(ua.pq_transparent(), Some((PqScheme::Bonsai, &[3; 32])));
         assert_eq!(ua.receiver_types().len(), 2);
     }
 

@@ -1,47 +1,34 @@
-# SLH-DSA-SHA2 reference vectors
+# Bonsai reference vectors
 
 These files contain public test material, never wallet secrets.
 
-`sha2_192s_nist.seed` and `sha2_192s_nist.pk` are from NIST ACVP
-[keyGen internalProjection.json, group 5, case 41](https://github.com/usnistgov/ACVP-Server/blob/112690e8484dba7077709a05b1f3af58ddefdd5d/gen-val/json-files/SLH-DSA-keyGen-FIPS205/internalProjection.json).
-The parameter set is SLH-DSA-SHA2-192s. The 72-byte seed concatenates `skSeed`,
-`skPrf`, and `pkSeed` in that order; the 48-byte public key is the published `pk`.
-The source JSON SHA-256 is
-`d7c53a1b6450087047b57aae83a5a51a0ac89ecdb23ebe071e83fbb69ae9d920`.
+They are the `fixture-key-message-130` case of the Bonsai repository's
+[`vectors/kat.json`](https://github.com/valargroup/bonsai/blob/b8e24e25e22a3353007d755ca36e3f3e7f217eb6/vectors/kat.json),
+at the revision this crate depends on. That file's SHA-256 is
+`558539d4886bf708ee7720dbc754013c0719710803880fc906a6f18c26559c1e`.
 
-`sha2_192s_openssl.sig` was independently generated and verified with OpenSSL
-4.0.3 using that NIST key, a message of 32 bytes of `0x2a`, context
-`common/slh-dsa/test`, and deterministic Pure SLH-DSA. The context is only for
-this test and does not specify a protocol context. OpenSSL key generation also
-reproduced the published NIST public key.
+- `bonsai_ledger.seed` is 60 bytes: the case's `sk_seed`, `sk_prf` and `pk_seed`, in that
+  order. The key is a regular one.
+- `bonsai_ledger.pk` is the 40-byte public key, the same bytes as the repository's
+  `vectors/pk.bin`.
+- `bonsai_ledger_130.msg` and `bonsai_ledger_130.sig` are the repository's `vectors/130.msg`
+  and `vectors/130.sig`, a 36-byte message and its 7,812-byte signature with no context.
 
-To reproduce the signature with OpenSSL 3.5 or newer, from this directory:
+The Bonsai repository checks that its reference signer produces exactly these bytes, that
+its Ledger Nano S Plus research firmware reproduces `130.sig`, and that a separate Python
+verifier accepts it.
 
-```python
-import subprocess
-import tempfile
-from pathlib import Path
+To check the files against that revision, from this directory:
 
-seed = Path("sha2_192s_nist.seed").read_bytes()
-with tempfile.TemporaryDirectory() as directory:
-    key = Path(directory) / "test-key.pem"
-    message = Path(directory) / "message.bin"
-    signature = Path(directory) / "signature.bin"
-    message.write_bytes(bytes([42]) * 32)
-    subprocess.run([
-        "openssl", "genpkey", "-algorithm", "SLH-DSA-SHA2-192s",
-        "-pkeyopt", "hexseed:" + seed.hex(), "-out", str(key),
-    ], check=True)
-    subprocess.run([
-        "openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(key),
-        "-in", str(message), "-out", str(signature),
-        "-pkeyopt", "context-string:common/slh-dsa/test",
-        "-pkeyopt", "deterministic:1",
-    ], check=True)
-    assert signature.read_bytes() == Path("sha2_192s_openssl.sig").read_bytes()
+```sh
+git clone https://github.com/valargroup/bonsai.git /tmp/bonsai
+git -C /tmp/bonsai checkout b8e24e25e22a3353007d755ca36e3f3e7f217eb6
+cmp bonsai_ledger.pk /tmp/bonsai/vectors/pk.bin
+cmp bonsai_ledger_130.msg /tmp/bonsai/vectors/130.msg
+cmp bonsai_ledger_130.sig /tmp/bonsai/vectors/130.sig
+python3 -c 'import json, sys; c = next(c for c in json.load(open("/tmp/bonsai/vectors/kat.json"))["cases"] if c["name"] == "fixture-key-message-130"); sys.exit(open("bonsai_ledger.seed", "rb").read() != bytes.fromhex(c["sk_seed"] + c["sk_prf"] + c["pk_seed"]))'
 ```
 
-The Rust tests compare the generated public key and entire signature to these
-fixtures, then verify the independent signature. Tests use the bundled fixtures
-and need neither OpenSSL nor network access.
-
+The Rust tests derive the public key from the seed and compare it with the fixture, verify
+the fixture signature, and check how this crate binds a signing context. They use the
+bundled files and need no network access.

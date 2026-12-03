@@ -33,7 +33,7 @@ P2PKH = 0x00
 P2SH = 0x01
 SAPLING = 0x02
 ORCHARD = 0x03
-PQ_SHA2_192S = 0x04
+PQ_BONSAI = 0x04
 
 HRPS = {"main": "u", "test": "utest", "regtest": "uregtest"}
 PADDING_LEN = 16
@@ -235,36 +235,36 @@ def label_bytes(label: str, length: int) -> bytes:
 
 CASES = [
     (
-        "orchard_and_pq_192s",
+        "orchard_and_pq_bonsai",
         "The additive case with no legacy transparent receiver.",
-        {ORCHARD: label_bytes("orchard", 43), PQ_SHA2_192S: label_bytes("192s", 32)},
+        {ORCHARD: label_bytes("orchard", 43), PQ_BONSAI: label_bytes("bonsai", 32)},
     ),
     (
-        "orchard_p2pkh_and_pq_192s",
+        "orchard_p2pkh_and_pq_bonsai",
         "A PQ receiver beside the legacy transparent receiver it is meant to replace.",
         {
             ORCHARD: label_bytes("orchard", 43),
             P2PKH: label_bytes("p2pkh", 20),
-            PQ_SHA2_192S: label_bytes("192s", 32),
+            PQ_BONSAI: label_bytes("bonsai", 32),
         },
     ),
     (
-        "sapling_p2sh_and_pq_192s",
+        "sapling_p2sh_and_pq_bonsai",
         "A PQ receiver beside P2SH, which ZIP 316 bars P2PKH from accompanying.",
         {
             SAPLING: label_bytes("sapling", 43),
             P2SH: label_bytes("p2sh", 20),
-            PQ_SHA2_192S: label_bytes("192s", 32),
+            PQ_BONSAI: label_bytes("bonsai", 32),
         },
     ),
     (
-        "every_pool_and_pq_192s",
+        "every_pool_and_pq_bonsai",
         "Both shielded pools, a legacy transparent receiver, and a PQ receiver.",
         {
             ORCHARD: label_bytes("orchard", 43),
             SAPLING: label_bytes("sapling", 43),
             P2PKH: label_bytes("p2pkh", 20),
-            PQ_SHA2_192S: label_bytes("192s", 32),
+            PQ_BONSAI: label_bytes("bonsai", 32),
         },
     ),
 ]
@@ -274,7 +274,7 @@ NAMES = {
     P2SH: "p2sh",
     SAPLING: "sapling",
     ORCHARD: "orchard",
-    PQ_SHA2_192S: "pq_sha2_192s",
+    PQ_BONSAI: "pq_bonsai",
 }
 
 

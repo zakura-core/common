@@ -56,12 +56,12 @@ use crate::{
 pub const OP_CHECKSIGADD: u8 = 0xba;
 
 /// Provisional serialized authorization bound, including every push and the final
-/// pushed script. Room for about thirty full signatures, so it also caps a threshold
-/// spend at about thirty signers; it is a byte bound, not a final consensus parameter.
+/// pushed script. Room for about sixty full signatures, so it also caps a threshold
+/// spend at about sixty signers; it is a byte bound, not a final consensus parameter.
 pub const MAX_INPUT_BYTES: usize = 512 * 1024;
-/// One SLH-DSA-SHA2-192s signature and its one-byte signing-mode selector, the largest
-/// argument a defined scheme needs.
-pub const MAX_PUSH_BYTES: usize = 16_225;
+/// One Bonsai signature and its one-byte signing-mode selector, the largest argument a
+/// defined scheme needs.
+pub const MAX_PUSH_BYTES: usize = 7_813;
 /// Combined primary and alternate stack payload bytes, checked after every opcode.
 pub const MAX_STACK_BYTES: usize = 1024 * 1024;
 /// Spending scripts retain the existing script-size bound.
@@ -88,8 +88,8 @@ pub enum Error {
     /// The input has no final pushed redeem script.
     #[error("input has no redeem script")]
     MissingScript,
-    /// The SLH-DSA context exceeds its standardized maximum length.
-    #[error("SLH-DSA context exceeds 255 bytes")]
+    /// The signing context exceeds 255 bytes.
+    #[error("signing context exceeds 255 bytes")]
     ContextSize,
     /// Existing script parsing or execution rules rejected the spending program.
     #[error("spending script failed: {0}")]
@@ -797,9 +797,16 @@ mod tests {
     fn additional_stack_byte_limit_counts_main_and_alternate_payloads() {
         let input = push(MAX_PUSH_BYTES);
         let copies = MAX_STACK_BYTES / MAX_PUSH_BYTES;
-        let duplicates = vec![0x76; copies - 1]; // DUP up to the byte bound.
+        // DUP twice, then 3DUP up to the byte bound, so the copies fit in the
+        // 201-operation limit.
+        let triples = (copies - 3) / 3;
+        let items = 3 + 3 * triples;
+        let mut duplicates = vec![0x76, 0x76];
+        duplicates.extend(vec![0x6f; triples]);
         let mut program = duplicates.clone();
-        program.extend(vec![0x75; copies - 1]); // DROP back down to a single item.
+        // 2DROP, then DROP if needed, back down to a single item.
+        program.extend(vec![0x6d; (items - 1) / 2]);
+        program.extend(vec![0x75; (items - 1) % 2]);
         assert_eq!(
             eval_script(
                 &input,
@@ -811,7 +818,7 @@ mod tests {
         );
         let mut program = duplicates;
         program.push(0x6b); // TOALTSTACK must not free the payload budget.
-        program.extend_from_slice(&[0x76, 0x6a]); // DUP crosses the bound before RETURN.
+        program.extend_from_slice(&[0x6f, 0x6a]); // 3DUP crosses the bound before RETURN.
         assert!(matches!(
             eval_script(
                 &input,

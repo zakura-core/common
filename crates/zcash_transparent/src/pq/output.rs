@@ -16,7 +16,7 @@
 //!
 //! Byte 0 names the *output format* and byte 1 the *signature scheme* within it. This
 //! module defines format 0 (`OP_0`) alone, where the commitment is always a thirty-two-byte
-//! `SHA-256`, and scheme 1 is SHA2-192s, the only scheme defined so far. The second byte exists so
+//! `SHA-256`, and scheme 1 is Bonsai, the only scheme defined so far. The second byte exists so
 //! that adding a scheme does not need a new format, and the first so that a format can
 //! later change what the commitment is — a different hash, a different length — without
 //! needing a second namespace.
@@ -26,7 +26,7 @@
 //! [`classify_created_output`] can reject an output whose pair no rules define while the
 //! sender still holds the coins. Within format 0 the scheme selects the parameter set and
 //! the signing context, and the format fixes the commitment, so a later format can replace
-//! SHA-256 while SHA2-192s keeps its scheme number inside it. Each pair has its own
+//! SHA-256 while Bonsai keeps its scheme number inside it. Each pair has its own
 //! [`signing_context`], which also names the network.
 //!
 //! The namespace [`script::is_pq_namespace`] claims is wider than what this module
@@ -116,7 +116,7 @@ const _: () = assert!(COMMITMENT_BYTES <= 0x4b);
 const _: () = assert!(OUTPUT_BYTES >= script::PQ_NAMESPACE_MIN_BYTES);
 const _: () = assert!(OUTPUT_BYTES <= script::PQ_NAMESPACE_MAX_BYTES);
 
-/// Fixed Pure SLH-DSA context, bound to the output format, its scheme, and the network.
+/// Fixed signing context, bound to the output format, its scheme, and the network.
 ///
 /// Consensus branch identifiers are scoped to a network upgrade rather than to a network,
 /// so no transaction digest separates mainnet from testnet; this context does.
@@ -133,9 +133,9 @@ const _: () = assert!(OUTPUT_BYTES <= script::PQ_NAMESPACE_MAX_BYTES);
 /// thing binding a signature to the pair it was made for.
 pub const fn signing_context(network: NetworkType, parameters: ParameterSet) -> &'static [u8] {
     match (network, parameters) {
-        (NetworkType::Main, ParameterSet::Sha2_192s) => b"ZCASH/PQ/OUT/main\x00\x01",
-        (NetworkType::Test, ParameterSet::Sha2_192s) => b"ZCASH/PQ/OUT/test\x00\x01",
-        (NetworkType::Regtest, ParameterSet::Sha2_192s) => b"ZCASH/PQ/OUT/regtest\x00\x01",
+        (NetworkType::Main, ParameterSet::Bonsai) => b"ZCASH/PQ/OUT/main\x00\x01",
+        (NetworkType::Test, ParameterSet::Bonsai) => b"ZCASH/PQ/OUT/test\x00\x01",
+        (NetworkType::Regtest, ParameterSet::Bonsai) => b"ZCASH/PQ/OUT/regtest\x00\x01",
     }
 }
 
