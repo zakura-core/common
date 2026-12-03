@@ -8,8 +8,9 @@ use crate::transaction::tests::{TestTransparentAuth, TestUnauthorized};
 use self::crypto::SigningKey;
 use crate::transaction::{
     TransactionData, TxVersion,
-    sighash::{SignableInput, signature_hash},
+    sighash::{SighashError, SignableInput, signature_hash},
     txid::TxIdDigester,
+    v7::V7Fields,
 };
 use transparent::{
     address::Script,
@@ -17,7 +18,10 @@ use transparent::{
     pq::{self},
     sighash::{self, SighashType},
 };
-use zcash_protocol::{consensus::BranchId, value::Zatoshis};
+use zcash_protocol::{
+    consensus::BranchId,
+    value::{ZatBalance, Zatoshis},
+};
 use zcash_script::{
     interpreter::{CallbackTransactionSignatureChecker, Error as InterpreterError, Flags},
     pq as pq_script,
@@ -63,30 +67,69 @@ fn transaction(key: &[u8]) -> TransactionData<TestUnauthorized> {
 }
 
 fn transaction_with_program(code: &Code) -> TransactionData<TestUnauthorized> {
-    TransactionData::from_parts(
-        TxVersion::V5,
-        BranchId::Nu5,
-        0,
-        100u32.into(),
-        Some(Bundle {
-            vin: vec![TxIn::from_parts(
-                OutPoint::new([7; 32], 0),
-                Script::default(),
+    spending_transaction(TxVersion::V7, BranchId::Nu7_1, code, 1)
+}
+
+/// A transaction of `version` with `inputs` transparent inputs, each spending its own
+/// 100-zatoshi output locked by `code`, and one 90-zatoshi output. Only v5, v6 and v7
+/// are built here: v7 to spend, and v5 and v6 to show they cannot.
+fn spending_transaction(
+    version: TxVersion,
+    branch: BranchId,
+    code: &Code,
+    inputs: u32,
+) -> TransactionData<TestUnauthorized> {
+    let spent = usize::try_from(inputs).unwrap();
+    let bundle = Bundle {
+        vin: (0..inputs)
+            .map(|index| TxIn::from_parts(OutPoint::new([7; 32], index), Script::default(), 0))
+            .collect(),
+        vout: vec![TxOut::new(
+            Zatoshis::const_from_u64(90),
+            Script(Code(vec![0x51])),
+        )],
+        authorization: TestTransparentAuth {
+            input_amounts: vec![Zatoshis::const_from_u64(100); spent],
+            input_scriptpubkeys: vec![Script(code.clone()); spent],
+        },
+    };
+    match version {
+        TxVersion::V5 => TransactionData::from_parts(
+            version,
+            branch,
+            0,
+            100u32.into(),
+            Some(bundle),
+            None,
+            None,
+            None,
+        ),
+        TxVersion::V6 => {
+            TransactionData::from_parts_v6(branch, 0, 100u32.into(), Some(bundle), None, None, None)
+        }
+        TxVersion::V7 => {
+            // A v7 transaction states what its transparent bundle releases and the fee
+            // that takes it.
+            let released = i64::from(inputs) * 100 - 90;
+            let mut fields = V7Fields::default();
+            fields.value_deltas.transparent = ZatBalance::const_from_i64(released);
+            fields.value_deltas.fee = ZatBalance::const_from_i64(-released);
+            TransactionData::from_parts_v7(
+                branch,
                 0,
-            )],
-            vout: vec![TxOut::new(
-                Zatoshis::const_from_u64(90),
-                Script(Code(vec![0x51])),
-            )],
-            authorization: TestTransparentAuth {
-                input_amounts: vec![Zatoshis::const_from_u64(100)],
-                input_scriptpubkeys: vec![Script(code.clone())],
-            },
-        }),
-        None,
-        None,
-        None,
-    )
+                100u32.into(),
+                Some(bundle),
+                None,
+                None,
+                None,
+                fields,
+            )
+            .expect(
+                "a transparent-only transaction with a matching delta meets the v7 bundle rules",
+            )
+        }
+        other => panic!("these tests build only v5, v6 and v7 transactions, not {other:?}"),
+    }
 }
 
 fn digest(tx: &TransactionData<TestUnauthorized>, selector: u8) -> Option<[u8; 32]> {
@@ -103,34 +146,44 @@ fn digest_with_script(
     selector: u8,
     script_code: &Script,
 ) -> Option<[u8; 32]> {
-    let hash_type = SighashType::parse(selector)?;
+    // A digest the transaction's version does not define means there is nothing to sign.
+    input_digest(tx, 0, selector, script_code)?.ok()
+}
+
+/// The digest a signature with hash type `selector` signs for the input at `index`, under
+/// the rules of the transaction's own version. `None` is an undefined hash type byte. An
+/// error comes from the transaction's signature digest implementation.
+fn input_digest(
+    tx: &TransactionData<TestUnauthorized>,
+    index: usize,
+    selector: u8,
+    script_code: &Script,
+) -> Option<Result<[u8; 32], SighashError>> {
     let bundle = tx.transparent_bundle().unwrap();
-    // ZIP 244 rejects SINGLE without the corresponding transparent output.
-    if selector & sighash::SIGHASH_MASK == sighash::SIGHASH_SINGLE && bundle.vout.is_empty() {
-        return None;
-    }
-    let previous = &bundle.authorization.input_scriptpubkeys[0];
+    let hash_type = SighashType::parse(selector)?;
+    let previous = &bundle.authorization.input_scriptpubkeys[index];
     let input = sighash::SignableInput::from_parts(
         bundle,
         hash_type,
-        0,
+        index,
         script_code,
         previous,
-        bundle.authorization.input_amounts[0],
+        bundle.authorization.input_amounts[index],
     )
     .unwrap();
-    // A digest the transaction's version does not define means there is nothing to sign.
-    signature_hash(
-        tx,
-        &SignableInput::Transparent(input),
-        &tx.digest(TxIdDigester),
+    Some(
+        signature_hash(
+            tx,
+            &SignableInput::Transparent(input),
+            &tx.digest(TxIdDigester),
+        )
+        .map(|digest| *digest.as_ref()),
     )
-    .ok()
-    .map(|digest| *digest.as_ref())
 }
 
 mod output_spends {
     use super::*;
+    use crate::transaction::pq::{PqInputError, PqInputStatus};
     use transparent::{bundle::Authorized, pq::output};
     use zcash_protocol::consensus::NetworkType;
 
@@ -141,6 +194,20 @@ mod output_spends {
     }
 
     fn transaction(body: &Code) -> TransactionData<TestUnauthorized> {
+        v7_transaction(body, 1)
+    }
+
+    /// A v7 transaction whose `inputs` inputs each spend an output committing to `body`.
+    fn v7_transaction(body: &Code, inputs: u32) -> TransactionData<TestUnauthorized> {
+        transaction_of(TxVersion::V7, BranchId::Nu7_1, body, inputs)
+    }
+
+    fn transaction_of(
+        version: TxVersion,
+        branch: BranchId,
+        body: &Code,
+        inputs: u32,
+    ) -> TransactionData<TestUnauthorized> {
         let output = TxOut::new(
             Zatoshis::const_from_u64(100),
             Script(output::output_script(PARAMETERS, body).unwrap()),
@@ -152,12 +219,16 @@ mod output_spends {
         // The spent output carries the format and scheme on chain, and no address type
         // encodes them.
         assert_eq!(decoded.recipient_address(), None);
-        transaction_with_program(&decoded.script_pubkey().0)
+        spending_transaction(version, branch, &decoded.script_pubkey().0, inputs)
     }
 
     fn install_input(tx: &mut TransactionData<TestUnauthorized>, input: &[u8]) {
+        install_input_at(tx, 0, input)
+    }
+
+    fn install_input_at(tx: &mut TransactionData<TestUnauthorized>, index: usize, input: &[u8]) {
         let bundle = tx.transparent_bundle.as_mut().unwrap();
-        let previous = &bundle.vin[0];
+        let previous = &bundle.vin[index];
         let encoded = TxIn::<Authorized>::from_parts(
             previous.prevout().clone(),
             Script(Code(input.to_vec())),
@@ -167,7 +238,7 @@ mod output_spends {
         encoded.write(&mut wire).unwrap();
         let decoded = TxIn::<Authorized>::read(&mut &wire[..]).unwrap();
         assert_eq!(decoded.script_sig().0.0, input);
-        bundle.vin[0] = TxIn::from_parts(
+        bundle.vin[index] = TxIn::from_parts(
             decoded.prevout().clone(),
             decoded.script_sig().clone(),
             decoded.sequence(),
@@ -181,12 +252,23 @@ mod output_spends {
         selector: u8,
         context: &[u8],
     ) -> Vec<u8> {
-        let mut signature = key
-            .sign(
-                &digest_with_script(tx, selector, &Script(body.clone())).unwrap(),
-                context,
-            )
-            .unwrap();
+        signed_input_at(key, tx, 0, body, selector, context)
+    }
+
+    /// The serialized input spending the output at `index`: one signature over that
+    /// input's digest, then the body.
+    fn signed_input_at(
+        key: &SigningKey,
+        tx: &TransactionData<TestUnauthorized>,
+        index: usize,
+        body: &Code,
+        selector: u8,
+        context: &[u8],
+    ) -> Vec<u8> {
+        let digest = input_digest(tx, index, selector, &Script(body.clone()))
+            .expect("the tests sign with hash types that can be stated")
+            .expect("the tests sign with hash types the transaction's version defines");
+        let mut signature = key.sign(&digest, context).unwrap();
         signature.push(selector);
         let mut input = pushed(&signature);
         input.extend_from_slice(&pushed(&body.0));
@@ -197,29 +279,83 @@ mod output_spends {
         null_fail().map_err(output::Error::Pq)
     }
 
-    fn check(
-        tx: &TransactionData<TestUnauthorized>,
-        body: &Code,
-    ) -> Result<bool, output::Error> {
-        let bundle = tx.transparent_bundle().unwrap();
-        let sighash = |script_code: &Code, hash_type: &HashType| {
-            // The digest is taken over the body script, which is all that executes.
-            assert_eq!(script_code.0, body.0);
-            digest_with_script(tx, hash_type.raw_bits() as u8, &Script(script_code.clone()))
-        };
-        output::parse_output(&bundle.authorization.input_scriptpubkeys[0].0)?
-            .expect("these tests spend PQ outputs")
-            .verify_spend(
-                NETWORK,
-                &bundle.vin[0].script_sig().0.0,
-                &CallbackTransactionSignatureChecker {
-                    sighash: &sighash,
-                    lock_time: i64::from(tx.lock_time()),
-                    is_final: bundle.vin[0].sequence() == u32::MAX,
-                },
-            )
+    /// A spend that its `CHECKSIG` ends with `error`.
+    fn checksig_error(error: InterpreterError) -> Result<bool, output::Error> {
+        Err(output::Error::Pq(pq_script::Error::Script(
+            script::Error::Interpreter(
+                Some(zcash_script::opcode::PossiblyBad::Good(
+                    zcash_script::op::CHECKSIG,
+                )),
+                error,
+            ),
+        )))
     }
 
+    fn previous_outputs(tx: &TransactionData<TestUnauthorized>) -> Vec<TxOut> {
+        let spent = &tx.transparent_bundle().unwrap().authorization;
+        spent.input_amounts.iter().zip(&spent.input_scriptpubkeys)
+            .map(|(&amount, script)| TxOut::new(amount, script.clone())).collect()
+    }
+
+    fn check(tx: &TransactionData<TestUnauthorized>) -> Result<bool, output::Error> {
+        check_at(tx, 0)
+    }
+
+    fn check_at(tx: &TransactionData<TestUnauthorized>, index: usize) -> Result<bool, output::Error> {
+        match tx.verify_pq_input(NETWORK, index, &previous_outputs(tx)) {
+            Ok(PqInputStatus::Verified) => Ok(true),
+            Err(PqInputError::ScriptFalse) => Ok(false),
+            Err(PqInputError::Output(error)) => Err(error),
+            other => panic!("expected a PQ spend with complete previous outputs: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn transaction_verifier_classifies_the_previous_output_and_checks_its_context() {
+        let body = Code(vec![0x51]);
+        let mut tx = transaction(&body);
+        let spent = previous_outputs(&tx);
+        assert_eq!(tx.verify_pq_input(NETWORK, 1, &spent), Err(PqInputError::MissingInput));
+        assert_eq!(tx.verify_pq_input(NETWORK, 0, &[]), Err(PqInputError::PreviousOutputCount));
+        assert_eq!(tx.verify_pq_input(NETWORK, 0, &[spent[0].clone(), spent[0].clone()]), Err(PqInputError::PreviousOutputCount));
+        let legacy = TxOut::new(spent[0].value(), Script(body.clone()));
+        assert_eq!(tx.verify_pq_input(NETWORK, 0, &[legacy]), Ok(PqInputStatus::NotPq));
+        let false_body = Code(vec![0x00]);
+        let mut declined = transaction(&false_body);
+        install_input(&mut declined, &pushed(&false_body.0));
+        assert_eq!(declined.verify_pq_input(NETWORK, 0, &previous_outputs(&declined)), Err(PqInputError::ScriptFalse));
+        for version in [TxVersion::Sprout(1), TxVersion::Sprout(2), TxVersion::V3, TxVersion::V4] {
+            tx.version = version;
+            assert_eq!(tx.verify_pq_input(NETWORK, 0, &spent), Err(PqInputError::UnsupportedVersion));
+        }
+    }
+
+    /// A v5 or v6 transaction cannot spend a PQ output, even with a signature over its own
+    /// digest, while a legacy output in the same position is left to ordinary verification.
+    #[test]
+    fn only_a_v7_transaction_can_spend_a_pq_output() {
+        let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
+        let body = program(&key.public_key());
+        for (version, branch) in [(TxVersion::V5, BranchId::Nu7_1), (TxVersion::V6, BranchId::Nu7_1)] {
+            let mut tx = transaction_of(version, branch, &body, 1);
+            let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
+            install_input(&mut tx, &input);
+            let spent = previous_outputs(&tx);
+            assert_eq!(
+                tx.verify_pq_input(NETWORK, 0, &spent),
+                Err(PqInputError::UnsupportedVersion),
+                "{version:?}"
+            );
+            let legacy = TxOut::new(spent[0].value(), Script(body.clone()));
+            assert_eq!(tx.verify_pq_input(NETWORK, 0, &[legacy]), Ok(PqInputStatus::NotPq), "{version:?}");
+        }
+        let mut tx = v7_transaction(&body, 1);
+        let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
+        install_input(&mut tx, &input);
+        assert_eq!(check(&tx), Ok(true));
+    }
+
+    /// A 2-of-3 `CHECKSIGADD` body accepts each pair of signers, each in its own slot.
     #[test]
     fn serialized_threshold_authenticates_each_signer_in_its_own_slot() {
         let keys: Vec<_> = (3..=5)
@@ -230,7 +366,7 @@ mod output_spends {
             &keys.iter().map(SigningKey::public_key).collect::<Vec<_>>(),
             false,
         );
-        let mut tx = transaction(&body);
+        let mut tx = v7_transaction(&body, 1);
         let signatures: Vec<_> = keys
             .iter()
             .map(|key| {
@@ -247,32 +383,228 @@ mod output_spends {
                 .map(|index| pair.contains(&index).then(|| &payloads[index]))
                 .collect();
             install_input(&mut tx, &[slots(&chosen), pushed(&body.0)].concat());
-            assert_eq!(check(&tx, &body), Ok(true), "signers {pair:?}");
+            assert_eq!(check(&tx), Ok(true), "signers {pair:?}");
         }
         // A signature in another key's slot is a failed signature, not a skipped one.
         let crossed = [Some(&payloads[1]), Some(&payloads[0]), None];
         install_input(&mut tx, &[slots(&crossed), pushed(&body.0)].concat());
-        assert_eq!(check(&tx, &body), spend_null_fail());
+        assert_eq!(check(&tx), spend_null_fail());
         let mut forged = payloads[0].clone();
         forged[0] ^= 1;
         let forged = [Some(&forged), None, Some(&payloads[2])];
         install_input(&mut tx, &[slots(&forged), pushed(&body.0)].concat());
-        assert_eq!(check(&tx, &body), spend_null_fail());
+        assert_eq!(check(&tx), spend_null_fail());
+    }
+
+    /// The serialized input with its one signature's hash type byte replaced. The
+    /// signature is the last byte before the pushed body.
+    fn with_hash_type(input: &[u8], body: &Code, selector: u8) -> Vec<u8> {
+        let mut changed = input.to_vec();
+        let position = input.len() - pushed(&body.0).len() - 1;
+        changed[position] = selector;
+        changed
+    }
+
+    /// Every value the hash type byte of a v7 signature can take: only `SIGHASH_ALL`
+    /// spends.
+    #[test]
+    fn a_v7_signature_must_name_sighash_all() {
+        use zcash_script::signature::{Error as SignatureError, InvalidHashType};
+
+        let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
+        let body = program(&key.public_key());
+        let mut tx = v7_transaction(&body, 1);
+        let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
+
+        let undefined =
+            |invalid| checksig_error(InterpreterError::from(SignatureError::from(invalid)));
+        let (mut refused_for_the_rule, mut refused_as_undefined) = (0, 0);
+        for selector in 0..=u8::MAX {
+            // The signature is valid for the v7 transaction, so each rejection there is
+            // for the hash type byte alone.
+            install_input(&mut tx, &with_hash_type(&input, &body, selector));
+            let in_v7 = check(&tx);
+            let case = format!("hash type {selector:#04x}");
+            // Bits no hash type uses.
+            let extra_bits = selector & 0x7c;
+            if selector == sighash::SIGHASH_ALL {
+                assert_eq!(in_v7, Ok(true), "{case}");
+            } else if extra_bits != 0 {
+                // Not a hash type in any version.
+                let expected = undefined(InvalidHashType::ExtraBitsSet(i32::from(extra_bits)));
+                assert_eq!(in_v7, expected, "{case}");
+                refused_as_undefined += 1;
+            } else if selector & 0x03 == 0 {
+                // No output selection (0x00 and 0x80): not a hash type in any version.
+                let expected = undefined(InvalidHashType::InvalidSignedOutputs);
+                assert_eq!(in_v7, expected, "{case}");
+                refused_as_undefined += 1;
+            } else {
+                // NONE, SINGLE, and the ANYONECANPAY forms of all three: hash types
+                // ZIP 244 defines, which a v7 signature may not name. The v7 digest is
+                // not defined for them, and the spend is refused for the hash type
+                // before any digest is looked for.
+                assert_eq!(
+                    input_digest(&tx, 0, selector, &Script(body.clone())),
+                    Some(Err(SighashError::UnsupportedHashType(selector))),
+                    "{case}"
+                );
+                assert_eq!(
+                    in_v7,
+                    checksig_error(InterpreterError::SigHashNotAll),
+                    "{case}"
+                );
+                refused_for_the_rule += 1;
+            }
+        }
+        assert_eq!((refused_for_the_rule, refused_as_undefined), (5, 250));
     }
 
     #[test]
-    fn serialized_spend_authenticates_the_committed_script_and_v5_transaction() {
+    fn a_v7_signature_is_bound_to_its_input_position() {
         let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
         let body = program(&key.public_key());
-        let mut tx = transaction(&body);
+        // Two inputs that differ in nothing but their position: the same previous output,
+        // and so the same amount and script, and the same sequence number. No transaction
+        // with a repeated input is valid, but its digests are defined, and here the
+        // repetition leaves the position as the only thing that can tell them apart.
+        let mut tx = v7_transaction(&body, 2);
+        let bundle = tx.transparent_bundle.as_mut().unwrap();
+        bundle.vin[1] = TxIn::from_parts(
+            bundle.vin[0].prevout().clone(),
+            Script::default(),
+            bundle.vin[0].sequence(),
+        );
+        assert_eq!(bundle.vin[0].prevout(), bundle.vin[1].prevout());
+        assert_eq!(bundle.vin[0].sequence(), bundle.vin[1].sequence());
+        let spent = &bundle.authorization;
+        assert_eq!(spent.input_amounts[0], spent.input_amounts[1]);
+        assert_eq!(spent.input_scriptpubkeys[0], spent.input_scriptpubkeys[1]);
+
+        let digests: Vec<_> = (0..2)
+            .map(|index| {
+                input_digest(&tx, index, sighash::SIGHASH_ALL, &Script(body.clone()))
+                    .expect("SIGHASH_ALL is a hash type")
+                    .expect("the v7 digest is defined for SIGHASH_ALL")
+            })
+            .collect();
+        assert_ne!(
+            digests[0], digests[1],
+            "the digest does not depend on the input's position"
+        );
+
+        let inputs: Vec<_> = (0..2)
+            .map(|index| signed_input_at(&key, &tx, index, &body, sighash::SIGHASH_ALL, context()))
+            .collect();
+        for (index, input) in inputs.iter().enumerate() {
+            install_input_at(&mut tx, index, input);
+        }
+        for index in 0..2 {
+            assert_eq!(check_at(&tx, index), Ok(true), "input {index}");
+        }
+
+        // Each signature moved to the other position, where everything it signed is the
+        // same except the position: neither spends there.
+        for index in 0..2 {
+            install_input_at(&mut tx, index, &inputs[1 - index]);
+        }
+        for index in 0..2 {
+            assert_eq!(
+                check_at(&tx, index),
+                spend_null_fail(),
+                "input {index}"
+            );
+        }
+    }
+
+    /// A v7 transaction carrying a PQ spend, whose input script is one whole signature
+    /// and the body, is the same transaction after it is written and read back, and the
+    /// spend it carries still verifies.
+    #[test]
+    fn a_v7_transaction_with_a_pq_spend_round_trips_on_the_wire() {
+        use crate::transaction::{Authorized as AuthorizedTransaction, Transaction};
+
+        let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
+        let body = program(&key.public_key());
+        let mut tx = v7_transaction(&body, 1);
+        let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
+        assert!(input.len() > crypto::SIGNATURE_BYTES);
+        install_input(&mut tx, &input);
+
+        let bundle = tx.transparent_bundle().unwrap();
+        let authorized = TransactionData::<AuthorizedTransaction>::from_parts_v7(
+            tx.consensus_branch_id(),
+            tx.lock_time(),
+            tx.expiry_height(),
+            Some(Bundle {
+                vin: bundle
+                    .vin
+                    .iter()
+                    .map(|txin| {
+                        TxIn::from_parts(
+                            txin.prevout().clone(),
+                            txin.script_sig().clone(),
+                            txin.sequence(),
+                        )
+                    })
+                    .collect(),
+                vout: bundle.vout.clone(),
+                authorization: Authorized,
+            }),
+            None,
+            None,
+            None,
+            tx.v7_fields()
+                .cloned()
+                .expect("the fixture built a v7 transaction, which has v7 fields"),
+        )
+        .expect("the same parts met the v7 bundle rules when the fixture built them")
+        .freeze()
+        .expect("a v7 transaction under NU7.1 can be identified");
+
+        let mut wire = Vec::new();
+        authorized.write(&mut wire).unwrap();
+        assert!(wire.len() > input.len());
+        let parsed = Transaction::read(&wire[..], BranchId::Nu7_1).unwrap();
+        let mut rewritten = Vec::new();
+        parsed.write(&mut rewritten).unwrap();
+        assert_eq!(rewritten, wire);
+        assert_eq!(parsed.version(), TxVersion::V7);
+        assert_eq!(parsed.txid(), authorized.txid());
+        assert_eq!(parsed.auth_commitment(), authorized.auth_commitment());
+
+        // The spend is verified from what was read, with the spent output supplied as a
+        // validator would supply it.
+        let parsed_bundle = parsed.transparent_bundle().unwrap();
+        assert_eq!(parsed_bundle.vin[0].script_sig().0.0, input);
+        let spent = previous_outputs(&tx);
+        assert_eq!(parsed.verify_pq_input(NETWORK, 0, &spent), Ok(PqInputStatus::Verified));
+        let wrong_amount = TxOut::new(Zatoshis::const_from_u64(101), spent[0].script_pubkey().clone());
+        assert_eq!(
+            parsed.verify_pq_input(NETWORK, 0, &[wrong_amount]),
+            Err(PqInputError::Output(spend_null_fail().unwrap_err()))
+        );
+    }
+
+    /// A signature made for one transaction and one committed script spends nothing else.
+    #[test]
+    fn serialized_spend_authenticates_the_committed_script_and_transaction() {
+        type Mutation = fn(&mut TransactionData<TestUnauthorized>);
+
+        let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
+        let body = program(&key.public_key());
+        let mut tx = v7_transaction(&body, 1);
         let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
         install_input(&mut tx, &input);
-        assert_eq!(check(&tx, &body), Ok(true));
+        assert_eq!(check(&tx), Ok(true));
 
-        for mutate in [
+        let mutations: [Mutation; 7] = [
+            |tx| {
+                let fields = tx.v7.as_mut().unwrap();
+                fields.value_deltas.fee = ZatBalance::const_from_i64(-9);
+            },
             |tx: &mut TransactionData<TestUnauthorized>| tx.lock_time += 1,
             |tx: &mut TransactionData<TestUnauthorized>| tx.expiry_height = 101u32.into(),
-            |tx: &mut TransactionData<TestUnauthorized>| tx.consensus_branch_id = BranchId::Nu6,
             |tx: &mut TransactionData<TestUnauthorized>| {
                 tx.transparent_bundle.as_mut().unwrap().vout[0] =
                     TxOut::new(Zatoshis::const_from_u64(89), Script(Code(vec![0x51])));
@@ -292,17 +624,36 @@ mod output_spends {
                 tx.transparent_bundle.as_mut().unwrap().vin[0] =
                     TxIn::from_parts(OutPoint::new([7; 32], 0), Script::default(), 1);
             },
-        ] {
-            let mut changed = transaction(&body);
+        ];
+        let signed_digest = input_digest(&tx, 0, sighash::SIGHASH_ALL, &Script(body.clone()));
+        assert!(matches!(signed_digest, Some(Ok(_))));
+        for (index, mutate) in mutations.into_iter().enumerate() {
+            let mut changed = v7_transaction(&body, 1);
             mutate(&mut changed);
+            // The change leaves the digest defined and makes it a different one, so the
+            // rejection below is a signature over another message and not a missing one.
+            let changed_digest =
+                input_digest(&changed, 0, sighash::SIGHASH_ALL, &Script(body.clone()));
+            assert!(
+                matches!(changed_digest, Some(Ok(_))),
+                "change {index} left no digest: {changed_digest:?}"
+            );
+            assert_ne!(
+                changed_digest, signed_digest,
+                "change {index} did not change the digest"
+            );
             install_input(&mut changed, &input);
-            assert_eq!(check(&changed, &body), spend_null_fail());
+            assert_eq!(
+                check(&changed),
+                spend_null_fail(),
+                "change {index}"
+            );
         }
 
         let mut forged = input.clone();
         forged[3] ^= 1;
         install_input(&mut tx, &forged);
-        assert_eq!(check(&tx, &body), spend_null_fail());
+        assert_eq!(check(&tx), spend_null_fail());
 
         // Equivalent execution with different bytes still needs a different output/signature.
         let mut changed_body = vec![0x61]; // NOP
@@ -312,30 +663,31 @@ mod output_spends {
         substituted.extend_from_slice(&pushed(&changed_body.0));
         install_input(&mut tx, &substituted);
         assert_eq!(
-            check(&tx, &changed_body),
+            check(&tx),
             Err(output::Error::CommitmentMismatch)
         );
-        let mut changed_tx = transaction(&changed_body);
+        let mut changed_tx = v7_transaction(&changed_body, 1);
         install_input(&mut changed_tx, &substituted);
-        assert_eq!(check(&changed_tx, &changed_body), spend_null_fail());
+        assert_eq!(check(&changed_tx), spend_null_fail());
 
         let wrong_context = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, CONTEXT);
         install_input(&mut tx, &wrong_context);
-        assert_eq!(check(&tx, &body), spend_null_fail());
+        assert_eq!(check(&tx), spend_null_fail());
     }
 
     #[test]
-    fn the_output_scheme_is_bound_by_the_v5_digest() {
+    fn the_output_scheme_is_bound_by_the_v7_digest() {
         let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
         let body = program(&key.public_key());
-        let mut tx = transaction(&body);
+        let mut tx = v7_transaction(&body, 1);
         let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
         install_input(&mut tx, &input);
-        assert_eq!(check(&tx, &body), Ok(true));
+        assert_eq!(check(&tx), Ok(true));
         let signed_digest = digest(&tx, sighash::SIGHASH_ALL);
 
-        // The scheme now sits in the previous output, which the v5 digest commits to
-        // directly; under the P2SH form it reached the digest only through the hash.
+        // The scheme now sits in the previous output, which the v7 digest commits to
+        // directly; under the P2SH form it reached the digest only through the
+        // hash.
         let other = (1..=16u8)
             .find(|scheme| pq::ParameterSet::from_scheme(*scheme).is_none())
             .expect("some scheme is undefined");
@@ -355,7 +707,7 @@ mod output_spends {
         assert_ne!(digest(&tx, sighash::SIGHASH_ALL), signed_digest);
         // The commitment covers the body alone, so only the output's scheme changed, and it
         // now names a scheme no rules define: the output is restricted and nothing spends it.
-        assert_eq!(check(&tx, &body), Err(output::Error::UnsupportedScheme(other)));
+        assert_eq!(check(&tx), Err(output::Error::UnsupportedScheme(other)));
     }
 
     #[test]
@@ -402,52 +754,40 @@ mod output_spends {
         // are rejected there, and only a real signature over the committed body spends it.
         for sig in [Vec::new(), vec![0x51]] {
             install_input(&mut tx, &sig);
-            assert!(check(&tx, &body).is_err());
+            assert!(check(&tx).is_err());
         }
         let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
         install_input(&mut tx, &input);
-        assert_eq!(check(&tx, &body), Ok(true));
+        assert_eq!(check(&tx), Ok(true));
     }
 
     #[test]
-    fn output_spends_retain_six_signing_modes_and_absolute_locktime() {
+    fn output_spends_retain_absolute_locktime() {
         let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
         let mut body = vec![0x01, 100, 0xb1, 0x75]; // 100 CLTV DROP
         body.extend_from_slice(&program(&key.public_key()).0);
         let body = Code(body);
-        for selector in [1, 2, 3, 0x81, 0x82, 0x83] {
-            let mut tx = transaction(&body);
-            tx.lock_time = 100;
-            let input = signed_input(&key, &tx, &body, selector, context());
-            install_input(&mut tx, &input);
-            assert_eq!(check(&tx, &body), Ok(true));
-            tx.transparent_bundle.as_mut().unwrap().vout[0] =
-                TxOut::new(Zatoshis::const_from_u64(89), Script(Code(vec![0x51])));
-            assert_eq!(
-                check(&tx, &body),
-                if selector & sighash::SIGHASH_MASK == sighash::SIGHASH_NONE { Ok(true) } else { spend_null_fail() }
-            );
-            if selector & sighash::SIGHASH_MASK == sighash::SIGHASH_SINGLE {
-                tx.transparent_bundle.as_mut().unwrap().vout.clear();
-                assert_eq!(check(&tx, &body), spend_null_fail());
-            }
-            tx.lock_time = 99;
-            assert!(matches!(
-                check(&tx, &body),
-                Err(output::Error::Pq(pq_script::Error::Script(
-                    script::Error::Interpreter(_, InterpreterError::UnsatisfiedLockTime)
-                )))
-            ));
-            tx.lock_time = 100;
-            tx.transparent_bundle.as_mut().unwrap().vin[0] =
-                TxIn::from_parts(OutPoint::new([7; 32], 0), Script(Code(input)), u32::MAX);
-            assert!(matches!(
-                check(&tx, &body),
-                Err(output::Error::Pq(pq_script::Error::Script(
-                    script::Error::Interpreter(_, InterpreterError::UnsatisfiedLockTime)
-                )))
-            ));
-        }
+        let mut tx = transaction(&body);
+        tx.lock_time = 100;
+        let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
+        install_input(&mut tx, &input);
+        assert_eq!(check(&tx), Ok(true));
+        tx.lock_time = 99;
+        assert!(matches!(
+            check(&tx),
+            Err(output::Error::Pq(pq_script::Error::Script(
+                script::Error::Interpreter(_, InterpreterError::UnsatisfiedLockTime)
+            )))
+        ));
+        tx.lock_time = 100;
+        tx.transparent_bundle.as_mut().unwrap().vin[0] =
+            TxIn::from_parts(OutPoint::new([7; 32], 0), Script(Code(input)), u32::MAX);
+        assert!(matches!(
+            check(&tx),
+            Err(output::Error::Pq(pq_script::Error::Script(
+                script::Error::Interpreter(_, InterpreterError::UnsatisfiedLockTime)
+            )))
+        ));
     }
 }
 
@@ -465,7 +805,14 @@ fn check(
     };
     // Budgeted as the serialized input would be: these arguments, then the pushed program.
     let input_bytes = input.len() + pushed(&code.0).len();
-    pq::script::verify_script(PARAMETERS, input, code, context, &checker, input_bytes)
+    pq::script::verify_script(
+        PARAMETERS,
+        input,
+        code,
+        context,
+        &checker,
+        input_bytes,
+    )
 }
 
 /// What a non-empty signature that fails to verify does to a single-key spend.
@@ -516,7 +863,7 @@ fn interpreter_error(result: Result<bool, pq_script::Error>) -> InterpreterError
 }
 
 #[test]
-fn pq_script_executes_serialized_signature_over_real_v5_digest() {
+fn pq_script_executes_serialized_signature_over_real_v7_digest() {
     let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
     let public_key = key.public_key();
     let mut tx = transaction(&public_key);
@@ -667,8 +1014,8 @@ fn pq_script_preserves_false_and_abort() {
     assert!(check(&tx, &pushed(&bad_selector), &code, CONTEXT).is_err());
     *bad_selector.last_mut().unwrap() = sighash::SIGHASH_NONE;
     assert_eq!(
-        check(&tx, &pushed(&bad_selector), &code, CONTEXT),
-        null_fail()
+        interpreter_error(check(&tx, &pushed(&bad_selector), &code, CONTEXT)),
+        InterpreterError::SigHashNotAll
     );
 }
 
@@ -982,27 +1329,4 @@ fn pq_script_uses_existing_branches_and_absolute_locktime() {
             InterpreterError::UnsatisfiedLockTime
         )))
     ));
-}
-
-#[test]
-fn pq_script_accepts_existing_signing_modes_without_an_all_only_rule() {
-    let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
-    let public_key = key.public_key();
-    let tx = transaction(&public_key);
-    let code = program(&public_key);
-    for selector in [1, 2, 3, 0x81, 0x82, 0x83] {
-        let input = pushed(&signature(&key, &tx, selector));
-        assert_eq!(check(&tx, &input, &code, CONTEXT), Ok(true));
-        let mut changed = transaction(&public_key);
-        changed.transparent_bundle.as_mut().unwrap().vout[0] =
-            TxOut::new(Zatoshis::const_from_u64(89), Script(Code(vec![0x51])));
-        assert_eq!(
-            check(&changed, &input, &code, CONTEXT),
-            if selector & 0x1f == 2 { Ok(true) } else { null_fail() }
-        );
-        if selector & 0x1f == 3 {
-            changed.transparent_bundle.as_mut().unwrap().vout.clear();
-            assert_eq!(check(&changed, &input, &code, CONTEXT), null_fail());
-        }
-    }
 }

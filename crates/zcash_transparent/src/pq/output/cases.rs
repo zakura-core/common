@@ -578,6 +578,178 @@ fn spend(arguments: &[u8], body: &[u8]) -> (Result<bool, Error>, u32) {
     (parsed.verify_spend(NETWORK, &serialized, &checker), count)
 }
 
+/// A single-key body and a valid signature for it over [`DIGEST`], hash type byte last.
+fn single_key_spend() -> (Vec<u8>, Vec<u8>) {
+    let key = signing_key(3);
+    let mut body = push(&key.public_key());
+    body.push(0xac); // CHECKSIG
+    (body, signature_by(&key))
+}
+
+/// `signature` with its hash type byte replaced.
+fn naming(signature: &[u8], hash_type: u8) -> Vec<u8> {
+    let mut renamed = signature.to_vec();
+    *renamed.last_mut().unwrap() = hash_type;
+    renamed
+}
+
+/// The library requires `SIGHASH_ALL` itself, and does not leave it to the digest
+/// callback. [`fixed_digest`] is the careless callback: it returns one digest whatever hash
+/// type it is asked for, as the v7 digest does not depend on the hash type.
+#[test]
+fn the_all_only_rule_does_not_depend_on_the_digest_callback() {
+    let (body, signature) = single_key_spend();
+    let verify = |signature: &[u8]| {
+        let checker = CallbackTransactionSignatureChecker {
+            sighash: &fixed_digest,
+            lock_time: 0,
+            is_final: false,
+        };
+        parse_output(&output(&body).0)
+            .unwrap()
+            .unwrap()
+            .verify_spend(NETWORK, &input(&push(signature), &body), &checker)
+    };
+
+    assert_eq!(verify(&signature), Ok(true));
+    // NONE, SINGLE, and the ANYONECANPAY forms of all three are refused, though this
+    // callback would give each the signed digest.
+    for hash_type in [0x02, 0x03, 0x81, 0x82, 0x83] {
+        assert_eq!(
+            verify(&naming(&signature, hash_type)),
+            Err(script_error(
+                zcash_script::op::CHECKSIG,
+                InterpreterError::SigHashNotAll
+            )),
+            "hash type {hash_type:#04x}"
+        );
+    }
+    // A byte that is none of the six hash types is refused as an undefined hash type,
+    // since the byte is decoded before the rule is applied.
+    use zcash_script::signature::{Error as SignatureError, InvalidHashType};
+    for (hash_type, invalid) in [
+        (0x00, InvalidHashType::InvalidSignedOutputs),
+        (0x04, InvalidHashType::ExtraBitsSet(0x04)),
+        (0x80, InvalidHashType::InvalidSignedOutputs),
+        (0xff, InvalidHashType::ExtraBitsSet(0x7c)),
+    ] {
+        assert_eq!(
+            verify(&naming(&signature, hash_type)),
+            Err(script_error(
+                zcash_script::op::CHECKSIG,
+                InterpreterError::from(SignatureError::from(invalid))
+            )),
+            "hash type {hash_type:#04x}"
+        );
+    }
+    // An empty signature is a key declining to sign. It names no hash type.
+    assert_eq!(verify(&[]), Ok(false));
+}
+
+/// A check is charged to the input's byte budget before its signature is examined, and the
+/// hash type is part of the signature. So a signature naming a refused hash type in an
+/// input that cannot pay for the check is reported as over budget, and as a refused hash
+/// type only once the check is paid for.
+#[test]
+fn a_refused_hash_type_is_reported_after_the_budget_charge() {
+    let (body, signature) = single_key_spend();
+    let arguments = push(&naming(&signature, 0x81));
+    let verify = |input_bytes| {
+        let checker = CallbackTransactionSignatureChecker {
+            sighash: &no_digest,
+            lock_time: 0,
+            is_final: false,
+        };
+        crate::pq::script::verify_script(
+            PARAMETERS,
+            &arguments,
+            &Code(body.clone()),
+            signing_context(NETWORK, PARAMETERS),
+            &checker,
+            input_bytes,
+        )
+        .map_err(Error::Pq)
+    };
+    assert_eq!(
+        verify(crypto::SIGNATURE_BYTES - 1),
+        Err(script_error(
+            zcash_script::op::CHECKSIG,
+            InterpreterError::PqCheckBudget
+        ))
+    );
+    // No digest is requested for it either: the callback here panics if asked.
+    assert_eq!(
+        verify(crypto::SIGNATURE_BYTES),
+        Err(script_error(
+            zcash_script::op::CHECKSIG,
+            InterpreterError::SigHashNotAll
+        ))
+    );
+}
+
+/// The opcode a spend failed at and the error it failed with.
+fn failed_at(result: Result<bool, Error>) -> (Vec<u8>, InterpreterError) {
+    match result {
+        Err(Error::Pq(pq::Error::Script(script::Error::Interpreter(Some(opcode), error)))) => {
+            (Vec::from(&opcode), error)
+        }
+        other => panic!("expected a script opcode to fail, got {other:?}"),
+    }
+}
+
+/// The rule that a signature names `SIGHASH_ALL` is the checker's, so it holds at every
+/// opcode that checks a signature, not only at `CHECKSIG`.
+#[test]
+fn the_all_only_rule_applies_to_checksigverify_and_checksigadd() {
+    let verify = |arguments: &[u8], body: &[u8]| {
+        let checker = CallbackTransactionSignatureChecker {
+            sighash: &fixed_digest,
+            lock_time: 0,
+            is_final: false,
+        };
+        parse_output(&output(body).0)
+            .unwrap()
+            .unwrap()
+            .verify_spend(NETWORK, &input(arguments, body), &checker)
+    };
+
+    // `<K> CHECKSIGVERIFY 1`.
+    let key = signing_key(3);
+    let mut body = push(&key.public_key());
+    body.extend_from_slice(&[0xad, 0x51]);
+    let signature = signature_by(&key);
+    assert_eq!(verify(&push(&signature), &body), Ok(true));
+    let renamed = push(&naming(&signature, 0x81));
+    assert_eq!(
+        failed_at(verify(&renamed, &body)),
+        (vec![0xad], InterpreterError::SigHashNotAll)
+    );
+
+    // A 2-of-3 threshold, signed by the first two keys. The first key's slot is on top,
+    // so the arguments go in reverse key order, with an empty item for the third key.
+    let keys = [1, 2, 3].map(signing_key);
+    let body = threshold_body(&keys, 2);
+    let slots = |first: u8, second: u8| -> Vec<u8> {
+        [
+            vec![0x00],
+            push(&naming(&signature_by(&keys[1]), second)),
+            push(&naming(&signature_by(&keys[0]), first)),
+        ]
+        .concat()
+    };
+    assert_eq!(verify(&slots(0x01, 0x01), &body), Ok(true));
+    // One otherwise valid signature names 0x81 and the other 0x01: the spend fails at
+    // the opcode that checks the one naming 0x81, whichever slot it is in.
+    for (first, second, opcode) in [(0x01, 0x81, pq::OP_CHECKSIGADD), (0x81, 0x01, 0xac)] {
+        let arguments = slots(first, second);
+        assert_eq!(
+            failed_at(verify(&arguments, &body)),
+            (vec![opcode], InterpreterError::SigHashNotAll),
+            "hash types {first:#04x} and {second:#04x}"
+        );
+    }
+}
+
 /// `<K1> CHECKSIG <K2> CHECKSIGADD ... <Kn> CHECKSIGADD <required> NUMEQUAL`.
 fn threshold_body(keys: &[crypto::SigningKey], required: u8) -> Vec<u8> {
     let mut body = Vec::new();

@@ -3,8 +3,10 @@
 //! The caller authenticates the spending script, selects this path explicitly, and
 //! supplies the real transaction digest callback. The context is also caller-supplied:
 //! this module deliberately does not freeze a protocol context, marker, or address.
-//! All current strict signing-mode selectors are decoded; transaction-dependent rules
-//! (including SINGLE's corresponding output) remain the digest callback's responsibility.
+//! The hash type byte of every non-empty signature that reaches an executed check is
+//! decoded strictly and must be `SIGHASH_ALL`, under all three checking opcodes of a PQ
+//! script: `OP_CHECKSIG`, `OP_CHECKSIGVERIFY` and `OP_CHECKSIGADD`. Supplying the digest
+//! the spending transaction defines remains the digest callback's responsibility.
 //! Use [`super::output::parse_output`] and [`super::output::PqOutput::verify_spend`] to
 //! authenticate a script against the output that commits to it before selecting PQ
 //! execution and its fixed context.
@@ -52,6 +54,14 @@ impl SignatureChecker for Checker<'_, '_> {
         let hash_type =
             HashType::from_bits(i32::from(argument[self.parameters.signature_bytes()]), true)
                 .map_err(|e| Error::from(signature::Error::from(e)))?;
+        // PQ outputs are spent only in v7 transactions, whose sighash variant 0 digest does
+        // not depend on the hash type. Checked here rather than left to the callback, or
+        // anyone relaying the transaction could change the byte without invalidating the
+        // signature. After the strict decode, so a byte that is no hash type at all is
+        // reported as that, and after the evaluator has charged the check to the budget.
+        if hash_type.raw_bits() != i32::from(crate::sighash::SIGHASH_ALL) {
+            return Err(Error::SigHashNotAll);
+        }
         let Some(digest) = (self.transaction.sighash)(program, &hash_type) else {
             return Ok(false);
         };
@@ -87,8 +97,14 @@ impl SignatureChecker for Checker<'_, '_> {
 /// The private verifier cannot be passed to a legacy evaluator by callers.
 ///
 /// Malformed signatures, keys, and selectors abort, and so does a non-empty signature
-/// that is cryptographically incorrect or has no digest (such as `SIGHASH_SINGLE` without
-/// a corresponding output). Only an empty signature with a valid-length key is false.
+/// that is cryptographically incorrect or has no digest. Only an empty signature with a
+/// valid-length key is false.
+///
+/// A non-empty signature naming a defined hash type other than `SIGHASH_ALL` aborts with
+/// [`SigHashNotAll`](zcash_script::interpreter::Error::SigHashNotAll), before any digest
+/// is requested and after the check has been charged to the budget, so a spend that is
+/// also over budget reports the budget. `transaction` must supply the v7 digest for the
+/// input; nothing here can check that it does.
 pub fn verify_script(
     parameters: ParameterSet,
     arguments: &[u8],

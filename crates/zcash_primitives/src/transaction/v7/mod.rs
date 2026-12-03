@@ -11,8 +11,9 @@
 //! deltas that no bundle carries as its value balance are its [`V7Fields`]. Every v7
 //! [`Transaction`](super::Transaction) satisfies the ZIP 248 bundle-local rules
 //! ([`BundleRuleError`]), except the rule that transparent signatures use `SIGHASH_ALL`,
-//! which only script verification under `zcash_script`'s `Flags::SigHashAllOnly` can
-//! check.
+//! which only script verification can check: under `zcash_script`'s
+//! `Flags::SigHashAllOnly` for a legacy script, and under the post-quantum rules,
+//! which allow `SIGHASH_ALL` alone, for a post-quantum output.
 //!
 //! [ZIP 248]: https://zips.z.cash/zip-0248
 

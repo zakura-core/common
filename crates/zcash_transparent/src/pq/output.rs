@@ -57,10 +57,10 @@
 //! Because the commitment covers the body alone, the same thirty-two bytes could appear in
 //! outputs of two schemes once a second is defined. Those would be separate outputs,
 //! separately funded, and the
-//! output alone decides which rules spend it, while the signing context and the v5 digest
-//! both bind the pair a signature was made for. What committing to the body alone gives
-//! up is that the committed bytes are not self-describing, and do not fail by construction
-//! if some other output commits to them.
+//! output alone decides which rules spend it, while the signing context and the
+//! transaction's v7 signature digest both bind the pair a signature was made
+//! for. What committing to the body alone gives up is that the committed bytes are not
+//! self-describing, and do not fail by construction if some other output commits to them.
 //!
 //! These rules define PQ outputs and nothing else. [`parse_output`] recognizes one, and
 //! every spend check is a method on the recognized output, so an output outside this
@@ -74,11 +74,28 @@
 //!
 //! The caller must supply a trusted previous output and a transaction checker bound to
 //! that same output, amount and transaction, and must invoke these rules only for
-//! network/transaction versions where they have been activated. No existing validation
-//! entry point calls this adapter. These spends assume a v5 or later transaction, whose
-//! digest binds the previous output and therefore both header bytes and the commitment; v4
-//! binds only the script code it is handed. This is a proposed library integration, not
-//! node activation or relay policy.
+//! network/transaction versions where they have been activated. The transaction-aware
+//! `TransactionData::verify_pq_input` in `zakura-primitives` supplies this context. Only a
+//! v7 transaction can spend a PQ output. Its digest binds the previous output and therefore
+//! both header bytes and the commitment. This is a proposed library integration, not node
+//! activation or relay policy.
+//!
+//! These rules take the signed message from the caller's digest callback, which must
+//! supply the ZIP 248 sighash variant 0 digest for the input. That digest commits to every
+//! effect of the transaction (through the transaction identifier), to the amount and
+//! script of every spent output, and to the input's own position. It does not commit to
+//! the input scripts of other inputs, and nothing here can check that the callback
+//! supplies it.
+//!
+//! The variant 0 digest does not depend on the hash type, so these checks themselves
+//! require every non-empty signature to name `SIGHASH_ALL`, before a digest is requested.
+//! That holds for `OP_CHECKSIG`, `OP_CHECKSIGVERIFY` and `OP_CHECKSIGADD` alike; ZIP 248
+//! names only the legacy opcodes. The legacy evaluator's `SigHashAllOnly` flag plays no
+//! part here: these rules take no flags. The two can report different errors for one
+//! invalid spend, with the same validity: that flag reports a hash type other than
+//! `SIGHASH_ALL` before anything else, while these rules first charge the check to the
+//! budget, check the key and signature lengths, and report a byte that is no defined hash
+//! type as undefined.
 //!
 //! No output rule can check the committed body, which is hidden until the spend:
 //! committing to an unsatisfiable or anyone-can-spend body remains possible, and remains
@@ -129,8 +146,8 @@ const _: () = assert!(OUTPUT_BYTES <= script::PQ_NAMESPACE_MAX_BYTES);
 /// The scheme is what the context's last byte names, but the parameter set is what selects
 /// it, which is sound only while the two are one to one, as [`ParameterSet::scheme`]
 /// describes. A later format reusing a parameter set must take both header bytes here
-/// instead, or two pairs would share a context and the v5 digest would be left as the only
-/// thing binding a signature to the pair it was made for.
+/// instead, or two pairs would share a context and the transaction's signature digest
+/// would be left as the only thing binding a signature to the pair it was made for.
 pub const fn signing_context(network: NetworkType, parameters: ParameterSet) -> &'static [u8] {
     match (network, parameters) {
         (NetworkType::Main, ParameterSet::Bonsai) => b"ZCASH/PQ/OUT/main\x00\x01",
@@ -272,9 +289,13 @@ impl PqOutput {
     /// the shared operation-count limit, so it takes no legacy interpreter flags.
     ///
     /// The digest callback receives the executed script, which is exactly the script this
-    /// output commits to. For v5 the retained digest also commits to the previous output,
-    /// hence directly to the header bytes and commitment, and through the commitment to the
-    /// body.
+    /// output commits to. The v7 digest also commits to the previous output, hence directly
+    /// to the header bytes and commitment, and through the commitment to the body.
+    ///
+    /// A non-empty signature naming a hash type other than `SIGHASH_ALL` fails the spend,
+    /// and no digest is requested for it; see [`super::script::verify_script`] for the order
+    /// of the checks. Supplying the v7 digest remains the callback's duty; it returns `None`
+    /// where there is none, and a non-empty signature with no digest fails the spend.
     pub fn verify_spend(
         &self,
         network: NetworkType,

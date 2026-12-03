@@ -210,6 +210,9 @@ pub enum Error<FE> {
     /// coinbase transaction needs [`BuildConfig::V7Coinbase`], and an earlier one
     /// [`BuildConfig::Coinbase`].
     CoinbaseVersionMismatch(TxVersion),
+    /// The transaction pays a post-quantum output, which only a v7 transaction can create,
+    /// and the proposed version is another one.
+    PqOutputRequiresV7(TxVersion),
     /// The coinbase bundle of a v7 coinbase transaction is invalid.
     V7Coinbase(v7::CoinbaseError),
     /// The v7 transaction parts violate a bundle-local rule, such as matching Sapling anchors.
@@ -286,6 +289,10 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             Error::CoinbaseVersionMismatch(version) => write!(
                 f,
                 "The coinbase configuration cannot build transaction version {version:?}"
+            ),
+            Error::PqOutputRequiresV7(version) => write!(
+                f,
+                "A post-quantum output needs a v7 transaction, not {version:?}"
             ),
             Error::V7Coinbase(err) => write!(f, "Invalid v7 coinbase bundle: {err}"),
             Error::V7Bundle(err) => write!(f, "Invalid v7 bundle: {err}"),
@@ -991,11 +998,14 @@ impl<P, U> Builder<P, U> {
             .map_or_else(|| &[][..], |b| b.outputs())
     }
 
-    /// At NU7.1 a wallet can send v5 unless the transaction needs Ironwood.
+    /// At NU7.1 a wallet can send v5 unless the transaction needs Ironwood or pays a
+    /// post-quantum output, which needs v7.
     #[cfg(any(feature = "circuits", feature = "pczt"))]
     fn transaction_version<FE>(&self) -> Result<TxVersion, Error<FE>> {
         if let Some(version) = self.proposed_version {
             Ok(version)
+        } else if self.pays_pq_output() {
+            Ok(TxVersion::V7)
         } else if self.consensus_branch_id == BranchId::Nu7_1
             && !self.build_config.is_coinbase()
             && orchard_action_count(self.ironwood_builder.as_ref())
@@ -1006,6 +1016,20 @@ impl<P, U> Builder<P, U> {
         } else {
             Ok(TxVersion::suggested_for_branch(self.consensus_branch_id))
         }
+    }
+
+    /// Whether any transparent output is in the post-quantum namespace. Only a v7
+    /// transaction can create one.
+    fn pays_pq_output(&self) -> bool {
+        #[cfg(feature = "pq")]
+        return self.transparent_outputs().iter().any(|output| {
+            !matches!(
+                ::transparent::pq::output::classify_created_output(&output.script_pubkey().0),
+                ::transparent::pq::output::CreatedOutput::Legacy
+            )
+        });
+        #[cfg(not(feature = "pq"))]
+        false
     }
 
     /// Checks that the given version supports all features required by the inputs and
@@ -1027,6 +1051,9 @@ impl<P, U> Builder<P, U> {
                 version,
                 None,
             ));
+        }
+        if version != TxVersion::V7 && self.pays_pq_output() {
+            return Err(Error::PqOutputRequiresV7(version));
         }
         if version == TxVersion::V7 && u32::from(self.expiry_height) > v7::MAX_V7_HEIGHT {
             return Err(Error::InvalidExpiryHeight {
@@ -1085,9 +1112,10 @@ impl<P, U> Builder<P, U> {
     ///
     /// Validates that the proposed version supports all features required by
     /// the inputs and outputs already added to the builder. Returns
-    /// [`Error::TargetIncompatible`] if validation fails, or
+    /// [`Error::TargetIncompatible`] if validation fails,
     /// [`Error::CoinbaseVersionMismatch`] if the coinbase configuration fixes another
-    /// version.
+    /// version, or [`Error::PqOutputRequiresV7`] if the transaction pays a post-quantum
+    /// output and the version is not v7.
     ///
     /// The same validation is performed at build time to catch inputs/outputs
     /// added after this call.
@@ -1436,7 +1464,9 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
 
     /// Adds a post-quantum output committing to `commitment` under `parameters`.
     ///
-    /// See [`transparent::builder::TransparentBuilder::add_pq_output`].
+    /// Only a v7 transaction can carry one, so the builder then selects v7 by default and
+    /// refuses another proposed version with [`Error::PqOutputRequiresV7`]. See
+    /// [`transparent::builder::TransparentBuilder::add_pq_output`].
     #[cfg(feature = "pq")]
     pub fn add_transparent_pq_output(
         &mut self,
