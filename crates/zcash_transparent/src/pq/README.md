@@ -217,9 +217,9 @@ the checks of an ordinary full one. PQ bodies therefore have two rules legacy sc
    scripts are written, a block can demand at most its size divided by the signature size:
    about 256 checks, against 253 in an ordinary full block.
 
-Scripts that check one signature twice fail unless their input pays for both checks, which
-with one signature takes a revealed body of about 7,800 bytes; no known script does it on
-purpose.
+Scripts that check one signature twice fail unless the whole serialized input, arguments and
+revealed body together, is at least two signatures long (15,624 bytes); no known script does
+it on purpose.
 Wallets need the slot shape above for multisig, as Bitcoin wallets did for Tapscript.
 
 `PqSpend::sig_op_count` reports the most checks a spend can run: the checking opcodes in
