@@ -1464,7 +1464,9 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
 
     /// Adds a post-quantum output committing to `commitment` under `parameters`.
     ///
-    /// See [`transparent::builder::TransparentBuilder::add_pq_output`].
+    /// Only a v7 transaction can carry one, so the builder then selects v7 by default and
+    /// refuses another proposed version with [`Error::PqOutputRequiresV7`]. See
+    /// [`transparent::builder::TransparentBuilder::add_pq_output`].
     #[cfg(feature = "pq")]
     pub fn add_transparent_pq_output(
         &mut self,
