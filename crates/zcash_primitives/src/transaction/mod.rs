@@ -434,10 +434,12 @@ impl<A: Authorization> TransactionData<A> {
     /// value balances; `fields` carries every other value pool delta and the coinbase
     /// bundle. The Orchard and Ironwood bundles must be constructed for their own pools,
     /// as for [`TransactionData::from_parts_v6`]. A transparent bundle with neither inputs
-    /// nor outputs is dropped, since v7 encodes it by omitting it.
+    /// nor outputs is dropped, since v7 encodes it by omitting it. Without transparent
+    /// inputs, `lock_time` is set to 0, since v7 encodes it only in a transparent bundle
+    /// with inputs and it has no effect otherwise.
     ///
-    /// Returns an error if v7 is unavailable in the consensus branch, the expiry height exceeds
-    /// 499,999,999, or the parts
+    /// Returns an error if v7 is unavailable in the consensus branch, the expiry height of a
+    /// transaction that is not a coinbase transaction exceeds 499,999,999, or the parts
     /// violate a ZIP 248 bundle-local rule: a transparent or coinbase value pool delta
     /// without its bundle, a coinbase transaction that spends, Sapling spends with
     /// different anchors, or an Orchard or Ironwood bundle with the wrong version for this
@@ -655,7 +657,11 @@ impl<A: Authorization> TransactionData<A> {
                 self.lock_time,
                 self.expiry_height,
             ),
-            digester.digest_transparent(self.version, self.transparent_bundle.as_ref()),
+            digester.digest_transparent(
+                self.version,
+                self.transparent_bundle.as_ref(),
+                self.lock_time,
+            ),
             digester.digest_sapling(self.version, self.sapling_bundle.as_ref()),
             digester.digest_orchard(self.version, self.orchard_bundle.as_ref()),
             digester.digest_ironwood(self.version, self.ironwood_bundle.as_ref()),
@@ -1255,6 +1261,10 @@ pub struct TransparentDigests<A> {
     pub prevouts_digest: A,
     pub sequence_digest: A,
     pub outputs_digest: A,
+    /// The lock time that a v7 transparent effects digest commits to, present exactly
+    /// when the bundle has inputs. Earlier versions commit to the lock time in the header
+    /// digest, so it is `None` for them.
+    pub lock_time: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -1308,10 +1318,13 @@ pub trait TransactionDigest<A: Authorization> {
         expiry_height: BlockHeight,
     ) -> Self::HeaderDigest;
 
+    /// Digests the transparent bundle. A v7 transparent bundle with inputs also commits to
+    /// `lock_time`, which earlier versions commit to in the header.
     fn digest_transparent(
         &self,
         version: TxVersion,
         transparent_bundle: Option<&transparent::Bundle<A::TransparentAuth>>,
+        lock_time: u32,
     ) -> Self::TransparentDigest;
 
     fn digest_sapling(
@@ -1407,7 +1420,7 @@ pub mod testing {
             version in arb_tx_version(consensus_branch_id)
         )(
             lock_time in any::<u32>(),
-            expiry_height in 0..=if version == TxVersion::V7 { super::v7::MAX_V7_HEIGHT } else { u32::MAX },
+            expiry_height in 0..=if version == TxVersion::V7 { super::v7::MAX_V7_EXPIRY_HEIGHT } else { u32::MAX },
             transparent_bundle in transparent::arb_bundle(),
             sapling_bundle in sapling::arb_bundle_for_version(version),
             orchard_bundle in orchard::arb_bundle_for_version(version),

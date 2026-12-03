@@ -198,7 +198,8 @@ pub enum Error<FE> {
         target_height: BlockHeight,
         expiry_height: BlockHeight,
     },
-    /// A v7 transaction's expiry height is above [ZIP 203]'s limit of 499999999.
+    /// A v7 transaction that is not a coinbase transaction has an expiry height above
+    /// [ZIP 203]'s limit of 499999999.
     ///
     /// [ZIP 203]: https://zips.z.cash/zip-0203
     InvalidExpiryHeight { expiry_height: BlockHeight },
@@ -281,7 +282,7 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             Error::InvalidExpiryHeight { expiry_height } => write!(
                 f,
                 "Transaction expiry height {expiry_height} is above the limit of {}",
-                v7::MAX_V7_HEIGHT
+                v7::MAX_V7_EXPIRY_HEIGHT
             ),
             Error::CoinbaseVersionMismatch(version) => write!(
                 f,
@@ -1028,7 +1029,10 @@ impl<P, U> Builder<P, U> {
                 None,
             ));
         }
-        if version == TxVersion::V7 && u32::from(self.expiry_height) > v7::MAX_V7_HEIGHT {
+        if version == TxVersion::V7
+            && !self.build_config.is_coinbase()
+            && u32::from(self.expiry_height) > v7::MAX_V7_EXPIRY_HEIGHT
+        {
             return Err(Error::InvalidExpiryHeight {
                 expiry_height: self.expiry_height,
             });

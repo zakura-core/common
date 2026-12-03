@@ -25,13 +25,12 @@ pub(crate) const V7_HEADER: u32 = (1 << 31) | V7_TX_VERSION;
 ///
 /// The consensus branch ID is kept as the raw encoded value, so that a transaction for
 /// an epoch this library does not know can still be parsed, and identified from the
-/// digests of its bundles.
+/// digests of its bundles. Unlike earlier versions, v7 has no common `lock_time`: the
+/// transparent bundle encodes it when it has inputs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
     /// `nConsensusBranchId`, which must be nonzero.
     pub consensus_branch_id: u32,
-    /// `lock_time`.
-    pub lock_time: u32,
     /// `nExpiryHeight`.
     pub expiry_height: u32,
 }
@@ -40,7 +39,6 @@ impl Header {
     fn read_after_version<R: Read>(mut reader: R) -> io::Result<Self> {
         Ok(Self {
             consensus_branch_id: reader.read_u32_le()?,
-            lock_time: reader.read_u32_le()?,
             expiry_height: reader.read_u32_le()?,
         })
     }
@@ -50,7 +48,6 @@ impl Header {
         writer.write_u32_le(V7_HEADER)?;
         writer.write_u32_le(V7_VERSION_GROUP_ID)?;
         writer.write_u32_le(self.consensus_branch_id)?;
-        writer.write_u32_le(self.lock_time)?;
         writer.write_u32_le(self.expiry_height)
     }
 }

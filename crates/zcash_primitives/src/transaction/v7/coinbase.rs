@@ -71,7 +71,7 @@ impl MinerPoll {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CoinbaseError {
-    /// `blockHeight` is not in `{1 .. 499999999}`.
+    /// `blockHeight` is zero.
     BlockHeightOutOfRange,
     /// `lockboxValue` is greater than `blockSubsidy`.
     LockboxExceedsSubsidy,
@@ -299,7 +299,7 @@ fn validate_fields(
     lockbox_value: Zatoshis,
     data_len: usize,
 ) -> Result<(), CoinbaseError> {
-    if !(1..=super::MAX_V7_HEIGHT).contains(&u32::from(block_height)) {
+    if u32::from(block_height) == 0 {
         return Err(CoinbaseError::BlockHeightOutOfRange);
     }
     if lockbox_value > block_subsidy {
