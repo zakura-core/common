@@ -1,5 +1,4 @@
 use alloc::vec::Vec;
-use std::time::Instant;
 
 use zcash_protocol::consensus::NetworkType;
 use zcash_script::{interpreter::CallbackTransactionSignatureChecker, script::Code};
@@ -204,13 +203,14 @@ fn neither_half_verifies_under_bonsai_alone() {
 }
 
 /// Prints the median of seven runs of `iterations` calls, in microseconds per call.
+#[cfg(feature = "std")]
 fn time(label: &str, iterations: u32, mut f: impl FnMut()) {
     for _ in 0..(iterations / 10).max(1) {
         f();
     }
     let mut runs: Vec<f64> = (0..7)
         .map(|_| {
-            let start = Instant::now();
+            let start = std::time::Instant::now();
             for _ in 0..iterations {
                 f();
             }
@@ -223,6 +223,7 @@ fn time(label: &str, iterations: u32, mut f: impl FnMut()) {
 
 /// Times both schemes' checks against their parts. Run with `--release --ignored
 /// --nocapture`.
+#[cfg(feature = "std")]
 #[test]
 #[ignore]
 fn timings() {

@@ -109,8 +109,7 @@ impl ParameterSet {
         let Some(signature_bytes) = core::num::NonZeroUsize::new(self.signature_bytes()) else {
             unreachable!()
         };
-        zcash_script::pq::CheckBudget::new(input_bytes, signature_bytes)
-            .limit_arguments(self.signature_bytes() + 1)
+        zcash_script::pq::CheckBudget::new(input_bytes, signature_bytes, self.signature_bytes() + 1)
     }
 
     /// The unified-address receiver scheme that names this parameter set.

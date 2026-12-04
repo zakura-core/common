@@ -135,16 +135,16 @@ bytes as unknown opcodes, which fail when executed. The legacy `CHECKSIG`,
 body, executed or not, so no opcode means one thing in a legacy script and another in a PQ
 one.
 
-Every signature check in a PQ body is Bonsai. The checker requires a public key of
-exactly the scheme's length and aborts on anything else, and the legacy checking opcodes
-are refused, so one body cannot mix algorithms: "my PQ key, or my existing ECDSA key after
+Every signature check in a PQ body uses the output's scheme: Bonsai under scheme 1, and
+Bonsai AND Schnorr under scheme 2. The checker requires a public key of exactly the
+scheme's length and aborts on anything else, and the legacy checking opcodes are refused,
+so one body cannot mix algorithms: "my PQ key, or my existing ECDSA key after
 a timelock" is a body that can never be spent, by either branch. That is the intent — an adversary who
 can forge ECDSA must have no path to the coins, which is also why no script argument can
 select a verifier — but it costs the usual migration and recovery shape, which a legacy
 P2SH script can express. Build a recovery path from several Bonsai keys instead. The same
-check blocks the opposite shape too, a body requiring a Bonsai *and* an ECDSA signature,
-which would be stronger than either alone; that one falls out of the rule rather than
-having been weighed on its own.
+check blocks the opposite shape too, a body requiring a Bonsai *and* an ECDSA signature.
+Scheme 2 provides that AND as one composite key instead, so no body needs to express it.
 
 PQ execution rules are fixed rather than flag-driven: `CHECKLOCKTIMEVERIFY` is always
 enforced, every push in the input and every push the body executes must use its shortest
@@ -221,7 +221,8 @@ the checks of an ordinary full one. PQ bodies therefore have two rules legacy sc
    exactly k checks for k signatures, has no twenty-key limit, and costs one byte for each
    key that does not sign.
 2. **A byte budget.** Each check run with a non-empty signature costs the scheme's
-   signature size (7,812 bytes), charged before the check runs.
+   signature size (7,812 bytes for Bonsai, 7,876 for the composite), charged before the
+   check runs.
    A spend whose checks cost more than its whole serialized input, revealed body included,
    is invalid. An honest check is paid for by its own signature; a copy is a check with no
    bytes behind it; junk bytes buy checks only at the price of a signature. However its
@@ -246,7 +247,8 @@ scripts with 520-byte items already allow.
 ## Resource rules
 
 The committed body is limited to 10,000 bytes, as any script is. Serialized input
-arguments are limited to 512 KiB with at most 7,813 payload bytes per push (one signature and its mode byte). The main and
+arguments are limited to 512 KiB, with at most one signature of the output's scheme and its
+mode byte per push: 7,813 bytes for Bonsai and 7,877 for the composite. The main and
 alternate stacks together retain the 1,000-item limit and additionally have a 1 MiB
 payload limit, checked initially and after each instruction. The 201-operation limit is
 unchanged, and each PQ checking opcode counts as one operation, executed or not. Fees use ZIP 317's

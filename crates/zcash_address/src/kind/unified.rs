@@ -138,10 +138,9 @@ impl Typecode {
             (_, Self::Sapling) => cmp::Ordering::Greater,
 
             // A PQ receiver outranks legacy transparent, being strictly stronger
-            // authorization, and ranks below both shielded pools, being transparent. Should a
-            // second PQ scheme be defined, the one declared later wins. An address carries two only
-            // while a wallet rolls out a newer scheme, so this is a tiebreak rather than
-            // guidance.
+            // authorization, and ranks below both shielded pools, being transparent. Among PQ
+            // schemes the one declared later wins, so Bonsai AND Schnorr outranks Bonsai alone,
+            // as a hybrid receiver outranks its classical counterpart.
             (Self::PqTransparent(a), Self::PqTransparent(b)) => b.cmp(a),
             (Self::PqTransparent(_), _) => cmp::Ordering::Less,
             (_, Self::PqTransparent(_)) => cmp::Ordering::Greater,

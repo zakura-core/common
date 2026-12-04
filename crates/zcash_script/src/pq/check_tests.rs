@@ -8,8 +8,8 @@ use alloc::{vec, vec::Vec};
 use core::{cell::Cell, num::NonZeroUsize};
 
 use super::{
-    CheckBudget, Error, OP_CHECKBONSAISIG, OP_CHECKBONSAISIGADD, OP_CHECKBONSAISIGVERIFY,
-    SIGHASH_ALL, SignatureChecker, eval_script, signature_check_count,
+    CheckBudget, Error, MAX_PUSH_BYTES, OP_CHECKBONSAISIG, OP_CHECKBONSAISIGADD,
+    OP_CHECKBONSAISIGVERIFY, SIGHASH_ALL, SignatureChecker, eval_script, signature_check_count,
 };
 use crate::{
     interpreter::{self, Flags},
@@ -125,7 +125,8 @@ fn run(arguments: &[Vec<u8>], body: &[u8]) -> (Result<bool, Error>, usize) {
 fn budget(arguments: &[Vec<u8>], body: &[u8]) -> CheckBudget {
     let input_bytes =
         arguments.iter().map(|item| push(item).len()).sum::<usize>() + push(body).len();
-    CheckBudget::new(input_bytes, NonZeroUsize::new(SIG).unwrap())
+    // Arguments may be as large as any scheme allows, so padding can be one item.
+    CheckBudget::new(input_bytes, NonZeroUsize::new(SIG).unwrap(), MAX_PUSH_BYTES)
 }
 
 fn failed_with(result: &Result<bool, Error>, expected: interpreter::Error) -> bool {

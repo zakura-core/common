@@ -85,7 +85,7 @@ pub const SIGHASH_ALL: u8 = 0x01;
 pub const MAX_INPUT_BYTES: usize = 512 * 1024;
 /// One Bonsai + Schnorr composite signature (7,812 + 64 bytes) and its one-byte signing-mode
 /// selector, the largest argument a defined scheme needs. A spend under one scheme is held to
-/// that scheme's own bound, see [`CheckBudget::limit_arguments`].
+/// that scheme's own bound, which its [`CheckBudget`] carries.
 pub const MAX_PUSH_BYTES: usize = 7_877;
 /// Combined primary and alternate stack payload bytes, checked after every opcode.
 pub const MAX_STACK_BYTES: usize = 1024 * 1024;
@@ -182,29 +182,25 @@ pub struct CheckBudget {
 }
 
 impl CheckBudget {
-    /// The budget of an input of `input_bytes`, where each check costs `signature_bytes`.
-    /// Arguments may be up to [`MAX_PUSH_BYTES`] until [`Self::limit_arguments`] narrows them.
-    pub const fn new(input_bytes: usize, signature_bytes: core::num::NonZeroUsize) -> Self {
-        Self {
-            max_checks: input_bytes / signature_bytes.get(),
-            max_argument_bytes: MAX_PUSH_BYTES,
-        }
-    }
-
-    /// This budget with each argument held to at most `max_argument_bytes`, or to
-    /// [`MAX_PUSH_BYTES`] if that is smaller.
+    /// The budget of an input of `input_bytes`, where each check costs `signature_bytes` and
+    /// each argument may hold at most `max_argument_bytes`, or [`MAX_PUSH_BYTES`] if that is
+    /// smaller.
     ///
     /// A spend under one signature scheme is held to that scheme's own largest argument, one
     /// signature and its signing-mode byte, so that defining a scheme with a larger signature
     /// does not loosen what an existing scheme's spends may push.
-    pub const fn limit_arguments(self, max_argument_bytes: usize) -> Self {
+    pub const fn new(
+        input_bytes: usize,
+        signature_bytes: core::num::NonZeroUsize,
+        max_argument_bytes: usize,
+    ) -> Self {
         Self {
+            max_checks: input_bytes / signature_bytes.get(),
             max_argument_bytes: if max_argument_bytes < MAX_PUSH_BYTES {
                 max_argument_bytes
             } else {
                 MAX_PUSH_BYTES
             },
-            ..self
         }
     }
 
@@ -714,7 +710,8 @@ mod tests {
     use crate::interpreter::NullSignatureChecker;
 
     /// No check with a non-empty signature may run.
-    const NO_CHECKS: CheckBudget = CheckBudget::new(0, core::num::NonZeroUsize::MIN);
+    const NO_CHECKS: CheckBudget =
+        CheckBudget::new(0, core::num::NonZeroUsize::MIN, MAX_PUSH_BYTES);
 
     /// The shortest encoding of a `length`-byte payload, as the PQ rules require.
     fn push(length: usize) -> Vec<u8> {
