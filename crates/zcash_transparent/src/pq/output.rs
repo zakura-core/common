@@ -25,8 +25,8 @@
 //!
 //! The caller must supply a trusted previous output and a transaction checker bound to
 //! that same output, amount and transaction, and must invoke these rules only where they
-//! have been activated. The transaction-aware `TransactionData::verify_pq_input` in
-//! `zakura-primitives` supplies this context. This is a proposed library integration, not
+//! have been activated. The transaction-aware `TransactionData::prepare_pq_inputs` and
+//! `PreparedPqInputs::verify` in `zakura-primitives` supply this context. This is a proposed library integration, not
 //! node activation or relay policy.
 //!
 //! These rules take the signed message from the caller's digest callback, which must

@@ -353,7 +353,7 @@ impl core::error::Error for TransactionRuleError {}
 /// delta match the block, and the transparent delta of a transaction with transparent
 /// inputs. For the post-quantum transparent bundle they also check that its delta is its
 /// value balance against the PQ coins its inputs spend
-/// ([`TransactionData::check_pq_delta`], which `verify_pq_input` runs), that each
+/// ([`TransactionData::check_pq_delta`], which `prepare_pq_inputs` runs), that each
 /// transparent input spends a legacy coin and each PQ input a PQ coin, and they count the
 /// sequence numbers of PQ inputs with the transparent ones when deciding whether the
 /// lock time is final.

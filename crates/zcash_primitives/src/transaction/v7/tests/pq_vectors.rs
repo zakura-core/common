@@ -193,10 +193,22 @@ mod with_pq {
             bundle_auth_digest(bundle).as_bytes(),
             PQ_AUTH_DIGEST,
         );
+        let prepared = tx
+            .prepare_pq_inputs(&transparent_spent(), &pq_spent())
+            .expect("the vector's spent outputs match its PQ delta");
         for (index, expected) in PQ_SIGHASHES.iter().enumerate() {
             let digest = pq_sighash(&tx, index, &transparent_spent(), &pq_spent())
                 .expect("each PQ input has a digest");
             check(&format!("PQ sighash {index}"), &digest, expected);
+            // The verifier computes the transaction-wide parts once, to the same digest.
+            let prepared_digest = prepared
+                .input_digest(&tx, index)
+                .expect("each PQ input has a digest");
+            check(
+                &format!("prepared PQ sighash {index}"),
+                &prepared_digest,
+                expected,
+            );
         }
     }
 

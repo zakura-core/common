@@ -141,11 +141,16 @@ take one from its input. There are no interpreter flags to pass: this module ver
 outputs and nothing else, so every other output keeps the evaluator, flags and limits the
 caller already applies to it.
 
-For a decoded transaction, use `TransactionData::verify_pq_input` in `zakura-primitives`
-with feature `pq`. Supply the network, the index of the input in the PQ bundle, one trusted
-previous output per transparent input and one trusted PQ output per PQ input, each in input
-order. The verifier reads the input script and locktime from the transaction and derives the
-digest. The caller resolves outpoints, enforces the coin-kind rule and controls activation.
+For a decoded transaction, use `TransactionData::prepare_pq_inputs` in `zakura-primitives`
+with feature `pq`, then `PreparedPqInputs::verify` for each PQ input. Preparation takes one
+trusted previous output per transparent input and one trusted PQ output per PQ input, each
+in input order, checks the counts and the PQ value pool delta, and computes the parts of the
+digest every PQ input shares, once per transaction. Verification takes the transaction, the
+network and the index of the input in the PQ bundle; it reads the input script and locktime
+from the transaction and finishes the digest in time proportional to that input, so checking
+every input of a transaction is linear in its size. The prepared value holds no reference to
+the transaction and can be shared between threads. The caller resolves outpoints, enforces
+the coin-kind rule and controls activation.
 
 **Signing.** A PQ input signs the v7 (ZIP 248) signature digest, extended for the PQ bundle:
 it commits to the transaction identifier (so to every effect, including the whole PQ
