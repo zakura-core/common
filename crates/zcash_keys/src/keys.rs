@@ -2390,7 +2390,7 @@ pub mod testing {
 mod tests {
     use proptest::prelude::proptest;
     use secp256k1::{PublicKey, SecretKey};
-    use zcash_encoding::CompactSize;
+    use zcash_protocol::encoding::CompactSize;
 
     use zcash_protocol::consensus::MAIN_NETWORK;
     use zip32::AccountId;

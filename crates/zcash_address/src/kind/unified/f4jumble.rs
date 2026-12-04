@@ -16,7 +16,12 @@ mod test_vectors_long;
 #[cfg(test)]
 mod tests;
 
-const VALID_LENGTH: RangeInclusive<usize> = 48..=4_194_368;
+/// The lengths F4Jumble accepts.
+///
+/// The minimum of 38 bytes holds a transparent-only Revision 2 Unified Address (`tu` prefix):
+/// a 1-byte typecode, a 1-byte length, 20 bytes of data and 16 bytes of padding. Upstream
+/// `f4jumble` lowered its minimum from 48 to 38 for ZIP 316 Revision 2.
+pub(crate) const VALID_LENGTH: RangeInclusive<usize> = 38..=4_194_368;
 const H_PERSONALIZATION: [u8; 16] = *b"UA_F4Jumble_H\0\0\0";
 const G_PERSONALIZATION: [u8; 16] = *b"UA_F4Jumble_G\0\0\0";
 const ROUND_OFFSET: usize = 13;

@@ -340,7 +340,7 @@ mod tests {
 
     use crate::unified::Revision;
     use assert_matches::assert_matches;
-    use zcash_encoding::MAX_COMPACT_SIZE;
+    use zcash_protocol::encoding::MAX_COMPACT_SIZE;
     use zcash_protocol::consensus::NetworkType;
 
     use crate::{
@@ -886,17 +886,17 @@ mod tests {
         assert_matches!(
             Address::try_from_items(Revision::R2, too_short),
             Err(ParseError::InvalidEncodedLength(length))
-                if length < *f4jumble::VALID_LENGTH.start()
+                if length < *crate::unified::f4jumble::VALID_LENGTH.start()
         );
 
         let too_long = vec![Uitem::Data(Receiver::Unknown {
             typecode: EXPERIMENTAL_TYPECODE,
-            data: vec![0; *f4jumble::VALID_LENGTH.end()],
+            data: vec![0; *crate::unified::f4jumble::VALID_LENGTH.end()],
         })];
         assert_matches!(
             Address::try_from_items(Revision::R2, too_long),
             Err(ParseError::InvalidEncodedLength(length))
-                if length > *f4jumble::VALID_LENGTH.end()
+                if length > *crate::unified::f4jumble::VALID_LENGTH.end()
         );
     }
 

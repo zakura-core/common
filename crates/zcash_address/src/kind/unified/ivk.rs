@@ -536,9 +536,9 @@ mod tests {
         const KEY_INFO_LEN: usize = 65;
         let payload = |template: &str, n_keys: usize| {
             let mut payload = vec![];
-            zcash_encoding::CompactSize::write(&mut payload, template.len()).unwrap();
+            zcash_protocol::encoding::CompactSize::write(&mut payload, template.len()).unwrap();
             payload.extend_from_slice(template.as_bytes());
-            zcash_encoding::CompactSize::write(&mut payload, n_keys).unwrap();
+            zcash_protocol::encoding::CompactSize::write(&mut payload, n_keys).unwrap();
             payload.extend_from_slice(&vec![0u8; n_keys * KEY_INFO_LEN]);
             payload
         };
@@ -569,9 +569,9 @@ mod tests {
 
         let policy = |template: &str, n_keys: usize| {
             let mut payload = vec![];
-            zcash_encoding::CompactSize::write(&mut payload, template.len()).unwrap();
+            zcash_protocol::encoding::CompactSize::write(&mut payload, template.len()).unwrap();
             payload.extend_from_slice(template.as_bytes());
-            zcash_encoding::CompactSize::write(&mut payload, n_keys).unwrap();
+            zcash_protocol::encoding::CompactSize::write(&mut payload, n_keys).unwrap();
             payload.extend_from_slice(&vec![0u8; n_keys * KEY_INFO_LEN]);
             payload
         };

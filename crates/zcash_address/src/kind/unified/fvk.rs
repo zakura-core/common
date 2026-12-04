@@ -593,9 +593,9 @@ mod tests {
         /// Chain code plus compressed pubkey.
         const KEY_INFO_LEN: usize = 65;
         let mut payload = vec![];
-        zcash_encoding::CompactSize::write(&mut payload, template.len()).unwrap();
+        zcash_protocol::encoding::CompactSize::write(&mut payload, template.len()).unwrap();
         payload.extend_from_slice(template.as_bytes());
-        zcash_encoding::CompactSize::write(&mut payload, n_keys).unwrap();
+        zcash_protocol::encoding::CompactSize::write(&mut payload, n_keys).unwrap();
         payload.extend_from_slice(&vec![0u8; n_keys * KEY_INFO_LEN]);
         payload
     }
@@ -669,9 +669,9 @@ mod tests {
 
         // The descriptor template must be US-ASCII.
         let mut non_ascii = vec![];
-        zcash_encoding::CompactSize::write(&mut non_ascii, 1usize).unwrap();
+        zcash_protocol::encoding::CompactSize::write(&mut non_ascii, 1usize).unwrap();
         non_ascii.push(0xFF);
-        zcash_encoding::CompactSize::write(&mut non_ascii, 0usize).unwrap();
+        zcash_protocol::encoding::CompactSize::write(&mut non_ascii, 0usize).unwrap();
         assert_eq!(
             Fvk::parse(DataTypecode::P2sh, &non_ascii),
             Err(ParseError::InvalidP2shItem(P2shItemError::TemplateEncoding))
