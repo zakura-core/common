@@ -2,6 +2,6 @@
 mod builder;
 mod envelope;
 mod envelope_vectors;
-mod transaction;
 mod pq_vectors;
+mod transaction;
 pub(crate) mod vectors;
