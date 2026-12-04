@@ -8,9 +8,9 @@
 //! context's length as one byte, the context, then the message.
 //! The message and context are supplied by the caller; no transaction digest, wallet
 //! derivation, authorization encoding, or address format is defined by these primitives. The
-//! separate [`script`] module provides a library-only script harness, and [`output`] defines a
-//! PQ output carrying a format and a signature scheme, and authenticates the script it commits
-//! to.
+//! separate [`script`] module provides a library-only script harness, and [`output`] defines
+//! the spend-side view of a PQ output, the parameter set its scheme selects and its commitment,
+//! and authenticates the script it commits to.
 //!
 //! Verification authenticates the message only relative to the supplied public key.
 //! The caller must authenticate that key and choose the message and context that bind

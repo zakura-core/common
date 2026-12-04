@@ -217,7 +217,13 @@ pub(crate) fn pq_sighash<A: Authorization>(
 
 /// The digest that a `SIGHASH_ALL` signature of the transparent input at `index` signs,
 /// given the outputs the transaction's transparent inputs spend.
-#[cfg(test)]
+#[cfg(all(
+    test,
+    feature = "circuits",
+    feature = "wallet",
+    feature = "transparent-inputs",
+    feature = "pq"
+))]
 pub(crate) fn transparent_sighash<A: Authorization>(
     tx: &TransactionData<A>,
     index: usize,

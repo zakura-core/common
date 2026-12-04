@@ -127,12 +127,13 @@ pub struct PqOutput {
 impl PqOutput {
     /// The output that commits to `commitment` under `parameters`.
     ///
-    /// A v7 PQ bundle output carries its format, scheme and commitment as fields, and
-    /// decoding it already rejects a pair no rules define, so no parsing is needed here.
-    /// This is also the path a payer takes, since a payer is given the commitment, which a
-    /// recipient publishes in place of an address, and never sees the body. Nothing here
-    /// can check that a body exists for this commitment, so a wrong commitment makes an
-    /// output nobody can spend, exactly as a wrong address does today.
+    /// This is the spend-side view of a v7 PQ bundle output, which carries its format,
+    /// scheme and commitment as fields; decoding the output already rejects a pair no rules
+    /// define, so no parsing is needed here. A sender does not use this: it writes the
+    /// bundle output itself, through the transaction builder, from the commitment a
+    /// recipient publishes in place of an address. Nothing here can check that a body
+    /// exists for a commitment, so a wrong commitment makes an output nobody can spend,
+    /// exactly as a wrong address does today.
     pub const fn new(parameters: ParameterSet, commitment: [u8; COMMITMENT_BYTES]) -> Self {
         Self {
             parameters,

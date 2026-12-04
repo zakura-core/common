@@ -29,7 +29,7 @@ use zcash_script::{pq::OP_CHECKPQSIG, script::Code};
 
 use crate::util::sha256;
 
-use super::{ParameterSet, output};
+use super::ParameterSet;
 
 /// The largest number of bytes a single byte can push directly.
 ///
@@ -93,20 +93,11 @@ pub fn commitment(parameters: ParameterSet, public_key: &[u8]) -> Result<[u8; 32
     body(parameters, public_key).map(|body| sha256::hash(&body.0))
 }
 
-/// The output paying a single signer holding `public_key`.
-///
-/// This is what a sender writes for an address that carries this key's commitment, and it is
-/// the same output as [`output::PqOutput::new`] gives for [`commitment`], which is the path a
-/// sender actually takes, since a sender is given the commitment and never sees the key.
-pub fn pq_output(parameters: ParameterSet, public_key: &[u8]) -> Result<output::PqOutput, Error> {
-    commitment(parameters, public_key)
-        .map(|commitment| output::PqOutput::new(parameters, commitment))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::pq::bonsai;
+    use crate::pq::output;
     use zcash_address::unified::{Address, Container, Encoding, PqScheme, Receiver};
     use zcash_protocol::consensus::NetworkType;
 
@@ -148,24 +139,17 @@ mod tests {
     }
 
     #[test]
-    fn output_matches_the_payer_path() {
+    fn the_commitment_is_the_output_committing_to_the_body() {
         for (parameters, key) in [(ParameterSet::Bonsai, bonsai_key().to_vec())] {
-            let paid = pq_output(parameters, &key).expect("key length matches");
-            assert_eq!(paid.parameters(), parameters);
+            let output = output::PqOutput::committing_to(
+                parameters,
+                &body(parameters, &key).expect("key length matches"),
+            )
+            .expect("the body is within the size bound");
+            assert_eq!(output.parameters(), parameters);
             assert_eq!(
-                paid,
-                output::PqOutput::new(
-                    parameters,
-                    commitment(parameters, &key).expect("key length matches")
-                )
-            );
-            assert_eq!(
-                paid,
-                output::PqOutput::committing_to(
-                    parameters,
-                    &body(parameters, &key).expect("key length matches")
-                )
-                .expect("the body is within the size bound")
+                output.commitment(),
+                &commitment(parameters, &key).expect("key length matches")
             );
         }
     }
@@ -240,10 +224,7 @@ mod tests {
                 })
                 .expect("the decoded address still offers the PQ receiver");
 
-            assert_eq!(
-                paid,
-                pq_output(parameters, &key).expect("key length matches")
-            );
+            assert_eq!(paid, output::PqOutput::new(parameters, commitment));
         }
     }
 
