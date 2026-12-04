@@ -238,42 +238,6 @@ bitflags::bitflags! {
         /// which transactions are valid, so a boundary that forwards raw script flags must
         /// mask the bits it does not mean.
         const SigHashAllOnly = 1 << 10;
-
-        /// Refuse to evaluate a `scriptPubKey` in the post-quantum output namespace: a
-        /// format opcode, a scheme opcode, then one direct push and nothing after, 4 to 78
-        /// bytes in all; [`crate::script::is_pq_namespace`] is the definition.
-        ///
-        /// Such a script is three pushes, so under legacy rules it leaves a truthy value on
-        /// top of the stack and is satisfied by an *empty* scriptSig. It is spendable only
-        /// under the post-quantum rules, which this evaluator does not implement, so
-        /// evaluating it here would hand the output to anyone. With this flag set the
-        /// evaluator returns [`crate::script::Error::PqNamespace`] instead, for every shape
-        /// in the namespace whether or not anything defines it.
-        ///
-        /// The refusal applies to the output script only. A namespace script revealed as a
-        /// P2SH redeem script keeps the legacy rules, so this flag cannot freeze a P2SH
-        /// output whose hidden script has that shape. Such a script is not PQ-protected:
-        /// no arguments at all satisfy it.
-        ///
-        /// Note: this must be set uniformly once the post-quantum rules activate. Setting
-        /// it for some inputs and not others makes the same output spendable or not
-        /// depending on the verifier. `CleanStack` happens to reject these scripts too, but
-        /// it is a policy flag with no guarantee of being set and is not a substitute. This
-        /// flag also only covers the two-component entry points; code that evaluates a
-        /// script component directly is not protected by it.
-        ///
-        /// Note: this bit is `SCRIPT_VERIFY_WITNESS` in Bitcoin Core, which Zcash does not
-        /// implement. Where it was previously unknown and rejected by
-        /// [`Flags::from_bits`], a caller forwarding a Bitcoin-derived flag integer will now
-        /// set this rule instead of erroring. Setting it by mistake cannot let anyone take
-        /// an output, since it only refuses. It is not harmless: a validator that refuses
-        /// an input the active rules accept disagrees with the network about which
-        /// transactions are valid. A boundary that forwards raw script flags must mask the
-        /// bits it does not mean.
-        ///
-        /// This rule is independent of [`Flags::SigHashAllOnly`]: neither flag implies the
-        /// other.
-        const PqOutputs = 1 << 11;
     }
 }
 
@@ -832,47 +796,6 @@ mod sighash_all_only_tests {
             Flags::all().bits().count_ones(),
             "there are not as many distinct bits as declared flags"
         );
-    }
-
-    /// The post-quantum namespace rule and the `SIGHASH_ALL` rule are separate flags, and
-    /// each applies only when its own flag is set.
-    #[test]
-    fn the_pq_namespace_flag_and_the_sighash_all_flag_are_independent() {
-        assert!(!Flags::PqOutputs.intersects(Flags::SigHashAllOnly));
-
-        // A legacy script given a signature with another hash type.
-        let legacy = alloc::vec![1, 0x00, OP_CHECKSIG, OP_NOT];
-        // A post-quantum namespace output: a format opcode, a scheme opcode, and one
-        // 32-byte push.
-        let mut namespace = alloc::vec![OP_0, OP_1, 32];
-        namespace.extend_from_slice(&[7; 32]);
-        assert!(script::is_pq_namespace(&namespace));
-        let is_namespace_refusal = |result| result == Err(script::Error::PqNamespace);
-
-        // The namespace flag alone does not require SIGHASH_ALL of a legacy script.
-        assert_eq!(eval(sig(0x81), legacy.clone(), Flags::PqOutputs), Ok(true));
-        assert!(is_namespace_refusal(eval(
-            Vec::new(),
-            namespace.clone(),
-            Flags::PqOutputs
-        )));
-
-        // The SIGHASH_ALL flag alone does not refuse a namespace output script, which
-        // legacy evaluation accepts with an empty scriptSig.
-        assert!(is_not_all(eval(
-            sig(0x81),
-            legacy.clone(),
-            Flags::SigHashAllOnly
-        )));
-        assert_eq!(
-            eval(Vec::new(), namespace.clone(), Flags::SigHashAllOnly),
-            Ok(true)
-        );
-
-        // Together, each rule still applies to its own kind of script.
-        let both = Flags::PqOutputs | Flags::SigHashAllOnly;
-        assert!(is_not_all(eval(sig(0x81), legacy, both)));
-        assert!(is_namespace_refusal(eval(Vec::new(), namespace, both)));
     }
 
     #[test]

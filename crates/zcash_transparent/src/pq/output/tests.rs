@@ -9,6 +9,7 @@ mod bonsai {
 fn schemes_bind_parameters_context_and_exact_encodings() {
     use super::*;
     use crate::pq::{ParameterSet, bonsai};
+    use alloc::vec::Vec;
     use zcash_protocol::consensus::NetworkType;
 
     /// A public key from this seed byte and its signature, with the mode byte, over the
@@ -34,9 +35,9 @@ fn schemes_bind_parameters_context_and_exact_encodings() {
         bytes.extend(value);
         bytes
     }
-    /// The canonical output of this scheme committing to this body.
-    fn output_of(set: ParameterSet, body: &Code) -> Code {
-        output_script(set, body).unwrap()
+    /// The output of this scheme committing to this body.
+    fn output_of(set: ParameterSet, body: &Code) -> PqOutput {
+        PqOutput::committing_to(set, body).unwrap()
     }
     /// The serialized input spending that output with this signature.
     fn input_for(body: &Code, signature: &[u8]) -> Vec<u8> {
@@ -52,10 +53,7 @@ fn schemes_bind_parameters_context_and_exact_encodings() {
         signature: &[u8],
         checker: &CallbackTransactionSignatureChecker<'_>,
     ) -> Result<bool, Error> {
-        parse_output(&output_of(set, body))
-            .unwrap()
-            .unwrap()
-            .verify_spend(network, &input_for(body, signature), checker)
+        output_of(set, body).verify_spend(network, &input_for(body, signature), checker)
     }
     /// `PUSH(key) OP_CHECKPQSIG`.
     fn key_body(key: &[u8]) -> Code {
@@ -70,8 +68,8 @@ fn schemes_bind_parameters_context_and_exact_encodings() {
     let body = key_body(&key);
     let previous_output = output_of(set, &body);
     // The scheme is in the output and only there; the body is the committed script.
-    assert_eq!(previous_output.0[1], set.scheme_opcode());
-    assert_eq!(previous_output.0[HEADER_BYTES..], sha256::hash(&body.0));
+    assert_eq!(previous_output.parameters(), set);
+    assert_eq!(previous_output.commitment(), &sha256::hash(&body.0));
     let sighash = |program: &Code, _: &zcash_script::signature::HashType| {
         assert_eq!(program.0, body.0);
         Some([42; 32])
@@ -81,7 +79,7 @@ fn schemes_bind_parameters_context_and_exact_encodings() {
         lock_time: 0,
         is_final: false,
     };
-    let parsed = parse_output(&previous_output).unwrap().unwrap();
+    let parsed = previous_output;
     let serialized = input_for(&body, &signature);
     assert_eq!(
         parsed.verify_spend(NETWORK, &serialized, &checker),
@@ -118,17 +116,6 @@ fn schemes_bind_parameters_context_and_exact_encodings() {
             verify(network, set, &body, &signature, &checker),
             null_fail,
             "a signature for one network must not verify on another"
-        );
-    }
-    // Nothing in the body says which scheme committed to it, so the output's scheme is the
-    // only thing selecting the parameter set. Naming any other scheme for this body gives an
-    // output no rules define, so there is nothing to spend it with.
-    for scheme in (1..=16u8).filter(|scheme| ParameterSet::from_scheme(*scheme).is_none()) {
-        let mut crossed = previous_output.clone();
-        crossed.0[1] = 0x50 + scheme;
-        assert_eq!(
-            parse_output(&crossed),
-            Err(Error::UnsupportedScheme(scheme))
         );
     }
     // A different body is a different commitment, whatever its contents.

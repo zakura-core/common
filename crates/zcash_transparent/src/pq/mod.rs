@@ -8,9 +8,9 @@
 //! context's length as one byte, the context, then the message.
 //! The message and context are supplied by the caller; no transaction digest, wallet
 //! derivation, authorization encoding, or address format is defined by these primitives. The
-//! separate [`script`] module provides a library-only script harness, and [`output`] defines a
-//! PQ output carrying a format and a signature scheme, and authenticates the script it commits
-//! to.
+//! separate [`script`] module provides a library-only script harness, and [`output`] defines
+//! the spend-side view of a PQ output, the parameter set its scheme selects and its commitment,
+//! and authenticates the script it commits to.
 //!
 //! Verification authenticates the message only relative to the supplied public key.
 //! The caller must authenticate that key and choose the message and context that bind
@@ -34,13 +34,6 @@ impl core::fmt::Display for Error {
 
 impl core::error::Error for Error {}
 
-/// One below `OP_1`, so that adding a scheme in 1..=16 gives the opcode that denotes it.
-const SCHEME_OPCODE_BASE: u8 = 0x50;
-/// `OP_1`, the opcode for the lowest scheme number the namespace can express.
-const SCHEME_OPCODE_FIRST: u8 = SCHEME_OPCODE_BASE + 1;
-/// `OP_16`, the opcode for the highest scheme number the namespace can express.
-const SCHEME_OPCODE_LAST: u8 = SCHEME_OPCODE_BASE + 16;
-
 /// Explicit signature scheme selection. Script arguments never select this value;
 /// an authenticated output's scheme does, through [`ParameterSet::from_scheme`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,15 +47,14 @@ impl ParameterSet {
     /// The scheme number, within format 0, that selects this parameter set.
     ///
     /// Inside format 0 schemes and parameter sets are one to one, so a parameter set
-    /// stands in for a scheme wherever that is convenient: [`output::output_script`] writes
-    /// the opcode for the scheme this returns, through [`Self::scheme_opcode`], and
-    /// [`output::signing_context`] is keyed on the parameter set rather than on the two
-    /// header bytes. A second format ends that, which is the point of having two layers:
-    /// the format exists so the commitment can change while the signature schemes stay, so
-    /// a later format reusing a parameter set leaves this function with no single answer.
-    /// It would need both header bytes carried in [`output::PqOutput`] and the signing
-    /// context keyed on both, so that two formats sharing a scheme still get distinct
-    /// contexts.
+    /// stands in for a scheme wherever that is convenient: a PQ bundle output writes the
+    /// scheme this returns, and [`output::signing_context`] is keyed on the parameter set
+    /// rather than on the format and scheme. A second format ends that, which is the point
+    /// of having two layers: the format exists so the commitment can change while the
+    /// signature schemes stay, so a later format reusing a parameter set leaves this
+    /// function with no single answer. It would need the format carried in
+    /// [`output::PqOutput`] and the signing context keyed on both, so that two formats
+    /// sharing a scheme still get distinct contexts.
     pub const fn scheme(self) -> u8 {
         match self {
             Self::Bonsai => 1,
@@ -75,27 +67,6 @@ impl ParameterSet {
     pub const fn from_scheme(scheme: u8) -> Option<Self> {
         match scheme {
             1 => Some(Self::Bonsai),
-            _ => None,
-        }
-    }
-    /// The opcode an output writes to carry this scheme.
-    ///
-    /// An output spells its scheme as the small-integer opcode for that number, so the
-    /// scheme costs one byte and the output stays a well-formed script. `OP_1` through
-    /// `OP_16` are the only single bytes that denote 1 through 16 without consuming what
-    /// follows them, which is what caps each format at sixteen schemes.
-    pub const fn scheme_opcode(self) -> u8 {
-        SCHEME_OPCODE_BASE + self.scheme()
-    }
-    /// The scheme number an output's opcode names, for `OP_1` through `OP_16` alone.
-    ///
-    /// This is the namespace's scheme range, not the set of schemes any parameter set
-    /// claims: it answers for all sixteen, so a scheme no parameter set defines is still
-    /// recognized as being in the namespace and can be restricted rather than left to the
-    /// legacy rules. [`Self::from_scheme`] is what then decides whether it is defined.
-    pub const fn scheme_from_opcode(opcode: u8) -> Option<u8> {
-        match opcode {
-            SCHEME_OPCODE_FIRST..=SCHEME_OPCODE_LAST => Some(opcode - SCHEME_OPCODE_BASE),
             _ => None,
         }
     }
