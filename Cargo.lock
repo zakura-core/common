@@ -3245,7 +3245,9 @@ dependencies = [
  "blake2b_simd",
  "bs58",
  "corez",
+ "hex",
  "proptest",
+ "serde_json",
  "zakura-protocol",
 ]
 
