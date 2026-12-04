@@ -38,6 +38,10 @@ VECTORS = [
     ("PQ_OUTPUTS", 1, 0, None),
 ]
 
+# Transactions in `pq_vectors.rs` that this test deliberately does not check: the earlier
+# bundle type 7 framing, which no build parses any more.
+NOT_CHECKED = {"BUNDLE_7"}
+
 
 def constants(text):
     """Reads the string constants of a Rust file, and string arrays, by name. A constant
@@ -86,6 +90,12 @@ class PqVectorsTest(unittest.TestCase):
                     self.assertEqual(
                         pq_sighashes(tx, legacy_inputs, pq_inputs), self.values[sighashes]
                     )
+
+    def test_every_vector_is_checked(self):
+        """A transaction added to the Rust file must be added here too, or skipped on
+        purpose."""
+        names = {name[: -len("_TX")] for name in self.values if name.endswith("_TX")}
+        self.assertEqual(names - NOT_CHECKED, {name for name, *_ in VECTORS})
 
     def test_oracle_rejects_a_changed_pq_coin(self):
         """The PQ signature digests commit to the coins spent, so another value is

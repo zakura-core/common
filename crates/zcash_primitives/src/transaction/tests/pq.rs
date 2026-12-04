@@ -768,12 +768,10 @@ mod output_spends {
             |tx: &mut Fixture| tx.lock_time += 1,
             |tx: &mut Fixture| tx.expiry_height = 101u32.into(),
             |tx: &mut Fixture| {
-                // The transparent delta follows the output, as for the spent value below.
+                // Another script at the same value leaves every delta as it was, so only
+                // the output itself changes what the signature covers.
                 tx.transparent_bundle.as_mut().unwrap().vout[0] =
-                    TxOut::new(Zatoshis::const_from_u64(89), Script(Code(vec![0x51])));
-                let fields = tx.v7.as_mut().unwrap();
-                fields.value_deltas.transparent = ZatBalance::const_from_i64(100 - 89);
-                fields.value_deltas.fee = ZatBalance::const_from_i64(-11);
+                    TxOut::new(Zatoshis::const_from_u64(90), Script(Code(vec![0x52])));
             },
             |tx: &mut Fixture| {
                 // The transparent delta follows the spent value, so the change reaches

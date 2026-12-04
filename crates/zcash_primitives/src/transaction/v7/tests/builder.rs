@@ -528,6 +528,19 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
         tx.prepare_pq_inputs(&spent, &other_value).err(),
         Some(PqInputError::TransparentDeltaMismatch)
     );
+    // With the two coins' values swapped the total, and so the delta, still matches, but
+    // each signature commits to its own coin's value, so both inputs fail.
+    let swapped_values = [
+        PqTxOut::new(pq_coins[1].value(), ParameterSet::Bonsai, commitment_a),
+        PqTxOut::new(pq_coins[0].value(), ParameterSet::Bonsai, commitment_a),
+    ];
+    let swapped = tx.prepare_pq_inputs(&spent, &swapped_values).unwrap();
+    for index in 0..2 {
+        assert!(
+            swapped.verify(&tx, network_type, index).is_err(),
+            "PQ input {index} with its coin's value swapped"
+        );
+    }
     assert_ne!(
         pq_sighash(&tx, 0, &spent, &other_value),
         pq_sighash(&tx, 0, &spent, &pq_coins)

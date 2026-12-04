@@ -56,6 +56,13 @@ const MIXED_TXID: &str = "830d75f152edd68acbe59f9577992684914acec8f03832723931bb
 const TRANSPARENT_EFFECTS_DIGEST: &str =
     "e82091e2bf5277e1f455e40b30b42acc9e317989df1a155f679696b262a8f0f0";
 
+/// The mixed transaction's authorizing data commitment.
+const MIXED_AUTH_COMMITMENT: &str =
+    "3eb754f03274c82a03811d520fc8378d6cd411fd5a7b8b5d3ff4eaafc8e52b10";
+/// The mixed transaction's `transparent_auth_digest`.
+const TRANSPARENT_AUTH_DIGEST: &str =
+    "8210924fcf12cf45eba47ea510900c4fa54f999785a212f664e0d57a66e25677";
+
 /// The PQ-only transaction, as written on the wire: the mixed transaction's PQ inputs and
 /// outputs, with no legacy inputs or outputs, so its legacy digests are taken over empty
 /// lists.
@@ -243,6 +250,24 @@ fn a_pq_input_or_output_does_not_decode_without_the_feature() {
         })
         .unwrap();
     check("txid", txid.as_ref(), MIXED_TXID);
+
+    // The same holds for the authorizing data commitment.
+    assert!(matches!(
+        envelope.auth_digest(|_| Some([0; 32])),
+        Err(super::super::DigestError::InvalidPayload {
+            bundle: BundleId::TRANSPARENT,
+            ..
+        })
+    ));
+    let transparent_auth_digest =
+        <[u8; 32]>::try_from(hex::decode(TRANSPARENT_AUTH_DIGEST).unwrap()).unwrap();
+    let auth = envelope
+        .auth_digest_with_bundle_digests(|bundle| {
+            assert_eq!(bundle.bundle, BundleId::TRANSPARENT);
+            Ok::<_, core::convert::Infallible>(transparent_auth_digest)
+        })
+        .unwrap();
+    check("auth commitment", auth.as_bytes(), MIXED_AUTH_COMMITMENT);
 }
 
 #[cfg(feature = "pq")]
@@ -273,12 +298,6 @@ mod with_pq {
         },
     };
 
-    /// The mixed transaction's authorizing data commitment.
-    const MIXED_AUTH_COMMITMENT: &str =
-        "3eb754f03274c82a03811d520fc8378d6cd411fd5a7b8b5d3ff4eaafc8e52b10";
-    /// The mixed transaction's `transparent_auth_digest`.
-    const TRANSPARENT_AUTH_DIGEST: &str =
-        "8210924fcf12cf45eba47ea510900c4fa54f999785a212f664e0d57a66e25677";
     /// The digest of the mixed transaction's PQ lists. The earlier framing pinned the
     /// same value as its type 7 bundle's effects digest.
     const PQ_EFFECTS_DIGEST: &str =
