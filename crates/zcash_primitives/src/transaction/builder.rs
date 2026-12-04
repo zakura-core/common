@@ -1561,7 +1561,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     }
 
     /// Adds a post-quantum output committing to `commitment` under `parameters`, to the
-    /// transaction's post-quantum transparent bundle.
+    /// post-quantum output list of the transaction's transparent bundle.
     ///
     /// Only a v7 transaction can carry one, so the builder then selects v7 by default and
     /// refuses another proposed version with [`Error::PqRequiresV7`]. A v7 coinbase
@@ -1580,7 +1580,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     }
 
     /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, to the
-    /// transaction's post-quantum transparent bundle. The builder signs it with
+    /// post-quantum input list of the transaction's transparent bundle. The builder signs it with
     /// `signing_key`, whose single-key script the coin must commit to.
     ///
     /// Only a v7 transaction can carry one, as for [`Self::add_transparent_pq_output`], and

@@ -47,7 +47,11 @@ unspent output and enforces this rule itself.
 rules to run and nothing an empty scriptSig can satisfy. Without the `pq` feature a non-zero PQ
 input or output count is a decode error, so every parser rejects a transaction that carries a
 PQ entry, while legacy-only transactions decode the same in both builds. ZIP 248 bundle type 7
-is unregistered in every build. With the feature PQ entries parse wherever v7 does, so
+is unregistered in every build. Without the feature the envelope cannot digest a
+transparent payload that carries PQ entries either, so `Envelope::txid` fails on it rather
+than taking a caller's digest for it; a tool built without the feature can still identify
+such a transaction with `Envelope::txid_with_bundle_digests`, supplying the transparent
+effects digest itself. With the feature PQ entries parse wherever v7 does, so
 activation is the node's: a node must reject a transaction carrying any PQ input or output
 before its own activation height. No legacy script has a special meaning: a legacy output that
 happens to look like an earlier draft's PQ output (`OP_0 OP_1 PUSH32`) is an ordinary legacy
@@ -158,14 +162,14 @@ caller already applies to it.
 For a decoded transaction, use `TransactionData::prepare_pq_inputs` in `zakura-primitives`
 with feature `pq`, then `PreparedPqInputs::verify` for each PQ input. Preparation takes one
 trusted previous output per transparent input and one trusted PQ output per PQ input, each
-in input order, checks the counts and computes the parts of the
+in input order, checks the counts and the transparent value pool delta against every coin
+spent and created, legacy and PQ, and computes the parts of the
 digest every PQ input shares, once per transaction. Verification takes the transaction, the
 network and the index of the input among the PQ inputs; it reads the input script and locktime
 from the transaction and finishes the digest in time proportional to that input, so checking
 every input of a transaction is linear in its size. The prepared value holds no reference to
 the transaction and can be shared between threads. The caller resolves outpoints, enforces
-the coin-kind rule, checks the transparent value pool delta over both kinds of coin and
-controls activation.
+the coin-kind rule and controls activation.
 
 **Signing.** A PQ input signs the v7 (ZIP 248) signature digest, extended for PQ inputs:
 it commits to the transaction identifier (so to every effect, including every PQ input and
