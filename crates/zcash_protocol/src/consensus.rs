@@ -301,6 +301,12 @@ pub trait NetworkConstants: private::Sealed + Clone {
     /// [ZIP 320]: https://zips.z.cash/zip-0320
     fn hrp_tex_address(&self) -> &'static str;
 
+    /// Returns the Bech32m-encoded human-readable prefix for standalone post-quantum
+    /// transparent addresses, for the network to which this `NetworkConstants` value applies.
+    ///
+    /// This encoding is provisional. No ZIP defines it yet.
+    fn hrp_pq_transparent_address(&self) -> &'static str;
+
     /// The HRP for a Bech32m-encoded mainnet Unified Address.
     ///
     /// Defined in [ZIP 316][zip-0316].
@@ -398,6 +404,14 @@ impl NetworkConstants for NetworkType {
         }
     }
 
+    fn hrp_pq_transparent_address(&self) -> &'static str {
+        match self {
+            NetworkType::Main => mainnet::HRP_PQ_TRANSPARENT_ADDRESS,
+            NetworkType::Test => testnet::HRP_PQ_TRANSPARENT_ADDRESS,
+            NetworkType::Regtest => regtest::HRP_PQ_TRANSPARENT_ADDRESS,
+        }
+    }
+
     fn hrp_unified_address(&self) -> &'static str {
         match self {
             NetworkType::Main => mainnet::HRP_UNIFIED_ADDRESS,
@@ -486,6 +500,10 @@ impl<P: Parameters> NetworkConstants for P {
 
     fn hrp_tex_address(&self) -> &'static str {
         self.network_type().hrp_tex_address()
+    }
+
+    fn hrp_pq_transparent_address(&self) -> &'static str {
+        self.network_type().hrp_pq_transparent_address()
     }
 
     fn hrp_unified_address(&self) -> &'static str {
