@@ -89,7 +89,7 @@
 //!
 //! The variant 0 digest does not depend on the hash type, so these checks themselves
 //! require every non-empty signature to name `SIGHASH_ALL`, before a digest is requested.
-//! That holds for `OP_CHECKSIG`, `OP_CHECKSIGVERIFY` and `OP_CHECKSIGADD` alike; ZIP 248
+//! That holds for `OP_CHECKPQSIG`, `OP_CHECKPQSIGVERIFY` and `OP_CHECKPQSIGADD` alike; ZIP 248
 //! names only the legacy opcodes. The legacy evaluator's `SigHashAllOnly` flag plays no
 //! part here: these rules take no flags. The two can report different errors for one
 //! invalid spend, with the same validity: that flag reports a hash type other than
@@ -420,7 +420,7 @@ impl PqSpend<'_> {
     /// runs at most once, and no check beyond the budget runs. So a 2-of-20 counts 2, and a
     /// body that checks one signature many times counts what its bytes pay for. Use this,
     /// not the legacy counter: that one stops at a PQ input's large pushes, and reads
-    /// `CHECKSIGADD` as an unknown opcode worth nothing.
+    /// the PQ checking opcodes as unknown opcodes worth nothing.
     pub fn sig_op_count(&self) -> u32 {
         let opcodes = pq::signature_check_count(&Code(self.body().to_vec()));
         let budget = self

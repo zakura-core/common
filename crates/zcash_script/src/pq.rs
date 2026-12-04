@@ -24,15 +24,21 @@
 //! final result, is not constrained; a script that takes such an item from its input
 //! accepts every value of the same truth.
 //!
+//! A PQ script checks signatures only with opcodes of its own, which no legacy script
+//! defines: [`OP_CHECKPQSIG`], [`OP_CHECKPQSIGVERIFY`] and [`OP_CHECKPQSIGADD`]. Their bytes
+//! are unknown opcodes to the legacy evaluator, which fails a script that executes one. The
+//! legacy `CHECKSIG`, `CHECKSIGVERIFY`, `CHECKMULTISIG` and `CHECKMULTISIGVERIFY` are invalid
+//! wherever they appear in a PQ script, executed or not, so no opcode means one thing in a
+//! legacy script and another here.
+//!
 //! The signature checks a spend may run are bounded by its size. A legacy script can check
 //! one signature many times, by copying it or through the key trials of `CHECKMULTISIG`,
 //! so the number of checks a block demands is not bounded by how many signatures fit in it.
 //! Here:
 //!
-//! - `CHECKMULTISIG` and `CHECKMULTISIGVERIFY` are invalid wherever they appear, and
-//!   `CHECKSIGADD` (`0xba`, from Bitcoin's BIP 342) replaces them. A k-of-n gives every key
-//!   its own slot, and each slot holds a signature or an empty item, so it runs exactly k
-//!   checks for k signatures.
+//! - `CHECKPQSIGADD` (Bitcoin's BIP 342 `CHECKSIGADD`) is the threshold primitive. A k-of-n
+//!   gives every key its own slot, and each slot holds a signature or an empty item, so it
+//!   runs exactly k checks for k signatures.
 //! - A non-empty signature that fails makes the spend invalid; only an empty one is false.
 //! - Every check run with a non-empty signature costs [`CheckBudget`]'s per-check bytes, one
 //!   signature's worth, and a spend whose checks cost more than its input is invalid. An
@@ -45,15 +51,32 @@ use core::cell::Cell;
 
 use crate::{
     Opcode,
-    interpreter::{self, Flags, SignatureChecker, Stack},
+    interpreter::{self, Flags, Stack},
     num,
     opcode::{self, Bad, Control, Evaluable as _, Operation, PossiblyBad, PushValue},
     script, signature,
 };
 
-/// `OP_CHECKSIGADD`, which only PQ scripts define. Legacy scripts decode it as an unknown
-/// opcode, which fails when executed.
-pub const OP_CHECKSIGADD: u8 = 0xba;
+/// `OP_CHECKPQSIG` `(sig pubkey -- bool)`: checks a PQ signature, pushing whether it signed.
+///
+/// A failure at any of the three PQ checking opcodes names the opcode as
+/// [`Bad::Unknown`] holding its byte, since only PQ scripts define it.
+///
+/// Only PQ scripts define it. Legacy scripts decode it as an unknown opcode, which fails
+/// when executed.
+pub const OP_CHECKPQSIG: u8 = 0xba;
+/// `OP_CHECKPQSIGVERIFY` `(sig pubkey --)`: [`OP_CHECKPQSIG`], then fails unless it signed.
+///
+/// Only PQ scripts define it; legacy scripts decode it as an unknown opcode.
+pub const OP_CHECKPQSIGVERIFY: u8 = 0xbb;
+/// `OP_CHECKPQSIGADD` `(sig n pubkey -- n')`: checks a PQ signature and adds one to `n` when
+/// it signed, as Bitcoin's BIP 342 `CHECKSIGADD` does.
+///
+/// Only PQ scripts define it; legacy scripts decode it as an unknown opcode.
+pub const OP_CHECKPQSIGADD: u8 = 0xbc;
+
+/// The only hash type a non-empty PQ signature may name, in its last byte.
+pub const SIGHASH_ALL: u8 = 0x01;
 
 /// Provisional serialized authorization bound, including every push and the final
 /// pushed script. Room for about sixty full signatures, so it also caps a threshold
@@ -96,6 +119,53 @@ pub enum Error {
     Script(#[from] script::Error),
 }
 
+/// Checks the signatures and absolute locktimes of a PQ spend.
+///
+/// The PQ evaluator calls this for [`OP_CHECKPQSIG`], [`OP_CHECKPQSIGVERIFY`] and
+/// [`OP_CHECKPQSIGADD`], and nothing else: a PQ script has no opcode that reaches the legacy
+/// [`interpreter::SignatureChecker`].
+pub trait SignatureChecker {
+    /// Checks `signature` against `public_key` for a spend of `script_code`.
+    ///
+    /// A non-empty `signature` ends with its hash type byte. The evaluator has already
+    /// decoded that byte strictly and required it to be [`SIGHASH_ALL`], so an implementer
+    /// cannot forget the rule: the digest a PQ spend signs does not depend on the hash type,
+    /// and any other byte would let a third party edit the signature without invalidating it.
+    ///
+    /// An empty `signature` is how a key declines to sign: return `Ok(false)` for it, without
+    /// cryptography, once the key is known to be well formed. Any `Err` aborts the spend.
+    ///
+    /// The evaluator charges every non-empty signature to the input's [`CheckBudget`] before
+    /// calling this, and aborts the spend with [`interpreter::Error::PqNullFail`] when this
+    /// returns false for one.
+    fn check_signature(
+        &self,
+        signature: &[u8],
+        public_key: &[u8],
+        script_code: &script::Code,
+    ) -> Result<bool, interpreter::Error>;
+
+    /// Return true if the lock time argument is more recent than the time the script was
+    /// evaluated, as [`interpreter::SignatureChecker::check_lock_time`] does.
+    fn check_lock_time(&self, lock_time: i64) -> bool;
+}
+
+/// Accepts no signature and no locktime, like its legacy namesake.
+impl SignatureChecker for interpreter::NullSignatureChecker {
+    fn check_signature(
+        &self,
+        _: &[u8],
+        _: &[u8],
+        _: &script::Code,
+    ) -> Result<bool, interpreter::Error> {
+        Ok(false)
+    }
+
+    fn check_lock_time(&self, _: i64) -> bool {
+        false
+    }
+}
+
 /// The signature checks a spend may run: its input's bytes, one signature's worth per check.
 ///
 /// Only checks given a non-empty signature are charged; an empty one runs no cryptography.
@@ -128,22 +198,21 @@ struct Budgeted<'a> {
     remaining: Cell<usize>,
 }
 
-impl SignatureChecker for Budgeted<'_> {
-    fn check_signature(
+impl Budgeted<'_> {
+    fn check(
         &self,
         signature: &[u8],
         public_key: &[u8],
-        flags: Flags,
         script_code: &script::Code,
     ) -> Result<bool, interpreter::Error> {
-        if signature.is_empty() {
+        let Some(&hash_type) = signature.last() else {
             // Free, and false: an empty item is how a key declines to sign. The inner
             // checker still sees it, so a malformed key aborts whether or not it signed.
             return self
                 .inner
-                .check_signature(signature, public_key, flags, script_code)
+                .check_signature(signature, public_key, script_code)
                 .map(|_| false);
-        }
+        };
         // Charge first, so a check over budget never reaches the cryptography.
         let remaining = self
             .remaining
@@ -151,18 +220,30 @@ impl SignatureChecker for Budgeted<'_> {
             .checked_sub(1)
             .ok_or(interpreter::Error::PqCheckBudget)?;
         self.remaining.set(remaining);
+        // After the charge, so a check over budget reports the budget whatever its hash type,
+        // and before the inner checker, so every implementer gets the rule. Decoded strictly
+        // first, so a byte that is no hash type at all is reported as that.
+        let hash_type = signature::HashType::from_bits(i32::from(hash_type), true)
+            .map_err(|e| interpreter::Error::from(signature::Error::from(e)))?;
+        if hash_type.raw_bits() != i32::from(SIGHASH_ALL) {
+            return Err(interpreter::Error::SigHashNotAll);
+        }
         if self
             .inner
-            .check_signature(signature, public_key, flags, script_code)?
+            .check_signature(signature, public_key, script_code)?
         {
             Ok(true)
         } else {
             Err(interpreter::Error::PqNullFail)
         }
     }
+}
 
-    /// Never true: every check must pass through [`Self::check_signature`] to be charged,
-    /// so a path that reached this one directly would fail rather than check for free.
+/// What the shared opcodes see: the caller's locktime check, and no signature check at all.
+impl interpreter::SignatureChecker for Budgeted<'_> {
+    /// Never true. A PQ script has no opcode that reaches it, since the legacy checking
+    /// opcodes are refused before evaluation; a path that did would fail rather than run a
+    /// check outside the budget.
     fn check_sig(&self, _: &signature::Decoded, _: &[u8], _: &script::Code) -> bool {
         false
     }
@@ -172,45 +253,137 @@ impl SignatureChecker for Budgeted<'_> {
     }
 }
 
-/// An instruction of a PQ script: a shared opcode, or one only PQ scripts define.
-///
-/// Mapping at parse time leaves the shared evaluation loop, opcode tables and legacy
-/// decoding untouched: `0xba` stays an unknown opcode everywhere else.
-#[derive(Clone)]
-enum Instruction {
-    Shared(PossiblyBad),
-    CheckSigAdd,
+/// One of the signature-checking opcodes only PQ scripts define.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PqCheck {
+    /// [`OP_CHECKPQSIG`].
+    Sig,
+    /// [`OP_CHECKPQSIGVERIFY`].
+    SigVerify,
+    /// [`OP_CHECKPQSIGADD`].
+    SigAdd,
 }
 
-impl From<Instruction> for PossiblyBad {
-    fn from(instruction: Instruction) -> Self {
-        match instruction {
-            Instruction::Shared(op) => op,
-            Instruction::CheckSigAdd => PossiblyBad::Bad(Bad::Unknown(OP_CHECKSIGADD)),
+impl PqCheck {
+    fn from_byte(byte: u8) -> Option<Self> {
+        match byte {
+            OP_CHECKPQSIG => Some(Self::Sig),
+            OP_CHECKPQSIGVERIFY => Some(Self::SigVerify),
+            OP_CHECKPQSIGADD => Some(Self::SigAdd),
+            _ => None,
+        }
+    }
+
+    fn byte(self) -> u8 {
+        match self {
+            Self::Sig => OP_CHECKPQSIG,
+            Self::SigVerify => OP_CHECKPQSIGVERIFY,
+            Self::SigAdd => OP_CHECKPQSIGADD,
+        }
+    }
+
+    /// Runs this check on `stack`.
+    ///
+    /// An empty signature is false and runs no cryptography. A non-empty one has to be
+    /// valid, as [`Budgeted`] enforces, so `CHECKPQSIGADD`'s count is exactly the number of
+    /// signatures supplied. Its `n` is a number of at most four bytes, as for any arithmetic.
+    fn eval(
+        self,
+        checker: &Budgeted<'_>,
+        script: &script::Code,
+        flags: Flags,
+        stack: &mut Stack<Vec<u8>>,
+    ) -> Result<(), interpreter::Error> {
+        match self {
+            // (sig pubkey -- bool) and (sig pubkey --)
+            Self::Sig | Self::SigVerify => {
+                let public_key = stack.pop()?;
+                let signature = stack.pop()?;
+                let signed = checker.check(&signature, &public_key, script)?;
+                if self == Self::Sig {
+                    stack.push(if signed { alloc::vec![1] } else { Vec::new() });
+                    Ok(())
+                } else if signed {
+                    Ok(())
+                } else {
+                    Err(interpreter::Error::Verify)
+                }
+            }
+            // (sig n pubkey -- n')
+            Self::SigAdd => {
+                stack.check_len(3)?;
+                let public_key = stack.pop()?;
+                let count = num::parse(&stack.pop()?, flags.contains(Flags::MinimalData), None)?;
+                let signature = stack.pop()?;
+                let signed = checker.check(&signature, &public_key, script)?;
+                stack.push(num::serialize(count + i64::from(signed)));
+                Ok(())
+            }
         }
     }
 }
 
-impl opcode::Evaluable for Instruction {
+/// An instruction of a PQ script: a shared opcode, or a signature check only PQ scripts
+/// define, bound to the spend's budgeted checker.
+///
+/// Mapping at parse time leaves the shared evaluation loop, opcode tables and legacy
+/// decoding untouched: `0xba` to `0xbc` stay unknown opcodes everywhere else.
+#[derive(Clone)]
+enum Instruction<'a> {
+    Shared(PossiblyBad),
+    Check(PqCheck, &'a Budgeted<'a>),
+}
+
+impl<'a> Instruction<'a> {
+    /// Restricts `op` to a PQ instruction, binding a PQ signature check to `checker`.
+    fn parse(op: PossiblyBad, checker: &'a Budgeted<'a>) -> Result<Self, script::Error> {
+        match op {
+            PossiblyBad::Bad(Bad::Unknown(byte)) => match PqCheck::from_byte(byte) {
+                Some(check) => Ok(Self::Check(check, checker)),
+                None => Ok(Self::Shared(op)),
+            },
+            op => Self::restrict(op),
+        }
+    }
+}
+
+impl From<Instruction<'_>> for PossiblyBad {
+    fn from(instruction: Instruction<'_>) -> Self {
+        match instruction {
+            Instruction::Shared(op) => op,
+            Instruction::Check(check, _) => PossiblyBad::Bad(Bad::Unknown(check.byte())),
+        }
+    }
+}
+
+impl opcode::Evaluable for Instruction<'_> {
     fn byte_len(&self) -> usize {
         match self {
             Self::Shared(op) => op.byte_len(),
-            Self::CheckSigAdd => 1,
+            Self::Check(..) => 1,
         }
     }
 
     fn to_bytes(&self) -> Vec<u8> {
         match self {
             Self::Shared(op) => op.to_bytes(),
-            Self::CheckSigAdd => alloc::vec![OP_CHECKSIGADD],
+            Self::Check(check, _) => alloc::vec![check.byte()],
         }
     }
 
-    /// Multisig is refused here, so wherever it appears, executed or not, as a disabled
-    /// opcode is.
+    /// The legacy signature-checking opcodes are refused here, so wherever they appear,
+    /// executed or not, as a disabled opcode is.
+    ///
+    /// This cannot bind a PQ signature check to a checker, so it leaves those bytes unknown
+    /// opcodes, which fail when executed; [`Instruction::parse`] is what defines them.
     fn restrict(op: PossiblyBad) -> Result<Self, script::Error> {
         match op {
-            PossiblyBad::Bad(Bad::Unknown(OP_CHECKSIGADD)) => Ok(Self::CheckSigAdd),
+            PossiblyBad::Good(Opcode::Operation(
+                Operation::OP_CHECKSIG | Operation::OP_CHECKSIGVERIFY,
+            )) => Err(script::Error::Interpreter(
+                Some(op),
+                interpreter::Error::PqLegacyCheckSig,
+            )),
             PossiblyBad::Good(Opcode::Operation(
                 Operation::OP_CHECKMULTISIG | Operation::OP_CHECKMULTISIGVERIFY,
             )) => Err(script::Error::Interpreter(
@@ -225,7 +398,7 @@ impl opcode::Evaluable for Instruction {
         &self,
         flags: Flags,
         script: &script::Code,
-        checker: &dyn SignatureChecker,
+        checker: &dyn interpreter::SignatureChecker,
         mut state: interpreter::State,
     ) -> Result<interpreter::State, interpreter::Error> {
         match self {
@@ -245,11 +418,11 @@ impl opcode::Evaluable for Instruction {
                 op.eval(flags, script, checker, state)
             }
             Self::Shared(op) => op.eval(flags, script, checker, state),
-            Self::CheckSigAdd => {
+            Self::Check(check, budgeted) => {
                 // An operation like any other, counted whether or not its branch executes.
                 state.increment_op_count(1)?;
                 if interpreter::should_exec(&state.vexec) {
-                    check_sig_add(flags, script, checker, &mut state.stack)?;
+                    check.eval(budgeted, script, flags, &mut state.stack)?;
                 }
                 Ok(state)
             }
@@ -259,7 +432,7 @@ impl opcode::Evaluable for Instruction {
     fn extract_push_value(&self) -> Result<&PushValue, script::Error> {
         match self {
             Self::Shared(op) => op.extract_push_value(),
-            Self::CheckSigAdd => Err(script::Error::Interpreter(
+            Self::Check(..) => Err(script::Error::Interpreter(
                 Some(self.clone().into()),
                 interpreter::Error::BadOpcode,
             )),
@@ -269,46 +442,25 @@ impl opcode::Evaluable for Instruction {
     fn sig_op_count(&self, last_opcode: Option<PossiblyBad>) -> u32 {
         match self {
             Self::Shared(op) => op.sig_op_count(last_opcode),
-            Self::CheckSigAdd => 1,
+            Self::Check(..) => 1,
         }
     }
 }
 
-/// `(sig n pubkey -- n')`: checks `sig` against `pubkey` and adds one to `n` when it signed.
+/// Counts the signature checks a PQ script can run: every `CHECKPQSIG`, `CHECKPQSIGVERIFY`
+/// and `CHECKPQSIGADD`, in every branch.
 ///
-/// An empty `sig` leaves `n` unchanged and runs no cryptography. A non-empty one has to be
-/// valid, as [`Budgeted`] enforces, so the count it returns is exactly the number of
-/// signatures supplied. `n` is a number of at most four bytes, as for any arithmetic.
-fn check_sig_add(
-    flags: Flags,
-    script: &script::Code,
-    checker: &dyn SignatureChecker,
-    stack: &mut Stack<Vec<u8>>,
-) -> Result<(), interpreter::Error> {
-    stack.check_len(3)?;
-    let public_key = stack.pop()?;
-    let count = num::parse(&stack.pop()?, flags.contains(Flags::MinimalData), None)?;
-    let signature = stack.pop()?;
-    let signed = checker.check_signature(&signature, &public_key, flags, script)?;
-    stack.push(num::serialize(count + i64::from(signed)));
-    Ok(())
-}
-
-/// Counts the signature checks a PQ script can run: every `CHECKSIG`, `CHECKSIGVERIFY` and
-/// `CHECKSIGADD`, in every branch.
-///
-/// Scripts have no loops and these scripts have no multisig, so each of these opcodes runs at
-/// most once and this is an upper bound, not an estimate. The legacy counter reads `0xba` as
-/// an unknown opcode and counts nothing for it, so it must not be used for a PQ script.
-/// Counting stops where parsing does; such a script cannot be spent.
+/// Scripts have no loops, and a PQ script has no other checking opcode, so each of these
+/// runs at most once and this is an upper bound, not an estimate. The legacy counter reads
+/// these bytes as unknown opcodes and counts nothing for them, so it must not be used for a
+/// PQ script. Counting stops where parsing does; such a script cannot be spent.
 pub fn signature_check_count(program: &script::Code) -> u32 {
     let mut count = 0;
     for instruction in program.parse() {
         match instruction {
-            Ok(PossiblyBad::Good(Opcode::Operation(
-                Operation::OP_CHECKSIG | Operation::OP_CHECKSIGVERIFY,
-            )))
-            | Ok(PossiblyBad::Bad(Bad::Unknown(OP_CHECKSIGADD))) => count += 1,
+            Ok(PossiblyBad::Bad(Bad::Unknown(byte))) if PqCheck::from_byte(byte).is_some() => {
+                count += 1
+            }
             Ok(_) | Err(opcode::Error::Disabled(_)) => {}
             Err(opcode::Error::Read { .. } | opcode::Error::PushSize(_)) => break,
         }
@@ -506,7 +658,7 @@ pub fn eval_script(
         program.parse().map(|instruction| {
             instruction
                 .map_err(script::Error::Opcode)
-                .and_then(Instruction::restrict)
+                .and_then(|op| Instruction::parse(op, &checker))
         }),
         // Locktimes have to mean what they say, and numbers and the script's own pushes
         // have one encoding each. Every other legacy flag is either specific to ECDSA or
@@ -727,19 +879,15 @@ mod tests {
     #[test]
     fn shared_signature_operation_budget_stops_before_the_extra_check() {
         struct CountingChecker(core::cell::Cell<usize>);
-        impl interpreter::SignatureChecker for CountingChecker {
+        impl SignatureChecker for CountingChecker {
             fn check_signature(
                 &self,
                 _: &[u8],
                 _: &[u8],
-                _: Flags,
                 _: &script::Code,
             ) -> Result<bool, interpreter::Error> {
                 self.0.set(self.0.get() + 1);
                 Ok(true)
-            }
-            fn check_sig(&self, _: &crate::signature::Decoded, _: &[u8], _: &script::Code) -> bool {
-                unreachable!()
             }
             fn check_lock_time(&self, _: i64) -> bool {
                 unreachable!()
@@ -747,7 +895,7 @@ mod tests {
         }
         for count in [201, 202] {
             let checker = CountingChecker(core::cell::Cell::new(0));
-            let code = script::Code([0, 0, 0xac].repeat(count));
+            let code = script::Code([0, 0, OP_CHECKPQSIG].repeat(count));
             let result = eval_script(&[], &code, &checker, NO_CHECKS);
             if count == 201 {
                 // Each check leaves its own result behind, which the clean-stack rule

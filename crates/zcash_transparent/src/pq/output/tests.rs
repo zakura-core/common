@@ -57,10 +57,10 @@ fn schemes_bind_parameters_context_and_exact_encodings() {
             .unwrap()
             .verify_spend(network, &input_for(body, signature), checker)
     }
-    /// `PUSH(key) OP_CHECKSIG`.
+    /// `PUSH(key) OP_CHECKPQSIG`.
     fn key_body(key: &[u8]) -> Code {
         let mut body = push(key);
-        body.push(0xac);
+        body.push(zcash_script::pq::OP_CHECKPQSIG);
         Code(body)
     }
     const NETWORK: NetworkType = NetworkType::Main;
@@ -95,8 +95,8 @@ fn schemes_bind_parameters_context_and_exact_encodings() {
     // A signature that does not verify fails the spend; only an empty one is false.
     let null_fail = Err(Error::Pq(zcash_script::pq::Error::Script(
         zcash_script::script::Error::Interpreter(
-            Some(zcash_script::opcode::PossiblyBad::Good(
-                zcash_script::op::CHECKSIG,
+            Some(zcash_script::opcode::PossiblyBad::Bad(
+                zcash_script::opcode::Bad::Unknown(zcash_script::pq::OP_CHECKPQSIG),
             )),
             zcash_script::interpreter::Error::PqNullFail,
         ),

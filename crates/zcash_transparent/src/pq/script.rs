@@ -5,14 +5,14 @@
 //! this module deliberately does not freeze a protocol context, marker, or address.
 //! The hash type byte of every non-empty signature that reaches an executed check is
 //! decoded strictly and must be `SIGHASH_ALL`, under all three checking opcodes of a PQ
-//! script: `OP_CHECKSIG`, `OP_CHECKSIGVERIFY` and `OP_CHECKSIGADD`. Supplying the digest
+//! script: `OP_CHECKPQSIG`, `OP_CHECKPQSIGVERIFY` and `OP_CHECKPQSIGADD`. Supplying the digest
 //! the spending transaction defines remains the digest callback's responsibility.
 //! Use [`super::output::parse_output`] and [`super::output::PqOutput::verify_spend`] to
 //! authenticate a script against the output that commits to it before selecting PQ
 //! execution and its fixed context.
 
 use zcash_script::{
-    interpreter::{CallbackTransactionSignatureChecker, Error, Flags, SignatureChecker},
+    interpreter::{CallbackTransactionSignatureChecker, Error, SignatureChecker as _},
     pq,
     script::Code,
     signature::{self, HashType},
@@ -28,12 +28,11 @@ struct Checker<'a, 'tx> {
     parameters: ParameterSet,
 }
 
-impl SignatureChecker for Checker<'_, '_> {
+impl pq::SignatureChecker for Checker<'_, '_> {
     fn check_signature(
         &self,
         argument: &[u8],
         public_key: &[u8],
-        _flags: Flags,
         program: &Code,
     ) -> Result<bool, Error> {
         // Encoding errors abort even when the signature is empty. An empty signature
@@ -51,17 +50,11 @@ impl SignatureChecker for Checker<'_, '_> {
         if argument.len() != self.parameters.signature_bytes() + 1 {
             return Err(Error::PqSignatureSize);
         }
+        // The evaluator has already required this byte to be `SIGHASH_ALL`, so the
+        // callback is asked for that digest only.
         let hash_type =
             HashType::from_bits(i32::from(argument[self.parameters.signature_bytes()]), true)
                 .map_err(|e| Error::from(signature::Error::from(e)))?;
-        // PQ outputs are spent only in v7 transactions, whose sighash variant 0 digest does
-        // not depend on the hash type. Checked here rather than left to the callback, or
-        // anyone relaying the transaction could change the byte without invalidating the
-        // signature. After the strict decode, so a byte that is no hash type at all is
-        // reported as that, and after the evaluator has charged the check to the budget.
-        if hash_type.raw_bits() != i32::from(crate::sighash::SIGHASH_ALL) {
-            return Err(Error::SigHashNotAll);
-        }
         let Some(digest) = (self.transaction.sighash)(program, &hash_type) else {
             return Ok(false);
         };
@@ -75,11 +68,6 @@ impl SignatureChecker for Checker<'_, '_> {
         .is_ok())
     }
 
-    fn check_sig(&self, _: &signature::Decoded, _: &[u8], _: &Code) -> bool {
-        // There is no ECDSA fallback in the PQ path.
-        false
-    }
-
     fn check_lock_time(&self, lock_time: i64) -> bool {
         self.transaction.check_lock_time(lock_time)
     }
@@ -88,7 +76,8 @@ impl SignatureChecker for Checker<'_, '_> {
 /// Executes a supplied script under the PQ script rules, checking signatures with `parameters`.
 ///
 /// This library-only harness parses actual serialized input pushes and runs the script with
-/// `CHECKSIG`, `CHECKSIGVERIFY` and `CHECKSIGADD`; multisig opcodes are invalid. It does not
+/// `CHECKPQSIG`, `CHECKPQSIGVERIFY` and `CHECKPQSIGADD`; the legacy `CHECKSIG`,
+/// `CHECKSIGVERIFY` and multisig opcodes are invalid. It does not
 /// authenticate an output commitment or activate PQ transactions. Each check given a
 /// non-empty signature costs [`ParameterSet::signature_bytes`] of `input_bytes`, the whole
 /// serialized input the arguments came from, revealed script included, and the script fails

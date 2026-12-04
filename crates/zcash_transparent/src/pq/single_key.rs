@@ -13,7 +13,7 @@
 //!
 //! Restoring the seed in the other mode gives a different key, and so a different address.
 //!
-//! The body is `PUSH<n>(public key) OP_CHECKSIG`, forty-two bytes for Bonsai. It carries no format or scheme of its own: the output names both and binds them
+//! The body is `PUSH<n>(public key) OP_CHECKPQSIG`, forty-two bytes for Bonsai. It carries no format or scheme of its own: the output names both and binds them
 //! into the signing context, so the same body under a different scheme is a different output
 //! that a signature for one cannot authorize.
 //!
@@ -25,14 +25,11 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use zcash_script::script::Code;
+use zcash_script::{pq::OP_CHECKPQSIG, script::Code};
 
 use crate::util::sha256;
 
 use super::{ParameterSet, output};
-
-/// `OP_CHECKSIG`, which the PQ evaluator answers with the output's parameter set.
-const OP_CHECKSIG: u8 = 0xac;
 
 /// The largest number of bytes a single byte can push directly.
 ///
@@ -87,7 +84,7 @@ pub fn body(parameters: ParameterSet, public_key: &[u8]) -> Result<Code, Error> 
     // The key's length is also its minimal push opcode, as the commitment's thirty-two is.
     bytes.push(expected as u8);
     bytes.extend_from_slice(public_key);
-    bytes.push(OP_CHECKSIG);
+    bytes.push(OP_CHECKPQSIG);
     Ok(Code(bytes))
 }
 
@@ -126,7 +123,7 @@ mod tests {
             assert_eq!(body.0.len(), key.len() + 2);
             assert_eq!(usize::from(body.0[0]), key.len());
             assert_eq!(&body.0[1..body.0.len() - 1], &key[..]);
-            assert_eq!(*body.0.last().expect("body is not empty"), OP_CHECKSIG);
+            assert_eq!(*body.0.last().expect("body is not empty"), OP_CHECKPQSIG);
         }
     }
 
