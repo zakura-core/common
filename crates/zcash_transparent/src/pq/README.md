@@ -88,7 +88,8 @@ only the scheme would let a signature made under one format verify under another
 `<network>` is `main`, `test` or `regtest`. Consensus branch identifiers are scoped to a
 network upgrade rather than to a network, so no transaction digest separates mainnet from
 testnet; the context does. Bonsai signs the context's length as one byte, the context, then
-the 32-byte digest.
+the 32-byte digest. Under scheme 2, the Schnorr half signs the `SHA-256` of those same bytes
+with BIP 340.
 
 Within format 0, schemes and parameter sets are one to one, and the code relies on that: a
 parameter set stands in for a scheme where that is convenient. A second format reusing a
@@ -230,7 +231,8 @@ the checks of an ordinary full one. PQ bodies therefore have two rules legacy sc
    about 256 checks, against 253 in an ordinary full block.
 
 Scripts that check one signature twice fail unless the input's script, its pushed arguments
-and revealed body together, is at least two signatures long (15,624 bytes). The outpoint and
+and revealed body together, is at least two signatures long (15,624 bytes for Bonsai, 15,752
+for the hybrid). The outpoint and
 sequence number around it do not count. No known script does it on purpose.
 Wallets need the slot shape above for multisig, as Bitcoin wallets did for Tapscript.
 

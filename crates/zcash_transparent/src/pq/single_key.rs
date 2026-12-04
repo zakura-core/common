@@ -42,7 +42,7 @@ const MAX_DIRECT_PUSH: usize = 0x4b;
 const _: () = assert!(ParameterSet::Bonsai.public_key_bytes() <= MAX_DIRECT_PUSH);
 const _: () = assert!(ParameterSet::BonsaiSchnorr.public_key_bytes() <= MAX_DIRECT_PUSH);
 
-/// A public key that is not the length its parameter set defines.
+/// A public key that its parameter set cannot use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     /// The key length does not match the parameter set's.
@@ -75,10 +75,10 @@ impl core::error::Error for Error {}
 
 /// The canonical body for a single signer holding `public_key`.
 ///
-/// The key must be exactly the parameter set's public-key length. A key of any other length is
-/// rejected here rather than committed to, because the evaluator aborts a spend whose key is
-/// the wrong length for the output's parameter set: committing to one would make an output that
-/// looks ordinary and can never be spent.
+/// The key must be exactly the parameter set's public-key length, and a hybrid key's secp256k1
+/// half must be a valid x-only point. Any other key is rejected here rather than committed to,
+/// because no spend could ever satisfy it: committing to one would make an output that looks
+/// ordinary and can never be spent.
 pub fn body(parameters: ParameterSet, public_key: &[u8]) -> Result<Code, Error> {
     let expected = parameters.public_key_bytes();
     if public_key.len() != expected {

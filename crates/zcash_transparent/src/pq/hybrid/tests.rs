@@ -83,6 +83,13 @@ fn composite_spends_and_sizes() {
     // 96 bytes over a Bonsai-only input's 7,904, and one action more at 150 bytes each.
     assert_eq!(fee_bytes(&input), 8_000);
     assert_eq!(fee_bytes(&input).div_ceil(150), 54);
+    // A signature with BIP 340 auxiliary randomness verifies the same way.
+    let mut randomized = key
+        .sign_with_aux_rand(&DIGEST, signing_context(NETWORK, set), &[3; 32])
+        .unwrap();
+    randomized.push(1);
+    let (output, input) = single_key_spend(set, &key.public_key(), &randomized);
+    assert_eq!(output.verify_spend(NETWORK, &input, &checker), Ok(true));
     // An empty argument is how the key declines to sign.
     let (output, input) = single_key_spend(set, &key.public_key(), &[]);
     assert_eq!(output.verify_spend(NETWORK, &input, &checker), Ok(false));

@@ -71,10 +71,12 @@ impl SigningKey {
         bonsai_seed: &[u8; bonsai::SEED_BYTES],
         secp256k1_secret: [u8; 32],
     ) -> Option<Self> {
-        let secret = secp256k1::SecretKey::from_secret_bytes(secp256k1_secret).ok()?;
+        let mut secret = secp256k1::SecretKey::from_secret_bytes(secp256k1_secret).ok()?;
+        let schnorr = secp256k1::Keypair::from_secret_key(&secret);
+        secret.non_secure_erase();
         Some(Self {
             bonsai: bonsai::SigningKey::from_seed(mode, bonsai_seed),
-            schnorr: secp256k1::Keypair::from_secret_key(&secret),
+            schnorr,
         })
     }
 
@@ -87,15 +89,49 @@ impl SigningKey {
         key
     }
 
-    /// Signs `message` under `context` with both keys. The Bonsai half follows
-    /// [`bonsai::SigningKey::sign`], including its signature limit.
+    /// Signs `message` under `context` with both keys, deterministically, as test vectors
+    /// need. A device signer should use [`Self::sign_with_aux_rand`] instead. The Bonsai half
+    /// follows [`bonsai::SigningKey::sign`], including its signature limit.
     pub fn sign(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>, Error> {
-        let framed = context_message(message, context)?;
+        self.sign_with(message, context, None)
+    }
+
+    /// Signs as [`Self::sign`] does, but passes `aux_rand` to BIP 340, which recommends fresh
+    /// random bytes for each signature to protect the secp256k1 key against fault and
+    /// side-channel attacks. The Bonsai half is deterministic either way.
+    pub fn sign_with_aux_rand(
+        &self,
+        message: &[u8],
+        context: &[u8],
+        aux_rand: &[u8; 32],
+    ) -> Result<Vec<u8>, Error> {
+        self.sign_with(message, context, Some(aux_rand))
+    }
+
+    /// Signs both halves, with BIP 340 auxiliary randomness when `aux_rand` is given.
+    fn sign_with(
+        &self,
+        message: &[u8],
+        context: &[u8],
+        aux_rand: Option<&[u8; 32]>,
+    ) -> Result<Vec<u8>, Error> {
+        let schnorr_message = schnorr_message(&context_message(message, context)?);
         let mut signature = self.bonsai.sign(message, context)?;
-        let schnorr =
-            secp256k1::schnorr::sign_no_aux_rand(&schnorr_message(&framed), &self.schnorr);
+        let schnorr = match aux_rand {
+            Some(aux_rand) => {
+                secp256k1::schnorr::sign_with_aux_rand(&schnorr_message, &self.schnorr, aux_rand)
+            }
+            None => secp256k1::schnorr::sign_no_aux_rand(&schnorr_message, &self.schnorr),
+        };
         signature.extend_from_slice(&schnorr.to_byte_array());
         Ok(signature)
+    }
+}
+
+/// Erases the secp256k1 secret, as the Bonsai key erases its own on drop.
+impl Drop for SigningKey {
+    fn drop(&mut self) {
+        self.schnorr.non_secure_erase();
     }
 }
 

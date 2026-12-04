@@ -225,7 +225,10 @@ pub mod testing {
 
     /// A strategy to generate an arbitrary PQ transparent typecode.
     pub fn arb_pq_typecode() -> impl Strategy<Value = Typecode> {
-        select(vec![Typecode::PqTransparent(PqScheme::Bonsai)])
+        select(vec![
+            Typecode::PqTransparent(PqScheme::Bonsai),
+            Typecode::PqTransparent(PqScheme::BonsaiSchnorr),
+        ])
     }
 
     /// A strategy to generate an arbitrary shielded (Sapling, Orchard, or unknown) typecode.
