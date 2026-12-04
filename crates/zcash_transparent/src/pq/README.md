@@ -169,7 +169,10 @@ network and the index of the input among the PQ inputs; it reads the input scrip
 from the transaction and finishes the digest in time proportional to that input, so checking
 every input of a transaction is linear in its size. The prepared value holds no reference to
 the transaction and can be shared between threads. The caller resolves outpoints, enforces
-the coin-kind rule and controls activation.
+the coin-kind rule and controls activation. The caller also checks the transparent value pool
+delta against the coins spent and the outputs created, of both kinds, for every transaction:
+preparation checks it again only for a transaction it is given, which is one with PQ inputs to
+verify, so a legacy input funding PQ outputs is checked by the caller alone.
 
 **Signing.** A PQ input signs the v7 (ZIP 248) signature digest, extended for PQ inputs:
 it commits to the transaction identifier (so to every effect, including every PQ input and

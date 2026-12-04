@@ -106,11 +106,15 @@ where
     /// outputs, [`PqInputError::PreviousOutputCount`] if either slice does not have one
     /// output per input, and [`PqInputError::TransparentDeltaMismatch`] if the transparent
     /// value pool delta is not the value of every coin the legacy and PQ inputs spend less
-    /// the value of every legacy and PQ output. One delta covers both kinds of coin, so
-    /// this is the only place a transaction with PQ entries has every coin it spends at
-    /// hand; a validator that verifies PQ inputs another way must check it too. The caller
-    /// checks what one transaction cannot: that each PQ input spends a PQ output, and that
-    /// each legacy input spends a legacy one.
+    /// the value of every legacy and PQ output.
+    ///
+    /// That delta check is a convenience, not the validator's check: a validator must
+    /// check the transparent delta against the coins spent and the outputs created, of
+    /// both kinds, for every transaction, since this function is called only to verify PQ
+    /// inputs and refuses a transaction with no PQ entries. A transaction whose legacy
+    /// input funds PQ outputs, with no PQ inputs, is checked by nothing here unless the
+    /// caller prepares it anyway. The caller also checks what one transaction cannot: that
+    /// each PQ input spends a PQ output, and that each legacy input spends a legacy one.
     ///
     /// [`V7SignatureHashes::pq_signature_hash`]: super::sighash::V7SignatureHashes::pq_signature_hash
     pub fn prepare_pq_inputs(
@@ -184,7 +188,7 @@ impl<A: Authorization> TransactionData<A> {
 
 /// What verifying a transaction's post-quantum inputs shares, computed once by
 /// [`TransactionData::prepare_pq_inputs`] after it checked the number of previous
-/// outputs.
+/// outputs and the transparent value pool delta against them.
 ///
 /// It keeps digests and a copy of the PQ previous outputs, not the transaction, so it can
 /// be cached beside an owned transaction and shared between threads that verify its
