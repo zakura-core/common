@@ -23,6 +23,10 @@ use crate::transaction::{
     v7::{BundleData, BundleId, BundleType, BundleVariant, Envelope},
 };
 
+/// Every vector's lock time. Each has a legacy or PQ input, so each encodes it after its
+/// PQ lists, the PQ-only vector included.
+const LOCK_TIME: u32 = 2_999_990;
+
 /// The legacy-only transaction, as written on the wire. It is the same in builds with and
 /// without the `pq` feature.
 const LEGACY_TX: &str = concat!(
@@ -111,10 +115,14 @@ fn the_legacy_only_vector_is_the_same_in_every_build() {
         tx.auth_commitment().as_bytes(),
         LEGACY_AUTH_COMMITMENT,
     );
-    // The effecting payload ends with the two zero counts.
+    // The effecting payload ends with the two zero counts, then the lock time.
     let envelope = envelope(LEGACY_TX);
     let effect = envelope.effect_bundle(BundleType::TRANSPARENT).unwrap();
-    assert!(effect.data.ends_with(&[0x00, 0x00]));
+    assert!(
+        effect
+            .data
+            .ends_with(&[&[0x00, 0x00][..], &LOCK_TIME.to_le_bytes()].concat())
+    );
     assert_eq!(envelope.effect_bundles().len(), 1);
     assert_eq!(envelope.auth_bundles().len(), 1);
 }
@@ -161,15 +169,17 @@ fn a_pq_input_or_output_does_not_decode_without_the_feature() {
     }
 
     // A non-zero count alone is enough: the legacy-only vector with one PQ output, or
-    // with one PQ input, in place of its two zero counts.
+    // with one PQ input, in place of its two zero counts, before its lock time.
     let one_output = [&[0x00, 0x01][..], &[0; 42]].concat();
     let one_input = [&[0x01][..], &[0; 40], &[0x00]].concat();
     for pq_lists in [one_output, one_input] {
         let (header, deltas, mut effects, auths) = envelope(LEGACY_TX).into_parts();
         assert_eq!(effects[0].bundle, BundleId::TRANSPARENT);
         let data = &mut effects[0].data;
+        let lock_time = data.split_off(data.len() - 4);
         data.truncate(data.len() - 2);
         data.extend_from_slice(&pq_lists);
+        data.extend_from_slice(&lock_time);
         let mut bytes = Vec::new();
         Envelope::new(header, deltas, effects, auths)
             .unwrap()
@@ -246,10 +256,6 @@ mod with_pq {
             pq_outpoint, pq_output_index,
         },
     };
-
-    /// Every vector's lock time. Each has a legacy or PQ input, so each encodes it after
-    /// its PQ lists, the PQ-only vector included.
-    const LOCK_TIME: u32 = 2_999_990;
 
     /// The digest of the mixed transaction's PQ lists. The earlier framing pinned the
     /// same value as its type 7 bundle's effects digest.

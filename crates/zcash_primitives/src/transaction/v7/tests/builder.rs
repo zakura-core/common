@@ -379,8 +379,8 @@ fn v7_builder_creates_a_post_quantum_output() {
     );
 
     // The PQ output is in the transparent bundle's payload, after the legacy lists: a
-    // zero PQ input count, one PQ output, and the output's 42 bytes. No other bundle
-    // carries it.
+    // zero PQ input count, one PQ output, and the output's 42 bytes, then the lock time
+    // the legacy input makes present. No other bundle carries it.
     use crate::transaction::v7::{BundleId, Envelope};
     let mut bytes = Vec::new();
     tx.write(&mut bytes).unwrap();
@@ -398,6 +398,7 @@ fn v7_builder_creates_a_post_quantum_output() {
         .data;
     let mut tail = vec![0x00, 0x01];
     outputs[0].write(&mut tail).unwrap();
+    tail.extend_from_slice(&tx.lock_time().to_le_bytes());
     assert!(payload.ends_with(&tail));
 }
 
