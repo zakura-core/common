@@ -108,7 +108,9 @@ pub fn commitment(parameters: ParameterSet, public_key: &[u8]) -> Result<[u8; 32
 mod tests {
     use super::*;
     use crate::pq::{bonsai, hybrid, output};
-    use zcash_address::unified::{Address, Container, Encoding, PqScheme, Receiver};
+    use zcash_address::unified::{
+        Address, Container, Encoding, PqScheme, Receiver, Revision, Uitem,
+    };
     use zcash_protocol::consensus::NetworkType;
 
     fn bonsai_key() -> [u8; bonsai::PUBLIC_KEY_BYTES] {
@@ -225,19 +227,24 @@ mod tests {
         for (parameters, key) in keys() {
             let commitment = commitment(parameters, &key).expect("key length matches");
 
-            let ua = Address::try_from_items(vec![
-                // A shielded receiver, which every Revision 0 unified address must carry. Its
-                // bytes are not a valid Orchard address and nothing here parses them as one.
-                Receiver::Orchard([0; 43]),
-                Receiver::PqTransparent {
-                    scheme: parameters.address_scheme(),
-                    commitment,
-                },
-            ])
+            let ua = Address::try_from_items(
+                Revision::R0,
+                vec![
+                    // A shielded receiver, which every Revision 0 unified address must carry.
+                    // Its bytes are not a valid Orchard address and nothing here parses them as
+                    // one.
+                    Uitem::Data(Receiver::Orchard([0; 43])),
+                    Uitem::Data(Receiver::PqTransparent {
+                        scheme: parameters.address_scheme(),
+                        commitment,
+                    }),
+                ],
+            )
             .expect("a PQ receiver beside a shielded one is well formed");
 
             let encoded = ua.encode(&NetworkType::Main);
-            let (network, decoded) = Address::decode(&encoded).expect("the address decodes");
+            let (network, _revision, decoded) =
+                Address::decode(&encoded).expect("the address decodes");
             assert_eq!(network, NetworkType::Main);
 
             let paid = decoded
