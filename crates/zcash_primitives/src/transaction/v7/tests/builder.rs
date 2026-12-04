@@ -326,12 +326,16 @@ fn v7_builder_creates_a_post_quantum_output() {
         .add_transparent_p2pkh_input(pubkey, OutPoint::new([1; 32], 0), prev_coin)
         .unwrap();
     builder
-        .add_transparent_pq_output(parameters, &commitment, Zatoshis::const_from_u64(30_000))
+        .add_transparent_pq_output::<Infallible>(
+            parameters,
+            &commitment,
+            Zatoshis::const_from_u64(30_000),
+        )
         .unwrap();
     for version in [TxVersion::V5, TxVersion::V6] {
         assert_matches!(
             builder.propose_version::<Infallible>(version),
-            Err(Error::PqOutputRequiresV7(v)) if v == version
+            Err(Error::PqRequiresV7(v)) if v == version
         );
     }
     let change = TransparentAddress::from_pubkey(&pubkey);
@@ -372,6 +376,32 @@ fn v7_builder_creates_a_post_quantum_output() {
         crate::transaction::v7::pq_output_index(u32::MAX as usize, 1),
         None
     );
+
+    // A PQ bundle without inputs has nothing to authorize, so an authorizing entry for
+    // it does not decode, even when the envelope is otherwise well-formed.
+    use crate::transaction::v7::{BundleData, BundleId, Envelope};
+    let mut bytes = Vec::new();
+    tx.write(&mut bytes).unwrap();
+    let (header, deltas, effects, mut auths) = Envelope::read(&bytes[..]).unwrap().into_parts();
+    assert!(
+        auths
+            .iter()
+            .all(|auth| auth.bundle != BundleId::PQ_TRANSPARENT)
+    );
+    auths.push(BundleData {
+        bundle: BundleId::PQ_TRANSPARENT,
+        data: vec![],
+    });
+    let mut edited = Vec::new();
+    Envelope::new(header, deltas, effects, auths)
+        .unwrap()
+        .write(&mut edited)
+        .unwrap();
+    let error = Transaction::read(&edited[..], BranchId::Nu7_1).unwrap_err();
+    assert!(
+        alloc::format!("{error}").contains("PQ bundle without inputs"),
+        "{error}"
+    );
 }
 
 /// A PQ coin's single key, its output, and the builder that spends it.
@@ -391,7 +421,7 @@ fn pq_key(seed: u8) -> (::transparent::pq::bonsai::SigningKey, [u8; 32]) {
 fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
     use crate::transaction::{
         fees::zip317,
-        pq::PqInputError,
+        pq::{PqInputError, pq_sighash, single_key_script_sig, transparent_sighash},
         v7::{PqBundle, PqTxIn, PqTxOut},
     };
     use ::transparent::{
@@ -448,7 +478,7 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
     let total = 50_000 + 1_000_000 + 2_000_000;
     let (_, commitment_c) = pq_key(5);
     builder
-        .add_transparent_pq_output(
+        .add_transparent_pq_output::<Infallible>(
             ParameterSet::Bonsai,
             &commitment_c,
             Zatoshis::const_from_u64(total - fee.into_u64()),
@@ -494,15 +524,20 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
         );
     }
     // Every PQ signature commits to every PQ spent output and to the transparent ones.
+    // Another PQ spent value also breaks the PQ delta, which is checked first.
     let mut other_value = pq_coins;
     other_value[1] = PqTxOut::new(
         Zatoshis::const_from_u64(2_000_001),
         ParameterSet::Bonsai,
         commitment_a,
     );
-    assert!(
-        tx.verify_pq_input(network_type, 0, &spent, &other_value)
-            .is_err()
+    assert_eq!(
+        tx.verify_pq_input(network_type, 0, &spent, &other_value),
+        Err(PqInputError::DeltaMismatch)
+    );
+    assert_ne!(
+        pq_sighash(&tx, 0, &spent, &other_value),
+        pq_sighash(&tx, 0, &spent, &pq_coins)
     );
     let other_transparent = [TxOut::new(
         Zatoshis::const_from_u64(50_001),
@@ -526,6 +561,36 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
         )
         .is_err()
     );
+
+    // The PQ and transparent digests of input 0 are separated by bundle id, so a
+    // signature over one is not a signature over the other: the PQ key's signature over
+    // the transparent digest does not spend the PQ coin.
+    let transparent_digest = transparent_sighash(&tx, 0, &spent).unwrap();
+    let pq_digest = pq_sighash(&tx, 0, &spent, &pq_coins).unwrap();
+    assert_ne!(transparent_digest, pq_digest);
+    let (key, _) = pq_key(3);
+    let committed =
+        ::transparent::pq::single_key::body(ParameterSet::Bonsai, &key.public_key()).unwrap();
+    let context = ::transparent::pq::output::signing_context(network_type, ParameterSet::Bonsai);
+    let mut cross_domain = tx.clone().into_data();
+    for (digest, expect_valid) in [(pq_digest, true), (transparent_digest, false)] {
+        let mut signature = key.sign(&digest, context).unwrap();
+        signature.push(0x01);
+        let input = &mut cross_domain.pq_bundle.as_mut().unwrap().inputs_mut()[0];
+        *input = PqTxIn::from_parts(
+            input.prevout().clone(),
+            single_key_script_sig(&signature, &committed.0),
+            input.sequence(),
+        );
+        assert_eq!(
+            cross_domain
+                .verify_pq_input(network_type, 0, &spent, &pq_coins)
+                .is_ok(),
+            expect_valid,
+            "a signature over the {} digest",
+            if expect_valid { "PQ" } else { "transparent" }
+        );
+    }
 
     // The two inputs spend outputs to the same key. A signature made for one input does
     // not spend the other, since each digest commits to its input's position.
@@ -566,7 +631,7 @@ fn v7_coinbase_may_pay_but_not_spend_a_post_quantum_output() {
     let (key, commitment) = pq_key(3);
     let mut builder = Builder::new(network(), height, BuildConfig::V7Coinbase(v7_coinbase(0)));
     builder
-        .add_transparent_pq_output(
+        .add_transparent_pq_output::<Infallible>(
             ParameterSet::Bonsai,
             &commitment,
             Zatoshis::const_from_u64(312_500_000 - 37_500_000),

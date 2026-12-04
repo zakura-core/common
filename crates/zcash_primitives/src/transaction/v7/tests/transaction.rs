@@ -857,6 +857,34 @@ fn from_parts_v7_enforces_the_bundle_local_rules() {
     for (pool, error) in pools {
         assert_eq!(error, Some(BundleRuleError::CoinbaseSpends(pool)));
     }
+    // Nor spend a post-quantum transparent coin.
+    #[cfg(feature = "pq")]
+    {
+        use crate::transaction::v7::{PqBundle, PqTxIn};
+        let pq_spend = PqBundle::from_parts(
+            vec![PqTxIn::from_parts(
+                transparent::OutPoint::new([1; 32], 0),
+                Script::default(),
+                0,
+            )],
+            vec![],
+        );
+        assert_eq!(
+            TransactionData::<Authorized>::from_parts_v7_with_pq(
+                BranchId::Nu7_1,
+                0,
+                BlockHeight::from_u32(0),
+                None,
+                None,
+                None,
+                None,
+                coinbase.clone(),
+                Some(pq_spend),
+            )
+            .err(),
+            Some(BundleRuleError::CoinbaseSpends(BundleType::PQ_TRANSPARENT))
+        );
+    }
     assert_eq!(from_parts(None, None, None, None, coinbase), None);
 
     // A transparent or coinbase delta needs its bundle. A transparent bundle without inputs
@@ -937,11 +965,28 @@ fn mixed_sapling_anchors_are_rejected_at_construction_and_freeze() {
         .err(),
         Some(crate::transaction::v7::BundleRuleError::MixedSaplingAnchors),
     );
-    let replaced = tx.map_bundles::<Authorized>(|t| t, |_| mixed, |o| o);
+    let replaced = map_bundles(tx, |t| t, |_| mixed, |o| o);
     assert_eq!(
         replaced.freeze().unwrap_err().kind(),
         std::io::ErrorKind::InvalidData
     );
+}
+
+type TransparentBundle = Option<::transparent::bundle::Bundle<::transparent::bundle::Authorized>>;
+type SaplingBundle = Option<sapling::Bundle<sapling::bundle::Authorized, ZatBalance>>;
+type OrchardBundle = Option<orchard::Bundle<orchard::bundle::Authorized, ZatBalance>>;
+
+/// Maps the bundles of `tx`, keeping its post-quantum bundle, if it may have one.
+fn map_bundles(
+    tx: TransactionData<Authorized>,
+    f_transparent: impl FnOnce(TransparentBundle) -> TransparentBundle,
+    f_sapling: impl FnOnce(SaplingBundle) -> SaplingBundle,
+    f_orchard: impl FnMut(OrchardBundle) -> OrchardBundle,
+) -> TransactionData<Authorized> {
+    #[cfg(feature = "pq")]
+    return tx.map_bundles::<Authorized>(f_transparent, f_sapling, f_orchard, |pq| pq);
+    #[cfg(not(feature = "pq"))]
+    tx.map_bundles::<Authorized>(f_transparent, f_sapling, f_orchard)
 }
 
 /// Bundles replaced after construction are checked again when the data is frozen, so no
@@ -953,12 +998,8 @@ fn freezing_checks_the_bundle_local_rules_again() {
         Transaction::read(&hex::decode(tv.tx.as_bytes()).unwrap()[..], BranchId::Nu7_1).unwrap();
     let txid = tx.txid();
 
-    let unchanged = tx
-        .into_data()
-        .map_bundles::<Authorized>(|t| t, |s| s, |o| o);
-    let without_transparent = unchanged
-        .clone()
-        .map_bundles::<Authorized>(|_| None, |s| s, |o| o);
+    let unchanged = map_bundles(tx.into_data(), |t| t, |s| s, |o| o);
+    let without_transparent = map_bundles(unchanged.clone(), |_| None, |s| s, |o| o);
     assert_eq!(unchanged.freeze().unwrap().txid(), txid);
     let error = without_transparent.freeze().unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);

@@ -368,6 +368,72 @@ mod output_spends {
         }
     }
 
+    /// The v7 rules hold PQ inputs and the PQ delta to the same rules as transparent ones:
+    /// no input has a null previous output, the delta never takes back more than the
+    /// outputs create, and without inputs it is exactly minus the outputs.
+    #[test]
+    fn transaction_rules_check_pq_inputs_and_the_pq_delta() {
+        use crate::transaction::v7::TransactionRuleError as E;
+
+        let body = Code(vec![0x51]);
+        let tx = transaction(&body);
+        assert_eq!(tx.check_v7_transaction_rules(), Ok(()));
+        assert_eq!(tx.check_pq_delta(&pq_previous_outputs(&tx).unwrap()), Ok(()));
+
+        let mut null = transaction(&body);
+        set_pq_input(&mut null, 0, OutPoint::NULL, Script::default(), 0);
+        assert_eq!(null.check_v7_transaction_rules(), Err(E::NullPrevout));
+
+        // With inputs, a delta below minus the outputs' value.
+        let mut below = transaction(&body);
+        below.v7.as_mut().unwrap().value_deltas.pq_transparent = ZatBalance::const_from_i64(-1);
+        assert_eq!(below.check_v7_transaction_rules(), Err(E::PqDeltaMismatch));
+        // The delta that the rules allow must still match the spent coins.
+        let mut other = transparent_change(&body, 99);
+        assert_eq!(other.check_v7_transaction_rules(), Ok(()));
+        assert_eq!(
+            other.check_pq_delta(&pq_previous_outputs(&other).unwrap()),
+            Err(PqInputError::DeltaMismatch)
+        );
+
+        // Without inputs, any delta but minus the outputs' value.
+        let output = PqTxOut::new(
+            Zatoshis::const_from_u64(10),
+            PARAMETERS,
+            tx_output_commitment(&body),
+        );
+        for (delta, result) in [(-10, Ok(())), (-9, Err(E::PqDeltaMismatch)), (-11, Err(E::PqDeltaMismatch))] {
+            other.pq_bundle = Some(PqBundle::from_parts(vec![], vec![output]));
+            other.v7.as_mut().unwrap().value_deltas.pq_transparent =
+                ZatBalance::const_from_i64(delta);
+            let rules = other.check_v7_transaction_rules();
+            if result.is_ok() {
+                // The other rules may still reject the edited transaction, but not for
+                // its PQ delta.
+                assert_ne!(rules, Err(E::PqDeltaMismatch), "delta {delta}");
+            } else {
+                assert_eq!(rules, result, "delta {delta}");
+            }
+        }
+    }
+
+    /// The fixture with its PQ delta and fee moved so the delta is `pq_delta`.
+    fn transparent_change(body: &Code, pq_delta: i64) -> TransactionData<TestUnauthorized> {
+        let mut tx = transaction(body);
+        let fields = tx.v7.as_mut().unwrap();
+        fields.value_deltas.pq_transparent = ZatBalance::const_from_i64(pq_delta);
+        fields.value_deltas.fee = ZatBalance::const_from_i64(90 - pq_delta);
+        tx
+    }
+
+    /// The commitment of the PQ outputs the fixture spends.
+    fn tx_output_commitment(body: &Code) -> [u8; 32] {
+        *output::parse_output(&output::output_script(PARAMETERS, body).unwrap())
+            .unwrap()
+            .unwrap()
+            .commitment()
+    }
+
     #[test]
     fn transaction_verifier_checks_the_input_and_its_previous_outputs() {
         let body = Code(vec![0x51]);
@@ -613,9 +679,15 @@ mod output_spends {
             spent[0].parameters(),
             *spent[0].commitment(),
         );
+        // Another spent value no longer matches the PQ delta, and it changes the digest
+        // the signature covers.
         assert_eq!(
             parsed.verify_pq_input(NETWORK, 0, &[], &[wrong_amount]),
-            Err(PqInputError::Output(spend_null_fail().unwrap_err()))
+            Err(PqInputError::DeltaMismatch)
+        );
+        assert_ne!(
+            pq_sighash(&parsed, 0, &[], &[wrong_amount]),
+            pq_sighash(&parsed, 0, &[], &spent)
         );
     }
 
@@ -643,11 +715,16 @@ mod output_spends {
                     TxOut::new(Zatoshis::const_from_u64(89), Script(Code(vec![0x51])));
             },
             |tx: &mut TransactionData<TestUnauthorized>| {
+                // The PQ delta follows the spent value, so the change reaches the
+                // signature rather than the delta check.
                 tx.transparent_bundle
                     .as_mut()
                     .unwrap()
                     .authorization
                     .input_amounts[0] = Zatoshis::const_from_u64(101);
+                let fields = tx.v7.as_mut().unwrap();
+                fields.value_deltas.pq_transparent = ZatBalance::const_from_i64(101);
+                fields.value_deltas.fee = ZatBalance::const_from_i64(-11);
             },
             |tx: &mut TransactionData<TestUnauthorized>| {
                 set_pq_input(tx, 0, OutPoint::new([8; 32], 0), Script::default(), 0);
