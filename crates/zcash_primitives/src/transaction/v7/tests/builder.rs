@@ -628,6 +628,42 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
     }
 }
 
+/// The builder refuses a second post-quantum input that spends an outpoint another one
+/// already spends, and the refusal leaves the builder as it was. Without the check one
+/// coin would count twice in the balance and need two signatures.
+#[cfg(all(feature = "transparent-inputs", feature = "pq"))]
+#[test]
+fn v7_builder_refuses_a_repeated_post_quantum_outpoint() {
+    use crate::transaction::{fees::zip317, v7::PqTxOut};
+    use ::transparent::{bundle::OutPoint, pq::ParameterSet};
+
+    let coin = PqTxOut::new(
+        Zatoshis::const_from_u64(1_000_000),
+        ParameterSet::Bonsai,
+        pq_key(3).1,
+    );
+    let outpoint = OutPoint::new([2; 32], 0);
+    let mut builder = Builder::new(network(), NU7_1.into(), standard(None));
+    builder
+        .add_transparent_pq_input::<Infallible>(pq_key(3).0, outpoint.clone(), coin)
+        .unwrap();
+    #[allow(deprecated)]
+    let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+
+    assert_matches!(
+        builder.add_transparent_pq_input::<Infallible>(pq_key(3).0, outpoint.clone(), coin),
+        Err(Error::PqDuplicateInput(o)) if o == outpoint
+    );
+    #[allow(deprecated)]
+    let fee_after = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+    assert_eq!(fee_after, fee);
+
+    // The check is by outpoint: the same key may spend another coin.
+    builder
+        .add_transparent_pq_input::<Infallible>(pq_key(3).0, OutPoint::new([2; 32], 1), coin)
+        .unwrap();
+}
+
 /// A coinbase transaction cannot spend a PQ coin, but a v7 one may pay a PQ output.
 #[cfg(all(feature = "transparent-inputs", feature = "pq"))]
 #[test]

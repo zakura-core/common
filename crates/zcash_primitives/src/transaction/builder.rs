@@ -218,6 +218,9 @@ pub enum Error<FE> {
     PqInputKeyMismatch,
     /// A post-quantum input could not be signed.
     PqSigning,
+    /// The transaction already has a post-quantum input that spends this outpoint.
+    #[cfg(feature = "pq")]
+    PqDuplicateInput(transparent::bundle::OutPoint),
     /// The coinbase bundle of a v7 coinbase transaction is invalid.
     V7Coinbase(v7::CoinbaseError),
     /// The v7 transaction parts violate a bundle-local rule, such as matching Sapling anchors.
@@ -303,6 +306,13 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
                 write!(f, "The post-quantum input's key does not hold its output")
             }
             Error::PqSigning => write!(f, "A post-quantum input could not be signed"),
+            #[cfg(feature = "pq")]
+            Error::PqDuplicateInput(outpoint) => write!(
+                f,
+                "The transaction already spends post-quantum output {} of transaction {}",
+                outpoint.n(),
+                outpoint.txid()
+            ),
             Error::V7Coinbase(err) => write!(f, "Invalid v7 coinbase bundle: {err}"),
             Error::V7Bundle(err) => write!(f, "Invalid v7 bundle: {err}"),
             Error::V7Transaction(err) => write!(f, "Invalid v7 transaction: {err}"),
@@ -1585,7 +1595,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// Only a v7 transaction can carry one, as for [`Self::add_transparent_pq_output`], and
     /// a coinbase transaction cannot. Returns [`Error::PqInputKeyMismatch`] if the coin
-    /// does not commit to the key's single-key script under its parameter set.
+    /// does not commit to the key's single-key script under its parameter set, and
+    /// [`Error::PqDuplicateInput`] if another post-quantum input already spends `utxo`.
     #[cfg(feature = "pq")]
     pub fn add_transparent_pq_input<FE>(
         &mut self,
@@ -1593,6 +1604,14 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         utxo: transparent::bundle::OutPoint,
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
+        if self
+            .pq_builder
+            .inputs
+            .iter()
+            .any(|input| input.prevout == utxo)
+        {
+            return Err(Error::PqDuplicateInput(utxo));
+        }
         let body = transparent::pq::single_key::body(coin.parameters(), &signing_key.public_key())
             .map_err(|_| Error::PqInputKeyMismatch)?;
         if transparent::util::sha256::hash(&body.0) != *coin.commitment() {
