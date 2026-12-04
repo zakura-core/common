@@ -14,7 +14,7 @@
 //! Restoring the seed in the other mode gives a different key, and so a different address.
 //!
 //! The body is `PUSH<n>(public key) OP_CHECKBONSAISIG`, forty-two bytes for Bonsai and
-//! seventy-four for Bonsai AND Schnorr. It carries no
+//! seventy-four for hybrid Bonsai + Schnorr. It carries no
 //! format or scheme of its own: the output names both and binds them into the signing context, so the same body under a different scheme is a different output
 //! that a signature for one cannot authorize.
 //!

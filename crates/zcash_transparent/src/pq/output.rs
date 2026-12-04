@@ -7,7 +7,7 @@
 //! `zakura-primitives` encodes; this module holds what the spend rules need from them, [`PqOutput`].
 //!
 //! Format 0 is the only format defined so far: its commitment is always a thirty-two-byte
-//! `SHA-256`. Its schemes are 1, Bonsai, and 2, Bonsai AND Schnorr. A later format can change what the
+//! `SHA-256`. Its schemes are 1, Bonsai, and 2, hybrid Bonsai + Schnorr. A later format can change what the
 //! commitment is without a new bundle type, and a later scheme can be added without a new
 //! format. Within format 0 the scheme selects the parameter set and the signing context,
 //! and each pair has its own [`signing_context`], which also names the network.

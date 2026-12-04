@@ -42,7 +42,7 @@ pub enum ParameterSet {
     /// Bonsai (ZPQ-SHA2-160), scheme 1. A further parameter set arrives as a new variant with
     /// a scheme number of its own.
     Bonsai,
-    /// Bonsai AND BIP 340 Schnorr over secp256k1, scheme 2: a composite key and signature
+    /// Hybrid Bonsai + BIP 340 Schnorr over secp256k1, scheme 2: a joined key and signature
     /// that verify only if both halves do. See [`hybrid`].
     BonsaiSchnorr,
 }

@@ -70,7 +70,7 @@ Format 0:
 | Scheme | Parameter set | Public key | Signature | Commitment | Signing context |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Bonsai (ZPQ-SHA2-160) | 40 bytes | 7,812 bytes | `SHA-256(body)` | `ZCASH/PQ/OUT/<network>` + `00 01` |
-| 2 | Bonsai AND BIP 340 Schnorr (candidate) | 72 bytes | 7,876 bytes | `SHA-256(body)` | `ZCASH/PQ/OUT/<network>` + `00 02` |
+| 2 | Hybrid Bonsai + BIP 340 Schnorr (candidate) | 72 bytes | 7,876 bytes | `SHA-256(body)` | `ZCASH/PQ/OUT/<network>` + `00 02` |
 
 Scheme 2 is a candidate: a Bonsai key and an x-only secp256k1 key, both of which must sign
 (see `hybrid.rs`). Bonsai is a SPHINCS+-style hash-based signature with
@@ -136,7 +136,7 @@ body, executed or not, so no opcode means one thing in a legacy script and anoth
 one.
 
 Every signature check in a PQ body uses the output's scheme: Bonsai under scheme 1, and
-Bonsai AND Schnorr under scheme 2. The checker requires a public key of exactly the
+hybrid Bonsai + Schnorr under scheme 2. The checker requires a public key of exactly the
 scheme's length and aborts on anything else, and the legacy checking opcodes are refused,
 so one body cannot mix algorithms: "my PQ key, or my existing ECDSA key after
 a timelock" is a body that can never be spent, by either branch. That is the intent — an adversary who
@@ -144,7 +144,7 @@ can forge ECDSA must have no path to the coins, which is also why no script argu
 select a verifier — but it costs the usual migration and recovery shape, which a legacy
 P2SH script can express. Build a recovery path from several Bonsai keys instead. The same
 check blocks the opposite shape too, a body requiring a Bonsai *and* an ECDSA signature.
-Scheme 2 provides that AND as one composite key instead, so no body needs to express it.
+Scheme 2 provides that as one hybrid key instead, so no body needs to express it.
 
 PQ execution rules are fixed rather than flag-driven: `CHECKLOCKTIMEVERIFY` is always
 enforced, every push in the input and every push the body executes must use its shortest

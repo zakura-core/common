@@ -39,8 +39,8 @@ const PADDING_LEN: usize = 16;
 /// malformed PQ receivers. This is the next unassigned code instead, which also keeps the
 /// receiver's typecode a single byte on the wire.
 pub const PQ_BONSAI_TYPECODE: u32 = 0x04;
-/// The provisional typecode of a post-quantum transparent receiver for Bonsai AND BIP 340
-/// Schnorr, the next unassigned one-byte typecode after Bonsai's.
+/// The provisional typecode of a post-quantum transparent receiver for the hybrid Bonsai +
+/// BIP 340 Schnorr scheme, the next unassigned one-byte typecode after Bonsai's.
 pub const PQ_BONSAI_SCHNORR_TYPECODE: u32 = 0x05;
 
 /// The post-quantum signature scheme that a PQ transparent receiver names.
@@ -54,7 +54,7 @@ pub const PQ_BONSAI_SCHNORR_TYPECODE: u32 = 0x05;
 pub enum PqScheme {
     /// Bonsai (ZPQ-SHA2-160).
     Bonsai,
-    /// Bonsai AND BIP 340 Schnorr over secp256k1.
+    /// Hybrid Bonsai + BIP 340 Schnorr over secp256k1: both signatures are required.
     BonsaiSchnorr,
 }
 
@@ -139,7 +139,7 @@ impl Typecode {
 
             // A PQ receiver outranks legacy transparent, being strictly stronger
             // authorization, and ranks below both shielded pools, being transparent. Among PQ
-            // schemes the one declared later wins, so Bonsai AND Schnorr outranks Bonsai alone,
+            // schemes the one declared later wins, so hybrid Bonsai + Schnorr outranks Bonsai alone,
             // as a hybrid receiver outranks its classical counterpart.
             (Self::PqTransparent(a), Self::PqTransparent(b)) => b.cmp(a),
             (Self::PqTransparent(_), _) => cmp::Ordering::Less,

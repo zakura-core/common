@@ -1,5 +1,5 @@
-//! Bonsai AND BIP 340 Schnorr over secp256k1: a composite key and signature that verify only
-//! if both halves do.
+//! The hybrid Bonsai + BIP 340 Schnorr scheme over secp256k1: a joined key and signature that
+//! verify only if both halves do.
 //!
 //! A coin under this scheme stays safe while either half holds. Before a quantum computer
 //! exists, a classical break of Bonsai, or a faulty Bonsai signer, still leaves the secp256k1
