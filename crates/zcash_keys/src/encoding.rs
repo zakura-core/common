@@ -325,8 +325,6 @@ pub fn decode_extended_full_viewing_key(
 pub fn decode_extfvk_with_network(
     s: &str,
 ) -> Result<(NetworkType, ExtendedFullViewingKey), Bech32DecodeError> {
-    use zcash_protocol::constants::{mainnet, regtest, testnet};
-
     let parsed = CheckedHrpstring::new::<Bech32>(s)?;
     let network = match parsed.hrp().as_str() {
         mainnet::HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY => Ok(NetworkType::Main),

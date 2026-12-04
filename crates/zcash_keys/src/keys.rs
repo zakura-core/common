@@ -3,7 +3,7 @@
 use ::transparent::keys::TransparentKeyScope;
 #[cfg(feature = "zip32-addresses")]
 use alloc::collections::BTreeSet;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Display};
 use nonempty::NonEmpty;
@@ -12,10 +12,14 @@ use zcash_address::unified::{self, Container, Encoding, MetadataItem, Revision, 
 use zcash_protocol::{PoolType, consensus};
 use zip32::{AccountId, DiversifierIndex};
 
-use crate::{
-    address::UnifiedAddress,
-    encoding::{UnifiedDecodingError, UnifiedEncodingError},
-};
+use crate::encoding::{UnifiedDecodingError, UnifiedEncodingError};
+
+#[cfg(feature = "zip32-addresses")]
+use crate::address::UnifiedAddress;
+
+// The requirement combinators and the `ReceiverRequirements` constants below name these
+// variants bare.
+use ReceiverRequirement::*;
 
 #[cfg(any(feature = "sapling", feature = "orchard"))]
 use zcash_protocol::consensus::NetworkConstants;
@@ -672,7 +676,6 @@ impl ReceiverRequirement {
     /// exists. [`ReceiverRequirement::Require`] and [`ReceiverRequirement::Omit`] are
     /// incompatible; attempting an intersection between these will return an error.
     pub fn intersect(self, other: Self) -> Result<Self, ReceiverRequirementError> {
-        use ReceiverRequirement::*;
         match (self, other) {
             (Require, Omit) | (Omit, Require) => Err(ReceiverRequirementError::Conflict),
             (Require, Require) | (Require, Allow) | (Allow, Require) => Ok(Require),
@@ -743,7 +746,6 @@ impl ReceiverRequirements {
         sapling: ReceiverRequirement,
         p2pkh: ReceiverRequirement,
     ) -> Result<Self, ReceiverRequirementError> {
-        use ReceiverRequirement::*;
         if orchard == Omit && sapling == Omit {
             Err(ReceiverRequirementError::NoShieldedReceiver)
         } else {
@@ -756,22 +758,13 @@ impl ReceiverRequirements {
     }
 
     /// Constructs a new unified address request that allows a receiver of each type.
-    pub const ALLOW_ALL: ReceiverRequirements = {
-        use ReceiverRequirement::*;
-        Self::unsafe_new(Allow, Allow, Allow)
-    };
+    pub const ALLOW_ALL: ReceiverRequirements = { Self::unsafe_new(Allow, Allow, Allow) };
 
     /// Constructs a new unified address request that allows only shielded receivers.
-    pub const SHIELDED: ReceiverRequirements = {
-        use ReceiverRequirement::*;
-        Self::unsafe_new(Allow, Allow, Omit)
-    };
+    pub const SHIELDED: ReceiverRequirements = { Self::unsafe_new(Allow, Allow, Omit) };
 
     /// Constructs a new unified address request that requires an Orchard receiver, and no others.
-    pub const ORCHARD: ReceiverRequirements = {
-        use ReceiverRequirement::*;
-        Self::unsafe_new(Require, Omit, Omit)
-    };
+    pub const ORCHARD: ReceiverRequirements = { Self::unsafe_new(Require, Omit, Omit) };
 
     /// Constructs a new unified address request that requires a transparent P2PKH receiver, and
     /// no others.
@@ -828,7 +821,6 @@ impl ReceiverRequirements {
         sapling: ReceiverRequirement,
         p2pkh: ReceiverRequirement,
     ) -> Self {
-        use ReceiverRequirement::*;
         if matches!(orchard, Omit) && matches!(sapling, Omit) {
             panic!("At least one shielded receiver must be allowed.")
         }
@@ -2063,8 +2055,6 @@ impl UnifiedIncomingViewingKey {
         _j: DiversifierIndex,
         request: UnifiedAddressRequest,
     ) -> Result<UnifiedAddress, AddressGenerationError> {
-        use ReceiverRequirement::*;
-
         let request = self
             .receiver_requirements(request)
             .map_err(|_| AddressGenerationError::NoSatisfiableReceiver)?;
@@ -2267,7 +2257,6 @@ impl UnifiedIncomingViewingKey {
         &self,
         request: UnifiedAddressRequest,
     ) -> Result<ReceiverRequirements, AddressGenerationError> {
-        use ReceiverRequirement::*;
         match request {
             UnifiedAddressRequest::AllAvailableKeys => self
                 .to_receiver_requirements()
@@ -2318,8 +2307,6 @@ impl UnifiedIncomingViewingKey {
     pub fn to_receiver_requirements(
         &self,
     ) -> Result<ReceiverRequirements, ReceiverRequirementError> {
-        use ReceiverRequirement::*;
-
         let orchard = if self.has_orchard() { Require } else { Omit };
         let sapling = if self.has_sapling() { Require } else { Omit };
         let p2pkh = if self.has_transparent() {
@@ -2404,10 +2391,7 @@ mod tests {
         feature = "transparent-inputs"
     ))]
     use {
-        crate::{
-            address::UnifiedAddress,
-            encoding::{UnifiedDecodingError, UnifiedEncodingError},
-        },
+        crate::encoding::{UnifiedDecodingError, UnifiedEncodingError},
         assert_matches::assert_matches,
         zcash_address::unified::{self, Encoding},
         zcash_protocol::consensus::{NetworkType, TEST_NETWORK},
@@ -2511,6 +2495,7 @@ mod tests {
         feature = "transparent-inputs"
     ))]
     fn ufvk_equivalence_is_mutual_subsumption() {
+        use zcash_address::unified::Revision;
         let usk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &[0; 32], AccountId::ZERO)
             .expect("the seed yields a valid spending key");
         let ufvk = usk.to_unified_full_viewing_key();
@@ -2540,6 +2525,7 @@ mod tests {
     ))]
     fn viewing_keys_encode_at_r0_iff_representable() {
         use super::test_vectors::unified_viewing_keys_r2::TEST_VECTORS;
+        use zcash_address::unified::Revision;
 
         let mut representable = 0;
         let mut unrepresentable = 0;
@@ -2619,6 +2605,7 @@ mod tests {
     ))]
     fn ufvk_round_trip() {
         use super::test_vectors::unified_viewing_keys_r2::TEST_VECTORS;
+        use zcash_address::unified::Revision;
 
         for tv in TEST_VECTORS {
             let ufvk =
@@ -2780,6 +2767,7 @@ mod tests {
     ))]
     fn uivk_round_trip() {
         use super::test_vectors::unified_viewing_keys_r2::TEST_VECTORS;
+        use zcash_address::unified::Revision;
         use zcash_protocol::consensus::NetworkType;
 
         for tv in TEST_VECTORS {
@@ -2816,21 +2804,26 @@ mod tests {
 
             // The Unified Address derived from the decoded UIVK must match the vector,
             // including the P2SH receiver obtained by evaluating a P2SH viewing key
-            // item's wallet policy.
-            let ua = decoded
-                .address(
-                    DiversifierIndex::from(tv.diversifier_index),
-                    UnifiedAddressRequest::AllAvailableKeys,
-                )
-                .unwrap_or_else(|e| {
-                    panic!("UA derivation failed for account {}: {e:?}", tv.account)
-                });
-            assert_eq!(
-                ua.encode_revision(&MAIN_NETWORK, Revision::R2).as_deref(),
-                Ok(tv.derived_ua),
-                "derived UA mismatch for account {}",
-                tv.account
-            );
+            // item's wallet policy. Address derivation needs indexed ZIP 32 addresses.
+            #[cfg(feature = "zip32-addresses")]
+            {
+                use crate::keys::UnifiedAddressRequest;
+
+                let ua = decoded
+                    .address(
+                        DiversifierIndex::from(tv.diversifier_index),
+                        UnifiedAddressRequest::AllAvailableKeys,
+                    )
+                    .unwrap_or_else(|e| {
+                        panic!("UA derivation failed for account {}: {e:?}", tv.account)
+                    });
+                assert_eq!(
+                    ua.encode_revision(&MAIN_NETWORK, Revision::R2).as_deref(),
+                    Ok(tv.derived_ua),
+                    "derived UA mismatch for account {}",
+                    tv.account
+                );
+            }
 
             // Verify key data matches the test vector bytes.
             if let Some(ref expected) = tv.t_p2pkh_ivk_bytes {
@@ -3061,12 +3054,14 @@ mod tests {
     /// transparent-only ZIP 316 Revision 2 (`tu`) Unified Addresses.
     #[test]
     #[cfg(feature = "transparent-inputs")]
+    #[cfg(feature = "zip32-addresses")]
     fn transparent_only_key_generates_tu_address() {
         use super::{
             ReceiverRequirement::{Omit, Require},
             UnifiedAddressRequest,
         };
         use crate::address::UnifiedAddress;
+        use zcash_address::unified::Revision;
 
         let account_pubkey = AccountPrivKey::from_seed(&MAIN_NETWORK, &seed(), AccountId::ZERO)
             .unwrap()
@@ -3128,6 +3123,7 @@ mod tests {
     /// address can be generated for all of the key's items.
     #[test]
     #[cfg(feature = "transparent-inputs")]
+    #[cfg(feature = "zip32-addresses")]
     fn key_with_uninterpretable_data_item_is_not_transparent_only() {
         use super::{
             AddressGenerationError,
@@ -3227,6 +3223,7 @@ mod tests {
     fn orchard_and_transparent_ufvk_is_not_transparent_only_without_orchard() {
         use super::test_vectors::unified_viewing_keys_r2::TEST_VECTORS;
         use super::{AddressGenerationError, UnifiedAddressRequest};
+        use zcash_address::unified::Revision;
 
         let mut checked = 0;
         for tv in TEST_VECTORS {
@@ -3272,6 +3269,7 @@ mod tests {
     /// only way to name them.
     #[test]
     #[cfg(all(feature = "transparent-inputs", feature = "sapling"))]
+    #[cfg(feature = "zip32-addresses")]
     fn shielded_less_requirements_unreachable_by_construction_or_intersection() {
         use super::{
             ReceiverRequirement::{Allow, Omit, Require},
@@ -3385,6 +3383,7 @@ mod tests {
     /// registered from a cosigner set is not the account read back from the wallet.
     #[test]
     #[cfg(feature = "transparent-inputs")]
+    #[cfg(feature = "zip32-addresses")]
     fn ufvk_from_p2sh_round_trips_and_is_transparent_only() {
         use super::{UnifiedAddressRequest, UnifiedFullViewingKey};
         use ::transparent::zip48::{P2shFullViewingKey, P2shKey};

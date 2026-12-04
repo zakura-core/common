@@ -23,7 +23,6 @@ use crate::encoding::{UnifiedDecodingError, UnifiedEncodingError};
 
 #[cfg(feature = "sapling")]
 use sapling::PaymentAddress;
-use zcash_protocol::{PoolType, ShieldedPool};
 
 /// An error that prevents pruning a [`UnifiedAddress`] to a set of item types.
 #[derive(Debug, PartialEq, Eq)]
@@ -1217,6 +1216,7 @@ mod tests {
 
     #[test]
     #[cfg(feature = "orchard")]
+    #[cfg(feature = "zip32-addresses")]
     fn prune_retaining_removes_transparent_receiver() {
         let sk = orchard::keys::SpendingKey::from_zip32_seed(&[0; 32], 0, AccountId::ZERO).unwrap();
         let orchard = orchard::keys::FullViewingKey::from(&sk)

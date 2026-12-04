@@ -340,8 +340,8 @@ mod tests {
 
     use crate::unified::Revision;
     use assert_matches::assert_matches;
-    use zcash_protocol::encoding::MAX_COMPACT_SIZE;
     use zcash_protocol::consensus::NetworkType;
+    use zcash_protocol::encoding::MAX_COMPACT_SIZE;
 
     use crate::{
         kind::unified::{Container, Encoding, MetadataItem, Uitem, private::SealedContainer},

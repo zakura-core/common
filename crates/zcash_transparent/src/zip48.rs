@@ -6,8 +6,8 @@ use core::num::NonZeroU8;
 use bip32::{ChildNumber, ExtendedKeyAttrs, ExtendedPrivateKey, ExtendedPublicKey, Prefix};
 use nonempty::NonEmpty;
 use secp256k1::{PublicKey, SecretKey};
-use zcash_encoding::CompactSize;
 use zcash_protocol::consensus::{self, NetworkConstants};
+use zcash_protocol::encoding::CompactSize;
 use zcash_script::{
     descriptor::{self, KeyExpression, KeyOrigin, sh, sortedmulti},
     script,
@@ -760,7 +760,8 @@ impl P2shIncomingViewingKey {
         // it can be fixed here.
         let redeem_script = sortedmulti(self.threshold.get(), &keys)
             .expect("child numbers are non-hardened, chance of failure is around 2^-127");
-        let script_pubkey = sh(&redeem_script);
+        let script_pubkey = sh(&redeem_script)
+            .expect("ZIP 48 allows at most 15 keys, so the redeem script is at most 513 bytes");
 
         (
             TransparentAddress::from_script_pubkey(&script_pubkey).expect("valid"),
