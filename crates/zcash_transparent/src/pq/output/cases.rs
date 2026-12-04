@@ -254,12 +254,12 @@ fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
     let mut body = vec![0x76, u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap()]; // DUP argument; push key
     body.extend_from_slice(&[0; crypto::PUBLIC_KEY_BYTES]);
     body.extend_from_slice(&[
-        pq::OP_CHECKPQSIG,
+        pq::OP_CHECKBONSAISIG,
         0x75,
         u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap(),
-    ]); // CHECKPQSIG DROP; push key
+    ]); // CHECKBONSAISIG DROP; push key
     body.extend_from_slice(&[0; crypto::PUBLIC_KEY_BYTES]);
-    body.push(pq::OP_CHECKPQSIG);
+    body.push(pq::OP_CHECKBONSAISIG);
     let mut signature = vec![0; crypto::SIGNATURE_BYTES];
     signature.push(1);
     let serialized = input(&push(&signature), &body);
@@ -279,7 +279,7 @@ fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
     // A non-empty signature that fails ends the spend at its first check.
     assert_eq!(
         parsed.verify_spend(NETWORK, &serialized, &checker),
-        Err(null_fail(pq_opcode(pq::OP_CHECKPQSIG)))
+        Err(null_fail(pq_opcode(pq::OP_CHECKBONSAISIG)))
     );
     assert_eq!(calls.get(), 1);
     // The body has two checks, but one signature's worth of input pays for only one.
@@ -337,7 +337,7 @@ fn spend(arguments: &[u8], body: &[u8]) -> (Result<bool, Error>, u32) {
 fn single_key_spend() -> (Vec<u8>, Vec<u8>) {
     let key = signing_key(3);
     let mut body = push(&key.public_key());
-    body.push(pq::OP_CHECKPQSIG); // CHECKPQSIG
+    body.push(pq::OP_CHECKBONSAISIG); // CHECKBONSAISIG
     (body, signature_by(&key))
 }
 
@@ -370,7 +370,7 @@ fn the_all_only_rule_does_not_depend_on_the_digest_callback() {
         assert_eq!(
             verify(&naming(&signature, hash_type)),
             Err(script_error(
-                pq_opcode(pq::OP_CHECKPQSIG),
+                pq_opcode(pq::OP_CHECKBONSAISIG),
                 InterpreterError::SigHashNotAll
             )),
             "hash type {hash_type:#04x}"
@@ -388,7 +388,7 @@ fn the_all_only_rule_does_not_depend_on_the_digest_callback() {
         assert_eq!(
             verify(&naming(&signature, hash_type)),
             Err(script_error(
-                pq_opcode(pq::OP_CHECKPQSIG),
+                pq_opcode(pq::OP_CHECKBONSAISIG),
                 InterpreterError::from(SignatureError::from(invalid))
             )),
             "hash type {hash_type:#04x}"
@@ -425,7 +425,7 @@ fn a_refused_hash_type_is_reported_after_the_budget_charge() {
     assert_eq!(
         verify(crypto::SIGNATURE_BYTES - 1),
         Err(script_error(
-            pq_opcode(pq::OP_CHECKPQSIG),
+            pq_opcode(pq::OP_CHECKBONSAISIG),
             InterpreterError::PqCheckBudget
         ))
     );
@@ -433,7 +433,7 @@ fn a_refused_hash_type_is_reported_after_the_budget_charge() {
     assert_eq!(
         verify(crypto::SIGNATURE_BYTES),
         Err(script_error(
-            pq_opcode(pq::OP_CHECKPQSIG),
+            pq_opcode(pq::OP_CHECKBONSAISIG),
             InterpreterError::SigHashNotAll
         ))
     );
@@ -450,9 +450,9 @@ fn failed_at(result: Result<bool, Error>) -> (Vec<u8>, InterpreterError) {
 }
 
 /// The rule that a signature names `SIGHASH_ALL` is the checker's, so it holds at every
-/// opcode that checks a signature, not only at `CHECKPQSIG`.
+/// opcode that checks a signature, not only at `CHECKBONSAISIG`.
 #[test]
-fn the_all_only_rule_applies_to_checkpqsigverify_and_checkpqsigadd() {
+fn the_all_only_rule_applies_to_checkbonsaisigverify_and_checkbonsaisigadd() {
     let verify = |arguments: &[u8], body: &[u8]| {
         let checker = CallbackTransactionSignatureChecker {
             sighash: &fixed_digest,
@@ -462,17 +462,17 @@ fn the_all_only_rule_applies_to_checkpqsigverify_and_checkpqsigadd() {
         output(body).verify_spend(NETWORK, &input(arguments, body), &checker)
     };
 
-    // `<K> CHECKPQSIGVERIFY 1`.
+    // `<K> CHECKBONSAISIGVERIFY 1`.
     let key = signing_key(3);
     let mut body = push(&key.public_key());
-    body.extend_from_slice(&[pq::OP_CHECKPQSIGVERIFY, 0x51]);
+    body.extend_from_slice(&[pq::OP_CHECKBONSAISIGVERIFY, 0x51]);
     let signature = signature_by(&key);
     assert_eq!(verify(&push(&signature), &body), Ok(true));
     let renamed = push(&naming(&signature, 0x81));
     assert_eq!(
         failed_at(verify(&renamed, &body)),
         (
-            vec![pq::OP_CHECKPQSIGVERIFY],
+            vec![pq::OP_CHECKBONSAISIGVERIFY],
             InterpreterError::SigHashNotAll
         )
     );
@@ -493,8 +493,8 @@ fn the_all_only_rule_applies_to_checkpqsigverify_and_checkpqsigadd() {
     // One otherwise valid signature names 0x81 and the other 0x01: the spend fails at
     // the opcode that checks the one naming 0x81, whichever slot it is in.
     for (first, second, opcode) in [
-        (0x01, 0x81, pq::OP_CHECKPQSIGADD),
-        (0x81, 0x01, pq::OP_CHECKPQSIG),
+        (0x01, 0x81, pq::OP_CHECKBONSAISIGADD),
+        (0x81, 0x01, pq::OP_CHECKBONSAISIG),
     ] {
         let arguments = slots(first, second);
         assert_eq!(
@@ -505,15 +505,15 @@ fn the_all_only_rule_applies_to_checkpqsigverify_and_checkpqsigadd() {
     }
 }
 
-/// `<K1> CHECKPQSIG <K2> CHECKPQSIGADD ... <Kn> CHECKPQSIGADD <required> NUMEQUAL`.
+/// `<K1> CHECKBONSAISIG <K2> CHECKBONSAISIGADD ... <Kn> CHECKBONSAISIGADD <required> NUMEQUAL`.
 fn threshold_body(keys: &[crypto::SigningKey], required: u8) -> Vec<u8> {
     let mut body = Vec::new();
     for (index, key) in keys.iter().enumerate() {
         body.extend(push(&key.public_key()));
         body.push(if index == 0 {
-            pq::OP_CHECKPQSIG
+            pq::OP_CHECKBONSAISIG
         } else {
-            pq::OP_CHECKPQSIGADD
+            pq::OP_CHECKBONSAISIGADD
         });
     }
     body.push(0x50 + required);
@@ -522,7 +522,7 @@ fn threshold_body(keys: &[crypto::SigningKey], required: u8) -> Vec<u8> {
 }
 
 #[test]
-fn a_two_of_three_checkpqsigadd_spend_runs_two_checks() {
+fn a_two_of_three_checkbonsaisigadd_spend_runs_two_checks() {
     let keys = [1, 2, 3].map(signing_key);
     let body = threshold_body(&keys, 2);
     // The first key's slot is on top, so the arguments go in reverse key order.
@@ -555,20 +555,20 @@ fn a_two_of_three_checkpqsigadd_spend_runs_two_checks() {
     swapped.extend(push(&signature_by(&keys[1])));
     assert_eq!(
         spend(&swapped, &body).0,
-        Err(null_fail(pq_opcode(pq::OP_CHECKPQSIG)))
+        Err(null_fail(pq_opcode(pq::OP_CHECKBONSAISIG)))
     );
 }
 
 #[test]
 fn a_copied_real_signature_needs_another_signatures_worth_of_bytes() {
     let key = signing_key(1);
-    // SWAP DROP, then DUP <K> CHECKPQSIGVERIFY <K> CHECKPQSIG: one signature, two checks,
+    // SWAP DROP, then DUP <K> CHECKBONSAISIGVERIFY <K> CHECKBONSAISIG: one signature, two checks,
     // and a junk argument below it the body discards.
     let mut body = vec![0x7c, 0x75, 0x76];
     body.extend(push(&key.public_key()));
-    body.push(pq::OP_CHECKPQSIGVERIFY);
+    body.push(pq::OP_CHECKBONSAISIGVERIFY);
     body.extend(push(&key.public_key()));
-    body.push(pq::OP_CHECKPQSIG);
+    body.push(pq::OP_CHECKBONSAISIG);
     let signature = push(&signature_by(&key));
     let arguments = |junk: usize| {
         let mut arguments = push(&vec![0xee; junk]);
@@ -586,7 +586,7 @@ fn a_copied_real_signature_needs_another_signatures_worth_of_bytes() {
         spend(&arguments(junk - 1), &body),
         (
             Err(script_error(
-                pq_opcode(pq::OP_CHECKPQSIG),
+                pq_opcode(pq::OP_CHECKBONSAISIG),
                 InterpreterError::PqCheckBudget
             )),
             1
@@ -596,12 +596,12 @@ fn a_copied_real_signature_needs_another_signatures_worth_of_bytes() {
 
 #[test]
 fn padding_that_pays_for_more_checks_than_the_script_has_counts_only_its_checks() {
-    // DROP <K> CHECKPQSIG, with a signature-sized junk argument the body discards: the input
+    // DROP <K> CHECKBONSAISIG, with a signature-sized junk argument the body discards: the input
     // pays for two checks, but the script can only ever run one.
     let key = signing_key(1);
     let mut body = vec![0x75];
     body.extend(push(&key.public_key()));
-    body.push(pq::OP_CHECKPQSIG);
+    body.push(pq::OP_CHECKBONSAISIG);
     // The junk goes last, so it is on top for DROP.
     let mut arguments = push(&signature_by(&key));
     arguments.extend(push(&vec![0xee; crypto::SIGNATURE_BYTES]));
@@ -612,10 +612,10 @@ fn padding_that_pays_for_more_checks_than_the_script_has_counts_only_its_checks(
 #[test]
 fn multisig_opcodes_are_refused_even_where_they_never_run() {
     let key = signing_key(1);
-    // <K> CHECKPQSIG 0 IF CHECKMULTISIG ENDIF: a valid single-signer spend with a multisig
+    // <K> CHECKBONSAISIG 0 IF CHECKMULTISIG ENDIF: a valid single-signer spend with a multisig
     // in a branch that never executes.
     let mut body = push(&key.public_key());
-    body.extend([pq::OP_CHECKPQSIG, 0x00, 0x63, 0xae, 0x68]);
+    body.extend([pq::OP_CHECKBONSAISIG, 0x00, 0x63, 0xae, 0x68]);
     assert_eq!(
         spend(&push(&signature_by(&key)), &body).0,
         Err(script_error(
@@ -638,7 +638,7 @@ fn legacy_signature_checks_are_refused_even_where_they_never_run() {
         let mut executed = push(&key.public_key());
         executed.push(legacy_byte);
         let mut skipped = push(&key.public_key());
-        skipped.extend([pq::OP_CHECKPQSIG, 0x00, 0x63, legacy_byte, 0x68]);
+        skipped.extend([pq::OP_CHECKBONSAISIG, 0x00, 0x63, legacy_byte, 0x68]);
         for body in [executed, skipped] {
             assert_eq!(
                 spend(&signature, &body).0,
@@ -676,16 +676,16 @@ fn worst_block_under_the_budget() {
         }
         start.elapsed()
     };
-    // `checks` CHECKPQSIGVERIFYs and a final CHECKPQSIG, each with its own copy of the signature
-    // in the input: the most checks an input can buy, at one signature's bytes apiece.
+    // `checks` CHECKBONSAISIGVERIFYs and a final CHECKBONSAISIG, each with its own copy of the
+    // signature in the input: the most checks an input can buy, at one signature's bytes apiece.
     let paid_input = |checks: usize| {
         let mut body = Vec::new();
         for index in 0..checks {
             body.extend(push(&key.public_key()));
             body.push(if index + 1 == checks {
-                pq::OP_CHECKPQSIG
+                pq::OP_CHECKBONSAISIG
             } else {
-                pq::OP_CHECKPQSIGVERIFY
+                pq::OP_CHECKBONSAISIGVERIFY
             });
         }
         (signature.repeat(checks), body)
@@ -725,9 +725,9 @@ fn worst_block_under_the_budget() {
     // each input is refused at its second check.
     let mut copies = push(&key.public_key());
     for _ in 0..99 {
-        copies.extend([0x6e, pq::OP_CHECKPQSIGVERIFY]); // 2DUP CHECKPQSIGVERIFY
+        copies.extend([0x6e, pq::OP_CHECKBONSAISIGVERIFY]); // 2DUP CHECKBONSAISIGVERIFY
     }
-    copies.push(pq::OP_CHECKPQSIG);
+    copies.push(pq::OP_CHECKBONSAISIG);
     let copy_entry = (signature.clone(), copies);
     let attack: Vec<_> = core::iter::repeat_n(
         copy_entry.clone(),

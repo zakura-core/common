@@ -37,7 +37,7 @@
 //!
 //! The variant 0 digest does not depend on the hash type, so these checks themselves
 //! require every non-empty signature to name `SIGHASH_ALL`, before a digest is requested.
-//! That holds for `OP_CHECKPQSIG`, `OP_CHECKPQSIGVERIFY` and `OP_CHECKPQSIGADD` alike.
+//! That holds for `OP_CHECKBONSAISIG`, `OP_CHECKBONSAISIGVERIFY` and `OP_CHECKBONSAISIGADD` alike.
 //! These rules take no legacy interpreter flags.
 //!
 //! No output rule can check the committed body, which is hidden until the spend:
