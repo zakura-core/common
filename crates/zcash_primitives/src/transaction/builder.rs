@@ -973,8 +973,8 @@ pub struct Builder<P, U> {
 #[cfg(feature = "pq")]
 #[derive(Default)]
 struct PqBuilder {
-    inputs: Vec<PqInputInfo>,
-    outputs: Vec<v7::PqTxOut>,
+    inputs: alloc::vec::Vec<PqInputInfo>,
+    outputs: alloc::vec::Vec<v7::PqTxOut>,
 }
 
 /// A post-quantum input to be signed by a single Bonsai key.
@@ -984,7 +984,7 @@ struct PqInputInfo {
     coin: v7::PqTxOut,
     key: ::transparent::pq::bonsai::SigningKey,
     /// The script the coin commits to, which the spend reveals.
-    body: Vec<u8>,
+    body: alloc::vec::Vec<u8>,
 }
 
 #[cfg(feature = "pq")]
