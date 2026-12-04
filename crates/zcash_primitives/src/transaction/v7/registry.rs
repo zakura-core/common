@@ -24,7 +24,7 @@ impl BundleType {
     /// The NSM field of ZIP 233.
     pub const NSM: Self = Self(6);
     /// The post-quantum transparent bundle. It is registered only with the `pq` feature,
-    /// so without it every parser rejects a transaction that carries one.
+    /// so without it typed transaction decoding rejects a transaction that carries one.
     pub const PQ_TRANSPARENT: Self = Self(7);
 
     /// Constructs a bundle type from its identifier.

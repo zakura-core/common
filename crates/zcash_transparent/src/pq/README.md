@@ -33,7 +33,8 @@ unspent output and enforces this rule itself.
 
 **Fail closed.** A PQ output is never a legacy script, so there is nothing for the legacy
 rules to run and nothing an empty scriptSig can satisfy. Without the `pq` feature bundle type
-7 is unregistered and every parser rejects a transaction that carries it. With the feature
+7 is unregistered and typed transaction decoding rejects it. The generic envelope reader
+can still inspect its bytes. With the feature
 the bundle parses wherever v7 does, so activation is the node's: a node must reject a
 transaction carrying bundle type 7 before its own activation height. No legacy script has a special meaning: a legacy output that
 happens to look like an earlier draft's PQ output (`OP_0 OP_1 PUSH32`) is an ordinary legacy

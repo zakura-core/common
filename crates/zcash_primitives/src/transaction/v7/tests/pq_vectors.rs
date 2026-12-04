@@ -1,11 +1,10 @@
 //! Fixed vectors for the post-quantum transparent bundle, ZIP 248 bundle type 7.
 //!
 //! One v7 transaction with a transparent bundle (one input, two outputs) and a
-//! post-quantum bundle (two inputs, two outputs). The expected values were produced by this
-//! implementation and pinned here, so that any change to the bundle's encoding, its digests,
-//! the PQ signature digest or the outpoint numbering fails a test; they are not checked
-//! against an independent implementation. The input scripts are fixed bytes, not valid
-//! spends, and nothing here verifies a signature.
+//! post-quantum bundle (two inputs, two outputs). The independent Python check in
+//! `scripts/tests/test_zip248_pq_vector.py` constructs the wire bytes from fixture fields
+//! and recomputes the frozen transaction, bundle, and per-input signature digests.
+//! The fixture uses placeholder input scripts; signed spends are tested separately.
 
 /// The whole transaction, as written on the wire.
 const TX: &str = concat!(

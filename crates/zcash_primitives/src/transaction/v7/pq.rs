@@ -4,8 +4,8 @@
 //! signature scheme within that format, and a 32-byte commitment to the script that a
 //! spend must reveal and satisfy. Because it is never a legacy script, a node that does
 //! not know the PQ rules cannot treat it as anyone-can-spend: without the `pq` feature
-//! bundle type 7 is unregistered, and every parser rejects a transaction that carries
-//! it.
+//! bundle type 7 is unregistered, and typed transaction decoding rejects it. The generic envelope
+//! reader can still inspect the unregistered bundle.
 //!
 //! # Encoding
 //!

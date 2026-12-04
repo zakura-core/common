@@ -827,7 +827,6 @@ mod output_spends {
         assert_eq!(PqTxOut::read(&wire[..]).unwrap(), spent[0]);
         wire[9] = other;
         assert!(PqTxOut::read(&wire[..]).is_err());
-
     }
 
     /// A legacy output shaped like the old PQ output gets no special treatment: the legacy

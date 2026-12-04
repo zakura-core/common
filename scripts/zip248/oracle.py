@@ -2,7 +2,7 @@
 """An independent ZIP 248 oracle for the v7 transaction vectors.
 
 It parses v7 transaction bytes and computes the txid, the authorizing data commitment,
-and every variant 0 signature digest, following the ZIP 248 text only. It also checks
+and every variant 0 signature digest, following ZIP 248, with bundle type 7 as defined in the proposed PQ extension. It also checks
 that each vector is shaped like a transaction consensus could accept: its value pool
 deltas balance and match its transparent values, it has no NSM delta, and a coinbase
 transaction spends from no pool. ZIP 248 only says that registration does not activate
@@ -211,7 +211,7 @@ def signature_field(r, variant0_only):
     return sighash_info(r, variant0_only) + r.take(64)
 
 
-def transparent_auth_digest(payload, n_inputs, variant0_only):
+def transparent_auth_digest(payload, n_inputs, variant0_only, person=b"ZTxAuthTransHash"):
     r = R(payload)
     parts = []
     for _ in range(n_inputs):
@@ -219,7 +219,7 @@ def transparent_auth_digest(payload, n_inputs, variant0_only):
         script = r.take(r.cs())
         parts.append(info + cs(len(script)) + script)
     r.done()
-    return H(b"ZTxAuthTransHash", b"".join(parts))
+    return H(person, b"".join(parts))
 
 
 def sapling_auth_digest(payload, n_spends, n_outputs, variant0_only):
@@ -267,6 +267,9 @@ def digests(tx, variant0_only=True):
             d = sapling_effects_digest(payload)
             s, o = sapling_effects(payload)
             counts[2] = (len(s), len(o))
+        elif t == 7:
+            d = H(b"ZTxIdPqTrnspHash", payload)
+            counts[t] = R(payload).cs()
         else:
             d = orchard_effects_digest(t, payload)
             counts[t] = len(orchard_effects(payload)[0])
@@ -278,6 +281,8 @@ def digests(tx, variant0_only=True):
             d = transparent_auth_digest(payload, counts[0], variant0_only)
         elif t == 2:
             d = sapling_auth_digest(payload, *counts[2], variant0_only)
+        elif t == 7:
+            d = transparent_auth_digest(payload, counts[t], variant0_only, b"ZTxAuthPqTrnHash")
         else:
             d = orchard_auth_digest(t, payload, counts[t], variant0_only)
         auth += cs(t) + cs(v) + d
