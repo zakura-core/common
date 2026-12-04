@@ -1268,18 +1268,104 @@ fn v7_coinbase_with_ironwood_reward_verifies() {
     assert!(validator.validate(thread_rng()));
 }
 
+/// Without the `pq` feature, a v7 PCZT carries transparent parts. Before the PQ PCZT
+/// section, every v7 PCZT returned [`Error::PcztUnsupported`].
+#[cfg(all(feature = "pczt", not(feature = "pq")))]
+#[test]
+fn pczt_supports_transparent_only_v7_without_pq() {
+    let fee_rule = crate::transaction::fees::zip317::FeeRule::standard();
+    let v7_builder = || {
+        let mut builder = Builder::new(network(), NU7_1.into(), standard(None));
+        builder
+            .propose_version::<Infallible>(TxVersion::V7)
+            .unwrap();
+        builder
+    };
+
+    // An empty v7 transaction gets past the version check to the balance check.
+    assert_matches!(
+        v7_builder().build_for_pczt(thread_rng(), &fee_rule),
+        Err(Error::InsufficientFunds(_))
+    );
+
+    // A funded transparent-only v7 transaction gives v7 parts.
+    #[cfg(feature = "transparent-inputs")]
+    {
+        use ::transparent::{
+            builder::TransparentSigningSet,
+            bundle::{OutPoint, TxOut},
+        };
+
+        let mut builder = v7_builder();
+        let pubkey = TransparentSigningSet::new()
+            .add_key(secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap());
+        let value = Zatoshis::const_from_u64(50_000);
+        builder
+            .add_transparent_p2pkh_input(
+                pubkey,
+                OutPoint::new([1; 32], 0),
+                TxOut::new(
+                    value,
+                    TransparentAddress::from_pubkey(&pubkey).script().into(),
+                ),
+            )
+            .unwrap();
+        #[allow(deprecated)]
+        let fee = builder.get_fee(&fee_rule).unwrap();
+        builder
+            .add_transparent_output(
+                &TransparentAddress::PublicKeyHash([0; 20]),
+                (value - fee).unwrap(),
+            )
+            .unwrap();
+        let parts = builder
+            .build_for_pczt(thread_rng(), &fee_rule)
+            .unwrap()
+            .pczt_parts;
+        assert_eq!(parts.version, TxVersion::V7);
+        assert!(parts.transparent.is_some());
+    }
+}
+
+/// A v7 PCZT carries transparent and post-quantum parts only, and no coinbase.
 #[cfg(feature = "pczt")]
 #[test]
-fn pczt_does_not_support_v7() {
-    let mut builder = Builder::new(network(), NU7_1.into(), standard(None));
+fn pczt_does_not_support_v7_shielded_or_coinbase_parts() {
+    use zcash_protocol::memo::MemoBytes;
+
+    let fee_rule = crate::transaction::fees::zip317::FeeRule::standard();
+    let mut builder = Builder::new(
+        network(),
+        NU7_1.into(),
+        standard(Some(::orchard::Anchor::empty_tree())),
+    );
     builder
         .propose_version::<Infallible>(TxVersion::V7)
         .unwrap();
+    let recipient = ::orchard::keys::FullViewingKey::from(
+        &::orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap(),
+    )
+    .address_at(0u32, ::orchard::keys::Scope::External);
+    builder
+        .add_ironwood_output::<Infallible>(
+            None,
+            recipient,
+            Zatoshis::const_from_u64(10_000),
+            MemoBytes::empty(),
+        )
+        .unwrap();
     assert_matches!(
-        builder.build_for_pczt(
-            thread_rng(),
-            &crate::transaction::fees::zip317::FeeRule::standard()
-        ),
+        builder.build_for_pczt(thread_rng(), &fee_rule),
+        Err(Error::PcztUnsupported(TxVersion::V7))
+    );
+
+    let coinbase = Builder::new(
+        network(),
+        NU7_1.into(),
+        BuildConfig::V7Coinbase(v7_coinbase(0)),
+    );
+    assert_matches!(
+        coinbase.build_for_pczt(thread_rng(), &fee_rule),
         Err(Error::PcztUnsupported(TxVersion::V7))
     );
 }
