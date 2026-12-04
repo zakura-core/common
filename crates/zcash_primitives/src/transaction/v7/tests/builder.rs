@@ -516,18 +516,17 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
         );
     }
     // Every PQ signature commits to every PQ spent output and to the legacy ones, so
-    // another value for the other input's coin fails input 0.
+    // another value for the other input's coin changes input 0's digest. Preparation
+    // refuses it first, since it no longer matches the transparent delta.
     let mut other_value = pq_coins;
     other_value[1] = PqTxOut::new(
         Zatoshis::const_from_u64(2_000_001),
         ParameterSet::Bonsai,
         commitment_a,
     );
-    assert!(
-        tx.prepare_pq_inputs(&spent, &other_value)
-            .unwrap()
-            .verify(&tx, network_type, 0)
-            .is_err()
+    assert_eq!(
+        tx.prepare_pq_inputs(&spent, &other_value).err(),
+        Some(PqInputError::TransparentDeltaMismatch)
     );
     assert_ne!(
         pq_sighash(&tx, 0, &spent, &other_value),
@@ -537,11 +536,13 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
         Zatoshis::const_from_u64(50_001),
         transparent_coin.script_pubkey().clone(),
     )];
-    assert!(
-        tx.prepare_pq_inputs(&other_transparent, &pq_coins)
-            .unwrap()
-            .verify(&tx, network_type, 0)
-            .is_err()
+    assert_eq!(
+        tx.prepare_pq_inputs(&other_transparent, &pq_coins).err(),
+        Some(PqInputError::TransparentDeltaMismatch)
+    );
+    assert_ne!(
+        pq_sighash(&tx, 0, &other_transparent, &pq_coins),
+        pq_sighash(&tx, 0, &spent, &pq_coins)
     );
     assert_eq!(
         prepared.verify(&tx, network_type, 2),

@@ -369,7 +369,7 @@ mod output_spends {
     fn check_at(tx: &Fixture, index: usize) -> Result<bool, output::Error> {
         let prepared = tx
             .prepare_pq_inputs(&[], &pq_previous_outputs(tx))
-            .expect("the fixture's previous outputs match its PQ delta");
+            .expect("the fixture's previous outputs match its transparent delta");
         match prepared.verify(tx, NETWORK, index) {
             Ok(()) => Ok(true),
             Err(PqInputError::ScriptFalse) => Ok(false),
@@ -736,13 +736,11 @@ mod output_spends {
             spent[0].parameters(),
             *spent[0].commitment(),
         );
-        // Another spent value changes the digest the signature covers.
-        assert!(
-            parsed
-                .prepare_pq_inputs(&[], &[wrong_amount])
-                .unwrap()
-                .verify(&parsed, NETWORK, 0)
-                .is_err()
+        // Another spent value no longer matches the transparent delta, and changes the
+        // digest the signature covers.
+        assert_eq!(
+            parsed.prepare_pq_inputs(&[], &[wrong_amount]).err(),
+            Some(PqInputError::TransparentDeltaMismatch)
         );
         assert_ne!(
             pq_sighash(&parsed, 0, &[], &[wrong_amount]),
@@ -770,8 +768,12 @@ mod output_spends {
             |tx: &mut Fixture| tx.lock_time += 1,
             |tx: &mut Fixture| tx.expiry_height = 101u32.into(),
             |tx: &mut Fixture| {
+                // The transparent delta follows the output, as for the spent value below.
                 tx.transparent_bundle.as_mut().unwrap().vout[0] =
                     TxOut::new(Zatoshis::const_from_u64(89), Script(Code(vec![0x51])));
+                let fields = tx.v7.as_mut().unwrap();
+                fields.value_deltas.transparent = ZatBalance::const_from_i64(100 - 89);
+                fields.value_deltas.fee = ZatBalance::const_from_i64(-11);
             },
             |tx: &mut Fixture| {
                 // The transparent delta follows the spent value, so the change reaches
