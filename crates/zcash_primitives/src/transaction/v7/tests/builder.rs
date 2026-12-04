@@ -516,9 +516,10 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
     );
 
     let spent = [transparent_coin.clone()];
+    let prepared = tx.prepare_pq_inputs(&spent, &pq_coins).unwrap();
     for index in 0..2 {
         assert_eq!(
-            tx.verify_pq_input(network_type, index, &spent, &pq_coins),
+            prepared.verify(&tx, network_type, index),
             Ok(()),
             "PQ input {index}"
         );
@@ -532,8 +533,8 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
         commitment_a,
     );
     assert_eq!(
-        tx.verify_pq_input(network_type, 0, &spent, &other_value),
-        Err(PqInputError::DeltaMismatch)
+        tx.prepare_pq_inputs(&spent, &other_value).err(),
+        Some(PqInputError::DeltaMismatch)
     );
     assert_ne!(
         pq_sighash(&tx, 0, &spent, &other_value),
@@ -544,22 +545,20 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
         transparent_coin.script_pubkey().clone(),
     )];
     assert!(
-        tx.verify_pq_input(network_type, 0, &other_transparent, &pq_coins)
+        tx.prepare_pq_inputs(&other_transparent, &pq_coins)
+            .unwrap()
+            .verify(&tx, network_type, 0)
             .is_err()
     );
     assert_eq!(
-        tx.verify_pq_input(network_type, 2, &spent, &pq_coins),
+        prepared.verify(&tx, network_type, 2),
         Err(PqInputError::MissingInput)
     );
     // Another network's signing context does not verify.
     assert!(
-        tx.verify_pq_input(
-            zcash_protocol::consensus::NetworkType::Main,
-            0,
-            &spent,
-            &pq_coins
-        )
-        .is_err()
+        prepared
+            .verify(&tx, zcash_protocol::consensus::NetworkType::Main, 0)
+            .is_err()
     );
 
     // The PQ and transparent digests of input 0 are separated by bundle id, so a
@@ -584,7 +583,9 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
         );
         assert_eq!(
             cross_domain
-                .verify_pq_input(network_type, 0, &spent, &pq_coins)
+                .prepare_pq_inputs(&spent, &pq_coins)
+                .unwrap()
+                .verify(&cross_domain, network_type, 0)
                 .is_ok(),
             expect_valid,
             "a signature over the {} digest",
@@ -611,10 +612,10 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
         .collect();
     *inputs = swapped;
     let _: &PqBundle<_> = bundle;
+    let prepared = data.prepare_pq_inputs(&spent, &pq_coins).unwrap();
     for index in 0..2 {
         assert!(
-            data.verify_pq_input(network_type, index, &spent, &pq_coins)
-                .is_err(),
+            prepared.verify(&data, network_type, index).is_err(),
             "PQ input {index} verified with the other input's signature"
         );
     }

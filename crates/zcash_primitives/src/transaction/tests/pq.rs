@@ -367,7 +367,10 @@ mod output_spends {
     }
 
     fn check_at(tx: &Fixture, index: usize) -> Result<bool, output::Error> {
-        match tx.verify_pq_input(NETWORK, index, &[], &pq_previous_outputs(tx)) {
+        let prepared = tx
+            .prepare_pq_inputs(&[], &pq_previous_outputs(tx))
+            .expect("the fixture's previous outputs match its PQ delta");
+        match prepared.verify(tx, NETWORK, index) {
             Ok(()) => Ok(true),
             Err(PqInputError::ScriptFalse) => Ok(false),
             Err(PqInputError::Output(error)) => Err(error),
@@ -445,16 +448,69 @@ mod output_spends {
         let body = Code(vec![0x51]);
         let tx = transaction(&body);
         let spent = pq_previous_outputs(&tx);
-        assert_eq!(tx.verify_pq_input(NETWORK, 1, &[], &spent), Err(PqInputError::MissingInput));
-        assert_eq!(tx.verify_pq_input(NETWORK, 0, &[], &[]), Err(PqInputError::PreviousOutputCount));
-        assert_eq!(tx.verify_pq_input(NETWORK, 0, &[], &[spent[0], spent[0]]), Err(PqInputError::PreviousOutputCount));
+        let prepared = tx.prepare_pq_inputs(&[], &spent).unwrap();
+        assert_eq!(prepared.verify(&tx, NETWORK, 1), Err(PqInputError::MissingInput));
+        assert_eq!(prepared.verify(&tx, NETWORK, usize::MAX), Err(PqInputError::MissingInput));
+        assert_eq!(tx.prepare_pq_inputs(&[], &[]).err(), Some(PqInputError::PreviousOutputCount));
+        assert_eq!(
+            tx.prepare_pq_inputs(&[], &[spent[0], spent[0]]).err(),
+            Some(PqInputError::PreviousOutputCount)
+        );
         // The transaction has no transparent inputs, so no transparent outputs are spent.
         let legacy = TxOut::new(spent[0].value(), Script(body.clone()));
-        assert_eq!(tx.verify_pq_input(NETWORK, 0, &[legacy], &spent), Err(PqInputError::PreviousOutputCount));
+        assert_eq!(
+            tx.prepare_pq_inputs(&[legacy], &spent).err(),
+            Some(PqInputError::PreviousOutputCount)
+        );
+        // Outputs prepared for one PQ input do not verify a transaction with two.
+        let two = v7_transaction(&body, 2);
+        assert_eq!(prepared.verify(&two, NETWORK, 0), Err(PqInputError::PreviousOutputCount));
         let false_body = Code(vec![0x00]);
         let mut declined = transaction(&false_body);
         install_input(&mut declined, &pushed(&false_body.0));
         assert_eq!(check(&declined), Ok(false));
+    }
+
+    /// Preparing a transaction once gives each of its PQ inputs the digest that computing
+    /// everything for that input alone gives, and the same verdict: the inputs signed for
+    /// their own position verify, and one carrying another input's signature does not.
+    #[test]
+    fn prepared_inputs_match_the_per_input_digests_and_verdicts() {
+        let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
+        let body = program(&key.public_key());
+        let mut tx = v7_transaction(&body, 3);
+        let signed: Vec<_> = (0..3)
+            .map(|index| signed_input_at(&key, &tx, index, &body, sighash::SIGHASH_ALL, context()))
+            .collect();
+        install_input_at(&mut tx, 0, &signed[0]);
+        install_input_at(&mut tx, 1, &signed[0]);
+        install_input_at(&mut tx, 2, &signed[2]);
+
+        let spent = pq_previous_outputs(&tx);
+        let prepared = tx.prepare_pq_inputs(&[], &spent).unwrap();
+        for index in 0..3 {
+            let digest = prepared.input_digest(&tx, index);
+            assert!(digest.is_some(), "PQ input {index} has a digest");
+            assert_eq!(digest, pq_sighash(&tx, index, &[], &spent), "PQ input {index}");
+        }
+        assert_eq!(prepared.verify(&tx, NETWORK, 0), Ok(()));
+        assert_eq!(check_at(&tx, 1), spend_null_fail());
+        assert_eq!(prepared.verify(&tx, NETWORK, 2), Ok(()));
+        assert_eq!(prepared.verify(&tx, NETWORK, 3), Err(PqInputError::MissingInput));
+
+        // A wrong PQ delta is refused before any input is verified.
+        let mut wrong_delta = v7_transaction(&body, 3);
+        wrong_delta.v7.as_mut().unwrap().value_deltas.pq_transparent =
+            ZatBalance::const_from_i64(299);
+        assert_eq!(
+            wrong_delta.prepare_pq_inputs(&[], &spent).err(),
+            Some(PqInputError::DeltaMismatch)
+        );
+
+        // The node caches the prepared value beside an owned transaction and verifies
+        // the inputs on several threads.
+        fn shared_between_threads<T: Send + Sync + 'static>(_: &T) {}
+        shared_between_threads(&prepared);
     }
 
     /// A legacy script of the shape PQ outputs once had inside the transparent bundle:
@@ -479,8 +535,8 @@ mod output_spends {
             let tx = spending_transaction(version, BranchId::Nu7_1, &old_shape, 1);
             let spent = TxOut::new(Zatoshis::const_from_u64(100), Script(old_shape.clone()));
             assert_eq!(
-                tx.verify_pq_input(NETWORK, 0, &[spent], &[]),
-                Err(PqInputError::MissingInput),
+                tx.prepare_pq_inputs(&[spent], &[]).err(),
+                Some(PqInputError::MissingInput),
                 "{version:?}"
             );
         }
@@ -690,7 +746,10 @@ mod output_spends {
         let parsed_bundle = parsed.pq_bundle().unwrap();
         assert_eq!(parsed_bundle.inputs()[0].script_sig().0.0, input);
         let spent = pq_previous_outputs(&tx);
-        assert_eq!(parsed.verify_pq_input(NETWORK, 0, &[], &spent), Ok(()));
+        assert_eq!(
+            parsed.prepare_pq_inputs(&[], &spent).unwrap().verify(&parsed, NETWORK, 0),
+            Ok(())
+        );
         let wrong_amount = PqTxOut::new(
             Zatoshis::const_from_u64(101),
             spent[0].parameters(),
@@ -699,8 +758,8 @@ mod output_spends {
         // Another spent value no longer matches the PQ delta, and it changes the digest
         // the signature covers.
         assert_eq!(
-            parsed.verify_pq_input(NETWORK, 0, &[], &[wrong_amount]),
-            Err(PqInputError::DeltaMismatch)
+            parsed.prepare_pq_inputs(&[], &[wrong_amount]).err(),
+            Some(PqInputError::DeltaMismatch)
         );
         assert_ne!(
             pq_sighash(&parsed, 0, &[], &[wrong_amount]),
