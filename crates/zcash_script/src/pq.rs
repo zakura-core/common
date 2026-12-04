@@ -45,6 +45,26 @@
 //!   honest check is paid for by its own signature; a copy is a check with no bytes behind
 //!   it. So a block can never demand more checks than its size divided by the signature
 //!   size, however its scripts are written.
+//!
+//! ## How a spend runs
+//!
+//! The caller first finds the script with [`SpendingInput::scan`] and checks it against the
+//! output's commitment. [`eval_script`] then runs it on the shared legacy interpreter, with
+//! the PQ rules added around it:
+//!
+//! 1. `parse_input_stack` reads the input's pushes onto the starting stack, refusing
+//!    anything that is not a push in its shortest encoding.
+//! 2. The shared parser decodes each opcode of the script, and
+//!    `PqInstruction::from_parsed_opcode` gives it its PQ meaning: the unknown bytes `0xba`
+//!    to `0xbc` become Bonsai checks (`BonsaiCheckOpcode`), the legacy signature checks are
+//!    refused (`reject_legacy_signature_checks`), and every other opcode keeps its legacy
+//!    meaning.
+//! 3. The shared evaluation loop runs those instructions. A Bonsai check goes to
+//!    `BudgetedChecker`, which charges it to the spend's [`CheckBudget`] and requires
+//!    `SIGHASH_ALL` before the caller's [`SignatureChecker`] does the cryptography. An
+//!    executed `IF` or `NOTIF` must take an empty item or `0x01`
+//!    (`reject_non_minimal_if_argument`).
+//! 4. The spend is valid only if exactly one item is left, and it is true.
 
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -192,45 +212,53 @@ impl CheckBudget {
     }
 }
 
-/// Wraps the caller's checker with the PQ rules every checking opcode shares: a non-empty
-/// signature is charged to the budget before any cryptography runs, and must then be valid.
-struct Budgeted<'a> {
-    inner: &'a dyn SignatureChecker,
-    remaining: Cell<usize>,
+/// The caller's [`SignatureChecker`], wrapped with the rules every Bonsai check opcode
+/// shares: a non-empty signature is charged to the spend's budget before any cryptography
+/// runs, must name `SIGHASH_ALL`, and must then be valid.
+struct BudgetedChecker<'a> {
+    /// The checker the caller supplied, which does the cryptography and the locktime.
+    caller_checker: &'a dyn SignatureChecker,
+    /// How many more checks with a non-empty signature this spend may run.
+    checks_left: Cell<usize>,
 }
 
-impl Budgeted<'_> {
-    fn check(
+impl BudgetedChecker<'_> {
+    /// Checks one signature for a Bonsai check opcode, returning whether the key signed.
+    ///
+    /// An empty `signature` is the key declining to sign: it is free and returns false.
+    /// A non-empty one is charged to the budget, must name `SIGHASH_ALL`, and aborts the
+    /// spend if it does not verify, so for a non-empty signature the only result is `true`.
+    fn charge_and_check(
         &self,
         signature: &[u8],
         public_key: &[u8],
         script_code: &script::Code,
     ) -> Result<bool, interpreter::Error> {
-        let Some(&hash_type) = signature.last() else {
-            // Free, and false: an empty item is how a key declines to sign. The inner
-            // checker still sees it, so a malformed key aborts whether or not it signed.
+        let Some(&hash_type_byte) = signature.last() else {
+            // The caller's checker still sees the declined signature, so a malformed key
+            // aborts whether or not it signed.
             return self
-                .inner
+                .caller_checker
                 .check_signature(signature, public_key, script_code)
                 .map(|_| false);
         };
         // Charge first, so a check over budget never reaches the cryptography.
-        let remaining = self
-            .remaining
+        let checks_left = self
+            .checks_left
             .get()
             .checked_sub(1)
             .ok_or(interpreter::Error::PqCheckBudget)?;
-        self.remaining.set(remaining);
+        self.checks_left.set(checks_left);
         // After the charge, so a check over budget reports the budget whatever its hash type,
-        // and before the inner checker, so every implementer gets the rule. Decoded strictly
-        // first, so a byte that is no hash type at all is reported as that.
-        let hash_type = signature::HashType::from_bits(i32::from(hash_type), true)
+        // and before the caller's checker, so every implementer gets the rule. Decoded
+        // strictly first, so a byte that is no hash type at all is reported as that.
+        let hash_type = signature::HashType::from_bits(i32::from(hash_type_byte), true)
             .map_err(|e| interpreter::Error::from(signature::Error::from(e)))?;
         if hash_type.raw_bits() != i32::from(SIGHASH_ALL) {
             return Err(interpreter::Error::SigHashNotAll);
         }
         if self
-            .inner
+            .caller_checker
             .check_signature(signature, public_key, script_code)?
         {
             Ok(true)
@@ -241,7 +269,7 @@ impl Budgeted<'_> {
 }
 
 /// What the shared opcodes see: the caller's locktime check, and no signature check at all.
-impl interpreter::SignatureChecker for Budgeted<'_> {
+impl interpreter::SignatureChecker for BudgetedChecker<'_> {
     /// Never true. A PQ script has no opcode that reaches it, since the legacy checking
     /// opcodes are refused before evaluation; a path that did would fail rather than run a
     /// check outside the budget.
@@ -250,13 +278,13 @@ impl interpreter::SignatureChecker for Budgeted<'_> {
     }
 
     fn check_lock_time(&self, lock_time: i64) -> bool {
-        self.inner.check_lock_time(lock_time)
+        self.caller_checker.check_lock_time(lock_time)
     }
 }
 
-/// One of the signature-checking opcodes only PQ scripts define.
+/// One of the three signature-checking opcodes only PQ scripts define, `0xba` to `0xbc`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PqCheck {
+enum BonsaiCheckOpcode {
     /// [`OP_CHECKBONSAISIG`].
     Sig,
     /// [`OP_CHECKBONSAISIGVERIFY`].
@@ -265,7 +293,9 @@ enum PqCheck {
     SigAdd,
 }
 
-impl PqCheck {
+impl BonsaiCheckOpcode {
+    /// The Bonsai check opcode `byte` encodes, if any. The shared parser decodes these
+    /// bytes as unknown opcodes, since no legacy script defines them.
     fn from_byte(byte: u8) -> Option<Self> {
         match byte {
             OP_CHECKBONSAISIG => Some(Self::Sig),
@@ -283,14 +313,15 @@ impl PqCheck {
         }
     }
 
-    /// Runs this check on `stack`.
+    /// Pops this opcode's arguments from `stack`, checks the signature with `checker`, and
+    /// pushes the result.
     ///
     /// An empty signature is false and runs no cryptography. A non-empty one has to be
-    /// valid, as [`Budgeted`] enforces, so `CHECKBONSAISIGADD`'s count is exactly the number of
+    /// valid, as [`BudgetedChecker`] enforces, so `CHECKBONSAISIGADD`'s count is exactly the number of
     /// signatures supplied. Its `n` is a number of at most four bytes, as for any arithmetic.
-    fn eval(
+    fn run_on_stack(
         self,
-        checker: &Budgeted<'_>,
+        checker: &BudgetedChecker<'_>,
         script: &script::Code,
         flags: Flags,
         stack: &mut Stack<Vec<u8>>,
@@ -300,7 +331,7 @@ impl PqCheck {
             Self::Sig | Self::SigVerify => {
                 let public_key = stack.pop()?;
                 let signature = stack.pop()?;
-                let signed = checker.check(&signature, &public_key, script)?;
+                let signed = checker.charge_and_check(&signature, &public_key, script)?;
                 if self == Self::Sig {
                     stack.push(if signed { alloc::vec![1] } else { Vec::new() });
                     Ok(())
@@ -316,7 +347,7 @@ impl PqCheck {
                 let public_key = stack.pop()?;
                 let count = num::parse(&stack.pop()?, flags.contains(Flags::MinimalData), None)?;
                 let signature = stack.pop()?;
-                let signed = checker.check(&signature, &public_key, script)?;
+                let signed = checker.charge_and_check(&signature, &public_key, script)?;
                 stack.push(num::serialize(count + i64::from(signed)));
                 Ok(())
             }
@@ -324,75 +355,115 @@ impl PqCheck {
     }
 }
 
-/// An instruction of a PQ script: a shared opcode, or a signature check only PQ scripts
-/// define, bound to the spend's budgeted checker.
+/// An instruction of a PQ script: an opcode with its legacy meaning, or a Bonsai signature
+/// check bound to the spend's budgeted checker.
 ///
-/// Mapping at parse time leaves the shared evaluation loop, opcode tables and legacy
-/// decoding untouched: `0xba` to `0xbc` stay unknown opcodes everywhere else.
+/// [`PqInstruction::from_parsed_opcode`] builds one from each opcode the shared parser
+/// decodes, and the shared evaluation loop runs it through [`opcode::Evaluable`]. Mapping
+/// here leaves the shared loop, opcode tables and legacy decoding untouched: `0xba` to
+/// `0xbc` stay unknown opcodes everywhere else.
 #[derive(Clone)]
-enum Instruction<'a> {
-    Shared(PossiblyBad),
-    Check(PqCheck, &'a Budgeted<'a>),
+enum PqInstruction<'a> {
+    /// An opcode a PQ script shares with legacy scripts, run with its legacy meaning.
+    SharedOpcode(PossiblyBad),
+    /// A Bonsai signature check, charged to and checked by the spend's checker.
+    BonsaiCheck(BonsaiCheckOpcode, &'a BudgetedChecker<'a>),
 }
 
-impl<'a> Instruction<'a> {
-    /// Restricts `op` to a PQ instruction, binding a PQ signature check to `checker`.
-    fn parse(op: PossiblyBad, checker: &'a Budgeted<'a>) -> Result<Self, script::Error> {
+impl<'a> PqInstruction<'a> {
+    /// Gives an opcode decoded by the shared parser its meaning in a PQ script.
+    ///
+    /// The bytes `0xba` to `0xbc`, which the shared parser decodes as unknown opcodes,
+    /// become Bonsai checks bound to `checker`. The legacy signature checks are refused.
+    /// Every other opcode keeps its legacy meaning; other unknown bytes still fail when
+    /// executed.
+    fn from_parsed_opcode(
+        op: PossiblyBad,
+        checker: &'a BudgetedChecker<'a>,
+    ) -> Result<Self, script::Error> {
         match op {
-            PossiblyBad::Bad(Bad::Unknown(byte)) => match PqCheck::from_byte(byte) {
-                Some(check) => Ok(Self::Check(check, checker)),
-                None => Ok(Self::Shared(op)),
+            PossiblyBad::Bad(Bad::Unknown(byte)) => match BonsaiCheckOpcode::from_byte(byte) {
+                Some(check) => Ok(Self::BonsaiCheck(check, checker)),
+                None => Ok(Self::SharedOpcode(op)),
             },
             op => Self::restrict(op),
         }
     }
 }
 
-impl From<Instruction<'_>> for PossiblyBad {
-    fn from(instruction: Instruction<'_>) -> Self {
+/// Refuses the legacy signature-checking opcodes, which are invalid anywhere in a PQ
+/// script, executed or not, and returns every other opcode unchanged.
+///
+/// A PQ script checks signatures only with the Bonsai check opcodes, so no opcode means one
+/// thing in a legacy script and another here, and a PQ coin has no path to an ECDSA check.
+fn reject_legacy_signature_checks(op: PossiblyBad) -> Result<PossiblyBad, script::Error> {
+    match op {
+        PossiblyBad::Good(Opcode::Operation(
+            Operation::OP_CHECKSIG | Operation::OP_CHECKSIGVERIFY,
+        )) => Err(script::Error::Interpreter(
+            Some(op),
+            interpreter::Error::PqLegacyCheckSig,
+        )),
+        PossiblyBad::Good(Opcode::Operation(
+            Operation::OP_CHECKMULTISIG | Operation::OP_CHECKMULTISIGVERIFY,
+        )) => Err(script::Error::Interpreter(
+            Some(op),
+            interpreter::Error::PqMultisig,
+        )),
+        op => Ok(op),
+    }
+}
+
+/// Fails an executed `IF` or `NOTIF` whose argument is anything but an empty item or
+/// `0x01` (Bitcoin's `MINIMALIF`), so a third party cannot swap the spender's branch choice
+/// for another value of the same truth.
+///
+/// An `IF` in a branch that does not execute reads nothing, and a missing argument is the
+/// shared evaluator's error to report.
+fn reject_non_minimal_if_argument(state: &interpreter::State) -> Result<(), interpreter::Error> {
+    if interpreter::should_exec(&state.vexec)
+        && state
+            .stack
+            .rget(0)
+            .is_ok_and(|argument| !matches!(argument.as_slice(), [] | [1]))
+    {
+        return Err(interpreter::Error::PqMinimalIf);
+    }
+    Ok(())
+}
+
+impl From<PqInstruction<'_>> for PossiblyBad {
+    fn from(instruction: PqInstruction<'_>) -> Self {
         match instruction {
-            Instruction::Shared(op) => op,
-            Instruction::Check(check, _) => PossiblyBad::Bad(Bad::Unknown(check.byte())),
+            PqInstruction::SharedOpcode(op) => op,
+            PqInstruction::BonsaiCheck(check, _) => PossiblyBad::Bad(Bad::Unknown(check.byte())),
         }
     }
 }
 
-impl opcode::Evaluable for Instruction<'_> {
+impl opcode::Evaluable for PqInstruction<'_> {
     fn byte_len(&self) -> usize {
         match self {
-            Self::Shared(op) => op.byte_len(),
-            Self::Check(..) => 1,
+            Self::SharedOpcode(op) => op.byte_len(),
+            Self::BonsaiCheck(..) => 1,
         }
     }
 
     fn to_bytes(&self) -> Vec<u8> {
         match self {
-            Self::Shared(op) => op.to_bytes(),
-            Self::Check(check, _) => alloc::vec![check.byte()],
+            Self::SharedOpcode(op) => op.to_bytes(),
+            Self::BonsaiCheck(check, _) => alloc::vec![check.byte()],
         }
     }
 
-    /// The legacy signature-checking opcodes are refused here, so wherever they appear,
-    /// executed or not, as a disabled opcode is.
+    /// Refuses the legacy signature checks wherever they appear, executed or not, as a
+    /// disabled opcode is; see [`reject_legacy_signature_checks`].
     ///
-    /// This cannot bind a PQ signature check to a checker, so it leaves those bytes unknown
-    /// opcodes, which fail when executed; [`Instruction::parse`] is what defines them.
+    /// This cannot bind a Bonsai check to a checker, so it leaves those bytes unknown
+    /// opcodes, which fail when executed; [`PqInstruction::from_parsed_opcode`] is what
+    /// defines them.
     fn restrict(op: PossiblyBad) -> Result<Self, script::Error> {
-        match op {
-            PossiblyBad::Good(Opcode::Operation(
-                Operation::OP_CHECKSIG | Operation::OP_CHECKSIGVERIFY,
-            )) => Err(script::Error::Interpreter(
-                Some(op),
-                interpreter::Error::PqLegacyCheckSig,
-            )),
-            PossiblyBad::Good(Opcode::Operation(
-                Operation::OP_CHECKMULTISIG | Operation::OP_CHECKMULTISIGVERIFY,
-            )) => Err(script::Error::Interpreter(
-                Some(op),
-                interpreter::Error::PqMultisig,
-            )),
-            op => Ok(Self::Shared(op)),
-        }
+        reject_legacy_signature_checks(op).map(Self::SharedOpcode)
     }
 
     fn eval(
@@ -403,27 +474,18 @@ impl opcode::Evaluable for Instruction<'_> {
         mut state: interpreter::State,
     ) -> Result<interpreter::State, interpreter::Error> {
         match self {
-            Self::Shared(
+            Self::SharedOpcode(
                 op @ PossiblyBad::Good(Opcode::Control(Control::OP_IF | Control::OP_NOTIF)),
             ) => {
-                // Only an executed IF reads its argument; a missing one is the shared
-                // evaluator's error to report.
-                if interpreter::should_exec(&state.vexec)
-                    && state
-                        .stack
-                        .rget(0)
-                        .is_ok_and(|argument| !matches!(argument.as_slice(), [] | [1]))
-                {
-                    return Err(interpreter::Error::PqMinimalIf);
-                }
+                reject_non_minimal_if_argument(&state)?;
                 op.eval(flags, script, checker, state)
             }
-            Self::Shared(op) => op.eval(flags, script, checker, state),
-            Self::Check(check, budgeted) => {
+            Self::SharedOpcode(op) => op.eval(flags, script, checker, state),
+            Self::BonsaiCheck(check, budgeted_checker) => {
                 // An operation like any other, counted whether or not its branch executes.
                 state.increment_op_count(1)?;
                 if interpreter::should_exec(&state.vexec) {
-                    check.eval(budgeted, script, flags, &mut state.stack)?;
+                    check.run_on_stack(budgeted_checker, script, flags, &mut state.stack)?;
                 }
                 Ok(state)
             }
@@ -432,8 +494,8 @@ impl opcode::Evaluable for Instruction<'_> {
 
     fn extract_push_value(&self) -> Result<&PushValue, script::Error> {
         match self {
-            Self::Shared(op) => op.extract_push_value(),
-            Self::Check(..) => Err(script::Error::Interpreter(
+            Self::SharedOpcode(op) => op.extract_push_value(),
+            Self::BonsaiCheck(..) => Err(script::Error::Interpreter(
                 Some(self.clone().into()),
                 interpreter::Error::BadOpcode,
             )),
@@ -442,8 +504,8 @@ impl opcode::Evaluable for Instruction<'_> {
 
     fn sig_op_count(&self, last_opcode: Option<PossiblyBad>) -> u32 {
         match self {
-            Self::Shared(op) => op.sig_op_count(last_opcode),
-            Self::Check(..) => 1,
+            Self::SharedOpcode(op) => op.sig_op_count(last_opcode),
+            Self::BonsaiCheck(..) => 1,
         }
     }
 }
@@ -459,7 +521,9 @@ pub fn signature_check_count(program: &script::Code) -> u32 {
     let mut count = 0;
     for instruction in program.parse() {
         match instruction {
-            Ok(PossiblyBad::Bad(Bad::Unknown(byte))) if PqCheck::from_byte(byte).is_some() => {
+            Ok(PossiblyBad::Bad(Bad::Unknown(byte)))
+                if BonsaiCheckOpcode::from_byte(byte).is_some() =>
+            {
                 count += 1
             }
             Ok(_) | Err(opcode::Error::Disabled(_)) => {}
@@ -540,7 +604,12 @@ fn is_minimal_push(opcode: u8, value: &[u8]) -> bool {
     }
 }
 
-fn arguments(mut bytes: &[u8]) -> Result<Stack<Vec<u8>>, Error> {
+/// Reads the spending input's pushes onto a fresh stack, bottom first, the stack the script
+/// starts from.
+///
+/// The input must be push-only, each push in its shortest encoding and at most
+/// [`MAX_PUSH_BYTES`], and it may push at most the shared stack-depth limit of items.
+fn parse_input_stack(mut bytes: &[u8]) -> Result<Stack<Vec<u8>>, Error> {
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(Error::InputSize);
     }
@@ -651,23 +720,26 @@ pub fn eval_script(
     if program.0.len() > script::Code::MAX_SIZE {
         return Err(script::Error::ScriptSize(Some(program.0.len())).into());
     }
-    let checker = Budgeted {
-        inner: checker,
-        remaining: Cell::new(budget.max_checks()),
+    let budgeted_checker = BudgetedChecker {
+        caller_checker: checker,
+        checks_left: Cell::new(budget.max_checks()),
     };
+    // The shared parser decodes each opcode, and the PQ meaning is given to it just before
+    // the shared loop runs it, so every opcode is mapped, in executed branches or not.
+    let pq_instructions = program.parse().map(|parsed| {
+        parsed
+            .map_err(script::Error::Opcode)
+            .and_then(|op| PqInstruction::from_parsed_opcode(op, &budgeted_checker))
+    });
     let stack = script::iter::eval(
-        program.parse().map(|instruction| {
-            instruction
-                .map_err(script::Error::Opcode)
-                .and_then(|op| Instruction::parse(op, &checker))
-        }),
+        pq_instructions,
         // Locktimes have to mean what they say, and numbers and the script's own pushes
         // have one encoding each. Every other legacy flag is either specific to ECDSA or
         // multisig, relay policy, or a rule this evaluator already applies unconditionally.
         Flags::CHECKLOCKTIMEVERIFY | Flags::MinimalData,
         program,
-        arguments(input)?,
-        &checker,
+        parse_input_stack(input)?,
+        &budgeted_checker,
         script::iter::AdditionalStackByteLimit::Limited(MAX_STACK_BYTES),
     )?;
     // Exactly one item, so neither an extra argument nor an unconsumed result can be
@@ -719,7 +791,7 @@ mod tests {
                 .map(|instruction| instruction.map_err(script::Error::Opcode)),
             Flags::CHECKLOCKTIMEVERIFY,
             program,
-            arguments(input).ok()?,
+            parse_input_stack(input).ok()?,
             &NullSignatureChecker(),
             script::iter::AdditionalStackByteLimit::None,
         )
