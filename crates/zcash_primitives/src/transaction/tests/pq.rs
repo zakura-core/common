@@ -196,28 +196,41 @@ mod output_spends {
         output::signing_context(NETWORK, PARAMETERS)
     }
 
-    fn transaction(body: &Code) -> TransactionData<TestUnauthorized> {
+    /// A v7 transaction with a post-quantum bundle, and the PQ outputs its PQ inputs spend,
+    /// which a node would supply from its set of unspent outputs. They are kept beside the
+    /// transaction, where a test can change one, rather than in it.
+    struct Fixture {
+        tx: TransactionData<TestUnauthorized>,
+        spent: Vec<PqTxOut>,
+    }
+
+    impl core::ops::Deref for Fixture {
+        type Target = TransactionData<TestUnauthorized>;
+
+        fn deref(&self) -> &Self::Target {
+            &self.tx
+        }
+    }
+
+    impl core::ops::DerefMut for Fixture {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            &mut self.tx
+        }
+    }
+
+    fn transaction(body: &Code) -> Fixture {
         v7_transaction(body, 1)
     }
 
     /// A v7 transaction whose `inputs` inputs each spend an output committing to `body`.
-    fn v7_transaction(body: &Code, inputs: u32) -> TransactionData<TestUnauthorized> {
+    fn v7_transaction(body: &Code, inputs: u32) -> Fixture {
         transaction_of(TxVersion::V7, BranchId::Nu7_1, body, inputs)
     }
 
     /// A v7 transaction whose post-quantum bundle has `inputs` inputs, each spending its
     /// own 100-zatoshi PQ output committing to `body`, and whose transparent bundle has
     /// one 90-zatoshi output and no inputs.
-    ///
-    /// The fixture keeps the PQ outputs the inputs spend in the transparent bundle's test
-    /// authorization, where a mutation can reach them, as their value and their
-    /// namespace script: see [`pq_previous_outputs`].
-    fn transaction_of(
-        version: TxVersion,
-        branch: BranchId,
-        body: &Code,
-        inputs: u32,
-    ) -> TransactionData<TestUnauthorized> {
+    fn transaction_of(version: TxVersion, branch: BranchId, body: &Code, inputs: u32) -> Fixture {
         assert_eq!(version, TxVersion::V7, "only a v7 transaction has a PQ bundle");
         let spent = usize::try_from(inputs).unwrap();
         let transparent = Bundle {
@@ -227,11 +240,8 @@ mod output_spends {
                 Script(Code(vec![0x51])),
             )],
             authorization: TestTransparentAuth {
-                input_amounts: vec![Zatoshis::const_from_u64(100); spent],
-                input_scriptpubkeys: vec![
-                    Script(output::output_script(PARAMETERS, body).unwrap());
-                    spent
-                ],
+                input_amounts: vec![],
+                input_scriptpubkeys: vec![],
             },
         };
         let pq_bundle = PqBundle::from_parts(
@@ -245,7 +255,7 @@ mod output_spends {
         fields.value_deltas.transparent = ZatBalance::const_from_i64(-90);
         fields.value_deltas.pq_transparent = ZatBalance::const_from_i64(i64::from(inputs) * 100);
         fields.value_deltas.fee = ZatBalance::const_from_i64(-released);
-        TransactionData::from_parts_v7_with_pq(
+        let tx = TransactionData::from_parts_v7_with_pq(
             branch,
             0,
             100u32.into(),
@@ -256,36 +266,33 @@ mod output_spends {
             fields,
             Some(pq_bundle),
         )
-        .expect("a PQ spend with matching deltas meets the v7 bundle rules")
+        .expect("a PQ spend with matching deltas meets the v7 bundle rules");
+        let output = output::PqOutput::committing_to(PARAMETERS, body).unwrap();
+        let previous = PqTxOut::new(
+            Zatoshis::const_from_u64(100),
+            output.parameters(),
+            *output.commitment(),
+        );
+        Fixture {
+            tx,
+            spent: vec![previous; spent],
+        }
     }
 
-    /// The PQ outputs the fixture's PQ inputs spend, or the error that rejects one whose
-    /// format or scheme no rules define.
-    fn pq_previous_outputs(
-        tx: &TransactionData<TestUnauthorized>,
-    ) -> Result<Vec<PqTxOut>, output::Error> {
-        let spent = &tx.transparent_bundle().unwrap().authorization;
-        spent
-            .input_amounts
-            .iter()
-            .zip(&spent.input_scriptpubkeys)
-            .map(|(&amount, script)| {
-                let output = output::parse_output(&script.0)?
-                    .expect("the fixture spends PQ outputs");
-                Ok(PqTxOut::new(amount, output.parameters(), *output.commitment()))
-            })
-            .collect()
+    /// The PQ outputs the fixture's PQ inputs spend.
+    fn pq_previous_outputs(tx: &Fixture) -> Vec<PqTxOut> {
+        tx.spent.clone()
     }
 
     /// The digest that the PQ input at `index` signs.
-    fn pq_digest(tx: &TransactionData<TestUnauthorized>, index: usize) -> [u8; 32] {
-        pq_sighash(tx, index, &[], &pq_previous_outputs(tx).unwrap())
+    fn pq_digest(tx: &Fixture, index: usize) -> [u8; 32] {
+        pq_sighash(&tx.tx, index, &[], &pq_previous_outputs(tx))
             .expect("the fixture's PQ inputs have digests")
     }
 
     /// Replaces the PQ input at `index`.
     fn set_pq_input(
-        tx: &mut TransactionData<TestUnauthorized>,
+        tx: &mut Fixture,
         index: usize,
         prevout: OutPoint,
         script_sig: Script,
@@ -295,11 +302,11 @@ mod output_spends {
             PqTxIn::from_parts(prevout, script_sig, sequence);
     }
 
-    fn install_input(tx: &mut TransactionData<TestUnauthorized>, input: &[u8]) {
+    fn install_input(tx: &mut Fixture, input: &[u8]) {
         install_input_at(tx, 0, input)
     }
 
-    fn install_input_at(tx: &mut TransactionData<TestUnauthorized>, index: usize, input: &[u8]) {
+    fn install_input_at(tx: &mut Fixture, index: usize, input: &[u8]) {
         let previous = tx.pq_bundle().unwrap().inputs()[index].clone();
         set_pq_input(
             tx,
@@ -312,7 +319,7 @@ mod output_spends {
 
     fn signed_input(
         key: &SigningKey,
-        tx: &TransactionData<TestUnauthorized>,
+        tx: &Fixture,
         body: &Code,
         selector: u8,
         context: &[u8],
@@ -324,7 +331,7 @@ mod output_spends {
     /// input's digest, then the body.
     fn signed_input_at(
         key: &SigningKey,
-        tx: &TransactionData<TestUnauthorized>,
+        tx: &Fixture,
         index: usize,
         body: &Code,
         selector: u8,
@@ -355,12 +362,12 @@ mod output_spends {
         )))
     }
 
-    fn check(tx: &TransactionData<TestUnauthorized>) -> Result<bool, output::Error> {
+    fn check(tx: &Fixture) -> Result<bool, output::Error> {
         check_at(tx, 0)
     }
 
-    fn check_at(tx: &TransactionData<TestUnauthorized>, index: usize) -> Result<bool, output::Error> {
-        match tx.verify_pq_input(NETWORK, index, &[], &pq_previous_outputs(tx)?) {
+    fn check_at(tx: &Fixture, index: usize) -> Result<bool, output::Error> {
+        match tx.verify_pq_input(NETWORK, index, &[], &pq_previous_outputs(tx)) {
             Ok(()) => Ok(true),
             Err(PqInputError::ScriptFalse) => Ok(false),
             Err(PqInputError::Output(error)) => Err(error),
@@ -378,7 +385,7 @@ mod output_spends {
         let body = Code(vec![0x51]);
         let tx = transaction(&body);
         assert_eq!(tx.check_v7_transaction_rules(), Ok(()));
-        assert_eq!(tx.check_pq_delta(&pq_previous_outputs(&tx).unwrap()), Ok(()));
+        assert_eq!(tx.check_pq_delta(&pq_previous_outputs(&tx)), Ok(()));
 
         let mut null = transaction(&body);
         set_pq_input(&mut null, 0, OutPoint::NULL, Script::default(), 0);
@@ -392,7 +399,7 @@ mod output_spends {
         let mut other = transparent_change(&body, 99);
         assert_eq!(other.check_v7_transaction_rules(), Ok(()));
         assert_eq!(
-            other.check_pq_delta(&pq_previous_outputs(&other).unwrap()),
+            other.check_pq_delta(&pq_previous_outputs(&other)),
             Err(PqInputError::DeltaMismatch)
         );
 
@@ -418,7 +425,7 @@ mod output_spends {
     }
 
     /// The fixture with its PQ delta and fee moved so the delta is `pq_delta`.
-    fn transparent_change(body: &Code, pq_delta: i64) -> TransactionData<TestUnauthorized> {
+    fn transparent_change(body: &Code, pq_delta: i64) -> Fixture {
         let mut tx = transaction(body);
         let fields = tx.v7.as_mut().unwrap();
         fields.value_deltas.pq_transparent = ZatBalance::const_from_i64(pq_delta);
@@ -428,8 +435,7 @@ mod output_spends {
 
     /// The commitment of the PQ outputs the fixture spends.
     fn tx_output_commitment(body: &Code) -> [u8; 32] {
-        *output::parse_output(&output::output_script(PARAMETERS, body).unwrap())
-            .unwrap()
+        *output::PqOutput::committing_to(PARAMETERS, body)
             .unwrap()
             .commitment()
     }
@@ -438,7 +444,7 @@ mod output_spends {
     fn transaction_verifier_checks_the_input_and_its_previous_outputs() {
         let body = Code(vec![0x51]);
         let tx = transaction(&body);
-        let spent = pq_previous_outputs(&tx).unwrap();
+        let spent = pq_previous_outputs(&tx);
         assert_eq!(tx.verify_pq_input(NETWORK, 1, &[], &spent), Err(PqInputError::MissingInput));
         assert_eq!(tx.verify_pq_input(NETWORK, 0, &[], &[]), Err(PqInputError::PreviousOutputCount));
         assert_eq!(tx.verify_pq_input(NETWORK, 0, &[], &[spent[0], spent[0]]), Err(PqInputError::PreviousOutputCount));
@@ -451,16 +457,27 @@ mod output_spends {
         assert_eq!(check(&declined), Ok(false));
     }
 
+    /// A legacy script of the shape PQ outputs once had inside the transparent bundle:
+    /// `OP_0 OP_1` and a push of the body's 32-byte commitment. Nothing gives it a meaning of
+    /// its own any more: it is an ordinary legacy script.
+    fn old_output_shape(body: &Code) -> Code {
+        let output = output::PqOutput::committing_to(PARAMETERS, body).unwrap();
+        let mut bytes = vec![0x00, 0x51, 0x20];
+        bytes.extend_from_slice(output.commitment());
+        Code(bytes)
+    }
+
     /// Only a v7 transaction's PQ bundle spends a PQ output. A transparent input of any
-    /// version, even one spending an output in the old PQ namespace, is no PQ input.
+    /// version, even one spending a legacy output shaped like the old PQ output, is no PQ
+    /// input.
     #[test]
     fn only_a_v7_transaction_can_spend_a_pq_output() {
         let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
         let body = program(&key.public_key());
-        let namespace = output::output_script(PARAMETERS, &body).unwrap();
+        let old_shape = old_output_shape(&body);
         for version in [TxVersion::V5, TxVersion::V6, TxVersion::V7] {
-            let tx = spending_transaction(version, BranchId::Nu7_1, &namespace, 1);
-            let spent = TxOut::new(Zatoshis::const_from_u64(100), Script(namespace.clone()));
+            let tx = spending_transaction(version, BranchId::Nu7_1, &old_shape, 1);
+            let spent = TxOut::new(Zatoshis::const_from_u64(100), Script(old_shape.clone()));
             assert_eq!(
                 tx.verify_pq_input(NETWORK, 0, &[spent], &[]),
                 Err(PqInputError::MissingInput),
@@ -586,7 +603,7 @@ mod output_spends {
         let inputs = tx.pq_bundle().unwrap().inputs();
         assert_eq!(inputs[0].prevout(), inputs[1].prevout());
         assert_eq!(inputs[0].sequence(), inputs[1].sequence());
-        let spent = pq_previous_outputs(&tx).unwrap();
+        let spent = pq_previous_outputs(&tx);
         assert_eq!(spent[0], spent[1]);
 
         let digests: Vec<_> = (0..2).map(|index| pq_digest(&tx, index)).collect();
@@ -672,7 +689,7 @@ mod output_spends {
         // validator would supply it.
         let parsed_bundle = parsed.pq_bundle().unwrap();
         assert_eq!(parsed_bundle.inputs()[0].script_sig().0.0, input);
-        let spent = pq_previous_outputs(&tx).unwrap();
+        let spent = pq_previous_outputs(&tx);
         assert_eq!(parsed.verify_pq_input(NETWORK, 0, &[], &spent), Ok(()));
         let wrong_amount = PqTxOut::new(
             Zatoshis::const_from_u64(101),
@@ -694,7 +711,7 @@ mod output_spends {
     /// A signature made for one transaction and one committed script spends nothing else.
     #[test]
     fn serialized_spend_authenticates_the_committed_script_and_transaction() {
-        type Mutation = fn(&mut TransactionData<TestUnauthorized>);
+        type Mutation = fn(&mut Fixture);
 
         let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
         let body = program(&key.public_key());
@@ -708,28 +725,29 @@ mod output_spends {
                 let fields = tx.v7.as_mut().unwrap();
                 fields.value_deltas.fee = ZatBalance::const_from_i64(-9);
             },
-            |tx: &mut TransactionData<TestUnauthorized>| tx.lock_time += 1,
-            |tx: &mut TransactionData<TestUnauthorized>| tx.expiry_height = 101u32.into(),
-            |tx: &mut TransactionData<TestUnauthorized>| {
+            |tx: &mut Fixture| tx.lock_time += 1,
+            |tx: &mut Fixture| tx.expiry_height = 101u32.into(),
+            |tx: &mut Fixture| {
                 tx.transparent_bundle.as_mut().unwrap().vout[0] =
                     TxOut::new(Zatoshis::const_from_u64(89), Script(Code(vec![0x51])));
             },
-            |tx: &mut TransactionData<TestUnauthorized>| {
+            |tx: &mut Fixture| {
                 // The PQ delta follows the spent value, so the change reaches the
                 // signature rather than the delta check.
-                tx.transparent_bundle
-                    .as_mut()
-                    .unwrap()
-                    .authorization
-                    .input_amounts[0] = Zatoshis::const_from_u64(101);
+                let spent = tx.spent[0];
+                tx.spent[0] = PqTxOut::new(
+                    Zatoshis::const_from_u64(101),
+                    spent.parameters(),
+                    *spent.commitment(),
+                );
                 let fields = tx.v7.as_mut().unwrap();
                 fields.value_deltas.pq_transparent = ZatBalance::const_from_i64(101);
                 fields.value_deltas.fee = ZatBalance::const_from_i64(-11);
             },
-            |tx: &mut TransactionData<TestUnauthorized>| {
+            |tx: &mut Fixture| {
                 set_pq_input(tx, 0, OutPoint::new([8; 32], 0), Script::default(), 0);
             },
-            |tx: &mut TransactionData<TestUnauthorized>| {
+            |tx: &mut Fixture| {
                 set_pq_input(tx, 0, OutPoint::new([7; 32], 0), Script::default(), 1);
             },
         ];
@@ -785,7 +803,7 @@ mod output_spends {
         let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
         install_input(&mut tx, &input);
         assert_eq!(check(&tx), Ok(true));
-        let spent = pq_previous_outputs(&tx).unwrap();
+        let spent = pq_previous_outputs(&tx);
         let signed_digest = pq_digest(&tx, 0);
 
         // The PQ digest commits to the spent output's value and commitment.
@@ -810,67 +828,41 @@ mod output_spends {
         wire[9] = other;
         assert!(PqTxOut::read(&wire[..]).is_err());
 
-        // The fixture's namespace form of the spent output names the scheme too.
-        let mut flipped = tx
-            .transparent_bundle()
-            .unwrap()
-            .authorization
-            .input_scriptpubkeys[0]
-            .0
-            .clone();
-        flipped.0[1] = 0x50 + other;
-        tx.transparent_bundle
-            .as_mut()
-            .unwrap()
-            .authorization
-            .input_scriptpubkeys[0] = Script(flipped);
-        // The commitment covers the body alone, so only the output's scheme changed, and it
-        // now names a scheme no rules define: the output is restricted and nothing spends it.
-        assert_eq!(check(&tx), Err(output::Error::UnsupportedScheme(other)));
     }
 
+    /// A legacy output shaped like the old PQ output gets no special treatment: the legacy
+    /// rules run it as the three pushes it is, so an empty scriptSig satisfies it, exactly
+    /// as they would any other script that leaves a truthy value on the stack. The PQ
+    /// output committing to the same body is a bundle field, not a script, and only a real
+    /// signature over the committed body spends it.
     #[test]
-    fn a_pq_output_is_claimable_under_legacy_rules_and_only_the_flag_refuses_it() {
+    fn a_legacy_script_shaped_like_the_old_pq_output_is_only_legacy() {
         let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
         let body = program(&key.public_key());
-        let mut tx = transaction(&body);
-        let script_pubkey = tx
-            .transparent_bundle()
-            .unwrap()
-            .authorization
-            .input_scriptpubkeys[0]
-            .0
-            .clone();
+        let old_shape = old_output_shape(&body);
 
-        // No signature check runs in any of this; the output is three pushes.
+        // No signature check runs in any of this; the script is three pushes.
         let sighash = |_: &Code, _: &HashType| None;
         let checker = CallbackTransactionSignatureChecker {
             sighash: &sighash,
             lock_time: 0,
             is_final: false,
         };
-
-        // This is what the legacy evaluator does with a real PQ output: the truthy
-        // commitment is left on top of the stack, so an *empty* scriptSig satisfies it and
-        // anyone takes the coins. The output is claimable wherever the PQ rules are not
-        // active, which is the cost of an `OP_0` marker over `OP_RESERVED`, and the flag is
-        // the whole of what replaces that protection. Asserted rather than assumed, so it
-        // cannot change without this failing.
-        for sig in [Vec::new(), vec![0x51], pushed(&body.0)] {
-            assert_eq!(
-                script::Raw::from_raw_parts(sig.clone(), script_pubkey.0.clone())
-                    .eval(Flags::P2SH, &checker),
-                Ok(true)
-            );
-            assert_eq!(
-                script::Raw::from_raw_parts(sig, script_pubkey.0.clone())
-                    .eval(Flags::P2SH | Flags::PqOutputs, &checker),
-                Err((script::ComponentType::PubKey, script::Error::PqNamespace))
-            );
+        for flags in [
+            Flags::P2SH,
+            Flags::P2SH | Flags::SigHashAllOnly,
+            Flags::P2SH | Flags::CHECKLOCKTIMEVERIFY | Flags::SigHashAllOnly,
+        ] {
+            for sig in [Vec::new(), vec![0x51], pushed(&body.0)] {
+                assert_eq!(
+                    script::Raw::from_raw_parts(sig, old_shape.0.clone()).eval(flags, &checker),
+                    Ok(true)
+                );
+            }
         }
 
-        // Nothing about that legacy acceptance carries into the PQ rules: the same inputs
-        // are rejected there, and only a real signature over the committed body spends it.
+        // The same inputs do not spend the PQ output, which only a signature spends.
+        let mut tx = transaction(&body);
         for sig in [Vec::new(), vec![0x51]] {
             install_input(&mut tx, &sig);
             assert!(check(&tx).is_err());

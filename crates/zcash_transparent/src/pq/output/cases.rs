@@ -4,12 +4,12 @@
 
 use crate::{
     address::{Script, TransparentAddress},
-    bundle::TxOut,
     // `hash160` is still what a P2SH comparison output needs; the PQ commitment is
     // `sha256`, which `output.rs` already brings into scope for this file.
     util::{hash160, sha256},
 };
-use zcash_protocol::{consensus::NetworkType, value::Zatoshis};
+use alloc::vec::Vec;
+use zcash_protocol::consensus::NetworkType;
 use zcash_script::interpreter::{Error as InterpreterError, Flags};
 
 const NETWORK: NetworkType = NetworkType::Main;
@@ -39,11 +39,9 @@ fn push(value: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// The PQ output committing to this body, taken apart byte by byte in the first test.
-fn output(body: &[u8]) -> Script {
-    let mut bytes = vec![FORMAT, PARAMETERS.scheme_opcode(), COMMITMENT_BYTES as u8];
-    bytes.extend_from_slice(&sha256::hash(body));
-    Script(Code(bytes))
+/// The PQ output committing to this body.
+fn output(body: &[u8]) -> PqOutput {
+    PqOutput::new(PARAMETERS, sha256::hash(body))
 }
 
 /// An ordinary P2SH output, for the comparisons against unchanged legacy evaluation.
@@ -76,17 +74,14 @@ fn checker() -> CallbackTransactionSignatureChecker<'static> {
     }
 }
 
-/// Parses a previous output, then verifies this input against it.
-fn check_output(previous_output: &Code, input: &[u8]) -> Result<bool, Error> {
-    match parse_output(previous_output)? {
-        Some(parsed) => parsed.verify_spend(NETWORK, input, &checker()),
-        None => panic!("this previous output does not claim the PQ namespace"),
-    }
+/// Verifies this input against a previous output.
+fn check_output(previous_output: &PqOutput, input: &[u8]) -> Result<bool, Error> {
+    previous_output.verify_spend(NETWORK, input, &checker())
 }
 
-/// Verifies a spend of the canonical output for this body.
+/// Verifies a spend of the output committing to this body.
 fn check(arguments: &[u8], body: &[u8]) -> Result<bool, Error> {
-    check_output(&output(body).0, &input(arguments, body))
+    check_output(&output(body), &input(arguments, body))
 }
 
 fn clean_stack() -> Error {
@@ -113,42 +108,23 @@ fn pq_opcode(byte: u8) -> zcash_script::opcode::Bad {
 }
 
 #[test]
-fn output_carries_the_scheme_and_commits_the_exact_body() {
+fn output_commits_the_exact_body() {
     let body = Code(vec![0x51]);
-    let script = output_script(PARAMETERS, &body).unwrap();
-    // The marker, the scheme as its own opcode, then the push of the body's hash alone.
-    assert_eq!(script.0.len(), OUTPUT_BYTES);
-    assert_eq!(script.0.len(), 35);
-    assert_eq!(script.0[0], FORMAT);
-    assert_eq!(script.0[1], PARAMETERS.scheme_opcode());
-    assert_eq!(script.0[2], COMMITMENT_BYTES as u8);
-    assert_eq!(script.0[HEADER_BYTES..], sha256::hash(&body.0));
+    let output = PqOutput::committing_to(PARAMETERS, &body).unwrap();
+    assert_eq!(output.parameters(), PARAMETERS);
+    assert_eq!(output.commitment(), &sha256::hash(&body.0));
+    assert_eq!(output.commitment().len(), COMMITMENT_BYTES);
     // Independently computed using hashlib SHA-256.
     assert_eq!(
-        hex::encode(&script.0),
-        "0051204ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260"
-    );
-    // It survives the wire unchanged, and is not any address type this crate encodes.
-    let previous = TxOut::new(Zatoshis::const_from_u64(100), Script(script.clone()));
-    let mut wire = Vec::new();
-    previous.write(&mut wire).unwrap();
-    let decoded = TxOut::read(&mut &wire[..]).unwrap();
-    assert_eq!(decoded.script_pubkey(), previous.script_pubkey());
-    assert_eq!(previous.recipient_address(), None);
-
-    let parsed = parse_output(&script).unwrap().unwrap();
-    assert_eq!(parsed.parameters(), PARAMETERS);
-    assert_eq!(parsed.commitment(), &sha256::hash(&body.0));
-    assert_eq!(
-        classify_created_output(&script),
-        CreatedOutput::Pq(PARAMETERS)
+        hex::encode(output.commitment()),
+        "4ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260"
     );
     assert_eq!(check(&[], &body.0), Ok(true));
 
     // A different body is a different commitment, so the original output rejects it.
     let equivalent = Code(vec![0x61, 0x51]); // NOP 1
     assert_eq!(
-        check_output(&script, &input(&[], &equivalent.0)),
+        check_output(&output, &input(&[], &equivalent.0)),
         Err(Error::CommitmentMismatch)
     );
     // Committing to those bytes in the output authenticates them instead.
@@ -163,224 +139,10 @@ fn output_carries_the_scheme_and_commits_the_exact_body() {
             InterpreterError::MinimalData
         ))))
     ));
-
-    // Under the unchanged legacy rules this output is three pushes that leave the truthy
-    // commitment on top, so it is satisfied by an *empty* scriptSig: the format is
-    // claimable, not unspendable, wherever the PQ rules are not active. That is the whole
-    // reason the guard exists, so it is asserted here rather than left implicit, and this
-    // test fails loudly if the shape ever stops being anyone-can-spend by accident.
-    assert_eq!(
-        script::Raw::from_raw_parts(Vec::new(), script.0.clone()).eval(flags(), &checker()),
-        Ok(true)
-    );
-    assert_eq!(
-        script::Raw::from_raw_parts(input(&[], &body.0), script.0.clone())
-            .eval(flags(), &checker()),
-        Ok(true)
-    );
-    // Setting the guard's flag makes the legacy evaluator refuse it instead of running it,
-    // whatever the input pushes.
-    for sig in [Vec::new(), input(&[], &body.0), vec![0x51]] {
-        assert_eq!(
-            script::Raw::from_raw_parts(sig, script.0.clone())
-                .eval(flags() | Flags::PqOutputs, &checker()),
-            Err((script::ComponentType::PubKey, script::Error::PqNamespace))
-        );
-    }
     assert_eq!(
         signing_context(NETWORK, PARAMETERS),
         &b"ZCASH/PQ/OUT/main\x00\x01"[..]
     );
-}
-
-#[test]
-fn every_undefined_scheme_is_restricted_at_creation_and_cannot_be_spent() {
-    let body = Code(vec![0x51]);
-    let script = output_script(PARAMETERS, &body).unwrap();
-
-    // Schemes 2 through 16 are in the namespace and define nothing, so an output naming
-    // one is rejected when it is created and yields no output to spend. All fifteen are
-    // checked, not a sample, because each is a separate opcode in the namespace.
-    for scheme in 2..=16u8 {
-        let mut changed = script.clone();
-        changed.0[1] = 0x50 + scheme;
-        assert_eq!(
-            parse_output(&changed),
-            Err(Error::UnsupportedScheme(scheme))
-        );
-        assert_eq!(
-            classify_created_output(&changed),
-            CreatedOutput::Malformed(Error::UnsupportedScheme(scheme))
-        );
-        // The guard covers undefined schemes too, so one cannot be swept through the
-        // legacy evaluator either, even though nothing will ever define how to spend it.
-        assert_eq!(
-            script::Raw::from_raw_parts(Vec::new(), changed.0.clone())
-                .eval(flags() | Flags::PqOutputs, &checker()),
-            Err((script::ComponentType::PubKey, script::Error::PqNamespace))
-        );
-    }
-
-    // The namespace is exactly the sixteen scheme opcodes: every one is recognized as
-    // being in it, while only the defined one parses into an output.
-    for scheme in 1..=16u8 {
-        let mut changed = script.clone();
-        changed.0[1] = 0x50 + scheme;
-        assert!(script::is_pq_namespace(&changed.0));
-        assert_eq!(
-            parse_output(&changed).is_ok(),
-            ParameterSet::from_scheme(scheme).is_some()
-        );
-    }
-}
-
-#[test]
-fn the_builder_writes_a_recognized_output_of_a_defined_scheme() {
-    let body = Code(vec![0x51]);
-    let commitment = sha256::hash(&body.0);
-    let value = Zatoshis::const_from_u64(100);
-
-    let mut builder = crate::builder::TransparentBuilder::empty();
-    builder
-        .add_pq_output(PARAMETERS, &commitment, value)
-        .unwrap();
-
-    let outputs = builder.outputs();
-    assert_eq!(outputs.len(), 1);
-    assert_eq!(outputs[0].value(), value);
-    assert_eq!(
-        outputs[0].script_pubkey().0.0,
-        output_script(PARAMETERS, &body).unwrap().0
-    );
-    // The builder takes a parameter set rather than a script, so there is no way through it
-    // to create an output in a scheme nothing defines, and what it writes parses back as
-    // a PQ output of this scheme.
-    assert_eq!(
-        classify_created_output(&outputs[0].script_pubkey().0),
-        CreatedOutput::Pq(PARAMETERS)
-    );
-}
-
-#[test]
-fn near_misses_of_the_namespace_are_legacy_outputs() {
-    let body = Code(vec![0x51]);
-    let script = output_script(PARAMETERS, &body).unwrap();
-    let commitment = sha256::hash(&body.0);
-
-    // A script that is not byte-exact is not in the namespace, and unlike under the
-    // previous marker it keeps the legacy rules rather than becoming a malformed PQ
-    // output: these shapes really are spendable under those rules and may already have an
-    // owner, so claiming them here would stop whoever holds one from spending it.
-    let mut trailing = script.0.clone();
-    trailing.push(0);
-    let mut wide_push = script.0.clone();
-    wide_push[2] = 0x4c;
-    let mut non_minimal_push = vec![FORMAT, PARAMETERS.scheme_opcode(), 0x4c, 0x20];
-    non_minimal_push.extend_from_slice(&commitment);
-    let mut p2wsh = vec![0x00, 0x20];
-    p2wsh.extend_from_slice(&commitment);
-    let mut taproot = vec![0x51, 0x20];
-    taproot.extend_from_slice(&commitment);
-    let mut scheme_is_op_0 = script.0.clone();
-    scheme_is_op_0[1] = 0x00;
-    let mut scheme_is_reserved = script.0.clone();
-    scheme_is_reserved[1] = 0x50;
-    for near_miss in [
-        vec![FORMAT],
-        vec![FORMAT, PARAMETERS.scheme_opcode()],
-        vec![FORMAT, PARAMETERS.scheme_opcode(), COMMITMENT_BYTES as u8],
-        script.0[..OUTPUT_BYTES - 1].to_vec(),
-        trailing,
-        wide_push,
-        non_minimal_push,
-        p2wsh,
-        taproot,
-        scheme_is_op_0,
-        scheme_is_reserved,
-    ] {
-        let near_miss = Code(near_miss);
-        assert!(
-            !script::is_pq_namespace(&near_miss.0),
-            "unexpectedly in the namespace: {}",
-            hex::encode(&near_miss.0)
-        );
-        assert_eq!(parse_output(&near_miss), Ok(None));
-        assert_eq!(classify_created_output(&near_miss), CreatedOutput::Legacy);
-    }
-}
-
-#[test]
-fn shapes_the_namespace_claims_but_this_format_does_not_define_are_restricted() {
-    let body = Code(vec![0x51]);
-    let script = output_script(PARAMETERS, &body).unwrap();
-
-    // The namespace is wider than the one format defined here: byte 0 names the format,
-    // byte 1 the signature scheme, and byte 2 is any direct push running to the end of the
-    // script. Claiming that whole shape now is what lets a later format be defined inside
-    // it, because a shape left unclaimed cannot be taken back without a second consensus
-    // change. Until a format is defined, every shape the namespace holds and this format
-    // does not define has to be refused rather than fall through to the legacy rules.
-    let mut restricted = Vec::new();
-    // Formats other than 0, none of which is defined yet.
-    for format in 0x51..=0x60u8 {
-        let mut other_format = script.0.clone();
-        other_format[0] = format;
-        restricted.push((other_format, Error::UnsupportedFormat(format)));
-    }
-    // Commitment lengths other than the 32 bytes format 0 fixes, including both ends of
-    // what a single direct push can carry.
-    for length in [1usize, 20, 31, 33, 0x4b] {
-        let mut wrong_length = vec![FORMAT, PARAMETERS.scheme_opcode(), length as u8];
-        wrong_length.resize(HEADER_BYTES + length, 7);
-        restricted.push((wrong_length, Error::UnsupportedCommitmentLength(length)));
-    }
-
-    for (shape, expected) in restricted {
-        let shape = Code(shape);
-        assert!(
-            script::is_pq_namespace(&shape.0),
-            "unexpectedly outside the namespace: {}",
-            hex::encode(&shape.0)
-        );
-        assert_eq!(parse_output(&shape), Err(expected.clone()));
-        assert_eq!(
-            classify_created_output(&shape),
-            CreatedOutput::Malformed(expected)
-        );
-        // The guard keys on the namespace alone, so the legacy evaluator refuses these
-        // too rather than accepting the empty scriptSig that would otherwise satisfy them.
-        assert_eq!(
-            script::Raw::from_raw_parts(Vec::new(), shape.0.clone())
-                .eval(flags() | Flags::PqOutputs, &checker()),
-            Err((script::ComponentType::PubKey, script::Error::PqNamespace))
-        );
-    }
-}
-
-#[test]
-fn other_output_shapes_stay_legacy() {
-    let body = Code(vec![0x51]);
-
-    // Every other output shape is legacy, and stays spendable under the legacy rules.
-    for legacy_output in [
-        p2sh_output(&body.0).0,
-        Script::from(TransparentAddress::PublicKeyHash([1; 20]).script()).0,
-        Code(vec![0x6a, 0x02, 1, 2]), // OP_RETURN data
-        Code(vec![]),
-        Code(vec![0x51]),
-    ] {
-        assert_eq!(parse_output(&legacy_output), Ok(None));
-        assert_eq!(
-            classify_created_output(&legacy_output),
-            CreatedOutput::Legacy
-        );
-    }
-
-    // The same commitment in a P2SH output is a different output under different rules:
-    // it is not a PQ output, and legacy rules spend it, here successfully.
-    let p2sh = p2sh_raw(&[], &body.0);
-    assert_eq!(parse_output(&p2sh.pub_key), Ok(None));
-    assert_eq!(p2sh.eval(flags(), &checker()), Ok(true));
 }
 
 #[test]
@@ -423,8 +185,8 @@ fn pq_arguments_and_committed_body_use_larger_bounds_after_authentication() {
         Err(Error::Pq(pq::Error::Script(script::Error::ScriptSize(_))))
     ));
     // An output cannot be built for a body no spend could execute either.
-    assert!(output_script(PARAMETERS, &Code(vec![0; pq::MAX_SCRIPT_BYTES])).is_ok());
-    assert!(output_script(PARAMETERS, &Code(vec![0; pq::MAX_SCRIPT_BYTES + 1])).is_err());
+    assert!(PqOutput::committing_to(PARAMETERS, &Code(vec![0; pq::MAX_SCRIPT_BYTES])).is_ok());
+    assert!(PqOutput::committing_to(PARAMETERS, &Code(vec![0; pq::MAX_SCRIPT_BYTES + 1])).is_err());
 }
 
 #[test]
@@ -440,7 +202,7 @@ fn full_input_bounds_include_the_committed_body_and_its_push() {
     arguments.extend(push(&vec![1; filler]));
     let serialized = input(&arguments, &body);
     assert_eq!(serialized.len(), pq::MAX_INPUT_BYTES);
-    let previous_output = output(&body).0;
+    let previous_output = output(&body);
     assert_eq!(check_output(&previous_output, &serialized), Ok(true));
     let mut over = serialized;
     over.insert(0, 0);
@@ -465,7 +227,7 @@ fn full_input_bounds_include_the_committed_body_and_its_push() {
 
 #[test]
 fn preliminary_scan_rejects_malformed_input_without_executing_it() {
-    let previous_output = output(&[0x51]).0;
+    let previous_output = output(&[0x51]);
     for (serialized, error) in [
         (vec![], pq::Error::MissingScript),
         (vec![0x4d], pq::Error::TruncatedPush),
@@ -501,7 +263,7 @@ fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
     let mut signature = vec![0; crypto::SIGNATURE_BYTES];
     signature.push(1);
     let serialized = input(&push(&signature), &body);
-    let previous_output = output(&body).0;
+    let previous_output = output(&body);
     let calls = core::cell::Cell::new(0);
     let sighash = |script: &Code, _: &zcash_script::signature::HashType| {
         assert_eq!(script.0, body);
@@ -513,7 +275,7 @@ fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
         lock_time: 0,
         is_final: false,
     };
-    let parsed = parse_output(&previous_output).unwrap().unwrap();
+    let parsed = previous_output;
     // A non-empty signature that fails ends the spend at its first check.
     assert_eq!(
         parsed.verify_spend(NETWORK, &serialized, &checker),
@@ -525,25 +287,13 @@ fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
     assert_eq!(pq::signature_check_count(&Code(body.clone())), 2);
     assert_eq!(selected.sig_op_count(), 1);
     assert_eq!(selected.body(), body);
-    // A changed commitment no longer authenticates the same script, a changed scheme
-    // selects rules that do not exist, and a changed scheme push is not an encoding.
-    let mut changed = previous_output.clone();
-    changed.0[HEADER_BYTES + 2] ^= 1;
+    // A changed commitment no longer authenticates the same script.
+    let mut commitment = *parsed.commitment();
+    commitment[2] ^= 1;
     assert_eq!(
-        check_output(&changed, &serialized),
+        check_output(&PqOutput::new(PARAMETERS, commitment), &serialized),
         Err(Error::CommitmentMismatch)
     );
-    // Naming a scheme nothing defines leaves an output in the namespace with no rules,
-    // which is restricted rather than spendable. Set rather than flipped, so the scheme
-    // is undefined for either parameter set.
-    let mut rescheme = previous_output.clone();
-    rescheme.0[1] = 0x50 + 5;
-    assert_eq!(parse_output(&rescheme), Err(Error::UnsupportedScheme(5)));
-    // Changing the commitment's push opcode takes the script out of the namespace
-    // altogether, so it is a legacy output and not a malformed PQ one.
-    let mut reframed = previous_output;
-    reframed.0[2] ^= 1;
-    assert_eq!(parse_output(&reframed), Ok(None));
 }
 
 /// A key of this scheme, from a seed made of `id`.
@@ -575,7 +325,7 @@ fn spend(arguments: &[u8], body: &[u8]) -> (Result<bool, Error>, u32) {
         is_final: false,
     };
     let serialized = input(arguments, body);
-    let parsed = parse_output(&output(body).0).unwrap().unwrap();
+    let parsed = output(body);
     let count = parsed
         .authenticate_spend(&serialized)
         .unwrap()
@@ -610,10 +360,7 @@ fn the_all_only_rule_does_not_depend_on_the_digest_callback() {
             lock_time: 0,
             is_final: false,
         };
-        parse_output(&output(&body).0)
-            .unwrap()
-            .unwrap()
-            .verify_spend(NETWORK, &input(&push(signature), &body), &checker)
+        output(&body).verify_spend(NETWORK, &input(&push(signature), &body), &checker)
     };
 
     assert_eq!(verify(&signature), Ok(true));
@@ -712,10 +459,7 @@ fn the_all_only_rule_applies_to_checkpqsigverify_and_checkpqsigadd() {
             lock_time: 0,
             is_final: false,
         };
-        parse_output(&output(body).0)
-            .unwrap()
-            .unwrap()
-            .verify_spend(NETWORK, &input(arguments, body), &checker)
+        output(body).verify_spend(NETWORK, &input(arguments, body), &checker)
     };
 
     // `<K> CHECKPQSIGVERIFY 1`.
@@ -926,7 +670,7 @@ fn worst_block_under_the_budget() {
         let start = std::time::Instant::now();
         for (arguments, body) in inputs {
             let serialized = input(arguments, body);
-            let parsed = parse_output(&output(body).0).unwrap().unwrap();
+            let parsed = output(body);
             let result = parsed.verify_spend(NETWORK, &serialized, &checker);
             assert_eq!(result.is_ok(), expect_valid, "{result:?}");
         }

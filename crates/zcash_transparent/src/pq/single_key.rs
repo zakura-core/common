@@ -13,8 +13,8 @@
 //!
 //! Restoring the seed in the other mode gives a different key, and so a different address.
 //!
-//! The body is `PUSH<n>(public key) OP_CHECKPQSIG`, forty-two bytes for Bonsai. It carries no format or scheme of its own: the output names both and binds them
-//! into the signing context, so the same body under a different scheme is a different output
+//! The body is `PUSH<n>(public key) OP_CHECKPQSIG`, forty-two bytes for Bonsai. It carries no
+//! format or scheme of its own: the output names both and binds them into the signing context, so the same body under a different scheme is a different output
 //! that a signature for one cannot authorize.
 //!
 //! Nothing here restricts what a body may be. Multiple signers, timelocks and recovery branches
@@ -93,15 +93,14 @@ pub fn commitment(parameters: ParameterSet, public_key: &[u8]) -> Result<[u8; 32
     body(parameters, public_key).map(|body| sha256::hash(&body.0))
 }
 
-/// The complete output script paying a single signer holding `public_key`.
+/// The output paying a single signer holding `public_key`.
 ///
 /// This is what a sender writes for an address that carries this key's commitment, and it is
-/// byte-identical to passing [`commitment`] to
-/// [`output::output_script_from_commitment`] — which is the path a sender actually takes, since
-/// a sender is given the commitment and never sees the key.
-pub fn output_script(parameters: ParameterSet, public_key: &[u8]) -> Result<Code, Error> {
+/// the same output as [`output::PqOutput::new`] gives for [`commitment`], which is the path a
+/// sender actually takes, since a sender is given the commitment and never sees the key.
+pub fn pq_output(parameters: ParameterSet, public_key: &[u8]) -> Result<output::PqOutput, Error> {
     commitment(parameters, public_key)
-        .map(|commitment| output::output_script_from_commitment(parameters, &commitment))
+        .map(|commitment| output::PqOutput::new(parameters, commitment))
 }
 
 #[cfg(test)]
@@ -149,29 +148,24 @@ mod tests {
     }
 
     #[test]
-    fn output_script_matches_the_payer_path() {
+    fn output_matches_the_payer_path() {
         for (parameters, key) in [(ParameterSet::Bonsai, bonsai_key().to_vec())] {
-            let commitment = commitment(parameters, &key).expect("key length matches");
+            let paid = pq_output(parameters, &key).expect("key length matches");
+            assert_eq!(paid.parameters(), parameters);
             assert_eq!(
-                output_script(parameters, &key)
-                    .expect("key length matches")
-                    .0,
-                output::output_script_from_commitment(parameters, &commitment).0
+                paid,
+                output::PqOutput::new(
+                    parameters,
+                    commitment(parameters, &key).expect("key length matches")
+                )
             );
-        }
-    }
-
-    #[test]
-    fn output_script_parses_as_the_same_output() {
-        for (parameters, key) in [(ParameterSet::Bonsai, bonsai_key().to_vec())] {
-            let script = output_script(parameters, &key).expect("key length matches");
-            let parsed = output::parse_output(&script)
-                .expect("the script is a well-formed PQ output")
-                .expect("the script is in the PQ namespace");
-            assert_eq!(parsed.parameters(), parameters);
             assert_eq!(
-                parsed.commitment(),
-                &commitment(parameters, &key).expect("key length matches")
+                paid,
+                output::PqOutput::committing_to(
+                    parameters,
+                    &body(parameters, &key).expect("key length matches")
+                )
+                .expect("the body is within the size bound")
             );
         }
     }
@@ -238,21 +232,17 @@ mod tests {
                 .items()
                 .into_iter()
                 .find_map(|receiver| match receiver {
-                    Receiver::PqTransparent { scheme, commitment } => {
-                        Some(output::output_script_from_commitment(
-                            ParameterSet::from_address_scheme(scheme),
-                            &commitment,
-                        ))
-                    }
+                    Receiver::PqTransparent { scheme, commitment } => Some(output::PqOutput::new(
+                        ParameterSet::from_address_scheme(scheme),
+                        commitment,
+                    )),
                     _ => None,
                 })
                 .expect("the decoded address still offers the PQ receiver");
 
             assert_eq!(
-                paid.0,
-                output_script(parameters, &key)
-                    .expect("key length matches")
-                    .0
+                paid,
+                pq_output(parameters, &key).expect("key length matches")
             );
         }
     }

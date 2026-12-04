@@ -7,9 +7,8 @@
 //! decoded strictly and must be `SIGHASH_ALL`, under all three checking opcodes of a PQ
 //! script: `OP_CHECKPQSIG`, `OP_CHECKPQSIGVERIFY` and `OP_CHECKPQSIGADD`. Supplying the digest
 //! the spending transaction defines remains the digest callback's responsibility.
-//! Use [`super::output::parse_output`] and [`super::output::PqOutput::verify_spend`] to
-//! authenticate a script against the output that commits to it before selecting PQ
-//! execution and its fixed context.
+//! Use [`super::output::PqOutput::verify_spend`] to authenticate a script against the
+//! output that commits to it before selecting PQ execution and its fixed context.
 
 use zcash_script::{
     interpreter::{CallbackTransactionSignatureChecker, Error, SignatureChecker as _},

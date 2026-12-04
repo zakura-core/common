@@ -38,8 +38,6 @@ pub enum Error {
     UnexpectedInputs,
     /// Coinbase construction requires a builder configured for coinbase transactions.
     InvalidBuilderConfiguration,
-    /// A post-quantum output can only be paid by a v7 coinbase transaction.
-    PqOutput,
 }
 
 impl fmt::Display for Error {
@@ -65,9 +63,6 @@ impl fmt::Display for Error {
             }
             Error::UnexpectedInputs => {
                 write!(f, "coinbase transactions must contain only a dummy input",)
-            }
-            Error::PqOutput => {
-                write!(f, "a post-quantum output needs a v7 coinbase transaction")
             }
         }
     }
