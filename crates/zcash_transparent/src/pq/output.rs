@@ -251,6 +251,18 @@ pub struct PqOutput {
 }
 
 impl PqOutput {
+    /// The output that commits to `commitment` under `parameters`.
+    ///
+    /// This is how a v7 post-quantum bundle output, which carries its format, scheme and
+    /// commitment as fields rather than as a script, is checked: its fields already name a
+    /// defined pair, so no parsing is needed. Its source must be authenticated by the caller.
+    pub const fn new(parameters: ParameterSet, commitment: [u8; COMMITMENT_BYTES]) -> Self {
+        Self {
+            parameters,
+            commitment,
+        }
+    }
+
     /// The parameter set this output's scheme selects.
     pub fn parameters(&self) -> ParameterSet {
         self.parameters

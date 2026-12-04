@@ -61,7 +61,13 @@ prop_compose! {
         coinbase in arb_zat_balance(),
         fee in arb_zat_balance(),
     ) -> ValueDeltas {
-        ValueDeltas { transparent, coinbase, fee }
+        // An arbitrary transaction has no post-quantum bundle, which a PQ delta needs.
+        ValueDeltas {
+            transparent,
+            coinbase,
+            fee,
+            pq_transparent: ZatBalance::zero(),
+        }
     }
 }
 

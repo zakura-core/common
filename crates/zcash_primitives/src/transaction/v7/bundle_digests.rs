@@ -24,6 +24,8 @@ use corez::io;
 use blake2b_simd::Hash as Blake2bHash;
 use orchard::ValuePool;
 
+#[cfg(feature = "pq")]
+use super::pq;
 use super::{
     coinbase,
     envelope::{BundleData, MapKind},
@@ -66,6 +68,10 @@ pub(super) fn effects_digest(effect: &BundleData) -> Option<Result<[u8; 32], Inv
         BundleId::IRONWOOD => {
             orchard_effects(effect).map(|e| e.effects_digest(ValuePool::Ironwood))
         }
+        #[cfg(feature = "pq")]
+        BundleId::PQ_TRANSPARENT => decode(effect, MapKind::EffectBundles, |r| {
+            pq::Effects::read(r).map(|effects| effects.effects_digest())
+        }),
         _ => return None,
     };
     Some(digest.map(|digest| bytes32(&digest)))
@@ -100,6 +106,13 @@ pub(super) fn auth_digest(
         }),
         BundleId::ORCHARD => orchard_auth_digest(effect, auth, ValuePool::Orchard),
         BundleId::IRONWOOD => orchard_auth_digest(effect, auth, ValuePool::Ironwood),
+        #[cfg(feature = "pq")]
+        BundleId::PQ_TRANSPARENT => {
+            decode(effect, MapKind::EffectBundles, |r| pq::Effects::read(r)).and_then(|effects| {
+                decode(auth, MapKind::AuthBundles, |r| effects.read_auth(r))
+                    .map(|input_auth| pq::auth_digest(&input_auth))
+            })
+        }
         _ => return None,
     };
     Some(digest.map(|digest| bytes32(&digest)))

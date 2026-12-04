@@ -210,9 +210,14 @@ pub enum Error<FE> {
     /// coinbase transaction needs [`BuildConfig::V7Coinbase`], and an earlier one
     /// [`BuildConfig::Coinbase`].
     CoinbaseVersionMismatch(TxVersion),
-    /// The transaction pays a post-quantum output, which only a v7 transaction can create,
-    /// and the proposed version is another one.
+    /// The transaction pays or spends a post-quantum output, which only a v7 transaction
+    /// can do, and the proposed version is another one.
     PqOutputRequiresV7(TxVersion),
+    /// A post-quantum input's signing key does not hold the output it spends: the output
+    /// does not commit to the single-key script of that key under its parameter set.
+    PqInputKeyMismatch,
+    /// A post-quantum input could not be signed.
+    PqSigning,
     /// The coinbase bundle of a v7 coinbase transaction is invalid.
     V7Coinbase(v7::CoinbaseError),
     /// The v7 transaction parts violate a bundle-local rule, such as matching Sapling anchors.
@@ -294,6 +299,10 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
                 f,
                 "A post-quantum output needs a v7 transaction, not {version:?}"
             ),
+            Error::PqInputKeyMismatch => {
+                write!(f, "The post-quantum input's key does not hold its output")
+            }
+            Error::PqSigning => write!(f, "A post-quantum input could not be signed"),
             Error::V7Coinbase(err) => write!(f, "Invalid v7 coinbase bundle: {err}"),
             Error::V7Bundle(err) => write!(f, "Invalid v7 bundle: {err}"),
             Error::V7Transaction(err) => write!(f, "Invalid v7 transaction: {err}"),
@@ -955,7 +964,97 @@ pub struct Builder<P, U> {
     sapling_builder: Option<sapling::builder::Builder>,
     orchard_builder: Option<orchard::builder::Builder>,
     ironwood_builder: Option<orchard::builder::Builder>,
+    #[cfg(feature = "pq")]
+    pq_builder: PqBuilder,
     _progress_notifier: U,
+}
+
+/// The post-quantum transparent inputs and outputs of a transaction under construction.
+#[cfg(feature = "pq")]
+#[derive(Default)]
+struct PqBuilder {
+    inputs: Vec<PqInputInfo>,
+    outputs: Vec<v7::PqTxOut>,
+}
+
+/// A post-quantum input to be signed by a single Bonsai key.
+#[cfg(feature = "pq")]
+struct PqInputInfo {
+    prevout: ::transparent::bundle::OutPoint,
+    coin: v7::PqTxOut,
+    key: ::transparent::pq::bonsai::SigningKey,
+    /// The script the coin commits to, which the spend reveals.
+    body: Vec<u8>,
+}
+
+#[cfg(feature = "pq")]
+impl PqBuilder {
+    fn is_empty(&self) -> bool {
+        self.inputs.is_empty() && self.outputs.is_empty()
+    }
+
+    /// The bundle's value balance: the value of the coins it spends less the value of its
+    /// outputs.
+    fn value_balance(&self) -> Result<ZatBalance, BalanceError> {
+        let sum = |values: &mut dyn Iterator<Item = Zatoshis>| {
+            values
+                .map(ZatBalance::from)
+                .sum::<Option<ZatBalance>>()
+                .ok_or(BalanceError::Overflow)
+        };
+        (sum(&mut self.inputs.iter().map(|i| i.coin.value()))?
+            - sum(&mut self.outputs.iter().map(|o| o.value()))?)
+        .ok_or(BalanceError::Underflow)
+    }
+
+    /// The serialized size of each input, as ZIP 317 counts it with the transparent
+    /// inputs: its previous output, sequence number, `sighashInfo` and `scriptSig`.
+    fn input_sizes(
+        &self,
+    ) -> impl Iterator<Item = crate::transaction::fees::transparent::InputSize> + '_ {
+        self.inputs.iter().map(|input| {
+            let script_len = crate::transaction::pq::single_key_script_sig_len(
+                input.coin.parameters(),
+                input.body.len(),
+            );
+            crate::transaction::fees::transparent::InputSize::Known(
+                36 + 4
+                    + v7::SIGHASH_INFO_V0.len()
+                    + zcash_protocol::encoding::CompactSize::serialized_size(script_len)
+                    + script_len,
+            )
+        })
+    }
+}
+
+/// The `scriptSig` an unsigned post-quantum input carries in the transparent
+/// authorization state of a builder, if that state can have PQ inputs.
+#[cfg(all(feature = "pq", feature = "circuits"))]
+use PqUnsigned as PqUnsignedBound;
+/// Without the `pq` feature a builder has no post-quantum inputs to leave unsigned.
+#[cfg(all(not(feature = "pq"), feature = "circuits"))]
+trait PqUnsignedBound {}
+#[cfg(all(not(feature = "pq"), feature = "circuits"))]
+impl<T> PqUnsignedBound for T {}
+
+#[cfg(all(feature = "pq", feature = "circuits"))]
+trait PqUnsigned: ::transparent::bundle::Authorization {
+    fn unsigned_script_sig() -> Option<Self::ScriptSig>;
+}
+
+#[cfg(all(feature = "pq", feature = "circuits"))]
+impl PqUnsigned for ::transparent::builder::Unauthorized {
+    fn unsigned_script_sig() -> Option<Self::ScriptSig> {
+        Some(())
+    }
+}
+
+#[cfg(all(feature = "pq", feature = "circuits"))]
+impl PqUnsigned for ::transparent::builder::Coinbase {
+    fn unsigned_script_sig() -> Option<Self::ScriptSig> {
+        // A coinbase transaction spends nothing.
+        None
+    }
 }
 
 impl<P, U> Builder<P, U> {
@@ -1004,7 +1103,7 @@ impl<P, U> Builder<P, U> {
     fn transaction_version<FE>(&self) -> Result<TxVersion, Error<FE>> {
         if let Some(version) = self.proposed_version {
             Ok(version)
-        } else if self.pays_pq_output() {
+        } else if self.has_pq_bundle() {
             Ok(TxVersion::V7)
         } else if self.consensus_branch_id == BranchId::Nu7_1
             && !self.build_config.is_coinbase()
@@ -1018,16 +1117,11 @@ impl<P, U> Builder<P, U> {
         }
     }
 
-    /// Whether any transparent output is in the post-quantum namespace. Only a v7
-    /// transaction can create one.
-    fn pays_pq_output(&self) -> bool {
+    /// Whether the transaction has a post-quantum transparent bundle: a PQ input or
+    /// output. Only a v7 transaction can carry one.
+    fn has_pq_bundle(&self) -> bool {
         #[cfg(feature = "pq")]
-        return self.transparent_outputs().iter().any(|output| {
-            !matches!(
-                ::transparent::pq::output::classify_created_output(&output.script_pubkey().0),
-                ::transparent::pq::output::CreatedOutput::Legacy
-            )
-        });
+        return !self.pq_builder.is_empty();
         #[cfg(not(feature = "pq"))]
         false
     }
@@ -1052,7 +1146,7 @@ impl<P, U> Builder<P, U> {
                 None,
             ));
         }
-        if version != TxVersion::V7 && self.pays_pq_output() {
+        if version != TxVersion::V7 && self.has_pq_bundle() {
             return Err(Error::PqOutputRequiresV7(version));
         }
         if version == TxVersion::V7 && u32::from(self.expiry_height) > v7::MAX_V7_HEIGHT {
@@ -1194,6 +1288,8 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             sapling_builder,
             orchard_builder,
             ironwood_builder,
+            #[cfg(feature = "pq")]
+            pq_builder: PqBuilder::default(),
             _progress_notifier: (),
         }
     }
@@ -1220,6 +1316,8 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             sapling_builder: self.sapling_builder,
             orchard_builder: self.orchard_builder,
             ironwood_builder: self.ironwood_builder,
+            #[cfg(feature = "pq")]
+            pq_builder: self.pq_builder,
             _progress_notifier,
         }
     }
@@ -1462,11 +1560,12 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         self.transparent_builder.add_output(to, value)
     }
 
-    /// Adds a post-quantum output committing to `commitment` under `parameters`.
+    /// Adds a post-quantum output committing to `commitment` under `parameters`, to the
+    /// transaction's post-quantum transparent bundle.
     ///
     /// Only a v7 transaction can carry one, so the builder then selects v7 by default and
-    /// refuses another proposed version with [`Error::PqOutputRequiresV7`]. See
-    /// [`transparent::builder::TransparentBuilder::add_pq_output`].
+    /// refuses another proposed version with [`Error::PqOutputRequiresV7`]. A v7 coinbase
+    /// transaction may pay one.
     #[cfg(feature = "pq")]
     pub fn add_transparent_pq_output(
         &mut self,
@@ -1474,8 +1573,38 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         commitment: &[u8; 32],
         value: Zatoshis,
     ) -> Result<(), transparent::builder::Error> {
-        self.transparent_builder
-            .add_pq_output(parameters, commitment, value)
+        self.pq_builder
+            .outputs
+            .push(v7::PqTxOut::new(value, parameters, *commitment));
+        Ok(())
+    }
+
+    /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, to the
+    /// transaction's post-quantum transparent bundle. The builder signs it with
+    /// `signing_key`, whose single-key script the coin must commit to.
+    ///
+    /// Only a v7 transaction can carry one, as for [`Self::add_transparent_pq_output`], and
+    /// a coinbase transaction cannot. Returns [`Error::PqInputKeyMismatch`] if the coin
+    /// does not commit to the key's single-key script under its parameter set.
+    #[cfg(feature = "pq")]
+    pub fn add_transparent_pq_input<FE>(
+        &mut self,
+        signing_key: transparent::pq::bonsai::SigningKey,
+        utxo: transparent::bundle::OutPoint,
+        coin: v7::PqTxOut,
+    ) -> Result<(), Error<FE>> {
+        let body = transparent::pq::single_key::body(coin.parameters(), &signing_key.public_key())
+            .map_err(|_| Error::PqInputKeyMismatch)?;
+        if transparent::util::sha256::hash(&body.0) != *coin.commitment() {
+            return Err(Error::PqInputKeyMismatch);
+        }
+        self.pq_builder.inputs.push(PqInputInfo {
+            prevout: utxo,
+            coin,
+            key: signing_key,
+            body: body.0,
+        });
+        Ok(())
     }
 
     /// Adds a transparent "null data" (OP_RETURN) output with the given data payload.
@@ -1526,11 +1655,25 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 return Err(Error::Sighash(SighashError::IndexOutOfRange));
             }
         }
+        #[cfg(feature = "pq")]
+        {
+            let inputs = self.pq_builder.inputs.len();
+            // A v7 coinbase transaction spends nothing.
+            if matches!(self.build_config, BuildConfig::V7Coinbase(_)) && inputs > 0 {
+                return Err(Error::Coinbase(coinbase::Error::UnexpectedInputs));
+            }
+            // Each PQ signature also commits to its input's position in two bytes.
+            if inputs > usize::from(u16::MAX) + 1 {
+                return Err(Error::Sighash(SighashError::IndexOutOfRange));
+            }
+        }
         let transparent = self.transparent_builder.value_balance()?;
+        let pq_transparent = self.pq_value_balance()?;
         match &self.build_config {
             BuildConfig::Standard { .. } => Ok(v7::V7Fields {
                 value_deltas: v7::ValueDeltas {
                     transparent,
+                    pq_transparent,
                     fee: -ZatBalance::from(fee.expect("a standard transaction pays a fee")),
                     ..v7::ValueDeltas::default()
                 },
@@ -1563,6 +1706,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 Ok(v7::V7Fields {
                     value_deltas: v7::ValueDeltas {
                         transparent,
+                        pq_transparent,
                         coinbase,
                         fee,
                         ..v7::ValueDeltas::default()
@@ -1574,11 +1718,21 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         }
     }
 
-    /// Returns the sum of the transparent, Sapling, Orchard, and Ironwood value balances.
+    /// Returns the value balance of the post-quantum transparent bundle, zero without one.
+    fn pq_value_balance(&self) -> Result<ZatBalance, BalanceError> {
+        #[cfg(feature = "pq")]
+        return self.pq_builder.value_balance();
+        #[cfg(not(feature = "pq"))]
+        Ok(ZatBalance::zero())
+    }
+
+    /// Returns the sum of the transparent, post-quantum, Sapling, Orchard, and Ironwood
+    /// value balances.
     #[cfg(any(feature = "circuits", feature = "pczt"))]
     fn value_balance<FE>(&self) -> Result<ZatBalance, Error<FE>> {
         let value_balances = [
             self.transparent_builder.value_balance()?,
+            self.pq_value_balance()?,
             ZatBalance::from_i64(
                 self.sapling_builder
                     .as_ref()
@@ -1608,6 +1762,25 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             .ok_or(Error::Balance(BalanceError::Overflow))
     }
 
+    /// The sizes of the post-quantum inputs, which ZIP 317 counts as transparent inputs.
+    fn pq_input_sizes(
+        &self,
+    ) -> impl Iterator<Item = crate::transaction::fees::transparent::InputSize> + '_ {
+        #[cfg(feature = "pq")]
+        return self.pq_builder.input_sizes();
+        #[cfg(not(feature = "pq"))]
+        core::iter::empty()
+    }
+
+    /// The sizes of the post-quantum outputs, which ZIP 317 counts as transparent
+    /// outputs.
+    fn pq_output_sizes(&self) -> impl Iterator<Item = usize> + '_ {
+        #[cfg(feature = "pq")]
+        return core::iter::repeat_n(v7::PqTxOut::SERIALIZED_SIZE, self.pq_builder.outputs.len());
+        #[cfg(not(feature = "pq"))]
+        core::iter::empty()
+    }
+
     /// Reports the calculated fee given the specified fee rule.
     ///
     /// This fee is a function of the spends and outputs that have been added to the builder,
@@ -1629,11 +1802,15 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             .fee_required(
                 &self.params,
                 self.target_height,
-                transparent_inputs.iter().map(|i| i.serialized_size()),
+                transparent_inputs
+                    .iter()
+                    .map(|i| i.serialized_size())
+                    .chain(self.pq_input_sizes()),
                 self.transparent_builder
                     .outputs()
                     .iter()
-                    .map(|i| i.serialized_size()),
+                    .map(|i| i.serialized_size())
+                    .chain(self.pq_output_sizes()),
                 sapling_spends,
                 self.sapling_builder
                     .as_ref()
@@ -1786,7 +1963,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                     orchard::builder::Unauthorized,
                 >,
             >,
-        A::TransparentAuth: transparent::sighash::TransparentAuthorizingContext,
+        A::TransparentAuth: transparent::sighash::TransparentAuthorizingContext + PqUnsignedBound,
         R: Rng + CryptoRng,
         SP: SpendProver,
         OP: OutputProver,
@@ -1821,6 +1998,26 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         let v7_fields = (version == TxVersion::V7)
             .then(|| self.v7_fields(fee))
             .transpose()?;
+
+        // The signers of the post-quantum inputs, and their unsigned bundle.
+        #[cfg(feature = "pq")]
+        let network = self.params.network_type();
+        #[cfg(feature = "pq")]
+        let (pq_bundle, pq_signers) = {
+            let PqBuilder { inputs, outputs } = self.pq_builder;
+            let unsigned = inputs
+                .iter()
+                .map(|input| {
+                    <A::TransparentAuth as PqUnsigned>::unsigned_script_sig()
+                        .map(|script_sig| {
+                            v7::PqTxIn::from_parts(input.prevout.clone(), script_sig, u32::MAX)
+                        })
+                        .ok_or(Error::Coinbase(coinbase::Error::UnexpectedInputs))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let bundle = v7::PqBundle::<A::TransparentAuth>::from_parts(unsigned, outputs);
+            ((!bundle.is_empty()).then_some(bundle), inputs)
+        };
 
         let transparent_bundle = build_transparent(self.transparent_builder)?;
 
@@ -1883,6 +2080,20 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         };
 
         let unauthed_tx: TransactionData<A> = match v7_fields {
+            #[cfg(feature = "pq")]
+            Some(fields) => TransactionData::from_parts_v7_with_pq(
+                self.consensus_branch_id,
+                0,
+                self.expiry_height,
+                transparent_bundle,
+                sapling_bundle,
+                orchard_bundle,
+                ironwood_bundle,
+                fields,
+                pq_bundle,
+            )
+            .map_err(Error::V7Bundle)?,
+            #[cfg(not(feature = "pq"))]
             Some(fields) => TransactionData::from_parts_v7(
                 self.consensus_branch_id,
                 0,
@@ -1914,6 +2125,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 orchard_bundle,
                 ironwood_bundle,
                 v7: None,
+                #[cfg(feature = "pq")]
+                pq_bundle: None,
             },
         };
 
@@ -1946,6 +2159,51 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .map(|b| authorize_transparent(b, &transparent_sighash))
             .transpose()
             .map_err(Error::TransparentBuild)?;
+
+        // Each post-quantum input signs its own digest with its single key, under the
+        // signing context of the network and its parameter set.
+        #[cfg(feature = "pq")]
+        let pq_bundle = unauthed_tx
+            .pq_bundle
+            .as_ref()
+            .map(|bundle| {
+                let prepared = prepared
+                    .as_ref()
+                    .expect("only a v7 transaction has a post-quantum bundle");
+                let spent = pq_signers
+                    .iter()
+                    .map(|signer| signer.coin)
+                    .collect::<Vec<_>>();
+                let inputs = bundle
+                    .inputs()
+                    .iter()
+                    .zip(&pq_signers)
+                    .enumerate()
+                    .map(|(index, (input, signer))| {
+                        let digest = prepared
+                            .pq_signature_hash(index, &spent)
+                            .map_err(Error::Sighash)?;
+                        let mut signature = signer
+                            .key
+                            .sign(
+                                &digest.as_ref()[..],
+                                transparent::pq::output::signing_context(
+                                    network,
+                                    signer.coin.parameters(),
+                                ),
+                            )
+                            .map_err(|_| Error::PqSigning)?;
+                        signature.push(transparent::sighash::SIGHASH_ALL);
+                        Ok(v7::PqTxIn::from_parts(
+                            input.prevout().clone(),
+                            crate::transaction::pq::single_key_script_sig(&signature, &signer.body),
+                            input.sequence(),
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, Error<FE>>>()?;
+                Ok::<_, Error<FE>>(v7::PqBundle::from_parts(inputs, bundle.outputs().to_vec()))
+            })
+            .transpose()?;
 
         // Every shielded pool signs the same digest before v7.
         let legacy_shielded = core::cell::LazyCell::new(|| {
@@ -2080,6 +2338,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             orchard_bundle,
             ironwood_bundle,
             v7: unauthed_tx.v7,
+            #[cfg(feature = "pq")]
+            pq_bundle,
         };
 
         // The unwrap() here is safe because the txid hashing of freeze() should be
@@ -3456,6 +3716,8 @@ mod tests {
             sapling_builder: None,
             orchard_builder: None,
             ironwood_builder: None,
+            #[cfg(feature = "pq")]
+            pq_builder: Default::default(),
             _progress_notifier: (),
         };
 

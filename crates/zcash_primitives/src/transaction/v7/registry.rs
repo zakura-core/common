@@ -23,6 +23,9 @@ impl BundleType {
     pub const FEE: Self = Self(5);
     /// The NSM field of ZIP 233.
     pub const NSM: Self = Self(6);
+    /// The post-quantum transparent bundle. It is registered only with the `pq` feature,
+    /// so without it every parser rejects a transaction that carries one.
+    pub const PQ_TRANSPARENT: Self = Self(7);
 
     /// Constructs a bundle type from its identifier.
     pub const fn new(id: u32) -> Self {
@@ -84,6 +87,8 @@ impl BundleId {
     pub const FEE: Self = Self::v0(BundleType::FEE);
     /// ZIP 233 NSM field, variant 0.
     pub const NSM: Self = Self::v0(BundleType::NSM);
+    /// Post-quantum transparent, variant 0.
+    pub const PQ_TRANSPARENT: Self = Self::v0(BundleType::PQ_TRANSPARENT);
 
     /// Constructs a bundle identifier.
     pub const fn new(bundle_type: BundleType, variant: BundleVariant) -> Self {
@@ -120,6 +125,10 @@ impl BundleId {
                 ..ALL
             }),
             Self::FEE | Self::NSM => Some(DELTA_ONLY),
+            // Unregistered without the feature: a transaction with a PQ bundle then fails
+            // to parse rather than having its PQ outputs and spends go unchecked.
+            #[cfg(feature = "pq")]
+            Self::PQ_TRANSPARENT => Some(ALL),
             _ => None,
         }
     }
@@ -159,6 +168,13 @@ mod tests {
             (5, true, false, false),
             (6, true, false, false),
         ];
+        // The post-quantum transparent bundle is registered with all three maps, and only
+        // with the `pq` feature.
+        #[cfg(feature = "pq")]
+        let expected = expected
+            .into_iter()
+            .chain([(7, true, true, true)])
+            .collect::<alloc::vec::Vec<_>>();
         for (id, delta, effect, auth) in expected {
             let reg = BundleId::new(BundleType::new(id), BundleVariant::V0)
                 .registration()
@@ -169,8 +185,17 @@ mod tests {
                 "bundle type {id}"
             );
         }
+        #[cfg(not(feature = "pq"))]
         assert_eq!(
             BundleId::new(BundleType::new(7), BundleVariant::V0).registration(),
+            None
+        );
+        assert_eq!(
+            BundleId::new(BundleType::new(8), BundleVariant::V0).registration(),
+            None
+        );
+        assert_eq!(
+            BundleId::new(BundleType::PQ_TRANSPARENT, BundleVariant::new(1)).registration(),
             None
         );
         assert_eq!(

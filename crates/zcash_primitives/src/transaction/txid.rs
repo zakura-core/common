@@ -484,6 +484,21 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         V7TxIdDigests {
             value_pool_deltas_digest: v7::digest::value_pool_deltas_digest(value_pool_deltas),
             coinbase_digest: coinbase_bundle.map(v7::CoinbaseBundle::effects_digest),
+            pq_digest: None,
+        }
+    }
+
+    #[cfg(feature = "pq")]
+    fn digest_v7_pq(
+        &self,
+        v7_digest: Self::V7Digest,
+        pq_bundle: Option<&v7::PqBundle<A::TransparentAuth>>,
+    ) -> Self::V7Digest {
+        V7TxIdDigests {
+            pq_digest: pq_bundle
+                .filter(|b| !b.is_empty())
+                .map(v7::pq::bundle_effects_digest),
+            ..v7_digest
         }
     }
 
@@ -667,6 +682,7 @@ pub(crate) fn v7_bundle_effects_digests(
         (v7::BundleId::SAPLING, digests.sapling_digest),
         (v7::BundleId::ORCHARD, digests.orchard_digest),
         (v7::BundleId::IRONWOOD, digests.ironwood_digest),
+        (v7::BundleId::PQ_TRANSPARENT, v7_digests.pq_digest),
     ]))
 }
 
@@ -677,12 +693,14 @@ pub(crate) fn v7_bundle_auth_digests(
     sapling: Option<Blake2bHash>,
     orchard: Option<Blake2bHash>,
     ironwood: Option<Blake2bHash>,
+    pq_transparent: Option<Blake2bHash>,
 ) -> Vec<(v7::BundleId, [u8; 32])> {
     present_bundles([
         (v7::BundleId::TRANSPARENT, transparent),
         (v7::BundleId::SAPLING, sapling),
         (v7::BundleId::ORCHARD, orchard),
         (v7::BundleId::IRONWOOD, ironwood),
+        (v7::BundleId::PQ_TRANSPARENT, pq_transparent),
     ])
 }
 
@@ -720,7 +738,9 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
     type SaplingDigest = Option<Blake2bHash>;
     type OrchardDigest = Option<Blake2bHash>;
     type IronwoodDigest = Option<Blake2bHash>;
-    type V7Digest = ();
+    /// The post-quantum transparent bundle's `bundle_auth_digest`, present exactly when
+    /// that bundle has inputs.
+    type V7Digest = Option<Blake2bHash>;
 
     type Digest = Blake2bHash;
 
@@ -836,6 +856,18 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         _coinbase_bundle: Option<&v7::CoinbaseBundle>,
     ) -> Self::V7Digest {
         // The coinbase bundle has no authorizing data, and the deltas are effects.
+        None
+    }
+
+    #[cfg(feature = "pq")]
+    fn digest_v7_pq(
+        &self,
+        _v7_digest: Self::V7Digest,
+        pq_bundle: Option<&v7::PqBundle<transparent::Authorized>>,
+    ) -> Self::V7Digest {
+        pq_bundle
+            .filter(|b| v7::pq::has_auth(b))
+            .map(v7::pq::bundle_auth_digest)
     }
 
     fn combine(
@@ -845,7 +877,7 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         sapling_digest: Self::SaplingDigest,
         orchard_digest: Self::OrchardDigest,
         ironwood_digest: Self::IronwoodDigest,
-        _v7_digests: Option<Self::V7Digest>,
+        v7_digests: Option<Self::V7Digest>,
     ) -> Self::Digest {
         let (txversion, consensus_branch_id) = tx_context;
         if txversion == TxVersion::V7 {
@@ -856,6 +888,7 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
                     sapling_digest,
                     orchard_digest,
                     ironwood_digest,
+                    v7_digests.flatten(),
                 )),
             );
         }

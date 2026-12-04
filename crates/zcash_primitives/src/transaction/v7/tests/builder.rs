@@ -601,6 +601,7 @@ fn v7_coinbase_states_its_block_and_balances() {
             transparent: -ZatBalance::const_from_i64(miner_reward(fees, nsm) as i64),
             coinbase: ZatBalance::const_from_i64(312_500_000 - 37_500_000 - 6_000),
             fee: ZatBalance::const_from_i64(10_000),
+            pq_transparent: ZatBalance::zero(),
         }
     );
     assert_eq!(delta_sum(&tx), 0);
