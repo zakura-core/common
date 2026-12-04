@@ -1,15 +1,15 @@
 //! Attempts to make a PQ script run more signature checks than its input pays for.
 //!
-//! A stand-in signer keeps these exact and fast: a signature is valid when every byte equals
-//! the first byte of its four-byte key, and every check with a non-empty signature is
-//! counted, so each test can assert both the outcome and how much cryptography ran.
+//! A stand-in signer keeps these exact and fast: a signature is valid when every byte but its
+//! last, the hash type, equals the first byte of its four-byte key, and every check with a
+//! non-empty signature that reaches the signer is counted, so each test can assert both the outcome and how much cryptography ran.
 
 use alloc::{vec, vec::Vec};
 use core::{cell::Cell, num::NonZeroUsize};
 
 use super::{
-    CheckBudget, Error, OP_CHECKPQSIG, OP_CHECKPQSIGADD, OP_CHECKPQSIGVERIFY, SignatureChecker,
-    eval_script, signature_check_count,
+    CheckBudget, Error, OP_CHECKPQSIG, OP_CHECKPQSIGADD, OP_CHECKPQSIGVERIFY, SIGHASH_ALL,
+    SignatureChecker, eval_script, signature_check_count,
 };
 use crate::{
     interpreter::{self, Flags},
@@ -66,7 +66,10 @@ impl SignatureChecker for Signer {
             return Ok(false);
         }
         self.checks.set(self.checks.get() + 1);
-        Ok(signature.len() == SIG && signature.iter().all(|byte| *byte == public_key[0]))
+        Ok(signature.len() == SIG
+            && signature[..SIG - 1]
+                .iter()
+                .all(|byte| *byte == public_key[0]))
     }
 
     fn check_lock_time(&self, _: i64) -> bool {
@@ -78,8 +81,11 @@ fn key(id: u8) -> Vec<u8> {
     vec![id; KEY]
 }
 
+/// A valid signature by `key(id)`, naming `SIGHASH_ALL`.
 fn sig(id: u8) -> Vec<u8> {
-    vec![id; SIG]
+    let mut signature = vec![id; SIG - 1];
+    signature.push(SIGHASH_ALL);
+    signature
 }
 
 /// The shortest push of `data`, as both the input and a script body must use.
@@ -519,4 +525,112 @@ fn the_check_count_covers_every_branch_and_stops_where_parsing_does() {
     // A truncated push ends it.
     body.extend([0x4c, 0x05, CHECKSIG]);
     assert_eq!(signature_check_count(&script::Code(body)), 4);
+}
+
+/// Each checking opcode with `signature` for key 1, and the count operand where it takes one.
+fn each_check(signature: &[u8]) -> Vec<(u8, Result<bool, Error>, usize)> {
+    [CHECKSIG, CHECKSIGVERIFY, CHECKSIGADD]
+        .into_iter()
+        .map(|opcode| {
+            let mut body = Vec::new();
+            if opcode == CHECKSIGADD {
+                body.push(0x00);
+            }
+            body.extend(push(&key(1)));
+            body.push(opcode);
+            if opcode == CHECKSIGVERIFY {
+                body.push(number(1));
+            }
+            let (result, checks) = run(&[signature.to_vec()], &body);
+            (opcode, result, checks)
+        })
+        .collect()
+}
+
+#[test]
+fn every_checking_opcode_requires_sighash_all_before_the_signer_runs() {
+    for (opcode, result, checks) in each_check(&sig(1)) {
+        assert_eq!((result, checks), (Ok(true), 1), "{opcode:#x}");
+    }
+    // NONE, SINGLE and the ANYONECANPAY forms of all three, though the signer would accept
+    // every one of these signatures: the evaluator refuses them, not the signer.
+    for hash_type in [0x02, 0x03, 0x81, 0x82, 0x83] {
+        let mut renamed = sig(1);
+        *renamed.last_mut().unwrap() = hash_type;
+        for (opcode, result, checks) in each_check(&renamed) {
+            assert!(
+                failed_with(&result, interpreter::Error::SigHashNotAll),
+                "{opcode:#x} with hash type {hash_type:#04x}: {result:?}"
+            );
+            assert_eq!(checks, 0, "{opcode:#x}");
+        }
+    }
+    // A byte that is no hash type at all is reported as that.
+    let mut undefined = sig(1);
+    *undefined.last_mut().unwrap() = 0x04;
+    for (opcode, result, checks) in each_check(&undefined) {
+        assert!(
+            matches!(
+                result,
+                Err(Error::Script(script::Error::Interpreter(
+                    _,
+                    interpreter::Error::SignatureEncoding(_)
+                )))
+            ),
+            "{opcode:#x}: {result:?}"
+        );
+        assert_eq!(checks, 0, "{opcode:#x}");
+    }
+}
+
+#[test]
+fn a_declined_signature_still_needs_a_well_formed_key_under_every_opcode() {
+    let declined = |opcode: u8, key_bytes: usize| {
+        let mut body = Vec::new();
+        if opcode == CHECKSIGADD {
+            body.push(0x00);
+        }
+        body.extend(push(&vec![1; key_bytes]));
+        body.push(opcode);
+        // A decline leaves false or a zero count, which NOT turns into a passing result.
+        body.push(if opcode == CHECKSIGVERIFY {
+            number(1)
+        } else {
+            NOT
+        });
+        run(&[vec![]], &body)
+    };
+    for opcode in [CHECKSIG, CHECKSIGVERIFY, CHECKSIGADD] {
+        for key_bytes in [KEY - 1, KEY + 1] {
+            let (result, checks) = declined(opcode, key_bytes);
+            assert!(
+                failed_with(&result, interpreter::Error::PubKeyType),
+                "{opcode:#x} with a {key_bytes}-byte key: {result:?}"
+            );
+            assert_eq!(checks, 0);
+        }
+    }
+    // With a well-formed key, a decline is false: CHECKSIG and CHECKSIGADD go on, and
+    // CHECKSIGVERIFY fails as a VERIFY does.
+    assert_eq!(declined(CHECKSIG, KEY), (Ok(true), 0));
+    assert_eq!(declined(CHECKSIGADD, KEY), (Ok(true), 0));
+    assert!(failed_with(
+        &declined(CHECKSIGVERIFY, KEY).0,
+        interpreter::Error::Verify
+    ));
+}
+
+#[test]
+fn the_neighbours_of_the_pq_opcodes_are_not_defined() {
+    // 0xb9 is the legacy NOP10, which a PQ script keeps as a no-op; 0xbd is unknown
+    // everywhere.
+    assert_eq!(run(&[], &[0xb9, number(1)]), (Ok(true), 0));
+    for body in [vec![0xbd, number(1)], vec![number(1), 0xbd]] {
+        assert!(
+            failed_with(&run(&[], &body).0, interpreter::Error::BadOpcode),
+            "{body:?}"
+        );
+    }
+    // An unknown byte in a branch that never runs is harmless, as in legacy scripts.
+    assert_eq!(run(&[], &[0x00, IF, 0xbd, ENDIF, number(1)]), (Ok(true), 0));
 }

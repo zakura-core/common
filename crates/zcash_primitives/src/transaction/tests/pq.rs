@@ -992,13 +992,12 @@ fn pq_script_preserves_false_and_abort() {
             )))
         ));
     }
+    // One byte short, still naming SIGHASH_ALL, so it reaches the size check: the evaluator
+    // reads the last byte as the hash type before the checker sees the signature.
+    let mut short = argument[..crypto::SIGNATURE_BYTES - 1].to_vec();
+    short.push(sighash::SIGHASH_ALL);
     assert_eq!(
-        interpreter_error(check(
-            &tx,
-            &pushed(&argument[..crypto::SIGNATURE_BYTES]),
-            &code,
-            CONTEXT
-        )),
+        interpreter_error(check(&tx, &pushed(&short), &code, CONTEXT)),
         InterpreterError::PqSignatureSize
     );
     // A check is charged before its signature is examined, so an input too small to pay

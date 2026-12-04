@@ -59,6 +59,9 @@ use crate::{
 
 /// `OP_CHECKPQSIG` `(sig pubkey -- bool)`: checks a PQ signature, pushing whether it signed.
 ///
+/// A failure at any of the three PQ checking opcodes names the opcode as
+/// [`Bad::Unknown`] holding its byte, since only PQ scripts define it.
+///
 /// Only PQ scripts define it. Legacy scripts decode it as an unknown opcode, which fails
 /// when executed.
 pub const OP_CHECKPQSIG: u8 = 0xba;
@@ -71,6 +74,9 @@ pub const OP_CHECKPQSIGVERIFY: u8 = 0xbb;
 ///
 /// Only PQ scripts define it; legacy scripts decode it as an unknown opcode.
 pub const OP_CHECKPQSIGADD: u8 = 0xbc;
+
+/// The only hash type a non-empty PQ signature may name, in its last byte.
+pub const SIGHASH_ALL: u8 = 0x01;
 
 /// Provisional serialized authorization bound, including every push and the final
 /// pushed script. Room for about sixty full signatures, so it also caps a threshold
@@ -120,6 +126,11 @@ pub enum Error {
 /// [`interpreter::SignatureChecker`].
 pub trait SignatureChecker {
     /// Checks `signature` against `public_key` for a spend of `script_code`.
+    ///
+    /// A non-empty `signature` ends with its hash type byte. The evaluator has already
+    /// decoded that byte strictly and required it to be [`SIGHASH_ALL`], so an implementer
+    /// cannot forget the rule: the digest a PQ spend signs does not depend on the hash type,
+    /// and any other byte would let a third party edit the signature without invalidating it.
     ///
     /// An empty `signature` is how a key declines to sign: return `Ok(false)` for it, without
     /// cryptography, once the key is known to be well formed. Any `Err` aborts the spend.
@@ -194,14 +205,14 @@ impl Budgeted<'_> {
         public_key: &[u8],
         script_code: &script::Code,
     ) -> Result<bool, interpreter::Error> {
-        if signature.is_empty() {
+        let Some(&hash_type) = signature.last() else {
             // Free, and false: an empty item is how a key declines to sign. The inner
             // checker still sees it, so a malformed key aborts whether or not it signed.
             return self
                 .inner
                 .check_signature(signature, public_key, script_code)
                 .map(|_| false);
-        }
+        };
         // Charge first, so a check over budget never reaches the cryptography.
         let remaining = self
             .remaining
@@ -209,6 +220,14 @@ impl Budgeted<'_> {
             .checked_sub(1)
             .ok_or(interpreter::Error::PqCheckBudget)?;
         self.remaining.set(remaining);
+        // After the charge, so a check over budget reports the budget whatever its hash type,
+        // and before the inner checker, so every implementer gets the rule. Decoded strictly
+        // first, so a byte that is no hash type at all is reported as that.
+        let hash_type = signature::HashType::from_bits(i32::from(hash_type), true)
+            .map_err(|e| interpreter::Error::from(signature::Error::from(e)))?;
+        if hash_type.raw_bits() != i32::from(SIGHASH_ALL) {
+            return Err(interpreter::Error::SigHashNotAll);
+        }
         if self
             .inner
             .check_signature(signature, public_key, script_code)?

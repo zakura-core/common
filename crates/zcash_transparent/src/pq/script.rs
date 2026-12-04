@@ -50,17 +50,11 @@ impl pq::SignatureChecker for Checker<'_, '_> {
         if argument.len() != self.parameters.signature_bytes() + 1 {
             return Err(Error::PqSignatureSize);
         }
+        // The evaluator has already required this byte to be `SIGHASH_ALL`, so the
+        // callback is asked for that digest only.
         let hash_type =
             HashType::from_bits(i32::from(argument[self.parameters.signature_bytes()]), true)
                 .map_err(|e| Error::from(signature::Error::from(e)))?;
-        // PQ outputs are spent only in v7 transactions, whose sighash variant 0 digest does
-        // not depend on the hash type. Checked here rather than left to the callback, or
-        // anyone relaying the transaction could change the byte without invalidating the
-        // signature. After the strict decode, so a byte that is no hash type at all is
-        // reported as that, and after the evaluator has charged the check to the budget.
-        if hash_type.raw_bits() != i32::from(crate::sighash::SIGHASH_ALL) {
-            return Err(Error::SigHashNotAll);
-        }
         let Some(digest) = (self.transaction.sighash)(program, &hash_type) else {
             return Ok(false);
         };

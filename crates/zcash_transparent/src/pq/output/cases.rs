@@ -41,11 +41,7 @@ fn push(value: &[u8]) -> Vec<u8> {
 
 /// The PQ output committing to this body, taken apart byte by byte in the first test.
 fn output(body: &[u8]) -> Script {
-    let mut bytes = vec![
-        FORMAT,
-        PARAMETERS.scheme_opcode(),
-        COMMITMENT_BYTES as u8,
-    ];
+    let mut bytes = vec![FORMAT, PARAMETERS.scheme_opcode(), COMMITMENT_BYTES as u8];
     bytes.extend_from_slice(&sha256::hash(body));
     Script(Code(bytes))
 }
@@ -143,7 +139,10 @@ fn output_carries_the_scheme_and_commits_the_exact_body() {
     let parsed = parse_output(&script).unwrap().unwrap();
     assert_eq!(parsed.parameters(), PARAMETERS);
     assert_eq!(parsed.commitment(), &sha256::hash(&body.0));
-    assert_eq!(classify_created_output(&script), CreatedOutput::Pq(PARAMETERS));
+    assert_eq!(
+        classify_created_output(&script),
+        CreatedOutput::Pq(PARAMETERS)
+    );
     assert_eq!(check(&[], &body.0), Ok(true));
 
     // A different body is a different commitment, so the original output rejects it.
@@ -185,10 +184,7 @@ fn output_carries_the_scheme_and_commits_the_exact_body() {
         assert_eq!(
             script::Raw::from_raw_parts(sig, script.0.clone())
                 .eval(flags() | Flags::PqOutputs, &checker()),
-            Err((
-                script::ComponentType::PubKey,
-                script::Error::PqNamespace
-            ))
+            Err((script::ComponentType::PubKey, script::Error::PqNamespace))
         );
     }
     assert_eq!(
@@ -221,10 +217,7 @@ fn every_undefined_scheme_is_restricted_at_creation_and_cannot_be_spent() {
         assert_eq!(
             script::Raw::from_raw_parts(Vec::new(), changed.0.clone())
                 .eval(flags() | Flags::PqOutputs, &checker()),
-            Err((
-                script::ComponentType::PubKey,
-                script::Error::PqNamespace
-            ))
+            Err((script::ComponentType::PubKey, script::Error::PqNamespace))
         );
     }
 
@@ -498,7 +491,11 @@ fn preliminary_scan_rejects_malformed_input_without_executing_it() {
 fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
     let mut body = vec![0x76, u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap()]; // DUP argument; push key
     body.extend_from_slice(&[0; crypto::PUBLIC_KEY_BYTES]);
-    body.extend_from_slice(&[pq::OP_CHECKPQSIG, 0x75, u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap()]); // CHECKPQSIG DROP; push key
+    body.extend_from_slice(&[
+        pq::OP_CHECKPQSIG,
+        0x75,
+        u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap(),
+    ]); // CHECKPQSIG DROP; push key
     body.extend_from_slice(&[0; crypto::PUBLIC_KEY_BYTES]);
     body.push(pq::OP_CHECKPQSIG);
     let mut signature = vec![0; crypto::SIGNATURE_BYTES];
@@ -541,10 +538,7 @@ fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
     // is undefined for either parameter set.
     let mut rescheme = previous_output.clone();
     rescheme.0[1] = 0x50 + 5;
-    assert_eq!(
-        parse_output(&rescheme),
-        Err(Error::UnsupportedScheme(5))
-    );
+    assert_eq!(parse_output(&rescheme), Err(Error::UnsupportedScheme(5)));
     // Changing the commitment's push opcode takes the script out of the namespace
     // altogether, so it is a legacy output and not a malformed PQ one.
     let mut reframed = previous_output;
@@ -582,7 +576,10 @@ fn spend(arguments: &[u8], body: &[u8]) -> (Result<bool, Error>, u32) {
     };
     let serialized = input(arguments, body);
     let parsed = parse_output(&output(body).0).unwrap().unwrap();
-    let count = parsed.authenticate_spend(&serialized).unwrap().sig_op_count();
+    let count = parsed
+        .authenticate_spend(&serialized)
+        .unwrap()
+        .sig_op_count();
     (parsed.verify_spend(NETWORK, &serialized, &checker), count)
 }
 
@@ -730,7 +727,10 @@ fn the_all_only_rule_applies_to_checkpqsigverify_and_checkpqsigadd() {
     let renamed = push(&naming(&signature, 0x81));
     assert_eq!(
         failed_at(verify(&renamed, &body)),
-        (vec![pq::OP_CHECKPQSIGVERIFY], InterpreterError::SigHashNotAll)
+        (
+            vec![pq::OP_CHECKPQSIGVERIFY],
+            InterpreterError::SigHashNotAll
+        )
     );
 
     // A 2-of-3 threshold, signed by the first two keys. The first key's slot is on top,
@@ -748,7 +748,10 @@ fn the_all_only_rule_applies_to_checkpqsigverify_and_checkpqsigadd() {
     assert_eq!(verify(&slots(0x01, 0x01), &body), Ok(true));
     // One otherwise valid signature names 0x81 and the other 0x01: the spend fails at
     // the opcode that checks the one naming 0x81, whichever slot it is in.
-    for (first, second, opcode) in [(0x01, 0x81, pq::OP_CHECKPQSIGADD), (0x81, 0x01, pq::OP_CHECKPQSIG)] {
+    for (first, second, opcode) in [
+        (0x01, 0x81, pq::OP_CHECKPQSIGADD),
+        (0x81, 0x01, pq::OP_CHECKPQSIG),
+    ] {
         let arguments = slots(first, second);
         assert_eq!(
             failed_at(verify(&arguments, &body)),
@@ -763,7 +766,11 @@ fn threshold_body(keys: &[crypto::SigningKey], required: u8) -> Vec<u8> {
     let mut body = Vec::new();
     for (index, key) in keys.iter().enumerate() {
         body.extend(push(&key.public_key()));
-        body.push(if index == 0 { pq::OP_CHECKPQSIG } else { pq::OP_CHECKPQSIGADD });
+        body.push(if index == 0 {
+            pq::OP_CHECKPQSIG
+        } else {
+            pq::OP_CHECKPQSIGADD
+        });
     }
     body.push(0x50 + required);
     body.push(0x9c); // NUMEQUAL
@@ -780,10 +787,20 @@ fn a_two_of_three_checkpqsigadd_spend_runs_two_checks() {
             .iter()
             .zip(&keys)
             .rev()
-            .flat_map(|(signs, key)| if *signs { push(&signature_by(key)) } else { vec![0x00] })
+            .flat_map(|(signs, key)| {
+                if *signs {
+                    push(&signature_by(key))
+                } else {
+                    vec![0x00]
+                }
+            })
             .collect()
     };
-    for signers in [[true, true, false], [true, false, true], [false, true, true]] {
+    for signers in [
+        [true, true, false],
+        [true, false, true],
+        [false, true, true],
+    ] {
         assert_eq!(spend(&slots(signers), &body), (Ok(true), 2), "{signers:?}");
     }
     // One signature is not enough, and costs one check.
@@ -881,12 +898,14 @@ fn legacy_signature_checks_are_refused_even_where_they_never_run() {
         for body in [executed, skipped] {
             assert_eq!(
                 spend(&signature, &body).0,
-                Err(script_error(opcode.clone(), InterpreterError::PqLegacyCheckSig))
+                Err(script_error(
+                    opcode.clone(),
+                    InterpreterError::PqLegacyCheckSig
+                ))
             );
         }
     }
 }
-
 
 /// Times the worst block the budget allows against an ordinary full one and the copy attack
 /// it replaces. Run with `cargo test --release --features pq -- --ignored worst_block`.
@@ -919,14 +938,22 @@ fn worst_block_under_the_budget() {
         let mut body = Vec::new();
         for index in 0..checks {
             body.extend(push(&key.public_key()));
-            body.push(if index + 1 == checks { pq::OP_CHECKPQSIG } else { pq::OP_CHECKPQSIGVERIFY });
+            body.push(if index + 1 == checks {
+                pq::OP_CHECKPQSIG
+            } else {
+                pq::OP_CHECKPQSIGVERIFY
+            });
         }
         (signature.repeat(checks), body)
     };
 
     // An ordinary full block: one signer per input.
     let single = paid_input(1);
-    let ordinary: Vec<_> = core::iter::repeat_n(single.clone(), BLOCK_BYTES / input(&single.0, &single.1).len()).collect();
+    let ordinary: Vec<_> = core::iter::repeat_n(
+        single.clone(),
+        BLOCK_BYTES / input(&single.0, &single.1).len(),
+    )
+    .collect();
     let ordinary_time = verify_block(&ordinary, true);
 
     // The worst the budget allows: inputs as large as allowed, each running every check its
@@ -958,7 +985,11 @@ fn worst_block_under_the_budget() {
     }
     copies.push(pq::OP_CHECKPQSIG);
     let copy_entry = (signature.clone(), copies);
-    let attack: Vec<_> = core::iter::repeat_n(copy_entry.clone(), BLOCK_BYTES / input(&copy_entry.0, &copy_entry.1).len()).collect();
+    let attack: Vec<_> = core::iter::repeat_n(
+        copy_entry.clone(),
+        BLOCK_BYTES / input(&copy_entry.0, &copy_entry.1).len(),
+    )
+    .collect();
     let attack_time = verify_block(&attack, false);
 
     let per_check = worst_time / u32::try_from(checks).unwrap();
