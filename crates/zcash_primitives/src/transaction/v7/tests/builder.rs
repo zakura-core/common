@@ -2029,3 +2029,7 @@ mod pq_external_signing {
         }
     }
 }
+
+/// The PCZT section of the post-quantum transparent inputs and outputs.
+#[cfg(all(feature = "pq", feature = "transparent-inputs"))]
+mod pq_pczt;
