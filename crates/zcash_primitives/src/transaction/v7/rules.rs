@@ -100,6 +100,10 @@ pub(crate) fn conform<A: Authorization>(
 ) -> Result<TransactionData<A>, BundleRuleError> {
     if tx.v7.is_some() {
         tx.transparent_bundle = tx.transparent_bundle.filter(transparent::has_effects);
+        #[cfg(feature = "pq")]
+        {
+            tx.pq_bundle = tx.pq_bundle.filter(|b| !b.is_empty());
+        }
     }
     check_bundle_local_rules(&tx)?;
     Ok(tx)
@@ -137,6 +141,11 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
     }
     if deltas.coinbase != ZatBalance::zero() && fields.coinbase_bundle.is_none() {
         return Err(BundleRuleError::DeltaWithoutBundle(BundleType::COINBASE));
+    }
+    if deltas.pq_transparent != ZatBalance::zero() && PqSummary::of(tx).is_none() {
+        return Err(BundleRuleError::DeltaWithoutBundle(
+            BundleType::PQ_TRANSPARENT,
+        ));
     }
     for (bundle_type, pool, bundle) in [
         (
@@ -184,9 +193,45 @@ fn spent_pool<A: Authorization>(tx: &TransactionData<A>) -> Option<BundleType> {
         ),
         (BundleType::ORCHARD, orchard_spends(&tx.orchard_bundle)),
         (BundleType::IRONWOOD, orchard_spends(&tx.ironwood_bundle)),
+        (
+            BundleType::PQ_TRANSPARENT,
+            PqSummary::of(tx).is_some_and(|pq| pq.inputs > 0),
+        ),
     ]
     .into_iter()
     .find_map(|(pool, spends)| spends.then_some(pool))
+}
+
+/// What the rules need to know of a v7 transaction's post-quantum transparent bundle.
+struct PqSummary {
+    inputs: usize,
+    outputs: usize,
+    output_total: i128,
+    null_prevout: bool,
+}
+
+impl PqSummary {
+    /// Summarizes the transaction's PQ bundle, or returns `None` if it has none, as a
+    /// transaction never has without the `pq` feature.
+    #[allow(unused_variables)]
+    fn of<A: Authorization>(tx: &TransactionData<A>) -> Option<Self> {
+        #[cfg(feature = "pq")]
+        return tx.pq_bundle.as_ref().map(|bundle| Self {
+            inputs: bundle.inputs().len(),
+            outputs: bundle.outputs().len(),
+            output_total: bundle
+                .outputs()
+                .iter()
+                .map(|output| i128::from(output.value().into_u64()))
+                .sum(),
+            null_prevout: bundle
+                .inputs()
+                .iter()
+                .any(|input| *input.prevout() == ::transparent::bundle::OutPoint::NULL),
+        });
+        #[cfg(not(feature = "pq"))]
+        None
+    }
 }
 
 /// A violation of one of the consensus rules that
@@ -226,6 +271,9 @@ pub enum TransactionRuleError {
     /// which no spent outputs can produce, or a transaction without transparent inputs
     /// has a transparent delta that is not that negated total.
     TransparentDeltaMismatch,
+    /// The post-quantum transparent delta is below the negated total of the PQ outputs,
+    /// or a transaction without PQ inputs has a PQ delta that is not that negated total.
+    PqDeltaMismatch,
     /// The transaction has no input: no coinbase bundle, transparent input, or Sapling
     /// spend, and no Orchard or Ironwood bundle with spends enabled.
     NoInputs,
@@ -260,6 +308,9 @@ impl fmt::Display for TransactionRuleError {
             Self::TransparentDeltaMismatch => {
                 "the transparent delta does not match the transparent outputs"
             }
+            Self::PqDeltaMismatch => {
+                "the post-quantum transparent delta does not match the post-quantum outputs"
+            }
             Self::NoInputs => "the transaction has no inputs",
             Self::NoOutputs => "the transaction has no outputs",
             Self::Unbalanced => "the value pool deltas do not sum to zero",
@@ -284,9 +335,10 @@ impl core::error::Error for TransactionRuleError {}
 /// - a coinbase transaction has no Orchard actions;
 /// - an Orchard or Ironwood bundle has spends or outputs enabled;
 /// - the Orchard pool balance is not negative;
-/// - no transparent input has a null previous output;
+/// - no transparent or post-quantum input has a null previous output;
 /// - the transparent delta is at least the negated total of the transparent outputs,
-///   and equal to it without transparent inputs;
+///   and equal to it without transparent inputs, and likewise the post-quantum delta and
+///   outputs;
 /// - the transaction has an input and an output;
 /// - the value pool deltas sum to zero.
 ///
@@ -299,7 +351,12 @@ impl core::error::Error for TransactionRuleError {}
 /// transaction with transparent inputs. Full validators also check what needs more
 /// context: that the coinbase bundle's height, subsidy and lockbox deposit and the fee
 /// delta match the block, and the transparent delta of a transaction with transparent
-/// inputs.
+/// inputs. For the post-quantum transparent bundle they also check that its delta is its
+/// value balance against the PQ coins its inputs spend
+/// ([`TransactionData::check_pq_delta`], which `verify_pq_input` runs), that each
+/// transparent input spends a legacy coin and each PQ input a PQ coin, and they count the
+/// sequence numbers of PQ inputs with the transparent ones when deciding whether the
+/// lock time is final.
 ///
 /// The coinbase delta follows ZIP 248's formula, which has no term for the value that
 /// ZIP 271 pays out of the lockbox, so a v7 coinbase transaction that makes that payout
@@ -388,6 +445,20 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
         return Err(TransactionRuleError::TransparentDeltaMismatch);
     }
 
+    // The same rules hold for the post-quantum transparent bundle, whose inputs also
+    // spend outputs of earlier transactions.
+    let pq = PqSummary::of(tx);
+    if pq.as_ref().is_some_and(|pq| pq.null_prevout) {
+        return Err(TransactionRuleError::NullPrevout);
+    }
+    let (pq_inputs, pq_outputs, pq_output_total) = pq
+        .as_ref()
+        .map_or((0, 0, 0), |pq| (pq.inputs, pq.outputs, pq.output_total));
+    let pq_delta = zat(deltas.pq_transparent);
+    if pq_delta < -pq_output_total || (pq_inputs == 0 && pq_delta != -pq_output_total) {
+        return Err(TransactionRuleError::PqDeltaMismatch);
+    }
+
     if fields.coinbase_bundle.is_none() && spent_pool(tx).is_none() {
         return Err(TransactionRuleError::NoInputs);
     }
@@ -395,6 +466,7 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
         bundle.as_ref().is_some_and(|b| b.flags().outputs_enabled())
     };
     let has_outputs = !transparent_outputs.is_empty()
+        || pq_outputs > 0
         || tx
             .sapling_bundle
             .as_ref()

@@ -183,7 +183,10 @@ fn input_digest(
 
 mod output_spends {
     use super::*;
-    use crate::transaction::pq::{PqInputError, PqInputStatus};
+    use crate::transaction::{
+        pq::{PqInputError, pq_sighash},
+        v7::{PqBundle, PqTxIn, PqTxOut},
+    };
     use transparent::{bundle::Authorized, pq::output};
     use zcash_protocol::consensus::NetworkType;
 
@@ -202,24 +205,94 @@ mod output_spends {
         transaction_of(TxVersion::V7, BranchId::Nu7_1, body, inputs)
     }
 
+    /// A v7 transaction whose post-quantum bundle has `inputs` inputs, each spending its
+    /// own 100-zatoshi PQ output committing to `body`, and whose transparent bundle has
+    /// one 90-zatoshi output and no inputs.
+    ///
+    /// The fixture keeps the PQ outputs the inputs spend in the transparent bundle's test
+    /// authorization, where a mutation can reach them, as their value and their
+    /// namespace script: see [`pq_previous_outputs`].
     fn transaction_of(
         version: TxVersion,
         branch: BranchId,
         body: &Code,
         inputs: u32,
     ) -> TransactionData<TestUnauthorized> {
-        let output = TxOut::new(
-            Zatoshis::const_from_u64(100),
-            Script(output::output_script(PARAMETERS, body).unwrap()),
+        assert_eq!(version, TxVersion::V7, "only a v7 transaction has a PQ bundle");
+        let spent = usize::try_from(inputs).unwrap();
+        let transparent = Bundle {
+            vin: vec![],
+            vout: vec![TxOut::new(
+                Zatoshis::const_from_u64(90),
+                Script(Code(vec![0x51])),
+            )],
+            authorization: TestTransparentAuth {
+                input_amounts: vec![Zatoshis::const_from_u64(100); spent],
+                input_scriptpubkeys: vec![
+                    Script(output::output_script(PARAMETERS, body).unwrap());
+                    spent
+                ],
+            },
+        };
+        let pq_bundle = PqBundle::from_parts(
+            (0..inputs)
+                .map(|index| PqTxIn::from_parts(OutPoint::new([7; 32], index), Script::default(), 0))
+                .collect(),
+            vec![],
         );
-        let mut wire = Vec::new();
-        output.write(&mut wire).unwrap();
-        let decoded = TxOut::read(&mut &wire[..]).unwrap();
-        assert_eq!(decoded, output);
-        // The spent output carries the format and scheme on chain, and no address type
-        // encodes them.
-        assert_eq!(decoded.recipient_address(), None);
-        spending_transaction(version, branch, &decoded.script_pubkey().0, inputs)
+        let released = i64::from(inputs) * 100 - 90;
+        let mut fields = V7Fields::default();
+        fields.value_deltas.transparent = ZatBalance::const_from_i64(-90);
+        fields.value_deltas.pq_transparent = ZatBalance::const_from_i64(i64::from(inputs) * 100);
+        fields.value_deltas.fee = ZatBalance::const_from_i64(-released);
+        TransactionData::from_parts_v7_with_pq(
+            branch,
+            0,
+            100u32.into(),
+            Some(transparent),
+            None,
+            None,
+            None,
+            fields,
+            Some(pq_bundle),
+        )
+        .expect("a PQ spend with matching deltas meets the v7 bundle rules")
+    }
+
+    /// The PQ outputs the fixture's PQ inputs spend, or the error that rejects one whose
+    /// format or scheme no rules define.
+    fn pq_previous_outputs(
+        tx: &TransactionData<TestUnauthorized>,
+    ) -> Result<Vec<PqTxOut>, output::Error> {
+        let spent = &tx.transparent_bundle().unwrap().authorization;
+        spent
+            .input_amounts
+            .iter()
+            .zip(&spent.input_scriptpubkeys)
+            .map(|(&amount, script)| {
+                let output = output::parse_output(&script.0)?
+                    .expect("the fixture spends PQ outputs");
+                Ok(PqTxOut::new(amount, output.parameters(), *output.commitment()))
+            })
+            .collect()
+    }
+
+    /// The digest that the PQ input at `index` signs.
+    fn pq_digest(tx: &TransactionData<TestUnauthorized>, index: usize) -> [u8; 32] {
+        pq_sighash(tx, index, &[], &pq_previous_outputs(tx).unwrap())
+            .expect("the fixture's PQ inputs have digests")
+    }
+
+    /// Replaces the PQ input at `index`.
+    fn set_pq_input(
+        tx: &mut TransactionData<TestUnauthorized>,
+        index: usize,
+        prevout: OutPoint,
+        script_sig: Script,
+        sequence: u32,
+    ) {
+        tx.pq_bundle.as_mut().unwrap().inputs_mut()[index] =
+            PqTxIn::from_parts(prevout, script_sig, sequence);
     }
 
     fn install_input(tx: &mut TransactionData<TestUnauthorized>, input: &[u8]) {
@@ -227,21 +300,13 @@ mod output_spends {
     }
 
     fn install_input_at(tx: &mut TransactionData<TestUnauthorized>, index: usize, input: &[u8]) {
-        let bundle = tx.transparent_bundle.as_mut().unwrap();
-        let previous = &bundle.vin[index];
-        let encoded = TxIn::<Authorized>::from_parts(
+        let previous = tx.pq_bundle().unwrap().inputs()[index].clone();
+        set_pq_input(
+            tx,
+            index,
             previous.prevout().clone(),
             Script(Code(input.to_vec())),
             previous.sequence(),
-        );
-        let mut wire = Vec::new();
-        encoded.write(&mut wire).unwrap();
-        let decoded = TxIn::<Authorized>::read(&mut &wire[..]).unwrap();
-        assert_eq!(decoded.script_sig().0.0, input);
-        bundle.vin[index] = TxIn::from_parts(
-            decoded.prevout().clone(),
-            decoded.script_sig().clone(),
-            decoded.sequence(),
         );
     }
 
@@ -265,9 +330,8 @@ mod output_spends {
         selector: u8,
         context: &[u8],
     ) -> Vec<u8> {
-        let digest = input_digest(tx, index, selector, &Script(body.clone()))
-            .expect("the tests sign with hash types that can be stated")
-            .expect("the tests sign with hash types the transaction's version defines");
+        // A PQ digest takes no hash type: the rules refuse every byte but `SIGHASH_ALL`.
+        let digest = pq_digest(tx, index);
         let mut signature = key.sign(&digest, context).unwrap();
         signature.push(selector);
         let mut input = pushed(&signature);
@@ -291,63 +355,117 @@ mod output_spends {
         )))
     }
 
-    fn previous_outputs(tx: &TransactionData<TestUnauthorized>) -> Vec<TxOut> {
-        let spent = &tx.transparent_bundle().unwrap().authorization;
-        spent.input_amounts.iter().zip(&spent.input_scriptpubkeys)
-            .map(|(&amount, script)| TxOut::new(amount, script.clone())).collect()
-    }
-
     fn check(tx: &TransactionData<TestUnauthorized>) -> Result<bool, output::Error> {
         check_at(tx, 0)
     }
 
     fn check_at(tx: &TransactionData<TestUnauthorized>, index: usize) -> Result<bool, output::Error> {
-        match tx.verify_pq_input(NETWORK, index, &previous_outputs(tx)) {
-            Ok(PqInputStatus::Verified) => Ok(true),
+        match tx.verify_pq_input(NETWORK, index, &[], &pq_previous_outputs(tx)?) {
+            Ok(()) => Ok(true),
             Err(PqInputError::ScriptFalse) => Ok(false),
             Err(PqInputError::Output(error)) => Err(error),
             other => panic!("expected a PQ spend with complete previous outputs: {other:?}"),
         }
     }
 
+    /// The v7 rules hold PQ inputs and the PQ delta to the same rules as transparent ones:
+    /// no input has a null previous output, the delta never takes back more than the
+    /// outputs create, and without inputs it is exactly minus the outputs.
     #[test]
-    fn transaction_verifier_classifies_the_previous_output_and_checks_its_context() {
+    fn transaction_rules_check_pq_inputs_and_the_pq_delta() {
+        use crate::transaction::v7::TransactionRuleError as E;
+
         let body = Code(vec![0x51]);
-        let mut tx = transaction(&body);
-        let spent = previous_outputs(&tx);
-        assert_eq!(tx.verify_pq_input(NETWORK, 1, &spent), Err(PqInputError::MissingInput));
-        assert_eq!(tx.verify_pq_input(NETWORK, 0, &[]), Err(PqInputError::PreviousOutputCount));
-        assert_eq!(tx.verify_pq_input(NETWORK, 0, &[spent[0].clone(), spent[0].clone()]), Err(PqInputError::PreviousOutputCount));
-        let legacy = TxOut::new(spent[0].value(), Script(body.clone()));
-        assert_eq!(tx.verify_pq_input(NETWORK, 0, &[legacy]), Ok(PqInputStatus::NotPq));
-        let false_body = Code(vec![0x00]);
-        let mut declined = transaction(&false_body);
-        install_input(&mut declined, &pushed(&false_body.0));
-        assert_eq!(declined.verify_pq_input(NETWORK, 0, &previous_outputs(&declined)), Err(PqInputError::ScriptFalse));
-        for version in [TxVersion::Sprout(1), TxVersion::Sprout(2), TxVersion::V3, TxVersion::V4] {
-            tx.version = version;
-            assert_eq!(tx.verify_pq_input(NETWORK, 0, &spent), Err(PqInputError::UnsupportedVersion));
+        let tx = transaction(&body);
+        assert_eq!(tx.check_v7_transaction_rules(), Ok(()));
+        assert_eq!(tx.check_pq_delta(&pq_previous_outputs(&tx).unwrap()), Ok(()));
+
+        let mut null = transaction(&body);
+        set_pq_input(&mut null, 0, OutPoint::NULL, Script::default(), 0);
+        assert_eq!(null.check_v7_transaction_rules(), Err(E::NullPrevout));
+
+        // With inputs, a delta below minus the outputs' value.
+        let mut below = transaction(&body);
+        below.v7.as_mut().unwrap().value_deltas.pq_transparent = ZatBalance::const_from_i64(-1);
+        assert_eq!(below.check_v7_transaction_rules(), Err(E::PqDeltaMismatch));
+        // The delta that the rules allow must still match the spent coins.
+        let mut other = transparent_change(&body, 99);
+        assert_eq!(other.check_v7_transaction_rules(), Ok(()));
+        assert_eq!(
+            other.check_pq_delta(&pq_previous_outputs(&other).unwrap()),
+            Err(PqInputError::DeltaMismatch)
+        );
+
+        // Without inputs, any delta but minus the outputs' value.
+        let output = PqTxOut::new(
+            Zatoshis::const_from_u64(10),
+            PARAMETERS,
+            tx_output_commitment(&body),
+        );
+        for (delta, result) in [(-10, Ok(())), (-9, Err(E::PqDeltaMismatch)), (-11, Err(E::PqDeltaMismatch))] {
+            other.pq_bundle = Some(PqBundle::from_parts(vec![], vec![output]));
+            other.v7.as_mut().unwrap().value_deltas.pq_transparent =
+                ZatBalance::const_from_i64(delta);
+            let rules = other.check_v7_transaction_rules();
+            if result.is_ok() {
+                // The other rules may still reject the edited transaction, but not for
+                // its PQ delta.
+                assert_ne!(rules, Err(E::PqDeltaMismatch), "delta {delta}");
+            } else {
+                assert_eq!(rules, result, "delta {delta}");
+            }
         }
     }
 
-    /// A v5 or v6 transaction cannot spend a PQ output, even with a signature over its own
-    /// digest, while a legacy output in the same position is left to ordinary verification.
+    /// The fixture with its PQ delta and fee moved so the delta is `pq_delta`.
+    fn transparent_change(body: &Code, pq_delta: i64) -> TransactionData<TestUnauthorized> {
+        let mut tx = transaction(body);
+        let fields = tx.v7.as_mut().unwrap();
+        fields.value_deltas.pq_transparent = ZatBalance::const_from_i64(pq_delta);
+        fields.value_deltas.fee = ZatBalance::const_from_i64(90 - pq_delta);
+        tx
+    }
+
+    /// The commitment of the PQ outputs the fixture spends.
+    fn tx_output_commitment(body: &Code) -> [u8; 32] {
+        *output::parse_output(&output::output_script(PARAMETERS, body).unwrap())
+            .unwrap()
+            .unwrap()
+            .commitment()
+    }
+
+    #[test]
+    fn transaction_verifier_checks_the_input_and_its_previous_outputs() {
+        let body = Code(vec![0x51]);
+        let tx = transaction(&body);
+        let spent = pq_previous_outputs(&tx).unwrap();
+        assert_eq!(tx.verify_pq_input(NETWORK, 1, &[], &spent), Err(PqInputError::MissingInput));
+        assert_eq!(tx.verify_pq_input(NETWORK, 0, &[], &[]), Err(PqInputError::PreviousOutputCount));
+        assert_eq!(tx.verify_pq_input(NETWORK, 0, &[], &[spent[0], spent[0]]), Err(PqInputError::PreviousOutputCount));
+        // The transaction has no transparent inputs, so no transparent outputs are spent.
+        let legacy = TxOut::new(spent[0].value(), Script(body.clone()));
+        assert_eq!(tx.verify_pq_input(NETWORK, 0, &[legacy], &spent), Err(PqInputError::PreviousOutputCount));
+        let false_body = Code(vec![0x00]);
+        let mut declined = transaction(&false_body);
+        install_input(&mut declined, &pushed(&false_body.0));
+        assert_eq!(check(&declined), Ok(false));
+    }
+
+    /// Only a v7 transaction's PQ bundle spends a PQ output. A transparent input of any
+    /// version, even one spending an output in the old PQ namespace, is no PQ input.
     #[test]
     fn only_a_v7_transaction_can_spend_a_pq_output() {
         let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
         let body = program(&key.public_key());
-        for (version, branch) in [(TxVersion::V5, BranchId::Nu7_1), (TxVersion::V6, BranchId::Nu7_1)] {
-            let mut tx = transaction_of(version, branch, &body, 1);
-            let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
-            install_input(&mut tx, &input);
-            let spent = previous_outputs(&tx);
+        let namespace = output::output_script(PARAMETERS, &body).unwrap();
+        for version in [TxVersion::V5, TxVersion::V6, TxVersion::V7] {
+            let tx = spending_transaction(version, BranchId::Nu7_1, &namespace, 1);
+            let spent = TxOut::new(Zatoshis::const_from_u64(100), Script(namespace.clone()));
             assert_eq!(
-                tx.verify_pq_input(NETWORK, 0, &spent),
-                Err(PqInputError::UnsupportedVersion),
+                tx.verify_pq_input(NETWORK, 0, &[spent], &[]),
+                Err(PqInputError::MissingInput),
                 "{version:?}"
             );
-            let legacy = TxOut::new(spent[0].value(), Script(body.clone()));
-            assert_eq!(tx.verify_pq_input(NETWORK, 0, &[legacy]), Ok(PqInputStatus::NotPq), "{version:?}");
         }
         let mut tx = v7_transaction(&body, 1);
         let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
@@ -441,14 +559,8 @@ mod output_spends {
                 refused_as_undefined += 1;
             } else {
                 // NONE, SINGLE, and the ANYONECANPAY forms of all three: hash types
-                // ZIP 244 defines, which a v7 signature may not name. The v7 digest is
-                // not defined for them, and the spend is refused for the hash type
-                // before any digest is looked for.
-                assert_eq!(
-                    input_digest(&tx, 0, selector, &Script(body.clone())),
-                    Some(Err(SighashError::UnsupportedHashType(selector))),
-                    "{case}"
-                );
+                // ZIP 244 defines, which a v7 signature may not name. The spend is
+                // refused for the hash type before any digest is looked for.
                 assert_eq!(
                     in_v7,
                     checksig_error(InterpreterError::SigHashNotAll),
@@ -469,25 +581,15 @@ mod output_spends {
         // with a repeated input is valid, but its digests are defined, and here the
         // repetition leaves the position as the only thing that can tell them apart.
         let mut tx = v7_transaction(&body, 2);
-        let bundle = tx.transparent_bundle.as_mut().unwrap();
-        bundle.vin[1] = TxIn::from_parts(
-            bundle.vin[0].prevout().clone(),
-            Script::default(),
-            bundle.vin[0].sequence(),
-        );
-        assert_eq!(bundle.vin[0].prevout(), bundle.vin[1].prevout());
-        assert_eq!(bundle.vin[0].sequence(), bundle.vin[1].sequence());
-        let spent = &bundle.authorization;
-        assert_eq!(spent.input_amounts[0], spent.input_amounts[1]);
-        assert_eq!(spent.input_scriptpubkeys[0], spent.input_scriptpubkeys[1]);
+        let first = tx.pq_bundle().unwrap().inputs()[0].clone();
+        set_pq_input(&mut tx, 1, first.prevout().clone(), Script::default(), first.sequence());
+        let inputs = tx.pq_bundle().unwrap().inputs();
+        assert_eq!(inputs[0].prevout(), inputs[1].prevout());
+        assert_eq!(inputs[0].sequence(), inputs[1].sequence());
+        let spent = pq_previous_outputs(&tx).unwrap();
+        assert_eq!(spent[0], spent[1]);
 
-        let digests: Vec<_> = (0..2)
-            .map(|index| {
-                input_digest(&tx, index, sighash::SIGHASH_ALL, &Script(body.clone()))
-                    .expect("SIGHASH_ALL is a hash type")
-                    .expect("the v7 digest is defined for SIGHASH_ALL")
-            })
-            .collect();
+        let digests: Vec<_> = (0..2).map(|index| pq_digest(&tx, index)).collect();
         assert_ne!(
             digests[0], digests[1],
             "the digest does not depend on the input's position"
@@ -532,22 +634,12 @@ mod output_spends {
         install_input(&mut tx, &input);
 
         let bundle = tx.transparent_bundle().unwrap();
-        let authorized = TransactionData::<AuthorizedTransaction>::from_parts_v7(
+        let authorized = TransactionData::<AuthorizedTransaction>::from_parts_v7_with_pq(
             tx.consensus_branch_id(),
             tx.lock_time(),
             tx.expiry_height(),
             Some(Bundle {
-                vin: bundle
-                    .vin
-                    .iter()
-                    .map(|txin| {
-                        TxIn::from_parts(
-                            txin.prevout().clone(),
-                            txin.script_sig().clone(),
-                            txin.sequence(),
-                        )
-                    })
-                    .collect(),
+                vin: vec![],
                 vout: bundle.vout.clone(),
                 authorization: Authorized,
             }),
@@ -557,6 +649,9 @@ mod output_spends {
             tx.v7_fields()
                 .cloned()
                 .expect("the fixture built a v7 transaction, which has v7 fields"),
+            tx.pq_bundle()
+                .cloned()
+                .map(|b| b.map_script_sigs::<Authorized>(|script_sig| script_sig)),
         )
         .expect("the same parts met the v7 bundle rules when the fixture built them")
         .freeze()
@@ -575,14 +670,24 @@ mod output_spends {
 
         // The spend is verified from what was read, with the spent output supplied as a
         // validator would supply it.
-        let parsed_bundle = parsed.transparent_bundle().unwrap();
-        assert_eq!(parsed_bundle.vin[0].script_sig().0.0, input);
-        let spent = previous_outputs(&tx);
-        assert_eq!(parsed.verify_pq_input(NETWORK, 0, &spent), Ok(PqInputStatus::Verified));
-        let wrong_amount = TxOut::new(Zatoshis::const_from_u64(101), spent[0].script_pubkey().clone());
+        let parsed_bundle = parsed.pq_bundle().unwrap();
+        assert_eq!(parsed_bundle.inputs()[0].script_sig().0.0, input);
+        let spent = pq_previous_outputs(&tx).unwrap();
+        assert_eq!(parsed.verify_pq_input(NETWORK, 0, &[], &spent), Ok(()));
+        let wrong_amount = PqTxOut::new(
+            Zatoshis::const_from_u64(101),
+            spent[0].parameters(),
+            *spent[0].commitment(),
+        );
+        // Another spent value no longer matches the PQ delta, and it changes the digest
+        // the signature covers.
         assert_eq!(
-            parsed.verify_pq_input(NETWORK, 0, &[wrong_amount]),
-            Err(PqInputError::Output(spend_null_fail().unwrap_err()))
+            parsed.verify_pq_input(NETWORK, 0, &[], &[wrong_amount]),
+            Err(PqInputError::DeltaMismatch)
+        );
+        assert_ne!(
+            pq_sighash(&parsed, 0, &[], &[wrong_amount]),
+            pq_sighash(&parsed, 0, &[], &spent)
         );
     }
 
@@ -610,34 +715,31 @@ mod output_spends {
                     TxOut::new(Zatoshis::const_from_u64(89), Script(Code(vec![0x51])));
             },
             |tx: &mut TransactionData<TestUnauthorized>| {
+                // The PQ delta follows the spent value, so the change reaches the
+                // signature rather than the delta check.
                 tx.transparent_bundle
                     .as_mut()
                     .unwrap()
                     .authorization
                     .input_amounts[0] = Zatoshis::const_from_u64(101);
+                let fields = tx.v7.as_mut().unwrap();
+                fields.value_deltas.pq_transparent = ZatBalance::const_from_i64(101);
+                fields.value_deltas.fee = ZatBalance::const_from_i64(-11);
             },
             |tx: &mut TransactionData<TestUnauthorized>| {
-                tx.transparent_bundle.as_mut().unwrap().vin[0] =
-                    TxIn::from_parts(OutPoint::new([8; 32], 0), Script::default(), 0);
+                set_pq_input(tx, 0, OutPoint::new([8; 32], 0), Script::default(), 0);
             },
             |tx: &mut TransactionData<TestUnauthorized>| {
-                tx.transparent_bundle.as_mut().unwrap().vin[0] =
-                    TxIn::from_parts(OutPoint::new([7; 32], 0), Script::default(), 1);
+                set_pq_input(tx, 0, OutPoint::new([7; 32], 0), Script::default(), 1);
             },
         ];
-        let signed_digest = input_digest(&tx, 0, sighash::SIGHASH_ALL, &Script(body.clone()));
-        assert!(matches!(signed_digest, Some(Ok(_))));
+        let signed_digest = pq_digest(&tx, 0);
         for (index, mutate) in mutations.into_iter().enumerate() {
             let mut changed = v7_transaction(&body, 1);
             mutate(&mut changed);
             // The change leaves the digest defined and makes it a different one, so the
             // rejection below is a signature over another message and not a missing one.
-            let changed_digest =
-                input_digest(&changed, 0, sighash::SIGHASH_ALL, &Script(body.clone()));
-            assert!(
-                matches!(changed_digest, Some(Ok(_))),
-                "change {index} left no digest: {changed_digest:?}"
-            );
+            let changed_digest = pq_digest(&changed, 0);
             assert_ne!(
                 changed_digest, signed_digest,
                 "change {index} did not change the digest"
@@ -683,14 +785,32 @@ mod output_spends {
         let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
         install_input(&mut tx, &input);
         assert_eq!(check(&tx), Ok(true));
-        let signed_digest = digest(&tx, sighash::SIGHASH_ALL);
+        let spent = pq_previous_outputs(&tx).unwrap();
+        let signed_digest = pq_digest(&tx, 0);
 
-        // The scheme now sits in the previous output, which the v7 digest commits to
-        // directly; under the P2SH form it reached the digest only through the
-        // hash.
+        // The PQ digest commits to the spent output's value and commitment.
+        let other_value = PqTxOut::new(
+            Zatoshis::const_from_u64(101),
+            spent[0].parameters(),
+            *spent[0].commitment(),
+        );
+        let other_commitment =
+            PqTxOut::new(spent[0].value(), spent[0].parameters(), [0; 32]);
+        for other_output in [other_value, other_commitment] {
+            assert_ne!(pq_sighash(&tx, 0, &[], &[other_output]), Some(signed_digest));
+        }
+
+        // A PQ bundle output whose scheme no rules define does not decode.
         let other = (1..=16u8)
             .find(|scheme| pq::ParameterSet::from_scheme(*scheme).is_none())
             .expect("some scheme is undefined");
+        let mut wire = Vec::new();
+        spent[0].write(&mut wire).unwrap();
+        assert_eq!(PqTxOut::read(&wire[..]).unwrap(), spent[0]);
+        wire[9] = other;
+        assert!(PqTxOut::read(&wire[..]).is_err());
+
+        // The fixture's namespace form of the spent output names the scheme too.
         let mut flipped = tx
             .transparent_bundle()
             .unwrap()
@@ -704,7 +824,6 @@ mod output_spends {
             .unwrap()
             .authorization
             .input_scriptpubkeys[0] = Script(flipped);
-        assert_ne!(digest(&tx, sighash::SIGHASH_ALL), signed_digest);
         // The commitment covers the body alone, so only the output's scheme changed, and it
         // now names a scheme no rules define: the output is restricted and nothing spends it.
         assert_eq!(check(&tx), Err(output::Error::UnsupportedScheme(other)));
@@ -780,8 +899,7 @@ mod output_spends {
             )))
         ));
         tx.lock_time = 100;
-        tx.transparent_bundle.as_mut().unwrap().vin[0] =
-            TxIn::from_parts(OutPoint::new([7; 32], 0), Script(Code(input)), u32::MAX);
+        set_pq_input(&mut tx, 0, OutPoint::new([7; 32], 0), Script(Code(input)), u32::MAX);
         assert!(matches!(
             check(&tx),
             Err(output::Error::Pq(pq_script::Error::Script(

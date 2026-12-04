@@ -26,6 +26,8 @@ use zcash_protocol::{
     value::ZatBalance,
 };
 
+#[cfg(feature = "pq")]
+use super::pq;
 use super::{
     coinbase::CoinbaseBundle,
     envelope::{BundleData, Envelope, Header},
@@ -74,6 +76,8 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
             BundleId::ORCHARD => &mut shielded.orchard,
             BundleId::IRONWOOD => &mut shielded.ironwood,
             BundleId::FEE => &mut value_deltas.fee,
+            // Registered, and so reachable, only with the `pq` feature.
+            BundleId::PQ_TRANSPARENT => &mut value_deltas.pq_transparent,
             // ZIP 233 registers this bundle, but NU7.1 is assumed not to activate it, and
             // a positive delta would create value.
             BundleId::NSM => {
@@ -150,7 +154,30 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
         shielded.ironwood,
     )?;
 
-    TransactionData::from_parts_v7(
+    #[cfg(feature = "pq")]
+    let pq_bundle = effect(BundleType::PQ_TRANSPARENT)
+        .map(|effect| {
+            let effects = effect.decode(|r| pq::Effects::read(r))?;
+            let input_auth = match (effects.has_inputs(), auth(BundleType::PQ_TRANSPARENT)) {
+                (true, Some(auth)) => auth.decode(|r| effects.read_auth(r))?,
+                (false, None) => Vec::new(),
+                (true, None) => return Err(missing_auth(BundleType::PQ_TRANSPARENT)),
+                (false, Some(_)) => {
+                    return Err(invalid(
+                        "a v7 PQ bundle without inputs has no authorizing data",
+                    ));
+                }
+            };
+            effects.into_bundle(input_auth)
+        })
+        .transpose()?;
+
+    let fields = V7Fields {
+        value_deltas,
+        coinbase_bundle,
+    };
+    #[cfg(feature = "pq")]
+    let tx = TransactionData::from_parts_v7_with_pq(
         consensus_branch_id,
         header.lock_time,
         BlockHeight::from_u32(header.expiry_height),
@@ -158,12 +185,21 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
         sapling_bundle,
         orchard_bundle,
         ironwood_bundle,
-        V7Fields {
-            value_deltas,
-            coinbase_bundle,
-        },
-    )
-    .map_err(rule_violation)
+        fields,
+        pq_bundle,
+    );
+    #[cfg(not(feature = "pq"))]
+    let tx = TransactionData::from_parts_v7(
+        consensus_branch_id,
+        header.lock_time,
+        BlockHeight::from_u32(header.expiry_height),
+        transparent_bundle,
+        sapling_bundle,
+        orchard_bundle,
+        ironwood_bundle,
+        fields,
+    );
+    tx.map_err(rule_violation)
 }
 
 /// Decodes a Sapling, Orchard, or Ironwood bundle, which has both effecting and
@@ -268,6 +304,17 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
             })?);
             auths.push(payload(id, |w| {
                 orchard_serialization::write_v7_auth(w, bundle)
+            })?);
+        }
+    }
+    #[cfg(feature = "pq")]
+    if let Some(bundle) = tx.pq_bundle().filter(|b| !b.is_empty()) {
+        effects.push(payload(BundleId::PQ_TRANSPARENT, |w| {
+            pq::write_effects(w, bundle)
+        })?);
+        if pq::has_auth(bundle) {
+            auths.push(payload(BundleId::PQ_TRANSPARENT, |w| {
+                pq::write_auth(w, bundle)
             })?);
         }
     }

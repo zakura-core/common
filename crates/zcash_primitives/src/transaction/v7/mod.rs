@@ -25,6 +25,8 @@ mod coinbase;
 pub(crate) mod digest;
 mod envelope;
 mod fields;
+#[cfg(feature = "pq")]
+pub(crate) mod pq;
 mod registry;
 mod rules;
 pub(crate) mod sighash_info;
@@ -38,6 +40,8 @@ pub(crate) use envelope::write_bundle_id;
 pub use envelope::{BundleData, Envelope, EnvelopeError, Header, MapKind, ValuePoolDelta};
 pub(crate) use fields::{ShieldedBalances, value_pool_deltas};
 pub use fields::{V7Fields, ValueDeltas};
+#[cfg(feature = "pq")]
+pub use pq::{PQ_FORMAT_0, PqBundle, PqTxIn, PqTxOut, pq_outpoint, pq_output_index, pq_parameters};
 pub use registry::{BundleId, BundleType, BundleVariant, Registration};
 pub use rules::{BundleRuleError, TransactionRuleError};
 pub(crate) use rules::{check_transaction_local_rules, conform};
