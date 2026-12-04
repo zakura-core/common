@@ -161,6 +161,22 @@ pub trait TryFromAddress: Sized {
             "transparent-source restricted P2PKH",
         )))
     }
+
+    /// Converts a standalone post-quantum transparent address.
+    ///
+    /// `scheme` is the signature scheme that may spend a payment to the address, and
+    /// `commitment` is the commitment that the payment's output carries. They are the fields
+    /// of the matching [`unified::Receiver::PqTransparent`].
+    fn try_from_pq_transparent(
+        net: NetworkType,
+        scheme: unified::PqScheme,
+        commitment: [u8; 32],
+    ) -> Result<Self, ConversionError<Self::Error>> {
+        let _ = (net, scheme, commitment);
+        Err(ConversionError::Unsupported(UnsupportedAddress(
+            "post-quantum transparent",
+        )))
+    }
 }
 
 impl<T: TryFromAddress> TryFromAddress for (NetworkType, T) {
@@ -206,6 +222,14 @@ impl<T: TryFromAddress> TryFromAddress for (NetworkType, T) {
         data: [u8; 20],
     ) -> Result<Self, ConversionError<Self::Error>> {
         T::try_from_tex(net, data).map(|addr| (net, addr))
+    }
+
+    fn try_from_pq_transparent(
+        net: NetworkType,
+        scheme: unified::PqScheme,
+        commitment: [u8; 32],
+    ) -> Result<Self, ConversionError<Self::Error>> {
+        T::try_from_pq_transparent(net, scheme, commitment).map(|addr| (net, addr))
     }
 }
 
@@ -305,6 +329,21 @@ pub trait Converter<T> {
             "transparent-source restricted P2PKH",
         )))
     }
+
+    /// Converts a standalone post-quantum transparent address.
+    ///
+    /// See [`TryFromAddress::try_from_pq_transparent`] for the arguments.
+    fn convert_pq_transparent(
+        &self,
+        net: NetworkType,
+        scheme: unified::PqScheme,
+        commitment: [u8; 32],
+    ) -> Result<T, ConversionError<Self::Error>> {
+        let _ = (net, scheme, commitment);
+        Err(ConversionError::Unsupported(UnsupportedAddress(
+            "post-quantum transparent",
+        )))
+    }
 }
 
 /// A helper trait for converting another type into a [`ZcashAddress`].
@@ -351,6 +390,15 @@ pub trait ToAddress: private::Sealed {
     fn from_transparent_p2sh(net: NetworkType, data: [u8; 20]) -> Self;
 
     fn from_tex(net: NetworkType, data: [u8; 20]) -> Self;
+
+    /// Creates a standalone post-quantum transparent address.
+    ///
+    /// See [`TryFromAddress::try_from_pq_transparent`] for the arguments.
+    fn from_pq_transparent(
+        net: NetworkType,
+        scheme: unified::PqScheme,
+        commitment: [u8; 32],
+    ) -> Self;
 }
 
 impl ToAddress for ZcashAddress {
@@ -405,6 +453,17 @@ impl ToAddress for ZcashAddress {
         ZcashAddress {
             net,
             kind: AddressKind::Tex(data),
+        }
+    }
+
+    fn from_pq_transparent(
+        net: NetworkType,
+        scheme: unified::PqScheme,
+        commitment: [u8; 32],
+    ) -> Self {
+        ZcashAddress {
+            net,
+            kind: AddressKind::PqTransparent { scheme, commitment },
         }
     }
 }

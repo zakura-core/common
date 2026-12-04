@@ -170,6 +170,11 @@ enum AddressKind {
     P2pkh([u8; 20]),
     P2sh([u8; 20]),
     Tex([u8; 20]),
+    /// A standalone post-quantum transparent address.
+    PqTransparent {
+        scheme: unified::PqScheme,
+        commitment: [u8; 32],
+    },
 }
 
 impl ZcashAddress {
@@ -235,6 +240,9 @@ impl ZcashAddress {
             AddressKind::P2pkh(data) => T::try_from_transparent_p2pkh(self.net, data),
             AddressKind::P2sh(data) => T::try_from_transparent_p2sh(self.net, data),
             AddressKind::Tex(data) => T::try_from_tex(self.net, data),
+            AddressKind::PqTransparent { scheme, commitment } => {
+                T::try_from_pq_transparent(self.net, scheme, commitment)
+            }
         }
     }
 
@@ -270,6 +278,9 @@ impl ZcashAddress {
             }
             AddressKind::P2sh(data) if regtest_exception => T::try_from_transparent_p2sh(net, data),
             AddressKind::Tex(data) if network_matches => T::try_from_tex(net, data),
+            AddressKind::PqTransparent { scheme, commitment } if network_matches => {
+                T::try_from_pq_transparent(net, scheme, commitment)
+            }
             _ => Err(ConversionError::IncorrectNetwork {
                 expected: net,
                 actual: self.net,
@@ -293,6 +304,9 @@ impl ZcashAddress {
             AddressKind::P2pkh(data) => converter.convert_transparent_p2pkh(self.net, data),
             AddressKind::P2sh(data) => converter.convert_transparent_p2sh(self.net, data),
             AddressKind::Tex(data) => converter.convert_tex(self.net, data),
+            AddressKind::PqTransparent { scheme, commitment } => {
+                converter.convert_pq_transparent(self.net, scheme, commitment)
+            }
         }
     }
 
@@ -303,7 +317,9 @@ impl ZcashAddress {
             Sprout(_) => false,
             Sapling(_) => pool_type == PoolType::SAPLING,
             Unified(addr) => addr.has_receiver_of_type(pool_type),
-            P2pkh(_) | P2sh(_) | Tex(_) => pool_type == PoolType::TRANSPARENT,
+            P2pkh(_) | P2sh(_) | Tex(_) | PqTransparent { .. } => {
+                pool_type == PoolType::TRANSPARENT
+            }
         }
     }
 
@@ -313,7 +329,7 @@ impl ZcashAddress {
         match &self.kind {
             Sprout(_) | Sapling(_) => true,
             Unified(addr) => addr.can_receive_memo(),
-            P2pkh(_) | P2sh(_) | Tex(_) => false,
+            P2pkh(_) | P2sh(_) | Tex(_) | PqTransparent { .. } => false,
         }
     }
 
@@ -332,7 +348,7 @@ impl ZcashAddress {
                     && !(addr.has_receiver_of_type(PoolType::SAPLING)
                         || addr.has_receiver_of_type(PoolType::ORCHARD))
             }
-            P2pkh(_) | P2sh(_) | Tex(_) => true,
+            P2pkh(_) | P2sh(_) | Tex(_) | PqTransparent { .. } => true,
         }
     }
 
@@ -345,6 +361,13 @@ impl ZcashAddress {
             (AddressKind::P2pkh(d), Receiver::P2pkh(r)) => r == d,
             (AddressKind::Tex(d), Receiver::P2pkh(r)) => r == d,
             (AddressKind::P2sh(d), Receiver::P2sh(r)) => r == d,
+            (
+                AddressKind::PqTransparent { scheme, commitment },
+                Receiver::PqTransparent {
+                    scheme: r_scheme,
+                    commitment: r_commitment,
+                },
+            ) => r_scheme == scheme && r_commitment == commitment,
             _ => false,
         }
     }
@@ -354,9 +377,18 @@ impl ZcashAddress {
 pub mod testing {
     use core::convert::TryInto;
 
-    use proptest::{array::uniform20, collection::vec, prelude::any, prop_compose, prop_oneof};
+    use proptest::{
+        array::{uniform20, uniform32},
+        collection::vec,
+        prelude::any,
+        prop_compose, prop_oneof,
+        sample::select,
+    };
 
-    use crate::{AddressKind, ZcashAddress, unified::address::testing::arb_unified_address};
+    use crate::{
+        AddressKind, ZcashAddress,
+        unified::{PqScheme, address::testing::arb_unified_address},
+    };
     use zcash_protocol::consensus::NetworkType;
 
     prop_compose! {
@@ -408,6 +440,15 @@ pub mod testing {
     }
 
     prop_compose! {
+        fn arb_pq_transparent_addr_kind()(
+            scheme in select(vec![PqScheme::Bonsai]),
+            commitment in uniform32(any::<u8>()),
+        ) -> AddressKind {
+            AddressKind::PqTransparent { scheme, commitment }
+        }
+    }
+
+    prop_compose! {
         /// Create an arbitrary, structurally-valid `ZcashAddress` value.
         ///
         /// Note that the data contained in the generated address does _not_ necessarily correspond
@@ -420,7 +461,8 @@ pub mod testing {
                 arb_p2pkh_addr_kind(),
                 arb_p2sh_addr_kind(),
                 arb_unified_addr_kind(),
-                arb_tex_addr_kind()
+                arb_tex_addr_kind(),
+                arb_pq_transparent_addr_kind()
             )
         ) -> ZcashAddress {
             ZcashAddress { net, kind }

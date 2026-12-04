@@ -69,6 +69,34 @@ impl PqScheme {
         }
     }
 
+    /// The output format byte that a payment to this scheme carries.
+    ///
+    /// A sender writes it as the `OP_<format>` of the output, and a standalone PQ
+    /// transparent address carries it as its first data word.
+    pub const fn format(self) -> u8 {
+        match self {
+            Self::Bonsai => 0,
+        }
+    }
+
+    /// The scheme byte, within [`Self::format`], that a payment to this scheme carries.
+    ///
+    /// A sender writes it as the `OP_<scheme>` of the output, and a standalone PQ
+    /// transparent address carries it as its second data word.
+    pub const fn scheme(self) -> u8 {
+        match self {
+            Self::Bonsai => 1,
+        }
+    }
+
+    /// The scheme that an output's format and scheme bytes name, if any scheme does.
+    pub const fn from_header(format: u8, scheme: u8) -> Option<Self> {
+        match (format, scheme) {
+            (0, 1) => Some(Self::Bonsai),
+            _ => None,
+        }
+    }
+
     /// The exact length of a receiver's commitment under this scheme.
     ///
     /// The scheme defined so far belongs to output format 0, whose commitment is a 32-byte
