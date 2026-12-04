@@ -8,9 +8,9 @@ use core::str::FromStr;
 use std::error::Error;
 
 use bech32::{Bech32, Bech32m, Checksum, Hrp, primitives::decode::CheckedHrpstring};
-use zcash_protocol::consensus::{NetworkConstants, NetworkType};
-use zcash_protocol::constants::{mainnet, regtest, testnet};
+use zcash_protocol::consensus::NetworkType;
 
+use crate::constants::{self, mainnet, regtest, testnet};
 use crate::kind::unified::Encoding;
 use crate::{AddressKind, ZcashAddress, kind::*};
 
@@ -58,7 +58,7 @@ impl FromStr for ZcashAddress {
 
         // Try decoding as a unified address
         match unified::Address::decode(s) {
-            Ok((net, data)) => {
+            Ok((net, _revision, data)) => {
                 return Ok(ZcashAddress {
                     net,
                     kind: AddressKind::Unified(data),
@@ -94,18 +94,9 @@ impl FromStr for ZcashAddress {
                 .map(|kind| ZcashAddress { net, kind });
         }
 
-        // Try decoding as a TEX or standalone PQ transparent address (Bech32m)
+        // Try decoding as a TEX address (Bech32m)
         if let Ok(parsed) = CheckedHrpstring::new::<Bech32m>(s) {
             // If we reached this point, the encoding is found to be valid Bech32m.
-            if let Some(net) = pq_transparent::network(&parsed.hrp()) {
-                return pq_transparent::decode(s, &parsed)
-                    .map(|(scheme, commitment)| ZcashAddress {
-                        net,
-                        kind: AddressKind::PqTransparent { scheme, commitment },
-                    })
-                    .ok_or(ParseError::InvalidEncoding);
-            }
-
             let net = match parsed.hrp().as_str() {
                 mainnet::HRP_TEX_ADDRESS => NetworkType::Main,
                 testnet::HRP_TEX_ADDRESS => NetworkType::Test,
@@ -175,16 +166,21 @@ fn encode_b58(prefix: [u8; 2], data: &[u8]) -> String {
 impl fmt::Display for ZcashAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let encoded = match &self.kind {
-            AddressKind::Sprout(data) => encode_b58(self.net.b58_sprout_address_prefix(), data),
+            AddressKind::Sprout(data) => {
+                encode_b58(constants::b58_sprout_address_prefix(self.net), data)
+            }
             AddressKind::Sapling(data) => {
-                encode_bech32::<Bech32>(self.net.hrp_sapling_payment_address(), data)
+                encode_bech32::<Bech32>(constants::hrp_sapling_payment_address(self.net), data)
             }
             AddressKind::Unified(addr) => addr.encode(&self.net),
-            AddressKind::P2pkh(data) => encode_b58(self.net.b58_pubkey_address_prefix(), data),
-            AddressKind::P2sh(data) => encode_b58(self.net.b58_script_address_prefix(), data),
-            AddressKind::Tex(data) => encode_bech32::<Bech32m>(self.net.hrp_tex_address(), data),
-            AddressKind::PqTransparent { scheme, commitment } => {
-                pq_transparent::encode(self.net.hrp_pq_transparent_address(), *scheme, commitment)
+            AddressKind::P2pkh(data) => {
+                encode_b58(constants::b58_pubkey_address_prefix(self.net), data)
+            }
+            AddressKind::P2sh(data) => {
+                encode_b58(constants::b58_script_address_prefix(self.net), data)
+            }
+            AddressKind::Tex(data) => {
+                encode_bech32::<Bech32m>(constants::hrp_tex_address(self.net), data)
             }
         };
         write!(f, "{encoded}")
@@ -255,27 +251,36 @@ mod tests {
             "u1qpatys4zruk99pg59gcscrt7y6akvl9vrhcfyhm9yxvxz7h87q6n8cgrzzpe9zru68uq39uhmlpp5uefxu0su5uqyqfe5zp3tycn0ecl",
             ZcashAddress {
                 net: NetworkType::Main,
-                kind: AddressKind::Unified(unified::Address(vec![
-                    unified::address::Receiver::Sapling([0; 43]),
-                ])),
+                kind: AddressKind::Unified(unified::Address {
+                    revision: unified::Revision::R0,
+                    items: vec![unified::Uitem::Data(unified::address::Receiver::Sapling(
+                        [0; 43],
+                    ))],
+                }),
             },
         );
         encoding(
             "utest10c5kutapazdnf8ztl3pu43nkfsjx89fy3uuff8tsmxm6s86j37pe7uz94z5jhkl49pqe8yz75rlsaygexk6jpaxwx0esjr8wm5ut7d5s",
             ZcashAddress {
                 net: NetworkType::Test,
-                kind: AddressKind::Unified(unified::Address(vec![
-                    unified::address::Receiver::Sapling([0; 43]),
-                ])),
+                kind: AddressKind::Unified(unified::Address {
+                    revision: unified::Revision::R0,
+                    items: vec![unified::Uitem::Data(unified::address::Receiver::Sapling(
+                        [0; 43],
+                    ))],
+                }),
             },
         );
         encoding(
             "uregtest15xk7vj4grjkay6mnfl93dhsflc2yeunhxwdh38rul0rq3dfhzzxgm5szjuvtqdha4t4p2q02ks0jgzrhjkrav70z9xlvq0plpcjkd5z3",
             ZcashAddress {
                 net: NetworkType::Regtest,
-                kind: AddressKind::Unified(unified::Address(vec![
-                    unified::address::Receiver::Sapling([0; 43]),
-                ])),
+                kind: AddressKind::Unified(unified::Address {
+                    revision: unified::Revision::R0,
+                    items: vec![unified::Uitem::Data(unified::address::Receiver::Sapling(
+                        [0; 43],
+                    ))],
+                }),
             },
         );
 
@@ -405,280 +410,6 @@ mod tests {
         assert_eq!(
             "something t1Hsc1LR8yKnbbe3twRp88p6vFfC5t7DLbs".parse::<ZcashAddress>(),
             Err(ParseError::NotZcash),
-        );
-    }
-
-    /// The commitment in the shared standalone PQ transparent address vectors.
-    const PQ_COMMITMENT: [u8; 32] = {
-        let mut commitment = [0; 32];
-        let mut i = 0;
-        while i < 32 {
-            commitment[i] = 0x20 + i as u8;
-            i += 1;
-        }
-        commitment
-    };
-
-    /// The shared vectors that Zakura, lightwalletd and ztreamer also pin.
-    const PQ_VECTORS: [(NetworkType, &str); 3] = [
-        (
-            NetworkType::Main,
-            "tpq1qpyqsjygeyy5nzw2pf9g4jctfw9ucrzv3nxs6nvdec8yark0pa8clsffmksu",
-        ),
-        (
-            NetworkType::Test,
-            "tpqtest1qpyqsjygeyy5nzw2pf9g4jctfw9ucrzv3nxs6nvdec8yark0pa8clssdm66m",
-        ),
-        (
-            NetworkType::Regtest,
-            "tpqregtest1qpyqsjygeyy5nzw2pf9g4jctfw9ucrzv3nxs6nvdec8yark0pa8clspp39ym",
-        ),
-    ];
-
-    fn pq_address(net: NetworkType, commitment: [u8; 32]) -> ZcashAddress {
-        ZcashAddress {
-            net,
-            kind: AddressKind::PqTransparent {
-                scheme: unified::PqScheme::Bonsai,
-                commitment,
-            },
-        }
-    }
-
-    /// Encodes raw 5-bit `words` under `hrp` with the checksum `Ck`.
-    fn bech32_words<Ck: Checksum>(hrp: &str, words: &[u8]) -> String {
-        use bech32::{Fe32, Fe32IterExt};
-
-        words
-            .iter()
-            .map(|word| Fe32::try_from(*word).unwrap())
-            .with_checksum::<Ck>(&Hrp::parse_unchecked(hrp))
-            .chars()
-            .collect()
-    }
-
-    /// The data words of the shared vector: format 0, scheme 1, then the commitment.
-    fn pq_vector_words() -> Vec<u8> {
-        use bech32::ByteIterExt;
-
-        [0, 1]
-            .into_iter()
-            .chain(
-                PQ_COMMITMENT
-                    .into_iter()
-                    .bytes_to_fes()
-                    .map(|fe| fe.to_u8()),
-            )
-            .collect()
-    }
-
-    #[test]
-    fn pq_transparent() {
-        for (net, encoded) in PQ_VECTORS {
-            encoding(encoded, pq_address(net, PQ_COMMITMENT));
-            assert_eq!(encoded.split_once('1').unwrap().1.len(), 60);
-            assert_eq!(
-                bech32_words::<Bech32m>(net.hrp_pq_transparent_address(), &pq_vector_words()),
-                encoded
-            );
-        }
-    }
-
-    #[test]
-    fn pq_transparent_case() {
-        for (net, encoded) in PQ_VECTORS {
-            // An all-uppercase address parses, and encodes back in lowercase.
-            let upper = encoded.to_uppercase();
-            let parsed: ZcashAddress = upper.parse().unwrap();
-            assert_eq!(parsed, pq_address(net, PQ_COMMITMENT));
-            assert_eq!(parsed.to_string(), encoded);
-
-            // A mixed-case address does not.
-            let mixed = format!("{}{}", &upper[..1], &encoded[1..]);
-            assert!(mixed.parse::<ZcashAddress>().is_err());
-        }
-    }
-
-    #[test]
-    fn pq_transparent_rejects_malformed() {
-        let words = pq_vector_words();
-
-        // The layout before format and scheme became raw words: both packed as bytes.
-        assert!(
-            "tpq1qqqjqgfzyvjz2f389q5j52ev95hz7vp3xgengdfkxuurjw3m8s7nu0c56lcwg"
-                .parse::<ZcashAddress>()
-                .is_err()
-        );
-
-        // A plain Bech32 checksum.
-        assert_eq!(
-            bech32_words::<Bech32>("tpq", &words).parse::<ZcashAddress>(),
-            Err(ParseError::NotZcash),
-        );
-
-        // A Bech32m string whose human-readable part is not a PQ transparent address's.
-        assert_eq!(
-            bech32_words::<Bech32m>("tpqfoo", &words).parse::<ZcashAddress>(),
-            Err(ParseError::NotZcash),
-        );
-
-        // Too few and too many data words. The longest string is also past the 90-character
-        // limit.
-        for len in [words.len() - 1, words.len() + 1, 90] {
-            let resized: Vec<u8> = words.iter().copied().cycle().take(len).collect();
-            assert_eq!(
-                bech32_words::<Bech32m>("tpq", &resized).parse::<ZcashAddress>(),
-                Err(ParseError::InvalidEncoding),
-                "{len} data words",
-            );
-        }
-
-        // A non-zero padding bit.
-        let mut padded = words.clone();
-        *padded.last_mut().unwrap() |= 1;
-        assert_eq!(
-            bech32_words::<Bech32m>("tpq", &padded).parse::<ZcashAddress>(),
-            Err(ParseError::InvalidEncoding),
-        );
-
-        // Format and scheme pairs that name no scheme.
-        for (format, scheme) in [(0, 0), (0, 2), (1, 1), (31, 31)] {
-            let mut header = words.clone();
-            header[..2].copy_from_slice(&[format, scheme]);
-            assert_eq!(
-                bech32_words::<Bech32m>("tpq", &header).parse::<ZcashAddress>(),
-                Err(ParseError::InvalidEncoding),
-                "format {format}, scheme {scheme}",
-            );
-        }
-    }
-
-    #[test]
-    fn pq_transparent_receives_transparent_only() {
-        use zcash_protocol::PoolType;
-
-        let addr = pq_address(NetworkType::Main, PQ_COMMITMENT);
-        assert!(addr.can_receive_as(PoolType::TRANSPARENT));
-        assert!(!addr.can_receive_as(PoolType::SAPLING));
-        assert!(!addr.can_receive_as(PoolType::ORCHARD));
-        assert!(!addr.can_receive_memo());
-        assert!(addr.is_transparent_only());
-    }
-
-    #[test]
-    fn pq_transparent_network() {
-        use crate::{ConversionError, TryFromAddress};
-
-        #[derive(Debug, PartialEq)]
-        struct Pq(unified::PqScheme, [u8; 32]);
-
-        impl TryFromAddress for Pq {
-            type Error = ();
-
-            fn try_from_pq_transparent(
-                _net: NetworkType,
-                scheme: unified::PqScheme,
-                commitment: [u8; 32],
-            ) -> Result<Self, ConversionError<Self::Error>> {
-                Ok(Pq(scheme, commitment))
-            }
-        }
-
-        let expected = Pq(unified::PqScheme::Bonsai, PQ_COMMITMENT);
-        for (net, _) in PQ_VECTORS {
-            let addr = pq_address(net, PQ_COMMITMENT);
-            assert_eq!(addr.clone().convert::<Pq>().unwrap(), expected);
-            assert_eq!(addr.convert_if_network::<Pq>(net).unwrap(), expected);
-        }
-
-        // Testnet and Regtest have distinct human-readable parts, so unlike the Base58Check
-        // transparent addresses, a Testnet address is not a Regtest one.
-        assert_matches!(
-            pq_address(NetworkType::Test, PQ_COMMITMENT)
-                .convert_if_network::<Pq>(NetworkType::Regtest),
-            Err(ConversionError::IncorrectNetwork { .. })
-        );
-
-        // A converter sees the same scheme and commitment.
-        struct PqConverter;
-        impl crate::Converter<Pq> for PqConverter {
-            type Error = ();
-
-            fn convert_pq_transparent(
-                &self,
-                net: NetworkType,
-                scheme: unified::PqScheme,
-                commitment: [u8; 32],
-            ) -> Result<Pq, ConversionError<Self::Error>> {
-                Pq::try_from_pq_transparent(net, scheme, commitment)
-            }
-        }
-        assert_eq!(
-            pq_address(NetworkType::Main, PQ_COMMITMENT)
-                .convert_with(PqConverter)
-                .unwrap(),
-            expected
-        );
-
-        // A type that does not convert PQ transparent addresses reports them as unsupported.
-        #[derive(Debug)]
-        struct NoPq;
-        impl TryFromAddress for NoPq {
-            type Error = ();
-        }
-        assert_matches!(
-            pq_address(NetworkType::Main, PQ_COMMITMENT).convert::<NoPq>(),
-            Err(ConversionError::Unsupported(_))
-        );
-    }
-
-    #[test]
-    fn pq_transparent_from_unified_receiver() {
-        use crate::{ToAddress, unified::Container};
-
-        // The `orchard_and_pq_bonsai` vector from `unified::pq_test_vectors`.
-        let ua: ZcashAddress = "u16ashwgec6whvt45fhmwnwq8jazvjd8d3253wz0e4p8kd7f62fat5uam27c7f4quth6nqhwpdpyvckxayavv8yt9cffp7vv728py9efv254m0erlvu79rmx35dl9vx6fsdptf45afxvxlx834uwrjuwgg37nl0z"
-            .parse()
-            .unwrap();
-        let AddressKind::Unified(ref unified) = ua.kind else {
-            panic!("the vector is a unified address");
-        };
-        let receiver = unified
-            .items()
-            .into_iter()
-            .find(|r| matches!(r, unified::Receiver::PqTransparent { .. }))
-            .unwrap();
-        let unified::Receiver::PqTransparent { scheme, commitment } = receiver else {
-            unreachable!()
-        };
-
-        // The receiver's scheme and commitment make the standalone address.
-        let standalone = ZcashAddress::from_pq_transparent(ua.net, scheme, commitment);
-        assert!(standalone.matches_receiver(&receiver));
-        assert!(ua.matches_receiver(&receiver));
-
-        // The standalone address round-trips through its string.
-        assert_eq!(standalone.to_string().parse(), Ok(standalone.clone()));
-
-        // It does not match a receiver with another commitment, or a legacy one.
-        let mut other = commitment;
-        other[0] ^= 1;
-        assert!(
-            !standalone.matches_receiver(&unified::Receiver::PqTransparent {
-                scheme,
-                commitment: other,
-            })
-        );
-        assert!(!standalone.matches_receiver(&unified::Receiver::P2pkh([0; 20])));
-    }
-
-    #[test]
-    fn pq_scheme_header() {
-        let scheme = unified::PqScheme::Bonsai;
-        assert_eq!((scheme.format(), scheme.scheme()), (0, 1));
-        assert_eq!(
-            unified::PqScheme::from_header(scheme.format(), scheme.scheme()),
-            Some(scheme)
         );
     }
 }

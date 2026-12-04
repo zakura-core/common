@@ -67,8 +67,27 @@ fn invalid_lengths_leave_input_unchanged() {
 
     assert_eq!(
         Error::InvalidLength.to_string(),
-        "Message length must be in interval (48..=4194368)"
+        "Message length must be in interval (38..=4194368)"
     );
+}
+
+#[test]
+fn roundtrips_38_bytes() {
+    let mut message = [0u8; 38];
+    for (i, b) in message.iter_mut().enumerate() {
+        *b = i as u8;
+    }
+    let original = message;
+    f4jumble_mut(&mut message).unwrap();
+    assert_ne!(&message[..], &original[..]);
+    f4jumble_inv_mut(&mut message).unwrap();
+    assert_eq!(&message[..], &original[..]);
+}
+
+#[test]
+fn rejects_37_bytes() {
+    let mut message = [0u8; 37];
+    assert!(f4jumble_mut(&mut message).is_err());
 }
 
 #[test]

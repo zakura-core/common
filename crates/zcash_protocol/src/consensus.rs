@@ -301,12 +301,6 @@ pub trait NetworkConstants: private::Sealed + Clone {
     /// [ZIP 320]: https://zips.z.cash/zip-0320
     fn hrp_tex_address(&self) -> &'static str;
 
-    /// Returns the Bech32m-encoded human-readable prefix for standalone post-quantum
-    /// transparent addresses, for the network to which this `NetworkConstants` value applies.
-    ///
-    /// This encoding is provisional. No ZIP defines it yet.
-    fn hrp_pq_transparent_address(&self) -> &'static str;
-
     /// The HRP for a Bech32m-encoded mainnet Unified Address.
     ///
     /// Defined in [ZIP 316][zip-0316].
@@ -327,6 +321,34 @@ pub trait NetworkConstants: private::Sealed + Clone {
     ///
     /// [zip-0316]: https://zips.z.cash/zip-0316
     fn hrp_unified_ivk(&self) -> &'static str;
+
+    /// The HRP for a Bech32m-encoded shielded-only Revision 2 Unified Address.
+    ///
+    /// Defined in [ZIP 316][zip-0316].
+    ///
+    /// [zip-0316]: https://zips.z.cash/zip-0316
+    fn hrp_unified_address_r2(&self) -> &'static str;
+
+    /// The HRP for a Bech32m-encoded transparent-including Revision 2 Unified Address.
+    ///
+    /// Defined in [ZIP 316][zip-0316].
+    ///
+    /// [zip-0316]: https://zips.z.cash/zip-0316
+    fn hrp_unified_address_r2_ti(&self) -> &'static str;
+
+    /// The HRP for a Bech32m-encoded Revision 2 Unified FVK.
+    ///
+    /// Defined in [ZIP 316][zip-0316].
+    ///
+    /// [zip-0316]: https://zips.z.cash/zip-0316
+    fn hrp_unified_fvk_r2(&self) -> &'static str;
+
+    /// The HRP for a Bech32m-encoded Revision 2 Unified IVK.
+    ///
+    /// Defined in [ZIP 316][zip-0316].
+    ///
+    /// [zip-0316]: https://zips.z.cash/zip-0316
+    fn hrp_unified_ivk_r2(&self) -> &'static str;
 }
 
 impl private::Sealed for NetworkType {}
@@ -404,14 +426,6 @@ impl NetworkConstants for NetworkType {
         }
     }
 
-    fn hrp_pq_transparent_address(&self) -> &'static str {
-        match self {
-            NetworkType::Main => mainnet::HRP_PQ_TRANSPARENT_ADDRESS,
-            NetworkType::Test => testnet::HRP_PQ_TRANSPARENT_ADDRESS,
-            NetworkType::Regtest => regtest::HRP_PQ_TRANSPARENT_ADDRESS,
-        }
-    }
-
     fn hrp_unified_address(&self) -> &'static str {
         match self {
             NetworkType::Main => mainnet::HRP_UNIFIED_ADDRESS,
@@ -433,6 +447,38 @@ impl NetworkConstants for NetworkType {
             NetworkType::Main => mainnet::HRP_UNIFIED_IVK,
             NetworkType::Test => testnet::HRP_UNIFIED_IVK,
             NetworkType::Regtest => regtest::HRP_UNIFIED_IVK,
+        }
+    }
+
+    fn hrp_unified_address_r2(&self) -> &'static str {
+        match self {
+            NetworkType::Main => mainnet::HRP_UNIFIED_ADDRESS_R2,
+            NetworkType::Test => testnet::HRP_UNIFIED_ADDRESS_R2,
+            NetworkType::Regtest => regtest::HRP_UNIFIED_ADDRESS_R2,
+        }
+    }
+
+    fn hrp_unified_address_r2_ti(&self) -> &'static str {
+        match self {
+            NetworkType::Main => mainnet::HRP_UNIFIED_ADDRESS_R2_TI,
+            NetworkType::Test => testnet::HRP_UNIFIED_ADDRESS_R2_TI,
+            NetworkType::Regtest => regtest::HRP_UNIFIED_ADDRESS_R2_TI,
+        }
+    }
+
+    fn hrp_unified_fvk_r2(&self) -> &'static str {
+        match self {
+            NetworkType::Main => mainnet::HRP_UNIFIED_FVK_R2,
+            NetworkType::Test => testnet::HRP_UNIFIED_FVK_R2,
+            NetworkType::Regtest => regtest::HRP_UNIFIED_FVK_R2,
+        }
+    }
+
+    fn hrp_unified_ivk_r2(&self) -> &'static str {
+        match self {
+            NetworkType::Main => mainnet::HRP_UNIFIED_IVK_R2,
+            NetworkType::Test => testnet::HRP_UNIFIED_IVK_R2,
+            NetworkType::Regtest => regtest::HRP_UNIFIED_IVK_R2,
         }
     }
 }
@@ -502,10 +548,6 @@ impl<P: Parameters> NetworkConstants for P {
         self.network_type().hrp_tex_address()
     }
 
-    fn hrp_pq_transparent_address(&self) -> &'static str {
-        self.network_type().hrp_pq_transparent_address()
-    }
-
     fn hrp_unified_address(&self) -> &'static str {
         self.network_type().hrp_unified_address()
     }
@@ -516,6 +558,22 @@ impl<P: Parameters> NetworkConstants for P {
 
     fn hrp_unified_ivk(&self) -> &'static str {
         self.network_type().hrp_unified_ivk()
+    }
+
+    fn hrp_unified_address_r2(&self) -> &'static str {
+        self.network_type().hrp_unified_address_r2()
+    }
+
+    fn hrp_unified_address_r2_ti(&self) -> &'static str {
+        self.network_type().hrp_unified_address_r2_ti()
+    }
+
+    fn hrp_unified_fvk_r2(&self) -> &'static str {
+        self.network_type().hrp_unified_fvk_r2()
+    }
+
+    fn hrp_unified_ivk_r2(&self) -> &'static str {
+        self.network_type().hrp_unified_ivk_r2()
     }
 }
 
