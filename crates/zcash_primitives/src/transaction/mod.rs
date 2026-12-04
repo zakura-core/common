@@ -327,10 +327,11 @@ pub struct TransactionData<A: Authorization> {
     ironwood_bundle: Option<orchard::bundle::Bundle<A::OrchardAuth, ZatBalance>>,
     /// The parts only a v7 transaction has; `Some` exactly when `version` is v7.
     v7: Option<v7::V7Fields>,
-    /// The post-quantum transparent bundle, which only a v7 transaction has. Its inputs'
+    /// The post-quantum inputs and outputs of the transparent bundle, which only a v7
+    /// transaction has, and which are `None` when there are neither. Their inputs'
     /// `scriptSig`s take the transparent bundle's authorization state.
     #[cfg(feature = "pq")]
-    pq_bundle: Option<v7::PqBundle<A::TransparentAuth>>,
+    pq: Option<v7::PqParts<A::TransparentAuth>>,
 }
 
 impl Clone for TransactionData<Authorized> {
@@ -347,7 +348,7 @@ impl Clone for TransactionData<Authorized> {
             ironwood_bundle: self.ironwood_bundle.clone(),
             v7: self.v7.clone(),
             #[cfg(feature = "pq")]
-            pq_bundle: self.pq_bundle.clone(),
+            pq: self.pq.clone(),
         }
     }
 }
@@ -398,7 +399,7 @@ impl<A: Authorization> TransactionData<A> {
             ironwood_bundle: None,
             v7: None,
             #[cfg(feature = "pq")]
-            pq_bundle: None,
+            pq: None,
         }
     }
 
@@ -436,17 +437,20 @@ impl<A: Authorization> TransactionData<A> {
             ironwood_bundle,
             v7: None,
             #[cfg(feature = "pq")]
-            pq_bundle: None,
+            pq: None,
         }
     }
 
-    /// Constructs a v7 [`TransactionData`] with a post-quantum transparent bundle.
+    /// Constructs a v7 [`TransactionData`] whose transparent bundle has post-quantum
+    /// inputs or outputs.
     ///
-    /// This is [`TransactionData::from_parts_v7`] with the PQ bundle as well. The bundle's
-    /// value pool delta is [`v7::ValueDeltas::pq_transparent`] in `fields`. A bundle with
-    /// neither inputs nor outputs is dropped, since the encoding omits it. Beyond the rules
-    /// [`TransactionData::from_parts_v7`] checks, a PQ delta needs its bundle, and a
-    /// coinbase transaction has no PQ inputs.
+    /// This is [`TransactionData::from_parts_v7`] with the PQ inputs and outputs of the
+    /// transparent bundle as well. They share the transparent bundle's one value pool
+    /// delta, [`v7::ValueDeltas::transparent`] in `fields`: the value of every coin the
+    /// legacy and PQ inputs spend, less the value of every legacy and PQ output. PQ parts
+    /// with neither inputs nor outputs are dropped, since the encoding then holds two zero
+    /// counts. Beyond the rules [`TransactionData::from_parts_v7`] checks, a coinbase
+    /// transaction has no PQ inputs.
     #[cfg(feature = "pq")]
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_v7_with_pq(
@@ -458,7 +462,7 @@ impl<A: Authorization> TransactionData<A> {
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
         ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
         fields: v7::V7Fields,
-        pq_bundle: Option<v7::PqBundle<A::TransparentAuth>>,
+        pq: Option<v7::PqParts<A::TransparentAuth>>,
     ) -> Result<Self, v7::BundleRuleError> {
         v7::conform(TransactionData {
             version: TxVersion::V7,
@@ -471,7 +475,7 @@ impl<A: Authorization> TransactionData<A> {
             orchard_bundle,
             ironwood_bundle,
             v7: Some(fields),
-            pq_bundle,
+            pq,
         })
     }
 
@@ -517,7 +521,7 @@ impl<A: Authorization> TransactionData<A> {
             ironwood_bundle,
             v7: Some(fields),
             #[cfg(feature = "pq")]
-            pq_bundle: None,
+            pq: None,
         })
     }
 
@@ -585,10 +589,11 @@ impl<A: Authorization> TransactionData<A> {
         self.v7.as_ref()
     }
 
-    /// Returns the post-quantum transparent bundle of a v7 transaction, if it has one.
+    /// Returns the post-quantum inputs and outputs of a v7 transaction's transparent
+    /// bundle, or `None` if it has neither.
     #[cfg(feature = "pq")]
-    pub fn pq_bundle(&self) -> Option<&v7::PqBundle<A::TransparentAuth>> {
-        self.pq_bundle.as_ref()
+    pub fn pq_parts(&self) -> Option<&v7::PqParts<A::TransparentAuth>> {
+        self.pq.as_ref()
     }
 
     /// Returns `true` if this is a coinbase transaction.
@@ -703,7 +708,7 @@ impl<A: Authorization> TransactionData<A> {
                 fields.coinbase_bundle.as_ref(),
             );
             #[cfg(feature = "pq")]
-            let digests = digester.digest_v7_pq(digests, self.pq_bundle.as_ref());
+            let digests = digester.digest_v7_pq(digests, self.pq.as_ref());
             digests
         });
         digester.combine(
@@ -747,8 +752,9 @@ impl<A: Authorization> TransactionData<A> {
     /// bundles of v7 data must still satisfy the ZIP 248 bundle-local rules, which
     /// [`TransactionData::freeze`] checks.
     ///
-    /// With the `pq` feature, `f_pq` maps the post-quantum transparent bundle, whose
-    /// inputs' `scriptSig`s take the transparent authorization state.
+    /// With the `pq` feature, `f_pq` maps the post-quantum inputs and outputs of the
+    /// transparent bundle, whose inputs' `scriptSig`s take the transparent authorization
+    /// state.
     pub fn map_bundles<B: Authorization>(
         self,
         f_transparent: impl FnOnce(
@@ -762,8 +768,8 @@ impl<A: Authorization> TransactionData<A> {
         )
             -> Option<orchard::bundle::Bundle<B::OrchardAuth, ZatBalance>>,
         #[cfg(feature = "pq")] f_pq: impl FnOnce(
-            Option<v7::PqBundle<A::TransparentAuth>>,
-        ) -> Option<v7::PqBundle<B::TransparentAuth>>,
+            Option<v7::PqParts<A::TransparentAuth>>,
+        ) -> Option<v7::PqParts<B::TransparentAuth>>,
     ) -> TransactionData<B> {
         TransactionData {
             version: self.version,
@@ -777,7 +783,7 @@ impl<A: Authorization> TransactionData<A> {
             ironwood_bundle: f_orchard(self.ironwood_bundle),
             v7: self.v7,
             #[cfg(feature = "pq")]
-            pq_bundle: f_pq(self.pq_bundle),
+            pq: f_pq(self.pq),
         }
     }
 
@@ -791,8 +797,9 @@ impl<A: Authorization> TransactionData<A> {
     /// bundles of v7 data must still satisfy the ZIP 248 bundle-local rules, which
     /// [`TransactionData::freeze`] checks.
     ///
-    /// With the `pq` feature, `f_pq` maps the post-quantum transparent bundle, whose
-    /// inputs' `scriptSig`s take the transparent authorization state.
+    /// With the `pq` feature, `f_pq` maps the post-quantum inputs and outputs of the
+    /// transparent bundle, whose inputs' `scriptSig`s take the transparent authorization
+    /// state.
     pub fn try_map_bundles<B: Authorization, E>(
         self,
         f_transparent: impl FnOnce(
@@ -810,9 +817,9 @@ impl<A: Authorization> TransactionData<A> {
             E,
         >,
         #[cfg(feature = "pq")] f_pq: impl FnOnce(
-            Option<v7::PqBundle<A::TransparentAuth>>,
+            Option<v7::PqParts<A::TransparentAuth>>,
         )
-            -> Result<Option<v7::PqBundle<B::TransparentAuth>>, E>,
+            -> Result<Option<v7::PqParts<B::TransparentAuth>>, E>,
     ) -> Result<TransactionData<B>, E> {
         Ok(TransactionData {
             version: self.version,
@@ -826,7 +833,7 @@ impl<A: Authorization> TransactionData<A> {
             ironwood_bundle: f_orchard(self.ironwood_bundle)?,
             v7: self.v7,
             #[cfg(feature = "pq")]
-            pq_bundle: f_pq(self.pq_bundle)?,
+            pq: f_pq(self.pq)?,
         })
     }
 
@@ -838,8 +845,8 @@ impl<A: Authorization> TransactionData<A> {
     ) -> TransactionData<B> {
         // A PQ input's scriptSig takes the transparent authorization state.
         #[cfg(feature = "pq")]
-        let pq_bundle = self
-            .pq_bundle
+        let pq = self
+            .pq
             .map(|b| b.map_script_sigs(|s| f_transparent.map_script_sig(s)));
         TransactionData {
             version: self.version,
@@ -875,7 +882,7 @@ impl<A: Authorization> TransactionData<A> {
             }),
             v7: self.v7,
             #[cfg(feature = "pq")]
-            pq_bundle,
+            pq,
         }
     }
 }
@@ -1059,7 +1066,7 @@ impl Transaction {
             ironwood_bundle: None,
             v7: None,
             #[cfg(feature = "pq")]
-            pq_bundle: None,
+            pq: None,
         })
     }
 
@@ -1110,7 +1117,7 @@ impl Transaction {
             ironwood_bundle: None,
             v7: None,
             #[cfg(feature = "pq")]
-            pq_bundle: None,
+            pq: None,
         };
 
         Ok(data)
@@ -1147,7 +1154,7 @@ impl Transaction {
             ironwood_bundle,
             v7: None,
             #[cfg(feature = "pq")]
-            pq_bundle: None,
+            pq: None,
         };
 
         Ok(data)
@@ -1374,9 +1381,11 @@ pub struct V7TxIdDigests<A> {
     pub value_pool_deltas_digest: A,
     /// T.3.1 `coinbase_effects_digest`, present exactly for a coinbase transaction.
     pub coinbase_digest: Option<A>,
-    /// The post-quantum transparent bundle's `bundle_effects_digest`, present exactly
-    /// when the transaction has that bundle.
-    pub pq_digest: Option<A>,
+    /// The digest of the post-quantum inputs and outputs of the transparent bundle,
+    /// present exactly when it has one. The transparent bundle's
+    /// `transparent_effects_digest` ends with it, or with the digest of two zero counts
+    /// when it is absent.
+    pub pq_effects_digest: Option<A>,
 }
 
 pub trait TransactionDigest<A: Authorization> {
@@ -1440,13 +1449,14 @@ pub trait TransactionDigest<A: Authorization> {
         coinbase_bundle: Option<&v7::CoinbaseBundle>,
     ) -> Self::V7Digest;
 
-    /// Adds the digest of the post-quantum transparent bundle to the digest of the parts
-    /// only version 7 transactions have. It is called only for version 7 transactions.
+    /// Adds the digests of the post-quantum inputs and outputs of the transparent bundle
+    /// to the digest of the parts only version 7 transactions have. It is called only for
+    /// version 7 transactions.
     #[cfg(feature = "pq")]
     fn digest_v7_pq(
         &self,
         v7_digest: Self::V7Digest,
-        pq_bundle: Option<&v7::PqBundle<A::TransparentAuth>>,
+        pq: Option<&v7::PqParts<A::TransparentAuth>>,
     ) -> Self::V7Digest;
 
     /// Combines the digests. `v7_digests` is `Some` exactly for version 7 transactions.
@@ -1523,7 +1533,7 @@ pub mod testing {
                 // A v7 transparent bundle without inputs or outputs is encoded by omitting
                 // it, so it does not survive a round trip.
                 transparent_bundle: transparent_bundle.filter(|b| {
-                    version != TxVersion::V7 || super::v7::transparent::has_effects(b)
+                    version != TxVersion::V7 || super::v7::transparent::has_legacy_effects(b)
                 }),
                 sprout_bundle: None,
                 sapling_bundle,
@@ -1531,7 +1541,7 @@ pub mod testing {
                 ironwood_bundle,
                 v7,
                 #[cfg(feature = "pq")]
-                pq_bundle: None,
+                pq: None,
             };
             v7::testing::fit_v7_fields(&mut tx);
             tx

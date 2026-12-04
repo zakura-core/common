@@ -47,7 +47,7 @@ impl ParameterSet {
     /// The scheme number, within format 0, that selects this parameter set.
     ///
     /// Inside format 0 schemes and parameter sets are one to one, so a parameter set
-    /// stands in for a scheme wherever that is convenient: a PQ bundle output writes the
+    /// stands in for a scheme wherever that is convenient: a v7 PQ output writes the
     /// scheme this returns, and [`output::signing_context`] is keyed on the parameter set
     /// rather than on the format and scheme. A second format ends that, which is the point
     /// of having two layers: the format exists so the commitment can change while the

@@ -4,7 +4,7 @@ use core::borrow::Borrow;
 use core::convert::TryFrom;
 use corez::io::Write;
 
-use blake2b_simd::{Hash as Blake2bHash, Params};
+use blake2b_simd::{Hash as Blake2bHash, Params, State};
 use ff::PrimeField;
 
 use ::orchard::{
@@ -16,10 +16,7 @@ use ::sapling::{
     bundle::{GrothProofBytes, OutputDescription, SpendDescription},
     value::ValueCommitment,
 };
-use ::transparent::{
-    address::Script,
-    bundle::{self as transparent, TxIn, TxOut},
-};
+use ::transparent::bundle::{self as transparent, TxIn, TxOut};
 use zcash_protocol::{
     consensus::{BlockHeight, BranchId},
     value::ZatBalance,
@@ -55,7 +52,7 @@ const ZCASH_SAPLING_OUTPUTS_MEMOS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdSOutM
 const ZCASH_SAPLING_OUTPUTS_NONCOMPACT_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdSOutN__Hash";
 
 pub(crate) const ZCASH_AUTH_PERSONALIZATION_PREFIX: &[u8; 12] = b"ZTxAuthHash_";
-const ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthTransHash";
+pub(crate) const ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthTransHash";
 const ZCASH_SAPLING_SIGS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthSapliHash";
 const ZCASH_SAPLING_V6_SIGS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthSapliH_v6";
 const ZCASH_SAPLING_V7_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdSaplingH_v7";
@@ -269,21 +266,6 @@ pub(crate) fn transparent_digests<A: transparent::Authorization>(
     }
 }
 
-/// [ZIP 248] A.1.0 `transparent_auth_digest`, from the authorizing data of each input of
-/// a v7 transparent bundle: the field encoding of its `sighashInfo`, and its `scriptSig`.
-///
-/// [ZIP 248]: https://zips.z.cash/zip-0248
-pub(crate) fn transparent_v7_auth_digest<'a>(
-    inputs: impl IntoIterator<Item = (&'a [u8], &'a Script)>,
-) -> Blake2bHash {
-    let mut h = hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION);
-    for (sighash_info, script_sig) in inputs {
-        h.write_all(sighash_info).unwrap();
-        script_sig.write(&mut h).unwrap();
-    }
-    h.finalize()
-}
-
 /// Implements [ZIP 244 section T.1](https://zips.z.cash/zip-0244#t-1-header-digest)
 fn hash_header_txid_data(
     version: TxVersion,
@@ -438,7 +420,7 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         transparent_bundle: Option<&transparent::Bundle<A::TransparentAuth>>,
     ) -> Self::TransparentDigest {
         transparent_bundle
-            .filter(|b| version != TxVersion::V7 || v7::transparent::has_effects(b))
+            .filter(|b| version != TxVersion::V7 || v7::transparent::has_legacy_effects(b))
             .map(|b| transparent_digests(&b.vin, &b.vout))
     }
 
@@ -484,7 +466,7 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         V7TxIdDigests {
             value_pool_deltas_digest: v7::digest::value_pool_deltas_digest(value_pool_deltas),
             coinbase_digest: coinbase_bundle.map(v7::CoinbaseBundle::effects_digest),
-            pq_digest: None,
+            pq_effects_digest: None,
         }
     }
 
@@ -492,12 +474,12 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
     fn digest_v7_pq(
         &self,
         v7_digest: Self::V7Digest,
-        pq_bundle: Option<&v7::PqBundle<A::TransparentAuth>>,
+        pq: Option<&v7::PqParts<A::TransparentAuth>>,
     ) -> Self::V7Digest {
         V7TxIdDigests {
-            pq_digest: pq_bundle
-                .filter(|b| !b.is_empty())
-                .map(v7::pq::bundle_effects_digest),
+            pq_effects_digest: pq
+                .filter(|parts| !parts.is_empty())
+                .map(|parts| v7::pq::parts_effects_digest(Some(parts))),
             ..v7_digest
         }
     }
@@ -673,16 +655,15 @@ pub(crate) fn v7_bundle_effects_digests(
     Some(present_bundles([
         (
             v7::BundleId::TRANSPARENT,
-            digests
-                .transparent_digests
-                .as_ref()
-                .map(|d| hash_transparent_txid_data(Some(d))),
+            v7::transparent::typed_effects_digest(
+                digests.transparent_digests.as_ref(),
+                v7_digests.pq_effects_digest.as_ref(),
+            ),
         ),
         (v7::BundleId::COINBASE, v7_digests.coinbase_digest),
         (v7::BundleId::SAPLING, digests.sapling_digest),
         (v7::BundleId::ORCHARD, digests.orchard_digest),
         (v7::BundleId::IRONWOOD, digests.ironwood_digest),
-        (v7::BundleId::PQ_TRANSPARENT, v7_digests.pq_digest),
     ]))
 }
 
@@ -693,15 +674,30 @@ pub(crate) fn v7_bundle_auth_digests(
     sapling: Option<Blake2bHash>,
     orchard: Option<Blake2bHash>,
     ironwood: Option<Blake2bHash>,
-    pq_transparent: Option<Blake2bHash>,
 ) -> Vec<(v7::BundleId, [u8; 32])> {
     present_bundles([
         (v7::BundleId::TRANSPARENT, transparent),
         (v7::BundleId::SAPLING, sapling),
         (v7::BundleId::ORCHARD, orchard),
         (v7::BundleId::IRONWOOD, ironwood),
-        (v7::BundleId::PQ_TRANSPARENT, pq_transparent),
     ])
+}
+
+/// A.1.0 `transparent_auth_digest` of a v7 transaction, from the hash state after its
+/// legacy inputs' fields (`None` without legacy inputs) and the digest of its
+/// post-quantum inputs' authorizing data (`None` without post-quantum inputs). Returns
+/// `None` if the transparent bundle has no input, and so no authorizing data.
+pub(crate) fn v7_transparent_auth_digest(
+    legacy: Option<State>,
+    pq_auth_digest: Option<Blake2bHash>,
+) -> Option<Blake2bHash> {
+    if legacy.is_none() && pq_auth_digest.is_none() {
+        return None;
+    }
+    Some(v7::transparent::finish_auth_digest(
+        legacy.unwrap_or_else(|| v7::transparent::legacy_auth_state([])),
+        &pq_auth_digest.unwrap_or_else(v7::transparent::empty_pq_auth_digest),
+    ))
 }
 
 /// Keeps the bundles that are present, which contribute their digests in this order.
@@ -732,14 +728,20 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
     /// branch ID into where they need to be used for personalization string
     /// construction.
     type HeaderDigest = (TxVersion, BranchId);
-    /// Each bundle digest is `None` when the bundle has no authorizing data. Before v7,
-    /// the commitment substitutes the empty digest of that bundle; v7 omits the bundle.
-    type TransparentDigest = Option<Blake2bHash>;
+    /// The hash state of the transparent bundle's authorizing digest after its legacy
+    /// inputs' fields, which [`TransactionDigest::combine`] completes (in v7, with the
+    /// post-quantum inputs' digest). `None` when the bundle has no legacy inputs' fields
+    /// to hash: before v7 the commitment then substitutes the empty digest, and in v7 the
+    /// bundle is present only with a post-quantum input.
+    type TransparentDigest = Option<State>;
+    /// Each shielded bundle digest is `None` when the bundle has no authorizing data.
+    /// Before v7, the commitment substitutes the empty digest of that bundle; v7 omits
+    /// the bundle.
     type SaplingDigest = Option<Blake2bHash>;
     type OrchardDigest = Option<Blake2bHash>;
     type IronwoodDigest = Option<Blake2bHash>;
-    /// The post-quantum transparent bundle's `bundle_auth_digest`, present exactly when
-    /// that bundle has inputs.
+    /// The digest of the post-quantum inputs' authorizing data, present exactly when the
+    /// transparent bundle has a post-quantum input.
     type V7Digest = Option<Blake2bHash>;
 
     type Digest = Blake2bHash;
@@ -761,8 +763,8 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
     ) -> Self::TransparentDigest {
         let bundle = transparent_bundle?;
         if version == TxVersion::V7 {
-            return v7::transparent::has_auth(bundle).then(|| {
-                transparent_v7_auth_digest(
+            return (!bundle.vin.is_empty()).then(|| {
+                v7::transparent::legacy_auth_state(
                     bundle
                         .vin
                         .iter()
@@ -774,7 +776,7 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         for txin in &bundle.vin {
             txin.script_sig().write(&mut h).unwrap();
         }
-        Some(h.finalize())
+        Some(h.0)
     }
 
     fn digest_sapling(
@@ -863,11 +865,10 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
     fn digest_v7_pq(
         &self,
         _v7_digest: Self::V7Digest,
-        pq_bundle: Option<&v7::PqBundle<transparent::Authorized>>,
+        pq: Option<&v7::PqParts<transparent::Authorized>>,
     ) -> Self::V7Digest {
-        pq_bundle
-            .filter(|b| v7::pq::has_auth(b))
-            .map(v7::pq::bundle_auth_digest)
+        pq.filter(|parts| !parts.inputs().is_empty())
+            .map(|parts| v7::pq::parts_auth_digest(Some(parts)))
     }
 
     fn combine(
@@ -884,11 +885,10 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
             return v7::digest::auth_digest(
                 consensus_branch_id.into(),
                 v7::digest::auth_bundles_digest(v7_bundle_auth_digests(
-                    transparent_digest,
+                    v7_transparent_auth_digest(transparent_digest, v7_digests.flatten()),
                     sapling_digest,
                     orchard_digest,
                     ironwood_digest,
-                    v7_digests.flatten(),
                 )),
             );
         }
@@ -903,9 +903,10 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         let mut h = hasher(&personal);
         h.write_all(
             transparent_digest
-                .unwrap_or_else(|| {
-                    hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION).finalize()
-                })
+                .map_or_else(
+                    || hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION).finalize(),
+                    |state| state.finalize(),
+                )
                 .as_bytes(),
         )
         .unwrap();

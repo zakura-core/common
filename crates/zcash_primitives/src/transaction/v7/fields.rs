@@ -21,8 +21,9 @@ use super::{coinbase::CoinbaseBundle, envelope::ValuePoolDelta, registry::Bundle
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ValueDeltas {
-    /// The transparent bundle's delta: the value of the spent outputs minus the value of
-    /// the created outputs.
+    /// The transparent bundle's delta: the value of the outputs its legacy and
+    /// post-quantum inputs spend minus the value of the legacy and post-quantum outputs
+    /// it creates.
     pub transparent: ZatBalance,
     /// The coinbase bundle's delta: the block subsidy less the lockbox deposit and the
     /// ZIP 235 fee contribution.
@@ -30,10 +31,6 @@ pub struct ValueDeltas {
     /// The fee bundle's delta (ZIP 2002): the negated fee of a non-coinbase transaction,
     /// or the fees a coinbase transaction collects.
     pub fee: ZatBalance,
-    /// The post-quantum transparent bundle's delta: the value of the PQ outputs it spends
-    /// minus the value of the PQ outputs it creates. Without the `pq` feature a
-    /// transaction has no PQ bundle, so this must be zero.
-    pub pq_transparent: ZatBalance,
 }
 
 impl Default for ValueDeltas {
@@ -42,7 +39,6 @@ impl Default for ValueDeltas {
             transparent: ZatBalance::zero(),
             coinbase: ZatBalance::zero(),
             fee: ZatBalance::zero(),
-            pq_transparent: ZatBalance::zero(),
         }
     }
 }
@@ -92,7 +88,6 @@ pub(crate) fn value_pool_deltas(
         (BundleId::ORCHARD, shielded.orchard),
         (BundleId::IRONWOOD, shielded.ironwood),
         (BundleId::FEE, value_deltas.fee),
-        (BundleId::PQ_TRANSPARENT, value_deltas.pq_transparent),
     ]
     .into_iter()
     .filter_map(|(bundle, value)| {

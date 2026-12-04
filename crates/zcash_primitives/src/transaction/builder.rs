@@ -993,8 +993,8 @@ impl PqBuilder {
         self.inputs.is_empty() && self.outputs.is_empty()
     }
 
-    /// The bundle's value balance: the value of the coins it spends less the value of its
-    /// outputs.
+    /// The PQ inputs' and outputs' share of the transparent value balance: the value of
+    /// the coins they spend less the value of the outputs.
     fn value_balance(&self) -> Result<ZatBalance, BalanceError> {
         let sum = |values: &mut dyn Iterator<Item = Zatoshis>| {
             values
@@ -1103,7 +1103,7 @@ impl<P, U> Builder<P, U> {
     fn transaction_version<FE>(&self) -> Result<TxVersion, Error<FE>> {
         if let Some(version) = self.proposed_version {
             Ok(version)
-        } else if self.has_pq_bundle() {
+        } else if self.has_pq_parts() {
             Ok(TxVersion::V7)
         } else if self.consensus_branch_id == BranchId::Nu7_1
             && !self.build_config.is_coinbase()
@@ -1117,9 +1117,9 @@ impl<P, U> Builder<P, U> {
         }
     }
 
-    /// Whether the transaction has a post-quantum transparent bundle: a PQ input or
-    /// output. Only a v7 transaction can carry one.
-    fn has_pq_bundle(&self) -> bool {
+    /// Whether the transaction has a post-quantum transparent input or output. Only a v7
+    /// transaction can carry one.
+    fn has_pq_parts(&self) -> bool {
         #[cfg(feature = "pq")]
         return !self.pq_builder.is_empty();
         #[cfg(not(feature = "pq"))]
@@ -1146,7 +1146,7 @@ impl<P, U> Builder<P, U> {
                 None,
             ));
         }
-        if version != TxVersion::V7 && self.has_pq_bundle() {
+        if version != TxVersion::V7 && self.has_pq_parts() {
             return Err(Error::PqRequiresV7(version));
         }
         if version == TxVersion::V7 && u32::from(self.expiry_height) > v7::MAX_V7_HEIGHT {
@@ -1561,7 +1561,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     }
 
     /// Adds a post-quantum output committing to `commitment` under `parameters`, to the
-    /// transaction's post-quantum transparent bundle.
+    /// post-quantum output list of the transaction's transparent bundle.
     ///
     /// Only a v7 transaction can carry one, so the builder then selects v7 by default and
     /// refuses another proposed version with [`Error::PqRequiresV7`]. A v7 coinbase
@@ -1580,7 +1580,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     }
 
     /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, to the
-    /// transaction's post-quantum transparent bundle. The builder signs it with
+    /// post-quantum input list of the transaction's transparent bundle. The builder signs it with
     /// `signing_key`, whose single-key script the coin must commit to.
     ///
     /// Only a v7 transaction can carry one, as for [`Self::add_transparent_pq_output`], and
@@ -1667,13 +1667,13 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 return Err(Error::Sighash(SighashError::IndexOutOfRange));
             }
         }
-        let transparent = self.transparent_builder.value_balance()?;
-        let pq_transparent = self.pq_value_balance()?;
+        // Legacy and post-quantum inputs and outputs share the transparent delta.
+        let transparent = (self.transparent_builder.value_balance()? + self.pq_value_balance()?)
+            .ok_or(BalanceError::Overflow)?;
         match &self.build_config {
             BuildConfig::Standard { .. } => Ok(v7::V7Fields {
                 value_deltas: v7::ValueDeltas {
                     transparent,
-                    pq_transparent,
                     fee: -ZatBalance::from(fee.expect("a standard transaction pays a fee")),
                     ..v7::ValueDeltas::default()
                 },
@@ -1706,7 +1706,6 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 Ok(v7::V7Fields {
                     value_deltas: v7::ValueDeltas {
                         transparent,
-                        pq_transparent,
                         coinbase,
                         fee,
                         ..v7::ValueDeltas::default()
@@ -1718,7 +1717,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         }
     }
 
-    /// Returns the value balance of the post-quantum transparent bundle, zero without one.
+    /// Returns the post-quantum inputs' and outputs' share of the transparent value
+    /// balance, zero without any.
     fn pq_value_balance(&self) -> Result<ZatBalance, BalanceError> {
         #[cfg(feature = "pq")]
         return self.pq_builder.value_balance();
@@ -1999,11 +1999,11 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .then(|| self.v7_fields(fee))
             .transpose()?;
 
-        // The signers of the post-quantum inputs, and their unsigned bundle.
+        // The signers of the post-quantum inputs, and the unsigned PQ inputs and outputs.
         #[cfg(feature = "pq")]
         let network = self.params.network_type();
         #[cfg(feature = "pq")]
-        let (pq_bundle, pq_signers) = {
+        let (pq, pq_signers) = {
             let PqBuilder { inputs, outputs } = self.pq_builder;
             let unsigned = inputs
                 .iter()
@@ -2015,8 +2015,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                         .ok_or(Error::Coinbase(coinbase::Error::UnexpectedInputs))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let bundle = v7::PqBundle::<A::TransparentAuth>::from_parts(unsigned, outputs);
-            ((!bundle.is_empty()).then_some(bundle), inputs)
+            let parts = v7::PqParts::<A::TransparentAuth>::from_parts(unsigned, outputs);
+            ((!parts.is_empty()).then_some(parts), inputs)
         };
 
         let transparent_bundle = build_transparent(self.transparent_builder)?;
@@ -2090,7 +2090,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 orchard_bundle,
                 ironwood_bundle,
                 fields,
-                pq_bundle,
+                pq,
             )
             .map_err(Error::V7Bundle)?,
             #[cfg(not(feature = "pq"))]
@@ -2126,7 +2126,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 ironwood_bundle,
                 v7: None,
                 #[cfg(feature = "pq")]
-                pq_bundle: None,
+                pq: None,
             },
         };
 
@@ -2163,18 +2163,18 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         // Each post-quantum input signs its own digest with its single key, under the
         // signing context of the network and its parameter set.
         #[cfg(feature = "pq")]
-        let pq_bundle = unauthed_tx
-            .pq_bundle
+        let pq = unauthed_tx
+            .pq
             .as_ref()
-            .map(|bundle| {
+            .map(|parts| {
                 let prepared = prepared
                     .as_ref()
-                    .expect("only a v7 transaction has a post-quantum bundle");
+                    .expect("only a v7 transaction has post-quantum inputs or outputs");
                 let spent = pq_signers
                     .iter()
                     .map(|signer| signer.coin)
                     .collect::<Vec<_>>();
-                let inputs = bundle
+                let inputs = parts
                     .inputs()
                     .iter()
                     .zip(&pq_signers)
@@ -2201,7 +2201,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                         ))
                     })
                     .collect::<Result<Vec<_>, Error<FE>>>()?;
-                Ok::<_, Error<FE>>(v7::PqBundle::from_parts(inputs, bundle.outputs().to_vec()))
+                Ok::<_, Error<FE>>(v7::PqParts::from_parts(inputs, parts.outputs().to_vec()))
             })
             .transpose()?;
 
@@ -2339,7 +2339,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             ironwood_bundle,
             v7: unauthed_tx.v7,
             #[cfg(feature = "pq")]
-            pq_bundle,
+            pq,
         };
 
         // The unwrap() here is safe because the txid hashing of freeze() should be
