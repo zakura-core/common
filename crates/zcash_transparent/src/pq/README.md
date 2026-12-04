@@ -108,8 +108,8 @@ commitment, then executes that body under the scheme's parameter set and context
 authentication rejects; nothing falls back to ECDSA, and no script argument can select or
 weaken the verifier.
 
-A PQ body checks signatures only with opcodes of its own: `OP_CHECKPQSIG` (`0xba`),
-`OP_CHECKPQSIGVERIFY` (`0xbb`) and `OP_CHECKPQSIGADD` (`0xbc`). Legacy scripts read those
+A PQ body checks signatures only with opcodes of its own: `OP_CHECKBONSAISIG` (`0xba`),
+`OP_CHECKBONSAISIGVERIFY` (`0xbb`) and `OP_CHECKBONSAISIGADD` (`0xbc`). Legacy scripts read those
 bytes as unknown opcodes, which fail when executed. The legacy `CHECKSIG`,
 `CHECKSIGVERIFY`, `CHECKMULTISIG` and `CHECKMULTISIGVERIFY` are invalid anywhere in a PQ
 body, executed or not, so no opcode means one thing in a legacy script and another in a PQ
@@ -165,8 +165,8 @@ left to the callback: without the rule anyone relaying a transaction could chang
 signature's hash type byte and leave it valid. A non-empty signature naming another hash
 type fails the spend before any digest is requested.
 
-The rule covers all three checking opcodes of a PQ body: `OP_CHECKPQSIG`,
-`OP_CHECKPQSIGVERIFY` and `OP_CHECKPQSIGADD`. ZIP 248 names only the legacy opcodes. A byte
+The rule covers all three checking opcodes of a PQ body: `OP_CHECKBONSAISIG`,
+`OP_CHECKBONSAISIGVERIFY` and `OP_CHECKBONSAISIGADD`. ZIP 248 names only the legacy opcodes. A byte
 that is none of the six defined hash types is reported as an undefined hash type, where the
 legacy evaluator's `SigHashAllOnly` flag reports it as not `SIGHASH_ALL`; the spend is
 invalid either way.
@@ -181,14 +181,14 @@ tries keys in turn, so a 1-of-20 signed by the first key listed runs twenty chec
 the 201-operation limit one input could run 182 checks, a block more than a hundred times
 the checks of an ordinary full one. PQ bodies therefore have two rules legacy scripts do not:
 
-1. **`OP_CHECKPQSIGADD` replaces multisig.** `CHECKMULTISIG` and `CHECKMULTISIGVERIFY` are
-   invalid anywhere in a PQ body, executed or not. `CHECKPQSIGADD` (as Bitcoin's BIP 342
+1. **`OP_CHECKBONSAISIGADD` replaces multisig.** `CHECKMULTISIG` and `CHECKMULTISIGVERIFY` are
+   invalid anywhere in a PQ body, executed or not. `CHECKBONSAISIGADD` (as Bitcoin's BIP 342
    `CHECKSIGADD`) takes `sig n pubkey` and leaves `n` when `sig` is empty, `n + 1` when it is a
    valid signature. A non-empty signature that fails, under any checking opcode, makes the
    spend invalid; only an empty one is false. A 2-of-3 over keys A, B and C is
 
    ```
-   <A> CHECKPQSIG <B> CHECKPQSIGADD <C> CHECKPQSIGADD 2 NUMEQUAL
+   <A> CHECKBONSAISIG <B> CHECKBONSAISIGADD <C> CHECKBONSAISIGADD 2 NUMEQUAL
    ```
 
    and is spent with a signature or an empty item for each key, A's on top. A k-of-n runs

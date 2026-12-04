@@ -25,18 +25,18 @@
 //! accepts every value of the same truth.
 //!
 //! A PQ script checks signatures only with opcodes of its own, which no legacy script
-//! defines: [`OP_CHECKPQSIG`], [`OP_CHECKPQSIGVERIFY`] and [`OP_CHECKPQSIGADD`]. Their bytes
-//! are unknown opcodes to the legacy evaluator, which fails a script that executes one. The
-//! legacy `CHECKSIG`, `CHECKSIGVERIFY`, `CHECKMULTISIG` and `CHECKMULTISIGVERIFY` are invalid
-//! wherever they appear in a PQ script, executed or not, so no opcode means one thing in a
-//! legacy script and another here.
+//! defines: [`OP_CHECKBONSAISIG`], [`OP_CHECKBONSAISIGVERIFY`] and [`OP_CHECKBONSAISIGADD`].
+//! Their bytes are unknown opcodes to the legacy evaluator, which fails a script that
+//! executes one. The legacy `CHECKSIG`, `CHECKSIGVERIFY`, `CHECKMULTISIG` and
+//! `CHECKMULTISIGVERIFY` are invalid wherever they appear in a PQ script, executed or not,
+//! so no opcode means one thing in a legacy script and another here.
 //!
 //! The signature checks a spend may run are bounded by its size. A legacy script can check
 //! one signature many times, by copying it or through the key trials of `CHECKMULTISIG`,
 //! so the number of checks a block demands is not bounded by how many signatures fit in it.
 //! Here:
 //!
-//! - `CHECKPQSIGADD` (Bitcoin's BIP 342 `CHECKSIGADD`) is the threshold primitive. A k-of-n
+//! - `CHECKBONSAISIGADD` (Bitcoin's BIP 342 `CHECKSIGADD`) is the threshold primitive. A k-of-n
 //!   gives every key its own slot, and each slot holds a signature or an empty item, so it
 //!   runs exactly k checks for k signatures.
 //! - A non-empty signature that fails makes the spend invalid; only an empty one is false.
@@ -57,23 +57,24 @@ use crate::{
     script, signature,
 };
 
-/// `OP_CHECKPQSIG` `(sig pubkey -- bool)`: checks a PQ signature, pushing whether it signed.
+/// `OP_CHECKBONSAISIG` `(sig pubkey -- bool)`: checks a PQ signature, pushing whether it signed.
 ///
 /// A failure at any of the three PQ checking opcodes names the opcode as
 /// [`Bad::Unknown`] holding its byte, since only PQ scripts define it.
 ///
 /// Only PQ scripts define it. Legacy scripts decode it as an unknown opcode, which fails
 /// when executed.
-pub const OP_CHECKPQSIG: u8 = 0xba;
-/// `OP_CHECKPQSIGVERIFY` `(sig pubkey --)`: [`OP_CHECKPQSIG`], then fails unless it signed.
+pub const OP_CHECKBONSAISIG: u8 = 0xba;
+/// `OP_CHECKBONSAISIGVERIFY` `(sig pubkey --)`: [`OP_CHECKBONSAISIG`], then fails unless it
+/// signed.
 ///
 /// Only PQ scripts define it; legacy scripts decode it as an unknown opcode.
-pub const OP_CHECKPQSIGVERIFY: u8 = 0xbb;
-/// `OP_CHECKPQSIGADD` `(sig n pubkey -- n')`: checks a PQ signature and adds one to `n` when
+pub const OP_CHECKBONSAISIGVERIFY: u8 = 0xbb;
+/// `OP_CHECKBONSAISIGADD` `(sig n pubkey -- n')`: checks a PQ signature and adds one to `n` when
 /// it signed, as Bitcoin's BIP 342 `CHECKSIGADD` does.
 ///
 /// Only PQ scripts define it; legacy scripts decode it as an unknown opcode.
-pub const OP_CHECKPQSIGADD: u8 = 0xbc;
+pub const OP_CHECKBONSAISIGADD: u8 = 0xbc;
 
 /// The only hash type a non-empty PQ signature may name, in its last byte.
 pub const SIGHASH_ALL: u8 = 0x01;
@@ -121,8 +122,8 @@ pub enum Error {
 
 /// Checks the signatures and absolute locktimes of a PQ spend.
 ///
-/// The PQ evaluator calls this for [`OP_CHECKPQSIG`], [`OP_CHECKPQSIGVERIFY`] and
-/// [`OP_CHECKPQSIGADD`], and nothing else: a PQ script has no opcode that reaches the legacy
+/// The PQ evaluator calls this for [`OP_CHECKBONSAISIG`], [`OP_CHECKBONSAISIGVERIFY`] and
+/// [`OP_CHECKBONSAISIGADD`], and nothing else: a PQ script has no opcode that reaches the legacy
 /// [`interpreter::SignatureChecker`].
 pub trait SignatureChecker {
     /// Checks `signature` against `public_key` for a spend of `script_code`.
@@ -256,36 +257,36 @@ impl interpreter::SignatureChecker for Budgeted<'_> {
 /// One of the signature-checking opcodes only PQ scripts define.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PqCheck {
-    /// [`OP_CHECKPQSIG`].
+    /// [`OP_CHECKBONSAISIG`].
     Sig,
-    /// [`OP_CHECKPQSIGVERIFY`].
+    /// [`OP_CHECKBONSAISIGVERIFY`].
     SigVerify,
-    /// [`OP_CHECKPQSIGADD`].
+    /// [`OP_CHECKBONSAISIGADD`].
     SigAdd,
 }
 
 impl PqCheck {
     fn from_byte(byte: u8) -> Option<Self> {
         match byte {
-            OP_CHECKPQSIG => Some(Self::Sig),
-            OP_CHECKPQSIGVERIFY => Some(Self::SigVerify),
-            OP_CHECKPQSIGADD => Some(Self::SigAdd),
+            OP_CHECKBONSAISIG => Some(Self::Sig),
+            OP_CHECKBONSAISIGVERIFY => Some(Self::SigVerify),
+            OP_CHECKBONSAISIGADD => Some(Self::SigAdd),
             _ => None,
         }
     }
 
     fn byte(self) -> u8 {
         match self {
-            Self::Sig => OP_CHECKPQSIG,
-            Self::SigVerify => OP_CHECKPQSIGVERIFY,
-            Self::SigAdd => OP_CHECKPQSIGADD,
+            Self::Sig => OP_CHECKBONSAISIG,
+            Self::SigVerify => OP_CHECKBONSAISIGVERIFY,
+            Self::SigAdd => OP_CHECKBONSAISIGADD,
         }
     }
 
     /// Runs this check on `stack`.
     ///
     /// An empty signature is false and runs no cryptography. A non-empty one has to be
-    /// valid, as [`Budgeted`] enforces, so `CHECKPQSIGADD`'s count is exactly the number of
+    /// valid, as [`Budgeted`] enforces, so `CHECKBONSAISIGADD`'s count is exactly the number of
     /// signatures supplied. Its `n` is a number of at most four bytes, as for any arithmetic.
     fn eval(
         self,
@@ -447,8 +448,8 @@ impl opcode::Evaluable for Instruction<'_> {
     }
 }
 
-/// Counts the signature checks a PQ script can run: every `CHECKPQSIG`, `CHECKPQSIGVERIFY`
-/// and `CHECKPQSIGADD`, in every branch.
+/// Counts the signature checks a PQ script can run: every `CHECKBONSAISIG`, `CHECKBONSAISIGVERIFY`
+/// and `CHECKBONSAISIGADD`, in every branch.
 ///
 /// Scripts have no loops, and a PQ script has no other checking opcode, so each of these
 /// runs at most once and this is an upper bound, not an estimate. The legacy counter reads
@@ -895,7 +896,7 @@ mod tests {
         }
         for count in [201, 202] {
             let checker = CountingChecker(core::cell::Cell::new(0));
-            let code = script::Code([0, 0, OP_CHECKPQSIG].repeat(count));
+            let code = script::Code([0, 0, OP_CHECKBONSAISIG].repeat(count));
             let result = eval_script(&[], &code, &checker, NO_CHECKS);
             if count == 201 {
                 // Each check leaves its own result behind, which the clean-stack rule

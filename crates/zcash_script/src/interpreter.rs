@@ -88,13 +88,13 @@ pub enum Error {
     /// or not: a PQ script checks signatures only with its own opcodes, so a legacy opcode
     /// never takes a second meaning there.
     #[cfg(feature = "pq")]
-    #[error("OP_CHECKSIG and OP_CHECKSIGVERIFY are invalid in PQ scripts; use OP_CHECKPQSIG")]
+    #[error("OP_CHECKSIG and OP_CHECKSIGVERIFY are invalid in PQ scripts; use OP_CHECKBONSAISIG")]
     PqLegacyCheckSig,
 
     /// `OP_CHECKMULTISIG` and `OP_CHECKMULTISIGVERIFY` are invalid anywhere in a PQ
     /// script: they cannot say in advance how many checks they will run.
     #[cfg(feature = "pq")]
-    #[error("multisig opcodes are invalid in PQ scripts; use OP_CHECKPQSIGADD")]
+    #[error("multisig opcodes are invalid in PQ scripts; use OP_CHECKBONSAISIGADD")]
     PqMultisig,
 
     /// A PQ spend ran more signature checks than its input pays for.

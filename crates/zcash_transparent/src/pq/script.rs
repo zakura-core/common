@@ -5,8 +5,9 @@
 //! this module deliberately does not freeze a protocol context, marker, or address.
 //! The hash type byte of every non-empty signature that reaches an executed check is
 //! decoded strictly and must be `SIGHASH_ALL`, under all three checking opcodes of a PQ
-//! script: `OP_CHECKPQSIG`, `OP_CHECKPQSIGVERIFY` and `OP_CHECKPQSIGADD`. Supplying the digest
-//! the spending transaction defines remains the digest callback's responsibility.
+//! script: `OP_CHECKBONSAISIG`, `OP_CHECKBONSAISIGVERIFY` and `OP_CHECKBONSAISIGADD`.
+//! Supplying the digest the spending transaction defines remains the digest callback's
+//! responsibility.
 //! Use [`super::output::PqOutput::verify_spend`] to authenticate a script against the
 //! output that commits to it before selecting PQ execution and its fixed context.
 
@@ -75,7 +76,7 @@ impl pq::SignatureChecker for Checker<'_, '_> {
 /// Executes a supplied script under the PQ script rules, checking signatures with `parameters`.
 ///
 /// This library-only harness parses actual serialized input pushes and runs the script with
-/// `CHECKPQSIG`, `CHECKPQSIGVERIFY` and `CHECKPQSIGADD`; the legacy `CHECKSIG`,
+/// `CHECKBONSAISIG`, `CHECKBONSAISIGVERIFY` and `CHECKBONSAISIGADD`; the legacy `CHECKSIG`,
 /// `CHECKSIGVERIFY` and multisig opcodes are invalid. It does not
 /// authenticate an output commitment or activate PQ transactions. Each check given a
 /// non-empty signature costs [`ParameterSet::signature_bytes`] of `input_bytes`, the whole
