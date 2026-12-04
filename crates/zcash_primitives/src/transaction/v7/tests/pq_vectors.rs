@@ -23,11 +23,37 @@ const TX: &str = concat!(
 #[cfg(not(feature = "pq"))]
 #[test]
 fn the_pq_vector_does_not_parse_without_the_feature() {
-    use crate::transaction::Transaction;
+    use crate::transaction::{
+        Transaction,
+        v7::{BundleId, BundleType, BundleVariant, Envelope},
+    };
+    use alloc::string::ToString;
+    use alloc::vec::Vec;
     use zcash_protocol::consensus::BranchId;
 
     let bytes = hex::decode(TX).unwrap();
-    assert!(Transaction::read(&bytes[..], BranchId::Nu7_1).is_err());
+    let error = Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap_err();
+    assert_eq!(error.kind(), corez::io::ErrorKind::InvalidData);
+    assert_eq!(error.to_string(), "the v7 bundle is not registered");
+
+    // The bundle the parser refused is the post-quantum one, (7, 0): the envelope, which
+    // reads any pair, holds it, it is the pair without a registration, and every other
+    // bundle in the vector is registered.
+    let envelope = Envelope::read(&bytes[..]).unwrap();
+    let pq = BundleId::new(BundleType::new(7), BundleVariant::V0);
+    assert_eq!(
+        envelope.effect_bundle(BundleType::new(7)).unwrap().bundle,
+        pq
+    );
+    assert!(pq.registration().is_none());
+    let unregistered: Vec<_> = envelope
+        .effect_bundles()
+        .iter()
+        .chain(envelope.auth_bundles())
+        .map(|data| data.bundle)
+        .filter(|bundle| bundle.registration().is_none())
+        .collect();
+    assert_eq!(unregistered, [pq, pq]);
 }
 
 #[cfg(feature = "pq")]
@@ -187,6 +213,21 @@ mod with_pq {
         assert_eq!(parsed.txid(), expected.txid());
         assert_eq!(parsed.pq_bundle(), expected.pq_bundle());
         assert_eq!(parsed.auth_commitment(), expected.auth_commitment());
+    }
+
+    /// The format byte follows the value. Format 0 is the only one defined, so an output
+    /// naming any other does not decode, whatever its scheme.
+    #[test]
+    fn a_pq_output_with_another_format_does_not_decode() {
+        let output = PqTxOut::new(zat(400), ParameterSet::Bonsai, [0x11; 32]);
+        let mut wire = Vec::new();
+        output.write(&mut wire).unwrap();
+        assert_eq!(wire[8], 0);
+        assert_eq!(PqTxOut::read(&wire[..]).unwrap(), output);
+        for format in [1u8, 2, 0x51, 0xff] {
+            wire[8] = format;
+            assert!(PqTxOut::read(&wire[..]).is_err(), "format {format}");
+        }
     }
 
     /// PQ output `j` of a transaction whose transparent bundle has `n` outputs is the
