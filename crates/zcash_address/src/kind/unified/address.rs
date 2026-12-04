@@ -1198,4 +1198,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn each_pq_scheme_alone_is_a_tu_address() {
+        // Under Revision 2 a PQ receiver is transparent, so an address holding only one is a
+        // `tu` address, whichever scheme it carries.
+        for scheme in [PqScheme::Bonsai, PqScheme::BonsaiSchnorr] {
+            let ua = Address::try_from_items(
+                Revision::R2,
+                data_items(&[Receiver::PqTransparent {
+                    scheme,
+                    commitment: [7; 32],
+                }]),
+            )
+            .expect("a PQ receiver alone is a valid Revision 2 address");
+            let encoded = ua.encode(&NetworkType::Main);
+            assert!(
+                encoded.starts_with("tu1"),
+                "expected a tu address: {encoded}"
+            );
+            assert_eq!(
+                Address::decode(&encoded),
+                Ok((NetworkType::Main, Revision::R2, ua))
+            );
+        }
+    }
+
+    #[test]
+    fn a_zu_address_rejects_each_pq_scheme() {
+        use crate::kind::unified::private::SealedContainer;
+
+        for scheme in [PqScheme::Bonsai, PqScheme::BonsaiSchnorr] {
+            let ua = Address {
+                revision: Revision::R2,
+                items: data_items(&[
+                    Receiver::Orchard([0; 43]),
+                    Receiver::PqTransparent {
+                        scheme,
+                        commitment: [7; 32],
+                    },
+                ]),
+            };
+            let encoded = ua.to_jumbled_bytes(Address::MAINNET_R2);
+            assert_eq!(
+                Address::parse_internal(Address::MAINNET_R2, &encoded[..], Revision::R2),
+                Err(ParseError::TransparentReceiverInR2Address)
+            );
+        }
+    }
 }
