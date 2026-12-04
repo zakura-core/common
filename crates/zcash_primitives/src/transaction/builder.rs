@@ -55,6 +55,13 @@ use core::convert::Infallible;
 
 use super::components::sapling::zip212_enforcement;
 
+#[cfg(feature = "pq")]
+mod pq_signing;
+#[cfg(all(feature = "pq", feature = "circuits"))]
+pub use pq_signing::PqUnsignedTransaction;
+#[cfg(feature = "pq")]
+pub use pq_signing::{PqSignatureError, PqSigningRequest, PqSigningRequestId};
+
 /// The default transaction expiry delta before NU7.
 /// Use [`default_tx_expiry_delta`] for height-aware construction.
 /// <https://zips.z.cash/zip-0203#changes-for-blossom>
@@ -221,6 +228,11 @@ pub enum Error<FE> {
     /// The transaction already has a post-quantum input that spends this outpoint.
     #[cfg(feature = "pq")]
     PqDuplicateInput(transparent::bundle::OutPoint),
+    /// A post-quantum input's external signature is missing or was refused. `Builder::build`
+    /// returns this for an input added by public key, which only
+    /// `Builder::build_for_pq_signing` can sign.
+    #[cfg(feature = "pq")]
+    PqSignature(PqSignatureError),
     /// The coinbase bundle of a v7 coinbase transaction is invalid.
     V7Coinbase(v7::CoinbaseError),
     /// The v7 transaction parts violate a bundle-local rule, such as matching Sapling anchors.
@@ -313,6 +325,8 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
                 outpoint.n(),
                 outpoint.txid()
             ),
+            #[cfg(feature = "pq")]
+            Error::PqSignature(err) => err.fmt(f),
             Error::V7Coinbase(err) => write!(f, "Invalid v7 coinbase bundle: {err}"),
             Error::V7Bundle(err) => write!(f, "Invalid v7 bundle: {err}"),
             Error::V7Transaction(err) => write!(f, "Invalid v7 transaction: {err}"),
@@ -992,7 +1006,9 @@ struct PqBuilder {
 struct PqInputInfo {
     prevout: ::transparent::bundle::OutPoint,
     coin: v7::PqTxOut,
-    key: ::transparent::pq::bonsai::SigningKey,
+    public_key: alloc::vec::Vec<u8>,
+    /// The key the builder signs with, or `None` if the caller signs the input.
+    key: Option<::transparent::pq::bonsai::SigningKey>,
     /// The script the coin commits to, which the spend reveals.
     body: alloc::vec::Vec<u8>,
 }
@@ -1001,6 +1017,40 @@ struct PqInputInfo {
 impl PqBuilder {
     fn is_empty(&self) -> bool {
         self.inputs.is_empty() && self.outputs.is_empty()
+    }
+
+    /// Adds an input spending `coin`, which must commit to the single-key script of
+    /// `public_key` under the coin's parameter set. Refuses an outpoint that another input
+    /// already spends, and leaves the builder unchanged on any refusal.
+    fn add_input<FE>(
+        &mut self,
+        public_key: &[u8],
+        key: Option<::transparent::pq::bonsai::SigningKey>,
+        prevout: ::transparent::bundle::OutPoint,
+        coin: v7::PqTxOut,
+    ) -> Result<(), Error<FE>> {
+        if self.inputs.iter().any(|input| input.prevout == prevout) {
+            return Err(Error::PqDuplicateInput(prevout));
+        }
+        let body = ::transparent::pq::single_key::body(coin.parameters(), public_key)
+            .map_err(|_| Error::PqInputKeyMismatch)?;
+        if ::transparent::util::sha256::hash(&body.0) != *coin.commitment() {
+            return Err(Error::PqInputKeyMismatch);
+        }
+        self.inputs.push(PqInputInfo {
+            prevout,
+            coin,
+            public_key: public_key.to_vec(),
+            key,
+            body: body.0,
+        });
+        Ok(())
+    }
+
+    /// The position of the first input that the caller must sign, if any.
+    #[cfg(all(feature = "circuits", feature = "wallet"))]
+    fn first_external_input(&self) -> Option<usize> {
+        self.inputs.iter().position(|input| input.key.is_none())
     }
 
     /// The PQ inputs' and outputs' share of the transparent value balance: the value of
@@ -1604,26 +1654,29 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         utxo: transparent::bundle::OutPoint,
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
-        if self
-            .pq_builder
-            .inputs
-            .iter()
-            .any(|input| input.prevout == utxo)
-        {
-            return Err(Error::PqDuplicateInput(utxo));
-        }
-        let body = transparent::pq::single_key::body(coin.parameters(), &signing_key.public_key())
-            .map_err(|_| Error::PqInputKeyMismatch)?;
-        if transparent::util::sha256::hash(&body.0) != *coin.commitment() {
-            return Err(Error::PqInputKeyMismatch);
-        }
-        self.pq_builder.inputs.push(PqInputInfo {
-            prevout: utxo,
-            coin,
-            key: signing_key,
-            body: body.0,
-        });
-        Ok(())
+        let public_key = signing_key.public_key();
+        self.pq_builder
+            .add_input(&public_key, Some(signing_key), utxo, coin)
+    }
+
+    /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, that the caller
+    /// signs outside the builder, such as on a hardware signer. The coin must commit to the
+    /// single-key script of `public_key`, as for [`Self::add_transparent_pq_input`].
+    ///
+    /// Only `Self::build_for_pq_signing` can build a transaction with such an input. It
+    /// returns a [`PqSigningRequest`] for the input, and the caller applies the signature
+    /// to the `PqUnsignedTransaction` it returns. Returns [`Error::PqInputKeyMismatch`] if
+    /// the coin does not commit to the key's single-key script under its parameter set, or
+    /// if `public_key` is not that parameter set's public-key length. Returns
+    /// [`Error::PqDuplicateInput`] if another post-quantum input already spends `utxo`.
+    #[cfg(feature = "pq")]
+    pub fn add_transparent_pq_input_external<FE>(
+        &mut self,
+        public_key: &[u8],
+        utxo: transparent::bundle::OutPoint,
+        coin: v7::PqTxOut,
+    ) -> Result<(), Error<FE>> {
+        self.pq_builder.add_input(public_key, None, utxo, coin)
     }
 
     /// Adds a transparent "null data" (OP_RETURN) output with the given data payload.
@@ -1860,6 +1913,14 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     /// [Sapling metadata]: ::sapling::builder::SaplingMetadata
     /// [Orchard metadata]: ::orchard::builder::BundleMetadata
     /// [final transaction]: Transaction
+    #[cfg_attr(
+        feature = "pq",
+        doc = "
+The builder signs each post-quantum input with the key given to
+[`Self::add_transparent_pq_input`]. If an input was added by public key with
+[`Self::add_transparent_pq_input_external`], this returns [`Error::PqSignature`]
+before building anything; use [`Self::build_for_pq_signing`] instead."
+    )]
     #[allow(clippy::too_many_arguments)]
     #[cfg(all(feature = "circuits", feature = "wallet"))]
     pub fn build<R: Rng + CryptoRng, SP: SpendProver, OP: OutputProver, FR: FeeRule>(
@@ -1872,6 +1933,72 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         output_prover: &OP,
         fee_rule: &FR,
     ) -> Result<BuildResult, Error<FR::Error>> {
+        #[cfg(feature = "pq")]
+        if let Some(index) = self.pq_builder.first_external_input() {
+            return Err(Error::PqSignature(PqSignatureError::Missing(
+                PqSigningRequestId::for_pq_input(index),
+            )));
+        }
+        self.build_unfinished(
+            transparent_signing_set,
+            sapling_extsks,
+            orchard_saks,
+            rng,
+            spend_prover,
+            output_prover,
+            fee_rule,
+        )
+        .and_then(finish_build)
+    }
+
+    /// Builds a transaction from the configured spends and outputs, up to the signatures of
+    /// the post-quantum inputs added with [`Self::add_transparent_pq_input_external`].
+    ///
+    /// Everything else is proven and signed as by [`Self::build`], including each
+    /// post-quantum input added with a signing key. The returned [`PqUnsignedTransaction`]
+    /// lists a [`PqSigningRequest`] for each signature the caller must supply. The caller
+    /// applies the signatures with [`PqUnsignedTransaction::apply_pq_signatures`], then
+    /// calls [`PqUnsignedTransaction::finish`] for the [`BuildResult`].
+    #[allow(clippy::too_many_arguments)]
+    #[cfg(all(feature = "circuits", feature = "wallet", feature = "pq"))]
+    pub fn build_for_pq_signing<
+        R: Rng + CryptoRng,
+        SP: SpendProver,
+        OP: OutputProver,
+        FR: FeeRule,
+    >(
+        self,
+        transparent_signing_set: &TransparentSigningSet,
+        sapling_extsks: &[sapling::zip32::ExtendedSpendingKey],
+        orchard_saks: &[orchard::keys::SpendAuthorizingKey],
+        rng: R,
+        spend_prover: &SP,
+        output_prover: &OP,
+        fee_rule: &FR,
+    ) -> Result<PqUnsignedTransaction, Error<FR::Error>> {
+        self.build_unfinished(
+            transparent_signing_set,
+            sapling_extsks,
+            orchard_saks,
+            rng,
+            spend_prover,
+            output_prover,
+            fee_rule,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[cfg(all(feature = "circuits", feature = "wallet"))]
+    fn build_unfinished<R: Rng + CryptoRng, SP: SpendProver, OP: OutputProver, FR: FeeRule>(
+        self,
+        transparent_signing_set: &TransparentSigningSet,
+        sapling_extsks: &[sapling::zip32::ExtendedSpendingKey],
+        orchard_saks: &[orchard::keys::SpendAuthorizingKey],
+        rng: R,
+        spend_prover: &SP,
+        output_prover: &OP,
+        fee_rule: &FR,
+    ) -> Result<Unfinished, Error<FR::Error>> {
         match &self.build_config {
             BuildConfig::Coinbase { .. } | BuildConfig::V7Coinbase(_) => {
                 self.build_coinbase_internal(rng, spend_prover, output_prover)
@@ -1907,6 +2034,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         output_prover: &OP,
     ) -> Result<BuildResult, Error<Infallible>> {
         self.build_coinbase_internal(rng, spend_prover, output_prover)
+            .and_then(finish_build)
     }
 
     #[cfg(feature = "circuits")]
@@ -1915,7 +2043,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         rng: R,
         spend_prover: &SP,
         output_prover: &OP,
-    ) -> Result<BuildResult, Error<FE>> {
+    ) -> Result<Unfinished, Error<FE>> {
         // Before v7, the coinbase input carries the height and the miner's data; a v7
         // coinbase transaction states them in its coinbase bundle instead.
         let coinbase_input_miner_data = match &self.build_config {
@@ -1970,7 +2098,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         spend_prover: &SP,
         output_prover: &OP,
         fee: Option<Zatoshis>,
-    ) -> Result<BuildResult, Error<FE>>
+    ) -> Result<Unfinished, Error<FE>>
     where
         A: Authorization<
                 SaplingAuth = sapling::builder::InProgress<
@@ -2179,13 +2307,12 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .transpose()
             .map_err(Error::TransparentBuild)?;
 
-        // Each post-quantum input signs its own digest with its single key, under the
-        // signing context of the network and its parameter set.
+        // Every post-quantum digest is fixed now. Each input gets a signing request for its
+        // single key, under the signing context of the network and its parameter set.
         #[cfg(feature = "pq")]
-        let pq = unauthed_tx
-            .pq
-            .as_ref()
-            .map(|parts| {
+        let (pq_inputs, pq_outputs, pq_keys) = match unauthed_tx.pq.as_ref() {
+            None => (Vec::new(), Vec::new(), Vec::new()),
+            Some(parts) => {
                 let prepared = prepared
                     .as_ref()
                     .expect("only a v7 transaction has post-quantum inputs or outputs");
@@ -2193,36 +2320,34 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                     .iter()
                     .map(|signer| signer.coin)
                     .collect::<Vec<_>>();
-                let inputs = parts
-                    .inputs()
-                    .iter()
-                    .zip(&pq_signers)
-                    .enumerate()
-                    .map(|(index, (input, signer))| {
-                        let digest = prepared
-                            .pq_signature_hash(index, &spent)
-                            .map_err(Error::Sighash)?;
-                        let mut signature = signer
-                            .key
-                            .sign(
-                                &digest.as_ref()[..],
-                                transparent::pq::output::signing_context(
-                                    network,
-                                    signer.coin.parameters(),
-                                ),
-                            )
-                            .map_err(|_| Error::PqSigning)?;
-                        signature.push(transparent::sighash::SIGHASH_ALL);
-                        Ok(v7::PqTxIn::from_parts(
-                            input.prevout().clone(),
-                            crate::transaction::pq::single_key_script_sig(&signature, &signer.body),
-                            input.sequence(),
-                        ))
-                    })
-                    .collect::<Result<Vec<_>, Error<FE>>>()?;
-                Ok::<_, Error<FE>>(v7::PqParts::from_parts(inputs, parts.outputs().to_vec()))
-            })
-            .transpose()?;
+                let mut inputs = Vec::with_capacity(pq_signers.len());
+                let mut keys = Vec::new();
+                for (index, (input, signer)) in parts.inputs().iter().zip(pq_signers).enumerate() {
+                    let digest = prepared
+                        .pq_signature_hash(index, &spent)
+                        .map_err(Error::Sighash)?;
+                    let parameters = signer.coin.parameters();
+                    let external = signer.key.is_none();
+                    if let Some(key) = signer.key {
+                        keys.push((index, key));
+                    }
+                    inputs.push(pq_signing::PendingPqInput {
+                        prevout: input.prevout().clone(),
+                        sequence: input.sequence(),
+                        body: signer.body,
+                        request: PqSigningRequest::new(
+                            index,
+                            parameters,
+                            signer.public_key,
+                            *digest.as_ref(),
+                            transparent::pq::output::signing_context(network, parameters),
+                        ),
+                        external,
+                    });
+                }
+                (inputs, parts.outputs().to_vec(), keys)
+            }
+        };
 
         // Every shielded pool signs the same digest before v7.
         let legacy_shielded = core::cell::LazyCell::new(|| {
@@ -2357,13 +2482,36 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             orchard_bundle,
             ironwood_bundle,
             v7: unauthed_tx.v7,
+            // The post-quantum inputs and outputs join once the inputs are signed.
             #[cfg(feature = "pq")]
-            pq,
+            pq: None,
         };
 
+        #[cfg(feature = "pq")]
+        {
+            let mut unsigned = PqUnsignedTransaction::new(
+                authorized_tx,
+                pq_inputs,
+                pq_outputs,
+                sapling_meta,
+                orchard_meta,
+                ironwood_meta,
+            );
+            // The builder answers its own keys' requests through the checks that an
+            // external signature passes.
+            for (index, key) in pq_keys {
+                unsigned
+                    .sign_internally(index, |request| {
+                        key.sign(request.digest(), request.signing_context())
+                    })
+                    .map_err(|()| Error::PqSigning)?;
+            }
+            Ok(unsigned)
+        }
         // The unwrap() here is safe because the txid hashing of freeze() should be
         // infallible, and signing keeps the bundles whose v7 data already passed the
         // bundle-local rules in from_parts_v7, so freeze() accepts them again.
+        #[cfg(not(feature = "pq"))]
         Ok(BuildResult {
             transaction: authorized_tx.freeze().unwrap(),
             sapling_meta,
@@ -2371,6 +2519,22 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             ironwood_meta,
         })
     }
+}
+
+/// A built transaction that may still need post-quantum signatures.
+#[cfg(all(feature = "circuits", feature = "pq"))]
+type Unfinished = PqUnsignedTransaction;
+/// Without the `pq` feature a built transaction needs no further signatures.
+#[cfg(all(feature = "circuits", not(feature = "pq")))]
+type Unfinished = BuildResult;
+
+/// Finishes a transaction whose post-quantum inputs the builder signed itself.
+#[cfg(feature = "circuits")]
+fn finish_build<FE>(built: Unfinished) -> Result<BuildResult, Error<FE>> {
+    #[cfg(feature = "pq")]
+    return built.finish().map_err(Error::PqSignature);
+    #[cfg(not(feature = "pq"))]
+    Ok(built)
 }
 
 #[cfg(feature = "pczt")]
@@ -2534,6 +2698,25 @@ mod testing {
     use super::{BuildResult, Builder, Error};
     use crate::transaction::fees::zip317;
 
+    struct FakeCryptoRng<R: Rng>(R);
+    impl<R: Rng> TryCryptoRng for FakeCryptoRng<R> {}
+    impl<R: Rng> TryRng for FakeCryptoRng<R> {
+        type Error = Infallible;
+
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            Ok(self.0.next_u32())
+        }
+
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            Ok(self.0.next_u64())
+        }
+
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
+            self.0.fill_bytes(dest);
+            Ok(())
+        }
+    }
+
     impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U> {
         /// Build the transaction using mocked randomness and proving capabilities.
         /// DO NOT USE EXCEPT FOR UNIT TESTING.
@@ -2544,26 +2727,29 @@ mod testing {
             orchard_saks: &[orchard::keys::SpendAuthorizingKey],
             rng: R,
         ) -> Result<BuildResult, Error<zip317::FeeError>> {
-            struct FakeCryptoRng<R: Rng>(R);
-            impl<R: Rng> TryCryptoRng for FakeCryptoRng<R> {}
-            impl<R: Rng> TryRng for FakeCryptoRng<R> {
-                type Error = Infallible;
-
-                fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-                    Ok(self.0.next_u32())
-                }
-
-                fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-                    Ok(self.0.next_u64())
-                }
-
-                fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
-                    self.0.fill_bytes(dest);
-                    Ok(())
-                }
-            }
-
             self.build(
+                transparent_signing_set,
+                sapling_extsks,
+                orchard_saks,
+                FakeCryptoRng(rng),
+                &MockSpendProver,
+                &MockOutputProver,
+                #[allow(deprecated)]
+                &zip317::FeeRule::standard(),
+            )
+        }
+
+        /// [`Builder::build_for_pq_signing`] with mocked randomness and proving
+        /// capabilities. DO NOT USE EXCEPT FOR UNIT TESTING.
+        #[cfg(feature = "pq")]
+        pub fn mock_build_for_pq_signing<R: Rng>(
+            self,
+            transparent_signing_set: &TransparentSigningSet,
+            sapling_extsks: &[sapling::zip32::ExtendedSpendingKey],
+            orchard_saks: &[orchard::keys::SpendAuthorizingKey],
+            rng: R,
+        ) -> Result<super::PqUnsignedTransaction, Error<zip317::FeeError>> {
+            self.build_for_pq_signing(
                 transparent_signing_set,
                 sapling_extsks,
                 orchard_saks,
