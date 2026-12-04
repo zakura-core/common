@@ -38,9 +38,8 @@ VECTORS = [
     ("PQ_OUTPUTS", 1, 0, None),
 ]
 
-# Transactions in `pq_vectors.rs` that this test deliberately does not check: the earlier
-# bundle type 7 framing, which no build parses any more.
-NOT_CHECKED = {"BUNDLE_7"}
+# Transactions in `pq_vectors.rs` that this test deliberately does not check.
+NOT_CHECKED = set()
 
 
 def constants(text):

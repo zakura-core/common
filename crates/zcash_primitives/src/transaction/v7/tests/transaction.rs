@@ -1027,7 +1027,6 @@ fn envelopes_that_do_not_decode_as_typed_transactions_are_identified() {
     let envelope = Envelope::new(
         crate::transaction::v7::Header {
             consensus_branch_id: 0x1234_5678,
-            lock_time: 0,
             expiry_height: 0,
         },
         vec![
@@ -1345,7 +1344,7 @@ fn coinbase_digest_precedes_accounting_validation() {
     // Independently computed by the ZIP 248 Python oracle.
     assert_eq!(
         hex::encode(actual.as_ref()),
-        "0f6e6d3b6375300c1297b4e8451451a44980553913c4c0874918db5702e4adbe"
+        "ff2f1348be4fd19d00ba048a3b5432e7cf98fbb3d8b41ce1662db4572bf579d8"
     );
     let (header, deltas, mut effects, auth) = envelope.into_parts();
     let cb = effects
@@ -1361,20 +1360,27 @@ fn coinbase_digest_precedes_accounting_validation() {
     );
 }
 
+/// ZIP 203 bounds the expiry height of a transaction that is not a coinbase transaction.
+/// A coinbase transaction expires at its block height, which has no bound below 2^32.
 #[test]
 fn typed_expiry_height_boundaries() {
-    let bytes = hex::decode(super::vectors::TEST_VECTORS[MINIMAL_COINBASE].tx).unwrap();
-    let tx = Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap();
-    let (header, deltas, effects, auth) = Envelope::read(&bytes[..]).unwrap().into_parts();
-    for (height, accepted) in [(0, true), (499_999_999, true), (500_000_000, false)] {
+    for (vector, height, accepted) in [
+        (DESHIELDING, 0, true),
+        (DESHIELDING, 499_999_999, true),
+        (DESHIELDING, 500_000_000, false),
+        (MINIMAL_COINBASE, u32::MAX, true),
+    ] {
+        let bytes = hex::decode(super::vectors::TEST_VECTORS[vector].tx).unwrap();
+        let tx = Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap();
+        let (header, deltas, effects, auth) = Envelope::read(&bytes[..]).unwrap().into_parts();
         let made = TransactionData::<Authorized>::from_parts_v7(
             BranchId::Nu7_1,
             tx.lock_time(),
             height.into(),
             tx.transparent_bundle().cloned(),
-            None,
-            None,
-            None,
+            tx.sapling_bundle().cloned(),
+            tx.orchard_bundle().cloned(),
+            tx.ironwood_bundle().cloned(),
             tx.v7_fields().unwrap().clone(),
         );
         assert_eq!(
@@ -2070,4 +2076,52 @@ fn shielded_sighashes_match_each_signature_digest() {
         }
         assert!(expected.next().is_none());
     }
+}
+
+/// v7 encodes the lock time only in a transparent bundle with inputs, and takes it to be 0
+/// otherwise, so a transaction without transparent inputs has lock time 0 whatever its
+/// parts say.
+#[test]
+fn lock_time_is_zero_without_transparent_inputs() {
+    let read = |vector: usize| {
+        let bytes = hex::decode(super::vectors::TEST_VECTORS[vector].tx).unwrap();
+        Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap()
+    };
+    assert_eq!(read(SHIELDING).lock_time(), 2_999_990);
+
+    let tx = read(DESHIELDING);
+    let made = TransactionData::<Authorized>::from_parts_v7(
+        BranchId::Nu7_1,
+        2_999_990,
+        tx.expiry_height(),
+        tx.transparent_bundle().cloned(),
+        tx.sapling_bundle().cloned(),
+        tx.orchard_bundle().cloned(),
+        tx.ironwood_bundle().cloned(),
+        tx.v7_fields().unwrap().clone(),
+    )
+    .unwrap()
+    .freeze()
+    .unwrap();
+    assert_eq!(made.lock_time(), 0);
+    assert_eq!(made.txid(), tx.txid());
+}
+
+/// The coinbase `blockHeight` is any nonzero `u32`.
+#[test]
+fn coinbase_block_height_range() {
+    let new = |height| {
+        CoinbaseBundle::new(
+            BlockHeight::from_u32(height),
+            Zatoshis::ZERO,
+            Zatoshis::ZERO,
+            vec![],
+            None,
+        )
+    };
+    assert_eq!(
+        new(0).err(),
+        Some(crate::transaction::v7::CoinbaseError::BlockHeightOutOfRange)
+    );
+    assert!(new(u32::MAX).is_ok());
 }

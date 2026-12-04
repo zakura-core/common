@@ -411,6 +411,12 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         lock_time: u32,
         expiry_height: BlockHeight,
     ) -> Self::HeaderDigest {
+        if version == TxVersion::V7 {
+            return v7::digest::header_digest(&v7::Header {
+                consensus_branch_id: consensus_branch_id.into(),
+                expiry_height: expiry_height.into(),
+            });
+        }
         hash_header_txid_data(version, consensus_branch_id, lock_time, expiry_height)
     }
 
@@ -462,11 +468,13 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         &self,
         value_pool_deltas: &[v7::ValuePoolDelta],
         coinbase_bundle: Option<&v7::CoinbaseBundle>,
+        transparent_lock_time: Option<u32>,
     ) -> Self::V7Digest {
         V7TxIdDigests {
             value_pool_deltas_digest: v7::digest::value_pool_deltas_digest(value_pool_deltas),
             coinbase_digest: coinbase_bundle.map(v7::CoinbaseBundle::effects_digest),
             pq_effects_digest: None,
+            transparent_lock_time,
         }
     }
 
@@ -658,6 +666,7 @@ pub(crate) fn v7_bundle_effects_digests(
             v7::transparent::typed_effects_digest(
                 digests.transparent_digests.as_ref(),
                 v7_digests.pq_effects_digest.as_ref(),
+                v7_digests.transparent_lock_time,
             ),
         ),
         (v7::BundleId::COINBASE, v7_digests.coinbase_digest),
@@ -856,6 +865,7 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         &self,
         _value_pool_deltas: &[v7::ValuePoolDelta],
         _coinbase_bundle: Option<&v7::CoinbaseBundle>,
+        _transparent_lock_time: Option<u32>,
     ) -> Self::V7Digest {
         // The coinbase bundle has no authorizing data, and the deltas are effects.
         None

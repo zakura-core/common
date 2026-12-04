@@ -104,9 +104,13 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
     };
 
     // The legacy and post-quantum transparent inputs and outputs share one payload.
+    // ZIP 248 takes the lock time to be 0 when the bundle has no inputs, and so encodes
+    // none.
+    let mut lock_time = 0;
     let transparent_parts = effect(BundleType::TRANSPARENT)
         .map(|effect| {
             let effects = effect.decode(|r| transparent::Effects::read(r))?;
+            lock_time = effects.lock_time();
             let input_auth = match (effects.has_inputs(), auth(BundleType::TRANSPARENT)) {
                 (true, Some(auth)) => auth.decode(|r| effects.read_auth(r))?,
                 (false, None) => effects.read_auth(&[][..])?,
@@ -162,7 +166,7 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
     #[cfg(feature = "pq")]
     let tx = TransactionData::from_parts_v7_with_pq(
         consensus_branch_id,
-        header.lock_time,
+        lock_time,
         BlockHeight::from_u32(header.expiry_height),
         transparent_bundle,
         sapling_bundle,
@@ -174,7 +178,7 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
     #[cfg(not(feature = "pq"))]
     let tx = TransactionData::from_parts_v7(
         consensus_branch_id,
-        header.lock_time,
+        lock_time,
         BlockHeight::from_u32(header.expiry_height),
         transparent_bundle,
         sapling_bundle,
@@ -289,7 +293,6 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
     Envelope::new(
         Header {
             consensus_branch_id: tx.consensus_branch_id.into(),
-            lock_time: tx.lock_time,
             expiry_height: tx.expiry_height.into(),
         },
         value_pool_deltas(&fields.value_deltas, &shielded),

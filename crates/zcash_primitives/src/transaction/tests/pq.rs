@@ -673,22 +673,12 @@ mod output_spends {
         }
     }
 
-    /// A v7 transaction carrying a PQ spend, whose input script is one whole signature
-    /// and the body, is the same transaction after it is written and read back, and the
-    /// spend it carries still verifies.
-    #[test]
-    fn a_v7_transaction_with_a_pq_spend_round_trips_on_the_wire() {
-        use crate::transaction::{Authorized as AuthorizedTransaction, Transaction};
-
-        let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
-        let body = program(&key.public_key());
-        let mut tx = v7_transaction(&body, 1);
-        let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
-        assert!(input.len() > crypto::SIGNATURE_BYTES);
-        install_input(&mut tx, &input);
+    /// The fixture as an authorized transaction, which can be written to the wire.
+    fn authorized(tx: &Fixture) -> crate::transaction::Transaction {
+        use crate::transaction::Authorized as AuthorizedTransaction;
 
         let bundle = tx.transparent_bundle().unwrap();
-        let authorized = TransactionData::<AuthorizedTransaction>::from_parts_v7_with_pq(
+        TransactionData::<AuthorizedTransaction>::from_parts_v7_with_pq(
             tx.consensus_branch_id(),
             tx.lock_time(),
             tx.expiry_height(),
@@ -709,7 +699,53 @@ mod output_spends {
         )
         .expect("the same parts met the v7 bundle rules when the fixture built them")
         .freeze()
-        .expect("a v7 transaction under NU7.1 can be identified");
+        .expect("a v7 transaction under NU7.1 can be identified")
+    }
+
+    /// A transaction that spends only PQ coins keeps its lock time on the wire, after its
+    /// PQ lists, so a timelocked PQ script it satisfies still verifies once read back.
+    #[test]
+    fn a_pq_only_spend_keeps_its_lock_time_on_the_wire() {
+        use crate::transaction::Transaction;
+
+        let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
+        let mut body = vec![0x01, 100, 0xb1, 0x75]; // 100 CLTV DROP
+        body.extend_from_slice(&program(&key.public_key()).0);
+        let body = Code(body);
+        let mut tx = transaction(&body);
+        assert!(tx.transparent_bundle().unwrap().vin.is_empty());
+        tx.lock_time = 100;
+        let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
+        install_input(&mut tx, &input);
+
+        let mut wire = Vec::new();
+        authorized(&tx).write(&mut wire).unwrap();
+        let parsed = Transaction::read(&wire[..], BranchId::Nu7_1).unwrap();
+        assert_eq!(parsed.lock_time(), 100);
+        assert_eq!(
+            parsed
+                .prepare_pq_inputs(&[], &pq_previous_outputs(&tx))
+                .unwrap()
+                .verify(&parsed, NETWORK, 0),
+            Ok(())
+        );
+    }
+
+    /// A v7 transaction carrying a PQ spend, whose input script is one whole signature
+    /// and the body, is the same transaction after it is written and read back, and the
+    /// spend it carries still verifies.
+    #[test]
+    fn a_v7_transaction_with_a_pq_spend_round_trips_on_the_wire() {
+        use crate::transaction::Transaction;
+
+        let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
+        let body = program(&key.public_key());
+        let mut tx = v7_transaction(&body, 1);
+        let input = signed_input(&key, &tx, &body, sighash::SIGHASH_ALL, context());
+        assert!(input.len() > crypto::SIGNATURE_BYTES);
+        install_input(&mut tx, &input);
+
+        let authorized = authorized(&tx);
 
         let mut wire = Vec::new();
         authorized.write(&mut wire).unwrap();

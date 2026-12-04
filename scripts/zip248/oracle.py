@@ -86,8 +86,8 @@ class R:
 
 def parse(tx):
     r = R(tx)
-    header = r.take(20)
-    hdr, vgid, branch, lock_time, expiry = struct.unpack("<IIIII", header)
+    header = r.take(16)
+    hdr, vgid, branch, expiry = struct.unpack("<IIII", header)
     assert hdr == 0x80000007, hex(hdr)
     deltas = [(r.cs(), r.cs(), r.i64()) for _ in range(r.cs())]
     effects = []
@@ -108,9 +108,10 @@ PQ_OUTPUT_FORMATS = {0: {1}}  # format 0, scheme 1 (Bonsai)
 
 
 def transparent_effects(payload):
-    """Parses the transparent effecting data: the legacy inputs and outputs, then the
-    post-quantum (PQ) inputs and outputs. Returns the legacy inputs and outputs, the PQ
-    inputs and outputs, and the bytes from the PQ input count to the last PQ output."""
+    """Parses the transparent effecting data: the legacy inputs and outputs, the
+    post-quantum (PQ) inputs and outputs, then the lock time. Returns the legacy inputs
+    and outputs, the PQ inputs and outputs, the bytes from the PQ input count to the last
+    PQ output, and the lock time bytes (empty when absent)."""
     r = R(payload)
     inputs = [(r.take(36), r.u32()) for _ in range(r.cs())]
     outputs = []
@@ -127,18 +128,20 @@ def transparent_effects(payload):
         assert scheme in PQ_OUTPUT_FORMATS.get(fmt, ()), "undefined PQ format or scheme"
         pq_outputs.append((value, fmt, scheme, commitment))
     pq_bytes = payload[pq_start:r.i]
+    # lock_time follows the PQ lists, and is present iff there is a legacy or PQ input.
+    lock_time = r.take(4) if inputs or pq_inputs else b""
     r.done()
     assert inputs or outputs or pq_inputs or pq_outputs, "an empty transparent entry"
-    return inputs, outputs, pq_inputs, pq_outputs, pq_bytes
+    return inputs, outputs, pq_inputs, pq_outputs, pq_bytes, lock_time
 
 
 def transparent_effects_digest(payload):
-    inputs, outputs, _, _, pq_bytes = transparent_effects(payload)
+    inputs, outputs, _, _, pq_bytes, lock_time = transparent_effects(payload)
     prevouts = H(b"ZTxIdPrevoutHash", b"".join(p for p, _ in inputs))
     sequence = H(b"ZTxIdSequencHash", b"".join(struct.pack("<I", s) for _, s in inputs))
     outs = H(b"ZTxIdOutputsHash", b"".join(outputs))
     pq = H(b"ZTxIdPqTrnspHash", pq_bytes)
-    return H(b"ZTxIdTranspaHash", prevouts + sequence + outs + pq)
+    return H(b"ZTxIdTranspaH_v7", prevouts + sequence + outs + pq + lock_time)
 
 
 def coinbase_effects_digest(payload, check_values=False):
@@ -152,7 +155,7 @@ def coinbase_effects_digest(payload, check_values=False):
     poll = r.take(16) if n > 0 else b""
     r.done()
     if check_values:
-        assert 1 <= height <= 499999999 and lockbox <= subsidy and len(data) <= 94
+        assert height >= 1 and lockbox <= subsidy and len(data) <= 94
         codes = signals[0::2]
         assert all(codes[i] < codes[i + 1] for i in range(len(codes) - 1))
     preimage = (struct.pack("<I", height) + struct.pack("<Q", subsidy) + struct.pack("<Q", lockbox)
@@ -276,7 +279,7 @@ def digests(tx, variant0_only=True):
     """
     header, branch, deltas, effects, auths = parse(tx)
     bp = struct.pack("<I", branch)
-    header_digest = H(b"ZTxIdHeadersHash", header)
+    header_digest = H(b"ZTxIdHeadersH_v7", header)
     vpd = H(b"ZTxIdVPDeltaHash", b"".join(cs(t) + cs(v) + struct.pack("<q", x) for t, v, x in deltas))
     counts = {}
     eff = b""
@@ -284,7 +287,7 @@ def digests(tx, variant0_only=True):
         assert v == 0
         if t == 0:
             d = transparent_effects_digest(payload)
-            inputs, _, pq_inputs, _, _ = transparent_effects(payload)
+            inputs, _, pq_inputs, _, _, _ = transparent_effects(payload)
             counts[0] = (len(inputs), len(pq_inputs))
         elif t == 1:
             d = coinbase_effects_digest(payload)
@@ -318,7 +321,7 @@ def pq_signature_digests(tx, amounts, scripts, pq_spent):
     transparent bundle (0, 0), with a context that starts with the PQ signature tag."""
     txid, _, info = digests(tx)
     payloads = dict((t, p) for t, _, p in info["effects"])
-    _, _, pq_inputs, _, _ = transparent_effects(payloads[0])
+    _, _, pq_inputs, _, _, _ = transparent_effects(payloads[0])
     assert len(pq_spent) == len(pq_inputs)
 
     def coin(value, fmt, scheme, commitment):
@@ -349,8 +352,8 @@ def check_plausible(tx, amounts):
     payloads = {t: p for t, _, p in effects}
     assert NSM_BUNDLE_TYPE not in delta, "an NSM delta, assumed inactive at NU7.1"
     assert sum(delta.values()) == 0, ("deltas do not balance", delta)
-    inputs, outputs, pq_inputs, pq_outputs, _ = (
-        transparent_effects(payloads[0]) if 0 in payloads else ([], [], [], [], b""))
+    inputs, outputs, pq_inputs, pq_outputs, _, _ = (
+        transparent_effects(payloads[0]) if 0 in payloads else ([], [], [], [], b"", b""))
     # These vectors spend no PQ coins, whose values the vector format does not carry.
     assert not pq_inputs, "a PQ input"
     output_values = (sum(struct.unpack("<q", out[:8])[0] for out in outputs)

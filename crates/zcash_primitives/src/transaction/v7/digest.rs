@@ -21,13 +21,15 @@ use super::{
 };
 use crate::{
     encoding::StateWrite,
-    transaction::txid::{
-        ZCASH_AUTH_PERSONALIZATION_PREFIX, ZCASH_HEADERS_HASH_PERSONALIZATION,
-        ZCASH_TX_PERSONALIZATION_PREFIX,
-    },
+    transaction::txid::{ZCASH_AUTH_PERSONALIZATION_PREFIX, ZCASH_TX_PERSONALIZATION_PREFIX},
 };
 use zcash_protocol::TxId;
 
+/// T.1 `header_digest`. It differs from ZIP 244's because v7 has no common lock time.
+const HEADERS_PERSONALIZATION: &[u8; 16] = b"ZTxIdHeadersH_v7";
+/// T.3.0 `transparent_effects_digest`. It differs from ZIP 244's because it commits to
+/// the lock time.
+pub(crate) const TRANSPARENT_PERSONALIZATION: &[u8; 16] = b"ZTxIdTranspaH_v7";
 /// T.2 `value_pool_deltas_digest`.
 const VALUE_POOL_DELTAS_PERSONALIZATION: &[u8; 16] = b"ZTxIdVPDeltaHash";
 /// T.3 `effects_bundles_digest`.
@@ -55,7 +57,7 @@ fn branch_personalization(prefix: &[u8; 12], consensus_branch_id: u32) -> [u8; 1
 
 /// T.1: `header_digest`.
 pub(crate) fn header_digest(header: &Header) -> Blake2bHash {
-    let mut h = hasher(ZCASH_HEADERS_HASH_PERSONALIZATION);
+    let mut h = hasher(HEADERS_PERSONALIZATION);
     header.write(&mut h).unwrap();
     h.finalize()
 }

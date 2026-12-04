@@ -12,7 +12,8 @@ use zcash_protocol::{
 
 use super::{
     CoinbaseBundle, MAX_COINBASE_DATA_LEN, MinerPoll, MinerSignal, V7Fields, ValueDeltas,
-    rules::check_bundle_local_rules, transparent::has_legacy_effects,
+    rules::check_bundle_local_rules,
+    transparent::{has_auth, has_legacy_effects},
 };
 use crate::transaction::{Authorization, TransactionData, TxVersion};
 
@@ -35,7 +36,7 @@ prop_compose! {
 prop_compose! {
     /// An arbitrary coinbase bundle that satisfies the rules on its own fields.
     pub fn arb_coinbase_bundle()(
-        block_height in 1u32..=499_999_999,
+        block_height in 1u32..=u32::MAX,
         block_subsidy in arb_zatoshis(),
         lockbox_share in 0u64..=100,
         coinbase_data in proptest::collection::vec(any::<u8>(), 0..=MAX_COINBASE_DATA_LEN),
@@ -114,6 +115,9 @@ pub(crate) fn fit_v7_fields<A: Authorization>(tx: &mut TransactionData<A>) {
     }
     if tx.transparent_bundle.is_none() {
         fields.value_deltas.transparent = ZatBalance::zero();
+    }
+    if !has_auth(tx) {
+        tx.lock_time = 0;
     }
     check_bundle_local_rules(tx).expect("the data was fitted to the rules");
 }

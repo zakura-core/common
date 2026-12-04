@@ -485,10 +485,12 @@ impl<A: Authorization> TransactionData<A> {
     /// value balances; `fields` carries every other value pool delta and the coinbase
     /// bundle. The Orchard and Ironwood bundles must be constructed for their own pools,
     /// as for [`TransactionData::from_parts_v6`]. A transparent bundle with neither inputs
-    /// nor outputs is dropped, since v7 encodes it by omitting it.
+    /// nor outputs is dropped, since v7 encodes it by omitting it. Without legacy or
+    /// post-quantum transparent inputs, `lock_time` is set to 0, since v7 encodes it only
+    /// in a transparent bundle with inputs and it has no effect otherwise.
     ///
-    /// Returns an error if v7 is unavailable in the consensus branch, the expiry height exceeds
-    /// 499,999,999, or the parts
+    /// Returns an error if v7 is unavailable in the consensus branch, the expiry height of a
+    /// transaction that is not a coinbase transaction exceeds 499,999,999, or the parts
     /// violate a ZIP 248 bundle-local rule: a transparent or coinbase value pool delta
     /// without its bundle, a coinbase transaction that spends, Sapling spends with
     /// different anchors, or an Orchard or Ironwood bundle with the wrong version for this
@@ -706,6 +708,7 @@ impl<A: Authorization> TransactionData<A> {
             let digests = digester.digest_v7(
                 &v7::value_pool_deltas(&fields.value_deltas, &self.shielded_balances()),
                 fields.coinbase_bundle.as_ref(),
+                v7::transparent::has_auth(self).then_some(self.lock_time),
             );
             #[cfg(feature = "pq")]
             let digests = digester.digest_v7_pq(digests, self.pq.as_ref());
@@ -1386,6 +1389,9 @@ pub struct V7TxIdDigests<A> {
     /// `transparent_effects_digest` ends with it, or with the digest of two zero counts
     /// when it is absent.
     pub pq_effects_digest: Option<A>,
+    /// The lock time that the transparent bundle's `transparent_effects_digest` ends
+    /// with, present exactly when the bundle has a legacy or post-quantum input.
+    pub transparent_lock_time: Option<u32>,
 }
 
 pub trait TransactionDigest<A: Authorization> {
@@ -1441,12 +1447,14 @@ pub trait TransactionDigest<A: Authorization> {
     ) -> Self::IronwoodDigest;
 
     /// Computes the digest of the parts only version 7 transactions have: the value pool
-    /// delta map in encoding order, and the coinbase bundle. It is called only for
-    /// version 7 transactions.
+    /// delta map in encoding order, the coinbase bundle, and the lock time the transparent
+    /// bundle encodes, which is `Some` exactly when it has a legacy or post-quantum input.
+    /// It is called only for version 7 transactions.
     fn digest_v7(
         &self,
         value_pool_deltas: &[v7::ValuePoolDelta],
         coinbase_bundle: Option<&v7::CoinbaseBundle>,
+        transparent_lock_time: Option<u32>,
     ) -> Self::V7Digest;
 
     /// Adds the digests of the post-quantum inputs and outputs of the transparent bundle
@@ -1517,7 +1525,7 @@ pub mod testing {
             version in arb_tx_version(consensus_branch_id)
         )(
             lock_time in any::<u32>(),
-            expiry_height in 0..=if version == TxVersion::V7 { super::v7::MAX_V7_HEIGHT } else { u32::MAX },
+            expiry_height in 0..=if version == TxVersion::V7 { super::v7::MAX_V7_EXPIRY_HEIGHT } else { u32::MAX },
             transparent_bundle in transparent::arb_bundle(),
             sapling_bundle in sapling::arb_bundle_for_version(version),
             orchard_bundle in orchard::arb_bundle_for_version(version),

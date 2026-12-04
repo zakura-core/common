@@ -4,9 +4,10 @@
 //! post-quantum (PQ) inputs and outputs:
 //!
 //! - effecting data: the legacy input and output lists, then a `compactSize` PQ input
-//!   count and the PQ inputs, then a `compactSize` PQ output count and the PQ outputs.
-//!   The entry is omitted exactly when all four counts are zero, and decoding rejects an
-//!   entry whose four counts are all zero.
+//!   count and the PQ inputs, then a `compactSize` PQ output count and the PQ outputs,
+//!   then `lock_time`, present exactly when there is a legacy or a PQ input. The entry is
+//!   omitted exactly when all four counts are zero, and decoding rejects an entry whose
+//!   four counts are all zero.
 //! - authorizing data, present exactly when there is a legacy or a PQ input: the legacy
 //!   inputs' `sighashInfo` and `scriptSig`, then the PQ inputs' in the same form. No
 //!   count precedes either list: the effecting data fixes both.
@@ -16,9 +17,13 @@
 //! that does not know the PQ rules fails closed. A transaction without PQ inputs or
 //! outputs then has the same encoding and digests in both builds.
 //!
+//! `lock_time` follows the PQ lists so that a transaction spending only PQ coins still
+//! has one, for `OP_CHECKLOCKTIMEVERIFY` and finality.
+//!
 //! `transparent_effects_digest` is the BLAKE2b-256 hash, personalized with
-//! `ZTxIdTranspaHash`, of the legacy `prevouts_digest`, `sequence_digest` and
-//! `outputs_digest` followed by the PQ effects digest, and `transparent_auth_digest` the
+//! `ZTxIdTranspaH_v7`, of the legacy `prevouts_digest`, `sequence_digest` and
+//! `outputs_digest`, the PQ effects digest, and then `lock_time` when it is present, in
+//! encoding order. `transparent_auth_digest` is the
 //! BLAKE2b-256 hash, personalized with `ZTxAuthTransHash`, of the legacy inputs'
 //! authorizing fields followed by the PQ auth digest. The PQ effects digest is the
 //! BLAKE2b-256 hash, personalized with `ZTxIdPqTrnspHash`, of the PQ lists' effecting
@@ -40,17 +45,14 @@ use zcash_protocol::encoding::{Array, CompactSize, Vector};
 #[cfg(feature = "pq")]
 use super::pq::{self, PqParts};
 use super::{
-    digest::hasher,
+    digest::{TRANSPARENT_PERSONALIZATION, hasher},
     sighash_info::{self, SighashInfo},
 };
 use crate::{
     encoding::{ReadBytesExt, StateWrite, WriteBytesExt},
     transaction::{
         Authorization, Authorized, TransactionData, TransparentDigests,
-        txid::{
-            self, ZCASH_TRANSPARENT_HASH_PERSONALIZATION,
-            ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION,
-        },
+        txid::{self, ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION},
     },
 };
 
@@ -159,11 +161,13 @@ fn write_empty_pq_effects<W: Write>(mut writer: W) -> io::Result<()> {
 }
 
 /// The effecting data of a v7 transparent bundle: each legacy input's previous output
-/// and sequence number, the legacy outputs, and the PQ lists.
+/// and sequence number, the legacy outputs, the PQ lists, and the lock time, which is
+/// encoded exactly when there is a legacy or PQ input.
 pub(crate) struct Effects {
     inputs: Vec<TxIn<transparent::EffectsOnly>>,
     outputs: Vec<TxOut>,
     pq: PqEffects,
+    lock_time: Option<u32>,
 }
 
 impl Effects {
@@ -179,10 +183,16 @@ impl Effects {
         if inputs.is_empty() && outputs.is_empty() && pq.is_empty() {
             return Err(invalid("an empty v7 transparent bundle must be omitted"));
         }
+        let lock_time = if inputs.is_empty() && pq.input_count() == 0 {
+            None
+        } else {
+            Some(reader.read_u32_le()?)
+        };
         Ok(Self {
             inputs,
             outputs,
             pq,
+            lock_time,
         })
     }
 
@@ -192,11 +202,18 @@ impl Effects {
         !self.inputs.is_empty() || self.pq.input_count() > 0
     }
 
+    /// Returns the transaction's lock time: the encoded one, or 0 without inputs, as
+    /// ZIP 248 defines it.
+    pub(crate) fn lock_time(&self) -> u32 {
+        self.lock_time.unwrap_or(0)
+    }
+
     /// T.3.0 `transparent_effects_digest`.
     pub(crate) fn effects_digest(&self) -> Blake2bHash {
         effects_digest(
             &txid::transparent_digests(&self.inputs, &self.outputs),
             &self.pq.effects_digest(),
+            self.lock_time,
         )
     }
 
@@ -305,27 +322,34 @@ pub(crate) fn auth_digest(auth: &Auth) -> Blake2bHash {
     )
 }
 
-/// T.3.0 `transparent_effects_digest`, from the legacy inputs' and outputs' digests and
-/// the PQ effects digest.
+/// T.3.0 `transparent_effects_digest`, from the legacy inputs' and outputs' digests, the
+/// PQ effects digest, and the lock time, which is `Some` exactly when the bundle has a
+/// legacy or PQ input.
 fn effects_digest(
     legacy: &TransparentDigests<Blake2bHash>,
     pq_effects_digest: &Blake2bHash,
+    lock_time: Option<u32>,
 ) -> Blake2bHash {
-    let mut h = hasher(ZCASH_TRANSPARENT_HASH_PERSONALIZATION);
+    let mut h = hasher(TRANSPARENT_PERSONALIZATION);
     h.write_all(legacy.prevouts_digest.as_bytes()).unwrap();
     h.write_all(legacy.sequence_digest.as_bytes()).unwrap();
     h.write_all(legacy.outputs_digest.as_bytes()).unwrap();
     h.write_all(pq_effects_digest.as_bytes()).unwrap();
+    if let Some(lock_time) = lock_time {
+        h.write_u32_le(lock_time).unwrap();
+    }
     h.finalize()
 }
 
 /// T.3.0 `transparent_effects_digest` of a typed v7 transaction, whose legacy digests
-/// are `legacy` (`None` without legacy inputs or outputs) and whose PQ effects digest is
-/// `pq_effects_digest` (`None` without PQ inputs or outputs). Returns `None` if the
-/// bundle has no effects, and so no entry.
+/// are `legacy` (`None` without legacy inputs or outputs), whose PQ effects digest is
+/// `pq_effects_digest` (`None` without PQ inputs or outputs), and whose lock time is
+/// `lock_time` (`None` without legacy or PQ inputs). Returns `None` if the bundle has no
+/// effects, and so no entry.
 pub(crate) fn typed_effects_digest(
     legacy: Option<&TransparentDigests<Blake2bHash>>,
     pq_effects_digest: Option<&Blake2bHash>,
+    lock_time: Option<u32>,
 ) -> Option<Blake2bHash> {
     if legacy.is_none() && pq_effects_digest.is_none() {
         return None;
@@ -334,10 +358,11 @@ pub(crate) fn typed_effects_digest(
         .copied()
         .unwrap_or_else(empty_pq_effects_digest);
     Some(match legacy {
-        Some(legacy) => effects_digest(legacy, &pq_effects_digest),
+        Some(legacy) => effects_digest(legacy, &pq_effects_digest, lock_time),
         None => effects_digest(
             &txid::transparent_digests::<transparent::EffectsOnly>(&[], &[]),
             &pq_effects_digest,
+            lock_time,
         ),
     })
 }
@@ -363,7 +388,8 @@ pub(crate) fn finish_auth_digest(legacy: State, pq_auth_digest: &Blake2bHash) ->
     h.finalize()
 }
 
-/// Writes the effecting data of a v7 transaction's transparent bundle.
+/// Writes the effecting data of a v7 transaction's transparent bundle, ending with the
+/// transaction's `lock_time` when it has a legacy or PQ input.
 pub(crate) fn write_effects<W: Write, A: Authorization>(
     mut writer: W,
     tx: &TransactionData<A>,
@@ -383,9 +409,13 @@ pub(crate) fn write_effects<W: Write, A: Authorization>(
         }
     }
     #[cfg(feature = "pq")]
-    return pq::write_effects(writer, tx.pq.as_ref());
+    pq::write_effects(&mut writer, tx.pq.as_ref())?;
     #[cfg(not(feature = "pq"))]
-    write_empty_pq_effects(writer)
+    write_empty_pq_effects(&mut writer)?;
+    if has_auth(tx) {
+        writer.write_u32_le(tx.lock_time)?;
+    }
+    Ok(())
 }
 
 /// Writes the authorizing data of a v7 transaction's transparent bundle.
