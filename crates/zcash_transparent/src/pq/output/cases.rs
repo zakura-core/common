@@ -148,7 +148,7 @@ fn output_commits_the_exact_body() {
 #[test]
 fn pq_arguments_and_committed_body_use_larger_bounds_after_authentication() {
     let body = vec![0x75, 0x51];
-    let large = push(&vec![1; pq::MAX_PUSH_BYTES]);
+    let large = push(&vec![1; PARAMETERS.signature_bytes() + 1]);
     assert_eq!(check(&large, &body), Ok(true));
     // The same argument exceeds the legacy 520-byte push bound.
     assert!(matches!(
@@ -158,7 +158,7 @@ fn pq_arguments_and_committed_body_use_larger_bounds_after_authentication() {
             script::Error::Opcode(zcash_script::opcode::Error::PushSize(_))
         ))
     ));
-    let oversized = push(&vec![1; pq::MAX_PUSH_BYTES + 1]);
+    let oversized = push(&vec![1; PARAMETERS.signature_bytes() + 2]);
     assert_eq!(
         check(&oversized, &body),
         Err(Error::Pq(pq::Error::PushSize))
@@ -192,7 +192,7 @@ fn pq_arguments_and_committed_body_use_larger_bounds_after_authentication() {
 #[test]
 fn full_input_bounds_include_the_committed_body_and_its_push() {
     // Arguments of the largest accepted size, with a body that consumes all of them.
-    let large = push(&vec![1; pq::MAX_PUSH_BYTES]);
+    let large = push(&vec![1; PARAMETERS.signature_bytes() + 1]);
     let count = (pq::MAX_INPUT_BYTES - 64) / large.len();
     let mut arguments: Vec<u8> = (0..count).flat_map(|_| large.clone()).collect();
     let mut body = vec![0x75; count + 1];

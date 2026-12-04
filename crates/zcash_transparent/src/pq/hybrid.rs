@@ -27,6 +27,26 @@ pub const PUBLIC_KEY_BYTES: usize = bonsai::PUBLIC_KEY_BYTES + SCHNORR_PUBLIC_KE
 /// Bytes in a composite signature, excluding the signing-mode byte: Bonsai's, then BIP 340's.
 pub const SIGNATURE_BYTES: usize = bonsai::SIGNATURE_BYTES + SCHNORR_SIGNATURE_BYTES;
 
+/// The secp256k1 half of a composite public key, or `None` when it is not a valid BIP 340
+/// x-only key.
+fn schnorr_key(public_key: &[u8; PUBLIC_KEY_BYTES]) -> Option<secp256k1::XOnlyPublicKey> {
+    let (_, schnorr_key) = public_key.split_at(bonsai::PUBLIC_KEY_BYTES);
+    secp256k1::XOnlyPublicKey::from_byte_array(
+        schnorr_key
+            .try_into()
+            .expect("split at the Bonsai key length"),
+    )
+    .ok()
+}
+
+/// Whether `public_key` is a composite key that a signature could verify under: the right
+/// length, with a secp256k1 half that is a valid BIP 340 x-only key. Any 40 bytes are a
+/// Bonsai key, so only the secp256k1 half can be malformed.
+pub fn is_valid_public_key(public_key: &[u8]) -> bool {
+    <&[u8; PUBLIC_KEY_BYTES]>::try_from(public_key)
+        .is_ok_and(|public_key| schnorr_key(public_key).is_some())
+}
+
 /// The 32 bytes the Schnorr half signs, given the framed message the Bonsai half signs.
 fn schnorr_message(framed: &[u8]) -> [u8; 32] {
     sha256::hash(framed)
@@ -96,15 +116,10 @@ pub fn verify(
     ) else {
         return Err(Error);
     };
-    let (bonsai_key, schnorr_key) = public_key.split_at(bonsai::PUBLIC_KEY_BYTES);
+    let (bonsai_key, _) = public_key.split_at(bonsai::PUBLIC_KEY_BYTES);
     let (bonsai_signature, schnorr_signature) = signature.split_at(bonsai::SIGNATURE_BYTES);
     let framed = context_message(message, context)?;
-    let schnorr_key = secp256k1::XOnlyPublicKey::from_byte_array(
-        schnorr_key
-            .try_into()
-            .expect("split at the Bonsai key length"),
-    )
-    .map_err(|_| Error)?;
+    let schnorr_key = schnorr_key(public_key).ok_or(Error)?;
     let schnorr_signature = secp256k1::schnorr::Signature::from_byte_array(
         schnorr_signature
             .try_into()

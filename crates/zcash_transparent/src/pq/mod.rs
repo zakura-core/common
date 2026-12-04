@@ -83,6 +83,16 @@ impl ParameterSet {
             Self::BonsaiSchnorr => hybrid::PUBLIC_KEY_BYTES,
         }
     }
+    /// Whether `public_key` is a key of this parameter set that a signature could verify
+    /// under. A wallet checks this before committing to a key, because an output whose key
+    /// fails it can never be spent. Any 40 bytes are a Bonsai key; a composite key's secp256k1
+    /// half must be a valid BIP 340 x-only key.
+    pub fn is_valid_public_key(self, public_key: &[u8]) -> bool {
+        match self {
+            Self::Bonsai => public_key.len() == bonsai::PUBLIC_KEY_BYTES,
+            Self::BonsaiSchnorr => hybrid::is_valid_public_key(public_key),
+        }
+    }
     /// Exact signature length, excluding the transaction signing-mode byte.
     pub const fn signature_bytes(self) -> usize {
         match self {
@@ -91,7 +101,8 @@ impl ParameterSet {
         }
     }
     /// The signature checks a spending input of `input_bytes` may run under this
-    /// parameter set: one signature's worth of the input for each.
+    /// parameter set, one signature's worth of the input for each, with every argument held
+    /// to one signature and its signing-mode byte.
     ///
     /// `input_bytes` is the whole serialized input, revealed script included.
     pub const fn check_budget(self, input_bytes: usize) -> zcash_script::pq::CheckBudget {
@@ -99,6 +110,7 @@ impl ParameterSet {
             unreachable!()
         };
         zcash_script::pq::CheckBudget::new(input_bytes, signature_bytes)
+            .limit_arguments(self.signature_bytes() + 1)
     }
 
     /// The unified-address receiver scheme that names this parameter set.
@@ -215,12 +227,14 @@ pub mod bonsai {
     }
 }
 
-// The evaluator's per-argument bound is the largest argument a defined scheme needs: one
-// signature and its signing-mode byte, which today is the composite's. `zcash_script` cannot
+// The evaluator's outer per-argument bound is the largest argument a defined scheme needs:
+// one signature and its signing-mode byte, which today is the composite's. Each scheme's
+// spends are then held to their own, see `ParameterSet::check_budget`. `zcash_script` cannot
 // see the parameter sets, so the two are tied here. A parameter set added later with a larger
 // signature must raise the bound and this check with it, or every spend under it is refused
 // as an oversized push.
 const _: () = assert!(zcash_script::pq::MAX_PUSH_BYTES == hybrid::SIGNATURE_BYTES + 1);
+const _: () = assert!(bonsai::SIGNATURE_BYTES < hybrid::SIGNATURE_BYTES);
 
 /// Verifies using an explicitly selected parameter set; there is no cross-set fallback.
 pub fn verify(

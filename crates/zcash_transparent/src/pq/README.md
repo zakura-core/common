@@ -70,8 +70,10 @@ Format 0:
 | Scheme | Parameter set | Public key | Signature | Commitment | Signing context |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Bonsai (ZPQ-SHA2-160) | 40 bytes | 7,812 bytes | `SHA-256(body)` | `ZCASH/PQ/OUT/<network>` + `00 01` |
+| 2 | Bonsai AND BIP 340 Schnorr (candidate) | 72 bytes | 7,876 bytes | `SHA-256(body)` | `ZCASH/PQ/OUT/<network>` + `00 02` |
 
-One parameter set is defined for now. Bonsai is a SPHINCS+-style hash-based signature with
+Scheme 2 is a candidate: a Bonsai key and an x-only secp256k1 key, both of which must sign
+(see `hybrid.rs`). Bonsai is a SPHINCS+-style hash-based signature with
 160-bit hash values, specified in the draft ZIP "Post-Quantum Transparent Signature Scheme"
 and implemented by the `zpq-sha2-160` crate, whose pinned
 [specification](https://github.com/valargroup/bonsai/blob/b8e24e25e22a3353007d755ca36e3f3e7f217eb6/docs/spec.md)

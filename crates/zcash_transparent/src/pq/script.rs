@@ -35,8 +35,10 @@ impl pq::SignatureChecker for Checker<'_, '_> {
         public_key: &[u8],
         program: &Code,
     ) -> Result<bool, Error> {
-        // Encoding errors abort even when the signature is empty. An empty signature
-        // with a well-formed key deliberately pushes false without doing cryptography.
+        // A key of the wrong length aborts even when the signature is empty. A key's inner
+        // encoding, such as a composite key's secp256k1 point, is checked only when a
+        // signature is given, as BIP 342 does for Tapscript, so an empty slot costs no curve
+        // operation. An empty signature deliberately pushes false without cryptography.
         // A false result for a non-empty one, including a missing digest, aborts the
         // spend in the evaluator, which also charges it to the input's budget first.
         // A key of any other length aborts, so no body can mix algorithms: an ECDSA

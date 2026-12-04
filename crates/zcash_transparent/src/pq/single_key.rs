@@ -13,7 +13,8 @@
 //!
 //! Restoring the seed in the other mode gives a different key, and so a different address.
 //!
-//! The body is `PUSH<n>(public key) OP_CHECKBONSAISIG`, forty-two bytes for Bonsai. It carries no
+//! The body is `PUSH<n>(public key) OP_CHECKBONSAISIG`, forty-two bytes for Bonsai and
+//! seventy-four for Bonsai AND Schnorr. It carries no
 //! format or scheme of its own: the output names both and binds them into the signing context, so the same body under a different scheme is a different output
 //! that a signature for one cannot authorize.
 //!
@@ -51,6 +52,9 @@ pub enum Error {
         /// The length supplied.
         actual: usize,
     },
+    /// The key is the right length but no signature could verify under it, such as a
+    /// composite key whose secp256k1 half is not a valid x-only key.
+    InvalidPublicKey,
 }
 
 impl fmt::Display for Error {
@@ -60,6 +64,9 @@ impl fmt::Display for Error {
                 f,
                 "public key is {actual} bytes, but keys for this parameter set are {expected} bytes"
             ),
+            Error::InvalidPublicKey => {
+                f.write_str("public key is not valid for this parameter set")
+            }
         }
     }
 }
@@ -79,6 +86,9 @@ pub fn body(parameters: ParameterSet, public_key: &[u8]) -> Result<Code, Error> 
             expected,
             actual: public_key.len(),
         });
+    }
+    if !parameters.is_valid_public_key(public_key) {
+        return Err(Error::InvalidPublicKey);
     }
 
     let mut bytes = Vec::with_capacity(expected + 2);

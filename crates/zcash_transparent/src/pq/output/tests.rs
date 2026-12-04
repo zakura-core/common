@@ -145,11 +145,10 @@ fn schemes_bind_parameters_context_and_exact_encodings() {
         ),
         Ok(true)
     );
-    // One byte past the largest argument any scheme needs, a composite signature and its
-    // mode byte, is past the per-argument bound, so the input is refused before anything
-    // executes. A Bonsai argument between the two lengths is refused by its size check.
+    // One byte past a signature and its mode byte is past the per-argument bound, which is
+    // sized to exactly that, so the input is refused before anything executes.
     let mut extended = signature.clone();
-    extended.resize(pq::MAX_PUSH_BYTES + 1, 0);
+    extended.push(0);
     assert_eq!(
         verify(NETWORK, set, &body, &extended, &checker),
         Err(Error::Pq(pq::Error::PushSize))

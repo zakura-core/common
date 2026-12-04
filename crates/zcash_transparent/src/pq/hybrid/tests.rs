@@ -6,7 +6,7 @@ use zcash_script::{interpreter::CallbackTransactionSignatureChecker, script::Cod
 
 use super::super::{
     ParameterSet, bonsai,
-    output::{PqOutput, signing_context},
+    output::{self, PqOutput, signing_context},
     single_key,
 };
 use super::{SIGNATURE_BYTES, SigningKey, verify};
@@ -108,6 +108,60 @@ fn either_half_failing_aborts_the_spend() {
     short.push(1);
     let (output, input) = single_key_spend(set, &key.public_key(), &short);
     assert!(output.verify_spend(NETWORK, &input, &checker).is_err());
+}
+
+#[test]
+fn each_scheme_keeps_its_own_argument_bound() {
+    let sighash = |_: &Code, _: &zcash_script::signature::HashType| Some(DIGEST);
+    let checker = checker_for(&sighash);
+    let push_size = Err(output::Error::Pq(zcash_script::pq::Error::PushSize));
+    let key = composite_key(7);
+    let mut composite = key
+        .sign(
+            &DIGEST,
+            signing_context(NETWORK, ParameterSet::BonsaiSchnorr),
+        )
+        .unwrap();
+    composite.extend([1, 0]);
+    let (output, input) =
+        single_key_spend(ParameterSet::BonsaiSchnorr, &key.public_key(), &composite);
+    assert_eq!(output.verify_spend(NETWORK, &input, &checker), push_size);
+    // A Bonsai-only spend may not push the composite's larger argument.
+    let bonsai_key = &key.public_key()[..bonsai::PUBLIC_KEY_BYTES];
+    let oversized = vec![1; zcash_script::pq::MAX_PUSH_BYTES];
+    let (output, input) = single_key_spend(ParameterSet::Bonsai, bonsai_key, &oversized);
+    assert_eq!(output.verify_spend(NETWORK, &input, &checker), push_size);
+}
+
+#[test]
+fn an_empty_slot_does_not_parse_its_secp256k1_key() {
+    let sighash = |_: &Code, _: &zcash_script::signature::HashType| Some(DIGEST);
+    let checker = checker_for(&sighash);
+    let set = ParameterSet::BonsaiSchnorr;
+    let signer = composite_key(7);
+    let mut declined = composite_key(8).public_key();
+    // No x-only key is 32 bytes of 0xff, since that exceeds the field size.
+    declined[bonsai::PUBLIC_KEY_BYTES..].fill(0xff);
+    assert!(!set.is_valid_public_key(&declined));
+    assert_eq!(
+        single_key::body(set, &declined).unwrap_err(),
+        single_key::Error::InvalidPublicKey
+    );
+
+    // `<A> CHECKBONSAISIG <B> CHECKBONSAISIGADD 1 NUMEQUAL`, where A signs and B declines.
+    // As in BIP 342, an empty slot checks only its key's length, so the spend is valid.
+    let mut body = push(&signer.public_key());
+    body.push(zcash_script::pq::OP_CHECKBONSAISIG);
+    body.extend(push(&declined));
+    body.extend([zcash_script::pq::OP_CHECKBONSAISIGADD, 0x51, 0x9c]);
+    let body = Code(body);
+    let mut signature = signer.sign(&DIGEST, signing_context(NETWORK, set)).unwrap();
+    signature.push(1);
+    let mut input = push(&[]);
+    input.extend(push(&signature));
+    input.extend(push(&body.0));
+    let output = PqOutput::committing_to(set, &body).unwrap();
+    assert_eq!(output.verify_spend(NETWORK, &input, &checker), Ok(true));
 }
 
 #[test]

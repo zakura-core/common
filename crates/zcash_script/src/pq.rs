@@ -84,7 +84,8 @@ pub const SIGHASH_ALL: u8 = 0x01;
 /// spend at about sixty signers; it is a byte bound, not a final consensus parameter.
 pub const MAX_INPUT_BYTES: usize = 512 * 1024;
 /// One Bonsai + Schnorr composite signature (7,812 + 64 bytes) and its one-byte signing-mode
-/// selector, the largest argument a defined scheme needs.
+/// selector, the largest argument a defined scheme needs. A spend under one scheme is held to
+/// that scheme's own bound, see [`CheckBudget::limit_arguments`].
 pub const MAX_PUSH_BYTES: usize = 7_877;
 /// Combined primary and alternate stack payload bytes, checked after every opcode.
 pub const MAX_STACK_BYTES: usize = 1024 * 1024;
@@ -98,7 +99,7 @@ pub enum Error {
     #[error("PQ input exceeds {MAX_INPUT_BYTES} bytes")]
     InputSize,
     /// A declared pushed item exceeds the bound, before allocating its payload.
-    #[error("PQ push exceeds {MAX_PUSH_BYTES} bytes")]
+    #[error("PQ push exceeds the argument bound")]
     PushSize,
     /// A pushed item is encoded with a longer push than its payload needs.
     #[error("PQ input push is not minimally encoded")]
@@ -168,6 +169,7 @@ impl SignatureChecker for interpreter::NullSignatureChecker {
 }
 
 /// The signature checks a spend may run: its input's bytes, one signature's worth per check.
+/// It also bounds the size of each argument the spend pushes.
 ///
 /// Only checks given a non-empty signature are charged; an empty one runs no cryptography.
 /// The input is the whole serialized spending input, including the revealed script, so a
@@ -176,13 +178,33 @@ impl SignatureChecker for interpreter::NullSignatureChecker {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CheckBudget {
     max_checks: usize,
+    max_argument_bytes: usize,
 }
 
 impl CheckBudget {
     /// The budget of an input of `input_bytes`, where each check costs `signature_bytes`.
+    /// Arguments may be up to [`MAX_PUSH_BYTES`] until [`Self::limit_arguments`] narrows them.
     pub const fn new(input_bytes: usize, signature_bytes: core::num::NonZeroUsize) -> Self {
         Self {
             max_checks: input_bytes / signature_bytes.get(),
+            max_argument_bytes: MAX_PUSH_BYTES,
+        }
+    }
+
+    /// This budget with each argument held to at most `max_argument_bytes`, or to
+    /// [`MAX_PUSH_BYTES`] if that is smaller.
+    ///
+    /// A spend under one signature scheme is held to that scheme's own largest argument, one
+    /// signature and its signing-mode byte, so that defining a scheme with a larger signature
+    /// does not loosen what an existing scheme's spends may push.
+    pub const fn limit_arguments(self, max_argument_bytes: usize) -> Self {
+        Self {
+            max_argument_bytes: if max_argument_bytes < MAX_PUSH_BYTES {
+                max_argument_bytes
+            } else {
+                MAX_PUSH_BYTES
+            },
+            ..self
         }
     }
 
@@ -208,7 +230,8 @@ impl Budgeted<'_> {
     ) -> Result<bool, interpreter::Error> {
         let Some(&hash_type) = signature.last() else {
             // Free, and false: an empty item is how a key declines to sign. The inner
-            // checker still sees it, so a malformed key aborts whether or not it signed.
+            // checker still sees it, so a key of the wrong length aborts whether or not it
+            // signed.
             return self
                 .inner
                 .check_signature(signature, public_key, script_code)
@@ -540,13 +563,15 @@ fn is_minimal_push(opcode: u8, value: &[u8]) -> bool {
     }
 }
 
-fn arguments(mut bytes: &[u8]) -> Result<Stack<Vec<u8>>, Error> {
+/// Parses push-only `bytes` into a stack, refusing any item larger than `max_argument_bytes`
+/// before allocating it.
+fn arguments(mut bytes: &[u8], max_argument_bytes: usize) -> Result<Stack<Vec<u8>>, Error> {
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(Error::InputSize);
     }
     let mut stack = Stack::new();
     while !bytes.is_empty() {
-        let (value, rest) = read_push(bytes, MAX_PUSH_BYTES)?;
+        let (value, rest) = read_push(bytes, max_argument_bytes)?;
         bytes = rest;
         if stack.len() == interpreter::MAX_STACK_DEPTH {
             return Err(
@@ -666,7 +691,7 @@ pub fn eval_script(
         // multisig, relay policy, or a rule this evaluator already applies unconditionally.
         Flags::CHECKLOCKTIMEVERIFY | Flags::MinimalData,
         program,
-        arguments(input)?,
+        arguments(input, budget.max_argument_bytes)?,
         &checker,
         script::iter::AdditionalStackByteLimit::Limited(MAX_STACK_BYTES),
     )?;
@@ -719,7 +744,7 @@ mod tests {
                 .map(|instruction| instruction.map_err(script::Error::Opcode)),
             Flags::CHECKLOCKTIMEVERIFY,
             program,
-            arguments(input).ok()?,
+            arguments(input, MAX_PUSH_BYTES).ok()?,
             &NullSignatureChecker(),
             script::iter::AdditionalStackByteLimit::None,
         )
