@@ -50,7 +50,7 @@ zcash_protocol = { workspace = true, features = ["test-dependencies"] }
 wallet = ["dep:zip32"]
 default = ["wallet", "std", "pczt"]
 # Bonsai primitives, bounded script execution, and the post-quantum output type.
-pq = ["dep:zpq-sha2-160", "zcash_script/pq"]
+pq = ["dep:zpq-sha2-160", "dep:secp256k1", "zcash_script/pq"]
 std = [
     "secp256k1?/std",
     "zpq-sha2-160?/std",

@@ -39,18 +39,23 @@ const PADDING_LEN: usize = 16;
 /// malformed PQ receivers. This is the next unassigned code instead, which also keeps the
 /// receiver's typecode a single byte on the wire.
 pub const PQ_BONSAI_TYPECODE: u32 = 0x04;
+/// The provisional typecode of a post-quantum transparent receiver for Bonsai AND BIP 340
+/// Schnorr, the next unassigned one-byte typecode after Bonsai's.
+pub const PQ_BONSAI_SCHNORR_TYPECODE: u32 = 0x05;
 
 /// The post-quantum signature scheme that a PQ transparent receiver names.
 ///
 /// Each scheme has a typecode of its own, so a wallet that does not know one skips that
 /// receiver under ZIP 316's existing rule for unknown typecodes rather than needing a rule
 /// about scheme numbers. The receiver's data is the commitment from the output that pays it,
-/// and the scheme fixes that commitment's length. One scheme is defined so far; another
-/// arrives as a new variant with a typecode of its own.
+/// and the scheme fixes that commitment's length. Another scheme arrives as a new variant
+/// with a typecode of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PqScheme {
     /// Bonsai (ZPQ-SHA2-160).
     Bonsai,
+    /// Bonsai AND BIP 340 Schnorr over secp256k1.
+    BonsaiSchnorr,
 }
 
 impl PqScheme {
@@ -58,6 +63,7 @@ impl PqScheme {
     pub const fn typecode(self) -> u32 {
         match self {
             Self::Bonsai => PQ_BONSAI_TYPECODE,
+            Self::BonsaiSchnorr => PQ_BONSAI_SCHNORR_TYPECODE,
         }
     }
 
@@ -65,6 +71,7 @@ impl PqScheme {
     pub const fn from_typecode(typecode: u32) -> Option<Self> {
         match typecode {
             PQ_BONSAI_TYPECODE => Some(Self::Bonsai),
+            PQ_BONSAI_SCHNORR_TYPECODE => Some(Self::BonsaiSchnorr),
             _ => None,
         }
     }
@@ -76,7 +83,7 @@ impl PqScheme {
     /// each with its own typecode and its own length.
     pub const fn commitment_bytes(self) -> usize {
         match self {
-            Self::Bonsai => 32,
+            Self::Bonsai | Self::BonsaiSchnorr => 32,
         }
     }
 }

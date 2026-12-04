@@ -1160,9 +1160,10 @@ fn pq_script_preserves_false_and_abort() {
         InterpreterError::PqCheckBudget
     );
     let mut extended = argument.clone();
-    extended.push(0);
-    // One byte past a signature and its mode byte is past the per-argument bound, which is
-    // sized to exactly that, so the input is refused before anything executes.
+    extended.resize(pq_script::MAX_PUSH_BYTES + 1, 0);
+    // One byte past the largest argument any scheme needs, a composite signature and its
+    // mode byte, is past the per-argument bound, so the input is refused before anything
+    // executes.
     assert_eq!(
         check(&tx, &pushed(&extended), &code, CONTEXT),
         Err(pq_script::Error::PushSize)

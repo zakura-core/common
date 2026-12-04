@@ -16,6 +16,7 @@
 //! The caller must authenticate that key and choose the message and context that bind
 //! the signature to its intended use. Contexts may contain at most 255 bytes.
 
+pub mod hybrid;
 pub mod output;
 pub mod script;
 pub mod single_key;
@@ -38,9 +39,12 @@ impl core::error::Error for Error {}
 /// an authenticated output's scheme does, through [`ParameterSet::from_scheme`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParameterSet {
-    /// Bonsai (ZPQ-SHA2-160). The only parameter set defined so far; a further one arrives as
-    /// a new variant with a scheme number of its own.
+    /// Bonsai (ZPQ-SHA2-160), scheme 1. A further parameter set arrives as a new variant with
+    /// a scheme number of its own.
     Bonsai,
+    /// Bonsai AND BIP 340 Schnorr over secp256k1, scheme 2: a composite key and signature
+    /// that verify only if both halves do. See [`hybrid`].
+    BonsaiSchnorr,
 }
 
 impl ParameterSet {
@@ -58,6 +62,7 @@ impl ParameterSet {
     pub const fn scheme(self) -> u8 {
         match self {
             Self::Bonsai => 1,
+            Self::BonsaiSchnorr => 2,
         }
     }
     /// The parameter set a format-0 scheme selects, if any scheme does.
@@ -67,6 +72,7 @@ impl ParameterSet {
     pub const fn from_scheme(scheme: u8) -> Option<Self> {
         match scheme {
             1 => Some(Self::Bonsai),
+            2 => Some(Self::BonsaiSchnorr),
             _ => None,
         }
     }
@@ -74,12 +80,14 @@ impl ParameterSet {
     pub const fn public_key_bytes(self) -> usize {
         match self {
             Self::Bonsai => bonsai::PUBLIC_KEY_BYTES,
+            Self::BonsaiSchnorr => hybrid::PUBLIC_KEY_BYTES,
         }
     }
     /// Exact signature length, excluding the transaction signing-mode byte.
     pub const fn signature_bytes(self) -> usize {
         match self {
             Self::Bonsai => bonsai::SIGNATURE_BYTES,
+            Self::BonsaiSchnorr => hybrid::SIGNATURE_BYTES,
         }
     }
     /// The signature checks a spending input of `input_bytes` may run under this
@@ -102,6 +110,7 @@ impl ParameterSet {
     pub const fn address_scheme(self) -> PqScheme {
         match self {
             Self::Bonsai => PqScheme::Bonsai,
+            Self::BonsaiSchnorr => PqScheme::BonsaiSchnorr,
         }
     }
 
@@ -109,6 +118,7 @@ impl ParameterSet {
     pub const fn from_address_scheme(scheme: PqScheme) -> Self {
         match scheme {
             PqScheme::Bonsai => Self::Bonsai,
+            PqScheme::BonsaiSchnorr => Self::BonsaiSchnorr,
         }
     }
 }
@@ -206,10 +216,11 @@ pub mod bonsai {
 }
 
 // The evaluator's per-argument bound is the largest argument a defined scheme needs: one
-// signature and its signing-mode byte. `zcash_script` cannot see the parameter sets, so the
-// two are tied here. A parameter set added later with a larger signature must raise the
-// bound and this check with it, or every spend under it is refused as an oversized push.
-const _: () = assert!(zcash_script::pq::MAX_PUSH_BYTES == bonsai::SIGNATURE_BYTES + 1);
+// signature and its signing-mode byte, which today is the composite's. `zcash_script` cannot
+// see the parameter sets, so the two are tied here. A parameter set added later with a larger
+// signature must raise the bound and this check with it, or every spend under it is refused
+// as an oversized push.
+const _: () = assert!(zcash_script::pq::MAX_PUSH_BYTES == hybrid::SIGNATURE_BYTES + 1);
 
 /// Verifies using an explicitly selected parameter set; there is no cross-set fallback.
 pub fn verify(
@@ -221,6 +232,7 @@ pub fn verify(
 ) -> Result<(), Error> {
     match parameters {
         ParameterSet::Bonsai => bonsai::verify(public_key, message, context, signature),
+        ParameterSet::BonsaiSchnorr => hybrid::verify(public_key, message, context, signature),
     }
 }
 

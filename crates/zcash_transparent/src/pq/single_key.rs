@@ -39,6 +39,7 @@ use super::ParameterSet;
 const MAX_DIRECT_PUSH: usize = 0x4b;
 
 const _: () = assert!(ParameterSet::Bonsai.public_key_bytes() <= MAX_DIRECT_PUSH);
+const _: () = assert!(ParameterSet::BonsaiSchnorr.public_key_bytes() <= MAX_DIRECT_PUSH);
 
 /// A public key that is not the length its parameter set defines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,8 +97,7 @@ pub fn commitment(parameters: ParameterSet, public_key: &[u8]) -> Result<[u8; 32
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pq::bonsai;
-    use crate::pq::output;
+    use crate::pq::{bonsai, hybrid, output};
     use zcash_address::unified::{Address, Container, Encoding, PqScheme, Receiver};
     use zcash_protocol::consensus::NetworkType;
 
@@ -106,9 +106,24 @@ mod tests {
             .public_key()
     }
 
+    /// A public key for each parameter set.
+    fn keys() -> [(ParameterSet, Vec<u8>); 2] {
+        let composite = hybrid::SigningKey::from_parts(
+            bonsai::KeyMode::Regular,
+            &[9; bonsai::SEED_BYTES],
+            [9; 32],
+        )
+        .expect("a valid secp256k1 scalar")
+        .public_key();
+        [
+            (ParameterSet::Bonsai, bonsai_key().to_vec()),
+            (ParameterSet::BonsaiSchnorr, composite.to_vec()),
+        ]
+    }
+
     #[test]
     fn body_is_a_minimal_push_and_a_signature_check() {
-        for (parameters, key) in [(ParameterSet::Bonsai, bonsai_key().to_vec())] {
+        for (parameters, key) in keys() {
             let body = body(parameters, &key).expect("key length matches");
             assert_eq!(body.0.len(), key.len() + 2);
             assert_eq!(usize::from(body.0[0]), key.len());
@@ -143,7 +158,7 @@ mod tests {
 
     #[test]
     fn the_commitment_is_the_output_committing_to_the_body() {
-        for (parameters, key) in [(ParameterSet::Bonsai, bonsai_key().to_vec())] {
+        for (parameters, key) in keys() {
             let output = output::PqOutput::committing_to(
                 parameters,
                 &body(parameters, &key).expect("key length matches"),
@@ -176,13 +191,13 @@ mod tests {
 
     #[test]
     fn the_address_scheme_mapping_is_total() {
-        for parameters in [ParameterSet::Bonsai] {
+        for parameters in [ParameterSet::Bonsai, ParameterSet::BonsaiSchnorr] {
             assert_eq!(
                 ParameterSet::from_address_scheme(parameters.address_scheme()),
                 parameters
             );
         }
-        for scheme in [PqScheme::Bonsai] {
+        for scheme in [PqScheme::Bonsai, PqScheme::BonsaiSchnorr] {
             assert_eq!(
                 ParameterSet::from_address_scheme(scheme).address_scheme(),
                 scheme
@@ -197,7 +212,7 @@ mod tests {
         // address. The last equality is what makes the seed-recovery claim mechanical — an
         // address is a function of the key, so a wallet that can rederive the key can rederive
         // the address and recognize what was paid to it.
-        for (parameters, key) in [(ParameterSet::Bonsai, bonsai_key().to_vec())] {
+        for (parameters, key) in keys() {
             let commitment = commitment(parameters, &key).expect("key length matches");
 
             let ua = Address::try_from_items(vec![

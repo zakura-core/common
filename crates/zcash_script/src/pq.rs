@@ -83,9 +83,9 @@ pub const SIGHASH_ALL: u8 = 0x01;
 /// pushed script. Room for about sixty full signatures, so it also caps a threshold
 /// spend at about sixty signers; it is a byte bound, not a final consensus parameter.
 pub const MAX_INPUT_BYTES: usize = 512 * 1024;
-/// One Bonsai signature and its one-byte signing-mode selector, the largest argument a
-/// defined scheme needs.
-pub const MAX_PUSH_BYTES: usize = 7_813;
+/// One Bonsai + Schnorr composite signature (7,812 + 64 bytes) and its one-byte signing-mode
+/// selector, the largest argument a defined scheme needs.
+pub const MAX_PUSH_BYTES: usize = 7_877;
 /// Combined primary and alternate stack payload bytes, checked after every opcode.
 pub const MAX_STACK_BYTES: usize = 1024 * 1024;
 /// Spending scripts retain the existing script-size bound.

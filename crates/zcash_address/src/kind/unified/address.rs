@@ -526,9 +526,9 @@ mod tests {
 
     #[test]
     fn a_pq_commitment_has_one_length() {
-        // One PQ typecode is defined, so the next code up is still an unknown receiver.
-        assert_eq!(Typecode::try_from(0x05).unwrap(), Typecode::Unknown(0x05));
-        for scheme in [PqScheme::Bonsai] {
+        // Two PQ typecodes are defined, so the next code up is still an unknown receiver.
+        assert_eq!(Typecode::try_from(0x06).unwrap(), Typecode::Unknown(0x06));
+        for scheme in [PqScheme::Bonsai, PqScheme::BonsaiSchnorr] {
             assert_eq!(scheme.commitment_bytes(), 32);
             assert_matches!(
                 Receiver::try_from((scheme.typecode(), &[0; 32][..])),
