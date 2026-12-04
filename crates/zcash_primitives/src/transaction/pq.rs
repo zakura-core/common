@@ -1,9 +1,9 @@
 //! Transaction-aware verification of post-quantum transparent inputs.
 //!
-//! The inputs verified here are those of a v7 transaction's post-quantum transparent
-//! bundle ([`PqBundle`](super::v7::PqBundle)). Every one of them spends a PQ output, so there is no
-//! fallback to legacy script verification: an input either satisfies the script its
-//! previous output commits to, or the transaction is invalid.
+//! The inputs verified here are the post-quantum inputs of a v7 transaction's transparent
+//! bundle ([`PqParts`](super::v7::PqParts)). Every one of them spends a PQ output, so
+//! there is no fallback to legacy script verification: an input either satisfies the
+//! script its previous output commits to, or the transaction is invalid.
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -29,12 +29,9 @@ use super::{
 pub enum PqInputError {
     /// The transaction has no PQ input at this index.
     MissingInput,
-    /// Supply exactly one trusted previous output per transparent input and one per PQ
-    /// input, each in input order.
+    /// Supply exactly one trusted previous output per legacy transparent input and one
+    /// per PQ input, each in input order.
     PreviousOutputCount,
-    /// The PQ bundle's value pool delta is not the value of the PQ coins its inputs
-    /// spend less the value of its outputs.
-    DeltaMismatch,
     /// The committed script evaluated to false.
     ScriptFalse,
     /// The previous output or its spending script failed PQ validation.
@@ -47,9 +44,6 @@ impl fmt::Display for PqInputError {
             Self::MissingInput => f.write_str("no PQ input at this index"),
             Self::PreviousOutputCount => {
                 f.write_str("expected one previous output per transparent input and per PQ input")
-            }
-            Self::DeltaMismatch => {
-                f.write_str("the PQ value pool delta does not match the PQ coins spent and created")
             }
             Self::ScriptFalse => f.write_str("the PQ spending script evaluated to false"),
             Self::Output(e) => e.fmt(f),
@@ -85,64 +79,29 @@ impl TransparentAuthorizingContext for PreviousOutputs<'_> {
     }
 }
 
-impl<A: Authorization> TransactionData<A> {
-    /// Checks that the post-quantum bundle's value pool delta is its value balance: the
-    /// value of `pq_previous_outputs`, the PQ coins its inputs spend in input order, less
-    /// the value of its outputs.
-    ///
-    /// One transaction cannot check this itself, since it does not carry the values of
-    /// the coins it spends. [`TransactionData::prepare_pq_inputs`] checks it once for all
-    /// of a transaction's PQ inputs; a full validator that verifies the inputs another way
-    /// must check it too.
-    /// A transaction without a PQ bundle passes when its PQ delta is zero.
-    pub fn check_pq_delta(&self, pq_previous_outputs: &[PqTxOut]) -> Result<(), PqInputError> {
-        let delta = self
-            .v7_fields()
-            .map_or(zcash_protocol::value::ZatBalance::zero(), |fields| {
-                fields.value_deltas.pq_transparent
-            });
-        let balance = match self.pq_bundle() {
-            Some(bundle) => {
-                if pq_previous_outputs.len() != bundle.inputs().len() {
-                    return Err(PqInputError::PreviousOutputCount);
-                }
-                bundle
-                    .value_balance(pq_previous_outputs)
-                    .ok_or(PqInputError::DeltaMismatch)?
-            }
-            None if pq_previous_outputs.is_empty() => zcash_protocol::value::ZatBalance::zero(),
-            None => return Err(PqInputError::PreviousOutputCount),
-        };
-        if balance == delta {
-            Ok(())
-        } else {
-            Err(PqInputError::DeltaMismatch)
-        }
-    }
-}
-
 impl<A: Authorization> TransactionData<A>
 where
     A::TransparentAuth: bundle::Authorization<ScriptSig = Script>,
 {
     /// Does the work that verifying the transaction's post-quantum inputs shares, once:
-    /// checks the previous outputs and the PQ value pool delta, and computes the parts of
-    /// every PQ signature digest that do not depend on the input. Verify each input with
+    /// checks the number of previous outputs, and computes the parts of every PQ
+    /// signature digest that do not depend on the input. Verify each input with
     /// [`PreparedPqInputs::verify`], in time proportional to that input.
     ///
-    /// The caller resolves every outpoint and decides whether the PQ bundle is active.
-    /// `transparent_previous_outputs` are the outputs the transparent inputs spend, one per
-    /// transparent input in input order (empty without a transparent bundle), and
-    /// `pq_previous_outputs` the PQ outputs the PQ inputs spend, one per PQ input in input
-    /// order. Every v7 signature digest commits to the former, and a PQ signature's
-    /// digest also to the latter; see [`V7SignatureHashes::pq_signature_hash`].
+    /// The caller resolves every outpoint and decides whether post-quantum inputs and
+    /// outputs are active. `transparent_previous_outputs` are the outputs the legacy
+    /// transparent inputs spend, one per legacy input in input order (empty without
+    /// any), and `pq_previous_outputs` the PQ outputs the PQ inputs spend, one per PQ
+    /// input in input order. Every v7 signature digest commits to the former, and a PQ
+    /// signature's digest also to the latter; see
+    /// [`V7SignatureHashes::pq_signature_hash`].
     ///
-    /// Returns [`PqInputError::MissingInput`] if the transaction has no PQ bundle,
-    /// [`PqInputError::PreviousOutputCount`] if either slice does not have one output per
-    /// input, and [`PqInputError::DeltaMismatch`] if the PQ value pool delta is not the
-    /// value balance of the PQ coins spent ([`TransactionData::check_pq_delta`]). The
-    /// caller checks what one transaction cannot: that each PQ input spends a PQ output,
-    /// and each transparent input a legacy one.
+    /// Returns [`PqInputError::MissingInput`] if the transaction has no PQ inputs or
+    /// outputs, and [`PqInputError::PreviousOutputCount`] if either slice does not have
+    /// one output per input. The caller checks what one transaction cannot: that the
+    /// transparent value pool delta is the value of every coin the legacy and PQ inputs
+    /// spend less the value of every legacy and PQ output, that each PQ input spends a PQ
+    /// output, and that each legacy input spends a legacy one.
     ///
     /// [`V7SignatureHashes::pq_signature_hash`]: super::sighash::V7SignatureHashes::pq_signature_hash
     pub fn prepare_pq_inputs(
@@ -150,14 +109,13 @@ where
         transparent_previous_outputs: &[TxOut],
         pq_previous_outputs: &[PqTxOut],
     ) -> Result<PreparedPqInputs, PqInputError> {
-        let bundle = self.pq_bundle().ok_or(PqInputError::MissingInput)?;
+        let parts = self.pq_parts().ok_or(PqInputError::MissingInput)?;
         let transparent_inputs = self.transparent_bundle().map_or(0, |b| b.vin.len());
         if transparent_previous_outputs.len() != transparent_inputs
-            || pq_previous_outputs.len() != bundle.inputs().len()
+            || pq_previous_outputs.len() != parts.inputs().len()
         {
             return Err(PqInputError::PreviousOutputCount);
         }
-        self.check_pq_delta(pq_previous_outputs)?;
         // Only a v7 transaction has a digest prefix. Without one every digest is
         // undefined, so every signature check fails, as it would for any undefined digest.
         let prefix = SpentOutputs::from_context(
@@ -177,8 +135,8 @@ where
 }
 
 /// What verifying a transaction's post-quantum inputs shares, computed once by
-/// [`TransactionData::prepare_pq_inputs`] after it checked the previous outputs and the
-/// PQ value pool delta.
+/// [`TransactionData::prepare_pq_inputs`] after it checked the number of previous
+/// outputs.
 ///
 /// It keeps digests and a copy of the PQ previous outputs, not the transaction, so it can
 /// be cached beside an owned transaction and shared between threads that verify its
@@ -217,12 +175,12 @@ impl PreparedPqInputs {
     where
         A::TransparentAuth: bundle::Authorization<ScriptSig = Script>,
     {
-        let bundle = tx.pq_bundle().ok_or(PqInputError::MissingInput)?;
-        let input = bundle
+        let parts = tx.pq_parts().ok_or(PqInputError::MissingInput)?;
+        let input = parts
             .inputs()
             .get(index)
             .ok_or(PqInputError::MissingInput)?;
-        if bundle.inputs().len() != self.pq_previous_outputs.len() {
+        if parts.inputs().len() != self.pq_previous_outputs.len() {
             return Err(PqInputError::PreviousOutputCount);
         }
         let previous = &self.pq_previous_outputs[index];
@@ -281,7 +239,7 @@ impl PreparedPqInputs {
         tx: &TransactionData<A>,
         index: usize,
     ) -> Option<[u8; 32]> {
-        let input = tx.pq_bundle()?.inputs().get(index)?;
+        let input = tx.pq_parts()?.inputs().get(index)?;
         self.digest(
             input.prevout(),
             self.pq_previous_outputs.get(index)?,

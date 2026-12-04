@@ -35,6 +35,11 @@ const SIGHASH_VARIANT_0: u8 = 0;
 /// PQ signature's context commits to.
 #[cfg(feature = "pq")]
 const PQ_SPENT_OUTPUTS_PERSONALIZATION: &[u8; 16] = b"ZTxPqSpentOutHsh";
+/// The tag that begins a post-quantum input's signature context. PQ and legacy inputs
+/// sign in the same bundle, the transparent bundle (0, 0), so the tag keeps their
+/// contexts apart: a legacy input's context begins with its previous output's txid.
+#[cfg(feature = "pq")]
+const PQ_SIGNATURE_CONTEXT_TAG: &[u8; 16] = b"ZTxPqSigContext_";
 
 fn hasher(personal: &[u8; 16]) -> StateWrite {
     StateWrite(Params::new().hash_length(32).personal(personal).to_state())
@@ -93,7 +98,8 @@ impl SighashPrefix {
     /// Completes the digest that the signatures of the post-quantum input at `index`
     /// sign, which spends `spent_output` through `prevout` with sequence number
     /// `sequence`. `spent_outputs_digest` is [`pq_spent_outputs_digest`] of the outputs
-    /// that all of the transaction's PQ inputs spend.
+    /// that all of the transaction's PQ inputs spend. The digest is in the transparent
+    /// bundle, and its context begins with the PQ signature context tag.
     ///
     /// The work is proportional to this one input, so a verifier that keeps the prefix
     /// and the spent outputs digest checks every input of a transaction in linear time.
@@ -107,13 +113,14 @@ impl SighashPrefix {
         index: usize,
     ) -> Result<super::sighash::SignatureHash, SighashError> {
         let mut context = Vec::new();
+        context.write_all(PQ_SIGNATURE_CONTEXT_TAG).unwrap();
         context.write_all(spent_outputs_digest.as_bytes()).unwrap();
         prevout.write(&mut context).unwrap();
         write_pq_spent(&mut context, spent_output).unwrap();
         context.write_all(&sequence.to_le_bytes()).unwrap();
         context.write_all(&index_bytes(index)?).unwrap();
         Ok(super::sighash::SignatureHash(
-            self.digest(BundleId::PQ_TRANSPARENT, &context),
+            self.digest(BundleId::TRANSPARENT, &context),
         ))
     }
 }
@@ -272,24 +279,26 @@ impl<A: Authorization> V7SignatureHashes<'_, A> {
     ///
     /// `spent_outputs` are the PQ outputs that the transaction's PQ inputs spend, one per
     /// input in input order. The digest continues the shared prefix, which commits to the
-    /// transaction identifier (so to the whole PQ bundle's effects) and to the outputs the
-    /// transparent inputs spend, with the PQ bundle's identifier and this context:
+    /// transaction identifier (so to every PQ input and output) and to the outputs the
+    /// legacy transparent inputs spend, with the transparent bundle's identifier (0, 0)
+    /// and this context:
     ///
+    /// - the 16-byte tag `ZTxPqSigContext_`;
     /// - a digest of every PQ spent output's value, format, scheme and commitment;
     /// - the input's previous output, and its spent output's value, format, scheme and
     ///   commitment;
-    /// - the input's sequence number and its two-byte position in the PQ bundle.
+    /// - the input's sequence number and its two-byte position among the PQ inputs.
     ///
-    /// The bundle identifier keeps this context apart from a transparent input's, so a
-    /// signature for one cannot verify as the other. Only `SIGHASH_ALL` exists for PQ
-    /// signatures, so the digest takes no hash type.
+    /// The tag keeps this context apart from a legacy transparent input's, which begins
+    /// with its previous output, so a signature for one cannot verify as the other. Only
+    /// `SIGHASH_ALL` exists for PQ signatures, so the digest takes no hash type.
     ///
-    /// Transparent and shielded signatures do not commit to the values of the PQ coins
-    /// spent, only to their outpoints through the transaction identifier. They need not:
-    /// the identifier commits to every value pool delta, the PQ delta and the fee among
-    /// them, so a signer knows exactly what the transaction moves and pays whatever the
-    /// PQ coins hold, and a validator rejects the transaction unless the PQ delta is the
-    /// value balance of the coins actually spent.
+    /// Legacy transparent and shielded signatures do not commit to the values of the PQ
+    /// coins spent, only to their outpoints through the transaction identifier. They need
+    /// not: the identifier commits to every value pool delta, the transparent delta and
+    /// the fee among them, so a signer knows exactly what the transaction moves and pays
+    /// whatever the PQ coins hold, and a validator rejects the transaction unless the
+    /// transparent delta is the value balance of the coins actually spent.
     ///
     /// Returns [`SighashError::IndexOutOfRange`] if the transaction has no PQ input at
     /// `index`, and [`SighashError::SpentOutputMismatch`] if `spent_outputs` does not have
@@ -299,11 +308,7 @@ impl<A: Authorization> V7SignatureHashes<'_, A> {
         index: usize,
         spent_outputs: &[super::v7::PqTxOut],
     ) -> Result<super::sighash::SignatureHash, SighashError> {
-        let bundle = self
-            .tx
-            .pq_bundle
-            .as_ref()
-            .ok_or(SighashError::IndexOutOfRange)?;
+        let bundle = self.tx.pq.as_ref().ok_or(SighashError::IndexOutOfRange)?;
         let input = bundle
             .inputs()
             .get(index)

@@ -293,10 +293,10 @@ fn transparent_v7_transaction_balances_and_signs() {
     }
 }
 
-/// The builder writes a post-quantum output into the post-quantum bundle of a v7
+/// The builder writes a post-quantum output into the transparent bundle of a v7
 /// transaction, which it selects on its own at NU7.1 and requires. The output carries the
 /// format, the scheme and the commitment as fields, survives a wire round trip, and takes
-/// the outpoint after the transparent outputs.
+/// the outpoint after the legacy transparent outputs.
 #[cfg(all(feature = "transparent-inputs", feature = "pq"))]
 #[test]
 fn v7_builder_creates_a_post_quantum_output() {
@@ -351,15 +351,16 @@ fn v7_builder_creates_a_post_quantum_output() {
     let tx = round_trip(&tx);
     assert_eq!(tx.version(), TxVersion::V7);
     assert_eq!(delta_sum(&tx), 0);
+    // One transparent delta covers the legacy and the PQ outputs.
     assert_eq!(
-        tx.v7_fields().unwrap().value_deltas.pq_transparent,
-        -ZatBalance::const_from_i64(30_000)
+        tx.v7_fields().unwrap().value_deltas.transparent,
+        ZatBalance::const_from_i64(50_000 - 5_000 - 30_000)
     );
 
-    // The transparent bundle keeps the change, and the PQ output is not a script there.
+    // The legacy outputs keep the change, and the PQ output is not a script there.
     let vout = &tx.transparent_bundle().unwrap().vout;
     assert_eq!(vout.len(), 1);
-    let outputs = tx.pq_bundle().unwrap().outputs();
+    let outputs = tx.pq_parts().unwrap().outputs();
     assert_eq!(outputs.len(), 1);
     assert_eq!(outputs[0].value(), Zatoshis::const_from_u64(30_000));
     assert_eq!(outputs[0].parameters(), parameters);
@@ -377,31 +378,27 @@ fn v7_builder_creates_a_post_quantum_output() {
         None
     );
 
-    // A PQ bundle without inputs has nothing to authorize, so an authorizing entry for
-    // it does not decode, even when the envelope is otherwise well-formed.
-    use crate::transaction::v7::{BundleData, BundleId, Envelope};
+    // The PQ output is in the transparent bundle's payload, after the legacy lists: a
+    // zero PQ input count, one PQ output, and the output's 42 bytes. No other bundle
+    // carries it.
+    use crate::transaction::v7::{BundleId, Envelope};
     let mut bytes = Vec::new();
     tx.write(&mut bytes).unwrap();
-    let (header, deltas, effects, mut auths) = Envelope::read(&bytes[..]).unwrap().into_parts();
+    let envelope = Envelope::read(&bytes[..]).unwrap();
     assert!(
-        auths
+        envelope
+            .effect_bundles()
             .iter()
-            .all(|auth| auth.bundle != BundleId::PQ_TRANSPARENT)
+            .chain(envelope.auth_bundles())
+            .all(|entry| entry.bundle.registration().is_some())
     );
-    auths.push(BundleData {
-        bundle: BundleId::PQ_TRANSPARENT,
-        data: vec![],
-    });
-    let mut edited = Vec::new();
-    Envelope::new(header, deltas, effects, auths)
+    let payload = &envelope
+        .effect_bundle(BundleId::TRANSPARENT.bundle_type)
         .unwrap()
-        .write(&mut edited)
-        .unwrap();
-    let error = Transaction::read(&edited[..], BranchId::Nu7_1).unwrap_err();
-    assert!(
-        alloc::format!("{error}").contains("PQ bundle without inputs"),
-        "{error}"
-    );
+        .data;
+    let mut tail = vec![0x00, 0x01];
+    outputs[0].write(&mut tail).unwrap();
+    assert!(payload.ends_with(&tail));
 }
 
 /// A PQ coin's single key, its output, and the builder that spends it.
@@ -422,7 +419,7 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
     use crate::transaction::{
         fees::zip317,
         pq::{PqInputError, pq_sighash, single_key_script_sig, transparent_sighash},
-        v7::{PqBundle, PqTxIn, PqTxOut},
+        v7::{PqParts, PqTxIn, PqTxOut},
     };
     use ::transparent::{
         builder::TransparentSigningSet,
@@ -494,26 +491,20 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
     assert_eq!(tx.version(), TxVersion::V7);
     assert_eq!(delta_sum(&tx), 0);
     tx.check_v7_transaction_rules().unwrap();
-    // The envelope digests the PQ bundle's payloads as the typed transaction does.
+    // The envelope digests the transparent payloads, PQ lists included, as the typed
+    // transaction does.
     let mut bytes = Vec::new();
     tx.write(&mut bytes).unwrap();
     let envelope = crate::transaction::v7::Envelope::read(&bytes[..]).unwrap();
-    assert!(
-        envelope
-            .effect_bundle(crate::transaction::v7::BundleType::PQ_TRANSPARENT)
-            .is_some()
-    );
     assert_eq!(envelope.txid(|_| None).unwrap(), tx.txid());
     assert_eq!(
         envelope.auth_digest(|_| None).unwrap(),
         tx.auth_commitment()
     );
+    // One transparent delta: every coin spent, legacy and PQ, less the PQ output, which
+    // leaves the fee.
     let deltas = tx.v7_fields().unwrap().value_deltas;
-    assert_eq!(deltas.transparent, ZatBalance::const_from_i64(50_000));
-    assert_eq!(
-        deltas.pq_transparent,
-        ZatBalance::const_from_i64(3_000_000 - (total - fee.into_u64()) as i64)
-    );
+    assert_eq!(deltas.transparent, ZatBalance::from(fee));
 
     let spent = [transparent_coin.clone()];
     let prepared = tx.prepare_pq_inputs(&spent, &pq_coins).unwrap();
@@ -524,17 +515,19 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
             "PQ input {index}"
         );
     }
-    // Every PQ signature commits to every PQ spent output and to the transparent ones.
-    // Another PQ spent value also breaks the PQ delta, which is checked first.
+    // Every PQ signature commits to every PQ spent output and to the legacy ones, so
+    // another value for the other input's coin fails input 0.
     let mut other_value = pq_coins;
     other_value[1] = PqTxOut::new(
         Zatoshis::const_from_u64(2_000_001),
         ParameterSet::Bonsai,
         commitment_a,
     );
-    assert_eq!(
-        tx.prepare_pq_inputs(&spent, &other_value).err(),
-        Some(PqInputError::DeltaMismatch)
+    assert!(
+        tx.prepare_pq_inputs(&spent, &other_value)
+            .unwrap()
+            .verify(&tx, network_type, 0)
+            .is_err()
     );
     assert_ne!(
         pq_sighash(&tx, 0, &spent, &other_value),
@@ -561,9 +554,9 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
             .is_err()
     );
 
-    // The PQ and transparent digests of input 0 are separated by bundle id, so a
-    // signature over one is not a signature over the other: the PQ key's signature over
-    // the transparent digest does not spend the PQ coin.
+    // The PQ and legacy digests of input 0 are in the same bundle, (0, 0), and separated
+    // by the PQ signature context tag, so a signature over one is not a signature over
+    // the other: the PQ key's signature over the legacy digest does not spend the PQ coin.
     let transparent_digest = transparent_sighash(&tx, 0, &spent).unwrap();
     let pq_digest = pq_sighash(&tx, 0, &spent, &pq_coins).unwrap();
     assert_ne!(transparent_digest, pq_digest);
@@ -575,7 +568,7 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
     for (digest, expect_valid) in [(pq_digest, true), (transparent_digest, false)] {
         let mut signature = key.sign(&digest, context).unwrap();
         signature.push(0x01);
-        let input = &mut cross_domain.pq_bundle.as_mut().unwrap().inputs_mut()[0];
+        let input = &mut cross_domain.pq.as_mut().unwrap().inputs_mut()[0];
         *input = PqTxIn::from_parts(
             input.prevout().clone(),
             single_key_script_sig(&signature, &committed.0),
@@ -596,8 +589,8 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
     // The two inputs spend outputs to the same key. A signature made for one input does
     // not spend the other, since each digest commits to its input's position.
     let mut data = tx.into_data();
-    let bundle = data.pq_bundle.as_mut().unwrap();
-    let inputs = bundle.inputs_mut();
+    let parts = data.pq.as_mut().unwrap();
+    let inputs = parts.inputs_mut();
     let swapped: Vec<_> = inputs
         .iter()
         .rev()
@@ -611,7 +604,7 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
         })
         .collect();
     *inputs = swapped;
-    let _: &PqBundle<_> = bundle;
+    let _: &PqParts<_> = parts;
     let prepared = data.prepare_pq_inputs(&spent, &pq_coins).unwrap();
     for index in 0..2 {
         assert!(
@@ -640,7 +633,7 @@ fn v7_coinbase_may_pay_but_not_spend_a_post_quantum_output() {
         .unwrap();
     let tx = round_trip(&build_coinbase(builder).unwrap());
     assert!(tx.is_coinbase());
-    assert_eq!(tx.pq_bundle().unwrap().outputs().len(), 1);
+    assert_eq!(tx.pq_parts().unwrap().outputs().len(), 1);
     assert_eq!(delta_sum(&tx), 0);
     tx.check_v7_transaction_rules().unwrap();
 
@@ -903,7 +896,6 @@ fn v7_coinbase_states_its_block_and_balances() {
             transparent: -ZatBalance::const_from_i64(miner_reward(fees, nsm) as i64),
             coinbase: ZatBalance::const_from_i64(312_500_000 - 37_500_000 - 6_000),
             fee: ZatBalance::const_from_i64(10_000),
-            pq_transparent: ZatBalance::zero(),
         }
     );
     assert_eq!(delta_sum(&tx), 0);
