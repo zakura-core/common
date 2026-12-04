@@ -453,7 +453,7 @@ pub enum ParseError {
         revision: Revision,
     },
     /// The raw encoding of the container plus its 16 bytes of padding has this length in
-    /// bytes, which is outside the range [`f4jumble::VALID_LENGTH`] that F4Jumble accepts.
+    /// bytes, which is outside the range F4Jumble accepts (38 to 4,194,368 bytes).
     InvalidEncodedLength(usize),
 }
 
