@@ -236,6 +236,13 @@ impl<A: Authorization> V7SignatureHashes<'_, A> {
     /// signature for one cannot verify as the other. Only `SIGHASH_ALL` exists for PQ
     /// signatures, so the digest takes no hash type.
     ///
+    /// Transparent and shielded signatures do not commit to the values of the PQ coins
+    /// spent, only to their outpoints through the transaction identifier. They need not:
+    /// the identifier commits to every value pool delta, the PQ delta and the fee among
+    /// them, so a signer knows exactly what the transaction moves and pays whatever the
+    /// PQ coins hold, and a validator rejects the transaction unless the PQ delta is the
+    /// value balance of the coins actually spent.
+    ///
     /// Returns [`SighashError::IndexOutOfRange`] if the transaction has no PQ input at
     /// `index`, and [`SighashError::SpentOutputMismatch`] if `spent_outputs` does not have
     /// one output per PQ input.

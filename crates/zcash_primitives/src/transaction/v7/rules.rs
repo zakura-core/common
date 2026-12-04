@@ -335,9 +335,10 @@ impl core::error::Error for TransactionRuleError {}
 /// - a coinbase transaction has no Orchard actions;
 /// - an Orchard or Ironwood bundle has spends or outputs enabled;
 /// - the Orchard pool balance is not negative;
-/// - no transparent input has a null previous output;
+/// - no transparent or post-quantum input has a null previous output;
 /// - the transparent delta is at least the negated total of the transparent outputs,
-///   and equal to it without transparent inputs;
+///   and equal to it without transparent inputs, and likewise the post-quantum delta and
+///   outputs;
 /// - the transaction has an input and an output;
 /// - the value pool deltas sum to zero.
 ///
@@ -350,7 +351,12 @@ impl core::error::Error for TransactionRuleError {}
 /// transaction with transparent inputs. Full validators also check what needs more
 /// context: that the coinbase bundle's height, subsidy and lockbox deposit and the fee
 /// delta match the block, and the transparent delta of a transaction with transparent
-/// inputs.
+/// inputs. For the post-quantum transparent bundle they also check that its delta is its
+/// value balance against the PQ coins its inputs spend
+/// ([`TransactionData::check_pq_delta`], which `verify_pq_input` runs), that each
+/// transparent input spends a legacy coin and each PQ input a PQ coin, and they count the
+/// sequence numbers of PQ inputs with the transparent ones when deciding whether the
+/// lock time is final.
 ///
 /// The coinbase delta follows ZIP 248's formula, which has no term for the value that
 /// ZIP 271 pays out of the lockbox, so a v7 coinbase transaction that makes that payout

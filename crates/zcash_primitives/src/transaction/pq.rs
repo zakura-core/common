@@ -29,6 +29,9 @@ pub enum PqInputError {
     /// Supply exactly one trusted previous output per transparent input and one per PQ
     /// input, each in input order.
     PreviousOutputCount,
+    /// The PQ bundle's value pool delta is not the value of the PQ coins its inputs
+    /// spend less the value of its outputs.
+    DeltaMismatch,
     /// The committed script evaluated to false.
     ScriptFalse,
     /// The previous output or its spending script failed PQ validation.
@@ -41,6 +44,9 @@ impl fmt::Display for PqInputError {
             Self::MissingInput => f.write_str("no PQ input at this index"),
             Self::PreviousOutputCount => {
                 f.write_str("expected one previous output per transparent input and per PQ input")
+            }
+            Self::DeltaMismatch => {
+                f.write_str("the PQ value pool delta does not match the PQ coins spent and created")
             }
             Self::ScriptFalse => f.write_str("the PQ spending script evaluated to false"),
             Self::Output(e) => e.fmt(f),
@@ -76,6 +82,41 @@ impl TransparentAuthorizingContext for PreviousOutputs<'_> {
     }
 }
 
+impl<A: Authorization> TransactionData<A> {
+    /// Checks that the post-quantum bundle's value pool delta is its value balance: the
+    /// value of `pq_previous_outputs`, the PQ coins its inputs spend in input order, less
+    /// the value of its outputs.
+    ///
+    /// One transaction cannot check this itself, since it does not carry the values of
+    /// the coins it spends. [`TransactionData::verify_pq_input`] checks it for every
+    /// input; a full validator that verifies the inputs another way must check it too.
+    /// A transaction without a PQ bundle passes when its PQ delta is zero.
+    pub fn check_pq_delta(&self, pq_previous_outputs: &[PqTxOut]) -> Result<(), PqInputError> {
+        let delta = self
+            .v7_fields()
+            .map_or(zcash_protocol::value::ZatBalance::zero(), |fields| {
+                fields.value_deltas.pq_transparent
+            });
+        let balance = match self.pq_bundle() {
+            Some(bundle) => {
+                if pq_previous_outputs.len() != bundle.inputs().len() {
+                    return Err(PqInputError::PreviousOutputCount);
+                }
+                bundle
+                    .value_balance(pq_previous_outputs)
+                    .ok_or(PqInputError::DeltaMismatch)?
+            }
+            None if pq_previous_outputs.is_empty() => zcash_protocol::value::ZatBalance::zero(),
+            None => return Err(PqInputError::PreviousOutputCount),
+        };
+        if balance == delta {
+            Ok(())
+        } else {
+            Err(PqInputError::DeltaMismatch)
+        }
+    }
+}
+
 impl<A: Authorization> TransactionData<A>
 where
     A::TransparentAuth: bundle::Authorization<ScriptSig = Script>,
@@ -94,8 +135,10 @@ where
     /// previous output's commitment, and that script must then succeed. The transaction
     /// supplies the digest, the input script and the locktime.
     ///
-    /// The caller also checks what one transaction cannot: that each PQ input spends a PQ
-    /// output, and each transparent input a legacy one.
+    /// It also checks that the PQ value pool delta matches the PQ coins spent
+    /// ([`TransactionData::check_pq_delta`]). The caller checks what one transaction
+    /// cannot: that each PQ input spends a PQ output, and each transparent input a legacy
+    /// one.
     pub fn verify_pq_input(
         &self,
         network: NetworkType,
@@ -114,6 +157,7 @@ where
         {
             return Err(PqInputError::PreviousOutputCount);
         }
+        self.check_pq_delta(pq_previous_outputs)?;
         let previous = &pq_previous_outputs[index];
         // The variant 0 digest does not depend on the hash type, so one digest serves every
         // check in the script; the PQ rules refuse any hash type but `SIGHASH_ALL` first.
@@ -166,6 +210,39 @@ pub(crate) fn pq_sighash<A: Authorization>(
     Some(
         *prepared
             .pq_signature_hash(index, pq_previous_outputs)
+            .ok()?
+            .as_ref(),
+    )
+}
+
+/// The digest that a `SIGHASH_ALL` signature of the transparent input at `index` signs,
+/// given the outputs the transaction's transparent inputs spend.
+#[cfg(test)]
+pub(crate) fn transparent_sighash<A: Authorization>(
+    tx: &TransactionData<A>,
+    index: usize,
+    transparent_previous_outputs: &[TxOut],
+) -> Option<[u8; 32]> {
+    let parts = tx.digest(TxIdDigester);
+    let spent = SpentOutputs::from_context(
+        transparent_previous_outputs.len(),
+        &PreviousOutputs(transparent_previous_outputs),
+    )
+    .ok()?;
+    let prepared = V7SignatureHashes::with_spent_outputs(tx, &parts, spent).ok()?;
+    let coin = transparent_previous_outputs.get(index)?;
+    let input = transparent::sighash::SignableInput::from_parts(
+        tx.transparent_bundle()?,
+        transparent::sighash::SighashType::ALL,
+        index,
+        coin.script_pubkey(),
+        coin.script_pubkey(),
+        coin.value(),
+    )
+    .ok()?;
+    Some(
+        *prepared
+            .signature_hash(&super::sighash::SignableInput::Transparent(input))
             .ok()?
             .as_ref(),
     )

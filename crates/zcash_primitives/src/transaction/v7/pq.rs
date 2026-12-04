@@ -107,9 +107,6 @@ pub struct PqTxOut {
     commitment: [u8; 32],
 }
 
-/// The previous output of a PQ input, as a node stores it with the unspent output.
-pub type PqPreviousOutput = PqTxOut;
-
 impl PqTxOut {
     /// Constructs a PQ output.
     pub fn new(value: Zatoshis, parameters: ParameterSet, commitment: [u8; 32]) -> Self {

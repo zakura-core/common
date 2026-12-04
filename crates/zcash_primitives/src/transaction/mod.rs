@@ -747,9 +747,8 @@ impl<A: Authorization> TransactionData<A> {
     /// bundles of v7 data must still satisfy the ZIP 248 bundle-local rules, which
     /// [`TransactionData::freeze`] checks.
     ///
-    /// # Panics
-    ///
-    /// Panics if the transaction has a post-quantum bundle, which no closure here maps.
+    /// With the `pq` feature, `f_pq` maps the post-quantum transparent bundle, whose
+    /// inputs' `scriptSig`s take the transparent authorization state.
     pub fn map_bundles<B: Authorization>(
         self,
         f_transparent: impl FnOnce(
@@ -762,6 +761,9 @@ impl<A: Authorization> TransactionData<A> {
             Option<orchard::bundle::Bundle<A::OrchardAuth, ZatBalance>>,
         )
             -> Option<orchard::bundle::Bundle<B::OrchardAuth, ZatBalance>>,
+        #[cfg(feature = "pq")] f_pq: impl FnOnce(
+            Option<v7::PqBundle<A::TransparentAuth>>,
+        ) -> Option<v7::PqBundle<B::TransparentAuth>>,
     ) -> TransactionData<B> {
         TransactionData {
             version: self.version,
@@ -775,13 +777,7 @@ impl<A: Authorization> TransactionData<A> {
             ironwood_bundle: f_orchard(self.ironwood_bundle),
             v7: self.v7,
             #[cfg(feature = "pq")]
-            pq_bundle: {
-                assert!(
-                    self.pq_bundle.is_none(),
-                    "map_bundles cannot map a PQ bundle; use map_authorization"
-                );
-                None
-            },
+            pq_bundle: f_pq(self.pq_bundle),
         }
     }
 
@@ -795,9 +791,8 @@ impl<A: Authorization> TransactionData<A> {
     /// bundles of v7 data must still satisfy the ZIP 248 bundle-local rules, which
     /// [`TransactionData::freeze`] checks.
     ///
-    /// # Panics
-    ///
-    /// Panics if the transaction has a post-quantum bundle, which no closure here maps.
+    /// With the `pq` feature, `f_pq` maps the post-quantum transparent bundle, whose
+    /// inputs' `scriptSig`s take the transparent authorization state.
     pub fn try_map_bundles<B: Authorization, E>(
         self,
         f_transparent: impl FnOnce(
@@ -814,6 +809,10 @@ impl<A: Authorization> TransactionData<A> {
             Option<orchard::bundle::Bundle<B::OrchardAuth, ZatBalance>>,
             E,
         >,
+        #[cfg(feature = "pq")] f_pq: impl FnOnce(
+            Option<v7::PqBundle<A::TransparentAuth>>,
+        )
+            -> Result<Option<v7::PqBundle<B::TransparentAuth>>, E>,
     ) -> Result<TransactionData<B>, E> {
         Ok(TransactionData {
             version: self.version,
@@ -827,13 +826,7 @@ impl<A: Authorization> TransactionData<A> {
             ironwood_bundle: f_orchard(self.ironwood_bundle)?,
             v7: self.v7,
             #[cfg(feature = "pq")]
-            pq_bundle: {
-                assert!(
-                    self.pq_bundle.is_none(),
-                    "try_map_bundles cannot map a PQ bundle; use map_authorization"
-                );
-                None
-            },
+            pq_bundle: f_pq(self.pq_bundle)?,
         })
     }
 

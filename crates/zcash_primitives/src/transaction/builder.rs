@@ -212,7 +212,7 @@ pub enum Error<FE> {
     CoinbaseVersionMismatch(TxVersion),
     /// The transaction pays or spends a post-quantum output, which only a v7 transaction
     /// can do, and the proposed version is another one.
-    PqOutputRequiresV7(TxVersion),
+    PqRequiresV7(TxVersion),
     /// A post-quantum input's signing key does not hold the output it spends: the output
     /// does not commit to the single-key script of that key under its parameter set.
     PqInputKeyMismatch,
@@ -295,7 +295,7 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
                 f,
                 "The coinbase configuration cannot build transaction version {version:?}"
             ),
-            Error::PqOutputRequiresV7(version) => write!(
+            Error::PqRequiresV7(version) => write!(
                 f,
                 "A post-quantum output needs a v7 transaction, not {version:?}"
             ),
@@ -1147,7 +1147,7 @@ impl<P, U> Builder<P, U> {
             ));
         }
         if version != TxVersion::V7 && self.has_pq_bundle() {
-            return Err(Error::PqOutputRequiresV7(version));
+            return Err(Error::PqRequiresV7(version));
         }
         if version == TxVersion::V7 && u32::from(self.expiry_height) > v7::MAX_V7_HEIGHT {
             return Err(Error::InvalidExpiryHeight {
@@ -1208,7 +1208,7 @@ impl<P, U> Builder<P, U> {
     /// the inputs and outputs already added to the builder. Returns
     /// [`Error::TargetIncompatible`] if validation fails,
     /// [`Error::CoinbaseVersionMismatch`] if the coinbase configuration fixes another
-    /// version, or [`Error::PqOutputRequiresV7`] if the transaction pays a post-quantum
+    /// version, or [`Error::PqRequiresV7`] if the transaction pays a post-quantum
     /// output and the version is not v7.
     ///
     /// The same validation is performed at build time to catch inputs/outputs
@@ -1564,15 +1564,15 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// transaction's post-quantum transparent bundle.
     ///
     /// Only a v7 transaction can carry one, so the builder then selects v7 by default and
-    /// refuses another proposed version with [`Error::PqOutputRequiresV7`]. A v7 coinbase
+    /// refuses another proposed version with [`Error::PqRequiresV7`]. A v7 coinbase
     /// transaction may pay one.
     #[cfg(feature = "pq")]
-    pub fn add_transparent_pq_output(
+    pub fn add_transparent_pq_output<FE>(
         &mut self,
         parameters: transparent::pq::ParameterSet,
         commitment: &[u8; 32],
         value: Zatoshis,
-    ) -> Result<(), transparent::builder::Error> {
+    ) -> Result<(), Error<FE>> {
         self.pq_builder
             .outputs
             .push(v7::PqTxOut::new(value, parameters, *commitment));
