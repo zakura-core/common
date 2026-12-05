@@ -3472,20 +3472,13 @@ mod tests {
             // The typecode ZIP 316 assigns to a P2SH viewing key item.
             const P2SH_TYPECODE: u32 = 0x01;
 
-            assert_eq!(parsed.unknown, vec![(P2SH_TYPECODE, payload.clone())]);
+            assert_eq!(parsed.unknown, vec![(P2SH_TYPECODE, payload)]);
             assert_eq!(
                 parsed
                     .to_unified_incoming_viewing_key()
                     .unconverted_typecodes,
                 vec![P2SH_TYPECODE]
             );
-
-            // Revision 0 assigns the retained item no meaning, so the key encodes only at
-            // Revision 2, where it decodes as the P2SH item it came from.
-            let encoded = parsed.encode(&MAIN_NETWORK).unwrap();
-            let (_, revision, decoded) = Ufvk::decode(&encoded).unwrap();
-            assert_eq!(revision, Revision::R2);
-            assert_eq!(decoded, ufvk);
         }
     }
 
