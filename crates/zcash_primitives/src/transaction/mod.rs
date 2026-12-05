@@ -2,6 +2,7 @@
 pub mod builder;
 pub mod components;
 pub mod fees;
+pub mod pq;
 pub mod sighash;
 pub mod sighash_v4;
 mod sighash_v5;

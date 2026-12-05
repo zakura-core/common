@@ -1,6 +1,9 @@
 use proptest::prelude::*;
 
 #[cfg(test)]
+mod pq;
+
+#[cfg(test)]
 use {
     crate::transaction::{
         Authorization, Transaction, TransactionData, TxDigests, TxIn, TxVersion,

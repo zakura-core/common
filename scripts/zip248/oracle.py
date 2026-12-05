@@ -314,6 +314,29 @@ def digests(tx, variant0_only=True):
     return txid, auth_digest, dict(effects=effects, counts=counts)
 
 
+def pq_signature_digests(tx, amounts, scripts, pq_spent):
+    """The digest each PQ input signs. `amounts` and `scripts` describe the coins the
+    legacy inputs spend, and `pq_spent` the PQ coins the PQ inputs spend, each as
+    (value, format, scheme, commitment), in input order. A PQ input signs in the
+    transparent bundle (0, 0), with a context that starts with the PQ signature tag."""
+    txid, _, info = digests(tx)
+    payloads = dict((t, p) for t, _, p in info["effects"])
+    inputs, _, pq_inputs, _, _, _ = transparent_effects(payloads[0])
+    assert len(amounts) == len(scripts) == len(inputs)
+    assert len(pq_spent) == len(pq_inputs)
+
+    def coin(value, fmt, scheme, commitment):
+        return struct.pack("<q", value) + bytes([fmt, scheme]) + commitment
+
+    spent_digest = H(b"ZTxPqSpentOutHsh", b"".join(coin(*c) for c in pq_spent))
+    out = []
+    for i, ((prevout, seq), spent) in enumerate(zip(pq_inputs, pq_spent)):
+        context = (b"ZTxPqSigContext_" + spent_digest + prevout + coin(*spent)
+                   + struct.pack("<I", seq) + struct.pack("<H", i))
+        out.append(signature_digest(txid, amounts, scripts, 0, 0, context))
+    return out
+
+
 def signature_digest(txid, amounts, scripts, t, v, context):
     amounts_digest = H(b"ZTxTrAmountsHash", b"".join(struct.pack("<q", a) for a in amounts))
     scripts_digest = H(b"ZTxTrScriptsHash", b"".join(cs(len(s)) + s for s in scripts))

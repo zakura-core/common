@@ -51,7 +51,7 @@ use blake2b_simd::Hash as Blake2bHash;
 
 use ::transparent::{
     bundle::{self as transparent, OutPoint},
-    pq::ParameterSet,
+    pq::{ParameterSet, output::PqOutput},
 };
 use zcash_protocol::{
     TxId,
@@ -141,6 +141,11 @@ impl PqTxOut {
     /// The commitment to the script that a spend must reveal and satisfy.
     pub fn commitment(&self) -> &[u8; 32] {
         &self.commitment
+    }
+
+    /// The output as the PQ spend rules check it.
+    pub fn pq_output(&self) -> PqOutput {
+        PqOutput::new(self.parameters, self.commitment)
     }
 
     /// Reads an output, rejecting a value above `MAX_MONEY` and an undefined format and
@@ -259,6 +264,12 @@ impl<A: transparent::Authorization> PqParts<A> {
     /// The PQ inputs.
     pub fn inputs(&self) -> &[PqTxIn<A>] {
         &self.inputs
+    }
+
+    /// The PQ inputs, to change in tests.
+    #[cfg(test)]
+    pub(crate) fn inputs_mut(&mut self) -> &mut Vec<PqTxIn<A>> {
+        &mut self.inputs
     }
 
     /// The PQ outputs.

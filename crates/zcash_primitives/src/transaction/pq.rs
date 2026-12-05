@@ -1,0 +1,365 @@
+//! Transaction-aware verification of post-quantum transparent inputs.
+//!
+//! The inputs verified here are the post-quantum inputs of a v7 transaction's transparent
+//! bundle ([`PqParts`](super::v7::PqParts)). Every one of them spends a PQ output, so
+//! there is no fallback to legacy script verification: an input either satisfies the
+//! script its previous output commits to, or the transaction is invalid.
+
+use alloc::vec::Vec;
+use core::fmt;
+use transparent::{
+    address::Script,
+    bundle::{self, TxOut},
+    pq::output,
+    sighash::TransparentAuthorizingContext,
+};
+use zcash_protocol::{consensus::NetworkType, value::Zatoshis};
+use zcash_script::interpreter::CallbackTransactionSignatureChecker;
+
+#[cfg(test)]
+use super::sighash::V7SignatureHashes;
+use super::{
+    Authorization, TransactionData, TxIdDigester,
+    sighash_v7::{SighashPrefix, SpentOutputs, pq_spent_outputs_digest},
+    v7::PqTxOut,
+};
+
+/// A PQ input could not be verified.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PqInputError {
+    /// The transaction has no PQ input at this index.
+    MissingInput,
+    /// Supply exactly one trusted previous output per legacy transparent input and one
+    /// per PQ input, each in input order.
+    PreviousOutputCount,
+    /// The transparent value pool delta is not the value of every coin the legacy and PQ
+    /// inputs spend less the value of every legacy and PQ output the transaction creates.
+    TransparentDeltaMismatch,
+    /// The committed script evaluated to false.
+    ScriptFalse,
+    /// The previous output or its spending script failed PQ validation.
+    Output(output::Error),
+}
+
+impl fmt::Display for PqInputError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingInput => f.write_str("no PQ input at this index"),
+            Self::PreviousOutputCount => {
+                f.write_str("expected one previous output per transparent input and per PQ input")
+            }
+            Self::TransparentDeltaMismatch => f.write_str(
+                "the transparent value pool delta does not match the coins spent and created",
+            ),
+            Self::ScriptFalse => f.write_str("the PQ spending script evaluated to false"),
+            Self::Output(e) => e.fmt(f),
+        }
+    }
+}
+
+impl core::error::Error for PqInputError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Output(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+// A decoded transaction carries scripts and signatures. The UTXO set supplies their amounts
+// and locking scripts to the same digest implementation that a signer uses.
+#[derive(Debug)]
+struct PreviousOutputs<'a>(&'a [TxOut]);
+impl bundle::Authorization for PreviousOutputs<'_> {
+    type ScriptSig = Script;
+}
+impl TransparentAuthorizingContext for PreviousOutputs<'_> {
+    fn input_amounts(&self) -> Vec<Zatoshis> {
+        self.0.iter().map(TxOut::value).collect()
+    }
+    fn input_scriptpubkeys(&self) -> Vec<Script> {
+        self.0
+            .iter()
+            .map(|out| out.script_pubkey().clone())
+            .collect()
+    }
+}
+
+impl<A: Authorization> TransactionData<A>
+where
+    A::TransparentAuth: bundle::Authorization<ScriptSig = Script>,
+{
+    /// Does the work that verifying the transaction's post-quantum inputs shares, once:
+    /// checks the previous outputs and the transparent value pool delta, and computes the parts of every PQ
+    /// signature digest that do not depend on the input. Verify each input with
+    /// [`PreparedPqInputs::verify`], in time proportional to that input.
+    ///
+    /// The caller resolves every outpoint and decides whether post-quantum inputs and
+    /// outputs are active. `transparent_previous_outputs` are the outputs the legacy
+    /// transparent inputs spend, one per legacy input in input order (empty without
+    /// any), and `pq_previous_outputs` the PQ outputs the PQ inputs spend, one per PQ
+    /// input in input order. Every v7 signature digest commits to the former, and a PQ
+    /// signature's digest also to the latter; see
+    /// [`V7SignatureHashes::pq_signature_hash`].
+    ///
+    /// Returns [`PqInputError::MissingInput`] if the transaction has no PQ inputs or
+    /// outputs, [`PqInputError::PreviousOutputCount`] if either slice does not have one
+    /// output per input, and [`PqInputError::TransparentDeltaMismatch`] if the transparent
+    /// value pool delta is not the value of every coin the legacy and PQ inputs spend less
+    /// the value of every legacy and PQ output.
+    ///
+    /// That delta check is a convenience, not the validator's check: a validator must
+    /// check the transparent delta against the coins spent and the outputs created, of
+    /// both kinds, for every transaction, since this function is called only to verify PQ
+    /// inputs and refuses a transaction with no PQ entries. A transaction whose legacy
+    /// input funds PQ outputs, with no PQ inputs, is checked by nothing here unless the
+    /// caller prepares it anyway. The caller also checks what one transaction cannot: that
+    /// each PQ input spends a PQ output, and that each legacy input spends a legacy one.
+    ///
+    /// [`V7SignatureHashes::pq_signature_hash`]: super::sighash::V7SignatureHashes::pq_signature_hash
+    pub fn prepare_pq_inputs(
+        &self,
+        transparent_previous_outputs: &[TxOut],
+        pq_previous_outputs: &[PqTxOut],
+    ) -> Result<PreparedPqInputs, PqInputError> {
+        let parts = self.pq_parts().ok_or(PqInputError::MissingInput)?;
+        let transparent_inputs = self.transparent_bundle().map_or(0, |b| b.vin.len());
+        if transparent_previous_outputs.len() != transparent_inputs
+            || pq_previous_outputs.len() != parts.inputs().len()
+        {
+            return Err(PqInputError::PreviousOutputCount);
+        }
+        self.check_transparent_delta(transparent_previous_outputs, pq_previous_outputs)?;
+        // Only a v7 transaction has a digest prefix. Without one every digest is
+        // undefined, so every signature check fails. A committed script that checks no
+        // signature can still succeed.
+        let prefix = SpentOutputs::from_context(
+            transparent_previous_outputs.len(),
+            &PreviousOutputs(transparent_previous_outputs),
+        )
+        .and_then(|spent| {
+            SighashPrefix::new(self.consensus_branch_id, &self.digest(TxIdDigester), &spent)
+        })
+        .ok();
+        Ok(PreparedPqInputs {
+            prefix,
+            spent_outputs_digest: pq_spent_outputs_digest(pq_previous_outputs),
+            pq_previous_outputs: pq_previous_outputs.to_vec(),
+        })
+    }
+}
+
+impl<A: Authorization> TransactionData<A> {
+    /// Checks that the transparent value pool delta is the value of the coins spent,
+    /// `transparent_previous_outputs` and `pq_previous_outputs`, less the value of the
+    /// legacy and PQ outputs created. A transaction without v7 fields has a delta of zero.
+    fn check_transparent_delta(
+        &self,
+        transparent_previous_outputs: &[TxOut],
+        pq_previous_outputs: &[PqTxOut],
+    ) -> Result<(), PqInputError> {
+        // At most a few hundred thousand values of at most 2^63 each, so no sum of them
+        // overflows an i128.
+        let total = |values: &mut dyn Iterator<Item = Zatoshis>| -> i128 {
+            values.map(|v| i128::from(u64::from(v))).sum()
+        };
+        let spent = total(&mut transparent_previous_outputs.iter().map(TxOut::value))
+            + total(&mut pq_previous_outputs.iter().map(PqTxOut::value));
+        let created = total(
+            &mut self
+                .transparent_bundle()
+                .into_iter()
+                .flat_map(|b| b.vout.iter().map(TxOut::value)),
+        ) + total(
+            &mut self
+                .pq_parts()
+                .into_iter()
+                .flat_map(|p| p.outputs().iter().map(PqTxOut::value)),
+        );
+        let delta = self
+            .v7_fields()
+            .map_or(0, |fields| i64::from(fields.value_deltas.transparent));
+        if spent - created == i128::from(delta) {
+            Ok(())
+        } else {
+            Err(PqInputError::TransparentDeltaMismatch)
+        }
+    }
+}
+
+/// What verifying a transaction's post-quantum inputs shares, computed once by
+/// [`TransactionData::prepare_pq_inputs`] after it checked the number of previous
+/// outputs and the transparent value pool delta against them.
+///
+/// It keeps digests and a copy of the PQ previous outputs, not the transaction, so it can
+/// be cached beside an owned transaction and shared between threads that verify its
+/// inputs. The caller must pass [`PreparedPqInputs::verify`] the transaction it was
+/// prepared from, which nothing checks: the signatures are checked against the prepared
+/// digests, so another transaction with the same PQ inputs would verify.
+#[derive(Clone, Debug)]
+pub struct PreparedPqInputs {
+    /// The digest state that every signature digest of the transaction continues, or
+    /// `None` if its digests are undefined.
+    prefix: Option<SighashPrefix>,
+    /// The digest of every PQ previous output, which each PQ signature's context
+    /// commits to.
+    spent_outputs_digest: blake2b_simd::Hash,
+    /// The PQ outputs the PQ inputs spend, one per input in input order.
+    pq_previous_outputs: Vec<PqTxOut>,
+}
+
+impl PreparedPqInputs {
+    /// Checks the PQ input at `index` of `tx`, the transaction this was prepared from,
+    /// in time proportional to that input.
+    ///
+    /// The input's `scriptSig` must push the committed script last, hashing to the
+    /// previous output's commitment, and that script must then succeed. The transaction
+    /// supplies the input script and the locktime, and the prepared digests the digest
+    /// its signatures sign.
+    ///
+    /// Returns [`PqInputError::MissingInput`] if `tx` has no PQ input at `index`, and
+    /// [`PqInputError::PreviousOutputCount`] if `tx` does not have as many PQ inputs as
+    /// this was prepared with.
+    pub fn verify<A: Authorization>(
+        &self,
+        tx: &TransactionData<A>,
+        network: NetworkType,
+        index: usize,
+    ) -> Result<(), PqInputError>
+    where
+        A::TransparentAuth: bundle::Authorization<ScriptSig = Script>,
+    {
+        let parts = tx.pq_parts().ok_or(PqInputError::MissingInput)?;
+        let input = parts
+            .inputs()
+            .get(index)
+            .ok_or(PqInputError::MissingInput)?;
+        if parts.inputs().len() != self.pq_previous_outputs.len() {
+            return Err(PqInputError::PreviousOutputCount);
+        }
+        let previous = &self.pq_previous_outputs[index];
+        // The variant 0 digest does not depend on the hash type, so one digest serves every
+        // check in the script; the PQ rules refuse any hash type but `SIGHASH_ALL` first.
+        let digest = core::cell::OnceCell::new();
+        let sighash = |_: &zcash_script::script::Code, _: &zcash_script::signature::HashType| {
+            *digest.get_or_init(|| self.digest(input.prevout(), previous, input.sequence(), index))
+        };
+        let valid = previous
+            .pq_output()
+            .verify_spend(
+                network,
+                &input.script_sig().0.0,
+                &CallbackTransactionSignatureChecker {
+                    sighash: &sighash,
+                    lock_time: i64::from(tx.lock_time()),
+                    is_final: input.sequence() == u32::MAX,
+                },
+            )
+            .map_err(PqInputError::Output)?;
+        if valid {
+            Ok(())
+        } else {
+            Err(PqInputError::ScriptFalse)
+        }
+    }
+
+    /// The digest that the signatures of the PQ input at `index` sign, or `None` if it
+    /// is undefined.
+    fn digest(
+        &self,
+        prevout: &bundle::OutPoint,
+        previous: &PqTxOut,
+        sequence: u32,
+        index: usize,
+    ) -> Option<[u8; 32]> {
+        let digest = self
+            .prefix
+            .as_ref()?
+            .pq_digest(
+                &self.spent_outputs_digest,
+                prevout,
+                previous,
+                sequence,
+                index,
+            )
+            .ok()?;
+        Some(*digest.as_ref())
+    }
+
+    /// The digest that the signatures of the PQ input at `index` of `tx` sign.
+    #[cfg(test)]
+    pub(crate) fn input_digest<A: Authorization>(
+        &self,
+        tx: &TransactionData<A>,
+        index: usize,
+    ) -> Option<[u8; 32]> {
+        let input = tx.pq_parts()?.inputs().get(index)?;
+        self.digest(
+            input.prevout(),
+            self.pq_previous_outputs.get(index)?,
+            input.sequence(),
+            index,
+        )
+    }
+}
+
+/// The digest that the signatures of the PQ input at `index` sign, given the outputs the
+/// transaction's transparent and PQ inputs spend, or `None` if it is undefined.
+///
+/// It computes every transaction-wide part again, through the signer's
+/// [`V7SignatureHashes::pq_signature_hash`], so tests use it as the reference that
+/// [`PreparedPqInputs`] must agree with.
+#[cfg(test)]
+pub(crate) fn pq_sighash<A: Authorization>(
+    tx: &TransactionData<A>,
+    index: usize,
+    transparent_previous_outputs: &[TxOut],
+    pq_previous_outputs: &[PqTxOut],
+) -> Option<[u8; 32]> {
+    let parts = tx.digest(TxIdDigester);
+    let spent = SpentOutputs::from_context(
+        transparent_previous_outputs.len(),
+        &PreviousOutputs(transparent_previous_outputs),
+    )
+    .ok()?;
+    let prepared = V7SignatureHashes::with_spent_outputs(tx, &parts, spent).ok()?;
+    Some(
+        *prepared
+            .pq_signature_hash(index, pq_previous_outputs)
+            .ok()?
+            .as_ref(),
+    )
+}
+
+/// The digest that a `SIGHASH_ALL` signature of the transparent input at `index` signs,
+/// given the outputs the transaction's transparent inputs spend.
+#[cfg(test)]
+pub(crate) fn transparent_sighash<A: Authorization>(
+    tx: &TransactionData<A>,
+    index: usize,
+    transparent_previous_outputs: &[TxOut],
+) -> Option<[u8; 32]> {
+    let parts = tx.digest(TxIdDigester);
+    let spent = SpentOutputs::from_context(
+        transparent_previous_outputs.len(),
+        &PreviousOutputs(transparent_previous_outputs),
+    )
+    .ok()?;
+    let prepared = V7SignatureHashes::with_spent_outputs(tx, &parts, spent).ok()?;
+    let coin = transparent_previous_outputs.get(index)?;
+    let input = transparent::sighash::SignableInput::from_parts(
+        tx.transparent_bundle()?,
+        transparent::sighash::SighashType::ALL,
+        index,
+        coin.script_pubkey(),
+        coin.script_pubkey(),
+        coin.value(),
+    )
+    .ok()?;
+    Some(
+        *prepared
+            .signature_hash(&super::sighash::SignableInput::Transparent(input))
+            .ok()?
+            .as_ref(),
+    )
+}
