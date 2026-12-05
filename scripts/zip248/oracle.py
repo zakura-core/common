@@ -2,7 +2,8 @@
 """An independent ZIP 248 oracle for the v7 transaction vectors.
 
 It parses v7 transaction bytes and computes the txid, the authorizing data commitment,
-and every variant 0 signature digest, following the ZIP 248 text only. It also checks
+and every variant 0 signature digest, following the ZIP 248 text, plus the post-quantum
+input and output lists this implementation adds to the transparent bundle. It also checks
 that each vector is shaped like a transaction consensus could accept: its value pool
 deltas balance and match its transparent values, it has no NSM delta, and a coinbase
 transaction spends from no pool. ZIP 248 only says that registration does not activate
@@ -303,7 +304,6 @@ def digests(tx, variant0_only=True):
     auth = b""
     for t, v, payload in auths:
         if t == 0:
-            assert sum(counts[0]) > 0, "transparent authorizing data without inputs"
             d = transparent_auth_digest(payload, counts[0], variant0_only)
         elif t == 2:
             d = sapling_auth_digest(payload, *counts[2], variant0_only)
