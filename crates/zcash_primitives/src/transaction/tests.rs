@@ -1,13 +1,7 @@
 use proptest::prelude::*;
 
 #[cfg(test)]
-mod pq {
-    mod bonsai {
-        use transparent::pq::bonsai as crypto;
-        const PARAMETERS: transparent::pq::ParameterSet = transparent::pq::ParameterSet::Bonsai;
-        include!("tests/pq.rs");
-    }
-}
+mod pq;
 
 #[cfg(test)]
 use {
