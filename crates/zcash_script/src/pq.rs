@@ -689,7 +689,7 @@ pub fn eval_script(
     if input.len() > MAX_INPUT_SCRIPT_BYTES {
         return Err(Error::InputSize);
     }
-    if program.0.len() > script::Code::MAX_SIZE {
+    if program.0.len() > MAX_BODY_BYTES {
         return Err(script::Error::ScriptSize(Some(program.0.len())).into());
     }
     let budgeted_checker = BudgetedChecker {
