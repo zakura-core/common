@@ -81,17 +81,63 @@ pub fn eval_script<T: script::Evaluable, U: script::Evaluable>(
     }
 }
 
-pub fn eval<T: Into<opcode::PossiblyBad> + opcode::Evaluable + Clone>(
+/// Fails if `state`'s stacks hold more than `stack_byte_limit` payload bytes, when there is one.
+fn check_stack_bytes(
+    state: &interpreter::State,
+    stack_byte_limit: Option<usize>,
+) -> Result<(), interpreter::Error> {
+    stack_byte_limit.map_or(Ok(()), |limit| state.check_stack_bytes(limit))
+}
+
+/// An instruction [`eval`] can run: any opcode, or a PQ script's instruction.
+pub trait Instruction: Into<opcode::PossiblyBad> + Clone {
+    /// Runs this instruction on `state`, as [`opcode::Evaluable::eval`] does for an opcode.
+    fn eval(
+        &self,
+        flags: interpreter::Flags,
+        script: &script::Code,
+        checker: &dyn interpreter::SignatureChecker,
+        state: interpreter::State,
+    ) -> Result<interpreter::State, interpreter::Error>;
+}
+
+impl<T: Into<opcode::PossiblyBad> + opcode::Evaluable + Clone> Instruction for T {
+    fn eval(
+        &self,
+        flags: interpreter::Flags,
+        script: &script::Code,
+        checker: &dyn interpreter::SignatureChecker,
+        state: interpreter::State,
+    ) -> Result<interpreter::State, interpreter::Error> {
+        opcode::Evaluable::eval(self, flags, script, checker, state)
+    }
+}
+
+/// Executes parsed instructions with the caller's verifier.
+///
+/// With a `stack_byte_limit`, also fails as soon as the primary and alternate stacks together
+/// hold more payload bytes than that, which bounds memory when a PQ script copies its large
+/// arguments. The legacy evaluator passes `None`. Parsing limits and final spending conditions
+/// remain with the caller.
+pub fn eval<T: Instruction>(
     mut iter: impl Iterator<Item = Result<T, script::Error>>,
     flags: interpreter::Flags,
     script_code: &script::Code,
     stack: interpreter::Stack<Vec<u8>>,
     checker: &dyn interpreter::SignatureChecker,
+    stack_byte_limit: Option<usize>,
 ) -> Result<interpreter::Stack<Vec<u8>>, script::Error> {
-    iter.try_fold(interpreter::State::initial(stack), |state, elem| {
+    let initial_state = interpreter::State::initial(stack);
+    check_stack_bytes(&initial_state, stack_byte_limit)
+        .map_err(|e| script::Error::Interpreter(None, e))?;
+    iter.try_fold(initial_state, |state, elem| {
         elem.and_then(|op| {
-            op.eval(flags, script_code, checker, state)
-                .map_err(|e| script::Error::Interpreter(Some(op.clone().into()), e))
+            let state = op
+                .eval(flags, script_code, checker, state)
+                .map_err(|e| script::Error::Interpreter(Some(op.clone().into()), e))?;
+            check_stack_bytes(&state, stack_byte_limit)
+                .map_err(|e| script::Error::Interpreter(Some(op.into()), e))?;
+            Ok(state)
         })
     })
     .and_then(|final_state| match final_state.vexec.len() {
