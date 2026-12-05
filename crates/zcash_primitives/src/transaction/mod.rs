@@ -205,7 +205,7 @@ impl TxVersion {
             BranchId::Nu6_1 => TxVersion::V5,
             BranchId::Nu6_2 => TxVersion::V5,
             BranchId::Nu6_3 => TxVersion::V6,
-            BranchId::Nu7 | BranchId::Nu7_1 => TxVersion::V6,
+            BranchId::Nu7 | BranchId::Nu8 => TxVersion::V6,
         }
     }
 
@@ -222,24 +222,24 @@ impl TxVersion {
                 Sprout | Overwinter => false,
                 Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
                 Nu6_3 => true,
-                Nu7 | Nu7_1 => false, // ZIP 2003
+                Nu7 | Nu8 => false, // ZIP 2003
             },
             TxVersion::V5 => match consensus_branch_id {
                 Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy => false,
                 Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
                 Nu6_3 => true,
-                Nu7 | Nu7_1 => true,
+                Nu7 | Nu8 => true,
             },
             TxVersion::V6 => match consensus_branch_id {
                 Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6
                 | Nu6_1 | Nu6_2 => false,
-                Nu6_3 => true,       // Ironwood / NU6.3
-                Nu7 | Nu7_1 => true, // later upgrades keep v6
+                Nu6_3 => true,     // Ironwood / NU6.3
+                Nu7 | Nu8 => true, // later upgrades keep v6
             },
             TxVersion::V7 => match consensus_branch_id {
                 Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6
                 | Nu6_1 | Nu6_2 | Nu6_3 | Nu7 => false,
-                Nu7_1 => true, // ZIP 248
+                Nu8 => true, // ZIP 248
             },
         }
     }
@@ -1411,7 +1411,7 @@ pub mod testing {
             BranchId::Nu6_2 => Just(TxVersion::V5).boxed(),
             BranchId::Nu6_3 => Just(TxVersion::V6).boxed(),
             BranchId::Nu7 => Just(TxVersion::V6).boxed(),
-            BranchId::Nu7_1 => prop_oneof![Just(TxVersion::V6), Just(TxVersion::V7)].boxed(),
+            BranchId::Nu8 => prop_oneof![Just(TxVersion::V6), Just(TxVersion::V7)].boxed(),
         }
     }
 

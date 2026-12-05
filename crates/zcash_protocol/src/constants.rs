@@ -47,7 +47,7 @@ pub const V7_TX_VERSION: u32 = 7;
 /// The version group ID for Zcash v7 transactions.
 ///
 /// ZIP 248 has not assigned this value yet. This placeholder is valid only on local
-/// networks that activate NU7.1, and will change when the deployment ZIP assigns one.
+/// networks that activate NU8, and will change when the deployment ZIP assigns one.
 pub const V7_VERSION_GROUP_ID: u32 = 0xFFFF_FFF7;
 
 /// The maximum size in bytes of a Zcash block, and therefore the maximum size of any single

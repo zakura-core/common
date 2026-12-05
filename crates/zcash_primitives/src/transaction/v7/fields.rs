@@ -14,7 +14,7 @@ use super::{coinbase::CoinbaseBundle, envelope::ValuePoolDelta, registry::Bundle
 /// they are not repeated here. A zero delta is an absent entry.
 ///
 /// The ZIP 233 bundle has no delta here: it is registered for v7, but this library
-/// assumes that NU7.1 does not activate it, so a typed v7 transaction cannot have one.
+/// assumes that NU8 does not activate it, so a typed v7 transaction cannot have one.
 ///
 /// It is non-exhaustive while ZIP 248 is a draft; construct it from
 /// [`ValueDeltas::default`].

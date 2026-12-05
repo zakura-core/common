@@ -524,18 +524,18 @@ mod tests {
             nu6_2: at_genesis,
             nu6_3: at_genesis,
             nu7: at_genesis,
-            nu7_1: at_genesis,
+            nu8: at_genesis,
         };
         let coinbase = TEST_VECTORS
             .iter()
             .map(|tv| hex::decode(tv.tx.as_bytes()).unwrap())
             .find(|tx| {
-                Transaction::read(&tx[..], BranchId::Nu7_1)
+                Transaction::read(&tx[..], BranchId::Nu8)
                     .unwrap()
                     .is_coinbase()
             })
             .expect("the vectors include a coinbase transaction");
-        let height = Transaction::read(&coinbase[..], BranchId::Nu7_1)
+        let height = Transaction::read(&coinbase[..], BranchId::Nu8)
             .unwrap()
             .coinbase_bundle()
             .expect("a v7 coinbase transaction has a coinbase bundle")
@@ -559,7 +559,7 @@ mod tests {
         // if its only input has a null previous output and a scriptSig that pushes a
         // height.
         let lookalike = crate::transaction::TransactionData::from_parts_v7(
-            BranchId::Nu7_1,
+            BranchId::Nu8,
             0,
             height,
             Some(::transparent::bundle::Bundle {

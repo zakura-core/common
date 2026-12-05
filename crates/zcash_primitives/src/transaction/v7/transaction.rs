@@ -73,7 +73,7 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
             BundleId::ORCHARD => &mut shielded.orchard,
             BundleId::IRONWOOD => &mut shielded.ironwood,
             BundleId::FEE => &mut value_deltas.fee,
-            // ZIP 233 registers this bundle, but NU7.1 is assumed not to activate it, and
+            // ZIP 233 registers this bundle, but NU8 is assumed not to activate it, and
             // a positive delta would create value.
             BundleId::NSM => {
                 return Err(rule_violation(BundleRuleError::InactiveBundle(

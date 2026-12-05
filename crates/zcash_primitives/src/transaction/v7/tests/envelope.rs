@@ -406,7 +406,7 @@ fn envelope_digests_match_the_oracle_where_typed_decoding_fails() {
         envelope.write(&mut encoded).unwrap();
         assert_eq!(hex::encode(&encoded), ev.tx, "{}", ev.scenario);
         assert!(
-            Transaction::read(&encoded[..], BranchId::Nu7_1).is_err(),
+            Transaction::read(&encoded[..], BranchId::Nu8).is_err(),
             "{}",
             ev.scenario
         );

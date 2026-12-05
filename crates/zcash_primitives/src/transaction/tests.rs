@@ -952,7 +952,7 @@ proptest! {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(10))]
     #[test]
-    fn tx_serialization_roundtrip_nu7_1(tx in arb_tx(BranchId::Nu7_1)) {
+    fn tx_serialization_roundtrip_nu8(tx in arb_tx(BranchId::Nu8)) {
         check_roundtrip(tx)?;
     }
 }
