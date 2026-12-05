@@ -84,6 +84,12 @@ impl SealedItem for Ivk {
         match typecode {
             DataTypecode::P2pkh => data.try_into().map(Ivk::P2pkh),
             DataTypecode::P2sh => unreachable!("handled above"),
+            // No incoming viewing key item is defined for a PQ typecode, so ZIP 316's rule for
+            // an unrecognised typecode applies.
+            DataTypecode::PqTransparent(scheme) => Ok(Ivk::Unknown {
+                typecode: scheme.typecode(),
+                data,
+            }),
             DataTypecode::Sapling => data.try_into().map(Ivk::Sapling),
             DataTypecode::Orchard => data.try_into().map(Ivk::Orchard),
             DataTypecode::Unknown(tc) => Ok(Ivk::Unknown { typecode: tc, data }),
