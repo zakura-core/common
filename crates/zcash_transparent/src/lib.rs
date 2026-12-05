@@ -32,6 +32,7 @@ pub mod coinbase;
 pub mod keys;
 #[cfg(feature = "pczt")]
 pub mod pczt;
+pub mod pq;
 pub mod sighash;
 pub mod util;
 #[cfg(feature = "transparent-inputs")]

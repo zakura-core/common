@@ -3742,6 +3742,7 @@ dependencies = [
  "zakura-zcash-script",
  "zcash_spec",
  "zip32",
+ "zpq-sha2-160",
 ]
 
 [[package]]
@@ -3853,6 +3854,16 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zpq-sha2-160"
+version = "0.1.0"
+source = "git+https://github.com/valargroup/bonsai.git?rev=b8e24e25e22a3353007d755ca36e3f3e7f217eb6#b8e24e25e22a3353007d755ca36e3f3e7f217eb6"
+dependencies = [
+ "hmac 0.12.1",
+ "sha2 0.10.9",
+ "zeroize",
+]
 
 [[package]]
 name = "zune-inflate"

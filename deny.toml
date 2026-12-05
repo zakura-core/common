@@ -58,4 +58,7 @@ skip = [
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+allow-git = [
+    # Bonsai, the post-quantum transparent signature scheme, until it has a crates.io release.
+    "https://github.com/valargroup/bonsai.git",
+]
