@@ -1797,6 +1797,11 @@ impl UnifiedIncomingViewingKey {
                     #[cfg(not(feature = "transparent-inputs"))]
                     unknown.push((u32::from(unified::Typecode::P2SH), data.to_vec()));
                 }
+                // This key derives no post-quantum receivers yet, so it keeps the list as it
+                // came, and re-encodes it unchanged.
+                Uitem::Data(unified::Ivk::PqTransparent(receivers)) => {
+                    unknown.push((unified::PQ_FORMAT_0_TYPECODE, receivers.as_bytes().to_vec()));
+                }
                 Uitem::Data(unified::Ivk::Unknown { typecode, data }) => {
                     unknown.push((*typecode, data.clone()));
                 }
@@ -1834,7 +1839,7 @@ impl UnifiedIncomingViewingKey {
     ///
     /// Returns [`UnifiedEncodingError::NotRepresentable`] if this key has no encoding at
     /// `revision`: [`Revision::R0`] cannot encode expiry metadata, a P2SH viewing key
-    /// item, or a key whose only data items are transparent.
+    /// item, a post-quantum receiver list, or a key whose only data items are transparent.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn encode_revision<P: consensus::Parameters>(
@@ -3437,6 +3442,49 @@ mod tests {
             "expected a transparent-only UA, got {}",
             address.encode(&MAIN_NETWORK),
         );
+    }
+
+    #[test]
+    fn pq_incoming_viewing_key_export_round_trips() {
+        use zcash_address::unified::{
+            Encoding, Ivk, PqReceiver, PqReceivers, Revision, Uitem, Uivk,
+        };
+        use zcash_protocol::consensus::NetworkType;
+
+        let receivers = PqReceivers::new(&[
+            PqReceiver::from_bytes([1; 33]),
+            PqReceiver::from_bytes([7; 33]),
+        ])
+        .unwrap();
+        for companion in [None, Some(Ivk::Orchard([4; 64]))] {
+            let mut items = vec![Uitem::Data(Ivk::PqTransparent(receivers.clone()))];
+            items.extend(companion.map(Uitem::Data));
+            let original = Uivk::try_from_items(Revision::R2, items)
+                .unwrap()
+                .encode(&NetworkType::Main);
+            let imported =
+                super::UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &original).unwrap();
+            let exported = imported.encode(&MAIN_NETWORK).unwrap();
+
+            assert_eq!(exported, original);
+            assert_eq!(
+                super::UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &exported).unwrap(),
+                imported
+            );
+            assert_eq!(
+                imported
+                    .encode_revision(&MAIN_NETWORK, Revision::R2)
+                    .unwrap(),
+                original
+            );
+            assert!(matches!(
+                imported.encode_revision(&MAIN_NETWORK, Revision::R0),
+                Err(crate::encoding::UnifiedEncodingError::NotRepresentable {
+                    cause: zcash_address::unified::ParseError::NotDefinedInRevision { .. },
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]
