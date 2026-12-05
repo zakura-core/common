@@ -9,11 +9,12 @@
 //! lock time, after the PQ lists. The coinbase one pays one PQ output and has no input, so
 //! it has no lock time and no transparent authorizing data. The expected values were
 //! produced by this implementation and pinned here, so that any change to the encoding,
-//! its digests or the outpoint numbering fails a test.
-//! `scripts/tests/test_zip248_pq_vectors.py` checks every pinned identifier and commitment
-//! against the independent Python oracle, `scripts/zip248/oracle.py`, and encodes the
-//! mixed vector from its parts. The input scripts are fixed bytes, not valid spends, and
-//! nothing here verifies a signature.
+//! its digests or the outpoint numbering fails a test. The mixed and PQ-only vectors also
+//! pin the digest each PQ input signs.
+//! `scripts/tests/test_zip248_pq_vectors.py` checks every pinned identifier, commitment
+//! and PQ signature digest against the independent Python oracle,
+//! `scripts/zip248/oracle.py`, and encodes the mixed vector from its parts. The input
+//! scripts are fixed bytes, not valid spends, and nothing here verifies a signature.
 
 use alloc::format;
 use alloc::vec;

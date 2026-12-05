@@ -330,3 +330,36 @@ pub(crate) fn pq_sighash<A: Authorization>(
             .as_ref(),
     )
 }
+
+/// The digest that a `SIGHASH_ALL` signature of the transparent input at `index` signs,
+/// given the outputs the transaction's transparent inputs spend.
+#[cfg(test)]
+pub(crate) fn transparent_sighash<A: Authorization>(
+    tx: &TransactionData<A>,
+    index: usize,
+    transparent_previous_outputs: &[TxOut],
+) -> Option<[u8; 32]> {
+    let parts = tx.digest(TxIdDigester);
+    let spent = SpentOutputs::from_context(
+        transparent_previous_outputs.len(),
+        &PreviousOutputs(transparent_previous_outputs),
+    )
+    .ok()?;
+    let prepared = V7SignatureHashes::with_spent_outputs(tx, &parts, spent).ok()?;
+    let coin = transparent_previous_outputs.get(index)?;
+    let input = transparent::sighash::SignableInput::from_parts(
+        tx.transparent_bundle()?,
+        transparent::sighash::SighashType::ALL,
+        index,
+        coin.script_pubkey(),
+        coin.script_pubkey(),
+        coin.value(),
+    )
+    .ok()?;
+    Some(
+        *prepared
+            .signature_hash(&super::sighash::SignableInput::Transparent(input))
+            .ok()?
+            .as_ref(),
+    )
+}
