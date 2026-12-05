@@ -2167,6 +2167,25 @@ impl UnifiedIncomingViewingKey {
         #[cfg(not(feature = "transparent-inputs"))]
         let transparent = None;
 
+        // An allowed Sapling item that has no address at this index must not leave a
+        // transparent-only address behind, which would discard the recipient's shielded
+        // receiving capability. No unified address that the request allows exists at this
+        // index, so report the Sapling failure, and `find_address` searches on.
+        #[cfg(feature = "sapling")]
+        {
+            #[cfg(feature = "orchard")]
+            let has_orchard_receiver = orchard.is_some();
+            #[cfg(not(feature = "orchard"))]
+            let has_orchard_receiver = false;
+            if request.sapling != Omit
+                && self.sapling.is_some()
+                && sapling.is_none()
+                && !has_orchard_receiver
+            {
+                return Err(AddressGenerationError::InvalidSaplingDiversifierIndex(_j));
+            }
+        }
+
         UnifiedAddress::from_receivers(
             #[cfg(feature = "orchard")]
             orchard,
@@ -2294,6 +2313,21 @@ impl UnifiedIncomingViewingKey {
                     return Err(AddressGenerationError::ReceiverTypeNotSupported(
                         Typecode::P2PKH,
                     ));
+                }
+
+                // A request that allows a shielded receiver, against a key that has no
+                // shielded item the request allows, can produce only a transparent-only
+                // address. That is the honest result for a key that has nothing but a
+                // transparent item, but a data item that this build cannot interpret may be
+                // a shielded receiver, so refuse as `AllAvailableKeys` does. A request that
+                // omits every shielded receiver asks for a transparent-only address, and
+                // gets one.
+                let allows_shielded = req.orchard() != Omit || req.sapling() != Omit;
+                let has_allowed_shielded = (req.orchard() != Omit && self.has_orchard())
+                    || (req.sapling() != Omit && self.has_sapling());
+                if allows_shielded && !has_allowed_shielded && self.has_uninterpretable_data_item()
+                {
+                    return Err(AddressGenerationError::NoSatisfiableReceiver);
                 }
 
                 Ok(req)
@@ -3193,6 +3227,104 @@ mod tests {
         }
         // The full viewing key keeps the item, so it still encodes.
         assert!(ufvk.encode(&MAIN_NETWORK).is_ok());
+    }
+
+    /// A custom request that allows a Sapling receiver does not yield a transparent-only
+    /// address at an index where the key's Sapling item has no address, but searches on.
+    #[test]
+    #[cfg(all(feature = "sapling", feature = "transparent-inputs"))]
+    #[cfg(feature = "zip32-addresses")]
+    fn allowed_sapling_without_address_is_not_dropped() {
+        use super::{AddressGenerationError, UnifiedAddressRequest};
+        use crate::keys::transparent::gap_limits::generate_address_list;
+        use ::transparent::keys::{NonHardenedChildIndex, TransparentKeyScope};
+
+        let account_pubkey = AccountPrivKey::from_seed(&MAIN_NETWORK, &seed(), AccountId::ZERO)
+            .unwrap()
+            .to_account_pubkey();
+        let dfvk =
+            sapling::spending_key(&seed(), 1, AccountId::ZERO).to_diversifiable_full_viewing_key();
+        let ufvk = UnifiedFullViewingKey::new(
+            Some(account_pubkey.clone()),
+            Some(dfvk.clone()),
+            #[cfg(feature = "orchard")]
+            None,
+        )
+        .unwrap();
+        let uivk = ufvk.to_unified_incoming_viewing_key();
+
+        // The first transparent index at which the Sapling item has no address.
+        let j = (0u32..)
+            .find(|j| dfvk.address(DiversifierIndex::from(*j)).is_none())
+            .unwrap();
+
+        assert!(matches!(
+            uivk.address(j.into(), UnifiedAddressRequest::ALLOW_ALL),
+            Err(AddressGenerationError::InvalidSaplingDiversifierIndex(at))
+                if at == DiversifierIndex::from(j)
+        ));
+        let (ua, found) = uivk
+            .find_address(j.into(), UnifiedAddressRequest::ALLOW_ALL)
+            .unwrap();
+        assert!(found > DiversifierIndex::from(j));
+        assert!(ua.has_sapling());
+
+        // Gap generation still records the transparent address at that index.
+        let index = NonHardenedChildIndex::from_index(j).unwrap();
+        let list = generate_address_list(
+            &uivk,
+            Some(&ufvk),
+            TransparentKeyScope::EXTERNAL,
+            UnifiedAddressRequest::ALLOW_ALL,
+            index..NonHardenedChildIndex::from_index(j + 1).unwrap(),
+            true,
+        )
+        .unwrap();
+        let taddr = account_pubkey
+            .derive_external_ivk()
+            .unwrap()
+            .derive_address(index)
+            .unwrap();
+        assert_eq!(list, vec![(Address::from(taddr), taddr, index)]);
+    }
+
+    /// A custom request that allows a shielded receiver refuses a key whose only
+    /// interpretable item is transparent but which has an item this build cannot
+    /// interpret, as `AllAvailableKeys` does.
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    #[cfg(feature = "zip32-addresses")]
+    fn custom_request_refuses_incomplete_transparent_key() {
+        use super::{AddressGenerationError, UnifiedAddressRequest};
+
+        let transparent_ivk = AccountPrivKey::from_seed(&MAIN_NETWORK, &seed(), AccountId::ZERO)
+            .unwrap()
+            .to_account_pubkey()
+            .derive_external_ivk()
+            .unwrap();
+        let uivk = super::UnifiedIncomingViewingKey::new(
+            Some(transparent_ivk),
+            #[cfg(feature = "sapling")]
+            None,
+            #[cfg(feature = "orchard")]
+            None,
+            vec![(0xBF, vec![0u8; 32])],
+            None,
+            None,
+            vec![],
+        );
+
+        assert!(matches!(
+            uivk.address(0u32.into(), UnifiedAddressRequest::ALLOW_ALL),
+            Err(AddressGenerationError::NoSatisfiableReceiver)
+        ));
+        // A request for a transparent-only address gets one.
+        assert!(
+            !uivk
+                .address(0u32.into(), UnifiedAddressRequest::TRANSPARENT_ONLY)
+                .unwrap()
+                .has_sapling()
+        );
     }
 
     #[test]

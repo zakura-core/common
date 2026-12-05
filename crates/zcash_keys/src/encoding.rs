@@ -132,7 +132,7 @@ pub enum UnifiedEncodingError {
     /// these typecodes, that this build cannot interpret and so could not carry over. No
     /// encoding records their absence, so an encoding would present the key as a complete
     /// description of the account.
-    UnconvertedItems(Vec<u32>),
+    UnconvertedItems(alloc::vec::Vec<u32>),
 }
 
 impl fmt::Display for UnifiedEncodingError {
