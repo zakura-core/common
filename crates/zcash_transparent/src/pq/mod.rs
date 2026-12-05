@@ -101,10 +101,16 @@ impl ParameterSet {
             Self::Bonsai => PqScheme::Bonsai,
         }
     }
-    /// The parameter set a Unified Address receiver's scheme names.
-    pub const fn from_address_scheme(scheme: PqScheme) -> Self {
+    /// The parameter set a Unified Address receiver's scheme names, if this crate defines
+    /// one.
+    ///
+    /// A receiver may name a scheme no rules define yet: an address decoder accepts it, and
+    /// an output paying it would be invalid in the transaction that creates it. Returning
+    /// `None` here lets a sender refuse that payment before building it.
+    pub const fn from_address_scheme(scheme: PqScheme) -> Option<Self> {
         match scheme {
-            PqScheme::Bonsai => Self::Bonsai,
+            PqScheme::Bonsai => Some(Self::Bonsai),
+            PqScheme::Unknown(_) => None,
         }
     }
 }

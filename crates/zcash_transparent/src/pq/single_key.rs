@@ -98,7 +98,8 @@ mod tests {
     use crate::pq::bonsai;
     use crate::pq::output;
     use zcash_address::unified::{
-        Address, Container, Encoding, PqScheme, Receiver, Revision, Uitem,
+        Address, Container, Encoding, PQ_COMMITMENT_BYTES, PQ_FORMAT_0, PqReceiver, PqScheme,
+        Receiver, Revision, Uitem,
     };
     use zcash_protocol::consensus::NetworkType;
 
@@ -165,14 +166,19 @@ mod tests {
     fn address_schemes_and_parameter_sets_map_both_ways() {
         let (parameters, scheme) = (ParameterSet::Bonsai, PqScheme::Bonsai);
         assert_eq!(parameters.address_scheme(), scheme);
-        assert_eq!(ParameterSet::from_address_scheme(scheme), parameters);
-        // The output bytes the address layer documents for the scheme are the ones the output
-        // rules write and read: format 0, this parameter set's scheme number, and a commitment
-        // of format 0's length.
-        assert_eq!(scheme.format(), 0);
-        assert_eq!(parameters.scheme(), scheme.scheme());
-        assert_eq!(ParameterSet::from_scheme(scheme.scheme()), Some(parameters));
-        assert_eq!(scheme.commitment_bytes(), output::COMMITMENT_BYTES);
+        assert_eq!(ParameterSet::from_address_scheme(scheme), Some(parameters));
+        // A receiver may name a scheme this crate does not define; a sender cannot pay it.
+        assert_eq!(
+            ParameterSet::from_address_scheme(PqScheme::Unknown(2)),
+            None
+        );
+        // The output bytes the address layer documents for the receiver are the ones the
+        // output rules write and read: format 0, this parameter set's scheme number, and a
+        // commitment of format 0's length.
+        assert_eq!(PQ_FORMAT_0, 0);
+        assert_eq!(parameters.scheme(), scheme.byte());
+        assert_eq!(ParameterSet::from_scheme(scheme.byte()), Some(parameters));
+        assert_eq!(PQ_COMMITMENT_BYTES, output::COMMITMENT_BYTES);
     }
 
     #[test]
@@ -183,10 +189,10 @@ mod tests {
         let (parameters, key) = (ParameterSet::Bonsai, bonsai_key());
         let ua = Address::try_from_items(
             Revision::R2,
-            alloc::vec![Uitem::Data(Receiver::PqTransparent {
-                scheme: parameters.address_scheme(),
-                commitment: commitment(parameters, &key).expect("key length matches"),
-            })],
+            alloc::vec![Uitem::Data(Receiver::PqTransparent(PqReceiver::new(
+                parameters.address_scheme(),
+                commitment(parameters, &key).expect("key length matches"),
+            )))],
         )
         .expect("a PQ receiver alone is a valid Revision 2 address");
 
@@ -196,9 +202,10 @@ mod tests {
             .items()
             .into_iter()
             .find_map(|receiver| match receiver {
-                Receiver::PqTransparent { scheme, commitment } => Some(output::PqOutput::new(
-                    ParameterSet::from_address_scheme(scheme),
-                    commitment,
+                Receiver::PqTransparent(receiver) => Some(output::PqOutput::new(
+                    ParameterSet::from_address_scheme(receiver.scheme())
+                        .expect("the receiver names Bonsai"),
+                    *receiver.commitment(),
                 )),
                 _ => None,
             })
