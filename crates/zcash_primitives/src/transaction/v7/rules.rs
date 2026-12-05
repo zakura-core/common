@@ -6,8 +6,9 @@
 //! [`TransactionData::map_bundles`] can replace the bundles of checked data. The rules
 //! that only constrain one bundle's own fields are held by that bundle's type or checked
 //! when it is decoded. The rule that every signature a transparent input supplies to a
-//! checksig operation uses `SIGHASH_ALL` can only be checked by running its scripts, under
-//! `zcash_script`'s `Flags::SigHashAllOnly`.
+//! checksig operation uses `SIGHASH_ALL` can only be checked by running its scripts: under
+//! `zcash_script`'s `Flags::SigHashAllOnly` for a legacy script, and under the
+//! post-quantum rules, which allow `SIGHASH_ALL` alone, for a post-quantum output.
 //!
 //! Most other consensus rules are not bundle-local: a transaction that breaks one is
 //! well-formed, and still decodes. The exceptions are bundles that typed data cannot
@@ -95,19 +96,19 @@ impl core::error::Error for BundleRuleError {}
 /// bundle-local rules that relate its parts. Transactions of earlier versions are
 /// returned unchanged.
 ///
-/// A v7 transparent bundle with neither inputs nor outputs is dropped, since the
-/// encoding omits it. Without transparent inputs, the lock time is set to 0: the
+/// A v7 transparent bundle with neither legacy inputs nor legacy outputs is dropped, as
+/// are post-quantum parts with neither inputs nor outputs, since the encoding then holds
+/// zero counts. Without legacy or post-quantum inputs, the lock time is set to 0: the
 /// encoding has no lock time then, and ZIP 248 takes it to be 0.
 pub(crate) fn conform<A: Authorization>(
     mut tx: TransactionData<A>,
 ) -> Result<TransactionData<A>, BundleRuleError> {
     if tx.v7.is_some() {
-        tx.transparent_bundle = tx.transparent_bundle.filter(transparent::has_effects);
-        if !tx
+        tx.transparent_bundle = tx
             .transparent_bundle
-            .as_ref()
-            .is_some_and(transparent::has_auth)
-        {
+            .filter(transparent::has_legacy_effects);
+        tx.pq = tx.pq.filter(|parts| !parts.is_empty());
+        if !transparent::has_auth(&tx) {
             tx.lock_time = 0;
         }
     }
@@ -144,7 +145,7 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
         return Err(BundleRuleError::MixedSaplingAnchors);
     }
     let deltas = &fields.value_deltas;
-    if deltas.transparent != ZatBalance::zero() && tx.transparent_bundle.is_none() {
+    if deltas.transparent != ZatBalance::zero() && !transparent::has_effects(tx) {
         return Err(BundleRuleError::DeltaWithoutBundle(BundleType::TRANSPARENT));
     }
     if deltas.coinbase != ZatBalance::zero() && fields.coinbase_bundle.is_none() {
@@ -182,12 +183,8 @@ fn spent_pool<A: Authorization>(tx: &TransactionData<A>) -> Option<BundleType> {
         b.as_ref().is_some_and(|b| b.flags().spends_enabled())
     };
     [
-        (
-            BundleType::TRANSPARENT,
-            tx.transparent_bundle
-                .as_ref()
-                .is_some_and(|b| !b.vin.is_empty()),
-        ),
+        // Legacy and post-quantum inputs both spend from the transparent pool.
+        (BundleType::TRANSPARENT, transparent::has_auth(tx)),
         (
             BundleType::SAPLING,
             tx.sapling_bundle
@@ -199,6 +196,36 @@ fn spent_pool<A: Authorization>(tx: &TransactionData<A>) -> Option<BundleType> {
     ]
     .into_iter()
     .find_map(|(pool, spends)| spends.then_some(pool))
+}
+
+/// What the rules need to know of the post-quantum inputs and outputs of a v7
+/// transaction's transparent bundle.
+#[derive(Default)]
+struct PqSummary {
+    outputs: usize,
+    output_total: i128,
+    null_prevout: bool,
+}
+
+impl PqSummary {
+    /// Summarizes the transaction's PQ inputs and outputs.
+    fn of<A: Authorization>(tx: &TransactionData<A>) -> Self {
+        if let Some(parts) = &tx.pq {
+            return Self {
+                outputs: parts.outputs().len(),
+                output_total: parts
+                    .outputs()
+                    .iter()
+                    .map(|output| i128::from(output.value().into_u64()))
+                    .sum(),
+                null_prevout: parts
+                    .inputs()
+                    .iter()
+                    .any(|input| *input.prevout() == ::transparent::bundle::OutPoint::NULL),
+            };
+        }
+        Self::default()
+    }
 }
 
 /// A violation of one of the consensus rules that
@@ -234,9 +261,10 @@ pub enum TransactionRuleError {
     /// A transparent input has a null previous output. Only the coinbase transactions of
     /// earlier versions have one; a v7 coinbase transaction has no transparent inputs.
     NullPrevout,
-    /// The transparent delta is below the negated total of the transparent outputs,
-    /// which no spent outputs can produce, or a transaction without transparent inputs
-    /// has a transparent delta that is not that negated total.
+    /// The transparent delta is below the negated total of the legacy and post-quantum
+    /// transparent outputs, which no spent outputs can produce, or a transaction without
+    /// legacy or post-quantum inputs has a transparent delta that is not that negated
+    /// total.
     TransparentDeltaMismatch,
     /// The transaction has no input: no coinbase bundle, transparent input, or Sapling
     /// spend, and no Orchard or Ironwood bundle with spends enabled.
@@ -296,9 +324,10 @@ impl core::error::Error for TransactionRuleError {}
 /// - a coinbase transaction has no Orchard actions;
 /// - an Orchard or Ironwood bundle has spends or outputs enabled;
 /// - the Orchard pool balance is not negative;
-/// - no transparent input has a null previous output;
-/// - the transparent delta is at least the negated total of the transparent outputs,
-///   and equal to it without transparent inputs;
+/// - no transparent or post-quantum input has a null previous output;
+/// - the transparent delta is at least the negated total of the legacy and
+///   post-quantum transparent outputs, and equal to it without legacy or post-quantum
+///   inputs;
 /// - the transaction has an input and an output;
 /// - the value pool deltas sum to zero.
 ///
@@ -310,8 +339,12 @@ impl core::error::Error for TransactionRuleError {}
 /// repeats, and it does not cap the total value of the transparent outputs of a
 /// transaction with transparent inputs. Full validators also check what needs more
 /// context: that the coinbase bundle's height, subsidy and lockbox deposit and the fee
-/// delta match the block, and the transparent delta of a transaction with transparent
-/// inputs.
+/// delta match the block, and that the transparent delta of a transaction with legacy or
+/// post-quantum inputs is the value of every coin those inputs spend less the value of
+/// every legacy and post-quantum output. They also check that each legacy input spends a
+/// legacy coin and each post-quantum input a post-quantum coin, and they count the
+/// sequence numbers of post-quantum inputs with the legacy ones when deciding whether
+/// the lock time is final.
 ///
 /// The coinbase delta follows ZIP 248's formula, which has no term for the value that
 /// ZIP 271 pays out of the lockbox, so a v7 coinbase transaction that makes that payout
@@ -372,30 +405,35 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
         return Err(TransactionRuleError::OrchardBalanceNegative);
     }
 
-    let (transparent_inputs, transparent_outputs) = tx
+    let transparent_outputs = tx
         .transparent_bundle
         .as_ref()
-        .map_or((0, &[][..]), |bundle| (bundle.vin.len(), &bundle.vout[..]));
+        .map_or(&[][..], |bundle| &bundle.vout[..]);
+    let pq = PqSummary::of(tx);
     // > A transparent input in a non-coinbase transaction MUST NOT have a null prevout.
     //
-    // A v7 coinbase transaction has no transparent inputs, so no v7 input may have one.
-    if tx.transparent_bundle.as_ref().is_some_and(|bundle| {
-        bundle
-            .vin
-            .iter()
-            .any(|input| *input.prevout() == ::transparent::bundle::OutPoint::NULL)
-    }) {
+    // A v7 coinbase transaction has no transparent inputs, so no v7 input, legacy or
+    // post-quantum, may have one.
+    if pq.null_prevout
+        || tx.transparent_bundle.as_ref().is_some_and(|bundle| {
+            bundle
+                .vin
+                .iter()
+                .any(|input| *input.prevout() == ::transparent::bundle::OutPoint::NULL)
+        })
+    {
         return Err(TransactionRuleError::NullPrevout);
     }
     let output_total: i128 = transparent_outputs
         .iter()
         .map(|output| i128::from(output.value().into_u64()))
-        .sum();
-    // The delta is the value of the spent outputs, which is not negative, less the
-    // value of the created outputs.
+        .sum::<i128>()
+        + pq.output_total;
+    // The delta is the value of the spent outputs, legacy and post-quantum, which is not
+    // negative, less the value of the created outputs.
     let transparent_delta = zat(deltas.transparent);
     if transparent_delta < -output_total
-        || (transparent_inputs == 0 && transparent_delta != -output_total)
+        || (!transparent::has_auth(tx) && transparent_delta != -output_total)
     {
         return Err(TransactionRuleError::TransparentDeltaMismatch);
     }
@@ -407,6 +445,7 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
         bundle.as_ref().is_some_and(|b| b.flags().outputs_enabled())
     };
     let has_outputs = !transparent_outputs.is_empty()
+        || pq.outputs > 0
         || tx
             .sapling_bundle
             .as_ref()

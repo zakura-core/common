@@ -13,7 +13,7 @@ use zcash_protocol::{
 use super::{
     CoinbaseBundle, MAX_COINBASE_DATA_LEN, MinerPoll, MinerSignal, V7Fields, ValueDeltas,
     rules::check_bundle_local_rules,
-    transparent::{has_auth, has_effects},
+    transparent::{has_auth, has_legacy_effects},
 };
 use crate::transaction::{Authorization, TransactionData, TxVersion};
 
@@ -98,7 +98,7 @@ pub(crate) fn fit_v7_fields<A: Authorization>(tx: &mut TransactionData<A>) {
         if let Some(bundle) = &mut tx.transparent_bundle {
             bundle.vin.clear();
         }
-        tx.transparent_bundle = tx.transparent_bundle.take().filter(has_effects);
+        tx.transparent_bundle = tx.transparent_bundle.take().filter(has_legacy_effects);
         tx.sapling_bundle = tx
             .sapling_bundle
             .take()
@@ -112,7 +112,7 @@ pub(crate) fn fit_v7_fields<A: Authorization>(tx: &mut TransactionData<A>) {
     if tx.transparent_bundle.is_none() {
         fields.value_deltas.transparent = ZatBalance::zero();
     }
-    if !tx.transparent_bundle.as_ref().is_some_and(has_auth) {
+    if !has_auth(tx) {
         tx.lock_time = 0;
     }
     check_bundle_local_rules(tx).expect("the data was fitted to the rules");

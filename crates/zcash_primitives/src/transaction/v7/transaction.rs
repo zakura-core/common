@@ -10,10 +10,11 @@
 //! Decoding also enforces the other ZIP 248 bundle-local rules: those on each bundle's own
 //! fields, such as the coinbase bundle's, and those [`TransactionData::from_parts_v7`]
 //! checks, such as that a value pool delta has its effecting bundle. The exception is the
-//! rule that transparent signatures use `SIGHASH_ALL`, which only script verification
-//! under `zcash_script`'s `Flags::SigHashAllOnly` can check. Decoding leaves the rules
-//! that relate bundles to each other's values or to the chain to full validators: for
-//! example, that the deltas balance, and the sign of the fee.
+//! rule that transparent signatures use `SIGHASH_ALL`, which only script verification can
+//! check (under `zcash_script`'s `Flags::SigHashAllOnly` for a legacy script, and under the
+//! post-quantum rules, which allow `SIGHASH_ALL` alone, for a post-quantum output). Decoding
+//! leaves the rules that relate bundles to each other's values or to the chain to full
+//! validators: for example, that the deltas balance, and the sign of the fee.
 //! [`TransactionData::check_v7_transaction_rules`] checks those of them that need only
 //! the transaction.
 
@@ -102,16 +103,17 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
             .map(|i| &effects[i])
     };
 
-    // ZIP 248 takes the lock time to be 0 when the transparent bundle has no inputs, and
-    // so encodes none.
+    // The legacy and post-quantum transparent inputs and outputs share one payload.
+    // ZIP 248 takes the lock time to be 0 when the bundle has no inputs, and so encodes
+    // none.
     let mut lock_time = 0;
-    let transparent_bundle = effect(BundleType::TRANSPARENT)
+    let transparent_parts = effect(BundleType::TRANSPARENT)
         .map(|effect| {
             let effects = effect.decode(|r| transparent::Effects::read(r))?;
             lock_time = effects.lock_time();
             let input_auth = match (effects.has_inputs(), auth(BundleType::TRANSPARENT)) {
                 (true, Some(auth)) => auth.decode(|r| effects.read_auth(r))?,
-                (false, None) => Vec::new(),
+                (false, None) => effects.read_auth(&[][..])?,
                 (true, None) => return Err(missing_auth(BundleType::TRANSPARENT)),
                 (false, Some(_)) => {
                     return Err(invalid(
@@ -119,9 +121,10 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
                     ));
                 }
             };
-            effects.into_bundle(input_auth)
+            effects.into_parts(input_auth)
         })
         .transpose()?;
+    let (transparent_bundle, pq) = transparent_parts.map_or((None, None), |p| (p.bundle, p.pq));
 
     let coinbase_bundle = effect(BundleType::COINBASE)
         .map(|effect| effect.decode(CoinbaseBundle::read))
@@ -153,7 +156,7 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
         shielded.ironwood,
     )?;
 
-    TransactionData::from_parts_v7(
+    TransactionData::from_parts_v7_with_pq(
         consensus_branch_id,
         lock_time,
         BlockHeight::from_u32(header.expiry_height),
@@ -165,6 +168,7 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
             value_deltas,
             coinbase_bundle,
         },
+        pq,
     )
     .map_err(rule_violation)
 }
@@ -234,17 +238,13 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
 
     let mut effects = Vec::new();
     let mut auths = Vec::new();
-    if let Some(bundle) = tx
-        .transparent_bundle
-        .as_ref()
-        .filter(|b| transparent::has_effects(b))
-    {
+    if transparent::has_effects(tx) {
         effects.push(payload(BundleId::TRANSPARENT, |w| {
-            transparent::write_effects(w, bundle, tx.lock_time)
+            transparent::write_effects(w, tx)
         })?);
-        if transparent::has_auth(bundle) {
+        if transparent::has_auth(tx) {
             auths.push(payload(BundleId::TRANSPARENT, |w| {
-                transparent::write_auth(w, bundle)
+                transparent::write_auth(w, tx)
             })?);
         }
     }

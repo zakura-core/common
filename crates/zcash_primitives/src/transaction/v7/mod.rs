@@ -11,8 +11,9 @@
 //! deltas that no bundle carries as its value balance are its [`V7Fields`]. Every v7
 //! [`Transaction`](super::Transaction) satisfies the ZIP 248 bundle-local rules
 //! ([`BundleRuleError`]), except the rule that transparent signatures use `SIGHASH_ALL`,
-//! which only script verification under `zcash_script`'s `Flags::SigHashAllOnly` can
-//! check.
+//! which only script verification can check: under `zcash_script`'s
+//! `Flags::SigHashAllOnly` for a legacy script, and under the post-quantum rules,
+//! which allow `SIGHASH_ALL` alone, for a post-quantum output.
 //!
 //! [ZIP 248]: https://zips.z.cash/zip-0248
 
@@ -28,6 +29,7 @@ mod coinbase;
 pub(crate) mod digest;
 mod envelope;
 mod fields;
+pub(crate) mod pq;
 mod registry;
 mod rules;
 pub(crate) mod sighash_info;
@@ -41,6 +43,7 @@ pub(crate) use envelope::write_bundle_id;
 pub use envelope::{BundleData, Envelope, EnvelopeError, Header, MapKind, ValuePoolDelta};
 pub(crate) use fields::{ShieldedBalances, value_pool_deltas};
 pub use fields::{V7Fields, ValueDeltas};
+pub use pq::{PQ_FORMAT_0, PqParts, PqTxIn, PqTxOut, pq_outpoint, pq_output_index, pq_parameters};
 pub use registry::{BundleId, BundleType, BundleVariant, Registration};
 pub use rules::{BundleRuleError, TransactionRuleError};
 pub(crate) use rules::{check_transaction_local_rules, conform};

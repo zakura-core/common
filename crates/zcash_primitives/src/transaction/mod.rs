@@ -325,6 +325,10 @@ pub struct TransactionData<A: Authorization> {
     ironwood_bundle: Option<orchard::bundle::Bundle<A::OrchardAuth, ZatBalance>>,
     /// The parts only a v7 transaction has; `Some` exactly when `version` is v7.
     v7: Option<v7::V7Fields>,
+    /// The post-quantum inputs and outputs of the transparent bundle, which only a v7
+    /// transaction has, and which are `None` when there are neither. Their inputs'
+    /// `scriptSig`s take the transparent bundle's authorization state.
+    pq: Option<v7::PqParts<A::TransparentAuth>>,
 }
 
 impl Clone for TransactionData<Authorized> {
@@ -340,6 +344,7 @@ impl Clone for TransactionData<Authorized> {
             orchard_bundle: self.orchard_bundle.clone(),
             ironwood_bundle: self.ironwood_bundle.clone(),
             v7: self.v7.clone(),
+            pq: self.pq.clone(),
         }
     }
 }
@@ -389,6 +394,7 @@ impl<A: Authorization> TransactionData<A> {
             orchard_bundle,
             ironwood_bundle: None,
             v7: None,
+            pq: None,
         }
     }
 
@@ -425,7 +431,45 @@ impl<A: Authorization> TransactionData<A> {
             orchard_bundle,
             ironwood_bundle,
             v7: None,
+            pq: None,
         }
+    }
+
+    /// Constructs a v7 [`TransactionData`] whose transparent bundle has post-quantum
+    /// inputs or outputs.
+    ///
+    /// This is [`TransactionData::from_parts_v7`] with the PQ inputs and outputs of the
+    /// transparent bundle as well. They share the transparent bundle's one value pool
+    /// delta, [`v7::ValueDeltas::transparent`] in `fields`: the value of every coin the
+    /// legacy and PQ inputs spend, less the value of every legacy and PQ output. PQ parts
+    /// with neither inputs nor outputs are dropped, since the encoding then holds two zero
+    /// counts. Beyond the rules [`TransactionData::from_parts_v7`] checks, a coinbase
+    /// transaction has no PQ inputs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts_v7_with_pq(
+        consensus_branch_id: BranchId,
+        lock_time: u32,
+        expiry_height: BlockHeight,
+        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
+        sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
+        orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
+        ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
+        fields: v7::V7Fields,
+        pq: Option<v7::PqParts<A::TransparentAuth>>,
+    ) -> Result<Self, v7::BundleRuleError> {
+        v7::conform(TransactionData {
+            version: TxVersion::V7,
+            consensus_branch_id,
+            lock_time,
+            expiry_height,
+            transparent_bundle,
+            sprout_bundle: None,
+            sapling_bundle,
+            orchard_bundle,
+            ironwood_bundle,
+            v7: Some(fields),
+            pq,
+        })
     }
 
     /// Constructs a v7 [`TransactionData`] ([ZIP 248]) from its constituent parts.
@@ -434,9 +478,9 @@ impl<A: Authorization> TransactionData<A> {
     /// value balances; `fields` carries every other value pool delta and the coinbase
     /// bundle. The Orchard and Ironwood bundles must be constructed for their own pools,
     /// as for [`TransactionData::from_parts_v6`]. A transparent bundle with neither inputs
-    /// nor outputs is dropped, since v7 encodes it by omitting it. Without transparent
-    /// inputs, `lock_time` is set to 0, since v7 encodes it only in a transparent bundle
-    /// with inputs and it has no effect otherwise.
+    /// nor outputs is dropped, since v7 encodes it by omitting it. Without legacy or
+    /// post-quantum transparent inputs, `lock_time` is set to 0, since v7 encodes it only
+    /// in a transparent bundle with inputs and it has no effect otherwise.
     ///
     /// Returns an error if v7 is unavailable in the consensus branch, the expiry height of a
     /// transaction that is not a coinbase transaction exceeds 499,999,999, or the parts
@@ -471,6 +515,7 @@ impl<A: Authorization> TransactionData<A> {
             orchard_bundle,
             ironwood_bundle,
             v7: Some(fields),
+            pq: None,
         })
     }
 
@@ -536,6 +581,12 @@ impl<A: Authorization> TransactionData<A> {
     /// Returns the parts that only a v7 transaction has, or `None` for earlier versions.
     pub fn v7_fields(&self) -> Option<&v7::V7Fields> {
         self.v7.as_ref()
+    }
+
+    /// Returns the post-quantum inputs and outputs of a v7 transaction's transparent
+    /// bundle, or `None` if it has neither.
+    pub fn pq_parts(&self) -> Option<&v7::PqParts<A::TransparentAuth>> {
+        self.pq.as_ref()
     }
 
     /// Returns `true` if this is a coinbase transaction.
@@ -645,10 +696,12 @@ impl<A: Authorization> TransactionData<A> {
     /// digest their value pool delta map and coinbase bundle.
     pub fn digest<D: TransactionDigest<A>>(&self, digester: D) -> D::Digest {
         let v7_digests = self.v7.as_ref().map(|fields| {
-            digester.digest_v7(
+            let digests = digester.digest_v7(
                 &v7::value_pool_deltas(&fields.value_deltas, &self.shielded_balances()),
                 fields.coinbase_bundle.as_ref(),
-            )
+                v7::transparent::has_auth(self).then_some(self.lock_time),
+            );
+            digester.digest_v7_pq(digests, self.pq.as_ref())
         });
         digester.combine(
             digester.digest_header(
@@ -657,11 +710,7 @@ impl<A: Authorization> TransactionData<A> {
                 self.lock_time,
                 self.expiry_height,
             ),
-            digester.digest_transparent(
-                self.version,
-                self.transparent_bundle.as_ref(),
-                self.lock_time,
-            ),
+            digester.digest_transparent(self.version, self.transparent_bundle.as_ref()),
             digester.digest_sapling(self.version, self.sapling_bundle.as_ref()),
             digester.digest_orchard(self.version, self.orchard_bundle.as_ref()),
             digester.digest_ironwood(self.version, self.ironwood_bundle.as_ref()),
@@ -694,6 +743,10 @@ impl<A: Authorization> TransactionData<A> {
     /// represented with the Orchard bundle type. The v7 fields are kept, so the new
     /// bundles of v7 data must still satisfy the ZIP 248 bundle-local rules, which
     /// [`TransactionData::freeze`] checks.
+    ///
+    /// `f_pq` maps the post-quantum inputs and outputs of the
+    /// transparent bundle, whose inputs' `scriptSig`s take the transparent authorization
+    /// state.
     pub fn map_bundles<B: Authorization>(
         self,
         f_transparent: impl FnOnce(
@@ -706,6 +759,9 @@ impl<A: Authorization> TransactionData<A> {
             Option<orchard::bundle::Bundle<A::OrchardAuth, ZatBalance>>,
         )
             -> Option<orchard::bundle::Bundle<B::OrchardAuth, ZatBalance>>,
+        f_pq: impl FnOnce(
+            Option<v7::PqParts<A::TransparentAuth>>,
+        ) -> Option<v7::PqParts<B::TransparentAuth>>,
     ) -> TransactionData<B> {
         TransactionData {
             version: self.version,
@@ -718,6 +774,7 @@ impl<A: Authorization> TransactionData<A> {
             orchard_bundle: f_orchard(self.orchard_bundle),
             ironwood_bundle: f_orchard(self.ironwood_bundle),
             v7: self.v7,
+            pq: f_pq(self.pq),
         }
     }
 
@@ -730,6 +787,10 @@ impl<A: Authorization> TransactionData<A> {
     /// represented with the Orchard bundle type. The v7 fields are kept, so the new
     /// bundles of v7 data must still satisfy the ZIP 248 bundle-local rules, which
     /// [`TransactionData::freeze`] checks.
+    ///
+    /// `f_pq` maps the post-quantum inputs and outputs of the
+    /// transparent bundle, whose inputs' `scriptSig`s take the transparent authorization
+    /// state.
     pub fn try_map_bundles<B: Authorization, E>(
         self,
         f_transparent: impl FnOnce(
@@ -746,6 +807,9 @@ impl<A: Authorization> TransactionData<A> {
             Option<orchard::bundle::Bundle<B::OrchardAuth, ZatBalance>>,
             E,
         >,
+        f_pq: impl FnOnce(
+            Option<v7::PqParts<A::TransparentAuth>>,
+        ) -> Result<Option<v7::PqParts<B::TransparentAuth>>, E>,
     ) -> Result<TransactionData<B>, E> {
         Ok(TransactionData {
             version: self.version,
@@ -758,6 +822,7 @@ impl<A: Authorization> TransactionData<A> {
             orchard_bundle: f_orchard(self.orchard_bundle)?,
             ironwood_bundle: f_orchard(self.ironwood_bundle)?,
             v7: self.v7,
+            pq: f_pq(self.pq)?,
         })
     }
 
@@ -767,6 +832,10 @@ impl<A: Authorization> TransactionData<A> {
         mut f_sapling: impl sapling_serialization::MapAuth<A::SaplingAuth, B::SaplingAuth>,
         mut f_orchard: impl orchard_serialization::MapAuth<A::OrchardAuth, B::OrchardAuth>,
     ) -> TransactionData<B> {
+        // A PQ input's scriptSig takes the transparent authorization state.
+        let pq = self
+            .pq
+            .map(|b| b.map_script_sigs(|s| f_transparent.map_script_sig(s)));
         TransactionData {
             version: self.version,
             consensus_branch_id: self.consensus_branch_id,
@@ -800,6 +869,7 @@ impl<A: Authorization> TransactionData<A> {
                 )
             }),
             v7: self.v7,
+            pq,
         }
     }
 }
@@ -982,6 +1052,7 @@ impl Transaction {
             orchard_bundle: None,
             ironwood_bundle: None,
             v7: None,
+            pq: None,
         })
     }
 
@@ -1031,6 +1102,7 @@ impl Transaction {
             orchard_bundle,
             ironwood_bundle: None,
             v7: None,
+            pq: None,
         };
 
         Ok(data)
@@ -1066,6 +1138,7 @@ impl Transaction {
             orchard_bundle,
             ironwood_bundle,
             v7: None,
+            pq: None,
         };
 
         Ok(data)
@@ -1261,10 +1334,6 @@ pub struct TransparentDigests<A> {
     pub prevouts_digest: A,
     pub sequence_digest: A,
     pub outputs_digest: A,
-    /// The lock time that a v7 transparent effects digest commits to, present exactly
-    /// when the bundle has inputs. Earlier versions commit to the lock time in the header
-    /// digest, so it is `None` for them.
-    pub lock_time: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -1296,6 +1365,14 @@ pub struct V7TxIdDigests<A> {
     pub value_pool_deltas_digest: A,
     /// T.3.1 `coinbase_effects_digest`, present exactly for a coinbase transaction.
     pub coinbase_digest: Option<A>,
+    /// The digest of the post-quantum inputs and outputs of the transparent bundle,
+    /// present exactly when it has one. The transparent bundle's
+    /// `transparent_effects_digest` ends with it, or with the digest of two zero counts
+    /// when it is absent.
+    pub pq_effects_digest: Option<A>,
+    /// The lock time that the transparent bundle's `transparent_effects_digest` ends
+    /// with, present exactly when the bundle has a legacy or post-quantum input.
+    pub transparent_lock_time: Option<u32>,
 }
 
 pub trait TransactionDigest<A: Authorization> {
@@ -1318,13 +1395,10 @@ pub trait TransactionDigest<A: Authorization> {
         expiry_height: BlockHeight,
     ) -> Self::HeaderDigest;
 
-    /// Digests the transparent bundle. A v7 transparent bundle with inputs also commits to
-    /// `lock_time`, which earlier versions commit to in the header.
     fn digest_transparent(
         &self,
         version: TxVersion,
         transparent_bundle: Option<&transparent::Bundle<A::TransparentAuth>>,
-        lock_time: u32,
     ) -> Self::TransparentDigest;
 
     fn digest_sapling(
@@ -1354,12 +1428,23 @@ pub trait TransactionDigest<A: Authorization> {
     ) -> Self::IronwoodDigest;
 
     /// Computes the digest of the parts only version 7 transactions have: the value pool
-    /// delta map in encoding order, and the coinbase bundle. It is called only for
-    /// version 7 transactions.
+    /// delta map in encoding order, the coinbase bundle, and the lock time the transparent
+    /// bundle encodes, which is `Some` exactly when it has a legacy or post-quantum input.
+    /// It is called only for version 7 transactions.
     fn digest_v7(
         &self,
         value_pool_deltas: &[v7::ValuePoolDelta],
         coinbase_bundle: Option<&v7::CoinbaseBundle>,
+        transparent_lock_time: Option<u32>,
+    ) -> Self::V7Digest;
+
+    /// Adds the digests of the post-quantum inputs and outputs of the transparent bundle
+    /// to the digest of the parts only version 7 transactions have. It is called only for
+    /// version 7 transactions.
+    fn digest_v7_pq(
+        &self,
+        v7_digest: Self::V7Digest,
+        pq: Option<&v7::PqParts<A::TransparentAuth>>,
     ) -> Self::V7Digest;
 
     /// Combines the digests. `v7_digests` is `Some` exactly for version 7 transactions.
@@ -1436,13 +1521,14 @@ pub mod testing {
                 // A v7 transparent bundle without inputs or outputs is encoded by omitting
                 // it, so it does not survive a round trip.
                 transparent_bundle: transparent_bundle.filter(|b| {
-                    version != TxVersion::V7 || super::v7::transparent::has_effects(b)
+                    version != TxVersion::V7 || super::v7::transparent::has_legacy_effects(b)
                 }),
                 sprout_bundle: None,
                 sapling_bundle,
                 orchard_bundle,
                 ironwood_bundle,
                 v7,
+                pq: None,
             };
             v7::testing::fit_v7_fields(&mut tx);
             tx
