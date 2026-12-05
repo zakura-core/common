@@ -1105,10 +1105,47 @@ pub trait Encoding: private::SealedContainer {
     /// sorted according to typecode as specified in ZIP 316.
     ///
     /// This function will return an error if ZIP 316 invariants are violated.
+    ///
+    /// An opaque item (a data item of an unknown type, or an unknown metadata item) is
+    /// encoded with its numeric typecode, which is all that a decoder sees. Each opaque item
+    /// therefore takes the meaning that the decoder gives that typecode at `revision`: an
+    /// opaque data item whose typecode this crate assigns is parsed as an item of that type,
+    /// and an opaque item whose typecode belongs to the other kind of item is rejected. So
+    /// every check that decoding applies to an item also applies on construction.
     fn try_from_items(
         revision: Revision,
         mut items: Vec<Uitem<Self::Item>>,
     ) -> Result<Self, ParseError> {
+        for item in &mut items {
+            match item {
+                Uitem::Data(data) => {
+                    let DataTypecode::Unknown(code) = data.typecode() else {
+                        continue;
+                    };
+                    match Typecode::try_from(code)? {
+                        Typecode::Data(DataTypecode::Unknown(_)) => {}
+                        // A decoder treats a P2SH item of a Revision 0 viewing key as
+                        // unrecognised.
+                        Typecode::Data(DataTypecode::P2sh)
+                            if revision == Revision::R0 && !Self::IS_ADDRESS => {}
+                        Typecode::Data(known) => *data = Self::Item::parse(known, data.data())?,
+                        Typecode::Metadata(_) => {
+                            return Err(ParseError::InvalidEncoding(format!(
+                                "Metadata typecode {code} in a data item"
+                            )));
+                        }
+                    }
+                }
+                Uitem::Metadata(MetadataItem::Unknown { typecode, .. }) => {
+                    if !matches!(Typecode::try_from(*typecode)?, Typecode::Metadata(_)) {
+                        return Err(ParseError::InvalidEncoding(format!(
+                            "Data typecode {typecode} in a metadata item"
+                        )));
+                    }
+                }
+                Uitem::Metadata(_) => {}
+            }
+        }
         items.sort_unstable_by(Uitem::encoding_order);
         Self::try_from_items_internal(revision, items)
     }
@@ -1209,6 +1246,83 @@ mod tests {
         METADATA_TYPECODE_MAX, METADATA_TYPECODE_MIN, MUST_UNDERSTAND_METADATA_MIN,
         MetadataTypecode, Typecode,
     };
+
+    /// Construction gives an opaque item the meaning that a decoder gives its typecode, so
+    /// that a constructed container decodes to itself.
+    #[test]
+    fn opaque_items_take_the_meaning_of_their_typecode() {
+        use alloc::vec;
+        use assert_matches::assert_matches;
+        use zcash_protocol::consensus::NetworkType;
+
+        use super::{Encoding, MetadataItem, ParseError, Revision, Ufvk, Uitem};
+        use crate::unified::{Address, Fvk, address::Receiver};
+
+        // An opaque item with the P2PKH typecode is a P2PKH receiver, so the address is
+        // transparent-including and encodes with the `tu` prefix that a decoder requires.
+        let opaque_p2pkh = Address::try_from_items(
+            Revision::R2,
+            vec![Uitem::Data(Receiver::Unknown {
+                typecode: 0x00,
+                data: vec![7; 20],
+            })],
+        )
+        .unwrap();
+        let p2pkh =
+            Address::try_from_items(Revision::R2, vec![Uitem::Data(Receiver::P2pkh([7; 20]))])
+                .unwrap();
+        assert_eq!(opaque_p2pkh, p2pkh);
+        let encoded = opaque_p2pkh.encode(&NetworkType::Main);
+        assert!(encoded.starts_with("tu1"), "{encoded}");
+        assert_eq!(
+            Address::decode(&encoded),
+            Ok((NetworkType::Main, Revision::R2, p2pkh))
+        );
+
+        // An opaque item whose data is not valid for its typecode is refused, as a decoder
+        // refuses it.
+        assert_matches!(
+            Address::try_from_items(
+                Revision::R2,
+                vec![Uitem::Data(Receiver::Unknown {
+                    typecode: 0x00,
+                    data: vec![7; 21],
+                })],
+            ),
+            Err(ParseError::InvalidEncoding(_))
+        );
+
+        // A Revision 0 viewing key whose only data item is a P2PKH key is transparent-only.
+        assert_eq!(
+            Ufvk::try_from_items(
+                Revision::R0,
+                vec![Uitem::Data(Fvk::Unknown {
+                    typecode: 0x00,
+                    data: vec![2; 65],
+                })],
+            ),
+            Err(ParseError::OnlyTransparent)
+        );
+
+        // A data item cannot carry a metadata typecode, nor a metadata item a data
+        // typecode: a decoder would read either as the other kind of item.
+        let orchard = Uitem::Data(Receiver::Orchard([3; 43]));
+        for opaque in [
+            Uitem::Data(Receiver::Unknown {
+                typecode: 0xE0,
+                data: vec![0; 4],
+            }),
+            Uitem::Metadata(MetadataItem::Unknown {
+                typecode: 0x02,
+                data: vec![4; 43],
+            }),
+        ] {
+            assert_matches!(
+                Address::try_from_items(Revision::R2, vec![orchard.clone(), opaque]),
+                Err(ParseError::InvalidEncoding(_))
+            );
+        }
+    }
 
     #[test]
     fn expiry_metadata_is_must_understand() {
