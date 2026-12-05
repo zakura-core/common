@@ -39,7 +39,7 @@ const CONTEXT: &[u8] = output::signing_context(NETWORK, PARAMETERS);
 fn program(key: &[u8]) -> Code {
     let mut bytes = vec![u8::try_from(key.len()).unwrap()];
     bytes.extend_from_slice(key);
-    bytes.push(pq_script::OP_CHECKBONSAISIG);
+    bytes.push(pq_script::OP_CHECKPQSIG);
     Code(bytes)
 }
 
@@ -66,16 +66,16 @@ fn pushed(value: &[u8]) -> Vec<u8> {
     }
 }
 
-/// `<K1> CHECKBONSAISIG <K2> CHECKBONSAISIGADD ... <Kn> CHECKBONSAISIGADD <required>
+/// `<K1> CHECKPQSIG <K2> CHECKPQSIGADD ... <Kn> CHECKPQSIGADD <required>
 /// NUMEQUAL`.
 fn threshold_program(required: u8, keys: &[[u8; crypto::PUBLIC_KEY_BYTES]]) -> Code {
     let mut bytes = Vec::new();
     for (index, key) in keys.iter().enumerate() {
         bytes.extend(pushed(key));
         bytes.push(if index == 0 {
-            pq_script::OP_CHECKBONSAISIG
+            pq_script::OP_CHECKPQSIG
         } else {
-            pq_script::OP_CHECKBONSAISIGADD
+            pq_script::OP_CHECKPQSIGADD
         });
     }
     bytes.extend(pushed(&zcash_script::num::serialize(i64::from(required))));
@@ -228,12 +228,12 @@ fn signed_input_at(
     input
 }
 
-/// A spend that its `CHECKBONSAISIG` ends with `error`.
+/// A spend that its `CHECKPQSIG` ends with `error`.
 fn checksig_error(error: InterpreterError) -> Result<bool, output::Error> {
     Err(output::Error::Pq(pq_script::Error::Script(
         script::Error::Interpreter(
             Some(zcash_script::opcode::PossiblyBad::Bad(
-                zcash_script::opcode::Bad::Unknown(pq_script::OP_CHECKBONSAISIG),
+                zcash_script::opcode::Bad::Unknown(pq_script::OP_CHECKPQSIG),
             )),
             error,
         ),
@@ -360,7 +360,7 @@ fn prepared_inputs_match_the_per_input_digests_and_verdicts() {
     shared_between_threads(&prepared);
 }
 
-/// A 2-of-3 `CHECKBONSAISIGADD` body accepts each pair of signers, each in its own slot.
+/// A 2-of-3 `CHECKPQSIGADD` body accepts each pair of signers, each in its own slot.
 #[test]
 fn serialized_threshold_authenticates_each_signer_in_its_own_slot() {
     let keys: Vec<_> = (3..=5)

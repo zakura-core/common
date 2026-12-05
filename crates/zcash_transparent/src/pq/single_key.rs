@@ -13,7 +13,7 @@
 //!
 //! Restoring the seed in the other mode gives a different key, and so a different address.
 //!
-//! The body is `PUSH<n>(public key) OP_CHECKBONSAISIG`, forty-two bytes for Bonsai. It carries no
+//! The body is `PUSH<n>(public key) OP_CHECKPQSIG`, forty-two bytes for Bonsai. It carries no
 //! format or scheme of its own: the output names both and binds them into the signing context, so the same body under a different scheme is a different output
 //! that a signature for one cannot authorize.
 //!
@@ -25,7 +25,7 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use zcash_script::{pq::OP_CHECKBONSAISIG, script::Code};
+use zcash_script::{pq::OP_CHECKPQSIG, script::Code};
 
 use crate::util::sha256;
 
@@ -83,7 +83,7 @@ pub fn body(parameters: ParameterSet, public_key: &[u8]) -> Result<Code, Error> 
     // The key's length, at most `MAX_DIRECT_PUSH`, is also its minimal push opcode.
     bytes.push(expected as u8);
     bytes.extend_from_slice(public_key);
-    bytes.push(OP_CHECKBONSAISIG);
+    bytes.push(OP_CHECKPQSIG);
     Ok(Code(bytes))
 }
 
@@ -114,9 +114,25 @@ mod tests {
         assert_eq!(body.0.len(), 42);
         assert_eq!(usize::from(body.0[0]), key.len());
         assert_eq!(&body.0[1..body.0.len() - 1], &key[..]);
+        assert_eq!(*body.0.last().expect("body is not empty"), OP_CHECKPQSIG);
+    }
+
+    /// The draft ZIP's worked example: a Bonsai key, its single-key body and the commitment
+    /// a PQ output paying it carries.
+    #[test]
+    fn the_draft_zip_worked_example() {
+        let key = hex::decode(
+            "c7dafd90b356690c2fc2e5f89bbe5174172acde077a719deace0852d8a65eec1bbb72d4c40759d07",
+        )
+        .unwrap();
+        let body = body(ParameterSet::Bonsai, &key).expect("key length matches");
         assert_eq!(
-            *body.0.last().expect("body is not empty"),
-            OP_CHECKBONSAISIG
+            hex::encode(&body.0),
+            "28c7dafd90b356690c2fc2e5f89bbe5174172acde077a719deace0852d8a65eec1bbb72d4c40759d07ba"
+        );
+        assert_eq!(
+            hex::encode(commitment(ParameterSet::Bonsai, &key).expect("key length matches")),
+            "28e3c0184c4c19c99ba71f135629cc9be25f4ecd0dc8429265e1c6e6cb70012e"
         );
     }
 

@@ -583,6 +583,26 @@ fn a_pq_output_with_an_undefined_format_or_scheme_does_not_decode() {
     }
 }
 
+/// The draft ZIP's worked example: 100 ZEC paid to the commitment of its example key's
+/// single-key body encodes as these 42 bytes.
+#[test]
+fn the_draft_zip_worked_example_output_encodes_as_specified() {
+    let commitment: [u8; 32] =
+        hex::decode("28e3c0184c4c19c99ba71f135629cc9be25f4ecd0dc8429265e1c6e6cb70012e")
+            .unwrap()
+            .try_into()
+            .unwrap();
+    let output = PqTxOut::new(zat(100 * 100_000_000), ParameterSet::Bonsai, commitment);
+    let mut wire = Vec::new();
+    output.write(&mut wire).unwrap();
+    assert_eq!(
+        hex::encode(&wire),
+        "00e40b5402000000000128e3c0184c4c19c99ba71f135629cc9be25f4ecd0dc8429265e1c6e6cb70012e"
+    );
+    assert_eq!(wire.len(), PqTxOut::SERIALIZED_SIZE);
+    assert_eq!(PqTxOut::read(&wire[..]).unwrap(), output);
+}
+
 /// PQ output `j` of a transaction whose transparent bundle has `n` legacy outputs is
 /// the outpoint `(txid, n + j)`, so both kinds share one outpoint space with no
 /// collision.

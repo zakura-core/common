@@ -5,7 +5,7 @@
 //! this module deliberately does not freeze a protocol context or address.
 //! The hash type byte of every non-empty signature that reaches an executed check is
 //! decoded strictly and must be `SIGHASH_ALL`, under all three checking opcodes of a PQ
-//! script: `OP_CHECKBONSAISIG`, `OP_CHECKBONSAISIGVERIFY` and `OP_CHECKBONSAISIGADD`.
+//! script: `OP_CHECKPQSIG`, `OP_CHECKPQSIGVERIFY` and `OP_CHECKPQSIGADD`.
 //! Supplying the digest the spending transaction defines remains the digest callback's
 //! responsibility.
 //! Use [`super::output::PqOutput::verify_spend`] to authenticate a script against the
@@ -75,12 +75,13 @@ impl pq::SignatureChecker for Checker<'_, '_> {
 
 /// Executes a supplied script under the PQ script rules, checking signatures with `parameters`.
 ///
-/// It runs the script with `CHECKBONSAISIG`, `CHECKBONSAISIGVERIFY` and `CHECKBONSAISIGADD`;
+/// It runs the script with `CHECKPQSIG`, `CHECKPQSIGVERIFY` and `CHECKPQSIGADD`;
 /// the legacy `CHECKSIG`, `CHECKSIGVERIFY` and multisig opcodes are invalid. It does not
 /// authenticate an output commitment, which [`super::output::PqOutput::verify_spend`] does
 /// first. Each check given a non-empty signature costs [`ParameterSet::signature_bytes`] of
-/// `input_bytes`, the whole serialized input the arguments came from, revealed script
-/// included, and the script fails once its checks cost more. That bounds the checks a block
+/// `input_bytes`, the length of the input script the arguments came from, body included, and
+/// the script fails once its checks cost more or number more than
+/// [`MAX_INPUT_CHECKS`](zcash_script::pq::MAX_INPUT_CHECKS). That bounds the checks a block
 /// can demand by its size, about one ordinary block's worth whatever the scripts do.
 ///
 /// Malformed signatures, keys, and hash type bytes abort, and so does a non-empty signature
