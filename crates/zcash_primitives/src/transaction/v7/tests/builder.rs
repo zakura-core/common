@@ -1225,6 +1225,42 @@ const REQUIRED_PADDING: BundlePadding = BundlePadding {
     ..BundlePadding::DEFAULT
 };
 
+/// A wallet-controlled Orchard change output keeps the bundle even when its value is zero.
+#[cfg(feature = "pczt")]
+#[test]
+fn pczt_carries_v7_orchard_change() {
+    let mut builder = pczt_v7_builder(BundlePadding::DEFAULT, BundlePadding::DEFAULT);
+    let fvk = ::orchard::keys::FullViewingKey::from(
+        &::orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap(),
+    );
+    let recipient = fvk.address_at(0u32, ::orchard::keys::Scope::Internal);
+    builder
+        .add_orchard_change_output::<Infallible>(
+            fvk,
+            None,
+            recipient,
+            Zatoshis::ZERO,
+            zcash_protocol::memo::MemoBytes::empty(),
+        )
+        .unwrap();
+    pay_pq_change(&mut builder);
+    let parts = builder
+        .build_for_pczt(
+            thread_rng(),
+            &crate::transaction::fees::zip317::FeeRule::standard(),
+        )
+        .unwrap()
+        .pczt_parts;
+    let orchard = parts.orchard.unwrap();
+    assert_eq!(orchard.actions().len(), 2);
+    assert!(
+        orchard
+            .actions()
+            .iter()
+            .any(|a| a.output().recipient().as_ref() == Some(&recipient))
+    );
+}
+
 /// A v7 PCZT carries the Orchard and Ironwood actions that required padding builds in
 /// pools without spends or outputs.
 #[cfg(feature = "pczt")]
