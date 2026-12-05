@@ -2727,7 +2727,6 @@ mod tests {
         feature = "transparent-inputs"
     ))]
     fn ufvk_equivalence_is_mutual_subsumption() {
-        use super::UnifiedSpendingKey;
         use zcash_address::unified::Revision;
         let usk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &[0; 32], AccountId::ZERO)
             .expect("the seed yields a valid spending key");
