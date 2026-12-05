@@ -3233,7 +3233,6 @@ mod tests {
     ))]
     fn orchard_and_transparent_ufvk_is_not_transparent_only_without_orchard() {
         use super::test_vectors::unified_viewing_keys_r2::TEST_VECTORS;
-        use super::{AddressGenerationError, UnifiedAddressRequest};
         use zcash_address::unified::Revision;
 
         let mut checked = 0;
@@ -3259,14 +3258,20 @@ mod tests {
                 tv.account
             );
 
-            assert!(
-                matches!(
-                    ufvk.default_address(UnifiedAddressRequest::AllAvailableKeys),
-                    Err(AddressGenerationError::NoSatisfiableReceiver)
-                ),
-                "account {} produced an address that discards its Orchard receiver",
-                tv.account
-            );
+            // Address derivation needs indexed ZIP 32 addresses.
+            #[cfg(feature = "zip32-addresses")]
+            {
+                use super::{AddressGenerationError, UnifiedAddressRequest};
+
+                assert!(
+                    matches!(
+                        ufvk.default_address(UnifiedAddressRequest::AllAvailableKeys),
+                        Err(AddressGenerationError::NoSatisfiableReceiver)
+                    ),
+                    "account {} produced an address that discards its Orchard receiver",
+                    tv.account
+                );
+            }
         }
 
         assert!(
