@@ -470,7 +470,6 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         }
     }
 
-    #[cfg(feature = "pq")]
     fn digest_v7_pq(
         &self,
         v7_digest: Self::V7Digest,
@@ -861,7 +860,6 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         None
     }
 
-    #[cfg(feature = "pq")]
     fn digest_v7_pq(
         &self,
         _v7_digest: Self::V7Digest,

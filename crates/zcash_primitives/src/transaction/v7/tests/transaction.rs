@@ -843,7 +843,6 @@ fn from_parts_v7_enforces_the_bundle_local_rules() {
         assert_eq!(error, Some(BundleRuleError::CoinbaseSpends(pool)));
     }
     // Nor spend a post-quantum transparent coin.
-    #[cfg(feature = "pq")]
     {
         use crate::transaction::v7::{PqParts, PqTxIn};
         let pq_spend = PqParts::from_parts(
@@ -969,10 +968,7 @@ fn map_bundles(
     f_sapling: impl FnOnce(SaplingBundle) -> SaplingBundle,
     f_orchard: impl FnMut(OrchardBundle) -> OrchardBundle,
 ) -> TransactionData<Authorized> {
-    #[cfg(feature = "pq")]
-    return tx.map_bundles::<Authorized>(f_transparent, f_sapling, f_orchard, |pq| pq);
-    #[cfg(not(feature = "pq"))]
-    tx.map_bundles::<Authorized>(f_transparent, f_sapling, f_orchard)
+    tx.map_bundles::<Authorized>(f_transparent, f_sapling, f_orchard, |pq| pq)
 }
 
 /// Bundles replaced after construction are checked again when the data is frozen, so no

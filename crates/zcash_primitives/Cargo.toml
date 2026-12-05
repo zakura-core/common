@@ -74,8 +74,6 @@ equihash = ["dep:equihash"]
 # Retained for compatibility with the former optional documentation dependency.
 document-features = []
 expensive-tests = []
-# Enables transaction-aware verification of post-quantum transparent inputs.
-pq = ["transparent/pq"]
 multicore = ["orchard/multicore", "sapling/multicore"]
 no-expensive-tests = []
 non-standard-fees = []
