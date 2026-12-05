@@ -4,9 +4,8 @@
 //! implementation of the ZIP 248 digests written in Python from the ZIP text alone
 //! (`scripts/zip248/oracle.py`); `scripts/zip248/README.md` describes how to regenerate
 //! them. Each transaction is shaped like one consensus could accept: its value pool
-//! deltas balance, a coinbase transaction spends nothing, and none has an NSM delta,
-//! which this implementation assumes NU8 does not activate. Their signatures and proofs
-//! do not verify.
+//! deltas balance, a coinbase transaction spends nothing, and an NSM delta (ZIP 233) is
+//! not positive. Their signatures and proofs do not verify.
 
 pub(crate) struct TestVector {
     /// A human-readable summary of the bundles present.
@@ -1154,5 +1153,35 @@ pub(crate) const TEST_VECTORS: &[TestVector] = &[
         txid: "82f2e39b43a147bea60d5eb1b6183cc4987d2828e07161586894c92ff18f8720",
         auth_digest: "a5891b683e8e0a1d1ace1b32fda78f7e99d343d5fe9f26cb8489fbe18a0e2291",
         sighashes: &[],
+    },
+    TestVector {
+        bundles: "deltas: transparent, fee, NSM; effects: transparent; auth: transparent",
+        tx: concat!(
+            "07000080f7ffffff9230e142e8c62d0003000060900f00000000000500e0b1ffffffffffff0600c0bdf0ffff",
+            "ffffff0100007a0244cdcf18462cd975f32d02233acaf533e343ac7a3534aace380fa910326252ca4b000000",
+            "4fea1c3d9d32fc717f347140c19e2a02c37e404e6daefb4558c031649c79f950b905aaa26000000015ffd08a",
+            "0160011200000000001976a914000102030405060708090a0b0c0d0e0f1011121388ac000000000000010000",
+            "a70100095165ac52ac6a6a656301009853ac526352636aac516500536a6551515165536a515153516352006a",
+            "656aac6a536a63516563ac51515253006aac005352ac6553516a5151005363006552ac535352530065525352",
+            "6551636565636352526300000000526552636aac65ac53ac525351636a006a006a6552526a63005163006553",
+            "650000ac006365ac00656a6a656353656a6a63ac53006a51ac6300526a63516a5351006a",
+        ),
+        amounts: &[1500000, 700000],
+        script_pubkeys: &[
+            "76a9141c1d1e1f202122232425262728292a2b2c2d2e2f88ac",
+            "a9143b3c3d3e3f404142434445464748494a4b4c4d4e87",
+        ],
+        txid: "63ce0febde2737d1e6355376bdd435cae07cda7c3a937c4517345a7825d5ca91",
+        auth_digest: "f4b8e69b524496331989029d30e9a416d9b932fead189507dda8686217b941b1",
+        sighashes: &[
+            (
+                "t 0",
+                "d262a6b7c51e12b53be45e96c80ecf625c072b504e0261a9d02cab0b7fb26073",
+            ),
+            (
+                "t 1",
+                "17745a3b467ada761cb0e22500ba8f4a8354c9e9eefae2e4d0a01fc3b8c13aaf",
+            ),
+        ],
     },
 ];

@@ -45,12 +45,6 @@ pub enum BundleRuleError {
     MixedSaplingAnchors,
     /// A value pool delta has no effecting bundle of its type.
     DeltaWithoutBundle(BundleType),
-    /// A bundle is registered for v7 but not active in the transaction's consensus
-    /// branch, so typed data has no place for it. This library assumes that NU8 does
-    /// not activate the ZIP 233 bundle. Only decoding returns this error. It is a
-    /// bundle availability rule, which ZIP 248 leaves out of parsing:
-    /// [`Envelope`](super::Envelope) still reads such a transaction.
-    InactiveBundle(BundleType),
     /// A coinbase transaction spends from the pool of this bundle type: it has
     /// transparent inputs, Sapling spends, or an Orchard or Ironwood bundle with spends
     /// enabled.
@@ -75,9 +69,6 @@ impl fmt::Display for BundleRuleError {
                     f,
                     "the value pool delta of bundle type {t} has no effecting bundle"
                 )
-            }
-            Self::InactiveBundle(t) => {
-                write!(f, "bundle type {t} is not active in this consensus branch")
             }
             Self::CoinbaseSpends(t) => {
                 write!(f, "a coinbase transaction spends from bundle type {t}")
@@ -231,6 +222,9 @@ pub enum TransactionRuleError {
     /// The Orchard pool balance is negative: the transaction moves value into the Orchard
     /// pool, which has been closed to deposits since NU6.3.
     OrchardBalanceNegative,
+    /// The ZIP 233 NSM delta is positive. It is the negated amount the transaction
+    /// removes from circulation, so it can only take value out of the transaction.
+    NsmDeltaPositive,
     /// A transparent input has a null previous output. Only the coinbase transactions of
     /// earlier versions have one; a v7 coinbase transaction has no transparent inputs.
     NullPrevout,
@@ -242,8 +236,8 @@ pub enum TransactionRuleError {
     /// The transaction has no input: no coinbase bundle, transparent input, or Sapling
     /// spend, and no Orchard or Ironwood bundle with spends enabled.
     NoInputs,
-    /// The transaction has no output: no transparent or Sapling output, and no Orchard or
-    /// Ironwood bundle with outputs enabled.
+    /// The transaction has no output: no transparent or Sapling output, no Orchard or
+    /// Ironwood bundle with outputs enabled, and no ZIP 233 removal from circulation.
     NoOutputs,
     /// The value pool deltas do not sum to zero, so the transaction would create or
     /// destroy value.
@@ -273,6 +267,7 @@ impl fmt::Display for TransactionRuleError {
                 "a coinbase transaction does not expire at its block height"
             }
             Self::OrchardBalanceNegative => "the Orchard pool balance is negative",
+            Self::NsmDeltaPositive => "the ZIP 233 NSM delta is positive",
             Self::TransparentDeltaMismatch => {
                 "the transparent delta does not match the transparent outputs"
             }
@@ -301,11 +296,13 @@ impl core::error::Error for TransactionRuleError {}
 /// - a coinbase transaction has no Orchard actions;
 /// - an Orchard or Ironwood bundle has spends or outputs enabled;
 /// - the Orchard pool balance is not negative;
+/// - the ZIP 233 NSM delta is not positive;
 /// - no transparent or post-quantum input has a null previous output;
 /// - the transparent delta is at least the negated total of the legacy and
 ///   post-quantum transparent outputs, and equal to it without legacy or post-quantum
 ///   inputs;
-/// - the transaction has an input and an output;
+/// - the transaction has an input and an output, where removing value from circulation
+///   (ZIP 233) counts as an output;
 /// - the value pool deltas sum to zero.
 ///
 /// It does not verify proofs or signatures, or any rule on the contents of a shielded
@@ -389,6 +386,10 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
     if zat(shielded.orchard) < 0 {
         return Err(TransactionRuleError::OrchardBalanceNegative);
     }
+    // > The value of mValuePoolDeltas[NSMBundleId], if present, MUST be nonpositive.
+    if zat(deltas.nsm) > 0 {
+        return Err(TransactionRuleError::NsmDeltaPositive);
+    }
 
     let (transparent_inputs, transparent_outputs) = tx
         .transparent_bundle
@@ -439,7 +440,9 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
             .as_ref()
             .is_some_and(|b| !b.shielded_outputs().is_empty())
         || orchard_outputs(&tx.orchard_bundle)
-        || orchard_outputs(&tx.ironwood_bundle);
+        || orchard_outputs(&tx.ironwood_bundle)
+        // > zip233_amount > 0, as defined in ZIP 233.
+        || zat(deltas.nsm) < 0;
     if !has_outputs {
         return Err(TransactionRuleError::NoOutputs);
     }
