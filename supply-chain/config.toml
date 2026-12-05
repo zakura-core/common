@@ -1315,6 +1315,10 @@ criteria = "safe-to-deploy"
 version = "1.0.23"
 criteria = "safe-to-deploy"
 
+[[exemptions.zpq-sha2-160]]
+version = "0.2.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.zune-inflate]]
 version = "0.2.54"
 criteria = "safe-to-deploy"
