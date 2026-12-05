@@ -8,7 +8,7 @@
       "paths": ["crates/zcash_primitives/src/transaction/*"],
       "argv": [
         "cargo", "test", "--locked", "-p", "zakura-primitives",
-        "--features", "transparent-inputs,test-dependencies,pq",
+        "--features", "transparent-inputs,test-dependencies",
         "--lib", "--", "transaction::v7", "transaction::tests::pq"
       ]
     },
@@ -17,7 +17,7 @@
       "paths": ["crates/zcash_transparent/src/pq/*", "crates/zcash_script/src/pq*"],
       "argv": [
         "cargo", "test", "--locked", "-p", "zakura-transparent",
-        "--features", "pq", "--lib", "pq::output::tests"
+        "--lib", "pq::output::tests"
       ]
     }
   ]

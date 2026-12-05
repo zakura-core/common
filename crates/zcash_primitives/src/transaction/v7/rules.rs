@@ -103,7 +103,6 @@ pub(crate) fn conform<A: Authorization>(
         tx.transparent_bundle = tx
             .transparent_bundle
             .filter(transparent::has_legacy_effects);
-        #[cfg(feature = "pq")]
         {
             tx.pq = tx.pq.filter(|parts| !parts.is_empty());
         }
@@ -202,11 +201,8 @@ struct PqSummary {
 }
 
 impl PqSummary {
-    /// Summarizes the transaction's PQ inputs and outputs, of which a transaction has
-    /// none without the `pq` feature.
-    #[allow(unused_variables)]
+    /// Summarizes the transaction's PQ inputs and outputs.
     fn of<A: Authorization>(tx: &TransactionData<A>) -> Self {
-        #[cfg(feature = "pq")]
         if let Some(parts) = &tx.pq {
             return Self {
                 outputs: parts.outputs().len(),

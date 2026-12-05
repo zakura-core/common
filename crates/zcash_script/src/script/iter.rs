@@ -87,7 +87,6 @@ pub fn eval_script<T: script::Evaluable, U: script::Evaluable>(
 /// that need an additional stack-byte limit.
 pub(crate) enum AdditionalStackByteLimit {
     None,
-    #[cfg(feature = "pq")]
     Limited(usize),
 }
 
@@ -95,7 +94,6 @@ impl AdditionalStackByteLimit {
     fn check(&self, _state: &interpreter::State) -> Result<(), interpreter::Error> {
         match self {
             Self::None => Ok(()),
-            #[cfg(feature = "pq")]
             Self::Limited(limit) => _state.check_stack_bytes(*limit),
         }
     }
