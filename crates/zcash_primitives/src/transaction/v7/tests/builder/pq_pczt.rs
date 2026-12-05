@@ -1,0 +1,686 @@
+//! Tests of the PCZT section of the post-quantum transparent inputs and outputs.
+//!
+//! The PCZT format itself lives outside Common. These tests play its roles over
+//! [`PcztParts`] the way it would for a v7 transaction: they derive the transaction's
+//! effects from the parts alone, sign the transparent and PQ inputs through the PCZT
+//! sections, and extract the transaction.
+
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+use core::convert::Infallible;
+
+use assert_matches::assert_matches;
+use rand::{SeedableRng, rngs::StdRng};
+
+use ::transparent::{
+    address::{Script, TransparentAddress},
+    builder::TransparentSigningSet,
+    bundle::{self as transparent, MapAuth, OutPoint, TxOut},
+    pczt::Unbound,
+    pq::{ParameterSet, bonsai},
+};
+use zcash_protocol::{
+    consensus::{NetworkType, Parameters},
+    local_consensus::LocalNetwork,
+    value::{ZatBalance, Zatoshis},
+};
+
+use super::{
+    NU8, network,
+    pq_external_signing::{assert_verifies, build_for_signing, bytes, sign as bonsai_sign},
+    pq_key, round_trip, standard,
+};
+use crate::transaction::{
+    Authorized, Transaction, TransactionData, TxVersion,
+    builder::{Builder, PcztEffects, PcztParts, PqSignatureError, PqSigningRequest},
+    fees::zip317,
+    pq::pczt::{
+        Bundle, Input, KeyOrigin, Output, ParseError, SignerError, SpendFinalizerError,
+        TxExtractorError,
+    },
+    sighash::{SignableInput, V7SignatureHashes},
+    v7::{PqTxOut, V7Fields, ValueDeltas},
+};
+
+/// The seeds of the PQ keys, one per input. Each key differs, so a signature by one is
+/// foreign to another's input.
+const SEEDS: [u8; 3] = [3, 6, 7];
+
+/// The seed of the PQ change key.
+const CHANGE_SEED: u8 = 5;
+
+/// The secret key of the transparent input.
+fn transparent_key() -> secp256k1::SecretKey {
+    secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap()
+}
+
+/// What a transaction spends: its transparent coins and its PQ coins, in input order.
+struct Spent {
+    transparent: Vec<TxOut>,
+    pq: Vec<PqTxOut>,
+}
+
+/// A builder for a transaction that spends `pq_inputs` PQ coins, and one transparent coin
+/// if `with_transparent` is set, and pays one PQ change output. Each PQ input is added
+/// by its public key, as for a hardware signer.
+fn builder(
+    pq_inputs: usize,
+    with_transparent: bool,
+) -> (Builder<LocalNetwork, ()>, TransparentSigningSet, Spent) {
+    let mut signing_set = TransparentSigningSet::new();
+    let mut builder = Builder::new(network(), NU8.into(), standard(None));
+    let mut transparent_coins = Vec::new();
+    if with_transparent {
+        let pubkey = signing_set.add_key(transparent_key());
+        let coin = TxOut::new(
+            Zatoshis::const_from_u64(50_000),
+            TransparentAddress::from_pubkey(&pubkey).script().into(),
+        );
+        builder
+            .add_transparent_p2pkh_input(pubkey, OutPoint::new([1; 32], 0), coin.clone())
+            .unwrap();
+        transparent_coins.push(coin);
+    }
+    let mut pq_coins = Vec::new();
+    for (index, seed) in SEEDS.into_iter().take(pq_inputs).enumerate() {
+        let (key, commitment) = pq_key(seed);
+        let coin = PqTxOut::new(
+            Zatoshis::const_from_u64(1_000_000 * (index as u64 + 1)),
+            ParameterSet::Bonsai,
+            commitment,
+        );
+        builder
+            .add_transparent_pq_input_external::<Infallible>(
+                &key.public_key(),
+                OutPoint::new([2; 32], index as u32),
+                coin,
+            )
+            .unwrap();
+        pq_coins.push(coin);
+    }
+    #[allow(deprecated)]
+    let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+    let spent_value = transparent_coins
+        .iter()
+        .map(TxOut::value)
+        .chain(pq_coins.iter().map(PqTxOut::value))
+        .map(Zatoshis::into_u64)
+        .sum::<u64>();
+    let (_, change) = pq_key(CHANGE_SEED);
+    builder
+        .add_transparent_pq_output::<Infallible>(
+            ParameterSet::Bonsai,
+            &change,
+            Zatoshis::from_u64(spent_value - fee.into_u64()).unwrap(),
+        )
+        .unwrap();
+    let spent = Spent {
+        transparent: transparent_coins,
+        pq: pq_coins,
+    };
+    (builder, signing_set, spent)
+}
+
+/// The PCZT parts of the transaction that [`builder`] describes.
+fn pczt(pq_inputs: usize, with_transparent: bool) -> (PcztParts<LocalNetwork>, Spent) {
+    let (builder, _, spent) = builder(pq_inputs, with_transparent);
+    let parts = builder
+        .build_for_pczt(StdRng::seed_from_u64(1), &zip317::FeeRule::standard())
+        .unwrap()
+        .pczt_parts;
+    assert_eq!(parts.version, TxVersion::V7);
+    (parts, spent)
+}
+
+/// The v7 fields of a standard transaction with only a transparent bundle, whose legacy
+/// and PQ inputs and outputs share one value pool delta. The delta follows from their
+/// values, and the fee balances it.
+fn v7_fields(parts: &PcztParts<LocalNetwork>) -> V7Fields {
+    let sum = |values: Vec<Zatoshis>| {
+        values
+            .into_iter()
+            .map(ZatBalance::from)
+            .sum::<Option<ZatBalance>>()
+            .unwrap()
+    };
+    let legacy = parts.transparent.as_ref().map_or(ZatBalance::zero(), |b| {
+        (sum(b.inputs().iter().map(|i| *i.value()).collect())
+            - sum(b.outputs().iter().map(|o| *o.value()).collect()))
+        .unwrap()
+    });
+    let pq = parts
+        .pq_transparent
+        .as_ref()
+        .map_or(ZatBalance::zero(), |b| {
+            (sum(b.inputs().iter().map(|i| i.coin().value()).collect())
+                - sum(b.outputs().iter().map(|o| o.txout().value()).collect()))
+            .unwrap()
+        });
+    let transparent = (legacy + pq).unwrap();
+    V7Fields {
+        value_deltas: ValueDeltas {
+            transparent,
+            fee: -transparent,
+            ..ValueDeltas::default()
+        },
+        coinbase_bundle: None,
+    }
+}
+
+/// The transaction's effects, derived from the PCZT parts alone.
+fn effects(parts: &PcztParts<LocalNetwork>) -> TransactionData<PcztEffects> {
+    TransactionData::from_parts_v7_with_pq(
+        parts.consensus_branch_id,
+        parts.lock_time,
+        parts.expiry_height,
+        parts
+            .transparent
+            .as_ref()
+            .and_then(|b| b.extract_effects().unwrap()),
+        None,
+        None,
+        None,
+        v7_fields(parts),
+        parts
+            .pq_transparent
+            .as_ref()
+            .and_then(Bundle::extract_effects),
+    )
+    .unwrap()
+}
+
+/// Signs and finalizes the transparent inputs, as a PCZT Signer and Spend Finalizer do.
+fn sign_transparent(parts: &mut PcztParts<LocalNetwork>) {
+    let tx = effects(parts);
+    let sighashes = V7SignatureHashes::new(&tx).unwrap();
+    if let Some(bundle) = parts.transparent.as_mut() {
+        for (index, input) in bundle.inputs_mut().iter_mut().enumerate() {
+            input
+                .sign(
+                    index,
+                    |input| {
+                        *sighashes
+                            .signature_hash(&SignableInput::Transparent(input))
+                            .unwrap()
+                            .as_ref()
+                    },
+                    &transparent_key(),
+                )
+                .unwrap();
+        }
+        bundle.finalize_spends().unwrap();
+    }
+}
+
+/// A PQ signer that holds the keys of the inputs in `holds`, and leaves the others to
+/// another signer.
+fn signer(
+    holds: &[usize],
+) -> impl FnMut(&PqSigningRequest) -> Result<Option<Vec<u8>>, Infallible> + '_ {
+    move |request| {
+        let index = request.pq_input();
+        Ok(holds
+            .contains(&index)
+            .then(|| bonsai_sign(SEEDS[index], request)))
+    }
+}
+
+/// Signs the PQ inputs whose keys `holds` names, as a PCZT Signer does.
+fn sign_pq(parts: &mut PcztParts<LocalNetwork>, holds: &[usize]) {
+    let tx = effects(parts);
+    parts
+        .pq_transparent
+        .as_mut()
+        .unwrap()
+        .sign(&tx, network().network_type(), signer(holds))
+        .unwrap();
+}
+
+/// Maps the transparent bundle that a PCZT extracts to its authorized form.
+struct Bind;
+
+impl MapAuth<Unbound, transparent::Authorized> for Bind {
+    fn map_script_sig(&self, script_sig: zcash_script::script::Sig) -> Script {
+        Script::from(&script_sig)
+    }
+    fn map_authorization(&self, _: Unbound) -> transparent::Authorized {
+        transparent::Authorized
+    }
+}
+
+/// Extracts the transaction, as a PCZT Transaction Extractor does.
+fn extract(parts: &PcztParts<LocalNetwork>) -> Transaction {
+    TransactionData::<Authorized>::from_parts_v7_with_pq(
+        parts.consensus_branch_id,
+        parts.lock_time,
+        parts.expiry_height,
+        parts
+            .transparent
+            .as_ref()
+            .and_then(|b| b.extract().unwrap())
+            .map(|b| b.map_authorization(Bind)),
+        None,
+        None,
+        None,
+        v7_fields(parts),
+        parts
+            .pq_transparent
+            .as_ref()
+            .and_then(|b| b.extract().unwrap()),
+    )
+    .unwrap()
+    .freeze()
+    .unwrap()
+}
+
+/// The transaction that the external signing path of [`Builder::build_for_pq_signing`]
+/// gives for the same inputs, with the same keys.
+fn externally_signed(pq_inputs: usize, with_transparent: bool) -> Transaction {
+    let (builder, signing_set, _) = builder(pq_inputs, with_transparent);
+    let mut unsigned = build_for_signing(builder, &signing_set);
+    let signatures = unsigned
+        .pq_signing_requests()
+        .iter()
+        .map(|request| {
+            (
+                request.id(),
+                bonsai_sign(SEEDS[request.pq_input()], request),
+            )
+        })
+        .collect::<Vec<_>>();
+    unsigned.apply_pq_signatures(signatures).unwrap();
+    unsigned.finish().unwrap().transaction().clone()
+}
+
+fn key_origin(index: u32) -> KeyOrigin {
+    KeyOrigin::new([0xf0; 32], 0, index, 0, 1)
+}
+
+#[test]
+fn the_builder_fills_the_pq_section() {
+    let (parts, spent) = pczt(2, true);
+    let bundle = parts.pq_transparent.as_ref().unwrap();
+    assert_eq!(bundle.coins(), spent.pq);
+    for (index, input) in bundle.inputs().iter().enumerate() {
+        assert_eq!(input.outpoint(), OutPoint::new([2; 32], index as u32));
+        assert_eq!(input.sequence(), None);
+        let public_key = pq_key(SEEDS[index]).0.public_key();
+        assert_eq!(input.single_key_public_key(), Some(&public_key[..]));
+        assert_eq!(input.signature(), None);
+        assert_eq!(input.script_sig(), None);
+    }
+    assert_eq!(bundle.outputs().len(), 1);
+    assert_eq!(
+        bundle.outputs()[0].txout().commitment(),
+        &pq_key(CHANGE_SEED).1
+    );
+}
+
+/// Signing, finalizing and extracting through the PCZT gives spends that verify, and
+/// the transaction that external signing gives. A legacy input that funds a PQ output
+/// gives a section with no inputs.
+#[test]
+fn the_pczt_extracts_the_externally_signed_transaction() {
+    for (pq_inputs, with_transparent) in [(0, true), (3, false), (2, true)] {
+        let (mut parts, spent) = pczt(pq_inputs, with_transparent);
+        sign_transparent(&mut parts);
+        sign_pq(&mut parts, &(0..pq_inputs).collect::<Vec<_>>());
+        let bundle = parts.pq_transparent.as_mut().unwrap();
+        assert!(
+            bundle
+                .inputs()
+                .iter()
+                .all(|input| input.signature().map(<[u8]>::len) == Some(bonsai::SIGNATURE_BYTES))
+        );
+        bundle.finalize_spends().unwrap();
+        assert!(
+            bundle
+                .inputs()
+                .iter()
+                .all(|input| input.signature().is_none())
+        );
+        let tx = round_trip(&extract(&parts));
+        assert_verifies(&tx, &spent.transparent, &spent.pq);
+        let expected = externally_signed(pq_inputs, with_transparent);
+        assert_eq!(bytes(&tx), bytes(&expected));
+    }
+}
+
+#[test]
+fn the_combiner_merges_two_partial_signers() {
+    let (mut first, spent) = pczt(2, true);
+    let (mut second, _) = pczt(2, true);
+    sign_pq(&mut first, &[0]);
+    sign_pq(&mut second, &[1]);
+    let first_bundle = first.pq_transparent.take().unwrap();
+    let second_bundle = second.pq_transparent.take().unwrap();
+    assert!(first_bundle.inputs()[1].signature().is_none());
+    assert!(second_bundle.inputs()[0].signature().is_none());
+
+    // A signer that signed the same input with other bytes conflicts.
+    let mut conflicting = second_bundle.clone();
+    let mut other = first_bundle.inputs()[0].signature().unwrap().to_vec();
+    other[0] ^= 1;
+    conflicting.inputs[0].signature = Some(other);
+    assert_eq!(first_bundle.clone().merge(conflicting), None);
+
+    // A section with other effects does not merge.
+    let (shorter, _) = pczt(1, true);
+    assert_eq!(
+        first_bundle.clone().merge(shorter.pq_transparent.unwrap()),
+        None
+    );
+
+    let mut merged = first_bundle.merge(second_bundle).unwrap();
+    merged.finalize_spends().unwrap();
+    first.pq_transparent = Some(merged);
+    sign_transparent(&mut first);
+    let tx = round_trip(&extract(&first));
+    assert_verifies(&tx, &spent.transparent, &spent.pq);
+}
+
+/// A section whose `scriptSig` does not spend an input's signature does not merge with
+/// the section that holds the signature, in either order. Otherwise the Spend Finalizer
+/// would keep that `scriptSig` and drop the valid signature.
+#[test]
+fn the_combiner_refuses_a_script_sig_that_does_not_spend_the_signature() {
+    let (mut parts, spent) = pczt(1, false);
+    let unsigned = parts.pq_transparent.clone().unwrap();
+    sign_pq(&mut parts, &[0]);
+    let signed = parts.pq_transparent.take().unwrap();
+    let mut finalized = signed.clone();
+    finalized.finalize_spends().unwrap();
+
+    // A scriptSig that pushes another signature.
+    let mut unrelated = unsigned;
+    unrelated.inputs[0].script_sig = Some(other_script_sig(&finalized.inputs()[0]));
+    assert_eq!(signed.clone().merge(unrelated.clone()), None);
+    assert_eq!(unrelated.merge(signed.clone()), None);
+
+    // The scriptSig that the Spend Finalizer writes from the same signature merges, and
+    // the merged input verifies.
+    for merged in [
+        signed.clone().merge(finalized.clone()),
+        finalized.merge(signed),
+    ] {
+        let mut merged = merged.unwrap();
+        merged.finalize_spends().unwrap();
+        parts.pq_transparent = Some(merged);
+        assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
+    }
+}
+
+/// The finalized `scriptSig` of `input` with one byte of its signature changed.
+fn other_script_sig(input: &Input) -> Script {
+    let mut bytes = input.script_sig().unwrap().0.0.clone();
+    bytes[8] ^= 1;
+    Script(zcash_script::script::Code(bytes))
+}
+
+#[test]
+fn the_combiner_refuses_another_sequence_number() {
+    // The builder omits the sequence number, which is then the final one.
+    let (mut parts, spent) = pczt(1, false);
+    let unsigned = parts.pq_transparent.clone().unwrap();
+    assert_eq!(unsigned.inputs()[0].sequence(), None);
+    sign_pq(&mut parts, &[0]);
+    let signed = parts.pq_transparent.take().unwrap();
+    let mut finalized = signed.clone();
+    finalized.finalize_spends().unwrap();
+
+    for (name, done) in [("signed", signed), ("finalized", finalized)] {
+        for (sequence, merges) in [(0, false), (u32::MAX - 1, false), (u32::MAX, true)] {
+            let mut explicit = unsigned.clone();
+            explicit.inputs[0].sequence = Some(sequence);
+            let merged = [
+                done.clone().merge(explicit.clone()),
+                explicit.merge(done.clone()),
+            ];
+            for (order, merged) in merged.into_iter().enumerate() {
+                let context = format!("{name}, sequence {sequence:#x}, order {order}");
+                if !merges {
+                    // The signature commits to the final sequence number, so another
+                    // explicit one must not replace the omitted one.
+                    assert_eq!(merged, None, "{context}");
+                    continue;
+                }
+                // An explicit final sequence number is the omitted one, and the signature
+                // still verifies.
+                let mut merged = merged.expect(&context);
+                assert_eq!(merged.inputs()[0].effective_sequence(), u32::MAX);
+                if merged.inputs()[0].script_sig().is_none() {
+                    merged.finalize_spends().unwrap();
+                }
+                parts.pq_transparent = Some(merged);
+                assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
+            }
+        }
+    }
+}
+
+/// The signer refuses a signature made under another network's context, or with a
+/// trailing hash-type byte, and stores neither.
+#[test]
+fn the_signer_refuses_a_bad_signature() {
+    let (mut parts, _) = pczt(1, false);
+    let tx = effects(&parts);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    let mut request = None;
+    bundle
+        .sign(&tx, network().network_type(), |r| {
+            request = Some(r.clone());
+            Ok::<_, Infallible>(None)
+        })
+        .unwrap();
+    let request = request.unwrap();
+    assert_matches!(
+        bundle.sign(&tx, NetworkType::Main, |_| {
+            Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[0], &request)))
+        }),
+        Err(SignerError::Signature(PqSignatureError::Invalid(_)))
+    );
+    // With the hash-type byte that the Spend Finalizer appends.
+    assert_matches!(
+        bundle.sign(&tx, network().network_type(), |r| {
+            let mut signature = bonsai_sign(SEEDS[0], r);
+            signature.push(::transparent::sighash::SIGHASH_ALL);
+            Ok::<_, Infallible>(Some(signature))
+        }),
+        Err(SignerError::Signature(PqSignatureError::Length { expected, .. }))
+            if expected == bonsai::SIGNATURE_BYTES
+    );
+    assert_eq!(bundle.inputs()[0].signature(), None);
+}
+
+#[test]
+fn the_signer_refuses_a_transaction_with_other_effects() {
+    let (mut parts, _) = pczt(2, false);
+    let (other, _) = pczt(1, false);
+    let tx = effects(&other);
+    assert_matches!(
+        parts
+            .pq_transparent
+            .as_mut()
+            .unwrap()
+            .sign(&tx, network().network_type(), signer(&[0, 1])),
+        Err(SignerError::EffectsMismatch)
+    );
+}
+
+#[test]
+fn the_spend_finalizer_needs_every_signature() {
+    let (mut parts, _) = pczt(2, false);
+    sign_pq(&mut parts, &[0]);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    let before = bundle.clone();
+    assert_eq!(
+        bundle.finalize_spends(),
+        Err(SpendFinalizerError::MissingSignature(1))
+    );
+    assert_eq!(*bundle, before);
+    assert_eq!(bundle.extract(), Err(TxExtractorError::MissingScriptSig(0)));
+}
+
+#[test]
+fn parsing_checks_the_body_and_the_lengths() {
+    let (parts, _) = pczt(1, false);
+    let input = &parts.pq_transparent.as_ref().unwrap().inputs()[0];
+    let parse =
+        |body: Vec<u8>, scheme: u8, signature: Option<Vec<u8>>, script_sig: Option<Vec<u8>>| {
+            Input::parse(
+                *input.prevout_txid().as_ref(),
+                input.prevout_index(),
+                input.sequence(),
+                input.coin().value().into_u64(),
+                input.coin().format(),
+                scheme,
+                *input.coin().commitment(),
+                body,
+                None,
+                signature,
+                script_sig,
+                BTreeMap::new(),
+            )
+        };
+    let body = input.body().to_vec();
+    assert_eq!(parse(body.clone(), 1, None, None).as_ref(), Ok(input));
+    let mut other_body = body.clone();
+    other_body[1] ^= 1;
+    assert_eq!(
+        parse(other_body, 1, None, None),
+        Err(ParseError::BodyMismatch)
+    );
+    assert_eq!(
+        parse(
+            alloc::vec![0; zcash_script::pq::MAX_SCRIPT_BYTES + 1],
+            1,
+            None,
+            None
+        ),
+        Err(ParseError::BodyTooLarge)
+    );
+    assert_eq!(
+        parse(
+            body.clone(),
+            1,
+            None,
+            Some(alloc::vec![0; zcash_script::pq::MAX_INPUT_BYTES + 1])
+        ),
+        Err(ParseError::ScriptSigTooLarge)
+    );
+    assert_eq!(
+        parse(body.clone(), 2, None, None),
+        Err(ParseError::UnknownFormat {
+            format: 0,
+            scheme: 2
+        })
+    );
+    assert_eq!(
+        parse(
+            body,
+            1,
+            Some(alloc::vec![0; bonsai::SIGNATURE_BYTES + 1]),
+            None
+        ),
+        Err(ParseError::SignatureLength {
+            expected: bonsai::SIGNATURE_BYTES,
+            actual: bonsai::SIGNATURE_BYTES + 1
+        })
+    );
+}
+
+#[test]
+fn parsing_checks_that_the_script_sig_spends_the_signature() {
+    let (mut parts, _) = pczt(1, false);
+    sign_pq(&mut parts, &[0]);
+    let signed = parts.pq_transparent.take().unwrap();
+    let mut finalized = signed.clone();
+    finalized.finalize_spends().unwrap();
+    let input = &signed.inputs()[0];
+    let script_sig = finalized.inputs()[0].script_sig().unwrap();
+    let parse = |script_sig: Option<&Script>| {
+        Input::parse(
+            *input.prevout_txid().as_ref(),
+            input.prevout_index(),
+            input.sequence(),
+            input.coin().value().into_u64(),
+            input.coin().format(),
+            input.coin().scheme(),
+            *input.coin().commitment(),
+            input.body().to_vec(),
+            None,
+            input.signature().map(<[u8]>::to_vec),
+            script_sig.map(|script_sig| script_sig.0.0.clone()),
+            BTreeMap::new(),
+        )
+    };
+    assert!(parse(Some(script_sig)).is_ok());
+    let other = other_script_sig(&finalized.inputs()[0]);
+    assert_eq!(parse(Some(&other)), Err(ParseError::ScriptSigMismatch));
+}
+
+/// Rebuilds `bundle` from its accessors through the parsers, as a PCZT format reading
+/// the section back does.
+fn reparse(bundle: &Bundle) -> Bundle {
+    let inputs = bundle
+        .inputs()
+        .iter()
+        .map(|input| {
+            Input::parse(
+                *input.prevout_txid().as_ref(),
+                input.prevout_index(),
+                input.sequence(),
+                input.coin().value().into_u64(),
+                input.coin().format(),
+                input.coin().scheme(),
+                *input.coin().commitment(),
+                input.body().to_vec(),
+                input.key_origin().cloned(),
+                input.signature().map(<[u8]>::to_vec),
+                input.script_sig().map(|s| s.0.0.clone()),
+                input.proprietary().clone(),
+            )
+        })
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let outputs = bundle
+        .outputs()
+        .iter()
+        .map(|output| {
+            Output::parse(
+                output.txout().value().into_u64(),
+                output.txout().format(),
+                output.txout().scheme(),
+                *output.txout().commitment(),
+                output.key_origin().cloned(),
+                output.proprietary().clone(),
+            )
+        })
+        .collect::<Result<_, _>>()
+        .unwrap();
+    Bundle::parse(inputs, outputs).unwrap()
+}
+
+#[test]
+fn the_section_round_trips_through_the_parsers() {
+    let (mut parts, _) = pczt(2, false);
+    let mut states = Vec::new();
+    {
+        let bundle = parts.pq_transparent.as_mut().unwrap();
+        for (index, input) in bundle.inputs_mut().iter_mut().enumerate() {
+            input.set_key_origin(key_origin(index as u32));
+            input.set_proprietary("wallet:note".into(), alloc::vec![index as u8]);
+        }
+        bundle.outputs_mut()[0].set_key_origin(key_origin(99));
+        states.push(bundle.clone());
+    }
+    sign_pq(&mut parts, &[1]);
+    states.push(parts.pq_transparent.clone().unwrap());
+    sign_pq(&mut parts, &[0]);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    bundle.finalize_spends().unwrap();
+    states.push(bundle.clone());
+    for state in states {
+        assert_eq!(reparse(&state), state);
+    }
+}

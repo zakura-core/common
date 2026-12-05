@@ -1,0 +1,365 @@
+//! PCZT support for post-quantum transparent inputs and outputs.
+//!
+//! A v7 transaction carries its post-quantum (PQ) inputs and outputs in its transparent
+//! bundle, as two lists after the legacy ones
+//! ([`PqParts`](crate::transaction::v7::PqParts)). This is the PCZT section for those
+//! lists, alongside the transparent, Sapling, Orchard and Ironwood sections of the PCZT format. The
+//! transparent section, in `zakura-transparent`, cannot hold them, because their coins
+//! ([`PqTxOut`]) are defined here. The section holds what each PCZT role needs:
+//!
+//! - the Constructor (`Builder::build_for_pczt`) adds each input with the PQ coin it
+//!   spends and the script that coin commits to, and each output;
+//! - an Updater adds the [`KeyOrigin`] that lets a signer find its key;
+//! - a Signer ([`Bundle::sign`]) computes each input's PQ signature digest from the
+//!   transaction's effects and asks a signer callback for a signature;
+//! - the Combiner ([`Bundle::merge`]) merges the signatures of several signers;
+//! - the Spend Finalizer ([`Bundle::finalize_spends`]) writes each input's `scriptSig`;
+//! - the Transaction Extractor ([`Bundle::extract`]) gives the authorized PQ parts.
+//!
+//! A PQ signature digest is a digest in the transparent bundle. Its context begins with a
+//! tag that keeps it apart from a legacy input's digest, and ends with the input's index
+//! among the PQ inputs. It commits to the transaction identifier, to the amounts and
+//! script public keys of the coins every legacy transparent input spends, and to every PQ
+//! coin the PQ inputs spend (see [`V7SignatureHashes::pq_signature_hash`]). The
+//! transparent section carries the former. This section carries the latter: each input's
+//! PQ coin (value, format, scheme and commitment), so a signer computes the digest itself
+//! instead of trusting one.
+//!
+//! [`V7SignatureHashes::pq_signature_hash`]: crate::transaction::sighash::V7SignatureHashes::pq_signature_hash
+
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use transparent::{address::Script, bundle::OutPoint};
+use zcash_protocol::TxId;
+
+use crate::transaction::v7::PqTxOut;
+
+mod combiner;
+mod parse;
+mod signer;
+mod spend_finalizer;
+mod tx_extractor;
+
+pub use parse::ParseError;
+pub use signer::SignerError;
+pub use spend_finalizer::SpendFinalizerError;
+pub use tx_extractor::TxExtractorError;
+
+/// The PCZT section of a transaction's post-quantum transparent inputs and outputs.
+///
+/// This struct represents the PQ inputs and outputs of a partially created transaction.
+/// A fully created transaction has [`PqParts`](crate::transaction::v7::PqParts) in its
+/// transparent bundle instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bundle {
+    /// The PQ inputs, in the order of the transaction's PQ input list. An input's index
+    /// here is its index among the PQ inputs, which its signature digest commits to.
+    ///
+    /// The Constructor adds them. An Updater, Signer, Combiner or Spend Finalizer
+    /// changes them.
+    pub(crate) inputs: Vec<Input>,
+
+    /// The PQ outputs, in the order of the transaction's PQ output list.
+    ///
+    /// The Constructor adds them. An Updater or Combiner changes them.
+    pub(crate) outputs: Vec<Output>,
+}
+
+impl Bundle {
+    /// The PQ inputs, in the order of the transaction's PQ input list.
+    pub fn inputs(&self) -> &[Input] {
+        &self.inputs
+    }
+
+    /// The PQ inputs, for an Updater to change.
+    pub fn inputs_mut(&mut self) -> &mut [Input] {
+        &mut self.inputs
+    }
+
+    /// The PQ outputs, in the order of the transaction's PQ output list.
+    pub fn outputs(&self) -> &[Output] {
+        &self.outputs
+    }
+
+    /// The PQ outputs, for an Updater to change.
+    pub fn outputs_mut(&mut self) -> &mut [Output] {
+        &mut self.outputs
+    }
+
+    /// The PQ coins that the inputs spend, in input order.
+    ///
+    /// Every PQ signature digest commits to all of them. Pass them to
+    /// [`TransactionData::prepare_pq_inputs`], then verify each input with
+    /// [`PreparedPqInputs::verify`]. In a section received from elsewhere they are only
+    /// claims, so resolve each against the output at its outpoint first.
+    ///
+    /// [`TransactionData::prepare_pq_inputs`]: crate::transaction::TransactionData::prepare_pq_inputs
+    /// [`PreparedPqInputs::verify`]: crate::transaction::pq::PreparedPqInputs::verify
+    pub fn coins(&self) -> Vec<PqTxOut> {
+        self.inputs.iter().map(|input| input.coin).collect()
+    }
+}
+
+/// A PQ input of a partially created transaction.
+///
+/// A fully created transaction has a [`PqTxIn`](crate::transaction::v7::PqTxIn) instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Input {
+    /// The ID of the transaction that created the PQ coin this input spends.
+    pub(crate) prevout_txid: TxId,
+
+    /// The index of the PQ coin within its transaction's outpoint space. PQ output `j` of
+    /// a transaction with `n` legacy transparent outputs has index `n + j`.
+    pub(crate) prevout_index: u32,
+
+    /// The input's sequence number.
+    ///
+    /// - The Constructor may set this. `Builder::build_for_pczt` omits it.
+    /// - If it is omitted, the sequence number is the final one (`0xffffffff`).
+    pub(crate) sequence: Option<u32>,
+
+    /// The PQ coin this input spends: its value, format, scheme and commitment.
+    ///
+    /// - The Constructor sets this.
+    /// - Every PQ signature digest commits to the coin of every PQ input, so a Signer
+    ///   needs all of them to compute any one digest.
+    pub(crate) coin: PqTxOut,
+
+    /// The script that the coin commits to, which the spend reveals.
+    ///
+    /// - The Constructor sets this.
+    /// - Its SHA-256 hash is the coin's commitment; parsing checks this.
+    /// - For a single-key coin this is `push(public key) ‖ OP_CHECKBONSAISIG`, so it names
+    ///   the key that must sign.
+    pub(crate) body: Vec<u8>,
+
+    /// Where the signing key comes from.
+    ///
+    /// - The Constructor or an Updater sets this.
+    /// - A Signer may use it to derive its key. It must still check the key against
+    ///   [`Self::body`].
+    pub(crate) key_origin: Option<KeyOrigin>,
+
+    /// The bare signature for this input: exactly the parameter set's signature length,
+    /// without a hash-type byte.
+    ///
+    /// - A Signer sets this.
+    /// - The Spend Finalizer appends `SIGHASH_ALL`, writes the `scriptSig` and clears
+    ///   this.
+    pub(crate) signature: Option<Vec<u8>>,
+
+    /// The input's `scriptSig`: the spend's arguments followed by the committed script.
+    ///
+    /// - The Spend Finalizer sets this.
+    /// - The Transaction Extractor requires it.
+    pub(crate) script_sig: Option<Script>,
+
+    /// Proprietary fields related to the PQ coin being spent.
+    pub(crate) proprietary: BTreeMap<String, Vec<u8>>,
+}
+
+impl Input {
+    /// The ID of the transaction that created the PQ coin this input spends.
+    pub fn prevout_txid(&self) -> &TxId {
+        &self.prevout_txid
+    }
+
+    /// The index of the PQ coin within its transaction's outpoint space.
+    pub fn prevout_index(&self) -> u32 {
+        self.prevout_index
+    }
+
+    /// The PQ coin's outpoint.
+    pub(crate) fn outpoint(&self) -> OutPoint {
+        OutPoint::new(*self.prevout_txid.as_ref(), self.prevout_index)
+    }
+
+    /// The input's sequence number, or `None` for the final one.
+    pub fn sequence(&self) -> Option<u32> {
+        self.sequence
+    }
+
+    /// The sequence number that the transaction carries and every PQ signature digest
+    /// commits to: [`Self::sequence`], or the final one (`0xffffffff`) if that is omitted.
+    pub(crate) fn effective_sequence(&self) -> u32 {
+        self.sequence.unwrap_or(u32::MAX)
+    }
+
+    /// The PQ coin this input spends.
+    pub fn coin(&self) -> &PqTxOut {
+        &self.coin
+    }
+
+    /// The script that the coin commits to.
+    pub fn body(&self) -> &[u8] {
+        &self.body
+    }
+
+    /// Where the signing key comes from, if an Updater recorded it.
+    pub fn key_origin(&self) -> Option<&KeyOrigin> {
+        self.key_origin.as_ref()
+    }
+
+    /// The bare signature, if a Signer added one and the Spend Finalizer has not yet
+    /// used it.
+    pub fn signature(&self) -> Option<&[u8]> {
+        self.signature.as_deref()
+    }
+
+    /// The input's `scriptSig`, if the Spend Finalizer wrote it.
+    pub fn script_sig(&self) -> Option<&Script> {
+        self.script_sig.as_ref()
+    }
+
+    /// Proprietary fields related to the PQ coin being spent.
+    pub fn proprietary(&self) -> &BTreeMap<String, Vec<u8>> {
+        &self.proprietary
+    }
+
+    /// The public key that [`Self::body`] names, if it is the single-key script of a key
+    /// under the coin's parameter set.
+    pub(crate) fn single_key_public_key(&self) -> Option<&[u8]> {
+        let public_key = self.body.get(1..self.body.len().checked_sub(1)?)?;
+        let body = transparent::pq::single_key::body(self.coin.parameters(), public_key).ok()?;
+        (body.0 == self.body).then_some(public_key)
+    }
+
+    /// Records where the signing key comes from. This is an Updater operation.
+    pub fn set_key_origin(&mut self, key_origin: KeyOrigin) {
+        self.key_origin = Some(key_origin);
+    }
+
+    /// Stores a proprietary value. This is an Updater operation.
+    pub fn set_proprietary(&mut self, key: String, value: Vec<u8>) {
+        self.proprietary.insert(key, value);
+    }
+
+    /// The `scriptSig` that the Spend Finalizer writes from `signature`: the signature
+    /// with `SIGHASH_ALL` appended, then the committed script.
+    fn single_key_script_sig(&self, signature: &[u8]) -> Script {
+        let mut signature = signature.to_vec();
+        signature.push(transparent::sighash::SIGHASH_ALL);
+        super::single_key_script_sig(&signature, &self.body)
+    }
+
+    /// Returns `false` if the input has both a signature and a `scriptSig`, and the
+    /// `scriptSig` is not the one that the Spend Finalizer writes from that signature.
+    ///
+    /// The Spend Finalizer keeps an existing `scriptSig` and drops the signature, so
+    /// parsing and merging keep the two in agreement. Otherwise an unrelated `scriptSig`
+    /// would replace a valid signature.
+    pub(crate) fn script_sig_agrees_with_signature(&self) -> bool {
+        match (&self.signature, &self.script_sig) {
+            (Some(signature), Some(script_sig)) => {
+                self.single_key_public_key().is_some()
+                    && *script_sig == self.single_key_script_sig(signature)
+            }
+            _ => true,
+        }
+    }
+}
+
+/// A PQ output of a partially created transaction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Output {
+    /// The output: its value, format, scheme and commitment.
+    pub(crate) txout: PqTxOut,
+
+    /// Where the key of a wallet-controlled output comes from, such as change.
+    ///
+    /// - The Constructor or an Updater sets this.
+    /// - A Signer may use it to check that change returns to the wallet.
+    pub(crate) key_origin: Option<KeyOrigin>,
+
+    /// Proprietary fields related to the PQ coin being created.
+    pub(crate) proprietary: BTreeMap<String, Vec<u8>>,
+}
+
+impl Output {
+    /// The output: its value, format, scheme and commitment.
+    pub fn txout(&self) -> &PqTxOut {
+        &self.txout
+    }
+
+    /// Where the key of a wallet-controlled output comes from, if an Updater recorded it.
+    pub fn key_origin(&self) -> Option<&KeyOrigin> {
+        self.key_origin.as_ref()
+    }
+
+    /// Proprietary fields related to the PQ coin being created.
+    pub fn proprietary(&self) -> &BTreeMap<String, Vec<u8>> {
+        &self.proprietary
+    }
+
+    /// Records where the output's key comes from. This is an Updater operation.
+    pub fn set_key_origin(&mut self, key_origin: KeyOrigin) {
+        self.key_origin = Some(key_origin);
+    }
+
+    /// Stores a proprietary value. This is an Updater operation.
+    pub fn set_proprietary(&mut self, key: String, value: Vec<u8>) {
+        self.proprietary.insert(key, value);
+    }
+}
+
+/// Where a PQ key comes from: enough for a signer that holds the wallet's seed to derive
+/// the key, without trusting the host to name it.
+///
+/// The network is not part of the origin. A signer knows its own network, and the
+/// signing context binds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyOrigin {
+    seed_fingerprint: [u8; 32],
+    account: u32,
+    key_index: u32,
+    profile: u8,
+    derivation_version: u8,
+}
+
+impl KeyOrigin {
+    /// Constructs a key origin.
+    pub fn new(
+        seed_fingerprint: [u8; 32],
+        account: u32,
+        key_index: u32,
+        profile: u8,
+        derivation_version: u8,
+    ) -> Self {
+        Self {
+            seed_fingerprint,
+            account,
+            key_index,
+            profile,
+            derivation_version,
+        }
+    }
+
+    /// The [ZIP 32 seed fingerprint](https://zips.z.cash/zip-0032#seed-fingerprints) of
+    /// the seed the key derives from.
+    pub fn seed_fingerprint(&self) -> &[u8; 32] {
+        &self.seed_fingerprint
+    }
+
+    /// The ZIP 32 account index.
+    pub fn account(&self) -> u32 {
+        self.account
+    }
+
+    /// The key's index within the account.
+    pub fn key_index(&self) -> u32 {
+        self.key_index
+    }
+
+    /// The key's profile code. For Bonsai this is the key mode byte: 0 for
+    /// `KeyMode::Regular`, 1 for `KeyMode::Custody`. One seed gives a different key in each mode.
+    pub fn profile(&self) -> u8 {
+        self.profile
+    }
+
+    /// The version of the derivation that produced the key.
+    pub fn derivation_version(&self) -> u8 {
+        self.derivation_version
+    }
+}
