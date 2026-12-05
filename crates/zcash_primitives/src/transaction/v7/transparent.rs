@@ -13,6 +13,8 @@
 //!   count precedes either list: the effecting data fixes both.
 //!
 //! The PQ lists are always encoded and digested, as two zero counts when there are none.
+//! They are a proposed extension of ZIP 248, whose draft ends the effecting data with the
+//! lock time right after the legacy outputs.
 //!
 //! `lock_time` follows the PQ lists so that a transaction spending only PQ coins still
 //! has one, for `OP_CHECKLOCKTIMEVERIFY` and finality.
@@ -93,33 +95,13 @@ pub(crate) fn pq_input_count<A: Authorization>(tx: &TransactionData<A>) -> usize
     tx.pq.as_ref().map_or(0, |parts| parts.inputs().len())
 }
 
-/// The PQ lists of an effecting payload.
-type PqEffects = pq::Effects;
-
-/// The PQ effects digest of two zero counts.
-fn empty_pq_effects_digest() -> Blake2bHash {
-    let mut h = hasher(PQ_EFFECTS_PERSONALIZATION);
-    write_empty_pq_effects(&mut h).expect("hashing does not fail");
-    h.finalize()
-}
-
-/// The PQ auth digest of no PQ inputs.
-pub(crate) fn empty_pq_auth_digest() -> Blake2bHash {
-    hasher(PQ_AUTH_PERSONALIZATION).finalize()
-}
-
-fn write_empty_pq_effects<W: Write>(mut writer: W) -> io::Result<()> {
-    CompactSize::write(&mut writer, 0)?;
-    CompactSize::write(&mut writer, 0)
-}
-
 /// The effecting data of a v7 transparent bundle: each legacy input's previous output
 /// and sequence number, the legacy outputs, the PQ lists, and the lock time, which is
 /// encoded exactly when there is a legacy or PQ input.
 pub(crate) struct Effects {
     inputs: Vec<TxIn<transparent::EffectsOnly>>,
     outputs: Vec<TxOut>,
-    pq: PqEffects,
+    pq: pq::Effects,
     lock_time: Option<u32>,
 }
 
@@ -132,7 +114,7 @@ impl Effects {
             Ok(TxIn::from_parts(prevout, (), r.read_u32_le()?))
         })?;
         let outputs = Vector::read(&mut reader, TxOut::read)?;
-        let pq = PqEffects::read(&mut reader)?;
+        let pq = pq::Effects::read(&mut reader)?;
         if inputs.is_empty() && outputs.is_empty() && pq.is_empty() {
             return Err(invalid("an empty v7 transparent bundle must be omitted"));
         }
@@ -297,7 +279,7 @@ pub(crate) fn typed_effects_digest(
     }
     let pq_effects_digest = pq_effects_digest
         .copied()
-        .unwrap_or_else(empty_pq_effects_digest);
+        .unwrap_or_else(|| pq::parts_effects_digest::<transparent::Authorized>(None));
     Some(match legacy {
         Some(legacy) => effects_digest(legacy, &pq_effects_digest, lock_time),
         None => effects_digest(

@@ -28,7 +28,7 @@ use zcash_protocol::TxId;
 /// T.1 `header_digest`. It differs from ZIP 244's because v7 has no common lock time.
 const HEADERS_PERSONALIZATION: &[u8; 16] = b"ZTxIdHeadersH_v7";
 /// T.3.0 `transparent_effects_digest`. It differs from ZIP 244's because it commits to
-/// the lock time.
+/// the PQ effects digest and the lock time.
 pub(crate) const TRANSPARENT_PERSONALIZATION: &[u8; 16] = b"ZTxIdTranspaH_v7";
 /// T.2 `value_pool_deltas_digest`.
 const VALUE_POOL_DELTAS_PERSONALIZATION: &[u8; 16] = b"ZTxIdVPDeltaHash";
@@ -147,7 +147,8 @@ impl Envelope {
     /// beyond being consumed exactly it must pass the checks those decoders make:
     ///
     /// - a transparent, Sapling, Orchard or Ironwood bundle is not empty;
-    /// - each transparent output value is in {0 .. `MAX_MONEY`};
+    /// - each transparent output value, legacy or PQ, is in {0 .. `MAX_MONEY`}, and each PQ
+    ///   output names a defined format and scheme;
     /// - coinbase fields must have their exact encoding; their accounting, height and
     ///   miner signal validity are checked only when constructing a typed transaction;
     /// - the Sapling `cmu` and `rk`, and the Orchard and Ironwood `nullifier`, `cmx`,

@@ -469,25 +469,15 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         value_pool_deltas: &[v7::ValuePoolDelta],
         coinbase_bundle: Option<&v7::CoinbaseBundle>,
         transparent_lock_time: Option<u32>,
+        pq: Option<&v7::PqParts<A::TransparentAuth>>,
     ) -> Self::V7Digest {
         V7TxIdDigests {
             value_pool_deltas_digest: v7::digest::value_pool_deltas_digest(value_pool_deltas),
             coinbase_digest: coinbase_bundle.map(v7::CoinbaseBundle::effects_digest),
-            pq_effects_digest: None,
-            transparent_lock_time,
-        }
-    }
-
-    fn digest_v7_pq(
-        &self,
-        v7_digest: Self::V7Digest,
-        pq: Option<&v7::PqParts<A::TransparentAuth>>,
-    ) -> Self::V7Digest {
-        V7TxIdDigests {
             pq_effects_digest: pq
                 .filter(|parts| !parts.is_empty())
                 .map(|parts| v7::pq::parts_effects_digest(Some(parts))),
-            ..v7_digest
+            transparent_lock_time,
         }
     }
 
@@ -704,7 +694,7 @@ pub(crate) fn v7_transparent_auth_digest(
     }
     Some(v7::transparent::finish_auth_digest(
         legacy.unwrap_or_else(|| v7::transparent::legacy_auth_state([])),
-        &pq_auth_digest.unwrap_or_else(v7::transparent::empty_pq_auth_digest),
+        &pq_auth_digest.unwrap_or_else(|| v7::pq::parts_auth_digest(None)),
     ))
 }
 
@@ -865,16 +855,10 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         _value_pool_deltas: &[v7::ValuePoolDelta],
         _coinbase_bundle: Option<&v7::CoinbaseBundle>,
         _transparent_lock_time: Option<u32>,
-    ) -> Self::V7Digest {
-        // The coinbase bundle has no authorizing data, and the deltas are effects.
-        None
-    }
-
-    fn digest_v7_pq(
-        &self,
-        _v7_digest: Self::V7Digest,
         pq: Option<&v7::PqParts<transparent::Authorized>>,
     ) -> Self::V7Digest {
+        // The coinbase bundle has no authorizing data, and the deltas and lock time are
+        // effects. Only the PQ inputs have authorizing data.
         pq.filter(|parts| !parts.inputs().is_empty())
             .map(|parts| v7::pq::parts_auth_digest(Some(parts)))
     }

@@ -198,36 +198,6 @@ fn spent_pool<A: Authorization>(tx: &TransactionData<A>) -> Option<BundleType> {
     .find_map(|(pool, spends)| spends.then_some(pool))
 }
 
-/// What the rules need to know of the post-quantum inputs and outputs of a v7
-/// transaction's transparent bundle.
-#[derive(Default)]
-struct PqSummary {
-    outputs: usize,
-    output_total: i128,
-    null_prevout: bool,
-}
-
-impl PqSummary {
-    /// Summarizes the transaction's PQ inputs and outputs.
-    fn of<A: Authorization>(tx: &TransactionData<A>) -> Self {
-        if let Some(parts) = &tx.pq {
-            return Self {
-                outputs: parts.outputs().len(),
-                output_total: parts
-                    .outputs()
-                    .iter()
-                    .map(|output| i128::from(output.value().into_u64()))
-                    .sum(),
-                null_prevout: parts
-                    .inputs()
-                    .iter()
-                    .any(|input| *input.prevout() == ::transparent::bundle::OutPoint::NULL),
-            };
-        }
-        Self::default()
-    }
-}
-
 /// A violation of one of the consensus rules that
 /// [`TransactionData::check_v7_transaction_rules`] checks, each of which one v7
 /// transaction decides by itself.
@@ -405,30 +375,33 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
         return Err(TransactionRuleError::OrchardBalanceNegative);
     }
 
-    let transparent_outputs = tx
+    let (transparent_inputs, transparent_outputs) = tx
         .transparent_bundle
         .as_ref()
-        .map_or(&[][..], |bundle| &bundle.vout[..]);
-    let pq = PqSummary::of(tx);
+        .map_or((&[][..], &[][..]), |bundle| {
+            (&bundle.vin[..], &bundle.vout[..])
+        });
+    let (pq_inputs, pq_outputs) = tx.pq.as_ref().map_or((&[][..], &[][..]), |parts| {
+        (parts.inputs(), parts.outputs())
+    });
     // > A transparent input in a non-coinbase transaction MUST NOT have a null prevout.
     //
     // A v7 coinbase transaction has no transparent inputs, so no v7 input, legacy or
     // post-quantum, may have one.
-    if pq.null_prevout
-        || tx.transparent_bundle.as_ref().is_some_and(|bundle| {
-            bundle
-                .vin
-                .iter()
-                .any(|input| *input.prevout() == ::transparent::bundle::OutPoint::NULL)
-        })
+    if transparent_inputs
+        .iter()
+        .map(|input| input.prevout())
+        .chain(pq_inputs.iter().map(|input| input.prevout()))
+        .any(|prevout| *prevout == ::transparent::bundle::OutPoint::NULL)
     {
         return Err(TransactionRuleError::NullPrevout);
     }
     let output_total: i128 = transparent_outputs
         .iter()
-        .map(|output| i128::from(output.value().into_u64()))
-        .sum::<i128>()
-        + pq.output_total;
+        .map(|output| output.value())
+        .chain(pq_outputs.iter().map(|output| output.value()))
+        .map(|value| i128::from(value.into_u64()))
+        .sum();
     // The delta is the value of the spent outputs, legacy and post-quantum, which is not
     // negative, less the value of the created outputs.
     let transparent_delta = zat(deltas.transparent);
@@ -445,7 +418,7 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
         bundle.as_ref().is_some_and(|b| b.flags().outputs_enabled())
     };
     let has_outputs = !transparent_outputs.is_empty()
-        || pq.outputs > 0
+        || !pq_outputs.is_empty()
         || tx
             .sapling_bundle
             .as_ref()

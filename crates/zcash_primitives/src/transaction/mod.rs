@@ -504,19 +504,17 @@ impl<A: Authorization> TransactionData<A> {
         ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
         fields: v7::V7Fields,
     ) -> Result<Self, v7::BundleRuleError> {
-        v7::conform(TransactionData {
-            version: TxVersion::V7,
+        Self::from_parts_v7_with_pq(
             consensus_branch_id,
             lock_time,
             expiry_height,
             transparent_bundle,
-            sprout_bundle: None,
             sapling_bundle,
             orchard_bundle,
             ironwood_bundle,
-            v7: Some(fields),
-            pq: None,
-        })
+            fields,
+            None,
+        )
     }
 
     /// Returns the transaction version.
@@ -696,12 +694,12 @@ impl<A: Authorization> TransactionData<A> {
     /// digest their value pool delta map and coinbase bundle.
     pub fn digest<D: TransactionDigest<A>>(&self, digester: D) -> D::Digest {
         let v7_digests = self.v7.as_ref().map(|fields| {
-            let digests = digester.digest_v7(
+            digester.digest_v7(
                 &v7::value_pool_deltas(&fields.value_deltas, &self.shielded_balances()),
                 fields.coinbase_bundle.as_ref(),
                 v7::transparent::has_auth(self).then_some(self.lock_time),
-            );
-            digester.digest_v7_pq(digests, self.pq.as_ref())
+                self.pq.as_ref(),
+            )
         });
         digester.combine(
             digester.digest_header(
@@ -1339,8 +1337,9 @@ pub struct TransparentDigests<A> {
 #[derive(Clone, Debug)]
 pub struct TxDigests<A> {
     pub header_digest: A,
-    /// The digests of the transparent inputs and outputs. For a v7 transaction this is
-    /// `None` when the transaction has no transparent effecting bundle.
+    /// The digests of the legacy transparent inputs and outputs. For a v7 transaction
+    /// this is `None` when the transaction has no legacy transparent input or output,
+    /// even if its transparent bundle has PQ entries.
     pub transparent_digests: Option<TransparentDigests<A>>,
     /// The Sapling digest: for a v7 transaction, the `sapling_effects_digest` of
     /// ZIP 248, which does not commit to the value balance.
@@ -1367,8 +1366,8 @@ pub struct V7TxIdDigests<A> {
     pub coinbase_digest: Option<A>,
     /// The digest of the post-quantum inputs and outputs of the transparent bundle,
     /// present exactly when it has one. The transparent bundle's
-    /// `transparent_effects_digest` ends with it, or with the digest of two zero counts
-    /// when it is absent.
+    /// `transparent_effects_digest` takes it, or the digest of two zero counts when it is
+    /// absent, just before the lock time.
     pub pq_effects_digest: Option<A>,
     /// The lock time that the transparent bundle's `transparent_effects_digest` ends
     /// with, present exactly when the bundle has a legacy or post-quantum input.
@@ -1428,22 +1427,15 @@ pub trait TransactionDigest<A: Authorization> {
     ) -> Self::IronwoodDigest;
 
     /// Computes the digest of the parts only version 7 transactions have: the value pool
-    /// delta map in encoding order, the coinbase bundle, and the lock time the transparent
-    /// bundle encodes, which is `Some` exactly when it has a legacy or post-quantum input.
-    /// It is called only for version 7 transactions.
+    /// delta map in encoding order, the coinbase bundle, the lock time the transparent
+    /// bundle encodes, which is `Some` exactly when it has a legacy or post-quantum input,
+    /// and the transparent bundle's post-quantum inputs and outputs. It is called only for
+    /// version 7 transactions.
     fn digest_v7(
         &self,
         value_pool_deltas: &[v7::ValuePoolDelta],
         coinbase_bundle: Option<&v7::CoinbaseBundle>,
         transparent_lock_time: Option<u32>,
-    ) -> Self::V7Digest;
-
-    /// Adds the digests of the post-quantum inputs and outputs of the transparent bundle
-    /// to the digest of the parts only version 7 transactions have. It is called only for
-    /// version 7 transactions.
-    fn digest_v7_pq(
-        &self,
-        v7_digest: Self::V7Digest,
         pq: Option<&v7::PqParts<A::TransparentAuth>>,
     ) -> Self::V7Digest;
 

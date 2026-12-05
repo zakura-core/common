@@ -840,32 +840,30 @@ fn from_parts_v7_enforces_the_bundle_local_rules() {
         assert_eq!(error, Some(BundleRuleError::CoinbaseSpends(pool)));
     }
     // Nor spend a post-quantum transparent coin.
-    {
-        use crate::transaction::v7::{PqParts, PqTxIn};
-        let pq_spend = PqParts::from_parts(
-            vec![PqTxIn::from_parts(
-                transparent::OutPoint::new([1; 32], 0),
-                Script::default(),
-                0,
-            )],
-            vec![],
-        );
-        assert_eq!(
-            TransactionData::<Authorized>::from_parts_v7_with_pq(
-                BranchId::Nu8,
-                0,
-                BlockHeight::from_u32(0),
-                None,
-                None,
-                None,
-                None,
-                coinbase.clone(),
-                Some(pq_spend),
-            )
-            .err(),
-            Some(BundleRuleError::CoinbaseSpends(BundleType::TRANSPARENT))
-        );
-    }
+    use crate::transaction::v7::{PqParts, PqTxIn};
+    let pq_spend = PqParts::from_parts(
+        vec![PqTxIn::from_parts(
+            transparent::OutPoint::new([1; 32], 0),
+            Script::default(),
+            0,
+        )],
+        vec![],
+    );
+    assert_eq!(
+        TransactionData::<Authorized>::from_parts_v7_with_pq(
+            BranchId::Nu8,
+            0,
+            BlockHeight::from_u32(0),
+            None,
+            None,
+            None,
+            None,
+            coinbase.clone(),
+            Some(pq_spend),
+        )
+        .err(),
+        Some(BundleRuleError::CoinbaseSpends(BundleType::TRANSPARENT))
+    );
     assert_eq!(from_parts(None, None, None, None, coinbase), None);
 
     // A transparent or coinbase delta needs its bundle. A transparent bundle without inputs

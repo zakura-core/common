@@ -5,7 +5,8 @@
 //! signature scheme within that format, and a 32-byte commitment to the script that a
 //! spend must reveal and satisfy. Because it is never a legacy script, a node that does
 //! not know the PQ rules cannot treat it as anyone-can-spend. PQ entries parse wherever v7
-//! does; a node rejects any before its own PQ activation height.
+//! does, so a node that enables PQ spends later than v7 has to reject them itself until
+//! then.
 //!
 //! # Encoding
 //!
@@ -28,7 +29,9 @@
 //! The PQ effects digest is the BLAKE2b-256 hash, personalized with `ZTxIdPqTrnspHash`,
 //! of the PQ lists' effecting encoding (from the PQ input count to the last PQ output),
 //! and the PQ auth digest the BLAKE2b-256 hash, personalized with `ZTxAuthPqTrnHash`, of
-//! the PQ inputs' authorizing encoding. The transparent bundle's digests end with them.
+//! the PQ inputs' authorizing encoding. The transparent effects digest takes the PQ
+//! effects digest just before the lock time, and the transparent auth digest ends with the
+//! PQ auth digest.
 //!
 //! # One set of unspent outputs
 //!
@@ -77,20 +80,20 @@ pub fn pq_parameters(format: u8, scheme: u8) -> Option<ParameterSet> {
 }
 
 /// The index within its transaction's outpoint space of PQ output `j`, in a transaction
-/// whose transparent bundle has `transparent_output_count` outputs.
+/// whose transparent bundle has `legacy_output_count` legacy outputs.
 ///
 /// Returns `None` if the index does not fit in an outpoint's 32 bits, which no
 /// transaction that fits in a block reaches.
-pub fn pq_output_index(transparent_output_count: usize, j: usize) -> Option<u32> {
-    transparent_output_count
+pub fn pq_output_index(legacy_output_count: usize, j: usize) -> Option<u32> {
+    legacy_output_count
         .checked_add(j)
         .and_then(|index| u32::try_from(index).ok())
 }
 
 /// The outpoint of PQ output `j` of the transaction `txid`, whose transparent bundle has
-/// `transparent_output_count` outputs. See [`pq_output_index`].
-pub fn pq_outpoint(txid: TxId, transparent_output_count: usize, j: usize) -> Option<OutPoint> {
-    pq_output_index(transparent_output_count, j).map(|index| OutPoint::new(*txid.as_ref(), index))
+/// `legacy_output_count` legacy outputs. See [`pq_output_index`].
+pub fn pq_outpoint(txid: TxId, legacy_output_count: usize, j: usize) -> Option<OutPoint> {
+    pq_output_index(legacy_output_count, j).map(|index| OutPoint::new(*txid.as_ref(), index))
 }
 
 /// A PQ output: a value locked to the script that `commitment` commits to, under the
