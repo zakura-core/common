@@ -4,9 +4,8 @@
 //! A post-quantum (PQ) output is not a script. It is a value, an output format, a
 //! signature scheme within that format, and a 32-byte commitment to the script that a
 //! spend must reveal and satisfy. Because it is never a legacy script, a node that does
-//! not know the PQ rules cannot treat it as anyone-can-spend: without the `pq` feature a
-//! transparent bundle with a PQ input or output does not decode, so every parser rejects
-//! a transaction that carries one.
+//! not know the PQ rules cannot treat it as anyone-can-spend. PQ entries parse wherever v7
+//! does; a node rejects any before its own PQ activation height.
 //!
 //! # Encoding
 //!

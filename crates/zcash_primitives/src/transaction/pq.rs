@@ -335,8 +335,7 @@ pub(crate) fn pq_sighash<A: Authorization>(
     test,
     feature = "circuits",
     feature = "wallet",
-    feature = "transparent-inputs",
-    feature = "pq"
+    feature = "transparent-inputs"
 ))]
 pub(crate) fn transparent_sighash<A: Authorization>(
     tx: &TransactionData<A>,
