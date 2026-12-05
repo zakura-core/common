@@ -3,9 +3,7 @@ oracle (their transaction identifiers, authorizing data commitments and the dige
 post-quantum input signs), and encodes the mixed vector from its parts independently of
 the Rust writer."""
 
-import contextlib
 import importlib.util
-import io
 import re
 import struct
 import sys
@@ -65,15 +63,13 @@ def constants(text):
 
 
 def pq_sighashes(tx, legacy_inputs, coins):
-    """Runs the oracle's `--pq-sighashes` mode on `tx`, whose PQ inputs spend `coins`,
-    and returns the digests it prints."""
-    amounts = ",".join(str(LEGACY_COIN[0]) for _ in range(legacy_inputs))
-    scripts = ",".join(LEGACY_COIN[1] for _ in range(legacy_inputs))
-    pq = ",".join(f"{v}:{f}:{s}:{c}" for v, f, s, c in coins)
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        oracle.main(["--pq-sighashes", tx, amounts, scripts, pq])
-    return [line.split()[2] for line in out.getvalue().splitlines()]
+    """The oracle's digest for each PQ input of `tx`, whose `legacy_inputs` legacy inputs
+    each spend `LEGACY_COIN` and whose PQ inputs spend `coins`."""
+    amounts = [LEGACY_COIN[0]] * legacy_inputs
+    scripts = [bytes.fromhex(LEGACY_COIN[1])] * legacy_inputs
+    spent = [(value, fmt, scheme, bytes.fromhex(c)) for value, fmt, scheme, c in coins]
+    digests = oracle.pq_signature_digests(bytes.fromhex(tx), amounts, scripts, spent)
+    return [d.hex() for d in digests]
 
 
 def sized(data):
