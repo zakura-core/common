@@ -22,7 +22,7 @@ sys.modules[SPEC.name] = oracle
 SPEC.loader.exec_module(oracle)
 
 # The vectors' names in `pq_vectors.rs`.
-VECTORS = ["LEGACY", "MIXED", "PQ_ONLY", "PQ_OUTPUTS"]
+VECTORS = ["LEGACY", "MIXED", "PQ_ONLY", "PQ_OUTPUTS", "COINBASE"]
 
 
 def constants(text):

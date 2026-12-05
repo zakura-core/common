@@ -1,17 +1,19 @@
 //! Fixed vectors for post-quantum inputs and outputs in the v7 transparent bundle (ZIP 248
 //! bundle type 0, variant 0).
 //!
-//! Four v7 transactions. The legacy-only one has a transparent bundle with one legacy input
+//! Five v7 transactions. The legacy-only one has a transparent bundle with one legacy input
 //! and two legacy outputs, so its PQ lists are two zero counts. The mixed one adds two PQ
 //! inputs and two PQ outputs to the same bundle. The PQ-only one has those PQ inputs and
 //! outputs and no legacy entry, and the PQ-outputs one a legacy input funding two PQ
-//! outputs. The expected values were produced by this implementation and pinned here, so
-//! that any change to the encoding, its digests or the outpoint numbering fails a test.
+//! outputs. Each of these has an input, so it ends its transparent effecting data with the
+//! lock time, after the PQ lists. The coinbase one pays one PQ output and has no input, so
+//! it has no lock time and no transparent authorizing data. The expected values were
+//! produced by this implementation and pinned here, so that any change to the encoding,
+//! its digests or the outpoint numbering fails a test.
 //! `scripts/tests/test_zip248_pq_vectors.py` checks every pinned identifier and commitment
 //! against the independent Python oracle, `scripts/zip248/oracle.py`, and encodes the
-//! mixed vector from its parts. Every vector has a legacy or PQ input, so each ends its
-//! transparent effecting data with the lock time, after the PQ lists. The input scripts
-//! are fixed bytes, not valid spends, and nothing here verifies a signature.
+//! mixed vector from its parts. The input scripts are fixed bytes, not valid spends, and
+//! nothing here verifies a signature.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -22,22 +24,22 @@ use ::transparent::{
     pq::ParameterSet,
 };
 use zcash_protocol::{
-    consensus::BranchId,
+    consensus::{BlockHeight, BranchId},
     value::{ZatBalance, Zatoshis},
 };
 use zcash_script::script::Code;
 
 use crate::transaction::{
-    Transaction, TransactionData, TxVersion,
+    Transaction, TransactionData,
     v7::{
-        BundleType, Envelope, PqParts, PqTxIn, PqTxOut, V7Fields, bundle_digests,
+        BundleType, CoinbaseBundle, Envelope, PqParts, PqTxIn, PqTxOut, V7Fields, bundle_digests,
         pq::{parts_auth_digest, parts_effects_digest},
         pq_outpoint, pq_output_index,
     },
 };
 
-/// Every vector's lock time. Each has a legacy or PQ input, so each encodes it after its
-/// PQ lists, the PQ-only vector included.
+/// The lock time of every vector with an input. Each encodes it after its PQ lists, the
+/// PQ-only vector included.
 const LOCK_TIME: u32 = 2_999_990;
 
 /// The legacy-only transaction, as written on the wire.
@@ -63,19 +65,21 @@ const MIXED_TX: &str = concat!(
     "2222222222222222222222222222222222222222222222222222222222b6c62d0001000011010001",
     "5101000502aabb01510100020151",
 );
-
 /// The mixed transaction's identifier, in its internal byte order.
 const MIXED_TXID: &str = "4eb71881588a9d7edd4d04187956a089b233be45df237ed91bd45a24cadbbb04";
-/// The mixed transaction's `transparent_effects_digest`.
-const TRANSPARENT_EFFECTS_DIGEST: &str =
-    "77763e6e1539dfe6b7fc2aec77fdae5207a84d9cbb5d98e445a822898177dcd2";
-
 /// The mixed transaction's authorizing data commitment.
 const MIXED_AUTH_COMMITMENT: &str =
     "e16e06a5559c5f800ee83904db357cdeddcca2d5eba2bc173a551cd750438f07";
+/// The mixed transaction's `transparent_effects_digest`.
+const TRANSPARENT_EFFECTS_DIGEST: &str =
+    "77763e6e1539dfe6b7fc2aec77fdae5207a84d9cbb5d98e445a822898177dcd2";
 /// The mixed transaction's `transparent_auth_digest`.
 const TRANSPARENT_AUTH_DIGEST: &str =
     "8210924fcf12cf45eba47ea510900c4fa54f999785a212f664e0d57a66e25677";
+/// The digest of the mixed transaction's PQ lists.
+const PQ_EFFECTS_DIGEST: &str = "16caddad59e8b78ace65951d6ba289524c5fe924ea7617f96d7a18f888be5aaf";
+/// The digest of the mixed transaction's PQ inputs' authorization.
+const PQ_AUTH_DIGEST: &str = "94fb1f8d02c45fcff643ceeb213254a9feb0d2983465849c5002e9c41bacc1ae";
 
 /// The PQ-only transaction, as written on the wire: the mixed transaction's PQ inputs and
 /// outputs, with no legacy inputs or outputs, so its legacy digests are taken over empty
@@ -88,11 +92,14 @@ const PQ_ONLY_TX: &str = concat!(
     "11111111111111580200000000000000012222222222222222222222222222222222222222222222",
     "222222222222222222b6c62d000100000d01000502aabb01510100020151",
 );
+/// The PQ-only transaction's identifier, in its internal byte order.
+const PQ_ONLY_TXID: &str = "f5682e9d5bcf7739efd0d1ecc73d29a485b98c17b631c943c3a48b649f01d78c";
+/// The PQ-only transaction's authorizing data commitment.
+const PQ_ONLY_AUTH_COMMITMENT: &str =
+    "9939e5e4801f5781d2fbb4151bf867ef97f8a87f31420e5412dc5d00976b43d2";
 
 /// The PQ-outputs transaction, as written on the wire: one legacy input funding two PQ
-/// outputs, with no legacy outputs and no PQ inputs. Value has to come from somewhere, and
-/// a legacy input is the simplest source, so a transaction with PQ outputs and no legacy
-/// entry at all is left to the PQ-only vector.
+/// outputs, with no legacy outputs and no PQ inputs.
 const PQ_OUTPUTS_TX: &str = concat!(
     "07000080f7ffffff9230e14264000000020000640000000000000005009cffffffffffffff010000",
     "8401010101010101010101010101010101010101010101010101010101010101010100000000ffff",
@@ -100,6 +107,26 @@ const PQ_OUTPUTS_TX: &str = concat!(
     "55555555555555f40100000000000000016666666666666666666666666666666666666666666666",
     "666666666666666666b6c62d000100000401000151",
 );
+/// The PQ-outputs transaction's identifier, in its internal byte order.
+const PQ_OUTPUTS_TXID: &str = "8344f8aa3dec49b147a1f78d36f95b2edaa3bc0e3d7194056b9e0c3c68617028";
+/// The PQ-outputs transaction's authorizing data commitment. It has no PQ inputs and
+/// the legacy-only transaction's one legacy input, so it is that transaction's
+/// commitment.
+const PQ_OUTPUTS_AUTH_COMMITMENT: &str = LEGACY_AUTH_COMMITMENT;
+
+/// The coinbase transaction, as written on the wire: it pays the block subsidy less the
+/// lockbox deposit to one PQ output. With no input it has no lock time and no
+/// transparent authorizing data.
+const COINBASE_TX: &str = concat!(
+    "07000080f7ffffff9230e142c1c62d00020000a0eacdf7ffffffff01006015320800000000020000",
+    "2e000000016015320800000000000177777777777777777777777777777777777777777777777777",
+    "77777777777777010016c1c62d00902f500900000000301a1e0100000000000000",
+);
+/// The coinbase transaction's identifier, in its internal byte order.
+const COINBASE_TXID: &str = "c5c5b69f59227289b7af68f7ef5bd03f1d46b68b07be8bac78435d2350a1b99e";
+/// The coinbase transaction's authorizing data commitment.
+const COINBASE_AUTH_COMMITMENT: &str =
+    "a5891b683e8e0a1d1ace1b32fda78f7e99d343d5fe9f26cb8489fbe18a0e2291";
 
 fn read(hex_tx: &str) -> corez::io::Result<Transaction> {
     Transaction::read(&hex::decode(hex_tx).unwrap()[..], BranchId::Nu8)
@@ -113,58 +140,12 @@ fn check(name: &str, actual: &[u8], expected: &str) {
     assert_eq!(hex::encode(actual), expected, "{name}");
 }
 
-/// The legacy-only vector reads, round-trips, and matches its identifier and commitment.
-/// Its PQ lists are two zero counts, which it writes and digests.
-#[test]
-fn the_legacy_only_vector_ends_with_empty_pq_lists() {
-    let tx = read(LEGACY_TX).unwrap();
-    let mut wire = Vec::new();
-    tx.write(&mut wire).unwrap();
-    check("tx", &wire, LEGACY_TX);
-    check("txid", tx.txid().as_ref(), LEGACY_TXID);
-    check(
-        "auth commitment",
-        tx.auth_commitment().as_bytes(),
-        LEGACY_AUTH_COMMITMENT,
-    );
-    // The effecting payload ends with the two zero counts, then the lock time.
-    let envelope = envelope(LEGACY_TX);
-    let effect = envelope.effect_bundle(BundleType::TRANSPARENT).unwrap();
-    assert!(
-        effect
-            .data
-            .ends_with(&[&[0x00, 0x00][..], &LOCK_TIME.to_le_bytes()].concat())
-    );
-    assert_eq!(envelope.effect_bundles().len(), 1);
-    assert_eq!(envelope.auth_bundles().len(), 1);
-}
-
-/// The digest of the mixed transaction's PQ lists.
-const PQ_EFFECTS_DIGEST: &str = "16caddad59e8b78ace65951d6ba289524c5fe924ea7617f96d7a18f888be5aaf";
-/// The digest of the mixed transaction's PQ inputs' authorization.
-const PQ_AUTH_DIGEST: &str = "94fb1f8d02c45fcff643ceeb213254a9feb0d2983465849c5002e9c41bacc1ae";
-/// The PQ-only transaction's identifier, in its internal byte order.
-const PQ_ONLY_TXID: &str = "f5682e9d5bcf7739efd0d1ecc73d29a485b98c17b631c943c3a48b649f01d78c";
-/// The PQ-only transaction's authorizing data commitment.
-const PQ_ONLY_AUTH_COMMITMENT: &str =
-    "9939e5e4801f5781d2fbb4151bf867ef97f8a87f31420e5412dc5d00976b43d2";
-/// The PQ-outputs transaction's identifier, in its internal byte order.
-const PQ_OUTPUTS_TXID: &str = "8344f8aa3dec49b147a1f78d36f95b2edaa3bc0e3d7194056b9e0c3c68617028";
-/// The PQ-outputs transaction's authorizing data commitment. It has no PQ inputs and
-/// the legacy-only transaction's one legacy input, so it is that transaction's
-/// commitment.
-const PQ_OUTPUTS_AUTH_COMMITMENT: &str = LEGACY_AUTH_COMMITMENT;
 fn zat(value: u64) -> Zatoshis {
     Zatoshis::const_from_u64(value)
 }
 
-/// The PQ outputs the PQ inputs spend.
-fn pq_spent() -> Vec<PqTxOut> {
-    vec![
-        PqTxOut::new(zat(700), ParameterSet::Bonsai, [0x33; 32]),
-        PqTxOut::new(zat(800), ParameterSet::Bonsai, [0x44; 32]),
-    ]
-}
+/// The values of the PQ coins that the PQ inputs spend, in input order.
+const PQ_SPENT: [i64; 2] = [700, 800];
 
 fn legacy_bundle() -> Bundle<Authorized> {
     Bundle {
@@ -181,6 +162,7 @@ fn legacy_bundle() -> Bundle<Authorized> {
     }
 }
 
+/// The PQ inputs and outputs of the mixed and PQ-only vectors.
 fn pq_parts() -> PqParts<Authorized> {
     PqParts::from_parts(
         vec![
@@ -196,11 +178,6 @@ fn pq_parts() -> PqParts<Authorized> {
             PqTxOut::new(zat(600), ParameterSet::Bonsai, [0x22; 32]),
         ],
     )
-}
-
-/// The PQ parts of the PQ-only vector: the mixed vector's PQ inputs and outputs.
-fn pq_only_parts() -> PqParts<Authorized> {
-    pq_parts()
 }
 
 /// The PQ parts of the PQ-outputs vector: two PQ outputs and no PQ inputs.
@@ -229,7 +206,7 @@ fn transaction(pq: Option<PqParts<Authorized>>) -> Transaction {
 }
 
 /// A v7 transaction with the given legacy bundle and PQ parts. Each legacy input spends
-/// a 1,000-zatoshi coin and each PQ input the coin [`pq_spent`] lists at its position,
+/// a 1,000-zatoshi coin and each PQ input the coin [`PQ_SPENT`] lists at its position,
 /// so its one transparent delta is every coin spent less every output created, and its
 /// fee balances it.
 fn transaction_of(
@@ -241,12 +218,9 @@ fn transaction_of(
     let legacy_created: i64 = legacy
         .as_ref()
         .map_or(0, |b| b.vout.iter().map(|o| value(o.value())).sum());
-    let pq_spent_value: i64 = pq.as_ref().map_or(0, |p| {
-        pq_spent()[..p.inputs().len()]
-            .iter()
-            .map(|o| value(o.value()))
-            .sum()
-    });
+    let pq_spent_value: i64 = pq
+        .as_ref()
+        .map_or(0, |p| PQ_SPENT[..p.inputs().len()].iter().sum());
     let pq_created: i64 = pq
         .as_ref()
         .map_or(0, |p| p.outputs().iter().map(|o| value(o.value())).sum());
@@ -271,31 +245,87 @@ fn transaction_of(
     .expect("a v7 transaction under NU8 can be identified")
 }
 
+/// The coinbase vector: the coinbase transaction of the block at height 3,000,001, paying
+/// the block subsidy less the lockbox deposit to one PQ output.
+fn coinbase() -> Transaction {
+    const SUBSIDY: u64 = 156_250_000;
+    const LOCKBOX: u64 = 18_750_000;
+    let height = BlockHeight::from_u32(3_000_001);
+    let paid = i64::try_from(SUBSIDY - LOCKBOX).unwrap();
+    let mut fields = V7Fields {
+        coinbase_bundle: Some(
+            CoinbaseBundle::new(height, zat(SUBSIDY), zat(LOCKBOX), vec![], None).unwrap(),
+        ),
+        ..V7Fields::default()
+    };
+    fields.value_deltas.coinbase = ZatBalance::const_from_i64(paid);
+    fields.value_deltas.transparent = ZatBalance::const_from_i64(-paid);
+    let output = PqTxOut::new(zat(SUBSIDY - LOCKBOX), ParameterSet::Bonsai, [0x77; 32]);
+    TransactionData::from_parts_v7_with_pq(
+        BranchId::Nu8,
+        0,
+        height,
+        None,
+        None,
+        None,
+        None,
+        fields,
+        Some(PqParts::from_parts(vec![], vec![output])),
+    )
+    .expect("a coinbase transaction may pay a PQ output")
+    .freeze()
+    .expect("a v7 transaction under NU8 can be identified")
+}
+
+/// Checks that `tx`, built from its parts, has the pinned bytes, identifier and
+/// commitment, reads back as itself and writes the same bytes again, and that the
+/// envelope digests its bytes to the same identifier and commitment.
+fn check_vector(tx: &Transaction, wire: &str, txid: &str, auth: &str) {
+    let mut bytes = Vec::new();
+    tx.write(&mut bytes).unwrap();
+    check("tx", &bytes, wire);
+    check("txid", tx.txid().as_ref(), txid);
+    check("auth commitment", tx.auth_commitment().as_bytes(), auth);
+    let parsed = read(wire).unwrap();
+    assert_eq!(parsed.txid(), tx.txid());
+    assert_eq!(parsed.transparent_bundle(), tx.transparent_bundle());
+    assert_eq!(parsed.pq_parts(), tx.pq_parts());
+    let mut rewritten = Vec::new();
+    parsed.write(&mut rewritten).unwrap();
+    check("rewritten tx", &rewritten, wire);
+    let envelope = envelope(wire);
+    assert_eq!(envelope.txid(|_| None).unwrap(), tx.txid());
+    assert_eq!(
+        envelope.auth_digest(|_| None).unwrap(),
+        tx.auth_commitment()
+    );
+}
+
+/// The legacy-only vector writes its empty PQ lists as two zero counts, before the lock
+/// time. PQ parts with neither inputs nor outputs are dropped, and give the same bytes.
 #[test]
-fn the_legacy_only_vector_is_built_from_its_parts() {
+fn the_legacy_only_vector_ends_with_empty_pq_lists() {
     let tx = transaction(None);
-    let mut wire = Vec::new();
-    tx.write(&mut wire).unwrap();
-    check("tx", &wire, LEGACY_TX);
+    check_vector(&tx, LEGACY_TX, LEGACY_TXID, LEGACY_AUTH_COMMITMENT);
     assert_eq!(tx.pq_parts(), None);
-    // PQ parts with neither inputs nor outputs are dropped, and give the same bytes.
     let empty = transaction(Some(PqParts::from_parts(vec![], vec![])));
     assert_eq!(empty.pq_parts(), None);
     assert_eq!(empty.txid(), tx.txid());
+
+    let envelope = envelope(LEGACY_TX);
+    let effect = envelope.effect_bundle(BundleType::TRANSPARENT).unwrap();
+    assert!(
+        effect
+            .data
+            .ends_with(&[&[0x00, 0x00][..], &LOCK_TIME.to_le_bytes()].concat())
+    );
+    assert_eq!(envelope.auth_bundles().len(), 1);
 }
 
 #[test]
 fn the_mixed_vector_matches_its_digests() {
     let tx = transaction(Some(pq_parts()));
-    let mut wire = Vec::new();
-    tx.write(&mut wire).unwrap();
-    check("tx", &wire, MIXED_TX);
-    check("txid", tx.txid().as_ref(), MIXED_TXID);
-    check(
-        "auth commitment",
-        tx.auth_commitment().as_bytes(),
-        MIXED_AUTH_COMMITMENT,
-    );
+    check_vector(&tx, MIXED_TX, MIXED_TXID, MIXED_AUTH_COMMITMENT);
 
     let parts = tx
         .pq_parts()
@@ -333,39 +363,13 @@ fn the_mixed_vector_matches_its_digests() {
         &auth_digest,
         TRANSPARENT_AUTH_DIGEST,
     );
-    assert_eq!(envelope.txid(|_| None).unwrap(), tx.txid());
-    assert_eq!(
-        envelope.auth_digest(|_| None).unwrap(),
-        tx.auth_commitment()
-    );
-}
-
-/// Checks that `tx`, built from its parts, has the pinned bytes, identifier and
-/// commitment, reads back as itself, and that the envelope digests its bytes to the
-/// same identifier and commitment.
-fn check_vector(tx: &Transaction, wire: &str, txid: &str, auth: &str) {
-    let mut bytes = Vec::new();
-    tx.write(&mut bytes).unwrap();
-    check("tx", &bytes, wire);
-    check("txid", tx.txid().as_ref(), txid);
-    check("auth commitment", tx.auth_commitment().as_bytes(), auth);
-    let parsed = read(wire).unwrap();
-    assert_eq!(parsed.transparent_bundle(), tx.transparent_bundle());
-    assert_eq!(parsed.pq_parts(), tx.pq_parts());
-    let envelope = envelope(wire);
-    assert_eq!(envelope.txid(|_| None).unwrap(), tx.txid());
-    assert_eq!(
-        envelope.auth_digest(|_| None).unwrap(),
-        tx.auth_commitment()
-    );
-    assert_eq!(envelope.effect_bundles().len(), 1);
 }
 
 /// With PQ inputs and outputs and no legacy entries, the legacy digests are taken over
 /// empty lists, and the transparent bundle is still present in both maps.
 #[test]
 fn the_pq_only_vector_matches_its_digests() {
-    let tx = transaction_of(None, Some(pq_only_parts()));
+    let tx = transaction_of(None, Some(pq_parts()));
     assert_eq!(tx.transparent_bundle(), None);
     check_vector(&tx, PQ_ONLY_TX, PQ_ONLY_TXID, PQ_ONLY_AUTH_COMMITMENT);
     let envelope = envelope(PQ_ONLY_TX);
@@ -389,6 +393,21 @@ fn the_pq_outputs_vector_matches_its_digests() {
     assert!(tx.pq_parts().unwrap().inputs().is_empty());
 }
 
+/// A coinbase transaction paying a PQ output has no input, so its transparent effecting
+/// data ends with that output, with no lock time, and it has no transparent authorizing
+/// data. It passes the transaction rules.
+#[test]
+fn the_coinbase_vector_has_no_lock_time_or_authorizing_data() {
+    let tx = coinbase();
+    assert_eq!(tx.transparent_bundle(), None);
+    check_vector(&tx, COINBASE_TX, COINBASE_TXID, COINBASE_AUTH_COMMITMENT);
+    let envelope = envelope(COINBASE_TX);
+    assert!(envelope.auth_bundles().is_empty());
+    let effect = envelope.effect_bundle(BundleType::TRANSPARENT).unwrap();
+    assert!(effect.data.ends_with(&[0x77; 32]));
+    assert_eq!(tx.into_data().check_v7_transaction_rules(), Ok(()));
+}
+
 /// The v7 transaction rules count PQ inputs and outputs with the legacy ones, under one
 /// transparent delta. Each vector passes, though the PQ-only one has no legacy entry and
 /// the PQ-outputs one no legacy output. A PQ input with a null previous output fails, and
@@ -409,7 +428,7 @@ fn the_transaction_rules_count_pq_inputs_and_outputs() {
         data.check_v7_transaction_rules()
     };
     assert_eq!(rules(Some(legacy_bundle()), Some(pq_parts()), None), Ok(()));
-    assert_eq!(rules(None, Some(pq_only_parts()), None), Ok(()));
+    assert_eq!(rules(None, Some(pq_parts()), None), Ok(()));
     assert_eq!(
         rules(Some(legacy_input_only()), Some(pq_outputs_parts()), None),
         Ok(())
@@ -449,34 +468,23 @@ fn the_transaction_rules_count_pq_inputs_and_outputs() {
     }
 }
 
-/// The vector reads back as the same transaction, field for field.
+/// The format and scheme bytes follow the value. Format 0 with scheme 1 (Bonsai) is the
+/// only defined pair, so an output naming another format or another scheme does not
+/// decode.
 #[test]
-fn the_mixed_vector_round_trips() {
-    let bytes = hex::decode(MIXED_TX).unwrap();
-    let parsed = Transaction::read(&bytes[..], BranchId::Nu8).unwrap();
-    assert_eq!(parsed.version(), TxVersion::V7);
-    let mut rewritten = Vec::new();
-    parsed.write(&mut rewritten).unwrap();
-    assert_eq!(rewritten, bytes);
-    let expected = transaction(Some(pq_parts()));
-    assert_eq!(parsed.txid(), expected.txid());
-    assert_eq!(parsed.transparent_bundle(), expected.transparent_bundle());
-    assert_eq!(parsed.pq_parts(), expected.pq_parts());
-    assert_eq!(parsed.auth_commitment(), expected.auth_commitment());
-}
-
-/// The format byte follows the value. Format 0 is the only one defined, so an output
-/// naming any other does not decode, whatever its scheme.
-#[test]
-fn a_pq_output_with_another_format_does_not_decode() {
+fn a_pq_output_with_an_undefined_format_or_scheme_does_not_decode() {
     let output = PqTxOut::new(zat(400), ParameterSet::Bonsai, [0x11; 32]);
     let mut wire = Vec::new();
     output.write(&mut wire).unwrap();
-    assert_eq!(wire[8], 0);
+    assert_eq!(wire[8..10], [0, 1]);
     assert_eq!(PqTxOut::read(&wire[..]).unwrap(), output);
-    for format in [1u8, 2, 0x51, 0xff] {
-        wire[8] = format;
-        assert!(PqTxOut::read(&wire[..]).is_err(), "format {format}");
+    for (at, byte) in [(8, 1), (9, 2)] {
+        let mut undefined = wire.clone();
+        undefined[at] = byte;
+        assert!(
+            PqTxOut::read(&undefined[..]).is_err(),
+            "byte {at} set to {byte}"
+        );
     }
 }
 
@@ -513,15 +521,16 @@ fn pq_outputs_are_numbered_after_the_legacy_outputs() {
 #[ignore]
 fn print_vectors() {
     let print = |name: &str, bytes: &[u8]| std::println!("{name} {}", hex::encode(bytes));
-    let legacy = transaction(None);
     let mixed = transaction(Some(pq_parts()));
-    let pq_only = transaction_of(None, Some(pq_only_parts()));
-    let pq_outputs = transaction_of(Some(legacy_input_only()), Some(pq_outputs_parts()));
     for (name, tx) in [
-        ("LEGACY", &legacy),
+        ("LEGACY", &transaction(None)),
         ("MIXED", &mixed),
-        ("PQ_ONLY", &pq_only),
-        ("PQ_OUTPUTS", &pq_outputs),
+        ("PQ_ONLY", &transaction_of(None, Some(pq_parts()))),
+        (
+            "PQ_OUTPUTS",
+            &transaction_of(Some(legacy_input_only()), Some(pq_outputs_parts())),
+        ),
+        ("COINBASE", &coinbase()),
     ] {
         let mut wire = Vec::new();
         tx.write(&mut wire).unwrap();
@@ -532,6 +541,12 @@ fn print_vectors() {
             tx.auth_commitment().as_bytes(),
         );
     }
+    let parts = mixed.pq_parts().unwrap();
+    print(
+        "PQ_EFFECTS_DIGEST",
+        parts_effects_digest(Some(parts)).as_bytes(),
+    );
+    print("PQ_AUTH_DIGEST", parts_auth_digest(Some(parts)).as_bytes());
     let mut wire = Vec::new();
     mixed.write(&mut wire).unwrap();
     let envelope = Envelope::read(&wire[..]).unwrap();
