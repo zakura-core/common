@@ -2013,9 +2013,12 @@ impl UnifiedIncomingViewingKey {
     }
 
     /// Returns this viewing key with a post-quantum transparent incoming viewing key item
-    /// attached. An update must preserve the existing list as a prefix.
+    /// attached. An update must preserve the existing list as a prefix. A list that is
+    /// itself a prefix of the existing one is a stale re-import, and leaves the key
+    /// unchanged.
     ///
-    /// Returns `None` for an empty list, a conflicting update, an opaque item that already
+    /// Returns `None` for an empty list, a conflicting update (neither list is a prefix of
+    /// the other), an opaque item that already
     /// uses the scheme's typecode, or a result that is not a valid [ZIP 316] Revision 2
     /// UIVK. A UIVK that holds Bonsai commitments may hold only an Orchard item beside
     /// them, so attaching Bonsai commitments to a key with a Sapling, transparent, or
@@ -2040,6 +2043,9 @@ impl UnifiedIncomingViewingKey {
             .iter_mut()
             .find(|(existing, _)| *existing == scheme)
         {
+            if previous.starts_with(&commitments) {
+                return Some(self);
+            }
             if !commitments.starts_with(previous) {
                 return None;
             }
@@ -3959,13 +3965,26 @@ mod tests {
                     .is_err()
             );
         }
-        for invalid in [vec![a], vec![b, a]] {
+        // A list that changes a known index is rejected.
+        for invalid in [vec![b], vec![b, a], vec![a, c], vec![a, c, b]] {
             assert!(
                 initial
                     .clone()
                     .with_pq_transparent_commitments(PqScheme::Bonsai, invalid)
                     .is_none()
             );
+        }
+        // Re-importing the same list or a stale prefix of it leaves the key unchanged.
+        for stale in [vec![a], vec![a, b]] {
+            let reimported = initial
+                .clone()
+                .with_pq_transparent_commitments(PqScheme::Bonsai, stale)
+                .expect("a prefix of the known list is a stale re-import");
+            assert_eq!(
+                reimported.pq_transparent_commitments(PqScheme::Bonsai),
+                Some(&[a, b][..])
+            );
+            assert_eq!(reimported, initial);
         }
 
         // Updated export [A, B, C] preserves indices 0 and 1, adds index 2, and subsumes [A, B].
