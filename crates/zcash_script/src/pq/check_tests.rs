@@ -8,8 +8,8 @@ use alloc::{vec, vec::Vec};
 use core::{cell::Cell, num::NonZeroUsize};
 
 use super::{
-    CheckBudget, Error, OP_CHECKBONSAISIG, OP_CHECKBONSAISIGADD, OP_CHECKBONSAISIGVERIFY,
-    SIGHASH_ALL, SignatureChecker, eval_script, signature_check_count,
+    CheckBudget, Error, OP_CHECKPQSIG, OP_CHECKPQSIGADD, OP_CHECKPQSIGVERIFY, SIGHASH_ALL,
+    SignatureChecker, eval_script, signature_check_count,
 };
 use crate::{
     interpreter::{self, Flags},
@@ -21,9 +21,9 @@ const SIG: usize = 100;
 const KEY: usize = 4;
 
 // The PQ checking opcodes, which the comments below call by these short names.
-const CHECKSIG: u8 = OP_CHECKBONSAISIG;
-const CHECKSIGVERIFY: u8 = OP_CHECKBONSAISIGVERIFY;
-const CHECKSIGADD: u8 = OP_CHECKBONSAISIGADD;
+const CHECKSIG: u8 = OP_CHECKPQSIG;
+const CHECKSIGVERIFY: u8 = OP_CHECKPQSIGVERIFY;
+const CHECKSIGADD: u8 = OP_CHECKPQSIGADD;
 // The legacy checking opcodes, which a PQ script may not contain.
 const LEGACY_CHECKSIG: u8 = 0xac;
 const LEGACY_CHECKSIGVERIFY: u8 = 0xad;
@@ -363,7 +363,7 @@ fn a_failed_non_empty_signature_invalidates_the_spend() {
 }
 
 #[test]
-fn checkbonsaisigadd_counts_signers_and_checks_its_operands() {
+fn checkpqsigadd_counts_signers_and_checks_its_operands() {
     // (sig n pubkey -- n'), with n taken from the script.
     let mut body = vec![number(5)];
     body.extend(push(&key(1)));
@@ -432,7 +432,7 @@ fn pq_checks_count_against_the_operation_limit_even_when_skipped() {
 }
 
 #[test]
-fn checkbonsaisigverify_fails_on_a_declined_signature() {
+fn checkpqsigverify_fails_on_a_declined_signature() {
     let mut body = push(&key(1));
     body.extend([CHECKSIGVERIFY, number(1)]);
     assert_eq!(run(&[sig(1)], &body), (Ok(true), 1));
