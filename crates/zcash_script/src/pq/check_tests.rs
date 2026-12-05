@@ -563,6 +563,34 @@ fn every_checking_opcode_requires_sighash_all_before_the_signer_runs() {
     }
 }
 
+/// A check is charged to the input's byte budget before its signature is examined, and the
+/// hash type is part of the signature. So a refused hash type in an input that cannot pay for
+/// the check is reported as over budget, and as a refused hash type only once it is paid for.
+#[test]
+fn a_refused_hash_type_is_reported_after_the_budget_charge() {
+    let mut body = push(&key(1));
+    body.push(CHECKSIG);
+    let mut renamed = sig(1);
+    *renamed.last_mut().unwrap() = 0x81;
+    let run_with = |input_bytes| {
+        let signer = Signer::new();
+        let budget = CheckBudget::new(input_bytes, NonZeroUsize::new(SIG).unwrap());
+        let result = eval_script(
+            &push(&renamed),
+            &script::Code(body.clone()),
+            &signer,
+            budget,
+        );
+        (result, signer.checks.get())
+    };
+    let (result, checks) = run_with(SIG - 1);
+    assert!(failed_with(&result, interpreter::Error::PqCheckBudget));
+    assert_eq!(checks, 0);
+    let (result, checks) = run_with(SIG);
+    assert!(failed_with(&result, interpreter::Error::SigHashNotAll));
+    assert_eq!(checks, 0);
+}
+
 #[test]
 fn a_declined_signature_still_needs_a_well_formed_key_under_every_opcode() {
     let declined = |opcode: u8, key_bytes: usize| {
