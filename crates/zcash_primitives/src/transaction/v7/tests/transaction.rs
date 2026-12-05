@@ -839,6 +839,31 @@ fn from_parts_v7_enforces_the_bundle_local_rules() {
     for (pool, error) in pools {
         assert_eq!(error, Some(BundleRuleError::CoinbaseSpends(pool)));
     }
+    // Nor spend a post-quantum transparent coin.
+    use crate::transaction::v7::{PqParts, PqTxIn};
+    let pq_spend = PqParts::from_parts(
+        vec![PqTxIn::from_parts(
+            transparent::OutPoint::new([1; 32], 0),
+            Script::default(),
+            0,
+        )],
+        vec![],
+    );
+    assert_eq!(
+        TransactionData::<Authorized>::from_parts_v7_with_pq(
+            BranchId::Nu8,
+            0,
+            BlockHeight::from_u32(0),
+            None,
+            None,
+            None,
+            None,
+            coinbase.clone(),
+            Some(pq_spend),
+        )
+        .err(),
+        Some(BundleRuleError::CoinbaseSpends(BundleType::TRANSPARENT))
+    );
     assert_eq!(from_parts(None, None, None, None, coinbase), None);
 
     // A transparent or coinbase delta needs its bundle. A transparent bundle without inputs
@@ -919,7 +944,7 @@ fn mixed_sapling_anchors_are_rejected_at_construction_and_freeze() {
         .err(),
         Some(crate::transaction::v7::BundleRuleError::MixedSaplingAnchors),
     );
-    let replaced = tx.map_bundles::<Authorized>(|t| t, |_| mixed, |o| o);
+    let replaced = tx.map_bundles::<Authorized>(|t| t, |_| mixed, |o| o, |pq| pq);
     assert_eq!(
         replaced.freeze().unwrap_err().kind(),
         std::io::ErrorKind::InvalidData
@@ -936,10 +961,11 @@ fn freezing_checks_the_bundle_local_rules_again() {
 
     let unchanged = tx
         .into_data()
-        .map_bundles::<Authorized>(|t| t, |s| s, |o| o);
-    let without_transparent = unchanged
-        .clone()
-        .map_bundles::<Authorized>(|_| None, |s| s, |o| o);
+        .map_bundles::<Authorized>(|t| t, |s| s, |o| o, |pq| pq);
+    let without_transparent =
+        unchanged
+            .clone()
+            .map_bundles::<Authorized>(|_| None, |s| s, |o| o, |pq| pq);
     assert_eq!(unchanged.freeze().unwrap().txid(), txid);
     let error = without_transparent.freeze().unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
@@ -1043,7 +1069,10 @@ fn envelopes_that_do_not_decode_as_typed_transactions_are_identified() {
 fn envelope_digests_take_supplied_digests_for_unregistered_bundles() {
     use crate::transaction::{
         TransactionDigest, TxVersion,
-        txid::{BlockTxCommitmentDigester, v7_bundle_auth_digests, v7_bundle_effects_digests},
+        txid::{
+            BlockTxCommitmentDigester, v7_bundle_auth_digests, v7_bundle_effects_digests,
+            v7_transparent_auth_digest,
+        },
         v7::{DigestError, MapKind},
     };
 
@@ -1081,8 +1110,12 @@ fn envelope_digests_take_supplied_digests_for_unregistered_bundles() {
     let mut effect_digests = v7_bundle_effects_digests(&tx.digest(TxIdDigester)).unwrap();
     effect_digests.push((unknown, [0x77; 32]));
     let auth = BlockTxCommitmentDigester;
+    // The standard vector has no post-quantum inputs.
     let mut auth_digests = v7_bundle_auth_digests(
-        auth.digest_transparent(TxVersion::V7, tx.transparent_bundle(), tx.lock_time()),
+        v7_transparent_auth_digest(
+            auth.digest_transparent(TxVersion::V7, tx.transparent_bundle()),
+            None,
+        ),
         auth.digest_sapling(TxVersion::V7, tx.sapling_bundle()),
         auth.digest_orchard(TxVersion::V7, tx.orchard_bundle()),
         auth.digest_ironwood(TxVersion::V7, tx.ironwood_bundle()),
@@ -1291,7 +1324,7 @@ fn coinbase_digest_precedes_accounting_validation() {
     // Independently computed by the ZIP 248 Python oracle.
     assert_eq!(
         hex::encode(actual.as_ref()),
-        "0536c7c181be1d215a85643ec0a0d7a2b5f71c9c4b6bf6353f11ecf154c0a411"
+        "2dd1a31a02cbb67aa5e92fd269765603ff0c246faea2e490deaf4e5288f653b9"
     );
     let (header, deltas, mut effects, auth) = envelope.into_parts();
     let cb = effects

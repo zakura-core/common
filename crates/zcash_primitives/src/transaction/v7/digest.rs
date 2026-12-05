@@ -20,19 +20,16 @@ use super::{
     registry::BundleId,
 };
 use crate::{
-    encoding::{StateWrite, WriteBytesExt},
-    transaction::{
-        TransparentDigests,
-        txid::{ZCASH_AUTH_PERSONALIZATION_PREFIX, ZCASH_TX_PERSONALIZATION_PREFIX},
-    },
+    encoding::StateWrite,
+    transaction::txid::{ZCASH_AUTH_PERSONALIZATION_PREFIX, ZCASH_TX_PERSONALIZATION_PREFIX},
 };
 use zcash_protocol::TxId;
 
 /// T.1 `header_digest`. It differs from ZIP 244's because v7 has no common lock time.
 const HEADERS_PERSONALIZATION: &[u8; 16] = b"ZTxIdHeadersH_v7";
 /// T.3.0 `transparent_effects_digest`. It differs from ZIP 244's because it commits to
-/// the lock time.
-const TRANSPARENT_PERSONALIZATION: &[u8; 16] = b"ZTxIdTranspaH_v7";
+/// the PQ effects digest and the lock time.
+pub(crate) const TRANSPARENT_PERSONALIZATION: &[u8; 16] = b"ZTxIdTranspaH_v7";
 /// T.2 `value_pool_deltas_digest`.
 const VALUE_POOL_DELTAS_PERSONALIZATION: &[u8; 16] = b"ZTxIdVPDeltaHash";
 /// T.3 `effects_bundles_digest`.
@@ -62,19 +59,6 @@ fn branch_personalization(prefix: &[u8; 12], consensus_branch_id: u32) -> [u8; 1
 pub(crate) fn header_digest(header: &Header) -> Blake2bHash {
     let mut h = hasher(HEADERS_PERSONALIZATION);
     header.write(&mut h).unwrap();
-    h.finalize()
-}
-
-/// T.3.0: `transparent_effects_digest`, which commits to the lock time exactly when the
-/// bundle has inputs, as [`TransparentDigests::lock_time`] records.
-pub(crate) fn transparent_effects_digest(digests: &TransparentDigests<Blake2bHash>) -> Blake2bHash {
-    let mut h = hasher(TRANSPARENT_PERSONALIZATION);
-    h.write_all(digests.prevouts_digest.as_bytes()).unwrap();
-    h.write_all(digests.sequence_digest.as_bytes()).unwrap();
-    h.write_all(digests.outputs_digest.as_bytes()).unwrap();
-    if let Some(lock_time) = digests.lock_time {
-        h.write_u32_le(lock_time).unwrap();
-    }
     h.finalize()
 }
 
@@ -163,7 +147,8 @@ impl Envelope {
     /// beyond being consumed exactly it must pass the checks those decoders make:
     ///
     /// - a transparent, Sapling, Orchard or Ironwood bundle is not empty;
-    /// - each transparent output value is in {0 .. `MAX_MONEY`};
+    /// - each transparent output value, legacy or PQ, is in {0 .. `MAX_MONEY`}, and each PQ
+    ///   output names a defined format and scheme;
     /// - coinbase fields must have their exact encoding; their accounting, height and
     ///   miner signal validity are checked only when constructing a typed transaction;
     /// - the Sapling `cmu` and `rk`, and the Orchard and Ironwood `nullifier`, `cmx`,

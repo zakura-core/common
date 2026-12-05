@@ -21,8 +21,9 @@ use super::{coinbase::CoinbaseBundle, envelope::ValuePoolDelta, registry::Bundle
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ValueDeltas {
-    /// The transparent bundle's delta: the value of the spent outputs minus the value of
-    /// the created outputs.
+    /// The transparent bundle's delta: the value of the outputs its legacy and
+    /// post-quantum inputs spend minus the value of the legacy and post-quantum outputs
+    /// it creates.
     pub transparent: ZatBalance,
     /// The coinbase bundle's delta: the block subsidy less the lockbox deposit and the
     /// ZIP 235 fee contribution.

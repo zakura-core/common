@@ -1874,6 +1874,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 orchard_bundle,
                 ironwood_bundle,
                 v7: None,
+                pq: None,
             },
         };
 
@@ -2040,6 +2041,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             orchard_bundle,
             ironwood_bundle,
             v7: unauthed_tx.v7,
+            // The builder adds no post-quantum inputs or outputs.
+            pq: None,
         };
 
         // The unwrap() here is safe because the txid hashing of freeze() should be

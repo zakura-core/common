@@ -289,12 +289,19 @@ impl Block {
                 "non-coinbase tx has a coinbase bundle",
             ));
         }
-        if non_coinbase
-            .iter()
-            .flat_map(|tx| tx.transparent_bundle())
-            .flat_map(|b| &b.vin)
-            .any(|txin| txin.prevout() == &OutPoint::NULL)
-        {
+        if non_coinbase.iter().any(|tx| {
+            let legacy = tx
+                .transparent_bundle()
+                .into_iter()
+                .flat_map(|b| &b.vin)
+                .map(|txin| txin.prevout());
+            let pq = tx
+                .pq_parts()
+                .into_iter()
+                .flat_map(|parts| parts.inputs())
+                .map(|input| input.prevout());
+            legacy.chain(pq).any(|prevout| prevout == &OutPoint::NULL)
+        }) {
             return Err(corez::io::Error::new(
                 ErrorKind::Other,
                 "non-coinbase tx has null transparent input",
@@ -583,6 +590,41 @@ mod tests {
         block.push(1);
         lookalike.write(&mut block).unwrap();
         assert!(Block::read(&block[..], &network).is_err());
+
+        // A post-quantum input with a null previous output fails as a legacy one does.
+        for (prevout, valid) in [
+            (::transparent::bundle::OutPoint::new([2; 32], 5), true),
+            (::transparent::bundle::OutPoint::NULL, false),
+        ] {
+            let spend = crate::transaction::TransactionData::from_parts_v7_with_pq(
+                BranchId::Nu8,
+                0,
+                height,
+                None,
+                None,
+                None,
+                None,
+                Default::default(),
+                Some(crate::transaction::v7::PqParts::from_parts(
+                    alloc::vec![crate::transaction::v7::PqTxIn::from_parts(
+                        prevout,
+                        ::transparent::address::Script(zcash_script::script::Code(alloc::vec![
+                            0x51
+                        ],)),
+                        0,
+                    )],
+                    alloc::vec![],
+                )),
+            )
+            .unwrap()
+            .freeze()
+            .unwrap();
+            let mut block = BLOCK_MAINNET_415000[..1487].to_vec();
+            block.push(2);
+            block.extend_from_slice(&coinbase);
+            spend.write(&mut block).unwrap();
+            assert_eq!(Block::read(&block[..], &network).is_ok(), valid);
+        }
     }
 
     #[test]

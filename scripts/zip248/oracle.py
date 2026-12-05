@@ -2,7 +2,8 @@
 """An independent ZIP 248 oracle for the v7 transaction vectors.
 
 It parses v7 transaction bytes and computes the txid, the authorizing data commitment,
-and every variant 0 signature digest, following the ZIP 248 text only. It also checks
+and every variant 0 signature digest, following the ZIP 248 text, plus the post-quantum
+input and output lists this implementation adds to the transparent bundle. It also checks
 that each vector is shaped like a transaction consensus could accept: its value pool
 deltas balance and match its transparent values, it has no NSM delta, and a coinbase
 transaction spends from no pool. ZIP 248 only says that registration does not activate
@@ -104,7 +105,14 @@ def parse(tx):
 
 # ---- effecting data ----
 
+PQ_OUTPUT_FORMATS = {0: {1}}  # format 0, scheme 1 (Bonsai)
+
+
 def transparent_effects(payload):
+    """Parses the transparent effecting data: the legacy inputs and outputs, the
+    post-quantum (PQ) inputs and outputs, then the lock time. Returns the legacy inputs
+    and outputs, the PQ inputs and outputs, the bytes from the PQ input count to the last
+    PQ output, and the lock time bytes (empty when absent)."""
     r = R(payload)
     inputs = [(r.take(36), r.u32()) for _ in range(r.cs())]
     outputs = []
@@ -112,18 +120,29 @@ def transparent_effects(payload):
         value = r.take(8)
         script = r.take(r.cs())
         outputs.append(value + cs(len(script)) + script)
-    # lock_time is present iff tx_in_count > 0.
-    lock_time = r.take(4) if inputs else b""
+    pq_start = r.i
+    pq_inputs = [(r.take(36), r.u32()) for _ in range(r.cs())]
+    pq_outputs = []
+    for _ in range(r.cs()):
+        value, fmt, scheme, commitment = r.i64(), r.u8(), r.u8(), r.take(32)
+        assert 0 <= value <= 21_000_000 * 100_000_000, "PQ output value"
+        assert scheme in PQ_OUTPUT_FORMATS.get(fmt, ()), "undefined PQ format or scheme"
+        pq_outputs.append((value, fmt, scheme, commitment))
+    pq_bytes = payload[pq_start:r.i]
+    # lock_time follows the PQ lists, and is present iff there is a legacy or PQ input.
+    lock_time = r.take(4) if inputs or pq_inputs else b""
     r.done()
-    return inputs, outputs, lock_time
+    assert inputs or outputs or pq_inputs or pq_outputs, "an empty transparent entry"
+    return inputs, outputs, pq_inputs, pq_outputs, pq_bytes, lock_time
 
 
 def transparent_effects_digest(payload):
-    inputs, outputs, lock_time = transparent_effects(payload)
+    inputs, outputs, _, _, pq_bytes, lock_time = transparent_effects(payload)
     prevouts = H(b"ZTxIdPrevoutHash", b"".join(p for p, _ in inputs))
     sequence = H(b"ZTxIdSequencHash", b"".join(struct.pack("<I", s) for _, s in inputs))
     outs = H(b"ZTxIdOutputsHash", b"".join(outputs))
-    return H(b"ZTxIdTranspaH_v7", prevouts + sequence + outs + lock_time)
+    pq = H(b"ZTxIdPqTrnspHash", pq_bytes)
+    return H(b"ZTxIdTranspaH_v7", prevouts + sequence + outs + pq + lock_time)
 
 
 def coinbase_effects_digest(payload, check_values=False):
@@ -213,15 +232,22 @@ def signature_field(r, variant0_only):
     return sighash_info(r, variant0_only) + r.take(64)
 
 
-def transparent_auth_digest(payload, n_inputs, variant0_only):
+def transparent_auth_digest(payload, counts, variant0_only):
+    """`counts` is the number of legacy inputs and of PQ inputs, whose authorizing data
+    follow each other in that order."""
     r = R(payload)
-    parts = []
-    for _ in range(n_inputs):
-        info = sighash_info(r, variant0_only)
-        script = r.take(r.cs())
-        parts.append(info + cs(len(script)) + script)
+
+    def inputs(n):
+        parts = []
+        for _ in range(n):
+            info = sighash_info(r, variant0_only)
+            script = r.take(r.cs())
+            parts.append(info + cs(len(script)) + script)
+        return b"".join(parts)
+
+    legacy, pq = inputs(counts[0]), inputs(counts[1])
     r.done()
-    return H(b"ZTxAuthTransHash", b"".join(parts))
+    return H(b"ZTxAuthTransHash", legacy + H(b"ZTxAuthPqTrnHash", pq))
 
 
 def sapling_auth_digest(payload, n_spends, n_outputs, variant0_only):
@@ -262,7 +288,8 @@ def digests(tx, variant0_only=True):
         assert v == 0
         if t == 0:
             d = transparent_effects_digest(payload)
-            counts[0] = len(transparent_effects(payload)[0])
+            inputs, _, pq_inputs, _, _, _ = transparent_effects(payload)
+            counts[0] = (len(inputs), len(pq_inputs))
         elif t == 1:
             d = coinbase_effects_digest(payload)
         elif t == 2:
@@ -303,8 +330,12 @@ def check_plausible(tx, amounts):
     payloads = {t: p for t, _, p in effects}
     assert NSM_BUNDLE_TYPE not in delta, "an NSM delta, assumed inactive at NU8"
     assert sum(delta.values()) == 0, ("deltas do not balance", delta)
-    inputs, outputs, _ = transparent_effects(payloads[0]) if 0 in payloads else ([], [], b"")
-    output_values = sum(struct.unpack("<q", out[:8])[0] for out in outputs)
+    inputs, outputs, pq_inputs, pq_outputs, _, _ = (
+        transparent_effects(payloads[0]) if 0 in payloads else ([], [], [], [], b"", b""))
+    # These vectors spend no PQ coins, whose values the vector format does not carry.
+    assert not pq_inputs, "a PQ input"
+    output_values = (sum(struct.unpack("<q", out[:8])[0] for out in outputs)
+                     + sum(value for value, *_ in pq_outputs))
     assert delta.get(0, 0) == sum(amounts) - output_values, "transparent delta"
     if 1 in payloads:
         coinbase_effects_digest(payloads[1], check_values=True)
