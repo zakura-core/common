@@ -10,6 +10,29 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [6.0.0-rc.2] - 2026-12-05
+
+### Added
+
+- Added `zip48::P2shFullViewingKey`, `zip48::P2shIncomingViewingKey` and the
+  P2SH viewing key items that ZIP 316 Revision 2 carries
+  ([#782](https://github.com/zakura-core/common/pull/782)). Their constructors and
+  parsers refuse a repeated cosigner public key with
+  `P2shViewingKeyError::DuplicatePubKeys`, as `zip48::FullViewingKey::standard`
+  does.
+- Added the `pq` module, which verifies spends of post-quantum (Bonsai)
+  transparent outputs: `pq::output::PqOutput` with `authenticate_spend` and
+  `verify_spend`, `pq::single_key`, `pq::ParameterSet`, and the Bonsai
+  primitives in `pq::bonsai`
+  ([#790](https://github.com/zakura-core/common/pull/790)).
+
+### Changed
+
+- Bonsai is now the crates.io `zpq-sha2-160` 0.2.0 release instead of a git
+  revision. Its domain-separation labels all carry v1, so Bonsai keys and
+  signatures differ from those made with the earlier revision
+  ([#802](https://github.com/zakura-core/common/pull/802)).
+
 ## [6.0.0-rc.1] - 2026-11-29
 
 ### Added

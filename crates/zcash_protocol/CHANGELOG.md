@@ -10,6 +10,20 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [6.0.0-rc.2] - 2026-12-05
+
+### Changed
+
+- Renamed the NU7.1 upgrade to NU8: `NetworkUpgrade::Nu7_1` and
+  `BranchId::Nu7_1` are now `Nu8`, `LocalNetwork::nu7_1` is now `nu8`, and
+  `consensus::NU7_1_TARGET_SPACING`, `NU7_1_SAPLING_BLOCK_IO_LIMIT`,
+  `NU7_1_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT` and `NU7_1_GLOBAL_SHIELDED_BUDGET`
+  now start with `NU8_`. `NetworkUpgrade::Nu8` displays as `Nu8`
+  ([#787](https://github.com/zakura-core/common/pull/787)).
+- Changed the consensus branch ID of `BranchId::Nu8` from the placeholder
+  `0xfffffffe` to `0x42e13092`. `BranchId::try_from(0xfffffffe)` now fails
+  ([#787](https://github.com/zakura-core/common/pull/787)).
+
 ## [6.0.0-rc.1] - 2026-11-29
 
 ### Added
