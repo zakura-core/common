@@ -368,7 +368,6 @@ pub(crate) fn transparent_sighash<A: Authorization>(
 
 /// Builds the `scriptSig` that spends a PQ output paying a single Bonsai key: the
 /// signature with its `SIGHASH_ALL` byte, then the committed script.
-#[cfg(feature = "circuits")]
 pub(crate) fn single_key_script_sig(signature: &[u8], body: &[u8]) -> Script {
     let mut script_sig = Vec::with_capacity(signature.len() + body.len() + 8);
     push(&mut script_sig, signature);
@@ -378,7 +377,6 @@ pub(crate) fn single_key_script_sig(signature: &[u8], body: &[u8]) -> Script {
 
 /// Appends the shortest push of `value`, which PQ inputs must use. The values pushed
 /// here are a signature and a script, each longer than one byte.
-#[cfg(feature = "circuits")]
 fn push(script: &mut Vec<u8>, value: &[u8]) {
     debug_assert!(value.len() > 1, "only multi-byte values are pushed here");
     if value.len() < 0x4c {
