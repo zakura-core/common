@@ -2226,6 +2226,11 @@ impl UnifiedIncomingViewingKey {
     ///
     /// Returns an error if the this key does not produce a valid receiver for a required receiver
     /// type at the given diversifier index.
+    ///
+    /// This crate derives post-quantum receivers only from Bonsai items. Under
+    /// [`UnifiedAddressRequest::AllAvailableKeys`], a key with a post-quantum item of another
+    /// scheme, such as a hybrid Bonsai + Schnorr item, returns an error rather than an address
+    /// without that receiver (see [`Self::to_receiver_requirements`]).
     #[cfg(feature = "zip32-addresses")]
     #[cfg_attr(docsrs, doc(cfg(feature = "zip32-addresses")))]
     pub fn address(
@@ -2514,10 +2519,23 @@ impl UnifiedIncomingViewingKey {
     /// if the only receiver it can derive is transparent but the key has a data item that this
     /// build cannot interpret. A metadata item never prevents address generation.
     ///
+    /// Returns [`ReceiverRequirementError::Conflict`] if this key has a post-quantum item of a
+    /// scheme other than Bonsai, such as a hybrid Bonsai + Schnorr item. This crate derives no
+    /// receiver from such an item, so no address it derives has a receiver for each data item,
+    /// and dropping the item would silently remove the key's post-quantum receiver.
+    ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn to_receiver_requirements(
         &self,
     ) -> Result<ReceiverRequirements, ReceiverRequirementError> {
+        if self
+            .pq_transparent
+            .iter()
+            .any(|(scheme, _)| *scheme != PqScheme::Bonsai)
+        {
+            return Err(ReceiverRequirementError::Conflict);
+        }
+
         let orchard = if self.has_orchard() { Require } else { Omit };
         let sapling = if self.has_sapling() { Require } else { Omit };
         let p2pkh = if self.has_transparent() {
@@ -4056,6 +4074,81 @@ mod tests {
                 Err(AddressGenerationError::KeyNotAvailable(Typecode::Data(
                     DataTypecode::PqTransparent(PqScheme::Bonsai)
                 )))
+            );
+        }
+    }
+
+    /// This crate derives no receiver from a hybrid Bonsai + Schnorr item, so a key holding
+    /// one yields no address for all of its items rather than an address without it.
+    #[test]
+    fn uivk_with_hybrid_item_derives_no_address_for_all_keys() {
+        use super::{ReceiverRequirementError, UnifiedIncomingViewingKey};
+        use assert_matches::assert_matches;
+        use zcash_address::unified::PqScheme;
+
+        let hybrid_commitments = vec![[0x66; 32]];
+        let hybrid_only = UnifiedIncomingViewingKey::from_pq_transparent_commitments(
+            PqScheme::BonsaiSchnorr,
+            hybrid_commitments.clone(),
+            None,
+            None,
+        )
+        .unwrap();
+        let mut keys = vec![hybrid_only];
+
+        #[cfg(feature = "transparent-inputs")]
+        {
+            let transparent_ivk =
+                AccountPrivKey::from_seed(&MAIN_NETWORK, &seed(), AccountId::ZERO)
+                    .unwrap()
+                    .to_account_pubkey()
+                    .derive_external_ivk()
+                    .unwrap();
+            let transparent = UnifiedIncomingViewingKey::new(
+                Some(transparent_ivk),
+                #[cfg(feature = "sapling")]
+                None,
+                #[cfg(feature = "orchard")]
+                None,
+                vec![],
+                None,
+                None,
+                vec![],
+            );
+            keys.push(
+                transparent
+                    .with_pq_transparent_commitments(
+                        PqScheme::BonsaiSchnorr,
+                        hybrid_commitments.clone(),
+                    )
+                    .expect("P2PKH beside a hybrid item is valid"),
+            );
+        }
+
+        #[cfg(any(feature = "sapling", feature = "orchard"))]
+        {
+            use super::UnifiedSpendingKey;
+            let uivk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &seed(), AccountId::ZERO)
+                .unwrap()
+                .to_unified_full_viewing_key()
+                .to_unified_incoming_viewing_key();
+            keys.push(
+                uivk.with_pq_transparent_commitments(PqScheme::BonsaiSchnorr, hybrid_commitments)
+                    .expect("every legacy item may accompany a hybrid item"),
+            );
+        }
+
+        for key in keys {
+            assert_matches!(
+                key.to_receiver_requirements(),
+                Err(ReceiverRequirementError::Conflict),
+                "{key:?}"
+            );
+            #[cfg(feature = "zip32-addresses")]
+            assert_matches!(
+                key.default_address(super::UnifiedAddressRequest::AllAvailableKeys),
+                Err(super::AddressGenerationError::NoSatisfiableReceiver),
+                "{key:?}"
             );
         }
     }
