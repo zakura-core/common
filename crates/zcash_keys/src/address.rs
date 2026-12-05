@@ -1268,6 +1268,52 @@ mod tests {
         assert!(Address::decode(&MAIN_NETWORK, zu).is_none());
     }
 
+    /// Every shared lookup vector that a ZIP 316 parser accepts also passes this crate's
+    /// strict decoder, which parses each Orchard receiver as a point on the curve. A vector
+    /// with an invalid Orchard receiver would mean `ua_valid` describes the container alone.
+    #[test]
+    #[cfg(feature = "orchard")]
+    fn valid_lookup_vectors_pass_the_strict_decoder() {
+        use zcash_protocol::consensus::NetworkType;
+
+        let vectors: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../scripts/pq_ua_lookup_vectors.json"
+        ));
+        let vectors: serde_json::Value = serde_json::from_str(vectors).unwrap();
+        let mut checked = 0;
+        let mut with_orchard = 0;
+        for case in vectors["cases"].as_array().unwrap() {
+            if !case["ua_valid"].as_bool().unwrap() {
+                continue;
+            }
+            let name = case["name"].as_str().unwrap();
+            let net = match case["network"].as_str().unwrap() {
+                "main" => NetworkType::Main,
+                "test" => NetworkType::Test,
+                "regtest" => NetworkType::Regtest,
+                other => panic!("unknown network {other}"),
+            };
+            // BIP 350 makes an all-uppercase string equivalent to its lowercase form, which
+            // the general decoder requires.
+            let address = case["address"].as_str().unwrap().to_ascii_lowercase();
+            let (found, _, container) = unified::Address::decode(&address)
+                .unwrap_or_else(|e| panic!("{name} ({net:?}): {e}"));
+            assert_eq!(found, net, "{name}");
+            let ua = UnifiedAddress::try_from(container)
+                .unwrap_or_else(|e| panic!("{name} ({net:?}): strict decoding failed: {e}"));
+            checked += 1;
+            if ua.has_orchard() {
+                with_orchard += 1;
+            }
+        }
+        assert!(checked > 0);
+        assert!(
+            with_orchard > 0,
+            "no valid vector carries an Orchard receiver"
+        );
+    }
+
     #[test]
     #[cfg(feature = "orchard")]
     fn attaching_a_pq_transparent_receiver_replaces_one_of_its_scheme() {
