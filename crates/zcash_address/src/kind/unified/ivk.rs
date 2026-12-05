@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use core::{convert::TryInto, fmt};
 
 use super::{
-    Container, DataTypecode, Encoding, P2shItemKind, ParseError, PqReceivers, Uitem,
+    Container, DataTypecode, Encoding, P2shItemKind, ParseError, Uitem,
     private::{SealedContainer, SealedItem, validate_p2sh_item},
 };
 use crate::{constants, unified::Revision};
@@ -51,12 +51,6 @@ pub enum Ivk {
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     P2sh(Vec<u8>),
 
-    /// The post-quantum transparent receivers a watch-only wallet may watch, as specified
-    /// in the draft post-quantum transparent ZIP: one or more concatenated 33-byte
-    /// receivers, the one at diversifier index `j` first selected by index `j`. Defined in
-    /// Revision 2 alone.
-    PqTransparent(PqReceivers),
-
     Unknown {
         typecode: u32,
         data: Vec<u8>,
@@ -70,10 +64,6 @@ impl fmt::Debug for Ivk {
             Ivk::Sapling(_) => f.debug_tuple("Ivk::Sapling").field(&"...").finish(),
             Ivk::P2pkh(_) => f.debug_tuple("Ivk::P2pkh").field(&"...").finish(),
             Ivk::P2sh(_) => f.debug_tuple("Ivk::P2sh").field(&"...").finish(),
-            Ivk::PqTransparent(receivers) => f
-                .debug_tuple("Ivk::PqTransparent")
-                .field(&receivers.len())
-                .finish(),
             Ivk::Unknown { typecode, .. } => f
                 .debug_struct("Ivk::Unknown")
                 .field("typecode", typecode)
@@ -90,22 +80,16 @@ impl SealedItem for Ivk {
                 .map_err(ParseError::InvalidP2shItem)?;
             return Ok(Ivk::P2sh(data.to_vec()));
         }
-        if typecode == DataTypecode::PqTransparent {
-            return PqReceivers::from_bytes(data)
-                .map(Ivk::PqTransparent)
-                .ok_or_else(|| {
-                    ParseError::InvalidEncoding(format!(
-                        "Invalid ivk for typecode {}: {} bytes is not one or more 33-byte \
-                         post-quantum receivers",
-                        u32::from(typecode),
-                        data.len()
-                    ))
-                });
-        }
         let data = data.to_vec();
         match typecode {
             DataTypecode::P2pkh => data.try_into().map(Ivk::P2pkh),
-            DataTypecode::P2sh | DataTypecode::PqTransparent => unreachable!("handled above"),
+            DataTypecode::P2sh => unreachable!("handled above"),
+            // No incoming viewing key item is defined for a PQ typecode, so ZIP 316's rule for
+            // an unrecognised typecode applies.
+            DataTypecode::PqTransparent => Ok(Ivk::Unknown {
+                typecode: u32::from(typecode),
+                data,
+            }),
             DataTypecode::Sapling => data.try_into().map(Ivk::Sapling),
             DataTypecode::Orchard => data.try_into().map(Ivk::Orchard),
             DataTypecode::Unknown(tc) => Ok(Ivk::Unknown { typecode: tc, data }),
@@ -122,7 +106,6 @@ impl SealedItem for Ivk {
         match self {
             Ivk::P2pkh(_) => DataTypecode::P2pkh,
             Ivk::P2sh(_) => DataTypecode::P2sh,
-            Ivk::PqTransparent(_) => DataTypecode::PqTransparent,
             Ivk::Sapling(_) => DataTypecode::Sapling,
             Ivk::Orchard(_) => DataTypecode::Orchard,
             Ivk::Unknown { typecode, .. } => DataTypecode::Unknown(*typecode),
@@ -133,7 +116,6 @@ impl SealedItem for Ivk {
         match self {
             Ivk::P2pkh(data) => data,
             Ivk::P2sh(data) => data,
-            Ivk::PqTransparent(receivers) => receivers.as_bytes(),
             Ivk::Sapling(data) => data,
             Ivk::Orchard(data) => data,
             Ivk::Unknown { data, .. } => data,
