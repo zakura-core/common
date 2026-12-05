@@ -113,7 +113,7 @@ impl SighashPrefix {
         context.write_all(PQ_SIGNATURE_CONTEXT_TAG).unwrap();
         context.write_all(spent_outputs_digest.as_bytes()).unwrap();
         prevout.write(&mut context).unwrap();
-        write_pq_spent(&mut context, spent_output).unwrap();
+        spent_output.write(&mut context).unwrap();
         context.write_all(&sequence.to_le_bytes()).unwrap();
         context.write_all(&index_bytes(index)?).unwrap();
         Ok(super::sighash::SignatureHash(
@@ -122,20 +122,12 @@ impl SighashPrefix {
     }
 }
 
-/// Writes what a PQ signature's context commits to of a spent PQ output: its value,
-/// format, scheme and commitment.
-fn write_pq_spent(w: &mut dyn Write, output: &super::v7::PqTxOut) -> corez::io::Result<()> {
-    w.write_all(&output.value().to_i64_le_bytes())?;
-    w.write_all(&[output.format(), output.scheme()])?;
-    w.write_all(output.commitment())
-}
-
 /// The digest of the outputs that a transaction's post-quantum inputs spend, one per
 /// input in input order, which every PQ signature's context commits to first.
 pub(crate) fn pq_spent_outputs_digest(spent_outputs: &[super::v7::PqTxOut]) -> Blake2bHash {
     let mut h = hasher(PQ_SPENT_OUTPUTS_PERSONALIZATION);
     for output in spent_outputs {
-        write_pq_spent(&mut h, output).unwrap();
+        output.write(&mut h).unwrap();
     }
     h.finalize()
 }
@@ -269,9 +261,7 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
             self.prefix.digest(bundle, &context),
         ))
     }
-}
 
-impl<A: Authorization> V7SignatureHashes<'_, A> {
     /// Computes the digest that the signatures of the post-quantum input at `index` sign.
     ///
     /// `spent_outputs` are the PQ outputs that the transaction's PQ inputs spend, one per
