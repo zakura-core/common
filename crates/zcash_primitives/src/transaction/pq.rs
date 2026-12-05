@@ -24,6 +24,8 @@ use super::{
     v7::PqTxOut,
 };
 
+pub mod pczt;
+
 /// A PQ input could not be verified.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PqInputError {

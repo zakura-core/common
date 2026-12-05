@@ -1,0 +1,66 @@
+use core::fmt;
+
+use crate::transaction::pq::single_key_script_sig;
+
+impl super::Bundle {
+    /// Writes the `scriptSig` of each input. This is the Spend Finalizer role.
+    ///
+    /// Each input that has no `scriptSig` yet must have a signature and spend a
+    /// single-key coin. Its `scriptSig` pushes the signature with `SIGHASH_ALL` appended,
+    /// then the committed script. This then clears the signature and the key origin,
+    /// which the `scriptSig` no longer needs. The coin and the body stay, so that a
+    /// Transaction Extractor can verify the spend.
+    ///
+    /// This does not verify the signatures. A Signer checks each one it adds, and
+    /// [`PreparedPqInputs::verify`] checks the extracted transaction.
+    ///
+    /// Returns an error, and changes nothing, if an input lacks a signature or spends a
+    /// coin that is not single-key.
+    ///
+    /// [`PreparedPqInputs::verify`]: crate::transaction::pq::PreparedPqInputs::verify
+    pub fn finalize_spends(&mut self) -> Result<(), SpendFinalizerError> {
+        for (index, input) in self.inputs.iter().enumerate() {
+            if input.script_sig.is_some() {
+                continue;
+            }
+            if input.signature.is_none() {
+                return Err(SpendFinalizerError::MissingSignature(index));
+            }
+            if input.single_key_public_key().is_none() {
+                return Err(SpendFinalizerError::UnsupportedBody(index));
+            }
+        }
+        for input in &mut self.inputs {
+            let signature = input.signature.take();
+            if input.script_sig.is_none() {
+                let mut signature = signature.expect("checked above");
+                signature.push(transparent::sighash::SIGHASH_ALL);
+                input.script_sig = Some(single_key_script_sig(&signature, &input.body));
+            }
+            input.key_origin = None;
+        }
+        Ok(())
+    }
+}
+
+/// Errors that can occur while finalizing the PQ inputs of a PCZT.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpendFinalizerError {
+    /// The input at this index has neither a signature nor a `scriptSig`.
+    MissingSignature(usize),
+    /// The input at this index does not spend a single-key coin.
+    UnsupportedBody(usize),
+}
+
+impl fmt::Display for SpendFinalizerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingSignature(index) => write!(f, "PQ input {index} has no signature"),
+            Self::UnsupportedBody(index) => {
+                write!(f, "PQ input {index} does not spend a single-key coin")
+            }
+        }
+    }
+}
+
+impl core::error::Error for SpendFinalizerError {}

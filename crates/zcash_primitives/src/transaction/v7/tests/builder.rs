@@ -628,6 +628,42 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
     }
 }
 
+/// The builder refuses a second post-quantum input that spends an outpoint another one
+/// already spends, and the refusal leaves the builder as it was. Without the check one
+/// coin would count twice in the balance and need two signatures.
+#[cfg(all(feature = "transparent-inputs", feature = "pq"))]
+#[test]
+fn v7_builder_refuses_a_repeated_post_quantum_outpoint() {
+    use crate::transaction::{fees::zip317, v7::PqTxOut};
+    use ::transparent::{bundle::OutPoint, pq::ParameterSet};
+
+    let coin = PqTxOut::new(
+        Zatoshis::const_from_u64(1_000_000),
+        ParameterSet::Bonsai,
+        pq_key(3).1,
+    );
+    let outpoint = OutPoint::new([2; 32], 0);
+    let mut builder = Builder::new(network(), NU7_1.into(), standard(None));
+    builder
+        .add_transparent_pq_input::<Infallible>(pq_key(3).0, outpoint.clone(), coin)
+        .unwrap();
+    #[allow(deprecated)]
+    let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+
+    assert_matches!(
+        builder.add_transparent_pq_input::<Infallible>(pq_key(3).0, outpoint.clone(), coin),
+        Err(Error::PqDuplicateInput(o)) if o == outpoint
+    );
+    #[allow(deprecated)]
+    let fee_after = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+    assert_eq!(fee_after, fee);
+
+    // The check is by outpoint: the same key may spend another coin.
+    builder
+        .add_transparent_pq_input::<Infallible>(pq_key(3).0, OutPoint::new([2; 32], 1), coin)
+        .unwrap();
+}
+
 /// A coinbase transaction cannot spend a PQ coin, but a v7 one may pay a PQ output.
 #[cfg(all(feature = "transparent-inputs", feature = "pq"))]
 #[test]
@@ -1232,18 +1268,104 @@ fn v7_coinbase_with_ironwood_reward_verifies() {
     assert!(validator.validate(thread_rng()));
 }
 
+/// Without the `pq` feature, a v7 PCZT carries transparent parts. Before the PQ PCZT
+/// section, every v7 PCZT returned [`Error::PcztUnsupported`].
+#[cfg(all(feature = "pczt", not(feature = "pq")))]
+#[test]
+fn pczt_supports_transparent_only_v7_without_pq() {
+    let fee_rule = crate::transaction::fees::zip317::FeeRule::standard();
+    let v7_builder = || {
+        let mut builder = Builder::new(network(), NU7_1.into(), standard(None));
+        builder
+            .propose_version::<Infallible>(TxVersion::V7)
+            .unwrap();
+        builder
+    };
+
+    // An empty v7 transaction gets past the version check to the balance check.
+    assert_matches!(
+        v7_builder().build_for_pczt(thread_rng(), &fee_rule),
+        Err(Error::InsufficientFunds(_))
+    );
+
+    // A funded transparent-only v7 transaction gives v7 parts.
+    #[cfg(feature = "transparent-inputs")]
+    {
+        use ::transparent::{
+            builder::TransparentSigningSet,
+            bundle::{OutPoint, TxOut},
+        };
+
+        let mut builder = v7_builder();
+        let pubkey = TransparentSigningSet::new()
+            .add_key(secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap());
+        let value = Zatoshis::const_from_u64(50_000);
+        builder
+            .add_transparent_p2pkh_input(
+                pubkey,
+                OutPoint::new([1; 32], 0),
+                TxOut::new(
+                    value,
+                    TransparentAddress::from_pubkey(&pubkey).script().into(),
+                ),
+            )
+            .unwrap();
+        #[allow(deprecated)]
+        let fee = builder.get_fee(&fee_rule).unwrap();
+        builder
+            .add_transparent_output(
+                &TransparentAddress::PublicKeyHash([0; 20]),
+                (value - fee).unwrap(),
+            )
+            .unwrap();
+        let parts = builder
+            .build_for_pczt(thread_rng(), &fee_rule)
+            .unwrap()
+            .pczt_parts;
+        assert_eq!(parts.version, TxVersion::V7);
+        assert!(parts.transparent.is_some());
+    }
+}
+
+/// A v7 PCZT carries transparent and post-quantum parts only, and no coinbase.
 #[cfg(feature = "pczt")]
 #[test]
-fn pczt_does_not_support_v7() {
-    let mut builder = Builder::new(network(), NU7_1.into(), standard(None));
+fn pczt_does_not_support_v7_shielded_or_coinbase_parts() {
+    use zcash_protocol::memo::MemoBytes;
+
+    let fee_rule = crate::transaction::fees::zip317::FeeRule::standard();
+    let mut builder = Builder::new(
+        network(),
+        NU7_1.into(),
+        standard(Some(::orchard::Anchor::empty_tree())),
+    );
     builder
         .propose_version::<Infallible>(TxVersion::V7)
         .unwrap();
+    let recipient = ::orchard::keys::FullViewingKey::from(
+        &::orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap(),
+    )
+    .address_at(0u32, ::orchard::keys::Scope::External);
+    builder
+        .add_ironwood_output::<Infallible>(
+            None,
+            recipient,
+            Zatoshis::const_from_u64(10_000),
+            MemoBytes::empty(),
+        )
+        .unwrap();
     assert_matches!(
-        builder.build_for_pczt(
-            thread_rng(),
-            &crate::transaction::fees::zip317::FeeRule::standard()
-        ),
+        builder.build_for_pczt(thread_rng(), &fee_rule),
+        Err(Error::PcztUnsupported(TxVersion::V7))
+    );
+
+    let coinbase = Builder::new(
+        network(),
+        NU7_1.into(),
+        BuildConfig::V7Coinbase(v7_coinbase(0)),
+    );
+    assert_matches!(
+        coinbase.build_for_pczt(thread_rng(), &fee_rule),
         Err(Error::PcztUnsupported(TxVersion::V7))
     );
 }
@@ -1414,3 +1536,500 @@ fn sapling_spends_sign_their_own_digests() {
     assert!(bvk.verify(&sighashes.binding(), binding_sig).is_ok());
     assert!(bvk.verify(&sighashes.spend_auth()[0], binding_sig).is_err());
 }
+
+/// Signing post-quantum inputs outside the builder.
+#[cfg(all(feature = "transparent-inputs", feature = "pq"))]
+mod pq_external_signing {
+    use alloc::vec::Vec;
+    use core::convert::Infallible;
+
+    use assert_matches::assert_matches;
+    use rand::{SeedableRng, rngs::StdRng};
+
+    use ::transparent::{
+        address::TransparentAddress,
+        builder::TransparentSigningSet,
+        bundle::{OutPoint, TxOut},
+        pq::{ParameterSet, bonsai, output::signing_context},
+    };
+    use zcash_protocol::{
+        consensus::{NetworkType, Parameters},
+        value::Zatoshis,
+    };
+
+    use super::{NU7_1, network, pq_key, round_trip, standard};
+    use crate::transaction::{
+        Transaction,
+        builder::{
+            Builder, Error, PqSignatureError, PqSigningRequest, PqSigningRequestId,
+            PqUnsignedTransaction,
+        },
+        fees::zip317,
+        pq::pq_sighash,
+        v7::PqTxOut,
+    };
+
+    /// The seeds of the two PQ keys. The keys differ, so a signature by one is foreign to
+    /// the other's input.
+    const SEEDS: [u8; 2] = [3, 6];
+
+    /// What a transaction with one transparent input and two PQ inputs spends.
+    struct Spent {
+        transparent: [TxOut; 1],
+        pq: [PqTxOut; 2],
+    }
+
+    /// A builder for a transaction that spends one transparent coin and two PQ coins, and
+    /// pays a PQ output. PQ input `i` is added by public key if `external[i]` is set, and
+    /// with its signing key otherwise.
+    fn builder(
+        external: [bool; 2],
+    ) -> (
+        Builder<zcash_protocol::local_consensus::LocalNetwork, ()>,
+        TransparentSigningSet,
+        Spent,
+    ) {
+        let mut signing_set = TransparentSigningSet::new();
+        let pubkey = signing_set.add_key(secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap());
+        let transparent_coin = TxOut::new(
+            Zatoshis::const_from_u64(50_000),
+            TransparentAddress::from_pubkey(&pubkey).script().into(),
+        );
+        let mut builder = Builder::new(network(), NU7_1.into(), standard(None));
+        builder
+            .add_transparent_p2pkh_input(
+                pubkey,
+                OutPoint::new([1; 32], 0),
+                transparent_coin.clone(),
+            )
+            .unwrap();
+        let mut pq_coins = Vec::new();
+        for (index, (seed, external)) in SEEDS.into_iter().zip(external).enumerate() {
+            let (key, commitment) = pq_key(seed);
+            let coin = PqTxOut::new(
+                Zatoshis::const_from_u64(1_000_000 * (index as u64 + 1)),
+                ParameterSet::Bonsai,
+                commitment,
+            );
+            let outpoint = OutPoint::new([2; 32], index as u32);
+            if external {
+                builder
+                    .add_transparent_pq_input_external::<Infallible>(
+                        &key.public_key(),
+                        outpoint,
+                        coin,
+                    )
+                    .unwrap();
+            } else {
+                builder
+                    .add_transparent_pq_input::<Infallible>(key, outpoint, coin)
+                    .unwrap();
+            }
+            pq_coins.push(coin);
+        }
+        #[allow(deprecated)]
+        let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+        let (_, change) = pq_key(5);
+        builder
+            .add_transparent_pq_output::<Infallible>(
+                ParameterSet::Bonsai,
+                &change,
+                Zatoshis::const_from_u64(50_000 + 3_000_000 - fee.into_u64()),
+            )
+            .unwrap();
+        let spent = Spent {
+            transparent: [transparent_coin],
+            pq: pq_coins.try_into().unwrap(),
+        };
+        (builder, signing_set, spent)
+    }
+
+    /// The transaction the builder signs on its own, with both PQ keys.
+    fn software_built() -> (Transaction, Spent) {
+        let (builder, signing_set, spent) = builder([false, false]);
+        let tx = builder
+            .mock_build(&signing_set, &[], &[], StdRng::seed_from_u64(1))
+            .unwrap()
+            .transaction()
+            .clone();
+        (tx, spent)
+    }
+
+    /// The transaction built up to the PQ signatures of the inputs marked `external`.
+    fn build_unsigned(external: [bool; 2]) -> (PqUnsignedTransaction, Spent) {
+        let (builder, signing_set, spent) = builder(external);
+        let unsigned = builder
+            .mock_build_for_pq_signing(&signing_set, &[], &[], StdRng::seed_from_u64(1))
+            .unwrap();
+        (unsigned, spent)
+    }
+
+    /// The bare signature that `seed`'s key makes for `request`, as a hardware signer would.
+    fn sign(seed: u8, request: &PqSigningRequest) -> Vec<u8> {
+        pq_key(seed)
+            .0
+            .sign(request.digest(), request.signing_context())
+            .unwrap()
+    }
+
+    /// Signs every request with the key its input was added with.
+    fn signatures(unsigned: &PqUnsignedTransaction) -> Vec<(PqSigningRequestId, Vec<u8>)> {
+        unsigned
+            .pq_signing_requests()
+            .iter()
+            .map(|request| (request.id(), sign(SEEDS[request.pq_inputs()[0]], request)))
+            .collect()
+    }
+
+    /// Every PQ input of `tx` passes the consensus check.
+    fn assert_verifies(tx: &Transaction, spent: &Spent) {
+        let network_type = network().network_type();
+        let prepared = tx.prepare_pq_inputs(&spent.transparent, &spent.pq).unwrap();
+        for index in 0..2 {
+            assert_eq!(
+                prepared.verify(tx, network_type, index),
+                Ok(()),
+                "PQ input {index}"
+            );
+        }
+    }
+
+    fn bytes(tx: &Transaction) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        tx.write(&mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn bonsai_signing_is_deterministic() {
+        // The byte-equality tests below rely on this, which the pinned Bonsai
+        // specification states: the signer takes the first qualifying randomizer.
+        let (key, _) = pq_key(3);
+        let context = signing_context(NetworkType::Regtest, ParameterSet::Bonsai);
+        assert_eq!(
+            key.sign(&[7; 32], context).unwrap(),
+            key.sign(&[7; 32], context).unwrap()
+        );
+    }
+
+    #[test]
+    fn external_signatures_give_the_software_transaction() {
+        let (software, spent) = software_built();
+        let (mut unsigned, _) = build_unsigned([true, true]);
+
+        let prepared = software
+            .prepare_pq_inputs(&spent.transparent, &spent.pq)
+            .unwrap();
+        let requests = unsigned.pq_signing_requests().to_vec();
+        assert_eq!(requests.len(), 2);
+        for (index, request) in requests.iter().enumerate() {
+            // The legacy input comes first in the transparent bundle, but it does not count:
+            // a request names its input by its index among the PQ inputs.
+            assert_eq!(request.pq_inputs(), &[index]);
+            assert_eq!(request.parameters(), ParameterSet::Bonsai);
+            assert_eq!(
+                request.public_key(),
+                &pq_key(SEEDS[index]).0.public_key()[..]
+            );
+            assert_eq!(
+                request.signing_context(),
+                signing_context(network().network_type(), ParameterSet::Bonsai)
+            );
+            // The request's digest is the one consensus checks the input against: the
+            // input's digest in the transparent bundle, at its index among the PQ inputs.
+            assert_eq!(
+                Some(*request.digest()),
+                pq_sighash(&software, index, &spent.transparent, &spent.pq)
+            );
+            assert_eq!(
+                Some(*request.digest()),
+                prepared.input_digest(&software, index)
+            );
+        }
+
+        unsigned.apply_pq_signatures(signatures(&unsigned)).unwrap();
+        // Applying signatures leaves the request list as it was.
+        assert_eq!(unsigned.pq_signing_requests(), &requests[..]);
+        let tx = round_trip(unsigned.finish().unwrap().transaction());
+        assert_eq!(bytes(&tx), bytes(&software));
+        assert_verifies(&tx, &spent);
+    }
+
+    #[test]
+    fn external_and_software_inputs_mix() {
+        let (software, spent) = software_built();
+        for external in [[true, false], [false, true]] {
+            let (mut unsigned, _) = build_unsigned(external);
+            // Only the external input needs the caller.
+            let requests = unsigned.pq_signing_requests();
+            assert_eq!(requests.len(), 1);
+            let index = external.iter().position(|&e| e).unwrap();
+            assert_eq!(requests[0].pq_inputs(), &[index]);
+
+            unsigned.apply_pq_signatures(signatures(&unsigned)).unwrap();
+            let tx = round_trip(unsigned.finish().unwrap().transaction());
+            assert_eq!(bytes(&tx), bytes(&software), "external inputs {external:?}");
+            assert_verifies(&tx, &spent);
+        }
+    }
+
+    #[test]
+    fn signatures_may_arrive_over_several_calls() {
+        let (software, spent) = software_built();
+        let (mut unsigned, _) = build_unsigned([true, true]);
+        for signature in signatures(&unsigned) {
+            unsigned.apply_pq_signatures([signature]).unwrap();
+        }
+        let tx = unsigned.finish().unwrap().transaction().clone();
+        assert_eq!(bytes(&tx), bytes(&software));
+        assert_verifies(&tx, &spent);
+    }
+
+    #[test]
+    fn a_missing_signature_is_refused() {
+        let (unsigned, _) = build_unsigned([true, true]);
+        let first = unsigned.pq_signing_requests()[0].id();
+        assert_eq!(
+            unsigned.finish().err(),
+            Some(PqSignatureError::Missing(first))
+        );
+
+        let (mut unsigned, _) = build_unsigned([true, true]);
+        let mut all = signatures(&unsigned);
+        let (second, _) = all.pop().unwrap();
+        unsigned.apply_pq_signatures(all).unwrap();
+        assert_eq!(
+            unsigned.finish().err(),
+            Some(PqSignatureError::Missing(second))
+        );
+    }
+
+    #[test]
+    fn build_refuses_an_input_it_cannot_sign() {
+        let (builder, signing_set, _) = builder([false, true]);
+        let (unsigned, _) = build_unsigned([false, true]);
+        let external = unsigned.pq_signing_requests()[0].id();
+        assert_matches!(
+            builder.mock_build(&signing_set, &[], &[], StdRng::seed_from_u64(1)),
+            Err(Error::PqSignature(PqSignatureError::Missing(id))) if id == external
+        );
+    }
+
+    #[test]
+    fn a_duplicate_signature_is_refused_and_nothing_is_applied() {
+        let (software, _) = software_built();
+        let (mut unsigned, _) = build_unsigned([true, true]);
+        let all = signatures(&unsigned);
+        let first = all[0].clone();
+
+        // Twice in one call: the call applies nothing, so the second input stays unsigned
+        // and the first may still be applied once.
+        assert_eq!(
+            unsigned.apply_pq_signatures([all[1].clone(), first.clone(), first.clone()]),
+            Err(PqSignatureError::Duplicate(first.0))
+        );
+        unsigned.apply_pq_signatures([first.clone()]).unwrap();
+        // Once more in a later call.
+        assert_eq!(
+            unsigned.apply_pq_signatures([first.clone()]),
+            Err(PqSignatureError::Duplicate(first.0))
+        );
+        unsigned.apply_pq_signatures([all[1].clone()]).unwrap();
+        let tx = unsigned.finish().unwrap().transaction().clone();
+        assert_eq!(bytes(&tx), bytes(&software));
+    }
+
+    #[test]
+    fn a_signature_of_the_wrong_length_is_refused() {
+        let (mut unsigned, _) = build_unsigned([true, true]);
+        let (id, signature) = signatures(&unsigned).remove(0);
+        let expected = bonsai::SIGNATURE_BYTES;
+
+        // The caller returns a bare signature; the builder appends the hash type.
+        let mut with_hash_type = signature.clone();
+        with_hash_type.push(::transparent::sighash::SIGHASH_ALL);
+        let truncated = signature[..expected - 1].to_vec();
+        for wrong in [with_hash_type, truncated, Vec::new()] {
+            assert_eq!(
+                unsigned.apply_pq_signatures([(id, wrong.clone())]),
+                Err(PqSignatureError::Length {
+                    id,
+                    expected,
+                    actual: wrong.len(),
+                })
+            );
+        }
+        unsigned.apply_pq_signatures([(id, signature)]).unwrap();
+    }
+
+    #[test]
+    fn a_signature_that_does_not_verify_is_refused() {
+        let (mut unsigned, _) = build_unsigned([true, true]);
+        let requests = unsigned.pq_signing_requests().to_vec();
+        let id = requests[0].id();
+        let key = pq_key(SEEDS[0]).0;
+
+        let mut flipped = sign(SEEDS[0], &requests[0]);
+        flipped[100] ^= 1;
+        let invalid = [
+            // Another key's signature over the right digest.
+            sign(4, &requests[0]),
+            // The right key's signature over the other input's digest.
+            key.sign(requests[1].digest(), requests[0].signing_context())
+                .unwrap(),
+            // The right key's signature under another network's context.
+            key.sign(
+                requests[0].digest(),
+                signing_context(NetworkType::Main, ParameterSet::Bonsai),
+            )
+            .unwrap(),
+            flipped,
+        ];
+        for signature in invalid {
+            assert_eq!(
+                unsigned.apply_pq_signatures([(id, signature)]),
+                Err(PqSignatureError::Invalid(id))
+            );
+        }
+    }
+
+    #[test]
+    fn a_signature_for_a_foreign_request_is_refused() {
+        // An identifier for an input the builder signs itself.
+        let (all_external, _) = build_unsigned([true, true]);
+        let (mut mixed, _) = build_unsigned([false, true]);
+        let software_id = all_external.pq_signing_requests()[0].id();
+        let signature = sign(SEEDS[0], &all_external.pq_signing_requests()[0]);
+        assert_eq!(
+            mixed.apply_pq_signatures([(software_id, signature)]),
+            Err(PqSignatureError::UnknownRequest(software_id))
+        );
+
+        // An identifier from a transaction with more PQ inputs than this one.
+        let (mut builder, signing_set, _) = builder([true, true]);
+        let (key, commitment) = pq_key(8);
+        builder
+            .add_transparent_pq_input_external::<Infallible>(
+                &key.public_key(),
+                OutPoint::new([2; 32], 2),
+                // The input pays its own ZIP 317 fee: 53 logical actions.
+                PqTxOut::new(
+                    Zatoshis::const_from_u64(53 * 5_000),
+                    ParameterSet::Bonsai,
+                    commitment,
+                ),
+            )
+            .unwrap();
+        let larger = builder
+            .mock_build_for_pq_signing(&signing_set, &[], &[], StdRng::seed_from_u64(1))
+            .unwrap();
+        let foreign = &larger.pq_signing_requests()[2];
+        assert_eq!(
+            mixed.apply_pq_signatures([(foreign.id(), sign(8, foreign))]),
+            Err(PqSignatureError::UnknownRequest(foreign.id()))
+        );
+    }
+
+    #[test]
+    fn identifiers_are_transaction_local() {
+        let (mut this, _) = build_unsigned([true, true]);
+        // Another transaction with the same inputs but a different expiry height, so each
+        // request has a different digest.
+        let (builder, signing_set, _) = builder([true, true]);
+        let other = builder
+            .with_expiry_height((NU7_1 + 100).into())
+            .mock_build_for_pq_signing(&signing_set, &[], &[], StdRng::seed_from_u64(1))
+            .unwrap();
+
+        // The identifiers overlap: each is an input position.
+        let this_request = &this.pq_signing_requests()[0];
+        let other_request = &other.pq_signing_requests()[0];
+        let id = this_request.id();
+        assert_eq!(other_request.id(), id);
+        assert_ne!(other_request.digest(), this_request.digest());
+
+        // The other transaction's identifier passes the identifier check here, but the
+        // signature over the other digest fails verification.
+        let foreign = sign(SEEDS[0], other_request);
+        assert_eq!(
+            this.apply_pq_signatures([(id, foreign)]),
+            Err(PqSignatureError::Invalid(id))
+        );
+        // The refusal applies nothing, so this transaction's own signatures still apply.
+        this.apply_pq_signatures(signatures(&this)).unwrap();
+        this.finish().unwrap();
+    }
+
+    #[test]
+    fn a_repeated_outpoint_is_refused_through_either_entry_point() {
+        let (software, _) = software_built();
+        // `first` says how PQ input 0 was added, and `again` how the test repeats it.
+        for first in [false, true] {
+            for again in [false, true] {
+                let (mut builder, signing_set, spent) = builder([first, false]);
+                #[allow(deprecated)]
+                let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+                let outpoint = OutPoint::new([2; 32], 0);
+                let (key, _) = pq_key(SEEDS[0]);
+                let refused = if again {
+                    builder.add_transparent_pq_input_external::<Infallible>(
+                        &key.public_key(),
+                        outpoint.clone(),
+                        spent.pq[0],
+                    )
+                } else {
+                    builder.add_transparent_pq_input::<Infallible>(
+                        key,
+                        outpoint.clone(),
+                        spent.pq[0],
+                    )
+                };
+                assert_matches!(
+                    refused,
+                    Err(Error::PqDuplicateInput(o)) if o == outpoint,
+                    "added external {first}, repeated external {again}"
+                );
+
+                // The refusal leaves the input count, and so the fee, unchanged.
+                #[allow(deprecated)]
+                let fee_after = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+                assert_eq!(fee_after, fee);
+                // The change output still balances the transaction exactly, so the balance
+                // is unchanged too. The result is the software transaction, with two PQ
+                // inputs.
+                let mut unsigned = builder
+                    .mock_build_for_pq_signing(&signing_set, &[], &[], StdRng::seed_from_u64(1))
+                    .unwrap();
+                unsigned.apply_pq_signatures(signatures(&unsigned)).unwrap();
+                let tx = unsigned.finish().unwrap().transaction().clone();
+                assert_eq!(bytes(&tx), bytes(&software));
+            }
+        }
+    }
+
+    #[test]
+    fn an_external_input_must_match_its_coin() {
+        let (_, commitment) = pq_key(3);
+        let coin = PqTxOut::new(
+            Zatoshis::const_from_u64(1_000),
+            ParameterSet::Bonsai,
+            commitment,
+        );
+        let mut builder = Builder::new(network(), NU7_1.into(), standard(None));
+        let other_key = pq_key(4).0.public_key();
+        for wrong in [&other_key[..], &other_key[..32], &[][..]] {
+            assert_matches!(
+                builder.add_transparent_pq_input_external::<Infallible>(
+                    wrong,
+                    OutPoint::new([2; 32], 0),
+                    coin
+                ),
+                Err(Error::PqInputKeyMismatch)
+            );
+        }
+    }
+}
+
+/// The PCZT section of the post-quantum transparent inputs and outputs.
+#[cfg(all(feature = "pq", feature = "transparent-inputs"))]
+mod pq_pczt;
