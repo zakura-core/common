@@ -295,6 +295,8 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
         index: usize,
         spent_outputs: &[super::v7::PqTxOut],
     ) -> Result<super::sighash::SignatureHash, SighashError> {
+        // Checked before `PqSpentOutputs::new` hashes every spent output.
+        self.pq_input(index, spent_outputs.len())?;
         self.pq_signature_hash_with(index, &PqSpentOutputs::new(spent_outputs))
     }
 
@@ -307,14 +309,7 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
         index: usize,
         spent: &PqSpentOutputs<'_>,
     ) -> Result<super::sighash::SignatureHash, SighashError> {
-        let bundle = self.tx.pq.as_ref().ok_or(SighashError::IndexOutOfRange)?;
-        let input = bundle
-            .inputs()
-            .get(index)
-            .ok_or(SighashError::IndexOutOfRange)?;
-        if spent.outputs.len() != bundle.inputs().len() {
-            return Err(SighashError::SpentOutputMismatch);
-        }
+        let input = self.pq_input(index, spent.outputs.len())?;
         self.prefix.pq_digest(
             &spent.digest,
             input.prevout(),
@@ -322,6 +317,25 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
             input.sequence(),
             index,
         )
+    }
+
+    /// Returns the PQ input at `index`, or the errors [`Self::pq_signature_hash`]
+    /// documents if there is none or the transaction does not have `spent_outputs` PQ
+    /// inputs.
+    fn pq_input(
+        &self,
+        index: usize,
+        spent_outputs: usize,
+    ) -> Result<&'a super::v7::PqTxIn<A::TransparentAuth>, SighashError> {
+        let bundle = self.tx.pq.as_ref().ok_or(SighashError::IndexOutOfRange)?;
+        let input = bundle
+            .inputs()
+            .get(index)
+            .ok_or(SighashError::IndexOutOfRange)?;
+        if spent_outputs != bundle.inputs().len() {
+            return Err(SighashError::SpentOutputMismatch);
+        }
+        Ok(input)
     }
 }
 
