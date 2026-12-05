@@ -165,16 +165,19 @@ def coinbase_effects(payload):
 
 
 def check_coinbase_effects(payload):
-    """Checks the rules of the coinbase effecting data, and the registry rule."""
+    """Checks the rules of the coinbase effecting data, and the registry rule. Returns
+    the subsidy and the total of the lockbox deposits."""
     height, subsidy, deposits, data, signals, _ = coinbase_effects(payload)
     assert height >= 1 and len(data) <= 94
     ids = [i for i, _ in deposits]
     assert all(ids[i] < ids[i + 1] for i in range(len(ids) - 1)), "unordered lockbox deposits"
     assert all(1 <= v <= MAX_MONEY for _, v in deposits), "lockbox deposit out of range"
-    assert sum(v for _, v in deposits) <= subsidy, "lockbox deposits exceed the subsidy"
+    deposited = sum(v for _, v in deposits)
+    assert deposited <= subsidy, "lockbox deposits exceed the subsidy"
     assert set(ids) <= ASSIGNED_LOCKBOX_IDS, "an unassigned lockbox identifier"
     codes = signals[0::2]
     assert all(codes[i] < codes[i + 1] for i in range(len(codes) - 1))
+    return subsidy, deposited
 
 
 def coinbase_effects_digest(payload):
@@ -382,14 +385,12 @@ def check_plausible(tx, amounts):
                      + sum(value for value, *_ in pq_outputs))
     assert delta.get(0, 0) == sum(amounts) - output_values, "transparent delta"
     if 1 in payloads:
-        check_coinbase_effects(payloads[1])
+        subsidy, deposited = check_coinbase_effects(payloads[1])
         assert not inputs, "a coinbase transaction has transparent inputs"
         fees = delta.get(5, 0)
         assert fees >= 0, "a coinbase transaction pays a fee"
         # The subsidy less the lockbox deposits and the ZIP 235 contribution, 60% of fees.
-        _, subsidy, deposits, _, _, _ = coinbase_effects(payloads[1])
-        expected = subsidy - sum(v for _, v in deposits) - fees * 6 // 10
-        assert delta.get(1, 0) == expected, "coinbase delta"
+        assert delta.get(1, 0) == subsidy - deposited - fees * 6 // 10, "coinbase delta"
         if 2 in payloads:
             assert not sapling_effects(payloads[2])[0], "a coinbase transaction spends Sapling"
         for t in (3, 4):
