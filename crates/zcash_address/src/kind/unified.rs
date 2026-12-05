@@ -19,6 +19,7 @@ mod f4jumble;
 pub(crate) mod address;
 pub(crate) mod fvk;
 pub(crate) mod ivk;
+pub mod pq_lookup;
 mod revision;
 
 pub use address::{Address, Receiver};
@@ -881,7 +882,7 @@ pub(crate) mod private {
                     }
                 }
             }
-            assert_eq!(cursor.position(), encoded.len().try_into().unwrap());
+            assert_eq!(cursor.position(), u64::try_from(encoded.len()).unwrap());
 
             Ok(result)
         }

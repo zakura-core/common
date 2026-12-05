@@ -224,6 +224,38 @@ impl UnifiedAddress {
         }
     }
 
+    /// Constructs a Unified Address whose only receiver is a post-quantum transparent
+    /// receiver.
+    ///
+    /// Such an address has an encoding only at [ZIP 316] Revision 2, as a
+    /// transparent-including (`tu`) address. It is the payment form of a post-quantum
+    /// key, and [`zcash_address::unified::pq_lookup`] parses its metadata-free form as the
+    /// string that names the key to an indexer.
+    ///
+    /// As with [`Self::with_pq_transparent_receiver`], the caller is responsible for the
+    /// commitment being one it can still spend.
+    ///
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    pub fn from_pq_transparent_receiver(
+        scheme: PqScheme,
+        commitment: [u8; 32],
+        expiry_height: Option<consensus::BlockHeight>,
+        expiry_time: Option<u64>,
+    ) -> Self {
+        Self {
+            #[cfg(feature = "orchard")]
+            orchard: None,
+            #[cfg(feature = "sapling")]
+            sapling: None,
+            transparent: None,
+            pq_transparent: Some((scheme, commitment)),
+            unknown: vec![],
+            expiry_height,
+            expiry_time,
+            unknown_metadata: vec![],
+        }
+    }
+
     /// Returns whether this address has an Orchard receiver.
     ///
     /// This method is available irrespective of whether the `orchard` feature flag is enabled.
@@ -1117,6 +1149,131 @@ mod tests {
         assert_eq!(
             UnifiedAddress::try_from(reparsed).expect("the receivers are valid"),
             ua
+        );
+    }
+
+    #[test]
+    fn a_pq_only_address_is_a_revision_2_tu_address() {
+        use alloc::string::ToString;
+        use zcash_address::unified::{PqScheme, pq_lookup};
+        use zcash_protocol::consensus::Parameters;
+
+        let commitment = [0x2a; 32];
+        let bare =
+            UnifiedAddress::from_pq_transparent_receiver(PqScheme::Bonsai, commitment, None, None);
+        let expiring = UnifiedAddress::from_pq_transparent_receiver(
+            PqScheme::Bonsai,
+            commitment,
+            Some(BlockHeight::from_u32(3_000_000)),
+            Some(1_900_000_000),
+        );
+        assert_eq!(
+            expiring.expiry_height(),
+            Some(BlockHeight::from_u32(3_000_000))
+        );
+        assert_eq!(expiring.expiry_time(), Some(1_900_000_000));
+
+        // Revision 0 needs a shielded receiver, and a PQ receiver is transparent.
+        assert_matches!(
+            bare.to_zcash_address_revision(NetworkType::Main, Revision::R0),
+            Err(UnifiedEncodingError::NotRepresentable {
+                revision: Revision::R0,
+                cause: ParseError::OnlyTransparent,
+            })
+        );
+
+        fn check<P: Parameters>(params: &P, hrp: &str, bare: &UnifiedAddress, ua: &UnifiedAddress) {
+            let net = params.network_type();
+            let encoded = ua.encode(params);
+            assert!(encoded.starts_with(hrp), "{encoded}");
+
+            // The address decodes back to itself, metadata included, through both the
+            // Unified Address decoder and the general address decoder.
+            assert_eq!(&UnifiedAddress::decode(params, &encoded).unwrap(), ua);
+            let address = Address::decode(params, &encoded).expect("a PQ-only tu decodes");
+            assert_matches!(&address, Address::Unified(decoded) if decoded.as_ref() == ua);
+
+            // Every spelling names the key by the bare form.
+            let lookup = pq_lookup::parse(&encoded, net).expect("a PQ-only tu is a lookup");
+            assert_eq!(lookup.commitment(), &[0x2a; 32]);
+            assert_eq!(lookup.canonical(), bare.encode(params));
+        }
+
+        for ua in [&bare, &expiring] {
+            check(&MAIN_NETWORK, "tu1", &bare, ua);
+            check(&TEST_NETWORK, "tutest1", &bare, ua);
+
+            let regtest = ua.to_zcash_address(NetworkType::Regtest).to_string();
+            assert!(regtest.starts_with("turegtest1"), "{regtest}");
+            assert_eq!(
+                pq_lookup::parse(&regtest, NetworkType::Regtest)
+                    .unwrap()
+                    .canonical(),
+                bare.to_zcash_address(NetworkType::Regtest).to_string()
+            );
+        }
+    }
+
+    #[test]
+    fn a_pq_receiver_is_refused_in_a_shielded_only_address() {
+        // This crate's encoder never writes a PQ receiver under `zu`, so the shared vectors
+        // supply one.
+        let vectors: serde_json::Value =
+            serde_json::from_str(zcash_address::unified::pq_lookup::TEST_VECTORS_JSON).unwrap();
+        let case = vectors["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == "pq_in_zu" && case["network"] == "main")
+            .expect("mainnet pq_in_zu vector");
+        let zu = case["address"].as_str().unwrap();
+        assert_matches!(
+            unified::Address::decode(zu),
+            Err(ParseError::TransparentReceiverInR2Address)
+        );
+        assert!(Address::decode(&MAIN_NETWORK, zu).is_none());
+    }
+
+    /// Every shared lookup vector that a ZIP 316 parser accepts also passes this crate's
+    /// strict decoder, which parses each Orchard receiver as a point on the curve. A vector
+    /// with an invalid Orchard receiver would mean `ua_valid` describes the container alone.
+    #[test]
+    #[cfg(feature = "orchard")]
+    fn valid_lookup_vectors_pass_the_strict_decoder() {
+        use zcash_protocol::consensus::NetworkType;
+
+        let vectors: serde_json::Value =
+            serde_json::from_str(zcash_address::unified::pq_lookup::TEST_VECTORS_JSON).unwrap();
+        let mut checked = 0;
+        let mut with_orchard = 0;
+        for case in vectors["cases"].as_array().unwrap() {
+            if !case["ua_valid"].as_bool().unwrap() {
+                continue;
+            }
+            let name = case["name"].as_str().unwrap();
+            let net = match case["network"].as_str().unwrap() {
+                "main" => NetworkType::Main,
+                "test" => NetworkType::Test,
+                "regtest" => NetworkType::Regtest,
+                other => panic!("unknown network {other}"),
+            };
+            // BIP 350 makes an all-uppercase string equivalent to its lowercase form, which
+            // the general decoder requires.
+            let address = case["address"].as_str().unwrap().to_ascii_lowercase();
+            let (found, _, container) = unified::Address::decode(&address)
+                .unwrap_or_else(|e| panic!("{name} ({net:?}): {e}"));
+            assert_eq!(found, net, "{name}");
+            let ua = UnifiedAddress::try_from(container)
+                .unwrap_or_else(|e| panic!("{name} ({net:?}): strict decoding failed: {e}"));
+            checked += 1;
+            if ua.has_orchard() {
+                with_orchard += 1;
+            }
+        }
+        assert!(checked > 0);
+        assert!(
+            with_orchard > 0,
+            "no valid vector carries an Orchard receiver"
         );
     }
 
