@@ -48,7 +48,7 @@ prop_compose! {
         let lockbox_deposits = lockbox_shares
             .into_iter()
             .map(|(id, share)| LockboxDeposit {
-                lockbox_id: LockboxId::new(id),
+                lockbox_id: LockboxId::new(id).expect("the identifier is small"),
                 value: Zatoshis::from_u64(block_subsidy.into_u64() / 100 * share)
                     .expect("a share of a valid amount is valid"),
             })

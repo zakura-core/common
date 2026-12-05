@@ -7,7 +7,7 @@ use corez::io::{self, Read, Write};
 use blake2b_simd::Hash as Blake2bHash;
 use zcash_protocol::{
     consensus::BlockHeight,
-    encoding::{CompactSize, Vector},
+    encoding::{CompactSize, MAX_COMPACT_SIZE, Vector},
     value::Zatoshis,
 };
 
@@ -28,8 +28,8 @@ pub const MAX_COINBASE_DATA_LEN: usize = 94;
 
 /// A ZIP 248 lockbox identifier, which keys a coinbase bundle's lockbox deposits.
 ///
-/// Encoded as a `compactSize`, so every value fits in a `u32`. Decoding accepts any
-/// identifier, as ZIP 248 requires of parsers; that it is assigned in the Lockbox Identifier
+/// Encoded as a `compactSize`, so every value is at most [`MAX_COMPACT_SIZE`]. Decoding
+/// accepts any such identifier, as ZIP 248 requires of parsers; that it is assigned in the Lockbox Identifier
 /// Registry is a consensus rule, which
 /// [`TransactionData::check_v7_transaction_rules`](crate::transaction::TransactionData::check_v7_transaction_rules)
 /// checks.
@@ -43,9 +43,14 @@ impl LockboxId {
     /// `FDLDF_POOL`. It is assigned whether or not ZIP 1018 activates.
     pub const FDLDF_POOL: Self = Self(1);
 
-    /// Constructs a lockbox identifier.
-    pub const fn new(id: u32) -> Self {
-        Self(id)
+    /// Constructs a lockbox identifier, or returns `None` if `id` is above
+    /// [`MAX_COMPACT_SIZE`], which the `compactSize` reader rejects.
+    pub const fn new(id: u32) -> Option<Self> {
+        if id <= MAX_COMPACT_SIZE {
+            Some(Self(id))
+        } else {
+            None
+        }
     }
 
     /// Returns the value of this lockbox identifier.

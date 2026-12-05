@@ -1733,26 +1733,6 @@ fn transaction_local_rules_reject_each_violation() {
             }),
         ),
         (
-            RICH_COINBASE,
-            E::UnassignedLockbox(LockboxId::new(2)),
-            Box::new(|tx| {
-                let fields = tx.v7.as_mut().unwrap();
-                let coinbase = fields.coinbase_bundle.as_ref().unwrap();
-                let mut deposits = coinbase.lockbox_deposits().to_vec();
-                deposits[1].lockbox_id = LockboxId::new(2);
-                fields.coinbase_bundle = Some(
-                    CoinbaseBundle::new(
-                        coinbase.block_height(),
-                        coinbase.block_subsidy(),
-                        deposits,
-                        coinbase.coinbase_data().to_vec(),
-                        coinbase.miner_poll().cloned(),
-                    )
-                    .unwrap(),
-                );
-            }),
-        ),
-        (
             MINIMAL_COINBASE,
             E::CoinbaseExpiryMismatch,
             Box::new(|tx| tx.expiry_height = tx.expiry_height + 1),
@@ -1821,6 +1801,20 @@ fn transaction_local_rules_reject_each_violation() {
         edit(&mut tx);
         assert_eq!(tx.check_v7_transaction_rules(), Err(expected));
     }
+
+    // An unassigned lockbox identifier decodes, as ZIP 248 asks of parsers. The second
+    // deposit's identifier follows the height, the subsidy, the count, and the first
+    // deposit.
+    let unassigned = decode_edited(RICH_COINBASE, |_, effects, _| {
+        let i = position(effects, BundleType::COINBASE);
+        assert_eq!(effects[i].data[22], 1);
+        effects[i].data[22] = 2;
+    })
+    .expect("decoding accepts any lockbox identifier");
+    assert_eq!(
+        unassigned.check_v7_transaction_rules(),
+        Err(E::UnassignedLockbox(LockboxId::new(2).unwrap()))
+    );
 
     // A negative Orchard balance decodes, since the transaction is well-formed.
     let deposit = decode_edited(STANDARD, |deltas, _, _| {
@@ -2170,6 +2164,11 @@ fn coinbase_lockbox_deposit_rules() {
         )
         .err()
     };
+    // No identifier above what the compactSize reader accepts can be constructed.
+    let max = zcash_protocol::encoding::MAX_COMPACT_SIZE;
+    assert_eq!(LockboxId::new(max).map(LockboxId::id), Some(max));
+    assert_eq!(LockboxId::new(max + 1), None);
+
     let (deferred, fdldf) = (LockboxId::DEFERRED_POOL, LockboxId::FDLDF_POOL);
     assert_eq!(new(&[(deferred, 60), (fdldf, 40)]), None);
     assert_eq!(
