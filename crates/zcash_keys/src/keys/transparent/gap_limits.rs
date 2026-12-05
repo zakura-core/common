@@ -191,19 +191,13 @@ fn generate_external_address(
 
     // A key that has nothing but a transparent item yields a transparent-only unified
     // address, so `NoSatisfiableReceiver` here means that the key has a data item that this
-    // build cannot interpret, or that the request names a pool the key does not have.
-    // `InvalidSaplingDiversifierIndex` means that the key's Sapling item has no address at
-    // this index. No unified address that the request allows then exists at this index, but
-    // the transparent address still receives funds, and gap scanning must watch it. Record
-    // the bare transparent address, which is what this function did before transparent-only
-    // unified addresses existed.
+    // build cannot interpret, or that the request names a pool the key does not have. No
+    // unified address then describes the account, but the transparent address still
+    // receives funds, and gap scanning must watch it. Record the bare transparent address,
+    // which is what this function did before transparent-only unified addresses existed.
     let address = match uivk.address(index.into(), ua_request) {
         Ok(ua) => Address::from(ua),
         Err(AddressGenerationError::NoSatisfiableReceiver) => Address::from(transparent_address),
-        #[cfg(feature = "sapling")]
-        Err(AddressGenerationError::InvalidSaplingDiversifierIndex(_)) => {
-            Address::from(transparent_address)
-        }
         Err(e) => return Err(e),
     };
 
