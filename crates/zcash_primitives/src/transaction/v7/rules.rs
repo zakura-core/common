@@ -35,7 +35,10 @@ use crate::transaction::{
 pub enum BundleRuleError {
     /// The transaction version is unavailable in this consensus branch.
     UnsupportedBranch(BranchId),
-    /// The expiry height exceeds the v7 height range.
+    /// A transaction that is not a coinbase transaction has an expiry height above
+    /// 499,999,999 ([ZIP 203]).
+    ///
+    /// [ZIP 203]: https://zips.z.cash/zip-0203
     ExpiryHeightOutOfRange,
     /// Sapling spends have different anchors, but v7 encodes a single shared anchor.
     MixedSaplingAnchors,
@@ -93,12 +96,20 @@ impl core::error::Error for BundleRuleError {}
 /// returned unchanged.
 ///
 /// A v7 transparent bundle with neither inputs nor outputs is dropped, since the
-/// encoding omits it.
+/// encoding omits it. Without transparent inputs, the lock time is set to 0: the
+/// encoding has no lock time then, and ZIP 248 takes it to be 0.
 pub(crate) fn conform<A: Authorization>(
     mut tx: TransactionData<A>,
 ) -> Result<TransactionData<A>, BundleRuleError> {
     if tx.v7.is_some() {
         tx.transparent_bundle = tx.transparent_bundle.filter(transparent::has_effects);
+        if !tx
+            .transparent_bundle
+            .as_ref()
+            .is_some_and(transparent::has_auth)
+        {
+            tx.lock_time = 0;
+        }
     }
     check_bundle_local_rules(&tx)?;
     Ok(tx)
@@ -119,7 +130,9 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
     if !tx.version.valid_in_branch(tx.consensus_branch_id) {
         return Err(BundleRuleError::UnsupportedBranch(tx.consensus_branch_id));
     }
-    if u32::from(tx.expiry_height()) > super::MAX_V7_HEIGHT {
+    if fields.coinbase_bundle.is_none()
+        && u32::from(tx.expiry_height()) > super::MAX_V7_EXPIRY_HEIGHT
+    {
         return Err(BundleRuleError::ExpiryHeightOutOfRange);
     }
     if tx.sapling_bundle().is_some_and(|bundle| {

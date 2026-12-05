@@ -14,7 +14,7 @@ use zcash_protocol::encoding::{Array, CompactSize, Vector};
 use super::sighash_info::{self, SighashInfo};
 use crate::{
     encoding::{ReadBytesExt, WriteBytesExt},
-    transaction::txid,
+    transaction::{TransparentDigests, txid},
 };
 
 /// Returns `true` if a transparent bundle has effects, and so an entry in
@@ -32,10 +32,12 @@ pub(crate) fn has_auth<A: transparent::Authorization>(bundle: &transparent::Bund
 }
 
 /// The effecting data of a v7 transparent bundle: each input's previous output and
-/// sequence number, and the outputs.
+/// sequence number, the outputs, and the lock time, which is encoded exactly when there
+/// are inputs.
 pub(crate) struct Effects {
     inputs: Vec<TxIn<transparent::EffectsOnly>>,
     outputs: Vec<TxOut>,
+    lock_time: Option<u32>,
 }
 
 impl Effects {
@@ -52,7 +54,16 @@ impl Effects {
                 "an empty v7 transparent bundle must be omitted",
             ));
         }
-        Ok(Self { inputs, outputs })
+        let lock_time = if inputs.is_empty() {
+            None
+        } else {
+            Some(reader.read_u32_le()?)
+        };
+        Ok(Self {
+            inputs,
+            outputs,
+            lock_time,
+        })
     }
 
     /// Returns `true` if the bundle spends at least one input, and so has authorizing
@@ -61,12 +72,18 @@ impl Effects {
         !self.inputs.is_empty()
     }
 
+    /// Returns the transaction's lock time: the encoded one, or 0 without inputs, as
+    /// ZIP 248 defines it.
+    pub(crate) fn lock_time(&self) -> u32 {
+        self.lock_time.unwrap_or(0)
+    }
+
     /// T.3.0 `transparent_effects_digest`.
     pub(crate) fn effects_digest(&self) -> Blake2bHash {
-        txid::hash_transparent_txid_data(Some(&txid::transparent_digests(
-            &self.inputs,
-            &self.outputs,
-        )))
+        super::digest::transparent_effects_digest(&TransparentDigests {
+            lock_time: self.lock_time,
+            ..txid::transparent_digests(&self.inputs, &self.outputs)
+        })
     }
 
     /// Reads the authorizing data: one `scriptSig` per input, each with a `sighashInfo`
@@ -126,17 +143,23 @@ pub(crate) fn auth_digest(auth: &[InputAuth]) -> Blake2bHash {
     )
 }
 
-/// Writes the effecting data of a v7 transparent bundle.
+/// Writes the effecting data of a v7 transparent bundle, with the transaction's
+/// `lock_time` when the bundle has inputs.
 pub(crate) fn write_effects<W: Write, A: transparent::Authorization>(
     mut writer: W,
     bundle: &transparent::Bundle<A>,
+    lock_time: u32,
 ) -> io::Result<()> {
     CompactSize::write(&mut writer, bundle.vin.len())?;
     for txin in &bundle.vin {
         txin.prevout().write(&mut writer)?;
         writer.write_u32_le(txin.sequence())?;
     }
-    Vector::write(&mut writer, &bundle.vout, |w, out| out.write(w))
+    Vector::write(&mut writer, &bundle.vout, |w, out| out.write(w))?;
+    if has_auth(bundle) {
+        writer.write_u32_le(lock_time)?;
+    }
+    Ok(())
 }
 
 /// Writes the authorizing data of a v7 transparent bundle.

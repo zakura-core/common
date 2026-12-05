@@ -86,8 +86,8 @@ class R:
 
 def parse(tx):
     r = R(tx)
-    header = r.take(20)
-    hdr, vgid, branch, lock_time, expiry = struct.unpack("<IIIII", header)
+    header = r.take(16)
+    hdr, vgid, branch, expiry = struct.unpack("<IIII", header)
     assert hdr == 0x80000007, hex(hdr)
     deltas = [(r.cs(), r.cs(), r.i64()) for _ in range(r.cs())]
     effects = []
@@ -112,16 +112,18 @@ def transparent_effects(payload):
         value = r.take(8)
         script = r.take(r.cs())
         outputs.append(value + cs(len(script)) + script)
+    # lock_time is present iff tx_in_count > 0.
+    lock_time = r.take(4) if inputs else b""
     r.done()
-    return inputs, outputs
+    return inputs, outputs, lock_time
 
 
 def transparent_effects_digest(payload):
-    inputs, outputs = transparent_effects(payload)
+    inputs, outputs, lock_time = transparent_effects(payload)
     prevouts = H(b"ZTxIdPrevoutHash", b"".join(p for p, _ in inputs))
     sequence = H(b"ZTxIdSequencHash", b"".join(struct.pack("<I", s) for _, s in inputs))
     outs = H(b"ZTxIdOutputsHash", b"".join(outputs))
-    return H(b"ZTxIdTranspaHash", prevouts + sequence + outs)
+    return H(b"ZTxIdTranspaH_v7", prevouts + sequence + outs + lock_time)
 
 
 def coinbase_effects_digest(payload, check_values=False):
@@ -135,7 +137,7 @@ def coinbase_effects_digest(payload, check_values=False):
     poll = r.take(16) if n > 0 else b""
     r.done()
     if check_values:
-        assert 1 <= height <= 499999999 and lockbox <= subsidy and len(data) <= 94
+        assert height >= 1 and lockbox <= subsidy and len(data) <= 94
         codes = signals[0::2]
         assert all(codes[i] < codes[i + 1] for i in range(len(codes) - 1))
     preimage = (struct.pack("<I", height) + struct.pack("<Q", subsidy) + struct.pack("<Q", lockbox)
@@ -252,7 +254,7 @@ def digests(tx, variant0_only=True):
     """
     header, branch, deltas, effects, auths = parse(tx)
     bp = struct.pack("<I", branch)
-    header_digest = H(b"ZTxIdHeadersHash", header)
+    header_digest = H(b"ZTxIdHeadersH_v7", header)
     vpd = H(b"ZTxIdVPDeltaHash", b"".join(cs(t) + cs(v) + struct.pack("<q", x) for t, v, x in deltas))
     counts = {}
     eff = b""
@@ -301,7 +303,7 @@ def check_plausible(tx, amounts):
     payloads = {t: p for t, _, p in effects}
     assert NSM_BUNDLE_TYPE not in delta, "an NSM delta, assumed inactive at NU8"
     assert sum(delta.values()) == 0, ("deltas do not balance", delta)
-    inputs, outputs = transparent_effects(payloads[0]) if 0 in payloads else ([], [])
+    inputs, outputs, _ = transparent_effects(payloads[0]) if 0 in payloads else ([], [], b"")
     output_values = sum(struct.unpack("<q", out[:8])[0] for out in outputs)
     assert delta.get(0, 0) == sum(amounts) - output_values, "transparent delta"
     if 1 in payloads:

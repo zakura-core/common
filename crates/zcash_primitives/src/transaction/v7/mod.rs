@@ -17,8 +17,12 @@
 //! [ZIP 248]: https://zips.z.cash/zip-0248
 
 mod bundle_digests;
-/// Largest block or expiry height representable in a typed v7 transaction.
-pub(crate) const MAX_V7_HEIGHT: u32 = 499_999_999;
+/// Largest expiry height of a v7 transaction that is not a coinbase transaction
+/// ([ZIP 203]). A coinbase transaction expires at its block height, which has no bound
+/// below 2^32.
+///
+/// [ZIP 203]: https://zips.z.cash/zip-0203
+pub(crate) const MAX_V7_EXPIRY_HEIGHT: u32 = 499_999_999;
 
 mod coinbase;
 pub(crate) mod digest;

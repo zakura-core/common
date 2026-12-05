@@ -13,7 +13,6 @@ use super::super::{
 fn header() -> Header {
     Header {
         consensus_branch_id: 0xffff_fffe,
-        lock_time: 0,
         expiry_height: 10,
     }
 }
@@ -35,14 +34,14 @@ fn data(bundle_type: u32, variant: u32, payload: &[u8]) -> BundleData {
 /// A vector with a transparent bundle and fee and NSM deltas. The encoding, transaction
 /// identifier and authorizing data commitment below were computed independently with
 /// Python's `hashlib.blake2b`.
-const VECTOR_ENCODING: &str = "07000080f7fffffffeffffff000000000a000000030000e80300000000000005007cfcffffffffffff06009cffffffffffffff01000002aabb01000001cc";
-const VECTOR_TXID: &str = "18938b66c74f2a837f11cdf59f4c34b166aec9fbaa96620cbfa641e184096113";
+const VECTOR_ENCODING: &str = "07000080f7fffffffeffffff0a000000030000e80300000000000005007cfcffffffffffff06009cffffffffffffff01000002aabb01000001cc";
+const VECTOR_TXID: &str = "b56502fdfa8414735eb72dd44bd12e4fa83c15bee099c85cb8432d7913e1c800";
 const VECTOR_AUTH_DIGEST: &str = "d200c7d8543d608840b0c6c140671b2c7f43045dfd6520afbf258e30e30ceeac";
-const EMPTY_TXID: &str = "4fe76a22a1f5755eadf63422ab1e71510267f518f8fcbb496037d66bceb61101";
+const EMPTY_TXID: &str = "facbf7dd263cdec2023d96f117aca84b15b65db3d93383178551d2a3d76e572b";
 /// A second vector with two entries per digest map and a bundle type (253) whose
 /// `compactSize` encoding takes three bytes.
-const MULTI_ENCODING: &str = "07000080f7fffffffeffffff000000000a000000020200fbfffffffffffffffdfd000105000000000000000202000101fdfd00010001fdfd0001020203";
-const MULTI_TXID: &str = "0d2f011d7e4410dd0ed04b115f0db1c14dbb3d63a72399c4b71090edd7c3d446";
+const MULTI_ENCODING: &str = "07000080f7fffffffeffffff0a000000020200fbfffffffffffffffdfd000105000000000000000202000101fdfd00010001fdfd0001020203";
+const MULTI_TXID: &str = "6d40572cf6c08b37f75329d44517d2cb93845f263bf46627f34f0f9b12839691";
 const MULTI_AUTH_DIGEST: &str = "e9f307165879540f6654b55105694dc08fee1d7ace046c358419c742908c8dc2";
 
 fn vector_envelope() -> Envelope {
@@ -192,10 +191,10 @@ fn parsing_rules_reject_malformed_maps() {
 fn decoder_rejects_malformed_encodings() {
     let vector = hex::decode(VECTOR_ENCODING).unwrap();
 
-    // The first value pool delta's value starts after the 20-byte header, the map count,
+    // The first value pool delta's value starts after the 16-byte header, the map count,
     // and the entry's type and variant.
     let mut encoded = vector.clone();
-    encoded[23..31].copy_from_slice(&0i64.to_le_bytes());
+    encoded[19..27].copy_from_slice(&0i64.to_le_bytes());
     assert_eq!(
         envelope_error(&encoded),
         EnvelopeError::ZeroValuePoolDelta(BundleType::TRANSPARENT)
@@ -211,8 +210,8 @@ fn decoder_rejects_malformed_encodings() {
 
     // Swapping the two value pool deltas' bundle types breaks the map order.
     let mut encoded = vector.clone();
-    encoded[21] = 5;
-    encoded[31] = 0;
+    encoded[17] = 5;
+    encoded[27] = 0;
     assert_eq!(
         envelope_error(&encoded),
         EnvelopeError::UnorderedMap {
@@ -230,9 +229,9 @@ fn decoder_rejects_malformed_encodings() {
     );
 
     // A non-canonical compactSize bundle type.
-    let mut encoded = vector[..21].to_vec();
+    let mut encoded = vector[..17].to_vec();
     encoded.extend_from_slice(&[0xfd, 0x00, 0x00]);
-    encoded.extend_from_slice(&vector[22..]);
+    encoded.extend_from_slice(&vector[18..]);
     assert!(Envelope::read(&encoded[..]).is_err());
 
     // A payload longer than the remaining input.
@@ -463,7 +462,6 @@ prop_compose! {
             0..6,
         ),
         consensus_branch_id in 1u32..,
-        lock_time in any::<u32>(),
         expiry_height in any::<u32>(),
         payload in proptest::collection::vec(any::<u8>(), 0..300),
     ) -> Envelope {
@@ -483,7 +481,7 @@ prop_compose! {
             }
         }
         Envelope::new(
-            Header { consensus_branch_id, lock_time, expiry_height },
+            Header { consensus_branch_id, expiry_height },
             deltas,
             effects,
             auths,
@@ -499,7 +497,7 @@ proptest! {
     fn parsing_arbitrary_bytes_is_canonical(
         maps in proptest::collection::vec(any::<u8>(), 0..200),
     ) {
-        let mut encoded = hex::decode(VECTOR_ENCODING).unwrap()[..20].to_vec();
+        let mut encoded = hex::decode(VECTOR_ENCODING).unwrap()[..16].to_vec();
         encoded.extend_from_slice(&maps);
         if let Ok(envelope) = Envelope::read(&encoded[..]) {
             let mut written = vec![];

@@ -266,6 +266,7 @@ pub(crate) fn transparent_digests<A: transparent::Authorization>(
         prevouts_digest: transparent_prevout_hash(vin),
         sequence_digest: transparent_sequence_hash(vin),
         outputs_digest: transparent_outputs_hash(vout),
+        lock_time: None,
     }
 }
 
@@ -429,6 +430,12 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         lock_time: u32,
         expiry_height: BlockHeight,
     ) -> Self::HeaderDigest {
+        if version == TxVersion::V7 {
+            return v7::digest::header_digest(&v7::Header {
+                consensus_branch_id: consensus_branch_id.into(),
+                expiry_height: expiry_height.into(),
+            });
+        }
         hash_header_txid_data(version, consensus_branch_id, lock_time, expiry_height)
     }
 
@@ -436,10 +443,17 @@ impl<A: Authorization> TransactionDigest<A> for TxIdDigester {
         &self,
         version: TxVersion,
         transparent_bundle: Option<&transparent::Bundle<A::TransparentAuth>>,
+        lock_time: u32,
     ) -> Self::TransparentDigest {
+        if version != TxVersion::V7 {
+            return transparent_bundle.map(|b| transparent_digests(&b.vin, &b.vout));
+        }
         transparent_bundle
-            .filter(|b| version != TxVersion::V7 || v7::transparent::has_effects(b))
-            .map(|b| transparent_digests(&b.vin, &b.vout))
+            .filter(|b| v7::transparent::has_effects(b))
+            .map(|b| TransparentDigests {
+                lock_time: v7::transparent::has_auth(b).then_some(lock_time),
+                ..transparent_digests(&b.vin, &b.vout)
+            })
     }
 
     fn digest_sapling(
@@ -661,7 +675,7 @@ pub(crate) fn v7_bundle_effects_digests(
             digests
                 .transparent_digests
                 .as_ref()
-                .map(|d| hash_transparent_txid_data(Some(d))),
+                .map(v7::digest::transparent_effects_digest),
         ),
         (v7::BundleId::COINBASE, v7_digests.coinbase_digest),
         (v7::BundleId::SAPLING, digests.sapling_digest),
@@ -738,6 +752,7 @@ impl TransactionDigest<Authorized> for BlockTxCommitmentDigester {
         &self,
         version: TxVersion,
         transparent_bundle: Option<&transparent::Bundle<transparent::Authorized>>,
+        _lock_time: u32,
     ) -> Self::TransparentDigest {
         let bundle = transparent_bundle?;
         if version == TxVersion::V7 {
