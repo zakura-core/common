@@ -27,7 +27,8 @@ subtle = { version = "2.2.3", default-features = false }
 zcash_spec = "0.2"
 proptest = { version = ">=1,<1.7", optional = true }
 bip32 = { version = "0.6", features = ["alloc"], optional = true, default-features = false }
-secp256k1 = { version = "0.33", features = ["alloc"], optional = true, default-features = false }
+# The hybrid post-quantum scheme verifies its BIP 340 half with secp256k1.
+secp256k1 = { version = "0.33", features = ["alloc"], default-features = false }
 # The post-quantum evaluator checks signatures through `CallbackTransactionSignatureChecker`.
 zcash_script = { workspace = true, features = ["signature-validation"] }
 getset = "0.1"
@@ -51,7 +52,7 @@ zcash_protocol = { workspace = true, features = ["test-dependencies"] }
 wallet = ["dep:zip32"]
 default = ["wallet", "std", "pczt"]
 std = [
-    "secp256k1?/std",
+    "secp256k1/std",
     "zpq-sha2-160/std",
     "zcash_address/std",
     "zcash_script/std",
@@ -67,7 +68,6 @@ pczt = ["bip32"]
 transparent-inputs = [
     "pczt",
     "bip32?/secp256k1-ffi",
-    "dep:secp256k1",
     "zcash_script/descriptor",
 ]
 test-dependencies = [
