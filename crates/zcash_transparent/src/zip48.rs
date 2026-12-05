@@ -548,6 +548,11 @@ fn parse_item(
     {
         return Err(P2shViewingKeyError::Malformed);
     }
+    // `check_shape` refuses the same count, but checking it here avoids allocating for and
+    // decoding every public key of an item that is refused anyway.
+    if n_keys > MAX_KEYS {
+        return Err(P2shViewingKeyError::TooManyPubKeys);
+    }
 
     let mut key_info = Vec::with_capacity(n_keys);
     for i in 0..n_keys {
@@ -903,6 +908,43 @@ mod tests {
         assert!(matches!(
             P2shIncomingViewingKey::parse(&repeat(ivk.to_bytes())),
             Err(P2shViewingKeyError::DuplicatePubKeys)
+        ));
+    }
+
+    #[test]
+    fn p2sh_viewing_keys_refuse_too_many_keys_before_decoding_them() {
+        use alloc::string::String;
+        use zcash_protocol::encoding::CompactSize;
+
+        use crate::zip48::{
+            MAX_KEYS, P2SH_KEY_ENCODING_LEN, P2shFullViewingKey, P2shIncomingViewingKey,
+            P2shViewingKeyError,
+        };
+
+        // Each entry is all zeroes, which is not a valid public key, so a parser that decodes
+        // the entries before checking their count reports `InvalidKey` instead.
+        let item = |multipath: &str| {
+            let n_keys = MAX_KEYS + 1;
+            let mut template = String::from("sh(sortedmulti(1");
+            for i in 0..n_keys {
+                template.push_str(&alloc::format!(",@{i}{multipath}"));
+            }
+            template.push_str("))");
+            let mut bytes = Vec::new();
+            CompactSize::write(&mut bytes, template.len()).unwrap();
+            bytes.extend_from_slice(template.as_bytes());
+            CompactSize::write(&mut bytes, n_keys).unwrap();
+            bytes.resize(bytes.len() + n_keys * P2SH_KEY_ENCODING_LEN, 0);
+            bytes
+        };
+
+        assert!(matches!(
+            P2shFullViewingKey::parse(&item("/**")),
+            Err(P2shViewingKeyError::TooManyPubKeys)
+        ));
+        assert!(matches!(
+            P2shIncomingViewingKey::parse(&item("/*")),
+            Err(P2shViewingKeyError::TooManyPubKeys)
         ));
     }
 
