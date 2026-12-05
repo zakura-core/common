@@ -188,9 +188,9 @@ impl DataTypecode {
 
             // A PQ receiver outranks legacy transparent, being strictly stronger
             // authorization, and ranks below both shielded pools, being transparent. Should a
-            // second PQ scheme be defined, the one declared later wins. An address carries two only
-            // while a wallet rolls out a newer scheme, so this is a tiebreak rather than
-            // guidance.
+            // second PQ scheme be defined, the one declared later wins. The Bonsai companion
+            // rule allows an address exactly one Bonsai receiver and no other PQ receiver, so
+            // this order matters for viewing keys and for schemes defined later.
             (PqTransparent(a), PqTransparent(b)) => b.cmp(a),
             (PqTransparent(_), _) => cmp::Ordering::Less,
             (_, PqTransparent(_)) => cmp::Ordering::Greater,
