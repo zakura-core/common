@@ -11,7 +11,8 @@ use zcash_protocol::{
 };
 
 use super::{
-    CoinbaseBundle, MAX_COINBASE_DATA_LEN, MinerPoll, MinerSignal, V7Fields, ValueDeltas,
+    CoinbaseBundle, LockboxDeposit, LockboxId, MAX_COINBASE_DATA_LEN, MinerPoll, MinerSignal,
+    V7Fields, ValueDeltas,
     rules::check_bundle_local_rules,
     transparent::{has_auth, has_legacy_effects},
 };
@@ -38,16 +39,25 @@ prop_compose! {
     pub fn arb_coinbase_bundle()(
         block_height in 1u32..=u32::MAX,
         block_subsidy in arb_zatoshis(),
-        lockbox_share in 0u64..=100,
+        // Shares of the subsidy, in percent, by lockbox identifier. Each is at most 50, so
+        // they total at most the subsidy.
+        lockbox_shares in proptest::collection::btree_map(0u32..=1, 1u64..=50, 0..=2),
         coinbase_data in proptest::collection::vec(any::<u8>(), 0..=MAX_COINBASE_DATA_LEN),
         miner_poll in proptest::option::of(arb_miner_poll()),
     ) -> CoinbaseBundle {
-        let lockbox_value = Zatoshis::from_u64(block_subsidy.into_u64() / 100 * lockbox_share)
-            .expect("a share of a valid amount is valid");
+        let lockbox_deposits = lockbox_shares
+            .into_iter()
+            .map(|(id, share)| LockboxDeposit {
+                lockbox_id: LockboxId::new(id).expect("the identifier is small"),
+                value: Zatoshis::from_u64(block_subsidy.into_u64() / 100 * share)
+                    .expect("a share of a valid amount is valid"),
+            })
+            .filter(|deposit| !deposit.value.is_zero())
+            .collect();
         CoinbaseBundle::new(
             BlockHeight::from_u32(block_height),
             block_subsidy,
-            lockbox_value,
+            lockbox_deposits,
             coinbase_data,
             miner_poll,
         )

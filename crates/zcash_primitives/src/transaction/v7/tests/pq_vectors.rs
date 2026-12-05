@@ -35,7 +35,8 @@ use crate::transaction::{
     Transaction, TransactionData,
     pq::{PqInputError, pq_sighash},
     v7::{
-        BundleType, CoinbaseBundle, Envelope, PqParts, PqTxIn, PqTxOut, V7Fields, bundle_digests,
+        BundleType, CoinbaseBundle, Envelope, LockboxDeposit, LockboxId, PqParts, PqTxIn, PqTxOut,
+        V7Fields, bundle_digests,
         pq::{parts_auth_digest, parts_effects_digest},
         pq_outpoint, pq_output_index,
     },
@@ -135,10 +136,10 @@ const PQ_OUTPUTS_AUTH_COMMITMENT: &str = LEGACY_AUTH_COMMITMENT;
 const COINBASE_TX: &str = concat!(
     "07000080f7ffffff9230e142c1c62d00020000a0eacdf7ffffffff01006015320800000000020000",
     "2e000000016015320800000000000177777777777777777777777777777777777777777777777777",
-    "77777777777777010016c1c62d00902f500900000000301a1e0100000000000000",
+    "77777777777777010018c1c62d00902f5009000000000100301a1e0100000000000000",
 );
 /// The coinbase transaction's identifier, in its internal byte order.
-const COINBASE_TXID: &str = "c5c5b69f59227289b7af68f7ef5bd03f1d46b68b07be8bac78435d2350a1b99e";
+const COINBASE_TXID: &str = "6265f3c82263245dc174eca06900990e712e55f31cbb06e0f9bbd83d77bc5ce8";
 /// The coinbase transaction's authorizing data commitment.
 const COINBASE_AUTH_COMMITMENT: &str =
     "a5891b683e8e0a1d1ace1b32fda78f7e99d343d5fe9f26cb8489fbe18a0e2291";
@@ -282,7 +283,17 @@ fn coinbase() -> Transaction {
     let paid = i64::try_from(SUBSIDY - LOCKBOX).unwrap();
     let mut fields = V7Fields {
         coinbase_bundle: Some(
-            CoinbaseBundle::new(height, zat(SUBSIDY), zat(LOCKBOX), vec![], None).unwrap(),
+            CoinbaseBundle::new(
+                height,
+                zat(SUBSIDY),
+                vec![LockboxDeposit {
+                    lockbox_id: LockboxId::DEFERRED_POOL,
+                    value: zat(LOCKBOX),
+                }],
+                vec![],
+                None,
+            )
+            .unwrap(),
         ),
         ..V7Fields::default()
     };

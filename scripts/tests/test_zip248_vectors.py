@@ -34,6 +34,23 @@ class FrozenVectorsTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             oracle.check_vector(vector)
 
+    def test_coinbase_vectors_carry_their_lockbox_deposits(self):
+        vectors = oracle.read_vectors(str(VECTORS))
+        self.assertEqual(coinbase_deposits(vectors[3]), [(0, 18_750_000), (1, 3_125_000)])
+        self.assertEqual(coinbase_deposits(vectors[4]), [])
+
+    def test_oracle_rejects_unordered_or_unassigned_lockboxes(self):
+        vector = oracle.read_vectors(str(VECTORS))[3]
+        tx = bytes.fromhex(vector["tx"])
+        # The second deposit's identifier follows the height, the subsidy, the count, and
+        # the first deposit.
+        at = tx.index(coinbase_payload(vector)) + 4 + 8 + 1 + 9
+        for lockbox_id, reason in [(0, "unordered"), (2, "unassigned")]:
+            with self.subTest(lockbox_id=lockbox_id):
+                edited = tx[:at] + bytes([lockbox_id]) + tx[at + 1:]
+                with self.assertRaisesRegex(AssertionError, reason):
+                    oracle.check_plausible(edited, vector["amounts"])
+
     def test_oracle_agrees_with_the_envelope_vectors(self):
         vectors = oracle.envelope_vectors_from_rust(ENVELOPE_VECTORS.read_text())
         self.assertEqual(len(vectors), 6)
@@ -66,6 +83,15 @@ class FrozenVectorsTest(unittest.TestCase):
         vector["auth"] = "00" * 32
         with self.assertRaises(AssertionError):
             oracle.check_envelope_vector(vector)
+
+
+def coinbase_payload(vector):
+    _, _, _, effects, _ = oracle.parse(bytes.fromhex(vector["tx"]))
+    return dict((t, p) for t, _, p in effects)[1]
+
+
+def coinbase_deposits(vector):
+    return oracle.coinbase_effects(coinbase_payload(vector))[2]
 
 
 if __name__ == "__main__":

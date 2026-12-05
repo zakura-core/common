@@ -475,18 +475,19 @@ pub enum BuildConfig {
 /// What a v7 coinbase transaction states about its block, besides its outputs.
 ///
 /// The builder derives the coinbase bundle and the value pool deltas from it, and
-/// requires the outputs to pay exactly the subsidy left after the lockbox deposit, plus
+/// requires the outputs to pay exactly the subsidy left after the lockbox deposits, plus
 /// the fees left after the ZIP 235 contribution.
 ///
 /// The builder derives the ZIP 235 contribution from the supplied gross fees. Full validators
-/// also check the subsidy, lockbox deposit, and fees against the block.
+/// also check the subsidy, lockbox deposits, and fees against the block.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct V7CoinbaseConfig {
     /// The block subsidy.
     pub block_subsidy: Zatoshis,
-    /// The part of the block subsidy that funding streams deposit into the lockbox.
-    pub lockbox_value: Zatoshis,
+    /// The parts of the block subsidy that funding streams deposit into lockboxes, in
+    /// strictly ascending order of lockbox identifier, leaving out zero deposits.
+    pub lockbox_deposits: alloc::vec::Vec<v7::LockboxDeposit>,
     /// The fees paid by the other transactions in the block, before ZIP 235 removes a
     /// part of them from circulation.
     pub fees: Zatoshis,
@@ -498,10 +499,14 @@ pub struct V7CoinbaseConfig {
 
 impl V7CoinbaseConfig {
     /// Describes a block's issuance and fees, with no coinbase data and no poll response.
-    pub fn new(block_subsidy: Zatoshis, lockbox_value: Zatoshis, fees: Zatoshis) -> Self {
+    pub fn new(
+        block_subsidy: Zatoshis,
+        lockbox_deposits: alloc::vec::Vec<v7::LockboxDeposit>,
+        fees: Zatoshis,
+    ) -> Self {
         Self {
             block_subsidy,
-            lockbox_value,
+            lockbox_deposits,
             fees,
             coinbase_data: alloc::vec::Vec::new(),
             miner_poll: None,
@@ -1765,16 +1770,16 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 let coinbase_bundle = v7::CoinbaseBundle::new(
                     self.target_height,
                     config.block_subsidy,
-                    config.lockbox_value,
+                    config.lockbox_deposits.clone(),
                     config.coinbase_data.clone(),
                     config.miner_poll.clone(),
                 )
                 .map_err(Error::V7Coinbase)?;
                 // ZIP 248: the coinbase bundle contributes the subsidy less the lockbox
-                // deposit and the ZIP 235 fee contribution, and the fee bundle the gross
+                // deposits and the ZIP 235 fee contribution, and the fee bundle the gross
                 // fees.
                 let coinbase = (ZatBalance::from(config.block_subsidy)
-                    - ZatBalance::from(config.lockbox_value)
+                    - ZatBalance::from(coinbase_bundle.lockbox_total())
                     - ZatBalance::from(v7::nsm_fee_contribution(config.fees)))
                 .ok_or(BalanceError::Underflow)?;
                 let fee = ZatBalance::from(config.fees);
