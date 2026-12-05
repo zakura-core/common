@@ -2013,10 +2013,18 @@ impl UnifiedIncomingViewingKey {
     }
 
     /// Returns this viewing key with a post-quantum transparent incoming viewing key item
-    /// attached. An update must preserve the existing list as a prefix.
+    /// attached. An update must preserve the existing list as a prefix. A list that is
+    /// itself a prefix of the existing one is a stale re-import, and leaves the key
+    /// unchanged.
     ///
-    /// Returns `None` for an empty list, a conflicting update, or an opaque item
-    /// that already uses the scheme's typecode.
+    /// Returns `None` for an empty list, a conflicting update (neither list is a prefix of
+    /// the other), an opaque item that already
+    /// uses the scheme's typecode, or a result that is not a valid [ZIP 316] Revision 2
+    /// UIVK. A UIVK that holds Bonsai commitments may hold only an Orchard item beside
+    /// them, so attaching Bonsai commitments to a key with a Sapling, transparent, or
+    /// unknown item fails.
+    ///
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn with_pq_transparent_commitments(
         mut self,
         scheme: PqScheme,
@@ -2035,6 +2043,9 @@ impl UnifiedIncomingViewingKey {
             .iter_mut()
             .find(|(existing, _)| *existing == scheme)
         {
+            if previous.starts_with(&commitments) {
+                return Some(self);
+            }
             if !commitments.starts_with(previous) {
                 return None;
             }
@@ -2048,6 +2059,8 @@ impl UnifiedIncomingViewingKey {
                 &DataTypecode::PqTransparent(*b),
             )
         });
+        // The Revision 2 container rules decide which items may accompany a PQ item.
+        self.render(Revision::R2).ok()?;
         Some(self)
     }
 
@@ -3954,13 +3967,26 @@ mod tests {
                     .is_err()
             );
         }
-        for invalid in [vec![a], vec![b, a]] {
+        // A list that changes a known index is rejected.
+        for invalid in [vec![b], vec![b, a], vec![a, c], vec![a, c, b]] {
             assert!(
                 initial
                     .clone()
                     .with_pq_transparent_commitments(PqScheme::Bonsai, invalid)
                     .is_none()
             );
+        }
+        // Re-importing the same list or a stale prefix of it leaves the key unchanged.
+        for stale in [vec![a], vec![a, b]] {
+            let reimported = initial
+                .clone()
+                .with_pq_transparent_commitments(PqScheme::Bonsai, stale)
+                .expect("a prefix of the known list is a stale re-import");
+            assert_eq!(
+                reimported.pq_transparent_commitments(PqScheme::Bonsai),
+                Some(&[a, b][..])
+            );
+            assert_eq!(reimported, initial);
         }
 
         // Updated export [A, B, C] preserves indices 0 and 1, adds index 2, and subsumes [A, B].
@@ -4030,6 +4056,159 @@ mod tests {
                 Err(AddressGenerationError::KeyNotAvailable(Typecode::Data(
                     DataTypecode::PqTransparent(PqScheme::Bonsai)
                 )))
+            );
+        }
+    }
+
+    /// A UIVK that holds Bonsai commitments may hold only an Orchard item beside them, so
+    /// attaching Bonsai commitments to a key with any other data item fails.
+    #[test]
+    fn pq_bonsai_uivk_rejects_forbidden_companions() {
+        use super::UnifiedIncomingViewingKey;
+        use zcash_address::unified::PqScheme;
+
+        let commitments = vec![[0x11; 32], [0x22; 32]];
+
+        // A key with only an unknown data item, as from a pool that postdates this crate.
+        let unknown = UnifiedIncomingViewingKey::new(
+            #[cfg(feature = "transparent-inputs")]
+            None,
+            #[cfg(feature = "sapling")]
+            None,
+            #[cfg(feature = "orchard")]
+            None,
+            vec![(0x06, vec![0x55; 16])],
+            None,
+            None,
+            vec![],
+        );
+        assert!(
+            unknown
+                .with_pq_transparent_commitments(PqScheme::Bonsai, commitments.clone())
+                .is_none()
+        );
+
+        // Bonsai and hybrid Bonsai + Schnorr (0x05) items may not share a UIVK, whichever
+        // arrives first.
+        let bonsai = UnifiedIncomingViewingKey::from_pq_transparent_commitments(
+            PqScheme::Bonsai,
+            commitments.clone(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(
+            bonsai
+                .with_pq_transparent_commitments(PqScheme::BonsaiSchnorr, vec![[0x66; 32]])
+                .is_none()
+        );
+        let hybrid = UnifiedIncomingViewingKey::from_pq_transparent_commitments(
+            PqScheme::BonsaiSchnorr,
+            vec![[0x66; 32]],
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(
+            hybrid
+                .with_pq_transparent_commitments(PqScheme::Bonsai, commitments.clone())
+                .is_none()
+        );
+
+        // A build without Orchard support keeps an Orchard item as an opaque item with
+        // typecode 0x03, which may still accompany the Bonsai item.
+        let opaque_orchard = UnifiedIncomingViewingKey::new(
+            #[cfg(feature = "transparent-inputs")]
+            None,
+            #[cfg(feature = "sapling")]
+            None,
+            #[cfg(feature = "orchard")]
+            None,
+            vec![(0x03, vec![0x44; 64])],
+            None,
+            None,
+            vec![],
+        );
+        assert!(
+            opaque_orchard
+                .with_pq_transparent_commitments(PqScheme::Bonsai, commitments.clone())
+                .is_some()
+        );
+
+        // A key with only metadata beside the Bonsai item is valid.
+        let with_metadata = UnifiedIncomingViewingKey::from_pq_transparent_commitments(
+            PqScheme::Bonsai,
+            commitments.clone(),
+            Some(1_000_000.into()),
+            Some(1_900_000_000),
+        )
+        .unwrap();
+        let encoded = with_metadata.encode(&MAIN_NETWORK).unwrap();
+        assert_eq!(
+            UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &encoded).unwrap(),
+            with_metadata
+        );
+
+        #[cfg(feature = "transparent-inputs")]
+        {
+            let transparent_ivk =
+                AccountPrivKey::from_seed(&MAIN_NETWORK, &seed(), AccountId::ZERO)
+                    .unwrap()
+                    .to_account_pubkey()
+                    .derive_external_ivk()
+                    .unwrap();
+            let transparent = UnifiedIncomingViewingKey::new(
+                Some(transparent_ivk),
+                #[cfg(feature = "sapling")]
+                None,
+                #[cfg(feature = "orchard")]
+                None,
+                vec![],
+                None,
+                None,
+                vec![],
+            );
+            assert!(
+                transparent
+                    .with_pq_transparent_commitments(PqScheme::Bonsai, commitments.clone())
+                    .is_none()
+            );
+        }
+
+        #[cfg(feature = "sapling")]
+        {
+            let sapling_ivk = sapling::spending_key(&seed(), 1, AccountId::ZERO)
+                .to_diversifiable_full_viewing_key()
+                .to_external_ivk();
+            let sapling = UnifiedIncomingViewingKey::new(
+                #[cfg(feature = "transparent-inputs")]
+                None,
+                Some(sapling_ivk),
+                #[cfg(feature = "orchard")]
+                None,
+                vec![],
+                None,
+                None,
+                vec![],
+            );
+            assert!(
+                sapling
+                    .with_pq_transparent_commitments(PqScheme::Bonsai, commitments.clone())
+                    .is_none()
+            );
+        }
+
+        // A key derived from a full spending key holds every enabled item.
+        #[cfg(any(feature = "sapling", feature = "transparent-inputs"))]
+        {
+            use super::UnifiedSpendingKey;
+            let uivk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &seed(), AccountId::ZERO)
+                .unwrap()
+                .to_unified_full_viewing_key()
+                .to_unified_incoming_viewing_key();
+            assert!(
+                uivk.with_pq_transparent_commitments(PqScheme::Bonsai, commitments)
+                    .is_none()
             );
         }
     }

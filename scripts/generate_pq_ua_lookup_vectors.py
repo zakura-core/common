@@ -13,7 +13,8 @@ Each case records two answers, because some strings need both:
   of data (so 0x04 makes a `zu` address invalid and does not count as shielded in a
   Revision 0 address) and enforces the Bonsai companion rule: a Bonsai-bearing address may
   contain only Bonsai and optionally one Orchard-protocol receiver (0x03), rejecting P2PKH,
-  P2SH, Sapling, and unknown companion receivers.
+  P2SH, Sapling, and unknown companion receivers. Each Orchard receiver is a real one from
+  the ZIP 316 test vectors, so a strict parser that checks receiver contents agrees.
 - `lookup_eligible`: whether the address RPCs accept the string. That needs a valid
   Revision 2 `tu` address for `network` whose only data item is one PQ receiver, at most
   256 characters long. Address Expiry (0xE0, 0xE1) and unknown SHOULD-understand metadata
@@ -301,6 +302,16 @@ def label_bytes(label: str, length: int) -> bytes:
     return out[:length]
 
 
+# A real Orchard raw address: the Orchard receiver of the fourth ZIP 316 test vector
+# (zcash-test-vectors `unified_address.py`, carried in
+# `crates/zcash_address/src/kind/unified/address/test_vectors.rs`). Its `pk_d` is a valid
+# Pallas point, so a strict decoder that parses the receiver accepts the vectors that hold it.
+ORCHARD_RECEIVER = bytes.fromhex(
+    "cecbe5e689a453a3fe10ccf7617e6c1fb382819d7fc9200a1f42092ac84a3037"
+    "8f8c1fb90dff71a6d5042d"
+)
+
+
 COMMITMENT = bytes(range(0x20, 0x40))
 ZERO_COMMITMENT = bytes(32)
 EXPIRY_HEIGHT_DATA = (3_000_000).to_bytes(4, "little")
@@ -435,7 +446,7 @@ def cases() -> list[dict]:
             rejected(
                 "orchard_and_pq",
                 net,
-                encode_ua(tu, [item(ORCHARD, label_bytes("orchard", 43)), PQ]),
+                encode_ua(tu, [item(ORCHARD, ORCHARD_RECEIVER), PQ]),
                 True,
                 "A mixed `tu` payment address with Bonsai and an Orchard-protocol receiver is valid but names more than a key.",
             )
@@ -463,7 +474,7 @@ def cases() -> list[dict]:
                 main_tu,
                 [
                     item(P2PKH, label_bytes("p2pkh", 20)),
-                    item(ORCHARD, label_bytes("orchard", 43)),
+                    item(ORCHARD, ORCHARD_RECEIVER),
                     PQ,
                 ],
             ),
@@ -476,7 +487,7 @@ def cases() -> list[dict]:
             encode_ua(
                 main_tu,
                 [
-                    item(ORCHARD, label_bytes("orchard", 43)),
+                    item(ORCHARD, ORCHARD_RECEIVER),
                     PQ,
                     item(UNKNOWN_DATA, label_bytes("unknown", 32)),
                 ],
@@ -503,7 +514,7 @@ def cases() -> list[dict]:
             encode_ua(
                 main_tu,
                 [
-                    item(ORCHARD, label_bytes("orchard", 43)),
+                    item(ORCHARD, ORCHARD_RECEIVER),
                     PQ,
                     item(PQ_BONSAI_SCHNORR, label_bytes("hybrid", 32)),
                 ],
@@ -517,7 +528,7 @@ def cases() -> list[dict]:
             encode_ua(
                 main_tu,
                 [
-                    item(ORCHARD, label_bytes("orchard", 43)),
+                    item(ORCHARD, ORCHARD_RECEIVER),
                     PQ,
                     item(SHOULD_UNDERSTAND, b"\x01\x02"),
                     HEIGHT,
@@ -532,7 +543,7 @@ def cases() -> list[dict]:
             encode_ua(
                 HRP_ZU["main"],
                 [
-                    item(ORCHARD, label_bytes("orchard", 43)),
+                    item(ORCHARD, ORCHARD_RECEIVER),
                     item(UNKNOWN_DATA, label_bytes("unknown", 32)),
                 ],
             ),
@@ -557,7 +568,7 @@ def cases() -> list[dict]:
             "orchard_and_pq_revision_0",
             "main",
             encode_ua(
-                HRP_R0["main"], [item(ORCHARD, label_bytes("orchard", 43)), PQ]
+                HRP_R0["main"], [item(ORCHARD, ORCHARD_RECEIVER), PQ]
             ),
             True,
             "A Revision 0 payment address with a PQ receiver. Lookups take only `tu`. Whether Revision 0 may carry 0x04 at all is open with the ZIP Editors.",
@@ -611,7 +622,7 @@ def cases() -> list[dict]:
         rejected(
             "orchard_and_pq_in_zu",
             "main",
-            encode_ua(HRP_ZU["main"], [item(ORCHARD, label_bytes("orchard", 43)), PQ]),
+            encode_ua(HRP_ZU["main"], [item(ORCHARD, ORCHARD_RECEIVER), PQ]),
             False,
             "0x04 is transparent, so it is barred from `zu` beside a shielded receiver too.",
         ),

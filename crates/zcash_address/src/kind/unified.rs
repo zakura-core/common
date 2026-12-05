@@ -206,8 +206,10 @@ impl DataTypecode {
 
             // A PQ receiver outranks legacy transparent, being strictly stronger
             // authorization, and ranks below both shielded pools, being transparent. Among PQ
-            // schemes the one declared later wins, so hybrid Bonsai + Schnorr outranks Bonsai alone,
-            // as a hybrid receiver outranks its classical counterpart.
+            // schemes the one declared later wins, so hybrid Bonsai + Schnorr outranks Bonsai
+            // alone, as a hybrid receiver outranks its classical counterpart. The Bonsai
+            // companion rule forbids an address or a UIVK to hold both, so this tiebreak
+            // matters only for schemes defined later.
             (PqTransparent(a), PqTransparent(b)) => b.cmp(a),
             (PqTransparent(_), _) => cmp::Ordering::Less,
             (_, PqTransparent(_)) => cmp::Ordering::Greater,
@@ -556,8 +558,8 @@ impl Error for P2shItemError {}
 pub enum ParseError {
     /// The unified container contains both P2PKH and P2SH items.
     BothP2phkAndP2sh,
-    /// A Bonsai-bearing Unified Address contains a receiver typecode other than Bonsai
-    /// (`0x04`) or Orchard-protocol (`0x03`).
+    /// A Bonsai-bearing Unified Address or Unified Incoming Viewing Key contains a data item
+    /// typecode other than Bonsai (`0x04`) or Orchard-protocol (`0x03`).
     InvalidBonsaiCompanion(DataTypecode),
     /// The unified container contains a duplicated typecode.
     DuplicateTypecode(Typecode),
@@ -604,7 +606,7 @@ impl fmt::Display for ParseError {
             ParseError::BothP2phkAndP2sh => write!(f, "UA contains both P2PKH and P2SH items"),
             ParseError::InvalidBonsaiCompanion(dt) => write!(
                 f,
-                "Bonsai-bearing UA cannot contain receiver typecode 0x{:02X}",
+                "Bonsai-bearing unified container cannot contain data typecode 0x{:02X}",
                 u32::from(*dt)
             ),
             ParseError::DuplicateTypecode(c) => write!(f, "Duplicate typecode {}", u32::from(*c)),
@@ -1035,28 +1037,31 @@ pub(crate) mod private {
             }
 
             // A Bonsai-bearing Unified Address may contain only the Bonsai receiver (0x04)
-            // and optionally one Orchard-protocol receiver (0x03). Permitted metadata items
-            // are evaluated independently under ZIP 316, and viewing keys are unaffected.
-            if Self::IS_ADDRESS {
-                let has_bonsai = items.iter().any(|item| {
-                    matches!(
-                        item,
-                        Uitem::Data(d)
-                            if d.typecode()
-                                == super::DataTypecode::PqTransparent(super::PqScheme::Bonsai)
-                    )
-                });
-                if has_bonsai {
-                    for item in &items {
-                        if let Uitem::Data(d) = item {
-                            let dt = d.typecode();
-                            if !matches!(
-                                dt,
-                                super::DataTypecode::PqTransparent(super::PqScheme::Bonsai)
-                                    | super::DataTypecode::Orchard
-                            ) {
-                                return Err(ParseError::InvalidBonsaiCompanion(dt));
-                            }
+            // and optionally one Orchard-protocol receiver (0x03), so a hybrid Bonsai + Schnorr
+            // receiver (0x05) is rejected beside it. A UIVK that contains the Bonsai item
+            // follows the same rule, because ZIP 316 derives one receiver from
+            // each UIVK item: every address derived from it then satisfies the address rule.
+            // Metadata items are evaluated independently under ZIP 316. A UFVK never holds
+            // a Bonsai item, and a Revision 0 viewing key parses 0x04 as an unknown item, so
+            // neither is affected. The Orchard typecode is compared by value, because a
+            // consumer built without Orchard support carries an Orchard viewing key as an
+            // opaque item with typecode 0x03.
+            let has_bonsai = items.iter().any(|item| {
+                matches!(
+                    item,
+                    Uitem::Data(d)
+                        if d.typecode()
+                            == super::DataTypecode::PqTransparent(super::PqScheme::Bonsai)
+                )
+            });
+            if has_bonsai {
+                for item in &items {
+                    if let Uitem::Data(d) = item {
+                        let dt = d.typecode();
+                        if dt != super::DataTypecode::PqTransparent(super::PqScheme::Bonsai)
+                            && u32::from(dt) != u32::from(super::DataTypecode::Orchard)
+                        {
+                            return Err(ParseError::InvalidBonsaiCompanion(dt));
                         }
                     }
                 }

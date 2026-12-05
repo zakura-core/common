@@ -233,11 +233,21 @@ def label_bytes(label: str, length: int) -> bytes:
     return out[:length]
 
 
+# A real Orchard raw address: the Orchard receiver of the fourth ZIP 316 test vector
+# (zcash-test-vectors `unified_address.py`, carried in
+# `crates/zcash_address/src/kind/unified/address/test_vectors.rs`). Its `pk_d` is a valid
+# Pallas point, so a strict decoder that parses the receiver accepts the vectors that hold it.
+ORCHARD_RECEIVER = bytes.fromhex(
+    "cecbe5e689a453a3fe10ccf7617e6c1fb382819d7fc9200a1f42092ac84a3037"
+    "8f8c1fb90dff71a6d5042d"
+)
+
+
 CASES = [
     (
         "orchard_and_pq_bonsai",
         "The allowed mixed Bonsai case: Bonsai alongside an Orchard-protocol receiver.",
-        {ORCHARD: label_bytes("orchard", 43), PQ_BONSAI: label_bytes("bonsai", 32)},
+        {ORCHARD: ORCHARD_RECEIVER, PQ_BONSAI: label_bytes("bonsai", 32)},
     ),
 ]
 

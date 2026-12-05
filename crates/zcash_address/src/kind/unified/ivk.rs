@@ -99,7 +99,7 @@ impl SealedItem for Ivk {
         }
         if let DataTypecode::PqTransparent(scheme) = typecode {
             let commitment_len = scheme.commitment_bytes();
-            if data.is_empty() || data.len() % commitment_len != 0 {
+            if data.is_empty() || !data.len().is_multiple_of(commitment_len) {
                 return Err(ParseError::InvalidEncoding(format!(
                     "Invalid PQ ivk length {} for typecode {}",
                     data.len(),
@@ -804,5 +804,144 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn r2_uivk_bonsai_companion_rule() {
+        use crate::kind::unified::{MetadataItem, PqScheme};
+
+        let bonsai = || {
+            Uitem::Data(Ivk::PqTransparent {
+                scheme: PqScheme::Bonsai,
+                commitments: vec![[0x11; 32], [0x22; 32]],
+            })
+        };
+        let p2sh_payload = {
+            // A BIP 388 policy `pkh(@0/*)` with one key information entry.
+            let template = b"pkh(@0/*)";
+            let mut payload = vec![template.len() as u8];
+            payload.extend_from_slice(template);
+            payload.push(1);
+            payload.extend_from_slice(&[0x02; 65]);
+            payload
+        };
+
+        // Bonsai alone, Bonsai with Orchard, and Bonsai with metadata are valid, and each
+        // round-trips through the string encoding.
+        let valid = [
+            vec![bonsai()],
+            vec![Uitem::Data(Ivk::Orchard([0x44; 64])), bonsai()],
+            vec![
+                bonsai(),
+                Uitem::Metadata(MetadataItem::Unknown {
+                    typecode: 0xC0,
+                    data: vec![1, 2, 3],
+                }),
+                Uitem::Metadata(MetadataItem::ExpiryHeight(1_000_000)),
+                Uitem::Metadata(MetadataItem::ExpiryTime(1_900_000_000)),
+            ],
+            vec![
+                Uitem::Data(Ivk::Orchard([0x44; 64])),
+                bonsai(),
+                Uitem::Metadata(MetadataItem::ExpiryHeight(1_000_000)),
+            ],
+        ];
+        for items in valid {
+            let uivk = Uivk::try_from_items(Revision::R2, items.clone())
+                .unwrap_or_else(|e| panic!("{items:?} must be valid: {e}"));
+            assert_eq!(
+                Uivk::decode(&uivk.encode(&NetworkType::Main)),
+                Ok((NetworkType::Main, Revision::R2, uivk))
+            );
+        }
+
+        // A consumer built without Orchard support passes its Orchard viewing key as an
+        // opaque item with typecode 0x03, which is still an allowed companion.
+        assert!(
+            Uivk::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(Ivk::Unknown {
+                        typecode: 0x03,
+                        data: vec![0x44; 64],
+                    }),
+                    bonsai(),
+                ],
+            )
+            .is_ok()
+        );
+
+        // Bonsai beside any other data item is rejected, both on construction and when an
+        // encoding that bypasses construction is decoded.
+        let forbidden = [
+            (Ivk::P2pkh([0x02; 65]), DataTypecode::P2pkh),
+            (Ivk::P2sh(p2sh_payload), DataTypecode::P2sh),
+            (Ivk::Sapling([0x33; 64]), DataTypecode::Sapling),
+            (
+                Ivk::PqTransparent {
+                    scheme: PqScheme::BonsaiSchnorr,
+                    commitments: vec![[0x66; 32]],
+                },
+                DataTypecode::PqTransparent(PqScheme::BonsaiSchnorr),
+            ),
+            (
+                Ivk::Unknown {
+                    typecode: 0x06,
+                    data: vec![0x55; 16],
+                },
+                DataTypecode::Unknown(0x06),
+            ),
+            (
+                Ivk::Unknown {
+                    typecode: 0xFFFA,
+                    data: vec![0x55; 16],
+                },
+                DataTypecode::Unknown(0xFFFA),
+            ),
+        ];
+        for (companion, typecode) in forbidden {
+            for with_orchard in [false, true] {
+                let mut items = vec![Uitem::Data(companion.clone()), bonsai()];
+                if with_orchard {
+                    items.push(Uitem::Data(Ivk::Orchard([0x44; 64])));
+                }
+                assert_eq!(
+                    Uivk::try_from_items(Revision::R2, items.clone()),
+                    Err(ParseError::InvalidBonsaiCompanion(typecode)),
+                    "construction of {items:?}"
+                );
+
+                items.sort_unstable_by(Uitem::encoding_order);
+                let unchecked = Uivk {
+                    revision: Revision::R2,
+                    items,
+                };
+                assert_eq!(
+                    Uivk::decode(&unchecked.encode(&NetworkType::Main)),
+                    Err(ParseError::InvalidBonsaiCompanion(typecode)),
+                    "decoding of {unchecked:?}"
+                );
+            }
+        }
+
+        // Without a Bonsai item the same companions remain valid.
+        assert!(
+            Uivk::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(Ivk::P2pkh([0x02; 65])),
+                    Uitem::Data(Ivk::Sapling([0x33; 64])),
+                    Uitem::Data(Ivk::PqTransparent {
+                        scheme: PqScheme::BonsaiSchnorr,
+                        commitments: vec![[0x66; 32]],
+                    }),
+                    Uitem::Data(Ivk::Unknown {
+                        typecode: 0x06,
+                        data: vec![0x55; 16],
+                    }),
+                ],
+            )
+            .is_ok()
+        );
     }
 }

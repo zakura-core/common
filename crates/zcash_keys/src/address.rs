@@ -326,10 +326,9 @@ impl UnifiedAddress {
     /// Returns every post-quantum transparent receiver this address carries, most preferred
     /// first, at most one per scheme.
     ///
-    /// A wallet normally publishes one. Should a later scheme
-    /// be rolled out beside it, an address carries both for a while, so that senders that know
-    /// only the older one still pay a post-quantum receiver; dropping either would change what
-    /// those senders pay.
+    /// The Bonsai companion rule allows a Bonsai-bearing address exactly one Bonsai receiver
+    /// and no other post-quantum receiver, so an address carries a Bonsai receiver or a
+    /// hybrid Bonsai + Schnorr receiver, never both, and this returns at most one today.
     pub fn pq_transparent_receivers(&self) -> &[(PqScheme, [u8; 32])] {
         &self.pq_transparent
     }
@@ -512,9 +511,20 @@ impl UnifiedAddress {
     /// uses the shielded-only (`zu`) form. To encode only some of the receivers, first
     /// call [`UnifiedAddress::prune_retaining`].
     ///
+    /// An address with a post-quantum transparent receiver always uses [`Revision::R2`].
+    /// Whether [`Revision::R0`] may carry such a receiver beside an Orchard receiver is an
+    /// open question for the ZIP Editors, so this method does not answer it.
+    /// [`Self::to_zcash_address_revision`] still encodes such an address at
+    /// [`Revision::R0`] on request.
+    ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn to_zcash_address(&self, net: NetworkType) -> ZcashAddress {
-        self.to_zcash_address_revision(net, Revision::R0)
+        let preferred = if self.has_pq_transparent() {
+            Revision::R2
+        } else {
+            Revision::R0
+        };
+        self.to_zcash_address_revision(net, preferred)
             .or_else(|_| self.to_zcash_address_revision(net, Revision::R2))
             // Every `UnifiedAddress` has at least one data item, and every unknown item
             // or metadata item it holds was accepted by a decoder. `prune_retaining`
@@ -618,7 +628,8 @@ impl UnifiedAddress {
     /// [ZIP 316] [`Revision::R0`] if that revision can represent the address, and
     /// [`Revision::R2`] otherwise. At [`Revision::R2`], an address with a transparent
     /// receiver uses the transparent-including (`tu`) form, and an address without one
-    /// uses the shielded-only (`zu`) form.
+    /// uses the shielded-only (`zu`) form. An address with a post-quantum transparent
+    /// receiver always uses [`Revision::R2`], as [`Self::to_zcash_address`] explains.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn encode<P: consensus::Parameters>(&self, params: &P) -> String {
@@ -917,7 +928,8 @@ impl Address {
     ///
     /// A unified address is encoded with every receiver and metadata item, at [ZIP 316]
     /// [`Revision::R0`] if that revision can represent it, and at [`Revision::R2`]
-    /// otherwise. Sapling, transparent, and TEX addresses have a single encoding.
+    /// otherwise. A unified address with a post-quantum transparent receiver always uses
+    /// [`Revision::R2`]. Sapling, transparent, and TEX addresses have a single encoding.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn to_zcash_address<P: consensus::Parameters>(&self, params: &P) -> ZcashAddress {
@@ -935,7 +947,8 @@ impl Address {
     ///
     /// A unified address is encoded with every receiver and metadata item, at [ZIP 316]
     /// [`Revision::R0`] if that revision can represent it, and at [`Revision::R2`]
-    /// otherwise. Sapling, transparent, and TEX addresses have a single encoding.
+    /// otherwise. A unified address with a post-quantum transparent receiver always uses
+    /// [`Revision::R2`]. Sapling, transparent, and TEX addresses have a single encoding.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn encode<P: consensus::Parameters>(&self, params: &P) -> String {
@@ -1108,7 +1121,7 @@ mod tests {
     #[test]
     fn pq_transparent_receiver_survives_a_unified_address() {
         use zcash_address::unified::{
-            self, DataTypecode, Encoding, PqScheme, Revision, Typecode, Uitem,
+            self, Container, DataTypecode, Encoding, PqScheme, Revision, Typecode, Uitem,
         };
 
         use super::UnifiedAddress;
@@ -1154,11 +1167,14 @@ mod tests {
                 .all(|receiver| !matches!(receiver, super::Receiver::Transparent(_)))
         );
 
+        // The address renders at Revision 2, whether Revision 0 may carry a PQ receiver
+        // being open, with the same items.
         let encoded = ua.encode(&MAIN_NETWORK);
         let reparsed = unified::Address::decode(&encoded)
             .map(|(_, _, address)| address)
             .expect("the rendered address decodes");
-        assert_eq!(reparsed, parsed);
+        assert_eq!(reparsed.revision(), Revision::R2);
+        assert_eq!(reparsed.items_as_parsed(), parsed.items_as_parsed());
         assert_eq!(
             UnifiedAddress::try_from(reparsed).expect("the receivers are valid"),
             ua
@@ -1251,6 +1267,52 @@ mod tests {
         assert!(Address::decode(&MAIN_NETWORK, zu).is_none());
     }
 
+    /// Every shared lookup vector that a ZIP 316 parser accepts also passes this crate's
+    /// strict decoder, which parses each Orchard receiver as a point on the curve. A vector
+    /// with an invalid Orchard receiver would mean `ua_valid` describes the container alone.
+    #[test]
+    #[cfg(feature = "orchard")]
+    fn valid_lookup_vectors_pass_the_strict_decoder() {
+        use zcash_protocol::consensus::NetworkType;
+
+        let vectors: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../scripts/pq_ua_lookup_vectors.json"
+        ));
+        let vectors: serde_json::Value = serde_json::from_str(vectors).unwrap();
+        let mut checked = 0;
+        let mut with_orchard = 0;
+        for case in vectors["cases"].as_array().unwrap() {
+            if !case["ua_valid"].as_bool().unwrap() {
+                continue;
+            }
+            let name = case["name"].as_str().unwrap();
+            let net = match case["network"].as_str().unwrap() {
+                "main" => NetworkType::Main,
+                "test" => NetworkType::Test,
+                "regtest" => NetworkType::Regtest,
+                other => panic!("unknown network {other}"),
+            };
+            // BIP 350 makes an all-uppercase string equivalent to its lowercase form, which
+            // the general decoder requires.
+            let address = case["address"].as_str().unwrap().to_ascii_lowercase();
+            let (found, _, container) = unified::Address::decode(&address)
+                .unwrap_or_else(|e| panic!("{name} ({net:?}): {e}"));
+            assert_eq!(found, net, "{name}");
+            let ua = UnifiedAddress::try_from(container)
+                .unwrap_or_else(|e| panic!("{name} ({net:?}): strict decoding failed: {e}"));
+            checked += 1;
+            if ua.has_orchard() {
+                with_orchard += 1;
+            }
+        }
+        assert!(checked > 0);
+        assert!(
+            with_orchard > 0,
+            "no valid vector carries an Orchard receiver"
+        );
+    }
+
     #[test]
     #[cfg(feature = "orchard")]
     fn attaching_a_pq_transparent_receiver_replaces_one_of_its_scheme() {
@@ -1338,6 +1400,52 @@ mod tests {
                 zcash_address::unified::DataTypecode::PqTransparent(PqScheme::BonsaiSchnorr)
             ))
         );
+    }
+
+    /// Whether a Revision 0 address may carry a Bonsai receiver is open, so encoding never
+    /// chooses Revision 0 for one, while decoding still accepts it.
+    #[test]
+    #[cfg(feature = "orchard")]
+    fn an_address_with_a_pq_receiver_encodes_at_revision_2() {
+        use zcash_address::unified::PqScheme;
+
+        let orchard_bytes = test_vectors::UNIFIED
+            .iter()
+            .find_map(|tv| tv.orchard_raw_addr)
+            .expect("a test vector carries an Orchard receiver");
+        let orchard = Option::from(orchard::Address::from_raw_address_bytes(&orchard_bytes))
+            .expect("the vector's Orchard receiver is valid");
+        #[cfg(feature = "sapling")]
+        let orchard_only = UnifiedAddress::from_receivers(Some(orchard), None, None, None, None)
+            .expect("an Orchard receiver is a shielded receiver");
+        #[cfg(not(feature = "sapling"))]
+        let orchard_only = UnifiedAddress::from_receivers(Some(orchard), None, None, None)
+            .expect("an Orchard receiver is a shielded receiver");
+
+        // An address without a PQ receiver keeps its Revision 0 encoding.
+        assert!(orchard_only.encode(&MAIN_NETWORK).starts_with("u1"));
+
+        let mixed = orchard_only
+            .with_pq_transparent_receiver(PqScheme::Bonsai, [7; 32])
+            .expect("Bonsai alongside Orchard is valid");
+        let encoded = mixed.encode(&MAIN_NETWORK);
+        assert!(encoded.starts_with("tu1"), "{encoded}");
+        assert_eq!(Address::from(mixed.clone()).encode(&MAIN_NETWORK), encoded);
+        assert_eq!(
+            UnifiedAddress::decode(&MAIN_NETWORK, &encoded),
+            Ok(mixed.clone())
+        );
+        assert_eq!(
+            unified::Address::decode(&encoded).map(|(_, revision, _)| revision),
+            Ok(Revision::R2)
+        );
+
+        // An explicit Revision 0 encoding remains available, and decodes.
+        let r0 = mixed
+            .encode_revision(&MAIN_NETWORK, Revision::R0)
+            .expect("Revision 0 can encode Orchard + Bonsai");
+        assert!(r0.starts_with("u1"), "{r0}");
+        assert_eq!(UnifiedAddress::decode(&MAIN_NETWORK, &r0), Ok(mixed));
     }
 
     #[test]

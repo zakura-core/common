@@ -615,7 +615,7 @@ mod tests {
             commitment: [1; 32],
         };
         assert_matches!(
-            Address::try_from_items(Revision::R0, data_items(&[pq.clone()])),
+            Address::try_from_items(Revision::R0, data_items(core::slice::from_ref(&pq))),
             Err(ParseError::OnlyTransparent)
         );
 
@@ -697,8 +697,9 @@ mod tests {
         );
 
         // Allowed Bonsai-bearing addresses: Bonsai alone (R2 `tu`) and Bonsai + Orchard.
-        let bonsai_only = Address::try_from_items(Revision::R2, data_items(&[bonsai.clone()]))
-            .expect("Bonsai alone is valid in R2");
+        let bonsai_only =
+            Address::try_from_items(Revision::R2, data_items(core::slice::from_ref(&bonsai)))
+                .expect("Bonsai alone is valid in R2");
         assert!(bonsai_only.has_receiver_of_type(PoolType::TRANSPARENT));
         assert!(!bonsai_only.can_receive_memo());
         let encoded_only = bonsai_only.encode(&NetworkType::Main);
