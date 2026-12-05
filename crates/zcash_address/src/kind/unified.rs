@@ -1341,11 +1341,28 @@ pub trait Encoding: private::SealedContainer {
     /// Constructs a value of a unified container type from a vector of items,
     /// sorted according to typecode as specified in ZIP 316.
     ///
+    /// A caller may preserve a post-quantum data item as opaque bytes. Its numeric
+    /// typecode determines how to parse and validate it, just as it does on the wire.
     /// This function will return an error if ZIP 316 invariants are violated.
     fn try_from_items(
         revision: Revision,
         mut items: Vec<Uitem<Self::Item>>,
     ) -> Result<Self, ParseError> {
+        for item in &mut items {
+            match item {
+                Uitem::Data(d) if d.typecode() == DataTypecode::Unknown(PQ_FORMAT_0_TYPECODE) => {
+                    *d = Self::Item::parse(DataTypecode::PqTransparent, d.data())?;
+                }
+                Uitem::Metadata(MetadataItem::Unknown { typecode, .. })
+                    if !(METADATA_TYPECODE_MIN..=METADATA_TYPECODE_MAX).contains(typecode) =>
+                {
+                    return Err(ParseError::InvalidEncoding(format!(
+                        "Typecode {typecode:#x} is outside the metadata range"
+                    )));
+                }
+                _ => {}
+            }
+        }
         items.sort_unstable_by(Uitem::encoding_order);
         Self::try_from_items_internal(revision, items)
     }
@@ -1472,6 +1489,67 @@ mod tests {
         );
     }
 
+    #[test]
+    fn opaque_pq_address_items_follow_receiver_rules() {
+        use super::{
+            Address, DataTypecode, Encoding, PQ_FORMAT_0_TYPECODE, ParseError, PqReceiver,
+            Receiver, Revision, Uitem,
+        };
+        use alloc::vec;
+
+        let opaque = |bytes| {
+            Uitem::Data(Receiver::Unknown {
+                typecode: PQ_FORMAT_0_TYPECODE,
+                data: bytes,
+            })
+        };
+        let receiver = PqReceiver::from_bytes([7; 33]);
+        assert_eq!(
+            Address::try_from_items(Revision::R2, vec![opaque(receiver.as_bytes().to_vec())]),
+            Address::try_from_items(
+                Revision::R2,
+                vec![Uitem::Data(Receiver::PqTransparent(receiver))]
+            ),
+        );
+        assert!(matches!(
+            Address::try_from_items(Revision::R2, vec![opaque(vec![1; 32])]),
+            Err(ParseError::InvalidEncoding(_))
+        ));
+        assert_eq!(
+            Address::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(Receiver::Sapling([3; 43])),
+                    opaque(receiver.as_bytes().to_vec()),
+                ]
+            ),
+            Err(ParseError::InvalidPqCompanion(DataTypecode::Sapling))
+        );
+    }
+
+    #[test]
+    fn data_typecodes_cannot_be_supplied_as_metadata() {
+        use super::{
+            Address, Encoding, MetadataItem, PQ_FORMAT_0_TYPECODE, ParseError, Receiver, Revision,
+            Uitem,
+        };
+        use alloc::vec;
+
+        for typecode in [0x02, PQ_FORMAT_0_TYPECODE, 0xfd] {
+            let items = vec![
+                Uitem::Data(Receiver::Orchard([3; 43])),
+                Uitem::Metadata(MetadataItem::Unknown {
+                    typecode,
+                    data: vec![1; 33],
+                }),
+            ];
+            assert!(matches!(
+                Address::try_from_items(Revision::R2, items),
+                Err(ParseError::InvalidEncoding(_))
+            ));
+        }
+    }
+
     /// No full viewing key may carry the PQ typecode, at any revision.
     #[test]
     fn a_full_viewing_key_with_a_pq_item_is_rejected() {
@@ -1482,18 +1560,18 @@ mod tests {
         use crate::unified::Fvk;
 
         for revision in [Revision::R0, Revision::R2] {
-            // Built around the parser, as another implementation might write it.
-            let ufvk = Ufvk::try_from_items(
-                revision,
-                vec![
-                    Uitem::Data(Fvk::Sapling([5; 128])),
-                    Uitem::Data(Fvk::Unknown {
-                        typecode: PQ_FORMAT_0_TYPECODE,
-                        data: vec![1; 33],
-                    }),
-                ],
-            )
-            .unwrap();
+            let items = vec![
+                Uitem::Data(Fvk::Sapling([5; 128])),
+                Uitem::Data(Fvk::Unknown {
+                    typecode: PQ_FORMAT_0_TYPECODE,
+                    data: vec![1; 33],
+                }),
+            ];
+            assert_eq!(
+                Ufvk::try_from_items(revision, items.clone()),
+                Err(ParseError::PqItemInFullViewingKey),
+            );
+            let ufvk = Ufvk { revision, items };
             assert_eq!(
                 Ufvk::decode(&ufvk.encode(&NetworkType::Main)),
                 Err(ParseError::PqItemInFullViewingKey),
@@ -1554,19 +1632,23 @@ mod tests {
         );
         assert!(uivk.items().contains(&Ivk::PqTransparent(second)));
 
-        // Item data that is empty or not a whole number of receivers is refused on decoding.
+        // Reject malformed lists both at construction and when received on the wire.
         for length in [0usize, 32, 34, 65] {
-            let malformed = Uivk::try_from_items(
-                Revision::R2,
-                vec![
-                    Uitem::Data(Ivk::Orchard([4; 64])),
-                    Uitem::Data(Ivk::Unknown {
-                        typecode: PQ_FORMAT_0_TYPECODE,
-                        data: vec![1; length],
-                    }),
-                ],
-            )
-            .unwrap();
+            let items = vec![
+                Uitem::Data(Ivk::Orchard([4; 64])),
+                Uitem::Data(Ivk::Unknown {
+                    typecode: PQ_FORMAT_0_TYPECODE,
+                    data: vec![1; length],
+                }),
+            ];
+            assert!(matches!(
+                Uivk::try_from_items(Revision::R2, items.clone()),
+                Err(ParseError::InvalidEncoding(_))
+            ));
+            let malformed = Uivk {
+                revision: Revision::R2,
+                items,
+            };
             assert!(
                 matches!(
                     Uivk::decode(&malformed.encode(&NetworkType::Main)),
