@@ -34,7 +34,8 @@ use crate::transaction::{
     pq::pczt::{
         Bundle, Input, KeyOrigin, ParseError, SignerError, SpendFinalizerError, TxExtractorError,
     },
-    sighash::{SignableInput, V7SignatureHashes},
+    sighash::{SighashError, SignableInput, V7SignatureHashes},
+    sighash_v7::PqSpentOutputs,
     v7::{PqTxOut, V7Fields, ValueDeltas},
 };
 
@@ -370,6 +371,57 @@ fn a_signer_computes_every_digest_from_the_pczt_alone() {
             .unwrap();
         assert_eq!(digests, expected);
     }
+}
+
+/// The digest that a caller computes from the spent coins' digest, computed once, is
+/// the digest of [`V7SignatureHashes::pq_signature_hash`] for every input.
+#[test]
+fn the_shared_spent_coins_digest_gives_the_same_pq_digests() {
+    for with_transparent in [false, true] {
+        let (parts, spent) = pczt(SEEDS.len(), with_transparent);
+        let tx = effects(&parts);
+        let sighashes = V7SignatureHashes::new(&tx).unwrap();
+        let shared = PqSpentOutputs::new(&spent.pq);
+        for index in 0..SEEDS.len() {
+            let full = sighashes.pq_signature_hash(index, &spent.pq).unwrap();
+            let split = sighashes.pq_signature_hash_with(index, &shared).unwrap();
+            assert_eq!(split.as_ref(), full.as_ref(), "input {index}");
+        }
+        assert_matches!(
+            sighashes.pq_signature_hash_with(SEEDS.len(), &shared).err(),
+            Some(SighashError::IndexOutOfRange)
+        );
+        assert_matches!(
+            sighashes
+                .pq_signature_hash_with(0, &PqSpentOutputs::new(&spent.pq[1..]))
+                .err(),
+            Some(SighashError::SpentOutputMismatch)
+        );
+    }
+}
+
+/// The signer hashes the spent coins once per call, not once per input, even when the
+/// callback declines every input.
+#[cfg(feature = "std")]
+#[test]
+fn the_signer_hashes_the_spent_coins_once() {
+    use crate::transaction::sighash_v7::PQ_SPENT_DIGESTS_COMPUTED;
+
+    let (mut parts, _) = pczt(SEEDS.len(), false);
+    let tx = effects(&parts);
+    let mut requests = 0;
+    let before = PQ_SPENT_DIGESTS_COMPUTED.get();
+    parts
+        .pq_transparent
+        .as_mut()
+        .unwrap()
+        .sign(&tx, network().network_type(), |_| {
+            requests += 1;
+            Ok::<_, Infallible>(None)
+        })
+        .unwrap();
+    assert_eq!(requests, SEEDS.len());
+    assert_eq!(PQ_SPENT_DIGESTS_COMPUTED.get() - before, 1);
 }
 
 #[test]
