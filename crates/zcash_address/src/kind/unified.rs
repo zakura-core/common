@@ -31,6 +31,90 @@ pub use address::testing;
 
 const PADDING_LEN: usize = 16;
 
+/// Provisional typecode for a format-0 Bonsai transparent receiver.
+///
+/// When a sender selects this typecode (`0x04`) in a Unified Address, it writes format byte
+/// `0x00` and scheme byte `0x01` (Bonsai) into the serialized post-quantum output and copies
+/// the receiver's 32-byte script commitment unchanged:
+///
+/// ```text
+/// Decoded UA receiver item   04 | 20 | commitment[32]
+/// Serialized PQ output       value[8, little-endian] | 00 | 01 | commitment[32]
+/// ```
+///
+/// Permanent typecodes are requested through the ZIP process, so an address issued under this
+/// code is not durable, and moving to the assigned code is a change to this constant alone.
+///
+/// The `0xFFFA..=0xFFFF` range reserved for experiments would be the natural place to park a
+/// provisional code, but it cannot hold a *known* one: the shared ZIP 316 test vectors use
+/// those values for their unknown-receiver cases, so claiming one turns those vectors into
+/// malformed PQ receivers. This is the next unassigned code instead, which also keeps the
+/// receiver's typecode a single byte on the wire.
+pub const PQ_BONSAI_TYPECODE: u32 = 0x04;
+
+/// The post-quantum signature scheme that a PQ transparent receiver names.
+///
+/// Each scheme has a typecode of its own, so a wallet that does not know one skips that
+/// receiver under ZIP 316's existing rule for unknown typecodes rather than needing a rule
+/// about scheme numbers. The receiver's data is the commitment from the output that pays it,
+/// and the scheme fixes that commitment's length. One scheme is defined so far; another
+/// arrives as a new variant with a typecode of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PqScheme {
+    /// Bonsai (ZPQ-SHA2-160).
+    Bonsai,
+}
+
+impl PqScheme {
+    /// The typecode a receiver for this scheme carries.
+    pub const fn typecode(self) -> u32 {
+        match self {
+            Self::Bonsai => PQ_BONSAI_TYPECODE,
+        }
+    }
+
+    /// The scheme a typecode names, for the PQ typecodes alone.
+    pub const fn from_typecode(typecode: u32) -> Option<Self> {
+        match typecode {
+            PQ_BONSAI_TYPECODE => Some(Self::Bonsai),
+            _ => None,
+        }
+    }
+
+    /// The literal output format byte that a payment to this scheme carries.
+    ///
+    /// A sender writes this byte directly into the serialized post-quantum output
+    /// (`value[8, little-endian] | format | scheme | commitment[32]`). For Bonsai,
+    /// provisional UA typecode `0x04` maps to format byte `0x00`.
+    pub const fn format(self) -> u8 {
+        match self {
+            Self::Bonsai => 0,
+        }
+    }
+
+    /// The literal scheme byte, within [`Self::format`], that a payment to this scheme carries.
+    ///
+    /// A sender writes this byte directly after [`Self::format`] in the serialized
+    /// post-quantum output (`value[8, little-endian] | format | scheme | commitment[32]`).
+    /// For Bonsai, provisional UA typecode `0x04` maps to scheme byte `0x01`.
+    pub const fn scheme(self) -> u8 {
+        match self {
+            Self::Bonsai => 1,
+        }
+    }
+
+    /// The exact length of a receiver's commitment under this scheme.
+    ///
+    /// The scheme defined so far belongs to output format 0, whose commitment is a 32-byte
+    /// SHA-256 hash. A later format with a longer commitment arrives as further schemes here,
+    /// each with its own typecode and its own length.
+    pub const fn commitment_bytes(self) -> usize {
+        match self {
+            Self::Bonsai => 32,
+        }
+    }
+}
+
 /// Typecodes for data items (receivers / viewing keys).
 ///
 /// The derived ordering coincides with ascending typecode value order (the canonical
@@ -60,13 +144,26 @@ pub enum DataTypecode {
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     Orchard,
+    /// A post-quantum transparent receiver: a 32-byte commitment to the script that may
+    /// spend the output.
+    ///
+    /// No viewing key item is defined for this typecode, so a viewing key keeps it as an
+    /// unknown item.
+    PqTransparent(PqScheme),
     /// An unknown data typecode.
     Unknown(u32),
 }
 
 impl DataTypecode {
     pub fn is_transparent(&self) -> bool {
-        matches!(self, DataTypecode::P2pkh | DataTypecode::P2sh)
+        // A PQ receiver is transparent: it has the on-chain visibility of any transparent
+        // output, so an address offering nothing else is still a transparent-only address and
+        // is rejected as one under Revision 0. That is what makes `ParseError::OnlyTransparent`
+        // reachable for a PQ-only Revision 0 address.
+        matches!(
+            self,
+            DataTypecode::P2pkh | DataTypecode::P2sh | DataTypecode::PqTransparent(_)
+        )
     }
 
     pub fn preference_order(a: &Self, b: &Self) -> cmp::Ordering {
@@ -84,6 +181,15 @@ impl DataTypecode {
             (Sapling, _) => cmp::Ordering::Less,
             (_, Sapling) => cmp::Ordering::Greater,
 
+            // A PQ receiver outranks legacy transparent, being strictly stronger
+            // authorization, and ranks below both shielded pools, being transparent. Should a
+            // second PQ scheme be defined, the one declared later wins. The Bonsai companion
+            // rule allows an address exactly one Bonsai receiver and no other PQ receiver, so
+            // this order matters for viewing keys and for schemes defined later.
+            (PqTransparent(a), PqTransparent(b)) => b.cmp(a),
+            (PqTransparent(_), _) => cmp::Ordering::Less,
+            (_, PqTransparent(_)) => cmp::Ordering::Greater,
+
             (P2sh, _) => cmp::Ordering::Less,
             (_, P2sh) => cmp::Ordering::Greater,
 
@@ -100,6 +206,7 @@ impl From<DataTypecode> for u32 {
             DataTypecode::P2sh => 0x01,
             DataTypecode::Sapling => 0x02,
             DataTypecode::Orchard => 0x03,
+            DataTypecode::PqTransparent(scheme) => scheme.typecode(),
             DataTypecode::Unknown(tc) => tc,
         }
     }
@@ -194,7 +301,6 @@ impl Typecode {
     }
 
     pub fn preference_order(a: &Self, b: &Self) -> cmp::Ordering {
-        use DataTypecode::*;
         match (a, b) {
             // Data items always have preference over metadata.
             (Typecode::Data(_), Typecode::Metadata(_)) => cmp::Ordering::Less,
@@ -204,25 +310,7 @@ impl Typecode {
             (Typecode::Metadata(a), Typecode::Metadata(b)) => u32::from(*a).cmp(&u32::from(*b)),
 
             // Data items: known items in priority order.
-            (Typecode::Data(a), Typecode::Data(b)) => match (a, b) {
-                (Orchard, Orchard) | (Sapling, Sapling) | (P2sh, P2sh) | (P2pkh, P2pkh) => {
-                    cmp::Ordering::Equal
-                }
-
-                (Unknown(a), Unknown(b)) => b.cmp(a),
-
-                (Orchard, _) => cmp::Ordering::Less,
-                (_, Orchard) => cmp::Ordering::Greater,
-
-                (Sapling, _) => cmp::Ordering::Less,
-                (_, Sapling) => cmp::Ordering::Greater,
-
-                (P2sh, _) => cmp::Ordering::Less,
-                (_, P2sh) => cmp::Ordering::Greater,
-
-                (P2pkh, _) => cmp::Ordering::Less,
-                (_, P2pkh) => cmp::Ordering::Greater,
-            },
+            (Typecode::Data(a), Typecode::Data(b)) => DataTypecode::preference_order(a, b),
         }
     }
 
@@ -242,6 +330,10 @@ impl TryFrom<u32> for Typecode {
     type Error = ParseError;
 
     fn try_from(typecode: u32) -> Result<Self, Self::Error> {
+        // Checked first: the unknown-typecode arm below would otherwise claim these codes.
+        if let Some(scheme) = PqScheme::from_typecode(typecode) {
+            return Ok(Typecode::Data(DataTypecode::PqTransparent(scheme)));
+        }
         match typecode {
             0x00 => Ok(Typecode::Data(DataTypecode::P2pkh)),
             0x01 => Ok(Typecode::Data(DataTypecode::P2sh)),
@@ -418,6 +510,9 @@ impl Error for P2shItemError {}
 pub enum ParseError {
     /// The unified container contains both P2PKH and P2SH items.
     BothP2phkAndP2sh,
+    /// A Bonsai-bearing Unified Address contains a data item typecode other than Bonsai
+    /// (`0x04`) or Orchard-protocol (`0x03`).
+    InvalidBonsaiCompanion(DataTypecode),
     /// The unified container contains a duplicated typecode.
     DuplicateTypecode(Typecode),
     /// The parsed typecode exceeds the maximum allowed CompactSize value.
@@ -461,6 +556,11 @@ impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ParseError::BothP2phkAndP2sh => write!(f, "UA contains both P2PKH and P2SH items"),
+            ParseError::InvalidBonsaiCompanion(dt) => write!(
+                f,
+                "Bonsai-bearing unified container cannot contain data typecode 0x{:02X}",
+                u32::from(*dt)
+            ),
             ParseError::DuplicateTypecode(c) => write!(f, "Duplicate typecode {}", u32::from(*c)),
             ParseError::InvalidTypecodeValue(v) => write!(f, "Typecode value out of range {v}"),
             ParseError::InvalidEncoding(msg) => write!(f, "Invalid encoding: {msg}"),
@@ -873,6 +973,33 @@ pub(crate) mod private {
                 return Err(ParseError::NoDataItems);
             }
 
+            // A Bonsai-bearing Unified Address may contain only the Bonsai receiver (0x04)
+            // and optionally one Orchard-protocol receiver (0x03). Metadata items are
+            // evaluated independently under ZIP 316. A viewing key reads 0x04 as an unknown
+            // item, so the rule does not reach it. The Orchard typecode is
+            // compared by value, because a consumer built without Orchard support carries an
+            // Orchard receiver as an opaque item with typecode 0x03.
+            let has_bonsai = items.iter().any(|item| {
+                matches!(
+                    item,
+                    Uitem::Data(d)
+                        if d.typecode()
+                            == super::DataTypecode::PqTransparent(super::PqScheme::Bonsai)
+                )
+            });
+            if has_bonsai {
+                for item in &items {
+                    if let Uitem::Data(d) = item {
+                        let dt = d.typecode();
+                        if dt != super::DataTypecode::PqTransparent(super::PqScheme::Bonsai)
+                            && u32::from(dt) != u32::from(super::DataTypecode::Orchard)
+                        {
+                            return Err(ParseError::InvalidBonsaiCompanion(dt));
+                        }
+                    }
+                }
+            }
+
             // A Revision 0 container must also contain at least one shielded item. This
             // requirement is dropped for Revision 2, where the `zu`/`tu` HRP-content
             // rules apply instead; those are enforced in `parse_internal` for decoding,
@@ -1209,6 +1336,68 @@ mod tests {
         METADATA_TYPECODE_MAX, METADATA_TYPECODE_MIN, MUST_UNDERSTAND_METADATA_MIN,
         MetadataTypecode, Typecode,
     };
+
+    /// A PQ receiver makes an address transparent-including, so it encodes as `tu`. No
+    /// viewing key item is defined for the PQ typecode, so a viewing key keeps it opaque.
+    #[test]
+    fn pq_receiver_is_transparent_and_viewing_keys_keep_it_opaque() {
+        use alloc::vec;
+        use zcash_protocol::consensus::NetworkType;
+
+        use super::{Encoding, PQ_BONSAI_TYPECODE, PqScheme, Revision, Ufvk, Uitem, Uivk};
+        use crate::unified::{Address, Container, Fvk, Ivk, address::Receiver};
+
+        let pq = Address::try_from_items(
+            Revision::R2,
+            vec![Uitem::Data(Receiver::PqTransparent {
+                scheme: PqScheme::Bonsai,
+                commitment: [2; 32],
+            })],
+        )
+        .unwrap();
+        let encoded = pq.encode(&NetworkType::Main);
+        assert!(encoded.starts_with("tu1"), "{encoded}");
+        assert_eq!(
+            Address::decode(&encoded),
+            Ok((NetworkType::Main, Revision::R2, pq))
+        );
+
+        // No viewing key item is defined for the PQ typecode, so a viewing key keeps it as an
+        // unknown item at every revision, and the rest of the key stays usable.
+        let items = vec![
+            Uitem::Data(Fvk::Sapling([5; 128])),
+            Uitem::Data(Fvk::Unknown {
+                typecode: PQ_BONSAI_TYPECODE,
+                data: vec![2; 32],
+            }),
+        ];
+        for revision in [Revision::R0, Revision::R2] {
+            let ufvk = Ufvk::try_from_items(revision, items.clone()).unwrap();
+            assert!(ufvk.items().contains(&Fvk::Unknown {
+                typecode: PQ_BONSAI_TYPECODE,
+                data: vec![2; 32],
+            }));
+            assert_eq!(
+                Ufvk::decode(&ufvk.encode(&NetworkType::Main)),
+                Ok((NetworkType::Main, revision, ufvk))
+            );
+        }
+        let uivk = Uivk::try_from_items(
+            Revision::R2,
+            vec![
+                Uitem::Data(Ivk::Orchard([4; 64])),
+                Uitem::Data(Ivk::Unknown {
+                    typecode: PQ_BONSAI_TYPECODE,
+                    data: vec![2; 32],
+                }),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            Uivk::decode(&uivk.encode(&NetworkType::Main)),
+            Ok((NetworkType::Main, Revision::R2, uivk))
+        );
+    }
 
     #[test]
     fn expiry_metadata_is_must_understand() {

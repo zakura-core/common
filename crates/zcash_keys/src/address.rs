@@ -11,7 +11,8 @@ use transparent::address::TransparentAddress;
 use zcash_address::{
     ConversionError, ToAddress, TryFromAddress, ZcashAddress,
     unified::{
-        self, Container, Encoding, MetadataItem, MetadataTypecode, Revision, Typecode, Uitem,
+        self, Container, DataTypecode, Encoding, MetadataItem, MetadataTypecode, PqScheme,
+        Revision, Typecode, Uitem,
     },
 };
 use zcash_protocol::{
@@ -62,6 +63,13 @@ pub struct UnifiedAddress {
     #[cfg(feature = "sapling")]
     sapling: Option<PaymentAddress>,
     transparent: Option<TransparentAddress>,
+    /// The post-quantum transparent receiver, if any: its scheme and the commitment an output
+    /// carries. The Bonsai companion rule allows an address at most one.
+    ///
+    /// It is not derived from a viewing key the way the others are, because a hash-based
+    /// public key cannot be computed without the secret that generates it. A caller holding a
+    /// commitment from its key pool attaches one with [`UnifiedAddress::with_pq_transparent_receiver`].
+    pq_transparent: Option<(PqScheme, [u8; 32])>,
     unknown: Vec<(u32, Vec<u8>)>,
     expiry_height: Option<consensus::BlockHeight>,
     expiry_time: Option<u64>,
@@ -90,6 +98,7 @@ impl UnifiedAddress {
         #[cfg(feature = "sapling")]
         let mut sapling = None;
         let mut transparent = None;
+        let mut pq_transparent = None;
 
         let mut unknown: Vec<(u32, Vec<u8>)> = vec![];
         let mut expiry_height = None;
@@ -133,6 +142,11 @@ impl UnifiedAddress {
                     transparent = Some(TransparentAddress::ScriptHash(*data));
                 }
 
+                Uitem::Data(unified::Receiver::PqTransparent { scheme, commitment }) => {
+                    // The decoder's Bonsai companion rule leaves at most one PQ receiver.
+                    pq_transparent = Some((*scheme, *commitment));
+                }
+
                 Uitem::Data(unified::Receiver::Unknown { typecode, data }) => {
                     unknown.push((*typecode, data.clone()));
                 }
@@ -157,6 +171,7 @@ impl UnifiedAddress {
             #[cfg(feature = "sapling")]
             sapling,
             transparent,
+            pq_transparent,
             unknown,
             expiry_height,
             expiry_time,
@@ -198,6 +213,7 @@ impl UnifiedAddress {
                 #[cfg(feature = "sapling")]
                 sapling,
                 transparent,
+                pq_transparent: None,
                 unknown: vec![],
                 expiry_height,
                 expiry_time,
@@ -247,6 +263,43 @@ impl UnifiedAddress {
     /// Returns the transparent receiver within this Unified Address, if any.
     pub fn transparent(&self) -> Option<&TransparentAddress> {
         self.transparent.as_ref()
+    }
+
+    /// Returns whether this address has a post-quantum transparent receiver.
+    pub fn has_pq_transparent(&self) -> bool {
+        self.pq_transparent.is_some()
+    }
+
+    /// Returns this address's post-quantum transparent receiver, if it has one.
+    pub fn pq_transparent(&self) -> Option<(PqScheme, &[u8; 32])> {
+        self.pq_transparent
+            .as_ref()
+            .map(|(scheme, commitment)| (*scheme, commitment))
+    }
+
+    /// Returns this address with a post-quantum transparent receiver attached, replacing the
+    /// one the address already carried, if any.
+    ///
+    /// Returns an error if the resulting receiver set is not a valid [ZIP 316] Revision 2
+    /// address (for example, attaching a Bonsai receiver to an address that also holds a
+    /// P2PKH, P2SH, Sapling, or unknown receiver).
+    ///
+    /// This is a separate step rather than an argument to [`Self::from_receivers`] because a PQ
+    /// receiver is not derivable: there is no extended public key for a hash-based signature
+    /// scheme, so the commitment comes from a signer-generated key pool rather than from a
+    /// viewing key and a diversifier index. The caller is responsible for the commitment being
+    /// one it can still spend: an address offering a receiver nobody can sign for is a way to
+    /// lose money.
+    ///
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    pub fn with_pq_transparent_receiver(
+        mut self,
+        scheme: PqScheme,
+        commitment: [u8; 32],
+    ) -> Result<Self, unified::ParseError> {
+        self.pq_transparent = Some((scheme, commitment));
+        self.to_container(Revision::R2)?;
+        Ok(self)
     }
 
     /// Returns the set of unknown receivers of the unified address.
@@ -323,6 +376,9 @@ impl UnifiedAddress {
                     .into(),
                 )
             }),
+            pq_transparent: self
+                .pq_transparent
+                .filter(|(scheme, _)| is_requested(scheme.typecode())),
             unknown: self
                 .unknown
                 .iter()
@@ -346,6 +402,7 @@ impl UnifiedAddress {
         let has_receiver = pruned.has_orchard()
             || pruned.has_sapling()
             || pruned.has_transparent()
+            || pruned.has_pq_transparent()
             || !pruned.unknown.is_empty();
         if !has_receiver {
             return Ok(None);
@@ -392,9 +449,20 @@ impl UnifiedAddress {
     /// uses the shielded-only (`zu`) form. To encode only some of the receivers, first
     /// call [`UnifiedAddress::prune_retaining`].
     ///
+    /// An address with a post-quantum transparent receiver always uses [`Revision::R2`].
+    /// Whether [`Revision::R0`] may carry such a receiver beside an Orchard receiver is an
+    /// open question for the ZIP Editors, so this method does not answer it.
+    /// [`Self::to_zcash_address_revision`] still encodes such an address at
+    /// [`Revision::R0`] on request.
+    ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn to_zcash_address(&self, net: NetworkType) -> ZcashAddress {
-        self.to_zcash_address_revision(net, Revision::R0)
+        let preferred = if self.has_pq_transparent() {
+            Revision::R2
+        } else {
+            Revision::R0
+        };
+        self.to_zcash_address_revision(net, preferred)
             .or_else(|_| self.to_zcash_address_revision(net, Revision::R2))
             // Every `UnifiedAddress` has at least one data item, and every unknown item
             // or metadata item it holds was accepted by a decoder. `prune_retaining`
@@ -470,6 +538,9 @@ impl UnifiedAddress {
                 }
                 TransparentAddress::ScriptHash(data) => Uitem::Data(unified::Receiver::P2sh(*data)),
             }))
+            .chain(self.pq_transparent.map(|(scheme, commitment)| {
+                Uitem::Data(unified::Receiver::PqTransparent { scheme, commitment })
+            }))
             .chain(
                 self.expiry_height
                     .map(|h| Uitem::Metadata(MetadataItem::ExpiryHeight(h.into()))),
@@ -495,7 +566,8 @@ impl UnifiedAddress {
     /// [ZIP 316] [`Revision::R0`] if that revision can represent the address, and
     /// [`Revision::R2`] otherwise. At [`Revision::R2`], an address with a transparent
     /// receiver uses the transparent-including (`tu`) form, and an address without one
-    /// uses the shielded-only (`zu`) form.
+    /// uses the shielded-only (`zu`) form. An address with a post-quantum transparent
+    /// receiver always uses [`Revision::R2`], as [`Self::to_zcash_address`] explains.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn encode<P: consensus::Parameters>(&self, params: &P) -> String {
@@ -537,6 +609,10 @@ impl UnifiedAddress {
             TransparentAddress::ScriptHash(_) => Typecode::P2SH,
         }));
         let result = result.chain(
+            self.pq_transparent
+                .map(|(scheme, _)| Typecode::Data(DataTypecode::PqTransparent(scheme))),
+        );
+        let result = result.chain(
             self.unknown()
                 .iter()
                 .filter_map(|(typecode, _)| Typecode::try_from(*typecode).ok()),
@@ -545,6 +621,10 @@ impl UnifiedAddress {
     }
 
     /// Returns the set of receivers in the unified address, excluding unknown receiver types.
+    ///
+    /// A post-quantum transparent receiver is left out, because [`Receiver`] renders each
+    /// receiver as the least-capable address that can carry it and no such address exists yet
+    /// for a PQ commitment. Use [`Self::pq_transparent`] to read one.
     pub fn as_understood_receivers(&self) -> Vec<Receiver> {
         let result = core::iter::empty();
         #[cfg(feature = "orchard")]
@@ -785,7 +865,8 @@ impl Address {
     ///
     /// A unified address is encoded with every receiver and metadata item, at [ZIP 316]
     /// [`Revision::R0`] if that revision can represent it, and at [`Revision::R2`]
-    /// otherwise. Sapling, transparent, and TEX addresses have a single encoding.
+    /// otherwise. A unified address with a post-quantum transparent receiver always uses
+    /// [`Revision::R2`]. Sapling, transparent, and TEX addresses have a single encoding.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn to_zcash_address<P: consensus::Parameters>(&self, params: &P) -> ZcashAddress {
@@ -803,7 +884,8 @@ impl Address {
     ///
     /// A unified address is encoded with every receiver and metadata item, at [ZIP 316]
     /// [`Revision::R0`] if that revision can represent it, and at [`Revision::R2`]
-    /// otherwise. Sapling, transparent, and TEX addresses have a single encoding.
+    /// otherwise. A unified address with a post-quantum transparent receiver always uses
+    /// [`Revision::R2`]. Sapling, transparent, and TEX addresses have a single encoding.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn encode<P: consensus::Parameters>(&self, params: &P) -> String {
@@ -842,6 +924,8 @@ impl Address {
                 matches!(pool_type, PoolType::Transparent)
             }
             Address::Unified(ua) => match pool_type {
+                // A PQ receiver is left out until this crate can build an output paying one,
+                // so that `can_receive_as` agrees with `to_transparent_address`.
                 PoolType::Transparent => ua.has_transparent(),
                 PoolType::Shielded(ShieldedPool::Sapling) => ua.has_sapling(),
                 // Ironwood shares the Orchard receiver.
@@ -974,6 +1058,172 @@ mod tests {
     use zip32::AccountId;
 
     #[test]
+    fn pq_transparent_receiver_survives_a_unified_address() {
+        use zcash_address::unified::{
+            self, Container, DataTypecode, Encoding, PqScheme, Revision, Typecode, Uitem,
+        };
+
+        use super::UnifiedAddress;
+        use zcash_protocol::PoolType;
+
+        let orchard = test_vectors::UNIFIED
+            .iter()
+            .find_map(|tv| tv.orchard_raw_addr)
+            .expect("a test vector carries an Orchard receiver");
+        let commitment = [0x5a; 32];
+
+        // A PQ receiver arrives from an encoded address, is understood, and is rendered back.
+        let parsed = unified::Address::try_from_items(
+            Revision::R0,
+            vec![
+                Uitem::Data(unified::Receiver::Orchard(orchard)),
+                Uitem::Data(unified::Receiver::PqTransparent {
+                    scheme: PqScheme::Bonsai,
+                    commitment,
+                }),
+            ],
+        )
+        .expect("a PQ receiver beside a shielded one is well formed");
+        let ua = UnifiedAddress::try_from(parsed.clone()).expect("the receivers are valid");
+
+        assert!(ua.has_pq_transparent());
+        assert_eq!(ua.pq_transparent(), Some((PqScheme::Bonsai, &commitment)));
+        assert!(
+            ua.receiver_types()
+                .contains(&Typecode::Data(DataTypecode::PqTransparent(
+                    PqScheme::Bonsai
+                )))
+        );
+        // Nothing here builds an output paying a PQ receiver yet, so it does not make the
+        // address a transparent recipient.
+        assert!(!ua.has_transparent());
+        assert!(!Address::from(ua.clone()).can_receive_as(PoolType::TRANSPARENT));
+        // A PQ receiver has no single-receiver `Receiver` variant, so it is not an understood
+        // receiver; `pq_transparent` reads it.
+        assert!(
+            ua.as_understood_receivers()
+                .iter()
+                .all(|receiver| !matches!(receiver, super::Receiver::Transparent(_)))
+        );
+
+        // The address renders at Revision 2, whether Revision 0 may carry a PQ receiver
+        // being open, with the same items.
+        let encoded = ua.encode(&MAIN_NETWORK);
+        let reparsed = unified::Address::decode(&encoded)
+            .map(|(_, _, address)| address)
+            .expect("the rendered address decodes");
+        assert_eq!(reparsed.revision(), Revision::R2);
+        assert_eq!(reparsed.items_as_parsed(), parsed.items_as_parsed());
+        assert_eq!(
+            UnifiedAddress::try_from(reparsed).expect("the receivers are valid"),
+            ua
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "orchard")]
+    fn attaching_a_pq_transparent_receiver_replaces_one_of_its_scheme() {
+        use zcash_address::unified::PqScheme;
+
+        use super::UnifiedAddress;
+
+        let orchard_bytes = test_vectors::UNIFIED
+            .iter()
+            .find_map(|tv| tv.orchard_raw_addr)
+            .expect("a test vector carries an Orchard receiver");
+        let orchard = Option::from(orchard::Address::from_raw_address_bytes(&orchard_bytes))
+            .expect("the vector's Orchard receiver is valid");
+
+        #[cfg(feature = "sapling")]
+        let ua = UnifiedAddress::from_receivers(Some(orchard), None, None, None, None)
+            .expect("an Orchard receiver is a shielded receiver");
+        #[cfg(not(feature = "sapling"))]
+        let ua = UnifiedAddress::from_receivers(Some(orchard), None, None, None)
+            .expect("an Orchard receiver is a shielded receiver");
+        assert!(!ua.has_pq_transparent());
+
+        // A second receiver of the same scheme replaces the first.
+        let ua = ua
+            .with_pq_transparent_receiver(PqScheme::Bonsai, [1; 32])
+            .expect("Bonsai alongside Orchard is valid")
+            .with_pq_transparent_receiver(PqScheme::Bonsai, [3; 32])
+            .expect("replacing the Bonsai receiver keeps the address valid");
+        assert_eq!(ua.pq_transparent(), Some((PqScheme::Bonsai, &[3; 32])));
+        assert_eq!(ua.receiver_types().len(), 2);
+
+        // Attaching Bonsai to an address with a legacy transparent receiver is rejected.
+        #[cfg(feature = "sapling")]
+        let with_p2pkh = UnifiedAddress::from_receivers(
+            Some(orchard),
+            None,
+            Some(TransparentAddress::PublicKeyHash([0; 20])),
+            None,
+            None,
+        )
+        .unwrap();
+        #[cfg(not(feature = "sapling"))]
+        let with_p2pkh = UnifiedAddress::from_receivers(
+            Some(orchard),
+            Some(TransparentAddress::PublicKeyHash([0; 20])),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            with_p2pkh.with_pq_transparent_receiver(PqScheme::Bonsai, [9; 32]),
+            Err(ParseError::InvalidBonsaiCompanion(
+                zcash_address::unified::DataTypecode::P2pkh
+            ))
+        );
+    }
+
+    /// Whether a Revision 0 address may carry a Bonsai receiver is open, so encoding never
+    /// chooses Revision 0 for one, while decoding still accepts it.
+    #[test]
+    #[cfg(feature = "orchard")]
+    fn an_address_with_a_pq_receiver_encodes_at_revision_2() {
+        use zcash_address::unified::PqScheme;
+
+        let orchard_bytes = test_vectors::UNIFIED
+            .iter()
+            .find_map(|tv| tv.orchard_raw_addr)
+            .expect("a test vector carries an Orchard receiver");
+        let orchard = Option::from(orchard::Address::from_raw_address_bytes(&orchard_bytes))
+            .expect("the vector's Orchard receiver is valid");
+        #[cfg(feature = "sapling")]
+        let orchard_only = UnifiedAddress::from_receivers(Some(orchard), None, None, None, None)
+            .expect("an Orchard receiver is a shielded receiver");
+        #[cfg(not(feature = "sapling"))]
+        let orchard_only = UnifiedAddress::from_receivers(Some(orchard), None, None, None)
+            .expect("an Orchard receiver is a shielded receiver");
+
+        // An address without a PQ receiver keeps its Revision 0 encoding.
+        assert!(orchard_only.encode(&MAIN_NETWORK).starts_with("u1"));
+
+        let mixed = orchard_only
+            .with_pq_transparent_receiver(PqScheme::Bonsai, [7; 32])
+            .expect("Bonsai alongside Orchard is valid");
+        let encoded = mixed.encode(&MAIN_NETWORK);
+        assert!(encoded.starts_with("tu1"), "{encoded}");
+        assert_eq!(Address::from(mixed.clone()).encode(&MAIN_NETWORK), encoded);
+        assert_eq!(
+            UnifiedAddress::decode(&MAIN_NETWORK, &encoded),
+            Ok(mixed.clone())
+        );
+        assert_eq!(
+            unified::Address::decode(&encoded).map(|(_, revision, _)| revision),
+            Ok(Revision::R2)
+        );
+
+        // An explicit Revision 0 encoding remains available, and decodes.
+        let r0 = mixed
+            .encode_revision(&MAIN_NETWORK, Revision::R0)
+            .expect("Revision 0 can encode Orchard + Bonsai");
+        assert!(r0.starts_with("u1"), "{r0}");
+        assert_eq!(UnifiedAddress::decode(&MAIN_NETWORK, &r0), Ok(mixed));
+    }
+
+    #[test]
     #[cfg(any(feature = "orchard", feature = "sapling"))]
     #[cfg(feature = "zip32-addresses")]
     fn ua_round_trip() {
@@ -1075,8 +1325,9 @@ mod tests {
         }
     }
 
-    /// The lowest data typecode that ZIP 316 does not assign to a receiver type.
-    const UNASSIGNED_DATA_TYPECODE: u32 = 0x04;
+    /// The lowest data typecode that neither ZIP 316 nor this crate assigns to a receiver
+    /// type. This crate parses 0x04 as `PQ_BONSAI_TYPECODE`.
+    const UNASSIGNED_DATA_TYPECODE: u32 = 0x05;
     /// The lowest metadata typecode in the ZIP 316 SHOULD-understand range.
     const SHOULD_UNDERSTAND_METADATA_TYPECODE: u32 = 0xC0;
     /// Payload bytes for the unknown items in the pruning tests.
