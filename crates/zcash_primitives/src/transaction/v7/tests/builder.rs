@@ -1075,20 +1075,243 @@ fn v7_coinbase_with_ironwood_reward_verifies() {
     assert!(validator.validate(thread_rng()));
 }
 
+/// A v7 PCZT without post-quantum inputs or outputs carries transparent parts. Before
+/// the PQ PCZT section, every v7 PCZT returned [`Error::PcztUnsupported`].
 #[cfg(feature = "pczt")]
 #[test]
-fn pczt_does_not_support_v7() {
-    let mut builder = Builder::new(network(), NU8.into(), standard(None));
+fn pczt_supports_transparent_only_v7() {
+    let fee_rule = crate::transaction::fees::zip317::FeeRule::standard();
+    let v7_builder = || {
+        let mut builder = Builder::new(network(), NU8.into(), standard(None));
+        builder
+            .propose_version::<Infallible>(TxVersion::V7)
+            .unwrap();
+        builder
+    };
+
+    // An empty v7 transaction gets past the version check to the balance check.
+    assert_matches!(
+        v7_builder().build_for_pczt(thread_rng(), &fee_rule),
+        Err(Error::InsufficientFunds(_))
+    );
+
+    // A funded transparent-only v7 transaction gives v7 parts.
+    #[cfg(feature = "transparent-inputs")]
+    {
+        use ::transparent::{
+            builder::TransparentSigningSet,
+            bundle::{OutPoint, TxOut},
+        };
+
+        let mut builder = v7_builder();
+        let pubkey = TransparentSigningSet::new()
+            .add_key(secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap());
+        let value = Zatoshis::const_from_u64(50_000);
+        builder
+            .add_transparent_p2pkh_input(
+                pubkey,
+                OutPoint::new([1; 32], 0),
+                TxOut::new(
+                    value,
+                    TransparentAddress::from_pubkey(&pubkey).script().into(),
+                ),
+            )
+            .unwrap();
+        #[allow(deprecated)]
+        let fee = builder.get_fee(&fee_rule).unwrap();
+        builder
+            .add_transparent_output(
+                &TransparentAddress::PublicKeyHash([0; 20]),
+                (value - fee).unwrap(),
+            )
+            .unwrap();
+        let parts = builder
+            .build_for_pczt(thread_rng(), &fee_rule)
+            .unwrap()
+            .pczt_parts;
+        assert_eq!(parts.version, TxVersion::V7);
+        assert!(parts.transparent.is_some());
+        assert!(parts.pq_transparent.is_none());
+    }
+}
+
+/// A v7 PCZT carries transparent and post-quantum parts only, and no coinbase.
+#[cfg(feature = "pczt")]
+#[test]
+fn pczt_does_not_support_v7_shielded_or_coinbase_parts() {
+    use zcash_protocol::memo::MemoBytes;
+
+    let fee_rule = crate::transaction::fees::zip317::FeeRule::standard();
+    let mut builder = Builder::new(
+        network(),
+        NU8.into(),
+        standard(Some(::orchard::Anchor::empty_tree())),
+    );
     builder
         .propose_version::<Infallible>(TxVersion::V7)
         .unwrap();
+    let recipient = ::orchard::keys::FullViewingKey::from(
+        &::orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap(),
+    )
+    .address_at(0u32, ::orchard::keys::Scope::External);
+    builder
+        .add_ironwood_output::<Infallible>(
+            None,
+            recipient,
+            Zatoshis::const_from_u64(10_000),
+            MemoBytes::empty(),
+        )
+        .unwrap();
+    assert_matches!(
+        builder.build_for_pczt(thread_rng(), &fee_rule),
+        Err(Error::PcztUnsupported(TxVersion::V7))
+    );
+
+    let coinbase = Builder::new(
+        network(),
+        NU8.into(),
+        BuildConfig::V7Coinbase(v7_coinbase(0)),
+    );
+    assert_matches!(
+        coinbase.build_for_pczt(thread_rng(), &fee_rule),
+        Err(Error::PcztUnsupported(TxVersion::V7))
+    );
+}
+
+/// A v7 builder with both Orchard-family pools configured under `orchard_padding` and
+/// `ironwood_padding`, and one post-quantum input that funds it.
+#[cfg(feature = "pczt")]
+fn pczt_v7_builder(
+    orchard_padding: BundlePadding,
+    ironwood_padding: BundlePadding,
+) -> Builder<LocalNetwork, ()> {
+    use ::transparent::{bundle::OutPoint, pq::ParameterSet};
+
+    let mut builder = Builder::new(
+        network(),
+        NU8.into(),
+        BuildConfig::Standard {
+            sapling_anchor: None,
+            orchard_anchor: Some(::orchard::Anchor::empty_tree()),
+            ironwood_anchor: Some(::orchard::Anchor::empty_tree()),
+            orchard_padding,
+            ironwood_padding,
+        },
+    );
+    builder
+        .propose_version::<Infallible>(TxVersion::V7)
+        .unwrap();
+    let (key, commitment) = pq_key(3);
+    builder
+        .add_transparent_pq_input_external::<Infallible>(
+            &key.public_key(),
+            OutPoint::new([2; 32], 0),
+            crate::transaction::v7::PqTxOut::new(
+                Zatoshis::const_from_u64(1_000_000),
+                ParameterSet::Bonsai,
+                commitment,
+            ),
+        )
+        .unwrap();
+    builder
+}
+
+/// Pays the rest of the post-quantum input of a [`pczt_v7_builder`] builder, after the
+/// fee, to a post-quantum output, so that the transaction balances.
+#[cfg(feature = "pczt")]
+fn pay_pq_change(builder: &mut Builder<LocalNetwork, ()>) {
+    #[allow(deprecated)]
+    let fee = builder
+        .get_fee(&crate::transaction::fees::zip317::FeeRule::standard())
+        .unwrap();
+    let (_, change) = pq_key(5);
+    builder
+        .add_transparent_pq_output::<Infallible>(
+            ::transparent::pq::ParameterSet::Bonsai,
+            &change,
+            (Zatoshis::const_from_u64(1_000_000) - fee).unwrap(),
+        )
+        .unwrap();
+}
+
+/// Balances `builder` with [`pay_pq_change`] and checks that `build_for_pczt` refuses it.
+#[cfg(feature = "pczt")]
+fn assert_pczt_unsupported(mut builder: Builder<LocalNetwork, ()>) {
+    pay_pq_change(&mut builder);
     assert_matches!(
         builder.build_for_pczt(
             thread_rng(),
-            &crate::transaction::fees::zip317::FeeRule::standard()
+            &crate::transaction::fees::zip317::FeeRule::standard(),
         ),
         Err(Error::PcztUnsupported(TxVersion::V7))
     );
+}
+
+/// The padding that requires a bundle in a pool without spends or outputs.
+#[cfg(feature = "pczt")]
+const REQUIRED_PADDING: BundlePadding = BundlePadding {
+    bundle_required: true,
+    ..BundlePadding::DEFAULT
+};
+
+/// A v7 PCZT refuses an Orchard change output: the Orchard builder keeps it apart from
+/// the other outputs, and a zero-valued one still builds two Orchard actions.
+#[cfg(feature = "pczt")]
+#[test]
+fn pczt_does_not_support_v7_orchard_change() {
+    use zcash_protocol::memo::MemoBytes;
+
+    let mut builder = pczt_v7_builder(BundlePadding::DEFAULT, BundlePadding::DEFAULT);
+    let fvk = ::orchard::keys::FullViewingKey::from(
+        &::orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap(),
+    );
+    let recipient = fvk.address_at(0u32, ::orchard::keys::Scope::Internal);
+    builder
+        .add_orchard_change_output::<Infallible>(
+            fvk,
+            None,
+            recipient,
+            Zatoshis::ZERO,
+            MemoBytes::empty(),
+        )
+        .unwrap();
+    assert_pczt_unsupported(builder);
+}
+
+/// A v7 PCZT refuses required Orchard padding, which builds Orchard actions without
+/// spends or outputs.
+#[cfg(feature = "pczt")]
+#[test]
+fn pczt_does_not_support_v7_required_orchard_padding() {
+    assert_pczt_unsupported(pczt_v7_builder(REQUIRED_PADDING, BundlePadding::DEFAULT));
+}
+
+/// A v7 PCZT refuses required Ironwood padding, which builds Ironwood actions without
+/// spends or outputs.
+#[cfg(feature = "pczt")]
+#[test]
+fn pczt_does_not_support_v7_required_ironwood_padding() {
+    assert_pczt_unsupported(pczt_v7_builder(BundlePadding::DEFAULT, REQUIRED_PADDING));
+}
+
+/// A v7 PCZT accepts configured Orchard and Ironwood pools that build no actions.
+#[cfg(feature = "pczt")]
+#[test]
+fn pczt_supports_v7_with_unused_shielded_pools() {
+    let mut builder = pczt_v7_builder(BundlePadding::DEFAULT, BundlePadding::DEFAULT);
+    pay_pq_change(&mut builder);
+    let mut parts = builder
+        .build_for_pczt(
+            thread_rng(),
+            &crate::transaction::fees::zip317::FeeRule::standard(),
+        )
+        .unwrap()
+        .pczt_parts;
+    assert_eq!(parts.version, TxVersion::V7);
+    for bundle in [&mut parts.orchard, &mut parts.ironwood] {
+        assert!(bundle.as_mut().is_none_or(|b| b.actions_mut().is_empty()));
+    }
+    assert!(parts.pq_transparent.is_some());
 }
 
 #[test]
@@ -1373,7 +1596,7 @@ mod pq_external_signing {
     }
 
     /// Builds up to the PQ signatures of the inputs added by public key, with mock provers.
-    fn build_for_signing(
+    pub(super) fn build_for_signing(
         builder: Builder<zcash_protocol::local_consensus::LocalNetwork, ()>,
         signing_set: &TransparentSigningSet,
     ) -> PqUnsignedTransaction {
@@ -1650,3 +1873,7 @@ mod pq_external_signing {
         }
     }
 }
+
+/// The PCZT section of the post-quantum transparent inputs and outputs.
+#[cfg(feature = "transparent-inputs")]
+mod pq_pczt;

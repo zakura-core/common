@@ -1,0 +1,165 @@
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt;
+
+use transparent::{address::Script, util::sha256};
+use zcash_protocol::{TxId, value::Zatoshis};
+
+use super::{Bundle, Input, KeyOrigin, Output};
+use crate::transaction::v7::{PqTxOut, pq_parameters};
+
+impl Bundle {
+    /// Parses a PCZT section from its component parts.
+    ///
+    /// Returns [`ParseError::TooManyInputs`] if the section has more inputs than a PQ
+    /// signature digest can number: each digest commits to its input's index among the
+    /// PQ inputs in two bytes.
+    pub fn parse(inputs: Vec<Input>, outputs: Vec<Output>) -> Result<Self, ParseError> {
+        if inputs.len() > usize::from(u16::MAX) + 1 {
+            return Err(ParseError::TooManyInputs);
+        }
+        Ok(Self { inputs, outputs })
+    }
+}
+
+impl Input {
+    /// Parses a PCZT input from its component parts.
+    ///
+    /// The coin is `value`, `format`, `scheme` and `commitment`. Parsing checks that the
+    /// format and scheme pair is defined, that `body` hashes to the commitment, that a
+    /// signature, if present, has the parameter set's signature length, and that a
+    /// `scriptSig` present with a signature is the one the Spend Finalizer writes from
+    /// that signature.
+    #[allow(clippy::too_many_arguments)]
+    pub fn parse(
+        prevout_txid: [u8; 32],
+        prevout_index: u32,
+        sequence: Option<u32>,
+        value: u64,
+        format: u8,
+        scheme: u8,
+        commitment: [u8; 32],
+        body: Vec<u8>,
+        key_origin: Option<KeyOrigin>,
+        signature: Option<Vec<u8>>,
+        script_sig: Option<Vec<u8>>,
+        proprietary: BTreeMap<String, Vec<u8>>,
+    ) -> Result<Self, ParseError> {
+        let coin = parse_txout(value, format, scheme, commitment)?;
+        if sha256::hash(&body) != commitment {
+            return Err(ParseError::BodyMismatch);
+        }
+        if let Some(signature) = &signature {
+            let expected = coin.parameters().signature_bytes();
+            if signature.len() != expected {
+                return Err(ParseError::SignatureLength {
+                    expected,
+                    actual: signature.len(),
+                });
+            }
+        }
+        let input = Self {
+            prevout_txid: TxId::from_bytes(prevout_txid),
+            prevout_index,
+            sequence,
+            coin,
+            body,
+            key_origin,
+            signature,
+            script_sig: script_sig.map(|bytes| Script(zcash_script::script::Code(bytes))),
+            proprietary,
+        };
+        if !input.script_sig_agrees_with_signature() {
+            return Err(ParseError::ScriptSigMismatch);
+        }
+        Ok(input)
+    }
+}
+
+impl Output {
+    /// Parses a PCZT output from its component parts.
+    ///
+    /// The output is `value`, `format`, `scheme` and `commitment`. Parsing checks that
+    /// the format and scheme pair is defined.
+    pub fn parse(
+        value: u64,
+        format: u8,
+        scheme: u8,
+        commitment: [u8; 32],
+        key_origin: Option<KeyOrigin>,
+        user_address: Option<String>,
+        proprietary: BTreeMap<String, Vec<u8>>,
+    ) -> Result<Self, ParseError> {
+        Ok(Self {
+            txout: parse_txout(value, format, scheme, commitment)?,
+            key_origin,
+            user_address,
+            proprietary,
+        })
+    }
+}
+
+fn parse_txout(
+    value: u64,
+    format: u8,
+    scheme: u8,
+    commitment: [u8; 32],
+) -> Result<PqTxOut, ParseError> {
+    let value = Zatoshis::from_u64(value).map_err(|_| ParseError::InvalidValue)?;
+    let parameters =
+        pq_parameters(format, scheme).ok_or(ParseError::UnknownFormat { format, scheme })?;
+    Ok(PqTxOut::new(value, parameters, commitment))
+}
+
+/// Errors that can occur while parsing a PQ PCZT section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ParseError {
+    /// The section has more than 65,536 inputs.
+    TooManyInputs,
+    /// A value is above `MAX_MONEY`.
+    InvalidValue,
+    /// No rules define the format and scheme pair.
+    UnknownFormat {
+        /// The format byte.
+        format: u8,
+        /// The scheme byte.
+        scheme: u8,
+    },
+    /// The input's body does not hash to its coin's commitment.
+    BodyMismatch,
+    /// The input's signature is not the parameter set's signature length.
+    SignatureLength {
+        /// The parameter set's signature length.
+        expected: usize,
+        /// The signature's length.
+        actual: usize,
+    },
+    /// The input has both a signature and a `scriptSig`, and the `scriptSig` is not the
+    /// one that the Spend Finalizer writes from that signature.
+    ScriptSigMismatch,
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooManyInputs => f.write_str("a transaction has at most 65536 PQ inputs"),
+            Self::InvalidValue => f.write_str("a PQ value is above MAX_MONEY"),
+            Self::UnknownFormat { format, scheme } => {
+                write!(f, "PQ format {format} and scheme {scheme} are not defined")
+            }
+            Self::BodyMismatch => {
+                f.write_str("the PQ input's body does not hash to its coin's commitment")
+            }
+            Self::SignatureLength { expected, actual } => write!(
+                f,
+                "the PQ signature is {actual} bytes, but signatures under its parameter set are {expected} bytes"
+            ),
+            Self::ScriptSigMismatch => {
+                f.write_str("the PQ input's scriptSig does not spend its signature")
+            }
+        }
+    }
+}
+
+impl core::error::Error for ParseError {}

@@ -51,8 +51,7 @@ pub struct PqSigningRequestId(u32);
 impl PqSigningRequestId {
     /// The identifier of the request that signs the post-quantum input at `index` among
     /// the transaction's post-quantum inputs.
-    #[cfg(feature = "circuits")]
-    pub(super) fn for_pq_input(index: usize) -> Self {
+    pub(crate) fn for_pq_input(index: usize) -> Self {
         Self(u32::try_from(index).expect("a v7 transaction has fewer than 2^32 PQ inputs"))
     }
 }
@@ -85,8 +84,7 @@ pub struct PqSigningRequest {
 }
 
 impl PqSigningRequest {
-    #[cfg(feature = "circuits")]
-    pub(super) fn new(
+    pub(crate) fn new(
         pq_input: usize,
         parameters: ParameterSet,
         public_key: Vec<u8>,
@@ -144,8 +142,7 @@ impl PqSigningRequest {
     }
 
     /// Checks that `signature` is a bare signature for this request.
-    #[cfg(feature = "circuits")]
-    fn check(&self, signature: &[u8]) -> Result<(), PqSignatureError> {
+    pub(crate) fn check(&self, signature: &[u8]) -> Result<(), PqSignatureError> {
         let expected = self.parameters.signature_bytes();
         if signature.len() != expected {
             return Err(PqSignatureError::Length {

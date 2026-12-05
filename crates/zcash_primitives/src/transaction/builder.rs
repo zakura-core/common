@@ -890,6 +890,7 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
                 sapling: None,
                 orchard: orchard_bundle,
                 ironwood: ironwood_bundle,
+                pq_transparent: None,
             },
             sapling_meta: SaplingMetadata::empty(),
             orchard_meta,
@@ -961,6 +962,9 @@ pub struct PcztParts<P: consensus::Parameters> {
     pub sapling: Option<sapling::pczt::Bundle>,
     pub orchard: Option<orchard::pczt::Bundle>,
     pub ironwood: Option<orchard::pczt::Bundle>,
+    /// The post-quantum inputs and outputs of the transparent bundle, which only a v7
+    /// transaction carries.
+    pub pq_transparent: Option<crate::transaction::pq::pczt::Bundle>,
 }
 
 /// Generates a [`Transaction`] from its inputs and outputs.
@@ -1027,6 +1031,42 @@ impl PqBuilder {
             body: body.0,
         });
         Ok(())
+    }
+
+    /// Builds the PCZT section of the bundle, or `None` if it has neither inputs nor
+    /// outputs.
+    #[cfg(feature = "pczt")]
+    fn build_for_pczt(self) -> Option<crate::transaction::pq::pczt::Bundle> {
+        use crate::transaction::pq::pczt::{Bundle, Input, Output};
+        if self.is_empty() {
+            return None;
+        }
+        let inputs = self
+            .inputs
+            .into_iter()
+            .map(|input| Input {
+                prevout_txid: zcash_protocol::TxId::from_bytes(*input.prevout.hash()),
+                prevout_index: input.prevout.n(),
+                sequence: None,
+                coin: input.coin,
+                body: input.body,
+                key_origin: None,
+                signature: None,
+                script_sig: None,
+                proprietary: Default::default(),
+            })
+            .collect();
+        let outputs = self
+            .outputs
+            .into_iter()
+            .map(|txout| Output {
+                txout,
+                key_origin: None,
+                user_address: None,
+                proprietary: Default::default(),
+            })
+            .collect();
+        Some(Bundle { inputs, outputs })
     }
 
     /// The position of the first input that the caller must sign, if any.
@@ -2418,14 +2458,24 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// Upon success, returns a struct containing the PCZT components, and the
     /// [`SaplingMetadata`] and [`orchard::builder::BundleMetadata`] generated during the
     /// build process.
+    ///
+    /// A v7 PCZT may carry transparent and post-quantum inputs and outputs, but no
+    /// shielded spends, outputs or actions, and must not be a coinbase transaction: PCZTs
+    /// do not represent v7 shielded signatures yet. Orchard change outputs and required
+    /// Orchard or Ironwood padding build actions. Such a PCZT needs no global field that
+    /// a v6 PCZT lacks: its one value pool delta, the transparent one, follows from the
+    /// values of its legacy and post-quantum inputs and outputs. Other v7 transactions
+    /// return [`Error::PcztUnsupported`].
+    ///
+    /// The PCZT carries each post-quantum input's public key, but not a signing key the
+    /// builder holds for it: the Signer role signs every post-quantum input.
     pub fn build_for_pczt<R: Rng + CryptoRng, FR: FeeRule>(
         self,
         mut rng: R,
         fee_rule: &FR,
     ) -> Result<PcztResult<P>, Error<FR::Error>> {
-        // PCZTs do not represent the v7 format's fields yet.
         let version = self.transaction_version()?;
-        if version == TxVersion::V7 {
+        if version == TxVersion::V7 && !self.is_v7_pczt_compatible() {
             return Err(Error::PcztUnsupported(version));
         }
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
@@ -2450,6 +2500,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         };
 
         let transparent_bundle = self.transparent_builder.build_for_pczt();
+        let pq_bundle = self.pq_builder.build_for_pczt();
 
         let (sapling_bundle, sapling_meta) = match self
             .sapling_builder
@@ -2508,11 +2559,28 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 sapling: sapling_bundle,
                 orchard: orchard_bundle,
                 ironwood: ironwood_bundle,
+                pq_transparent: pq_bundle,
             },
             sapling_meta,
             orchard_meta,
             ironwood_meta,
         })
+    }
+
+    /// Returns `true` if a v7 PCZT can represent the transaction: a standard transaction
+    /// without shielded spends, outputs or actions.
+    ///
+    /// The Orchard and Ironwood checks count the actions the builder will build, which
+    /// include wallet-controlled change outputs and required padding.
+    fn is_v7_pczt_compatible(&self) -> bool {
+        matches!(self.build_config, BuildConfig::Standard { .. })
+            && self
+                .sapling_builder
+                .as_ref()
+                .is_none_or(|b| b.inputs().is_empty() && b.outputs().is_empty())
+            && [&self.orchard_builder, &self.ironwood_builder]
+                .into_iter()
+                .all(|b| orchard_action_count(b.as_ref()) == Ok(0))
     }
 }
 

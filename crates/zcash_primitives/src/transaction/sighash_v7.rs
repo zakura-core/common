@@ -122,9 +122,26 @@ impl SighashPrefix {
     }
 }
 
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "circuits",
+    feature = "transparent-inputs"
+))]
+std::thread_local! {
+    pub(super) static PQ_SPENT_DIGESTS_COMPUTED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// The digest of the outputs that a transaction's post-quantum inputs spend, one per
 /// input in input order, which every PQ signature's context commits to first.
 pub(crate) fn pq_spent_outputs_digest(spent_outputs: &[super::v7::PqTxOut]) -> Blake2bHash {
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "circuits",
+        feature = "transparent-inputs"
+    ))]
+    PQ_SPENT_DIGESTS_COMPUTED.with(|count| count.set(count.get() + 1));
     let mut h = hasher(PQ_SPENT_OUTPUTS_PERSONALIZATION);
     for output in spent_outputs {
         output.write(&mut h).unwrap();
@@ -295,21 +312,51 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
         index: usize,
         spent_outputs: &[super::v7::PqTxOut],
     ) -> Result<super::sighash::SignatureHash, SighashError> {
+        self.pq_signature_hash_with(index, &PqSpentOutputs::new(spent_outputs))
+    }
+
+    /// Computes the digest of [`Self::pq_signature_hash`] from `spent`, whose digest of
+    /// every PQ spent output is computed once. A caller that computes the digests of
+    /// several PQ inputs of one transaction reuses `spent`, so each digest takes time
+    /// proportional to its own input.
+    pub(crate) fn pq_signature_hash_with(
+        &self,
+        index: usize,
+        spent: &PqSpentOutputs<'_>,
+    ) -> Result<super::sighash::SignatureHash, SighashError> {
         let bundle = self.tx.pq.as_ref().ok_or(SighashError::IndexOutOfRange)?;
         let input = bundle
             .inputs()
             .get(index)
             .ok_or(SighashError::IndexOutOfRange)?;
-        if spent_outputs.len() != bundle.inputs().len() {
+        if spent.outputs.len() != bundle.inputs().len() {
             return Err(SighashError::SpentOutputMismatch);
         }
         self.prefix.pq_digest(
-            &pq_spent_outputs_digest(spent_outputs),
+            &spent.digest,
             input.prevout(),
-            &spent_outputs[index],
+            &spent.outputs[index],
             input.sequence(),
             index,
         )
+    }
+}
+
+/// The PQ outputs that a transaction's PQ inputs spend, one per input in input order,
+/// with their [`pq_spent_outputs_digest`], which every PQ signature's context commits
+/// to.
+pub(crate) struct PqSpentOutputs<'a> {
+    outputs: &'a [super::v7::PqTxOut],
+    digest: Blake2bHash,
+}
+
+impl<'a> PqSpentOutputs<'a> {
+    /// Computes the digest of `outputs`.
+    pub(crate) fn new(outputs: &'a [super::v7::PqTxOut]) -> Self {
+        Self {
+            outputs,
+            digest: pq_spent_outputs_digest(outputs),
+        }
     }
 }
 
