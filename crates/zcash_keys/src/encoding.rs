@@ -128,11 +128,6 @@ pub enum UnifiedEncodingError {
         revision: Revision,
         cause: unified::ParseError,
     },
-    /// The incoming viewing key was derived from a full viewing key with data items, of
-    /// these typecodes, that this build cannot interpret and so could not carry over. No
-    /// encoding records their absence, so an encoding would present the key as a complete
-    /// description of the account.
-    UnconvertedItems(Vec<u32>),
 }
 
 impl fmt::Display for UnifiedEncodingError {
@@ -141,10 +136,6 @@ impl fmt::Display for UnifiedEncodingError {
             UnifiedEncodingError::NotRepresentable { revision, cause } => {
                 write!(f, "Cannot encode at unified revision {revision:?}: {cause}")
             }
-            UnifiedEncodingError::UnconvertedItems(typecodes) => write!(
-                f,
-                "Cannot encode an incoming viewing key that omits items with typecodes {typecodes:?}"
-            ),
         }
     }
 }
