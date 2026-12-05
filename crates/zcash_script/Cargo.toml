@@ -43,9 +43,9 @@ lazy_static = "1.5"
 [features]
 default = ["std", "signature-validation"]
 descriptor = ["dep:bip32", "dep:secp256k1"]
-## Whether to allow signature validation (and lock time verification). If disabled, the
-## `CallbackTransactionSignatureChecker` will be unavailable, and only the `NullSignatureChecker`
-## can be used.
+## Whether to allow ECDSA signature validation. If disabled, `CallbackTransactionSignatureChecker`
+## still carries the sighash callback and checks lock times, but doesn't implement
+## `SignatureChecker`, so only the `NullSignatureChecker` can run legacy scripts.
 signature-validation = ["dep:secp256k1"]
 std = []
 test-dependencies = ["dep:lazy_static"]
