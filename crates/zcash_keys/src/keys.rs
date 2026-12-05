@@ -1337,6 +1337,11 @@ impl UnifiedFullViewingKey {
     }
 
     /// Derives a Unified Incoming Viewing Key from this Unified Full Viewing Key.
+    ///
+    /// A data item that this build cannot interpret has no incoming viewing key form, so
+    /// the derived key omits it. Such a key refuses to be encoded, with
+    /// [`UnifiedEncodingError::UnconvertedItems`], because no encoding records the
+    /// omission.
     pub fn to_unified_incoming_viewing_key(&self) -> UnifiedIncomingViewingKey {
         UnifiedIncomingViewingKey {
             #[cfg(feature = "transparent-inputs")]
@@ -1626,9 +1631,9 @@ pub struct UnifiedIncomingViewingKey {
     /// The typecodes of the data items of the full viewing key that this key was derived from
     /// that could not be carried over, because this build cannot interpret them.
     ///
-    /// These items are not part of this key's encoding, and take no part in equality or
-    /// subsumption. They record only that the account has receiving capability that this key
-    /// does not describe.
+    /// These items take no part in equality or subsumption. They record only that the
+    /// account has receiving capability that this key does not describe. No encoding can
+    /// record them, so a key that has any refuses to be encoded.
     unconverted_typecodes: Vec<u32>,
     expiry_height: Option<consensus::BlockHeight>,
     expiry_time: Option<u64>,
@@ -1836,12 +1841,22 @@ impl UnifiedIncomingViewingKey {
     /// `revision`: [`Revision::R0`] cannot encode expiry metadata, a P2SH viewing key
     /// item, or a key whose only data items are transparent.
     ///
+    /// Returns [`UnifiedEncodingError::UnconvertedItems`] if this key was derived from a
+    /// full viewing key with data items that this build cannot interpret. The encoding
+    /// cannot record that those items are missing, so a key decoded from it would describe
+    /// the account as complete, and could generate addresses that discard its receivers.
+    ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn encode_revision<P: consensus::Parameters>(
         &self,
         params: &P,
         revision: Revision,
     ) -> Result<String, UnifiedEncodingError> {
+        if !self.unconverted_typecodes.is_empty() {
+            return Err(UnifiedEncodingError::UnconvertedItems(
+                self.unconverted_typecodes.clone(),
+            ));
+        }
         self.render(revision)
             .map(|uivk| uivk.encode(&params.network_type()))
     }
@@ -1852,7 +1867,8 @@ impl UnifiedIncomingViewingKey {
     /// [`encode_revision`](Self::encode_revision) to encode at a specific revision.
     ///
     /// Returns [`UnifiedEncodingError::NotRepresentable`] if this key has no encoding at
-    /// either revision.
+    /// either revision, and [`UnifiedEncodingError::UnconvertedItems`] as
+    /// [`encode_revision`](Self::encode_revision) does.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn encode<P: consensus::Parameters>(
@@ -3132,6 +3148,53 @@ mod tests {
     /// A key that has a transparent item and a data item that this build cannot interpret is
     /// not transparent-only: the uninterpretable item may be a shielded receiver, so no
     /// address can be generated for all of the key's items.
+    /// An incoming viewing key derived from a full viewing key with an uninterpretable data
+    /// item refuses to be encoded, because a key decoded from the encoding would describe
+    /// the account as transparent-only.
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn uivk_with_unconverted_items_refuses_to_encode() {
+        use crate::encoding::UnifiedEncodingError;
+        use zcash_address::unified::Revision;
+
+        // A data typecode that no build of this crate interprets.
+        const UNKNOWN_TYPECODE: u32 = 0xBF;
+
+        let account_pubkey = AccountPrivKey::from_seed(&MAIN_NETWORK, &seed(), AccountId::ZERO)
+            .unwrap()
+            .to_account_pubkey();
+        let ufvk = super::UnifiedFullViewingKey::from_checked_parts(
+            Some(super::TransparentFvk::P2pkh(account_pubkey)),
+            #[cfg(feature = "sapling")]
+            None,
+            #[cfg(feature = "orchard")]
+            None,
+            vec![(UNKNOWN_TYPECODE, vec![0u8; 32])],
+            None,
+            None,
+            vec![],
+        )
+        .unwrap();
+        let uivk = ufvk.to_unified_incoming_viewing_key();
+
+        assert_eq!(
+            uivk.encode(&MAIN_NETWORK),
+            Err(UnifiedEncodingError::UnconvertedItems(vec![
+                UNKNOWN_TYPECODE
+            ]))
+        );
+        for revision in [Revision::R0, Revision::R2] {
+            assert_eq!(
+                uivk.encode_revision(&MAIN_NETWORK, revision),
+                Err(UnifiedEncodingError::UnconvertedItems(vec![
+                    UNKNOWN_TYPECODE
+                ]))
+            );
+        }
+        // The full viewing key keeps the item, so it still encodes.
+        assert!(ufvk.encode(&MAIN_NETWORK).is_ok());
+    }
+
     #[test]
     #[cfg(feature = "transparent-inputs")]
     #[cfg(feature = "zip32-addresses")]
