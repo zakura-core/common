@@ -36,7 +36,6 @@ pub mod coinbase;
 pub mod keys;
 #[cfg(feature = "pczt")]
 pub mod pczt;
-#[cfg(feature = "pq")]
 pub mod pq;
 pub mod sighash;
 pub mod util;

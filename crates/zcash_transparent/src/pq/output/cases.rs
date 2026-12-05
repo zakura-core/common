@@ -652,7 +652,7 @@ fn legacy_signature_checks_are_refused_even_where_they_never_run() {
 }
 
 /// Times the worst block the budget allows against an ordinary full one and the copy attack
-/// it replaces. Run with `cargo test --release --features pq -- --ignored worst_block`.
+/// it replaces. Run with `cargo test --release -- --ignored worst_block`.
 #[test]
 #[ignore = "a timing measurement, not a check; run in release"]
 fn worst_block_under_the_budget() {
