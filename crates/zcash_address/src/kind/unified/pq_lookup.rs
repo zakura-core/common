@@ -52,8 +52,7 @@ pub const MAX_LENGTH: usize = 256;
 
 /// The shared lookup vectors as JSON, for tests here and in dependent crates.
 ///
-/// `scripts/generate_pq_ua_lookup_vectors.py` writes them from the specifications rather
-/// than from this crate. Zakura and lightwalletd test against copies of the same file.
+/// An independent encoder wrote them from the specifications rather than from this crate.
 #[cfg(any(test, feature = "test-dependencies"))]
 pub const TEST_VECTORS_JSON: &str = include_str!("pq_ua_lookup_vectors.json");
 

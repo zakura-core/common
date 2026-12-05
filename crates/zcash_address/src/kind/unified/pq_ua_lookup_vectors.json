@@ -1,5 +1,5 @@
 {
-  "description": "PQ lookup-string vectors: ZIP 316 Revision 2 `tu` addresses holding one post-quantum receiver (typecode 0x04, provisional). Written by scripts/generate_pq_ua_lookup_vectors.py; edit the generator, not this file.",
+  "description": "PQ lookup-string vectors: ZIP 316 Revision 2 `tu` addresses holding one post-quantum receiver (typecode 0x04, provisional). Written by an independent encoder from the specifications, not from this crate.",
   "max_lookup_length": 256,
   "probe": {
     "main": "tu1w8wfmg4n2agg0nu0uce50u7yne99qem3s47axtz5mac6s3f8kqmph284ctef9at5rj2388tsaameuf8aleafdc",
