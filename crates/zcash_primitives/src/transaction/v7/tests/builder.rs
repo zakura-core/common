@@ -297,7 +297,7 @@ fn transparent_v7_transaction_balances_and_signs() {
 /// transaction, which it selects on its own at NU7.1 and requires. The output carries the
 /// format, the scheme and the commitment as fields, survives a wire round trip, and takes
 /// the outpoint after the legacy transparent outputs.
-#[cfg(all(feature = "transparent-inputs", feature = "pq"))]
+#[cfg(feature = "transparent-inputs")]
 #[test]
 fn v7_builder_creates_a_post_quantum_output() {
     use ::transparent::{
@@ -403,7 +403,7 @@ fn v7_builder_creates_a_post_quantum_output() {
 }
 
 /// A PQ coin's single key, its output, and the builder that spends it.
-#[cfg(all(feature = "transparent-inputs", feature = "pq"))]
+#[cfg(feature = "transparent-inputs")]
 fn pq_key(seed: u8) -> (::transparent::pq::bonsai::SigningKey, [u8; 32]) {
     use ::transparent::pq::{ParameterSet, bonsai, single_key};
     let key = bonsai::SigningKey::from_seed(bonsai::KeyMode::Regular, &[seed; bonsai::SEED_BYTES]);
@@ -414,7 +414,7 @@ fn pq_key(seed: u8) -> (::transparent::pq::bonsai::SigningKey, [u8; 32]) {
 /// The builder signs a PQ input, alongside a transparent input, in a v7 transaction that
 /// the PQ rules then accept from what was written to the wire, and nothing else accepts:
 /// not another spent output, and not the other input's signature.
-#[cfg(all(feature = "transparent-inputs", feature = "pq"))]
+#[cfg(feature = "transparent-inputs")]
 #[test]
 fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
     use crate::transaction::{
@@ -630,7 +630,7 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
 }
 
 /// A coinbase transaction cannot spend a PQ coin, but a v7 one may pay a PQ output.
-#[cfg(all(feature = "transparent-inputs", feature = "pq"))]
+#[cfg(feature = "transparent-inputs")]
 #[test]
 fn v7_coinbase_may_pay_but_not_spend_a_post_quantum_output() {
     use crate::transaction::v7::PqTxOut;

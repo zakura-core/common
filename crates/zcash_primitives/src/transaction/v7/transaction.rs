@@ -124,10 +124,7 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
             effects.into_parts(input_auth)
         })
         .transpose()?;
-    #[cfg(feature = "pq")]
     let (transparent_bundle, pq) = transparent_parts.map_or((None, None), |p| (p.bundle, p.pq));
-    #[cfg(not(feature = "pq"))]
-    let transparent_bundle = transparent_parts.and_then(|p| p.bundle);
 
     let coinbase_bundle = effect(BundleType::COINBASE)
         .map(|effect| effect.decode(CoinbaseBundle::read))
@@ -163,7 +160,6 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
         value_deltas,
         coinbase_bundle,
     };
-    #[cfg(feature = "pq")]
     let tx = TransactionData::from_parts_v7_with_pq(
         consensus_branch_id,
         lock_time,
@@ -174,17 +170,6 @@ fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> 
         ironwood_bundle,
         fields,
         pq,
-    );
-    #[cfg(not(feature = "pq"))]
-    let tx = TransactionData::from_parts_v7(
-        consensus_branch_id,
-        lock_time,
-        BlockHeight::from_u32(header.expiry_height),
-        transparent_bundle,
-        sapling_bundle,
-        orchard_bundle,
-        ironwood_bundle,
-        fields,
     );
     tx.map_err(rule_violation)
 }

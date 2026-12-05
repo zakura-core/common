@@ -965,13 +965,11 @@ pub struct Builder<P, U> {
     sapling_builder: Option<sapling::builder::Builder>,
     orchard_builder: Option<orchard::builder::Builder>,
     ironwood_builder: Option<orchard::builder::Builder>,
-    #[cfg(feature = "pq")]
     pq_builder: PqBuilder,
     _progress_notifier: U,
 }
 
 /// The post-quantum transparent inputs and outputs of a transaction under construction.
-#[cfg(feature = "pq")]
 #[derive(Default)]
 struct PqBuilder {
     inputs: Vec<PqInputInfo>,
@@ -979,7 +977,6 @@ struct PqBuilder {
 }
 
 /// A post-quantum input to be signed by a single Bonsai key.
-#[cfg(feature = "pq")]
 struct PqInputInfo {
     prevout: ::transparent::bundle::OutPoint,
     coin: v7::PqTxOut,
@@ -988,7 +985,6 @@ struct PqInputInfo {
     body: Vec<u8>,
 }
 
-#[cfg(feature = "pq")]
 impl PqBuilder {
     fn is_empty(&self) -> bool {
         self.inputs.is_empty() && self.outputs.is_empty()
@@ -1030,27 +1026,22 @@ impl PqBuilder {
 
 /// The `scriptSig` an unsigned post-quantum input carries in the transparent
 /// authorization state of a builder, if that state can have PQ inputs.
-#[cfg(all(feature = "pq", feature = "circuits"))]
+#[cfg(feature = "circuits")]
 use PqUnsigned as PqUnsignedBound;
-/// Without the `pq` feature a builder has no post-quantum inputs to leave unsigned.
-#[cfg(all(not(feature = "pq"), feature = "circuits"))]
-trait PqUnsignedBound {}
-#[cfg(all(not(feature = "pq"), feature = "circuits"))]
-impl<T> PqUnsignedBound for T {}
 
-#[cfg(all(feature = "pq", feature = "circuits"))]
+#[cfg(feature = "circuits")]
 trait PqUnsigned: ::transparent::bundle::Authorization {
     fn unsigned_script_sig() -> Option<Self::ScriptSig>;
 }
 
-#[cfg(all(feature = "pq", feature = "circuits"))]
+#[cfg(feature = "circuits")]
 impl PqUnsigned for ::transparent::builder::Unauthorized {
     fn unsigned_script_sig() -> Option<Self::ScriptSig> {
         Some(())
     }
 }
 
-#[cfg(all(feature = "pq", feature = "circuits"))]
+#[cfg(feature = "circuits")]
 impl PqUnsigned for ::transparent::builder::Coinbase {
     fn unsigned_script_sig() -> Option<Self::ScriptSig> {
         // A coinbase transaction spends nothing.
@@ -1121,10 +1112,7 @@ impl<P, U> Builder<P, U> {
     /// Whether the transaction has a post-quantum transparent input or output. Only a v7
     /// transaction can carry one.
     fn has_pq_parts(&self) -> bool {
-        #[cfg(feature = "pq")]
-        return !self.pq_builder.is_empty();
-        #[cfg(not(feature = "pq"))]
-        false
+        !self.pq_builder.is_empty()
     }
 
     /// Checks that the given version supports all features required by the inputs and
@@ -1292,7 +1280,6 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             sapling_builder,
             orchard_builder,
             ironwood_builder,
-            #[cfg(feature = "pq")]
             pq_builder: PqBuilder::default(),
             _progress_notifier: (),
         }
@@ -1320,7 +1307,6 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             sapling_builder: self.sapling_builder,
             orchard_builder: self.orchard_builder,
             ironwood_builder: self.ironwood_builder,
-            #[cfg(feature = "pq")]
             pq_builder: self.pq_builder,
             _progress_notifier,
         }
@@ -1570,7 +1556,6 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// Only a v7 transaction can carry one, so the builder then selects v7 by default and
     /// refuses another proposed version with [`Error::PqRequiresV7`]. A v7 coinbase
     /// transaction may pay one.
-    #[cfg(feature = "pq")]
     pub fn add_transparent_pq_output<FE>(
         &mut self,
         parameters: transparent::pq::ParameterSet,
@@ -1590,7 +1575,6 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// Only a v7 transaction can carry one, as for [`Self::add_transparent_pq_output`], and
     /// a coinbase transaction cannot. Returns [`Error::PqInputKeyMismatch`] if the coin
     /// does not commit to the key's single-key script under its parameter set.
-    #[cfg(feature = "pq")]
     pub fn add_transparent_pq_input<FE>(
         &mut self,
         signing_key: transparent::pq::bonsai::SigningKey,
@@ -1659,7 +1643,6 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 return Err(Error::Sighash(SighashError::IndexOutOfRange));
             }
         }
-        #[cfg(feature = "pq")]
         {
             let inputs = self.pq_builder.inputs.len();
             // A v7 coinbase transaction spends nothing.
@@ -1724,10 +1707,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// Returns the post-quantum inputs' and outputs' share of the transparent value
     /// balance, zero without any.
     fn pq_value_balance(&self) -> Result<ZatBalance, BalanceError> {
-        #[cfg(feature = "pq")]
-        return self.pq_builder.value_balance();
-        #[cfg(not(feature = "pq"))]
-        Ok(ZatBalance::zero())
+        self.pq_builder.value_balance()
     }
 
     /// Returns the sum of the transparent, post-quantum, Sapling, Orchard, and Ironwood
@@ -1770,19 +1750,13 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     fn pq_input_sizes(
         &self,
     ) -> impl Iterator<Item = crate::transaction::fees::transparent::InputSize> + '_ {
-        #[cfg(feature = "pq")]
-        return self.pq_builder.input_sizes();
-        #[cfg(not(feature = "pq"))]
-        core::iter::empty()
+        self.pq_builder.input_sizes()
     }
 
     /// The sizes of the post-quantum outputs, which ZIP 317 counts as transparent
     /// outputs.
     fn pq_output_sizes(&self) -> impl Iterator<Item = usize> + '_ {
-        #[cfg(feature = "pq")]
-        return core::iter::repeat_n(v7::PqTxOut::SERIALIZED_SIZE, self.pq_builder.outputs.len());
-        #[cfg(not(feature = "pq"))]
-        core::iter::empty()
+        core::iter::repeat_n(v7::PqTxOut::SERIALIZED_SIZE, self.pq_builder.outputs.len())
     }
 
     /// Reports the calculated fee given the specified fee rule.
@@ -2004,9 +1978,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .transpose()?;
 
         // The signers of the post-quantum inputs, and the unsigned PQ inputs and outputs.
-        #[cfg(feature = "pq")]
         let network = self.params.network_type();
-        #[cfg(feature = "pq")]
         let (pq, pq_signers) = {
             let PqBuilder { inputs, outputs } = self.pq_builder;
             let unsigned = inputs
@@ -2084,7 +2056,6 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         };
 
         let unauthed_tx: TransactionData<A> = match v7_fields {
-            #[cfg(feature = "pq")]
             Some(fields) => TransactionData::from_parts_v7_with_pq(
                 self.consensus_branch_id,
                 0,
@@ -2095,18 +2066,6 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 ironwood_bundle,
                 fields,
                 pq,
-            )
-            .map_err(Error::V7Bundle)?,
-            #[cfg(not(feature = "pq"))]
-            Some(fields) => TransactionData::from_parts_v7(
-                self.consensus_branch_id,
-                0,
-                self.expiry_height,
-                transparent_bundle,
-                sapling_bundle,
-                orchard_bundle,
-                ironwood_bundle,
-                fields,
             )
             .map_err(Error::V7Bundle)?,
             None => TransactionData {
@@ -2129,7 +2088,6 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 orchard_bundle,
                 ironwood_bundle,
                 v7: None,
-                #[cfg(feature = "pq")]
                 pq: None,
             },
         };
@@ -2166,7 +2124,6 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
 
         // Each post-quantum input signs its own digest with its single key, under the
         // signing context of the network and its parameter set.
-        #[cfg(feature = "pq")]
         let pq = unauthed_tx
             .pq
             .as_ref()
@@ -2342,7 +2299,6 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             orchard_bundle,
             ironwood_bundle,
             v7: unauthed_tx.v7,
-            #[cfg(feature = "pq")]
             pq,
         };
 
@@ -3720,7 +3676,6 @@ mod tests {
             sapling_builder: None,
             orchard_builder: None,
             ironwood_builder: None,
-            #[cfg(feature = "pq")]
             pq_builder: Default::default(),
             _progress_notifier: (),
         };

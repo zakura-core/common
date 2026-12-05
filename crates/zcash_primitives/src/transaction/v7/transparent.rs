@@ -12,10 +12,7 @@
 //!   inputs' `sighashInfo` and `scriptSig`, then the PQ inputs' in the same form. No
 //!   count precedes either list: the effecting data fixes both.
 //!
-//! The PQ lists are always encoded and digested. Without the `pq` feature both counts
-//! must be zero, and a payload with a PQ input or output does not decode, so a parser
-//! that does not know the PQ rules fails closed. A transaction without PQ inputs or
-//! outputs then has the same encoding and digests in both builds.
+//! The PQ lists are always encoded and digested, as two zero counts when there are none.
 //!
 //! `lock_time` follows the PQ lists so that a transaction spending only PQ coins still
 //! has one, for `OP_CHECKLOCKTIMEVERIFY` and finality.
@@ -42,7 +39,6 @@ use ::transparent::{
 };
 use zcash_protocol::encoding::{Array, CompactSize, Vector};
 
-#[cfg(feature = "pq")]
 use super::pq::{self, PqParts};
 use super::{
     digest::{TRANSPARENT_PERSONALIZATION, hasher},
@@ -87,61 +83,18 @@ pub(crate) fn has_legacy_effects<A: transparent::Authorization>(
     !(bundle.vin.is_empty() && bundle.vout.is_empty())
 }
 
-/// Returns `true` if a v7 transaction has a PQ input or output, which it never has
-/// without the `pq` feature.
-#[allow(unused_variables)]
+/// Returns `true` if a v7 transaction has a PQ input or output.
 pub(crate) fn has_pq_effects<A: Authorization>(tx: &TransactionData<A>) -> bool {
-    #[cfg(feature = "pq")]
-    return tx.pq.as_ref().is_some_and(|parts| !parts.is_empty());
-    #[cfg(not(feature = "pq"))]
-    false
+    tx.pq.as_ref().is_some_and(|parts| !parts.is_empty())
 }
 
-/// The number of PQ inputs of a v7 transaction, zero without the `pq` feature.
-#[allow(unused_variables)]
+/// The number of PQ inputs of a v7 transaction.
 pub(crate) fn pq_input_count<A: Authorization>(tx: &TransactionData<A>) -> usize {
-    #[cfg(feature = "pq")]
-    return tx.pq.as_ref().map_or(0, |parts| parts.inputs().len());
-    #[cfg(not(feature = "pq"))]
-    0
+    tx.pq.as_ref().map_or(0, |parts| parts.inputs().len())
 }
 
 /// The PQ lists of an effecting payload.
-#[cfg(feature = "pq")]
 type PqEffects = pq::Effects;
-
-/// The PQ lists of an effecting payload, which without the `pq` feature must be empty.
-#[cfg(not(feature = "pq"))]
-struct PqEffects;
-
-#[cfg(not(feature = "pq"))]
-impl PqEffects {
-    /// Reads the PQ input and output counts, rejecting any that is not zero: without the
-    /// `pq` feature nothing could check a PQ input or output, so its transaction does not
-    /// decode.
-    fn read<R: Read>(mut reader: R) -> io::Result<Self> {
-        for _ in 0..2 {
-            if CompactSize::read(&mut reader)? != 0 {
-                return Err(invalid(
-                    "a v7 transparent bundle with post-quantum inputs or outputs needs the pq feature",
-                ));
-            }
-        }
-        Ok(Self)
-    }
-
-    fn input_count(&self) -> usize {
-        0
-    }
-
-    fn is_empty(&self) -> bool {
-        true
-    }
-
-    fn effects_digest(&self) -> Blake2bHash {
-        empty_pq_effects_digest()
-    }
-}
 
 /// The PQ effects digest of two zero counts.
 fn empty_pq_effects_digest() -> Blake2bHash {
@@ -221,10 +174,7 @@ impl Effects {
     /// then one per PQ input, each `sighashInfo` of any variant.
     pub(crate) fn read_auth<R: Read>(&self, mut reader: R) -> io::Result<Auth> {
         let legacy = Array::read(&mut reader, self.inputs.len(), |r| InputAuth::read(r))?;
-        #[cfg(feature = "pq")]
         let pq = pq::read_auth(&mut reader, self.pq.input_count())?;
-        #[cfg(not(feature = "pq"))]
-        let pq = Vec::new();
         Ok(Auth { legacy, pq })
     }
 
@@ -237,7 +187,6 @@ impl Effects {
             auth.legacy.len(),
             "the authorizing data was read with one scriptSig per legacy input"
         );
-        #[cfg(feature = "pq")]
         let pq = self.pq.into_parts(auth.pq)?;
         let vin = self
             .inputs
@@ -260,7 +209,6 @@ impl Effects {
         };
         Ok(Parts {
             bundle: has_legacy_effects(&bundle).then_some(bundle),
-            #[cfg(feature = "pq")]
             pq,
         })
     }
@@ -271,7 +219,6 @@ pub(crate) struct Parts {
     /// The legacy inputs and outputs, if there are any.
     pub(crate) bundle: Option<transparent::Bundle<transparent::Authorized>>,
     /// The PQ inputs and outputs, if there are any.
-    #[cfg(feature = "pq")]
     pub(crate) pq: Option<PqParts<transparent::Authorized>>,
 }
 
@@ -309,13 +256,7 @@ impl InputAuth {
 
 /// A.1.0 `transparent_auth_digest`, over the authorizing data of each input.
 pub(crate) fn auth_digest(auth: &Auth) -> Blake2bHash {
-    #[cfg(feature = "pq")]
     let pq_auth_digest = pq::auth_digest(&auth.pq);
-    #[cfg(not(feature = "pq"))]
-    let pq_auth_digest = {
-        debug_assert!(auth.pq.is_empty());
-        empty_pq_auth_digest()
-    };
     finish_auth_digest(
         legacy_auth_state(auth.legacy.iter().map(InputAuth::fields)),
         &pq_auth_digest,
@@ -408,10 +349,7 @@ pub(crate) fn write_effects<W: Write, A: Authorization>(
             CompactSize::write(&mut writer, 0)?;
         }
     }
-    #[cfg(feature = "pq")]
     pq::write_effects(&mut writer, tx.pq.as_ref())?;
-    #[cfg(not(feature = "pq"))]
-    write_empty_pq_effects(&mut writer)?;
     if has_auth(tx) {
         writer.write_u32_le(tx.lock_time)?;
     }
@@ -427,7 +365,6 @@ pub(crate) fn write_auth<W: Write>(
         sighash_info::write_v0(&mut writer)?;
         txin.script_sig().write(&mut writer)?;
     }
-    #[cfg(feature = "pq")]
     pq::write_auth(&mut writer, tx.pq.as_ref())?;
     Ok(())
 }

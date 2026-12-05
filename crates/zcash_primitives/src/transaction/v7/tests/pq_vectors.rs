@@ -27,8 +27,7 @@ use crate::transaction::{
 /// PQ lists, the PQ-only vector included.
 const LOCK_TIME: u32 = 2_999_990;
 
-/// The legacy-only transaction, as written on the wire. It is the same in builds with and
-/// without the `pq` feature.
+/// The legacy-only transaction, as written on the wire.
 const LEGACY_TX: &str = concat!(
     "07000080f7fffffffeffffff64000000020000f40100000000000005000cfeffffffffffff010000",
     "4401010101010101010101010101010101010101010101010101010101010101010100000000ffff",
@@ -152,84 +151,6 @@ fn a_bundle_7_entry_does_not_parse_in_any_build() {
     unregistered(Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap_err());
 }
 
-/// Without the `pq` feature a transparent bundle with a PQ input or output does not
-/// decode, so an unaware validator fails closed instead of skipping the PQ lists.
-#[cfg(not(feature = "pq"))]
-#[test]
-fn a_pq_input_or_output_does_not_decode_without_the_feature() {
-    let needs_pq = |error: corez::io::Error| {
-        assert_eq!(error.kind(), corez::io::ErrorKind::InvalidData);
-        assert_eq!(
-            alloc::string::ToString::to_string(&error),
-            "a v7 transparent bundle with post-quantum inputs or outputs needs the pq feature"
-        );
-    };
-    for tx in [MIXED_TX, PQ_ONLY_TX, PQ_OUTPUTS_TX] {
-        needs_pq(read(tx).unwrap_err());
-    }
-
-    // A non-zero count alone is enough: the legacy-only vector with one PQ output, or
-    // with one PQ input, in place of its two zero counts, before its lock time.
-    let one_output = [&[0x00, 0x01][..], &[0; 42]].concat();
-    let one_input = [&[0x01][..], &[0; 40], &[0x00]].concat();
-    for pq_lists in [one_output, one_input] {
-        let (header, deltas, mut effects, auths) = envelope(LEGACY_TX).into_parts();
-        assert_eq!(effects[0].bundle, BundleId::TRANSPARENT);
-        let data = &mut effects[0].data;
-        let lock_time = data.split_off(data.len() - 4);
-        data.truncate(data.len() - 2);
-        data.extend_from_slice(&pq_lists);
-        data.extend_from_slice(&lock_time);
-        let mut bytes = Vec::new();
-        Envelope::new(header, deltas, effects, auths)
-            .unwrap()
-            .write(&mut bytes)
-            .unwrap();
-        needs_pq(Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap_err());
-    }
-
-    // Nor can the envelope digest the transparent payload, so `Envelope::txid` fails on
-    // it rather than taking a caller's digest for it. A tool built without the feature
-    // can still identify the transaction with `txid_with_bundle_digests`, supplying the
-    // transparent effects digest itself.
-    let envelope = envelope(MIXED_TX);
-    assert!(matches!(
-        envelope.txid(|_| Some([0; 32])),
-        Err(super::super::DigestError::InvalidPayload {
-            bundle: BundleId::TRANSPARENT,
-            ..
-        })
-    ));
-    let transparent_effects_digest =
-        <[u8; 32]>::try_from(hex::decode(TRANSPARENT_EFFECTS_DIGEST).unwrap()).unwrap();
-    let txid = envelope
-        .txid_with_bundle_digests(|bundle| {
-            assert_eq!(bundle.bundle, BundleId::TRANSPARENT);
-            Ok::<_, core::convert::Infallible>(transparent_effects_digest)
-        })
-        .unwrap();
-    check("txid", txid.as_ref(), MIXED_TXID);
-
-    // The same holds for the authorizing data commitment.
-    assert!(matches!(
-        envelope.auth_digest(|_| Some([0; 32])),
-        Err(super::super::DigestError::InvalidPayload {
-            bundle: BundleId::TRANSPARENT,
-            ..
-        })
-    ));
-    let transparent_auth_digest =
-        <[u8; 32]>::try_from(hex::decode(TRANSPARENT_AUTH_DIGEST).unwrap()).unwrap();
-    let auth = envelope
-        .auth_digest_with_bundle_digests(|bundle| {
-            assert_eq!(bundle.bundle, BundleId::TRANSPARENT);
-            Ok::<_, core::convert::Infallible>(transparent_auth_digest)
-        })
-        .unwrap();
-    check("auth commitment", auth.as_bytes(), MIXED_AUTH_COMMITMENT);
-}
-
-#[cfg(feature = "pq")]
 mod with_pq {
     use alloc::format;
     use alloc::vec;

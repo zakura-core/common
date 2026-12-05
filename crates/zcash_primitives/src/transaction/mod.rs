@@ -2,7 +2,6 @@
 pub mod builder;
 pub mod components;
 pub mod fees;
-#[cfg(feature = "pq")]
 pub mod pq;
 pub mod sighash;
 pub mod sighash_v4;
@@ -330,7 +329,6 @@ pub struct TransactionData<A: Authorization> {
     /// The post-quantum inputs and outputs of the transparent bundle, which only a v7
     /// transaction has, and which are `None` when there are neither. Their inputs'
     /// `scriptSig`s take the transparent bundle's authorization state.
-    #[cfg(feature = "pq")]
     pq: Option<v7::PqParts<A::TransparentAuth>>,
 }
 
@@ -347,7 +345,6 @@ impl Clone for TransactionData<Authorized> {
             orchard_bundle: self.orchard_bundle.clone(),
             ironwood_bundle: self.ironwood_bundle.clone(),
             v7: self.v7.clone(),
-            #[cfg(feature = "pq")]
             pq: self.pq.clone(),
         }
     }
@@ -398,7 +395,6 @@ impl<A: Authorization> TransactionData<A> {
             orchard_bundle,
             ironwood_bundle: None,
             v7: None,
-            #[cfg(feature = "pq")]
             pq: None,
         }
     }
@@ -436,7 +432,6 @@ impl<A: Authorization> TransactionData<A> {
             orchard_bundle,
             ironwood_bundle,
             v7: None,
-            #[cfg(feature = "pq")]
             pq: None,
         }
     }
@@ -451,7 +446,6 @@ impl<A: Authorization> TransactionData<A> {
     /// with neither inputs nor outputs are dropped, since the encoding then holds two zero
     /// counts. Beyond the rules [`TransactionData::from_parts_v7`] checks, a coinbase
     /// transaction has no PQ inputs.
-    #[cfg(feature = "pq")]
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_v7_with_pq(
         consensus_branch_id: BranchId,
@@ -522,7 +516,6 @@ impl<A: Authorization> TransactionData<A> {
             orchard_bundle,
             ironwood_bundle,
             v7: Some(fields),
-            #[cfg(feature = "pq")]
             pq: None,
         })
     }
@@ -593,7 +586,6 @@ impl<A: Authorization> TransactionData<A> {
 
     /// Returns the post-quantum inputs and outputs of a v7 transaction's transparent
     /// bundle, or `None` if it has neither.
-    #[cfg(feature = "pq")]
     pub fn pq_parts(&self) -> Option<&v7::PqParts<A::TransparentAuth>> {
         self.pq.as_ref()
     }
@@ -710,7 +702,6 @@ impl<A: Authorization> TransactionData<A> {
                 fields.coinbase_bundle.as_ref(),
                 v7::transparent::has_auth(self).then_some(self.lock_time),
             );
-            #[cfg(feature = "pq")]
             let digests = digester.digest_v7_pq(digests, self.pq.as_ref());
             digests
         });
@@ -755,7 +746,7 @@ impl<A: Authorization> TransactionData<A> {
     /// bundles of v7 data must still satisfy the ZIP 248 bundle-local rules, which
     /// [`TransactionData::freeze`] checks.
     ///
-    /// With the `pq` feature, `f_pq` maps the post-quantum inputs and outputs of the
+    /// `f_pq` maps the post-quantum inputs and outputs of the
     /// transparent bundle, whose inputs' `scriptSig`s take the transparent authorization
     /// state.
     pub fn map_bundles<B: Authorization>(
@@ -770,7 +761,7 @@ impl<A: Authorization> TransactionData<A> {
             Option<orchard::bundle::Bundle<A::OrchardAuth, ZatBalance>>,
         )
             -> Option<orchard::bundle::Bundle<B::OrchardAuth, ZatBalance>>,
-        #[cfg(feature = "pq")] f_pq: impl FnOnce(
+        f_pq: impl FnOnce(
             Option<v7::PqParts<A::TransparentAuth>>,
         ) -> Option<v7::PqParts<B::TransparentAuth>>,
     ) -> TransactionData<B> {
@@ -785,7 +776,6 @@ impl<A: Authorization> TransactionData<A> {
             orchard_bundle: f_orchard(self.orchard_bundle),
             ironwood_bundle: f_orchard(self.ironwood_bundle),
             v7: self.v7,
-            #[cfg(feature = "pq")]
             pq: f_pq(self.pq),
         }
     }
@@ -800,7 +790,7 @@ impl<A: Authorization> TransactionData<A> {
     /// bundles of v7 data must still satisfy the ZIP 248 bundle-local rules, which
     /// [`TransactionData::freeze`] checks.
     ///
-    /// With the `pq` feature, `f_pq` maps the post-quantum inputs and outputs of the
+    /// `f_pq` maps the post-quantum inputs and outputs of the
     /// transparent bundle, whose inputs' `scriptSig`s take the transparent authorization
     /// state.
     pub fn try_map_bundles<B: Authorization, E>(
@@ -819,10 +809,9 @@ impl<A: Authorization> TransactionData<A> {
             Option<orchard::bundle::Bundle<B::OrchardAuth, ZatBalance>>,
             E,
         >,
-        #[cfg(feature = "pq")] f_pq: impl FnOnce(
+        f_pq: impl FnOnce(
             Option<v7::PqParts<A::TransparentAuth>>,
-        )
-            -> Result<Option<v7::PqParts<B::TransparentAuth>>, E>,
+        ) -> Result<Option<v7::PqParts<B::TransparentAuth>>, E>,
     ) -> Result<TransactionData<B>, E> {
         Ok(TransactionData {
             version: self.version,
@@ -835,7 +824,6 @@ impl<A: Authorization> TransactionData<A> {
             orchard_bundle: f_orchard(self.orchard_bundle)?,
             ironwood_bundle: f_orchard(self.ironwood_bundle)?,
             v7: self.v7,
-            #[cfg(feature = "pq")]
             pq: f_pq(self.pq)?,
         })
     }
@@ -847,7 +835,6 @@ impl<A: Authorization> TransactionData<A> {
         mut f_orchard: impl orchard_serialization::MapAuth<A::OrchardAuth, B::OrchardAuth>,
     ) -> TransactionData<B> {
         // A PQ input's scriptSig takes the transparent authorization state.
-        #[cfg(feature = "pq")]
         let pq = self
             .pq
             .map(|b| b.map_script_sigs(|s| f_transparent.map_script_sig(s)));
@@ -884,7 +871,6 @@ impl<A: Authorization> TransactionData<A> {
                 )
             }),
             v7: self.v7,
-            #[cfg(feature = "pq")]
             pq,
         }
     }
@@ -1068,7 +1054,6 @@ impl Transaction {
             orchard_bundle: None,
             ironwood_bundle: None,
             v7: None,
-            #[cfg(feature = "pq")]
             pq: None,
         })
     }
@@ -1119,7 +1104,6 @@ impl Transaction {
             orchard_bundle,
             ironwood_bundle: None,
             v7: None,
-            #[cfg(feature = "pq")]
             pq: None,
         };
 
@@ -1156,7 +1140,6 @@ impl Transaction {
             orchard_bundle,
             ironwood_bundle,
             v7: None,
-            #[cfg(feature = "pq")]
             pq: None,
         };
 
@@ -1460,7 +1443,6 @@ pub trait TransactionDigest<A: Authorization> {
     /// Adds the digests of the post-quantum inputs and outputs of the transparent bundle
     /// to the digest of the parts only version 7 transactions have. It is called only for
     /// version 7 transactions.
-    #[cfg(feature = "pq")]
     fn digest_v7_pq(
         &self,
         v7_digest: Self::V7Digest,
@@ -1548,7 +1530,6 @@ pub mod testing {
                 orchard_bundle,
                 ironwood_bundle,
                 v7,
-                #[cfg(feature = "pq")]
                 pq: None,
             };
             v7::testing::fit_v7_fields(&mut tx);
