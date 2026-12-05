@@ -144,6 +144,77 @@ impl fmt::Debug for PqReceiver {
     }
 }
 
+/// The post-quantum receivers a Revision 2 Unified Incoming Viewing Key carries, in the order
+/// of the diversifier indices that select them.
+///
+/// A hash-based public key cannot be derived without its secret, so there is no extended
+/// public key a watch-only wallet could derive receivers from. The holder of the keys
+/// exports the receivers themselves, and a later export appends to the list.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct PqReceivers(Vec<u8>);
+
+impl PqReceivers {
+    /// The list holding `receivers` in order, or `None` if it is empty.
+    pub fn new(receivers: &[PqReceiver]) -> Option<Self> {
+        if receivers.is_empty() {
+            return None;
+        }
+        Some(Self(
+            receivers
+                .iter()
+                .flat_map(|receiver| receiver.as_bytes().iter().copied())
+                .collect(),
+        ))
+    }
+
+    /// The list whose item data is `data`: one or more concatenated 33-byte receivers.
+    pub fn from_bytes(data: &[u8]) -> Option<Self> {
+        (!data.is_empty() && data.len() % PQ_RECEIVER_BYTES == 0).then(|| Self(data.to_vec()))
+    }
+
+    /// The number of receivers. Never zero.
+    pub fn len(&self) -> usize {
+        self.0.len() / PQ_RECEIVER_BYTES
+    }
+
+    /// Always false: a list holds at least one receiver.
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+
+    /// The receiver at diversifier index `index`, or `None` once the list is exhausted.
+    pub fn get(&self, index: usize) -> Option<PqReceiver> {
+        self.0
+            .chunks_exact(PQ_RECEIVER_BYTES)
+            .nth(index)
+            .map(|bytes| PqReceiver::from_bytes(bytes.try_into().expect("exact chunk")))
+    }
+
+    /// The receivers, in index order.
+    pub fn iter(&self) -> impl Iterator<Item = PqReceiver> + '_ {
+        self.0
+            .chunks_exact(PQ_RECEIVER_BYTES)
+            .map(|bytes| PqReceiver::from_bytes(bytes.try_into().expect("exact chunk")))
+    }
+
+    /// Whether `other` keeps every receiver of this list at its index, as a later export
+    /// for the same account must.
+    pub fn is_extended_by(&self, other: &Self) -> bool {
+        other.0.starts_with(&self.0)
+    }
+
+    /// The item's data, as a viewing key carries it.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PqReceivers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
 /// Typecodes for data items (receivers / viewing keys).
 ///
 /// The derived ordering coincides with ascending typecode value order (the canonical
@@ -175,6 +246,9 @@ pub enum DataTypecode {
     Orchard,
     /// A post-quantum transparent receiver of output format 0: a scheme byte and a 32-byte
     /// commitment to the script that may spend the output.
+    ///
+    /// In a Revision 2 incoming viewing key, a list of such receivers. A full viewing key may
+    /// not carry this typecode.
     PqTransparent,
     /// An unknown data typecode.
     Unknown(u32),
@@ -533,9 +607,12 @@ impl Error for P2shItemError {}
 pub enum ParseError {
     /// The unified container contains both P2PKH and P2SH items.
     BothP2phkAndP2sh,
-    /// A Unified Address with a post-quantum item (`0x04`) contains
+    /// A Unified Address or Incoming Viewing Key with a post-quantum item (`0x04`) contains
     /// a data item other than that one and an Orchard-protocol item (`0x03`).
     InvalidPqCompanion(DataTypecode),
+    /// A Unified Full Viewing Key contains a post-quantum item (`0x04`), which no full
+    /// viewing key may carry.
+    PqItemInFullViewingKey,
     /// The unified container contains a duplicated typecode.
     DuplicateTypecode(Typecode),
     /// The parsed typecode exceeds the maximum allowed CompactSize value.
@@ -583,6 +660,10 @@ impl fmt::Display for ParseError {
                 f,
                 "unified container with a post-quantum item cannot contain data typecode 0x{:02X}",
                 u32::from(*dt)
+            ),
+            ParseError::PqItemInFullViewingKey => write!(
+                f,
+                "a unified full viewing key cannot contain a post-quantum item"
             ),
             ParseError::DuplicateTypecode(c) => write!(f, "Duplicate typecode {}", u32::from(*c)),
             ParseError::InvalidTypecodeValue(v) => write!(f, "Typecode value out of range {v}"),
@@ -996,8 +1077,13 @@ pub(crate) mod private {
                 return Err(ParseError::NoDataItems);
             }
 
-            // A PQ address may also carry an Orchard receiver, including when Orchard is
-            // opaque to this build. Metadata is checked independently.
+            // A Unified Address or Incoming Viewing Key with a post-quantum item (0x04) may
+            // contain only that item and optionally one Orchard-protocol item (0x03), so a
+            // sender that does not know the post-quantum receiver falls back only to a
+            // shielded payment that stays recoverable. Metadata items are evaluated
+            // independently under ZIP 316. A full viewing key cannot carry 0x04 at all. The
+            // Orchard typecode is compared by value, because a consumer built without Orchard
+            // support carries an Orchard item as an opaque item with typecode 0x03.
             let has_pq = items.iter().any(|item| {
                 matches!(
                     item,
@@ -1005,6 +1091,13 @@ pub(crate) mod private {
                 )
             });
             if has_pq {
+                // The post-quantum viewing key item is defined for Revision 2 alone.
+                if !Self::IS_ADDRESS && revision == Revision::R0 {
+                    return Err(ParseError::NotDefinedInRevision {
+                        typecode: Typecode::Data(super::DataTypecode::PqTransparent),
+                        revision,
+                    });
+                }
                 for item in &items {
                     if let Uitem::Data(d) = item {
                         let dt = d.typecode();
@@ -1248,7 +1341,7 @@ pub trait Encoding: private::SealedContainer {
     /// Constructs a value of a unified container type from a vector of items,
     /// sorted according to typecode as specified in ZIP 316.
     ///
-    /// A caller may preserve a post-quantum address receiver as opaque bytes. Its numeric
+    /// A caller may preserve a post-quantum data item as opaque bytes. Its numeric
     /// typecode determines how to parse and validate it, just as it does on the wire.
     /// This function will return an error if ZIP 316 invariants are violated.
     fn try_from_items(
@@ -1257,10 +1350,7 @@ pub trait Encoding: private::SealedContainer {
     ) -> Result<Self, ParseError> {
         for item in &mut items {
             match item {
-                Uitem::Data(d)
-                    if Self::IS_ADDRESS
-                        && d.typecode() == DataTypecode::Unknown(PQ_FORMAT_0_TYPECODE) =>
-                {
+                Uitem::Data(d) if d.typecode() == DataTypecode::Unknown(PQ_FORMAT_0_TYPECODE) => {
                     *d = Self::Item::parse(DataTypecode::PqTransparent, d.data())?;
                 }
                 Uitem::Metadata(MetadataItem::Unknown { typecode, .. })
@@ -1460,46 +1550,160 @@ mod tests {
         }
     }
 
+    /// No full viewing key may carry the PQ typecode, at any revision.
     #[test]
-    fn viewing_keys_preserve_the_opaque_pq_typecode() {
-        use super::{
-            Container, Encoding, Fvk, Ivk, PQ_FORMAT_0_TYPECODE, Revision, Ufvk, Uitem, Uivk,
-        };
+    fn a_full_viewing_key_with_a_pq_item_is_rejected() {
         use alloc::vec;
         use zcash_protocol::consensus::NetworkType;
 
-        let items = vec![
-            Uitem::Data(Fvk::Sapling([5; 128])),
-            Uitem::Data(Fvk::Unknown {
-                typecode: PQ_FORMAT_0_TYPECODE,
-                data: vec![2; 32],
-            }),
-        ];
+        use super::{Encoding, PQ_FORMAT_0_TYPECODE, ParseError, Revision, Ufvk, Uitem};
+        use crate::unified::Fvk;
+
         for revision in [Revision::R0, Revision::R2] {
-            let ufvk = Ufvk::try_from_items(revision, items.clone()).unwrap();
-            assert!(ufvk.items().contains(&Fvk::Unknown {
-                typecode: PQ_FORMAT_0_TYPECODE,
-                data: vec![2; 32],
-            }));
+            let items = vec![
+                Uitem::Data(Fvk::Sapling([5; 128])),
+                Uitem::Data(Fvk::Unknown {
+                    typecode: PQ_FORMAT_0_TYPECODE,
+                    data: vec![1; 33],
+                }),
+            ];
+            assert_eq!(
+                Ufvk::try_from_items(revision, items.clone()),
+                Err(ParseError::PqItemInFullViewingKey),
+            );
+            let ufvk = Ufvk { revision, items };
             assert_eq!(
                 Ufvk::decode(&ufvk.encode(&NetworkType::Main)),
-                Ok((NetworkType::Main, revision, ufvk))
+                Err(ParseError::PqItemInFullViewingKey),
+                "{revision:?}"
             );
         }
+    }
+
+    /// A Revision 2 incoming viewing key may carry a list of PQ receivers beside an Orchard
+    /// item, and a wallet derives the receiver at index `j` from entry `j` alone.
+    #[test]
+    fn an_incoming_viewing_key_carries_a_list_of_pq_receivers() {
+        use alloc::vec;
+        use alloc::vec::Vec;
+        use zcash_protocol::consensus::NetworkType;
+
+        use super::{
+            DataTypecode, Encoding, PQ_FORMAT_0_TYPECODE, ParseError, PqReceiver, PqReceivers,
+            PqScheme, Revision, Typecode, Uitem, Uivk,
+        };
+        use crate::unified::{Container, Ivk};
+
+        let a = PqReceiver::new(PqScheme::Bonsai, [0xaa; 32]);
+        let b = PqReceiver::new(PqScheme::Unknown(7), [0xbb; 32]);
+        let c = PqReceiver::new(PqScheme::Bonsai, [0xcc; 32]);
+        let first = PqReceivers::new(&[a, b]).unwrap();
+        assert!(PqReceivers::new(&[]).is_none());
+        assert_eq!(first.len(), 2);
+        assert_eq!(first.get(0), Some(a));
+        assert_eq!(first.get(1), Some(b));
+        assert_eq!(first.get(2), None, "the list is exhausted at its length");
+        assert_eq!(first.iter().collect::<Vec<_>>(), vec![a, b]);
+
+        // A later export keeps every earlier entry at its index.
+        let second = PqReceivers::new(&[a, b, c]).unwrap();
+        assert!(first.is_extended_by(&second));
+        assert!(first.is_extended_by(&first));
+        assert!(!second.is_extended_by(&first));
+        assert!(!first.is_extended_by(&PqReceivers::new(&[b, a, c]).unwrap()));
+
+        // The item is the receivers concatenated, with no count of its own.
         let uivk = Uivk::try_from_items(
             Revision::R2,
             vec![
                 Uitem::Data(Ivk::Orchard([4; 64])),
-                Uitem::Data(Ivk::Unknown {
-                    typecode: PQ_FORMAT_0_TYPECODE,
-                    data: vec![2; 32],
-                }),
+                Uitem::Data(Ivk::PqTransparent(second.clone())),
             ],
         )
         .unwrap();
+        let mut expected_data = Vec::new();
+        for receiver in [a, b, c] {
+            expected_data.extend_from_slice(receiver.as_bytes());
+        }
+        assert_eq!(second.as_bytes(), &expected_data[..]);
         assert_eq!(
             Uivk::decode(&uivk.encode(&NetworkType::Main)),
-            Ok((NetworkType::Main, Revision::R2, uivk))
+            Ok((NetworkType::Main, Revision::R2, uivk.clone()))
+        );
+        assert!(uivk.items().contains(&Ivk::PqTransparent(second)));
+
+        // Reject malformed lists both at construction and when received on the wire.
+        for length in [0usize, 32, 34, 65] {
+            let items = vec![
+                Uitem::Data(Ivk::Orchard([4; 64])),
+                Uitem::Data(Ivk::Unknown {
+                    typecode: PQ_FORMAT_0_TYPECODE,
+                    data: vec![1; length],
+                }),
+            ];
+            assert!(matches!(
+                Uivk::try_from_items(Revision::R2, items.clone()),
+                Err(ParseError::InvalidEncoding(_))
+            ));
+            let malformed = Uivk {
+                revision: Revision::R2,
+                items,
+            };
+            assert!(
+                matches!(
+                    Uivk::decode(&malformed.encode(&NetworkType::Main)),
+                    Err(ParseError::InvalidEncoding(_))
+                ),
+                "{length} bytes"
+            );
+        }
+
+        // The item is defined for Revision 2 alone.
+        let receivers = PqReceivers::new(&[a]).unwrap();
+        assert_eq!(
+            Uivk::try_from_items(
+                Revision::R0,
+                vec![
+                    Uitem::Data(Ivk::Orchard([4; 64])),
+                    Uitem::Data(Ivk::PqTransparent(receivers.clone())),
+                ],
+            ),
+            Err(ParseError::NotDefinedInRevision {
+                typecode: Typecode::Data(DataTypecode::PqTransparent),
+                revision: Revision::R0,
+            })
+        );
+
+        // Beside it, only an Orchard item: every other item makes the key invalid.
+        for (companion, typecode) in [
+            (Ivk::P2pkh([5; 65]), DataTypecode::P2pkh),
+            (Ivk::Sapling([6; 64]), DataTypecode::Sapling),
+            (
+                Ivk::Unknown {
+                    typecode: 0x05,
+                    data: vec![7; 32],
+                },
+                DataTypecode::Unknown(0x05),
+            ),
+        ] {
+            assert_eq!(
+                Uivk::try_from_items(
+                    Revision::R2,
+                    vec![
+                        Uitem::Data(companion),
+                        Uitem::Data(Ivk::PqTransparent(receivers.clone())),
+                    ],
+                ),
+                Err(ParseError::InvalidPqCompanion(typecode))
+            );
+        }
+        // The list may be the key's only item.
+        assert!(
+            Uivk::try_from_items(
+                Revision::R2,
+                vec![Uitem::Data(Ivk::PqTransparent(receivers))]
+            )
+            .is_ok()
         );
     }
 
