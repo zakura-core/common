@@ -31,6 +31,13 @@ const AMOUNTS_PERSONALIZATION: &[u8; 16] = b"ZTxTrAmountsHash";
 const SCRIPTS_PERSONALIZATION: &[u8; 16] = b"ZTxTrScriptsHash";
 /// `sighashVariant` of the only variant ZIP 248 defines.
 const SIGHASH_VARIANT_0: u8 = 0;
+/// The digest of the outputs that a transaction's post-quantum inputs spend, which each
+/// PQ signature's context commits to.
+const PQ_SPENT_OUTPUTS_PERSONALIZATION: &[u8; 16] = b"ZTxPqSpentOutHsh";
+/// The tag that begins a post-quantum input's signature context. PQ and legacy inputs
+/// sign in the same bundle, the transparent bundle (0, 0), so the tag keeps their
+/// contexts apart: a legacy input's context begins with its previous output's txid.
+const PQ_SIGNATURE_CONTEXT_TAG: &[u8; 16] = b"ZTxPqSigContext_";
 
 fn hasher(personal: &[u8; 16]) -> StateWrite {
     StateWrite(Params::new().hash_length(32).personal(personal).to_state())
@@ -41,6 +48,7 @@ fn hasher(personal: &[u8; 16]) -> StateWrite {
 ///
 /// Each signature digest continues a copy of this hash state with the signature's bundle
 /// and context, so the transaction-wide digests are computed once per transaction.
+#[derive(Clone, Debug)]
 pub(crate) struct SighashPrefix(State);
 
 #[cfg(all(
@@ -84,6 +92,52 @@ impl SighashPrefix {
         h.write_all(signature_context).unwrap();
         h.finalize()
     }
+
+    /// Completes the digest that the signatures of the post-quantum input at `index`
+    /// sign, which spends `spent_output` through `prevout` with sequence number
+    /// `sequence`. `spent_outputs_digest` is [`pq_spent_outputs_digest`] of the outputs
+    /// that all of the transaction's PQ inputs spend. The digest is in the transparent
+    /// bundle, and its context begins with the PQ signature context tag.
+    ///
+    /// The work is proportional to this one input, so a verifier that keeps the prefix
+    /// and the spent outputs digest checks every input of a transaction in linear time.
+    pub(crate) fn pq_digest(
+        &self,
+        spent_outputs_digest: &Blake2bHash,
+        prevout: &::transparent::bundle::OutPoint,
+        spent_output: &super::v7::PqTxOut,
+        sequence: u32,
+        index: usize,
+    ) -> Result<super::sighash::SignatureHash, SighashError> {
+        let mut context = Vec::new();
+        context.write_all(PQ_SIGNATURE_CONTEXT_TAG).unwrap();
+        context.write_all(spent_outputs_digest.as_bytes()).unwrap();
+        prevout.write(&mut context).unwrap();
+        write_pq_spent(&mut context, spent_output).unwrap();
+        context.write_all(&sequence.to_le_bytes()).unwrap();
+        context.write_all(&index_bytes(index)?).unwrap();
+        Ok(super::sighash::SignatureHash(
+            self.digest(BundleId::TRANSPARENT, &context),
+        ))
+    }
+}
+
+/// Writes what a PQ signature's context commits to of a spent PQ output: its value,
+/// format, scheme and commitment.
+fn write_pq_spent(w: &mut dyn Write, output: &super::v7::PqTxOut) -> corez::io::Result<()> {
+    w.write_all(&output.value().to_i64_le_bytes())?;
+    w.write_all(&[output.format(), output.scheme()])?;
+    w.write_all(output.commitment())
+}
+
+/// The digest of the outputs that a transaction's post-quantum inputs spend, one per
+/// input in input order, which every PQ signature's context commits to first.
+pub(crate) fn pq_spent_outputs_digest(spent_outputs: &[super::v7::PqTxOut]) -> Blake2bHash {
+    let mut h = hasher(PQ_SPENT_OUTPUTS_PERSONALIZATION);
+    for output in spent_outputs {
+        write_pq_spent(&mut h, output).unwrap();
+    }
+    h.finalize()
 }
 
 /// Computes the variant 0 signature digest of a signature in a v7 transaction.
@@ -128,6 +182,16 @@ where
         txid_parts: &TxDigests<Blake2bHash>,
     ) -> Result<Self, SighashError> {
         let spent = SpentOutputs::of(tx)?;
+        Self::with_spent_outputs(tx, txid_parts, spent)
+    }
+}
+
+impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
+    pub(super) fn with_spent_outputs(
+        tx: &'a TransactionData<A>,
+        txid_parts: &TxDigests<Blake2bHash>,
+        spent: SpentOutputs,
+    ) -> Result<Self, SighashError> {
         let prefix = SighashPrefix::new(tx.consensus_branch_id, txid_parts, &spent)?;
         Ok(Self { tx, spent, prefix })
     }
@@ -204,6 +268,58 @@ where
     }
 }
 
+impl<A: Authorization> V7SignatureHashes<'_, A> {
+    /// Computes the digest that the signatures of the post-quantum input at `index` sign.
+    ///
+    /// `spent_outputs` are the PQ outputs that the transaction's PQ inputs spend, one per
+    /// input in input order. The digest continues the shared prefix, which commits to the
+    /// transaction identifier (so to every PQ input and output) and to the outputs the
+    /// legacy transparent inputs spend, with the transparent bundle's identifier (0, 0)
+    /// and this context:
+    ///
+    /// - the 16-byte tag `ZTxPqSigContext_`;
+    /// - a digest of every PQ spent output's value, format, scheme and commitment;
+    /// - the input's previous output, and its spent output's value, format, scheme and
+    ///   commitment;
+    /// - the input's sequence number and its two-byte position among the PQ inputs.
+    ///
+    /// The tag keeps this context apart from a legacy transparent input's, which begins
+    /// with its previous output, so a signature for one cannot verify as the other. Only
+    /// `SIGHASH_ALL` exists for PQ signatures, so the digest takes no hash type.
+    ///
+    /// Legacy transparent and shielded signatures do not commit to the values of the PQ
+    /// coins spent, only to their outpoints through the transaction identifier. They need
+    /// not: the identifier commits to every value pool delta, the transparent delta and
+    /// the fee among them, so a signer knows exactly what the transaction moves and pays
+    /// whatever the PQ coins hold, and a validator rejects the transaction unless the
+    /// transparent delta is the value balance of the coins actually spent.
+    ///
+    /// Returns [`SighashError::IndexOutOfRange`] if the transaction has no PQ input at
+    /// `index`, and [`SighashError::SpentOutputMismatch`] if `spent_outputs` does not have
+    /// one output per PQ input.
+    pub fn pq_signature_hash(
+        &self,
+        index: usize,
+        spent_outputs: &[super::v7::PqTxOut],
+    ) -> Result<super::sighash::SignatureHash, SighashError> {
+        let bundle = self.tx.pq.as_ref().ok_or(SighashError::IndexOutOfRange)?;
+        let input = bundle
+            .inputs()
+            .get(index)
+            .ok_or(SighashError::IndexOutOfRange)?;
+        if spent_outputs.len() != bundle.inputs().len() {
+            return Err(SighashError::SpentOutputMismatch);
+        }
+        self.prefix.pq_digest(
+            &pq_spent_outputs_digest(spent_outputs),
+            input.prevout(),
+            &spent_outputs[index],
+            input.sequence(),
+            index,
+        )
+    }
+}
+
 /// The amounts and script public keys of the outputs that a transaction's transparent
 /// inputs spend, in input order.
 pub(crate) struct SpentOutputs {
@@ -223,9 +339,16 @@ impl SpentOutputs {
                 script_pubkeys: Vec::new(),
             });
         };
-        let amounts = bundle.authorization.input_amounts();
-        let script_pubkeys = bundle.authorization.input_scriptpubkeys();
-        if amounts.len() != bundle.vin.len() || script_pubkeys.len() != bundle.vin.len() {
+        Self::from_context(bundle.vin.len(), &bundle.authorization)
+    }
+
+    pub(super) fn from_context(
+        count: usize,
+        context: &impl TransparentAuthorizingContext,
+    ) -> Result<Self, SighashError> {
+        let amounts = context.input_amounts();
+        let script_pubkeys = context.input_scriptpubkeys();
+        if amounts.len() != count || script_pubkeys.len() != count {
             return Err(SighashError::SpentOutputMismatch);
         }
         Ok(Self {

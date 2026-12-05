@@ -1,7 +1,11 @@
 """Checks the post-quantum vectors of `pq_vectors.rs` against the independent ZIP 248
-oracle, and encodes the mixed vector from its parts independently of the Rust writer."""
+oracle (their transaction identifiers, authorizing data commitments and the digest each
+post-quantum input signs), and encodes the mixed vector from its parts independently of
+the Rust writer."""
 
+import contextlib
 import importlib.util
+import io
 import re
 import struct
 import sys
@@ -21,27 +25,55 @@ oracle = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = oracle
 SPEC.loader.exec_module(oracle)
 
-# The vectors' names in `pq_vectors.rs`.
-VECTORS = ["LEGACY", "MIXED", "PQ_ONLY", "PQ_OUTPUTS", "COINBASE"]
+# The coins the vectors' inputs spend, as `pq_vectors.rs` builds them: each legacy input
+# spends 1,000 zatoshis locked by `OP_1`, and the PQ inputs spend these format 0, Bonsai
+# (scheme 1) coins in input order.
+LEGACY_COIN = (1_000, "51")
+PQ_COINS = [(700, 0, 1, "33" * 32), (800, 0, 1, "44" * 32)]
+
+# Each vector: its name in `pq_vectors.rs`, how many legacy inputs and PQ inputs it has,
+# and the name of its PQ signature digests, if it has PQ inputs.
+VECTORS = [
+    ("LEGACY", 1, 0, None),
+    ("MIXED", 1, 2, "PQ_SIGHASHES"),
+    ("PQ_ONLY", 0, 2, "PQ_ONLY_SIGHASHES"),
+    ("PQ_OUTPUTS", 1, 0, None),
+    ("COINBASE", 0, 0, None),
+]
 
 
 def constants(text):
-    """Reads the string constants of a Rust file by name. A constant defined as another
-    constant's name takes that constant's value."""
+    """Reads the string constants of a Rust file, and string arrays, by name. A constant
+    defined as another constant's name takes that constant's value."""
     values = {}
     pattern = re.compile(
-        r"const ([A-Z0-9_]+): &str =\s*(concat!\((.*?)\)|\"([0-9a-f]*)\"|([A-Z0-9_]+));",
+        r"const ([A-Z0-9_]+): (?:&str|\[&str; \d+\]) =\s*"
+        r"(concat!\((.*?)\)|\[(.*?)\]|\"([0-9a-f]*)\"|([A-Z0-9_]+));",
         re.S,
     )
     for m in pattern.finditer(text):
-        name, _, concat, literal, alias = m.groups()
+        name, _, concat, array, literal, alias = m.groups()
         if concat is not None:
             values[name] = "".join(re.findall(r'"([0-9a-f]*)"', concat))
+        elif array is not None:
+            values[name] = re.findall(r'"([0-9a-f]+)"', array)
         elif literal is not None:
             values[name] = literal
         else:
             values[name] = values[alias]
     return values
+
+
+def pq_sighashes(tx, legacy_inputs, coins):
+    """Runs the oracle's `--pq-sighashes` mode on `tx`, whose PQ inputs spend `coins`,
+    and returns the digests it prints."""
+    amounts = ",".join(str(LEGACY_COIN[0]) for _ in range(legacy_inputs))
+    scripts = ",".join(LEGACY_COIN[1] for _ in range(legacy_inputs))
+    pq = ",".join(f"{v}:{f}:{s}:{c}" for v, f, s, c in coins)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        oracle.main(["--pq-sighashes", tx, amounts, scripts, pq])
+    return [line.split()[2] for line in out.getvalue().splitlines()]
 
 
 def sized(data):
@@ -71,16 +103,29 @@ class PqVectorsTest(unittest.TestCase):
         self.values = constants(PQ_VECTORS.read_text())
 
     def test_oracle_agrees_with_the_pq_vectors(self):
-        for name in VECTORS:
+        for name, legacy_inputs, pq_inputs, sighashes in VECTORS:
             with self.subTest(vector=name):
-                txid, auth, _ = oracle.digests(bytes.fromhex(self.values[f"{name}_TX"]))
+                tx = self.values[f"{name}_TX"]
+                txid, auth, _ = oracle.digests(bytes.fromhex(tx))
                 self.assertEqual(txid.hex(), self.values[f"{name}_TXID"])
                 self.assertEqual(auth.hex(), self.values[f"{name}_AUTH_COMMITMENT"])
+                if sighashes:
+                    self.assertEqual(
+                        pq_sighashes(tx, legacy_inputs, PQ_COINS[:pq_inputs]),
+                        self.values[sighashes],
+                    )
 
     def test_every_vector_is_checked(self):
         """A transaction added to the Rust file must be added here too."""
         names = {name[: -len("_TX")] for name in self.values if name.endswith("_TX")}
-        self.assertEqual(names, set(VECTORS))
+        self.assertEqual(names, {name for name, *_ in VECTORS})
+
+    def test_the_pq_signature_digests_commit_to_the_coins_spent(self):
+        """Another value for a spent PQ coin gives other digests."""
+        changed = [(701,) + PQ_COINS[0][1:], PQ_COINS[1]]
+        self.assertNotEqual(
+            pq_sighashes(self.values["MIXED_TX"], 1, changed), self.values["PQ_SIGHASHES"]
+        )
 
     def test_the_mixed_vector_encodes_its_parts(self):
         """Encodes the mixed transaction from the parts `pq_vectors.rs` builds it from,

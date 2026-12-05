@@ -314,6 +314,28 @@ def digests(tx, variant0_only=True):
     return txid, auth_digest, dict(effects=effects, counts=counts)
 
 
+def pq_signature_digests(tx, amounts, scripts, pq_spent):
+    """The digest each PQ input signs. `amounts` and `scripts` describe the coins the
+    legacy inputs spend, and `pq_spent` the PQ coins the PQ inputs spend, each as
+    (value, format, scheme, commitment), in input order. A PQ input signs in the
+    transparent bundle (0, 0), with a context that starts with the PQ signature tag."""
+    txid, _, info = digests(tx)
+    payloads = dict((t, p) for t, _, p in info["effects"])
+    _, _, pq_inputs, _, _, _ = transparent_effects(payloads[0])
+    assert len(pq_spent) == len(pq_inputs)
+
+    def coin(value, fmt, scheme, commitment):
+        return struct.pack("<q", value) + bytes([fmt, scheme]) + commitment
+
+    spent_digest = H(b"ZTxPqSpentOutHsh", b"".join(coin(*c) for c in pq_spent))
+    out = []
+    for i, ((prevout, seq), spent) in enumerate(zip(pq_inputs, pq_spent)):
+        context = (b"ZTxPqSigContext_" + spent_digest + prevout + coin(*spent)
+                   + struct.pack("<I", seq) + struct.pack("<H", i))
+        out.append(signature_digest(txid, amounts, scripts, 0, 0, context))
+    return out
+
+
 def signature_digest(txid, amounts, scripts, t, v, context):
     amounts_digest = H(b"ZTxTrAmountsHash", b"".join(struct.pack("<q", a) for a in amounts))
     scripts_digest = H(b"ZTxTrScriptsHash", b"".join(cs(len(s)) + s for s in scripts))
@@ -449,7 +471,12 @@ def read_vectors(path):
 
 
 USAGE = """usage: oracle.py <vector dump | vectors.rs> [envelope_vectors.rs]
-       oracle.py --envelope-digests <transaction hex>"""
+       oracle.py --envelope-digests <transaction hex>
+       oracle.py --pq-sighashes <transaction hex> <amounts> <scripts> <pq coins>
+         amounts: comma-separated values of the coins the legacy inputs spend
+         scripts: comma-separated hex script public keys of those coins
+         pq coins: comma-separated value:format:scheme:commitment of the coins the PQ
+                   inputs spend"""
 
 
 def main(argv=None):
@@ -458,6 +485,16 @@ def main(argv=None):
         txid, auth, _ = digests(bytes.fromhex(argv[1]), variant0_only=False)
         print(f"txid {txid.hex()}")
         print(f"auth_digest {auth.hex()}")
+        return
+    if len(argv) == 5 and argv[0] == "--pq-sighashes":
+        amounts = [int(a) for a in argv[2].split(",") if a]
+        scripts = [bytes.fromhex(s) for s in argv[3].split(",") if s]
+        pq_spent = []
+        for c in argv[4].split(","):
+            value, fmt, scheme, commitment = c.split(":")
+            pq_spent.append((int(value), int(fmt), int(scheme), bytes.fromhex(commitment)))
+        for i, d in enumerate(pq_signature_digests(bytes.fromhex(argv[1]), amounts, scripts, pq_spent)):
+            print(f"pq {i} {d.hex()}")
         return
     if len(argv) not in (1, 2):
         sys.exit(USAGE)

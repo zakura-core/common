@@ -1,6 +1,15 @@
 use proptest::prelude::*;
 
 #[cfg(test)]
+mod pq {
+    mod bonsai {
+        use transparent::pq::bonsai as crypto;
+        const PARAMETERS: transparent::pq::ParameterSet = transparent::pq::ParameterSet::Bonsai;
+        include!("tests/pq.rs");
+    }
+}
+
+#[cfg(test)]
 use {
     crate::transaction::{
         Authorization, Transaction, TransactionData, TxDigests, TxIn, TxVersion,
