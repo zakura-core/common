@@ -221,9 +221,7 @@ impl Input {
     /// The public key that [`Self::body`] names, if it is the single-key script of a key
     /// under the coin's parameter set.
     pub(crate) fn single_key_public_key(&self) -> Option<&[u8]> {
-        let public_key = self.body.get(1..self.body.len().checked_sub(1)?)?;
-        let body = transparent::pq::single_key::body(self.coin.parameters(), public_key).ok()?;
-        (body.0 == self.body).then_some(public_key)
+        transparent::pq::single_key::public_key(self.coin.parameters(), &self.body)
     }
 
     /// Records where the signing key comes from. This is an Updater operation.

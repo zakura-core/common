@@ -87,6 +87,20 @@ pub fn body(parameters: ParameterSet, public_key: &[u8]) -> Result<Code, Error> 
     Ok(Code(bytes))
 }
 
+/// Returns the public key in a canonical single-key [`body`] for the spent output's
+/// parameter set. Other scripts return `None`.
+pub fn public_key(parameters: ParameterSet, script: &[u8]) -> Option<&[u8]> {
+    match parameters {
+        ParameterSet::Bonsai => {
+            let [push_len, key @ .., OP_CHECKBONSAISIG] = script else {
+                return None;
+            };
+            (usize::from(*push_len) == key.len() && key.len() == parameters.public_key_bytes())
+                .then_some(key)
+        }
+    }
+}
+
 /// The commitment an output carries for a single signer holding `public_key`.
 pub fn commitment(parameters: ParameterSet, public_key: &[u8]) -> Result<[u8; 32], Error> {
     body(parameters, public_key).map(|body| sha256::hash(&body.0))
@@ -111,6 +125,7 @@ mod tests {
     fn body_is_a_minimal_push_and_a_signature_check() {
         let (parameters, key) = (ParameterSet::Bonsai, bonsai_key());
         let body = body(parameters, &key).expect("key length matches");
+        assert_eq!(public_key(parameters, &body.0), Some(key.as_slice()));
         assert_eq!(body.0.len(), 42);
         assert_eq!(usize::from(body.0[0]), key.len());
         assert_eq!(&body.0[1..body.0.len() - 1], &key[..]);
@@ -118,6 +133,23 @@ mod tests {
             *body.0.last().expect("body is not empty"),
             OP_CHECKBONSAISIG
         );
+    }
+
+    #[test]
+    fn public_key_requires_the_canonical_single_key_body() {
+        let parameters = ParameterSet::Bonsai;
+        let key = bonsai_key();
+        let mut script = body(parameters, &key).unwrap().0;
+        script.pop();
+        assert_eq!(public_key(parameters, &script), None);
+        script.push(zcash_script::pq::OP_CHECKBONSAISIGVERIFY);
+        assert_eq!(public_key(parameters, &script), None);
+
+        let mut script = body(parameters, &key).unwrap().0;
+        script[0] -= 1;
+        assert_eq!(public_key(parameters, &script), None);
+        script.remove(1);
+        assert_eq!(public_key(parameters, &script), None);
     }
 
     #[test]
