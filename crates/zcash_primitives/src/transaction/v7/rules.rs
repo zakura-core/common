@@ -24,7 +24,7 @@ use zcash_protocol::{
     value::{ZatBalance, Zatoshis},
 };
 
-use super::{fields::value_pool_deltas, registry::BundleType, transparent};
+use super::{LockboxId, fields::value_pool_deltas, registry::BundleType, transparent};
 use crate::transaction::{
     Authorization, TransactionData, components::orchard::bundle_version_for_branch,
 };
@@ -213,9 +213,12 @@ pub enum TransactionRuleError {
     /// its fee out of the transparent transaction value pool, so the delta is zero or
     /// negative.
     FeePositive,
-    /// The coinbase delta is not the block subsidy less the lockbox deposit and the
+    /// The coinbase delta is not the block subsidy less the lockbox deposits and the
     /// ZIP 235 fee contribution, which is 60% of the collected fees, rounded down.
     CoinbaseDeltaMismatch,
+    /// A coinbase bundle deposits into a lockbox identifier that the ZIP 248 Lockbox
+    /// Identifier Registry does not assign.
+    UnassignedLockbox(LockboxId),
     /// The expiry height of a coinbase transaction is not the block height in its
     /// coinbase bundle.
     CoinbaseExpiryMismatch,
@@ -256,12 +259,15 @@ impl fmt::Display for TransactionRuleError {
                     "the bundle of type {t} has neither spends nor outputs enabled"
                 );
             }
+            Self::UnassignedLockbox(id) => {
+                return write!(f, "lockbox identifier {} is not assigned", id.id());
+            }
             Self::CoinbaseOrchardActions => "a coinbase transaction has Orchard actions",
             Self::NullPrevout => "a transparent input has a null previous output",
             Self::CoinbaseFeeNegative => "a coinbase transaction has a negative fee delta",
             Self::FeePositive => "a non-coinbase transaction has a positive fee delta",
             Self::CoinbaseDeltaMismatch => {
-                "the coinbase delta does not match the block subsidy, lockbox deposit and fees"
+                "the coinbase delta does not match the block subsidy, lockbox deposits and fees"
             }
             Self::CoinbaseExpiryMismatch => {
                 "a coinbase transaction does not expire at its block height"
@@ -288,9 +294,10 @@ impl core::error::Error for TransactionRuleError {}
 /// re-encodes or leaves unchanged for v7:
 ///
 /// - the fee delta is not negative in a coinbase transaction, and not positive otherwise;
-/// - in a coinbase transaction, the coinbase delta is the block subsidy less the lockbox
-///   deposit and the fee contribution ZIP 235 removes from circulation, which is 60% of
-///   the fee delta, rounded down, and the expiry height is the block height;
+/// - in a coinbase transaction, every lockbox deposit has an assigned lockbox identifier,
+///   the coinbase delta is the block subsidy less the lockbox deposits and the fee
+///   contribution ZIP 235 removes from circulation, which is 60% of the fee delta,
+///   rounded down, and the expiry height is the block height;
 /// - a coinbase transaction has no Orchard actions;
 /// - an Orchard or Ironwood bundle has spends or outputs enabled;
 /// - the Orchard pool balance is not negative;
@@ -308,8 +315,9 @@ impl core::error::Error for TransactionRuleError {}
 /// nullifiers, including a previous output or nullifier that the transaction itself
 /// repeats, and it does not cap the total value of the transparent outputs of a
 /// transaction with transparent inputs. Full validators also check what needs more
-/// context: that the coinbase bundle's height, subsidy and lockbox deposit and the fee
-/// delta match the block, and that the transparent delta of a transaction with legacy or
+/// context: that the coinbase bundle's height and subsidy and the fee delta match the
+/// block, that its lockbox deposits are exactly the nonzero deposits that the block's
+/// funding streams make into each lockbox, and that the transparent delta of a transaction with legacy or
 /// post-quantum inputs is the value of every coin those inputs spend less the value of
 /// every legacy and post-quantum output. They also check that each legacy input spends a
 /// legacy coin and each post-quantum input a post-quantum coin, and they count the
@@ -334,8 +342,15 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
         Some(coinbase) => {
             let gross_fees = Zatoshis::try_from(deltas.fee)
                 .map_err(|_| TransactionRuleError::CoinbaseFeeNegative)?;
+            if let Some(deposit) = coinbase
+                .lockbox_deposits()
+                .iter()
+                .find(|d| !d.lockbox_id.is_assigned())
+            {
+                return Err(TransactionRuleError::UnassignedLockbox(deposit.lockbox_id));
+            }
             let expected = i128::from(coinbase.block_subsidy().into_u64())
-                - i128::from(coinbase.lockbox_value().into_u64())
+                - i128::from(coinbase.lockbox_total().into_u64())
                 - i128::from(super::nsm_fee_contribution(gross_fees).into_u64());
             if zat(deltas.coinbase) != expected {
                 return Err(TransactionRuleError::CoinbaseDeltaMismatch);

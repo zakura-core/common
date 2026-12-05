@@ -145,22 +145,43 @@ def transparent_effects_digest(payload):
     return H(b"ZTxIdTranspaH_v7", prevouts + sequence + outs + pq + lock_time)
 
 
-def coinbase_effects_digest(payload, check_values=False):
+MAX_MONEY = 21_000_000 * 100_000_000
+# The Lockbox Identifier Registry: DEFERRED_POOL (ZIP 2001) and FDLDF_POOL (ZIP 1018).
+ASSIGNED_LOCKBOX_IDS = {0, 1}
+
+
+def coinbase_effects(payload):
+    """Returns the height, subsidy, lockbox deposits as (lockboxId, value) pairs, miner
+    data, miner signals, and poll digest of a coinbase payload."""
     r = R(payload)
     height = r.u32()
     subsidy = r.u64()
-    lockbox = r.u64()
+    deposits = [(r.cs(), r.u64()) for _ in range(r.cs())]
     data = r.take(r.cs())
-    n = r.cs()
-    signals = r.take(2 * n)
-    poll = r.take(16) if n > 0 else b""
+    signals = r.take(2 * r.cs())
+    poll = r.take(16) if signals else b""
     r.done()
-    if check_values:
-        assert height >= 1 and lockbox <= subsidy and len(data) <= 94
-        codes = signals[0::2]
-        assert all(codes[i] < codes[i + 1] for i in range(len(codes) - 1))
-    preimage = (struct.pack("<I", height) + struct.pack("<Q", subsidy) + struct.pack("<Q", lockbox)
-                + cs(len(data)) + data + cs(n) + signals + poll)
+    return height, subsidy, deposits, data, signals, poll
+
+
+def check_coinbase_effects(payload):
+    """Checks the rules of the coinbase effecting data, and the registry rule."""
+    height, subsidy, deposits, data, signals, _ = coinbase_effects(payload)
+    assert height >= 1 and len(data) <= 94
+    ids = [i for i, _ in deposits]
+    assert all(ids[i] < ids[i + 1] for i in range(len(ids) - 1)), "unordered lockbox deposits"
+    assert all(1 <= v <= MAX_MONEY for _, v in deposits), "lockbox deposit out of range"
+    assert sum(v for _, v in deposits) <= subsidy, "lockbox deposits exceed the subsidy"
+    assert set(ids) <= ASSIGNED_LOCKBOX_IDS, "an unassigned lockbox identifier"
+    codes = signals[0::2]
+    assert all(codes[i] < codes[i + 1] for i in range(len(codes) - 1))
+
+
+def coinbase_effects_digest(payload):
+    height, subsidy, deposits, data, signals, poll = coinbase_effects(payload)
+    preimage = (struct.pack("<I", height) + struct.pack("<Q", subsidy)
+                + cs(len(deposits)) + b"".join(cs(i) + struct.pack("<Q", v) for i, v in deposits)
+                + cs(len(data)) + data + cs(len(signals) // 2) + signals + poll)
     return H(b"ZTxIdCoinbasHash", preimage)
 
 
@@ -361,9 +382,14 @@ def check_plausible(tx, amounts):
                      + sum(value for value, *_ in pq_outputs))
     assert delta.get(0, 0) == sum(amounts) - output_values, "transparent delta"
     if 1 in payloads:
-        coinbase_effects_digest(payloads[1], check_values=True)
+        check_coinbase_effects(payloads[1])
         assert not inputs, "a coinbase transaction has transparent inputs"
-        assert delta.get(5, 0) >= 0, "a coinbase transaction pays a fee"
+        fees = delta.get(5, 0)
+        assert fees >= 0, "a coinbase transaction pays a fee"
+        # The subsidy less the lockbox deposits and the ZIP 235 contribution, 60% of fees.
+        _, subsidy, deposits, _, _, _ = coinbase_effects(payloads[1])
+        expected = subsidy - sum(v for _, v in deposits) - fees * 6 // 10
+        assert delta.get(1, 0) == expected, "coinbase delta"
         if 2 in payloads:
             assert not sapling_effects(payloads[2])[0], "a coinbase transaction spends Sapling"
         for t in (3, 4):

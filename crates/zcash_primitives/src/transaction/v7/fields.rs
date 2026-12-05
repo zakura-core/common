@@ -25,7 +25,7 @@ pub struct ValueDeltas {
     /// post-quantum inputs spend minus the value of the legacy and post-quantum outputs
     /// it creates.
     pub transparent: ZatBalance,
-    /// The coinbase bundle's delta: the block subsidy less the lockbox deposit and the
+    /// The coinbase bundle's delta: the block subsidy less the lockbox deposits and the
     /// ZIP 235 fee contribution.
     pub coinbase: ZatBalance,
     /// The fee bundle's delta (ZIP 2002): the negated fee of a non-coinbase transaction,

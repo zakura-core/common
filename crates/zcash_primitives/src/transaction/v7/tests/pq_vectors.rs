@@ -35,7 +35,8 @@ use crate::transaction::{
     Transaction, TransactionData,
     pq::{PqInputError, pq_sighash},
     v7::{
-        BundleType, CoinbaseBundle, Envelope, PqParts, PqTxIn, PqTxOut, V7Fields, bundle_digests,
+        BundleType, CoinbaseBundle, Envelope, LockboxDeposit, LockboxId, PqParts, PqTxIn, PqTxOut,
+        V7Fields, bundle_digests,
         pq::{parts_auth_digest, parts_effects_digest},
         pq_outpoint, pq_output_index,
     },
@@ -282,7 +283,17 @@ fn coinbase() -> Transaction {
     let paid = i64::try_from(SUBSIDY - LOCKBOX).unwrap();
     let mut fields = V7Fields {
         coinbase_bundle: Some(
-            CoinbaseBundle::new(height, zat(SUBSIDY), zat(LOCKBOX), vec![], None).unwrap(),
+            CoinbaseBundle::new(
+                height,
+                zat(SUBSIDY),
+                vec![LockboxDeposit {
+                    lockbox_id: LockboxId::DEFERRED_POOL,
+                    value: zat(LOCKBOX),
+                }],
+                vec![],
+                None,
+            )
+            .unwrap(),
         ),
         ..V7Fields::default()
     };
