@@ -187,6 +187,9 @@ where
 }
 
 impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
+    /// Prepares the signature digests of `tx` from the outputs its transparent inputs
+    /// spend, `spent`, which a verifier supplies from its set of unspent outputs instead
+    /// of the transaction's authorization.
     pub(super) fn with_spent_outputs(
         tx: &'a TransactionData<A>,
         txid_parts: &TxDigests<Blake2bHash>,
@@ -342,6 +345,9 @@ impl SpentOutputs {
         Self::from_context(bundle.vin.len(), &bundle.authorization)
     }
 
+    /// The amounts and script public keys that `context` gives for `count` transparent
+    /// inputs, or [`SighashError::SpentOutputMismatch`] if it does not give one of each
+    /// per input.
     pub(super) fn from_context(
         count: usize,
         context: &impl TransparentAuthorizingContext,
