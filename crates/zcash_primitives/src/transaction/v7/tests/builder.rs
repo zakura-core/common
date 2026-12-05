@@ -1268,11 +1268,11 @@ fn v7_coinbase_with_ironwood_reward_verifies() {
     assert!(validator.validate(thread_rng()));
 }
 
-/// Without the `pq` feature, a v7 PCZT carries transparent parts. Before the PQ PCZT
-/// section, every v7 PCZT returned [`Error::PcztUnsupported`].
-#[cfg(all(feature = "pczt", not(feature = "pq")))]
+/// A v7 PCZT without post-quantum inputs or outputs carries transparent parts. Before
+/// the PQ PCZT section, every v7 PCZT returned [`Error::PcztUnsupported`].
+#[cfg(feature = "pczt")]
 #[test]
-fn pczt_supports_transparent_only_v7_without_pq() {
+fn pczt_supports_transparent_only_v7() {
     let fee_rule = crate::transaction::fees::zip317::FeeRule::standard();
     let v7_builder = || {
         let mut builder = Builder::new(network(), NU7_1.into(), standard(None));
@@ -1324,6 +1324,7 @@ fn pczt_supports_transparent_only_v7_without_pq() {
             .pczt_parts;
         assert_eq!(parts.version, TxVersion::V7);
         assert!(parts.transparent.is_some());
+        assert!(parts.pq_transparent.is_none());
     }
 }
 
@@ -2031,5 +2032,5 @@ mod pq_external_signing {
 }
 
 /// The PCZT section of the post-quantum transparent inputs and outputs.
-#[cfg(all(feature = "pq", feature = "transparent-inputs"))]
+#[cfg(feature = "transparent-inputs")]
 mod pq_pczt;

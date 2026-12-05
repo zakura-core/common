@@ -897,7 +897,6 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
                 sapling: None,
                 orchard: orchard_bundle,
                 ironwood: ironwood_bundle,
-                #[cfg(feature = "pq")]
                 pq_transparent: None,
             },
             sapling_meta: SaplingMetadata::empty(),
@@ -972,7 +971,6 @@ pub struct PcztParts<P: consensus::Parameters> {
     pub ironwood: Option<orchard::pczt::Bundle>,
     /// The post-quantum inputs and outputs of the transparent bundle, which only a v7
     /// transaction carries.
-    #[cfg(feature = "pq")]
     pub pq_transparent: Option<crate::transaction::pq::pczt::Bundle>,
 }
 
@@ -2549,7 +2547,6 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         };
 
         let transparent_bundle = self.transparent_builder.build_for_pczt();
-        #[cfg(feature = "pq")]
         let pq_bundle = self.pq_builder.build_for_pczt();
 
         let (sapling_bundle, sapling_meta) = match self
@@ -2609,7 +2606,6 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 sapling: sapling_bundle,
                 orchard: orchard_bundle,
                 ironwood: ironwood_bundle,
-                #[cfg(feature = "pq")]
                 pq_transparent: pq_bundle,
             },
             sapling_meta,
