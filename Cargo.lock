@@ -3413,6 +3413,7 @@ dependencies = [
  "regex",
  "secp256k1",
  "secrecy",
+ "serde_json",
  "subtle",
  "zakura-address",
  "zakura-orchard",

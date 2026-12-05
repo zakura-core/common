@@ -337,6 +337,10 @@ impl UnifiedAddress {
     /// Returns this address with a post-quantum transparent receiver attached, replacing a
     /// receiver of the same scheme if the address already carried one.
     ///
+    /// Returns an error if the resulting receiver set is not a valid [ZIP 316] Revision 2
+    /// address (for example, attaching a Bonsai receiver to an address that also holds a
+    /// P2PKH, P2SH, Sapling, or unknown receiver).
+    ///
     /// This is a separate step rather than an argument to [`Self::from_receivers`] because a PQ
     /// receiver is not derivable: there is no extended public key for a hash-based signature
     /// scheme, so the commitment comes from a signer-generated key pool rather than from a
@@ -344,16 +348,18 @@ impl UnifiedAddress {
     /// one it can still spend: an address offering a receiver nobody can sign for is a way to
     /// lose money.
     ///
-    /// A wallet attaches one, for the parameter set its account holds. Once more than one
-    /// scheme is defined, offering two lets the sender decide which signing key has to be
-    /// present when the funds are spent, so a second belongs only beside the first while a
-    /// wallet that can sign for both rolls out the newer scheme.
-    pub fn with_pq_transparent_receiver(mut self, scheme: PqScheme, commitment: [u8; 32]) -> Self {
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    pub fn with_pq_transparent_receiver(
+        mut self,
+        scheme: PqScheme,
+        commitment: [u8; 32],
+    ) -> Result<Self, unified::ParseError> {
         self.pq_transparent
             .retain(|(existing, _)| *existing != scheme);
         self.pq_transparent.push((scheme, commitment));
         sort_pq_receivers(&mut self.pq_transparent);
-        self
+        self.to_container(Revision::R2)?;
+        Ok(self)
     }
 
     /// Returns the set of unknown receivers of the unified address.
@@ -1100,7 +1106,6 @@ mod tests {
     use zip32::AccountId;
 
     #[test]
-    #[cfg(feature = "orchard")]
     fn pq_transparent_receiver_survives_a_unified_address() {
         use zcash_address::unified::{
             self, DataTypecode, Encoding, PqScheme, Revision, Typecode, Uitem,
@@ -1231,10 +1236,14 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../scripts/pq_ua_lookup_vectors.json"
         ));
-        let zu = vectors
-            .split('"')
-            .find(|s| s.starts_with("zu1"))
-            .expect("the shared vectors hold a `zu` address with a PQ receiver");
+        let vectors: serde_json::Value = serde_json::from_str(vectors).unwrap();
+        let case = vectors["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == "pq_in_zu" && case["network"] == "main")
+            .expect("mainnet pq_in_zu vector");
+        let zu = case["address"].as_str().unwrap();
         assert_matches!(
             unified::Address::decode(zu),
             Err(ParseError::TransparentReceiverInR2Address)
@@ -1267,13 +1276,40 @@ mod tests {
         // A second receiver of the same scheme replaces the first.
         let ua = ua
             .with_pq_transparent_receiver(PqScheme::Bonsai, [1; 32])
-            .with_pq_transparent_receiver(PqScheme::Bonsai, [3; 32]);
+            .expect("Bonsai alongside Orchard is valid")
+            .with_pq_transparent_receiver(PqScheme::Bonsai, [3; 32])
+            .expect("replacing the Bonsai receiver keeps the address valid");
         assert_eq!(
             ua.pq_transparent_receivers(),
             &[(PqScheme::Bonsai, [3; 32])]
         );
         assert_eq!(ua.pq_transparent(), Some((PqScheme::Bonsai, &[3; 32])));
         assert_eq!(ua.receiver_types().len(), 2);
+
+        // Attaching Bonsai to an address with a legacy transparent receiver is rejected.
+        #[cfg(feature = "sapling")]
+        let with_p2pkh = UnifiedAddress::from_receivers(
+            Some(orchard),
+            None,
+            Some(TransparentAddress::PublicKeyHash([0; 20])),
+            None,
+            None,
+        )
+        .unwrap();
+        #[cfg(not(feature = "sapling"))]
+        let with_p2pkh = UnifiedAddress::from_receivers(
+            Some(orchard),
+            Some(TransparentAddress::PublicKeyHash([0; 20])),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            with_p2pkh.with_pq_transparent_receiver(PqScheme::Bonsai, [9; 32]),
+            Err(ParseError::InvalidBonsaiCompanion(
+                zcash_address::unified::DataTypecode::P2pkh
+            ))
+        );
     }
 
     #[test]

@@ -17,9 +17,11 @@ pub enum Receiver {
     P2sh([u8; 20]),
     /// A post-quantum transparent receiver: the commitment that the output paying it carries.
     ///
-    /// A sender turns this into the output `OP_<format> OP_<scheme> PUSH<n> <commitment>`. What
-    /// the commitment covers is a spending script that stays off chain until the spend, so
-    /// nothing here says what it commits to.
+    /// A sender writes the scheme's literal format and scheme bytes (`00 01` for Bonsai)
+    /// followed by the 32-byte commitment unchanged into the serialized post-quantum output
+    /// (`value[8, little-endian] | format | scheme | commitment[32]`). What the commitment
+    /// covers is a spending script that stays off chain until the spend, so nothing here says
+    /// what it commits to.
     PqTransparent {
         /// The signature scheme that may spend the output, which also fixes the commitment's
         /// length.
@@ -261,20 +263,21 @@ pub mod testing {
         ]
     }
 
-    /// A strategy to generate an arbitrary valid set of data typecodes containing at
-    /// most one of the P2SH and P2PKH transparent typecodes.
+    /// A strategy to generate an arbitrary valid set of R0 data typecodes.
     ///
-    /// A PQ typecode may appear beside a legacy transparent one, which is what makes the PQ
-    /// rollout additive, so it is drawn independently of the legacy transparent typecode.
+    /// A Bonsai-bearing address may contain only Bonsai and an Orchard-protocol receiver;
+    /// addresses without Bonsai may combine at most one of P2PKH/P2SH with any shielded or
+    /// unknown receivers.
     pub fn arb_typecodes() -> impl Strategy<Value = BTreeSet<DataTypecode>> {
-        (
-            prop::option::of(arb_transparent_typecode()),
-            prop::option::of(arb_pq_typecode()),
-        )
-            .prop_flat_map(|(transparent, pq)| {
+        prop_oneof![
+            3 => prop::option::of(arb_transparent_typecode()).prop_flat_map(|transparent| {
                 prop::collection::hash_set(arb_shielded_typecode(), 1..4)
-                    .prop_map(move |xs| xs.into_iter().chain(transparent).chain(pq).collect())
-            })
+                    .prop_map(move |xs| xs.into_iter().chain(transparent).collect())
+            }),
+            1 => arb_pq_typecode().prop_map(|pq| {
+                [DataTypecode::Orchard, pq].into_iter().collect()
+            }),
+        ]
     }
 
     /// Generates an arbitrary sequence of Unified address items containing receivers
@@ -624,26 +627,181 @@ mod tests {
     }
 
     #[test]
-    fn pq_accompanies_either_legacy_transparent_receiver() {
-        // The rule barring P2PKH beside P2SH must not extend to PQ: an address offering a PQ
-        // receiver beside a legacy one is what lets a sender that does not know PQ keep paying.
-        for legacy in [Receiver::P2pkh([0; 20]), Receiver::P2sh([0; 20])] {
-            let ua = Address::try_from_items(
-                Revision::R0,
-                data_items(&[
-                    Receiver::Orchard([0; 43]),
-                    legacy.clone(),
-                    Receiver::PqTransparent {
-                        scheme: PqScheme::Bonsai,
-                        commitment: [2; 32],
-                    },
-                ]),
-            )
-            .expect("a PQ receiver may accompany one legacy transparent receiver");
+    fn bonsai_companion_rule_enforced_on_construction_and_decoding() {
+        let bonsai = Receiver::PqTransparent {
+            scheme: PqScheme::Bonsai,
+            commitment: [2; 32],
+        };
+        let orchard = Receiver::Orchard([3; 43]);
+        let sapling = Receiver::Sapling([4; 43]);
+        let p2pkh = Receiver::P2pkh([5; 20]);
+        let p2sh = Receiver::P2sh([6; 20]);
+        let unknown = Receiver::Unknown {
+            typecode: 0x05,
+            data: vec![7; 32],
+        };
 
-            assert!(ua.has_receiver_of_type(PoolType::TRANSPARENT));
-            assert!(!ua.can_receive_memo() || ua.has_receiver_of_type(PoolType::ORCHARD));
+        // Wallets without Orchard support retain its receiver bytes as an opaque item.
+        let opaque_orchard = Receiver::Unknown {
+            typecode: 3,
+            data: vec![3; 43],
+        };
+        let mixed =
+            Address::try_from_items(Revision::R2, data_items(&[bonsai.clone(), opaque_orchard]))
+                .unwrap();
+        assert_eq!(
+            Address::decode(&mixed.encode(&NetworkType::Main))
+                .unwrap()
+                .2,
+            mixed
+        );
+        let opaque_bonsai = Receiver::Unknown {
+            typecode: 4,
+            data: vec![2; 32],
+        };
+        assert_eq!(
+            Address::try_from_items(Revision::R2, data_items(&[opaque_bonsai, sapling.clone()])),
+            Err(ParseError::InvalidBonsaiCompanion(DataTypecode::Sapling))
+        );
+
+        assert_matches!(
+            Address::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(bonsai.clone()),
+                    Uitem::Metadata(MetadataItem::Unknown {
+                        typecode: 2,
+                        data: vec![4; 43]
+                    })
+                ]
+            ),
+            Err(ParseError::InvalidEncoding(_))
+        );
+
+        // Allowed Bonsai-bearing addresses: Bonsai alone (R2 `tu`) and Bonsai + Orchard.
+        let bonsai_only = Address::try_from_items(Revision::R2, data_items(&[bonsai.clone()]))
+            .expect("Bonsai alone is valid in R2");
+        assert!(bonsai_only.has_receiver_of_type(PoolType::TRANSPARENT));
+        assert!(!bonsai_only.can_receive_memo());
+        let encoded_only = bonsai_only.encode(&NetworkType::Main);
+        assert!(encoded_only.starts_with("tu1"));
+        assert_eq!(
+            Address::decode(&encoded_only),
+            Ok((NetworkType::Main, Revision::R2, bonsai_only))
+        );
+
+        for revision in [Revision::R0, Revision::R2] {
+            let mixed =
+                Address::try_from_items(revision, data_items(&[orchard.clone(), bonsai.clone()]))
+                    .expect("Bonsai + Orchard is valid");
+            assert!(mixed.has_receiver_of_type(PoolType::TRANSPARENT));
+            assert!(mixed.has_receiver_of_type(PoolType::ORCHARD));
+            assert!(mixed.can_receive_memo());
+            let encoded = mixed.encode(&NetworkType::Main);
+            assert_eq!(
+                Address::decode(&encoded),
+                Ok((NetworkType::Main, revision, mixed))
+            );
         }
+
+        // Permitted ZIP 316 metadata does not count as a companion receiver.
+        let with_meta = Address::try_from_items(
+            Revision::R2,
+            vec![
+                Uitem::Data(orchard.clone()),
+                Uitem::Data(bonsai.clone()),
+                Uitem::Metadata(MetadataItem::Unknown {
+                    typecode: 0xC3,
+                    data: vec![1, 2, 3],
+                }),
+                Uitem::Metadata(MetadataItem::ExpiryHeight(3_000_000)),
+                Uitem::Metadata(MetadataItem::ExpiryTime(1_900_000_000)),
+            ],
+        )
+        .expect("metadata is evaluated independently of the Bonsai companion rule");
+        assert_eq!(
+            Address::decode(&with_meta.encode(&NetworkType::Main)),
+            Ok((NetworkType::Main, Revision::R2, with_meta))
+        );
+
+        // Forbidden companion receivers: rejected on both construction and decoding.
+        // Includes non-adjacent combinations (`P2pkh + Orchard + Bonsai`) and
+        // extra-receiver combinations (`Orchard + Bonsai + Unknown`).
+        let forbidden_cases: &[(&str, Vec<Receiver>, DataTypecode)] = &[
+            (
+                "bonsai + p2pkh",
+                vec![p2pkh.clone(), bonsai.clone()],
+                DataTypecode::P2pkh,
+            ),
+            (
+                "bonsai + p2sh",
+                vec![p2sh.clone(), bonsai.clone()],
+                DataTypecode::P2sh,
+            ),
+            (
+                "bonsai + sapling",
+                vec![sapling.clone(), bonsai.clone()],
+                DataTypecode::Sapling,
+            ),
+            (
+                "bonsai + unknown",
+                vec![bonsai.clone(), unknown.clone()],
+                DataTypecode::Unknown(0x05),
+            ),
+            (
+                "p2pkh + orchard + bonsai",
+                vec![p2pkh.clone(), orchard.clone(), bonsai.clone()],
+                DataTypecode::P2pkh,
+            ),
+            (
+                "p2sh + orchard + bonsai",
+                vec![p2sh.clone(), orchard.clone(), bonsai.clone()],
+                DataTypecode::P2sh,
+            ),
+            (
+                "sapling + orchard + bonsai",
+                vec![sapling.clone(), orchard.clone(), bonsai.clone()],
+                DataTypecode::Sapling,
+            ),
+            (
+                "orchard + bonsai + unknown",
+                vec![orchard.clone(), bonsai.clone(), unknown.clone()],
+                DataTypecode::Unknown(0x05),
+            ),
+        ];
+
+        for (label, receivers, expected_bad) in forbidden_cases {
+            let items = data_items(receivers);
+            assert_eq!(
+                Address::try_from_items(Revision::R2, items.clone()),
+                Err(ParseError::InvalidBonsaiCompanion(*expected_bad)),
+                "{label}: direct construction"
+            );
+
+            // Bypass `try_from_items` to encode wire bytes and verify decoding also rejects.
+            let mut sorted = items;
+            sorted.sort_unstable_by(Uitem::encoding_order);
+            let encoded = Address {
+                revision: Revision::R2,
+                items: sorted,
+            }
+            .encode(&NetworkType::Main);
+            assert_eq!(
+                Address::decode(&encoded),
+                Err(ParseError::InvalidBonsaiCompanion(*expected_bad)),
+                "{label}: decoding"
+            );
+        }
+
+        // Forward compatibility: an address *without* Bonsai containing a known receiver
+        // and an unknown receiver remains valid.
+        let non_bonsai_with_unknown =
+            Address::try_from_items(Revision::R2, data_items(&[orchard, unknown]))
+                .expect("non-Bonsai addresses still allow unknown receivers");
+        assert_eq!(
+            Address::decode(&non_bonsai_with_unknown.encode(&NetworkType::Main)),
+            Ok((NetworkType::Main, Revision::R2, non_bonsai_with_unknown))
+        );
     }
 
     #[test]
@@ -682,12 +840,19 @@ mod tests {
                 parse_receiver(scheme.typecode(), &[0; 32][..]),
                 Ok(Receiver::PqTransparent { .. })
             );
-            for wrong in [31usize, 33, 20, 0] {
+            for wrong in [0usize, 20, 31, 33, 34, 64] {
                 assert_matches!(
                     parse_receiver(scheme.typecode(), &vec![0; wrong][..]),
                     Err(ParseError::InvalidEncoding(_))
                 );
             }
+            // Specifically reject a 34-byte payload that prepends `00 01` to the commitment.
+            let mut with_prefix = vec![scheme.format(), scheme.scheme()];
+            with_prefix.extend_from_slice(&[0x20; 32]);
+            assert_matches!(
+                parse_receiver(scheme.typecode(), &with_prefix),
+                Err(ParseError::InvalidEncoding(_))
+            );
         }
     }
 

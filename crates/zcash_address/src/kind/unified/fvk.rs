@@ -79,8 +79,8 @@ impl SealedItem for Fvk {
         match typecode {
             DataTypecode::P2pkh => data.try_into().map(Fvk::P2pkh),
             DataTypecode::P2sh => unreachable!("handled above"),
-            // A hash-based public key cannot be derived without the secret that generates it,
-            // so there is nothing a viewing key could hold for a PQ receiver.
+            // Unified Full Viewing Key semantics for PQ receivers (including change receivers
+            // and deriving a UIVK from a UFVK) are left to a follow-up proposal.
             DataTypecode::PqTransparent(_) => Err(data),
             DataTypecode::Sapling => data.try_into().map(Fvk::Sapling),
             DataTypecode::Orchard => data.try_into().map(Fvk::Orchard),

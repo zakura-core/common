@@ -10,8 +10,10 @@ Each case records two answers, because some strings need both:
 
 - `ua_valid`: whether a PQ-aware ZIP 316 parser serving `network` accepts the string.
   "PQ-aware" means that it treats typecode 0x04 as a transparent receiver with 32 bytes
-  of data, so 0x04 makes a `zu` address invalid and does not count as shielded in a
-  Revision 0 address.
+  of data (so 0x04 makes a `zu` address invalid and does not count as shielded in a
+  Revision 0 address) and enforces the Bonsai companion rule: a Bonsai-bearing address may
+  contain only Bonsai and optionally one Orchard-protocol receiver (0x03), rejecting P2PKH,
+  P2SH, Sapling, and unknown companion receivers.
 - `lookup_eligible`: whether the address RPCs accept the string. That needs a valid
   Revision 2 `tu` address for `network` whose only data item is one PQ receiver, at most
   256 characters long. Address Expiry (0xE0, 0xE1) and unknown SHOULD-understand metadata
@@ -53,6 +55,7 @@ OUTPUT = REPO_ROOT / "scripts/pq_ua_lookup_vectors.json"
 # ZIP 316 typecodes. The post-quantum code is provisional until a ZIP assigns it.
 P2PKH = 0x00
 P2SH = 0x01
+SAPLING = 0x02
 ORCHARD = 0x03
 PQ_BONSAI = 0x04
 UNKNOWN_DATA = 0x05
@@ -406,7 +409,7 @@ def cases() -> list[dict]:
             )
         )
 
-    # Valid Unified Addresses that are not lookup strings.
+    # Valid Unified Addresses that are not lookup strings, plus forbidden Bonsai companion sets.
     for net in NETWORKS:
         tu = HRP_TU[net]
         out.append(
@@ -414,8 +417,8 @@ def cases() -> list[dict]:
                 "pq_and_p2pkh",
                 net,
                 encode_ua(tu, [item(P2PKH, label_bytes("p2pkh", 20)), PQ]),
-                True,
-                "Two data items: one string must name one key.",
+                False,
+                "A Bonsai-bearing address must not contain a legacy P2PKH receiver.",
             )
         )
         out.append(
@@ -423,8 +426,8 @@ def cases() -> list[dict]:
                 "pq_and_unknown_receiver",
                 net,
                 encode_ua(tu, [PQ, item(UNKNOWN_DATA, label_bytes("unknown", 32))]),
-                True,
-                "An unknown data receiver still counts. Catches code that counts only receivers it recognizes.",
+                False,
+                "A Bonsai-bearing address rejects unknown companion receivers under the companion allowlist.",
             )
         )
         out.append(
@@ -433,7 +436,7 @@ def cases() -> list[dict]:
                 net,
                 encode_ua(tu, [item(ORCHARD, label_bytes("orchard", 43)), PQ]),
                 True,
-                "A mixed `tu` payment address is valid but names more than a key.",
+                "A mixed `tu` payment address with Bonsai and an Orchard-protocol receiver is valid but names more than a key.",
             )
         )
     main_tu = HRP_TU["main"]
@@ -442,8 +445,71 @@ def cases() -> list[dict]:
             "pq_and_p2sh",
             "main",
             encode_ua(main_tu, [item(P2SH, label_bytes("p2sh", 20)), PQ]),
+            False,
+            "A Bonsai-bearing address must not contain a legacy P2SH receiver.",
+        ),
+        rejected(
+            "pq_and_sapling",
+            "main",
+            encode_ua(main_tu, [item(SAPLING, label_bytes("sapling", 43)), PQ]),
+            False,
+            "A Bonsai-bearing address must not contain a Sapling receiver.",
+        ),
+        rejected(
+            "p2pkh_orchard_and_pq",
+            "main",
+            encode_ua(
+                main_tu,
+                [
+                    item(P2PKH, label_bytes("p2pkh", 20)),
+                    item(ORCHARD, label_bytes("orchard", 43)),
+                    PQ,
+                ],
+            ),
+            False,
+            "P2PKH alongside Orchard and Bonsai is invalid; catches adjacency-only validators.",
+        ),
+        rejected(
+            "orchard_pq_and_unknown_receiver",
+            "main",
+            encode_ua(
+                main_tu,
+                [
+                    item(ORCHARD, label_bytes("orchard", 43)),
+                    PQ,
+                    item(UNKNOWN_DATA, label_bytes("unknown", 32)),
+                ],
+            ),
+            False,
+            "Orchard plus Bonsai plus an unknown receiver is invalid; catches validators that stop after finding an allowed pair.",
+        ),
+        rejected(
+            "orchard_and_pq_with_metadata",
+            "main",
+            encode_ua(
+                main_tu,
+                [
+                    item(ORCHARD, label_bytes("orchard", 43)),
+                    PQ,
+                    item(SHOULD_UNDERSTAND, b"\x01\x02"),
+                    HEIGHT,
+                ],
+            ),
             True,
-            "Two data items.",
+            "Permitted metadata items do not count as forbidden companion receivers alongside Bonsai + Orchard.",
+        ),
+        rejected(
+            "orchard_and_unknown_receiver",
+            "main",
+            encode_ua(
+                HRP_ZU["main"],
+                [
+                    item(ORCHARD, label_bytes("orchard", 43)),
+                    item(UNKNOWN_DATA, label_bytes("unknown", 32)),
+                ],
+            ),
+            True,
+            "A valid non-Bonsai address with an unknown receiver remains valid for forward compatibility.",
         ),
         rejected(
             "p2pkh_only",
@@ -585,6 +651,17 @@ def cases() -> list[dict]:
                 "A PQ receiver's data is exactly 32 bytes.",
             )
         )
+    out.append(
+        rejected(
+            "pq_commitment_34_bytes_with_format_scheme_prefix",
+            "main",
+            encode_ua(
+                main_tu, [item(PQ_BONSAI, bytes([PQ_FORMAT, PQ_SCHEME]) + COMMITMENT)]
+            ),
+            False,
+            "A 34-byte payload prepending format and scheme bytes (00 01) to the commitment is invalid.",
+        )
+    )
 
     bare = encode_ua(main_tu, [PQ])
     with_height = encode_ua(main_tu, [PQ, HEIGHT])

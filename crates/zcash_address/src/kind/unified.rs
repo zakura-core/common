@@ -36,6 +36,15 @@ const PADDING_LEN: usize = 16;
 
 /// Provisional typecode for a format-0 Bonsai transparent receiver.
 ///
+/// When a sender selects this typecode (`0x04`) in a Unified Address, it writes format byte
+/// `0x00` and scheme byte `0x01` (Bonsai) into the serialized post-quantum output and copies
+/// the receiver's 32-byte script commitment unchanged:
+///
+/// ```text
+/// Decoded UA receiver item   04 | 20 | commitment[32]
+/// Serialized PQ output       value[8, little-endian] | 00 | 01 | commitment[32]
+/// ```
+///
 /// Permanent typecodes are requested through the ZIP process, so an address issued under this
 /// code is not durable, and moving to the assigned code is a change to this constant alone.
 ///
@@ -75,18 +84,22 @@ impl PqScheme {
         }
     }
 
-    /// The output format byte that a payment to this scheme carries.
+    /// The literal output format byte that a payment to this scheme carries.
     ///
-    /// A sender writes it as the `OP_<format>` of the output.
+    /// A sender writes this byte directly into the serialized post-quantum output
+    /// (`value[8, little-endian] | format | scheme | commitment[32]`). For Bonsai,
+    /// provisional UA typecode `0x04` maps to format byte `0x00`.
     pub const fn format(self) -> u8 {
         match self {
             Self::Bonsai => 0,
         }
     }
 
-    /// The scheme byte, within [`Self::format`], that a payment to this scheme carries.
+    /// The literal scheme byte, within [`Self::format`], that a payment to this scheme carries.
     ///
-    /// A sender writes it as the `OP_<scheme>` of the output.
+    /// A sender writes this byte directly after [`Self::format`] in the serialized
+    /// post-quantum output (`value[8, little-endian] | format | scheme | commitment[32]`).
+    /// For Bonsai, provisional UA typecode `0x04` maps to scheme byte `0x01`.
     pub const fn scheme(self) -> u8 {
         match self {
             Self::Bonsai => 1,
@@ -134,11 +147,13 @@ pub enum DataTypecode {
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     Orchard,
-    /// A post-quantum transparent address: a commitment to the script that may spend it.
+    /// A post-quantum transparent address or Revision 2 incoming viewing key item.
     ///
-    /// This typecode cannot occur in a [`Ufvk`] or [`Uivk`], because a hash-based public key
-    /// cannot be derived without the secret that generates it: there is nothing a viewing key
-    /// could hold that would let it produce further addresses.
+    /// In an address, this carries a single 32-byte commitment to the script that may spend
+    /// the output. In a Revision 2 [`Uivk`], it carries one or more concatenated 32-byte
+    /// commitments exported by a signer for watch-only monitoring. Revision 0 assigns this
+    /// typecode no meaning in a viewing key, and [`Ufvk`] semantics are left to a follow-up
+    /// proposal.
     PqTransparent(PqScheme),
     /// An unknown data typecode.
     Unknown(u32),
@@ -524,6 +539,9 @@ impl Error for P2shItemError {}
 pub enum ParseError {
     /// The unified container contains both P2PKH and P2SH items.
     BothP2phkAndP2sh,
+    /// A Bonsai-bearing Unified Address contains a receiver typecode other than Bonsai
+    /// (`0x04`) or Orchard-protocol (`0x03`).
+    InvalidBonsaiCompanion(DataTypecode),
     /// The unified container contains a duplicated typecode.
     DuplicateTypecode(Typecode),
     /// The parsed typecode exceeds the maximum allowed CompactSize value.
@@ -567,6 +585,11 @@ impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ParseError::BothP2phkAndP2sh => write!(f, "UA contains both P2PKH and P2SH items"),
+            ParseError::InvalidBonsaiCompanion(dt) => write!(
+                f,
+                "Bonsai-bearing UA cannot contain receiver typecode 0x{:02X}",
+                u32::from(*dt)
+            ),
             ParseError::DuplicateTypecode(c) => write!(f, "Duplicate typecode {}", u32::from(*c)),
             ParseError::InvalidTypecodeValue(v) => write!(f, "Typecode value out of range {v}"),
             ParseError::InvalidEncoding(msg) => write!(f, "Invalid encoding: {msg}"),
@@ -868,14 +891,15 @@ pub(crate) mod private {
 
                 match Typecode::try_from(tc_val)? {
                     Typecode::Data(dtc) => {
-                        // ZIP 316 gives Typecode 0x01 no meaning in a Revision 0 viewing
-                        // key, so a consumer must treat it as unrecognised instead of as
-                        // a P2SH viewing key item. In an address, 0x01 is a P2SH receiver
-                        // in every revision.
+                        // ZIP 316 gives Typecode 0x01 (P2SH) and provisional PQ typecodes
+                        // no meaning in a Revision 0 viewing key, so a consumer must treat
+                        // them as unrecognised there. In an address, they are known receivers.
                         let dtc = if revision == Revision::R0
                             && !Self::IS_ADDRESS
-                            && dtc == super::DataTypecode::P2sh
-                        {
+                            && matches!(
+                                dtc,
+                                super::DataTypecode::P2sh | super::DataTypecode::PqTransparent(_)
+                            ) {
                             super::DataTypecode::Unknown(u32::from(dtc))
                         } else {
                             dtc
@@ -920,15 +944,29 @@ pub(crate) mod private {
 
                 match item {
                     Uitem::Data(d) => {
-                        // Revision 0 assigns no meaning to a P2SH viewing key item.
+                        // Revision 0 assigns no meaning to P2SH or PQ viewing key items.
                         if revision == Revision::R0
                             && !Self::IS_ADDRESS
-                            && d.typecode() == super::DataTypecode::P2sh
+                            && matches!(
+                                d.typecode(),
+                                super::DataTypecode::P2sh | super::DataTypecode::PqTransparent(_)
+                            )
                         {
                             return Err(ParseError::NotDefinedInRevision {
                                 typecode: t,
                                 revision,
                             });
+                        }
+                        if !Self::IS_ADDRESS
+                            && let super::DataTypecode::PqTransparent(scheme) = d.typecode()
+                        {
+                            let len = d.data().len();
+                            if len == 0 || len % scheme.commitment_bytes() != 0 {
+                                return Err(ParseError::InvalidEncoding(format!(
+                                    "Invalid PQ viewing key payload length {len} for typecode 0x{:02X}",
+                                    t.typecode_value()
+                                )));
+                            }
                         }
                     }
                     Uitem::Metadata(m) => match m.typecode() {
@@ -977,6 +1015,34 @@ pub(crate) mod private {
             // holds only metadata items is rejected.
             if !has_data_item {
                 return Err(ParseError::NoDataItems);
+            }
+
+            // A Bonsai-bearing Unified Address may contain only the Bonsai receiver (0x04)
+            // and optionally one Orchard-protocol receiver (0x03). Permitted metadata items
+            // are evaluated independently under ZIP 316, and viewing keys are unaffected.
+            if Self::IS_ADDRESS {
+                let has_bonsai = items.iter().any(|item| {
+                    matches!(
+                        item,
+                        Uitem::Data(d)
+                            if d.typecode()
+                                == super::DataTypecode::PqTransparent(super::PqScheme::Bonsai)
+                    )
+                });
+                if has_bonsai {
+                    for item in &items {
+                        if let Uitem::Data(d) = item {
+                            let dt = d.typecode();
+                            if !matches!(
+                                dt,
+                                super::DataTypecode::PqTransparent(super::PqScheme::Bonsai)
+                                    | super::DataTypecode::Orchard
+                            ) {
+                                return Err(ParseError::InvalidBonsaiCompanion(dt));
+                            }
+                        }
+                    }
+                }
             }
 
             // A Revision 0 container must also contain at least one shielded item. This
@@ -1215,6 +1281,38 @@ pub trait Encoding: private::SealedContainer {
         revision: Revision,
         mut items: Vec<Uitem<Self::Item>>,
     ) -> Result<Self, ParseError> {
+        use private::SealedItem;
+        for item in &mut items {
+            if let Uitem::Metadata(MetadataItem::Unknown { typecode, .. }) = item
+                && !matches!(Typecode::try_from(*typecode)?, Typecode::Metadata(_))
+            {
+                return Err(ParseError::InvalidEncoding(format!(
+                    "Data typecode {typecode} in a metadata item"
+                )));
+            }
+            if let Uitem::Data(data) = item
+                && let DataTypecode::Unknown(code) = data.typecode()
+            {
+                let wire_type = Typecode::try_from(code)?;
+                if Self::IS_ADDRESS {
+                    match wire_type {
+                        Typecode::Data(DataTypecode::Unknown(_)) => {}
+                        Typecode::Data(known) => *data = Self::Item::parse(known, data.data())?,
+                        Typecode::Metadata(_) => {
+                            return Err(ParseError::InvalidEncoding(format!(
+                                "Metadata typecode {code} in a receiver item"
+                            )));
+                        }
+                    }
+                } else if revision == Revision::R2
+                    && matches!(wire_type, Typecode::Data(DataTypecode::PqTransparent(_)))
+                {
+                    return Err(ParseError::InvalidEncoding(format!(
+                        "Opaque viewing key item conflicts with assigned typecode {code}"
+                    )));
+                }
+            }
+        }
         items.sort_unstable_by(Uitem::encoding_order);
         Self::try_from_items_internal(revision, items)
     }
