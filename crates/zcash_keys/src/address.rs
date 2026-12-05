@@ -326,10 +326,9 @@ impl UnifiedAddress {
     /// Returns every post-quantum transparent receiver this address carries, most preferred
     /// first, at most one per scheme.
     ///
-    /// One scheme is defined, so an address carries at most one today. Should a later scheme
-    /// be rolled out beside it, an address carries both for a while, so that senders that know
-    /// only the older one still pay a post-quantum receiver; dropping either would change what
-    /// those senders pay.
+    /// The Bonsai companion rule allows a Bonsai-bearing address exactly one Bonsai receiver
+    /// and no other post-quantum receiver, and Bonsai is the only scheme defined, so an
+    /// address carries at most one today.
     pub fn pq_transparent_receivers(&self) -> &[(PqScheme, [u8; 32])] {
         &self.pq_transparent
     }
