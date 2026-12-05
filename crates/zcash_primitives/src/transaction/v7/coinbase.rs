@@ -237,16 +237,16 @@ impl CoinbaseBundle {
 
     /// Reads and validates a typed coinbase bundle.
     pub(crate) fn read(reader: &mut &[u8]) -> io::Result<Self> {
-        let fields = EncodedCoinbase::read(reader)?;
+        let mut raw_deposits = Vec::new();
+        let fields = EncodedCoinbase::read(reader, |id, value| raw_deposits.push((id, value)))?;
         if fields.poll_digest.is_some() {
             validate_signal_codes(fields.signals.iter().map(|s| s[0])).map_err(invalid)?;
         }
         let block_height = fields.block_height.into();
         let block_subsidy = amount(fields.block_subsidy)?;
-        let lockbox_deposits = fields
-            .lockbox_deposits
-            .iter()
-            .map(|&(id, value)| {
+        let lockbox_deposits = raw_deposits
+            .into_iter()
+            .map(|(id, value)| {
                 Ok(LockboxDeposit {
                     lockbox_id: LockboxId(id),
                     value: amount(value)?,
@@ -314,19 +314,23 @@ impl CoinbaseBundle {
 struct EncodedCoinbase<'a> {
     block_height: u32,
     block_subsidy: u64,
-    lockbox_deposits: Vec<(u32, u64)>,
     coinbase_data: &'a [u8],
     signals: &'a [[u8; 2]],
     poll_digest: Option<[u8; 16]>,
 }
 
 impl<'a> EncodedCoinbase<'a> {
-    fn read(reader: &mut &'a [u8]) -> io::Result<Self> {
+    /// Reads the fields, passing the identifier and value of each lockbox deposit to
+    /// `deposit` as it is read.
+    fn read(reader: &mut &'a [u8], mut deposit: impl FnMut(u32, u64)) -> io::Result<Self> {
         let block_height = reader.read_u32_le()?;
         let block_subsidy = reader.read_u64_le()?;
-        let lockbox_deposits = Vector::read(&mut *reader, |r| {
-            Ok((CompactSize::read_t(&mut *r)?, r.read_u64_le()?))
-        })?;
+        let deposits: usize = CompactSize::read_t(&mut *reader)?;
+        for _ in 0..deposits {
+            let id = CompactSize::read_t(&mut *reader)?;
+            let value = reader.read_u64_le()?;
+            deposit(id, value);
+        }
         let data_len = CompactSize::read_t(&mut *reader)?;
         let coinbase_data = reader
             .split_off(..data_len)
@@ -347,7 +351,6 @@ impl<'a> EncodedCoinbase<'a> {
         Ok(Self {
             block_height,
             block_subsidy,
-            lockbox_deposits,
             coinbase_data,
             signals,
             poll_digest,
@@ -358,7 +361,7 @@ impl<'a> EncodedCoinbase<'a> {
 /// T.3.1 hashes the canonical wire fields, including both CompactSize prefixes.
 pub(super) fn encoded_effects_digest(reader: &mut &[u8]) -> io::Result<Blake2bHash> {
     let bytes = *reader;
-    EncodedCoinbase::read(&mut *reader)?;
+    EncodedCoinbase::read(&mut *reader, |_, _| ())?;
     let mut h = hasher(COINBASE_PERSONALIZATION);
     h.write_all(&bytes[..bytes.len() - reader.len()])?;
     Ok(h.finalize())
