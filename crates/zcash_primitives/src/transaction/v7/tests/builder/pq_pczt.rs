@@ -522,39 +522,66 @@ fn the_spend_finalizer_needs_every_signature() {
 }
 
 #[test]
-fn parsing_checks_the_body_and_the_signature_length() {
+fn parsing_checks_the_body_and_the_lengths() {
     let (parts, _) = pczt(1, false);
     let input = &parts.pq_transparent.as_ref().unwrap().inputs()[0];
-    let parse = |body: Vec<u8>, scheme: u8, signature: Option<Vec<u8>>| {
-        Input::parse(
-            *input.prevout_txid().as_ref(),
-            input.prevout_index(),
-            input.sequence(),
-            input.coin().value().into_u64(),
-            input.coin().format(),
-            scheme,
-            *input.coin().commitment(),
-            body,
-            None,
-            signature,
-            None,
-            BTreeMap::new(),
-        )
-    };
+    let parse =
+        |body: Vec<u8>, scheme: u8, signature: Option<Vec<u8>>, script_sig: Option<Vec<u8>>| {
+            Input::parse(
+                *input.prevout_txid().as_ref(),
+                input.prevout_index(),
+                input.sequence(),
+                input.coin().value().into_u64(),
+                input.coin().format(),
+                scheme,
+                *input.coin().commitment(),
+                body,
+                None,
+                signature,
+                script_sig,
+                BTreeMap::new(),
+            )
+        };
     let body = input.body().to_vec();
-    assert_eq!(parse(body.clone(), 1, None).as_ref(), Ok(input));
+    assert_eq!(parse(body.clone(), 1, None, None).as_ref(), Ok(input));
     let mut other_body = body.clone();
     other_body[1] ^= 1;
-    assert_eq!(parse(other_body, 1, None), Err(ParseError::BodyMismatch));
     assert_eq!(
-        parse(body.clone(), 2, None),
+        parse(other_body, 1, None, None),
+        Err(ParseError::BodyMismatch)
+    );
+    assert_eq!(
+        parse(
+            alloc::vec![0; zcash_script::pq::MAX_SCRIPT_BYTES + 1],
+            1,
+            None,
+            None
+        ),
+        Err(ParseError::BodyTooLarge)
+    );
+    assert_eq!(
+        parse(
+            body.clone(),
+            1,
+            None,
+            Some(alloc::vec![0; zcash_script::pq::MAX_INPUT_BYTES + 1])
+        ),
+        Err(ParseError::ScriptSigTooLarge)
+    );
+    assert_eq!(
+        parse(body.clone(), 2, None, None),
         Err(ParseError::UnknownFormat {
             format: 0,
             scheme: 2
         })
     );
     assert_eq!(
-        parse(body, 1, Some(alloc::vec![0; bonsai::SIGNATURE_BYTES + 1])),
+        parse(
+            body,
+            1,
+            Some(alloc::vec![0; bonsai::SIGNATURE_BYTES + 1]),
+            None
+        ),
         Err(ParseError::SignatureLength {
             expected: bonsai::SIGNATURE_BYTES,
             actual: bonsai::SIGNATURE_BYTES + 1

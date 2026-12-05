@@ -5,6 +5,7 @@ use core::fmt;
 
 use transparent::{address::Script, util::sha256};
 use zcash_protocol::{TxId, value::Zatoshis};
+use zcash_script::pq;
 
 use super::{Bundle, Input, KeyOrigin, Output};
 use crate::transaction::v7::{PqTxOut, pq_parameters};
@@ -27,10 +28,11 @@ impl Input {
     /// Parses a PCZT input from its component parts.
     ///
     /// The coin is `value`, `format`, `scheme` and `commitment`. Parsing checks that the
-    /// format and scheme pair is defined, that `body` hashes to the commitment, that a
-    /// signature, if present, has the parameter set's signature length, and that a
-    /// `scriptSig` present with a signature is the one the Spend Finalizer writes from
-    /// that signature.
+    /// format and scheme pair is defined, that `body` fits [`pq::MAX_SCRIPT_BYTES`] and
+    /// hashes to the commitment, that a signature, if present, has the parameter set's
+    /// signature length, and that a `scriptSig`, if present, fits [`pq::MAX_INPUT_BYTES`]
+    /// and, with a signature, is the one the Spend Finalizer writes from that signature.
+    /// The PQ rules refuse a spend past either limit.
     #[allow(clippy::too_many_arguments)]
     pub fn parse(
         prevout_txid: [u8; 32],
@@ -47,6 +49,15 @@ impl Input {
         proprietary: BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, ParseError> {
         let coin = parse_txout(value, format, scheme, commitment)?;
+        if body.len() > pq::MAX_SCRIPT_BYTES {
+            return Err(ParseError::BodyTooLarge);
+        }
+        if script_sig
+            .as_ref()
+            .is_some_and(|bytes| bytes.len() > pq::MAX_INPUT_BYTES)
+        {
+            return Err(ParseError::ScriptSigTooLarge);
+        }
         if sha256::hash(&body) != commitment {
             return Err(ParseError::BodyMismatch);
         }
@@ -124,6 +135,8 @@ pub enum ParseError {
         /// The scheme byte.
         scheme: u8,
     },
+    /// The input's body is longer than [`pq::MAX_SCRIPT_BYTES`].
+    BodyTooLarge,
     /// The input's body does not hash to its coin's commitment.
     BodyMismatch,
     /// The input's signature is not the parameter set's signature length.
@@ -133,6 +146,8 @@ pub enum ParseError {
         /// The signature's length.
         actual: usize,
     },
+    /// The input's `scriptSig` is longer than [`pq::MAX_INPUT_BYTES`].
+    ScriptSigTooLarge,
     /// The input has both a signature and a `scriptSig`, and the `scriptSig` is not the
     /// one that the Spend Finalizer writes from that signature.
     ScriptSigMismatch,
@@ -146,12 +161,22 @@ impl fmt::Display for ParseError {
             Self::UnknownFormat { format, scheme } => {
                 write!(f, "PQ format {format} and scheme {scheme} are not defined")
             }
+            Self::BodyTooLarge => write!(
+                f,
+                "the PQ input's body is over the {}-byte script limit",
+                pq::MAX_SCRIPT_BYTES
+            ),
             Self::BodyMismatch => {
                 f.write_str("the PQ input's body does not hash to its coin's commitment")
             }
             Self::SignatureLength { expected, actual } => write!(
                 f,
                 "the PQ signature is {actual} bytes, but signatures under its parameter set are {expected} bytes"
+            ),
+            Self::ScriptSigTooLarge => write!(
+                f,
+                "the PQ input's scriptSig is over the {}-byte input limit",
+                pq::MAX_INPUT_BYTES
             ),
             Self::ScriptSigMismatch => {
                 f.write_str("the PQ input's scriptSig does not spend its signature")
