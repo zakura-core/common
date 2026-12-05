@@ -2508,9 +2508,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// build process.
     ///
     /// A v7 PCZT may carry transparent and post-quantum inputs and outputs, but no
-    /// shielded spends or outputs, and must not be a coinbase transaction: PCZTs do not
-    /// represent v7 shielded signatures yet. Such a PCZT needs no global field that a
-    /// v6 PCZT lacks: its one value pool delta, the transparent one, follows from the
+    /// shielded spends, outputs or actions, and must not be a coinbase transaction: PCZTs
+    /// do not represent v7 shielded signatures yet. Orchard change outputs and required
+    /// Orchard or Ironwood padding build actions. Such a PCZT needs no global field that
+    /// a v6 PCZT lacks: its one value pool delta, the transparent one, follows from the
     /// values of its legacy and post-quantum inputs and outputs. Other v7 transactions
     /// return [`Error::PcztUnsupported`].
     ///
@@ -2615,7 +2616,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     }
 
     /// Returns `true` if a v7 PCZT can represent the transaction: a standard transaction
-    /// without shielded spends or outputs.
+    /// without shielded spends, outputs or actions.
+    ///
+    /// The Orchard and Ironwood checks count the actions the builder will build, which
+    /// include wallet-controlled change outputs and required padding.
     fn is_v7_pczt_compatible(&self) -> bool {
         matches!(self.build_config, BuildConfig::Standard { .. })
             && self
@@ -2624,10 +2628,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 .is_none_or(|b| b.inputs().is_empty() && b.outputs().is_empty())
             && [&self.orchard_builder, &self.ironwood_builder]
                 .into_iter()
-                .all(|b| {
-                    b.as_ref()
-                        .is_none_or(|b| b.spends().is_empty() && b.outputs().is_empty())
-                })
+                .all(|b| orchard_action_count(b.as_ref()) == Ok(0))
     }
 }
 
