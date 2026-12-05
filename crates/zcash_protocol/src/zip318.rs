@@ -16,7 +16,7 @@
 use core::num::NonZeroU32;
 
 use crate::consensus::{
-    BlockHeight, NU7_1_TARGET_SPACING, NU7_POW_TARGET_SPACING_RATIO, NetworkUpgrade, Parameters,
+    BlockHeight, NU7_POW_TARGET_SPACING_RATIO, NU8_TARGET_SPACING, NetworkUpgrade, Parameters,
     SECONDS_PER_BLOCK, nu7_activation_height,
 };
 use crate::value::{COIN, Zatoshis};
@@ -220,25 +220,25 @@ fn scaled_block_count(reference_blocks: u32, seconds: u32) -> u64 {
 }
 
 /// The block spacing of a chain for converting ZIP 318 reference blocks (75 seconds)
-/// to heights. The target spacing changes to 25 seconds at NU7 and 20 at NU7.1.
+/// to heights. The target spacing changes to 25 seconds at NU7 and 20 at NU8.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockSpacing {
     nu7_activation: Option<BlockHeight>,
-    nu7_1_activation: Option<BlockHeight>,
+    nu8_activation: Option<BlockHeight>,
 }
 
 impl BlockSpacing {
     /// A chain with 75-second spacing at every height.
     pub const UNIFORM: Self = Self {
         nu7_activation: None,
-        nu7_1_activation: None,
+        nu8_activation: None,
     };
 
     /// The spacing of the chain that `params` describe.
     pub fn for_network<P: Parameters>(params: &P) -> Self {
         Self {
             nu7_activation: nu7_activation_height(params),
-            nu7_1_activation: params.activation_height(NetworkUpgrade::Nu7_1),
+            nu8_activation: params.activation_height(NetworkUpgrade::Nu8),
         }
     }
 
@@ -261,11 +261,11 @@ impl BlockSpacing {
         let end = u64::from(u32::MAX) + 1;
         let height = |h: Option<BlockHeight>| h.map_or(end, |h| u64::from(u32::from(h)));
         let nu7 = height(self.nu7_activation);
-        let nu7_1 = height(self.nu7_1_activation);
+        let nu8 = height(self.nu8_activation);
         [
             (0..nu7, SECONDS_PER_BLOCK),
-            (nu7..nu7_1, SECONDS_PER_BLOCK / NU7_POW_TARGET_SPACING_RATIO),
-            (nu7_1..end, NU7_1_TARGET_SPACING),
+            (nu7..nu8, SECONDS_PER_BLOCK / NU7_POW_TARGET_SPACING_RATIO),
+            (nu8..end, NU8_TARGET_SPACING),
         ]
     }
 
@@ -1032,7 +1032,7 @@ mod tests {
         let h = BlockHeight::from_u32;
         let spacing = BlockSpacing {
             nu7_activation: Some(h(100)),
-            nu7_1_activation: Some(h(102)),
+            nu8_activation: Some(h(102)),
         };
         assert_eq!(spacing.advance(h(99), 4), h(111)); // 75 + 2*25 + 9*20 >= 300 seconds
         assert_eq!(spacing.advance(h(101), 1), h(105)); // 25 + 3*20 >= 75 seconds
@@ -1052,7 +1052,7 @@ mod tests {
         // No 25-second grid boundary lies between the two upgrades.
         let spacing = BlockSpacing {
             nu7_activation: Some(h(145)),
-            nu7_1_activation: Some(h(150)),
+            nu8_activation: Some(h(150)),
         };
         let grid = AnchorGrid::new(AnchorBucketInterval::ZIP_318, spacing);
         for (target, below, above) in [
@@ -1095,7 +1095,7 @@ mod tests {
             interval in 1u32..12,
         ) {
             let second = first + gap;
-            let spacing = BlockSpacing { nu7_activation: Some(first.into()), nu7_1_activation: Some(second.into()) };
+            let spacing = BlockSpacing { nu7_activation: Some(first.into()), nu8_activation: Some(second.into()) };
             let seconds_at = |h| if h < first { 75 } else if h < second { 25 } else { 20 };
             let mut expected = start;
             let mut elapsed = 0;

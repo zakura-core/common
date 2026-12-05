@@ -20,7 +20,7 @@ HEADER = '''//! Known-answer vectors for typed v7 transactions.
 //! (`scripts/zip248/oracle.py`); `scripts/zip248/README.md` describes how to regenerate
 //! them. Each transaction is shaped like one consensus could accept: its value pool
 //! deltas balance, a coinbase transaction spends nothing, and none has an NSM delta,
-//! which this implementation assumes NU7.1 does not activate. Their signatures and proofs
+//! which this implementation assumes NU8 does not activate. Their signatures and proofs
 //! do not verify.
 
 pub(crate) struct TestVector {
