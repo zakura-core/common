@@ -19,6 +19,8 @@ pub mod output;
 mod script;
 pub mod single_key;
 
+use zcash_address::unified::PqScheme;
+
 /// A malformed encoding, overlong context, or invalid signature.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Error;
@@ -83,6 +85,22 @@ impl ParameterSet {
             unreachable!()
         };
         zcash_script::pq::CheckBudget::new(input_bytes, signature_bytes)
+    }
+    /// The Unified Address receiver scheme that names this parameter set.
+    ///
+    /// `zcash_address` keeps its own enumeration of receiver schemes. This and
+    /// [`Self::from_address_scheme`] are the whole join between the two. Both are exhaustive
+    /// matches, so a variant added to either enumeration doesn't compile until it is mapped.
+    pub const fn address_scheme(self) -> PqScheme {
+        match self {
+            Self::Bonsai => PqScheme::Bonsai,
+        }
+    }
+    /// The parameter set a Unified Address receiver's scheme names.
+    pub const fn from_address_scheme(scheme: PqScheme) -> Self {
+        match scheme {
+            PqScheme::Bonsai => Self::Bonsai,
+        }
     }
 }
 
