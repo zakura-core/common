@@ -1124,10 +1124,18 @@ pub trait Encoding: private::SealedContainer {
                     };
                     match Typecode::try_from(code)? {
                         Typecode::Data(DataTypecode::Unknown(_)) => {}
-                        // A decoder treats a P2SH item of a Revision 0 viewing key as
-                        // unrecognised.
+                        // ZIP 316 forbids a Producer to include Typecode 0x01 in a Revision 0
+                        // viewing key, and a Consumer treats it there as unrecognised. A
+                        // Revision 2 P2SH item that a build retains as opaque data would
+                        // otherwise encode at Revision 0 and lose its meaning.
                         Typecode::Data(DataTypecode::P2sh)
-                            if revision == Revision::R0 && !Self::IS_ADDRESS => {}
+                            if revision == Revision::R0 && !Self::IS_ADDRESS =>
+                        {
+                            return Err(ParseError::NotDefinedInRevision {
+                                typecode: Typecode::P2SH,
+                                revision,
+                            });
+                        }
                         Typecode::Data(known) => *data = Self::Item::parse(known, data.data())?,
                         Typecode::Metadata(_) => {
                             return Err(ParseError::InvalidEncoding(format!(
@@ -1255,7 +1263,7 @@ mod tests {
         use assert_matches::assert_matches;
         use zcash_protocol::consensus::NetworkType;
 
-        use super::{Encoding, MetadataItem, ParseError, Revision, Ufvk, Uitem};
+        use super::{Encoding, MetadataItem, ParseError, Revision, Typecode, Ufvk, Uitem};
         use crate::unified::{Address, Fvk, address::Receiver};
 
         // An opaque item with the P2PKH typecode is a P2PKH receiver, so the address is
@@ -1302,6 +1310,25 @@ mod tests {
                 })],
             ),
             Err(ParseError::OnlyTransparent)
+        );
+
+        // ZIP 316 forbids Typecode 0x01 in a Revision 0 viewing key, so an opaque item that
+        // carries it has an encoding only at Revision 2, where it is a P2SH item.
+        let sapling = Uitem::Data(Fvk::Sapling([5; 128]));
+        let opaque_p2sh = Uitem::Data(Fvk::Unknown {
+            typecode: 0x01,
+            data: vec![6; 70],
+        });
+        assert_eq!(
+            Ufvk::try_from_items(Revision::R0, vec![sapling.clone(), opaque_p2sh.clone()]),
+            Err(ParseError::NotDefinedInRevision {
+                typecode: Typecode::P2SH,
+                revision: Revision::R0,
+            })
+        );
+        assert_matches!(
+            Ufvk::try_from_items(Revision::R2, vec![sapling, opaque_p2sh]),
+            Err(ParseError::InvalidP2shItem(_))
         );
 
         // A data item cannot carry a metadata typecode, nor a metadata item a data
