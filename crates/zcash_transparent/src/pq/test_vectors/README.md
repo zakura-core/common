@@ -3,9 +3,9 @@
 These files contain public test material, never wallet secrets.
 
 They are the `fixture-key-message-130` case of the Bonsai repository's
-[`vectors/kat.json`](https://github.com/valargroup/bonsai/blob/b8e24e25e22a3353007d755ca36e3f3e7f217eb6/vectors/kat.json),
-at the revision this crate depends on. That file's SHA-256 is
-`558539d4886bf708ee7720dbc754013c0719710803880fc906a6f18c26559c1e`.
+[`vectors/kat.json`](https://github.com/valargroup/bonsai/blob/zpq-sha2-160-v0.2.0/vectors/kat.json),
+at the `zpq-sha2-160` 0.2.0 release this crate depends on. That file's SHA-256 is
+`2e25d12b57c56290b0c9c8a88384c3db97b86bbd2853327e009cec4de0b12a4f`.
 
 - `bonsai_ledger.seed` is 60 bytes: the case's `sk_seed`, `sk_prf` and `pk_seed`, in that
   order. The key is a regular one.
@@ -18,11 +18,11 @@ The Bonsai repository checks that its reference signer produces exactly these by
 its Ledger Nano S Plus research firmware reproduces `130.sig`, and that a separate Python
 verifier accepts it.
 
-To check the files against that revision, from this directory:
+To check the files against that release, from this directory:
 
 ```sh
 git clone https://github.com/valargroup/bonsai.git /tmp/bonsai
-git -C /tmp/bonsai checkout b8e24e25e22a3353007d755ca36e3f3e7f217eb6
+git -C /tmp/bonsai checkout zpq-sha2-160-v0.2.0
 cmp bonsai_ledger.pk /tmp/bonsai/vectors/pk.bin
 cmp bonsai_ledger_130.msg /tmp/bonsai/vectors/130.msg
 cmp bonsai_ledger_130.sig /tmp/bonsai/vectors/130.sig
