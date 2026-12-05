@@ -145,11 +145,12 @@ pub enum DataTypecode {
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     Orchard,
-    /// A post-quantum transparent receiver: a 32-byte commitment to the script that may
-    /// spend the output.
+    /// A post-quantum transparent address or Revision 2 incoming viewing key item.
     ///
-    /// No viewing key item is defined for this typecode, so a viewing key keeps it as an
-    /// unknown item.
+    /// In an address, this carries a single 32-byte commitment to the script that may spend
+    /// the output. In a Revision 2 [`Uivk`], it carries one or more concatenated 32-byte
+    /// commitments exported by a signer for watch-only monitoring. A [`Ufvk`] and a
+    /// Revision 0 viewing key keep it as an unknown item, since no item is defined there.
     PqTransparent(PqScheme),
     /// An unknown data typecode.
     Unknown(u32),
@@ -511,8 +512,8 @@ impl Error for P2shItemError {}
 pub enum ParseError {
     /// The unified container contains both P2PKH and P2SH items.
     BothP2phkAndP2sh,
-    /// A Bonsai-bearing Unified Address contains a data item typecode other than Bonsai
-    /// (`0x04`) or Orchard-protocol (`0x03`).
+    /// A Bonsai-bearing Unified Address or Unified Incoming Viewing Key contains a data item
+    /// typecode other than Bonsai (`0x04`) or Orchard-protocol (`0x03`).
     InvalidBonsaiCompanion(DataTypecode),
     /// The unified container contains a duplicated typecode.
     DuplicateTypecode(Typecode),
@@ -863,14 +864,15 @@ pub(crate) mod private {
 
                 match Typecode::try_from(tc_val)? {
                     Typecode::Data(dtc) => {
-                        // ZIP 316 gives Typecode 0x01 no meaning in a Revision 0 viewing
-                        // key, so a consumer must treat it as unrecognised instead of as
-                        // a P2SH viewing key item. In an address, 0x01 is a P2SH receiver
-                        // in every revision.
+                        // ZIP 316 gives Typecode 0x01 (P2SH) and provisional PQ typecodes
+                        // no meaning in a Revision 0 viewing key, so a consumer must treat
+                        // them as unrecognised there. In an address, they are known receivers.
                         let dtc = if revision == Revision::R0
                             && !Self::IS_ADDRESS
-                            && dtc == super::DataTypecode::P2sh
-                        {
+                            && matches!(
+                                dtc,
+                                super::DataTypecode::P2sh | super::DataTypecode::PqTransparent(_)
+                            ) {
                             super::DataTypecode::Unknown(u32::from(dtc))
                         } else {
                             dtc
@@ -915,15 +917,29 @@ pub(crate) mod private {
 
                 match item {
                     Uitem::Data(d) => {
-                        // Revision 0 assigns no meaning to a P2SH viewing key item.
+                        // Revision 0 assigns no meaning to P2SH or PQ viewing key items.
                         if revision == Revision::R0
                             && !Self::IS_ADDRESS
-                            && d.typecode() == super::DataTypecode::P2sh
+                            && matches!(
+                                d.typecode(),
+                                super::DataTypecode::P2sh | super::DataTypecode::PqTransparent(_)
+                            )
                         {
                             return Err(ParseError::NotDefinedInRevision {
                                 typecode: t,
                                 revision,
                             });
+                        }
+                        if !Self::IS_ADDRESS
+                            && let super::DataTypecode::PqTransparent(scheme) = d.typecode()
+                        {
+                            let len = d.data().len();
+                            if len == 0 || len % scheme.commitment_bytes() != 0 {
+                                return Err(ParseError::InvalidEncoding(format!(
+                                    "Invalid PQ viewing key payload length {len} for typecode 0x{:02X}",
+                                    t.typecode_value()
+                                )));
+                            }
                         }
                     }
                     Uitem::Metadata(m) => match m.typecode() {
@@ -975,11 +991,14 @@ pub(crate) mod private {
             }
 
             // A Bonsai-bearing Unified Address may contain only the Bonsai receiver (0x04)
-            // and optionally one Orchard-protocol receiver (0x03). Metadata items are
-            // evaluated independently under ZIP 316. A viewing key reads 0x04 as an unknown
-            // item, so the rule does not reach it. The Orchard typecode is
-            // compared by value, because a consumer built without Orchard support carries an
-            // Orchard receiver as an opaque item with typecode 0x03.
+            // and optionally one Orchard-protocol receiver (0x03). A UIVK that contains the
+            // Bonsai item follows the same rule, because ZIP 316 derives one receiver from
+            // each UIVK item: every address derived from it then satisfies the address rule.
+            // Metadata items are evaluated independently under ZIP 316. A UFVK and a
+            // Revision 0 UIVK read 0x04 as an unknown item, so the rule does not reach them.
+            // The Orchard typecode is compared by value, because a consumer built without
+            // Orchard support carries an Orchard viewing key as an opaque item with typecode
+            // 0x03.
             let has_bonsai = items.iter().any(|item| {
                 matches!(
                     item,
@@ -1338,10 +1357,11 @@ mod tests {
         MetadataTypecode, Typecode,
     };
 
-    /// A PQ receiver makes an address transparent-including, so it encodes as `tu`. No
-    /// viewing key item is defined for the PQ typecode, so a viewing key keeps it opaque.
+    /// A PQ receiver makes an address transparent-including, so it encodes as `tu`. No full
+    /// viewing key item is defined for the PQ typecode, so a UFVK keeps it opaque, while a
+    /// Revision 2 UIVK reads it as the Bonsai item.
     #[test]
-    fn pq_receiver_is_transparent_and_viewing_keys_keep_it_opaque() {
+    fn pq_receiver_is_transparent_and_full_viewing_keys_keep_it_opaque() {
         use alloc::vec;
         use zcash_protocol::consensus::NetworkType;
 
@@ -1363,7 +1383,7 @@ mod tests {
             Ok((NetworkType::Main, Revision::R2, pq))
         );
 
-        // No viewing key item is defined for the PQ typecode, so a viewing key keeps it as an
+        // No full viewing key item is defined for the PQ typecode, so a UFVK keeps it as an
         // unknown item at every revision, and the rest of the key stays usable.
         let items = vec![
             Uitem::Data(Fvk::Sapling([5; 128])),
@@ -1383,6 +1403,8 @@ mod tests {
                 Ok((NetworkType::Main, revision, ufvk))
             );
         }
+        // A Revision 2 UIVK defines the Bonsai item, so a decoder reads an opaque `0x04` item
+        // as one.
         let uivk = Uivk::try_from_items(
             Revision::R2,
             vec![
@@ -1394,9 +1416,20 @@ mod tests {
             ],
         )
         .unwrap();
+        let bonsai_uivk = Uivk::try_from_items(
+            Revision::R2,
+            vec![
+                Uitem::Data(Ivk::Orchard([4; 64])),
+                Uitem::Data(Ivk::PqTransparent {
+                    scheme: PqScheme::Bonsai,
+                    commitments: vec![[2; 32]],
+                }),
+            ],
+        )
+        .unwrap();
         assert_eq!(
             Uivk::decode(&uivk.encode(&NetworkType::Main)),
-            Ok((NetworkType::Main, Revision::R2, uivk))
+            Ok((NetworkType::Main, Revision::R2, bonsai_uivk))
         );
     }
 
