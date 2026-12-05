@@ -131,7 +131,8 @@ where
         }
         self.check_transparent_delta(transparent_previous_outputs, pq_previous_outputs)?;
         // Only a v7 transaction has a digest prefix. Without one every digest is
-        // undefined, so every signature check fails, as it would for any undefined digest.
+        // undefined, so every signature check fails. A committed script that checks no
+        // signature can still succeed.
         let prefix = SpentOutputs::from_context(
             transparent_previous_outputs.len(),
             &PreviousOutputs(transparent_previous_outputs),
@@ -192,8 +193,9 @@ impl<A: Authorization> TransactionData<A> {
 ///
 /// It keeps digests and a copy of the PQ previous outputs, not the transaction, so it can
 /// be cached beside an owned transaction and shared between threads that verify its
-/// inputs. Pass [`PreparedPqInputs::verify`] the transaction it was prepared from: the
-/// digests commit to that transaction, so any other one fails its signature checks.
+/// inputs. The caller must pass [`PreparedPqInputs::verify`] the transaction it was
+/// prepared from, which nothing checks: the signatures are checked against the prepared
+/// digests, so another transaction with the same PQ inputs would verify.
 #[derive(Clone, Debug)]
 pub struct PreparedPqInputs {
     /// The digest state that every signature digest of the transaction continues, or
