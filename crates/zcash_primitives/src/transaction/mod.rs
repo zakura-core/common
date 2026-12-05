@@ -837,6 +837,41 @@ impl<A: Authorization> TransactionData<A> {
         })
     }
 
+    /// Maps the bundles of a v5 or v6 transaction, as required by PCZT v1 and v2.
+    /// Returns the caller's error before invoking any mapper on an unsupported version.
+    /// The arguments are the same when another dependency enables the `pq` feature.
+    pub fn try_map_v5_v6_bundles<B: Authorization, E>(
+        self,
+        f_transparent: impl FnOnce(
+            Option<transparent::Bundle<A::TransparentAuth>>,
+        )
+            -> Result<Option<transparent::Bundle<B::TransparentAuth>>, E>,
+        f_sapling: impl FnOnce(
+            Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
+        )
+            -> Result<Option<sapling::Bundle<B::SaplingAuth, ZatBalance>>, E>,
+        f_orchard: impl FnMut(
+            Option<orchard::bundle::Bundle<A::OrchardAuth, ZatBalance>>,
+        )
+            -> Result<Option<orchard::bundle::Bundle<B::OrchardAuth, ZatBalance>>, E>,
+        unsupported_version: E,
+    ) -> Result<TransactionData<B>, E> {
+        if !matches!(self.version, TxVersion::V5 | TxVersion::V6) {
+            return Err(unsupported_version);
+        }
+        #[cfg(feature = "pq")]
+        if self.pq.is_some() {
+            return Err(unsupported_version);
+        }
+        self.try_map_bundles(
+            f_transparent,
+            f_sapling,
+            f_orchard,
+            #[cfg(feature = "pq")]
+            |_| Ok(None),
+        )
+    }
+
     pub fn map_authorization<B: Authorization>(
         self,
         f_transparent: impl transparent::MapAuth<A::TransparentAuth, B::TransparentAuth>,
