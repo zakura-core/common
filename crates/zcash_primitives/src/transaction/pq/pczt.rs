@@ -131,7 +131,7 @@ pub struct Input {
     ///
     /// - The Constructor sets this.
     /// - Its SHA-256 hash is the coin's commitment; parsing checks this.
-    /// - For a single-key coin this is `push(public key) ‖ OP_CHECKBONSAISIG`, so it names
+    /// - For a single-key coin this is `push(public key) ‖ OP_CHECKPQSIG`, so it names
     ///   the key that must sign.
     pub(crate) body: Vec<u8>,
 

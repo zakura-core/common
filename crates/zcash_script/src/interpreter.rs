@@ -85,13 +85,13 @@ pub enum Error {
     /// `OP_CHECKSIG` and `OP_CHECKSIGVERIFY` are invalid anywhere in a PQ script, executed
     /// or not: a PQ script checks signatures only with its own opcodes, so a legacy opcode
     /// never takes a second meaning there.
-    #[error("OP_CHECKSIG and OP_CHECKSIGVERIFY are invalid in PQ scripts; use OP_CHECKBONSAISIG")]
+    #[error("OP_CHECKSIG and OP_CHECKSIGVERIFY are invalid in PQ scripts; use OP_CHECKPQSIG")]
     PqLegacyCheckSig,
 
     /// `OP_CHECKMULTISIG` and `OP_CHECKMULTISIGVERIFY` are invalid anywhere in a PQ
     /// script: they check ECDSA signatures, which a PQ coin must never accept, and they
     /// cannot say in advance how many checks they will run.
-    #[error("multisig opcodes are invalid in PQ scripts; use OP_CHECKBONSAISIGADD")]
+    #[error("multisig opcodes are invalid in PQ scripts; use OP_CHECKPQSIGADD")]
     PqMultisig,
 
     /// A PQ spend ran more signature checks than its input pays for.

@@ -112,14 +112,14 @@ fn output_commits_the_exact_body() {
 
 #[test]
 fn bodies_past_the_script_size_bound_are_refused() {
-    let too_large = vec![0; pq::MAX_SCRIPT_BYTES + 1];
+    let too_large = vec![0; pq::MAX_BODY_BYTES + 1];
     // The size bound is applied before the commitment is computed over those bytes.
     assert!(matches!(
         check(&[], &too_large),
         Err(Error::Pq(pq::Error::Script(script::Error::ScriptSize(_))))
     ));
     // An output cannot be built for a body no spend could execute either.
-    assert!(PqOutput::committing_to(PARAMETERS, &Code(vec![0; pq::MAX_SCRIPT_BYTES])).is_ok());
+    assert!(PqOutput::committing_to(PARAMETERS, &Code(vec![0; pq::MAX_BODY_BYTES])).is_ok());
     assert!(PqOutput::committing_to(PARAMETERS, &Code(too_large)).is_err());
 }
 
@@ -128,12 +128,12 @@ fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
     let mut body = vec![0x76, u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap()]; // DUP argument; push key
     body.extend_from_slice(&[0; crypto::PUBLIC_KEY_BYTES]);
     body.extend_from_slice(&[
-        pq::OP_CHECKBONSAISIG,
+        pq::OP_CHECKPQSIG,
         0x75,
         u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap(),
-    ]); // CHECKBONSAISIG DROP; push key
+    ]); // CHECKPQSIG DROP; push key
     body.extend_from_slice(&[0; crypto::PUBLIC_KEY_BYTES]);
-    body.push(pq::OP_CHECKBONSAISIG);
+    body.push(pq::OP_CHECKPQSIG);
     let mut signature = vec![0; crypto::SIGNATURE_BYTES];
     signature.push(1);
     let serialized = input(&push(&signature), &body);
@@ -152,7 +152,7 @@ fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
     // A non-empty signature that fails ends the spend at its first check.
     assert_eq!(
         previous_output.verify_spend(NETWORK, &serialized, &checker),
-        Err(null_fail(pq_opcode(pq::OP_CHECKBONSAISIG)))
+        Err(null_fail(pq_opcode(pq::OP_CHECKPQSIG)))
     );
     assert_eq!(calls.get(), 1);
     // The body has two checks, but one signature's worth of input pays for only one.
@@ -213,7 +213,7 @@ fn spend(arguments: &[u8], body: &[u8]) -> (Result<bool, Error>, u32) {
 fn single_key_spend() -> (Vec<u8>, Vec<u8>) {
     let key = signing_key(3);
     let mut body = push(&key.public_key());
-    body.push(pq::OP_CHECKBONSAISIG); // CHECKBONSAISIG
+    body.push(pq::OP_CHECKPQSIG); // CHECKPQSIG
     (body, signature_by(&key))
 }
 
@@ -234,7 +234,7 @@ fn the_all_only_rule_does_not_depend_on_the_digest_callback() {
     assert_eq!(
         spend(&push(&naming(&signature, 0x81)), &body).0,
         Err(script_error(
-            pq_opcode(pq::OP_CHECKBONSAISIG),
+            pq_opcode(pq::OP_CHECKPQSIG),
             InterpreterError::SigHashNotAll
         ))
     );
@@ -250,21 +250,21 @@ fn a_signature_of_another_length_fails_the_spend() {
     assert_eq!(
         spend(&short, &body).0,
         Err(script_error(
-            pq_opcode(pq::OP_CHECKBONSAISIG),
+            pq_opcode(pq::OP_CHECKPQSIG),
             InterpreterError::PqSignatureSize
         ))
     );
 }
 
-/// `<K1> CHECKBONSAISIG <K2> CHECKBONSAISIGADD ... <Kn> CHECKBONSAISIGADD <required> NUMEQUAL`.
+/// `<K1> CHECKPQSIG <K2> CHECKPQSIGADD ... <Kn> CHECKPQSIGADD <required> NUMEQUAL`.
 fn threshold_body(keys: &[crypto::SigningKey], required: u8) -> Vec<u8> {
     let mut body = Vec::new();
     for (index, key) in keys.iter().enumerate() {
         body.extend(push(&key.public_key()));
         body.push(if index == 0 {
-            pq::OP_CHECKBONSAISIG
+            pq::OP_CHECKPQSIG
         } else {
-            pq::OP_CHECKBONSAISIGADD
+            pq::OP_CHECKPQSIGADD
         });
     }
     body.push(0x50 + required);
@@ -273,7 +273,7 @@ fn threshold_body(keys: &[crypto::SigningKey], required: u8) -> Vec<u8> {
 }
 
 #[test]
-fn a_two_of_three_checkbonsaisigadd_spend_runs_two_checks() {
+fn a_two_of_three_checkpqsigadd_spend_runs_two_checks() {
     let keys = [1, 2, 3].map(signing_key);
     let body = threshold_body(&keys, 2);
     // The first key's slot is on top, so the arguments go in reverse key order.
@@ -298,6 +298,17 @@ fn a_two_of_three_checkbonsaisigadd_spend_runs_two_checks() {
     ] {
         assert_eq!(spend(&slots(signers), &body), (Ok(true), 2), "{signers:?}");
     }
+    // The draft ZIP's sizes: a 128-byte body, spent with two signatures by a 15,763-byte
+    // input script that pays for two checks. ZIP 317 counts the input as its outpoint and
+    // sequence (40), `sighashInfo` (2), the 3-byte length and the script: 15,808 bytes, or
+    // 106 logical actions of 150 bytes.
+    assert_eq!(body.len(), 128);
+    let input_script = input(&slots([true, true, false]), &body);
+    assert_eq!(input_script.len(), 15_763);
+    assert_eq!(input_script.len() / crypto::SIGNATURE_BYTES, 2);
+    let fee_bytes = 36 + 4 + 2 + 3 + input_script.len();
+    assert_eq!(fee_bytes, 15_808);
+    assert_eq!(fee_bytes.div_ceil(150), 106);
     // One signature is not enough, and costs one check.
     assert_eq!(spend(&slots([false, false, true]), &body), (Ok(false), 1));
     // A signature in another key's slot is a failed signature, which ends the spend.
@@ -306,20 +317,20 @@ fn a_two_of_three_checkbonsaisigadd_spend_runs_two_checks() {
     swapped.extend(push(&signature_by(&keys[1])));
     assert_eq!(
         spend(&swapped, &body).0,
-        Err(null_fail(pq_opcode(pq::OP_CHECKBONSAISIG)))
+        Err(null_fail(pq_opcode(pq::OP_CHECKPQSIG)))
     );
 }
 
 #[test]
 fn a_copied_real_signature_needs_another_signatures_worth_of_bytes() {
     let key = signing_key(1);
-    // SWAP DROP, then DUP <K> CHECKBONSAISIGVERIFY <K> CHECKBONSAISIG: one signature, two checks,
+    // SWAP DROP, then DUP <K> CHECKPQSIGVERIFY <K> CHECKPQSIG: one signature, two checks,
     // and a junk argument below it the body discards.
     let mut body = vec![0x7c, 0x75, 0x76];
     body.extend(push(&key.public_key()));
-    body.push(pq::OP_CHECKBONSAISIGVERIFY);
+    body.push(pq::OP_CHECKPQSIGVERIFY);
     body.extend(push(&key.public_key()));
-    body.push(pq::OP_CHECKBONSAISIG);
+    body.push(pq::OP_CHECKPQSIG);
     let signature = push(&signature_by(&key));
     let arguments = |junk: usize| {
         let mut arguments = push(&vec![0xee; junk]);
@@ -337,7 +348,7 @@ fn a_copied_real_signature_needs_another_signatures_worth_of_bytes() {
         spend(&arguments(junk - 1), &body),
         (
             Err(script_error(
-                pq_opcode(pq::OP_CHECKBONSAISIG),
+                pq_opcode(pq::OP_CHECKPQSIG),
                 InterpreterError::PqCheckBudget
             )),
             1
@@ -347,12 +358,12 @@ fn a_copied_real_signature_needs_another_signatures_worth_of_bytes() {
 
 #[test]
 fn padding_that_pays_for_more_checks_than_the_script_has_counts_only_its_checks() {
-    // DROP <K> CHECKBONSAISIG, with a signature-sized junk argument the body discards: the input
+    // DROP <K> CHECKPQSIG, with a signature-sized junk argument the body discards: the input
     // pays for two checks, but the script can only ever run one.
     let key = signing_key(1);
     let mut body = vec![0x75];
     body.extend(push(&key.public_key()));
-    body.push(pq::OP_CHECKBONSAISIG);
+    body.push(pq::OP_CHECKPQSIG);
     // The junk goes last, so it is on top for DROP.
     let mut arguments = push(&signature_by(&key));
     arguments.extend(push(&vec![0xee; crypto::SIGNATURE_BYTES]));
@@ -379,7 +390,7 @@ fn spend_on(
 #[test]
 fn bonsai_spends_bind_the_signing_context_and_network() {
     let (body, signature) = single_key_spend();
-    let failed = Err(null_fail(pq_opcode(pq::OP_CHECKBONSAISIG)));
+    let failed = Err(null_fail(pq_opcode(pq::OP_CHECKPQSIG)));
     assert_eq!(
         spend_on(NETWORK, &body, &signature, &fixed_digest),
         Ok(true)
@@ -409,14 +420,67 @@ fn bonsai_spends_bind_the_signing_context_and_network() {
     assert_eq!(spend_on(NETWORK, &body, &signature, &|_, _| None), failed);
 }
 
+/// The signing contexts the draft ZIP lists for format 0 and scheme 1, with the length byte
+/// that precedes each in the signed message.
+#[test]
+fn signing_contexts_match_the_draft_zip_on_every_network() {
+    for (network, expected) in [
+        (
+            NetworkType::Main,
+            "135a434153482f50512f4f55542f6d61696e0001",
+        ),
+        (
+            NetworkType::Test,
+            "135a434153482f50512f4f55542f746573740001",
+        ),
+        (
+            NetworkType::Regtest,
+            "165a434153482f50512f4f55542f726567746573740001",
+        ),
+    ] {
+        let context = signing_context(network, PARAMETERS);
+        let mut prefixed = vec![u8::try_from(context.len()).unwrap()];
+        prefixed.extend_from_slice(context);
+        assert_eq!(hex::encode(prefixed), expected, "{network:?}");
+    }
+}
+
+/// The signature-operation count is the smaller of the body's checking opcodes and the
+/// input's check budget, which never exceeds twenty however large the input is.
+#[test]
+fn the_signature_operation_count_is_capped_at_twenty_checks() {
+    let key = signing_key(1);
+    // Thirty declined checks, each dropping its false result, then true.
+    let mut body = Vec::new();
+    for _ in 0..30 {
+        body.push(0x00);
+        body.extend(push(&key.public_key()));
+        body.extend([pq::OP_CHECKPQSIG, 0x75]); // CHECKPQSIG DROP
+    }
+    body.push(0x51);
+    assert_eq!(pq::signature_check_count(&Code(body.clone())), 30);
+    // Twenty-five signatures' worth of bytes pays for more than twenty checks.
+    let mut arguments = Vec::new();
+    for _ in 0..25 {
+        arguments.extend(push(&vec![0xee; pq::MAX_ARGUMENT_BYTES]));
+    }
+    let serialized = input(&arguments, &body);
+    assert!(serialized.len() / crypto::SIGNATURE_BYTES >= 25);
+    let spend = output(&body).authenticate_spend(&serialized).unwrap();
+    assert_eq!(
+        spend.sig_op_count(),
+        u32::try_from(pq::MAX_INPUT_CHECKS).unwrap()
+    );
+}
+
 #[test]
 fn a_key_of_another_length_fails_even_an_empty_signature() {
     let mut body = push(&[2; 33]);
-    body.push(pq::OP_CHECKBONSAISIG);
+    body.push(pq::OP_CHECKPQSIG);
     assert_eq!(
         spend_on(NETWORK, &body, &[], &no_digest),
         Err(script_error(
-            pq_opcode(pq::OP_CHECKBONSAISIG),
+            pq_opcode(pq::OP_CHECKPQSIG),
             InterpreterError::PubKeyType
         ))
     );
