@@ -99,7 +99,7 @@ impl SealedItem for Ivk {
         }
         if let DataTypecode::PqTransparent(scheme) = typecode {
             let commitment_len = scheme.commitment_bytes();
-            if data.is_empty() || data.len() % commitment_len != 0 {
+            if data.is_empty() || !data.len().is_multiple_of(commitment_len) {
                 return Err(ParseError::InvalidEncoding(format!(
                     "Invalid PQ ivk length {} for typecode {}",
                     data.len(),
