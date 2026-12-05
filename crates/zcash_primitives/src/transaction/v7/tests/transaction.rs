@@ -1286,8 +1286,9 @@ fn legacy_writers_reject_v7_before_writing() {
 fn coinbase_readers_agree_on_payload_boundaries() {
     use crate::transaction::v7::{BundleData, coinbase};
 
+    // Height 1, a zero subsidy, and no lockbox deposits, then `tail`.
     let payload = |tail: &[u8]| {
-        let mut data = vec![0; 20];
+        let mut data = vec![0; 13];
         data[0] = 1;
         data.extend_from_slice(tail);
         BundleData {
@@ -1341,8 +1342,10 @@ fn coinbase_digest_precedes_accounting_validation() {
         .iter_mut()
         .find(|b| b.bundle == BundleId::COINBASE)
         .unwrap();
+    // A zero subsidy, and in place of no lockbox deposits, one of 1 zatoshi into lockbox 0.
     cb.data[4..12].copy_from_slice(&0u64.to_le_bytes());
-    cb.data[12..20].copy_from_slice(&1u64.to_le_bytes());
+    cb.data
+        .splice(12..13, [1, 0].into_iter().chain(1u64.to_le_bytes()));
     let envelope = Envelope::new(header, deltas, effects, auth).unwrap();
     let actual = envelope.txid(|_| None).unwrap();
     let mut wire = Vec::new();
@@ -1351,7 +1354,7 @@ fn coinbase_digest_precedes_accounting_validation() {
     // Independently computed by the ZIP 248 Python oracle.
     assert_eq!(
         hex::encode(actual.as_ref()),
-        "2dd1a31a02cbb67aa5e92fd269765603ff0c246faea2e490deaf4e5288f653b9"
+        "549c23a8618a5a34816825a583b6f3a637a6224b9f6489a5cfaaf88b508b3285"
     );
     let (header, deltas, mut effects, auth) = envelope.into_parts();
     let cb = effects
