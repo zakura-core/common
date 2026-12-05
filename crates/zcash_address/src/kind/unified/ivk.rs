@@ -583,17 +583,23 @@ mod tests {
             policy("sh(sortedmulti(2,@0/*,@1/*,@2/*))", 3),
             b"not a wallet policy".to_vec(),
         ] {
-            let uivk = Uivk::try_from_items(
-                Revision::R0,
-                vec![
-                    Uitem::Data(Ivk::Unknown {
-                        typecode: P2SH_TYPECODE,
-                        data: payload.clone(),
-                    }),
-                    Uitem::Data(Ivk::Sapling([0; 64])),
-                ],
-            )
-            .unwrap();
+            let items = vec![
+                Uitem::Data(Ivk::Unknown {
+                    typecode: P2SH_TYPECODE,
+                    data: payload.clone(),
+                }),
+                Uitem::Data(Ivk::Sapling([0; 64])),
+            ];
+            // ZIP 316 forbids a Producer to include the item, so the public constructor
+            // refuses it, and the consumer side is exercised below that check.
+            assert_eq!(
+                Uivk::try_from_items(Revision::R0, items.clone()),
+                Err(ParseError::NotDefinedInRevision {
+                    typecode: Typecode::P2SH,
+                    revision: Revision::R0,
+                })
+            );
+            let uivk = Uivk::try_from_items_internal(Revision::R0, items).unwrap();
 
             let (_, revision, decoded) = Uivk::decode(&uivk.encode(&NetworkType::Main)).unwrap();
             assert_eq!(revision, Revision::R0);
