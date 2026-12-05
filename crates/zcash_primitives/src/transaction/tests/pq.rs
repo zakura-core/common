@@ -185,7 +185,7 @@ mod output_spends {
     use super::*;
     use crate::transaction::{
         pq::{PqInputError, pq_sighash},
-        v7::{PqBundle, PqTxIn, PqTxOut},
+        v7::{PqParts, PqTxIn, PqTxOut},
     };
     use transparent::{bundle::Authorized, pq::output};
     use zcash_protocol::consensus::NetworkType;
@@ -196,7 +196,7 @@ mod output_spends {
         output::signing_context(NETWORK, PARAMETERS)
     }
 
-    /// A v7 transaction with a post-quantum bundle, and the PQ outputs its PQ inputs spend,
+    /// A v7 transaction with post-quantum inputs, and the PQ outputs they spend,
     /// which a node would supply from its set of unspent outputs. They are kept beside the
     /// transaction, where a test can change one, rather than in it.
     struct Fixture {
@@ -227,11 +227,11 @@ mod output_spends {
         transaction_of(TxVersion::V7, BranchId::Nu7_1, body, inputs)
     }
 
-    /// A v7 transaction whose post-quantum bundle has `inputs` inputs, each spending its
-    /// own 100-zatoshi PQ output committing to `body`, and whose transparent bundle has
-    /// one 90-zatoshi output and no inputs.
+    /// A v7 transaction whose transparent bundle has `inputs` post-quantum inputs, each
+    /// spending its own 100-zatoshi PQ output committing to `body`, one 90-zatoshi legacy
+    /// output, and no legacy inputs.
     fn transaction_of(version: TxVersion, branch: BranchId, body: &Code, inputs: u32) -> Fixture {
-        assert_eq!(version, TxVersion::V7, "only a v7 transaction has a PQ bundle");
+        assert_eq!(version, TxVersion::V7, "only a v7 transaction has PQ inputs");
         let spent = usize::try_from(inputs).unwrap();
         let transparent = Bundle {
             vin: vec![],
@@ -244,7 +244,7 @@ mod output_spends {
                 input_scriptpubkeys: vec![],
             },
         };
-        let pq_bundle = PqBundle::from_parts(
+        let pq = PqParts::from_parts(
             (0..inputs)
                 .map(|index| PqTxIn::from_parts(OutPoint::new([7; 32], index), Script::default(), 0))
                 .collect(),
@@ -252,8 +252,8 @@ mod output_spends {
         );
         let released = i64::from(inputs) * 100 - 90;
         let mut fields = V7Fields::default();
-        fields.value_deltas.transparent = ZatBalance::const_from_i64(-90);
-        fields.value_deltas.pq_transparent = ZatBalance::const_from_i64(i64::from(inputs) * 100);
+        // One transparent delta: the PQ coins spent less the legacy output.
+        fields.value_deltas.transparent = ZatBalance::const_from_i64(released);
         fields.value_deltas.fee = ZatBalance::const_from_i64(-released);
         let tx = TransactionData::from_parts_v7_with_pq(
             branch,
@@ -264,7 +264,7 @@ mod output_spends {
             None,
             None,
             fields,
-            Some(pq_bundle),
+            Some(pq),
         )
         .expect("a PQ spend with matching deltas meets the v7 bundle rules");
         let output = output::PqOutput::committing_to(PARAMETERS, body).unwrap();
@@ -298,7 +298,7 @@ mod output_spends {
         script_sig: Script,
         sequence: u32,
     ) {
-        tx.pq_bundle.as_mut().unwrap().inputs_mut()[index] =
+        tx.pq.as_mut().unwrap().inputs_mut()[index] =
             PqTxIn::from_parts(prevout, script_sig, sequence);
     }
 
@@ -307,7 +307,7 @@ mod output_spends {
     }
 
     fn install_input_at(tx: &mut Fixture, index: usize, input: &[u8]) {
-        let previous = tx.pq_bundle().unwrap().inputs()[index].clone();
+        let previous = tx.pq_parts().unwrap().inputs()[index].clone();
         set_pq_input(
             tx,
             index,
@@ -369,7 +369,7 @@ mod output_spends {
     fn check_at(tx: &Fixture, index: usize) -> Result<bool, output::Error> {
         let prepared = tx
             .prepare_pq_inputs(&[], &pq_previous_outputs(tx))
-            .expect("the fixture's previous outputs match its PQ delta");
+            .expect("the fixture's previous outputs match its transparent delta");
         match prepared.verify(tx, NETWORK, index) {
             Ok(()) => Ok(true),
             Err(PqInputError::ScriptFalse) => Ok(false),
@@ -378,62 +378,52 @@ mod output_spends {
         }
     }
 
-    /// The v7 rules hold PQ inputs and the PQ delta to the same rules as transparent ones:
-    /// no input has a null previous output, the delta never takes back more than the
-    /// outputs create, and without inputs it is exactly minus the outputs.
+    /// The v7 rules hold PQ inputs and outputs to the same rules as legacy ones, under one
+    /// transparent delta: no input has a null previous output, the delta never takes back
+    /// more than the legacy and PQ outputs create, and without legacy or PQ inputs it is
+    /// exactly minus their value.
     #[test]
-    fn transaction_rules_check_pq_inputs_and_the_pq_delta() {
+    fn transaction_rules_check_pq_inputs_and_outputs_under_the_transparent_delta() {
         use crate::transaction::v7::TransactionRuleError as E;
 
         let body = Code(vec![0x51]);
         let tx = transaction(&body);
         assert_eq!(tx.check_v7_transaction_rules(), Ok(()));
-        assert_eq!(tx.check_pq_delta(&pq_previous_outputs(&tx)), Ok(()));
 
         let mut null = transaction(&body);
         set_pq_input(&mut null, 0, OutPoint::NULL, Script::default(), 0);
         assert_eq!(null.check_v7_transaction_rules(), Err(E::NullPrevout));
 
-        // With inputs, a delta below minus the outputs' value.
+        // With PQ inputs, a delta below minus the legacy output's value.
         let mut below = transaction(&body);
-        below.v7.as_mut().unwrap().value_deltas.pq_transparent = ZatBalance::const_from_i64(-1);
-        assert_eq!(below.check_v7_transaction_rules(), Err(E::PqDeltaMismatch));
-        // The delta that the rules allow must still match the spent coins.
-        let mut other = transparent_change(&body, 99);
-        assert_eq!(other.check_v7_transaction_rules(), Ok(()));
-        assert_eq!(
-            other.check_pq_delta(&pq_previous_outputs(&other)),
-            Err(PqInputError::DeltaMismatch)
-        );
+        below.v7.as_mut().unwrap().value_deltas.transparent = ZatBalance::const_from_i64(-91);
+        assert_eq!(below.check_v7_transaction_rules(), Err(E::TransparentDeltaMismatch));
 
-        // Without inputs, any delta but minus the outputs' value.
+        // Without inputs, any delta but minus the value of the legacy output (90) and the
+        // PQ output (10).
         let output = PqTxOut::new(
             Zatoshis::const_from_u64(10),
             PARAMETERS,
             tx_output_commitment(&body),
         );
-        for (delta, result) in [(-10, Ok(())), (-9, Err(E::PqDeltaMismatch)), (-11, Err(E::PqDeltaMismatch))] {
-            other.pq_bundle = Some(PqBundle::from_parts(vec![], vec![output]));
-            other.v7.as_mut().unwrap().value_deltas.pq_transparent =
+        for (delta, result) in [
+            (-100, Ok(())),
+            (-99, Err(E::TransparentDeltaMismatch)),
+            (-101, Err(E::TransparentDeltaMismatch)),
+        ] {
+            let mut other = transaction(&body);
+            other.pq = Some(PqParts::from_parts(vec![], vec![output]));
+            other.v7.as_mut().unwrap().value_deltas.transparent =
                 ZatBalance::const_from_i64(delta);
             let rules = other.check_v7_transaction_rules();
             if result.is_ok() {
                 // The other rules may still reject the edited transaction, but not for
-                // its PQ delta.
-                assert_ne!(rules, Err(E::PqDeltaMismatch), "delta {delta}");
+                // its transparent delta.
+                assert_ne!(rules, Err(E::TransparentDeltaMismatch), "delta {delta}");
             } else {
                 assert_eq!(rules, result, "delta {delta}");
             }
         }
-    }
-
-    /// The fixture with its PQ delta and fee moved so the delta is `pq_delta`.
-    fn transparent_change(body: &Code, pq_delta: i64) -> Fixture {
-        let mut tx = transaction(body);
-        let fields = tx.v7.as_mut().unwrap();
-        fields.value_deltas.pq_transparent = ZatBalance::const_from_i64(pq_delta);
-        fields.value_deltas.fee = ZatBalance::const_from_i64(90 - pq_delta);
-        tx
     }
 
     /// The commitment of the PQ outputs the fixture spends.
@@ -498,15 +488,6 @@ mod output_spends {
         assert_eq!(prepared.verify(&tx, NETWORK, 2), Ok(()));
         assert_eq!(prepared.verify(&tx, NETWORK, 3), Err(PqInputError::MissingInput));
 
-        // A wrong PQ delta is refused before any input is verified.
-        let mut wrong_delta = v7_transaction(&body, 3);
-        wrong_delta.v7.as_mut().unwrap().value_deltas.pq_transparent =
-            ZatBalance::const_from_i64(299);
-        assert_eq!(
-            wrong_delta.prepare_pq_inputs(&[], &spent).err(),
-            Some(PqInputError::DeltaMismatch)
-        );
-
         // The node caches the prepared value beside an owned transaction and verifies
         // the inputs on several threads.
         fn shared_between_threads<T: Send + Sync + 'static>(_: &T) {}
@@ -523,9 +504,9 @@ mod output_spends {
         Code(bytes)
     }
 
-    /// Only a v7 transaction's PQ bundle spends a PQ output. A transparent input of any
-    /// version, even one spending a legacy output shaped like the old PQ output, is no PQ
-    /// input.
+    /// Only a v7 transaction's PQ input spends a PQ output. A legacy transparent input of
+    /// any version, even one spending a legacy output shaped like the old PQ output, is no
+    /// PQ input.
     #[test]
     fn only_a_v7_transaction_can_spend_a_pq_output() {
         let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
@@ -654,9 +635,9 @@ mod output_spends {
         // with a repeated input is valid, but its digests are defined, and here the
         // repetition leaves the position as the only thing that can tell them apart.
         let mut tx = v7_transaction(&body, 2);
-        let first = tx.pq_bundle().unwrap().inputs()[0].clone();
+        let first = tx.pq_parts().unwrap().inputs()[0].clone();
         set_pq_input(&mut tx, 1, first.prevout().clone(), Script::default(), first.sequence());
-        let inputs = tx.pq_bundle().unwrap().inputs();
+        let inputs = tx.pq_parts().unwrap().inputs();
         assert_eq!(inputs[0].prevout(), inputs[1].prevout());
         assert_eq!(inputs[0].sequence(), inputs[1].sequence());
         let spent = pq_previous_outputs(&tx);
@@ -722,7 +703,7 @@ mod output_spends {
             tx.v7_fields()
                 .cloned()
                 .expect("the fixture built a v7 transaction, which has v7 fields"),
-            tx.pq_bundle()
+            tx.pq_parts()
                 .cloned()
                 .map(|b| b.map_script_sigs::<Authorized>(|script_sig| script_sig)),
         )
@@ -743,8 +724,8 @@ mod output_spends {
 
         // The spend is verified from what was read, with the spent output supplied as a
         // validator would supply it.
-        let parsed_bundle = parsed.pq_bundle().unwrap();
-        assert_eq!(parsed_bundle.inputs()[0].script_sig().0.0, input);
+        let parsed_parts = parsed.pq_parts().unwrap();
+        assert_eq!(parsed_parts.inputs()[0].script_sig().0.0, input);
         let spent = pq_previous_outputs(&tx);
         assert_eq!(
             parsed.prepare_pq_inputs(&[], &spent).unwrap().verify(&parsed, NETWORK, 0),
@@ -755,11 +736,11 @@ mod output_spends {
             spent[0].parameters(),
             *spent[0].commitment(),
         );
-        // Another spent value no longer matches the PQ delta, and it changes the digest
-        // the signature covers.
+        // Another spent value no longer matches the transparent delta, and changes the
+        // digest the signature covers.
         assert_eq!(
             parsed.prepare_pq_inputs(&[], &[wrong_amount]).err(),
-            Some(PqInputError::DeltaMismatch)
+            Some(PqInputError::TransparentDeltaMismatch)
         );
         assert_ne!(
             pq_sighash(&parsed, 0, &[], &[wrong_amount]),
@@ -787,12 +768,14 @@ mod output_spends {
             |tx: &mut Fixture| tx.lock_time += 1,
             |tx: &mut Fixture| tx.expiry_height = 101u32.into(),
             |tx: &mut Fixture| {
+                // Another script at the same value leaves every delta as it was, so only
+                // the output itself changes what the signature covers.
                 tx.transparent_bundle.as_mut().unwrap().vout[0] =
-                    TxOut::new(Zatoshis::const_from_u64(89), Script(Code(vec![0x51])));
+                    TxOut::new(Zatoshis::const_from_u64(90), Script(Code(vec![0x52])));
             },
             |tx: &mut Fixture| {
-                // The PQ delta follows the spent value, so the change reaches the
-                // signature rather than the delta check.
+                // The transparent delta follows the spent value, so the change reaches
+                // the signature rather than the transaction rules.
                 let spent = tx.spent[0];
                 tx.spent[0] = PqTxOut::new(
                     Zatoshis::const_from_u64(101),
@@ -800,7 +783,7 @@ mod output_spends {
                     *spent.commitment(),
                 );
                 let fields = tx.v7.as_mut().unwrap();
-                fields.value_deltas.pq_transparent = ZatBalance::const_from_i64(101);
+                fields.value_deltas.transparent = ZatBalance::const_from_i64(101 - 90);
                 fields.value_deltas.fee = ZatBalance::const_from_i64(-11);
             },
             |tx: &mut Fixture| {
@@ -877,7 +860,7 @@ mod output_spends {
             assert_ne!(pq_sighash(&tx, 0, &[], &[other_output]), Some(signed_digest));
         }
 
-        // A PQ bundle output whose scheme no rules define does not decode.
+        // A PQ output whose scheme no rules define does not decode.
         let other = (1..=16u8)
             .find(|scheme| pq::ParameterSet::from_scheme(*scheme).is_none())
             .expect("some scheme is undefined");

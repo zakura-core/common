@@ -1,42 +1,43 @@
-//! The post-quantum transparent bundle: ZIP 248 bundle type 7, variant 0.
+//! The post-quantum inputs and outputs of the v7 transparent bundle (ZIP 248 bundle type
+//! 0, variant 0).
 //!
 //! A post-quantum (PQ) output is not a script. It is a value, an output format, a
 //! signature scheme within that format, and a 32-byte commitment to the script that a
 //! spend must reveal and satisfy. Because it is never a legacy script, a node that does
-//! not know the PQ rules cannot treat it as anyone-can-spend: without the `pq` feature
-//! bundle type 7 is unregistered, and every parser rejects a transaction that carries
-//! it.
+//! not know the PQ rules cannot treat it as anyone-can-spend. PQ entries parse wherever v7
+//! does; a node rejects any before its own PQ activation height.
 //!
 //! # Encoding
 //!
-//! The encoding mirrors the v7 transparent bundle's:
+//! The transparent bundle's effecting data is its legacy inputs and outputs followed by
+//! two more lists, and its authorizing data the legacy inputs' authorization followed by
+//! the PQ inputs'; see [`super::transparent`]. This module holds the PQ lists:
 //!
-//! - effecting data: a `compactSize` input count, then per input its previous output
+//! - effecting data: a `compactSize` PQ input count, then per input its previous output
 //!   (32-byte txid and 4-byte little-endian index) and its 4-byte little-endian
-//!   `nSequence`; then a `compactSize` output count, then per output its 8-byte
+//!   `nSequence`; then a `compactSize` PQ output count, then per output its 8-byte
 //!   little-endian value, its format byte, its scheme byte and its 32-byte commitment.
-//!   A bundle with neither inputs nor outputs is omitted, and decoding rejects one.
-//! - authorizing data, present exactly when the bundle has inputs: per input, in order,
-//!   a `sighashInfo` and a `compactSize`-prefixed `scriptSig` (the spend's arguments
-//!   followed by the committed script, as [`PqOutput::verify_spend`] consumes them). No
-//!   count precedes them: the effecting data fixes it.
-//! - value: the bundle has its own `mValuePoolDeltas` entry, the value of the PQ outputs
-//!   it spends less the value of those it creates. There is no separate chain value pool:
-//!   PQ coins are transparent value.
+//! - authorizing data: per PQ input, in order, a `sighashInfo` and a
+//!   `compactSize`-prefixed `scriptSig` (the spend's arguments followed by the committed
+//!   script, as [`PqOutput::verify_spend`] consumes them). No count precedes them: the
+//!   effecting data fixes it.
+//! - value: PQ coins are transparent value. The transparent bundle's one
+//!   `mValuePoolDeltas` entry is the value of every coin its legacy and PQ inputs spend,
+//!   less the value of every legacy and PQ output it creates.
 //!
-//! The `bundle_effects_digest` is the BLAKE2b-256 hash, personalized with
-//! `ZTxIdPqTrnspHash`, of the effecting data's encoding, and the `bundle_auth_digest` the
-//! BLAKE2b-256 hash, personalized with `ZTxAuthPqTrnHash`, of the authorizing data's
-//! encoding.
+//! The PQ effects digest is the BLAKE2b-256 hash, personalized with `ZTxIdPqTrnspHash`,
+//! of the PQ lists' effecting encoding (from the PQ input count to the last PQ output),
+//! and the PQ auth digest the BLAKE2b-256 hash, personalized with `ZTxAuthPqTrnHash`, of
+//! the PQ inputs' authorizing encoding. The transparent bundle's digests end with them.
 //!
 //! # One set of unspent outputs
 //!
-//! PQ outputs share the transparent outpoint space: output `j` of this bundle in a
-//! transaction with identifier `T` is the outpoint `(T, n + j)`, where `n` is the number
-//! of outputs of the transaction's transparent bundle (zero without one). See
-//! [`pq_output_index`]. A legacy transparent input may spend only a legacy output, and a
-//! PQ input only a PQ output; the node enforces this from the kind of coin it stores with
-//! each unspent output, since one transaction cannot tell.
+//! PQ outputs share the transparent outpoint space: PQ output `j` of a transaction with
+//! identifier `T` is the outpoint `(T, n + j)`, where `n` is the number of legacy outputs
+//! of the transaction's transparent bundle (zero without any). See [`pq_output_index`].
+//! A legacy transparent input may spend only a legacy output, and a PQ input only a PQ
+//! output; the node enforces this from the kind of coin it stores with each unspent
+//! output, since one transaction cannot tell.
 
 use alloc::vec::Vec;
 use corez::io::{self, Read, Write};
@@ -44,26 +45,21 @@ use corez::io::{self, Read, Write};
 use blake2b_simd::Hash as Blake2bHash;
 
 use ::transparent::{
-    address::Script,
     bundle::{self as transparent, OutPoint},
     pq::{ParameterSet, output::PqOutput},
 };
 use zcash_protocol::{
     TxId,
     encoding::{Array, CompactSize, Vector},
-    value::{ZatBalance, Zatoshis},
+    value::Zatoshis,
 };
 
 use super::{
     digest::hasher,
-    sighash_info::{self, SighashInfo},
+    sighash_info,
+    transparent::{InputAuth, PQ_AUTH_PERSONALIZATION, PQ_EFFECTS_PERSONALIZATION},
 };
 use crate::encoding::{ReadBytesExt, WriteBytesExt};
-
-/// `bundle_effects_digest` of the PQ transparent bundle.
-const PQ_EFFECTS_PERSONALIZATION: &[u8; 16] = b"ZTxIdPqTrnspHash";
-/// `bundle_auth_digest` of the PQ transparent bundle.
-const PQ_AUTH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthPqTrnHash";
 
 /// The only output format defined so far, in which the commitment is the SHA-256 hash of
 /// the committed script.
@@ -231,17 +227,17 @@ impl<A: transparent::Authorization> PqTxIn<A> {
     }
 }
 
-/// The PQ transparent bundle of a v7 transaction.
+/// The post-quantum inputs and outputs of a v7 transaction's transparent bundle.
 ///
 /// The `scriptSig` of each input takes the transparent bundle's authorization state, so a
-/// transaction's transparent and PQ inputs are authorized together.
+/// transaction's legacy and PQ inputs are authorized together.
 #[derive(Debug)]
-pub struct PqBundle<A: transparent::Authorization> {
+pub struct PqParts<A: transparent::Authorization> {
     inputs: Vec<PqTxIn<A>>,
     outputs: Vec<PqTxOut>,
 }
 
-impl<A: transparent::Authorization> Clone for PqBundle<A> {
+impl<A: transparent::Authorization> Clone for PqParts<A> {
     fn clone(&self) -> Self {
         Self {
             inputs: self.inputs.clone(),
@@ -250,61 +246,46 @@ impl<A: transparent::Authorization> Clone for PqBundle<A> {
     }
 }
 
-impl<A: transparent::Authorization> PartialEq for PqBundle<A> {
+impl<A: transparent::Authorization> PartialEq for PqParts<A> {
     fn eq(&self, other: &Self) -> bool {
         self.inputs == other.inputs && self.outputs == other.outputs
     }
 }
 
-impl<A: transparent::Authorization> PqBundle<A> {
-    /// Constructs a bundle. A v7 transaction drops a bundle with neither inputs nor
-    /// outputs, since the encoding omits it.
+impl<A: transparent::Authorization> PqParts<A> {
+    /// Constructs the PQ inputs and outputs. A v7 transaction drops them when there are
+    /// neither inputs nor outputs, since the encoding then holds two zero counts.
     pub fn from_parts(inputs: Vec<PqTxIn<A>>, outputs: Vec<PqTxOut>) -> Self {
         Self { inputs, outputs }
     }
 
-    /// The bundle's inputs.
+    /// The PQ inputs.
     pub fn inputs(&self) -> &[PqTxIn<A>] {
         &self.inputs
     }
 
-    /// The bundle's inputs, to change in tests.
+    /// The PQ inputs, to change in tests.
     #[cfg(test)]
     pub(crate) fn inputs_mut(&mut self) -> &mut Vec<PqTxIn<A>> {
         &mut self.inputs
     }
 
-    /// The bundle's outputs.
+    /// The PQ outputs.
     pub fn outputs(&self) -> &[PqTxOut] {
         &self.outputs
     }
 
-    /// Returns `true` if the bundle has neither inputs nor outputs.
+    /// Returns `true` if there are neither inputs nor outputs.
     pub fn is_empty(&self) -> bool {
         self.inputs.is_empty() && self.outputs.is_empty()
-    }
-
-    /// The bundle's value balance, its `mValuePoolDeltas` entry: the value of the outputs
-    /// it spends, `spent`, one per input in input order, less the value of its outputs.
-    ///
-    /// Returns `None` if `spent` does not have one output per input, or a sum overflows.
-    pub fn value_balance(&self, spent: &[PqTxOut]) -> Option<ZatBalance> {
-        if spent.len() != self.inputs.len() {
-            return None;
-        }
-        let sum = |values: &mut dyn Iterator<Item = Zatoshis>| {
-            values.map(ZatBalance::from).sum::<Option<ZatBalance>>()
-        };
-        sum(&mut spent.iter().map(PqTxOut::value))?
-            - sum(&mut self.outputs.iter().map(PqTxOut::value))?
     }
 
     /// Maps each input's `scriptSig` to another authorization state.
     pub fn map_script_sigs<B: transparent::Authorization>(
         self,
         mut f: impl FnMut(A::ScriptSig) -> B::ScriptSig,
-    ) -> PqBundle<B> {
-        PqBundle {
+    ) -> PqParts<B> {
+        PqParts {
             inputs: self
                 .inputs
                 .into_iter()
@@ -319,40 +300,35 @@ impl<A: transparent::Authorization> PqBundle<A> {
     }
 }
 
-/// Returns `true` if a PQ bundle has authorizing data, and so an entry in
-/// `mAuthBundles`: exactly when it spends at least one input.
-pub(crate) fn has_auth<A: transparent::Authorization>(bundle: &PqBundle<A>) -> bool {
-    !bundle.inputs.is_empty()
-}
-
-/// The effecting data of a PQ bundle: each input's previous output and sequence number,
-/// and the outputs.
+/// The PQ lists of a transparent bundle's effecting data, as decoded from a payload:
+/// each input's previous output and sequence number, and the outputs.
 pub(crate) struct Effects {
     inputs: Vec<(OutPoint, u32)>,
     outputs: Vec<PqTxOut>,
 }
 
 impl Effects {
-    /// Reads the effecting data, which must have at least one input or output.
+    /// Reads the PQ lists, which may both be empty.
     pub(crate) fn read<R: Read>(mut reader: R) -> io::Result<Self> {
         let inputs = Vector::read(&mut reader, |r| {
             let prevout = OutPoint::read(&mut *r)?;
             Ok((prevout, r.read_u32_le()?))
         })?;
         let outputs = Vector::read(&mut reader, |r| PqTxOut::read(r))?;
-        if inputs.is_empty() && outputs.is_empty() {
-            return Err(invalid("an empty v7 PQ bundle must be omitted"));
-        }
         Ok(Self { inputs, outputs })
     }
 
-    /// Returns `true` if the bundle spends at least one input, and so has authorizing
-    /// data.
-    pub(crate) fn has_inputs(&self) -> bool {
-        !self.inputs.is_empty()
+    /// The number of PQ inputs, each of which has authorizing data.
+    pub(crate) fn input_count(&self) -> usize {
+        self.inputs.len()
     }
 
-    /// The bundle's `bundle_effects_digest`.
+    /// Returns `true` if there are neither PQ inputs nor PQ outputs.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.inputs.is_empty() && self.outputs.is_empty()
+    }
+
+    /// The PQ effects digest.
     pub(crate) fn effects_digest(&self) -> Blake2bHash {
         effects_digest_of(
             self.inputs
@@ -362,78 +338,72 @@ impl Effects {
         )
     }
 
-    /// Reads the authorizing data: one `sighashInfo` and `scriptSig` per input.
-    pub(crate) fn read_auth<R: Read>(&self, mut reader: R) -> io::Result<Vec<InputAuth>> {
-        Array::read(&mut reader, self.inputs.len(), |r| {
-            Ok(InputAuth {
-                sighash_info: SighashInfo::read(&mut *r)?,
-                script_sig: Script::read(r)?,
-            })
-        })
-    }
-
-    /// Assembles the bundle from these effects and the authorizing data of each input,
-    /// which must use sighash variant 0.
-    pub(crate) fn into_bundle(
+    /// Assembles the PQ parts from these effects and the authorizing data of each PQ
+    /// input, which must use sighash variant 0. Returns `None` if there are neither
+    /// inputs nor outputs.
+    pub(crate) fn into_parts(
         self,
         auth: Vec<InputAuth>,
-    ) -> io::Result<PqBundle<transparent::Authorized>> {
+    ) -> io::Result<Option<PqParts<transparent::Authorized>>> {
         assert_eq!(
             self.inputs.len(),
             auth.len(),
-            "the authorizing data was read with one scriptSig per input"
+            "the authorizing data was read with one scriptSig per PQ input"
         );
+        if self.is_empty() {
+            return Ok(None);
+        }
         let inputs = self
             .inputs
             .into_iter()
             .zip(auth)
             .map(|((prevout, sequence), auth)| {
-                auth.sighash_info.require_v0()?;
-                Ok(PqTxIn::from_parts(prevout, auth.script_sig, sequence))
+                let (sighash_info, script_sig) = auth.into_parts();
+                sighash_info.require_v0()?;
+                Ok(PqTxIn::from_parts(prevout, script_sig, sequence))
             })
             .collect::<io::Result<_>>()?;
-        Ok(PqBundle {
+        Ok(Some(PqParts {
             inputs,
             outputs: self.outputs,
-        })
+        }))
     }
 }
 
-/// The authorizing data of one PQ input.
-pub(crate) struct InputAuth {
-    sighash_info: SighashInfo,
-    script_sig: Script,
+/// Reads the authorizing data of `count` PQ inputs.
+pub(crate) fn read_auth<R: Read>(reader: R, count: usize) -> io::Result<Vec<InputAuth>> {
+    Array::read(reader, count, |r| InputAuth::read(r))
 }
 
-/// The `bundle_auth_digest` of a PQ bundle, from the authorizing data of each input.
+/// The PQ auth digest, from the authorizing data of each PQ input.
 pub(crate) fn auth_digest(auth: &[InputAuth]) -> Blake2bHash {
-    auth_digest_of(
-        auth.iter()
-            .map(|input| (input.sighash_info.field_encoding(), &input.script_sig)),
-    )
+    auth_digest_of(auth.iter().map(InputAuth::fields))
 }
 
-/// The `bundle_effects_digest` of a typed PQ bundle.
-pub(crate) fn bundle_effects_digest<A: transparent::Authorization>(
-    bundle: &PqBundle<A>,
+/// The PQ effects digest of typed PQ parts; with none, that of two zero counts.
+pub(crate) fn parts_effects_digest<A: transparent::Authorization>(
+    parts: Option<&PqParts<A>>,
 ) -> Blake2bHash {
-    effects_digest_of(
-        bundle
-            .inputs
-            .iter()
-            .map(|input| (&input.prevout, input.sequence)),
-        &bundle.outputs,
-    )
+    match parts {
+        Some(parts) => effects_digest_of(
+            parts
+                .inputs
+                .iter()
+                .map(|input| (&input.prevout, input.sequence)),
+            &parts.outputs,
+        ),
+        None => effects_digest_of(core::iter::empty(), &[]),
+    }
 }
 
-/// The `bundle_auth_digest` of a typed, authorized PQ bundle with inputs.
-pub(crate) fn bundle_auth_digest(bundle: &PqBundle<transparent::Authorized>) -> Blake2bHash {
-    auth_digest_of(
-        bundle
+/// The PQ auth digest of typed, authorized PQ parts; with none, that of no inputs.
+pub(crate) fn parts_auth_digest(parts: Option<&PqParts<transparent::Authorized>>) -> Blake2bHash {
+    auth_digest_of(parts.into_iter().flat_map(|parts| {
+        parts
             .inputs
             .iter()
-            .map(|input| (&sighash_info::SIGHASH_INFO_V0[..], &input.script_sig)),
-    )
+            .map(|input| (&sighash_info::SIGHASH_INFO_V0[..], &input.script_sig))
+    }))
 }
 
 fn effects_digest_of<'a>(
@@ -445,7 +415,9 @@ fn effects_digest_of<'a>(
     h.finalize()
 }
 
-fn auth_digest_of<'a>(inputs: impl Iterator<Item = (&'a [u8], &'a Script)>) -> Blake2bHash {
+fn auth_digest_of<'a>(
+    inputs: impl Iterator<Item = (&'a [u8], &'a ::transparent::address::Script)>,
+) -> Blake2bHash {
     let mut h = hasher(PQ_AUTH_PERSONALIZATION);
     for (sighash_info, script_sig) in inputs {
         h.write_all(sighash_info).unwrap();
@@ -467,27 +439,30 @@ fn write_effects_parts<'a, W: Write>(
     Vector::write(&mut writer, outputs, |w, out| out.write(w))
 }
 
-/// Writes the effecting data of a PQ bundle.
+/// Writes the PQ lists of the effecting data; with no PQ parts, two zero counts.
 pub(crate) fn write_effects<W: Write, A: transparent::Authorization>(
     writer: W,
-    bundle: &PqBundle<A>,
+    parts: Option<&PqParts<A>>,
 ) -> io::Result<()> {
-    write_effects_parts(
-        writer,
-        bundle
-            .inputs
-            .iter()
-            .map(|input| (&input.prevout, input.sequence)),
-        &bundle.outputs,
-    )
+    match parts {
+        Some(parts) => write_effects_parts(
+            writer,
+            parts
+                .inputs
+                .iter()
+                .map(|input| (&input.prevout, input.sequence)),
+            &parts.outputs,
+        ),
+        None => write_effects_parts(writer, core::iter::empty(), &[]),
+    }
 }
 
-/// Writes the authorizing data of a PQ bundle.
+/// Writes the authorizing data of the PQ inputs.
 pub(crate) fn write_auth<W: Write>(
     mut writer: W,
-    bundle: &PqBundle<transparent::Authorized>,
+    parts: Option<&PqParts<transparent::Authorized>>,
 ) -> io::Result<()> {
-    for input in &bundle.inputs {
+    for input in parts.into_iter().flat_map(|parts| &parts.inputs) {
         sighash_info::write_v0(&mut writer)?;
         input.script_sig.write(&mut writer)?;
     }

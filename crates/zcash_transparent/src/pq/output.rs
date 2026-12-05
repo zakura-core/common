@@ -2,9 +2,9 @@
 //!
 //! A PQ output is not a script. It is a value, an output format, a signature scheme
 //! within that format, and a commitment: the `SHA-256` of the script (the *body*) that a
-//! spend must reveal and satisfy. In a v7 transaction these are fields of the PQ
-//! transparent bundle (ZIP 248 bundle type 7), which `zakura-primitives` encodes; this
-//! module holds what the spend rules need from them, [`PqOutput`].
+//! spend must reveal and satisfy. In a v7 transaction these are fields of an entry in the
+//! PQ output list of the transparent bundle (ZIP 248 type 0, variant 0), which
+//! `zakura-primitives` encodes; this module holds what the spend rules need from them, [`PqOutput`].
 //!
 //! Format 0 is the only format defined so far: its commitment is always a thirty-two-byte
 //! `SHA-256`, and scheme 1, Bonsai, is its only scheme. A later format can change what the
@@ -13,8 +13,8 @@
 //! and each pair has its own [`signing_context`], which also names the network.
 //!
 //! Because a PQ output is never a legacy script, nothing about it is spendable under the
-//! legacy rules: a node without these rules does not know bundle type 7 and rejects the
-//! transaction that carries it. No legacy script has a special meaning here; a legacy
+//! legacy rules: a node without these rules treats a non-zero PQ input or output count in
+//! the transparent bundle as a decode error and rejects the transaction that carries it. No legacy script has a special meaning here; a legacy
 //! output that happens to look like an old PQ output is an ordinary legacy output.
 //!
 //! Because the commitment covers the body alone, the same thirty-two bytes could appear in
@@ -127,10 +127,10 @@ pub struct PqOutput {
 impl PqOutput {
     /// The output that commits to `commitment` under `parameters`.
     ///
-    /// This is the spend-side view of a v7 PQ bundle output, which carries its format,
+    /// This is the spend-side view of a v7 PQ output, which carries its format,
     /// scheme and commitment as fields; decoding the output already rejects a pair no rules
     /// define, so no parsing is needed here. A sender does not use this: it writes the
-    /// bundle output itself, through the transaction builder, from the commitment a
+    /// PQ output itself, through the transaction builder, from the commitment a
     /// recipient publishes in place of an address. Nothing here can check that a body
     /// exists for a commitment, so a wrong commitment makes an output nobody can spend,
     /// exactly as a wrong address does today.

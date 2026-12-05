@@ -1,41 +1,52 @@
 # PQ transparent outputs
 
-The optional `pq` feature provides Bonsai (ZPQ-SHA2-160) transparent spends. A PQ output is
-not a script: it is a field of its own in a v7 transaction's post-quantum transparent bundle,
-ZIP 248 bundle type 7, which `zakura-primitives` encodes (`transaction::v7::PqBundle`). This
+This module provides Bonsai (ZPQ-SHA2-160) transparent spends. A PQ output is
+not a script: it is an entry of its own in the post-quantum lists of a v7 transaction's
+transparent bundle (ZIP 248 type 0, variant 0), which `zakura-primitives` encodes
+(`transaction::v7::PqParts`). This
 crate holds what the spend rules need from such an output (`output::PqOutput`), the PQ script
 evaluator's caller (`script`) and the canonical single-signer body (`single_key`). These
 library APIs activate no consensus rule. The Unified Address receiver that carries a
 commitment lives in `zcash_address` and `zcash_keys`.
 
-## The bundle
+## In the transparent bundle
 
-Bundle type 7, variant 0, exists only in v7 transactions. It carries:
+PQ inputs and outputs exist only in v7 transactions, as two lists that follow the legacy
+inputs and outputs in the transparent bundle's effecting data:
 
-- **PQ inputs**: a previous outpoint and an `nSequence`, like a transparent input.
-- **PQ outputs**: a value, a format byte, a scheme byte and a 32-byte commitment.
-- **Authorization**: one record per input, a `sighashInfo` and a `scriptSig` that pushes
-  the spend's arguments and then the committed script (the *body*) last.
-- **Value**: its own `mValuePoolDeltas` entry, the value of the PQ outputs it spends less
-  the value of those it creates. There is no separate chain value pool: PQ coins are
-  transparent value.
+- **PQ inputs**: a count, then per input a previous outpoint and an `nSequence`, like a
+  transparent input.
+- **PQ outputs**: a count, then per output a value, a format byte, a scheme byte and a
+  32-byte commitment.
+- **Authorization**: after the legacy inputs' records, one record per PQ input, a
+  `sighashInfo` and a `scriptSig` that pushes the spend's arguments and then the committed
+  script (the *body*) last.
+- **Value**: the transparent bundle's one `mValuePoolDeltas` entry covers both kinds: the
+  value of all coins spent less the value of all outputs created. There is no separate
+  value pool: PQ coins are transparent value.
+
+The two counts are always written, so a v7 transaction with no PQ entries carries two zero
+bytes there. The transaction identifier hashes the PQ lists' bytes into a digest of their own
+(`ZTxIdPqTrnspHash`) that the transparent effects digest includes after the legacy digests,
+and the authorizing data commitment does the same with the PQ input records
+(`ZTxAuthPqTrnHash`). The bundle is omitted only when all four counts are zero. This layout
+is a draft pending the ZIP 248 owners.
 
 The format and the scheme are visible on chain when the payment is made, not when the
 receiver spends, so a pair no rules define is rejected while the sender still holds the
 coins: decoding a PQ output with an undefined pair fails.
 
 **One set of unspent outputs.** PQ outputs share the transparent outpoint space. Output `j`
-of the PQ bundle of transaction `T` is the outpoint `(T, n + j)`, where `n` is the number of
-outputs of `T`'s transparent bundle (zero without one); `v7::pq_outpoint` computes it. A
+of the PQ outputs of transaction `T` is the outpoint `(T, n + j)`, where `n` is the number of
+legacy outputs of `T` (zero without any); `v7::pq_outpoint` computes it. A
 transparent input may spend only a legacy output and a PQ input only a PQ output. One
 transaction cannot tell which kind an outpoint is, so a node stores the kind with each
 unspent output and enforces this rule itself.
 
 **Fail closed.** A PQ output is never a legacy script, so there is nothing for the legacy
-rules to run and nothing an empty scriptSig can satisfy. Without the `pq` feature bundle type
-7 is unregistered and every parser rejects a transaction that carries it. With the feature
-the bundle parses wherever v7 does, so activation is the node's: a node must reject a
-transaction carrying bundle type 7 before its own activation height. No legacy script has a special meaning: a legacy output that
+rules to run and nothing an empty scriptSig can satisfy. PQ entries parse wherever v7 does,
+so activation is the node's: a node must reject a transaction carrying any PQ input or output
+before its own activation height. ZIP 248 bundle type 7 is unregistered. No legacy script has a special meaning: a legacy output that
 happens to look like an earlier draft's PQ output (`OP_0 OP_1 PUSH32`) is an ordinary legacy
 output under the ordinary rules.
 
@@ -144,19 +155,25 @@ caller already applies to it.
 For a decoded transaction, use `TransactionData::prepare_pq_inputs` in `zakura-primitives`
 with feature `pq`, then `PreparedPqInputs::verify` for each PQ input. Preparation takes one
 trusted previous output per transparent input and one trusted PQ output per PQ input, each
-in input order, checks the counts and the PQ value pool delta, and computes the parts of the
+in input order, checks the counts and the transparent value pool delta against every coin
+spent and created, legacy and PQ, and computes the parts of the
 digest every PQ input shares, once per transaction. Verification takes the transaction, the
-network and the index of the input in the PQ bundle; it reads the input script and locktime
+network and the index of the input among the PQ inputs; it reads the input script and locktime
 from the transaction and finishes the digest in time proportional to that input, so checking
 every input of a transaction is linear in its size. The prepared value holds no reference to
 the transaction and can be shared between threads. The caller resolves outpoints, enforces
-the coin-kind rule and controls activation.
+the coin-kind rule and controls activation. The caller also checks the transparent value pool
+delta against the coins spent and the outputs created, of both kinds, for every transaction:
+preparation checks it again only for a transaction it is given, which is one with PQ inputs to
+verify, so a legacy input funding PQ outputs is checked by the caller alone.
 
-**Signing.** A PQ input signs the v7 (ZIP 248) signature digest, extended for the PQ bundle:
-it commits to the transaction identifier (so to every effect, including the whole PQ
-bundle), to the outputs the transparent inputs spend, to a digest of every PQ spent output's
+**Signing.** A PQ input signs the v7 (ZIP 248) signature digest, extended for PQ inputs:
+it commits to the transaction identifier (so to every effect, including every PQ input and
+output), to the outputs the transparent inputs spend, to a digest of every PQ spent output's
 value, format, scheme and commitment, and to the input's own previous outpoint, value,
-commitment, sequence number and position, domain-separated by the PQ bundle's identifier. It
+commitment, sequence number and position among the PQ inputs. It signs in the transparent
+bundle, and its context begins with the 16-byte tag `ZTxPqSigContext_`, which keeps it apart
+from a legacy input's digest. It
 does not commit to the input scripts of other inputs. A signature argument appends one strict
 sighash selector, which must be `SIGHASH_ALL`.
 

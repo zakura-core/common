@@ -12,7 +12,7 @@ use zcash_protocol::{
 
 use super::{
     CoinbaseBundle, MAX_COINBASE_DATA_LEN, MinerPoll, MinerSignal, V7Fields, ValueDeltas,
-    rules::check_bundle_local_rules, transparent::has_effects,
+    rules::check_bundle_local_rules, transparent::has_legacy_effects,
 };
 use crate::transaction::{Authorization, TransactionData, TxVersion};
 
@@ -61,12 +61,10 @@ prop_compose! {
         coinbase in arb_zat_balance(),
         fee in arb_zat_balance(),
     ) -> ValueDeltas {
-        // An arbitrary transaction has no post-quantum bundle, which a PQ delta needs.
         ValueDeltas {
             transparent,
             coinbase,
             fee,
-            pq_transparent: ZatBalance::zero(),
         }
     }
 }
@@ -103,7 +101,7 @@ pub(crate) fn fit_v7_fields<A: Authorization>(tx: &mut TransactionData<A>) {
         if let Some(bundle) = &mut tx.transparent_bundle {
             bundle.vin.clear();
         }
-        tx.transparent_bundle = tx.transparent_bundle.take().filter(has_effects);
+        tx.transparent_bundle = tx.transparent_bundle.take().filter(has_legacy_effects);
         tx.sapling_bundle = tx
             .sapling_bundle
             .take()

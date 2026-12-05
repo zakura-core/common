@@ -601,12 +601,9 @@ fn typed_decoding_rejects_invalid_bundles() {
         decode_edited(index, |_, _, _| {}).unwrap();
     }
 
-    // Bundle type 7, the post-quantum transparent bundle, is registered only with the
-    // `pq` feature: without it, a transaction that carries one fails closed here.
-    let unregistered = BundleId::new(
-        BundleType::new(if cfg!(feature = "pq") { 8 } else { 7 }),
-        BundleVariant::V0,
-    );
+    // Bundle type 7, which once carried post-quantum transparent inputs and outputs, is
+    // unregistered in every build, so a transaction that carries it fails here.
+    let unregistered = BundleId::new(BundleType::new(7), BundleVariant::V0);
     type Edit =
         Box<dyn FnOnce(&mut Vec<ValuePoolDelta>, &mut Vec<BundleData>, &mut Vec<BundleData>)>;
     let coinbase_effect = Envelope::read(
@@ -623,7 +620,7 @@ fn typed_decoding_rejects_invalid_bundles() {
         })
     };
     #[allow(unused_mut)]
-    let mut cases: Vec<(usize, &str, &str, Edit)> = vec![
+    let cases: Vec<(usize, &str, &str, Edit)> = vec![
         (
             STANDARD,
             "unregistered bundle",
@@ -761,18 +758,6 @@ fn typed_decoding_rejects_invalid_bundles() {
             add_coinbase(coinbase_effect.clone()),
         ),
     ];
-    #[cfg(feature = "pq")]
-    cases.push((
-        STANDARD,
-        "post-quantum delta without its bundle",
-        "bundle type 7 has no effecting bundle",
-        Box::new(|d, _, _| {
-            d.push(ValuePoolDelta {
-                bundle: BundleId::PQ_TRANSPARENT,
-                value: core::num::NonZeroI64::new(1).unwrap(),
-            })
-        }),
-    ));
     for (index, name, reason, edit) in cases {
         let error = decode_edited(index, edit).expect_err(name);
         assert!(
@@ -858,10 +843,9 @@ fn from_parts_v7_enforces_the_bundle_local_rules() {
         assert_eq!(error, Some(BundleRuleError::CoinbaseSpends(pool)));
     }
     // Nor spend a post-quantum transparent coin.
-    #[cfg(feature = "pq")]
     {
-        use crate::transaction::v7::{PqBundle, PqTxIn};
-        let pq_spend = PqBundle::from_parts(
+        use crate::transaction::v7::{PqParts, PqTxIn};
+        let pq_spend = PqParts::from_parts(
             vec![PqTxIn::from_parts(
                 transparent::OutPoint::new([1; 32], 0),
                 Script::default(),
@@ -882,7 +866,7 @@ fn from_parts_v7_enforces_the_bundle_local_rules() {
                 Some(pq_spend),
             )
             .err(),
-            Some(BundleRuleError::CoinbaseSpends(BundleType::PQ_TRANSPARENT))
+            Some(BundleRuleError::CoinbaseSpends(BundleType::TRANSPARENT))
         );
     }
     assert_eq!(from_parts(None, None, None, None, coinbase), None);
@@ -976,17 +960,15 @@ type TransparentBundle = Option<::transparent::bundle::Bundle<::transparent::bun
 type SaplingBundle = Option<sapling::Bundle<sapling::bundle::Authorized, ZatBalance>>;
 type OrchardBundle = Option<orchard::Bundle<orchard::bundle::Authorized, ZatBalance>>;
 
-/// Maps the bundles of `tx`, keeping its post-quantum bundle, if it may have one.
+/// Maps the bundles of `tx`, keeping its post-quantum inputs and outputs, if it may have
+/// any.
 fn map_bundles(
     tx: TransactionData<Authorized>,
     f_transparent: impl FnOnce(TransparentBundle) -> TransparentBundle,
     f_sapling: impl FnOnce(SaplingBundle) -> SaplingBundle,
     f_orchard: impl FnMut(OrchardBundle) -> OrchardBundle,
 ) -> TransactionData<Authorized> {
-    #[cfg(feature = "pq")]
-    return tx.map_bundles::<Authorized>(f_transparent, f_sapling, f_orchard, |pq| pq);
-    #[cfg(not(feature = "pq"))]
-    tx.map_bundles::<Authorized>(f_transparent, f_sapling, f_orchard)
+    tx.map_bundles::<Authorized>(f_transparent, f_sapling, f_orchard, |pq| pq)
 }
 
 /// Bundles replaced after construction are checked again when the data is frozen, so no
@@ -1104,7 +1086,10 @@ fn envelopes_that_do_not_decode_as_typed_transactions_are_identified() {
 fn envelope_digests_take_supplied_digests_for_unregistered_bundles() {
     use crate::transaction::{
         TransactionDigest, TxVersion,
-        txid::{BlockTxCommitmentDigester, v7_bundle_auth_digests, v7_bundle_effects_digests},
+        txid::{
+            BlockTxCommitmentDigester, v7_bundle_auth_digests, v7_bundle_effects_digests,
+            v7_transparent_auth_digest,
+        },
         v7::{DigestError, MapKind},
     };
 
@@ -1142,12 +1127,15 @@ fn envelope_digests_take_supplied_digests_for_unregistered_bundles() {
     let mut effect_digests = v7_bundle_effects_digests(&tx.digest(TxIdDigester)).unwrap();
     effect_digests.push((unknown, [0x77; 32]));
     let auth = BlockTxCommitmentDigester;
+    // The standard vector has no post-quantum inputs.
     let mut auth_digests = v7_bundle_auth_digests(
-        auth.digest_transparent(TxVersion::V7, tx.transparent_bundle()),
+        v7_transparent_auth_digest(
+            auth.digest_transparent(TxVersion::V7, tx.transparent_bundle()),
+            None,
+        ),
         auth.digest_sapling(TxVersion::V7, tx.sapling_bundle()),
         auth.digest_orchard(TxVersion::V7, tx.orchard_bundle()),
         auth.digest_ironwood(TxVersion::V7, tx.ironwood_bundle()),
-        None,
     );
     auth_digests.push((unknown, [0x88; 32]));
 
@@ -1223,12 +1211,6 @@ fn hand_written_bundle_lists_follow_the_registry() {
         transparent: one,
         coinbase: one,
         fee: one,
-        // Without the `pq` feature the PQ bundle is unregistered, and has no delta.
-        pq_transparent: if cfg!(feature = "pq") {
-            one
-        } else {
-            ZatBalance::zero()
-        },
     };
     let shielded = ShieldedBalances {
         sapling: one,
@@ -1253,9 +1235,6 @@ fn hand_written_bundle_lists_follow_the_registry() {
     let mut txid_parts = verifying.digest(TxIdDigester);
     let digest = txid_parts.header_digest;
     txid_parts.v7_digests.as_mut().unwrap().coinbase_digest = Some(digest);
-    if cfg!(feature = "pq") {
-        txid_parts.v7_digests.as_mut().unwrap().pq_digest = Some(digest);
-    }
     assert_eq!(
         ids(v7_bundle_effects_digests(&txid_parts).unwrap()),
         registered(|r| r.effecting)
@@ -1266,7 +1245,6 @@ fn hand_written_bundle_lists_follow_the_registry() {
             Some(digest),
             Some(digest),
             Some(digest),
-            cfg!(feature = "pq").then_some(digest),
         )),
         registered(|r| r.authorizing)
     );
@@ -1363,7 +1341,7 @@ fn coinbase_digest_precedes_accounting_validation() {
     // Independently computed by the ZIP 248 Python oracle.
     assert_eq!(
         hex::encode(actual.as_ref()),
-        "4de2d59b335556944ee6a71f0d1c56dff1be49aa0dae37895ee31082719eb3ce"
+        "0f6e6d3b6375300c1297b4e8451451a44980553913c4c0874918db5702e4adbe"
     );
     let (header, deltas, mut effects, auth) = envelope.into_parts();
     let cb = effects
