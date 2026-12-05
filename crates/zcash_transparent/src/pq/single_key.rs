@@ -97,6 +97,10 @@ mod tests {
     use super::*;
     use crate::pq::bonsai;
     use crate::pq::output;
+    use zcash_address::unified::{
+        Address, Container, Encoding, PqScheme, Receiver, Revision, Uitem,
+    };
+    use zcash_protocol::consensus::NetworkType;
 
     /// The bundled reference vector's public key.
     fn bonsai_key() -> [u8; bonsai::PUBLIC_KEY_BYTES] {
@@ -138,6 +142,57 @@ mod tests {
         assert_eq!(
             output.commitment(),
             &commitment(parameters, &key).expect("key length matches")
+        );
+    }
+
+    #[test]
+    fn address_schemes_and_parameter_sets_map_both_ways() {
+        let (parameters, scheme) = (ParameterSet::Bonsai, PqScheme::Bonsai);
+        assert_eq!(parameters.address_scheme(), scheme);
+        assert_eq!(ParameterSet::from_address_scheme(scheme), parameters);
+        // The output bytes the address layer documents for the scheme are the ones the output
+        // rules write and read: format 0, this parameter set's scheme number, and a commitment
+        // of format 0's length.
+        assert_eq!(scheme.format(), 0);
+        assert_eq!(parameters.scheme(), scheme.scheme());
+        assert_eq!(ParameterSet::from_scheme(scheme.scheme()), Some(parameters));
+        assert_eq!(scheme.commitment_bytes(), output::COMMITMENT_BYTES);
+    }
+
+    #[test]
+    fn a_public_key_reaches_its_output_through_a_unified_address() {
+        // Key, body, commitment, address, and then the output a payer writes from the decoded
+        // address. Each step is a function of the one before, so a wallet that rederives the
+        // key rederives the address and recognizes what was paid to it.
+        let (parameters, key) = (ParameterSet::Bonsai, bonsai_key());
+        let ua = Address::try_from_items(
+            Revision::R2,
+            alloc::vec![Uitem::Data(Receiver::PqTransparent {
+                scheme: parameters.address_scheme(),
+                commitment: commitment(parameters, &key).expect("key length matches"),
+            })],
+        )
+        .expect("a PQ receiver alone is a valid Revision 2 address");
+
+        let (_, _, decoded) =
+            Address::decode(&ua.encode(&NetworkType::Main)).expect("the address decodes");
+        let paid = decoded
+            .items()
+            .into_iter()
+            .find_map(|receiver| match receiver {
+                Receiver::PqTransparent { scheme, commitment } => Some(output::PqOutput::new(
+                    ParameterSet::from_address_scheme(scheme),
+                    commitment,
+                )),
+                _ => None,
+            })
+            .expect("the decoded address offers the PQ receiver");
+
+        let body = body(parameters, &key).expect("key length matches");
+        assert_eq!(
+            paid,
+            output::PqOutput::committing_to(parameters, &body)
+                .expect("the body is within the size bound")
         );
     }
 
