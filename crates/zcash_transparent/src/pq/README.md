@@ -1,6 +1,6 @@
 # PQ transparent outputs
 
-The optional `pq` feature provides Bonsai (ZPQ-SHA2-160) transparent spends. A PQ output is
+This module provides Bonsai (ZPQ-SHA2-160) transparent spends. A PQ output is
 not a script: it is an entry of its own in the post-quantum lists of a v7 transaction's
 transparent bundle (ZIP 248 type 0, variant 0), which `zakura-primitives` encodes
 (`transaction::v7::PqParts`). This
@@ -44,16 +44,9 @@ transaction cannot tell which kind an outpoint is, so a node stores the kind wit
 unspent output and enforces this rule itself.
 
 **Fail closed.** A PQ output is never a legacy script, so there is nothing for the legacy
-rules to run and nothing an empty scriptSig can satisfy. Without the `pq` feature a non-zero PQ
-input or output count is a decode error, so every parser rejects a transaction that carries a
-PQ entry, while legacy-only transactions decode the same in both builds. ZIP 248 bundle type 7
-is unregistered in every build. Without the feature the envelope cannot digest a
-transparent payload that carries PQ entries either, so `Envelope::txid` fails on it rather
-than taking a caller's digest for it; a tool built without the feature can still identify
-such a transaction with `Envelope::txid_with_bundle_digests`, supplying the transparent
-effects digest itself. With the feature PQ entries parse wherever v7 does, so
-activation is the node's: a node must reject a transaction carrying any PQ input or output
-before its own activation height. No legacy script has a special meaning: a legacy output that
+rules to run and nothing an empty scriptSig can satisfy. PQ entries parse wherever v7 does,
+so activation is the node's: a node must reject a transaction carrying any PQ input or output
+before its own activation height. ZIP 248 bundle type 7 is unregistered. No legacy script has a special meaning: a legacy output that
 happens to look like an earlier draft's PQ output (`OP_0 OP_1 PUSH32`) is an ordinary legacy
 output under the ordinary rules.
 
@@ -126,8 +119,10 @@ commitment, then executes that body under the scheme's parameter set and context
 authentication rejects; nothing falls back to ECDSA, and no script argument can select or
 weaken the verifier.
 
-A PQ body checks signatures only with opcodes of its own: `OP_CHECKBONSAISIG` (`0xba`),
-`OP_CHECKBONSAISIGVERIFY` (`0xbb`) and `OP_CHECKBONSAISIGADD` (`0xbc`). Legacy scripts read those
+A PQ body checks signatures only with opcodes of its own: `OP_CHECKPQSIG` (`0xba`),
+`OP_CHECKPQSIGVERIFY` (`0xbb`) and `OP_CHECKPQSIGADD` (`0xbc`). Each checks a PQ signature
+under the scheme of the coin being spent, so the opcodes stay the same when a scheme is
+added; the opcode does not choose the verifier. Legacy scripts read those
 bytes as unknown opcodes, which fail when executed. The legacy `CHECKSIG`,
 `CHECKSIGVERIFY`, `CHECKMULTISIG` and `CHECKMULTISIGVERIFY` are invalid anywhere in a PQ
 body, executed or not, so no opcode means one thing in a legacy script and another in a PQ
@@ -189,8 +184,8 @@ left to the callback: without the rule anyone relaying a transaction could chang
 signature's hash type byte and leave it valid. A non-empty signature naming another hash
 type fails the spend before any digest is requested.
 
-The rule covers all three checking opcodes of a PQ body: `OP_CHECKBONSAISIG`,
-`OP_CHECKBONSAISIGVERIFY` and `OP_CHECKBONSAISIGADD`. ZIP 248 names only the legacy opcodes. A byte
+The rule covers all three checking opcodes of a PQ body: `OP_CHECKPQSIG`,
+`OP_CHECKPQSIGVERIFY` and `OP_CHECKPQSIGADD`. ZIP 248 names only the legacy opcodes. A byte
 that is none of the six defined hash types is reported as an undefined hash type, where the
 legacy evaluator's `SigHashAllOnly` flag reports it as not `SIGHASH_ALL`; the spend is
 invalid either way.
@@ -205,14 +200,14 @@ tries keys in turn, so a 1-of-20 signed by the first key listed runs twenty chec
 the 201-operation limit one input could run 182 checks, a block more than a hundred times
 the checks of an ordinary full one. PQ bodies therefore have two rules legacy scripts do not:
 
-1. **`OP_CHECKBONSAISIGADD` replaces multisig.** `CHECKMULTISIG` and `CHECKMULTISIGVERIFY` are
-   invalid anywhere in a PQ body, executed or not. `CHECKBONSAISIGADD` (as Bitcoin's BIP 342
+1. **`OP_CHECKPQSIGADD` replaces multisig.** `CHECKMULTISIG` and `CHECKMULTISIGVERIFY` are
+   invalid anywhere in a PQ body, executed or not. `CHECKPQSIGADD` (as Bitcoin's BIP 342
    `CHECKSIGADD`) takes `sig n pubkey` and leaves `n` when `sig` is empty, `n + 1` when it is a
    valid signature. A non-empty signature that fails, under any checking opcode, makes the
    spend invalid; only an empty one is false. A 2-of-3 over keys A, B and C is
 
    ```
-   <A> CHECKBONSAISIG <B> CHECKBONSAISIGADD <C> CHECKBONSAISIGADD 2 NUMEQUAL
+   <A> CHECKPQSIG <B> CHECKPQSIGADD <C> CHECKPQSIGADD 2 NUMEQUAL
    ```
 
    and is spent with a signature or an empty item for each key, A's on top. A k-of-n runs

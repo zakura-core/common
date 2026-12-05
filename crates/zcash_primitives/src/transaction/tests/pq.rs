@@ -35,7 +35,7 @@ const CONTEXT: &[u8] = b"common/pq/script-test/v1";
 fn program(key: &[u8]) -> Code {
     let mut bytes = vec![u8::try_from(key.len()).unwrap()];
     bytes.extend_from_slice(key);
-    bytes.push(pq_script::OP_CHECKBONSAISIG);
+    bytes.push(pq_script::OP_CHECKPQSIG);
     Code(bytes)
 }
 
@@ -350,12 +350,12 @@ mod output_spends {
         null_fail().map_err(output::Error::Pq)
     }
 
-    /// A spend that its `CHECKBONSAISIG` ends with `error`.
+    /// A spend that its `CHECKPQSIG` ends with `error`.
     fn checksig_error(error: InterpreterError) -> Result<bool, output::Error> {
         Err(output::Error::Pq(pq_script::Error::Script(
             script::Error::Interpreter(
                 Some(zcash_script::opcode::PossiblyBad::Bad(
-                    zcash_script::opcode::Bad::Unknown(pq_script::OP_CHECKBONSAISIG),
+                    zcash_script::opcode::Bad::Unknown(pq_script::OP_CHECKPQSIG),
                 )),
                 error,
             ),
@@ -527,7 +527,7 @@ mod output_spends {
         assert_eq!(check(&tx), Ok(true));
     }
 
-    /// A 2-of-3 `CHECKBONSAISIGADD` body accepts each pair of signers, each in its own slot.
+    /// A 2-of-3 `CHECKPQSIGADD` body accepts each pair of signers, each in its own slot.
     #[test]
     fn serialized_threshold_authenticates_each_signer_in_its_own_slot() {
         let keys: Vec<_> = (3..=5)
@@ -971,7 +971,7 @@ fn check(
 fn null_fail() -> Result<bool, pq_script::Error> {
     Err(pq_script::Error::Script(script::Error::Interpreter(
         Some(zcash_script::opcode::PossiblyBad::Bad(
-            zcash_script::opcode::Bad::Unknown(pq_script::OP_CHECKBONSAISIG),
+            zcash_script::opcode::Bad::Unknown(pq_script::OP_CHECKPQSIG),
         )),
         InterpreterError::PqNullFail,
     )))
@@ -983,7 +983,7 @@ fn signature(key: &SigningKey, tx: &TransactionData<TestUnauthorized>, selector:
     signature
 }
 
-/// `<K1> CHECKBONSAISIG <K2> CHECKBONSAISIGADD ... <Kn> CHECKBONSAISIGADD <required>
+/// `<K1> CHECKPQSIG <K2> CHECKPQSIGADD ... <Kn> CHECKPQSIGADD <required>
 /// NUMEQUAL[VERIFY]`.
 fn threshold_program(
     required: u8,
@@ -994,9 +994,9 @@ fn threshold_program(
     for (index, key) in keys.iter().enumerate() {
         bytes.extend(pushed(key));
         bytes.push(if index == 0 {
-            pq_script::OP_CHECKBONSAISIG
+            pq_script::OP_CHECKPQSIG
         } else {
-            pq_script::OP_CHECKBONSAISIGADD
+            pq_script::OP_CHECKPQSIGADD
         });
     }
     bytes.extend(pushed(&zcash_script::num::serialize(i64::from(required))));
@@ -1041,7 +1041,7 @@ fn pq_script_executes_serialized_signature_over_real_v7_digest() {
     assert_eq!(check(&tx, &decoded.0.0, &code, CONTEXT), Ok(true));
 
     let mut verify_program = code.clone();
-    *verify_program.0.last_mut().unwrap() = pq_script::OP_CHECKBONSAISIGVERIFY;
+    *verify_program.0.last_mut().unwrap() = pq_script::OP_CHECKPQSIGVERIFY;
     verify_program.0.push(0x51);
     assert_eq!(check(&tx, &input, &verify_program, CONTEXT), Ok(true));
 
@@ -1126,7 +1126,7 @@ fn pq_script_preserves_false_and_abort() {
     negated.0.push(0x91); // NOT: a false signature result remains usable by Script.
     assert_eq!(check(&tx, &[0], &negated, CONTEXT), Ok(true));
     let mut verify_code = code.clone();
-    *verify_code.0.last_mut().unwrap() = pq_script::OP_CHECKBONSAISIGVERIFY;
+    *verify_code.0.last_mut().unwrap() = pq_script::OP_CHECKPQSIGVERIFY;
     assert!(matches!(
         check(&tx, &[0], &verify_code, CONTEXT),
         Err(pq_script::Error::Script(script::Error::Interpreter(
@@ -1287,7 +1287,7 @@ fn pq_script_two_of_three_accepts_each_pair_and_rejects_misplaced_signatures() {
         assert_eq!(
             threshold_error(
                 check(&tx, &slots(&with_forgery), &code, CONTEXT),
-                pq_script::OP_CHECKBONSAISIGADD
+                pq_script::OP_CHECKPQSIGADD
             ),
             InterpreterError::PqNullFail
         );
@@ -1332,7 +1332,7 @@ fn pq_script_large_thresholds_and_multiple_checks_fit_bounded_resources() {
 
     // Two checks of one signature need two copies of it in the input, each paying.
     let mut code = program(&key.public_key());
-    *code.0.last_mut().unwrap() = pq_script::OP_CHECKBONSAISIGVERIFY;
+    *code.0.last_mut().unwrap() = pq_script::OP_CHECKPQSIGVERIFY;
     code.0.extend(program(&key.public_key()).0);
     let tx = transaction_with_program(&code);
     let argument = signature(&key, &tx, sighash::SIGHASH_ALL);
@@ -1353,7 +1353,7 @@ fn pq_script_large_thresholds_and_multiple_checks_fit_bounded_resources() {
     let argument = signature(&key, &tx, sighash::SIGHASH_ALL);
     assert_eq!(
         threshold_error(check(&tx, &pushed(&argument), &copied, CONTEXT),
-            pq_script::OP_CHECKBONSAISIG
+            pq_script::OP_CHECKPQSIG
         ),
         InterpreterError::PqCheckBudget
     );
