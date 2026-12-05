@@ -6,7 +6,7 @@ use crate::{
     Bundle,
     bundle::{
         Authorization, Authorized, EffectsOnly, GrothProofBytes, OutputDescription,
-        SpendDescription,
+        SignatureDigests, SpendDescription,
     },
 };
 
@@ -163,32 +163,40 @@ impl Authorization for Unbound {
 }
 
 impl<V> crate::Bundle<Unbound, V> {
-    /// Verifies the given sighash with every `spend_auth_sig`, and then binds the bundle.
+    /// Verifies every `spend_auth_sig` against its digest, and then binds the bundle.
     ///
-    /// Returns `None` if the given sighash does not validate against every `spend_auth_sig`.
+    /// `sighashes` are the digests the bundle's signatures sign: a `[u8; 32]` for a
+    /// transaction before v7, whose signatures all sign one digest, or
+    /// [`SignatureDigests::per_signature`] for a v7 transaction ([ZIP 248]), where each
+    /// spend authorization signature and the binding signature sign their own digests.
     ///
-    /// Every signature here signs the one `sighash`, as in transactions before v7. A v7
-    /// transaction ([ZIP 248]) gives each signature its own digest, which these roles do
-    /// not support yet; for such a bundle the result does not verify.
+    /// Returns `None` if a `spend_auth_sig` does not verify against its digest, or if
+    /// per-signature digests describe another number of spends.
     ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     pub fn apply_binding_signature<R: Rng + CryptoRng>(
         self,
-        sighash: [u8; 32],
+        sighashes: impl Into<SignatureDigests>,
         rng: R,
     ) -> Option<crate::Bundle<Authorized, V>> {
+        let digests = sighashes
+            .into()
+            .for_bundle(self.shielded_spends().len())
+            .ok()?;
         if self
             .shielded_spends()
             .iter()
-            .all(|spend| spend.rk().verify(&sighash, spend.spend_auth_sig()).is_ok())
+            .zip(&digests.spend_auth)
+            .all(|(spend, sighash)| spend.rk().verify(sighash, spend.spend_auth_sig()).is_ok())
         {
+            let binding = digests.binding;
             Some(self.map_authorization(
                 &mut (),
                 |_, p| p,
                 |_, p| p,
                 |_, s| s,
                 |_, Unbound { bsk }| Authorized {
-                    binding_sig: bsk.sign(rng, &sighash),
+                    binding_sig: bsk.sign(rng, &binding),
                 },
             ))
         } else {

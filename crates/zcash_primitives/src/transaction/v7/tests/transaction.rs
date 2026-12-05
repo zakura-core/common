@@ -71,7 +71,8 @@ impl Authorization for Verifying {
     type OrchardAuth = orchard::bundle::Authorized;
 }
 
-/// Pairs a parsed transaction with the outputs its transparent inputs spend.
+/// Pairs a parsed transaction with the outputs its legacy transparent inputs spend. Its
+/// post-quantum inputs and outputs are carried over unchanged.
 pub(super) fn with_spent_outputs(
     tx: &TransactionData<Authorized>,
     spent: SpentOutputs,
@@ -91,7 +92,7 @@ pub(super) fn with_spent_outputs(
         vout: b.vout.clone(),
         authorization: spent,
     });
-    TransactionData::from_parts_v7(
+    TransactionData::from_parts_v7_with_pq(
         tx.consensus_branch_id(),
         tx.lock_time(),
         tx.expiry_height(),
@@ -100,6 +101,22 @@ pub(super) fn with_spent_outputs(
         tx.orchard_bundle().cloned(),
         tx.ironwood_bundle().cloned(),
         tx.v7_fields().cloned().expect("a v7 transaction"),
+        tx.pq_parts().map(|parts| {
+            crate::transaction::v7::PqParts::from_parts(
+                parts
+                    .inputs()
+                    .iter()
+                    .map(|txin| {
+                        crate::transaction::v7::PqTxIn::from_parts(
+                            txin.prevout().clone(),
+                            txin.script_sig().clone(),
+                            txin.sequence(),
+                        )
+                    })
+                    .collect(),
+                parts.outputs().to_vec(),
+            )
+        }),
     )
     .expect("the parts come from a v7 transaction, which satisfies the bundle-local rules")
 }

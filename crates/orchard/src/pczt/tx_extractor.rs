@@ -6,7 +6,7 @@ use rand::{CryptoRng, Rng};
 use super::Action;
 use crate::{
     Proof,
-    bundle::{Authorization, Authorized, EffectsOnly},
+    bundle::{Authorization, Authorized, EffectsOnly, SignatureDigests},
     primitives::redpallas::{self, Binding, SpendAuth},
 };
 
@@ -222,29 +222,38 @@ impl Authorization for Unbound {
 }
 
 impl<V> crate::Bundle<Unbound, V> {
-    /// Verifies the given sighash with every `spend_auth_sig`, and then binds the bundle.
+    /// Verifies every `spend_auth_sig` against its digest, and then binds the bundle.
     ///
-    /// Returns `None` if the given sighash does not validate against every `spend_auth_sig`.
+    /// `sighashes` are the digests the bundle's signatures sign: a `[u8; 32]` for a
+    /// transaction before v7, whose signatures all sign one digest, or
+    /// [`SignatureDigests::per_signature_for_pool`] for a v7 transaction ([ZIP 248]),
+    /// where each spend authorization signature and the binding signature sign their own
+    /// digests.
     ///
-    /// Every signature here signs the one `sighash`, as in transactions before v7. A v7
-    /// transaction ([ZIP 248]) gives each signature its own digest, which these roles do
-    /// not support yet; for such a bundle the result does not verify.
+    /// Returns `None` if a `spend_auth_sig` does not verify against its digest, or if
+    /// per-signature digests describe another number of actions or another pool.
     ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     pub fn apply_binding_signature<R: Rng + CryptoRng>(
         self,
-        sighash: [u8; 32],
+        sighashes: impl Into<SignatureDigests>,
         rng: R,
     ) -> Option<crate::Bundle<Authorized, V>> {
+        let digests = sighashes
+            .into()
+            .for_bundle(self.bundle_version().value_pool(), self.actions().len())
+            .ok()?;
         if self
             .actions()
             .iter()
-            .all(|action| action.rk().verify(&sighash, action.authorization()).is_ok())
+            .zip(&digests.spend_auth)
+            .all(|(action, sighash)| action.rk().verify(sighash, action.authorization()).is_ok())
         {
+            let binding = digests.binding;
             Some(self.map_authorization(
                 &mut (),
                 |_, _, a| a,
-                |_, Unbound { proof, bsk }| Authorized::from_parts(proof, bsk.sign(rng, &sighash)),
+                |_, Unbound { proof, bsk }| Authorized::from_parts(proof, bsk.sign(rng, &binding)),
             ))
         } else {
             None

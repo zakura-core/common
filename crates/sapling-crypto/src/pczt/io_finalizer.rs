@@ -3,23 +3,38 @@ use core::fmt;
 use alloc::vec::Vec;
 use rand::{CryptoRng, Rng};
 
-use crate::value::{CommitmentSum, TrapdoorSum};
+use crate::{
+    bundle::SignatureDigests,
+    value::{CommitmentSum, TrapdoorSum},
+};
 
 use super::SignerError;
 
 impl super::Bundle {
     /// Finalizes the IO for this bundle.
     ///
-    /// Every signature here signs the one `sighash`, as in transactions before v7. A v7
-    /// transaction ([ZIP 248]) gives each signature its own digest, which these roles do
-    /// not support yet; for such a bundle the signatures it makes do not verify.
+    /// `sighashes` are the digests the bundle's signatures sign: a `[u8; 32]` for a
+    /// transaction before v7, whose signatures all sign one digest, or
+    /// [`SignatureDigests::per_signature`] for a v7 transaction ([ZIP 248]), where each
+    /// dummy spend signs the digest of its own position.
+    ///
+    /// Returns [`IoFinalizerError::SignatureDigestCount`], leaving the bundle unchanged,
+    /// if per-signature digests describe another number of spends.
     ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     pub fn finalize_io<R: Rng + CryptoRng>(
         &mut self,
-        sighash: [u8; 32],
+        sighashes: impl Into<SignatureDigests>,
         mut rng: R,
     ) -> Result<(), IoFinalizerError> {
+        let digests = sighashes
+            .into()
+            .for_bundle(self.spends.len())
+            .map_err(|e| IoFinalizerError::SignatureDigestCount {
+                expected: e.expected,
+                actual: e.actual,
+            })?;
+
         // Compute the transaction binding signing key.
         let bsk = {
             let spend_rcvs = self
@@ -65,7 +80,7 @@ impl super::Bundle {
         self.bsk = Some(bsk);
 
         // Add signatures to dummy spends.
-        for spend in self.spends.iter_mut() {
+        for (spend, sighash) in self.spends.iter_mut().zip(digests.spend_auth) {
             // The `Option::take` ensures we don't have any spend authorizing keys in the
             // PCZT after the IO Finalizer has run.
             if let Some(ask) = spend.dummy_ask.take() {
@@ -89,6 +104,13 @@ pub enum IoFinalizerError {
     InvalidValueSum,
     /// The IO Finalizer role requires all `rcv` fields to be set.
     MissingValueCommitTrapdoor,
+    /// Per-signature digests describe a bundle with another number of spends.
+    SignatureDigestCount {
+        /// The number of spends in the bundle.
+        expected: usize,
+        /// The number of spend authorization digests supplied.
+        actual: usize,
+    },
     /// The `cv`, `rcv`, and `value_sum` values within the Sapling bundle are
     /// inconsistent.
     ValueCommitMismatch,
@@ -106,6 +128,10 @@ impl fmt::Display for IoFinalizerError {
             IoFinalizerError::MissingValueCommitTrapdoor => write!(
                 f,
                 "the IO Finalizer role requires all `rcv` fields to be set"
+            ),
+            IoFinalizerError::SignatureDigestCount { expected, actual } => write!(
+                f,
+                "{actual} spend authorization digests were supplied for a bundle with {expected} spends"
             ),
             IoFinalizerError::ValueCommitMismatch => write!(
                 f,

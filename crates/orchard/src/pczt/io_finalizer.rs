@@ -5,6 +5,8 @@ use alloc::vec::Vec;
 use rand::{CryptoRng, Rng};
 
 use crate::{
+    ValuePool,
+    bundle::{DigestMismatch, SignatureDigests},
     keys::SpendAuthorizingKey,
     primitives::redpallas,
     value::{ValueCommitTrapdoor, ValueCommitment},
@@ -22,14 +24,19 @@ impl super::Bundle {
     ///
     /// [`Bundle::verify_cross_address_restriction`]: super::Bundle::verify_cross_address_restriction
     ///
-    /// Every signature here signs the one `sighash`, as in transactions before v7. A v7
-    /// transaction ([ZIP 248]) gives each signature its own digest, which these roles do
-    /// not support yet; for such a bundle the signatures it makes do not verify.
+    /// `sighashes` are the digests the bundle's signatures sign: a `[u8; 32]` for a
+    /// transaction before v7, whose signatures all sign one digest, or
+    /// [`SignatureDigests::per_signature_for_pool`] for a v7 transaction ([ZIP 248]),
+    /// where each dummy spend signs the digest of its action's position.
+    ///
+    /// Returns [`IoFinalizerError::SignatureDigestCount`] or
+    /// [`IoFinalizerError::SignatureDigestPool`], leaving the bundle unchanged, if
+    /// per-signature digests describe another number of actions or another pool.
     ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     pub fn finalize_io<R: Rng + CryptoRng>(
         &mut self,
-        sighash: [u8; 32],
+        sighashes: impl Into<SignatureDigests>,
         mut rng: R,
     ) -> Result<(), IoFinalizerError> {
         // A bundle that disables cross-address transfers can never be proven or mined
@@ -37,6 +44,17 @@ impl super::Bundle {
         // anything.
         self.verify_cross_address_restriction()
             .map_err(IoFinalizerError::CrossAddressRestriction)?;
+        let digests = sighashes
+            .into()
+            .for_bundle(self.bundle_version.value_pool(), self.actions.len())
+            .map_err(|e| match e {
+                DigestMismatch::Count { expected, actual } => {
+                    IoFinalizerError::SignatureDigestCount { expected, actual }
+                }
+                DigestMismatch::Pool { expected, actual } => {
+                    IoFinalizerError::SignatureDigestPool { expected, actual }
+                }
+            })?;
 
         // Compute the transaction binding signing key.
         let rcvs = self
@@ -64,7 +82,7 @@ impl super::Bundle {
         self.bsk = Some(bsk);
 
         // Add signatures to dummy spends.
-        for action in self.actions.iter_mut() {
+        for (action, sighash) in self.actions.iter_mut().zip(digests.spend_auth) {
             // The `Option::take` ensures we don't have any spend authorizing keys in the
             // PCZT after the IO Finalizer has run.
             if let Some(sk) = action.spend.dummy_sk.take() {
@@ -90,6 +108,20 @@ pub enum IoFinalizerError {
     DummySignature(SignerError),
     /// The IO Finalizer role requires all `rcv` fields to be set.
     MissingValueCommitTrapdoor,
+    /// Per-signature digests describe a bundle with another number of actions.
+    SignatureDigestCount {
+        /// The number of actions in the bundle.
+        expected: usize,
+        /// The number of spend authorization digests supplied.
+        actual: usize,
+    },
+    /// Per-signature digests commit to another pool than the bundle's.
+    SignatureDigestPool {
+        /// The bundle's pool.
+        expected: ValuePool,
+        /// The pool the digests commit to.
+        actual: ValuePool,
+    },
     /// The `cv_net`, `rcv`, and `value_sum` values within the Orchard bundle are
     /// inconsistent.
     ValueCommitMismatch,
@@ -110,6 +142,14 @@ impl fmt::Display for IoFinalizerError {
             IoFinalizerError::MissingValueCommitTrapdoor => write!(
                 f,
                 "The IO Finalizer role requires all `rcv` fields to be set"
+            ),
+            IoFinalizerError::SignatureDigestCount { expected, actual } => write!(
+                f,
+                "{actual} spend authorization digests were supplied for a bundle with {expected} actions"
+            ),
+            IoFinalizerError::SignatureDigestPool { expected, actual } => write!(
+                f,
+                "the signature digests are for the {actual:?} pool, but the bundle is in the {expected:?} pool"
             ),
             IoFinalizerError::ValueCommitMismatch => write!(
                 f,

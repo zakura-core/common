@@ -2468,8 +2468,8 @@ pub(crate) struct PcztEffects;
 #[cfg(feature = "pczt")]
 impl Authorization for PcztEffects {
     type TransparentAuth = ::transparent::bundle::EffectsOnly;
-    type SaplingAuth = ::sapling::bundle::Authorized;
-    type OrchardAuth = ::orchard::bundle::Authorized;
+    type SaplingAuth = ::sapling::bundle::EffectsOnly;
+    type OrchardAuth = ::orchard::bundle::EffectsOnly;
 }
 
 #[cfg(feature = "pczt")]
@@ -2480,14 +2480,23 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// [`SaplingMetadata`] and [`orchard::builder::BundleMetadata`] generated during the
     /// build process.
     ///
-    /// A v7 PCZT may carry transparent and post-quantum inputs and outputs, but no
-    /// shielded spends, outputs or actions, and must not be a coinbase transaction: PCZTs
-    /// do not represent v7 shielded signatures yet. Orchard change outputs and required
-    /// Orchard or Ironwood padding build actions. Such a PCZT needs no global field that
-    /// a v6 PCZT lacks. Its transparent value pool delta follows from the values of its
-    /// legacy and post-quantum inputs and outputs, and its fee delta is the opposite.
-    /// Other v7 transactions return [`Error::PcztUnsupported`], and one that breaks a v7
-    /// transaction rule, such as one without outputs, returns [`Error::V7Transaction`].
+    /// A v7 PCZT may carry legacy and post-quantum transparent inputs and outputs beside
+    /// Sapling, Orchard and Ironwood bundles, but must not be a coinbase transaction. Such
+    /// a PCZT needs no global field that a v6 PCZT lacks: its transparent value pool delta
+    /// follows from the values of its legacy and post-quantum inputs and outputs, each
+    /// shielded bundle carries its own delta as its value balance, and the fee delta is
+    /// the negated sum of those. A v7 coinbase transaction returns
+    /// [`Error::PcztUnsupported`], and one that breaks a v7 transaction rule, such as one
+    /// without outputs, returns [`Error::V7Transaction`].
+    ///
+    /// Each shielded signature of a v7 transaction signs its own digest ([ZIP 248]),
+    /// which [`V7SignatureHashes::shielded_sighashes`] computes from the transaction's
+    /// effects. The PCZT roles of the Sapling and Orchard bundles take those digests in
+    /// place of the one digest that every shielded signature of a v5 or v6 transaction
+    /// shares.
+    ///
+    /// [ZIP 248]: https://zips.z.cash/zip-0248
+    /// [`V7SignatureHashes::shielded_sighashes`]: crate::transaction::sighash::V7SignatureHashes::shielded_sighashes
     ///
     /// The PCZT carries each post-quantum input's public key, but not a signing key the
     /// builder holds for it: the Signer role signs every post-quantum input.
@@ -2497,7 +2506,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         fee_rule: &FR,
     ) -> Result<PcztResult<P>, Error<FR::Error>> {
         let version = self.transaction_version()?;
-        if version == TxVersion::V7 && !self.is_v7_pczt_compatible() {
+        // A v7 coinbase transaction has a coinbase bundle, which PCZTs do not represent.
+        if version == TxVersion::V7 && !matches!(self.build_config, BuildConfig::Standard { .. }) {
             return Err(Error::PcztUnsupported(version));
         }
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
@@ -2528,33 +2538,13 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         let transparent_bundle = self.transparent_builder.build_for_pczt();
         let pq_bundle = self.pq_builder.build_for_pczt();
 
-        // A v7 PCZT must meet the rules that `build` checks, such as having an output.
-        if let Some(fields) = v7_fields {
-            TransactionData::<PcztEffects>::from_parts_v7_with_pq(
-                self.consensus_branch_id,
-                0,
-                self.expiry_height,
-                transparent_bundle
-                    .as_ref()
-                    .and_then(|b| b.extract_effects().expect("effects need no scriptSig")),
-                None,
-                None,
-                None,
-                fields,
-                pq_bundle.as_ref().and_then(|b| b.extract_effects()),
-            )
-            .map_err(Error::V7Bundle)?
-            .check_v7_transaction_rules()
-            .map_err(Error::V7Transaction)?;
-        }
-
-        // A v7 PCZT has no shielded bundles, since `is_v7_pczt_compatible` admits only
-        // shielded builders with nothing to build.
-        let shielded = version != TxVersion::V7;
-
+        // A v7 PCZT leaves out a shielded pool with nothing to build, as v7 encodes an
+        // empty bundle by omitting it. Required Orchard or Ironwood padding builds
+        // actions, so it keeps its pool.
+        let v7 = version == TxVersion::V7;
         let (sapling_bundle, sapling_meta) = match self
             .sapling_builder
-            .filter(|_| shielded)
+            .filter(|b| !v7 || !(b.inputs().is_empty() && b.outputs().is_empty()))
             .map(|builder| {
                 builder
                     .build_for_pczt(&mut rng)
@@ -2568,7 +2558,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
 
         let (orchard_bundle, orchard_meta) = match self
             .orchard_builder
-            .filter(|_| shielded)
+            .filter(|b| !v7 || orchard_action_count(Some(b)) != Ok(0))
             .map(|builder| {
                 builder
                     .build_for_pczt(&mut rng)
@@ -2580,12 +2570,13 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             None => (None, orchard::builder::BundleMetadata::empty()),
         };
 
-        // The Ironwood bundle is only carried by V6 transactions; for any other version it is
-        // left empty (and `check_version_compatibility` above rejects an in-use Ironwood
-        // builder paired with a non-V6 version).
-        let (ironwood_bundle, ironwood_meta) = if shielded && version.has_ironwood() {
+        // Only v6 and v7 transactions carry an Ironwood bundle; for any other version it
+        // is left empty (and `check_version_compatibility` above rejects an in-use
+        // Ironwood builder paired with such a version).
+        let (ironwood_bundle, ironwood_meta) = if version.has_ironwood() {
             match self
                 .ironwood_builder
+                .filter(|b| !v7 || orchard_action_count(Some(b)) != Ok(0))
                 .map(|builder| {
                     builder
                         .build_for_pczt(&mut rng)
@@ -2599,6 +2590,32 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         } else {
             (None, orchard::builder::BundleMetadata::empty())
         };
+
+        // A v7 PCZT must meet the rules that `build` checks, such as having an output.
+        if let Some(fields) = v7_fields {
+            TransactionData::<PcztEffects>::from_parts_v7_with_pq(
+                self.consensus_branch_id,
+                0,
+                self.expiry_height,
+                transparent_bundle
+                    .as_ref()
+                    .and_then(|b| b.extract_effects().expect("effects need no scriptSig")),
+                sapling_bundle
+                    .as_ref()
+                    .and_then(|b| b.extract_effects().expect("a built bundle has effects")),
+                orchard_bundle
+                    .as_ref()
+                    .and_then(|b| b.extract_effects().expect("a built bundle has effects")),
+                ironwood_bundle
+                    .as_ref()
+                    .and_then(|b| b.extract_effects().expect("a built bundle has effects")),
+                fields,
+                pq_bundle.as_ref().and_then(|b| b.extract_effects()),
+            )
+            .map_err(Error::V7Bundle)?
+            .check_v7_transaction_rules()
+            .map_err(Error::V7Transaction)?;
+        }
 
         Ok(PcztResult {
             pczt_parts: PcztParts {
@@ -2617,22 +2634,6 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             orchard_meta,
             ironwood_meta,
         })
-    }
-
-    /// Returns `true` if a v7 PCZT can represent the transaction: a standard transaction
-    /// without shielded spends, outputs or actions.
-    ///
-    /// The Orchard and Ironwood checks count the actions the builder will build, which
-    /// include wallet-controlled change outputs and required padding.
-    fn is_v7_pczt_compatible(&self) -> bool {
-        matches!(self.build_config, BuildConfig::Standard { .. })
-            && self
-                .sapling_builder
-                .as_ref()
-                .is_none_or(|b| b.inputs().is_empty() && b.outputs().is_empty())
-            && [&self.orchard_builder, &self.ironwood_builder]
-                .into_iter()
-                .all(|b| orchard_action_count(b.as_ref()) == Ok(0))
     }
 }
 
