@@ -151,9 +151,10 @@ mod tests {
         assert_eq!(parameters.address_scheme(), scheme);
         assert_eq!(ParameterSet::from_address_scheme(scheme), parameters);
         // The output bytes the address layer documents for the scheme are the ones the output
-        // rules read: format 0, this parameter set's scheme number, and a commitment of format
-        // 0's length.
+        // rules write and read: format 0, this parameter set's scheme number, and a commitment
+        // of format 0's length.
         assert_eq!(scheme.format(), 0);
+        assert_eq!(parameters.scheme(), scheme.scheme());
         assert_eq!(ParameterSet::from_scheme(scheme.scheme()), Some(parameters));
         assert_eq!(scheme.commitment_bytes(), output::COMMITMENT_BYTES);
     }
