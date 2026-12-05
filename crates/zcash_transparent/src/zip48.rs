@@ -502,6 +502,16 @@ fn check_shape(
         Err(P2shViewingKeyError::TooManyPubKeys)
     } else if usize::from(threshold.get()) > key_info.len() {
         Err(P2shViewingKeyError::InvalidThreshold)
+    } else if key_info
+        .iter()
+        .map(|key| key.public_key.serialize())
+        .collect::<BTreeSet<_>>()
+        .len()
+        != key_info.len()
+    {
+        // `OP_CHECKMULTISIG` counts a repeated key once per occurrence, so one holder
+        // could meet the threshold alone. `FullViewingKey::standard` refuses the same.
+        Err(P2shViewingKeyError::DuplicatePubKeys)
     } else {
         Ok((threshold, key_info))
     }
@@ -605,8 +615,8 @@ pub struct P2shFullViewingKey {
 impl P2shFullViewingKey {
     /// Constructs a P2SH viewing key item for a standard ZIP 48 account.
     ///
-    /// Returns an error if no keys are given, if more than 15 are given, or if
-    /// `threshold` exceeds the number of keys.
+    /// Returns an error if no keys are given, if more than 15 are given, if two keys have
+    /// the same public key, or if `threshold` exceeds the number of keys.
     pub fn new(threshold: NonZeroU8, key_info: Vec<P2shKey>) -> Result<Self, P2shViewingKeyError> {
         let (threshold, key_info) = check_shape(threshold, key_info)?;
         Ok(Self {
@@ -691,8 +701,8 @@ pub struct P2shIncomingViewingKey {
 impl P2shIncomingViewingKey {
     /// Constructs a P2SH incoming viewing key item for a standard ZIP 48 account.
     ///
-    /// Returns an error if no keys are given, if more than 15 are given, or if
-    /// `threshold` exceeds the number of keys.
+    /// Returns an error if no keys are given, if more than 15 are given, if two keys have
+    /// the same public key, or if `threshold` exceeds the number of keys.
     pub fn new(threshold: NonZeroU8, key_info: Vec<P2shKey>) -> Result<Self, P2shViewingKeyError> {
         let (threshold, key_info) = check_shape(threshold, key_info)?;
         Ok(Self {
@@ -779,6 +789,8 @@ pub enum P2shViewingKeyError {
     TooManyPubKeys,
     /// The provided threshold was larger than the number of keys.
     InvalidThreshold,
+    /// Two key information vector entries have the same public key.
+    DuplicatePubKeys,
     /// The item encoding was malformed.
     Malformed,
     /// The descriptor template is not the standard ZIP 48 template for this item's form.
@@ -842,6 +854,56 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn p2sh_viewing_keys_reject_duplicate_pubkeys() {
+        use secp256k1::{PublicKey, SecretKey};
+
+        use crate::zip48::{
+            P2shFullViewingKey, P2shIncomingViewingKey, P2shKey, P2shViewingKeyError,
+        };
+
+        let key = |i: u8| {
+            let sk = SecretKey::from_secret_bytes([i; 32]).unwrap();
+            P2shKey::new([i; 32], PublicKey::from_secret_key(&sk))
+        };
+        let two = NonZeroU8::new(2).unwrap();
+
+        // The same public key under another chain code is still the same cosigner.
+        let repeated = P2shKey::new([9; 32], *key(1).public_key());
+        for keys in [vec![key(1), key(1)], vec![key(1), repeated, key(2)]] {
+            assert!(matches!(
+                P2shFullViewingKey::new(two, keys.clone()),
+                Err(P2shViewingKeyError::DuplicatePubKeys)
+            ));
+            assert!(matches!(
+                P2shIncomingViewingKey::new(two, keys),
+                Err(P2shViewingKeyError::DuplicatePubKeys)
+            ));
+        }
+
+        // The parsers refuse an encoding whose second entry repeats the first.
+        let fvk = P2shFullViewingKey::new(two, vec![key(1), key(2)]).unwrap();
+        let ivk = P2shIncomingViewingKey::new(two, vec![key(1), key(2)]).unwrap();
+        let repeat = |bytes: Vec<u8>| {
+            let (first, second) = (key(1).to_bytes(), key(2).to_bytes());
+            let at = bytes
+                .windows(second.len())
+                .position(|w| w == second)
+                .unwrap();
+            let mut bytes = bytes;
+            bytes[at..at + second.len()].copy_from_slice(&first);
+            bytes
+        };
+        assert!(matches!(
+            P2shFullViewingKey::parse(&repeat(fvk.to_bytes())),
+            Err(P2shViewingKeyError::DuplicatePubKeys)
+        ));
+        assert!(matches!(
+            P2shIncomingViewingKey::parse(&repeat(ivk.to_bytes())),
+            Err(P2shViewingKeyError::DuplicatePubKeys)
+        ));
     }
 
     #[test]
