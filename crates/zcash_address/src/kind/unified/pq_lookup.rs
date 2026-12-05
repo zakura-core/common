@@ -38,13 +38,13 @@ use bech32::primitives::decode::{
 use zcash_protocol::consensus::NetworkType;
 
 use super::{
-    Address, Bech32mZip316, Container, Encoding, MetadataItem, ParseError, PqScheme, Receiver,
-    Revision, Uitem, private::SealedContainer,
+    Address, Bech32mZip316, Container, Encoding, MetadataItem, ParseError, PqReceiver, PqScheme,
+    Receiver, Revision, Uitem, private::SealedContainer,
 };
 
 /// The longest lookup string that [`parse`] decodes, in bytes.
 ///
-/// A PQ-only lookup string is 89 characters on Mainnet and 96 on Regtest, and the two
+/// A PQ-only lookup string is 91 characters on Mainnet and 98 on Regtest, and the two
 /// Address Expiry items add 26. ZIP 316 allows Unified Addresses of several MiB, and
 /// F4Jumble runs over the whole string, so a server refuses longer strings before it
 /// decodes them.
@@ -59,20 +59,24 @@ pub const TEST_VECTORS_JSON: &str = include_str!("pq_ua_lookup_vectors.json");
 /// A post-quantum transparent key named by a lookup string.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PqLookup {
-    scheme: PqScheme,
-    commitment: [u8; 32],
+    receiver: PqReceiver,
     canonical: String,
 }
 
 impl PqLookup {
-    /// The receiver's signature scheme.
+    /// The post-quantum receiver the string names.
+    pub fn receiver(&self) -> PqReceiver {
+        self.receiver
+    }
+
+    /// The receiver's signature scheme, which may be one this crate does not define.
     pub fn scheme(&self) -> PqScheme {
-        self.scheme
+        self.receiver.scheme()
     }
 
     /// The receiver's commitment: the value the post-quantum output stores on chain.
     pub fn commitment(&self) -> &[u8; 32] {
-        &self.commitment
+        self.receiver.commitment()
     }
 
     /// The canonical lookup string for the key: lowercase, without metadata items, for
@@ -91,10 +95,10 @@ impl PqLookup {
 }
 
 /// Encodes the canonical lookup string for a post-quantum receiver.
-pub fn encode(network: NetworkType, scheme: PqScheme, commitment: [u8; 32]) -> String {
+pub fn encode(network: NetworkType, receiver: PqReceiver) -> String {
     Address::try_from_items(
         Revision::R2,
-        vec![Uitem::Data(Receiver::PqTransparent { scheme, commitment })],
+        vec![Uitem::Data(Receiver::PqTransparent(receiver))],
     )
     .expect("a single post-quantum receiver is a valid Revision 2 address")
     .encode(&network)
@@ -208,8 +212,8 @@ pub fn parse(s: &str, network: NetworkType) -> Result<PqLookup, PqLookupError> {
         match item {
             Uitem::Data(receiver) => {
                 data_items += 1;
-                if let Receiver::PqTransparent { scheme, commitment } = receiver {
-                    pq = Some((*scheme, *commitment));
+                if let Receiver::PqTransparent(receiver) = receiver {
+                    pq = Some(*receiver);
                 }
             }
             Uitem::Metadata(
@@ -219,7 +223,7 @@ pub fn parse(s: &str, network: NetworkType) -> Result<PqLookup, PqLookupError> {
             ) => has_metadata = true,
         }
     }
-    let (scheme, commitment) = match (data_items, pq) {
+    let receiver = match (data_items, pq) {
         (1, Some(pq)) => pq,
         _ => return Err(PqLookupError::NotSinglePqReceiver),
     };
@@ -227,14 +231,13 @@ pub fn parse(s: &str, network: NetworkType) -> Result<PqLookup, PqLookupError> {
     // With zero padding bits and canonical CompactSize items, a metadata-free string is
     // the only encoding of its receiver, so its lowercase form is already canonical.
     let canonical = if has_metadata {
-        encode(network, scheme, commitment)
+        encode(network, receiver)
     } else {
         s.to_ascii_lowercase()
     };
 
     Ok(PqLookup {
-        scheme,
-        commitment,
+        receiver,
         canonical,
     })
 }
@@ -247,7 +250,7 @@ mod tests {
     use zcash_protocol::consensus::NetworkType;
 
     use super::{MAX_LENGTH, PqLookupError, TEST_VECTORS_JSON, encode, parse};
-    use crate::unified::{Address, Encoding, ParseError, PqScheme};
+    use crate::unified::{Address, Encoding, ParseError, PqReceiver, PqScheme};
 
     /// Cases where the general decoder departs from Bech32m as BIP 350 states it, so its
     /// verdict differs from `ua_valid`. [`parse`] follows BIP 350 for both.
@@ -294,13 +297,12 @@ mod tests {
                     case["canonical"].as_str().unwrap(),
                     "{name}"
                 );
+                // The typecode fixes format 0; the receiver's data names the scheme.
+                assert_eq!(case["format"].as_u64().unwrap(), 0, "{name}");
                 assert_eq!(
-                    lookup.scheme().format(),
-                    case["format"].as_u64().unwrap() as u8
-                );
-                assert_eq!(
-                    lookup.scheme().scheme(),
-                    case["scheme"].as_u64().unwrap() as u8
+                    lookup.scheme().byte(),
+                    case["scheme"].as_u64().unwrap() as u8,
+                    "{name}"
                 );
                 assert_eq!(
                     hex::encode(lookup.commitment()),
@@ -362,7 +364,7 @@ mod tests {
             ("regtest", NetworkType::Regtest),
         ] {
             assert_eq!(
-                encode(net, PqScheme::Bonsai, [0; 32]),
+                encode(net, PqReceiver::new(PqScheme::Bonsai, [0; 32])),
                 vectors["probe"][name].as_str().unwrap()
             );
         }
@@ -370,7 +372,10 @@ mod tests {
 
     #[test]
     fn errors_name_the_rule() {
-        let canonical = encode(NetworkType::Main, PqScheme::Bonsai, [7; 32]);
+        let canonical = encode(
+            NetworkType::Main,
+            PqReceiver::new(PqScheme::Bonsai, [7; 32]),
+        );
         assert_eq!(
             parse(&"a".repeat(MAX_LENGTH + 1), NetworkType::Main),
             Err(PqLookupError::TooLong(MAX_LENGTH + 1))

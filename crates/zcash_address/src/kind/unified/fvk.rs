@@ -81,8 +81,8 @@ impl SealedItem for Fvk {
             DataTypecode::P2sh => unreachable!("handled above"),
             // No full viewing key item is defined for a PQ typecode, so ZIP 316's rule for an
             // unrecognised typecode applies.
-            DataTypecode::PqTransparent(scheme) => Ok(Fvk::Unknown {
-                typecode: scheme.typecode(),
+            DataTypecode::PqTransparent => Ok(Fvk::Unknown {
+                typecode: u32::from(typecode),
                 data,
             }),
             DataTypecode::Sapling => data.try_into().map(Fvk::Sapling),

@@ -3,7 +3,7 @@ use core::convert::TryInto;
 
 use zcash_protocol::PoolType;
 
-use super::{DataTypecode, ParseError, PqScheme, Uitem, private::SealedItem};
+use super::{DataTypecode, ParseError, PqReceiver, Uitem, private::SealedItem};
 use crate::{constants, unified::Revision};
 
 /// The set of known Receivers for Unified Addresses.
@@ -15,20 +15,15 @@ pub enum Receiver {
     Sapling([u8; 43]),
     P2pkh([u8; 20]),
     P2sh([u8; 20]),
-    /// A post-quantum transparent receiver: the commitment that the output paying it carries.
+    /// A post-quantum transparent receiver of output format 0: a scheme and the commitment
+    /// that the output paying it carries.
     ///
-    /// A sender writes the scheme's literal format and scheme bytes (`00 01` for Bonsai)
-    /// followed by the 32-byte commitment unchanged into the serialized post-quantum output
-    /// (`value[8, little-endian] | format | scheme | commitment[32]`). What the commitment
-    /// covers is a spending script that stays off chain until the spend, so nothing here says
-    /// what it commits to.
-    PqTransparent {
-        /// The signature scheme that may spend the output, which also fixes the commitment's
-        /// length.
-        scheme: PqScheme,
-        /// The commitment the output carries.
-        commitment: [u8; 32],
-    },
+    /// A sender writes format byte `00`, then the receiver's scheme byte and 32-byte
+    /// commitment unchanged, into the serialized post-quantum output
+    /// (`value[8, little-endian] | 00 | scheme | commitment[32]`), whatever the scheme. What
+    /// the commitment covers is a spending script that stays off chain until the spend, so
+    /// nothing here says what it commits to.
+    PqTransparent(PqReceiver),
     Unknown {
         typecode: u32,
         data: Vec<u8>,
@@ -42,11 +37,11 @@ impl SealedItem for Receiver {
             DataTypecode::P2sh => addr.try_into().map(Receiver::P2sh),
             DataTypecode::Sapling => addr.try_into().map(Receiver::Sapling),
             DataTypecode::Orchard => addr.try_into().map(Receiver::Orchard),
-            // The array conversion is the length check: a commitment of any other length is
-            // not a receiver for this scheme.
-            DataTypecode::PqTransparent(scheme) => addr
+            // The array conversion is the length check: data of any length but 33 bytes is
+            // not a receiver. An unknown scheme byte is still a receiver.
+            DataTypecode::PqTransparent => addr
                 .try_into()
-                .map(|commitment| Receiver::PqTransparent { scheme, commitment }),
+                .map(|bytes| Receiver::PqTransparent(PqReceiver::from_bytes(bytes))),
             // Preserve unknown typecodes for forward compatibility.
             DataTypecode::Unknown(tc) => Ok(Receiver::Unknown {
                 typecode: tc,
@@ -67,7 +62,7 @@ impl SealedItem for Receiver {
             Receiver::P2sh(_) => DataTypecode::P2sh,
             Receiver::Sapling(_) => DataTypecode::Sapling,
             Receiver::Orchard(_) => DataTypecode::Orchard,
-            Receiver::PqTransparent { scheme, .. } => DataTypecode::PqTransparent(*scheme),
+            Receiver::PqTransparent(_) => DataTypecode::PqTransparent,
             Receiver::Unknown { typecode, .. } => DataTypecode::Unknown(*typecode),
         }
     }
@@ -78,7 +73,7 @@ impl SealedItem for Receiver {
             Receiver::P2sh(data) => data,
             Receiver::Sapling(data) => data,
             Receiver::Orchard(data) => data,
-            Receiver::PqTransparent { commitment, .. } => commitment,
+            Receiver::PqTransparent(receiver) => receiver.as_bytes(),
             Receiver::Unknown { data, .. } => data,
         }
     }
@@ -224,7 +219,9 @@ pub mod testing {
     };
 
     use super::{Address, Receiver};
-    use crate::unified::{DataTypecode, MetadataItem, PqScheme, Uitem};
+    use crate::unified::{
+        DataTypecode, MetadataItem, PQ_FORMAT_0_TYPECODE, PqReceiver, PqScheme, Uitem,
+    };
 
     prop_compose! {
         fn uniform43()(a in uniform11(0u8..), b in uniform32(0u8..)) -> [u8; 43] {
@@ -242,22 +239,22 @@ pub mod testing {
 
     /// A strategy to generate an arbitrary PQ transparent data typecode.
     pub fn arb_pq_typecode() -> impl Strategy<Value = DataTypecode> {
-        select(vec![DataTypecode::PqTransparent(PqScheme::Bonsai)])
+        select(vec![DataTypecode::PqTransparent])
     }
 
     /// A strategy to generate an arbitrary shielded (Sapling, Orchard, or unknown) data
     /// typecode.
     ///
-    /// The unknown arm must exclude the PQ typecodes: a `DataTypecode::Unknown` holding one of
-    /// them parses back as `DataTypecode::PqTransparent`, which would fail an encoding round-trip
+    /// The unknown arm must exclude the PQ typecode: a `DataTypecode::Unknown` holding it
+    /// parses back as `DataTypecode::PqTransparent`, which would fail an encoding round-trip
     /// rather than exercise one.
     pub fn arb_shielded_typecode() -> impl Strategy<Value = DataTypecode> {
         prop_oneof![
             Just(DataTypecode::Sapling),
             Just(DataTypecode::Orchard),
             ((<u32>::from(DataTypecode::Orchard) + 1)..0xC0u32)
-                .prop_filter("PQ typecodes are known", |typecode| {
-                    PqScheme::from_typecode(*typecode).is_none()
+                .prop_filter("the PQ typecode is known", |typecode| {
+                    *typecode != PQ_FORMAT_0_TYPECODE
                 })
                 .prop_map(DataTypecode::Unknown)
         ]
@@ -265,8 +262,8 @@ pub mod testing {
 
     /// A strategy to generate an arbitrary valid set of R0 data typecodes.
     ///
-    /// A Bonsai-bearing address may contain only Bonsai and an Orchard-protocol receiver;
-    /// addresses without Bonsai may combine at most one of P2PKH/P2SH with any shielded or
+    /// An address with a PQ receiver may contain only it and an Orchard-protocol receiver;
+    /// addresses without one may combine at most one of P2PKH/P2SH with any shielded or
     /// unknown receivers.
     pub fn arb_typecodes() -> impl Strategy<Value = BTreeSet<DataTypecode>> {
         prop_oneof![
@@ -295,8 +292,14 @@ pub mod testing {
                 DataTypecode::P2sh => uniform20(0u8..).prop_map(Receiver::P2sh).boxed(),
                 DataTypecode::Sapling => uniform43().prop_map(Receiver::Sapling).boxed(),
                 DataTypecode::Orchard => uniform43().prop_map(Receiver::Orchard).boxed(),
-                DataTypecode::PqTransparent(scheme) => uniform32(0u8..)
-                    .prop_map(move |commitment| Receiver::PqTransparent { scheme, commitment })
+                // Any scheme byte, since a consumer must accept a scheme it does not know.
+                DataTypecode::PqTransparent => (any::<u8>(), uniform32(0u8..))
+                    .prop_map(|(scheme, commitment)| {
+                        Receiver::PqTransparent(PqReceiver::new(
+                            PqScheme::from_byte(scheme),
+                            commitment,
+                        ))
+                    })
                     .boxed(),
                 DataTypecode::Unknown(typecode) => vec(any::<u8>(), 32..256)
                     .prop_map(move |data| Receiver::Unknown { typecode, data })
@@ -406,7 +409,7 @@ mod tests {
     use zcash_protocol::PoolType;
 
     use super::{Address, ParseError, Receiver};
-    use crate::unified::{DataTypecode, PqScheme, Typecode};
+    use crate::unified::{DataTypecode, PQ_FORMAT_0_TYPECODE, PqReceiver, PqScheme, Typecode};
 
     proptest! {
         #[test]
@@ -606,10 +609,7 @@ mod tests {
     fn pq_only_address_is_rejected() {
         // A PQ receiver is transparent, so an address offering nothing else is a
         // transparent-only address, which Revision 0 rejects.
-        let pq = Receiver::PqTransparent {
-            scheme: PqScheme::Bonsai,
-            commitment: [1; 32],
-        };
+        let pq = Receiver::PqTransparent(PqReceiver::new(PqScheme::Bonsai, [1; 32]));
         assert_matches!(
             Address::try_from_items(Revision::R0, data_items(core::slice::from_ref(&pq))),
             Err(ParseError::OnlyTransparent)
@@ -627,11 +627,8 @@ mod tests {
     }
 
     #[test]
-    fn bonsai_companion_rule_enforced_on_construction_and_decoding() {
-        let bonsai = Receiver::PqTransparent {
-            scheme: PqScheme::Bonsai,
-            commitment: [2; 32],
-        };
+    fn pq_companion_rule_enforced_on_construction_and_decoding() {
+        let bonsai = Receiver::PqTransparent(PqReceiver::new(PqScheme::Bonsai, [2; 32]));
         let orchard = Receiver::Orchard([3; 43]);
         let sapling = Receiver::Sapling([4; 43]);
         let p2pkh = Receiver::P2pkh([5; 20]);
@@ -658,7 +655,7 @@ mod tests {
                 .unwrap()
         );
 
-        // Allowed Bonsai-bearing addresses: Bonsai alone (R2 `tu`) and Bonsai + Orchard.
+        // Allowed addresses with a PQ receiver: it alone (R2 `tu`), and it with Orchard.
         let bonsai_only =
             Address::try_from_items(Revision::R2, data_items(core::slice::from_ref(&bonsai)))
                 .expect("Bonsai alone is valid in R2");
@@ -699,7 +696,7 @@ mod tests {
                 Uitem::Metadata(MetadataItem::ExpiryTime(1_900_000_000)),
             ],
         )
-        .expect("metadata is evaluated independently of the Bonsai companion rule");
+        .expect("metadata is evaluated independently of the PQ companion rule");
         assert_eq!(
             Address::decode(&with_meta.encode(&NetworkType::Main)),
             Ok((NetworkType::Main, Revision::R2, with_meta))
@@ -755,7 +752,7 @@ mod tests {
             let items = data_items(receivers);
             assert_eq!(
                 Address::try_from_items(Revision::R2, items.clone()),
-                Err(ParseError::InvalidBonsaiCompanion(*expected_bad)),
+                Err(ParseError::InvalidPqCompanion(*expected_bad)),
                 "{label}: direct construction"
             );
 
@@ -769,7 +766,7 @@ mod tests {
             .encode(&NetworkType::Main);
             assert_eq!(
                 Address::decode(&encoded),
-                Err(ParseError::InvalidBonsaiCompanion(*expected_bad)),
+                Err(ParseError::InvalidPqCompanion(*expected_bad)),
                 "{label}: decoding"
             );
         }
@@ -792,46 +789,46 @@ mod tests {
                 Revision::R0,
                 data_items(&[
                     Receiver::Orchard([0; 43]),
-                    Receiver::PqTransparent {
-                        scheme: PqScheme::Bonsai,
-                        commitment: [3; 32],
-                    },
-                    Receiver::PqTransparent {
-                        scheme: PqScheme::Bonsai,
-                        commitment: [4; 32],
-                    },
+                    Receiver::PqTransparent(PqReceiver::new(PqScheme::Bonsai, [3; 32])),
+                    Receiver::PqTransparent(PqReceiver::new(PqScheme::Bonsai, [4; 32])),
                 ]),
             ),
             Err(ParseError::DuplicateTypecode(Typecode::Data(
-                DataTypecode::PqTransparent(PqScheme::Bonsai)
+                DataTypecode::PqTransparent
             )))
         );
     }
 
     #[test]
-    fn a_pq_commitment_has_one_length() {
+    fn a_pq_receiver_is_a_scheme_byte_and_a_commitment() {
         // One PQ typecode is defined, so the next code up is still an unknown receiver.
         assert_eq!(
             Typecode::try_from(0x05).unwrap(),
             Typecode::Data(DataTypecode::Unknown(0x05))
         );
-        for scheme in [PqScheme::Bonsai] {
-            assert_eq!(scheme.commitment_bytes(), 32);
+        let mut data = vec![1];
+        data.extend_from_slice(&[0x20; 32]);
+        assert_eq!(
+            parse_receiver(PQ_FORMAT_0_TYPECODE, &data),
+            Ok(Receiver::PqTransparent(PqReceiver::new(
+                PqScheme::Bonsai,
+                [0x20; 32]
+            )))
+        );
+        // A consumer must not reject a receiver for a scheme it does not know.
+        for scheme in [0u8, 2, 0x7f, 0xff] {
+            data[0] = scheme;
+            let receiver = parse_receiver(PQ_FORMAT_0_TYPECODE, &data).unwrap();
             assert_matches!(
-                parse_receiver(scheme.typecode(), &[0; 32][..]),
-                Ok(Receiver::PqTransparent { .. })
+                &receiver,
+                Receiver::PqTransparent(pq)
+                    if pq.scheme() == PqScheme::Unknown(scheme) && pq.commitment() == &[0x20; 32]
             );
-            for wrong in [0usize, 20, 31, 33, 34, 64] {
-                assert_matches!(
-                    parse_receiver(scheme.typecode(), &vec![0; wrong][..]),
-                    Err(ParseError::InvalidEncoding(_))
-                );
-            }
-            // Specifically reject a 34-byte payload that prepends `00 01` to the commitment.
-            let mut with_prefix = vec![scheme.format(), scheme.scheme()];
-            with_prefix.extend_from_slice(&[0x20; 32]);
+        }
+        // Every other length is refused, the bare 32-byte commitment included.
+        for wrong in [0usize, 20, 31, 32, 34, 64] {
             assert_matches!(
-                parse_receiver(scheme.typecode(), &with_prefix),
+                parse_receiver(PQ_FORMAT_0_TYPECODE, &vec![1; wrong][..]),
                 Err(ParseError::InvalidEncoding(_))
             );
         }
@@ -846,14 +843,14 @@ mod tests {
             DataTypecode::Unknown(0xff),
             DataTypecode::P2pkh,
             DataTypecode::P2sh,
-            DataTypecode::PqTransparent(PqScheme::Bonsai),
+            DataTypecode::PqTransparent,
             DataTypecode::Sapling,
             DataTypecode::Orchard,
         ];
         let expected = vec![
             DataTypecode::Orchard,
             DataTypecode::Sapling,
-            DataTypecode::PqTransparent(PqScheme::Bonsai),
+            DataTypecode::PqTransparent,
             DataTypecode::P2sh,
             DataTypecode::P2pkh,
             DataTypecode::Unknown(0xff),
@@ -875,10 +872,7 @@ mod tests {
     fn a_pq_receiver_round_trips_through_an_address() {
         let receivers = vec![
             Receiver::Orchard([7; 43]),
-            Receiver::PqTransparent {
-                scheme: PqScheme::Bonsai,
-                commitment: [9; 32],
-            },
+            Receiver::PqTransparent(PqReceiver::new(PqScheme::Bonsai, [9; 32])),
         ];
         let ua = Address::try_from_items(Revision::R0, data_items(&receivers))
             .expect("the address is well formed");
@@ -977,17 +971,14 @@ mod tests {
         assert!(!with_unknown.has_receiver_of_type(PoolType::TRANSPARENT));
     }
 
-    /// A Bonsai receiver's item is typecode `04`, length `20` and the bare commitment. The
-    /// output's format and scheme bytes are not part of it.
+    /// A PQ receiver's item is typecode `04`, length `21`, the scheme byte and the commitment.
+    /// The output's format byte is implied by the typecode and is not part of it.
     #[test]
-    fn a_bonsai_receiver_item_is_the_bare_commitment() {
+    fn a_pq_receiver_item_is_the_scheme_and_the_commitment() {
         use crate::kind::unified::Item;
 
-        let receiver = Receiver::PqTransparent {
-            scheme: PqScheme::Bonsai,
-            commitment: [0xab; 32],
-        };
-        let mut expected = vec![0x04, 0x20];
+        let receiver = Receiver::PqTransparent(PqReceiver::new(PqScheme::Bonsai, [0xab; 32]));
+        let mut expected = vec![0x04, 0x21, 0x01];
         expected.extend_from_slice(&[0xab; 32]);
         assert_eq!(receiver.typed_encoding(), expected);
     }

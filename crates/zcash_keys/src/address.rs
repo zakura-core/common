@@ -11,8 +11,8 @@ use transparent::address::TransparentAddress;
 use zcash_address::{
     ConversionError, ToAddress, TryFromAddress, ZcashAddress,
     unified::{
-        self, Container, DataTypecode, Encoding, MetadataItem, MetadataTypecode, PqScheme,
-        Revision, Typecode, Uitem,
+        self, Container, DataTypecode, Encoding, MetadataItem, MetadataTypecode, PqReceiver,
+        PqScheme, Revision, Typecode, Uitem,
     },
 };
 use zcash_protocol::{
@@ -64,12 +64,12 @@ pub struct UnifiedAddress {
     sapling: Option<PaymentAddress>,
     transparent: Option<TransparentAddress>,
     /// The post-quantum transparent receiver, if any: its scheme and the commitment an output
-    /// carries. The Bonsai companion rule allows an address at most one.
+    /// carries. An address holds at most one.
     ///
     /// It is not derived from a viewing key the way the others are, because a hash-based
     /// public key cannot be computed without the secret that generates it. A caller holding a
     /// commitment from its key pool attaches one with [`UnifiedAddress::with_pq_transparent_receiver`].
-    pq_transparent: Option<(PqScheme, [u8; 32])>,
+    pq_transparent: Option<PqReceiver>,
     unknown: Vec<(u32, Vec<u8>)>,
     expiry_height: Option<consensus::BlockHeight>,
     expiry_time: Option<u64>,
@@ -142,9 +142,9 @@ impl UnifiedAddress {
                     transparent = Some(TransparentAddress::ScriptHash(*data));
                 }
 
-                Uitem::Data(unified::Receiver::PqTransparent { scheme, commitment }) => {
-                    // The decoder's Bonsai companion rule leaves at most one PQ receiver.
-                    pq_transparent = Some((*scheme, *commitment));
+                Uitem::Data(unified::Receiver::PqTransparent(receiver)) => {
+                    // The decoder refuses a duplicate typecode, so there is at most one.
+                    pq_transparent = Some(*receiver);
                 }
 
                 Uitem::Data(unified::Receiver::Unknown { typecode, data }) => {
@@ -248,7 +248,7 @@ impl UnifiedAddress {
             #[cfg(feature = "sapling")]
             sapling: None,
             transparent: None,
-            pq_transparent: Some((scheme, commitment)),
+            pq_transparent: Some(PqReceiver::new(scheme, commitment)),
             unknown: vec![],
             expiry_height,
             expiry_time,
@@ -306,15 +306,15 @@ impl UnifiedAddress {
     pub fn pq_transparent(&self) -> Option<(PqScheme, &[u8; 32])> {
         self.pq_transparent
             .as_ref()
-            .map(|(scheme, commitment)| (*scheme, commitment))
+            .map(|receiver| (receiver.scheme(), receiver.commitment()))
     }
 
     /// Returns this address with a post-quantum transparent receiver attached, replacing the
     /// one the address already carried, if any.
     ///
     /// Returns an error if the resulting receiver set is not a valid [ZIP 316] Revision 2
-    /// address (for example, attaching a Bonsai receiver to an address that also holds a
-    /// P2PKH, P2SH, Sapling, or unknown receiver).
+    /// address (for example, attaching a post-quantum receiver to an address that also holds
+    /// a P2PKH, P2SH, Sapling, or unknown receiver).
     ///
     /// This is a separate step rather than an argument to [`Self::from_receivers`] because a PQ
     /// receiver is not derivable: there is no extended public key for a hash-based signature
@@ -329,7 +329,7 @@ impl UnifiedAddress {
         scheme: PqScheme,
         commitment: [u8; 32],
     ) -> Result<Self, unified::ParseError> {
-        self.pq_transparent = Some((scheme, commitment));
+        self.pq_transparent = Some(PqReceiver::new(scheme, commitment));
         self.to_container(Revision::R2)?;
         Ok(self)
     }
@@ -410,7 +410,7 @@ impl UnifiedAddress {
             }),
             pq_transparent: self
                 .pq_transparent
-                .filter(|(scheme, _)| is_requested(scheme.typecode())),
+                .filter(|_| is_requested(unified::PQ_FORMAT_0_TYPECODE)),
             unknown: self
                 .unknown
                 .iter()
@@ -570,9 +570,10 @@ impl UnifiedAddress {
                 }
                 TransparentAddress::ScriptHash(data) => Uitem::Data(unified::Receiver::P2sh(*data)),
             }))
-            .chain(self.pq_transparent.map(|(scheme, commitment)| {
-                Uitem::Data(unified::Receiver::PqTransparent { scheme, commitment })
-            }))
+            .chain(
+                self.pq_transparent
+                    .map(|receiver| Uitem::Data(unified::Receiver::PqTransparent(receiver))),
+            )
             .chain(
                 self.expiry_height
                     .map(|h| Uitem::Metadata(MetadataItem::ExpiryHeight(h.into()))),
@@ -642,7 +643,7 @@ impl UnifiedAddress {
         }));
         let result = result.chain(
             self.pq_transparent
-                .map(|(scheme, _)| Typecode::Data(DataTypecode::PqTransparent(scheme))),
+                .map(|_| Typecode::Data(DataTypecode::PqTransparent)),
         );
         let result = result.chain(
             self.unknown()
@@ -1109,10 +1110,10 @@ mod tests {
             Revision::R0,
             vec![
                 Uitem::Data(unified::Receiver::Orchard(orchard)),
-                Uitem::Data(unified::Receiver::PqTransparent {
-                    scheme: PqScheme::Bonsai,
+                Uitem::Data(unified::Receiver::PqTransparent(unified::PqReceiver::new(
+                    PqScheme::Bonsai,
                     commitment,
-                }),
+                ))),
             ],
         )
         .expect("a PQ receiver beside a shielded one is well formed");
@@ -1122,9 +1123,7 @@ mod tests {
         assert_eq!(ua.pq_transparent(), Some((PqScheme::Bonsai, &commitment)));
         assert!(
             ua.receiver_types()
-                .contains(&Typecode::Data(DataTypecode::PqTransparent(
-                    PqScheme::Bonsai
-                )))
+                .contains(&Typecode::Data(DataTypecode::PqTransparent))
         );
         // Nothing here builds an output paying a PQ receiver yet, so it does not make the
         // address a transparent recipient.
@@ -1328,7 +1327,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             with_p2pkh.with_pq_transparent_receiver(PqScheme::Bonsai, [9; 32]),
-            Err(ParseError::InvalidBonsaiCompanion(
+            Err(ParseError::InvalidPqCompanion(
                 zcash_address::unified::DataTypecode::P2pkh
             ))
         );
@@ -1483,7 +1482,7 @@ mod tests {
     }
 
     /// The lowest data typecode that neither ZIP 316 nor this crate assigns to a receiver
-    /// type. This crate parses 0x04 as `PQ_BONSAI_TYPECODE`.
+    /// type. This crate parses 0x04 as `PQ_FORMAT_0_TYPECODE`.
     const UNASSIGNED_DATA_TYPECODE: u32 = 0x05;
     /// The lowest metadata typecode in the ZIP 316 SHOULD-understand range.
     const SHOULD_UNDERSTAND_METADATA_TYPECODE: u32 = 0xC0;
