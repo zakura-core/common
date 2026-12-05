@@ -24,6 +24,12 @@ impl super::Bundle {
     ///
     /// Returns `None` if the section has neither inputs nor outputs, and an error if an
     /// input has no `scriptSig`.
+    ///
+    /// This does not verify the spends. A section received from elsewhere only claims
+    /// its coins and signatures, so verify the extracted transaction with
+    /// [`PreparedPqInputs::verify`] against the outputs at the inputs' outpoints.
+    ///
+    /// [`PreparedPqInputs::verify`]: crate::transaction::pq::PreparedPqInputs::verify
     pub fn extract(&self) -> Result<Option<PqParts<Authorized>>, TxExtractorError> {
         self.to_tx_data(|(index, input)| {
             input

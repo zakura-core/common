@@ -14,7 +14,8 @@ impl super::Bundle {
     /// Signs the section's inputs through `sign`. This is the Signer role.
     ///
     /// `tx` is the transaction's effects, extracted from the same PCZT; its PQ parts
-    /// come from [`Self::extract_effects`]. For each input without a signature, this
+    /// come from [`Self::extract_effects`]. For each input without a signature or
+    /// `scriptSig`, this
     /// computes the input's PQ signature digest from `tx` and [`Self::coins`], and passes
     /// `sign` a [`PqSigningRequest`] for the key that [`super::Input::body`] names, under
     /// the signing context of `network`. `sign` returns the bare signature, or `None` to

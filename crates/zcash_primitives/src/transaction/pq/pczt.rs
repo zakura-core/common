@@ -3,7 +3,7 @@
 //! A v7 transaction carries its post-quantum (PQ) inputs and outputs in its transparent
 //! bundle, as two lists after the legacy ones
 //! ([`PqParts`](crate::transaction::v7::PqParts)). This is the PCZT section for those
-//! lists, alongside the transparent, Sapling and Orchard sections of the PCZT format. The
+//! lists, alongside the transparent, Sapling, Orchard and Ironwood sections of the PCZT format. The
 //! transparent section, in `zakura-transparent`, cannot hold them, because their coins
 //! ([`PqTxOut`]) are defined here. The section holds what each PCZT role needs:
 //!
@@ -95,7 +95,8 @@ impl Bundle {
     ///
     /// Every PQ signature digest commits to all of them. Pass them to
     /// [`TransactionData::prepare_pq_inputs`], then verify each input with
-    /// [`PreparedPqInputs::verify`].
+    /// [`PreparedPqInputs::verify`]. In a section received from elsewhere they are only
+    /// claims, so resolve each against the output at its outpoint first.
     ///
     /// [`TransactionData::prepare_pq_inputs`]: crate::transaction::TransactionData::prepare_pq_inputs
     /// [`PreparedPqInputs::verify`]: crate::transaction::pq::PreparedPqInputs::verify
@@ -131,7 +132,7 @@ pub struct Input {
 
     /// The input's sequence number.
     ///
-    /// - The Constructor sets this.
+    /// - The Constructor may set this. `Builder::build_for_pczt` omits it.
     /// - If it is omitted, the sequence number is the final one (`0xffffffff`).
     pub(crate) sequence: Option<u32>,
 
@@ -147,7 +148,7 @@ pub struct Input {
     /// - The Constructor sets this.
     /// - Its SHA-256 hash is the coin's commitment; parsing checks this.
     /// - For a single-key coin this is `push(public key) ‖ OP_CHECKBONSAISIG`, so it names
-    ///   the key that must sign ([`Input::single_key_public_key`]).
+    ///   the key that must sign.
     pub(crate) body: Vec<u8>,
 
     /// Where the signing key comes from.
@@ -187,7 +188,7 @@ impl Input {
     }
 
     /// The PQ coin's outpoint.
-    pub fn outpoint(&self) -> OutPoint {
+    pub(crate) fn outpoint(&self) -> OutPoint {
         OutPoint::new(*self.prevout_txid.as_ref(), self.prevout_index)
     }
 
@@ -235,7 +236,7 @@ impl Input {
 
     /// The public key that [`Self::body`] names, if it is the single-key script of a key
     /// under the coin's parameter set.
-    pub fn single_key_public_key(&self) -> Option<&[u8]> {
+    pub(crate) fn single_key_public_key(&self) -> Option<&[u8]> {
         let public_key = self.body.get(1..self.body.len().checked_sub(1)?)?;
         let body = transparent::pq::single_key::body(self.coin.parameters(), public_key).ok()?;
         (body.0 == self.body).then_some(public_key)
@@ -288,13 +289,6 @@ pub struct Output {
     /// - A Signer may use it to check that change returns to the wallet.
     pub(crate) key_origin: Option<KeyOrigin>,
 
-    /// The user-facing address to which this output pays, if any.
-    ///
-    /// - An Updater sets this.
-    /// - Signers must parse this address (if present) and confirm that it contains the
-    ///   output's commitment as a receiver.
-    pub(crate) user_address: Option<String>,
-
     /// Proprietary fields related to the PQ coin being created.
     pub(crate) proprietary: BTreeMap<String, Vec<u8>>,
 }
@@ -310,11 +304,6 @@ impl Output {
         self.key_origin.as_ref()
     }
 
-    /// The user-facing address to which this output pays, if any.
-    pub fn user_address(&self) -> Option<&str> {
-        self.user_address.as_deref()
-    }
-
     /// Proprietary fields related to the PQ coin being created.
     pub fn proprietary(&self) -> &BTreeMap<String, Vec<u8>> {
         &self.proprietary
@@ -323,12 +312,6 @@ impl Output {
     /// Records where the output's key comes from. This is an Updater operation.
     pub fn set_key_origin(&mut self, key_origin: KeyOrigin) {
         self.key_origin = Some(key_origin);
-    }
-
-    /// Records the user-facing address to which this output pays. This is an Updater
-    /// operation.
-    pub fn set_user_address(&mut self, user_address: String) {
-        self.user_address = Some(user_address);
     }
 
     /// Stores a proprietary value. This is an Updater operation.
@@ -385,8 +368,8 @@ impl KeyOrigin {
         self.key_index
     }
 
-    /// The key's profile code. For Bonsai this is the key mode byte: 0 for a regular
-    /// key, 1 for a high-volume key. One seed gives a different key in each mode.
+    /// The key's profile code. For Bonsai this is the key mode byte: 0 for
+    /// `KeyMode::Regular`, 1 for `KeyMode::Custody`. One seed gives a different key in each mode.
     pub fn profile(&self) -> u8 {
         self.profile
     }

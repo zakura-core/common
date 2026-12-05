@@ -1075,8 +1075,7 @@ fn v7_coinbase_with_ironwood_reward_verifies() {
     assert!(validator.validate(thread_rng()));
 }
 
-/// A v7 PCZT without post-quantum inputs or outputs carries transparent parts. Before
-/// the PQ PCZT section, every v7 PCZT returned [`Error::PcztUnsupported`].
+/// A v7 PCZT without post-quantum inputs or outputs carries transparent parts.
 #[cfg(feature = "pczt")]
 #[test]
 fn pczt_supports_transparent_only_v7() {
@@ -1178,8 +1177,8 @@ fn pczt_does_not_support_v7_shielded_or_coinbase_parts() {
     );
 }
 
-/// A v7 builder with both Orchard-family pools configured under `orchard_padding` and
-/// `ironwood_padding`, and one post-quantum input that funds it.
+/// A v7 builder with every shielded pool configured, the Orchard-family ones under
+/// `orchard_padding` and `ironwood_padding`, and one post-quantum input that funds it.
 #[cfg(feature = "pczt")]
 fn pczt_v7_builder(
     orchard_padding: BundlePadding,
@@ -1191,7 +1190,7 @@ fn pczt_v7_builder(
         network(),
         NU8.into(),
         BuildConfig::Standard {
-            sapling_anchor: None,
+            sapling_anchor: Some(::sapling::Anchor::empty_tree()),
             orchard_anchor: Some(::orchard::Anchor::empty_tree()),
             ironwood_anchor: Some(::orchard::Anchor::empty_tree()),
             orchard_padding,
@@ -1294,13 +1293,13 @@ fn pczt_does_not_support_v7_required_ironwood_padding() {
     assert_pczt_unsupported(pczt_v7_builder(BundlePadding::DEFAULT, REQUIRED_PADDING));
 }
 
-/// A v7 PCZT accepts configured Orchard and Ironwood pools that build no actions.
+/// A v7 PCZT leaves out configured shielded pools that build nothing.
 #[cfg(feature = "pczt")]
 #[test]
 fn pczt_supports_v7_with_unused_shielded_pools() {
     let mut builder = pczt_v7_builder(BundlePadding::DEFAULT, BundlePadding::DEFAULT);
     pay_pq_change(&mut builder);
-    let mut parts = builder
+    let parts = builder
         .build_for_pczt(
             thread_rng(),
             &crate::transaction::fees::zip317::FeeRule::standard(),
@@ -1308,10 +1307,26 @@ fn pczt_supports_v7_with_unused_shielded_pools() {
         .unwrap()
         .pczt_parts;
     assert_eq!(parts.version, TxVersion::V7);
-    for bundle in [&mut parts.orchard, &mut parts.ironwood] {
-        assert!(bundle.as_mut().is_none_or(|b| b.actions_mut().is_empty()));
-    }
+    assert!(parts.sapling.is_none());
+    assert!(parts.orchard.is_none());
+    assert!(parts.ironwood.is_none());
     assert!(parts.pq_transparent.is_some());
+}
+
+/// A v7 PCZT meets the rules that `build` checks, such as having an output, which a
+/// transaction that pays its whole input to the fee lacks.
+#[cfg(all(feature = "pczt", feature = "non-standard-fees"))]
+#[test]
+fn pczt_refuses_a_v7_spend_that_pays_only_the_fee() {
+    let builder = pczt_v7_builder(BundlePadding::DEFAULT, BundlePadding::DEFAULT);
+    let fee_rule =
+        crate::transaction::fees::fixed::FeeRule::non_standard(Zatoshis::const_from_u64(1_000_000));
+    assert_matches!(
+        builder.build_for_pczt(thread_rng(), &fee_rule),
+        Err(Error::V7Transaction(
+            crate::transaction::v7::TransactionRuleError::NoOutputs
+        ))
+    );
 }
 
 #[test]
@@ -1621,7 +1636,7 @@ mod pq_external_signing {
     }
 
     /// The bare signature that `seed`'s key makes for `request`, as a hardware signer would.
-    fn sign(seed: u8, request: &PqSigningRequest) -> Vec<u8> {
+    pub(super) fn sign(seed: u8, request: &PqSigningRequest) -> Vec<u8> {
         pq_key(seed)
             .0
             .sign(request.digest(), request.signing_context())
@@ -1637,11 +1652,12 @@ mod pq_external_signing {
             .collect()
     }
 
-    /// Every PQ input of `tx` passes the consensus check.
-    fn assert_verifies(tx: &Transaction, spent: &Spent) {
+    /// Every PQ input of `tx`, which spends the legacy coins `transparent` and the PQ
+    /// coins `pq`, passes the consensus check.
+    pub(super) fn assert_verifies(tx: &Transaction, transparent: &[TxOut], pq: &[PqTxOut]) {
         let network_type = network().network_type();
-        let prepared = tx.prepare_pq_inputs(&spent.transparent, &spent.pq).unwrap();
-        for index in 0..2 {
+        let prepared = tx.prepare_pq_inputs(transparent, pq).unwrap();
+        for index in 0..pq.len() {
             assert_eq!(
                 prepared.verify(tx, network_type, index),
                 Ok(()),
@@ -1650,7 +1666,7 @@ mod pq_external_signing {
         }
     }
 
-    fn bytes(tx: &Transaction) -> Vec<u8> {
+    pub(super) fn bytes(tx: &Transaction) -> Vec<u8> {
         let mut bytes = Vec::new();
         tx.write(&mut bytes).unwrap();
         bytes
@@ -1692,7 +1708,7 @@ mod pq_external_signing {
         assert_eq!(unsigned.pq_signing_requests(), &requests[..]);
         let tx = round_trip(unsigned.finish().unwrap().transaction());
         assert_eq!(bytes(&tx), bytes(&software));
-        assert_verifies(&tx, &spent);
+        assert_verifies(&tx, &spent.transparent, &spent.pq);
     }
 
     #[test]
@@ -1709,7 +1725,7 @@ mod pq_external_signing {
             unsigned.apply_pq_signatures(signatures(&unsigned)).unwrap();
             let tx = round_trip(unsigned.finish().unwrap().transaction());
             assert_eq!(bytes(&tx), bytes(&software), "external inputs {external:?}");
-            assert_verifies(&tx, &spent);
+            assert_verifies(&tx, &spent.transparent, &spent.pq);
         }
     }
 

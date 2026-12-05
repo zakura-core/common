@@ -70,7 +70,6 @@ impl Bundle {
             let Output {
                 txout,
                 key_origin,
-                user_address,
                 proprietary,
             } = rhs;
 
@@ -79,7 +78,6 @@ impl Bundle {
             }
 
             if !(merge_optional(&mut lhs.key_origin, key_origin)
-                && merge_optional(&mut lhs.user_address, user_address)
                 && merge_map(&mut lhs.proprietary, proprietary))
             {
                 return None;

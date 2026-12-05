@@ -88,13 +88,11 @@ impl Output {
         scheme: u8,
         commitment: [u8; 32],
         key_origin: Option<KeyOrigin>,
-        user_address: Option<String>,
         proprietary: BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, ParseError> {
         Ok(Self {
             txout: parse_txout(value, format, scheme, commitment)?,
             key_origin,
-            user_address,
             proprietary,
         })
     }

@@ -6,8 +6,8 @@ impl super::Bundle {
     /// Each input that has no `scriptSig` yet must have a signature and spend a
     /// single-key coin. Its `scriptSig` pushes the signature with `SIGHASH_ALL` appended,
     /// then the committed script. This then clears the signature and the key origin,
-    /// which the `scriptSig` no longer needs. The coin and the body stay, so that a
-    /// Transaction Extractor can verify the spend.
+    /// which the `scriptSig` no longer needs. The coin stays, so that a Transaction
+    /// Extractor can verify the spend.
     ///
     /// This does not verify the signatures. A Signer checks each one it adds, and
     /// [`PreparedPqInputs::verify`] checks the extracted transaction.

@@ -122,26 +122,9 @@ impl SighashPrefix {
     }
 }
 
-#[cfg(all(
-    test,
-    feature = "std",
-    feature = "circuits",
-    feature = "transparent-inputs"
-))]
-std::thread_local! {
-    pub(super) static PQ_SPENT_DIGESTS_COMPUTED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-}
-
 /// The digest of the outputs that a transaction's post-quantum inputs spend, one per
 /// input in input order, which every PQ signature's context commits to first.
 pub(crate) fn pq_spent_outputs_digest(spent_outputs: &[super::v7::PqTxOut]) -> Blake2bHash {
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "circuits",
-        feature = "transparent-inputs"
-    ))]
-    PQ_SPENT_DIGESTS_COMPUTED.with(|count| count.set(count.get() + 1));
     let mut h = hasher(PQ_SPENT_OUTPUTS_PERSONALIZATION);
     for output in spent_outputs {
         output.write(&mut h).unwrap();

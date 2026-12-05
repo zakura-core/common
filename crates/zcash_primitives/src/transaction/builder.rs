@@ -31,6 +31,7 @@ use std::sync::mpsc::Sender;
 
 #[cfg(any(feature = "circuits", feature = "pczt"))]
 use {
+    crate::transaction::{Authorization, TransactionData},
     core::cmp::Ordering,
     rand_core::{CryptoRng, Rng},
 };
@@ -38,7 +39,7 @@ use {
 #[cfg(feature = "circuits")]
 use {
     crate::transaction::{
-        Authorization, Coinbase, TransactionData,
+        Coinbase,
         sighash::{SignableInput, V7ShieldedSighashes, V7SignatureHashes, signature_hash},
         txid::TxIdDigester,
     },
@@ -238,7 +239,9 @@ pub enum Error<FE> {
     /// more transparent inputs, or a shielded bundle more spends, than a v7 signature
     /// context can address.
     Sighash(SighashError),
-    /// Partially created transactions (PCZTs) do not support this transaction version.
+    /// Partially created transactions (PCZTs) do not support this transaction at its
+    /// version. A v7 PCZT can't have shielded spends, outputs or actions, or be a
+    /// coinbase transaction.
     PcztUnsupported(TxVersion),
 }
 
@@ -320,7 +323,7 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             Error::Sighash(err) => write!(f, "Could not compute a signature digest: {err}"),
             Error::PcztUnsupported(version) => write!(
                 f,
-                "Partially created transactions do not support transaction version {version:?}"
+                "Partially created transactions do not support this transaction at version {version:?}"
             ),
             Error::TargetIncompatible(branch_id, version, pool_type) => match pool_type {
                 None => write!(
@@ -991,7 +994,8 @@ struct PqBuilder {
 }
 
 /// A post-quantum input to be signed by a single Bonsai key.
-// Only a `circuits` build signs, which is what reads `prevout`, `public_key` and `key`.
+// Only a `circuits` build signs, which reads `public_key` and `key`. A `pczt` build
+// also reads `prevout`.
 #[cfg_attr(not(feature = "circuits"), allow(dead_code))]
 struct PqInputInfo {
     prevout: ::transparent::bundle::OutPoint,
@@ -1062,7 +1066,6 @@ impl PqBuilder {
             .map(|txout| Output {
                 txout,
                 key_origin: None,
-                user_address: None,
                 proprietary: Default::default(),
             })
             .collect();
@@ -1673,9 +1676,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// signs outside the builder, such as on a hardware signer. The coin must commit to the
     /// single-key script of `public_key`, as for [`Self::add_transparent_pq_input`].
     ///
-    /// Only `Self::build_for_pq_signing` can build a transaction with such an input. It
-    /// returns a [`PqSigningRequest`] for the input, and the caller applies the signature
-    /// to the `PqUnsignedTransaction` it returns. Returns [`Error::PqInputKeyMismatch`] if
+    /// Only `Self::build_for_pq_signing` and `Self::build_for_pczt` can build a
+    /// transaction with such an input. The first returns a [`PqSigningRequest`] for the
+    /// input, and the caller applies the signature to the `PqUnsignedTransaction` it
+    /// returns. Returns [`Error::PqInputKeyMismatch`] if
     /// the coin does not commit to the key's single-key script under its parameter set, or
     /// if `public_key` is not that parameter set's public-key length.
     pub fn add_transparent_pq_input_external<FE>(
@@ -1720,7 +1724,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// For a coinbase transaction this also checks that its outputs pay exactly what its
     /// coinbase and fee bundles contribute, so that the deltas balance.
-    #[cfg(feature = "circuits")]
+    #[cfg(any(feature = "circuits", feature = "pczt"))]
     fn v7_fields<FE>(&self, fee: Option<Zatoshis>) -> Result<v7::V7Fields, Error<FE>> {
         #[cfg(feature = "transparent-inputs")]
         {
@@ -2451,6 +2455,18 @@ fn finish_build<FE>(built: PqUnsignedTransaction) -> Result<BuildResult, Error<F
     built.finish().map_err(Error::PqSignature)
 }
 
+/// The [`Authorization`] of a v7 PCZT's effects: transparent and post-quantum inputs
+/// and outputs without `scriptSig`s, and no shielded bundles.
+#[cfg(feature = "pczt")]
+pub(crate) struct PcztEffects;
+
+#[cfg(feature = "pczt")]
+impl Authorization for PcztEffects {
+    type TransparentAuth = ::transparent::bundle::EffectsOnly;
+    type SaplingAuth = ::sapling::bundle::Authorized;
+    type OrchardAuth = ::orchard::bundle::Authorized;
+}
+
 #[cfg(feature = "pczt")]
 impl<P: consensus::Parameters, U> Builder<P, U> {
     /// Builds a PCZT from the configured spends and outputs.
@@ -2463,9 +2479,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// shielded spends, outputs or actions, and must not be a coinbase transaction: PCZTs
     /// do not represent v7 shielded signatures yet. Orchard change outputs and required
     /// Orchard or Ironwood padding build actions. Such a PCZT needs no global field that
-    /// a v6 PCZT lacks: its one value pool delta, the transparent one, follows from the
-    /// values of its legacy and post-quantum inputs and outputs. Other v7 transactions
-    /// return [`Error::PcztUnsupported`].
+    /// a v6 PCZT lacks. Its transparent value pool delta follows from the values of its
+    /// legacy and post-quantum inputs and outputs, and its fee delta is the opposite.
+    /// Other v7 transactions return [`Error::PcztUnsupported`], and one that breaks a v7
+    /// transaction rule, such as one without outputs, returns [`Error::V7Transaction`].
     ///
     /// The PCZT carries each post-quantum input's public key, but not a signing key the
     /// builder holds for it: the Signer role signs every post-quantum input.
@@ -2499,11 +2516,40 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             Ordering::Equal => (),
         };
 
+        let v7_fields = (version == TxVersion::V7)
+            .then(|| self.v7_fields(Some(fee)))
+            .transpose()?;
+
         let transparent_bundle = self.transparent_builder.build_for_pczt();
         let pq_bundle = self.pq_builder.build_for_pczt();
 
+        // A v7 PCZT must meet the rules that `build` checks, such as having an output.
+        if let Some(fields) = v7_fields {
+            TransactionData::<PcztEffects>::from_parts_v7_with_pq(
+                self.consensus_branch_id,
+                0,
+                self.expiry_height,
+                transparent_bundle
+                    .as_ref()
+                    .and_then(|b| b.extract_effects().expect("effects need no scriptSig")),
+                None,
+                None,
+                None,
+                fields,
+                pq_bundle.as_ref().and_then(|b| b.extract_effects()),
+            )
+            .map_err(Error::V7Bundle)?
+            .check_v7_transaction_rules()
+            .map_err(Error::V7Transaction)?;
+        }
+
+        // A v7 PCZT has no shielded bundles, since `is_v7_pczt_compatible` admits only
+        // shielded builders with nothing to build.
+        let shielded = version != TxVersion::V7;
+
         let (sapling_bundle, sapling_meta) = match self
             .sapling_builder
+            .filter(|_| shielded)
             .map(|builder| {
                 builder
                     .build_for_pczt(&mut rng)
@@ -2517,6 +2563,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
 
         let (orchard_bundle, orchard_meta) = match self
             .orchard_builder
+            .filter(|_| shielded)
             .map(|builder| {
                 builder
                     .build_for_pczt(&mut rng)
@@ -2531,7 +2578,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         // The Ironwood bundle is only carried by V6 transactions; for any other version it is
         // left empty (and `check_version_compatibility` above rejects an in-use Ironwood
         // builder paired with a non-V6 version).
-        let (ironwood_bundle, ironwood_meta) = if version.has_ironwood() {
+        let (ironwood_bundle, ironwood_meta) = if shielded && version.has_ironwood() {
             match self
                 .ironwood_builder
                 .map(|builder| {
