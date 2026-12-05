@@ -1797,6 +1797,11 @@ impl UnifiedIncomingViewingKey {
                     #[cfg(not(feature = "transparent-inputs"))]
                     unknown.push((u32::from(unified::Typecode::P2SH), data.to_vec()));
                 }
+                // This key derives no post-quantum receivers yet, so it keeps the list as it
+                // came, and re-encodes it unchanged.
+                Uitem::Data(unified::Ivk::PqTransparent(receivers)) => {
+                    unknown.push((unified::PQ_FORMAT_0_TYPECODE, receivers.as_bytes().to_vec()));
+                }
                 Uitem::Data(unified::Ivk::Unknown { typecode, data }) => {
                     unknown.push((*typecode, data.clone()));
                 }
@@ -3145,7 +3150,7 @@ mod tests {
 
         // A data typecode that this crate does not know. Metadata typecodes start at 0xC0, so
         // this is a data item: a pool that postdates this crate. This crate parses 0x04 as
-        // `PQ_BONSAI_TYPECODE`, so the test uses 0x05.
+        // `PQ_FORMAT_0_TYPECODE`, so the test uses 0x05.
         const FUTURE_POOL_TYPECODE: u32 = 0x05;
 
         let account_privkey =

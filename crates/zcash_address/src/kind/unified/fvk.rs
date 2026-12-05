@@ -75,16 +75,15 @@ impl SealedItem for Fvk {
                 .map_err(ParseError::InvalidP2shItem)?;
             return Ok(Fvk::P2sh(data.to_vec()));
         }
+        // The draft post-quantum transparent ZIP permits its item in incoming viewing keys
+        // alone; full viewing key semantics are left to a later proposal.
+        if typecode == DataTypecode::PqTransparent {
+            return Err(ParseError::PqItemInFullViewingKey);
+        }
         let data = data.to_vec();
         match typecode {
             DataTypecode::P2pkh => data.try_into().map(Fvk::P2pkh),
-            DataTypecode::P2sh => unreachable!("handled above"),
-            // No full viewing key item is defined for a PQ typecode, so ZIP 316's rule for an
-            // unrecognised typecode applies.
-            DataTypecode::PqTransparent(scheme) => Ok(Fvk::Unknown {
-                typecode: scheme.typecode(),
-                data,
-            }),
+            DataTypecode::P2sh | DataTypecode::PqTransparent => unreachable!("handled above"),
             DataTypecode::Sapling => data.try_into().map(Fvk::Sapling),
             DataTypecode::Orchard => data.try_into().map(Fvk::Orchard),
             DataTypecode::Unknown(tc) => Ok(Fvk::Unknown { typecode: tc, data }),
