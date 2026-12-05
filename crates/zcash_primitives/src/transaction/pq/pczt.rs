@@ -32,10 +32,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use transparent::{address::Script, bundle::OutPoint};
-use zcash_protocol::{
-    TxId,
-    value::{ZatBalance, Zatoshis},
-};
+use zcash_protocol::TxId;
 
 use crate::transaction::v7::PqTxOut;
 
@@ -102,19 +99,6 @@ impl Bundle {
     /// [`PreparedPqInputs::verify`]: crate::transaction::pq::PreparedPqInputs::verify
     pub fn coins(&self) -> Vec<PqTxOut> {
         self.inputs.iter().map(|input| input.coin).collect()
-    }
-
-    /// The PQ inputs' and outputs' share of the transparent value pool delta: the value
-    /// of the coins the inputs spend less the value of the outputs. The transparent
-    /// delta of a v7 transaction is this plus the legacy inputs' and outputs' balance.
-    ///
-    /// Returns `None` if a sum overflows.
-    pub fn value_balance(&self) -> Option<ZatBalance> {
-        let sum = |values: &mut dyn Iterator<Item = Zatoshis>| {
-            values.map(ZatBalance::from).sum::<Option<ZatBalance>>()
-        };
-        sum(&mut self.inputs.iter().map(|input| input.coin.value()))?
-            - sum(&mut self.outputs.iter().map(|output| output.txout.value()))?
     }
 }
 

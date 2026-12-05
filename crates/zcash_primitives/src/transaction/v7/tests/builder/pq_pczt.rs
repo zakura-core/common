@@ -136,14 +136,14 @@ fn pczt(pq_inputs: usize, with_transparent: bool) -> (PcztParts<LocalNetwork>, S
 /// and PQ inputs and outputs share one value pool delta. The delta follows from their
 /// values, and the fee balances it.
 fn v7_fields(parts: &PcztParts<LocalNetwork>) -> V7Fields {
+    let sum = |values: Vec<Zatoshis>| {
+        values
+            .into_iter()
+            .map(ZatBalance::from)
+            .sum::<Option<ZatBalance>>()
+            .unwrap()
+    };
     let legacy = parts.transparent.as_ref().map_or(ZatBalance::zero(), |b| {
-        let sum = |values: Vec<Zatoshis>| {
-            values
-                .into_iter()
-                .map(ZatBalance::from)
-                .sum::<Option<ZatBalance>>()
-                .unwrap()
-        };
         (sum(b.inputs().iter().map(|i| *i.value()).collect())
             - sum(b.outputs().iter().map(|o| *o.value()).collect()))
         .unwrap()
@@ -151,7 +151,11 @@ fn v7_fields(parts: &PcztParts<LocalNetwork>) -> V7Fields {
     let pq = parts
         .pq_transparent
         .as_ref()
-        .map_or(ZatBalance::zero(), |b| b.value_balance().unwrap());
+        .map_or(ZatBalance::zero(), |b| {
+            (sum(b.inputs().iter().map(|i| i.coin().value()).collect())
+                - sum(b.outputs().iter().map(|o| o.txout().value()).collect()))
+            .unwrap()
+        });
     let transparent = (legacy + pq).unwrap();
     V7Fields {
         value_deltas: ValueDeltas {
