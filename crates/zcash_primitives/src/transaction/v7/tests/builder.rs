@@ -293,6 +293,223 @@ fn transparent_v7_transaction_balances_and_signs() {
     }
 }
 
+/// The builder writes a post-quantum output into the transparent bundle of a v7
+/// transaction, which it selects on its own at NU8 and requires. The output carries the
+/// format, the scheme and the commitment as fields, and survives a wire round trip.
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn v7_builder_creates_a_post_quantum_output() {
+    use ::transparent::{
+        builder::TransparentSigningSet,
+        bundle::{OutPoint, TxOut},
+        keys::{AccountPrivKey, NonHardenedChildIndex},
+        pq::ParameterSet,
+    };
+    use zip32::AccountId;
+
+    let commitment = [9u8; 32];
+    let parameters = ParameterSet::Bonsai;
+    let mut builder = Builder::new(network(), NU8.into(), standard(None));
+
+    let mut signing_set = TransparentSigningSet::new();
+    let tsk = AccountPrivKey::from_seed(&network(), &[0u8; 32], AccountId::ZERO).unwrap();
+    let pubkey = signing_set.add_key(
+        tsk.derive_external_secret_key(NonHardenedChildIndex::ZERO)
+            .unwrap(),
+    );
+    let prev_coin = TxOut::new(
+        Zatoshis::const_from_u64(50_000),
+        TransparentAddress::from_pubkey(&pubkey).script().into(),
+    );
+    builder
+        .add_transparent_p2pkh_input(pubkey, OutPoint::new([1; 32], 0), prev_coin)
+        .unwrap();
+    builder
+        .add_transparent_pq_output::<Infallible>(
+            parameters,
+            &commitment,
+            Zatoshis::const_from_u64(30_000),
+        )
+        .unwrap();
+    for version in [TxVersion::V5, TxVersion::V6] {
+        assert_matches!(
+            builder.propose_version::<Infallible>(version),
+            Err(Error::PqRequiresV7(v)) if v == version
+        );
+    }
+    let change = TransparentAddress::from_pubkey(&pubkey);
+    builder
+        .add_transparent_output(&change, Zatoshis::const_from_u64(5_000))
+        .unwrap();
+
+    let tx = builder
+        .mock_build(&signing_set, &[], &[], thread_rng())
+        .unwrap()
+        .transaction()
+        .clone();
+    let tx = round_trip(&tx);
+    assert_eq!(tx.version(), TxVersion::V7);
+    assert_eq!(delta_sum(&tx), 0);
+    // One transparent delta covers the legacy and the PQ outputs.
+    assert_eq!(
+        tx.v7_fields().unwrap().value_deltas.transparent,
+        ZatBalance::const_from_i64(50_000 - 5_000 - 30_000)
+    );
+
+    // The legacy outputs keep the change, and the PQ output is not a script there.
+    let vout = &tx.transparent_bundle().unwrap().vout;
+    assert_eq!(vout.len(), 1);
+    let outputs = tx.pq_parts().unwrap().outputs();
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(outputs[0].value(), Zatoshis::const_from_u64(30_000));
+    assert_eq!(outputs[0].parameters(), parameters);
+    assert_eq!((outputs[0].format(), outputs[0].scheme()), (0, 1));
+    assert_eq!(outputs[0].commitment(), &commitment);
+}
+
+/// A single Bonsai key, and the commitment of the PQ output that pays it.
+fn pq_key(seed: u8) -> (::transparent::pq::bonsai::SigningKey, [u8; 32]) {
+    use ::transparent::pq::{ParameterSet, bonsai, single_key};
+    let key = bonsai::SigningKey::from_seed(bonsai::KeyMode::Regular, &[seed; bonsai::SEED_BYTES]);
+    let commitment = single_key::commitment(ParameterSet::Bonsai, &key.public_key()).unwrap();
+    (key, commitment)
+}
+
+/// The builder signs two PQ inputs beside a transparent one, in a v7 transaction whose
+/// PQ inputs the PQ rules accept from what was written to the wire.
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
+    use crate::transaction::{fees::zip317, v7::PqTxOut};
+    use ::transparent::{
+        builder::TransparentSigningSet,
+        bundle::{OutPoint, TxOut},
+        pq::ParameterSet,
+    };
+    use zcash_protocol::consensus::Parameters;
+
+    let network_type = network().network_type();
+    let mut signing_set = TransparentSigningSet::new();
+    let pubkey = signing_set.add_key(secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap());
+    let transparent_coin = TxOut::new(
+        Zatoshis::const_from_u64(50_000),
+        TransparentAddress::from_pubkey(&pubkey).script().into(),
+    );
+    let (key_a, commitment_a) = pq_key(3);
+    let (key_b, _) = pq_key(3);
+    let pq_coins = [
+        PqTxOut::new(
+            Zatoshis::const_from_u64(1_000_000),
+            ParameterSet::Bonsai,
+            commitment_a,
+        ),
+        PqTxOut::new(
+            Zatoshis::const_from_u64(2_000_000),
+            ParameterSet::Bonsai,
+            commitment_a,
+        ),
+    ];
+
+    let mut builder = Builder::new(network(), NU8.into(), standard(None));
+    builder
+        .add_transparent_p2pkh_input(pubkey, OutPoint::new([1; 32], 0), transparent_coin.clone())
+        .unwrap();
+    // A key whose single-key script the coin does not commit to cannot spend it.
+    let (other_key, _) = pq_key(4);
+    assert_matches!(
+        builder.add_transparent_pq_input::<Infallible>(
+            other_key,
+            OutPoint::new([2; 32], 0),
+            pq_coins[0]
+        ),
+        Err(Error::PqInputKeyMismatch)
+    );
+    builder
+        .add_transparent_pq_input::<Infallible>(key_a, OutPoint::new([2; 32], 0), pq_coins[0])
+        .unwrap();
+    builder
+        .add_transparent_pq_input::<Infallible>(key_b, OutPoint::new([2; 32], 1), pq_coins[1])
+        .unwrap();
+    #[allow(deprecated)]
+    let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+    // ZIP 317 counts the P2PKH input as 150 bytes and each single-key Bonsai input as its
+    // 7,904 serialized bytes: the outpoint and sequence (40), `sighashInfo` (2), and a
+    // 7,859-byte `scriptSig` with its 3-byte length. That makes
+    // ceil((150 + 2 * 7,904) / 150) = 107 logical actions, at 5,000 zatoshis each.
+    assert_eq!(fee, Zatoshis::const_from_u64(107 * 5_000));
+    let total = 50_000 + 1_000_000 + 2_000_000;
+    let (_, commitment_c) = pq_key(5);
+    builder
+        .add_transparent_pq_output::<Infallible>(
+            ParameterSet::Bonsai,
+            &commitment_c,
+            Zatoshis::const_from_u64(total - fee.into_u64()),
+        )
+        .unwrap();
+
+    let tx = builder
+        .mock_build(&signing_set, &[], &[], thread_rng())
+        .unwrap()
+        .transaction()
+        .clone();
+    let tx = round_trip(&tx);
+    assert_eq!(tx.version(), TxVersion::V7);
+    assert_eq!(delta_sum(&tx), 0);
+    tx.check_v7_transaction_rules().unwrap();
+    // One transparent delta: every coin spent, legacy and PQ, less the PQ output, which
+    // leaves the fee.
+    let deltas = tx.v7_fields().unwrap().value_deltas;
+    assert_eq!(deltas.transparent, ZatBalance::from(fee));
+
+    let prepared = tx
+        .prepare_pq_inputs(&[transparent_coin], &pq_coins)
+        .unwrap();
+    for index in 0..2 {
+        assert_eq!(
+            prepared.verify(&tx, network_type, index),
+            Ok(()),
+            "PQ input {index}"
+        );
+    }
+}
+
+/// A coinbase transaction cannot spend a PQ coin, but a v7 one may pay a PQ output.
+#[test]
+fn v7_coinbase_may_pay_but_not_spend_a_post_quantum_output() {
+    use crate::transaction::v7::PqTxOut;
+    use ::transparent::{bundle::OutPoint, pq::ParameterSet};
+
+    let height = BlockHeight::from_u32(NU8);
+    let (key, commitment) = pq_key(3);
+    let mut builder = Builder::new(network(), height, BuildConfig::V7Coinbase(v7_coinbase(0)));
+    builder
+        .add_transparent_pq_output::<Infallible>(
+            ParameterSet::Bonsai,
+            &commitment,
+            Zatoshis::const_from_u64(312_500_000 - 37_500_000),
+        )
+        .unwrap();
+    let tx = round_trip(&build_coinbase(builder).unwrap());
+    assert!(tx.is_coinbase());
+    assert_eq!(tx.pq_parts().unwrap().outputs().len(), 1);
+    assert_eq!(delta_sum(&tx), 0);
+    tx.check_v7_transaction_rules().unwrap();
+
+    let mut builder = Builder::new(network(), height, BuildConfig::V7Coinbase(v7_coinbase(0)));
+    builder
+        .add_transparent_pq_input::<Infallible>(
+            key,
+            OutPoint::new([2; 32], 0),
+            PqTxOut::new(
+                Zatoshis::const_from_u64(1),
+                ParameterSet::Bonsai,
+                commitment,
+            ),
+        )
+        .unwrap();
+    assert!(build_coinbase(builder).is_err());
+}
+
 #[cfg(feature = "transparent-inputs")]
 #[test]
 fn v7_rejects_a_spend_that_pays_only_the_fee() {
