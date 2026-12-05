@@ -42,7 +42,7 @@ pub enum BundleRuleError {
     /// A value pool delta has no effecting bundle of its type.
     DeltaWithoutBundle(BundleType),
     /// A bundle is registered for v7 but not active in the transaction's consensus
-    /// branch, so typed data has no place for it. This library assumes that NU7.1 does
+    /// branch, so typed data has no place for it. This library assumes that NU8 does
     /// not activate the ZIP 233 bundle. Only decoding returns this error. It is a
     /// bundle availability rule, which ZIP 248 leaves out of parsing:
     /// [`Envelope`](super::Envelope) still reads such a transaction.

@@ -206,7 +206,7 @@ prop_compose! {
 /// The shape of a vector: which bundles it has, how large they are, and the values they
 /// move. Every vector is shaped like a transaction consensus could accept: its deltas
 /// balance, a coinbase transaction spends nothing, and it uses no NSM delta. ZIP 248 only
-/// says that registration does not activate a bundle; that NU7.1 does not activate the
+/// says that registration does not activate a bundle; that NU8 does not activate the
 /// NSM bundle is an assumption of this implementation.
 struct Shape {
     lock_time: u32,
@@ -429,7 +429,7 @@ fn shaped_tx(parts: &VectorParts, shape: Shape) -> (Transaction, SpentOutputs) {
     };
 
     let tx = TransactionData::from_parts_v7(
-        BranchId::Nu7_1,
+        BranchId::Nu8,
         shape.lock_time,
         BlockHeight::from_u32(shape.expiry_height),
         Some(transparent),
@@ -519,7 +519,7 @@ fn dump_vectors_for_oracle() {
 
 fn verifying_vector(tv: &super::vectors::TestVector) -> (Transaction, TransactionData<Verifying>) {
     let bytes = hex::decode(tv.tx.as_bytes()).unwrap();
-    let tx = Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap();
+    let tx = Transaction::read(&bytes[..], BranchId::Nu8).unwrap();
     let spent = SpentOutputs {
         reads: Default::default(),
         amounts: tv
@@ -585,7 +585,7 @@ fn decode_edited(
         .unwrap()
         .write(&mut edited)
         .unwrap();
-    TransactionData::read(&edited[..], BranchId::Nu7_1)
+    TransactionData::read(&edited[..], BranchId::Nu8)
 }
 
 fn position(map: &[BundleData], bundle_type: BundleType) -> usize {
@@ -770,14 +770,14 @@ fn from_parts_v7_enforces_the_bundle_local_rules() {
 
     let read = |index: usize| {
         let tv = &super::vectors::TEST_VECTORS[index];
-        Transaction::read(&hex::decode(tv.tx.as_bytes()).unwrap()[..], BranchId::Nu7_1)
+        Transaction::read(&hex::decode(tv.tx.as_bytes()).unwrap()[..], BranchId::Nu8)
             .unwrap()
             .into_data()
     };
     let standard = read(STANDARD);
     let from_parts = |transparent, sapling, orchard, ironwood, fields| {
         TransactionData::<Authorized>::from_parts_v7(
-            BranchId::Nu7_1,
+            BranchId::Nu8,
             0,
             BlockHeight::from_u32(0),
             transparent,
@@ -888,7 +888,7 @@ fn from_parts_v7_enforces_the_bundle_local_rules() {
 #[test]
 fn mixed_sapling_anchors_are_rejected_at_construction_and_freeze() {
     let bytes = hex::decode(super::vectors::TEST_VECTORS[DESHIELDING].tx.as_bytes()).unwrap();
-    let tx = Transaction::read(&bytes[..], BranchId::Nu7_1)
+    let tx = Transaction::read(&bytes[..], BranchId::Nu8)
         .unwrap()
         .into_data();
     let bundle = tx.sapling_bundle().unwrap();
@@ -931,8 +931,7 @@ fn mixed_sapling_anchors_are_rejected_at_construction_and_freeze() {
 #[test]
 fn freezing_checks_the_bundle_local_rules_again() {
     let tv = &super::vectors::TEST_VECTORS[STANDARD];
-    let tx =
-        Transaction::read(&hex::decode(tv.tx.as_bytes()).unwrap()[..], BranchId::Nu7_1).unwrap();
+    let tx = Transaction::read(&hex::decode(tv.tx.as_bytes()).unwrap()[..], BranchId::Nu8).unwrap();
     let txid = tx.txid();
 
     let unchanged = tx
@@ -956,7 +955,7 @@ fn envelope_digests_match_the_typed_digests() {
     for tv in super::vectors::TEST_VECTORS {
         let bytes = hex::decode(tv.tx.as_bytes()).unwrap();
         let envelope = Envelope::read(&bytes[..]).unwrap();
-        let tx = Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap();
+        let tx = Transaction::read(&bytes[..], BranchId::Nu8).unwrap();
         assert_eq!(
             envelope.txid(|_| None).unwrap(),
             tx.txid(),
@@ -1022,12 +1021,12 @@ fn envelopes_that_do_not_decode_as_typed_transactions_are_identified() {
     // The standard vector without its authorizing data keeps its identifier, which does
     // not commit to that data, although the typed layer cannot decode it.
     let bytes = hex::decode(super::vectors::TEST_VECTORS[STANDARD].tx.as_bytes()).unwrap();
-    let tx = Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap();
+    let tx = Transaction::read(&bytes[..], BranchId::Nu8).unwrap();
     let (header, deltas, effects, _) = Envelope::read(&bytes[..]).unwrap().into_parts();
     let effects_only = Envelope::new(header, deltas, effects, vec![]).unwrap();
     let mut encoded = Vec::new();
     effects_only.write(&mut encoded).unwrap();
-    assert!(Transaction::read(&encoded[..], BranchId::Nu7_1).is_err());
+    assert!(Transaction::read(&encoded[..], BranchId::Nu8).is_err());
     assert_eq!(effects_only.txid(|_| None).unwrap(), tx.txid());
 
     // The minimal coinbase vector has no authorizing data to begin with.
@@ -1050,7 +1049,7 @@ fn envelope_digests_take_supplied_digests_for_unregistered_bundles() {
     };
 
     let bytes = hex::decode(super::vectors::TEST_VECTORS[STANDARD].tx.as_bytes()).unwrap();
-    let tx = Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap();
+    let tx = Transaction::read(&bytes[..], BranchId::Nu8).unwrap();
     let (header, mut deltas, mut effects, mut auths) =
         Envelope::read(&bytes[..]).unwrap().into_parts();
     let unknown = BundleId::new(BundleType::new(9), BundleVariant::new(2));
@@ -1205,7 +1204,7 @@ fn hand_written_bundle_lists_follow_the_registry() {
 #[test]
 fn legacy_writers_reject_v7_before_writing() {
     let wire = hex::decode(super::vectors::TEST_VECTORS[MINIMAL_COINBASE].tx).unwrap();
-    let tx = Transaction::read(&wire[..], BranchId::Nu7_1).unwrap();
+    let tx = Transaction::read(&wire[..], BranchId::Nu8).unwrap();
     let mut encoded = Vec::new();
     tx.write(&mut encoded).unwrap();
     assert_eq!(encoded, wire);
@@ -1289,11 +1288,11 @@ fn coinbase_digest_precedes_accounting_validation() {
     let actual = envelope.txid(|_| None).unwrap();
     let mut wire = Vec::new();
     envelope.write(&mut wire).unwrap();
-    assert!(Transaction::read(&wire[..], BranchId::Nu7_1).is_err());
+    assert!(Transaction::read(&wire[..], BranchId::Nu8).is_err());
     // Independently computed by the ZIP 248 Python oracle.
     assert_eq!(
         hex::encode(actual.as_ref()),
-        "4de2d59b335556944ee6a71f0d1c56dff1be49aa0dae37895ee31082719eb3ce"
+        "dd40a2b634702ec11d814f3687994b0979f2788c2429f2e156f23b175558b8f7"
     );
     let (header, deltas, mut effects, auth) = envelope.into_parts();
     let cb = effects
@@ -1312,11 +1311,11 @@ fn coinbase_digest_precedes_accounting_validation() {
 #[test]
 fn typed_expiry_height_boundaries() {
     let bytes = hex::decode(super::vectors::TEST_VECTORS[MINIMAL_COINBASE].tx).unwrap();
-    let tx = Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap();
+    let tx = Transaction::read(&bytes[..], BranchId::Nu8).unwrap();
     let (header, deltas, effects, auth) = Envelope::read(&bytes[..]).unwrap().into_parts();
     for (height, accepted) in [(0, true), (499_999_999, true), (500_000_000, false)] {
         let made = TransactionData::<Authorized>::from_parts_v7(
-            BranchId::Nu7_1,
+            BranchId::Nu8,
             tx.lock_time(),
             height.into(),
             tx.transparent_bundle().cloned(),
@@ -1337,16 +1336,16 @@ fn typed_expiry_height_boundaries() {
             .write(&mut edited)
             .unwrap();
         assert_eq!(
-            Transaction::read(&edited[..], BranchId::Nu7_1).is_ok(),
+            Transaction::read(&edited[..], BranchId::Nu8).is_ok(),
             accepted
         );
     }
 }
 
 #[test]
-fn v7_is_rejected_outside_nu7_1() {
+fn v7_is_rejected_outside_nu8() {
     let bytes = hex::decode(super::vectors::TEST_VECTORS[MINIMAL_COINBASE].tx.as_bytes()).unwrap();
-    let coinbase = Transaction::read(&bytes[..], BranchId::Nu7_1).unwrap();
+    let coinbase = Transaction::read(&bytes[..], BranchId::Nu8).unwrap();
     let construct = |branch| {
         TransactionData::<Authorized>::from_parts_v7(
             branch,
@@ -1366,7 +1365,7 @@ fn v7_is_rejected_outside_nu7_1() {
         )),
     );
     let mut written = Vec::new();
-    construct(BranchId::Nu7_1)
+    construct(BranchId::Nu8)
         .unwrap()
         .freeze()
         .unwrap()
@@ -1537,7 +1536,7 @@ fn signature_digests_reject_mismatched_signers() {
 #[test]
 fn pre_v7_signature_digests_reject_v7_signers() {
     let tx = TransactionData::<Authorized>::from_parts_v6(
-        BranchId::Nu7_1,
+        BranchId::Nu8,
         0,
         BlockHeight::from_u32(0),
         None,
@@ -1592,7 +1591,7 @@ fn v7_fee_is_explicit() {
 fn v7_data_needs_its_v7_fields() {
     TransactionData::<Authorized>::from_parts(
         crate::transaction::TxVersion::V7,
-        BranchId::Nu7_1,
+        BranchId::Nu8,
         0,
         BlockHeight::from_u32(0),
         None,
@@ -1605,7 +1604,7 @@ fn v7_data_needs_its_v7_fields() {
 /// Reads the frozen vector at `index` as transaction data.
 fn vector_data(index: usize) -> TransactionData<Authorized> {
     let tv = &super::vectors::TEST_VECTORS[index];
-    Transaction::read(&hex::decode(tv.tx.as_bytes()).unwrap()[..], BranchId::Nu7_1)
+    Transaction::read(&hex::decode(tv.tx.as_bytes()).unwrap()[..], BranchId::Nu8)
         .unwrap()
         .into_data()
 }

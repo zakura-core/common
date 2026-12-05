@@ -6,7 +6,7 @@ and every variant 0 signature digest, following the ZIP 248 text only. It also c
 that each vector is shaped like a transaction consensus could accept: its value pool
 deltas balance and match its transparent values, it has no NSM delta, and a coinbase
 transaction spends from no pool. ZIP 248 only says that registration does not activate
-a bundle; that NU7.1 does not activate the NSM bundle is an assumption of this
+a bundle; that NU8 does not activate the NSM bundle is an assumption of this
 implementation.
 
 The envelope vectors are transactions that the typed layer rejects but whose txid and
@@ -299,7 +299,7 @@ def check_plausible(tx, amounts):
     _, _, deltas, effects, _ = parse(tx)
     delta = {t: x for t, _, x in deltas}
     payloads = {t: p for t, _, p in effects}
-    assert NSM_BUNDLE_TYPE not in delta, "an NSM delta, assumed inactive at NU7.1"
+    assert NSM_BUNDLE_TYPE not in delta, "an NSM delta, assumed inactive at NU8"
     assert sum(delta.values()) == 0, ("deltas do not balance", delta)
     inputs, outputs = transparent_effects(payloads[0]) if 0 in payloads else ([], [])
     output_values = sum(struct.unpack("<q", out[:8])[0] for out in outputs)
