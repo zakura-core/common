@@ -1,7 +1,5 @@
 use core::fmt;
 
-use crate::transaction::pq::single_key_script_sig;
-
 impl super::Bundle {
     /// Writes the `scriptSig` of each input. This is the Spend Finalizer role.
     ///
@@ -33,9 +31,8 @@ impl super::Bundle {
         for input in &mut self.inputs {
             let signature = input.signature.take();
             if input.script_sig.is_none() {
-                let mut signature = signature.expect("checked above");
-                signature.push(transparent::sighash::SIGHASH_ALL);
-                input.script_sig = Some(single_key_script_sig(&signature, &input.body));
+                let signature = signature.expect("checked above");
+                input.script_sig = Some(input.single_key_script_sig(&signature));
             }
             input.key_origin = None;
         }

@@ -16,6 +16,8 @@ impl Bundle {
     /// Returns `None` if the sections differ in their inputs or outputs, or if both set a
     /// field to different values. Two valid signatures with different bytes conflict:
     /// Bonsai signing is deterministic, but a signer may pick another valid randomizer.
+    /// For the same reason, a merged input's `scriptSig` conflicts with its signature
+    /// unless the Spend Finalizer would write that `scriptSig` from that signature.
     pub fn merge(mut self, other: Self) -> Option<Self> {
         // Destructure `other` to ensure we handle everything.
         let Self { inputs, outputs } = other;
@@ -56,7 +58,8 @@ impl Bundle {
                 && merge_optional(&mut lhs.key_origin, key_origin)
                 && merge_optional(&mut lhs.signature, signature)
                 && merge_optional(&mut lhs.script_sig, script_sig)
-                && merge_map(&mut lhs.proprietary, proprietary))
+                && merge_map(&mut lhs.proprietary, proprietary)
+                && lhs.script_sig_agrees_with_signature())
             {
                 return None;
             }

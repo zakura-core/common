@@ -27,8 +27,10 @@ impl Input {
     /// Parses a PCZT input from its component parts.
     ///
     /// The coin is `value`, `format`, `scheme` and `commitment`. Parsing checks that the
-    /// format and scheme pair is defined, that `body` hashes to the commitment, and that
-    /// a signature, if present, has the parameter set's signature length.
+    /// format and scheme pair is defined, that `body` hashes to the commitment, that a
+    /// signature, if present, has the parameter set's signature length, and that a
+    /// `scriptSig` present with a signature is the one the Spend Finalizer writes from
+    /// that signature.
     #[allow(clippy::too_many_arguments)]
     pub fn parse(
         prevout_txid: [u8; 32],
@@ -57,7 +59,7 @@ impl Input {
                 });
             }
         }
-        Ok(Self {
+        let input = Self {
             prevout_txid: TxId::from_bytes(prevout_txid),
             prevout_index,
             sequence,
@@ -67,7 +69,11 @@ impl Input {
             signature,
             script_sig: script_sig.map(|bytes| Script(zcash_script::script::Code(bytes))),
             proprietary,
-        })
+        };
+        if !input.script_sig_agrees_with_signature() {
+            return Err(ParseError::ScriptSigMismatch);
+        }
+        Ok(input)
     }
 }
 
@@ -129,6 +135,9 @@ pub enum ParseError {
         /// The signature's length.
         actual: usize,
     },
+    /// The input has both a signature and a `scriptSig`, and the `scriptSig` is not the
+    /// one that the Spend Finalizer writes from that signature.
+    ScriptSigMismatch,
 }
 
 impl fmt::Display for ParseError {
@@ -146,6 +155,9 @@ impl fmt::Display for ParseError {
                 f,
                 "the PQ signature is {actual} bytes, but signatures under its parameter set are {expected} bytes"
             ),
+            Self::ScriptSigMismatch => {
+                f.write_str("the PQ input's scriptSig does not spend its signature")
+            }
         }
     }
 }

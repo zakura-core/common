@@ -497,6 +497,44 @@ fn the_combiner_merges_two_partial_signers() {
     verify_every_pq_input(&tx, &spent);
 }
 
+/// A section whose `scriptSig` does not spend an input's signature does not merge with
+/// the section that holds the signature, in either order. Otherwise the Spend Finalizer
+/// would keep that `scriptSig` and drop the valid signature.
+#[test]
+fn the_combiner_refuses_a_script_sig_that_does_not_spend_the_signature() {
+    let (mut parts, spent) = pczt(1, false);
+    let unsigned = parts.pq_transparent.clone().unwrap();
+    sign_pq(&mut parts, &[0]);
+    let signed = parts.pq_transparent.take().unwrap();
+    let mut finalized = signed.clone();
+    finalized.finalize_spends().unwrap();
+
+    // A scriptSig that pushes another signature.
+    let mut unrelated = unsigned;
+    unrelated.inputs[0].script_sig = Some(other_script_sig(&finalized.inputs()[0]));
+    assert_eq!(signed.clone().merge(unrelated.clone()), None);
+    assert_eq!(unrelated.merge(signed.clone()), None);
+
+    // The scriptSig that the Spend Finalizer writes from the same signature merges, and
+    // the merged input verifies.
+    for merged in [
+        signed.clone().merge(finalized.clone()),
+        finalized.merge(signed),
+    ] {
+        let mut merged = merged.unwrap();
+        merged.finalize_spends().unwrap();
+        parts.pq_transparent = Some(merged);
+        verify_every_pq_input(&round_trip(&extract(&parts)), &spent);
+    }
+}
+
+/// The finalized `scriptSig` of `input` with one byte of its signature changed.
+fn other_script_sig(input: &Input) -> Script {
+    let mut bytes = input.script_sig().unwrap().0.0.clone();
+    bytes[8] ^= 1;
+    Script(zcash_script::script::Code(bytes))
+}
+
 #[test]
 fn the_combiner_refuses_another_sequence_number() {
     // The builder omits the sequence number, which is then the final one.
@@ -685,6 +723,36 @@ fn parsing_checks_the_body_and_the_signature_length() {
             actual: bonsai::SIGNATURE_BYTES + 1
         })
     );
+}
+
+#[test]
+fn parsing_checks_that_the_script_sig_spends_the_signature() {
+    let (mut parts, _) = pczt(1, false);
+    sign_pq(&mut parts, &[0]);
+    let signed = parts.pq_transparent.take().unwrap();
+    let mut finalized = signed.clone();
+    finalized.finalize_spends().unwrap();
+    let input = &signed.inputs()[0];
+    let script_sig = finalized.inputs()[0].script_sig().unwrap();
+    let parse = |script_sig: Option<&Script>| {
+        Input::parse(
+            *input.prevout_txid().as_ref(),
+            input.prevout_index(),
+            input.sequence(),
+            input.coin().value().into_u64(),
+            input.coin().format(),
+            input.coin().scheme(),
+            *input.coin().commitment(),
+            input.body().to_vec(),
+            None,
+            input.signature().map(<[u8]>::to_vec),
+            script_sig.map(|script_sig| script_sig.0.0.clone()),
+            BTreeMap::new(),
+        )
+    };
+    assert!(parse(Some(script_sig)).is_ok());
+    let other = other_script_sig(&finalized.inputs()[0]);
+    assert_eq!(parse(Some(&other)), Err(ParseError::ScriptSigMismatch));
 }
 
 /// A derived `postcard` encoding of the PQ section, as the PCZT format would give it.

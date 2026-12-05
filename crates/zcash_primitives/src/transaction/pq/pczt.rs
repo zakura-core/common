@@ -250,6 +250,30 @@ impl Input {
     pub fn set_proprietary(&mut self, key: String, value: Vec<u8>) {
         self.proprietary.insert(key, value);
     }
+
+    /// The `scriptSig` that the Spend Finalizer writes from `signature`: the signature
+    /// with `SIGHASH_ALL` appended, then the committed script.
+    fn single_key_script_sig(&self, signature: &[u8]) -> Script {
+        let mut signature = signature.to_vec();
+        signature.push(transparent::sighash::SIGHASH_ALL);
+        super::single_key_script_sig(&signature, &self.body)
+    }
+
+    /// Returns `false` if the input has both a signature and a `scriptSig`, and the
+    /// `scriptSig` is not the one that the Spend Finalizer writes from that signature.
+    ///
+    /// The Spend Finalizer keeps an existing `scriptSig` and drops the signature, so
+    /// parsing and merging keep the two in agreement. Otherwise an unrelated `scriptSig`
+    /// would replace a valid signature.
+    pub(crate) fn script_sig_agrees_with_signature(&self) -> bool {
+        match (&self.signature, &self.script_sig) {
+            (Some(signature), Some(script_sig)) => {
+                self.single_key_public_key().is_some()
+                    && *script_sig == self.single_key_script_sig(signature)
+            }
+            _ => true,
+        }
+    }
 }
 
 /// A PQ output of a partially created transaction.
