@@ -1438,6 +1438,58 @@ mod tests {
         }
     }
 
+    /// An opaque item with the provisional PQ typecode is the PQ receiver that a decoder
+    /// reads, so the address is transparent-including, and no viewing key holds one.
+    #[test]
+    fn opaque_item_with_pq_typecode_is_a_pq_receiver() {
+        use alloc::vec;
+        use assert_matches::assert_matches;
+        use zcash_protocol::consensus::NetworkType;
+
+        use super::{Encoding, PQ_BONSAI_TYPECODE, ParseError, PqScheme, Revision, Ufvk, Uitem};
+        use crate::unified::{Address, Fvk, address::Receiver};
+
+        let pq = Address::try_from_items(
+            Revision::R2,
+            vec![Uitem::Data(Receiver::PqTransparent {
+                scheme: PqScheme::Bonsai,
+                commitment: [2; 32],
+            })],
+        )
+        .unwrap();
+        let opaque_pq = Address::try_from_items(
+            Revision::R2,
+            vec![Uitem::Data(Receiver::Unknown {
+                typecode: PQ_BONSAI_TYPECODE,
+                data: vec![2; 32],
+            })],
+        )
+        .unwrap();
+        assert_eq!(opaque_pq, pq);
+        let encoded = opaque_pq.encode(&NetworkType::Main);
+        assert!(encoded.starts_with("tu1"), "{encoded}");
+        assert_eq!(
+            Address::decode(&encoded),
+            Ok((NetworkType::Main, Revision::R2, pq))
+        );
+
+        for revision in [Revision::R0, Revision::R2] {
+            assert_matches!(
+                Ufvk::try_from_items(
+                    revision,
+                    vec![
+                        Uitem::Data(Fvk::Sapling([5; 128])),
+                        Uitem::Data(Fvk::Unknown {
+                            typecode: PQ_BONSAI_TYPECODE,
+                            data: vec![2; 32],
+                        }),
+                    ],
+                ),
+                Err(ParseError::InvalidEncoding(_))
+            );
+        }
+    }
+
     #[test]
     fn expiry_metadata_is_must_understand() {
         assert!(MetadataTypecode::ExpiryHeight.is_must_understand());
