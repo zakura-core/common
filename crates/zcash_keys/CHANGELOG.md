@@ -10,6 +10,36 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [6.0.0-rc.2] - 2026-12-05
+
+### Added
+
+- Added `UnifiedAddress::prune_retaining`, transparent-only Unified Addresses
+  for keys without shielded items, P2SH receivers derived from P2SH viewing
+  key items, and the `constants` module of key encoding prefixes, ported from
+  upstream `zcash_keys` 0.17.0
+  ([#782](https://github.com/zakura-core/common/pull/782)).
+
+### Changed
+
+- **Breaking:** Unified Addresses and viewing keys carry ZIP 316 metadata
+  items, encode at the most compatible ZIP 316 revision, and encode every
+  receiver they hold ([#782](https://github.com/zakura-core/common/pull/782)).
+- **Breaking:** the transparent component of `UnifiedFullViewingKey` and
+  `UnifiedIncomingViewingKey` is one optional sum over a P2PKH key and a P2SH
+  wallet policy ([#782](https://github.com/zakura-core/common/pull/782)).
+- **Breaking:** `address::Address` boxes its large variants
+  ([#782](https://github.com/zakura-core/common/pull/782)).
+- **Breaking:** `AddressGenerationError::ShieldedReceiverRequired` is renamed
+  `NoSatisfiableReceiver`
+  ([#782](https://github.com/zakura-core/common/pull/782)).
+
+### Deprecated
+
+- `UnifiedFullViewingKey::transparent` and
+  `UnifiedIncomingViewingKey::transparent` are deprecated in favor of `p2pkh`
+  ([#782](https://github.com/zakura-core/common/pull/782)).
+
 ## [5.0.0] - 2026-11-02
 
 ### Added

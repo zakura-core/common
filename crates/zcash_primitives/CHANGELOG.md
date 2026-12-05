@@ -10,6 +10,33 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [6.0.0-rc.2] - 2026-12-05
+
+### Changed
+
+- v7 transactions follow the latest ZIP 248 revision. `lock_time` is no longer
+  a common field: it is encoded at the end of the transparent bundle's
+  effecting data when the bundle has inputs, and is 0 otherwise.
+  `v7::Header` loses its `lock_time` field, `TransactionData::from_parts_v7`
+  sets the lock time to 0 without transparent inputs, and the header and
+  transparent effects digests use the personalizations `ZTxIdHeadersH_v7` and
+  `ZTxIdTranspaH_v7`. Every v7 transaction identifier and signature digest
+  changes ([#765](https://github.com/zakura-core/common/pull/765)).
+- `TransactionDigest::digest_transparent` takes the transaction's lock time,
+  and `TransparentDigests` gains a `lock_time` field
+  ([#765](https://github.com/zakura-core/common/pull/765)).
+- A v7 coinbase bundle's `blockHeight` may be any nonzero `u32`, and a v7
+  coinbase transaction's expiry height is no longer limited to 499,999,999.
+  ZIP 203's limit still applies to other v7 transactions, including in the
+  transaction builder ([#765](https://github.com/zakura-core/common/pull/765)).
+- Renamed `transaction::builder::NU7_1_DEFAULT_TX_EXPIRY_DELTA` to
+  `NU8_DEFAULT_TX_EXPIRY_DELTA`
+  ([#787](https://github.com/zakura-core/common/pull/787)).
+- Changed the consensus branch ID that NU8 transactions commit to, following
+  `BranchId::Nu8`. This changes the identifiers and signature digests of v7
+  transactions, and the signature digests of v5 and v6 transactions built for
+  NU8 ([#787](https://github.com/zakura-core/common/pull/787)).
+
 ## [6.0.0-rc.1] - 2026-11-29
 
 ### Added

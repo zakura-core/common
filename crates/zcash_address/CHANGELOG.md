@@ -10,6 +10,35 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [6.0.0-rc.2] - 2026-12-05
+
+### Added
+
+- Added [ZIP 316] Revision 2 support, ported from upstream `zcash_address`
+  0.14.0: the `zu` and `tu` Unified Address prefixes and their Testnet and
+  Regtest forms, the Revision 2 viewing key prefixes, metadata items
+  (`unified::Uitem`, `unified::MetadataItem`, `unified::MetadataTypecode`)
+  with the MUST-understand rule, Address Expiry Height and Address Expiry
+  Time, transparent-only Unified Addresses, P2SH viewing key items, the
+  `unified::Revision` type, and the `constants` module of address and
+  container encoding prefixes
+  ([#782](https://github.com/zakura-core/common/pull/782)).
+
+### Changed
+
+- **Breaking:** `unified::Typecode` is now `Typecode::Data(DataTypecode)` or
+  `Typecode::Metadata(MetadataTypecode)`, and containers hold
+  `Uitem<Self::Item>` values, as in upstream `zcash_address` 0.14.0
+  ([#782](https://github.com/zakura-core/common/pull/782)).
+- **Breaking:** container items parse with `SealedItem::parse` in place of
+  `TryFrom<(u32, &[u8])>`
+  ([#782](https://github.com/zakura-core/common/pull/782)).
+- Decoding rejects a typecode above the CompactSize bound and a container that
+  can't be decoded ([#782](https://github.com/zakura-core/common/pull/782)).
+- F4Jumble accepts inputs of 38 bytes or more, down from 48, so a
+  transparent-only Revision 2 address with one P2PKH receiver encodes
+  ([#782](https://github.com/zakura-core/common/pull/782)).
+
 ## [3.0.0] - 2026-10-13
 
 ### Changed

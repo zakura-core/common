@@ -10,6 +10,32 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.0.3-rc.2] - 2026-12-05
+
+### Added
+
+- Added the `pq` module, which evaluates the scripts that spend post-quantum
+  transparent outputs: `pq::eval_script`, `pq::SpendingInput`,
+  `pq::CheckBudget`, the `pq::SignatureChecker` trait, `pq::Error`,
+  `pq::signature_check_count`, the opcodes `pq::OP_CHECKBONSAISIG`,
+  `pq::OP_CHECKBONSAISIGVERIFY` and `pq::OP_CHECKBONSAISIGADD`, the hash type
+  `pq::SIGHASH_ALL`, and the size limits `pq::MAX_INPUT_BYTES`,
+  `pq::MAX_PUSH_BYTES`, `pq::MAX_STACK_BYTES` and `pq::MAX_SCRIPT_BYTES`
+  ([#789](https://github.com/zakura-core/common/pull/789)).
+- `interpreter::CallbackTransactionSignatureChecker` no longer needs the
+  `signature-validation` feature, and has an inherent `check_lock_time` that
+  checkers for other signature schemes can reuse
+  ([#790](https://github.com/zakura-core/common/pull/790)).
+
+### Changed
+
+- `interpreter::Error` has the new variants `StackBytes`, `PqLegacyCheckSig`,
+  `PqMultisig`, `PqCheckBudget`, `PqNullFail` and
+  `PqMinimalIf` for post-quantum spends
+  ([#789](https://github.com/zakura-core/common/pull/789)).
+- `interpreter::Error` has the new variant `PqSignatureSize`, for Bonsai spends
+  ([#790](https://github.com/zakura-core/common/pull/790)).
+
 ## [0.0.3-rc.1] - 2026-11-29
 
 ### Added
