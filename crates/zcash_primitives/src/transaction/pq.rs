@@ -363,3 +363,48 @@ pub(crate) fn transparent_sighash<A: Authorization>(
             .as_ref(),
     )
 }
+
+/// Builds the `scriptSig` that spends a PQ output paying a single Bonsai key: the
+/// signature with its `SIGHASH_ALL` byte, then the committed script.
+#[cfg(feature = "circuits")]
+pub(crate) fn single_key_script_sig(signature: &[u8], body: &[u8]) -> Script {
+    let mut script_sig = Vec::with_capacity(signature.len() + body.len() + 8);
+    push(&mut script_sig, signature);
+    push(&mut script_sig, body);
+    Script(zcash_script::script::Code(script_sig))
+}
+
+/// Appends the shortest push of `value`, which PQ inputs must use. The values pushed
+/// here are a signature and a script, each longer than one byte.
+#[cfg(feature = "circuits")]
+fn push(script: &mut Vec<u8>, value: &[u8]) {
+    debug_assert!(value.len() > 1, "only multi-byte values are pushed here");
+    if value.len() < 0x4c {
+        script.push(value.len() as u8);
+    } else if value.len() < 0x100 {
+        script.extend_from_slice(&[0x4c, value.len() as u8]);
+    } else {
+        let len = u16::try_from(value.len()).expect("PQ pushes fit in two length bytes");
+        script.push(0x4d);
+        script.extend_from_slice(&len.to_le_bytes());
+    }
+    script.extend_from_slice(value);
+}
+
+/// The size of the `scriptSig` that spends a single-key output under `parameters`, whose
+/// committed script is `body_len` bytes long.
+pub(crate) fn single_key_script_sig_len(
+    parameters: transparent::pq::ParameterSet,
+    body_len: usize,
+) -> usize {
+    let push_len = |len: usize| {
+        len + if len < 0x4c {
+            1
+        } else if len < 0x100 {
+            2
+        } else {
+            3
+        }
+    };
+    push_len(parameters.signature_bytes() + 1) + push_len(body_len)
+}

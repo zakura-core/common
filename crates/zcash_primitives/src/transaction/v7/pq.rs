@@ -173,6 +173,9 @@ impl PqTxOut {
         writer.write_u8(self.scheme())?;
         writer.write_all(&self.commitment)
     }
+
+    /// The `8 + 1 + 1 + 32` bytes of an encoded output.
+    pub const SERIALIZED_SIZE: usize = 42;
 }
 
 /// A PQ input: the PQ output it spends, its sequence number, and its `scriptSig` in the
