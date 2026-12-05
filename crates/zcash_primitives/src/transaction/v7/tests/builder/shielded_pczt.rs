@@ -25,6 +25,8 @@ use ::orchard::{
 };
 use ::sapling::{
     Node, Rseed,
+    bundle::SignatureDigests as SaplingDigests,
+    pczt::IoFinalizerError as SaplingIoFinalizerError,
     prover::mock::{MockOutputProver, MockSpendProver},
     zip32::ExtendedSpendingKey,
 };
@@ -664,15 +666,18 @@ fn a_pczt_spends_and_pays_both_pq_and_ironwood() {
     assert!(tx.ironwood_bundle().unwrap().actions().len() >= 2);
 }
 
-/// The IO Finalizer refuses digests for another pool or another number of actions, and
-/// a signature over another position's digest does not bind.
+/// The IO Finalizer and the Transaction Extractor refuse digests for another pool or
+/// another number of spends or actions, and leave the bundle as it was.
 #[test]
 fn shielded_pczt_roles_refuse_digests_of_another_bundle() {
     let mut rng = StdRng::seed_from_u64(3);
     let mut parts = pczt(&UNSHIELDING);
-    let [_, orchard, ironwood] = pczt_digests(&parts);
-    let (orchard, ironwood) = (orchard.unwrap(), ironwood.unwrap());
+    let [sapling, orchard, ironwood] = pczt_digests(&parts);
+    let (sapling, orchard, ironwood) = (sapling.unwrap(), orchard.unwrap(), ironwood.unwrap());
+
     let bundle = parts.ironwood.as_mut().unwrap();
+    let actions = bundle.actions().len();
+    let too_many = || OrchardDigests::per_signature(vec![[0; 32]; actions + 1], [0; 32]);
     assert_matches!(
         bundle.finalize_io(orchard.clone(), &mut rng),
         Err(IoFinalizerError::SignatureDigestPool {
@@ -680,21 +685,82 @@ fn shielded_pczt_roles_refuse_digests_of_another_bundle() {
             actual: ValuePool::Orchard,
         })
     );
-    let actions = bundle.actions().len();
     assert_matches!(
-        bundle.finalize_io(
-            OrchardDigests::per_signature(vec![[0; 32]; actions + 1], [0; 32]),
-            &mut rng
-        ),
+        bundle.finalize_io(too_many(), &mut rng),
         Err(IoFinalizerError::SignatureDigestCount { expected, actual })
             if expected == actions && actual == actions + 1
     );
 
-    // Signing every spend with one shared digest, as before v7, makes signatures the
-    // Transaction Extractor does not bind with the per-signature digests.
+    let bundle = parts.sapling.as_mut().unwrap();
+    let spends = bundle.spends().len();
+    let too_many_sapling = || SaplingDigests::per_signature(vec![[0; 32]; spends + 1], [0; 32]);
+    assert_matches!(
+        bundle.finalize_io(too_many_sapling(), &mut rng),
+        Err(SaplingIoFinalizerError::SignatureDigestCount { expected, actual })
+            if expected == spends && actual == spends + 1
+    );
+
+    // The refused calls kept each dummy spend's key: the IO Finalizer now signs the
+    // dummy spends, so the Signer finds only the real spends unsigned, and signing a
+    // dummy spend with the wallet's key would fail.
     finalize_and_prove(&mut parts, &mut rng);
-    let keys = keys();
-    let ask = SpendAuthorizingKey::from(&keys.ironwood);
+    sign_shielded(&mut parts, &mut rng);
+
+    let unbound = || {
+        parts
+            .ironwood
+            .as_ref()
+            .unwrap()
+            .extract::<ZatBalance>()
+            .unwrap()
+            .unwrap()
+    };
+    assert!(
+        unbound()
+            .apply_binding_signature(orchard, &mut rng)
+            .is_none()
+    );
+    assert!(
+        unbound()
+            .apply_binding_signature(too_many(), &mut rng)
+            .is_none()
+    );
+    assert!(
+        unbound()
+            .apply_binding_signature(ironwood.clone(), &mut rng)
+            .is_some()
+    );
+
+    let unbound_sapling = || {
+        parts
+            .sapling
+            .as_ref()
+            .unwrap()
+            .extract::<ZatBalance>()
+            .unwrap()
+            .unwrap()
+    };
+    assert!(
+        unbound_sapling()
+            .apply_binding_signature(too_many_sapling(), &mut rng)
+            .is_none()
+    );
+    assert!(
+        unbound_sapling()
+            .apply_binding_signature(sapling, &mut rng)
+            .is_some()
+    );
+}
+
+/// Signing every spend with one shared digest, as before v7, makes signatures that the
+/// Transaction Extractor does not bind with the per-signature digests.
+#[test]
+fn a_shared_digest_does_not_bind_a_v7_bundle() {
+    let mut rng = StdRng::seed_from_u64(4);
+    let mut parts = pczt(&UNSHIELDING);
+    let ironwood = pczt_digests(&parts)[2].clone().unwrap();
+    finalize_and_prove(&mut parts, &mut rng);
+    let ask = SpendAuthorizingKey::from(&keys().ironwood);
     for action in parts.ironwood.as_mut().unwrap().actions_mut() {
         if action.spend().spend_auth_sig().is_none() {
             action.sign(ironwood.binding(), &ask, &mut rng).unwrap();
