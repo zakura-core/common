@@ -235,9 +235,9 @@ fn standard_shape() -> Shape {
         expiry_height: 3_000_040,
         spent: &[2_000_000, 500_000],
         outputs: &[1_000_000, 250_000],
-        sapling: Some((2, 2, -300_000)),
+        sapling: Some((2, 2, 300_000)),
         orchard: Some(200_000),
-        ironwood: Some((-1_130_000, true)),
+        ironwood: Some((-1_730_000, true)),
         coinbase: None,
         fee: -20_000,
     }
@@ -283,9 +283,9 @@ fn deposit(lockbox_id: LockboxId, value: u64) -> LockboxDeposit {
     }
 }
 
-/// A coinbase transaction with miner data and a poll response, paying transparent,
-/// Sapling, and Ironwood outputs, and collecting fees less the ZIP 235 contribution. Its
-/// block deposits into both assigned lockboxes.
+/// A coinbase transaction with miner data and a poll response, paying transparent and
+/// Ironwood outputs, and collecting fees less the ZIP 235 contribution. Its block
+/// deposits into both assigned lockboxes.
 fn rich_coinbase_shape() -> Shape {
     const DEFERRED: u64 = 18_750_000;
     const FDLDF: u64 = 3_125_000;
@@ -326,9 +326,9 @@ fn rich_coinbase_shape() -> Shape {
         expiry_height: height,
         spent: &[],
         outputs: &[100_000_000, 4_399_000],
-        sapling: Some((0, 1, -10_000_000)),
+        sapling: None,
         orchard: None,
-        ironwood: Some((-20_000_000, true)),
+        ironwood: Some((-30_000_000, true)),
         coinbase: Some((coinbase, i64::try_from(coinbase_delta).unwrap())),
         fee: i64::try_from(fees).unwrap(),
     }
@@ -578,8 +578,7 @@ const STANDARD: usize = 0;
 const SHIELDING: usize = 1;
 /// The vector with two Sapling spends and no other spends.
 const DESHIELDING: usize = 2;
-/// The coinbase vector with a poll response, two lockbox deposits, and Sapling and
-/// Ironwood outputs.
+/// The coinbase vector with a poll response, two lockbox deposits, and Ironwood outputs.
 const RICH_COINBASE: usize = 3;
 /// The coinbase vector with no lockbox deposits and only a transparent output, and so no
 /// authorizing data.
@@ -1830,6 +1829,20 @@ fn transaction_local_rules_reject_each_violation() {
         Err(E::OrchardBalanceNegative)
     );
 
+    // So does a negative Sapling balance, which ZIP 219 forbids from NU8.
+    let deposit = decode_edited(STANDARD, |deltas, _, _| {
+        deltas
+            .iter_mut()
+            .find(|delta| delta.bundle == BundleId::SAPLING)
+            .unwrap()
+            .value = core::num::NonZeroI64::new(-1).unwrap();
+    })
+    .expect("a negative Sapling balance is well-formed");
+    assert_eq!(
+        deposit.check_v7_transaction_rules(),
+        Err(E::SaplingBalanceNegative)
+    );
+
     // An Orchard bundle with outputs disabled is not an output.
     const SPENDS_ONLY: u8 = 0b01;
     let mut spends_only = decode_edited(STANDARD, |_, effects, _| {
@@ -1912,6 +1925,28 @@ fn transaction_local_rules_reject_orchard_actions_in_a_coinbase_transaction() {
     assert_eq!(
         tx.check_v7_transaction_rules(),
         Err(E::CoinbaseOrchardActions)
+    );
+}
+
+/// From NU8 a coinbase transaction has no Sapling outputs (ZIP 219).
+#[test]
+fn transaction_local_rules_reject_sapling_outputs_in_a_coinbase_transaction() {
+    use crate::transaction::v7::TransactionRuleError as E;
+
+    // The vector with Sapling outputs also has Sapling spends, which a coinbase
+    // transaction cannot carry, so this keeps only its outputs.
+    let sapling = vector_data(STANDARD).sapling_bundle.unwrap();
+    assert!(!sapling.shielded_outputs().is_empty());
+    let mut coinbase = vector_data(MINIMAL_COINBASE);
+    coinbase.sapling_bundle = sapling::Bundle::from_parts(
+        vec![],
+        sapling.shielded_outputs().to_vec(),
+        ZatBalance::zero(),
+        *sapling.authorization(),
+    );
+    assert_eq!(
+        coinbase.check_v7_transaction_rules(),
+        Err(E::CoinbaseSaplingOutputs)
     );
 }
 
