@@ -17,7 +17,7 @@ use zcash_protocol::{
 use crate::transaction::{
     Transaction, TxVersion,
     builder::{BuildConfig, Builder, BundlePadding, Error, V7CoinbaseConfig},
-    v7::{CoinbaseError, ValueDeltas},
+    v7::{CoinbaseError, LockboxDeposit, LockboxId, ValueDeltas},
 };
 
 /// The height at which [`network`] activates NU7.1.
@@ -482,10 +482,21 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
     );
 }
 
+fn deposit(lockbox_id: LockboxId, value: u64) -> LockboxDeposit {
+    LockboxDeposit {
+        lockbox_id,
+        value: Zatoshis::const_from_u64(value),
+    }
+}
+
+/// A block whose funding streams deposit 37,500,000 zatoshis into two lockboxes.
 fn v7_coinbase(fees: u64) -> V7CoinbaseConfig {
     let mut config = V7CoinbaseConfig::new(
         Zatoshis::const_from_u64(312_500_000),
-        Zatoshis::const_from_u64(37_500_000),
+        vec![
+            deposit(LockboxId::DEFERRED_POOL, 25_000_000),
+            deposit(LockboxId::FDLDF_POOL, 12_500_000),
+        ],
         Zatoshis::const_from_u64(fees),
     );
     config.coinbase_data = b"zakura".to_vec();
@@ -593,11 +604,8 @@ fn v7_coinbase_checks_the_total_value_of_sapling_outputs() {
         .diversified_address(Diversifier([0; 11]))
         .unwrap();
     let build = |last_output| {
-        let config = V7CoinbaseConfig::new(
-            Zatoshis::const_from_u64(MAX_MONEY),
-            Zatoshis::ZERO,
-            Zatoshis::ZERO,
-        );
+        let config =
+            V7CoinbaseConfig::new(Zatoshis::const_from_u64(MAX_MONEY), vec![], Zatoshis::ZERO);
         let mut builder = Builder::new(network(), NU7_1.into(), BuildConfig::V7Coinbase(config));
         for amount in [MAX_MONEY - 1, last_output] {
             builder
@@ -627,8 +635,12 @@ fn v7_coinbase_builder_rejects_inconsistent_inputs() {
         build_coinbase(coinbase_builder(v7_coinbase(fees), reward + 1)),
         Err(Error::InsufficientFunds(_))
     );
+    // Each deposit fits in the subsidy, but together they exceed it.
     let mut overdrawn = v7_coinbase(fees);
-    overdrawn.lockbox_value = Zatoshis::const_from_u64(312_500_001);
+    overdrawn.lockbox_deposits = vec![
+        deposit(LockboxId::DEFERRED_POOL, 312_500_000),
+        deposit(LockboxId::FDLDF_POOL, 1),
+    ];
     assert_matches!(
         build_coinbase(coinbase_builder(overdrawn, reward)),
         Err(Error::V7Coinbase(CoinbaseError::LockboxExceedsSubsidy))
@@ -712,7 +724,7 @@ fn v7_coinbase_builder_rejects_transparent_inputs() {
 fn v7_coinbase_delta_can_be_negative() {
     let mut config = V7CoinbaseConfig::new(
         Zatoshis::const_from_u64(1_000),
-        Zatoshis::ZERO,
+        vec![],
         Zatoshis::const_from_u64(10_000),
     );
     config.miner_poll = Some(

@@ -7,7 +7,7 @@ use corez::io::{self, Read, Write};
 use blake2b_simd::Hash as Blake2bHash;
 use zcash_protocol::{
     consensus::BlockHeight,
-    encoding::{CompactSize, Vector},
+    encoding::{CompactSize, MAX_COMPACT_SIZE, Vector},
     value::Zatoshis,
 };
 
@@ -25,6 +25,53 @@ const COINBASE_PERSONALIZATION: &[u8; 16] = b"ZTxIdCoinbasHash";
 
 /// The maximum length of `coinbaseData`.
 pub const MAX_COINBASE_DATA_LEN: usize = 94;
+
+/// A ZIP 248 lockbox identifier, which keys a coinbase bundle's lockbox deposits.
+///
+/// Encoded as a `compactSize`, so every value is at most [`MAX_COMPACT_SIZE`]. Decoding
+/// accepts any such identifier, as ZIP 248 requires of parsers; that it is assigned in the Lockbox Identifier
+/// Registry is a consensus rule, which
+/// [`TransactionData::check_v7_transaction_rules`](crate::transaction::TransactionData::check_v7_transaction_rules)
+/// checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LockboxId(u32);
+
+impl LockboxId {
+    /// The Deferred Dev Fund Lockbox of ZIP 2001, recipient identifier `DEFERRED_POOL`.
+    pub const DEFERRED_POOL: Self = Self(0);
+    /// The Future Dev and Legal Defense Fund Lockbox of ZIP 1018, recipient identifier
+    /// `FDLDF_POOL`. It is assigned whether or not ZIP 1018 activates.
+    pub const FDLDF_POOL: Self = Self(1);
+
+    /// Constructs a lockbox identifier, or returns `None` if `id` is above
+    /// [`MAX_COMPACT_SIZE`], which the `compactSize` reader rejects.
+    pub const fn new(id: u32) -> Option<Self> {
+        if id <= MAX_COMPACT_SIZE {
+            Some(Self(id))
+        } else {
+            None
+        }
+    }
+
+    /// Returns the value of this lockbox identifier.
+    pub const fn id(self) -> u32 {
+        self.0
+    }
+
+    /// Returns whether the Lockbox Identifier Registry assigns this identifier.
+    pub(crate) fn is_assigned(self) -> bool {
+        self <= Self::FDLDF_POOL
+    }
+}
+
+/// The part of a block subsidy that funding streams deposit into one lockbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LockboxDeposit {
+    /// The lockbox that receives the deposit.
+    pub lockbox_id: LockboxId,
+    /// The value deposited, which is not zero.
+    pub value: Zatoshis,
+}
 
 /// A miner's signal on one subject of a poll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,8 +120,12 @@ impl MinerPoll {
 pub enum CoinbaseError {
     /// `blockHeight` is zero.
     BlockHeightOutOfRange,
-    /// `lockboxValue` is greater than `blockSubsidy`.
+    /// The lockbox deposits total more than `blockSubsidy`.
     LockboxExceedsSubsidy,
+    /// The lockbox deposits are not in strictly ascending order of lockbox identifier.
+    UnorderedLockboxDeposits,
+    /// A lockbox deposit has zero value; it is encoded by omitting the deposit instead.
+    ZeroLockboxDeposit,
     /// `coinbaseData` is longer than [`MAX_COINBASE_DATA_LEN`] bytes.
     CoinbaseDataTooLong,
     /// The signals are not in strictly ascending order of `signal_code`.
@@ -88,8 +139,13 @@ impl fmt::Display for CoinbaseError {
         match self {
             Self::BlockHeightOutOfRange => write!(f, "coinbase blockHeight is out of range"),
             Self::LockboxExceedsSubsidy => {
-                write!(f, "coinbase lockboxValue exceeds its blockSubsidy")
+                write!(f, "coinbase lockbox deposits exceed its blockSubsidy")
             }
+            Self::UnorderedLockboxDeposits => write!(
+                f,
+                "lockbox deposits are not in strictly ascending order of lockbox identifier"
+            ),
+            Self::ZeroLockboxDeposit => write!(f, "a lockbox deposit has zero value"),
             Self::CoinbaseDataTooLong => write!(
                 f,
                 "coinbaseData is longer than {MAX_COINBASE_DATA_LEN} bytes"
@@ -113,33 +169,35 @@ impl core::error::Error for CoinbaseError {}
 pub struct CoinbaseBundle {
     block_height: BlockHeight,
     block_subsidy: Zatoshis,
-    lockbox_value: Zatoshis,
+    lockbox_deposits: Vec<LockboxDeposit>,
     coinbase_data: Vec<u8>,
     miner_poll: Option<MinerPoll>,
 }
 
 impl CoinbaseBundle {
-    /// Constructs a coinbase bundle, checking the ZIP 248 rules on its fields.
+    /// Constructs a coinbase bundle, checking the ZIP 248 rules on its fields: the lockbox
+    /// deposits are in strictly ascending order of lockbox identifier, none is zero, and
+    /// they total at most the block subsidy.
     ///
     /// Whether the fields match the block that contains the transaction is checked by
     /// consensus, not here.
     pub fn new(
         block_height: BlockHeight,
         block_subsidy: Zatoshis,
-        lockbox_value: Zatoshis,
+        lockbox_deposits: Vec<LockboxDeposit>,
         coinbase_data: Vec<u8>,
         miner_poll: Option<MinerPoll>,
     ) -> Result<Self, CoinbaseError> {
         validate_fields(
             block_height,
             block_subsidy,
-            lockbox_value,
+            &lockbox_deposits,
             coinbase_data.len(),
         )?;
         Ok(Self {
             block_height,
             block_subsidy,
-            lockbox_value,
+            lockbox_deposits,
             coinbase_data,
             miner_poll,
         })
@@ -155,9 +213,16 @@ impl CoinbaseBundle {
         self.block_subsidy
     }
 
-    /// Returns the part of the block subsidy deposited into the lockbox.
-    pub fn lockbox_value(&self) -> Zatoshis {
-        self.lockbox_value
+    /// Returns the parts of the block subsidy deposited into lockboxes, in strictly
+    /// ascending order of lockbox identifier.
+    pub fn lockbox_deposits(&self) -> &[LockboxDeposit] {
+        &self.lockbox_deposits
+    }
+
+    /// Returns the total of the lockbox deposits.
+    pub(crate) fn lockbox_total(&self) -> Zatoshis {
+        lockbox_total(&self.lockbox_deposits)
+            .expect("the deposits total at most the block subsidy, which is a valid amount")
     }
 
     /// Returns the data chosen by the miner.
@@ -172,24 +237,33 @@ impl CoinbaseBundle {
 
     /// Reads and validates a typed coinbase bundle.
     pub(crate) fn read(reader: &mut &[u8]) -> io::Result<Self> {
-        let fields = EncodedCoinbase::read(reader)?;
+        let mut raw_deposits = Vec::new();
+        let fields = EncodedCoinbase::read(reader, |id, value| raw_deposits.push((id, value)))?;
         if fields.poll_digest.is_some() {
             validate_signal_codes(fields.signals.iter().map(|s| s[0])).map_err(invalid)?;
         }
         let block_height = fields.block_height.into();
         let block_subsidy = amount(fields.block_subsidy)?;
-        let lockbox_value = amount(fields.lockbox_value)?;
+        let lockbox_deposits = raw_deposits
+            .into_iter()
+            .map(|(id, value)| {
+                Ok(LockboxDeposit {
+                    lockbox_id: LockboxId(id),
+                    value: amount(value)?,
+                })
+            })
+            .collect::<io::Result<Vec<_>>>()?;
         validate_fields(
             block_height,
             block_subsidy,
-            lockbox_value,
+            &lockbox_deposits,
             fields.coinbase_data.len(),
         )
         .map_err(invalid)?;
         Ok(Self {
             block_height,
             block_subsidy,
-            lockbox_value,
+            lockbox_deposits,
             coinbase_data: fields.coinbase_data.to_vec(),
             miner_poll: fields.poll_digest.map(|poll_digest| MinerPoll {
                 signals: fields
@@ -209,7 +283,12 @@ impl CoinbaseBundle {
     pub(crate) fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
         writer.write_u32_le(self.block_height.into())?;
         writer.write_u64_le(self.block_subsidy.into_u64())?;
-        writer.write_u64_le(self.lockbox_value.into_u64())?;
+        Vector::write(&mut writer, &self.lockbox_deposits, |w, d| {
+            let id = usize::try_from(d.lockbox_id.0)
+                .expect("lockbox identifiers are u32 values, which fit in usize");
+            CompactSize::write(&mut *w, id)?;
+            w.write_u64_le(d.value.into_u64())
+        })?;
         Vector::write(&mut writer, &self.coinbase_data, |w, b| w.write_all(&[*b]))?;
         match &self.miner_poll {
             None => CompactSize::write(&mut writer, 0),
@@ -235,17 +314,23 @@ impl CoinbaseBundle {
 struct EncodedCoinbase<'a> {
     block_height: u32,
     block_subsidy: u64,
-    lockbox_value: u64,
     coinbase_data: &'a [u8],
     signals: &'a [[u8; 2]],
     poll_digest: Option<[u8; 16]>,
 }
 
 impl<'a> EncodedCoinbase<'a> {
-    fn read(reader: &mut &'a [u8]) -> io::Result<Self> {
+    /// Reads the fields, passing the identifier and value of each lockbox deposit to
+    /// `deposit` as it is read.
+    fn read(reader: &mut &'a [u8], mut deposit: impl FnMut(u32, u64)) -> io::Result<Self> {
         let block_height = reader.read_u32_le()?;
         let block_subsidy = reader.read_u64_le()?;
-        let lockbox_value = reader.read_u64_le()?;
+        let deposits: usize = CompactSize::read_t(&mut *reader)?;
+        for _ in 0..deposits {
+            let id = CompactSize::read_t(&mut *reader)?;
+            let value = reader.read_u64_le()?;
+            deposit(id, value);
+        }
         let data_len = CompactSize::read_t(&mut *reader)?;
         let coinbase_data = reader
             .split_off(..data_len)
@@ -266,7 +351,6 @@ impl<'a> EncodedCoinbase<'a> {
         Ok(Self {
             block_height,
             block_subsidy,
-            lockbox_value,
             coinbase_data,
             signals,
             poll_digest,
@@ -277,7 +361,7 @@ impl<'a> EncodedCoinbase<'a> {
 /// T.3.1 hashes the canonical wire fields, including both CompactSize prefixes.
 pub(super) fn encoded_effects_digest(reader: &mut &[u8]) -> io::Result<Blake2bHash> {
     let bytes = *reader;
-    EncodedCoinbase::read(&mut *reader)?;
+    EncodedCoinbase::read(&mut *reader, |_, _| ())?;
     let mut h = hasher(COINBASE_PERSONALIZATION);
     h.write_all(&bytes[..bytes.len() - reader.len()])?;
     Ok(h.finalize())
@@ -296,19 +380,30 @@ fn validate_signal_codes(codes: impl ExactSizeIterator<Item = u8>) -> Result<(),
 fn validate_fields(
     block_height: BlockHeight,
     block_subsidy: Zatoshis,
-    lockbox_value: Zatoshis,
+    lockbox_deposits: &[LockboxDeposit],
     data_len: usize,
 ) -> Result<(), CoinbaseError> {
     if u32::from(block_height) == 0 {
         return Err(CoinbaseError::BlockHeightOutOfRange);
     }
-    if lockbox_value > block_subsidy {
+    if !lockbox_deposits.is_sorted_by(|a, b| a.lockbox_id < b.lockbox_id) {
+        return Err(CoinbaseError::UnorderedLockboxDeposits);
+    }
+    if lockbox_deposits.iter().any(|d| d.value.is_zero()) {
+        return Err(CoinbaseError::ZeroLockboxDeposit);
+    }
+    if lockbox_total(lockbox_deposits).is_none_or(|total| total > block_subsidy) {
         return Err(CoinbaseError::LockboxExceedsSubsidy);
     }
     if data_len > MAX_COINBASE_DATA_LEN {
         return Err(CoinbaseError::CoinbaseDataTooLong);
     }
     Ok(())
+}
+
+/// Returns the total of `deposits`, or `None` if it exceeds `MAX_MONEY`.
+fn lockbox_total(deposits: &[LockboxDeposit]) -> Option<Zatoshis> {
+    deposits.iter().map(|d| d.value).sum()
 }
 
 fn amount(value: u64) -> io::Result<Zatoshis> {

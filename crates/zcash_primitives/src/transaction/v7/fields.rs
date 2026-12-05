@@ -24,7 +24,7 @@ pub struct ValueDeltas {
     /// The transparent bundle's delta: the value of the spent outputs minus the value of
     /// the created outputs.
     pub transparent: ZatBalance,
-    /// The coinbase bundle's delta: the block subsidy less the lockbox deposit and the
+    /// The coinbase bundle's delta: the block subsidy less the lockbox deposits and the
     /// ZIP 235 fee contribution.
     pub coinbase: ZatBalance,
     /// The fee bundle's delta (ZIP 2002): the negated fee of a non-coinbase transaction,

@@ -33,8 +33,9 @@ use crate::transaction::{
     components::{orchard::testing as orchard_testing, sapling::testing as sapling_testing},
     sighash::{SighashError, SignableInput, signature_hash},
     v7::{
-        BundleData, BundleId, BundleType, BundleVariant, CoinbaseBundle, Envelope, MinerPoll,
-        MinerSignal, ShieldedBundleType, ShieldedSignature, V7Fields, ValueDeltas, ValuePoolDelta,
+        BundleData, BundleId, BundleType, BundleVariant, CoinbaseBundle, CoinbaseError, Envelope,
+        LockboxDeposit, LockboxId, MinerPoll, MinerSignal, ShieldedBundleType, ShieldedSignature,
+        V7Fields, ValueDeltas, ValuePoolDelta,
     },
 };
 
@@ -272,13 +273,22 @@ fn deshielding_shape() -> Shape {
     }
 }
 
-/// The block subsidy and lockbox deposit of the coinbase vectors.
+/// The block subsidy of the coinbase vectors.
 const SUBSIDY: u64 = 156_250_000;
-const LOCKBOX: u64 = 18_750_000;
+
+fn deposit(lockbox_id: LockboxId, value: u64) -> LockboxDeposit {
+    LockboxDeposit {
+        lockbox_id,
+        value: Zatoshis::const_from_u64(value),
+    }
+}
 
 /// A coinbase transaction with miner data and a poll response, paying transparent,
-/// Sapling, and Ironwood outputs, and collecting fees less the ZIP 235 contribution.
+/// Sapling, and Ironwood outputs, and collecting fees less the ZIP 235 contribution. Its
+/// block deposits into both assigned lockboxes.
 fn rich_coinbase_shape() -> Shape {
+    const DEFERRED: u64 = 18_750_000;
+    const FDLDF: u64 = 3_125_000;
     let height = 3_000_000;
     let (fees, nsm_contribution): (u64, u64) = (60_000, 36_000);
     let poll = MinerPoll::new(
@@ -302,17 +312,20 @@ fn rich_coinbase_shape() -> Shape {
     let coinbase = CoinbaseBundle::new(
         BlockHeight::from_u32(height),
         Zatoshis::const_from_u64(SUBSIDY),
-        Zatoshis::const_from_u64(LOCKBOX),
+        vec![
+            deposit(LockboxId::DEFERRED_POOL, DEFERRED),
+            deposit(LockboxId::FDLDF_POOL, FDLDF),
+        ],
         b"/zakura:1.9.0/ ZIP 248 test vector".to_vec(),
         Some(poll),
     )
     .unwrap();
-    let coinbase_delta = SUBSIDY - LOCKBOX - nsm_contribution;
+    let coinbase_delta = SUBSIDY - DEFERRED - FDLDF - nsm_contribution;
     Shape {
         lock_time: 0,
         expiry_height: height,
         spent: &[],
-        outputs: &[100_000_000, 7_524_000],
+        outputs: &[100_000_000, 4_399_000],
         sapling: Some((0, 1, -10_000_000)),
         orchard: None,
         ironwood: Some((-20_000_000, true)),
@@ -321,14 +334,14 @@ fn rich_coinbase_shape() -> Shape {
     }
 }
 
-/// A coinbase transaction in a block without other transactions, paying one transparent
-/// output.
+/// A coinbase transaction in a block without other transactions or lockbox deposits,
+/// paying the whole subsidy to one transparent output.
 fn minimal_coinbase_shape() -> Shape {
     let height = 3_000_001;
     let coinbase = CoinbaseBundle::new(
         BlockHeight::from_u32(height),
         Zatoshis::const_from_u64(SUBSIDY),
-        Zatoshis::const_from_u64(LOCKBOX),
+        Vec::new(),
         Vec::new(),
         None,
     )
@@ -337,11 +350,11 @@ fn minimal_coinbase_shape() -> Shape {
         lock_time: 0,
         expiry_height: height,
         spent: &[],
-        outputs: &[SUBSIDY - LOCKBOX],
+        outputs: &[SUBSIDY],
         sapling: None,
         orchard: None,
         ironwood: None,
-        coinbase: Some((coinbase, i64::try_from(SUBSIDY - LOCKBOX).unwrap())),
+        coinbase: Some((coinbase, i64::try_from(SUBSIDY).unwrap())),
         fee: 0,
     }
 }
@@ -565,9 +578,11 @@ const STANDARD: usize = 0;
 const SHIELDING: usize = 1;
 /// The vector with two Sapling spends and no other spends.
 const DESHIELDING: usize = 2;
-/// The coinbase vector with a poll response and Sapling and Ironwood outputs.
+/// The coinbase vector with a poll response, two lockbox deposits, and Sapling and
+/// Ironwood outputs.
 const RICH_COINBASE: usize = 3;
-/// The coinbase vector with only a transparent output, and so no authorizing data.
+/// The coinbase vector with no lockbox deposits and only a transparent output, and so no
+/// authorizing data.
 const MINIMAL_COINBASE: usize = 4;
 
 /// Re-encodes the vector at `index` after `edit` changes its envelope, and decodes it as a
@@ -723,6 +738,18 @@ fn typed_decoding_rejects_invalid_bundles() {
             Box::new(|_, e, _| {
                 let i = position(e, BundleType::COINBASE);
                 e[i].data[..4].copy_from_slice(&0u32.to_le_bytes());
+            }),
+        ),
+        (
+            RICH_COINBASE,
+            "repeated lockbox identifier",
+            "not in strictly ascending order of lockbox identifier",
+            Box::new(|_, e, _| {
+                // The height, the subsidy and the deposit count take 13 bytes, and each
+                // deposit 9: a one-byte identifier and an 8-byte value.
+                let i = position(e, BundleType::COINBASE);
+                assert_eq!(e[i].data[12..14], [2, 0]);
+                e[i].data[22] = 0;
             }),
         ),
         (
@@ -1227,8 +1254,9 @@ fn legacy_writers_reject_v7_before_writing() {
 fn coinbase_readers_agree_on_payload_boundaries() {
     use crate::transaction::v7::{BundleData, coinbase};
 
+    // Height 1, a zero subsidy, and no lockbox deposits, then `tail`.
     let payload = |tail: &[u8]| {
-        let mut data = vec![0; 20];
+        let mut data = vec![0; 13];
         data[0] = 1;
         data.extend_from_slice(tail);
         BundleData {
@@ -1282,8 +1310,10 @@ fn coinbase_digest_precedes_accounting_validation() {
         .iter_mut()
         .find(|b| b.bundle == BundleId::COINBASE)
         .unwrap();
+    // A zero subsidy, and in place of no lockbox deposits, one of 1 zatoshi into lockbox 0.
     cb.data[4..12].copy_from_slice(&0u64.to_le_bytes());
-    cb.data[12..20].copy_from_slice(&1u64.to_le_bytes());
+    cb.data
+        .splice(12..13, [1, 0].into_iter().chain(1u64.to_le_bytes()));
     let envelope = Envelope::new(header, deltas, effects, auth).unwrap();
     let actual = envelope.txid(|_| None).unwrap();
     let mut wire = Vec::new();
@@ -1292,7 +1322,7 @@ fn coinbase_digest_precedes_accounting_validation() {
     // Independently computed by the ZIP 248 Python oracle.
     assert_eq!(
         hex::encode(actual.as_ref()),
-        "f4e62e622c9b7c36f8c32e457e576ef0afd2d7dbd42fe9bdb90dc2f45c086795"
+        "b1c436d5b00048f1f037dc7d6086267dac8353d0da44c94801e3143871fcc13e"
     );
     let (header, deltas, mut effects, auth) = envelope.into_parts();
     let cb = effects
@@ -1651,8 +1681,8 @@ fn transaction_local_rules_reject_each_violation() {
             E::CoinbaseFeeNegative,
             Box::new(move |tx| value_deltas(tx).fee = -one),
         ),
-        // This block has no fees, so the coinbase delta is exactly the subsidy left after
-        // the lockbox deposit. One zatoshi more:
+        // This block has no fees or lockbox deposits, so the coinbase delta is exactly the
+        // subsidy. One zatoshi more:
         (
             MINIMAL_COINBASE,
             E::CoinbaseDeltaMismatch,
@@ -1739,6 +1769,20 @@ fn transaction_local_rules_reject_each_violation() {
         edit(&mut tx);
         assert_eq!(tx.check_v7_transaction_rules(), Err(expected));
     }
+
+    // An unassigned lockbox identifier decodes, as ZIP 248 asks of parsers. The second
+    // deposit's identifier follows the height, the subsidy, the count, and the first
+    // deposit.
+    let unassigned = decode_edited(RICH_COINBASE, |_, effects, _| {
+        let i = position(effects, BundleType::COINBASE);
+        assert_eq!(effects[i].data[22], 1);
+        effects[i].data[22] = 2;
+    })
+    .expect("decoding accepts any lockbox identifier");
+    assert_eq!(
+        unassigned.check_v7_transaction_rules(),
+        Err(E::UnassignedLockbox(LockboxId::new(2).unwrap()))
+    );
 
     // A negative Orchard balance decodes, since the transaction is well-formed.
     let deposit = decode_edited(STANDARD, |deltas, _, _| {
@@ -2062,14 +2106,53 @@ fn coinbase_block_height_range() {
         CoinbaseBundle::new(
             BlockHeight::from_u32(height),
             Zatoshis::ZERO,
-            Zatoshis::ZERO,
+            vec![],
             vec![],
             None,
         )
     };
-    assert_eq!(
-        new(0).err(),
-        Some(crate::transaction::v7::CoinbaseError::BlockHeightOutOfRange)
-    );
+    assert_eq!(new(0).err(), Some(CoinbaseError::BlockHeightOutOfRange));
     assert!(new(u32::MAX).is_ok());
+}
+
+/// The lockbox deposits are in strictly ascending order of identifier, none is zero, and
+/// they total at most the block subsidy.
+#[test]
+fn coinbase_lockbox_deposit_rules() {
+    let new = |deposits: &[(LockboxId, u64)]| {
+        CoinbaseBundle::new(
+            BlockHeight::from_u32(1),
+            Zatoshis::const_from_u64(100),
+            deposits
+                .iter()
+                .map(|&(id, value)| deposit(id, value))
+                .collect(),
+            vec![],
+            None,
+        )
+        .err()
+    };
+    // No identifier above what the compactSize reader accepts can be constructed.
+    let max = zcash_protocol::encoding::MAX_COMPACT_SIZE;
+    assert_eq!(LockboxId::new(max).map(LockboxId::id), Some(max));
+    assert_eq!(LockboxId::new(max + 1), None);
+
+    let (deferred, fdldf) = (LockboxId::DEFERRED_POOL, LockboxId::FDLDF_POOL);
+    assert_eq!(new(&[(deferred, 60), (fdldf, 40)]), None);
+    assert_eq!(
+        new(&[(fdldf, 40), (deferred, 60)]),
+        Some(CoinbaseError::UnorderedLockboxDeposits)
+    );
+    assert_eq!(
+        new(&[(deferred, 60), (deferred, 40)]),
+        Some(CoinbaseError::UnorderedLockboxDeposits)
+    );
+    assert_eq!(
+        new(&[(deferred, 0)]),
+        Some(CoinbaseError::ZeroLockboxDeposit)
+    );
+    assert_eq!(
+        new(&[(deferred, 60), (fdldf, 41)]),
+        Some(CoinbaseError::LockboxExceedsSubsidy)
+    );
 }
