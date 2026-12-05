@@ -1,6 +1,6 @@
 # PQ transparent outputs
 
-The optional `pq` feature provides Bonsai (ZPQ-SHA2-160) transparent spends. A PQ output is
+This module provides Bonsai (ZPQ-SHA2-160) transparent spends. A PQ output is
 not a script: it is an entry of its own in the post-quantum lists of a v7 transaction's
 transparent bundle (ZIP 248 type 0, variant 0), which `zakura-primitives` encodes
 (`transaction::v7::PqParts`). This
@@ -44,16 +44,9 @@ transaction cannot tell which kind an outpoint is, so a node stores the kind wit
 unspent output and enforces this rule itself.
 
 **Fail closed.** A PQ output is never a legacy script, so there is nothing for the legacy
-rules to run and nothing an empty scriptSig can satisfy. Without the `pq` feature a non-zero PQ
-input or output count is a decode error, so every parser rejects a transaction that carries a
-PQ entry, while legacy-only transactions decode the same in both builds. ZIP 248 bundle type 7
-is unregistered in every build. Without the feature the envelope cannot digest a
-transparent payload that carries PQ entries either, so `Envelope::txid` fails on it rather
-than taking a caller's digest for it; a tool built without the feature can still identify
-such a transaction with `Envelope::txid_with_bundle_digests`, supplying the transparent
-effects digest itself. With the feature PQ entries parse wherever v7 does, so
-activation is the node's: a node must reject a transaction carrying any PQ input or output
-before its own activation height. No legacy script has a special meaning: a legacy output that
+rules to run and nothing an empty scriptSig can satisfy. PQ entries parse wherever v7 does,
+so activation is the node's: a node must reject a transaction carrying any PQ input or output
+before its own activation height. ZIP 248 bundle type 7 is unregistered. No legacy script has a special meaning: a legacy output that
 happens to look like an earlier draft's PQ output (`OP_0 OP_1 PUSH32`) is an ordinary legacy
 output under the ordinary rules.
 

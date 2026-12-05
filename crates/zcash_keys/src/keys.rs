@@ -2659,8 +2659,19 @@ mod tests {
     ))]
     use {crate::address::Address, zcash_address::test_vectors, zip32::DiversifierIndex};
 
+    // `UnifiedSpendingKey` is used both by the `unstable` serialization tests and by the
+    // derivation tests, which are enabled by a different set of features.
+    #[cfg(any(
+        feature = "unstable",
+        all(
+            feature = "transparent-inputs",
+            any(feature = "orchard", feature = "sapling")
+        )
+    ))]
+    use super::UnifiedSpendingKey;
+
     #[cfg(feature = "unstable")]
-    use super::{Era, UnifiedSpendingKey, testing::arb_unified_spending_key};
+    use super::{Era, testing::arb_unified_spending_key};
 
     #[cfg(all(feature = "orchard", feature = "unstable"))]
     use subtle::ConstantTimeEq;
@@ -2736,7 +2747,6 @@ mod tests {
         feature = "transparent-inputs"
     ))]
     fn ufvk_equivalence_is_mutual_subsumption() {
-        use super::UnifiedSpendingKey;
         use zcash_address::unified::Revision;
         let usk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &[0; 32], AccountId::ZERO)
             .expect("the seed yields a valid spending key");

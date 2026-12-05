@@ -33,12 +33,10 @@ const SCRIPTS_PERSONALIZATION: &[u8; 16] = b"ZTxTrScriptsHash";
 const SIGHASH_VARIANT_0: u8 = 0;
 /// The digest of the outputs that a transaction's post-quantum inputs spend, which each
 /// PQ signature's context commits to.
-#[cfg(feature = "pq")]
 const PQ_SPENT_OUTPUTS_PERSONALIZATION: &[u8; 16] = b"ZTxPqSpentOutHsh";
 /// The tag that begins a post-quantum input's signature context. PQ and legacy inputs
 /// sign in the same bundle, the transparent bundle (0, 0), so the tag keeps their
 /// contexts apart: a legacy input's context begins with its previous output's txid.
-#[cfg(feature = "pq")]
 const PQ_SIGNATURE_CONTEXT_TAG: &[u8; 16] = b"ZTxPqSigContext_";
 
 fn hasher(personal: &[u8; 16]) -> StateWrite {
@@ -103,7 +101,6 @@ impl SighashPrefix {
     ///
     /// The work is proportional to this one input, so a verifier that keeps the prefix
     /// and the spent outputs digest checks every input of a transaction in linear time.
-    #[cfg(feature = "pq")]
     pub(crate) fn pq_digest(
         &self,
         spent_outputs_digest: &Blake2bHash,
@@ -127,7 +124,6 @@ impl SighashPrefix {
 
 /// Writes what a PQ signature's context commits to of a spent PQ output: its value,
 /// format, scheme and commitment.
-#[cfg(feature = "pq")]
 fn write_pq_spent(w: &mut dyn Write, output: &super::v7::PqTxOut) -> corez::io::Result<()> {
     w.write_all(&output.value().to_i64_le_bytes())?;
     w.write_all(&[output.format(), output.scheme()])?;
@@ -136,7 +132,6 @@ fn write_pq_spent(w: &mut dyn Write, output: &super::v7::PqTxOut) -> corez::io::
 
 /// The digest of the outputs that a transaction's post-quantum inputs spend, one per
 /// input in input order, which every PQ signature's context commits to first.
-#[cfg(feature = "pq")]
 pub(crate) fn pq_spent_outputs_digest(spent_outputs: &[super::v7::PqTxOut]) -> Blake2bHash {
     let mut h = hasher(PQ_SPENT_OUTPUTS_PERSONALIZATION);
     for output in spent_outputs {
@@ -273,7 +268,6 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
     }
 }
 
-#[cfg(feature = "pq")]
 impl<A: Authorization> V7SignatureHashes<'_, A> {
     /// Computes the digest that the signatures of the post-quantum input at `index` sign.
     ///

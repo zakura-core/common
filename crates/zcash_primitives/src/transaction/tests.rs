@@ -1,6 +1,6 @@
 use proptest::prelude::*;
 
-#[cfg(all(test, feature = "pq"))]
+#[cfg(test)]
 mod pq {
     mod bonsai {
         use transparent::pq::bonsai as crypto;
