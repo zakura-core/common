@@ -25,7 +25,9 @@ proptest = { version = ">=1,<1.7", optional = true }
 
 [dev-dependencies]
 assert_matches = "1.5"
+hex = "0.4"
 proptest = ">=1,<1.7"
+serde_json = "1.0"
 
 [features]
 default = ["std"]
