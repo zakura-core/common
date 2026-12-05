@@ -187,14 +187,19 @@ fn generate_external_address(
             AddressGenerationError::InvalidTransparentChildIndex(DiversifierIndex::from(index))
         })?;
 
-    // A key that has nothing but a transparent item now yields a transparent-only unified
+    // A key that has nothing but a transparent item yields a transparent-only unified
     // address, so `NoSatisfiableReceiver` here means that the key has a data item that this
-    // build cannot interpret, or that the request names a pool the key does not have. Emitting
-    // a bare transparent address in either case would silently discard receiving capability
-    // that the recipient has, so the error propagates.
-    let ua = uivk.address(index.into(), ua_request)?;
+    // build cannot interpret, or that the request names a pool the key does not have. No
+    // unified address then describes the account, but the transparent address still
+    // receives funds, and gap scanning must watch it. Record the bare transparent address,
+    // which is what this function did before transparent-only unified addresses existed.
+    let address = match uivk.address(index.into(), ua_request) {
+        Ok(ua) => Address::from(ua),
+        Err(AddressGenerationError::NoSatisfiableReceiver) => Address::from(transparent_address),
+        Err(e) => return Err(e),
+    };
 
-    Ok((Address::from(ua), transparent_address))
+    Ok((address, transparent_address))
 }
 
 /// Generates a list of addresses for the given range of transparent child indices.
@@ -321,4 +326,67 @@ where
     }
 
     Ok(())
+}
+
+#[cfg(all(test, feature = "zip32-addresses"))]
+mod tests {
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use transparent::keys::{
+        AccountPrivKey, IncomingViewingKey, NonHardenedChildIndex, TransparentKeyScope,
+    };
+    use zcash_protocol::consensus::MAIN_NETWORK;
+    use zip32::AccountId;
+
+    use super::generate_address_list;
+    use crate::{
+        address::Address,
+        keys::{TransparentFvk, UnifiedAddressRequest, UnifiedFullViewingKey},
+    };
+
+    fn index(i: u32) -> NonHardenedChildIndex {
+        NonHardenedChildIndex::from_index(i).unwrap()
+    }
+
+    /// A key with a P2PKH item and a data item that this build cannot interpret has no
+    /// unified address, but gap scanning still records its transparent addresses.
+    #[test]
+    fn uninterpretable_item_does_not_stop_transparent_gap_generation() {
+        let account_pubkey = AccountPrivKey::from_seed(&MAIN_NETWORK, &[7; 32], AccountId::ZERO)
+            .unwrap()
+            .to_account_pubkey();
+        let ufvk = UnifiedFullViewingKey::from_checked_parts(
+            Some(TransparentFvk::P2pkh(account_pubkey.clone())),
+            #[cfg(feature = "sapling")]
+            None,
+            #[cfg(feature = "orchard")]
+            None,
+            vec![(0xBF, vec![0u8; 32])],
+            None,
+            None,
+            vec![],
+        )
+        .unwrap();
+        let uivk = ufvk.to_unified_incoming_viewing_key();
+
+        let list = generate_address_list(
+            &uivk,
+            Some(&ufvk),
+            TransparentKeyScope::EXTERNAL,
+            UnifiedAddressRequest::AllAvailableKeys,
+            index(0)..index(3),
+            true,
+        )
+        .unwrap();
+
+        let external = account_pubkey.derive_external_ivk().unwrap();
+        let expected = (0..3)
+            .map(|i| {
+                let taddr = external.derive_address(index(i)).unwrap();
+                (Address::from(taddr), taddr, index(i))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(list, expected);
+    }
 }
