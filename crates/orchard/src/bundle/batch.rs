@@ -113,8 +113,9 @@ pub enum BatchError {
     ///
     /// [`OrchardCircuitVersion::supports_cross_address_restriction`]: crate::circuit::OrchardCircuitVersion::supports_cross_address_restriction
     RestrictionUnsupportedByKey,
-    /// The per-signature digests describe a bundle with another number of actions, as
-    /// when they belong to another bundle.
+    /// The supplied digests could not be converted for this shielded signature protocol.
+    IncompatibleSignatureDigests,
+    /// The per-signature digests describe a bundle with another number of actions.
     SignatureDigestCount {
         /// The number of actions in the bundle.
         expected: usize,
@@ -136,6 +137,9 @@ impl fmt::Display for BatchError {
             BatchError::SignatureDigestPool { expected, actual } => write!(
                 f,
                 "the bundle is in {expected:?}, but the signature digests are for {actual:?}"
+            ),
+            BatchError::IncompatibleSignatureDigests => f.write_str(
+                "the supplied signature digests are incompatible with this shielded protocol",
             ),
             BatchError::SignatureDigestCount { expected, actual } => write!(
                 f,
@@ -183,6 +187,8 @@ impl<'a> BatchValidator<'a> {
     /// [`SignatureDigests::per_signature`] for a bundle of a v7 transaction.
     ///
     /// Returns [`BatchError::SignatureDigestPool`] for digests tagged with a different pool.
+    /// Returns [`BatchError::IncompatibleSignatureDigests`] if the digests cannot be converted
+    /// for this signature protocol.
     /// Returns [`BatchError::SignatureDigestCount`] if per-signature digests describe a
     /// bundle with another number of actions; in that case the bundle is not added to the
     /// batch.
@@ -193,7 +199,7 @@ impl<'a> BatchValidator<'a> {
     pub fn add_bundle<V: Copy + Into<i64>>(
         &mut self,
         bundle: &Bundle<Authorized, V>,
-        sighashes: impl Into<SignatureDigests>,
+        sighashes: impl TryInto<SignatureDigests>,
     ) -> Result<(), BatchError> {
         if !bundle.flags().cross_address_enabled() && !self.vk.supports_cross_address_restriction()
         {
@@ -201,7 +207,8 @@ impl<'a> BatchValidator<'a> {
         }
 
         let digests = sighashes
-            .into()
+            .try_into()
+            .map_err(|_| BatchError::IncompatibleSignatureDigests)?
             .for_bundle(bundle.bundle_version().value_pool(), bundle.actions().len())
             .map_err(|e| match e {
                 DigestMismatch::Count { expected, actual } => {

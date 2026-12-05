@@ -21,14 +21,18 @@ impl super::Bundle {
     /// Returns [`IoFinalizerError::SignatureDigestCount`], leaving the bundle unchanged,
     /// if per-signature digests describe another number of spends.
     ///
+    /// Returns [`IoFinalizerError::IncompatibleSignatureDigests`] before modifying the bundle
+    /// if the supplied digests cannot be converted for this shielded protocol.
+    ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     pub fn finalize_io<R: Rng + CryptoRng>(
         &mut self,
-        sighashes: impl Into<SignatureDigests>,
+        sighashes: impl TryInto<SignatureDigests>,
         mut rng: R,
     ) -> Result<(), IoFinalizerError> {
         let digests = sighashes
-            .into()
+            .try_into()
+            .map_err(|_| IoFinalizerError::IncompatibleSignatureDigests)?
             .for_bundle(self.spends.len())
             .map_err(|e| IoFinalizerError::SignatureDigestCount {
                 expected: e.expected,
@@ -104,6 +108,8 @@ pub enum IoFinalizerError {
     InvalidValueSum,
     /// The IO Finalizer role requires all `rcv` fields to be set.
     MissingValueCommitTrapdoor,
+    /// The supplied digests could not be converted for this shielded signature protocol.
+    IncompatibleSignatureDigests,
     /// Per-signature digests describe a bundle with another number of spends.
     SignatureDigestCount {
         /// The number of spends in the bundle.
@@ -128,6 +134,9 @@ impl fmt::Display for IoFinalizerError {
             IoFinalizerError::MissingValueCommitTrapdoor => write!(
                 f,
                 "the IO Finalizer role requires all `rcv` fields to be set"
+            ),
+            IoFinalizerError::IncompatibleSignatureDigests => f.write_str(
+                "the supplied signature digests are incompatible with this shielded protocol",
             ),
             IoFinalizerError::SignatureDigestCount { expected, actual } => write!(
                 f,

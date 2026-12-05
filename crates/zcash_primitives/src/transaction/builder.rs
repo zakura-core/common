@@ -240,8 +240,7 @@ pub enum Error<FE> {
     /// context can address.
     Sighash(SighashError),
     /// Partially created transactions (PCZTs) do not support this transaction at its
-    /// version. A v7 PCZT can't have shielded spends, outputs or actions, or be a
-    /// coinbase transaction.
+    /// version. A v7 PCZT cannot represent a coinbase transaction.
     PcztUnsupported(TxVersion),
 }
 
@@ -2460,8 +2459,7 @@ fn finish_build<FE>(built: PqUnsignedTransaction) -> Result<BuildResult, Error<F
     built.finish().map_err(Error::PqSignature)
 }
 
-/// The [`Authorization`] of a v7 PCZT's effects: transparent and post-quantum inputs
-/// and outputs without `scriptSig`s, and no shielded bundles.
+/// The effects of a v7 PCZT's transparent, post-quantum and shielded bundles before authorization.
 #[cfg(feature = "pczt")]
 pub(crate) struct PcztEffects;
 
@@ -2648,12 +2646,12 @@ fn shielded_digests<D, A>(
     legacy: impl FnOnce() -> Result<[u8; 32], SighashError>,
 ) -> Result<D, SighashError>
 where
-    D: From<[u8; 32]> + From<V7ShieldedSighashes>,
+    D: From<[u8; 32]> + TryFrom<V7ShieldedSighashes, Error = SighashError>,
     A: Authorization,
     A::TransparentAuth: transparent::sighash::TransparentAuthorizingContext,
 {
     match prepared {
-        Some(prepared) => prepared.shielded_sighashes(bundle_type).map(D::from),
+        Some(prepared) => D::try_from(prepared.shielded_sighashes(bundle_type)?),
         None => legacy().map(D::from),
     }
 }

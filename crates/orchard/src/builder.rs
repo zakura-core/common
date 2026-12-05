@@ -186,6 +186,8 @@ pub enum BuildError {
     OutputsDisabled,
     /// The anchor provided to this builder doesn't match the Merkle path used to add a spend.
     AnchorMismatch,
+    /// The supplied digests could not be converted for this shielded signature protocol.
+    IncompatibleSignatureDigests,
     /// The per-signature digests describe a bundle with another number of actions.
     SignatureDigestCount {
         /// The number of actions in the bundle.
@@ -247,6 +249,9 @@ impl fmt::Display for BuildError {
             BuildError::SignatureDigestPool { expected, actual } => write!(
                 f,
                 "the bundle is in {expected:?}, but the signature digests are for {actual:?}"
+            ),
+            BuildError::IncompatibleSignatureDigests => f.write_str(
+                "the supplied signature digests are incompatible with this shielded protocol",
             ),
             BuildError::SignatureDigestCount { expected, actual } => write!(
                 f,
@@ -1791,15 +1796,18 @@ impl<P: fmt::Debug, V> Bundle<InProgress<P, Unauthorized>, V> {
     /// [`SignatureDigests::per_signature`] for a bundle of a v7 transaction.
     ///
     /// Returns [`BuildError::SignatureDigestPool`] for digests tagged with a different pool.
+    /// Returns [`BuildError::IncompatibleSignatureDigests`] if the digests cannot be converted
+    /// for this signature protocol.
     /// Returns [`BuildError::SignatureDigestCount`] if per-signature digests describe a
     /// bundle with another number of actions.
     pub fn prepare<R: Rng + CryptoRng>(
         self,
         mut rng: R,
-        sighashes: impl Into<SignatureDigests>,
+        sighashes: impl TryInto<SignatureDigests>,
     ) -> Result<Bundle<InProgress<P, PartiallyAuthorized>, V>, BuildError> {
         let digests = sighashes
-            .into()
+            .try_into()
+            .map_err(|_| BuildError::IncompatibleSignatureDigests)?
             .for_bundle(self.bundle_version().value_pool(), self.actions().len())
             .map_err(|e| match e {
                 DigestMismatch::Count { expected, actual } => {
@@ -1854,12 +1862,14 @@ impl<V> Bundle<InProgress<Proof, Unauthorized>, V> {
     /// [`Bundle::finalize`].
     ///
     /// Returns [`BuildError::SignatureDigestPool`] for digests tagged with a different pool.
+    /// Returns [`BuildError::IncompatibleSignatureDigests`] if the digests cannot be converted
+    /// for this signature protocol.
     /// Returns [`BuildError::SignatureDigestCount`] if per-signature digests describe a
     /// bundle with another number of actions.
     pub fn apply_signatures<R: Rng + CryptoRng>(
         self,
         mut rng: R,
-        sighashes: impl Into<SignatureDigests>,
+        sighashes: impl TryInto<SignatureDigests>,
         signing_keys: &[SpendAuthorizingKey],
     ) -> Result<Bundle<Authorized, V>, BuildError> {
         signing_keys

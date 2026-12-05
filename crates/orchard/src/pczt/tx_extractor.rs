@@ -233,14 +233,17 @@ impl<V> crate::Bundle<Unbound, V> {
     /// Returns `None` if a `spend_auth_sig` does not verify against its digest, or if
     /// per-signature digests describe another number of actions or another pool.
     ///
+    /// Returns `None` if the supplied digests cannot be converted for this shielded protocol.
+    ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     pub fn apply_binding_signature<R: Rng + CryptoRng>(
         self,
-        sighashes: impl Into<SignatureDigests>,
+        sighashes: impl TryInto<SignatureDigests>,
         rng: R,
     ) -> Option<crate::Bundle<Authorized, V>> {
         let digests = sighashes
-            .into()
+            .try_into()
+            .ok()?
             .for_bundle(self.bundle_version().value_pool(), self.actions().len())
             .ok()?;
         if self

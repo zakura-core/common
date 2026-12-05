@@ -80,7 +80,7 @@ const PQ_RECIPIENT_SEED: u8 = 5;
 const PQ_COIN: u64 = 1_000_000;
 
 /// The values of the Sapling, Orchard and Ironwood notes spent.
-const SAPLING_NOTE: u64 = 40_000;
+const SAPLING_TOTAL: u64 = 40_000;
 const ORCHARD_NOTE: u64 = 30_000;
 const IRONWOOD_NOTE: u64 = 500_000;
 
@@ -193,7 +193,7 @@ fn pq_coins(shape: &Shape) -> Vec<PqTxOut> {
 fn spent_value(shape: &Shape) -> u64 {
     PQ_COIN * shape.pq_inputs as u64
         + [
-            (shape.sapling_spend, SAPLING_NOTE),
+            (shape.sapling_spend, SAPLING_TOTAL),
             (shape.orchard_spend, ORCHARD_NOTE),
             (shape.ironwood_spend, IRONWOOD_NOTE),
         ]
@@ -206,15 +206,21 @@ fn spent_value(shape: &Shape) -> u64 {
 fn builder(shape: &Shape, rest: Zatoshis) -> Builder<LocalNetwork, ()> {
     let keys = keys();
 
-    // A Sapling note, committed in a tree, so that its anchor is real.
+    // Two Sapling spends share an anchor and match the padded Orchard-family action count.
     let dfvk = keys.sapling.to_diversifiable_full_viewing_key();
-    let sapling_note = dfvk.default_address().1.create_note(
-        ::sapling::value::NoteValue::from_raw(SAPLING_NOTE),
-        Rseed::AfterZip212([4; 32]),
-    );
+    let notes = [4, 5].map(|seed| {
+        dfvk.default_address().1.create_note(
+            ::sapling::value::NoteValue::from_raw(SAPLING_TOTAL / 2),
+            Rseed::AfterZip212([seed; 32]),
+        )
+    });
     let mut tree = CommitmentTree::<Node, 32>::empty();
-    tree.append(Node::from_cmu(&sapling_note.cmu())).unwrap();
-    let sapling_witness = IncrementalWitness::from_tree(tree).unwrap();
+    tree.append(Node::from_cmu(&notes[0].cmu())).unwrap();
+    let mut first = IncrementalWitness::from_tree(tree.clone()).unwrap();
+    let leaf = Node::from_cmu(&notes[1].cmu());
+    tree.append(leaf).unwrap();
+    first.append(leaf).unwrap();
+    let second = IncrementalWitness::from_tree(tree).unwrap();
 
     let (orchard_note, orchard_path) =
         orchard_family_note(&keys.orchard, NoteVersion::V2, ORCHARD_NOTE, 1);
@@ -225,7 +231,7 @@ fn builder(shape: &Shape, rest: Zatoshis) -> Builder<LocalNetwork, ()> {
         network(),
         NU8.into(),
         BuildConfig::Standard {
-            sapling_anchor: shape.sapling_spend.then(|| sapling_witness.root().into()),
+            sapling_anchor: shape.sapling_spend.then(|| first.root().into()),
             orchard_anchor: shape
                 .orchard_spend
                 .then(|| orchard_path.root(orchard_note.commitment().into())),
@@ -252,13 +258,11 @@ fn builder(shape: &Shape, rest: Zatoshis) -> Builder<LocalNetwork, ()> {
             .unwrap();
     }
     if shape.sapling_spend {
-        builder
-            .add_sapling_spend::<Infallible>(
-                dfvk.fvk().clone(),
-                sapling_note,
-                sapling_witness.path().unwrap(),
-            )
-            .unwrap();
+        for (note, witness) in notes.into_iter().zip([first, second]) {
+            builder
+                .add_sapling_spend::<Infallible>(dfvk.fvk().clone(), note, witness.path().unwrap())
+                .unwrap();
+        }
     }
     if shape.orchard_spend {
         builder
@@ -652,7 +656,7 @@ fn a_pczt_unshields_every_pool_into_a_pq_coin() {
     let tx = round_trip_pczt(&UNSHIELDING);
     assert!(tx.pq_parts().unwrap().inputs().is_empty());
     assert_eq!(tx.pq_parts().unwrap().outputs().len(), 1);
-    assert_eq!(tx.sapling_bundle().unwrap().shielded_spends().len(), 1);
+    assert_eq!(tx.sapling_bundle().unwrap().shielded_spends().len(), 2);
     assert!(tx.orchard_bundle().is_some());
     assert!(tx.ironwood_bundle().is_some());
 }
@@ -677,6 +681,11 @@ fn shielded_pczt_roles_refuse_digests_of_another_bundle() {
 
     let bundle = parts.ironwood.as_mut().unwrap();
     let actions = bundle.actions().len();
+    assert_eq!(sapling.spend_auth().len(), actions);
+    assert_matches!(
+        bundle.finalize_io(&sapling, &mut rng),
+        Err(IoFinalizerError::IncompatibleSignatureDigests)
+    );
     let too_many = || OrchardDigests::per_signature(vec![[0; 32]; actions + 1], [0; 32]);
     assert_matches!(
         bundle.finalize_io(orchard.clone(), &mut rng),
@@ -693,6 +702,11 @@ fn shielded_pczt_roles_refuse_digests_of_another_bundle() {
 
     let bundle = parts.sapling.as_mut().unwrap();
     let spends = bundle.spends().len();
+    assert_eq!(ironwood.spend_auth().len(), spends);
+    assert_matches!(
+        bundle.finalize_io(&ironwood, &mut rng),
+        Err(SaplingIoFinalizerError::IncompatibleSignatureDigests)
+    );
     let too_many_sapling = || SaplingDigests::per_signature(vec![[0; 32]; spends + 1], [0; 32]);
     assert_matches!(
         bundle.finalize_io(too_many_sapling(), &mut rng),
@@ -715,6 +729,11 @@ fn shielded_pczt_roles_refuse_digests_of_another_bundle() {
             .unwrap()
             .unwrap()
     };
+    assert!(
+        unbound()
+            .apply_binding_signature(&sapling, &mut rng)
+            .is_none()
+    );
     assert!(
         unbound()
             .apply_binding_signature(orchard, &mut rng)
@@ -740,6 +759,11 @@ fn shielded_pczt_roles_refuse_digests_of_another_bundle() {
             .unwrap()
             .unwrap()
     };
+    assert!(
+        unbound_sapling()
+            .apply_binding_signature(&ironwood, &mut rng)
+            .is_none()
+    );
     assert!(
         unbound_sapling()
             .apply_binding_signature(too_many_sapling(), &mut rng)
