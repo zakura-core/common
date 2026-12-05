@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use core::{convert::TryInto, fmt};
 
 use super::{
-    Container, DataTypecode, Encoding, P2shItemKind, ParseError, Uitem,
+    Container, DataTypecode, Encoding, P2shItemKind, ParseError, PqScheme, Uitem,
     private::{SealedContainer, SealedItem, validate_p2sh_item},
 };
 use crate::{constants, unified::Revision};
@@ -51,6 +51,18 @@ pub enum Ivk {
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     P2sh(Vec<u8>),
 
+    /// A post-quantum transparent incoming viewing key item, as proposed for [ZIP 316]
+    /// Revision 2: one or more concatenated 32-byte script commitments exported by a signer
+    /// for watch-only monitoring.
+    ///
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    PqTransparent {
+        /// The signature scheme the commitments belong to.
+        scheme: PqScheme,
+        /// The exported 32-byte script commitments, in index order ($N \ge 1$).
+        commitments: Vec<[u8; 32]>,
+    },
+
     Unknown {
         typecode: u32,
         data: Vec<u8>,
@@ -64,6 +76,11 @@ impl fmt::Debug for Ivk {
             Ivk::Sapling(_) => f.debug_tuple("Ivk::Sapling").field(&"...").finish(),
             Ivk::P2pkh(_) => f.debug_tuple("Ivk::P2pkh").field(&"...").finish(),
             Ivk::P2sh(_) => f.debug_tuple("Ivk::P2sh").field(&"...").finish(),
+            Ivk::PqTransparent { scheme, .. } => f
+                .debug_struct("Ivk::PqTransparent")
+                .field("scheme", scheme)
+                .field("commitments", &"...")
+                .finish(),
             Ivk::Unknown { typecode, .. } => f
                 .debug_struct("Ivk::Unknown")
                 .field("typecode", typecode)
@@ -80,13 +97,32 @@ impl SealedItem for Ivk {
                 .map_err(ParseError::InvalidP2shItem)?;
             return Ok(Ivk::P2sh(data.to_vec()));
         }
+        if let DataTypecode::PqTransparent(scheme) = typecode {
+            let commitment_len = scheme.commitment_bytes();
+            if data.is_empty() || data.len() % commitment_len != 0 {
+                return Err(ParseError::InvalidEncoding(format!(
+                    "Invalid PQ ivk length {} for typecode {}",
+                    data.len(),
+                    u32::from(typecode)
+                )));
+            }
+            let commitments = data
+                .chunks_exact(commitment_len)
+                .map(|chunk| {
+                    chunk
+                        .try_into()
+                        .expect("chunk length matches commitment_bytes")
+                })
+                .collect();
+            return Ok(Ivk::PqTransparent {
+                scheme,
+                commitments,
+            });
+        }
         let data = data.to_vec();
         match typecode {
             DataTypecode::P2pkh => data.try_into().map(Ivk::P2pkh),
-            DataTypecode::P2sh => unreachable!("handled above"),
-            // A hash-based public key cannot be derived without the secret that generates it,
-            // so there is nothing a viewing key could hold for a PQ receiver.
-            DataTypecode::PqTransparent(_) => Err(data),
+            DataTypecode::P2sh | DataTypecode::PqTransparent(_) => unreachable!("handled above"),
             DataTypecode::Sapling => data.try_into().map(Ivk::Sapling),
             DataTypecode::Orchard => data.try_into().map(Ivk::Orchard),
             DataTypecode::Unknown(tc) => Ok(Ivk::Unknown { typecode: tc, data }),
@@ -105,6 +141,7 @@ impl SealedItem for Ivk {
             Ivk::P2sh(_) => DataTypecode::P2sh,
             Ivk::Sapling(_) => DataTypecode::Sapling,
             Ivk::Orchard(_) => DataTypecode::Orchard,
+            Ivk::PqTransparent { scheme, .. } => DataTypecode::PqTransparent(*scheme),
             Ivk::Unknown { typecode, .. } => DataTypecode::Unknown(*typecode),
         }
     }
@@ -115,6 +152,7 @@ impl SealedItem for Ivk {
             Ivk::P2sh(data) => data,
             Ivk::Sapling(data) => data,
             Ivk::Orchard(data) => data,
+            Ivk::PqTransparent { commitments, .. } => commitments.as_flattened(),
             Ivk::Unknown { data, .. } => data,
         }
     }
@@ -607,6 +645,164 @@ mod tests {
                     .iter()
                     .any(|ivk| matches!(ivk, Ivk::P2sh(_)))
             );
+        }
+    }
+
+    #[test]
+    fn pq_bonsai_ivk_item_parsing_and_serialization() {
+        use crate::kind::unified::{Item, PQ_BONSAI_TYPECODE, PqScheme, private::SealedItem};
+
+        let c_a = [0x11; 32];
+        let c_b = [0x22; 32];
+
+        // 1 receiver: 04 | 20 | A
+        let one = Ivk::parse(DataTypecode::PqTransparent(PqScheme::Bonsai), &c_a)
+            .expect("one 32-byte commitment is valid");
+        assert_eq!(
+            one,
+            Ivk::PqTransparent {
+                scheme: PqScheme::Bonsai,
+                commitments: vec![c_a],
+            }
+        );
+        let mut expected_one = vec![PQ_BONSAI_TYPECODE as u8, 0x20];
+        expected_one.extend_from_slice(&c_a);
+        assert_eq!(one.typed_encoding(), expected_one);
+
+        // 2 receivers: 04 | 40 | A | B
+        let mut two_bytes = Vec::with_capacity(64);
+        two_bytes.extend_from_slice(&c_a);
+        two_bytes.extend_from_slice(&c_b);
+        let two = Ivk::parse(DataTypecode::PqTransparent(PqScheme::Bonsai), &two_bytes)
+            .expect("two concatenated 32-byte commitments are valid");
+        assert_eq!(
+            two,
+            Ivk::PqTransparent {
+                scheme: PqScheme::Bonsai,
+                commitments: vec![c_a, c_b],
+            }
+        );
+        let mut expected_two = vec![PQ_BONSAI_TYPECODE as u8, 0x40];
+        expected_two.extend_from_slice(&c_a);
+        expected_two.extend_from_slice(&c_b);
+        assert_eq!(two.typed_encoding(), expected_two);
+
+        // Round-trip both 1-receiver and 2-receiver Revision 2 UIVKs (standalone and with Orchard).
+        for ivk in [one, two.clone()] {
+            let uivk = Uivk::try_from_items(Revision::R2, vec![Uitem::Data(ivk.clone())])
+                .expect("PQ-only Revision 2 UIVK is valid");
+            let encoded = uivk.encode(&NetworkType::Main);
+            assert!(encoded.starts_with("uvi1"), "{encoded}");
+            assert_eq!(
+                Uivk::decode(&encoded),
+                Ok((NetworkType::Main, Revision::R2, uivk))
+            );
+        }
+        let mixed = Uivk::try_from_items(
+            Revision::R2,
+            vec![
+                Uitem::Data(Ivk::Orchard([0x44; 64])),
+                Uitem::Data(two.clone()),
+            ],
+        )
+        .expect("Orchard + Bonsai Revision 2 UIVK is valid");
+        let encoded_mixed = mixed.encode(&NetworkType::Test);
+        assert_eq!(
+            Uivk::decode(&encoded_mixed),
+            Ok((NetworkType::Test, Revision::R2, mixed))
+        );
+
+        // Empty payload and truncated commitments are rejected on parsing.
+        for bad_len in [0usize, 1, 31, 33, 63, 65] {
+            assert_matches!(
+                Ivk::parse(
+                    DataTypecode::PqTransparent(PqScheme::Bonsai),
+                    &vec![0xaa; bad_len]
+                ),
+                Err(ParseError::InvalidEncoding(_)),
+                "length {bad_len} must be rejected"
+            );
+        }
+
+        // Empty commitments list is also rejected on direct construction.
+        assert_matches!(
+            Uivk::try_from_items(
+                Revision::R2,
+                vec![Uitem::Data(Ivk::PqTransparent {
+                    scheme: PqScheme::Bonsai,
+                    commitments: vec![],
+                })],
+            ),
+            Err(ParseError::InvalidEncoding(_))
+        );
+
+        // Debug redacts commitments.
+        assert_eq!(
+            format!("{two:?}"),
+            "Ivk::PqTransparent { scheme: Bonsai, commitments: \"...\" }"
+        );
+
+        // Hybrid Bonsai + Schnorr (0x05) uses the same concatenated 32-byte commitment format.
+        let hybrid_ivk = Ivk::parse(DataTypecode::PqTransparent(PqScheme::BonsaiSchnorr), &c_a)
+            .expect("hybrid PQ IVK with one 32-byte commitment is valid");
+        let hybrid_uivk = Uivk::try_from_items(Revision::R2, vec![Uitem::Data(hybrid_ivk)])
+            .expect("hybrid PQ-only Revision 2 UIVK is valid");
+        let encoded_hybrid = hybrid_uivk.encode(&NetworkType::Main);
+        assert!(encoded_hybrid.starts_with("uvi1"), "{encoded_hybrid}");
+        assert_eq!(
+            Uivk::decode(&encoded_hybrid),
+            Ok((NetworkType::Main, Revision::R2, hybrid_uivk))
+        );
+    }
+
+    #[test]
+    fn r0_uivk_rejects_pq_construction_and_treats_pq_typecodes_as_unrecognised_on_decode() {
+        use crate::kind::unified::PqScheme;
+
+        for scheme in [PqScheme::Bonsai, PqScheme::BonsaiSchnorr] {
+            let items = vec![
+                Uitem::Data(Ivk::Orchard([0; 64])),
+                Uitem::Data(Ivk::PqTransparent {
+                    scheme,
+                    commitments: vec![[0x11; 32]],
+                }),
+            ];
+            assert_eq!(
+                Uivk::try_from_items(Revision::R0, items),
+                Err(ParseError::NotDefinedInRevision {
+                    typecode: Typecode::Data(DataTypecode::PqTransparent(scheme)),
+                    revision: Revision::R0,
+                })
+            );
+
+            // On decode, an R0 UIVK preserves PQ typecodes as unrecognised items (even if
+            // non-32-byte).
+            let typecode = scheme.typecode();
+            for payload in [vec![0x11; 32], b"arbitrary".to_vec()] {
+                let uivk = Uivk::try_from_items(
+                    Revision::R0,
+                    vec![
+                        Uitem::Data(Ivk::Orchard([0; 64])),
+                        Uitem::Data(Ivk::Unknown {
+                            typecode,
+                            data: payload.clone(),
+                        }),
+                    ],
+                )
+                .unwrap();
+                let (_, rev, decoded) = Uivk::decode(&uivk.encode(&NetworkType::Main)).unwrap();
+                assert_eq!(rev, Revision::R0);
+                assert!(decoded.items().contains(&Ivk::Unknown {
+                    typecode,
+                    data: payload,
+                }));
+                assert!(
+                    !decoded
+                        .items()
+                        .iter()
+                        .any(|ivk| matches!(ivk, Ivk::PqTransparent { .. }))
+                );
+            }
         }
     }
 }

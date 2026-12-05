@@ -8,7 +8,9 @@ use alloc::vec::Vec;
 use core::fmt::{self, Display};
 use nonempty::NonEmpty;
 
-use zcash_address::unified::{self, Container, Encoding, MetadataItem, Revision, Typecode, Uitem};
+use zcash_address::unified::{
+    self, Container, DataTypecode, Encoding, MetadataItem, PqScheme, Revision, Typecode, Uitem,
+};
 use zcash_protocol::{PoolType, consensus};
 use zip32::{AccountId, DiversifierIndex};
 
@@ -709,6 +711,9 @@ impl UnifiedAddressRequest {
     /// address.
     pub const TRANSPARENT_ONLY: Self = Self::Custom(ReceiverRequirements::TRANSPARENT_ONLY);
 
+    /// Requests only the Bonsai receiver at the given index.
+    pub const BONSAI: Self = Self::Custom(ReceiverRequirements::BONSAI);
+
     pub fn custom(
         orchard: ReceiverRequirement,
         sapling: ReceiverRequirement,
@@ -732,6 +737,7 @@ pub struct ReceiverRequirements {
     orchard: ReceiverRequirement,
     sapling: ReceiverRequirement,
     p2pkh: ReceiverRequirement,
+    bonsai: ReceiverRequirement,
 }
 
 impl ReceiverRequirements {
@@ -753,12 +759,16 @@ impl ReceiverRequirements {
                 orchard,
                 sapling,
                 p2pkh,
+                bonsai: Omit,
             })
         }
     }
 
     /// Constructs a new unified address request that allows a receiver of each type.
-    pub const ALLOW_ALL: ReceiverRequirements = { Self::unsafe_new(Allow, Allow, Allow) };
+    pub const ALLOW_ALL: ReceiverRequirements = Self {
+        bonsai: Allow,
+        ..Self::unsafe_new(Allow, Allow, Allow)
+    };
 
     /// Constructs a new unified address request that allows only shielded receivers.
     pub const SHIELDED: ReceiverRequirements = { Self::unsafe_new(Allow, Allow, Omit) };
@@ -781,6 +791,14 @@ impl ReceiverRequirements {
         orchard: Omit,
         sapling: Omit,
         p2pkh: Require,
+        bonsai: Omit,
+    };
+
+    /// Requires only the Bonsai receiver.
+    pub const BONSAI: Self = Self {
+        p2pkh: Omit,
+        bonsai: Require,
+        ..Self::TRANSPARENT_ONLY
     };
 
     /// Constructs a new unified address request that includes only the receivers that are allowed
@@ -804,11 +822,18 @@ impl ReceiverRequirements {
         let orchard = self.orchard.intersect(other.orchard)?;
         let sapling = self.sapling.intersect(other.sapling)?;
         let p2pkh = self.p2pkh.intersect(other.p2pkh)?;
+        let bonsai = self.bonsai.intersect(other.bonsai)?;
         match (orchard, sapling, p2pkh) {
+            (Omit, Omit, Omit)
+                if bonsai == Require
+                    && (self.is_transparent_only() || other.is_transparent_only()) =>
+            {
+                Ok(Self::BONSAI)
+            }
             (Omit, Omit, Require) if self.is_transparent_only() || other.is_transparent_only() => {
                 Ok(Self::TRANSPARENT_ONLY)
             }
-            _ => Self::new(orchard, sapling, p2pkh),
+            _ => Self::new(orchard, sapling, p2pkh).map(|req| Self { bonsai, ..req }),
         }
     }
 
@@ -829,6 +854,7 @@ impl ReceiverRequirements {
             orchard,
             sapling,
             p2pkh,
+            bonsai: Omit,
         }
     }
 
@@ -845,6 +871,11 @@ impl ReceiverRequirements {
     /// Returns the [`ReceiverRequirement`] for inclusion of a Sapling receiver.
     pub fn sapling(&self) -> ReceiverRequirement {
         self.sapling
+    }
+
+    /// Returns the requirement for the Bonsai receiver.
+    pub fn bonsai(&self) -> ReceiverRequirement {
+        self.bonsai
     }
 
     /// Returns the [`ReceiverRequirement`] for inclusion of a P2PKH receiver.
@@ -1354,6 +1385,7 @@ impl UnifiedFullViewingKey {
             sapling: self.sapling.as_ref().map(|s| s.to_external_ivk()),
             #[cfg(feature = "orchard")]
             orchard: self.orchard.as_ref().map(|o| o.to_ivk(Scope::External)),
+            pq_transparent: vec![],
             expiry_height: self.expiry_height,
             expiry_time: self.expiry_time,
             // An item that this build cannot interpret has no derivable incoming viewing key
@@ -1622,6 +1654,9 @@ pub struct UnifiedIncomingViewingKey {
     sapling: Option<::sapling::zip32::IncomingViewingKey>,
     #[cfg(feature = "orchard")]
     orchard: Option<orchard::keys::IncomingViewingKey>,
+    /// Post-quantum transparent incoming viewing key items: each scheme paired with its
+    /// exported list of 32-byte script commitments ($N \ge 1$), most preferred scheme first.
+    pq_transparent: Vec<(PqScheme, Vec<[u8; 32]>)>,
     unknown: Vec<(u32, Vec<u8>)>,
     /// The typecodes of the data items of the full viewing key that this key was derived from
     /// that could not be carried over, because this build cannot interpret them.
@@ -1646,6 +1681,14 @@ impl core::fmt::Debug for UnifiedIncomingViewingKey {
         d.field("sapling", &self.sapling.as_ref().map(|_| "..."));
         #[cfg(feature = "orchard")]
         d.field("orchard", &self.orchard.as_ref().map(|_| "..."));
+        d.field(
+            "pq_transparent",
+            &self
+                .pq_transparent
+                .iter()
+                .map(|(scheme, commitments)| (*scheme, commitments.len()))
+                .collect::<Vec<_>>(),
+        );
         d.field(
             "unknown_typecodes",
             &self
@@ -1702,6 +1745,7 @@ impl UnifiedIncomingViewingKey {
             sapling,
             #[cfg(feature = "orchard")]
             orchard,
+            pq_transparent: vec![],
             unknown,
             unconverted_typecodes: vec![],
             expiry_height,
@@ -1747,6 +1791,7 @@ impl UnifiedIncomingViewingKey {
         let mut sapling = None;
         #[cfg(feature = "transparent-inputs")]
         let mut transparent = None;
+        let mut pq_transparent = vec![];
         let mut unknown = vec![];
         let mut expiry_height = None;
         let mut expiry_time = None;
@@ -1797,6 +1842,12 @@ impl UnifiedIncomingViewingKey {
                     #[cfg(not(feature = "transparent-inputs"))]
                     unknown.push((u32::from(unified::Typecode::P2SH), data.to_vec()));
                 }
+                Uitem::Data(unified::Ivk::PqTransparent {
+                    scheme,
+                    commitments,
+                }) => {
+                    pq_transparent.push((*scheme, commitments.clone()));
+                }
                 Uitem::Data(unified::Ivk::Unknown { typecode, data }) => {
                     unknown.push((*typecode, data.clone()));
                 }
@@ -1812,6 +1863,13 @@ impl UnifiedIncomingViewingKey {
             }
         }
 
+        pq_transparent.sort_unstable_by(|(a, _), (b, _)| {
+            DataTypecode::preference_order(
+                &DataTypecode::PqTransparent(*a),
+                &DataTypecode::PqTransparent(*b),
+            )
+        });
+
         Ok(Self {
             #[cfg(feature = "transparent-inputs")]
             transparent,
@@ -1819,6 +1877,7 @@ impl UnifiedIncomingViewingKey {
             sapling,
             #[cfg(feature = "orchard")]
             orchard,
+            pq_transparent,
             unknown,
             // A parsed key keeps every item that it cannot interpret in `unknown`, and so
             // describes itself completely.
@@ -1893,6 +1952,13 @@ impl UnifiedIncomingViewingKey {
             }
             TransparentIvk::P2sh(p) => unified::Ivk::P2sh(p.to_bytes()),
         }));
+        let data_items =
+            data_items.chain(self.pq_transparent.iter().map(|(scheme, commitments)| {
+                unified::Ivk::PqTransparent {
+                    scheme: *scheme,
+                    commitments: commitments.clone(),
+                }
+            }));
 
         let meta_items = core::iter::empty()
             .chain(self.unknown_metadata.iter().map(|(typecode, data)| {
@@ -1915,6 +1981,96 @@ impl UnifiedIncomingViewingKey {
                 .collect(),
         )
         .map_err(|cause| UnifiedEncodingError::NotRepresentable { revision, cause })
+    }
+
+    /// Constructs a Revision 2 [`UnifiedIncomingViewingKey`] holding only a post-quantum
+    /// transparent incoming viewing key item (one or more exported 32-byte script commitments).
+    ///
+    /// Returns `None` if `commitments` is empty.
+    pub fn from_pq_transparent_commitments(
+        scheme: PqScheme,
+        commitments: Vec<[u8; 32]>,
+        expiry_height: Option<consensus::BlockHeight>,
+        expiry_time: Option<u64>,
+    ) -> Option<Self> {
+        if commitments.is_empty() {
+            return None;
+        }
+        Some(Self {
+            #[cfg(feature = "transparent-inputs")]
+            transparent: None,
+            #[cfg(feature = "sapling")]
+            sapling: None,
+            #[cfg(feature = "orchard")]
+            orchard: None,
+            pq_transparent: vec![(scheme, commitments)],
+            unknown: vec![],
+            unconverted_typecodes: vec![],
+            expiry_height,
+            expiry_time,
+            unknown_metadata: vec![],
+        })
+    }
+
+    /// Returns this viewing key with a post-quantum transparent incoming viewing key item
+    /// attached. An update must preserve the existing list as a prefix.
+    ///
+    /// Returns `None` for an empty list, a conflicting update, or an opaque item
+    /// that already uses the scheme's typecode.
+    pub fn with_pq_transparent_commitments(
+        mut self,
+        scheme: PqScheme,
+        commitments: Vec<[u8; 32]>,
+    ) -> Option<Self> {
+        if commitments.is_empty()
+            || self
+                .unknown
+                .iter()
+                .any(|(tc, _)| *tc == u32::from(DataTypecode::PqTransparent(scheme)))
+        {
+            return None;
+        }
+        if let Some((_, previous)) = self
+            .pq_transparent
+            .iter_mut()
+            .find(|(existing, _)| *existing == scheme)
+        {
+            if !commitments.starts_with(previous) {
+                return None;
+            }
+            *previous = commitments;
+            return Some(self);
+        }
+        self.pq_transparent.push((scheme, commitments));
+        self.pq_transparent.sort_unstable_by(|(a, _), (b, _)| {
+            DataTypecode::preference_order(
+                &DataTypecode::PqTransparent(*a),
+                &DataTypecode::PqTransparent(*b),
+            )
+        });
+        Some(self)
+    }
+
+    /// Returns whether this uivk has a post-quantum transparent incoming viewing key item.
+    pub fn has_pq_transparent(&self) -> bool {
+        !self.pq_transparent.is_empty()
+    }
+
+    /// Returns the exported 32-byte script commitments for `scheme`, in diversifier index
+    /// order, if present.
+    pub fn pq_transparent_commitments(&self, scheme: PqScheme) -> Option<&[[u8; 32]]> {
+        self.pq_transparent
+            .iter()
+            .find(|(s, _)| *s == scheme)
+            .map(|(_, commitments)| commitments.as_slice())
+    }
+
+    /// Returns the exported post-quantum script commitment at diversifier index `j`, if
+    /// `scheme` is present and `0 <= j < N`. Returns `None` once the exported list is
+    /// exhausted (`j >= N`).
+    pub fn pq_commitment_at(&self, scheme: PqScheme, j: DiversifierIndex) -> Option<[u8; 32]> {
+        let index = usize::try_from(u128::from(j)).ok()?;
+        self.pq_transparent_commitments(scheme)?.get(index).copied()
     }
 
     /// Returns whether this uivk has a transparent key item.
@@ -2034,6 +2190,15 @@ impl UnifiedIncomingViewingKey {
             _ => {}
         }
 
+        // For each PQ scheme in `other`, `self` must carry a prefix-preserving superset of
+        // commitments (append-only re-export semantics).
+        for (scheme, other_commitments) in &other.pq_transparent {
+            match self.pq_transparent_commitments(*scheme) {
+                Some(self_commitments) if self_commitments.starts_with(other_commitments) => {}
+                _ => return false,
+            }
+        }
+
         // Every unknown item in `other` must have an identical entry in `self`.
         for item in &other.unknown {
             if !self.unknown.contains(item) {
@@ -2151,7 +2316,7 @@ impl UnifiedIncomingViewingKey {
         #[cfg(not(feature = "transparent-inputs"))]
         let transparent = None;
 
-        UnifiedAddress::from_receivers(
+        let address = UnifiedAddress::from_receivers(
             #[cfg(feature = "orchard")]
             orchard,
             #[cfg(feature = "sapling")]
@@ -2159,8 +2324,34 @@ impl UnifiedIncomingViewingKey {
             transparent,
             self.expiry_height,
             self.expiry_time,
-        )
-        .ok_or(AddressGenerationError::NoSatisfiableReceiver)
+        );
+        if request.bonsai != Omit
+            && self.pq_transparent_commitments(PqScheme::Bonsai).is_some()
+            && address
+                .as_ref()
+                .is_none_or(|ua| !ua.has_sapling() && !ua.has_transparent())
+        {
+            if let Some(commitment) = self.pq_commitment_at(PqScheme::Bonsai, _j) {
+                return match address {
+                    Some(ua) => ua
+                        .with_pq_transparent_receiver(PqScheme::Bonsai, commitment)
+                        .map_err(|_| AddressGenerationError::NoSatisfiableReceiver),
+                    None => Ok(UnifiedAddress::from_pq_transparent_receiver(
+                        PqScheme::Bonsai,
+                        commitment,
+                        self.expiry_height,
+                        self.expiry_time,
+                    )),
+                };
+            }
+            if request.bonsai == Require {
+                return Err(AddressGenerationError::DiversifierSpaceExhausted);
+            }
+        }
+        if request.bonsai == Require {
+            return Err(AddressGenerationError::NoSatisfiableReceiver);
+        }
+        address.ok_or(AddressGenerationError::NoSatisfiableReceiver)
     }
 
     /// Searches the diversifier space starting at diversifier index `j` for one which will produce
@@ -2262,6 +2453,13 @@ impl UnifiedIncomingViewingKey {
                 .to_receiver_requirements()
                 .map_err(|_| AddressGenerationError::NoSatisfiableReceiver),
             UnifiedAddressRequest::Custom(req) => {
+                if req.bonsai == Require
+                    && self.pq_transparent_commitments(PqScheme::Bonsai).is_none()
+                {
+                    return Err(AddressGenerationError::KeyNotAvailable(Typecode::Data(
+                        DataTypecode::PqTransparent(PqScheme::Bonsai),
+                    )));
+                }
                 if req.orchard() == Require && !self.has_orchard() {
                     return Err(AddressGenerationError::ReceiverTypeNotSupported(
                         Typecode::ORCHARD,
@@ -2315,6 +2513,18 @@ impl UnifiedIncomingViewingKey {
             Omit
         };
 
+        if self.pq_transparent_commitments(PqScheme::Bonsai).is_some() {
+            if sapling == Require
+                || p2pkh == Require
+                || (orchard == Omit && self.has_uninterpretable_data_item())
+            {
+                return Err(ReceiverRequirementError::Conflict);
+            }
+            return Ok(ReceiverRequirements {
+                orchard,
+                ..ReceiverRequirements::BONSAI
+            });
+        }
         match (orchard, sapling, p2pkh) {
             // Omitting the shielded receivers is the honest description of a key that has
             // nothing but a transparent item, so `ReceiverRequirements::new`'s
@@ -2495,6 +2705,7 @@ mod tests {
         feature = "transparent-inputs"
     ))]
     fn ufvk_equivalence_is_mutual_subsumption() {
+        use super::UnifiedSpendingKey;
         use zcash_address::unified::Revision;
         let usk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &[0; 32], AccountId::ZERO)
             .expect("the seed yields a valid spending key");
@@ -3634,5 +3845,192 @@ mod tests {
         // UFVKs from different seeds do not subsume each other.
         assert!(!ufvk0.subsumes_ufvk(&ufvk1));
         assert!(!ufvk1.subsumes_ufvk(&ufvk0));
+    }
+
+    #[test]
+    fn pq_bonsai_uivk_roundtrip_derivation_and_append_only_subsumption() {
+        use super::UnifiedIncomingViewingKey;
+        use zcash_address::unified::PqScheme;
+        use zip32::DiversifierIndex;
+
+        let a = [0x11; 32];
+        let b = [0x22; 32];
+        let c = [0x33; 32];
+
+        // Empty commitment list is rejected.
+        assert!(
+            UnifiedIncomingViewingKey::from_pq_transparent_commitments(
+                PqScheme::Bonsai,
+                vec![],
+                None,
+                None
+            )
+            .is_none()
+        );
+
+        #[cfg(all(feature = "orchard", feature = "zip32-addresses"))]
+        {
+            use super::{UnifiedAddressRequest, UnifiedSpendingKey};
+            let ufvk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &[0; 32], AccountId::ZERO)
+                .unwrap()
+                .to_unified_full_viewing_key();
+            let orchard = super::UnifiedFullViewingKey::new(
+                #[cfg(feature = "transparent-inputs")]
+                None,
+                #[cfg(feature = "sapling")]
+                None,
+                ufvk.orchard().cloned(),
+            )
+            .unwrap()
+            .to_unified_incoming_viewing_key();
+            let mixed = orchard
+                .with_pq_transparent_commitments(PqScheme::Bonsai, vec![a])
+                .unwrap();
+            let (address, _) = mixed
+                .default_address(UnifiedAddressRequest::AllAvailableKeys)
+                .unwrap();
+            assert!(address.has_orchard());
+            assert_eq!(address.pq_transparent(), Some((PqScheme::Bonsai, &a)));
+            assert!(
+                mixed
+                    .address(1u32.into(), UnifiedAddressRequest::AllAvailableKeys)
+                    .is_err()
+            );
+            assert!(
+                mixed
+                    .address(1u32.into(), UnifiedAddressRequest::ORCHARD)
+                    .unwrap()
+                    .has_orchard()
+            );
+        }
+
+        // Initial export [A, B] encodes as Revision 2 `uvi` and derives deterministically.
+        let initial = UnifiedIncomingViewingKey::from_pq_transparent_commitments(
+            PqScheme::Bonsai,
+            vec![a, b],
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(initial.has_pq_transparent());
+        assert_eq!(
+            initial.pq_transparent_commitments(PqScheme::Bonsai),
+            Some(&[a, b][..])
+        );
+        let encoded_initial = initial.encode(&MAIN_NETWORK).unwrap();
+        assert!(encoded_initial.starts_with("uvi1"), "{encoded_initial}");
+        let decoded_initial =
+            UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &encoded_initial).unwrap();
+        assert_eq!(decoded_initial, initial);
+
+        assert_eq!(
+            decoded_initial.pq_commitment_at(PqScheme::Bonsai, DiversifierIndex::from(0u32)),
+            Some(a)
+        );
+        assert_eq!(
+            decoded_initial.pq_commitment_at(PqScheme::Bonsai, DiversifierIndex::from(1u32)),
+            Some(b)
+        );
+        assert_eq!(
+            decoded_initial.pq_commitment_at(PqScheme::Bonsai, DiversifierIndex::from(2u32)),
+            None
+        );
+
+        #[cfg(feature = "zip32-addresses")]
+        {
+            use super::UnifiedAddressRequest;
+            let (address, _) = decoded_initial
+                .default_address(UnifiedAddressRequest::AllAvailableKeys)
+                .unwrap();
+            assert_eq!(address.pq_transparent(), Some((PqScheme::Bonsai, &a)));
+            assert!(
+                decoded_initial
+                    .find_address(2u32.into(), UnifiedAddressRequest::BONSAI)
+                    .is_err()
+            );
+            assert!(
+                decoded_initial
+                    .address(0u32.into(), UnifiedAddressRequest::SHIELDED)
+                    .is_err()
+            );
+        }
+        for invalid in [vec![a], vec![b, a]] {
+            assert!(
+                initial
+                    .clone()
+                    .with_pq_transparent_commitments(PqScheme::Bonsai, invalid)
+                    .is_none()
+            );
+        }
+
+        // Updated export [A, B, C] preserves indices 0 and 1, adds index 2, and subsumes [A, B].
+        let updated = initial
+            .with_pq_transparent_commitments(PqScheme::Bonsai, vec![a, b, c])
+            .unwrap();
+        let encoded_updated = updated.encode(&MAIN_NETWORK).unwrap();
+        let decoded_updated =
+            UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &encoded_updated).unwrap();
+        assert_eq!(decoded_updated, updated);
+        assert!(decoded_updated.subsumes(&decoded_initial));
+        assert!(!decoded_initial.subsumes(&decoded_updated));
+        assert_eq!(
+            decoded_updated.pq_commitment_at(PqScheme::Bonsai, DiversifierIndex::from(0u32)),
+            Some(a)
+        );
+        assert_eq!(
+            decoded_updated.pq_commitment_at(PqScheme::Bonsai, DiversifierIndex::from(1u32)),
+            Some(b)
+        );
+        assert_eq!(
+            decoded_updated.pq_commitment_at(PqScheme::Bonsai, DiversifierIndex::from(2u32)),
+            Some(c)
+        );
+        assert_eq!(
+            decoded_updated.pq_commitment_at(PqScheme::Bonsai, DiversifierIndex::from(3u32)),
+            None
+        );
+
+        // A list that alters an existing prefix does NOT subsume the initial export.
+        let mutated = UnifiedIncomingViewingKey::from_pq_transparent_commitments(
+            PqScheme::Bonsai,
+            vec![[0xff; 32], b, c],
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!mutated.subsumes(&decoded_initial));
+
+        // A hybrid-only (0x05) UIVK round-trips and does not satisfy Bonsai-only requests.
+        let hybrid = UnifiedIncomingViewingKey::from_pq_transparent_commitments(
+            PqScheme::BonsaiSchnorr,
+            vec![a],
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(hybrid.has_pq_transparent());
+        assert_eq!(hybrid.pq_transparent_commitments(PqScheme::Bonsai), None);
+        assert_eq!(
+            hybrid.pq_transparent_commitments(PqScheme::BonsaiSchnorr),
+            Some(&[a][..])
+        );
+        let encoded_hybrid = hybrid.encode(&MAIN_NETWORK).unwrap();
+        assert!(encoded_hybrid.starts_with("uvi1"), "{encoded_hybrid}");
+        assert_eq!(
+            UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &encoded_hybrid).unwrap(),
+            hybrid
+        );
+        #[cfg(feature = "zip32-addresses")]
+        {
+            use super::{AddressGenerationError, UnifiedAddressRequest};
+            use assert_matches::assert_matches;
+            use zcash_address::unified::{DataTypecode, Typecode};
+            assert_matches!(
+                hybrid.receiver_requirements(UnifiedAddressRequest::BONSAI),
+                Err(AddressGenerationError::KeyNotAvailable(Typecode::Data(
+                    DataTypecode::PqTransparent(PqScheme::Bonsai)
+                )))
+            );
+        }
     }
 }
