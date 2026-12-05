@@ -4237,6 +4237,65 @@ mod tests {
         assert!(!mutated.subsumes(&decoded_initial));
     }
 
+    /// A Bonsai key whose Orchard item this build cannot interpret, as in a build without
+    /// Orchard support, yields no Bonsai-only address for a request that allows a shielded
+    /// receiver. A request for the Bonsai receiver alone, and a key that has nothing but
+    /// Bonsai commitments, still yield one.
+    #[test]
+    #[cfg(feature = "zip32-addresses")]
+    fn bonsai_key_with_opaque_orchard_item_is_not_bonsai_only() {
+        use super::{AddressGenerationError, UnifiedAddressRequest, UnifiedIncomingViewingKey};
+        use zcash_address::unified::PqScheme;
+
+        let a = [0x11; 32];
+        let opaque_orchard = UnifiedIncomingViewingKey::new(
+            #[cfg(feature = "transparent-inputs")]
+            None,
+            #[cfg(feature = "sapling")]
+            None,
+            #[cfg(feature = "orchard")]
+            None,
+            vec![(0x03, vec![0x44; 64])],
+            None,
+            None,
+            vec![],
+        )
+        .with_pq_transparent_commitments(PqScheme::Bonsai, vec![a])
+        .unwrap();
+
+        for request in [
+            UnifiedAddressRequest::ALLOW_ALL,
+            UnifiedAddressRequest::AllAvailableKeys,
+        ] {
+            assert!(matches!(
+                opaque_orchard.address(0u32.into(), request),
+                Err(AddressGenerationError::NoSatisfiableReceiver)
+            ));
+        }
+        assert_eq!(
+            opaque_orchard
+                .address(0u32.into(), UnifiedAddressRequest::BONSAI)
+                .unwrap()
+                .pq_transparent(),
+            Some((PqScheme::Bonsai, &a))
+        );
+
+        let bonsai_only = UnifiedIncomingViewingKey::from_pq_transparent_commitments(
+            PqScheme::Bonsai,
+            vec![a],
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            bonsai_only
+                .address(0u32.into(), UnifiedAddressRequest::ALLOW_ALL)
+                .unwrap()
+                .pq_transparent(),
+            Some((PqScheme::Bonsai, &a))
+        );
+    }
+
     /// A UIVK that holds Bonsai commitments may hold only an Orchard item beside them, so
     /// attaching Bonsai commitments to a key with any other data item fails.
     #[test]
