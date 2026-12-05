@@ -10,6 +10,38 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.2] - 2026-12-05
+
+### Added
+
+- Added a post-quantum transparent receiver to Unified Addresses:
+  `unified::PqScheme` (`Bonsai`), `unified::DataTypecode::PqTransparent`,
+  `unified::Receiver::PqTransparent`, and the provisional typecode
+  `unified::PQ_BONSAI_TYPECODE` (`0x04`). A receiver carries the bare 32-byte
+  commitment its output holds. It counts as a transparent receiver, so it may
+  not be the only receiver of a Revision 0 address, it may be the only receiver
+  of a Revision 2 `tu` address, and a `zu` address may not hold it. A
+  Bonsai-bearing address may hold only Bonsai and optionally one Orchard
+  receiver, and `unified::ParseError::InvalidBonsaiCompanion` rejects any other
+  data item. No viewing key item is defined for `0x04` yet, so a viewing key
+  keeps one as an unknown item. The typecode is provisional until the ZIP
+  process assigns one
+  ([#792](https://github.com/zakura-core/common/pull/792)).
+- Added `unified::PqScheme::format` and `scheme`, the format (`0x00`) and
+  scheme (`0x01`) bytes of the output that pays a scheme
+  ([#792](https://github.com/zakura-core/common/pull/792)).
+- Added `unified::pq_lookup`, which parses a lookup string: a ZIP 316 Revision 2
+  `tu` address whose only data item is one post-quantum receiver, the form that
+  names a post-quantum key to an indexer. `pq_lookup::parse` returns a
+  `PqLookup` with the scheme, the commitment and the canonical string
+  (lowercase, without metadata items), or a `PqLookupError`. It refuses strings
+  longer than `pq_lookup::MAX_LENGTH` (256) before decoding, ignores Address
+  Expiry items, and follows BIP 350 where the general decoder does not: it
+  accepts an all-uppercase string and rejects non-zero padding bits.
+  `pq_lookup::encode` writes the canonical string. With `test-dependencies`,
+  `pq_lookup::TEST_VECTORS_JSON` holds the shared lookup vectors
+  ([#793](https://github.com/zakura-core/common/pull/793)).
+
 ## [7.0.0-alpha.1] - 2026-12-05
 
 ### Added

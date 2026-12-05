@@ -10,6 +10,94 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.2] - 2026-12-05
+
+### Added
+
+- v7 transactions carry post-quantum (PQ) inputs and outputs in the
+  transparent bundle: `v7::PqParts`, `v7::PqTxIn`, `v7::PqTxOut`,
+  `v7::pq_outpoint`, `v7::pq_output_index`, `v7::pq_parameters` and
+  `v7::PQ_FORMAT_0`, with `TransactionData::from_parts_v7_with_pq` and
+  `TransactionData::pq_parts`
+  ([#796](https://github.com/zakura-core/common/pull/796)).
+- Post-quantum (PQ) inputs can be signed and verified:
+  `sighash::V7SignatureHashes::pq_signature_hash`,
+  `TransactionData::prepare_pq_inputs`, and `transaction::pq` with
+  `PreparedPqInputs` and `PqInputError`. `v7::PqTxOut` gains `pq_output`
+  ([#797](https://github.com/zakura-core/common/pull/797)).
+- The transaction builder can build post-quantum (PQ) transparent parts:
+  `Builder::add_transparent_pq_output` pays a PQ output and
+  `Builder::add_transparent_pq_input` spends a single-key Bonsai PQ coin.
+  `v7::PqTxOut::SERIALIZED_SIZE` gives an encoded PQ output's size
+  ([#798](https://github.com/zakura-core/common/pull/798)).
+- The transaction builder can leave post-quantum (PQ) inputs for an outside
+  signer, such as a hardware wallet. `Builder::add_transparent_pq_input_external`
+  adds a PQ input by public key, and `Builder::build_for_pq_signing` proves and
+  signs everything else, then returns a `builder::PqUnsignedTransaction` whose
+  `pq_signing_requests` lists one `builder::PqSigningRequest` (with a
+  `builder::PqSigningRequestId`) per missing signature.
+  `PqUnsignedTransaction::apply_pq_signatures` takes bare signatures by request
+  id, and `PqUnsignedTransaction::finish` writes each input script and returns
+  the `BuildResult`. `builder::PqSignatureError` says why a signature was
+  refused ([#800](https://github.com/zakura-core/common/pull/800)).
+- `transaction::pq::pczt`, behind the `pczt` feature: the PCZT section for the
+  post-quantum (PQ) inputs and outputs of a v7 transaction, with the roles that
+  parse, sign, merge, finalize and extract it
+  ([#805](https://github.com/zakura-core/common/pull/805)).
+- Added `transaction::v7::LockboxId` and `transaction::v7::LockboxDeposit` for
+  the per-lockbox deposits of a ZIP 248 coinbase bundle, and
+  `v7::TransactionRuleError::UnassignedLockbox`
+  ([#807](https://github.com/zakura-core/common/pull/807)).
+
+### Changed
+
+- Every v7 transparent bundle encodes and digests a PQ input list and a PQ
+  output list after the legacy ones, as two zero counts when it has neither.
+  The lock time follows them and is present when the bundle has a legacy or PQ
+  input. The identifier and signature digests of every v7 transaction with a
+  transparent bundle change, and so does the authorizing data commitment of
+  every one with a transparent input. A PQ output with an undefined format or
+  scheme doesn't decode, and the v7 transaction rules count PQ inputs and
+  outputs under the transparent delta. `TransactionData::transparent_bundle`
+  holds only the legacy entries, so it is `None` for a transaction whose
+  transparent bundle has only PQ entries; read those with
+  `TransactionData::pq_parts`
+  ([#796](https://github.com/zakura-core/common/pull/796)).
+- `TransactionData::map_bundles` and `TransactionData::try_map_bundles` take
+  a closure that maps the PQ parts
+  ([#796](https://github.com/zakura-core/common/pull/796)).
+- `TransactionDigest::digest_transparent` no longer takes the lock time, and
+  `TransparentDigests` no longer has a `lock_time` field.
+  `TransactionDigest::digest_v7` takes the lock time and the PQ parts instead,
+  and `V7TxIdDigests` gains `transparent_lock_time` and `pq_effects_digest`.
+  `txid::BlockTxCommitmentDigester`'s `TransparentDigest` is now a hash state
+  and its `V7Digest` the PQ auth digest
+  ([#796](https://github.com/zakura-core/common/pull/796)).
+- `builder::Error` has the new variants `PqRequiresV7`, `PqInputKeyMismatch`
+  and `PqSigning` ([#798](https://github.com/zakura-core/common/pull/798)).
+- A builder with a PQ input or output selects v7, and refuses another proposed
+  version with `Error::PqRequiresV7`
+  ([#798](https://github.com/zakura-core/common/pull/798)).
+- `builder::Error` has the new variant `PqSignature`, which `Builder::build`
+  returns before building anything if a PQ input was added by public key
+  ([#800](https://github.com/zakura-core/common/pull/800)).
+- **Breaking:** `builder::PcztParts` has a new field, `pq_transparent`, that
+  holds the PQ section. Code that constructs or exhaustively destructures
+  `PcztParts` must name it
+  ([#805](https://github.com/zakura-core/common/pull/805)).
+- `Builder::build_for_pczt` now builds a v7 PCZT for a standard transaction
+  without shielded spends, outputs or actions, where it returned
+  `Error::PcztUnsupported` for every v7 transaction
+  ([#805](https://github.com/zakura-core/common/pull/805)).
+- The v7 coinbase bundle encodes its lockbox deposits as ZIP 248's
+  `mLockboxDeposits` map instead of one `lockboxValue`.
+  `v7::CoinbaseBundle::new` and `builder::V7CoinbaseConfig::new` take a
+  `Vec<LockboxDeposit>`, `CoinbaseBundle::lockbox_value` is replaced by
+  `lockbox_deposits`, the `V7CoinbaseConfig::lockbox_value` field by
+  `lockbox_deposits`, and `v7::CoinbaseError` gains `UnorderedLockboxDeposits`
+  and `ZeroLockboxDeposit`
+  ([#807](https://github.com/zakura-core/common/pull/807)).
+
 ## [7.0.0-alpha.1] - 2026-12-05
 
 ### Changed

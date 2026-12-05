@@ -10,6 +10,34 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.0.4-alpha.2] - 2026-12-05
+
+### Added
+
+- Added `pq::MAX_INPUT_CHECKS`, the most signature checks with a non-empty
+  signature one post-quantum input may run
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+
+### Changed
+
+- `pq::CheckBudget::new` now caps a budget at `pq::MAX_INPUT_CHECKS` checks,
+  however large the input script, as the draft post-quantum transparent ZIP
+  requires. A spend that runs more is invalid
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+- Renamed the post-quantum opcodes `pq::OP_CHECKBONSAISIG`,
+  `pq::OP_CHECKBONSAISIGVERIFY` and `pq::OP_CHECKBONSAISIGADD` to
+  `pq::OP_CHECKPQSIG`, `pq::OP_CHECKPQSIGVERIFY` and `pq::OP_CHECKPQSIGADD`;
+  their byte values are unchanged
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+- Renamed the post-quantum size limits `pq::MAX_PUSH_BYTES`,
+  `pq::MAX_INPUT_BYTES` and `pq::MAX_SCRIPT_BYTES` to
+  `pq::MAX_ARGUMENT_BYTES`, `pq::MAX_INPUT_SCRIPT_BYTES` and
+  `pq::MAX_BODY_BYTES`; their values are unchanged
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+- Renamed `pq::SpendingInput::redeem_script` to `pq::SpendingInput::body`, and
+  `pq::Error::MissingScript` to `pq::Error::MissingBody`
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+
 ## [0.0.4-alpha.1] - 2026-12-05
 
 ### Added

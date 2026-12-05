@@ -10,6 +10,28 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.2] - 2026-12-05
+
+### Added
+
+- Added `UnifiedAddress::with_pq_transparent_receiver`, which checks the Bonsai
+  companion rule, and `has_pq_transparent` and `pq_transparent`.
+  `prune_retaining` keeps the receiver when the requested typecodes include it.
+  `Address::can_receive_as` doesn't count it as a transparent receiver until an
+  output paying it can be built ([#792](https://github.com/zakura-core/common/pull/792)).
+- Added `UnifiedAddress::from_pq_transparent_receiver`, which builds an address
+  whose only receiver is a post-quantum one, with optional Address Expiry. It
+  encodes only at ZIP 316 Revision 2, as a `tu` address
+  ([#793](https://github.com/zakura-core/common/pull/793)).
+
+### Changed
+
+- `UnifiedAddress::encode`, `UnifiedAddress::to_zcash_address`,
+  `Address::encode` and `Address::to_zcash_address` encode an address with a
+  post-quantum receiver at ZIP 316 Revision 2, as a `tu` address, and keep
+  preferring Revision 0 for every other address
+  ([#792](https://github.com/zakura-core/common/pull/792)).
+
 ## [7.0.0-alpha.1] - 2026-12-05
 
 ### Added
