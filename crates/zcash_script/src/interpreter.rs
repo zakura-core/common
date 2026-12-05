@@ -75,41 +75,34 @@ pub enum Error {
     PubKeyType,
 
     /// PQ encodings have a fixed signature size.
-    #[cfg(feature = "pq")]
     #[error("invalid PQ signature length")]
     PqSignatureSize,
 
     /// The PQ evaluator bounds bytes as well as the legacy item count.
-    #[cfg(feature = "pq")]
     #[error("PQ script stack byte limit exceeded")]
     StackBytes,
 
     /// `OP_CHECKSIG` and `OP_CHECKSIGVERIFY` are invalid anywhere in a PQ script, executed
     /// or not: a PQ script checks signatures only with its own opcodes, so a legacy opcode
     /// never takes a second meaning there.
-    #[cfg(feature = "pq")]
-    #[error("OP_CHECKSIG and OP_CHECKSIGVERIFY are invalid in PQ scripts; use OP_CHECKBONSAISIG")]
+    #[error("OP_CHECKSIG and OP_CHECKSIGVERIFY are invalid in PQ scripts; use OP_CHECKPQSIG")]
     PqLegacyCheckSig,
 
     /// `OP_CHECKMULTISIG` and `OP_CHECKMULTISIGVERIFY` are invalid anywhere in a PQ
     /// script: they cannot say in advance how many checks they will run.
-    #[cfg(feature = "pq")]
-    #[error("multisig opcodes are invalid in PQ scripts; use OP_CHECKBONSAISIGADD")]
+    #[error("multisig opcodes are invalid in PQ scripts; use OP_CHECKPQSIGADD")]
     PqMultisig,
 
     /// A PQ spend ran more signature checks than its input pays for.
-    #[cfg(feature = "pq")]
     #[error("PQ signature checks exceed the input's byte budget")]
     PqCheckBudget,
 
     /// A non-empty PQ signature failed. Only an empty signature may evaluate to false.
-    #[cfg(feature = "pq")]
     #[error("non-empty PQ signature failed")]
     PqNullFail,
 
     /// A PQ `IF` or `NOTIF` was given something other than an empty item or `0x01`, so a
     /// third party could have swapped it for another value of the same truth.
-    #[cfg(feature = "pq")]
     #[error("PQ IF/NOTIF argument must be empty or 0x01")]
     PqMinimalIf,
 
@@ -493,7 +486,6 @@ impl State {
         &self.altstack
     }
 
-    #[cfg(feature = "pq")]
     pub(crate) fn check_stack_bytes(&self, limit: usize) -> Result<(), Error> {
         let mut remaining = limit;
         for item in self.stack.iter().chain(self.altstack.iter()) {
