@@ -459,13 +459,11 @@ fn the_signature_operation_count_is_capped_at_twenty_checks() {
     }
     body.push(0x51);
     assert_eq!(pq::signature_check_count(&Code(body.clone())), 30);
-    // Twenty-five signatures' worth of bytes pays for more than twenty checks.
-    let mut arguments = Vec::new();
-    for _ in 0..25 {
-        arguments.extend(push(&vec![0xee; pq::MAX_ARGUMENT_BYTES]));
-    }
+    // Supply enough bytes for one check beyond the cap while staying within the input limit.
+    let arguments = push(&vec![0xee; pq::MAX_ARGUMENT_BYTES]).repeat(pq::MAX_INPUT_CHECKS + 1);
     let serialized = input(&arguments, &body);
-    assert!(serialized.len() / crypto::SIGNATURE_BYTES >= 25);
+    assert!(serialized.len() <= pq::MAX_INPUT_SCRIPT_BYTES);
+    assert!(serialized.len() / crypto::SIGNATURE_BYTES > pq::MAX_INPUT_CHECKS);
     let spend = output(&body).authenticate_spend(&serialized).unwrap();
     assert_eq!(
         spend.sig_op_count(),
