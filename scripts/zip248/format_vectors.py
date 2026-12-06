@@ -19,9 +19,8 @@ HEADER = '''//! Known-answer vectors for typed v7 transactions.
 //! implementation of the ZIP 248 digests written in Python from the ZIP text alone
 //! (`scripts/zip248/oracle.py`); `scripts/zip248/README.md` describes how to regenerate
 //! them. Each transaction is shaped like one consensus could accept: its value pool
-//! deltas balance, a coinbase transaction spends nothing, and none has an NSM delta,
-//! which this implementation assumes NU8 does not activate. Their signatures and proofs
-//! do not verify.
+//! deltas balance, a coinbase transaction spends nothing, and an NSM delta (ZIP 233) is
+//! not positive. Their signatures and proofs do not verify.
 
 pub(crate) struct TestVector {
     /// A human-readable summary of the bundles present.

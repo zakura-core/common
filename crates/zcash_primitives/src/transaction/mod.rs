@@ -560,11 +560,12 @@ impl<A: Authorization> TransactionData<A> {
     /// the sign of the fee, that the value pool deltas sum to zero, that the transaction
     /// has an input and an output, that an Orchard or Ironwood bundle has spends or
     /// outputs enabled, that the Orchard and Sapling pool balances are not negative, that
-    /// no transparent input has a null previous output, that the transparent delta is
-    /// consistent with the transparent outputs, and that a coinbase transaction has no
-    /// Orchard actions or Sapling outputs, expires at its block height, deposits only into
-    /// assigned lockboxes, and has a coinbase delta equal to the block subsidy less the
-    /// lockbox deposits and the ZIP 235 fee contribution.
+    /// the ZIP 233 NSM delta is not positive, that no transparent input has a null
+    /// previous output, that the transparent delta is consistent with the transparent
+    /// outputs, and that a coinbase transaction has no Orchard actions or Sapling
+    /// outputs, expires at its block height, deposits only into assigned lockboxes, and
+    /// has a coinbase delta equal to the block subsidy less the lockbox deposits and the
+    /// ZIP 235 fee contribution.
     ///
     /// It does not verify proofs or signatures, or any rule on the contents of a shielded
     /// bundle, and it does not check the limit of 65,535 Sapling spends, Sapling outputs,

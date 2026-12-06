@@ -367,6 +367,62 @@ fn v7_builder_creates_a_post_quantum_output() {
     assert_eq!(outputs[0].commitment(), &commitment);
 }
 
+/// A removal from circulation (ZIP 233) is paid like an output, and the NSM delta is its
+/// negation. Only a v7 transaction can carry one, so the builder selects v7.
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn v7_builder_removes_value_from_circulation() {
+    use ::transparent::{
+        builder::TransparentSigningSet,
+        bundle::{OutPoint, TxOut},
+        keys::{AccountPrivKey, NonHardenedChildIndex},
+    };
+    use zip32::AccountId;
+
+    let mut builder = Builder::new(network(), NU8.into(), standard(None));
+    let mut signing_set = TransparentSigningSet::new();
+    let tsk = AccountPrivKey::from_seed(&network(), &[0u8; 32], AccountId::ZERO).unwrap();
+    let pubkey = signing_set.add_key(
+        tsk.derive_external_secret_key(NonHardenedChildIndex::ZERO)
+            .unwrap(),
+    );
+    let prev_coin = TxOut::new(
+        Zatoshis::const_from_u64(50_000),
+        TransparentAddress::from_pubkey(&pubkey).script().into(),
+    );
+    builder
+        .add_transparent_p2pkh_input(pubkey, OutPoint::new([1; 32], 0), prev_coin)
+        .unwrap();
+    builder.set_zip233_amount(Zatoshis::const_from_u64(40_000));
+    for version in [TxVersion::V5, TxVersion::V6] {
+        assert_matches!(
+            builder.propose_version::<Infallible>(version),
+            Err(Error::Zip233RequiresV7(v)) if v == version
+        );
+    }
+
+    // The removal is the only output, and the input pays it and the 10,000 zatoshi fee.
+    let tx = builder
+        .mock_build(&signing_set, &[], &[], thread_rng())
+        .unwrap()
+        .transaction()
+        .clone();
+    let tx = round_trip(&tx);
+    assert_eq!(tx.version(), TxVersion::V7);
+    assert!(tx.transparent_bundle().unwrap().vout.is_empty());
+    assert_eq!(
+        tx.v7_fields().unwrap().value_deltas,
+        ValueDeltas {
+            transparent: ZatBalance::const_from_i64(50_000),
+            fee: ZatBalance::const_from_i64(-10_000),
+            nsm: ZatBalance::const_from_i64(-40_000),
+            ..ValueDeltas::default()
+        }
+    );
+    assert_eq!(delta_sum(&tx), 0);
+    assert_eq!(tx.check_v7_transaction_rules(), Ok(()));
+}
+
 /// A single Bonsai key, and the commitment of the PQ output that pays it.
 fn pq_key(seed: u8) -> (::transparent::pq::bonsai::SigningKey, [u8; 32]) {
     use ::transparent::pq::{ParameterSet, bonsai, single_key};
@@ -776,6 +832,7 @@ fn v7_coinbase_states_its_block_and_balances() {
             transparent: -ZatBalance::const_from_i64(miner_reward(fees, nsm) as i64),
             coinbase: ZatBalance::const_from_i64(312_500_000 - 37_500_000 - 6_000),
             fee: ZatBalance::const_from_i64(10_000),
+            nsm: ZatBalance::zero(),
         }
     );
     assert_eq!(delta_sum(&tx), 0);
@@ -785,6 +842,22 @@ fn v7_coinbase_states_its_block_and_balances() {
         }),
         Ok(Some(Zatoshis::ZERO))
     );
+}
+
+/// A v7 coinbase transaction may remove value from circulation (ZIP 233). Its outputs
+/// then pay that much less.
+#[test]
+fn v7_coinbase_may_remove_value_from_circulation() {
+    let (fees, nsm) = (10_000, 6_000);
+    let mut builder = coinbase_builder(v7_coinbase(fees), miner_reward(fees, nsm) - 1_000_000);
+    builder.set_zip233_amount(Zatoshis::const_from_u64(1_000_000));
+    let tx = round_trip(&build_coinbase(builder).unwrap());
+    assert_eq!(
+        tx.v7_fields().unwrap().value_deltas.nsm,
+        ZatBalance::const_from_i64(-1_000_000)
+    );
+    assert_eq!(delta_sum(&tx), 0);
+    assert_eq!(tx.check_v7_transaction_rules(), Ok(()));
 }
 
 #[test]
@@ -1323,6 +1396,22 @@ fn pczt_supports_v7_with_unused_shielded_pools() {
     assert!(parts.orchard.is_none());
     assert!(parts.ironwood.is_none());
     assert!(parts.pq_transparent.is_some());
+}
+
+/// A v7 PCZT can't carry a removal from circulation (ZIP 233).
+#[cfg(feature = "pczt")]
+#[test]
+fn pczt_does_not_support_a_v7_removal_from_circulation() {
+    let mut builder = pczt_v7_builder(BundlePadding::DEFAULT, BundlePadding::DEFAULT);
+    builder.set_zip233_amount(Zatoshis::const_from_u64(1_000));
+    pay_pq_change(&mut builder);
+    assert_matches!(
+        builder.build_for_pczt(
+            thread_rng(),
+            &crate::transaction::fees::zip317::FeeRule::standard(),
+        ),
+        Err(Error::PcztUnsupported(TxVersion::V7))
+    );
 }
 
 /// A v7 PCZT meets the rules that `build` checks, such as having an output, which a
