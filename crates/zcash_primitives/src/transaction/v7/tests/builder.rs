@@ -629,6 +629,8 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
         .add_orchard_spend::<Infallible>(orchard_fvk, orchard_note, orchard_path)
         .unwrap();
 
+    #[cfg(feature = "std")]
+    let before = crate::transaction::sighash_v7::PREFIXES_COMPUTED.get();
     let tx = builder
         .mock_build(
             &signing_set,
@@ -639,6 +641,12 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
         .unwrap()
         .transaction()
         .clone();
+    #[cfg(feature = "std")]
+    assert_eq!(
+        crate::transaction::sighash_v7::PREFIXES_COMPUTED.get() - before,
+        1,
+        "the transparent input and both shielded bundles must reuse one signing prefix"
+    );
     let tx = round_trip(&tx);
     assert_eq!(delta_sum(&tx), 0);
     let ironwood = tx.ironwood_bundle().unwrap();
@@ -657,9 +665,13 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
     let prepared = V7SignatureHashes::new(&verifying).unwrap();
     let sighashes = prepared
         .shielded_sighashes(ShieldedBundleType::Ironwood)
+        .unwrap()
+        .into_orchard_digests(ValuePool::Ironwood)
         .unwrap();
     let orchard_sighashes = prepared
         .shielded_sighashes(ShieldedBundleType::Orchard)
+        .unwrap()
+        .into_orchard_digests(ValuePool::Orchard)
         .unwrap();
     let circuit = orchard::bundle_version_for_branch(BranchId::Nu8, ::orchard::ValuePool::Ironwood)
         .unwrap()
@@ -1076,6 +1088,8 @@ fn v7_coinbase_with_ironwood_reward_verifies() {
     let sighashes = V7SignatureHashes::new(&verifying)
         .unwrap()
         .shielded_sighashes(ShieldedBundleType::Ironwood)
+        .unwrap()
+        .into_orchard_digests(::orchard::ValuePool::Ironwood)
         .unwrap();
     let vk = ::orchard::circuit::VerifyingKey::build(
         orchard::bundle_version_for_branch(BranchId::Nu8, ::orchard::ValuePool::Ironwood)
@@ -1083,7 +1097,7 @@ fn v7_coinbase_with_ironwood_reward_verifies() {
             .circuit_version(),
     );
     let mut validator = ::orchard::bundle::BatchValidator::new(&vk);
-    validator.add_bundle(ironwood, &sighashes).unwrap();
+    validator.add_bundle(ironwood, sighashes).unwrap();
     assert!(validator.validate(thread_rng()));
 }
 

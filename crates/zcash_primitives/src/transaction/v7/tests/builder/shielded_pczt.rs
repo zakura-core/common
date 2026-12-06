@@ -7,6 +7,7 @@
 //! signatures must verify against the digests a validator computes from the final
 //! transaction.
 
+use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::convert::Infallible;
@@ -20,13 +21,13 @@ use ::orchard::{
     circuit::VerifyingKey,
     keys::{FullViewingKey, Scope, SpendAuthorizingKey, SpendingKey},
     note::{NoteVersion, RandomSeed, Rho},
-    pczt::IoFinalizerError,
+    pczt::{BindingError, IoFinalizerError},
     tree::{MerkleHashOrchard, MerklePath},
 };
 use ::sapling::{
     Node, Rseed,
     bundle::SignatureDigests as SaplingDigests,
-    pczt::IoFinalizerError as SaplingIoFinalizerError,
+    pczt::{BindingError as SaplingBindingError, IoFinalizerError as SaplingIoFinalizerError},
     prover::mock::{MockOutputProver, MockSpendProver},
     zip32::ExtendedSpendingKey,
 };
@@ -52,7 +53,7 @@ use crate::transaction::{
     },
     components::orchard::bundle_version_for_branch,
     fees::zip317,
-    sighash::{V7ShieldedSighashes, V7SignatureHashes},
+    sighash::{SighashError, V7ShieldedSighashes, V7SignatureHashes},
     v7::{PqTxOut, ShieldedBundleType, V7Fields, ValueDeltas},
 };
 
@@ -451,7 +452,8 @@ fn finalize_and_prove(parts: &mut PcztParts<LocalNetwork>, rng: &mut StdRng) {
     let [sapling, orchard, ironwood] = pczt_digests(parts);
     let pk = cached_orchard_proving_key(circuit()).unwrap();
     if let Some(bundle) = parts.sapling.as_mut() {
-        bundle.finalize_io(sapling.unwrap(), &mut *rng).unwrap();
+        let digests = sapling.unwrap().into_sapling_digests().unwrap();
+        bundle.finalize_io(digests, &mut *rng).unwrap();
         let pgk = keys().sapling.expsk.proof_generation_key();
         bundle
             .update_with(|mut updater| {
@@ -472,12 +474,13 @@ fn finalize_and_prove(parts: &mut PcztParts<LocalNetwork>, rng: &mut StdRng) {
             .create_proofs(&MockSpendProver, &MockOutputProver, &mut *rng)
             .unwrap();
     }
-    for (bundle, digests) in [
-        (parts.orchard.as_mut(), orchard),
-        (parts.ironwood.as_mut(), ironwood),
+    for (bundle, digests, pool) in [
+        (parts.orchard.as_mut(), orchard, ValuePool::Orchard),
+        (parts.ironwood.as_mut(), ironwood, ValuePool::Ironwood),
     ] {
         if let Some(bundle) = bundle {
-            bundle.finalize_io(digests.unwrap(), &mut *rng).unwrap();
+            let digests = digests.unwrap().into_orchard_digests(pool).unwrap();
+            bundle.finalize_io(digests, &mut *rng).unwrap();
             bundle.create_proof(pk, &mut *rng).unwrap();
         }
     }
@@ -533,21 +536,21 @@ fn extract(parts: &PcztParts<LocalNetwork>, rng: &mut StdRng) -> Transaction {
     let [sapling, orchard, ironwood] = pczt_digests(parts);
     let sapling = parts.sapling.as_ref().and_then(|b| {
         b.extract::<ZatBalance>().unwrap().map(|b| {
-            b.apply_binding_signature(sapling.unwrap(), &mut *rng)
+            b.apply_binding_signature(sapling.unwrap().into_sapling_digests().unwrap(), &mut *rng)
                 .unwrap()
         })
     });
-    let mut bind = |bundle: Option<&::orchard::pczt::Bundle>,
-                    digests: Option<V7ShieldedSighashes>| {
-        bundle.and_then(|b| {
-            b.extract::<ZatBalance>().unwrap().map(|b| {
-                b.apply_binding_signature(digests.unwrap(), &mut *rng)
-                    .unwrap()
+    let mut bind =
+        |bundle: Option<&::orchard::pczt::Bundle>, digests: Option<V7ShieldedSighashes>, pool| {
+            bundle.and_then(|b| {
+                b.extract::<ZatBalance>().unwrap().map(|b| {
+                    let digests = digests.unwrap().into_orchard_digests(pool).unwrap();
+                    b.apply_binding_signature(digests, &mut *rng).unwrap()
+                })
             })
-        })
-    };
-    let orchard = bind(parts.orchard.as_ref(), orchard);
-    let ironwood = bind(parts.ironwood.as_ref(), ironwood);
+        };
+    let orchard = bind(parts.orchard.as_ref(), orchard, ValuePool::Orchard);
+    let ironwood = bind(parts.ironwood.as_ref(), ironwood, ValuePool::Ironwood);
     TransactionData::<Authorized>::from_parts_v7_with_pq(
         parts.consensus_branch_id,
         parts.lock_time,
@@ -586,14 +589,17 @@ fn assert_all_verify(tx: &Transaction, shape: &Shape) {
 
     let vk = VerifyingKey::build(circuit());
     for (bundle, pool) in [
-        (tx.orchard_bundle(), ShieldedBundleType::Orchard),
-        (tx.ironwood_bundle(), ShieldedBundleType::Ironwood),
+        (tx.orchard_bundle(), ValuePool::Orchard),
+        (tx.ironwood_bundle(), ValuePool::Ironwood),
     ] {
         if let Some(bundle) = bundle {
-            let mut validator = BatchValidator::new(&vk);
-            validator
-                .add_bundle(bundle, prepared.shielded_sighashes(pool).unwrap())
+            let digests = prepared
+                .shielded_sighashes(pool.into())
+                .unwrap()
+                .into_orchard_digests(pool)
                 .unwrap();
+            let mut validator = BatchValidator::new(&vk);
+            validator.add_bundle(bundle, digests).unwrap();
             assert!(
                 validator.validate(StdRng::seed_from_u64(9)),
                 "{pool:?} bundle"
@@ -670,8 +676,10 @@ fn a_pczt_spends_and_pays_both_pq_and_ironwood() {
     assert!(tx.ironwood_bundle().unwrap().actions().len() >= 2);
 }
 
-/// The IO Finalizer and the Transaction Extractor refuse digests for another pool or
-/// another number of spends or actions, and leave the bundle as it was.
+/// The digests of one shielded bundle convert only for that bundle, and the IO
+/// Finalizer and the Transaction Extractor refuse digests for another pool or another
+/// number of spends or actions, leaving the bundle as it was. Each refusal names both
+/// the bundle that was expected and the one the digests were made for.
 #[test]
 fn shielded_pczt_roles_refuse_digests_of_another_bundle() {
     let mut rng = StdRng::seed_from_u64(3);
@@ -679,21 +687,79 @@ fn shielded_pczt_roles_refuse_digests_of_another_bundle() {
     let [sapling, orchard, ironwood] = pczt_digests(&parts);
     let (sapling, orchard, ironwood) = (sapling.unwrap(), orchard.unwrap(), ironwood.unwrap());
 
+    // Digests of another protocol's bundle do not convert, even for a bundle of the same
+    // size.
+    let ironwood_bundle = parts.ironwood.as_ref().unwrap();
+    assert_eq!(sapling.spend_auth().len(), ironwood_bundle.actions().len());
+    let refused = sapling.clone().into_orchard_digests(ValuePool::Ironwood);
+    assert_eq!(
+        refused,
+        Err(SighashError::IncompatibleShieldedPool {
+            expected: ShieldedBundleType::Ironwood,
+            actual: ShieldedBundleType::Sapling,
+        })
+    );
+    assert_names_both(refused.unwrap_err(), "Ironwood", "Sapling");
+    let refused = ironwood.clone().into_sapling_digests();
+    assert_eq!(
+        refused,
+        Err(SighashError::IncompatibleShieldedPool {
+            expected: ShieldedBundleType::Sapling,
+            actual: ShieldedBundleType::Ironwood,
+        })
+    );
+    assert_names_both(refused.unwrap_err(), "Sapling", "Ironwood");
+
+    let untagged_orchard =
+        OrchardDigests::per_signature(orchard.spend_auth().to_vec(), orchard.binding());
+    let untagged_ironwood =
+        OrchardDigests::per_signature(ironwood.spend_auth().to_vec(), ironwood.binding());
+    let orchard = || {
+        orchard
+            .clone()
+            .into_orchard_digests(ValuePool::Orchard)
+            .unwrap()
+    };
+    let ironwood = || {
+        ironwood
+            .clone()
+            .into_orchard_digests(ValuePool::Ironwood)
+            .unwrap()
+    };
+    let sapling = || sapling.clone().into_sapling_digests().unwrap();
+
     let bundle = parts.ironwood.as_mut().unwrap();
     let actions = bundle.actions().len();
-    assert_eq!(sapling.spend_auth().len(), actions);
+    let too_many = || {
+        OrchardDigests::per_signature_for_pool(
+            ValuePool::Ironwood,
+            vec![[0; 32]; actions + 1],
+            [0; 32],
+        )
+    };
+    let dummy = bundle
+        .actions()
+        .iter()
+        .position(|action| action.spend().dummy_sk().is_some())
+        .unwrap();
     assert_matches!(
-        bundle.finalize_io(&sapling, &mut rng),
-        Err(IoFinalizerError::IncompatibleSignatureDigests)
+        bundle.finalize_io(untagged_orchard, &mut rng),
+        Err(IoFinalizerError::MissingSignatureDigestPool {
+            expected: ValuePool::Ironwood
+        })
     );
-    let too_many = || OrchardDigests::per_signature(vec![[0; 32]; actions + 1], [0; 32]);
+    assert!(bundle.bsk().is_none());
+    assert!(bundle.actions()[dummy].spend().dummy_sk().is_some());
+    assert!(bundle.actions()[dummy].spend().spend_auth_sig().is_none());
+    let refused = bundle.finalize_io(orchard(), &mut rng);
     assert_matches!(
-        bundle.finalize_io(orchard.clone(), &mut rng),
+        refused,
         Err(IoFinalizerError::SignatureDigestPool {
             expected: ValuePool::Ironwood,
             actual: ValuePool::Orchard,
         })
     );
+    assert_names_both(refused.unwrap_err(), "Ironwood", "Orchard");
     assert_matches!(
         bundle.finalize_io(too_many(), &mut rng),
         Err(IoFinalizerError::SignatureDigestCount { expected, actual })
@@ -702,11 +768,6 @@ fn shielded_pczt_roles_refuse_digests_of_another_bundle() {
 
     let bundle = parts.sapling.as_mut().unwrap();
     let spends = bundle.spends().len();
-    assert_eq!(ironwood.spend_auth().len(), spends);
-    assert_matches!(
-        bundle.finalize_io(&ironwood, &mut rng),
-        Err(SaplingIoFinalizerError::IncompatibleSignatureDigests)
-    );
     let too_many_sapling = || SaplingDigests::per_signature(vec![[0; 32]; spends + 1], [0; 32]);
     assert_matches!(
         bundle.finalize_io(too_many_sapling(), &mut rng),
@@ -729,25 +790,37 @@ fn shielded_pczt_roles_refuse_digests_of_another_bundle() {
             .unwrap()
             .unwrap()
     };
-    assert!(
+    // Even the correct digest bytes must carry the pool at extraction.
+    assert_eq!(
         unbound()
-            .apply_binding_signature(&sapling, &mut rng)
-            .is_none()
+            .apply_binding_signature(untagged_ironwood, &mut rng)
+            .err(),
+        Some(BindingError::MissingSignatureDigestPool {
+            expected: ValuePool::Ironwood
+        })
     );
-    assert!(
-        unbound()
-            .apply_binding_signature(orchard, &mut rng)
-            .is_none()
+    let refused = unbound().apply_binding_signature(orchard(), &mut rng);
+    assert_eq!(
+        refused.as_ref().err(),
+        Some(&BindingError::SignatureDigestPool {
+            expected: ValuePool::Ironwood,
+            actual: ValuePool::Orchard,
+        })
     );
-    assert!(
+    assert_names_both(refused.unwrap_err(), "Ironwood", "Orchard");
+    assert_eq!(
         unbound()
             .apply_binding_signature(too_many(), &mut rng)
-            .is_none()
+            .err(),
+        Some(BindingError::SignatureDigestCount {
+            expected: actions,
+            actual: actions + 1,
+        })
     );
     assert!(
         unbound()
-            .apply_binding_signature(ironwood.clone(), &mut rng)
-            .is_some()
+            .apply_binding_signature(ironwood(), &mut rng)
+            .is_ok()
     );
 
     let unbound_sapling = || {
@@ -759,20 +832,29 @@ fn shielded_pczt_roles_refuse_digests_of_another_bundle() {
             .unwrap()
             .unwrap()
     };
-    assert!(
-        unbound_sapling()
-            .apply_binding_signature(&ironwood, &mut rng)
-            .is_none()
-    );
-    assert!(
+    assert_eq!(
         unbound_sapling()
             .apply_binding_signature(too_many_sapling(), &mut rng)
-            .is_none()
+            .err(),
+        Some(SaplingBindingError::SignatureDigestCount {
+            expected: spends,
+            actual: spends + 1,
+        })
     );
     assert!(
         unbound_sapling()
-            .apply_binding_signature(sapling, &mut rng)
-            .is_some()
+            .apply_binding_signature(sapling(), &mut rng)
+            .is_ok()
+    );
+}
+
+/// Checks that `error`'s message names the bundle or pool that was `expected` and the
+/// one the digests were made for (`actual`).
+fn assert_names_both(error: impl core::fmt::Display, expected: &str, actual: &str) {
+    let message = error.to_string();
+    assert!(
+        message.contains(expected) && message.contains(actual),
+        "{message:?} names both {expected} and {actual}"
     );
 }
 
@@ -797,9 +879,9 @@ fn a_shared_digest_does_not_bind_a_v7_bundle() {
         .extract::<ZatBalance>()
         .unwrap()
         .unwrap();
-    assert!(
-        unbound
-            .apply_binding_signature(ironwood, &mut rng)
-            .is_none()
+    let digests = ironwood.into_orchard_digests(ValuePool::Ironwood).unwrap();
+    assert_matches!(
+        unbound.apply_binding_signature(digests, &mut rng),
+        Err(BindingError::InvalidSpendAuthSig { .. })
     );
 }

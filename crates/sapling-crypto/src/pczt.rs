@@ -41,7 +41,7 @@ mod signer;
 pub use signer::SignerError;
 
 mod tx_extractor;
-pub use tx_extractor::{TxExtractorError, Unbound};
+pub use tx_extractor::{BindingError, TxExtractorError, Unbound};
 
 /// PCZT fields that are specific to producing the transaction's Sapling bundle (if any).
 ///

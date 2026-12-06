@@ -132,8 +132,6 @@ pub enum Error {
     InvalidAmount,
     /// External signature is not valid.
     InvalidExternalSignature,
-    /// The supplied digests could not be converted for this shielded signature protocol.
-    IncompatibleSignatureDigests,
     /// The per-signature digests describe a bundle with another number of spends.
     SignatureDigestCount {
         /// The number of spends in the bundle.
@@ -165,9 +163,6 @@ impl fmt::Display for Error {
             Error::InvalidAddress => write!(f, "Invalid address"),
             Error::InvalidAmount => write!(f, "Invalid amount"),
             Error::InvalidExternalSignature => write!(f, "External signature was invalid"),
-            Error::IncompatibleSignatureDigests => f.write_str(
-                "the supplied signature digests are incompatible with this shielded protocol",
-            ),
             Error::SignatureDigestCount { expected, actual } => write!(
                 f,
                 "The bundle has {expected} spends, but {actual} spend authorization digests were supplied"
@@ -1260,18 +1255,15 @@ impl<P: InProgressProofs, V> Bundle<InProgress<P, Unsigned>, V> {
     /// a transaction before v7, whose signatures share one digest, or
     /// [`SignatureDigests::per_signature`] for a bundle of a v7 transaction.
     ///
-    /// Returns [`Error::IncompatibleSignatureDigests`] if the digests cannot be converted
-    /// for this signature protocol.
     /// Returns [`Error::SignatureDigestCount`] if per-signature digests describe a bundle
     /// with another number of spends.
     pub fn prepare<R: Rng + CryptoRng>(
         self,
         mut rng: R,
-        sighashes: impl TryInto<SignatureDigests>,
+        sighashes: impl Into<SignatureDigests>,
     ) -> Result<Bundle<InProgress<P, PartiallyAuthorized>, V>, Error> {
         let digests = sighashes
-            .try_into()
-            .map_err(|_| Error::IncompatibleSignatureDigests)?
+            .into()
             .for_bundle(self.shielded_spends().len())
             .map_err(|e| Error::SignatureDigestCount {
                 expected: e.expected,
@@ -1318,14 +1310,12 @@ impl<V> Bundle<InProgress<Proven, Unsigned>, V> {
     /// This is a helper method that wraps [`Bundle::prepare`], [`Bundle::sign`], and
     /// [`Bundle::finalize`].
     ///
-    /// Returns [`Error::IncompatibleSignatureDigests`] if the digests cannot be converted
-    /// for this signature protocol.
     /// Returns [`Error::SignatureDigestCount`] if per-signature digests describe a bundle
     /// with another number of spends.
     pub fn apply_signatures<R: Rng + CryptoRng>(
         self,
         mut rng: R,
-        sighashes: impl TryInto<SignatureDigests>,
+        sighashes: impl Into<SignatureDigests>,
         signing_keys: &[SpendAuthorizingKey],
     ) -> Result<Bundle<Authorized, V>, Error> {
         signing_keys

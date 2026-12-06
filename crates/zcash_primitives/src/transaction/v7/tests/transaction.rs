@@ -2081,39 +2081,39 @@ fn shielded_sighashes_match_each_signature_digest() {
             assert_eq!(*label, alloc::format!("s {pool} b"));
             assert_eq!(hex::encode(sighashes.binding()), *digest);
 
-            // The builders and batch validators receive exactly these digests, in order.
+            // The PCZT roles, builders and batch validators receive exactly these digests,
+            // in order, and only for the bundle they were computed for.
             let (spend_auth, binding) = (sighashes.spend_auth().to_vec(), sighashes.binding());
-            let wrong_pool = SighashError::IncompatibleShieldedPool(bundle_type);
-            let sapling_digests = match bundle_type {
-                ShieldedBundleType::Sapling => Ok(
-                    sapling::bundle::SignatureDigests::per_signature(spend_auth.clone(), binding),
-                ),
-                _ => Err(wrong_pool),
+            let wrong_bundle = |target| SighashError::IncompatibleShieldedPool {
+                expected: target,
+                actual: bundle_type,
             };
             assert_eq!(
-                sapling::bundle::SignatureDigests::try_from(&sighashes),
-                sapling_digests
+                sighashes.clone().into_sapling_digests(),
+                match bundle_type {
+                    ShieldedBundleType::Sapling =>
+                        Ok(sapling::bundle::SignatureDigests::per_signature(
+                            spend_auth.clone(),
+                            binding
+                        )),
+                    _ => Err(wrong_bundle(ShieldedBundleType::Sapling)),
+                }
             );
-            assert_eq!(
-                sapling::bundle::SignatureDigests::try_from(sighashes.clone()),
-                sapling_digests
-            );
-            let orchard_pool = match bundle_type {
-                ShieldedBundleType::Orchard => Ok(orchard::ValuePool::Orchard),
-                ShieldedBundleType::Ironwood => Ok(orchard::ValuePool::Ironwood),
-                ShieldedBundleType::Sapling => Err(wrong_pool),
-            };
-            let orchard_digests = orchard_pool.map(|pool| {
-                orchard::bundle::SignatureDigests::per_signature_for_pool(pool, spend_auth, binding)
-            });
-            assert_eq!(
-                orchard::bundle::SignatureDigests::try_from(&sighashes),
-                orchard_digests
-            );
-            assert_eq!(
-                orchard::bundle::SignatureDigests::try_from(sighashes),
-                orchard_digests
-            );
+            for pool in [orchard::ValuePool::Orchard, orchard::ValuePool::Ironwood] {
+                let target = ShieldedBundleType::from(pool);
+                assert_eq!(
+                    sighashes.clone().into_orchard_digests(pool),
+                    if bundle_type == target {
+                        Ok(orchard::bundle::SignatureDigests::per_signature_for_pool(
+                            pool,
+                            spend_auth.clone(),
+                            binding,
+                        ))
+                    } else {
+                        Err(wrong_bundle(target))
+                    }
+                );
+            }
         }
         assert!(expected.next().is_none());
     }

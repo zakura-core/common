@@ -91,18 +91,16 @@ impl BatchValidator {
     /// a transaction before v7, whose signatures share one digest, or
     /// [`SignatureDigests::per_signature`] for a bundle of a v7 transaction. Per-signature
     /// digests that describe a bundle with another number of spends make the bundle
-    /// invalid. This also returns false if the supplied digests cannot be converted to Sapling.
+    /// invalid.
     pub fn check_bundle<V: Copy + Into<i64>>(
         &mut self,
         bundle: Bundle<Authorized, V>,
-        sighashes: impl TryInto<SignatureDigests>,
+        sighashes: impl Into<SignatureDigests>,
     ) -> bool {
         self.bundles_added = true;
 
-        let Ok(digests) = sighashes.try_into() else {
-            return false;
-        };
-        let Ok(digests) = digests.for_bundle(bundle.shielded_spends().len()) else {
+        // Digests that describe another bundle cannot make this one valid.
+        let Ok(digests) = sighashes.into().for_bundle(bundle.shielded_spends().len()) else {
             return false;
         };
 

@@ -165,45 +165,84 @@ impl Authorization for Unbound {
 impl<V> crate::Bundle<Unbound, V> {
     /// Verifies every `spend_auth_sig` against its digest, and then binds the bundle.
     ///
-    /// `sighashes` are the digests the bundle's signatures sign: a `[u8; 32]` for a
-    /// transaction before v7, whose signatures all sign one digest, or
-    /// [`SignatureDigests::per_signature`] for a v7 transaction ([ZIP 248]), where each
-    /// spend authorization signature and the binding signature sign their own digests.
+    /// `sighashes` are the digests the bundle's signatures sign:
+    /// [`SignatureDigests::shared`] for a transaction before v7, whose signatures all sign
+    /// one digest, or [`SignatureDigests::per_signature`] for a v7 transaction
+    /// ([ZIP 248]), where each spend authorization signature and the binding signature
+    /// sign their own digests.
     ///
-    /// Returns `None` if a `spend_auth_sig` does not verify against its digest, or if
-    /// per-signature digests describe another number of spends.
-    ///
-    /// Returns `None` if the supplied digests cannot be converted for this shielded protocol.
+    /// Returns [`BindingError::SignatureDigestCount`] if per-signature digests describe
+    /// another number of spends, and [`BindingError::InvalidSpendAuthSig`] if a
+    /// `spend_auth_sig` does not verify against its digest.
     ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     pub fn apply_binding_signature<R: Rng + CryptoRng>(
         self,
-        sighashes: impl TryInto<SignatureDigests>,
+        sighashes: SignatureDigests,
         rng: R,
-    ) -> Option<crate::Bundle<Authorized, V>> {
+    ) -> Result<crate::Bundle<Authorized, V>, BindingError> {
         let digests = sighashes
-            .try_into()
-            .ok()?
             .for_bundle(self.shielded_spends().len())
-            .ok()?;
-        if self
+            .map_err(|e| BindingError::SignatureDigestCount {
+                expected: e.expected,
+                actual: e.actual,
+            })?;
+        if let Some(index) = self
             .shielded_spends()
             .iter()
             .zip(&digests.spend_auth)
-            .all(|(spend, sighash)| spend.rk().verify(sighash, spend.spend_auth_sig()).is_ok())
+            .position(|(spend, sighash)| {
+                spend.rk().verify(sighash, spend.spend_auth_sig()).is_err()
+            })
         {
-            let binding = digests.binding;
-            Some(self.map_authorization(
-                &mut (),
-                |_, p| p,
-                |_, p| p,
-                |_, s| s,
-                |_, Unbound { bsk }| Authorized {
-                    binding_sig: bsk.sign(rng, &binding),
-                },
-            ))
-        } else {
-            None
+            return Err(BindingError::InvalidSpendAuthSig { index });
+        }
+        let binding = digests.binding;
+        Ok(self.map_authorization(
+            &mut (),
+            |_, p| p,
+            |_, p| p,
+            |_, s| s,
+            |_, Unbound { bsk }| Authorized {
+                binding_sig: bsk.sign(rng, &binding),
+            },
+        ))
+    }
+}
+
+/// Errors that can occur while binding a Sapling bundle in the Transaction Extractor role.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BindingError {
+    /// Per-signature digests describe a bundle with another number of spends.
+    SignatureDigestCount {
+        /// The number of spends in the bundle.
+        expected: usize,
+        /// The number of spend authorization digests supplied.
+        actual: usize,
+    },
+    /// The spend authorization signature of the spend at `index` does not verify against
+    /// its digest.
+    InvalidSpendAuthSig {
+        /// The position of the spend in the bundle.
+        index: usize,
+    },
+}
+
+impl fmt::Display for BindingError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            BindingError::SignatureDigestCount { expected, actual } => write!(
+                f,
+                "{actual} spend authorization digests were supplied for a bundle with {expected} spends"
+            ),
+            BindingError::InvalidSpendAuthSig { index } => write!(
+                f,
+                "the `spend_auth_sig` of spend {index} does not verify against its digest"
+            ),
         }
     }
 }
+
+#[cfg(feature = "std")]
+impl std::error::Error for BindingError {}

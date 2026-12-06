@@ -40,7 +40,7 @@ use {
 use {
     crate::transaction::{
         Coinbase,
-        sighash::{SignableInput, V7ShieldedSighashes, V7SignatureHashes, signature_hash},
+        sighash::{SignableInput, V7SignatureHashes, signature_hash},
         txid::TxIdDigester,
     },
     ::sapling::prover::{OutputProver, SpendProver},
@@ -2300,31 +2300,32 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             signature_hash(&unauthed_tx, &SignableInput::Shielded, &legacy_txid)
                 .map(|hash| *hash.as_ref())
         });
-        let sapling_sighashes: Option<sapling::bundle::SignatureDigests> = unauthed_tx
+        let sapling_sighashes = unauthed_tx
             .sapling_bundle
             .as_ref()
-            .map(|_| {
-                shielded_digests(prepared.as_ref(), v7::ShieldedBundleType::Sapling, || {
-                    *legacy_shielded
-                })
+            .map(|_| match prepared.as_ref() {
+                Some(prepared) => prepared
+                    .shielded_sighashes(v7::ShieldedBundleType::Sapling)?
+                    .into_sapling_digests(),
+                None => legacy_shielded.map(sapling::bundle::SignatureDigests::shared),
             })
             .transpose()
             .map_err(Error::Sighash)?;
-        let orchard_sighashes: Option<orchard::bundle::SignatureDigests> = unauthed_tx
+        let orchard_sighashes = unauthed_tx
             .orchard_bundle
             .as_ref()
             .map(|_| {
-                shielded_digests(prepared.as_ref(), v7::ShieldedBundleType::Orchard, || {
+                orchard_digests(prepared.as_ref(), orchard::ValuePool::Orchard, || {
                     *legacy_shielded
                 })
             })
             .transpose()
             .map_err(Error::Sighash)?;
-        let ironwood_sighashes: Option<orchard::bundle::SignatureDigests> = unauthed_tx
+        let ironwood_sighashes = unauthed_tx
             .ironwood_bundle
             .as_ref()
             .map(|_| {
-                shielded_digests(prepared.as_ref(), v7::ShieldedBundleType::Ironwood, || {
+                orchard_digests(prepared.as_ref(), orchard::ValuePool::Ironwood, || {
                     *legacy_shielded
                 })
             })
@@ -2635,24 +2636,26 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     }
 }
 
-/// Returns the digests that the signatures of one shielded bundle sign.
+/// Returns the digests that the signatures of the Orchard or Ironwood bundle of `pool`
+/// sign.
 ///
 /// A v7 transaction (`prepared`) has one digest per signature. Earlier formats have one
-/// digest that every shielded signature shares, which `legacy` computes.
+/// digest that every shielded signature shares, which `legacy` supplies on demand.
 #[cfg(feature = "circuits")]
-fn shielded_digests<D, A>(
+fn orchard_digests<A>(
     prepared: Option<&V7SignatureHashes<'_, A>>,
-    bundle_type: v7::ShieldedBundleType,
+    pool: orchard::ValuePool,
     legacy: impl FnOnce() -> Result<[u8; 32], SighashError>,
-) -> Result<D, SighashError>
+) -> Result<orchard::bundle::SignatureDigests, SighashError>
 where
-    D: From<[u8; 32]> + TryFrom<V7ShieldedSighashes, Error = SighashError>,
     A: Authorization,
     A::TransparentAuth: transparent::sighash::TransparentAuthorizingContext,
 {
     match prepared {
-        Some(prepared) => D::try_from(prepared.shielded_sighashes(bundle_type)?),
-        None => legacy().map(D::from),
+        Some(prepared) => prepared
+            .shielded_sighashes(pool.into())?
+            .into_orchard_digests(pool),
+        None => legacy().map(orchard::bundle::SignatureDigests::shared),
     }
 }
 
