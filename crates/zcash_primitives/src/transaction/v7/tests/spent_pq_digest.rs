@@ -1,6 +1,6 @@
 //! Every v7 signature digest commits to the post-quantum (PQ) coins that the
-//! transaction's PQ inputs spend, through S.4b, and a PQ signature digest takes each PQ
-//! coin once.
+//! transaction's PQ inputs spend, through S.4b. A PQ signature's context no longer holds
+//! a digest of those coins; it holds only the input's own coin.
 //!
 //! [`reference_digests`] computes each digest from the bytes that ZIP 248 and the draft
 //! PQ transparent ZIP define, with S.4b between S.4 and S.5, without the production digest
