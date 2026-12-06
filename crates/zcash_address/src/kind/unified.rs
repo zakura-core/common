@@ -362,8 +362,8 @@ impl DataTypecode {
 
             // A PQ receiver outranks legacy transparent, being strictly stronger
             // authorization, and ranks below both shielded pools, being transparent. The PQ
-            // companion rule allows it beside Orchard alone, so in an address the order is
-            // Orchard, then this receiver.
+            // companion rule forbids P2PKH, P2SH and Sapling beside it, so in an address the
+            // order is Orchard, then this receiver, then any unknown receivers.
             (PqTransparent, _) => cmp::Ordering::Less,
             (_, PqTransparent) => cmp::Ordering::Greater,
 
