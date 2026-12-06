@@ -152,8 +152,15 @@ impl fmt::Debug for PqReceiver {
     }
 }
 
+/// The most receivers a [`PqReceivers`] list may hold.
+///
+/// The cap bounds the item at 2,162,688 bytes, so a list stays well below the longest
+/// unified container that the Bech32m encoder writes. A container that also holds other
+/// large items needs its own length check.
+pub const PQ_RECEIVERS_MAX: usize = 1 << 16;
+
 /// The post-quantum receivers a Revision 2 Unified Incoming Viewing Key carries, in the order
-/// of the diversifier indices that select them.
+/// of the diversifier indices that select them: from 1 to [`PQ_RECEIVERS_MAX`] receivers.
 ///
 /// A hash-based public key cannot be derived without its secret, so there is no extended
 /// public key a watch-only wallet could derive receivers from. The holder of the keys
@@ -162,22 +169,31 @@ impl fmt::Debug for PqReceiver {
 pub struct PqReceivers(Vec<u8>);
 
 impl PqReceivers {
-    /// The list holding `receivers` in order, or `None` if it is empty.
+    /// The list holding `receivers` in order, or `None` if it breaks a rule of the list.
     pub fn new(receivers: &[PqReceiver]) -> Option<Self> {
-        if receivers.is_empty() {
+        // Refuse an oversized list before copying it.
+        if receivers.len() > PQ_RECEIVERS_MAX {
             return None;
         }
-        Some(Self(
-            receivers
-                .iter()
-                .flat_map(|receiver| receiver.as_bytes().iter().copied())
-                .collect(),
-        ))
+        let data: Vec<u8> = receivers
+            .iter()
+            .flat_map(|receiver| receiver.as_bytes().iter().copied())
+            .collect();
+        Self::is_valid(&data).then_some(Self(data))
     }
 
-    /// The list whose item data is `data`: one or more concatenated 33-byte receivers.
+    /// The list whose item data is `data`, or `None` if it breaks a rule of the list.
     pub fn from_bytes(data: &[u8]) -> Option<Self> {
-        (!data.is_empty() && data.len() % PQ_RECEIVER_BYTES == 0).then(|| Self(data.to_vec()))
+        Self::is_valid(data).then(|| Self(data.to_vec()))
+    }
+
+    /// Whether `data` is the data of a list: from 1 to [`PQ_RECEIVERS_MAX`] concatenated
+    /// 33-byte receivers. Both constructors enforce these rules, so every list satisfies
+    /// them.
+    fn is_valid(data: &[u8]) -> bool {
+        !data.is_empty()
+            && data.len().is_multiple_of(PQ_RECEIVER_BYTES)
+            && data.len() / PQ_RECEIVER_BYTES <= PQ_RECEIVERS_MAX
     }
 
     /// The number of receivers. Never zero.
@@ -1709,6 +1725,75 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    /// A list holds at most 65,536 receivers. The largest list round-trips beside an
+    /// Orchard item and expiry metadata, and one more entry is refused by both
+    /// constructors, by `try_from_items` and by the decoder.
+    #[test]
+    fn a_pq_receiver_list_holds_at_most_65_536_entries() {
+        use alloc::vec;
+        use alloc::vec::Vec;
+        use zcash_protocol::consensus::NetworkType;
+
+        use super::{
+            Encoding, MetadataItem, PQ_FORMAT_0_TYPECODE, PQ_RECEIVERS_MAX, ParseError, PqReceiver,
+            PqReceivers, PqScheme, Revision, Uitem, Uivk,
+        };
+        use crate::unified::Ivk;
+
+        assert_eq!(PQ_RECEIVERS_MAX, 65_536);
+        let entry = |i: usize| {
+            let mut commitment = [0; 32];
+            commitment[..8].copy_from_slice(&(i as u64).to_le_bytes());
+            PqReceiver::new(PqScheme::Bonsai, commitment)
+        };
+
+        let max: Vec<PqReceiver> = (0..PQ_RECEIVERS_MAX).map(entry).collect();
+        let list = PqReceivers::new(&max).unwrap();
+        assert_eq!(list.len(), PQ_RECEIVERS_MAX);
+        assert_eq!(
+            list.get(PQ_RECEIVERS_MAX - 1),
+            Some(entry(PQ_RECEIVERS_MAX - 1))
+        );
+        assert_eq!(list.get(PQ_RECEIVERS_MAX), None, "exhausted at N");
+        let uivk = Uivk::try_from_items(
+            Revision::R2,
+            vec![
+                Uitem::Data(Ivk::Orchard([4; 64])),
+                Uitem::Data(Ivk::PqTransparent(list)),
+                Uitem::Metadata(MetadataItem::ExpiryHeight(3_000_000)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            Uivk::decode(&uivk.encode(&NetworkType::Main)),
+            Ok((NetworkType::Main, Revision::R2, uivk))
+        );
+
+        let over: Vec<PqReceiver> = (0..=PQ_RECEIVERS_MAX).map(entry).collect();
+        assert_eq!(PqReceivers::new(&over), None);
+        let over_bytes: Vec<u8> = over
+            .iter()
+            .flat_map(|receiver| receiver.as_bytes().iter().copied())
+            .collect();
+        assert_eq!(PqReceivers::from_bytes(&over_bytes), None);
+        let items = vec![Uitem::Data(Ivk::Unknown {
+            typecode: PQ_FORMAT_0_TYPECODE,
+            data: over_bytes,
+        })];
+        assert!(matches!(
+            Uivk::try_from_items(Revision::R2, items.clone()),
+            Err(ParseError::InvalidEncoding(_))
+        ));
+        let oversized = Uivk {
+            revision: Revision::R2,
+            items,
+        };
+        assert!(matches!(
+            Uivk::decode(&oversized.encode(&NetworkType::Main)),
+            Err(ParseError::InvalidEncoding(_))
+        ));
     }
 
     /// ZIP 316 has a consumer ignore an item whose typecode it does not recognise, also
