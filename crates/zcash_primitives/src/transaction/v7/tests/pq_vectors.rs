@@ -10,7 +10,10 @@
 //! it has no lock time and no transparent authorizing data. The expected values were
 //! produced by this implementation and pinned here, so that any change to the encoding,
 //! its digests or the outpoint numbering fails a test. The mixed and PQ-only vectors also
-//! pin the digest each PQ input signs.
+//! pin the digest each PQ input signs, and the legacy-only, mixed and PQ-outputs vectors
+//! the digest their legacy input signs. Every one of those digests commits to the PQ coins
+//! the PQ inputs spend (S.4b), which is the digest of no coins in a vector without PQ
+//! inputs.
 //! `scripts/tests/test_zip248_pq_vectors.py` checks every pinned identifier, commitment
 //! and PQ signature digest against the independent Python oracle,
 //! `scripts/zip248/oracle.py`, and encodes the mixed vector from its parts. The input
@@ -33,7 +36,7 @@ use zcash_script::script::Code;
 
 use crate::transaction::{
     Transaction, TransactionData,
-    pq::{PqInputError, pq_sighash},
+    pq::{PqInputError, pq_sighash, transparent_sighash},
     v7::{
         BundleType, CoinbaseBundle, Envelope, LockboxDeposit, LockboxId, PqParts, PqTxIn, PqTxOut,
         V7Fields, bundle_digests,
@@ -57,6 +60,10 @@ const LEGACY_TXID: &str = "ae82679326a1ce37612a76e988b844714605c02204bc70bdbdd64
 /// The legacy-only transaction's authorizing data commitment.
 const LEGACY_AUTH_COMMITMENT: &str =
     "33c94ced49250111183486755a69939f5f54189411efe54780252bccae38d8ef";
+/// The digest that the signature of the legacy-only transaction's legacy input signs. It
+/// has no PQ inputs, so its S.4b is the digest of no coins.
+const LEGACY_SIGHASHES: [&str; 1] =
+    ["590ddbd60ed9f110ce692360ac8aa3f85909329bcc2b2b0aa2d558cae3eb02e7"];
 
 /// The mixed transaction, as written on the wire.
 const MIXED_TX: &str = concat!(
@@ -84,11 +91,15 @@ const TRANSPARENT_AUTH_DIGEST: &str =
 const PQ_EFFECTS_DIGEST: &str = "16caddad59e8b78ace65951d6ba289524c5fe924ea7617f96d7a18f888be5aaf";
 /// The digest of the mixed transaction's PQ inputs' authorization.
 const PQ_AUTH_DIGEST: &str = "94fb1f8d02c45fcff643ceeb213254a9feb0d2983465849c5002e9c41bacc1ae";
+/// The digest that the signature of the mixed transaction's legacy input signs. Its
+/// S.4b commits it to the PQ coins.
+const MIXED_LEGACY_SIGHASHES: [&str; 1] =
+    ["57e31b0309a92cb75b6e0291d2d0d1254ba54a8b0f900fe93ef6d8df0e439442"];
 /// The digest that the signatures of each of the mixed transaction's PQ inputs sign, in
 /// input order.
 const PQ_SIGHASHES: [&str; 2] = [
-    "f84beebec83ad4b7572ecdb786271213ef8b6c59ed13daf43c326d80c410e0f3",
-    "7900119a6db380d505363cb8d4271fbff9afd60b12abdf086071947d0916b823",
+    "dfdd516ebb5ba20974386d83d6b84e5603fa23bfe210b35f7be8f6c60f8199f5",
+    "ab64982c494267017f4cc453fae6f16875156e2ad0c5e9c5bc952f9dce8f5bb1",
 ];
 
 /// The PQ-only transaction, as written on the wire: the mixed transaction's PQ inputs and
@@ -110,8 +121,8 @@ const PQ_ONLY_AUTH_COMMITMENT: &str =
 /// The digest that the signatures of each of the PQ-only transaction's PQ inputs sign,
 /// in input order.
 const PQ_ONLY_SIGHASHES: [&str; 2] = [
-    "c5572c78de390f17a94099bf77445fc4456e34674d424f3dcc21e03b3e91097d",
-    "cdad2d33dc904a712601db2f16fd163da77512c6e383235b686206adc541fc44",
+    "d56f9ddbaf065520e13ed8acb6b23086349264d04d10ce2622025ed7836f111e",
+    "b5ada3298a5566c6a7fca91927c3845ec9dc85b33507c8adbe80644b22224e83",
 ];
 
 /// The PQ-outputs transaction, as written on the wire: one legacy input funding two PQ
@@ -129,6 +140,10 @@ const PQ_OUTPUTS_TXID: &str = "4feb6f42b6ce2018e3eea83103bdd1116a5e09f443074cee1
 /// the legacy-only transaction's one legacy input, so it is that transaction's
 /// commitment.
 const PQ_OUTPUTS_AUTH_COMMITMENT: &str = LEGACY_AUTH_COMMITMENT;
+/// The digest that the signature of the PQ-outputs transaction's legacy input signs. It
+/// has PQ outputs and no PQ inputs, so its S.4b is the digest of no coins.
+const PQ_OUTPUTS_SIGHASHES: [&str; 1] =
+    ["31d4b2d7ccefad418a698fffc2d690b254f77300a7fbe98c9d129decbca63e9c"];
 
 /// The coinbase transaction, as written on the wire: it pays the block subsidy less the
 /// lockbox deposit to one PQ output. With no input it has no lock time and no
@@ -346,6 +361,7 @@ fn check_vector(tx: &Transaction, wire: &str, txid: &str, auth: &str) {
 fn the_legacy_only_vector_ends_with_empty_pq_lists() {
     let tx = transaction(None);
     check_vector(&tx, LEGACY_TX, LEGACY_TXID, LEGACY_AUTH_COMMITMENT);
+    check_legacy_sighashes(&tx, &[], &LEGACY_SIGHASHES);
     assert_eq!(tx.pq_parts(), None);
     let empty = transaction(Some(PqParts::from_parts(vec![], vec![])));
     assert_eq!(empty.pq_parts(), None);
@@ -404,6 +420,18 @@ fn the_mixed_vector_matches_its_digests() {
     );
 
     check_pq_sighashes(&tx, &transparent_spent(), &PQ_SIGHASHES);
+    check_legacy_sighashes(&tx, &pq_spent(), &MIXED_LEGACY_SIGHASHES);
+}
+
+/// Checks the digest that the signature of each legacy input of `tx` signs against
+/// `expected`. Each legacy input spends [`transparent_spent`], and the PQ inputs spend
+/// `pq_spent`, which the digest commits to.
+fn check_legacy_sighashes(tx: &Transaction, pq_spent: &[PqTxOut], expected: &[&str]) {
+    for (index, expected) in expected.iter().enumerate() {
+        let digest = transparent_sighash(tx, index, &transparent_spent(), pq_spent)
+            .expect("each legacy input has a digest");
+        check(&format!("legacy sighash {index}"), &digest, expected);
+    }
 }
 
 /// Checks the digest that each PQ input of `tx` signs against `expected`, both as the
@@ -451,6 +479,7 @@ fn the_pq_outputs_vector_matches_its_digests() {
         PQ_OUTPUTS_AUTH_COMMITMENT,
     );
     assert!(tx.pq_parts().unwrap().inputs().is_empty());
+    check_legacy_sighashes(&tx, &[], &PQ_OUTPUTS_SIGHASHES);
     assert!(
         tx.prepare_pq_inputs(&transparent_spent(), &[]).is_ok(),
         "a transaction with PQ outputs and no PQ inputs still has its delta checked"
@@ -657,6 +686,17 @@ fn print_vectors() {
         );
     }
     let pq_only = transaction_of(None, Some(pq_parts()));
+    let pq_outputs = transaction_of(Some(legacy_input_only()), Some(pq_outputs_parts()));
+    for (name, tx, pq) in [
+        ("LEGACY_SIGHASH", &transaction(None), vec![]),
+        ("MIXED_LEGACY_SIGHASH", &mixed, pq_spent()),
+        ("PQ_OUTPUTS_SIGHASH", &pq_outputs, vec![]),
+    ] {
+        print(
+            name,
+            &transparent_sighash(tx, 0, &transparent_spent(), &pq).unwrap(),
+        );
+    }
     for index in 0..2 {
         print(
             &format!("PQ_SIGHASH {index}"),

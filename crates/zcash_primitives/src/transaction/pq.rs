@@ -20,7 +20,7 @@ use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 use super::sighash::V7SignatureHashes;
 use super::{
     Authorization, TransactionData, TxIdDigester,
-    sighash_v7::{SighashPrefix, SpentOutputs, pq_spent_outputs_digest},
+    sighash_v7::{SighashPrefix, SpentOutputs},
     v7::{PqTxIn, PqTxOut},
 };
 
@@ -101,8 +101,7 @@ where
     /// outputs are active. `transparent_previous_outputs` are the outputs the legacy
     /// transparent inputs spend, one per legacy input in input order (empty without
     /// any), and `pq_previous_outputs` the PQ outputs the PQ inputs spend, one per PQ
-    /// input in input order. Every v7 signature digest commits to the former, and a PQ
-    /// signature's digest also to the latter; see
+    /// input in input order. Every v7 signature digest commits to both; see
     /// [`V7SignatureHashes::pq_signature_hash`].
     ///
     /// Returns [`PqInputError::MissingInput`] if the transaction has no PQ inputs or
@@ -138,6 +137,8 @@ where
         let prefix = SpentOutputs::from_context(
             transparent_previous_outputs.len(),
             &PreviousOutputs(transparent_previous_outputs),
+            pq_previous_outputs.len(),
+            pq_previous_outputs,
         )
         .and_then(|spent| {
             SighashPrefix::new(self.consensus_branch_id, &self.digest(TxIdDigester), &spent)
@@ -145,7 +146,6 @@ where
         .ok();
         Ok(PreparedPqInputs {
             prefix,
-            spent_outputs_digest: pq_spent_outputs_digest(pq_previous_outputs),
             lock_time: self.lock_time(),
             inputs: parts
                 .inputs()
@@ -212,11 +212,9 @@ impl<A: Authorization> TransactionData<A> {
 #[derive(Clone, Debug)]
 pub struct PreparedPqInputs {
     /// The digest state that every signature digest of the transaction continues, or
-    /// `None` if its digests are undefined.
+    /// `None` if its digests are undefined. It commits to every legacy and PQ previous
+    /// output.
     prefix: Option<SighashPrefix>,
-    /// The digest of every PQ previous output, which each PQ signature's context
-    /// commits to.
-    spent_outputs_digest: blake2b_simd::Hash,
     lock_time: u32,
     inputs: Vec<(PqTxIn<bundle::Authorized>, PqTxOut)>,
 }
@@ -270,13 +268,7 @@ impl PreparedPqInputs {
         let digest = self
             .prefix
             .as_ref()?
-            .pq_digest(
-                &self.spent_outputs_digest,
-                input.prevout(),
-                previous,
-                input.sequence(),
-                index,
-            )
+            .pq_digest(input.prevout(), previous, input.sequence(), index)
             .ok()?;
         Some(*digest.as_ref())
     }
@@ -295,36 +287,20 @@ pub(crate) fn pq_sighash<A: Authorization>(
     transparent_previous_outputs: &[TxOut],
     pq_previous_outputs: &[PqTxOut],
 ) -> Option<[u8; 32]> {
-    let parts = tx.digest(TxIdDigester);
-    let spent = SpentOutputs::from_context(
-        transparent_previous_outputs.len(),
-        &PreviousOutputs(transparent_previous_outputs),
-    )
-    .ok()?;
-    let prepared = V7SignatureHashes::with_spent_outputs(tx, &parts, spent).ok()?;
-    Some(
-        *prepared
-            .pq_signature_hash(index, pq_previous_outputs)
-            .ok()?
-            .as_ref(),
-    )
+    let prepared = verifier_sighashes(tx, transparent_previous_outputs, pq_previous_outputs)?;
+    Some(*prepared.pq_signature_hash(index).ok()?.as_ref())
 }
 
-/// The digest that a `SIGHASH_ALL` signature of the transparent input at `index` signs,
-/// given the outputs the transaction's transparent inputs spend.
+/// The digest that a `SIGHASH_ALL` signature of the legacy transparent input at `index`
+/// signs, given the outputs the transaction's legacy and PQ inputs spend.
 #[cfg(test)]
 pub(crate) fn transparent_sighash<A: Authorization>(
     tx: &TransactionData<A>,
     index: usize,
     transparent_previous_outputs: &[TxOut],
+    pq_previous_outputs: &[PqTxOut],
 ) -> Option<[u8; 32]> {
-    let parts = tx.digest(TxIdDigester);
-    let spent = SpentOutputs::from_context(
-        transparent_previous_outputs.len(),
-        &PreviousOutputs(transparent_previous_outputs),
-    )
-    .ok()?;
-    let prepared = V7SignatureHashes::with_spent_outputs(tx, &parts, spent).ok()?;
+    let prepared = verifier_sighashes(tx, transparent_previous_outputs, pq_previous_outputs)?;
     let coin = transparent_previous_outputs.get(index)?;
     let input = transparent::sighash::SignableInput::from_parts(
         tx.transparent_bundle()?,
@@ -341,6 +317,25 @@ pub(crate) fn transparent_sighash<A: Authorization>(
             .ok()?
             .as_ref(),
     )
+}
+
+/// Prepares the digests of `tx` from the outputs its legacy and PQ inputs spend, as a
+/// verifier supplies them, or `None` if they do not match its inputs.
+#[cfg(test)]
+fn verifier_sighashes<'a, A: Authorization>(
+    tx: &'a TransactionData<A>,
+    transparent_previous_outputs: &[TxOut],
+    pq_previous_outputs: &[PqTxOut],
+) -> Option<V7SignatureHashes<'a, A>> {
+    let pq_inputs = tx.pq_parts().map_or(0, |parts| parts.inputs().len());
+    let spent = SpentOutputs::from_context(
+        transparent_previous_outputs.len(),
+        &PreviousOutputs(transparent_previous_outputs),
+        pq_inputs,
+        pq_previous_outputs,
+    )
+    .ok()?;
+    V7SignatureHashes::with_spent_outputs(tx, &tx.digest(TxIdDigester), spent).ok()
 }
 
 /// Builds the `scriptSig` that spends a PQ output paying a single Bonsai key: the
