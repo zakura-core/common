@@ -184,8 +184,12 @@ pub enum Error<FE> {
     /// An error occurred in adding an Ironwood Output to a transaction.
     IronwoodRecipient(orchard::builder::OutputError),
     /// The builder was constructed without support for the Sapling pool, but a Sapling
-    /// spend or output was added.
+    /// spend or output was added. A coinbase builder has no Sapling support from NU8
+    /// (ZIP 219).
     SaplingBuilderNotAvailable,
+    /// The Sapling outputs are worth more than the Sapling spends, which moves value
+    /// into the Sapling pool. From NU8 that pool takes no deposits (ZIP 219).
+    SaplingDeposit,
     /// The builder was constructed with a target height before NU6.3 activation, but an Orchard
     /// spend or output was added.
     OrchardBuilderNotAvailable,
@@ -273,8 +277,9 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             }
             Error::SaplingBuilderNotAvailable => write!(
                 f,
-                "Cannot create Sapling transactions without a Sapling anchor"
+                "Cannot create Sapling transactions without a Sapling anchor, or Sapling coinbase outputs from NU8"
             ),
+            Error::SaplingDeposit => write!(f, "Cannot move value into the Sapling pool from NU8"),
             Error::OrchardBuilderNotAvailable => write!(
                 f,
                 "Cannot create Orchard transactions without an Orchard anchor, or before NU6.3 activation"
@@ -1333,8 +1338,13 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             None
         };
 
+        // > [NU8 onward] A coinbase transaction MUST NOT contain any Sapling Output
+        // > descriptions.
+        let sapling_closed_to_coinbase = build_config.is_coinbase()
+            && params.is_nu_active(consensus::NetworkUpgrade::Nu8, target_height);
         let sapling_builder = build_config
             .sapling_builder_config()
+            .filter(|_| !sapling_closed_to_coinbase)
             .map(|(bundle_type, anchor)| {
                 sapling::builder::Builder::new(
                     zip212_enforcement(&params, target_height),
@@ -1428,6 +1438,26 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 target_height: self.target_height,
                 expiry_height: self.expiry_height,
             })
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Refuses Sapling outputs worth more than the Sapling spends from NU8, where
+    /// ZIP 219 closes the Sapling pool to deposits in every transaction version.
+    #[cfg(any(feature = "circuits", feature = "pczt"))]
+    fn check_sapling_deposits<FE>(&self) -> Result<(), Error<FE>> {
+        // > [NU8 onward] v^SaplingPoolBalance MUST be nonnegative.
+        let sapling_balance = self
+            .sapling_builder
+            .as_ref()
+            .map_or(Ok(0), |builder| builder.try_value_balance::<i64>())?;
+        if sapling_balance < 0
+            && self
+                .params
+                .is_nu_active(consensus::NetworkUpgrade::Nu8, self.target_height)
+        {
+            Err(Error::SaplingDeposit)
         } else {
             Ok(())
         }
@@ -2081,6 +2111,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         let version = self.transaction_version()?;
         self.check_version_compatibility::<FE>(version)?;
         self.check_coinbase_expiry_height::<FE>()?;
+        self.check_sapling_deposits::<FE>()?;
         self.check_shielded_budget()
             .map_err(|e| Error::Fee(FeeError::Bundle(e)))?;
 
@@ -2512,6 +2543,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
         self.check_version_compatibility::<FR::Error>(version)?;
         self.check_coinbase_expiry_height::<FR::Error>()?;
+        self.check_sapling_deposits::<FR::Error>()?;
 
         //
         // Consistency checks
@@ -3501,6 +3533,45 @@ mod tests {
             ),
             Err(Error::InsufficientFunds(_))
         );
+    }
+
+    /// From NU8 the builder refuses Sapling outputs worth more than the Sapling spends
+    /// (ZIP 219), before it checks that the inputs cover the outputs.
+    #[test]
+    #[cfg(all(feature = "circuits", feature = "pczt"))]
+    fn build_for_pczt_refuses_sapling_deposits_from_nu8() {
+        let mut network = nu7_test_network();
+        network.nu8 = Some(12u32.into());
+        let recipient = ExtendedSpendingKey::master(&[0; 32]).default_address().1;
+        let build = |height: u32| {
+            let mut builder = Builder::new(
+                network,
+                height.into(),
+                BuildConfig::Standard {
+                    sapling_anchor: Some(sapling::Anchor::empty_tree()),
+                    orchard_anchor: None,
+                    ironwood_anchor: None,
+                    orchard_padding: BundlePadding::DEFAULT,
+                    ironwood_padding: BundlePadding::DEFAULT,
+                },
+            );
+            builder
+                .add_sapling_output::<crate::transaction::fees::zip317::FeeRule>(
+                    None,
+                    recipient,
+                    Zatoshis::const_from_u64(10_000),
+                    MemoBytes::empty(),
+                )
+                .unwrap();
+            builder
+                .build_for_pczt(
+                    thread_rng(),
+                    &crate::transaction::fees::zip317::FeeRule::standard(),
+                )
+                .err()
+        };
+        assert_matches!(build(12), Some(Error::SaplingDeposit));
+        assert_matches!(build(11), Some(Error::InsufficientFunds(_)));
     }
 
     #[test]
