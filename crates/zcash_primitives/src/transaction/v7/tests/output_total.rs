@@ -10,12 +10,15 @@ use ::transparent::{
     bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
     pq::ParameterSet,
 };
-use zcash_protocol::{consensus::BranchId, value::Zatoshis};
+use zcash_protocol::{
+    consensus::{BlockHeight, BranchId},
+    value::{ZatBalance, Zatoshis},
+};
 use zcash_script::script::Code;
 
 use crate::transaction::{
     Authorized as AuthorizedTransaction, TransactionData,
-    v7::{PqParts, PqTxIn, PqTxOut, TransactionRuleError, V7Fields},
+    v7::{CoinbaseBundle, PqParts, PqTxIn, PqTxOut, TransactionRuleError, V7Fields},
 };
 
 /// 21 million coins of 10^8 zatoshis. The tests use this number, not the implementation's
@@ -129,6 +132,84 @@ fn totals_that_overflow_64_bits_fail_without_wrapping() {
             "{} legacy and {} PQ outputs of MAX_MONEY",
             legacy.len(),
             pq.len()
+        );
+    }
+}
+
+/// The block subsidy of the coinbase transactions below.
+const SUBSIDY: u64 = 156_250_000;
+
+/// A coinbase transaction with no lockbox deposits whose block has no other transactions,
+/// so its coinbase delta is the subsidy, paying legacy and PQ outputs worth `legacy` and
+/// `pq`. Its transparent delta is the negated subsidy, which the delta rule requires of
+/// outputs worth exactly the subsidy.
+fn coinbase_with_outputs(legacy: &[u64], pq: &[u64]) -> TransactionData<AuthorizedTransaction> {
+    let zat = |value| Zatoshis::from_u64(value).unwrap();
+    let subsidy = i64::try_from(SUBSIDY).unwrap();
+    let height = BlockHeight::from_u32(3_000_001);
+    let mut fields = V7Fields {
+        coinbase_bundle: Some(
+            CoinbaseBundle::new(height, zat(SUBSIDY), vec![], vec![], None).unwrap(),
+        ),
+        ..V7Fields::default()
+    };
+    fields.value_deltas.coinbase = ZatBalance::const_from_i64(subsidy);
+    fields.value_deltas.transparent = ZatBalance::const_from_i64(-subsidy);
+    let legacy = Bundle {
+        vin: vec![],
+        vout: legacy
+            .iter()
+            .map(|&v| TxOut::new(zat(v), Script(Code(vec![0x51]))))
+            .collect(),
+        authorization: Authorized,
+    };
+    let pq = PqParts::from_parts(
+        vec![],
+        pq.iter()
+            .map(|&v| PqTxOut::new(zat(v), ParameterSet::Bonsai, [0x11; 32]))
+            .collect(),
+    );
+    TransactionData::from_parts_v7_with_pq(
+        BranchId::Nu8,
+        0,
+        height,
+        Some(legacy),
+        None,
+        None,
+        None,
+        fields,
+        Some(pq),
+    )
+    .expect("a coinbase transaction may pay legacy and PQ outputs")
+}
+
+/// Coinbase transactions keep their treatment. A coinbase transaction has no inputs, so
+/// its transparent delta is the negated output total, and a delta is at least
+/// `-MAX_MONEY`: the delta rule already held its outputs to the cap. Zero-value outputs of
+/// both kinds stay valid beside the outputs that pay the subsidy. Outputs past the cap
+/// still fail; before the output total rule, the delta rule rejected them.
+#[test]
+fn coinbase_transactions_keep_their_treatment() {
+    for (legacy, pq) in [
+        (&[SUBSIDY][..], &[][..]),
+        (&[], &[SUBSIDY]),
+        (&[SUBSIDY, 0], &[0]),
+        (&[0], &[0, SUBSIDY]),
+    ] {
+        assert_eq!(
+            coinbase_with_outputs(legacy, pq).check_v7_transaction_rules(),
+            Ok(()),
+            "legacy {legacy:?}, PQ {pq:?}"
+        );
+    }
+    for (legacy, pq) in [
+        (&[MAX_MONEY][..], &[SUBSIDY][..]),
+        (&[MAX_MONEY, SUBSIDY], &[]),
+    ] {
+        assert_eq!(
+            coinbase_with_outputs(legacy, pq).check_v7_transaction_rules(),
+            Err(TransactionRuleError::TransparentOutputTotalTooLarge),
+            "legacy {legacy:?}, PQ {pq:?}"
         );
     }
 }
