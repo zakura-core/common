@@ -66,6 +66,14 @@ pub const PQ_COMMITMENT_BYTES: usize = 32;
 /// The length of a post-quantum receiver's data: the scheme byte, then the commitment.
 pub const PQ_RECEIVER_BYTES: usize = 1 + PQ_COMMITMENT_BYTES;
 
+/// The data items that a container with a [`PQ_FORMAT_0_TYPECODE`] item must not hold: the
+/// receivers and viewing keys of P2PKH, P2SH and Sapling.
+const PQ_FORBIDDEN_COMPANIONS: [DataTypecode; 3] = [
+    DataTypecode::P2pkh,
+    DataTypecode::P2sh,
+    DataTypecode::Sapling,
+];
+
 /// The post-quantum signature scheme that a post-quantum receiver names, within format 0.
 ///
 /// A consumer must not reject a receiver because it does not know its scheme, so a scheme
@@ -144,8 +152,16 @@ impl fmt::Debug for PqReceiver {
     }
 }
 
+/// The most receivers a [`PqReceivers`] list may hold.
+///
+/// The cap bounds the item at 2,162,688 bytes, so a list stays well below the longest
+/// unified container that the Bech32m encoder writes. A container that also holds other
+/// large items needs its own length check.
+pub const PQ_RECEIVERS_MAX: usize = 1 << 16;
+
 /// The post-quantum receivers a Revision 2 Unified Incoming Viewing Key carries, in the order
-/// of the diversifier indices that select them.
+/// of the diversifier indices that select them: from 1 to [`PQ_RECEIVERS_MAX`] distinct
+/// receivers.
 ///
 /// A hash-based public key cannot be derived without its secret, so there is no extended
 /// public key a watch-only wallet could derive receivers from. The holder of the keys
@@ -154,22 +170,40 @@ impl fmt::Debug for PqReceiver {
 pub struct PqReceivers(Vec<u8>);
 
 impl PqReceivers {
-    /// The list holding `receivers` in order, or `None` if it is empty.
+    /// The list holding `receivers` in order, or `None` if it breaks a rule of the list.
     pub fn new(receivers: &[PqReceiver]) -> Option<Self> {
-        if receivers.is_empty() {
+        // Refuse an oversized list before copying it.
+        if receivers.len() > PQ_RECEIVERS_MAX {
             return None;
         }
-        Some(Self(
-            receivers
-                .iter()
-                .flat_map(|receiver| receiver.as_bytes().iter().copied())
-                .collect(),
-        ))
+        let data: Vec<u8> = receivers
+            .iter()
+            .flat_map(|receiver| receiver.as_bytes().iter().copied())
+            .collect();
+        Self::is_valid(&data).then_some(Self(data))
     }
 
-    /// The list whose item data is `data`: one or more concatenated 33-byte receivers.
+    /// The list whose item data is `data`, or `None` if it breaks a rule of the list.
     pub fn from_bytes(data: &[u8]) -> Option<Self> {
-        (!data.is_empty() && data.len() % PQ_RECEIVER_BYTES == 0).then(|| Self(data.to_vec()))
+        Self::is_valid(data).then(|| Self(data.to_vec()))
+    }
+
+    /// Whether `data` is the data of a list: from 1 to [`PQ_RECEIVERS_MAX`] concatenated
+    /// 33-byte receivers, no two of them equal. Both constructors enforce these rules, so
+    /// every list satisfies them.
+    ///
+    /// A repeated receiver would give one destination two diversifier indices, so a
+    /// watch-only wallet could not tell which index a payment went to.
+    fn is_valid(data: &[u8]) -> bool {
+        if data.is_empty()
+            || !data.len().is_multiple_of(PQ_RECEIVER_BYTES)
+            || data.len() / PQ_RECEIVER_BYTES > PQ_RECEIVERS_MAX
+        {
+            return false;
+        }
+        let mut seen = alloc::collections::BTreeSet::new();
+        data.chunks_exact(PQ_RECEIVER_BYTES)
+            .all(|receiver| seen.insert(receiver))
     }
 
     /// The number of receivers. Never zero.
@@ -203,6 +237,29 @@ impl PqReceivers {
         other.0.starts_with(&self.0)
     }
 
+    /// Compares `imported` with this list, which a wallet already holds for an account, as
+    /// the wallet must when it imports a list for that account again.
+    ///
+    /// The comparison covers every index the two lists share, so an equal entry 0 alone
+    /// never makes two lists match. An imported list that is a prefix of this one changes
+    /// nothing: the wallet keeps every receiver it already watches.
+    ///
+    /// A matching entry 0 can point the caller to a candidate account, but it proves
+    /// nothing. Before it applies [`PqReceiversUpdate::Extended`], the caller must know
+    /// from its own account records that both lists belong to one account, and must
+    /// authorize the import.
+    pub fn import_update(&self, imported: &Self) -> PqReceiversUpdate {
+        let held = self.0.chunks_exact(PQ_RECEIVER_BYTES);
+        let new = imported.0.chunks_exact(PQ_RECEIVER_BYTES);
+        match held.zip(new).position(|(held, new)| held != new) {
+            Some(index) => PqReceiversUpdate::Conflict { index },
+            None if imported.len() <= self.len() => PqReceiversUpdate::Unchanged,
+            None => PqReceiversUpdate::Extended {
+                added: imported.len() - self.len(),
+            },
+        }
+    }
+
     /// The item's data, as a viewing key carries it.
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
@@ -213,6 +270,26 @@ impl fmt::Debug for PqReceivers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list().entries(self.iter()).finish()
     }
+}
+
+/// How an imported [`PqReceivers`] list relates to the list a wallet holds for the same
+/// account, as [`PqReceivers::import_update`] reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PqReceiversUpdate {
+    /// The imported list equals the held list or is a prefix of it. The wallet keeps the
+    /// held list as it is.
+    Unchanged,
+    /// The imported list holds every held receiver at its index, then `added` more.
+    Extended {
+        /// The number of receivers the imported list appends.
+        added: usize,
+    },
+    /// The two lists hold different receivers at `index`, the first such index. The
+    /// wallet must reject the import.
+    Conflict {
+        /// The first index at which the lists differ.
+        index: usize,
+    },
 }
 
 /// Typecodes for data items (receivers / viewing keys).
@@ -285,8 +362,8 @@ impl DataTypecode {
 
             // A PQ receiver outranks legacy transparent, being strictly stronger
             // authorization, and ranks below both shielded pools, being transparent. The PQ
-            // companion rule allows it beside Orchard alone, so in an address the order is
-            // Orchard, then this receiver.
+            // companion rule forbids P2PKH, P2SH and Sapling beside it, so in an address the
+            // order is Orchard, then this receiver, then any unknown receivers.
             (PqTransparent, _) => cmp::Ordering::Less,
             (_, PqTransparent) => cmp::Ordering::Greater,
 
@@ -607,8 +684,8 @@ impl Error for P2shItemError {}
 pub enum ParseError {
     /// The unified container contains both P2PKH and P2SH items.
     BothP2phkAndP2sh,
-    /// A Unified Address or Incoming Viewing Key with a post-quantum item (`0x04`) contains
-    /// a data item other than that one and an Orchard-protocol item (`0x03`).
+    /// A unified container with a post-quantum item (`0x04`) contains a P2PKH (`0x00`),
+    /// P2SH (`0x01`) or Sapling (`0x02`) item.
     InvalidPqCompanion(DataTypecode),
     /// A Unified Full Viewing Key contains a post-quantum item (`0x04`), which no full
     /// viewing key may carry.
@@ -732,8 +809,8 @@ pub(crate) mod private {
     use corez::io::Write;
 
     use super::{
-        MUST_UNDERSTAND_METADATA_MIN, MetadataItem, MetadataTypecode, PADDING_LEN, ParseError,
-        Typecode, Uitem, f4jumble,
+        MUST_UNDERSTAND_METADATA_MIN, MetadataItem, MetadataTypecode, PADDING_LEN,
+        PQ_FORBIDDEN_COMPANIONS, ParseError, Typecode, Uitem, f4jumble,
     };
     use crate::unified::Revision;
     use zcash_protocol::consensus::NetworkType;
@@ -1077,13 +1154,15 @@ pub(crate) mod private {
                 return Err(ParseError::NoDataItems);
             }
 
-            // A Unified Address or Incoming Viewing Key with a post-quantum item (0x04) may
-            // contain only that item and optionally one Orchard-protocol item (0x03), so a
-            // sender that does not know the post-quantum receiver falls back only to a
-            // shielded payment that stays recoverable. Metadata items are evaluated
-            // independently under ZIP 316. A full viewing key cannot carry 0x04 at all. The
-            // Orchard typecode is compared by value, because a consumer built without Orchard
-            // support carries an Orchard item as an opaque item with typecode 0x03.
+            // A container with a post-quantum item (0x04) must not hold a P2PKH (0x00),
+            // P2SH (0x01) or Sapling (0x02) item. A sender that does not know 0x04 would
+            // pay one of those instead, and its funds would lack post-quantum protection.
+            // An Orchard item (0x03) is a safe fallback and stays allowed. An item whose
+            // typecode this crate does not recognise is ignored, as ZIP 316 requires, so
+            // a container that pairs 0x04 with an item defined later still parses. The
+            // typecodes are compared by value, because a consumer built without support
+            // for a pool carries that pool's item as an opaque item. Metadata is checked
+            // independently.
             let has_pq = items.iter().any(|item| {
                 matches!(
                     item,
@@ -1101,8 +1180,9 @@ pub(crate) mod private {
                 for item in &items {
                     if let Uitem::Data(d) = item {
                         let dt = d.typecode();
-                        if dt != super::DataTypecode::PqTransparent
-                            && u32::from(dt) != u32::from(super::DataTypecode::Orchard)
+                        if PQ_FORBIDDEN_COMPANIONS
+                            .iter()
+                            .any(|forbidden| u32::from(*forbidden) == u32::from(dt))
                         {
                             return Err(ParseError::InvalidPqCompanion(dt));
                         }
@@ -1674,17 +1754,10 @@ mod tests {
             })
         );
 
-        // Beside it, only an Orchard item: every other item makes the key invalid.
+        // Beside it, a P2PKH or Sapling item makes the key invalid.
         for (companion, typecode) in [
             (Ivk::P2pkh([5; 65]), DataTypecode::P2pkh),
             (Ivk::Sapling([6; 64]), DataTypecode::Sapling),
-            (
-                Ivk::Unknown {
-                    typecode: 0x05,
-                    data: vec![7; 32],
-                },
-                DataTypecode::Unknown(0x05),
-            ),
         ] {
             assert_eq!(
                 Uivk::try_from_items(
@@ -1704,6 +1777,268 @@ mod tests {
                 vec![Uitem::Data(Ivk::PqTransparent(receivers))]
             )
             .is_ok()
+        );
+    }
+
+    /// A list holds at most 65,536 receivers. The largest list round-trips beside an
+    /// Orchard item and expiry metadata, and one more entry is refused by both
+    /// constructors, by `try_from_items` and by the decoder.
+    #[test]
+    fn a_pq_receiver_list_holds_at_most_65_536_entries() {
+        use alloc::vec;
+        use alloc::vec::Vec;
+        use zcash_protocol::consensus::NetworkType;
+
+        use super::{
+            Encoding, MetadataItem, PQ_FORMAT_0_TYPECODE, PQ_RECEIVERS_MAX, ParseError, PqReceiver,
+            PqReceivers, PqScheme, Revision, Uitem, Uivk,
+        };
+        use crate::unified::Ivk;
+
+        assert_eq!(PQ_RECEIVERS_MAX, 65_536);
+        let entry = |i: usize| {
+            let mut commitment = [0; 32];
+            commitment[..8].copy_from_slice(&(i as u64).to_le_bytes());
+            PqReceiver::new(PqScheme::Bonsai, commitment)
+        };
+
+        let max: Vec<PqReceiver> = (0..PQ_RECEIVERS_MAX).map(entry).collect();
+        let list = PqReceivers::new(&max).unwrap();
+        assert_eq!(list.len(), PQ_RECEIVERS_MAX);
+        assert_eq!(
+            list.get(PQ_RECEIVERS_MAX - 1),
+            Some(entry(PQ_RECEIVERS_MAX - 1))
+        );
+        assert_eq!(list.get(PQ_RECEIVERS_MAX), None, "exhausted at N");
+        let uivk = Uivk::try_from_items(
+            Revision::R2,
+            vec![
+                Uitem::Data(Ivk::Orchard([4; 64])),
+                Uitem::Data(Ivk::PqTransparent(list)),
+                Uitem::Metadata(MetadataItem::ExpiryHeight(3_000_000)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            Uivk::decode(&uivk.encode(&NetworkType::Main)),
+            Ok((NetworkType::Main, Revision::R2, uivk))
+        );
+
+        let over: Vec<PqReceiver> = (0..=PQ_RECEIVERS_MAX).map(entry).collect();
+        assert_eq!(PqReceivers::new(&over), None);
+        let over_bytes: Vec<u8> = over
+            .iter()
+            .flat_map(|receiver| receiver.as_bytes().iter().copied())
+            .collect();
+        assert_eq!(PqReceivers::from_bytes(&over_bytes), None);
+        let items = vec![Uitem::Data(Ivk::Unknown {
+            typecode: PQ_FORMAT_0_TYPECODE,
+            data: over_bytes,
+        })];
+        assert!(matches!(
+            Uivk::try_from_items(Revision::R2, items.clone()),
+            Err(ParseError::InvalidEncoding(_))
+        ));
+        let oversized = Uivk {
+            revision: Revision::R2,
+            items,
+        };
+        assert!(matches!(
+            Uivk::decode(&oversized.encode(&NetworkType::Main)),
+            Err(ParseError::InvalidEncoding(_))
+        ));
+    }
+
+    /// A list never holds one receiver twice, adjacent or not, at any length up to the
+    /// cap. Receivers that share a commitment but name different schemes are distinct.
+    #[test]
+    fn a_pq_receiver_list_rejects_a_repeated_entry() {
+        use alloc::vec;
+        use alloc::vec::Vec;
+        use zcash_protocol::consensus::NetworkType;
+
+        use super::{
+            Encoding, PQ_FORMAT_0_TYPECODE, PQ_RECEIVERS_MAX, ParseError, PqReceiver, PqReceivers,
+            PqScheme, Revision, Uitem, Uivk,
+        };
+        use crate::unified::Ivk;
+
+        let a = PqReceiver::new(PqScheme::Bonsai, [0xaa; 32]);
+        let b = PqReceiver::new(PqScheme::Bonsai, [0xbb; 32]);
+        let a_other_scheme = PqReceiver::new(PqScheme::Unknown(2), [0xaa; 32]);
+        let mut long: Vec<PqReceiver> = (0..PQ_RECEIVERS_MAX - 1)
+            .map(|i| {
+                let mut commitment = [0; 32];
+                commitment[..8].copy_from_slice(&(i as u64).to_le_bytes());
+                PqReceiver::new(PqScheme::Bonsai, commitment)
+            })
+            .collect();
+        long.push(long[0]);
+
+        for receivers in [vec![a, a], vec![a, b, a], vec![b, a, a], long] {
+            assert_eq!(
+                PqReceivers::new(&receivers),
+                None,
+                "{} entries",
+                receivers.len()
+            );
+            let data: Vec<u8> = receivers
+                .iter()
+                .flat_map(|receiver| receiver.as_bytes().iter().copied())
+                .collect();
+            assert_eq!(PqReceivers::from_bytes(&data), None);
+            let items = vec![
+                Uitem::Data(Ivk::Orchard([4; 64])),
+                Uitem::Data(Ivk::Unknown {
+                    typecode: PQ_FORMAT_0_TYPECODE,
+                    data,
+                }),
+            ];
+            assert!(matches!(
+                Uivk::try_from_items(Revision::R2, items.clone()),
+                Err(ParseError::InvalidEncoding(_))
+            ));
+            // The decoder reads the item through `from_bytes`, checked above at every
+            // length, and the cap test already decodes a full-length list. Decoding the
+            // short lists keeps the wire path covered without a second 2 MB container.
+            if receivers.len() < PQ_RECEIVERS_MAX {
+                let repeated = Uivk {
+                    revision: Revision::R2,
+                    items,
+                };
+                assert!(matches!(
+                    Uivk::decode(&repeated.encode(&NetworkType::Main)),
+                    Err(ParseError::InvalidEncoding(_))
+                ));
+            }
+        }
+
+        let distinct = PqReceivers::new(&[a, a_other_scheme, b]).unwrap();
+        assert_eq!(distinct.len(), 3);
+    }
+
+    /// A re-imported list is unchanged when it equals the held list or is a prefix of it,
+    /// extends it when it keeps every held entry and appends more, and conflicts at the
+    /// first index where the lists differ, whatever their lengths. An equal entry 0 alone
+    /// never matches.
+    #[test]
+    fn a_reimported_pq_receiver_list_is_unchanged_extended_or_in_conflict() {
+        use super::{PqReceiver, PqReceivers, PqReceiversUpdate, PqScheme};
+
+        let r = |byte| PqReceiver::new(PqScheme::Bonsai, [byte; 32]);
+        let (a, b, c, d) = (r(0xaa), r(0xbb), r(0xcc), r(0xdd));
+        let list = |receivers: &[PqReceiver]| PqReceivers::new(receivers).unwrap();
+        let (one, two, three) = (list(&[a]), list(&[a, b]), list(&[a, b, c]));
+
+        assert_eq!(two.import_update(&two), PqReceiversUpdate::Unchanged);
+        assert_eq!(three.import_update(&two), PqReceiversUpdate::Unchanged);
+        assert_eq!(three.import_update(&one), PqReceiversUpdate::Unchanged);
+        assert_eq!(
+            two.import_update(&three),
+            PqReceiversUpdate::Extended { added: 1 }
+        );
+        assert_eq!(
+            one.import_update(&three),
+            PqReceiversUpdate::Extended { added: 2 }
+        );
+        assert_eq!(
+            three.import_update(&list(&[a, c, b])),
+            PqReceiversUpdate::Conflict { index: 1 }
+        );
+        assert_eq!(
+            two.import_update(&list(&[a, d, c])),
+            PqReceiversUpdate::Conflict { index: 1 },
+            "a longer list that keeps entry 0 but changes entry 1"
+        );
+        assert_eq!(
+            three.import_update(&list(&[a, d])),
+            PqReceiversUpdate::Conflict { index: 1 },
+            "a shorter list that changes a shared entry"
+        );
+        assert_eq!(
+            two.import_update(&list(&[b])),
+            PqReceiversUpdate::Conflict { index: 0 }
+        );
+
+        // Every single-bit change to a held entry conflicts at that entry, in an import of
+        // equal length and in one that also appends an entry.
+        for index in 0..2 {
+            for bit in 0..8 * super::PQ_RECEIVER_BYTES {
+                for base in [&two, &three] {
+                    let mut bytes = base.as_bytes().to_vec();
+                    bytes[index * super::PQ_RECEIVER_BYTES + bit / 8] ^= 1 << (bit % 8);
+                    let imported = PqReceivers::from_bytes(&bytes).unwrap();
+                    assert_eq!(
+                        two.import_update(&imported),
+                        PqReceiversUpdate::Conflict { index }
+                    );
+                }
+            }
+        }
+
+        // `Unchanged` at equal length and `Extended` are the cases `is_extended_by` accepts.
+        for (held, imported) in [(&two, &two), (&two, &three), (&three, &two), (&one, &two)] {
+            let update = held.import_update(imported);
+            assert_eq!(
+                held.is_extended_by(imported),
+                matches!(update, PqReceiversUpdate::Extended { .. })
+                    || (update == PqReceiversUpdate::Unchanged && held.len() == imported.len())
+            );
+        }
+    }
+
+    /// ZIP 316 has a consumer ignore an item whose typecode it does not recognise, also
+    /// beside a PQ receiver list, so a key that pairs the list with an item defined later
+    /// imports and re-exports unchanged. P2PKH and Sapling items stay forbidden.
+    #[test]
+    fn unknown_items_beside_a_pq_receiver_list_are_ignored() {
+        use alloc::vec;
+        use zcash_protocol::consensus::NetworkType;
+
+        use super::{
+            DataTypecode, Encoding, ParseError, PqReceiver, PqReceivers, PqScheme, Revision, Uitem,
+            Uivk,
+        };
+        use crate::unified::{Container, Ivk};
+
+        let list = Ivk::PqTransparent(
+            PqReceivers::new(&[PqReceiver::new(PqScheme::Bonsai, [0xaa; 32])]).unwrap(),
+        );
+        for typecode in [0x05, 0xbf, 0xfffa, 0x0200_0000] {
+            let unknown = Ivk::Unknown {
+                typecode,
+                data: vec![7; 40],
+            };
+            for items in [
+                vec![list.clone(), unknown.clone()],
+                vec![Ivk::Orchard([4; 64]), list.clone(), unknown.clone()],
+            ] {
+                let items: vec::Vec<_> = items.into_iter().map(Uitem::Data).collect();
+                let uivk = Uivk::try_from_items(Revision::R2, items.clone())
+                    .unwrap_or_else(|e| panic!("{typecode:#x}: {e}"));
+                assert_eq!(uivk.items_as_parsed(), &items[..]);
+                let encoded = uivk.encode(&NetworkType::Main);
+                assert_eq!(
+                    Uivk::decode(&encoded),
+                    Ok((NetworkType::Main, Revision::R2, uivk)),
+                    "{typecode:#x}"
+                );
+            }
+        }
+
+        // Typecodes are compared by value, so an opaque Sapling item is refused too.
+        assert_eq!(
+            Uivk::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(Ivk::Unknown {
+                        typecode: 0x02,
+                        data: vec![6; 64],
+                    }),
+                    Uitem::Data(list),
+                ],
+            ),
+            Err(ParseError::InvalidPqCompanion(DataTypecode::Unknown(0x02)))
         );
     }
 

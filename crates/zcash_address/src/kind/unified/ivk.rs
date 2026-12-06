@@ -2,7 +2,8 @@ use alloc::vec::Vec;
 use core::{convert::TryInto, fmt};
 
 use super::{
-    Container, DataTypecode, Encoding, P2shItemKind, ParseError, PqReceivers, Uitem,
+    Container, DataTypecode, Encoding, P2shItemKind, PQ_RECEIVERS_MAX, ParseError, PqReceivers,
+    Uitem,
     private::{SealedContainer, SealedItem, validate_p2sh_item},
 };
 use crate::{constants, unified::Revision};
@@ -52,9 +53,9 @@ pub enum Ivk {
     P2sh(Vec<u8>),
 
     /// The post-quantum transparent receivers a watch-only wallet may watch, as specified
-    /// in the draft post-quantum transparent ZIP: one or more concatenated 33-byte
-    /// receivers, the one at diversifier index `j` first selected by index `j`. Defined in
-    /// Revision 2 alone.
+    /// in the draft post-quantum transparent ZIP: 1 to [`PQ_RECEIVERS_MAX`] distinct
+    /// concatenated 33-byte receivers, the one at diversifier index `j` first selected by
+    /// index `j`. Defined in Revision 2 alone.
     PqTransparent(PqReceivers),
 
     Unknown {
@@ -95,10 +96,11 @@ impl SealedItem for Ivk {
                 .map(Ivk::PqTransparent)
                 .ok_or_else(|| {
                     ParseError::InvalidEncoding(format!(
-                        "Invalid ivk for typecode {}: {} bytes is not one or more 33-byte \
-                         post-quantum receivers",
+                        "Invalid ivk for typecode {}: {} bytes is not 1 to {} distinct \
+                         concatenated 33-byte post-quantum receivers",
                         u32::from(typecode),
-                        data.len()
+                        data.len(),
+                        PQ_RECEIVERS_MAX
                     ))
                 });
         }
