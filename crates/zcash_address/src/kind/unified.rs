@@ -571,7 +571,9 @@ pub enum ParseError {
         revision: Revision,
     },
     /// The raw encoding of the container plus its 16 bytes of padding has this length in
-    /// bytes, which is outside the range F4Jumble accepts (38 to 4,194,368 bytes).
+    /// bytes, which is outside the range that a unified encoding can hold (38 to
+    /// 2,621,465 bytes). F4Jumble sets the minimum, and the Bech32m length limit sets
+    /// the maximum.
     InvalidEncodedLength(usize),
 }
 
@@ -624,9 +626,9 @@ impl fmt::Display for ParseError {
             ParseError::InvalidEncodedLength(length) => {
                 write!(
                     f,
-                    "Padded unified encoding of {length} bytes is outside the range {}..={} that F4Jumble accepts",
-                    f4jumble::VALID_LENGTH.start(),
-                    f4jumble::VALID_LENGTH.end()
+                    "Padded unified encoding of {length} bytes is outside the encodable range {}..={}",
+                    ENCODABLE_LENGTH.start(),
+                    ENCODABLE_LENGTH.end()
                 )
             }
             ParseError::NotDefinedInRevision { typecode, revision } => {
@@ -815,7 +817,7 @@ pub(crate) mod private {
                 .expect("writing to a Vec cannot fail");
 
             // `try_from_items_internal` rejects every container whose padded encoding is
-            // outside `f4jumble::VALID_LENGTH`.
+            // outside `ENCODABLE_LENGTH`, which F4Jumble's range contains.
             f4jumble::f4jumble(&padded)
                 .expect("the padded encoding of a unified container has a valid F4Jumble length")
         }
@@ -1027,14 +1029,15 @@ pub(crate) mod private {
 
             let container = Self::from_inner(revision, items);
 
-            // F4Jumble accepts only inputs in `VALID_LENGTH`, and its input is the raw
-            // encoding followed by the padding.
+            // `Encoding::encode` jumbles the raw encoding followed by the padding and
+            // writes the result as a Bech32m string. Bounding the padded length here keeps
+            // both steps from failing for any container this function returns.
             let mut raw = Vec::new();
             container
                 .write_raw_encoding(&mut raw)
                 .expect("writing to a Vec cannot fail");
             let padded_length = raw.len() + PADDING_LEN;
-            if !f4jumble::VALID_LENGTH.contains(&padded_length) {
+            if !super::ENCODABLE_LENGTH.contains(&padded_length) {
                 return Err(ParseError::InvalidEncodedLength(padded_length));
             }
 
@@ -1236,12 +1239,34 @@ use private::SealedItem;
 pub enum Bech32mZip316 {}
 impl Checksum for Bech32mZip316 {
     type MidstateRepr = <Bech32m as Checksum>::MidstateRepr;
-    // l^MAX from ZIP 316.
+    // ZIP 316's l^MAX_M, the most bytes that F4Jumble accepts. The `bech32` crate counts
+    // this limit in characters, so a unified encoding holds fewer bytes: see
+    // `ENCODABLE_LENGTH`.
     const CODE_LENGTH: usize = 4194368;
     const CHECKSUM_LENGTH: usize = Bech32m::CHECKSUM_LENGTH;
     const GENERATOR_SH: [u32; 5] = Bech32m::GENERATOR_SH;
     const TARGET_RESIDUE: u32 = Bech32m::TARGET_RESIDUE;
 }
+
+/// The lengths in bytes of a padded raw encoding (the raw encoding followed by
+/// `PADDING_LEN` bytes of padding) that [`Encoding::encode`] can write.
+///
+/// F4Jumble sets the minimum. The Bech32m string sets the maximum: the Human-Readable
+/// Part, the separator, one character per 5 bits of the jumbled encoding, and the checksum
+/// must fit in [`Bech32mZip316::CODE_LENGTH`] characters. `CODE_LENGTH` counts characters,
+/// so F4Jumble's maximum of 4,194,368 bytes does not fit. The bound assumes a
+/// Human-Readable Part of `PADDING_LEN` characters, the longest that the padding holds, so
+/// a container that one network can encode, every network can encode.
+const ENCODABLE_LENGTH: core::ops::RangeInclusive<usize> = {
+    let data_characters =
+        Bech32mZip316::CODE_LENGTH - PADDING_LEN - 1 - Bech32mZip316::CHECKSUM_LENGTH;
+    let max = data_characters * 5 / 8;
+    assert!(max <= *f4jumble::VALID_LENGTH.end());
+    *f4jumble::VALID_LENGTH.start()..=max
+};
+
+#[cfg(test)]
+mod encodable_length_tests;
 
 /// Trait providing common encoding and decoding logic for Unified containers.
 pub trait Encoding: private::SealedContainer {
@@ -1308,7 +1333,7 @@ pub trait Encoding: private::SealedContainer {
                 .any(|item| matches!(item, Uitem::Data(d) if d.typecode().is_transparent()));
         let hrp = Self::network_hrp(network, self.revision(), has_transparent);
         bech32::encode::<Bech32mZip316>(Hrp::parse_unchecked(hrp), &self.to_jumbled_bytes(hrp))
-            .expect("F4Jumble ensures length is short enough by construction")
+            .expect("`try_from_items` bounds the padded encoding by `ENCODABLE_LENGTH`")
     }
 }
 
