@@ -72,9 +72,10 @@
 //! - A non-empty signature that fails makes the spend invalid; only an empty one is false.
 //! - Every check run with a non-empty signature costs [`CheckBudget`]'s per-check bytes, one
 //!   signature's worth, and a spend whose checks cost more than its input is invalid. An
-//!   honest check is paid for by its own signature; a copy is a check with no bytes behind
-//!   it. So a block can never demand more checks than its size divided by the signature
-//!   size, however its scripts are written.
+//!   honest check is paid for by its own signature. A script cannot copy a signature, which
+//!   is longer than [`MAX_COPY_BYTES`], and any other bytes that pay for a second check of
+//!   one signature cost as much as a signature. So a block can never demand more checks
+//!   than its size divided by the signature size, however its scripts are written.
 //! - No input runs more than [`MAX_INPUT_CHECKS`] such checks, however large it is. Legacy
 //!   consensus caps a `CHECKMULTISIG` threshold at twenty keys; a PQ script has no such
 //!   opcode, so the cap is on the input. It also bounds how many checks one input runs in

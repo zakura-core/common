@@ -75,8 +75,9 @@ impl pq::SignatureChecker for Checker<'_, '_> {
 
 /// Executes a supplied script under the PQ script rules, checking signatures with `parameters`.
 ///
-/// It runs the script with `CHECKPQSIG`, `CHECKPQSIGVERIFY` and `CHECKPQSIGADD`;
-/// the legacy `CHECKSIG`, `CHECKSIGVERIFY` and multisig opcodes are invalid. It does not
+/// It runs the script with `CHECKPQSIG`, `CHECKPQSIGVERIFY` and `CHECKPQSIGADD`, and
+/// refuses every opcode outside the PQ opcode table of [`zcash_script::pq`], the legacy
+/// `CHECKSIG`, `CHECKSIGVERIFY` and multisig opcodes among them. It does not
 /// authenticate an output commitment, which [`super::output::PqOutput::verify_spend`] does
 /// first. Each check given a non-empty signature costs [`ParameterSet::signature_bytes`] of
 /// `input_bytes`, the length of the input script the arguments came from, body included, and
