@@ -934,15 +934,20 @@ mod checked_signer {
         }
     }
 
-    /// The PCZT of [`pczt`], with the key origins that the wallet's Updater writes: one
-    /// per PQ input, and one on the change output.
-    fn labelled(pq_inputs: usize, with_transparent: bool) -> (PcztParts<LocalNetwork>, Spent) {
-        let (mut parts, spent) = pczt(pq_inputs, with_transparent);
+    /// Writes the key origins that the wallet's Updater writes: one per PQ input, and one
+    /// on the change output.
+    fn label(parts: &mut PcztParts<LocalNetwork>) {
         let bundle = parts.pq_transparent.as_mut().unwrap();
         for (input, seed) in bundle.inputs_mut().iter_mut().zip(SEEDS) {
             input.set_key_origin(origin(seed));
         }
         bundle.outputs_mut()[0].set_key_origin(origin(CHANGE_SEED));
+    }
+
+    /// The PCZT of [`pczt`], with the key origins of [`label`].
+    fn labelled(pq_inputs: usize, with_transparent: bool) -> (PcztParts<LocalNetwork>, Spent) {
+        let (mut parts, spent) = pczt(pq_inputs, with_transparent);
+        label(&mut parts);
         (parts, spent)
     }
 
@@ -957,6 +962,37 @@ mod checked_signer {
             network().network_type(),
             public_key(seeds),
         )
+    }
+
+    /// Plays a device that holds the keys of `seeds`. It runs the checked Signer and, if
+    /// the checks pass, approves the review and signs. Returns the review or the refusal,
+    /// and the PQ inputs whose signatures the signer callback was asked for.
+    fn device(
+        parts: &mut PcztParts<LocalNetwork>,
+        tx: &TransactionData<PcztEffects>,
+        seeds: &[u8],
+    ) -> (Result<SignerReview, SignerError<Infallible>>, Vec<usize>) {
+        let mut asked = Vec::new();
+        let result = check(parts, tx, seeds).and_then(|checked| {
+            let review = checked.review().clone();
+            checked.sign(|request| {
+                asked.push(request.pq_input());
+                Ok(Some(bonsai_sign(SEEDS[request.pq_input()], request)))
+            })?;
+            Ok(review)
+        });
+        (result, asked)
+    }
+
+    /// Asserts that no PQ input of `parts` has a signature.
+    fn assert_unsigned(parts: &PcztParts<LocalNetwork>) {
+        let bundle = parts.pq_transparent.as_ref().unwrap();
+        assert!(
+            bundle
+                .inputs()
+                .iter()
+                .all(|input| input.signature().is_none())
+        );
     }
 
     /// The committed fee of `parts`.
@@ -1009,16 +1045,10 @@ mod checked_signer {
         }
         let tx = effects(&parts);
         let change = *parts.pq_transparent.as_ref().unwrap().outputs()[0].txout();
-        let mut asked = Vec::new();
-        let checked = check(&mut parts, &tx, &[SEEDS[0], SEEDS[1], CHANGE_SEED]).unwrap();
-        assert_eq!(checked.review().payments(), [change]);
-        assert!(checked.review().change().is_empty());
-        checked
-            .sign(|request| {
-                asked.push(request.pq_input());
-                Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[request.pq_input()], request)))
-            })
-            .unwrap();
+        let (review, asked) = device(&mut parts, &tx, &[SEEDS[0], SEEDS[1], CHANGE_SEED]);
+        let review = review.unwrap();
+        assert_eq!(review.payments(), [change]);
+        assert!(review.change().is_empty());
         assert_eq!(asked, [0]);
     }
 
@@ -1034,17 +1064,10 @@ mod checked_signer {
             output.txout = PqTxOut::new(output.txout.value(), ParameterSet::Bonsai, attacker);
         }
         let tx = effects(&parts);
-        assert_matches!(
-            check(&mut parts, &tx, &[SEEDS[0], CHANGE_SEED]),
-            Err(SignerError::ForgedChange(0))
-        );
-        let bundle = parts.pq_transparent.as_ref().unwrap();
-        assert!(
-            bundle
-                .inputs()
-                .iter()
-                .all(|input| input.signature().is_none())
-        );
+        let (review, asked) = device(&mut parts, &tx, &[SEEDS[0], CHANGE_SEED]);
+        assert_matches!(review, Err(SignerError::ForgedChange(0)));
+        assert!(asked.is_empty());
+        assert_unsigned(&parts);
 
         // Without the label, the host's output is a payment that the user sees.
         parts.pq_transparent.as_mut().unwrap().outputs[0].key_origin = None;
@@ -1076,10 +1099,66 @@ mod checked_signer {
             outputs.push(theirs);
         }
         let tx = effects(&parts);
-        assert_matches!(
-            check(&mut parts, &tx, &[SEEDS[0], CHANGE_SEED]),
-            Err(SignerError::ForgedChange(1))
-        );
+        let (review, asked) = device(&mut parts, &tx, &[SEEDS[0], CHANGE_SEED]);
+        assert_matches!(review, Err(SignerError::ForgedChange(1)));
+        assert!(asked.is_empty());
+        assert_unsigned(&parts);
+    }
+
+    /// A change label whose origin and commitment name two different keys of the signer.
+    /// The output pays the signer, but not the key that the label names, so the review
+    /// would show a key that the user cannot find at that origin. The checked Signer
+    /// refuses both pairings: the change origin over an input key's commitment, and an
+    /// input key's origin over the change commitment.
+    #[test]
+    fn the_checked_signer_refuses_change_labelled_with_another_of_its_keys() {
+        let (_, input_commitment) = pq_key(SEEDS[0]);
+        for swap_commitment in [true, false] {
+            let (mut parts, _) = labelled(1, false);
+            {
+                let output = &mut parts.pq_transparent.as_mut().unwrap().outputs[0];
+                if swap_commitment {
+                    output.txout =
+                        PqTxOut::new(output.txout.value(), ParameterSet::Bonsai, input_commitment);
+                } else {
+                    output.set_key_origin(origin(SEEDS[0]));
+                }
+            }
+            let tx = effects(&parts);
+            let (review, asked) = device(&mut parts, &tx, &[SEEDS[0], CHANGE_SEED]);
+            assert_matches!(review, Err(SignerError::ForgedChange(0)));
+            assert!(asked.is_empty());
+            assert_unsigned(&parts);
+        }
+    }
+
+    /// A change label over an output that commits to a body other than the single-key
+    /// body of the change key: here, one that lets either the change key or the host's
+    /// key spend. The checked Signer refuses before it signs.
+    #[test]
+    fn the_checked_signer_refuses_a_labelled_output_that_is_not_single_key() {
+        let (mut parts, _) = labelled(1, false);
+        let change_key = pq_key(CHANGE_SEED).0.public_key();
+        let attacker_key = pq_key(ATTACKER_SEED).0.public_key();
+        let mut body = alloc::vec![change_key.len() as u8];
+        body.extend_from_slice(&change_key);
+        body.push(zcash_script::pq::OP_CHECKPQSIG);
+        body.push(attacker_key.len() as u8);
+        body.extend_from_slice(&attacker_key);
+        body.extend_from_slice(&[zcash_script::pq::OP_CHECKPQSIGADD, 0x51, 0xa2]);
+        {
+            let output = &mut parts.pq_transparent.as_mut().unwrap().outputs[0];
+            output.txout = PqTxOut::new(
+                output.txout.value(),
+                ParameterSet::Bonsai,
+                ::transparent::util::sha256::hash(&body),
+            );
+        }
+        let tx = effects(&parts);
+        let (review, asked) = device(&mut parts, &tx, &[SEEDS[0], CHANGE_SEED]);
+        assert_matches!(review, Err(SignerError::ForgedChange(0)));
+        assert!(asked.is_empty());
+        assert_unsigned(&parts);
     }
 
     /// An input that names one of the signer's origins over the coin of another key. The
@@ -1089,10 +1168,10 @@ mod checked_signer {
         let (mut parts, _) = labelled(2, false);
         parts.pq_transparent.as_mut().unwrap().inputs_mut()[0].set_key_origin(origin(SEEDS[1]));
         let tx = effects(&parts);
-        assert_matches!(
-            check(&mut parts, &tx, &[SEEDS[0], SEEDS[1], CHANGE_SEED]),
-            Err(SignerError::KeyOriginMismatch(0))
-        );
+        let (review, asked) = device(&mut parts, &tx, &[SEEDS[0], SEEDS[1], CHANGE_SEED]);
+        assert_matches!(review, Err(SignerError::KeyOriginMismatch(0)));
+        assert!(asked.is_empty());
+        assert_unsigned(&parts);
     }
 
     /// The section overstates a coin's value against the delta that the transaction
@@ -1110,10 +1189,10 @@ mod checked_signer {
                 *coin.commitment(),
             );
         }
-        assert_matches!(
-            check(&mut parts, &tx, &[SEEDS[0], CHANGE_SEED]),
-            Err(SignerError::TransparentDeltaMismatch)
-        );
+        let (review, asked) = device(&mut parts, &tx, &[SEEDS[0], CHANGE_SEED]);
+        assert_matches!(review, Err(SignerError::TransparentDeltaMismatch));
+        assert!(asked.is_empty());
+        assert_unsigned(&parts);
     }
 
     /// A PQ input that spends the outpoint of a legacy input. A validator refuses the
@@ -1128,10 +1207,10 @@ mod checked_signer {
             input.prevout_index = legacy.n();
         }
         let tx = effects(&parts);
-        assert_matches!(
-            check(&mut parts, &tx, &[SEEDS[0], CHANGE_SEED]),
-            Err(SignerError::DuplicatePrevout(prevout)) if prevout == legacy
-        );
+        let (review, asked) = device(&mut parts, &tx, &[SEEDS[0], CHANGE_SEED]);
+        assert_matches!(review, Err(SignerError::DuplicatePrevout(prevout)) if prevout == legacy);
+        assert!(asked.is_empty());
+        assert_unsigned(&parts);
     }
 
     /// The checked Signer applies the checks of [`Bundle::sign`] too: it verifies an
@@ -1142,9 +1221,12 @@ mod checked_signer {
         parts.pq_transparent.as_mut().unwrap().inputs[1].signature =
             Some(alloc::vec![0xaa; bonsai::SIGNATURE_BYTES]);
         let tx = effects(&parts);
-        assert_matches!(
-            check(&mut parts, &tx, &[SEEDS[0], CHANGE_SEED]),
-            Err(SignerError::InvalidExistingSignature(1))
+        let (review, asked) = device(&mut parts, &tx, &[SEEDS[0], CHANGE_SEED]);
+        assert_matches!(review, Err(SignerError::InvalidExistingSignature(1)));
+        assert!(asked.is_empty());
+        assert_eq!(
+            parts.pq_transparent.as_ref().unwrap().inputs()[0].signature(),
+            None
         );
     }
 
