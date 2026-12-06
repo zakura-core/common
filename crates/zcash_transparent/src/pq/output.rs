@@ -172,8 +172,10 @@ impl PqOutput {
     ///
     /// `input` is the original serialized spending input, and `transaction` must be bound
     /// to this same output, amount and transaction. PQ execution has fixed rules,
-    /// including absolute locktimes, canonical input pushes, a single final stack item and
-    /// the shared operation-count limit, so it takes no legacy interpreter flags.
+    /// including the closed PQ opcode table, canonical pushes, absolute locktimes, a final
+    /// stack of exactly `0x01` and the shared operation-count limit, so it takes no legacy
+    /// interpreter flags. A body with an opcode outside the table fails as an error even
+    /// where the opcode would not execute; see [`zcash_script::pq`].
     ///
     /// The digest callback receives the executed script, which is exactly the script this
     /// output commits to. The v7 digest also commits to the previous output, hence directly
@@ -184,8 +186,9 @@ impl PqOutput {
     /// duty; it returns `None` where there is none, and a non-empty signature with no digest
     /// fails the spend.
     ///
-    /// Only `Ok(true)` authorizes the spend. `Ok(false)` is a script that ended false, such
-    /// as a threshold short of signatures, and the caller rejects it like an error.
+    /// Only `Ok(true)` authorizes the spend. `Ok(false)` is a script that ended with one
+    /// item other than exactly `0x01`, such as a threshold short of signatures, and the
+    /// caller rejects it like an error.
     pub fn verify_spend(
         &self,
         network: NetworkType,

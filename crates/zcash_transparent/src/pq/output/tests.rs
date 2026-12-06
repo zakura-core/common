@@ -97,7 +97,7 @@ fn output_commits_the_exact_body() {
     assert_eq!(check(&[], &body.0), Ok(true));
 
     // A different body is a different commitment, so the original output rejects it.
-    let equivalent = Code(vec![0x61, 0x51]); // NOP 1
+    let equivalent = Code(vec![0x00, 0x75, 0x51]); // 0 DROP 1
     assert_eq!(
         check_output(&output, &input(&[], &equivalent.0)),
         Err(Error::CommitmentMismatch)
@@ -125,7 +125,7 @@ fn bodies_past_the_script_size_bound_are_refused() {
 
 #[test]
 fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
-    let mut body = vec![0x76, u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap()]; // DUP argument; push key
+    let mut body = vec![u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap()]; // push key
     body.extend_from_slice(&[0; crypto::PUBLIC_KEY_BYTES]);
     body.extend_from_slice(&[
         pq::OP_CHECKPQSIG,
@@ -136,7 +136,10 @@ fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
     body.push(pq::OP_CHECKPQSIG);
     let mut signature = vec![0; crypto::SIGNATURE_BYTES];
     signature.push(1);
-    let serialized = input(&push(&signature), &body);
+    // The second check would get the empty argument below the signature.
+    let mut arguments = vec![0x00];
+    arguments.extend(push(&signature));
+    let serialized = input(&arguments, &body);
     let previous_output = output(&body);
     let calls = core::cell::Cell::new(0);
     let sighash = |script: &Code, _: &zcash_script::signature::HashType| {
@@ -322,7 +325,7 @@ fn a_two_of_three_checkpqsigadd_spend_runs_two_checks() {
 }
 
 #[test]
-fn a_copied_real_signature_needs_another_signatures_worth_of_bytes() {
+fn a_real_signature_cannot_be_copied_even_when_the_input_pays_for_two_checks() {
     let key = signing_key(1);
     // SWAP DROP, then DUP <K> CHECKPQSIGVERIFY <K> CHECKPQSIG: one signature, two checks,
     // and a junk argument below it the body discards.
@@ -342,16 +345,17 @@ fn a_copied_real_signature_needs_another_signatures_worth_of_bytes() {
         .find(|&junk| input(&arguments(junk), &body).len() >= two_checks)
         .unwrap();
     assert_eq!(input(&arguments(junk), &body).len(), two_checks);
-    assert_eq!(spend(&arguments(junk), &body), (Ok(true), 2));
-    // One byte short of paying for the copy: the second check is refused before it runs.
+    // The input pays for both checks, but a signature is longer than the 520 bytes DUP may
+    // copy, so the copy fails before either check runs.
+    const { assert!(crypto::SIGNATURE_BYTES > pq::MAX_COPY_BYTES) };
     assert_eq!(
-        spend(&arguments(junk - 1), &body),
+        spend(&arguments(junk), &body),
         (
             Err(script_error(
-                pq_opcode(pq::OP_CHECKPQSIG),
-                InterpreterError::PqCheckBudget
+                zcash_script::op::DUP,
+                InterpreterError::PqCopySize
             )),
-            1
+            2
         )
     );
 }
