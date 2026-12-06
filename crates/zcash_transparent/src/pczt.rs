@@ -23,8 +23,8 @@ pub use verify::VerifyError;
 mod updater;
 pub use updater::{InputUpdater, OutputUpdater, Updater, UpdaterError};
 
-#[cfg(feature = "transparent-inputs")]
 mod signer;
+pub use signer::ExternalSignerError;
 #[cfg(feature = "transparent-inputs")]
 pub use signer::SignerError;
 
