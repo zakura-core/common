@@ -96,6 +96,9 @@ pub fn pq_outpoint(txid: TxId, legacy_output_count: usize, j: usize) -> Option<O
     pq_output_index(legacy_output_count, j).map(|index| OutPoint::new(*txid.as_ref(), index))
 }
 
+/// Experimental Regtest sighash variant, followed by the first PQ index as a little-endian u16.
+pub(crate) const GROUP_VARIANT: u8 = 1;
+
 /// A PQ output: a value locked to the script that `commitment` commits to, under the
 /// format and scheme that `parameters` selects.
 ///
@@ -185,6 +188,7 @@ pub struct PqTxIn<A: transparent::Authorization> {
     prevout: OutPoint,
     sequence: u32,
     script_sig: A::ScriptSig,
+    group: Option<[u8; 4]>,
 }
 
 impl<A: transparent::Authorization> Clone for PqTxIn<A> {
@@ -193,6 +197,7 @@ impl<A: transparent::Authorization> Clone for PqTxIn<A> {
             prevout: self.prevout.clone(),
             sequence: self.sequence,
             script_sig: self.script_sig.clone(),
+            group: self.group,
         }
     }
 }
@@ -202,6 +207,7 @@ impl<A: transparent::Authorization> PartialEq for PqTxIn<A> {
         self.prevout == other.prevout
             && self.sequence == other.sequence
             && self.script_sig == other.script_sig
+            && self.group == other.group
     }
 }
 
@@ -212,6 +218,29 @@ impl<A: transparent::Authorization> PqTxIn<A> {
             prevout,
             sequence,
             script_sig,
+            group: None,
+        }
+    }
+
+    /// Selects experimental grouped authorization. The first input points to itself.
+    pub fn with_group(mut self, first: Option<u16>) -> Self {
+        self.group = first.map(|index| {
+            let [lo, hi] = index.to_le_bytes();
+            [3, GROUP_VARIANT, lo, hi]
+        });
+        self
+    }
+
+    /// First PQ input of this authorization, or None for an individual spend.
+    pub fn group_first(&self) -> Option<u16> {
+        self.group
+            .map(|[_, _, lo, hi]| u16::from_le_bytes([lo, hi]))
+    }
+
+    fn sighash_info(&self) -> &[u8] {
+        match &self.group {
+            Some(bytes) => bytes,
+            None => &sighash_info::SIGHASH_INFO_V0,
         }
     }
 
@@ -298,6 +327,7 @@ impl<A: transparent::Authorization> PqParts<A> {
                     prevout: input.prevout,
                     sequence: input.sequence,
                     script_sig: f(input.script_sig),
+                    group: input.group,
                 })
                 .collect(),
             outputs: self.outputs,
@@ -344,7 +374,7 @@ impl Effects {
     }
 
     /// Assembles the PQ parts from these effects and the authorizing data of each PQ
-    /// input, which must use sighash variant 0. Returns `None` if there are neither
+    /// input, checking group pointers before returning. Returns `None` if there are neither
     /// inputs nor outputs.
     pub(crate) fn into_parts(
         self,
@@ -358,16 +388,30 @@ impl Effects {
         if self.is_empty() {
             return Ok(None);
         }
-        let inputs = self
+        let inputs: Vec<PqTxIn<transparent::Authorized>> = self
             .inputs
             .into_iter()
             .zip(auth)
             .map(|((prevout, sequence), auth)| {
                 let (sighash_info, script_sig) = auth.into_parts();
-                sighash_info.require_v0()?;
-                Ok(PqTxIn::from_parts(prevout, script_sig, sequence))
+                let first = match sighash_info.field_encoding() {
+                    [3, GROUP_VARIANT, lo, hi] => Some(u16::from_le_bytes([*lo, *hi])),
+                    _ => {
+                        sighash_info.require_v0()?;
+                        None
+                    }
+                };
+                Ok(PqTxIn::from_parts(prevout, script_sig, sequence).with_group(first))
             })
-            .collect::<io::Result<_>>()?;
+            .collect::<io::Result<Vec<_>>>()?;
+        crate::transaction::pq::validate_group_layout(inputs.iter().map(|input| {
+            (
+                input.group_first(),
+                input.sequence(),
+                input.script_sig().0.0.is_empty(),
+            )
+        }))
+        .map_err(|_| invalid("invalid PQ authorization group"))?;
         Ok(Some(PqParts {
             inputs,
             outputs: self.outputs,
@@ -407,7 +451,7 @@ pub(crate) fn parts_auth_digest(parts: Option<&PqParts<transparent::Authorized>>
         parts
             .inputs
             .iter()
-            .map(|input| (&sighash_info::SIGHASH_INFO_V0[..], &input.script_sig))
+            .map(|input| (input.sighash_info(), &input.script_sig))
     }))
 }
 
@@ -468,7 +512,7 @@ pub(crate) fn write_auth<W: Write>(
     parts: Option<&PqParts<transparent::Authorized>>,
 ) -> io::Result<()> {
     for input in parts.into_iter().flat_map(|parts| &parts.inputs) {
-        sighash_info::write_v0(&mut writer)?;
+        writer.write_all(input.sighash_info())?;
         input.script_sig.write(&mut writer)?;
     }
     Ok(())

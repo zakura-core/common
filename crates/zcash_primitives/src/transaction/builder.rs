@@ -1002,6 +1002,7 @@ struct PqBuilder {
 // also reads `prevout`.
 #[cfg_attr(not(feature = "circuits"), allow(dead_code))]
 struct PqInputInfo {
+    group_first: Option<u16>,
     prevout: ::transparent::bundle::OutPoint,
     coin: v7::PqTxOut,
     public_key: Vec<u8>,
@@ -1032,6 +1033,7 @@ impl PqBuilder {
             return Err(Error::PqInputKeyMismatch);
         }
         self.inputs.push(PqInputInfo {
+            group_first: None,
             prevout,
             coin,
             public_key: public_key.to_vec(),
@@ -1052,16 +1054,22 @@ impl PqBuilder {
         let inputs = self
             .inputs
             .into_iter()
-            .map(|input| Input {
-                prevout_txid: zcash_protocol::TxId::from_bytes(*input.prevout.hash()),
-                prevout_index: input.prevout.n(),
-                sequence: None,
-                coin: input.coin,
-                body: input.body,
-                key_origin: None,
-                signature: None,
-                script_sig: None,
-                proprietary: Default::default(),
+            .map(|input| {
+                let mut parsed = Input {
+                    prevout_txid: zcash_protocol::TxId::from_bytes(*input.prevout.hash()),
+                    prevout_index: input.prevout.n(),
+                    sequence: None,
+                    coin: input.coin,
+                    body: input.body,
+                    key_origin: None,
+                    signature: None,
+                    script_sig: None,
+                    proprietary: Default::default(),
+                };
+                if let Some(first) = input.group_first {
+                    parsed.set_group(first);
+                }
+                parsed
             })
             .collect();
         let outputs = self
@@ -1102,14 +1110,25 @@ impl PqBuilder {
     fn input_sizes(
         &self,
     ) -> impl Iterator<Item = crate::transaction::fees::transparent::InputSize> + '_ {
-        self.inputs.iter().map(|input| {
-            let script_len = crate::transaction::pq::single_key_script_sig_len(
-                input.coin.parameters(),
-                input.body.len(),
-            );
+        self.inputs.iter().enumerate().map(|(index, input)| {
+            let follower = input
+                .group_first
+                .is_some_and(|first| usize::from(first) != index);
+            let script_len = if follower {
+                0
+            } else {
+                crate::transaction::pq::single_key_script_sig_len(
+                    input.coin.parameters(),
+                    input.body.len(),
+                )
+            };
             crate::transaction::fees::transparent::InputSize::Known(
                 36 + 4
-                    + v7::SIGHASH_INFO_V0.len()
+                    + if input.group_first.is_some() {
+                        4
+                    } else {
+                        v7::SIGHASH_INFO_V0.len()
+                    }
                     + zcash_protocol::encoding::CompactSize::serialized_size(script_len)
                     + script_len,
             )
@@ -1695,6 +1714,32 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         self.pq_builder.add_input(public_key, None, utxo, coin)
     }
 
+    /// Opt in to experimental Regtest authorization of matching PQ inputs.
+    /// Call after adding the inputs and before quoting the fee. The first
+    /// member supplies the signer. All builder PQ inputs have final sequence.
+    pub fn group_pq_inputs(&mut self) -> Result<(), super::pq::PqInputError> {
+        use super::pq::PqInputError;
+        if self.params.network_type() != zcash_protocol::consensus::NetworkType::Regtest
+            || self.pq_builder.inputs.len() > usize::from(u16::MAX) + 1
+        {
+            return Err(PqInputError::InvalidGroup);
+        }
+        let inputs = &mut self.pq_builder.inputs;
+        let mut first_by_lock = alloc::collections::BTreeMap::new();
+        for index in 0..inputs.len() {
+            let coin = inputs[index].coin;
+            let position = u16::try_from(index).map_err(|_| PqInputError::InvalidGroup)?;
+            let first = *first_by_lock
+                .entry((coin.format(), coin.scheme(), *coin.commitment()))
+                .or_insert(position);
+            if first != position {
+                inputs[usize::from(first)].group_first = Some(first);
+                inputs[index].group_first = Some(first);
+            }
+        }
+        Ok(())
+    }
+
     /// Adds a transparent "null data" (OP_RETURN) output with the given data payload.
     pub fn add_transparent_null_data_output<FE>(&mut self, data: &[u8]) -> Result<(), Error<FE>> {
         self.transparent_builder
@@ -2119,6 +2164,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                     <A::TransparentAuth as PqUnsigned>::unsigned_script_sig()
                         .map(|script_sig| {
                             v7::PqTxIn::from_parts(input.prevout.clone(), script_sig, u32::MAX)
+                                .with_group(input.group_first)
                         })
                         .ok_or(Error::Coinbase(coinbase::Error::UnexpectedInputs))
                 })
@@ -2266,11 +2312,33 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                     .iter()
                     .map(|signer| signer.coin)
                     .collect::<Vec<_>>();
+                let spent = super::sighash_v7::PqSpentOutputs::new(&spent);
+                let groups = super::pq::groups::members(
+                    parts
+                        .inputs()
+                        .iter()
+                        .map(|input| (input.group_first(), input.sequence(), None)),
+                )
+                .map_err(|_| Error::PqSigning)?;
                 let mut inputs = Vec::with_capacity(pq_signers.len());
                 let mut keys = Vec::new();
                 for (index, (input, signer)) in parts.inputs().iter().zip(pq_signers).enumerate() {
+                    if input
+                        .group_first()
+                        .is_some_and(|first| usize::from(first) != index)
+                    {
+                        inputs.push(pq_signing::PendingPqInput {
+                            prevout: input.prevout().clone(),
+                            sequence: input.sequence(),
+                            body: signer.body,
+                            group_first: input.group_first(),
+                            request: None,
+                            external: false,
+                        });
+                        continue;
+                    }
                     let digest = prepared
-                        .pq_signature_hash(index, &spent)
+                        .pq_authorization_hash(index, &groups[index], &spent)
                         .map_err(Error::Sighash)?;
                     let parameters = signer.coin.parameters();
                     let external = signer.key.is_none();
@@ -2281,13 +2349,15 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                         prevout: input.prevout().clone(),
                         sequence: input.sequence(),
                         body: signer.body,
-                        request: PqSigningRequest::new(
+                        group_first: input.group_first(),
+                        request: Some(PqSigningRequest::new(
                             index,
                             parameters,
                             signer.public_key,
                             *digest.as_ref(),
                             transparent::pq::output::signing_context(network, parameters),
-                        ),
+                            &groups[index],
+                        )),
                         external,
                     });
                 }

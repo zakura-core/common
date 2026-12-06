@@ -24,12 +24,25 @@ use super::{
     v7::{PqTxIn, PqTxOut},
 };
 
+pub(crate) mod groups;
 #[cfg(feature = "pczt")]
 pub mod pczt;
+
+/// Checks grouped signing modes before the previous outputs are available.
+/// Supply (first PQ position, sequence number, script is empty) in PQ input order.
+/// Individual inputs use None. Previous locks are checked during preparation.
+pub fn validate_group_layout(
+    inputs: impl ExactSizeIterator<Item = (Option<u16>, u32, bool)>,
+) -> Result<(), PqInputError> {
+    groups::members(inputs.map(|(first, sequence, empty)| (first, sequence, Some(empty))))
+        .map(|_| ())
+}
 
 /// A PQ input could not be verified.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PqInputError {
+    /// Malformed group, mismatched locking conditions, or grouped spend outside Regtest.
+    InvalidGroup,
     /// The transaction has no PQ input at this index.
     MissingInput,
     /// Supply exactly one trusted previous output per legacy transparent input and one
@@ -47,6 +60,7 @@ pub enum PqInputError {
 impl fmt::Display for PqInputError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidGroup => f.write_str("invalid or inactive PQ authorization group"),
             Self::MissingInput => f.write_str("no PQ input at this index"),
             Self::PreviousOutputCount => {
                 f.write_str("expected one previous output per transparent input and per PQ input")
@@ -143,7 +157,20 @@ where
             SighashPrefix::new(self.consensus_branch_id, &self.digest(TxIdDigester), &spent)
         })
         .ok();
+        let groups = groups::members(parts.inputs().iter().map(|input| {
+            (
+                input.group_first(),
+                input.sequence(),
+                Some(input.script_sig().0.0.is_empty()),
+            )
+        }))?;
+        groups::check_coins(&groups, pq_previous_outputs)?;
         Ok(PreparedPqInputs {
+            #[cfg(feature = "std")]
+            verified: (0..groups.len())
+                .map(|_| std::sync::OnceLock::new())
+                .collect(),
+            groups,
             prefix,
             spent_outputs_digest: pq_spent_outputs_digest(pq_previous_outputs),
             lock_time: self.lock_time(),
@@ -156,7 +183,8 @@ where
                         input.prevout().clone(),
                         input.script_sig().clone(),
                         input.sequence(),
-                    );
+                    )
+                    .with_group(input.group_first());
                     (input, previous)
                 })
                 .collect(),
@@ -211,6 +239,10 @@ impl<A: Authorization> TransactionData<A> {
 /// the transaction changes, including when only an input script changes.
 #[derive(Clone, Debug)]
 pub struct PreparedPqInputs {
+    groups: Vec<Vec<usize>>,
+    // Regtest is the only permitted network, checked before accessing the cache.
+    #[cfg(feature = "std")]
+    verified: Vec<std::sync::OnceLock<bool>>,
     /// The digest state that every signature digest of the transaction continues, or
     /// `None` if its digests are undefined.
     prefix: Option<SighashPrefix>,
@@ -237,7 +269,30 @@ impl PreparedPqInputs {
     /// }
     /// ```
     pub fn verify(&self, network: NetworkType, index: usize) -> Result<(), PqInputError> {
-        let (input, previous) = self.inputs.get(index).ok_or(PqInputError::MissingInput)?;
+        let (input, _) = self.inputs.get(index).ok_or(PqInputError::MissingInput)?;
+        if let Some(first) = input.group_first() {
+            if network != NetworkType::Regtest {
+                return Err(PqInputError::InvalidGroup);
+            }
+            let first = usize::from(first);
+            #[cfg(feature = "std")]
+            {
+                let valid =
+                    self.verified[first].get_or_init(|| self.verify_script(network, first).is_ok());
+                return if *valid {
+                    Ok(())
+                } else {
+                    Err(PqInputError::ScriptFalse)
+                };
+            }
+            #[cfg(not(feature = "std"))]
+            return self.verify_script(network, first);
+        }
+        self.verify_script(network, index)
+    }
+
+    fn verify_script(&self, network: NetworkType, index: usize) -> Result<(), PqInputError> {
+        let (input, previous) = &self.inputs[index];
         // The variant 0 digest does not depend on the hash type, so one digest serves every
         // check in the script; the PQ rules refuse any hash type but `SIGHASH_ALL` first.
         let digest = core::cell::OnceCell::new();
@@ -267,6 +322,17 @@ impl PreparedPqInputs {
     /// is undefined.
     pub(crate) fn input_digest(&self, index: usize) -> Option<[u8; 32]> {
         let (input, previous) = self.inputs.get(index)?;
+        if let Some(first) = input.group_first() {
+            let positions = &self.groups[usize::from(first)];
+            return Some(
+                *self
+                    .prefix
+                    .as_ref()?
+                    .group_digest(&self.spent_outputs_digest, positions)
+                    .ok()?
+                    .as_ref(),
+            );
+        }
         let digest = self
             .prefix
             .as_ref()?

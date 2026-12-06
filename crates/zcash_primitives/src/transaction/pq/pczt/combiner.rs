@@ -29,7 +29,9 @@ impl Bundle {
             // Compare the sequence numbers that the digests commit to. Merging the optional
             // fields alone would let an explicit value replace an omitted one, and change
             // the sequence number that an existing signature commits to.
-            if lhs.effective_sequence() != rhs.effective_sequence() {
+            if lhs.effective_sequence() != rhs.effective_sequence()
+                || lhs.group_first() != rhs.group_first()
+            {
                 return None;
             }
 
@@ -84,6 +86,7 @@ impl Bundle {
             }
         }
 
+        self.groups().ok()?;
         Some(self)
     }
 }

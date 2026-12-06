@@ -68,6 +68,26 @@ pub struct Bundle {
 }
 
 impl Bundle {
+    pub(crate) fn groups(&self) -> Result<Vec<Vec<usize>>, ParseError> {
+        let groups = super::groups::members(self.inputs.iter().map(|input| {
+            (
+                input.group_first(),
+                input.effective_sequence(),
+                input.script_sig().map(|s| s.0.0.is_empty()),
+            )
+        }))
+        .map_err(|_| ParseError::InvalidGroup)?;
+        super::groups::check_coins(&groups, &self.coins()).map_err(|_| ParseError::InvalidGroup)?;
+        for (index, input) in self.inputs.iter().enumerate() {
+            if input.proprietary.contains_key(GROUP_KEY) && input.group_first().is_none()
+                || input.is_follower(index) && input.signature.is_some()
+            {
+                return Err(ParseError::InvalidGroup);
+            }
+        }
+        Ok(groups)
+    }
+
     /// The PQ inputs, in the order of the transaction's PQ input list.
     pub fn inputs(&self) -> &[Input] {
         &self.inputs
@@ -160,7 +180,31 @@ pub struct Input {
     pub(crate) proprietary: BTreeMap<String, Vec<u8>>,
 }
 
+// The existing PCZT map preserves this experimental field across wire round trips.
+const GROUP_KEY: &str = "zakura:regtest-pq-group-v1";
+
 impl Input {
+    /// First PQ input of the group, including for the first input itself.
+    pub fn group_first(&self) -> Option<u16> {
+        Some(u16::from_le_bytes(
+            self.proprietary
+                .get(GROUP_KEY)?
+                .as_slice()
+                .try_into()
+                .ok()?,
+        ))
+    }
+
+    pub(crate) fn set_group(&mut self, first: u16) {
+        self.proprietary
+            .insert(GROUP_KEY.into(), first.to_le_bytes().to_vec());
+    }
+
+    fn is_follower(&self, index: usize) -> bool {
+        self.group_first()
+            .is_some_and(|first| usize::from(first) != index)
+    }
+
     /// The ID of the transaction that created the PQ coin this input spends.
     pub fn prevout_txid(&self) -> &TxId {
         &self.prevout_txid

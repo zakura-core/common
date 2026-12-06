@@ -49,7 +49,10 @@ fn hasher(personal: &[u8; 16]) -> StateWrite {
 /// Each signature digest continues a copy of this hash state with the signature's bundle
 /// and context, so the transaction-wide digests are computed once per transaction.
 #[derive(Clone, Debug)]
-pub(crate) struct SighashPrefix(State);
+pub(crate) struct SighashPrefix {
+    individual: State,
+    grouped: State,
+}
 
 #[cfg(all(
     test,
@@ -76,21 +79,46 @@ impl SighashPrefix {
         PREFIXES_COMPUTED.with(|count| count.set(count.get() + 1));
         let txid =
             to_hash_v7(consensus_branch_id, txid_parts).ok_or(SighashError::MissingV7Digests)?;
-        let mut h = hasher(SIGHASH_V7_PERSONALIZATION);
-        h.write_all(&[SIGHASH_VARIANT_0]).unwrap();
-        h.write_all(txid.as_bytes()).unwrap();
-        h.write_all(spent.amounts_sig_digest().as_bytes()).unwrap();
-        h.write_all(spent.scriptpubkeys_sig_digest().as_bytes())
-            .unwrap();
-        Ok(Self(h.0))
+        let amounts = spent.amounts_sig_digest();
+        let scripts = spent.scriptpubkeys_sig_digest();
+        let prefix = |variant| {
+            let mut h = hasher(SIGHASH_V7_PERSONALIZATION);
+            h.write_all(&[variant]).unwrap();
+            h.write_all(txid.as_bytes()).unwrap();
+            h.write_all(amounts.as_bytes()).unwrap();
+            h.write_all(scripts.as_bytes()).unwrap();
+            h.0
+        };
+        Ok(Self {
+            individual: prefix(SIGHASH_VARIANT_0),
+            grouped: prefix(super::v7::pq::GROUP_VARIANT),
+        })
     }
 
     /// Completes the digest of a signature in `bundle` with `signature_context` (S.5-S.7).
     pub(crate) fn digest(&self, bundle: BundleId, signature_context: &[u8]) -> Blake2bHash {
-        let mut h = StateWrite(self.0.clone());
+        let mut h = StateWrite(self.individual.clone());
         write_bundle_id(&mut h, bundle).unwrap();
         h.write_all(signature_context).unwrap();
         h.finalize()
+    }
+
+    /// Variant 1 commits to all spent coins and the exact ordered PQ input
+    /// positions. The txid already commits to every outpoint and sequence.
+    pub(crate) fn group_digest(
+        &self,
+        spent: &Blake2bHash,
+        positions: &[usize],
+    ) -> Result<super::sighash::SignatureHash, SighashError> {
+        let mut h = StateWrite(self.grouped.clone());
+        write_bundle_id(&mut h, BundleId::TRANSPARENT).unwrap();
+        h.write_all(b"ZTxPqGroupContext").unwrap();
+        h.write_all(spent.as_bytes()).unwrap();
+        zcash_protocol::encoding::CompactSize::write(&mut h, positions.len()).unwrap();
+        for &position in positions {
+            h.write_all(&index_bytes(position)?).unwrap();
+        }
+        Ok(super::sighash::SignatureHash(h.finalize()))
     }
 
     /// Completes the digest that the signatures of the post-quantum input at `index`
@@ -296,8 +324,38 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
         spent_outputs: &[super::v7::PqTxOut],
     ) -> Result<super::sighash::SignatureHash, SighashError> {
         // Checked before `PqSpentOutputs::new` hashes every spent output.
-        self.pq_input(index, spent_outputs.len())?;
-        self.pq_signature_hash_with(index, &PqSpentOutputs::new(spent_outputs))
+        let input = self.pq_input(index, spent_outputs.len())?;
+        let spent = PqSpentOutputs::new(spent_outputs);
+        if let Some(first) = input.group_first() {
+            let parts = self.tx.pq_parts().ok_or(SighashError::IndexOutOfRange)?;
+            let groups = super::pq::groups::members(
+                parts
+                    .inputs()
+                    .iter()
+                    .map(|i| (i.group_first(), i.sequence(), None)),
+            )
+            .map_err(|_| SighashError::IndexOutOfRange)?;
+            super::pq::groups::check_coins(&groups, spent_outputs)
+                .map_err(|_| SighashError::SpentOutputMismatch)?;
+            self.prefix
+                .group_digest(&spent.digest, &groups[usize::from(first)])
+        } else {
+            self.pq_signature_hash_with(index, &spent)
+        }
+    }
+
+    #[cfg(any(feature = "pczt", feature = "circuits"))]
+    pub(crate) fn pq_authorization_hash(
+        &self,
+        index: usize,
+        positions: &[usize],
+        spent: &PqSpentOutputs<'_>,
+    ) -> Result<super::sighash::SignatureHash, SighashError> {
+        if positions.is_empty() {
+            self.pq_signature_hash_with(index, spent)
+        } else {
+            self.prefix.group_digest(&spent.digest, positions)
+        }
     }
 
     /// Computes the digest of [`Self::pq_signature_hash`] from `spent`, whose digest of

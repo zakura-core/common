@@ -67,6 +67,14 @@ fn builder(
     pq_inputs: usize,
     with_transparent: bool,
 ) -> (Builder<LocalNetwork, ()>, TransparentSigningSet, Spent) {
+    builder_with_keys(&SEEDS[..pq_inputs], with_transparent, false)
+}
+
+fn builder_with_keys(
+    seeds: &[u8],
+    with_transparent: bool,
+    grouped: bool,
+) -> (Builder<LocalNetwork, ()>, TransparentSigningSet, Spent) {
     let mut signing_set = TransparentSigningSet::new();
     let mut builder = Builder::new(network(), NU8.into(), standard(None));
     let mut transparent_coins = Vec::new();
@@ -82,7 +90,7 @@ fn builder(
         transparent_coins.push(coin);
     }
     let mut pq_coins = Vec::new();
-    for (index, seed) in SEEDS.into_iter().take(pq_inputs).enumerate() {
+    for (index, seed) in seeds.iter().copied().enumerate() {
         let (key, commitment) = pq_key(seed);
         let coin = PqTxOut::new(
             Zatoshis::const_from_u64(1_000_000 * (index as u64 + 1)),
@@ -97,6 +105,9 @@ fn builder(
             )
             .unwrap();
         pq_coins.push(coin);
+    }
+    if grouped {
+        builder.group_pq_inputs().unwrap();
     }
     #[allow(deprecated)]
     let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
@@ -682,5 +693,75 @@ fn the_section_round_trips_through_the_parsers() {
     states.push(bundle.clone());
     for state in states {
         assert_eq!(reparse(&state), state);
+    }
+}
+
+#[test]
+fn grouped_spends_sign_once_and_reject_a_substituted_coin() {
+    let seeds = [3, 6, 3, 3];
+    let (builder, keys, spent) = builder_with_keys(&seeds, false, true);
+    let mut unsigned = build_for_signing(builder, &keys);
+    let requests = unsigned.pq_signing_requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].covered_inputs(), &[0, 2, 3]);
+    assert_eq!(requests[1].covered_inputs(), &[1]);
+    let signatures = requests
+        .iter()
+        .map(|r| (r.id(), bonsai_sign(seeds[r.pq_input()], r)))
+        .collect::<Vec<_>>();
+    unsigned.apply_pq_signatures(signatures).unwrap();
+    let direct = unsigned.finish().unwrap();
+
+    let (builder, _, _) = builder_with_keys(&seeds, false, true);
+    let mut parts = builder
+        .build_for_pczt(StdRng::seed_from_u64(1), &zip317::FeeRule::standard())
+        .unwrap()
+        .pczt_parts;
+    let tx = effects(&parts);
+    let section = parts.pq_transparent.as_mut().unwrap();
+    let mut calls = 0;
+    section
+        .sign(&tx, NetworkType::Regtest, |r| {
+            calls += 1;
+            Ok::<_, Infallible>(Some(bonsai_sign(seeds[r.pq_input()], r)))
+        })
+        .unwrap();
+    assert_eq!(calls, 2);
+    section.finalize_spends().unwrap();
+    let tx = round_trip(&extract(&parts));
+    assert_eq!(bytes(&tx), bytes(direct.transaction()));
+    let inputs = tx.pq_parts().unwrap().inputs();
+    assert_eq!(inputs[2].group_first(), Some(0));
+    assert!(inputs[2].script_sig().0.0.is_empty());
+    let prepared = tx.prepare_pq_inputs(&[], &spent.pq).unwrap();
+    for i in [3, 2, 0, 1] {
+        prepared.verify(NetworkType::Regtest, i).unwrap();
+    }
+    assert!(prepared.verify(NetworkType::Main, 2).is_err());
+    assert!(prepared.verify(NetworkType::Test, 0).is_err());
+    let mut coins = spent.pq.clone();
+    coins.swap(0, 2);
+    let changed = tx.prepare_pq_inputs(&[], &coins).unwrap();
+    assert!(changed.verify(NetworkType::Regtest, 3).is_err());
+    assert!(changed.verify(NetworkType::Regtest, 0).is_err());
+    coins.swap(1, 2);
+    assert!(tx.prepare_pq_inputs(&[], &coins).is_err());
+}
+
+#[test]
+fn group_layout_requires_one_script_and_a_direct_pointer_to_a_matching_leader() {
+    use crate::transaction::pq::validate_group_layout;
+    let leader = (Some(0), 1, false);
+    let follower = (Some(0), 1, true);
+    for bad in [
+        vec![leader],
+        vec![leader, leader],
+        vec![follower, follower],
+        vec![leader, (Some(0), 2, true)],
+        vec![(None, 1, false), follower],
+        vec![leader, follower, (Some(1), 1, true)],
+        vec![(Some(1), 1, true), (Some(1), 1, false)],
+    ] {
+        assert!(validate_group_layout(bad.into_iter()).is_err());
     }
 }

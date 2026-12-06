@@ -40,12 +40,16 @@ impl super::Bundle {
         if !self.has_effects_of(tx) {
             return Err(SignerError::EffectsMismatch);
         }
+        let groups = self.groups().map_err(|_| SignerError::InvalidGroup)?;
+        if network != NetworkType::Regtest && groups.iter().any(|group| !group.is_empty()) {
+            return Err(SignerError::InvalidGroup);
+        }
         let sighashes = V7SignatureHashes::new(tx).map_err(SignerError::Sighash)?;
         // Every digest commits to every coin, so the coins' digest is computed once.
         let coins = self.coins();
         let spent = PqSpentOutputs::new(&coins);
         for (index, input) in self.inputs.iter_mut().enumerate() {
-            if input.signature.is_some() || input.script_sig.is_some() {
+            if input.is_follower(index) || input.signature.is_some() || input.script_sig.is_some() {
                 continue;
             }
             let public_key = input
@@ -53,7 +57,7 @@ impl super::Bundle {
                 .ok_or(SignerError::UnsupportedBody(index))?
                 .to_vec();
             let digest = sighashes
-                .pq_signature_hash_with(index, &spent)
+                .pq_authorization_hash(index, &groups[index], &spent)
                 .map_err(SignerError::Sighash)?;
             let parameters = input.coin.parameters();
             let request = PqSigningRequest::new(
@@ -62,6 +66,7 @@ impl super::Bundle {
                 public_key,
                 *digest.as_ref(),
                 signing_context(network, parameters),
+                &groups[index],
             );
             if let Some(signature) = sign(&request).map_err(SignerError::Signer)? {
                 request.check(&signature).map_err(SignerError::Signature)?;
@@ -80,7 +85,9 @@ impl super::Bundle {
         inputs.len() == self.inputs.len()
             && outputs.len() == self.outputs.len()
             && inputs.iter().zip(&self.inputs).all(|(txin, input)| {
-                *txin.prevout() == input.outpoint() && txin.sequence() == input.effective_sequence()
+                txin.group_first() == input.group_first()
+                    && *txin.prevout() == input.outpoint()
+                    && txin.sequence() == input.effective_sequence()
             })
             && outputs
                 .iter()
@@ -92,6 +99,8 @@ impl super::Bundle {
 /// Errors that can occur while signing the PQ inputs of a PCZT.
 #[derive(Debug)]
 pub enum SignerError<E> {
+    /// The authorization group is malformed or inactive.
+    InvalidGroup,
     /// The transaction's PQ inputs and outputs do not have this PCZT section's effects.
     EffectsMismatch,
     /// A signature digest could not be computed. The transaction is not v7, or its
@@ -109,6 +118,7 @@ pub enum SignerError<E> {
 impl<E: fmt::Display> fmt::Display for SignerError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidGroup => f.write_str("invalid or inactive PQ authorization group"),
             Self::EffectsMismatch => {
                 f.write_str("the transaction's PQ inputs and outputs do not match the PCZT's")
             }

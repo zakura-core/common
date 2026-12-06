@@ -20,7 +20,9 @@ impl Bundle {
         if inputs.len() > usize::from(u16::MAX) + 1 {
             return Err(ParseError::TooManyInputs);
         }
-        Ok(Self { inputs, outputs })
+        let bundle = Self { inputs, outputs };
+        bundle.groups()?;
+        Ok(bundle)
     }
 }
 
@@ -124,6 +126,8 @@ fn parse_txout(
 /// Errors that can occur while parsing a PQ PCZT section.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParseError {
+    /// The group does not name compatible inputs with one authorization.
+    InvalidGroup,
     /// The section has more than 65,536 inputs.
     TooManyInputs,
     /// A value is above `MAX_MONEY`.
@@ -156,6 +160,7 @@ pub enum ParseError {
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidGroup => f.write_str("invalid PQ authorization group"),
             Self::TooManyInputs => f.write_str("a transaction has at most 65536 PQ inputs"),
             Self::InvalidValue => f.write_str("a PQ value is above MAX_MONEY"),
             Self::UnknownFormat { format, scheme } => {

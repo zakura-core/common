@@ -78,6 +78,7 @@ impl fmt::Display for PqSigningRequestId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PqSigningRequest {
     id: PqSigningRequestId,
+    positions: Vec<usize>,
     parameters: ParameterSet,
     public_key: Vec<u8>,
     digest: [u8; 32],
@@ -92,9 +93,15 @@ impl PqSigningRequest {
         public_key: Vec<u8>,
         digest: [u8; 32],
         signing_context: &'static [u8],
+        group: &[usize],
     ) -> Self {
         Self {
             id: PqSigningRequestId::for_pq_input(pq_input),
+            positions: if group.is_empty() {
+                alloc::vec![pq_input]
+            } else {
+                group.to_vec()
+            },
             parameters,
             public_key,
             digest,
@@ -122,6 +129,11 @@ impl PqSigningRequest {
     /// signature authorizes.
     pub fn pq_input(&self) -> usize {
         usize::try_from(self.id.0).expect("the identifier was made from a usize index")
+    }
+
+    /// All PQ input positions covered by this signature, in transaction order.
+    pub fn covered_inputs(&self) -> &[usize] {
+        &self.positions
     }
 
     /// The post-quantum signature digest to sign.
@@ -221,7 +233,8 @@ pub(super) struct PendingPqInput {
     pub(super) sequence: u32,
     /// The script the spent output commits to, which the input reveals.
     pub(super) body: Vec<u8>,
-    pub(super) request: PqSigningRequest,
+    pub(super) group_first: Option<u16>,
+    pub(super) request: Option<PqSigningRequest>,
     /// Whether the caller, not the builder, signs the input.
     pub(super) external: bool,
 }
@@ -259,7 +272,7 @@ impl PqUnsignedTransaction {
         let requests = inputs
             .iter()
             .filter(|input| input.external)
-            .map(|input| input.request.clone())
+            .filter_map(|input| input.request.clone())
             .collect();
         Self {
             transaction,
@@ -281,7 +294,13 @@ impl PqUnsignedTransaction {
     ) -> Result<(), ()> {
         let input = &self.inputs[index];
         debug_assert!(!input.external);
-        let signature = sign(&input.request).map_err(|_| ())?;
+        let signature = sign(
+            input
+                .request
+                .as_ref()
+                .expect("only a leader has a signing key"),
+        )
+        .map_err(|_| ())?;
         self.signatures[index] = Some(signature);
         Ok(())
     }
@@ -315,7 +334,11 @@ impl PqUnsignedTransaction {
             if self.signatures[index].is_some() || accepted.iter().any(|(i, _)| *i == index) {
                 return Err(PqSignatureError::Duplicate(id));
             }
-            self.inputs[index].request.check(&signature)?;
+            self.inputs[index]
+                .request
+                .as_ref()
+                .ok_or(PqSignatureError::UnknownRequest(id))?
+                .check(&signature)?;
             accepted.push((index, signature));
         }
         for (index, signature) in accepted {
@@ -334,13 +357,17 @@ impl PqUnsignedTransaction {
             .into_iter()
             .zip(self.signatures)
             .map(|(input, signature)| {
-                let mut signature = signature.ok_or(PqSignatureError::Missing(input.request.id))?;
-                signature.push(::transparent::sighash::SIGHASH_ALL);
-                Ok(v7::PqTxIn::from_parts(
-                    input.prevout,
-                    crate::transaction::pq::single_key_script_sig(&signature, &input.body),
-                    input.sequence,
-                ))
+                let script = if let Some(request) = input.request {
+                    let mut signature = signature.ok_or(PqSignatureError::Missing(request.id))?;
+                    signature.push(::transparent::sighash::SIGHASH_ALL);
+                    crate::transaction::pq::single_key_script_sig(&signature, &input.body)
+                } else {
+                    Default::default()
+                };
+                Ok(
+                    v7::PqTxIn::from_parts(input.prevout, script, input.sequence)
+                        .with_group(input.group_first),
+                )
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut transaction = self.transaction;
