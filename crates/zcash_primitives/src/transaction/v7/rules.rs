@@ -29,11 +29,12 @@ use crate::transaction::{
     Authorization, TransactionData, components::orchard::bundle_version_for_branch,
 };
 
-/// A violation of a ZIP 248 bundle-local rule by the parts of a v7 transaction, or a
-/// bundle that typed v7 data cannot hold.
+/// A violation of a ZIP 248 bundle-local rule or a bundle that the version cannot encode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BundleRuleError {
+    /// Only v7 can encode PQ inputs and outputs.
+    PqBeforeV7,
     /// The transaction version is unavailable in this consensus branch.
     UnsupportedBranch(BranchId),
     /// A transaction that is not a coinbase transaction has an expiry height above
@@ -64,6 +65,7 @@ pub enum BundleRuleError {
 impl fmt::Display for BundleRuleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::PqBeforeV7 => f.write_str("PQ inputs and outputs require a v7 transaction"),
             Self::ExpiryHeightOutOfRange => f.write_str("v7 expiry height is out of range"),
             Self::MixedSaplingAnchors => f.write_str("v7 Sapling spends must share an anchor"),
             Self::UnsupportedBranch(branch) => write!(
@@ -93,8 +95,7 @@ impl fmt::Display for BundleRuleError {
 impl core::error::Error for BundleRuleError {}
 
 /// Brings v7 transaction data into its canonical form and checks the ZIP 248
-/// bundle-local rules that relate its parts. Transactions of earlier versions are
-/// returned unchanged.
+/// bundle-local rules that relate its parts. Earlier versions cannot carry PQ parts.
 ///
 /// A v7 transparent bundle with neither legacy inputs nor legacy outputs is dropped, as
 /// are post-quantum parts with neither inputs nor outputs, since the encoding then holds
@@ -103,11 +104,11 @@ impl core::error::Error for BundleRuleError {}
 pub(crate) fn conform<A: Authorization>(
     mut tx: TransactionData<A>,
 ) -> Result<TransactionData<A>, BundleRuleError> {
+    tx.pq = tx.pq.filter(|parts| !parts.is_empty());
     if tx.v7.is_some() {
         tx.transparent_bundle = tx
             .transparent_bundle
             .filter(transparent::has_legacy_effects);
-        tx.pq = tx.pq.filter(|parts| !parts.is_empty());
         if !transparent::has_auth(&tx) {
             tx.lock_time = 0;
         }
@@ -117,7 +118,7 @@ pub(crate) fn conform<A: Authorization>(
 }
 
 /// Checks the ZIP 248 bundle-local rules that relate the parts of a v7 transaction.
-/// Transactions of earlier versions have no such rules.
+/// Earlier versions must not carry PQ inputs or outputs added by bundle mapping.
 ///
 /// The Sapling, Orchard, and Ironwood deltas are their bundles' value balances, so they
 /// cannot lack their bundles here; decoding rejects such a delta when it has no bundle to
@@ -126,6 +127,9 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
     tx: &TransactionData<A>,
 ) -> Result<(), BundleRuleError> {
     let Some(fields) = &tx.v7 else {
+        if tx.pq.is_some() {
+            return Err(BundleRuleError::PqBeforeV7);
+        }
         return Ok(());
     };
     if !tx.version.valid_in_branch(tx.consensus_branch_id) {

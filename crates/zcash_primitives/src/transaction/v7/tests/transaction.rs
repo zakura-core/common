@@ -995,6 +995,63 @@ fn mixed_sapling_anchors_are_rejected_at_construction_and_freeze() {
     );
 }
 
+#[test]
+fn pre_v7_transactions_reject_mapped_pq_inputs_and_outputs() {
+    use crate::transaction::v7::{PqParts, PqTxIn, PqTxOut};
+    use ::transparent::pq::ParameterSet;
+
+    let input = PqTxIn::from_parts(transparent::OutPoint::new([7; 32], 0), Script::default(), 0);
+    let output = PqTxOut::new(Zatoshis::const_from_u64(1), ParameterSet::Bonsai, [8; 32]);
+    let parts = [
+        PqParts::<transparent::Authorized>::from_parts(vec![input], vec![]),
+        PqParts::from_parts(vec![], vec![output]),
+    ];
+    for version in [TxVersion::V4, TxVersion::V5, TxVersion::V6] {
+        let tx = TransactionData::<Authorized>::from_parts(
+            version,
+            BranchId::Nu6_3,
+            0,
+            0u32.into(),
+            None,
+            None,
+            None,
+            None,
+        );
+        let original = tx.clone().freeze().unwrap();
+        let empty = tx
+            .clone()
+            .map_bundles::<Authorized>(
+                |t| t,
+                |s| s,
+                |o| o,
+                |_| Some(PqParts::from_parts(vec![], vec![])),
+            )
+            .freeze()
+            .unwrap();
+        assert!(empty.pq_parts().is_none());
+        assert_eq!(empty.txid(), original.txid());
+
+        for pq in &parts {
+            let mapped =
+                tx.clone()
+                    .map_bundles::<Authorized>(|t| t, |s| s, |o| o, |_| Some(pq.clone()));
+            let fallible = tx
+                .clone()
+                .try_map_bundles::<Authorized, core::convert::Infallible>(Ok, Ok, Ok, |_| {
+                    Ok(Some(pq.clone()))
+                })
+                .unwrap();
+            for data in [mapped, fallible] {
+                assert!(data.pq_parts().is_none());
+                assert_eq!(
+                    data.freeze().unwrap_err().kind(),
+                    std::io::ErrorKind::InvalidData
+                );
+            }
+        }
+    }
+}
+
 /// Bundles replaced after construction are checked again when the data is frozen, so no
 /// transaction breaks the bundle-local rules.
 #[test]
