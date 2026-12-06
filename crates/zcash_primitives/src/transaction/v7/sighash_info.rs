@@ -9,14 +9,14 @@ use zcash_protocol::encoding::{Array, CompactSize};
 /// associated data: `sizeSighashInfo = 1` followed by `sighashVariant = 0`.
 ///
 /// Variant 0 is the only sighash variant ZIP 248 defines for the bundle types it
-/// registers, so the typed v7 bundles accept only this encoding and do not store it.
+/// registers, so ordinary inputs use this encoding. Regtest PQ groups carry variant 1.
 pub use orchard::bundle::commitments::V7_SIGHASH_INFO_V0 as SIGHASH_INFO_V0;
 
 /// A `sighashInfo` field of any sighash variant.
 ///
 /// The authorizing data of a registered bundle is decoded with every `sighashInfo` read
 /// as this, so that its authorizing digest covers signatures of variants that network
-/// upgrades may add within v7. The typed bundles then require [`SighashInfo::V0`].
+/// upgrades may add within v7. Only PQ inputs can select the experimental group variant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SighashInfo {
     /// Sighash variant 0 with no associated data: [`SIGHASH_INFO_V0`].

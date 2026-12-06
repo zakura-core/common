@@ -734,6 +734,21 @@ fn grouped_spends_sign_once_and_reject_a_substituted_coin() {
     assert_eq!(inputs[2].group_first(), Some(0));
     assert!(inputs[2].script_sig().0.0.is_empty());
     let prepared = tx.prepare_pq_inputs(&[], &spent.pq).unwrap();
+    // The same transaction effects and coins, with the last input removed from
+    // the group. The original signature must fail even on the remaining leader.
+    parts.pq_transparent.as_mut().unwrap().inputs_mut()[3]
+        .proprietary
+        .clear();
+    let subset_tx = extract(&parts);
+    assert_eq!(tx.txid(), subset_tx.txid());
+    assert_ne!(tx.auth_commitment(), subset_tx.auth_commitment());
+    assert!(
+        subset_tx
+            .prepare_pq_inputs(&[], &spent.pq)
+            .unwrap()
+            .verify(NetworkType::Regtest, 0)
+            .is_err()
+    );
     for i in [3, 2, 0, 1] {
         prepared.verify(NetworkType::Regtest, i).unwrap();
     }

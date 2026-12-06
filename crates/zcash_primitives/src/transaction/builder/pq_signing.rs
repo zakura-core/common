@@ -125,8 +125,8 @@ impl PqSigningRequest {
         &self.public_key
     }
 
-    /// The index, among the transaction's post-quantum inputs, of the input that the
-    /// signature authorizes.
+    /// The first PQ input authorized by this signature. Use [`Self::covered_inputs`]
+    /// for the complete set.
     pub fn pq_input(&self) -> usize {
         usize::try_from(self.id.0).expect("the identifier was made from a usize index")
     }
@@ -138,11 +138,9 @@ impl PqSigningRequest {
 
     /// The post-quantum signature digest to sign.
     ///
-    /// It is the v7 signature digest of the input in the transparent bundle. Its signature
-    /// context begins with the tag `ZTxPqSigContext_`, which keeps it apart from a legacy
-    /// input's digest, and ends with the input's index among the post-quantum inputs. It
-    /// commits to the transaction identifier, to every coin the legacy and post-quantum
-    /// inputs spend, and to the input's own outpoint, spent coin and sequence number.
+    /// Both modes commit to the transaction identifier and every spent coin.
+    /// Variant 0 binds one position. Experimental Regtest variant 1 binds the
+    /// count and ordered positions of all inputs in the group.
     pub fn digest(&self) -> &[u8; 32] {
         &self.digest
     }

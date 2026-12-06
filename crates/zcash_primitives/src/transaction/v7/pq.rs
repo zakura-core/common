@@ -223,7 +223,7 @@ impl<A: transparent::Authorization> PqTxIn<A> {
     }
 
     /// Selects experimental grouped authorization. The first input points to itself.
-    pub fn with_group(mut self, first: Option<u16>) -> Self {
+    pub(crate) fn with_group(mut self, first: Option<u16>) -> Self {
         self.group = first.map(|index| {
             let [lo, hi] = index.to_le_bytes();
             [3, GROUP_VARIANT, lo, hi]

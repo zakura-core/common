@@ -17,8 +17,8 @@
 //! - the Transaction Extractor ([`Bundle::extract`]) gives the authorized PQ parts.
 //!
 //! A PQ signature digest is a digest in the transparent bundle. Its context begins with a
-//! tag that keeps it apart from a legacy input's digest, and ends with the input's index
-//! among the PQ inputs. It commits to the transaction identifier, to the amounts and
+//! tag that keeps it apart from a legacy input's digest, and ends with one input index
+//! or the ordered group positions on Regtest. It commits to the transaction identifier, to the amounts and
 //! script public keys of the coins every legacy transparent input spends, and to every PQ
 //! coin the PQ inputs spend (see [`V7SignatureHashes::pq_signature_hash`]). The
 //! transparent section carries the former. This section carries the latter: each input's
