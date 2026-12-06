@@ -965,12 +965,14 @@ pub(crate) mod private {
                         // every container kind. Revision 0 counts only 0x00 and 0x01 as
                         // transparent, so a Revision 0 consumer could not tell that an
                         // address holding 0x04 offers a transparent receiver. At Revision 2
-                        // the `tu` prefix says so.
+                        // the `tu` prefix says so. The typecode is compared by value,
+                        // because a container kind that does not parse the item carries it
+                        // as an opaque item.
                         if revision == Revision::R0
-                            && d.typecode() == super::DataTypecode::PqTransparent
+                            && u32::from(d.typecode()) == super::PQ_FORMAT_0_TYPECODE
                         {
                             return Err(ParseError::NotDefinedInRevision {
-                                typecode: t,
+                                typecode: Typecode::Data(super::DataTypecode::PqTransparent),
                                 revision,
                             });
                         }
@@ -1583,6 +1585,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The post-quantum item is defined for Revision 2 alone in an incoming viewing key
+    /// too, also where this build carries it as an opaque item.
+    #[test]
+    fn a_revision_0_incoming_viewing_key_rejects_a_pq_item() {
+        use alloc::vec;
+        use zcash_protocol::consensus::NetworkType;
+
+        use super::{
+            DataTypecode, Encoding, Ivk, PQ_FORMAT_0_TYPECODE, ParseError, Revision, Typecode,
+            Uitem, Uivk,
+        };
+
+        let items = vec![
+            Uitem::Data(Ivk::Orchard([4; 64])),
+            Uitem::Data(Ivk::Unknown {
+                typecode: PQ_FORMAT_0_TYPECODE,
+                data: vec![1; 33],
+            }),
+        ];
+        let not_defined = || ParseError::NotDefinedInRevision {
+            typecode: Typecode::Data(DataTypecode::PqTransparent),
+            revision: Revision::R0,
+        };
+        assert_eq!(
+            Uivk::try_from_items(Revision::R0, items.clone()),
+            Err(not_defined())
+        );
+        let uivk = Uivk {
+            revision: Revision::R0,
+            items: items.clone(),
+        };
+        assert_eq!(
+            Uivk::decode(&uivk.encode(&NetworkType::Main)),
+            Err(not_defined())
+        );
+        assert!(Uivk::try_from_items(Revision::R2, items).is_ok());
     }
 
     /// Rewrites the Bech32m string `s` after `edit` changes its 5-bit data groups, with a
