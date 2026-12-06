@@ -13,7 +13,8 @@ use crate::ValuePool;
 ///
 /// Builders and verifiers accept per-signature digests only for a bundle with exactly as
 /// many actions as there are spend authorization digests. When the digests carry a
-/// pool, that pool must also match the bundle.
+/// pool, that pool must also match the bundle. PCZT roles require every per-signature
+/// digest set to carry its pool.
 ///
 /// [ZIP 248]: https://zips.z.cash/zip-0248
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +65,11 @@ impl SignatureDigests {
             spend_auth,
             binding,
         })
+    }
+
+    #[cfg(feature = "wallet")]
+    pub(crate) fn is_untagged_per_signature(&self) -> bool {
+        matches!(self.0, Repr::PerSignature { pool: None, .. })
     }
 
     /// Checks the pool and action count before the bundle uses these digests.

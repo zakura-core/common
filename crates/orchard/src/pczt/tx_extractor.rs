@@ -235,14 +235,20 @@ impl<V> crate::Bundle<Unbound, V> {
     /// pool or another number of actions, and [`BindingError::InvalidSpendAuthSig`] if a
     /// `spend_auth_sig` does not verify against its digest.
     ///
+    /// Untagged per-signature digests return [`BindingError::MissingSignatureDigestPool`].
+    ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     pub fn apply_binding_signature<R: Rng + CryptoRng>(
         self,
         sighashes: SignatureDigests,
         rng: R,
     ) -> Result<crate::Bundle<Authorized, V>, BindingError> {
+        let pool = self.bundle_version().value_pool();
+        if sighashes.is_untagged_per_signature() {
+            return Err(BindingError::MissingSignatureDigestPool { expected: pool });
+        }
         let digests = sighashes
-            .for_bundle(self.bundle_version().value_pool(), self.actions().len())
+            .for_bundle(pool, self.actions().len())
             .map_err(|e| match e {
                 DigestMismatch::Count { expected, actual } => {
                     BindingError::SignatureDigestCount { expected, actual }
@@ -275,6 +281,11 @@ impl<V> crate::Bundle<Unbound, V> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BindingError {
+    /// The per-signature digests have no pool tag.
+    MissingSignatureDigestPool {
+        /// The pool of the bundle being signed.
+        expected: ValuePool,
+    },
     /// Per-signature digests describe a bundle with another number of actions.
     SignatureDigestCount {
         /// The number of actions in the bundle.
@@ -300,6 +311,10 @@ pub enum BindingError {
 impl fmt::Display for BindingError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
+            BindingError::MissingSignatureDigestPool { expected } => write!(
+                f,
+                "the signature digests must specify the {expected:?} pool"
+            ),
             BindingError::SignatureDigestCount { expected, actual } => write!(
                 f,
                 "{actual} spend authorization digests were supplied for a bundle with {expected} actions"

@@ -710,6 +710,10 @@ fn shielded_pczt_roles_refuse_digests_of_another_bundle() {
     );
     assert_names_both(refused.unwrap_err(), "Sapling", "Ironwood");
 
+    let untagged_orchard =
+        OrchardDigests::per_signature(orchard.spend_auth().to_vec(), orchard.binding());
+    let untagged_ironwood =
+        OrchardDigests::per_signature(ironwood.spend_auth().to_vec(), ironwood.binding());
     let orchard = || {
         orchard
             .clone()
@@ -726,7 +730,27 @@ fn shielded_pczt_roles_refuse_digests_of_another_bundle() {
 
     let bundle = parts.ironwood.as_mut().unwrap();
     let actions = bundle.actions().len();
-    let too_many = || OrchardDigests::per_signature(vec![[0; 32]; actions + 1], [0; 32]);
+    let too_many = || {
+        OrchardDigests::per_signature_for_pool(
+            ValuePool::Ironwood,
+            vec![[0; 32]; actions + 1],
+            [0; 32],
+        )
+    };
+    let dummy = bundle
+        .actions()
+        .iter()
+        .position(|action| action.spend().dummy_sk().is_some())
+        .unwrap();
+    assert_matches!(
+        bundle.finalize_io(untagged_orchard, &mut rng),
+        Err(IoFinalizerError::MissingSignatureDigestPool {
+            expected: ValuePool::Ironwood
+        })
+    );
+    assert!(bundle.bsk().is_none());
+    assert!(bundle.actions()[dummy].spend().dummy_sk().is_some());
+    assert!(bundle.actions()[dummy].spend().spend_auth_sig().is_none());
     let refused = bundle.finalize_io(orchard(), &mut rng);
     assert_matches!(
         refused,
@@ -766,6 +790,15 @@ fn shielded_pczt_roles_refuse_digests_of_another_bundle() {
             .unwrap()
             .unwrap()
     };
+    // Even the correct digest bytes must carry the pool at extraction.
+    assert_eq!(
+        unbound()
+            .apply_binding_signature(untagged_ironwood, &mut rng)
+            .err(),
+        Some(BindingError::MissingSignatureDigestPool {
+            expected: ValuePool::Ironwood
+        })
+    );
     let refused = unbound().apply_binding_signature(orchard(), &mut rng);
     assert_eq!(
         refused.as_ref().err(),

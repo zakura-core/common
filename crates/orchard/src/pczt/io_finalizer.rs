@@ -33,6 +33,8 @@ impl super::Bundle {
     /// [`IoFinalizerError::SignatureDigestPool`], leaving the bundle unchanged, if
     /// per-signature digests describe another number of actions or another pool.
     ///
+    /// Untagged per-signature digests return [`IoFinalizerError::MissingSignatureDigestPool`].
+    ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     pub fn finalize_io<R: Rng + CryptoRng>(
         &mut self,
@@ -44,8 +46,12 @@ impl super::Bundle {
         // anything.
         self.verify_cross_address_restriction()
             .map_err(IoFinalizerError::CrossAddressRestriction)?;
+        let pool = self.bundle_version.value_pool();
+        if sighashes.is_untagged_per_signature() {
+            return Err(IoFinalizerError::MissingSignatureDigestPool { expected: pool });
+        }
         let digests = sighashes
-            .for_bundle(self.bundle_version.value_pool(), self.actions.len())
+            .for_bundle(pool, self.actions.len())
             .map_err(|e| match e {
                 DigestMismatch::Count { expected, actual } => {
                     IoFinalizerError::SignatureDigestCount { expected, actual }
@@ -107,6 +113,11 @@ pub enum IoFinalizerError {
     DummySignature(SignerError),
     /// The IO Finalizer role requires all `rcv` fields to be set.
     MissingValueCommitTrapdoor,
+    /// The per-signature digests have no pool tag.
+    MissingSignatureDigestPool {
+        /// The pool of the bundle being signed.
+        expected: ValuePool,
+    },
     /// Per-signature digests describe a bundle with another number of actions.
     SignatureDigestCount {
         /// The number of actions in the bundle.
@@ -141,6 +152,10 @@ impl fmt::Display for IoFinalizerError {
             IoFinalizerError::MissingValueCommitTrapdoor => write!(
                 f,
                 "The IO Finalizer role requires all `rcv` fields to be set"
+            ),
+            IoFinalizerError::MissingSignatureDigestPool { expected } => write!(
+                f,
+                "the signature digests must specify the {expected:?} pool"
             ),
             IoFinalizerError::SignatureDigestCount { expected, actual } => write!(
                 f,
