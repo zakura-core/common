@@ -192,7 +192,11 @@ fn effects(parts: &PcztParts<LocalNetwork>) -> TransactionData<PcztEffects> {
 /// Signs and finalizes the transparent inputs, as a PCZT Signer and Spend Finalizer do.
 fn sign_transparent(parts: &mut PcztParts<LocalNetwork>) {
     let tx = effects(parts);
-    let sighashes = V7SignatureHashes::new(&tx).unwrap();
+    let coins = parts
+        .pq_transparent
+        .as_ref()
+        .map_or_else(Vec::new, Bundle::coins);
+    let sighashes = V7SignatureHashes::new(&tx, &coins).unwrap();
     if let Some(bundle) = parts.transparent.as_mut() {
         for (index, input) in bundle.inputs_mut().iter_mut().enumerate() {
             input
