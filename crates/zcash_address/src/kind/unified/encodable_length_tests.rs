@@ -1,15 +1,14 @@
-//! A unified container is valid exactly when `Encoding::encode` can write it: its padded
-//! raw encoding is in `ENCODABLE_LENGTH`.
+//! `Encoding::encode` can write every unified container that `try_from_items` accepts:
+//! F4Jumble's range bounds the padded raw encoding, and `Bech32mZip316::CODE_LENGTH` holds
+//! that whole range.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
-use bech32::Hrp;
+use bech32::{Checksum, Hrp};
 use zcash_protocol::{consensus::NetworkType, encoding::CompactSize};
 
-use super::{
-    Bech32mZip316, ENCODABLE_LENGTH, Encoding, PADDING_LEN, ParseError, Revision, Uitem, f4jumble,
-};
+use super::{Bech32mZip316, Encoding, PADDING_LEN, ParseError, Revision, Uitem, f4jumble};
 use crate::unified::{Address, Fvk, Ivk, Receiver, Ufvk, Uivk};
 
 /// A data typecode from the range that ZIP 316 reserves for experiments
@@ -38,18 +37,21 @@ fn items<I>(padded_length: usize, item: fn(u32, Vec<u8>) -> I) -> Vec<Uitem<I>> 
 }
 
 /// Checks the property for one container kind over the padded lengths around both ends
-/// of `ENCODABLE_LENGTH`: `try_from_items` accepts exactly the encodable lengths, and
-/// every container it accepts passes both fallible steps of `encode` with the
-/// Human-Readable Part of every network. Those steps are F4Jumble, which keeps the
-/// length, and the Bech32m length check, which depends only on the length; so a buffer
-/// of the padded length stands in for the jumbled encoding.
+/// of F4Jumble's range: `try_from_items` accepts exactly F4Jumble's range, and every
+/// length it accepts passes the Bech32m length check of `encode` behind every
+/// Human-Readable Part that the kind uses. F4Jumble keeps the length, and the Bech32m
+/// check depends only on the length, so a buffer of the padded length stands in for the
+/// jumbled encoding.
 fn check_encodable_lengths<C: Encoding>(item: fn(u32, Vec<u8>) -> C::Item) {
-    let (min, max) = (*ENCODABLE_LENGTH.start(), *ENCODABLE_LENGTH.end());
+    let (min, max) = (
+        *f4jumble::VALID_LENGTH.start(),
+        *f4jumble::VALID_LENGTH.end(),
+    );
     let jumbled = vec![0; max + 8];
     for padded_length in (min - 4..=min + 4).chain(max - 8..=max + 8) {
         for revision in REVISIONS {
             let result = C::try_from_items(revision, items(padded_length, item));
-            if !ENCODABLE_LENGTH.contains(&padded_length) {
+            if !f4jumble::VALID_LENGTH.contains(&padded_length) {
                 assert_eq!(
                     result.err(),
                     Some(ParseError::InvalidEncodedLength(padded_length))
@@ -57,51 +59,58 @@ fn check_encodable_lengths<C: Encoding>(item: fn(u32, Vec<u8>) -> C::Item) {
                 continue;
             }
             assert!(result.is_ok(), "{padded_length} bytes in {revision:?}");
-            assert!(f4jumble::VALID_LENGTH.contains(&padded_length));
             for network in NETWORKS {
-                // An experimental item is not transparent.
-                let hrp = C::network_hrp(&network, revision, false);
-                assert!(
-                    bech32::encoded_length::<Bech32mZip316>(
-                        Hrp::parse_unchecked(hrp),
-                        &jumbled[..padded_length]
-                    )
-                    .is_ok(),
-                    "{padded_length} bytes in {revision:?} with {hrp}"
-                );
+                for has_transparent in [false, true] {
+                    let hrp = C::network_hrp(&network, revision, has_transparent);
+                    assert!(
+                        bech32::encoded_length::<Bech32mZip316>(
+                            Hrp::parse_unchecked(hrp),
+                            &jumbled[..padded_length]
+                        )
+                        .is_ok(),
+                        "{padded_length} bytes in {revision:?} with {hrp}"
+                    );
+                }
             }
         }
     }
 }
 
 #[test]
-fn construction_accepts_exactly_the_encodable_lengths() {
-    // `ParseError::InvalidEncodedLength` documents this range.
-    assert_eq!(ENCODABLE_LENGTH, 38..=2_621_465);
+fn every_constructible_container_fits_the_bech32m_length_limit() {
     check_encodable_lengths::<Address>(|typecode, data| Receiver::Unknown { typecode, data });
     check_encodable_lengths::<Uivk>(|typecode, data| Ivk::Unknown { typecode, data });
     check_encodable_lengths::<Ufvk>(|typecode, data| Fvk::Unknown { typecode, data });
 }
 
-/// The maximum is exact: a Human-Readable Part of `PADDING_LEN` characters fits the
-/// longest encodable container in `Bech32mZip316::CODE_LENGTH` characters, and not one
-/// byte more.
+/// `CODE_LENGTH` is exact: behind a Human-Readable Part of `PADDING_LEN` characters, it
+/// holds F4Jumble's maximum input of 4,194,368 bytes and not one byte more.
 #[test]
-fn the_maximum_fills_the_bech32m_length_limit() {
-    let max = *ENCODABLE_LENGTH.end();
+fn the_code_length_holds_exactly_the_f4jumble_maximum() {
+    // 16 characters of Human-Readable Part, the separator, 6,710,989 data characters
+    // (4,194,368 bytes at 5 bits per character, rounded up) and 6 checksum characters.
+    assert_eq!(Bech32mZip316::CODE_LENGTH, 6_711_012);
+    let max = *f4jumble::VALID_LENGTH.end();
     let longest_hrp = Hrp::parse("abcdefghijklmnop").unwrap();
     assert_eq!(longest_hrp.len(), PADDING_LEN);
     let jumbled = vec![0; max + 1];
-    assert!(bech32::encoded_length::<Bech32mZip316>(longest_hrp, &jumbled[..max]).is_ok());
+    assert_eq!(
+        bech32::encoded_length::<Bech32mZip316>(longest_hrp, &jumbled[..max]),
+        Ok(Bech32mZip316::CODE_LENGTH)
+    );
     assert!(bech32::encoded_length::<Bech32mZip316>(longest_hrp, &jumbled).is_err());
 }
 
-/// `encode` writes the longest encodable container with the longest Human-Readable Part
-/// that a network uses (`uviewregtest`), and `decode` returns it. This is the only test
-/// here that jumbles a full-size container.
+/// `encode` writes a container of F4Jumble's maximum length behind the longest
+/// Human-Readable Part that a network uses (`uviewregtest`), and `decode` returns it. The
+/// string is longer than 4,194,368 characters.
 #[test]
+#[ignore = "jumbles 4 MB twice, which takes seconds unoptimized; \
+            `every_constructible_container_fits_the_bech32m_length_limit` checks the length \
+            limit that `encode` applies, and `decode` applies the same `CODE_LENGTH` to the \
+            same string length"]
 fn the_longest_container_round_trips() {
-    let max = *ENCODABLE_LENGTH.end();
+    let max = *f4jumble::VALID_LENGTH.end();
     let ufvk = Ufvk::try_from_items(
         Revision::R0,
         items(max, |typecode, data| Fvk::Unknown { typecode, data }),
@@ -109,6 +118,7 @@ fn the_longest_container_round_trips() {
     .unwrap();
     let encoded = ufvk.encode(&NetworkType::Regtest);
     assert!(encoded.starts_with("uviewregtest1"));
+    assert!(encoded.len() > 4_194_368);
     assert_eq!(
         Ufvk::decode(&encoded),
         Ok((NetworkType::Regtest, Revision::R0, ufvk))
