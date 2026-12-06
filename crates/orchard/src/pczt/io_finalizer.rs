@@ -24,22 +24,19 @@ impl super::Bundle {
     ///
     /// [`Bundle::verify_cross_address_restriction`]: super::Bundle::verify_cross_address_restriction
     ///
-    /// `sighashes` are the digests the bundle's signatures sign: a `[u8; 32]` for a
-    /// transaction before v7, whose signatures all sign one digest, or
-    /// [`SignatureDigests::per_signature_for_pool`] for a v7 transaction ([ZIP 248]),
-    /// where each dummy spend signs the digest of its action's position.
+    /// `sighashes` are the digests the bundle's signatures sign:
+    /// [`SignatureDigests::shared`] for a transaction before v7, whose signatures all sign
+    /// one digest, or [`SignatureDigests::per_signature_for_pool`] for a v7 transaction
+    /// ([ZIP 248]), where each dummy spend signs the digest of its action's position.
     ///
     /// Returns [`IoFinalizerError::SignatureDigestCount`] or
     /// [`IoFinalizerError::SignatureDigestPool`], leaving the bundle unchanged, if
     /// per-signature digests describe another number of actions or another pool.
     ///
-    /// Returns [`IoFinalizerError::IncompatibleSignatureDigests`] before modifying the bundle
-    /// if the supplied digests cannot be converted for this shielded protocol.
-    ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     pub fn finalize_io<R: Rng + CryptoRng>(
         &mut self,
-        sighashes: impl TryInto<SignatureDigests>,
+        sighashes: SignatureDigests,
         mut rng: R,
     ) -> Result<(), IoFinalizerError> {
         // A bundle that disables cross-address transfers can never be proven or mined
@@ -48,8 +45,6 @@ impl super::Bundle {
         self.verify_cross_address_restriction()
             .map_err(IoFinalizerError::CrossAddressRestriction)?;
         let digests = sighashes
-            .try_into()
-            .map_err(|_| IoFinalizerError::IncompatibleSignatureDigests)?
             .for_bundle(self.bundle_version.value_pool(), self.actions.len())
             .map_err(|e| match e {
                 DigestMismatch::Count { expected, actual } => {
@@ -112,8 +107,6 @@ pub enum IoFinalizerError {
     DummySignature(SignerError),
     /// The IO Finalizer role requires all `rcv` fields to be set.
     MissingValueCommitTrapdoor,
-    /// The supplied digests could not be converted for this shielded signature protocol.
-    IncompatibleSignatureDigests,
     /// Per-signature digests describe a bundle with another number of actions.
     SignatureDigestCount {
         /// The number of actions in the bundle.
@@ -148,9 +141,6 @@ impl fmt::Display for IoFinalizerError {
             IoFinalizerError::MissingValueCommitTrapdoor => write!(
                 f,
                 "The IO Finalizer role requires all `rcv` fields to be set"
-            ),
-            IoFinalizerError::IncompatibleSignatureDigests => f.write_str(
-                "the supplied signature digests are incompatible with this shielded protocol",
             ),
             IoFinalizerError::SignatureDigestCount { expected, actual } => write!(
                 f,

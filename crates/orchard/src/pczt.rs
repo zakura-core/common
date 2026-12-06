@@ -42,7 +42,7 @@ mod signer;
 pub use signer::SignerError;
 
 mod tx_extractor;
-pub use tx_extractor::{TxExtractorError, Unbound};
+pub use tx_extractor::{BindingError, TxExtractorError, Unbound};
 
 /// PCZT fields that are specific to producing the transaction's Orchard bundle (if any).
 ///
@@ -498,7 +498,9 @@ mod tests {
         let mut pczt_bundle = builder.build_for_pczt(&mut rng).unwrap().0;
 
         let sighash = [0; 32];
-        pczt_bundle.finalize_io(sighash, rng).unwrap();
+        pczt_bundle
+            .finalize_io(crate::bundle::SignatureDigests::shared(sighash), rng)
+            .unwrap();
         pczt_bundle
     }
 
@@ -594,7 +596,9 @@ mod tests {
 
         // Run the IO Finalizer role.
         let sighash = [0; 32];
-        pczt_bundle.finalize_io(sighash, rng).unwrap();
+        pczt_bundle
+            .finalize_io(crate::bundle::SignatureDigests::shared(sighash), rng)
+            .unwrap();
 
         // Run the Prover role.
         pczt_bundle.create_proof(pk, rng).unwrap();
@@ -604,7 +608,9 @@ mod tests {
 
         assert_eq!(bundle.value_balance(), &(-5000));
         // We can successfully bind the bundle.
-        bundle.apply_binding_signature(sighash, rng).unwrap();
+        bundle
+            .apply_binding_signature(crate::bundle::SignatureDigests::shared(sighash), rng)
+            .unwrap();
     }
 
     #[cfg(feature = "verifier")]
@@ -623,7 +629,7 @@ mod tests {
             .extract::<i64>()
             .unwrap()
             .unwrap()
-            .apply_binding_signature(sighash, rng)
+            .apply_binding_signature(crate::bundle::SignatureDigests::shared(sighash), rng)
             .unwrap();
 
         assert!(bundle.verify_proof(vk).is_ok());
@@ -665,7 +671,9 @@ mod tests {
             .expect("V3 output version verifies the QR note commitment");
 
         let sighash = [0; 32];
-        pczt_bundle.finalize_io(sighash, rng).unwrap();
+        pczt_bundle
+            .finalize_io(crate::bundle::SignatureDigests::shared(sighash), rng)
+            .unwrap();
         pczt_bundle
             .create_proof(pk, rng)
             .expect("V3 output version reconstructs the QR note for proving");
@@ -701,7 +709,7 @@ mod tests {
                 .extract::<i64>()
                 .unwrap()
                 .unwrap()
-                .apply_binding_signature(sighash, rng)
+                .apply_binding_signature(crate::bundle::SignatureDigests::shared(sighash), rng)
                 .unwrap();
             assert!(bundle.verify_proof(vk).is_ok());
         }
@@ -712,7 +720,7 @@ mod tests {
                 .extract::<i64>()
                 .unwrap()
                 .unwrap()
-                .apply_binding_signature(sighash, rng)
+                .apply_binding_signature(crate::bundle::SignatureDigests::shared(sighash), rng)
                 .unwrap();
             assert!(bundle.verify_proof(vk).is_err());
         }
@@ -795,7 +803,9 @@ mod tests {
             .verify_nullifier(None)
             .expect("V3 spend version verifies the QR note nullifier");
 
-        pczt_bundle.finalize_io([0; 32], rng).unwrap();
+        pczt_bundle
+            .finalize_io(crate::bundle::SignatureDigests::shared([0; 32]), rng)
+            .unwrap();
         pczt_bundle
             .create_proof(pk, rng)
             .expect("V3 spend version reconstructs the QR note for proving");
@@ -905,7 +915,9 @@ mod tests {
 
         // Run the IO Finalizer role.
         let sighash = [0; 32];
-        pczt_bundle.finalize_io(sighash, rng).unwrap();
+        pczt_bundle
+            .finalize_io(crate::bundle::SignatureDigests::shared(sighash), rng)
+            .unwrap();
 
         // Run the Updater role.
         for action in pczt_bundle.actions_mut() {
@@ -939,7 +951,9 @@ mod tests {
 
         assert_eq!(bundle.value_balance(), &0);
         // We can successfully bind the bundle.
-        bundle.apply_binding_signature(sighash, rng).unwrap();
+        bundle
+            .apply_binding_signature(crate::bundle::SignatureDigests::shared(sighash), rng)
+            .unwrap();
     }
 
     /// Proves the preverified signing parse produces a byte-identical `spend_auth_sig` to
@@ -1039,7 +1053,9 @@ mod tests {
 
         // IO Finalizer sets the `alpha`/`rk` consistency needed for signing.
         let sighash = [0u8; 32];
-        pczt_bundle.finalize_io(sighash, rng).unwrap();
+        pczt_bundle
+            .finalize_io(crate::bundle::SignatureDigests::shared(sighash), rng)
+            .unwrap();
 
         // Find the real spend action (the one whose `ask` we hold) and capture the raw
         // on-the-wire component bytes of its spend. The `fvk` IS present on the wire here,
@@ -1429,7 +1445,9 @@ mod tests {
             Err(ProverError::DisallowedCrossAddressTransfer(_))
         ));
         let (mut bundle, meta, spend_ask, change_ask) = restricted_pczt_bundle(rng);
-        bundle.finalize_io(sighash, rng).unwrap();
+        bundle
+            .finalize_io(crate::bundle::SignatureDigests::shared(sighash), rng)
+            .unwrap();
         bundle.create_proof(pk, rng).unwrap();
         bundle.actions_mut()[meta.spend_action_index(0).unwrap()]
             .sign(sighash, &spend_ask, rng)
@@ -1441,7 +1459,7 @@ mod tests {
             .extract::<i64>()
             .unwrap()
             .unwrap()
-            .apply_binding_signature(sighash, rng)
+            .apply_binding_signature(crate::bundle::SignatureDigests::shared(sighash), rng)
             .unwrap()
             .verify_proof(keys.verifying_key())
             .unwrap();
@@ -1453,7 +1471,9 @@ mod tests {
         let (mut pczt_bundle, bundle_meta, spend_ask, change_ask) = restricted_pczt_bundle(rng);
 
         let sighash = [0; 32];
-        pczt_bundle.finalize_io(sighash, rng).unwrap();
+        pczt_bundle
+            .finalize_io(crate::bundle::SignatureDigests::shared(sighash), rng)
+            .unwrap();
         pczt_bundle.verify_cross_address_restriction().unwrap();
 
         let spend_action_index = bundle_meta.spend_action_index(0).unwrap();
@@ -1524,7 +1544,9 @@ mod tests {
         );
 
         let sighash = [0; 32];
-        pczt_bundle.finalize_io(sighash, rng).unwrap();
+        pczt_bundle
+            .finalize_io(crate::bundle::SignatureDigests::shared(sighash), rng)
+            .unwrap();
 
         // The IO Finalizer signed the padding dummy spend and cleared its `dummy_sk`;
         // the real spend still needs its signature.
@@ -1562,7 +1584,7 @@ mod tests {
         pczt_bundle.actions_mut()[0].output.recipient = Some(other_recipient);
 
         assert!(matches!(
-            pczt_bundle.finalize_io([0; 32], rng),
+            pczt_bundle.finalize_io(crate::bundle::SignatureDigests::shared([0; 32]), rng),
             Err(IoFinalizerError::CrossAddressRestriction(
                 VerifyError::DisallowedCrossAddressTransfer
             )),

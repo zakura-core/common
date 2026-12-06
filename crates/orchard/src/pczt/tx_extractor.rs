@@ -5,8 +5,8 @@ use rand::{CryptoRng, Rng};
 
 use super::Action;
 use crate::{
-    Proof,
-    bundle::{Authorization, Authorized, EffectsOnly, SignatureDigests},
+    Proof, ValuePool,
+    bundle::{Authorization, Authorized, DigestMismatch, EffectsOnly, SignatureDigests},
     primitives::redpallas::{self, Binding, SpendAuth},
 };
 
@@ -224,42 +224,97 @@ impl Authorization for Unbound {
 impl<V> crate::Bundle<Unbound, V> {
     /// Verifies every `spend_auth_sig` against its digest, and then binds the bundle.
     ///
-    /// `sighashes` are the digests the bundle's signatures sign: a `[u8; 32]` for a
-    /// transaction before v7, whose signatures all sign one digest, or
-    /// [`SignatureDigests::per_signature_for_pool`] for a v7 transaction ([ZIP 248]),
-    /// where each spend authorization signature and the binding signature sign their own
-    /// digests.
+    /// `sighashes` are the digests the bundle's signatures sign:
+    /// [`SignatureDigests::shared`] for a transaction before v7, whose signatures all sign
+    /// one digest, or [`SignatureDigests::per_signature_for_pool`] for a v7 transaction
+    /// ([ZIP 248]), where each spend authorization signature and the binding signature
+    /// sign their own digests.
     ///
-    /// Returns `None` if a `spend_auth_sig` does not verify against its digest, or if
-    /// per-signature digests describe another number of actions or another pool.
-    ///
-    /// Returns `None` if the supplied digests cannot be converted for this shielded protocol.
+    /// Returns [`BindingError::SignatureDigestPool`] or
+    /// [`BindingError::SignatureDigestCount`] if per-signature digests describe another
+    /// pool or another number of actions, and [`BindingError::InvalidSpendAuthSig`] if a
+    /// `spend_auth_sig` does not verify against its digest.
     ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     pub fn apply_binding_signature<R: Rng + CryptoRng>(
         self,
-        sighashes: impl TryInto<SignatureDigests>,
+        sighashes: SignatureDigests,
         rng: R,
-    ) -> Option<crate::Bundle<Authorized, V>> {
+    ) -> Result<crate::Bundle<Authorized, V>, BindingError> {
         let digests = sighashes
-            .try_into()
-            .ok()?
             .for_bundle(self.bundle_version().value_pool(), self.actions().len())
-            .ok()?;
-        if self
-            .actions()
-            .iter()
-            .zip(&digests.spend_auth)
-            .all(|(action, sighash)| action.rk().verify(sighash, action.authorization()).is_ok())
+            .map_err(|e| match e {
+                DigestMismatch::Count { expected, actual } => {
+                    BindingError::SignatureDigestCount { expected, actual }
+                }
+                DigestMismatch::Pool { expected, actual } => {
+                    BindingError::SignatureDigestPool { expected, actual }
+                }
+            })?;
+        if let Some(index) =
+            self.actions()
+                .iter()
+                .zip(&digests.spend_auth)
+                .position(|(action, sighash)| {
+                    action.rk().verify(sighash, action.authorization()).is_err()
+                })
         {
-            let binding = digests.binding;
-            Some(self.map_authorization(
-                &mut (),
-                |_, _, a| a,
-                |_, Unbound { proof, bsk }| Authorized::from_parts(proof, bsk.sign(rng, &binding)),
-            ))
-        } else {
-            None
+            return Err(BindingError::InvalidSpendAuthSig { index });
+        }
+        let binding = digests.binding;
+        Ok(self.map_authorization(
+            &mut (),
+            |_, _, a| a,
+            |_, Unbound { proof, bsk }| Authorized::from_parts(proof, bsk.sign(rng, &binding)),
+        ))
+    }
+}
+
+/// Errors that can occur while binding an Orchard or Ironwood bundle in the Transaction
+/// Extractor role.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BindingError {
+    /// Per-signature digests describe a bundle with another number of actions.
+    SignatureDigestCount {
+        /// The number of actions in the bundle.
+        expected: usize,
+        /// The number of spend authorization digests supplied.
+        actual: usize,
+    },
+    /// Per-signature digests commit to another pool than the bundle's.
+    SignatureDigestPool {
+        /// The bundle's pool.
+        expected: ValuePool,
+        /// The pool the digests commit to.
+        actual: ValuePool,
+    },
+    /// The spend authorization signature of the action at `index` does not verify
+    /// against its digest.
+    InvalidSpendAuthSig {
+        /// The position of the action in the bundle.
+        index: usize,
+    },
+}
+
+impl fmt::Display for BindingError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            BindingError::SignatureDigestCount { expected, actual } => write!(
+                f,
+                "{actual} spend authorization digests were supplied for a bundle with {expected} actions"
+            ),
+            BindingError::SignatureDigestPool { expected, actual } => write!(
+                f,
+                "the signature digests are for the {actual:?} pool, but the bundle is in the {expected:?} pool"
+            ),
+            BindingError::InvalidSpendAuthSig { index } => write!(
+                f,
+                "the `spend_auth_sig` of action {index} does not verify against its digest"
+            ),
         }
     }
 }
+
+#[cfg(feature = "std")]
+impl std::error::Error for BindingError {}

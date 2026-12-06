@@ -51,7 +51,7 @@ impl Authorization for Authorized {
 /// The digests that the signatures of a bundle sign.
 ///
 /// In v4, v5, and v6 transactions every signature of a bundle signs one transaction-wide
-/// digest: a `[u8; 32]` converts into that. In a v7 transaction ([ZIP 248]) each
+/// digest, which [`SignatureDigests::shared`] holds. In a v7 transaction ([ZIP 248]) each
 /// signature signs a digest that commits to its position in the bundle, which
 /// [`SignatureDigests::per_signature`] holds.
 ///
@@ -76,6 +76,12 @@ enum SignatureDigestsRepr {
 }
 
 impl SignatureDigests {
+    /// Returns the digests of a bundle whose signatures all sign `sighash`, as in a v4, v5,
+    /// or v6 transaction.
+    pub fn shared(sighash: [u8; 32]) -> Self {
+        Self(SignatureDigestsRepr::Shared(sighash))
+    }
+
     /// Returns the digests of a bundle whose signatures each sign their own digest.
     ///
     /// `spend_auth` holds the digest that the spend authorization signature of each spend
@@ -114,9 +120,9 @@ impl SignatureDigests {
 }
 
 impl From<[u8; 32]> for SignatureDigests {
-    /// Returns the digests of a bundle whose signatures all sign `sighash`.
+    /// Returns [`SignatureDigests::shared`]`(sighash)`.
     fn from(sighash: [u8; 32]) -> Self {
-        Self(SignatureDigestsRepr::Shared(sighash))
+        Self::shared(sighash)
     }
 }
 

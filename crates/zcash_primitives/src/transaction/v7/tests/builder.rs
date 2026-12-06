@@ -657,9 +657,13 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
     let prepared = V7SignatureHashes::new(&verifying).unwrap();
     let sighashes = prepared
         .shielded_sighashes(ShieldedBundleType::Ironwood)
+        .unwrap()
+        .into_orchard_digests(ValuePool::Ironwood)
         .unwrap();
     let orchard_sighashes = prepared
         .shielded_sighashes(ShieldedBundleType::Orchard)
+        .unwrap()
+        .into_orchard_digests(ValuePool::Orchard)
         .unwrap();
     let circuit = orchard::bundle_version_for_branch(BranchId::Nu8, ::orchard::ValuePool::Ironwood)
         .unwrap()
@@ -1076,6 +1080,8 @@ fn v7_coinbase_with_ironwood_reward_verifies() {
     let sighashes = V7SignatureHashes::new(&verifying)
         .unwrap()
         .shielded_sighashes(ShieldedBundleType::Ironwood)
+        .unwrap()
+        .into_orchard_digests(::orchard::ValuePool::Ironwood)
         .unwrap();
     let vk = ::orchard::circuit::VerifyingKey::build(
         orchard::bundle_version_for_branch(BranchId::Nu8, ::orchard::ValuePool::Ironwood)
@@ -1083,7 +1089,7 @@ fn v7_coinbase_with_ironwood_reward_verifies() {
             .circuit_version(),
     );
     let mut validator = ::orchard::bundle::BatchValidator::new(&vk);
-    validator.add_bundle(ironwood, &sighashes).unwrap();
+    validator.add_bundle(ironwood, sighashes).unwrap();
     assert!(validator.validate(thread_rng()));
 }
 

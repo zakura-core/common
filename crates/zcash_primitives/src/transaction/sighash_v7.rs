@@ -480,11 +480,10 @@ fn index_bytes(index: usize) -> Result<[u8; 2], SighashError> {
 /// transaction sign: one per spend authorization signature, and one for the binding
 /// signature.
 ///
-/// Obtain these digests from [`V7SignatureHashes::shielded_sighashes`] and pass them
-/// to the corresponding bundle's builder or batch validator, which accept them only for
-/// a bundle with as many spends or actions as these digests describe. Conversion into a pool's
-/// digest type returns [`SighashError::IncompatibleShieldedPool`] for a different
-/// shielded protocol. The Orchard digest type also retains its Orchard or Ironwood tag.
+/// Obtain these digests from [`V7SignatureHashes::shielded_sighashes`], and convert them
+/// with [`Self::into_sapling_digests`] or [`Self::into_orchard_digests`] for the bundle's
+/// PCZT roles, builder, or batch validator. Those accept them only for a bundle with as
+/// many spends or actions as these digests describe.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct V7ShieldedSighashes {
     bundle_type: ShieldedBundleType,
@@ -503,54 +502,45 @@ impl V7ShieldedSighashes {
     pub fn binding(&self) -> [u8; 32] {
         self.binding
     }
-}
 
-impl TryFrom<V7ShieldedSighashes> for sapling::bundle::SignatureDigests {
-    type Error = SighashError;
-
-    fn try_from(sighashes: V7ShieldedSighashes) -> Result<Self, Self::Error> {
-        if sighashes.bundle_type != ShieldedBundleType::Sapling {
-            return Err(SighashError::IncompatibleShieldedPool(
-                sighashes.bundle_type,
-            ));
-        }
-        Ok(Self::per_signature(sighashes.spend_auth, sighashes.binding))
-    }
-}
-
-impl TryFrom<&V7ShieldedSighashes> for sapling::bundle::SignatureDigests {
-    type Error = SighashError;
-
-    fn try_from(sighashes: &V7ShieldedSighashes) -> Result<Self, Self::Error> {
-        sighashes.clone().try_into()
-    }
-}
-
-impl TryFrom<V7ShieldedSighashes> for orchard::bundle::SignatureDigests {
-    type Error = SighashError;
-
-    fn try_from(sighashes: V7ShieldedSighashes) -> Result<Self, Self::Error> {
-        let pool = match sighashes.bundle_type {
-            ShieldedBundleType::Orchard => orchard::ValuePool::Orchard,
-            ShieldedBundleType::Ironwood => orchard::ValuePool::Ironwood,
-            ShieldedBundleType::Sapling => {
-                return Err(SighashError::IncompatibleShieldedPool(
-                    sighashes.bundle_type,
-                ));
-            }
-        };
-        Ok(Self::per_signature_for_pool(
-            pool,
-            sighashes.spend_auth,
-            sighashes.binding,
+    /// Returns these digests for the Sapling bundle.
+    ///
+    /// Returns [`SighashError::IncompatibleShieldedPool`] if they are the digests of the
+    /// Orchard or Ironwood bundle.
+    pub fn into_sapling_digests(self) -> Result<sapling::bundle::SignatureDigests, SighashError> {
+        self.expect_bundle(ShieldedBundleType::Sapling)?;
+        Ok(sapling::bundle::SignatureDigests::per_signature(
+            self.spend_auth,
+            self.binding,
         ))
     }
-}
 
-impl TryFrom<&V7ShieldedSighashes> for orchard::bundle::SignatureDigests {
-    type Error = SighashError;
+    /// Returns these digests for the bundle of `pool`, the Orchard or Ironwood bundle.
+    ///
+    /// The result carries `pool`, so the bundle of the other pool refuses it.
+    ///
+    /// Returns [`SighashError::IncompatibleShieldedPool`] if they are the digests of
+    /// another bundle.
+    pub fn into_orchard_digests(
+        self,
+        pool: orchard::ValuePool,
+    ) -> Result<orchard::bundle::SignatureDigests, SighashError> {
+        self.expect_bundle(pool.into())?;
+        Ok(orchard::bundle::SignatureDigests::per_signature_for_pool(
+            pool,
+            self.spend_auth,
+            self.binding,
+        ))
+    }
 
-    fn try_from(sighashes: &V7ShieldedSighashes) -> Result<Self, Self::Error> {
-        sighashes.clone().try_into()
+    fn expect_bundle(&self, expected: ShieldedBundleType) -> Result<(), SighashError> {
+        if self.bundle_type == expected {
+            Ok(())
+        } else {
+            Err(SighashError::IncompatibleShieldedPool {
+                expected,
+                actual: self.bundle_type,
+            })
+        }
     }
 }
