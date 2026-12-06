@@ -745,6 +745,57 @@ fn parsing_refuses_a_repeated_or_null_outpoint() {
     assert!(parse([2; 32], u32::MAX).is_ok());
 }
 
+/// A key origin names a ZIP 32 account and key index below 2^31, which the key derivation
+/// uses as hardened child indices.
+#[test]
+fn parsing_checks_the_key_origin_ranges() {
+    let (parts, _) = pczt(1, false);
+    let bundle = parts.pq_transparent.unwrap();
+    let input = &bundle.inputs()[0];
+    let output = &bundle.outputs()[0];
+    let parse = |key_origin: KeyOrigin| {
+        let input = Input::parse(
+            *input.prevout_txid().as_ref(),
+            input.prevout_index(),
+            input.sequence(),
+            input.coin().value().into_u64(),
+            input.coin().format(),
+            input.coin().scheme(),
+            *input.coin().commitment(),
+            input.body().to_vec(),
+            Some(key_origin.clone()),
+            None,
+            None,
+            BTreeMap::new(),
+        )
+        .map(|_| ());
+        let output = Output::parse(
+            output.txout().value().into_u64(),
+            output.txout().format(),
+            output.txout().scheme(),
+            *output.txout().commitment(),
+            Some(key_origin),
+            BTreeMap::new(),
+        )
+        .map(|_| ());
+        assert_eq!(input, output);
+        input
+    };
+    const LAST: u32 = (1 << 31) - 1;
+    for (account, key_index) in [(0, 0), (LAST, LAST)] {
+        assert_eq!(
+            parse(KeyOrigin::new([0xf0; 32], account, key_index, 0, 1)),
+            Ok(())
+        );
+    }
+    for (account, key_index) in [(LAST + 1, 0), (0, LAST + 1), (u32::MAX, u32::MAX)] {
+        assert_eq!(
+            parse(KeyOrigin::new([0xf0; 32], account, key_index, 0, 1)),
+            Err(ParseError::InvalidKeyOrigin)
+        );
+    }
+}
+
 /// A `scriptSig` must push the input's body last, minimally, as every spend of the coin
 /// does.
 #[test]

@@ -47,6 +47,8 @@ impl Input {
     /// pushes `body` last and, with a signature, is the one the Spend Finalizer writes
     /// from that signature. The PQ rules refuse a spend past either limit.
     ///
+    /// A key origin, if present, must name a ZIP 32 account and key index below 2^31.
+    ///
     /// Parsing does not verify a signature or a `scriptSig`: that needs the transaction's
     /// effects. [`Bundle::sign`] verifies both.
     #[allow(clippy::too_many_arguments)]
@@ -70,6 +72,7 @@ impl Input {
             return Err(ParseError::NullPrevout);
         }
         let coin = parse_txout(value, format, scheme, commitment)?;
+        check_key_origin(key_origin.as_ref())?;
         if body.len() > pq::MAX_BODY_BYTES {
             return Err(ParseError::BodyTooLarge);
         }
@@ -120,7 +123,8 @@ impl Output {
     /// Parses a PCZT output from its component parts.
     ///
     /// The output is `value`, `format`, `scheme` and `commitment`. Parsing checks that
-    /// the format and scheme pair is defined.
+    /// the format and scheme pair is defined, and that a key origin, if present, names a
+    /// ZIP 32 account and key index below 2^31.
     pub fn parse(
         value: u64,
         format: u8,
@@ -129,11 +133,27 @@ impl Output {
         key_origin: Option<KeyOrigin>,
         proprietary: BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, ParseError> {
+        check_key_origin(key_origin.as_ref())?;
         Ok(Self {
             txout: parse_txout(value, format, scheme, commitment)?,
             key_origin,
             proprietary,
         })
+    }
+}
+
+/// Checks that a key origin names a ZIP 32 account and key index below 2^31.
+///
+/// The key derivation uses both as hardened child indices: it adds 2^31 to each and
+/// refuses a value that does not fit. Parsing refuses such an origin first, so no Signer
+/// derives from one.
+fn check_key_origin(key_origin: Option<&KeyOrigin>) -> Result<(), ParseError> {
+    const HARDENED: u32 = 1 << 31;
+    match key_origin {
+        Some(origin) if origin.account() >= HARDENED || origin.key_index() >= HARDENED => {
+            Err(ParseError::InvalidKeyOrigin)
+        }
+        _ => Ok(()),
     }
 }
 
@@ -158,6 +178,8 @@ pub enum ParseError {
     DuplicatePrevout(usize),
     /// The input spends the null outpoint.
     NullPrevout,
+    /// The key origin's account or key index is 2^31 or more.
+    InvalidKeyOrigin,
     /// A value is above `MAX_MONEY`.
     InvalidValue,
     /// No rules define the format and scheme pair.
@@ -199,6 +221,9 @@ impl fmt::Display for ParseError {
                 )
             }
             Self::NullPrevout => f.write_str("a PQ input cannot spend the null outpoint"),
+            Self::InvalidKeyOrigin => {
+                f.write_str("a PQ key origin's account and key index must be below 2^31")
+            }
             Self::InvalidValue => f.write_str("a PQ value is above MAX_MONEY"),
             Self::UnknownFormat { format, scheme } => {
                 write!(f, "PQ format {format} and scheme {scheme} are not defined")
