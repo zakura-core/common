@@ -66,6 +66,14 @@ pub const PQ_COMMITMENT_BYTES: usize = 32;
 /// The length of a post-quantum receiver's data: the scheme byte, then the commitment.
 pub const PQ_RECEIVER_BYTES: usize = 1 + PQ_COMMITMENT_BYTES;
 
+/// The data items that a container with a [`PQ_FORMAT_0_TYPECODE`] item must not hold: the
+/// receivers and viewing keys of P2PKH, P2SH and Sapling.
+const PQ_FORBIDDEN_COMPANIONS: [DataTypecode; 3] = [
+    DataTypecode::P2pkh,
+    DataTypecode::P2sh,
+    DataTypecode::Sapling,
+];
+
 /// The post-quantum signature scheme that a post-quantum receiver names, within format 0.
 ///
 /// A consumer must not reject a receiver because it does not know its scheme, so a scheme
@@ -532,8 +540,8 @@ impl Error for P2shItemError {}
 pub enum ParseError {
     /// The unified container contains both P2PKH and P2SH items.
     BothP2phkAndP2sh,
-    /// A Unified Address with a post-quantum item (`0x04`) contains
-    /// a data item other than that one and an Orchard-protocol item (`0x03`).
+    /// A unified container with a post-quantum item (`0x04`) contains a P2PKH (`0x00`),
+    /// P2SH (`0x01`) or Sapling (`0x02`) item.
     InvalidPqCompanion(DataTypecode),
     /// The unified container contains a duplicated typecode.
     DuplicateTypecode(Typecode),
@@ -650,8 +658,8 @@ pub(crate) mod private {
     use corez::io::Write;
 
     use super::{
-        MUST_UNDERSTAND_METADATA_MIN, MetadataItem, MetadataTypecode, PADDING_LEN, ParseError,
-        Typecode, Uitem, f4jumble,
+        MUST_UNDERSTAND_METADATA_MIN, MetadataItem, MetadataTypecode, PADDING_LEN,
+        PQ_FORBIDDEN_COMPANIONS, ParseError, Typecode, Uitem, f4jumble,
     };
     use crate::unified::Revision;
     use zcash_protocol::consensus::NetworkType;
@@ -1008,8 +1016,15 @@ pub(crate) mod private {
                 return Err(ParseError::NoDataItems);
             }
 
-            // A PQ address may also carry an Orchard receiver, including when Orchard is
-            // opaque to this build. Metadata is checked independently.
+            // A container with a post-quantum item (0x04) must not hold a P2PKH (0x00),
+            // P2SH (0x01) or Sapling (0x02) item. A sender that does not know 0x04 would
+            // pay one of those instead, and its funds would lack post-quantum protection.
+            // An Orchard item (0x03) is a safe fallback and stays allowed. An item whose
+            // typecode this crate does not recognise is ignored, as ZIP 316 requires, so
+            // a container that pairs 0x04 with an item defined later still parses. The
+            // typecodes are compared by value, because a consumer built without support
+            // for a pool carries that pool's item as an opaque item. Metadata is checked
+            // independently.
             let has_pq = items.iter().any(|item| {
                 matches!(
                     item,
@@ -1020,8 +1035,9 @@ pub(crate) mod private {
                 for item in &items {
                     if let Uitem::Data(d) = item {
                         let dt = d.typecode();
-                        if dt != super::DataTypecode::PqTransparent
-                            && u32::from(dt) != u32::from(super::DataTypecode::Orchard)
+                        if PQ_FORBIDDEN_COMPANIONS
+                            .iter()
+                            .any(|forbidden| u32::from(*forbidden) == u32::from(dt))
                         {
                             return Err(ParseError::InvalidPqCompanion(dt));
                         }
