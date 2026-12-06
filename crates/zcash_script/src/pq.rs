@@ -104,8 +104,8 @@ pub const OP_CHECKPQSIGADD: u8 = 0xbc;
 pub const SIGHASH_ALL: u8 = 0x01;
 
 /// The largest input script, every argument and the final pushed body included. Room for
-/// about sixty full signatures, though [`MAX_INPUT_CHECKS`] lets at most twenty be checked.
-pub const MAX_INPUT_SCRIPT_BYTES: usize = 512 * 1024;
+/// about thirty full signatures, though [`MAX_INPUT_CHECKS`] lets at most twenty be checked.
+pub const MAX_INPUT_SCRIPT_BYTES: usize = 240 * 1024;
 /// One Bonsai signature and its hash type byte, the largest argument an input script may push.
 pub const MAX_ARGUMENT_BYTES: usize = 7_813;
 /// Combined primary and alternate stack payload bytes, checked after every opcode.
@@ -960,7 +960,7 @@ mod tests {
             MAX_INPUT_SCRIPT_BYTES - input.len() - 3 - revealed.len(),
         ));
         input.extend(revealed);
-        assert_eq!(input.len(), MAX_INPUT_SCRIPT_BYTES);
+        assert_eq!(input.len(), 245_760);
         let scanned = SpendingInput::scan(&input).unwrap();
         assert_eq!(scanned.body(), &program[..]);
         let check = |input: &[u8]| {
