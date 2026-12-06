@@ -183,9 +183,8 @@ pub enum DataTypecode {
 impl DataTypecode {
     pub fn is_transparent(&self) -> bool {
         // A PQ receiver is transparent: it has the on-chain visibility of any transparent
-        // output, so an address offering nothing else is still a transparent-only address and
-        // is rejected as one under Revision 0. That is what makes `ParseError::OnlyTransparent`
-        // reachable for a PQ-only Revision 0 address.
+        // output, so a Revision 2 address that offers it uses the transparent-including
+        // (`tu`) prefix.
         matches!(
             self,
             DataTypecode::P2pkh | DataTypecode::P2sh | DataTypecode::PqTransparent
@@ -941,6 +940,19 @@ pub(crate) mod private {
                         if revision == Revision::R0
                             && !Self::IS_ADDRESS
                             && d.typecode() == super::DataTypecode::P2sh
+                        {
+                            return Err(ParseError::NotDefinedInRevision {
+                                typecode: t,
+                                revision,
+                            });
+                        }
+                        // The post-quantum item (0x04) is defined for Revision 2 alone, in
+                        // every container kind. Revision 0 counts only 0x00 and 0x01 as
+                        // transparent, so a Revision 0 consumer could not tell that an
+                        // address holding 0x04 offers a transparent receiver. At Revision 2
+                        // the `tu` prefix says so.
+                        if revision == Revision::R0
+                            && d.typecode() == super::DataTypecode::PqTransparent
                         {
                             return Err(ParseError::NotDefinedInRevision {
                                 typecode: t,

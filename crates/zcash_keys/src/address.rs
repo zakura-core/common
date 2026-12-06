@@ -481,11 +481,8 @@ impl UnifiedAddress {
     /// uses the shielded-only (`zu`) form. To encode only some of the receivers, first
     /// call [`UnifiedAddress::prune_retaining`].
     ///
-    /// An address with a post-quantum transparent receiver always uses [`Revision::R2`].
-    /// Whether [`Revision::R0`] may carry such a receiver beside an Orchard receiver is an
-    /// open question for the ZIP Editors, so this method does not answer it.
-    /// [`Self::to_zcash_address_revision`] still encodes such an address at
-    /// [`Revision::R0`] on request.
+    /// An address with a post-quantum transparent receiver always uses [`Revision::R2`],
+    /// the only revision that defines that receiver.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn to_zcash_address(&self, net: NetworkType) -> ZcashAddress {
@@ -513,8 +510,8 @@ impl UnifiedAddress {
     ///
     /// Returns [`UnifiedEncodingError::NotRepresentable`] if `revision` cannot encode
     /// every receiver and metadata item of this address. [`Revision::R0`] cannot encode
-    /// expiry metadata or an address whose only receiver is transparent; every address
-    /// has a [`Revision::R2`] encoding.
+    /// expiry metadata, a post-quantum transparent receiver, or an address whose only
+    /// receiver is transparent; every address has a [`Revision::R2`] encoding.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn to_zcash_address_revision(
@@ -617,8 +614,8 @@ impl UnifiedAddress {
     ///
     /// Returns [`UnifiedEncodingError::NotRepresentable`] if `revision` cannot encode
     /// every receiver and metadata item of this address. [`Revision::R0`] cannot encode
-    /// expiry metadata or an address whose only receiver is transparent; every address
-    /// has a [`Revision::R2`] encoding.
+    /// expiry metadata, a post-quantum transparent receiver, or an address whose only
+    /// receiver is transparent; every address has a [`Revision::R2`] encoding.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn encode_revision<P: consensus::Parameters>(
@@ -857,8 +854,8 @@ impl Address {
     ///
     /// Returns [`UnifiedEncodingError::NotRepresentable`] if this is a unified address
     /// that `ua_revision` cannot encode in full. [`Revision::R0`] cannot encode expiry
-    /// metadata or an address whose only receiver is transparent; every address has a
-    /// [`Revision::R2`] encoding.
+    /// metadata, a post-quantum transparent receiver, or an address whose only receiver
+    /// is transparent; every address has a [`Revision::R2`] encoding.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn to_zcash_address_revision<P: consensus::Parameters>(
@@ -933,8 +930,8 @@ impl Address {
     ///
     /// Returns [`UnifiedEncodingError::NotRepresentable`] if this is a unified address
     /// that `ua_revision` cannot encode in full. [`Revision::R0`] cannot encode expiry
-    /// metadata or an address whose only receiver is transparent; every address has a
-    /// [`Revision::R2`] encoding.
+    /// metadata, a post-quantum transparent receiver, or an address whose only receiver
+    /// is transparent; every address has a [`Revision::R2`] encoding.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn encode_revision<P: consensus::Parameters>(
@@ -1082,7 +1079,7 @@ mod tests {
     #[cfg(all(feature = "sapling", feature = "zip32-addresses"))]
     use crate::keys::sapling;
 
-    use zcash_address::unified::Typecode;
+    use zcash_address::unified::{DataTypecode, Typecode};
 
     #[cfg(all(
         feature = "zip32-addresses",
@@ -1107,7 +1104,7 @@ mod tests {
 
         // A PQ receiver arrives from an encoded address, is understood, and is rendered back.
         let parsed = unified::Address::try_from_items(
-            Revision::R0,
+            Revision::R2,
             vec![
                 Uitem::Data(unified::Receiver::Orchard(orchard)),
                 Uitem::Data(unified::Receiver::PqTransparent(unified::PqReceiver::new(
@@ -1137,8 +1134,8 @@ mod tests {
                 .all(|receiver| !matches!(receiver, super::Receiver::Transparent(_)))
         );
 
-        // The address renders at Revision 2, whether Revision 0 may carry a PQ receiver
-        // being open, with the same items.
+        // The address renders at Revision 2, the only revision that defines a PQ receiver,
+        // with the same items.
         let encoded = ua.encode(&MAIN_NETWORK);
         let reparsed = unified::Address::decode(&encoded)
             .map(|(_, _, address)| address)
@@ -1172,12 +1169,15 @@ mod tests {
         );
         assert_eq!(expiring.expiry_time(), Some(1_900_000_000));
 
-        // Revision 0 needs a shielded receiver, and a PQ receiver is transparent.
+        // Revision 0 does not define a PQ receiver.
         assert_matches!(
             bare.to_zcash_address_revision(NetworkType::Main, Revision::R0),
             Err(UnifiedEncodingError::NotRepresentable {
                 revision: Revision::R0,
-                cause: ParseError::OnlyTransparent,
+                cause: ParseError::NotDefinedInRevision {
+                    typecode: Typecode::Data(DataTypecode::PqTransparent),
+                    revision: Revision::R0,
+                },
             })
         );
 
@@ -1333,8 +1333,8 @@ mod tests {
         );
     }
 
-    /// Whether a Revision 0 address may carry a Bonsai receiver is open, so encoding never
-    /// chooses Revision 0 for one, while decoding still accepts it.
+    /// Revision 0 does not define a post-quantum receiver, so encoding chooses Revision 2
+    /// for an address with one and refuses an explicit request for Revision 0.
     #[test]
     #[cfg(feature = "orchard")]
     fn an_address_with_a_pq_receiver_encodes_at_revision_2() {
@@ -1371,12 +1371,16 @@ mod tests {
             Ok(Revision::R2)
         );
 
-        // An explicit Revision 0 encoding remains available, and decodes.
-        let r0 = mixed
-            .encode_revision(&MAIN_NETWORK, Revision::R0)
-            .expect("Revision 0 can encode Orchard + Bonsai");
-        assert!(r0.starts_with("u1"), "{r0}");
-        assert_eq!(UnifiedAddress::decode(&MAIN_NETWORK, &r0), Ok(mixed));
+        assert_eq!(
+            mixed.encode_revision(&MAIN_NETWORK, Revision::R0),
+            Err(UnifiedEncodingError::NotRepresentable {
+                revision: Revision::R0,
+                cause: ParseError::NotDefinedInRevision {
+                    typecode: Typecode::Data(DataTypecode::PqTransparent),
+                    revision: Revision::R0,
+                },
+            })
+        );
     }
 
     #[test]

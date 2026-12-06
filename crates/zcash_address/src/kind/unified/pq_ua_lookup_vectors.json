@@ -375,9 +375,9 @@
       "name": "orchard_and_pq_revision_0",
       "network": "main",
       "address": "u1h7aznc9n50mqxgr9mfmf4wpqcmaduvn7vwqr7dn8lxcn6a8s2zwyv5qh8peleq78su54xwa84l43v4pmvkv47svg08xvuxf8fsxfhupp480u5wd06uuhttsxkhgqru9p437gpn9twkawtj4m4m27wznmjvl3vgh5",
-      "ua_valid": true,
+      "ua_valid": false,
       "lookup_eligible": false,
-      "note": "A Revision 0 payment address with a PQ receiver. Lookups take only `tu`. Whether Revision 0 may carry 0x04 at all is open with the ZIP Editors."
+      "note": "A Revision 0 payment address with a PQ receiver. Typecode 0x04 is defined for Revision 2 alone, so Consumers reject it beside Orchard too."
     },
     {
       "name": "pq_over_length_cap",
