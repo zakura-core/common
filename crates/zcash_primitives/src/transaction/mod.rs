@@ -81,8 +81,7 @@ pub enum TxVersion {
     /// Transaction version 6, specified in [ZIP 229](https://zips.z.cash/zip-0229).
     V6,
     /// Transaction version 7, the extensible transaction format specified in
-    /// [ZIP 248](https://zips.z.cash/zip-0248). Its version group ID is a placeholder; see
-    /// [`zcash_protocol::constants::V7_VERSION_GROUP_ID`].
+    /// [ZIP 248](https://zips.z.cash/zip-0248).
     V7,
 }
 
