@@ -560,7 +560,8 @@ impl<A: Authorization> TransactionData<A> {
     /// the sign of the fee, that the value pool deltas sum to zero, that the transaction
     /// has an input and an output, that an Orchard or Ironwood bundle has spends or
     /// outputs enabled, that the Orchard and Sapling pool balances are not negative, that
-    /// no transparent input has a null previous output, that the transparent delta is
+    /// no transparent input has a null previous output, that no previous output appears
+    /// twice among the legacy and post-quantum inputs, that the transparent delta is
     /// consistent with the transparent outputs, and that a coinbase transaction has no
     /// Orchard actions or Sapling outputs, expires at its block height, deposits only into
     /// assigned lockboxes, and has a coinbase delta equal to the block subsidy less the
@@ -568,12 +569,11 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// It does not verify proofs or signatures, or any rule on the contents of a shielded
     /// bundle, and it does not check the limit of 65,535 Sapling spends, Sapling outputs,
-    /// and Orchard or Ironwood actions, a previous output or nullifier that the
-    /// transaction repeats, or the total value of the transparent outputs of a
-    /// transaction with transparent inputs. Decoding does not check these rules, because a
-    /// transaction that breaks one is well-formed. Full validators call this, and then
-    /// check the rules that need the block or the spent outputs. Transactions of earlier
-    /// versions always pass.
+    /// and Orchard or Ironwood actions, a nullifier that the transaction repeats, or the
+    /// total value of the transparent outputs of a transaction with transparent inputs.
+    /// Decoding does not check these rules, because a transaction that breaks one is
+    /// well-formed. Full validators call this, and then check the rules that need the
+    /// block or the spent outputs. Transactions of earlier versions always pass.
     pub fn check_v7_transaction_rules(&self) -> Result<(), v7::TransactionRuleError> {
         v7::check_transaction_local_rules(self)
     }
