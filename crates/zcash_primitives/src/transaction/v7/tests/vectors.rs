@@ -525,47 +525,47 @@ pub(crate) const TEST_VECTORS: &[TestVector] = &[
         sighashes: &[
             (
                 "t 0",
-                "2d7b4190180a0f0482f77287c5e30687de1329db4696c75c3ab09acc32530fb0",
+                "9dc01dbf5260ff32b2491a33cb75de4a3530c6ab8bdb47ae7aff4e2249a46a45",
             ),
             (
                 "t 1",
-                "9df03e86ddbabe2e2d1dccddd3345ea4f562a511b2433e86b5aad97f06526c27",
+                "d593447abc8845a08e728d88f296c920090d82be0341c61fe2c2bfad7a415f5d",
             ),
             (
                 "s 2 0",
-                "32ff6d30a3acb99b4a3727fe85ded4496e53067cc8bd640136d696709cd9ce4a",
+                "7a69aa32db1bee52caa76176b3a8df28b562c7478a8a6cd5c74f17cf425af0aa",
             ),
             (
                 "s 2 1",
-                "b2807428295ef24fcd94339cded23df7f7a21ac39a393b2c6def1f672d3be093",
+                "b11e116de973df6a5f0edc1e5820905de1c4f5fe25c1bb1894cda760904219fe",
             ),
             (
                 "s 2 b",
-                "99431f4da3237c82b8ea21139c935d86a4c9d2819fc97d9006b11dd808074716",
+                "bdee038f845d5222a78fc850ff7f83cc902e995c70b6c1557f5dd4ba7c251c7b",
             ),
             (
                 "s 3 0",
-                "f25599b5400f9d6b0764232088331aaaa79263aceb921f650a4cbfc81bf96fbb",
+                "64826ea6ee7ef07d4e3d7bb4f8499652a5ae0311bf894d44f700882b93b01792",
             ),
             (
                 "s 3 1",
-                "dced70466ce6e33fb1fa3d8c93b8c0b2f25aafb812ddee4554ad45ef6cb1b819",
+                "34dd0f86157ec88f2ffa76dec4e8064546d50158244d478474e842f06fd5ebc7",
             ),
             (
                 "s 3 b",
-                "18e50a17fa5c8baf836f26b00d9e586c70938a4ee963155b86a9b288d8133429",
+                "49eb68eb183bb57ffde626d3172dda5ebc3a93b31c71db85b1160ce49e606128",
             ),
             (
                 "s 4 0",
-                "2c360208dcf5a9ec82a8da02876ebc20ec20f3f15a2ea55dd05029043b418551",
+                "0ed8d80e791830fa9b01529e016f8026867e47142f68ab4fd6abd18b3e9dbe01",
             ),
             (
                 "s 4 1",
-                "d539b2db29db55dfc228e1fe1df06332f439becfbaec7431a5ba03d1b8c27777",
+                "fb768b3427b4279cb8fb1f3897eb23e10b0f9b7ed6b4b9e7629d46b6b4284763",
             ),
             (
                 "s 4 b",
-                "181cdb878ce6b38091bacd0273e5c14e52e73867f7c88d1ecf3b8cda3f52c9c3",
+                "d34a79c5647832bee108c566531778af1730870da3c3996fe52e056a40c42421",
             ),
         ],
     },
@@ -809,27 +809,27 @@ pub(crate) const TEST_VECTORS: &[TestVector] = &[
         sighashes: &[
             (
                 "t 0",
-                "028287b2185b904032edcd1158197c004a5ba4cc9def2645c27983e54640ddb3",
+                "1e758088eb5a4b1185a5ec03507ee1ae9bf4417da1546f345af6de2f620f0b1e",
             ),
             (
                 "t 1",
-                "a7b95a7481ee756fb9b549339fb36a4aa9035f5abd8dd7ba6df7d4214a4eba08",
+                "6ec91d9748b8173189d8fbc28c172743ea33c8f290ad2a156245967715e8d8db",
             ),
             (
                 "t 2",
-                "e57b4933c4cba00e4e52caa90108f06a6437391e3a28b44780e9fa03ea206705",
+                "8f96116b5a791eee0f44c6658668ae0e32c730e162aa59148761345ca5cc5743",
             ),
             (
                 "s 4 0",
-                "57fef6be29414f4ec98a824650fe7a6dc5d61add758beb9372a9db84ac0a4921",
+                "f44e2e405dfcd1b615fcc0ba034dca424d9c86b67caf7d35f65b6b787c75e19f",
             ),
             (
                 "s 4 1",
-                "627d814a5cb1014292bfee767224df10da68a0a7ce17d917d8df39b05bbdde12",
+                "2f8f35033ec5f7c7857ca9a88883d98603b31f980f2529a50aee5d9b19666752",
             ),
             (
                 "s 4 b",
-                "0199d2832dd2283e29b7f2565e822daab0d9803066f9f3e5cc9254585db59fa8",
+                "7375bf4daad0fc7acacb27f21cc8440139312deab20ec304bef49e08033bfa6c",
             ),
         ],
     },
@@ -866,15 +866,15 @@ pub(crate) const TEST_VECTORS: &[TestVector] = &[
         sighashes: &[
             (
                 "s 2 0",
-                "4f47f444bd62d09d1f8a6e6d6fe59deab42cc028ddd67d7db9e848e89e9a69f8",
+                "1f509e8a880c574059e53e3841585dee2d7da56f26f731c8d1e90d8ab9aa72b0",
             ),
             (
                 "s 2 1",
-                "d623beb27fedd29d6011bb8838b5831dc4f700c5ed52435a236a1fcaf047f772",
+                "0b9b687d2e526f878aadb31aaa81aea44cf43cce8b5e232a293f5df3f7cc33b1",
             ),
             (
                 "s 2 b",
-                "acddcb1427e11c36227c19d4fa069a6be2b8ddce8eae241601a0404a2746b955",
+                "2a57b3bd8cd8845c6220531533aaf234ed00d95ac8ad2774aef54194ac8288f8",
             ),
         ],
     },
@@ -1103,15 +1103,15 @@ pub(crate) const TEST_VECTORS: &[TestVector] = &[
         sighashes: &[
             (
                 "s 4 0",
-                "ffb5bbed1db74d1ef4c5641f03243f6935d901795eec9a0d6056810c805871d5",
+                "e2a7e58e8a3b0631d40b35fb47528884cf37541a13578eb4365a3e95a3cbdec4",
             ),
             (
                 "s 4 1",
-                "e6f31a2aee1c7505dda25b73f1c8ae382ef4f89881a9f75357442a09f2270387",
+                "73e26574ceef70b17cd4a8a3cb884c291e396ada0ef28da1bf27b257460ce4eb",
             ),
             (
                 "s 4 b",
-                "3f553c56ce089a17c0a28c5cc27c4a991798df8a2db3c014104e7c25171f8d6a",
+                "b92dc3e6251c8e41bc64171db1eb751c093315bfb9ba8a2e12cfa64bb2a0714e",
             ),
         ],
     },

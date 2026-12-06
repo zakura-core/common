@@ -34,8 +34,8 @@ use crate::transaction::{
     sighash::{SighashError, SignableInput, signature_hash},
     v7::{
         BundleData, BundleId, BundleType, BundleVariant, CoinbaseBundle, CoinbaseError, Envelope,
-        LockboxDeposit, LockboxId, MinerPoll, MinerSignal, ShieldedBundleType, ShieldedSignature,
-        V7Fields, ValueDeltas, ValuePoolDelta,
+        LockboxDeposit, LockboxId, MinerPoll, MinerSignal, PqTxOut, ShieldedBundleType,
+        ShieldedSignature, V7Fields, ValueDeltas, ValuePoolDelta,
     },
 };
 
@@ -121,13 +121,27 @@ pub(super) fn with_spent_outputs(
     .expect("the parts come from a v7 transaction, which satisfies the bundle-local rules")
 }
 
-/// The digest of every signature a v7 transaction can carry, with a label naming it.
+/// The digest of every signature a v7 transaction can carry, with a label naming it: `t`
+/// and the input for a legacy transparent input, `s`, the bundle type and the spend,
+/// action or `b` for a shielded signature, and `p` and the input for a PQ input.
+/// `pq_spent` are the PQ coins its PQ inputs spend.
+///
+/// Without PQ inputs, each legacy transparent and shielded digest is also checked against
+/// the one-shot [`signature_hash`], which takes no PQ coins.
 pub(super) fn all_signature_digests(
     tx: &TransactionData<Verifying>,
     txid_parts: &TxDigests<blake2b_simd::Hash>,
+    pq_spent: &[PqTxOut],
 ) -> Vec<(String, [u8; 32])> {
     let mut digests = Vec::new();
-    let prepared = crate::transaction::sighash::V7SignatureHashes::new(tx).unwrap();
+    let prepared = crate::transaction::sighash::V7SignatureHashes::new(tx, pq_spent).unwrap();
+    let one_shot = |signer: &SignableInput<'_>| {
+        if pq_spent.is_empty() {
+            Some(*signature_hash(tx, signer, txid_parts).unwrap().as_ref())
+        } else {
+            None
+        }
+    };
     if let Some(bundle) = tx.transparent_bundle() {
         let amounts = bundle.authorization.input_amounts();
         let scripts = bundle.authorization.input_scriptpubkeys();
@@ -142,12 +156,9 @@ pub(super) fn all_signature_digests(
             )
             .unwrap();
             let signer = SignableInput::Transparent(input);
-            let digest = prepared.signature_hash(&signer).unwrap();
-            assert_eq!(
-                digest.as_ref(),
-                signature_hash(tx, &signer, txid_parts).unwrap().as_ref()
-            );
-            digests.push((alloc::format!("t {index}"), *digest.as_ref()));
+            let digest = *prepared.signature_hash(&signer).unwrap().as_ref();
+            assert!(one_shot(&signer).is_none_or(|one_shot| one_shot == digest));
+            digests.push((alloc::format!("t {index}"), digest));
         }
     }
     let shielded = [
@@ -174,20 +185,21 @@ pub(super) fn all_signature_digests(
                 bundle_type,
                 signature,
             };
-            let digest = prepared.signature_hash(&signer).unwrap();
-            assert_eq!(
-                digest.as_ref(),
-                signature_hash(tx, &signer, txid_parts).unwrap().as_ref()
-            );
+            let digest = *prepared.signature_hash(&signer).unwrap().as_ref();
+            assert!(one_shot(&signer).is_none_or(|one_shot| one_shot == digest));
             let position = match signature {
                 ShieldedSignature::SpendAuth { index } => alloc::format!("{index}"),
                 ShieldedSignature::Binding => "b".into(),
             };
             digests.push((
                 alloc::format!("s {} {position}", BundleType::from(bundle_type).id()),
-                *digest.as_ref(),
+                digest,
             ));
         }
+    }
+    for index in 0..pq_spent.len() {
+        let digest = prepared.pq_signature_hash(index).unwrap();
+        digests.push((alloc::format!("p {index}"), *digest.as_ref()));
     }
     digests
 }
@@ -195,7 +207,7 @@ pub(super) fn all_signature_digests(
 /// Arbitrary bundles with enough inputs, outputs, spends, and actions to cut any vector
 /// from. Their proofs and signatures do not verify, which the digests do not depend on.
 #[derive(Debug)]
-struct VectorParts {
+pub(super) struct VectorParts {
     transparent: transparent::Bundle<transparent::Authorized>,
     sapling: sapling::Bundle<sapling::bundle::Authorized, ZatBalance>,
     orchard: orchard::Bundle<orchard::bundle::Authorized, ZatBalance>,
@@ -203,7 +215,7 @@ struct VectorParts {
 }
 
 prop_compose! {
-    fn arb_vector_parts()(
+    pub(super) fn arb_vector_parts()(
         transparent in transparent::testing::arb_bundle()
             .prop_filter_map("needs 3 inputs and 2 outputs", |b| {
                 b.filter(|b| b.vin.len() >= 3 && b.vout.len() >= 2)
@@ -226,7 +238,7 @@ prop_compose! {
 /// balance, a coinbase transaction spends nothing, and it uses no NSM delta. ZIP 248 only
 /// says that registration does not activate a bundle; that NU8 does not activate the
 /// NSM bundle is an assumption of this implementation.
-struct Shape {
+pub(super) struct Shape {
     lock_time: u32,
     expiry_height: u32,
     /// The values of the outputs that the transparent inputs spend.
@@ -246,7 +258,7 @@ struct Shape {
 }
 
 /// A spend from every pool, with two of everything.
-fn standard_shape() -> Shape {
+pub(super) fn standard_shape() -> Shape {
     Shape {
         lock_time: 0,
         expiry_height: 3_000_040,
@@ -389,7 +401,7 @@ fn script_pubkey(seed: u8) -> Script {
 }
 
 /// Cuts a transaction of `shape` from `parts`, with the outputs its inputs spend.
-fn shaped_tx(parts: &VectorParts, shape: Shape) -> (Transaction, SpentOutputs) {
+pub(super) fn shaped_tx(parts: &VectorParts, shape: Shape) -> (Transaction, SpentOutputs) {
     let balance = |value: i64| ZatBalance::from_i64(value).unwrap();
     let zats = |value: u64| Zatoshis::from_u64(value).unwrap();
 
@@ -539,7 +551,7 @@ fn dump_vectors_for_oracle() {
         writeln!(out, "AUTH {}", hex::encode(tx.auth_commitment().as_bytes())).unwrap();
         let verifying = with_spent_outputs(&tx, spent);
         let txid_parts = verifying.digest(TxIdDigester);
-        for (label, digest) in all_signature_digests(&verifying, &txid_parts) {
+        for (label, digest) in all_signature_digests(&verifying, &txid_parts, &[]) {
             writeln!(out, "SIG {label} {}", hex::encode(digest)).unwrap();
         }
         writeln!(out, "END").unwrap();
@@ -579,7 +591,7 @@ fn vectors_match() {
         assert_eq!(hex::encode(&written), tv.tx);
 
         let txid_parts = verifying.digest(TxIdDigester);
-        let digests = all_signature_digests(&verifying, &txid_parts);
+        let digests = all_signature_digests(&verifying, &txid_parts, &[]);
         assert_eq!(digests.len(), tv.sighashes.len());
         for ((label, digest), (expected_label, expected)) in digests.iter().zip(tv.sighashes) {
             assert_eq!(label, expected_label);
@@ -1531,7 +1543,7 @@ fn prepared_signatures_read_previous_outputs_only_once() {
     let bundle = tx.transparent_bundle().unwrap();
     let prev = &bundle.authorization;
     assert!(bundle.vin.len() > 1);
-    let prepared = crate::transaction::sighash::V7SignatureHashes::new(&tx).unwrap();
+    let prepared = crate::transaction::sighash::V7SignatureHashes::new(&tx, &[]).unwrap();
     for index in 0..bundle.vin.len() {
         let script = &prev.script_pubkeys[index];
         let input = TransparentSignableInput::from_parts(
@@ -2135,7 +2147,7 @@ fn shielded_sighashes_match_each_signature_digest() {
 
     for tv in super::vectors::TEST_VECTORS {
         let (_, verifying) = verifying_vector(tv);
-        let prepared = V7SignatureHashes::new(&verifying).unwrap();
+        let prepared = V7SignatureHashes::new(&verifying, &[]).unwrap();
         let mut expected = tv
             .sighashes
             .iter()

@@ -18,13 +18,16 @@
 //!
 //! A PQ signature digest is a digest in the transparent bundle. Its context begins with a
 //! tag that keeps it apart from a legacy input's digest, and ends with the input's index
-//! among the PQ inputs. It commits to the transaction identifier, to the amounts and
-//! script public keys of the coins every legacy transparent input spends, and to every PQ
-//! coin the PQ inputs spend (see [`V7SignatureHashes::pq_signature_hash`]). The
-//! transparent section carries the former. This section carries the latter: each input's
-//! PQ coin (value, format, scheme and commitment), so a signer computes the digest itself
-//! instead of trusting one.
+//! among the PQ inputs (see [`V7SignatureHashes::pq_signature_hash`]). Every v7 signature
+//! digest, legacy transparent and shielded ones included, commits to the transaction
+//! identifier, to the amounts and script public keys of the coins every legacy
+//! transparent input spends, and to every PQ coin the PQ inputs spend. The transparent
+//! section carries the former. This section carries the latter: each input's PQ coin
+//! (value, format, scheme and commitment), which [`Bundle::coins`] lists for
+//! [`V7SignatureHashes::new`], so a signer of any kind computes its digest itself instead
+//! of trusting one.
 //!
+//! [`V7SignatureHashes::new`]: crate::transaction::sighash::V7SignatureHashes::new
 //! [`V7SignatureHashes::pq_signature_hash`]: crate::transaction::sighash::V7SignatureHashes::pq_signature_hash
 
 use alloc::collections::BTreeMap;
@@ -90,11 +93,13 @@ impl Bundle {
 
     /// The PQ coins that the inputs spend, in input order.
     ///
-    /// Every PQ signature digest commits to all of them. Pass them to
-    /// [`TransactionData::prepare_pq_inputs`], then verify each input with
+    /// Every v7 signature digest of the transaction commits to all of them. A signer
+    /// passes them to [`V7SignatureHashes::new`]. A verifier passes them to
+    /// [`TransactionData::prepare_pq_inputs`], then verifies each input with
     /// [`PreparedPqInputs::verify`]. In a section received from elsewhere they are only
     /// claims, so resolve each against the output at its outpoint first.
     ///
+    /// [`V7SignatureHashes::new`]: crate::transaction::sighash::V7SignatureHashes::new
     /// [`TransactionData::prepare_pq_inputs`]: crate::transaction::TransactionData::prepare_pq_inputs
     /// [`PreparedPqInputs::verify`]: crate::transaction::pq::PreparedPqInputs::verify
     pub fn coins(&self) -> Vec<PqTxOut> {
