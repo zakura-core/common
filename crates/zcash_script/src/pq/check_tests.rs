@@ -36,9 +36,6 @@ const NOT: u8 = 0x91;
 const DUP: u8 = 0x76;
 const DROP: u8 = 0x75;
 const SWAP: u8 = 0x7c;
-const OVER: u8 = 0x78;
-const NIP: u8 = 0x77;
-const TWO_DUP: u8 = 0x6e;
 const IF: u8 = 0x63;
 const ENDIF: u8 = 0x68;
 
@@ -272,24 +269,28 @@ fn checking_a_copied_signature_is_over_budget() {
 
 #[test]
 fn checks_of_a_copied_signature_stop_at_the_budget() {
-    // <A> then (2DUP CHECKSIGVERIFY) x 99 then CHECKSIG: 199 operations, 100 checks of one
-    // signature.
-    let mut verify_copies = push(&key(1));
+    // (DUP <A> CHECKSIGVERIFY) x 99 then <A> CHECKSIG: 199 operations, 100 checks of one
+    // signature. The stand-in signature is short enough for DUP to copy.
+    let mut verify_copies = Vec::new();
     for _ in 0..99 {
-        verify_copies.extend([TWO_DUP, CHECKSIGVERIFY]);
+        verify_copies.push(DUP);
+        verify_copies.extend(push(&key(1)));
+        verify_copies.push(CHECKSIGVERIFY);
     }
+    verify_copies.extend(push(&key(1)));
     verify_copies.push(CHECKSIG);
 
-    // The CHECKSIGADD form: 0, then (OVER SWAP <A> CHECKSIGADD) x 60, NIP, then count = 60.
-    let mut add_copies = vec![0x00];
-    for _ in 0..60 {
-        add_copies.extend([OVER, SWAP]);
+    // The CHECKSIGADD form: (DUP 0 <A> CHECKSIGADD DROP) x 59, then 0 <A> CHECKSIGADD: 60
+    // checks of one signature.
+    let mut add_copies = Vec::new();
+    for _ in 0..59 {
+        add_copies.extend([DUP, 0x00]);
         add_copies.extend(push(&key(1)));
-        add_copies.push(CHECKSIGADD);
+        add_copies.extend([CHECKSIGADD, DROP]);
     }
-    add_copies.push(NIP);
-    add_copies.extend(push(&[60]));
-    add_copies.push(NUMEQUAL);
+    add_copies.push(0x00);
+    add_copies.extend(push(&key(1)));
+    add_copies.push(CHECKSIGADD);
 
     for (body, intended) in [(verify_copies, 100u32), (add_copies, 60)] {
         assert_eq!(signature_check_count(&script::Code(body.clone())), intended);
@@ -466,39 +467,29 @@ fn pq_checks_count_against_the_operation_limit_even_when_skipped() {
 }
 
 #[test]
-fn legacy_signature_checks_are_invalid_anywhere_in_a_pq_script() {
-    for opcode in [LEGACY_CHECKSIG, LEGACY_CHECKSIGVERIFY] {
-        // Executed, with a signature the PQ check would accept.
-        let mut executed = push(&key(1));
+fn legacy_signature_checks_are_undefined_anywhere_in_a_pq_script() {
+    for opcode in [
+        LEGACY_CHECKSIG,
+        LEGACY_CHECKSIGVERIFY,
+        CHECKMULTISIG,
+        CHECKMULTISIGVERIFY,
+    ] {
+        // Executed, with a signature the PQ check would accept; for the multisig opcodes, as
+        // a 1-of-1.
+        let mut executed = Vec::new();
+        if matches!(opcode, CHECKMULTISIG | CHECKMULTISIGVERIFY) {
+            executed.extend([0x00, number(1)]);
+        }
+        executed.extend(push(&key(1)));
+        if matches!(opcode, CHECKMULTISIG | CHECKMULTISIGVERIFY) {
+            executed.push(number(1));
+        }
         executed.push(opcode);
         // Skipped, at the end of an otherwise passing script.
         let skipped = vec![number(1), 0x00, IF, opcode, ENDIF];
         for (arguments, body) in [(vec![sig(1)], executed), (vec![], skipped)] {
             let (result, checks) = run(&arguments, &body);
-            assert!(
-                failed_with(&result, interpreter::Error::PqLegacyCheckSig),
-                "{body:?}"
-            );
-            assert_eq!(checks, 0);
-        }
-    }
-}
-
-#[test]
-fn multisig_is_invalid_anywhere_in_a_pq_script() {
-    for opcode in [CHECKMULTISIG, CHECKMULTISIGVERIFY] {
-        // Executed as a 1-of-1, with a signature the PQ check would accept.
-        let mut executed = vec![0x00, number(1)];
-        executed.extend(push(&key(1)));
-        executed.extend([number(1), opcode]);
-        // Skipped, at the end of an otherwise passing script.
-        let skipped = vec![number(1), 0x00, IF, opcode, ENDIF];
-        for (arguments, body) in [(vec![sig(1)], executed), (vec![], skipped)] {
-            let (result, checks) = run(&arguments, &body);
-            assert!(
-                failed_with(&result, interpreter::Error::PqMultisig),
-                "{body:?}"
-            );
+            assert_eq!(result, Err(Error::UndefinedOpcode(opcode)), "{body:?}");
             assert_eq!(checks, 0);
         }
     }
@@ -669,15 +660,19 @@ fn a_declined_signature_still_needs_a_well_formed_key_under_every_opcode() {
 
 #[test]
 fn the_neighbours_of_the_pq_opcodes_are_not_defined() {
-    // 0xb9 is the legacy NOP10, which a PQ script keeps as a no-op; 0xbd is unknown
-    // everywhere.
-    assert_eq!(run(&[], &[0xb9, number(1)]), (Ok(true), 0));
-    for body in [vec![0xbd, number(1)], vec![number(1), 0xbd]] {
-        assert!(
-            failed_with(&run(&[], &body).0, interpreter::Error::BadOpcode),
-            "{body:?}"
-        );
+    // 0xb9 is the legacy NOP10 and 0xbd is unknown everywhere. Neither is in the PQ script
+    // language, so either makes a script invalid, even in a branch that never runs.
+    for byte in [0xb9, 0xbd] {
+        for body in [
+            vec![byte, number(1)],
+            vec![number(1), byte],
+            vec![0x00, IF, byte, ENDIF, number(1)],
+        ] {
+            assert_eq!(
+                run(&[], &body),
+                (Err(Error::UndefinedOpcode(byte)), 0),
+                "{body:?}"
+            );
+        }
     }
-    // An unknown byte in a branch that never runs is harmless, as in legacy scripts.
-    assert_eq!(run(&[], &[0x00, IF, 0xbd, ENDIF, number(1)]), (Ok(true), 0));
 }

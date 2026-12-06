@@ -631,7 +631,7 @@ fn serialized_spend_authenticates_the_committed_script_and_transaction() {
 
     // A body that runs the same way in other bytes is another output, which the
     // signature does not spend.
-    let mut changed_body = vec![0x61]; // NOP
+    let mut changed_body = vec![0x51, 0x75]; // 1 DROP
     changed_body.extend_from_slice(&body.0);
     let changed_body = Code(changed_body);
     let mut substituted = input[..input.len() - pushed(&body.0).len()].to_vec();

@@ -97,7 +97,7 @@ fn output_commits_the_exact_body() {
     assert_eq!(check(&[], &body.0), Ok(true));
 
     // A different body is a different commitment, so the original output rejects it.
-    let equivalent = Code(vec![0x61, 0x51]); // NOP 1
+    let equivalent = Code(vec![0x00, 0x75, 0x51]); // 0 DROP 1
     assert_eq!(
         check_output(&output, &input(&[], &equivalent.0)),
         Err(Error::CommitmentMismatch)
@@ -125,7 +125,7 @@ fn bodies_past_the_script_size_bound_are_refused() {
 
 #[test]
 fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
-    let mut body = vec![0x76, u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap()]; // DUP argument; push key
+    let mut body = vec![u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap()]; // push key
     body.extend_from_slice(&[0; crypto::PUBLIC_KEY_BYTES]);
     body.extend_from_slice(&[
         pq::OP_CHECKPQSIG,
@@ -136,7 +136,10 @@ fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
     body.push(pq::OP_CHECKPQSIG);
     let mut signature = vec![0; crypto::SIGNATURE_BYTES];
     signature.push(1);
-    let serialized = input(&push(&signature), &body);
+    // The second check would get the empty argument below the signature.
+    let mut arguments = vec![0x00];
+    arguments.extend(push(&signature));
+    let serialized = input(&arguments, &body);
     let previous_output = output(&body);
     let calls = core::cell::Cell::new(0);
     let sighash = |script: &Code, _: &zcash_script::signature::HashType| {
@@ -322,7 +325,7 @@ fn a_two_of_three_checkpqsigadd_spend_runs_two_checks() {
 }
 
 #[test]
-fn a_copied_real_signature_needs_another_signatures_worth_of_bytes() {
+fn a_real_signature_cannot_be_copied_even_when_the_input_pays_for_two_checks() {
     let key = signing_key(1);
     // SWAP DROP, then DUP <K> CHECKPQSIGVERIFY <K> CHECKPQSIG: one signature, two checks,
     // and a junk argument below it the body discards.
@@ -342,16 +345,17 @@ fn a_copied_real_signature_needs_another_signatures_worth_of_bytes() {
         .find(|&junk| input(&arguments(junk), &body).len() >= two_checks)
         .unwrap();
     assert_eq!(input(&arguments(junk), &body).len(), two_checks);
-    assert_eq!(spend(&arguments(junk), &body), (Ok(true), 2));
-    // One byte short of paying for the copy: the second check is refused before it runs.
+    // The input pays for both checks, but a signature is longer than the 520 bytes DUP may
+    // copy, so the copy fails before either check runs.
+    const { assert!(crypto::SIGNATURE_BYTES > pq::MAX_COPY_BYTES) };
     assert_eq!(
-        spend(&arguments(junk - 1), &body),
+        spend(&arguments(junk), &body),
         (
             Err(script_error(
-                pq_opcode(pq::OP_CHECKPQSIG),
-                InterpreterError::PqCheckBudget
+                zcash_script::op::DUP,
+                InterpreterError::PqCopySize
             )),
-            1
+            2
         )
     );
 }
@@ -482,4 +486,100 @@ fn a_key_of_another_length_fails_even_an_empty_signature() {
             InterpreterError::PubKeyType
         ))
     );
+}
+
+/// Verifies `arguments` against the output committing to `body`, in a transaction with
+/// `lock_time` whose input is not final, with every digest [`DIGEST`].
+fn spend_at(arguments: &[u8], body: &[u8], lock_time: u32) -> Result<bool, Error> {
+    let checker = CallbackTransactionSignatureChecker {
+        sighash: &fixed_digest,
+        lock_time: i64::from(lock_time),
+        is_final: false,
+    };
+    output(body).verify_spend(NETWORK, &input(arguments, body), &checker)
+}
+
+/// The standard single-key body, and the same body behind a salt that makes each receiver's
+/// commitment distinct, stay inside the PQ script language.
+#[test]
+fn single_key_and_salted_bodies_spend() {
+    let key = signing_key(3);
+    let signature = push(&signature_by(&key));
+    let body = crate::pq::single_key::body(PARAMETERS, &key.public_key()).unwrap();
+    assert_eq!(spend(&signature, &body.0), (Ok(true), 1));
+    // `<salt> DROP <K> CHECKPQSIG`.
+    let mut salted = push(&[0x5a; 32]);
+    salted.push(0x75);
+    salted.extend_from_slice(&body.0);
+    assert_eq!(spend(&signature, &salted), (Ok(true), 1));
+}
+
+/// `IF <A> CHECKPQSIG ELSE <h> CHECKLOCKTIMEVERIFY DROP <R> CHECKPQSIG ENDIF`: the owner A
+/// spends at any time, and the recovery key R from lock time h on.
+#[test]
+fn a_recovery_body_spends_by_either_key_at_its_lock_time() {
+    let (owner, recovery) = (signing_key(1), signing_key(2));
+    let body = |lock_time: u32| {
+        let mut body = vec![0x63]; // IF
+        body.extend(push(&owner.public_key()));
+        body.extend([pq::OP_CHECKPQSIG, 0x67]); // CHECKPQSIG ELSE
+        body.extend(push(&zcash_script::num::serialize(i64::from(lock_time))));
+        body.extend([0xb1, 0x75]); // CHECKLOCKTIMEVERIFY DROP
+        body.extend(push(&recovery.public_key()));
+        body.extend([pq::OP_CHECKPQSIG, 0x68]); // CHECKPQSIG ENDIF
+        body
+    };
+    let by_owner = [push(&signature_by(&owner)), vec![0x51]].concat();
+    let by_recovery = [push(&signature_by(&recovery)), vec![0x00]].concat();
+    let unsatisfied = Err(script_error(
+        zcash_script::op::CHECKLOCKTIMEVERIFY,
+        InterpreterError::UnsatisfiedLockTime,
+    ));
+    // Heights end at 499,999,999 and times start at 500,000,000: a lock of one kind is never
+    // satisfied by a transaction lock time of the other.
+    for (lock, lock_time, recovers) in [
+        (499_999_999, 499_999_998, false),
+        (499_999_999, 499_999_999, true),
+        (499_999_999, 500_000_000, false),
+        (500_000_000, 499_999_999, false),
+        (500_000_000, 500_000_000, true),
+        (500_000_000, 500_000_001, true),
+    ] {
+        let body = body(lock);
+        assert_eq!(spend_at(&by_owner, &body, lock_time), Ok(true));
+        let expected = if recovers {
+            Ok(true)
+        } else {
+            unsatisfied.clone()
+        };
+        assert_eq!(
+            spend_at(&by_recovery, &body, lock_time),
+            expected,
+            "lock {lock}, transaction lock time {lock_time}"
+        );
+    }
+}
+
+/// `SIZE 32 EQUALVERIFY SHA256 <H> EQUALVERIFY <K> CHECKPQSIG`: a signature and the 32-byte
+/// preimage of H.
+#[test]
+fn a_hash_lock_body_spends_with_its_preimage_only() {
+    let key = signing_key(1);
+    let preimage = [0x42; 32];
+    let mut body = vec![0x82]; // SIZE
+    body.extend(push(&[32]));
+    body.extend([0x88, 0xa8]); // EQUALVERIFY SHA256
+    body.extend(push(&sha256::hash(&preimage)));
+    body.push(0x88); // EQUALVERIFY
+    body.extend(push(&key.public_key()));
+    body.push(pq::OP_CHECKPQSIG);
+    let signature = push(&signature_by(&key));
+    let with = |preimage: &[u8]| [signature.clone(), push(preimage)].concat();
+    assert_eq!(spend(&with(&preimage), &body), (Ok(true), 1));
+    let failed = Err(script_error(
+        zcash_script::op::EQUALVERIFY,
+        InterpreterError::Verify,
+    ));
+    assert_eq!(spend(&with(&[0x43; 32]), &body).0, failed);
+    assert_eq!(spend(&with(&preimage[1..]), &body).0, failed);
 }

@@ -8,27 +8,58 @@
 //! can carry PQ signatures. The script itself keeps the existing opcode parser, size limit and
 //! shared execution loop.
 //!
+//! ## The PQ script language
+//!
+//! A PQ script may contain only the opcodes of a closed table: pushes, the four branch
+//! opcodes, fifteen shared operations with their legacy meaning, `CHECKLOCKTIMEVERIFY`
+//! and the three PQ checks (see `defines` for the table). Any other byte in opcode position
+//! makes the script invalid wherever it appears, in a branch that executes or in one that
+//! does not. The bytes a push carries are data, not opcodes.
+//!
+//! Zcash changes consensus rules by network upgrade, so an opcode that does nothing today
+//! has no value as a soft-fork hook. An opcode that is valid today, executed or skipped,
+//! fixes its meaning for every script already committed to; an opcode that invalidates a
+//! script wherever it appears can gain a meaning in a later upgrade without changing what
+//! any existing coin's script does. The table therefore leaves out every no-op, every
+//! reserved and unknown byte, `RETURN`, the alternate stack, every copy opcode except `DUP`,
+//! every hash except `SHA256`, the comparisons that would let a third party respell a
+//! threshold, and the legacy signature checks.
+//!
+//! The PQ checks are the only opcodes no legacy script defines: [`OP_CHECKPQSIG`],
+//! [`OP_CHECKPQSIGVERIFY`] and [`OP_CHECKPQSIGADD`]. Their bytes are unknown opcodes to the
+//! legacy evaluator, which fails a script that executes one. No opcode means one thing in a
+//! legacy script and another here.
+//!
+//! These rules depend on the script alone, so `check_language` applies them before any of it
+//! runs:
+//!
+//! - every byte in opcode position is in the table;
+//! - every push uses its shortest encoding and carries at most 520 bytes, executed or not;
+//! - every `IF` or `NOTIF` has exactly one matching `ENDIF` and at most one `ELSE`.
+//!
+//! ## Bounded work outside the signature checks
+//!
+//! An argument may hold [`MAX_ARGUMENT_BYTES`], fifteen times the 520 bytes a legacy item may
+//! hold. `DUP`, the only opcode in the table that copies an item, copies at most
+//! [`MAX_COPY_BYTES`]. So a script holds one copy of each larger argument, and `SHA256`,
+//! `EQUAL` or `SIZE` reads it at most once. Every other item a script hashes or copies is at
+//! most 520 bytes, as in a legacy script.
+//!
+//! ## Canonical spends
+//!
 //! Unlike the legacy evaluator, this one requires a canonical input, because ZIP 248 leaves
 //! the serialized input out of the transaction identifier and a third party could otherwise
 //! edit someone else's spend and keep it valid:
 //!
-//! - every item the input pushes, and every push the script executes, uses its shortest
-//!   encoding;
+//! - every item the input pushes, and every push in the script, uses its shortest encoding;
 //! - every item read as a number is minimally encoded, so `1` has one spelling;
 //! - `IF` and `NOTIF` take only an empty item or `0x01`, so a true `OP_1` cannot become
 //!   `OP_2`, nor a false `OP_0` a pushed `0x00` or `0x80` (Bitcoin's `MINIMALIF`);
-//! - execution ends with exactly one item on the stack.
+//! - execution ends with exactly one item on the stack, and the spend succeeds only if that
+//!   item is exactly `0x01`, so a true argument left as the result cannot be respelled.
 //!
-//! An item a script reads only for its truth elsewhere, through `VERIFY`, `IFDUP` or as the
-//! final result, is not constrained; a script that takes such an item from its input
-//! accepts every value of the same truth.
-//!
-//! A PQ script checks signatures only with opcodes of its own, which no legacy script
-//! defines: [`OP_CHECKPQSIG`], [`OP_CHECKPQSIGVERIFY`] and [`OP_CHECKPQSIGADD`].
-//! Their bytes are unknown opcodes to the legacy evaluator, which fails a script that
-//! executes one. The legacy `CHECKSIG`, `CHECKSIGVERIFY`, `CHECKMULTISIG` and
-//! `CHECKMULTISIGVERIFY` are invalid wherever they appear in a PQ script, executed or not,
-//! so no opcode means one thing in a legacy script and another here.
+//! An item a script reads only for its truth through `VERIFY` is not constrained; a script
+//! that takes such an item from its input accepts every value of the same truth.
 //!
 //! The signature checks a spend may run are bounded by its size. A legacy script can check
 //! one signature many times, by copying it or through the key trials of `CHECKMULTISIG`,
@@ -41,9 +72,10 @@
 //! - A non-empty signature that fails makes the spend invalid; only an empty one is false.
 //! - Every check run with a non-empty signature costs [`CheckBudget`]'s per-check bytes, one
 //!   signature's worth, and a spend whose checks cost more than its input is invalid. An
-//!   honest check is paid for by its own signature; a copy is a check with no bytes behind
-//!   it. So a block can never demand more checks than its size divided by the signature
-//!   size, however its scripts are written.
+//!   honest check is paid for by its own signature. A script cannot copy a signature, which
+//!   is longer than [`MAX_COPY_BYTES`], and any other bytes that pay for a second check of
+//!   one signature cost as much as a signature. So a block can never demand more checks
+//!   than its size divided by the signature size, however its scripts are written.
 //! - No input runs more than [`MAX_INPUT_CHECKS`] such checks, however large it is. Legacy
 //!   consensus caps a `CHECKMULTISIG` threshold at twenty keys; a PQ script has no such
 //!   opcode, so the cap is on the input. It also bounds how many checks one input runs in
@@ -56,19 +88,21 @@
 //! output's commitment. [`eval_script`] then runs it on the shared legacy interpreter, with
 //! the PQ rules added around it:
 //!
-//! 1. `parse_input_stack` reads the input's pushes onto the starting stack, refusing
+//! 1. `check_language` checks the script against the PQ script language, before anything
+//!    runs.
+//! 2. `parse_input_stack` reads the input's pushes onto the starting stack, refusing
 //!    anything that is not a push in its shortest encoding.
-//! 2. The shared parser decodes each opcode of the script, and
+//! 3. The shared parser decodes each opcode of the script, and
 //!    `PqInstruction::from_parsed_opcode` gives it its PQ meaning: the unknown bytes `0xba`
-//!    to `0xbc` become PQ checks (`PqCheckOpcode`), the legacy signature checks are
-//!    refused (`reject_legacy_signature_checks`), and every other opcode keeps its legacy
+//!    to `0xbc` become PQ checks (`PqCheckOpcode`), and every other opcode keeps its legacy
 //!    meaning.
-//! 3. The shared evaluation loop runs those instructions. A PQ check goes to
+//! 4. The shared evaluation loop runs those instructions. A PQ check goes to
 //!    `BudgetedChecker`, which charges it to the spend's [`CheckBudget`] and requires
 //!    `SIGHASH_ALL` before the caller's [`SignatureChecker`] does the cryptography. An
 //!    executed `IF` or `NOTIF` must take an empty item or `0x01`
-//!    (`reject_non_minimal_if_argument`).
-//! 4. The spend is valid only if exactly one item is left, and it is true.
+//!    (`reject_non_minimal_if_argument`), and an executed `DUP` must copy at most
+//!    [`MAX_COPY_BYTES`] (`reject_large_copy`).
+//! 5. The spend is valid only if exactly one item is left, and it is exactly `0x01`.
 
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -109,7 +143,19 @@ pub const SIGHASH_ALL: u8 = 0x01;
 pub const MAX_INPUT_SCRIPT_BYTES: usize = 170 * 1024;
 /// One Bonsai signature and its hash type byte, the largest argument an input script may push.
 pub const MAX_ARGUMENT_BYTES: usize = 7_813;
+/// The largest item `DUP` may copy in a PQ script: 520 bytes, the largest item a legacy script
+/// may push.
+///
+/// `DUP` is the only opcode in the PQ script language that copies an item. So a script holds
+/// one copy of each argument longer than this, and hashes or compares that argument at most
+/// once. Per byte of input, a script then hashes no more than a legacy script with 520-byte
+/// items can.
+pub const MAX_COPY_BYTES: usize = 520;
+const _: () = assert!(MAX_COPY_BYTES == opcode::push_value::LargeValue::MAX_SIZE);
 /// Combined primary and alternate stack payload bytes, checked after every opcode.
+///
+/// No script in the current PQ script language reaches this bound, because `DUP` copies at
+/// most [`MAX_COPY_BYTES`]. The bound still holds for any opcode a later upgrade adds.
 pub const MAX_STACK_BYTES: usize = 1024 * 1024;
 /// The largest body, the script an output commits to. It keeps the existing script-size
 /// bound.
@@ -138,6 +184,10 @@ pub enum Error {
     /// The input script pushes nothing, so it has no body.
     #[error("PQ input script has no push")]
     MissingBody,
+    /// The script holds, in opcode position, a byte that the PQ script language does not
+    /// define. The script is invalid whether or not that byte would execute.
+    #[error("opcode {0:#04x} is not defined in PQ scripts")]
+    UndefinedOpcode(u8),
     /// Existing script parsing or execution rules rejected the spending program.
     #[error("spending script failed: {0}")]
     Script(#[from] script::Error),
@@ -388,43 +438,116 @@ impl<'a> PqInstruction<'a> {
     /// Gives an opcode decoded by the shared parser its meaning in a PQ script.
     ///
     /// The bytes `0xba` to `0xbc`, which the shared parser decodes as unknown opcodes,
-    /// become PQ checks bound to `checker`. The legacy signature checks are refused.
-    /// Every other opcode keeps its legacy meaning; other unknown bytes still fail when
-    /// executed.
-    fn from_parsed_opcode(
-        op: PossiblyBad,
-        checker: &'a BudgetedChecker<'a>,
-    ) -> Result<Self, script::Error> {
+    /// become PQ checks bound to `checker`. Every other opcode keeps its legacy meaning.
+    /// `check_language` has already refused every opcode outside the PQ script language,
+    /// the legacy signature checks among them.
+    fn from_parsed_opcode(op: PossiblyBad, checker: &'a BudgetedChecker<'a>) -> Self {
         match op {
             PossiblyBad::Bad(Bad::Unknown(byte)) => match PqCheckOpcode::from_byte(byte) {
-                Some(check) => Ok(Self::PqCheck(check, checker)),
-                None => Ok(Self::SharedOpcode(op)),
+                Some(check) => Self::PqCheck(check, checker),
+                None => Self::SharedOpcode(op),
             },
-            op => reject_legacy_signature_checks(op).map(Self::SharedOpcode),
+            op => Self::SharedOpcode(op),
         }
     }
 }
 
-/// Refuses the legacy signature-checking opcodes, which are invalid anywhere in a PQ
-/// script, executed or not, and returns every other opcode unchanged.
+/// Whether the PQ script language defines `byte` in opcode position. This is the PQ opcode
+/// table; every other byte makes a script invalid wherever it appears, executed or not.
 ///
-/// A PQ script checks signatures only with the PQ check opcodes, so no opcode means one
-/// thing in a legacy script and another here, and a PQ coin has no path to an ECDSA check.
-fn reject_legacy_signature_checks(op: PossiblyBad) -> Result<PossiblyBad, script::Error> {
-    match op {
-        PossiblyBad::Good(Opcode::Operation(
-            Operation::OP_CHECKSIG | Operation::OP_CHECKSIGVERIFY,
-        )) => Err(script::Error::Interpreter(
-            Some(op),
-            interpreter::Error::PqLegacyCheckSig,
-        )),
-        PossiblyBad::Good(Opcode::Operation(
-            Operation::OP_CHECKMULTISIG | Operation::OP_CHECKMULTISIGVERIFY,
-        )) => Err(script::Error::Interpreter(
-            Some(op),
-            interpreter::Error::PqMultisig,
-        )),
-        op => Ok(op),
+/// The bytes a push carries are data, so only the first byte of each instruction is looked
+/// up here.
+const fn defines(byte: u8) -> bool {
+    matches!(
+        byte,
+        // OP_0, the direct pushes of 1 to 75 bytes, OP_PUSHDATA1 and OP_PUSHDATA2. A script
+        // pushes at most 520 bytes, which OP_PUSHDATA4 is never the shortest encoding of.
+        0x00..=0x4d
+        // OP_1NEGATE and OP_1 to OP_16. OP_RESERVED (0x50) sits between them and is not a push.
+        | 0x4f
+        | 0x51..=0x60
+        // OP_IF, OP_NOTIF, OP_ELSE and OP_ENDIF, in the grammar `check_language` enforces.
+        | 0x63
+        | 0x64
+        | 0x67
+        | 0x68
+        // OP_VERIFY.
+        | 0x69
+        // OP_DROP, OP_DUP (copying at most MAX_COPY_BYTES) and OP_SWAP.
+        | 0x75
+        | 0x76
+        | 0x7c
+        // OP_SIZE.
+        | 0x82
+        // OP_EQUAL and OP_EQUALVERIFY.
+        | 0x87
+        | 0x88
+        // OP_NOT, OP_0NOTEQUAL and OP_ADD. Numeric operands are minimally encoded numbers of
+        // at most four bytes; a result may take five.
+        | 0x91..=0x93
+        // OP_BOOLAND, OP_BOOLOR, OP_NUMEQUAL and OP_NUMEQUALVERIFY.
+        | 0x9a..=0x9d
+        // OP_SHA256, the only hash.
+        | 0xa8
+        // OP_CHECKLOCKTIMEVERIFY. It reads its operand without removing it, as a minimally
+        // encoded, non-negative number of at most five bytes: the one operand that may take
+        // five, so that every 32-bit lock time fits.
+        | 0xb1
+        // OP_CHECKPQSIG, OP_CHECKPQSIGVERIFY and OP_CHECKPQSIGADD.
+        | OP_CHECKPQSIG..=OP_CHECKPQSIGADD
+    )
+}
+
+/// Checks the rules of the PQ script language, which depend on `program` alone, before any
+/// of it runs. They hold in every branch, whether or not it would execute:
+///
+/// - every byte in opcode position is one the language [`defines`];
+/// - every push carries at most 520 bytes, lies within the script and uses its shortest
+///   encoding;
+/// - every `IF` or `NOTIF` has exactly one matching `ENDIF` and at most one `ELSE`, and no
+///   `ELSE` or `ENDIF` lacks an `IF` or `NOTIF`.
+fn check_language(program: &script::Code) -> Result<(), Error> {
+    // Whether each open `IF` or `NOTIF`, innermost last, has had its `ELSE`.
+    let mut open_branches: Vec<bool> = Vec::new();
+    let unbalanced =
+        |op| script::Error::Interpreter(Some(op), interpreter::Error::UnbalancedConditional);
+    let mut rest = &program.0[..];
+    while let Some(&byte) = rest.first() {
+        if !defines(byte) {
+            return Err(Error::UndefinedOpcode(byte));
+        }
+        // The parser skips the bytes a push carries, so those are never looked up.
+        let (parsed, remaining) = PossiblyBad::parse(rest);
+        rest = remaining;
+        // A push of more than 520 bytes, or one that runs past the end, fails here.
+        let op = parsed.map_err(script::Error::Opcode)?;
+        match op {
+            // The legacy rule applies to executed pushes only. Here a skipped push needs the
+            // same single spelling, so no byte string is valid in a skipped branch alone.
+            PossiblyBad::Good(Opcode::PushValue(ref push)) if !push.is_minimal_push() => {
+                return Err(
+                    script::Error::Interpreter(Some(op), interpreter::Error::MinimalData).into(),
+                );
+            }
+            PossiblyBad::Good(Opcode::Control(Control::OP_IF | Control::OP_NOTIF)) => {
+                open_branches.push(false)
+            }
+            // A second `ELSE` would toggle the branch again; at most one is allowed.
+            PossiblyBad::Good(Opcode::Control(Control::OP_ELSE)) => {
+                match open_branches.last_mut() {
+                    Some(had_else @ false) => *had_else = true,
+                    _ => return Err(unbalanced(op).into()),
+                }
+            }
+            PossiblyBad::Good(Opcode::Control(Control::OP_ENDIF)) => {
+                open_branches.pop().ok_or_else(|| unbalanced(op))?;
+            }
+            _ => {}
+        }
+    }
+    match open_branches.len() {
+        0 => Ok(()),
+        open => Err(script::Error::UnclosedConditional(open).into()),
     }
 }
 
@@ -442,6 +565,24 @@ fn reject_non_minimal_if_argument(state: &interpreter::State) -> Result<(), inte
             .is_ok_and(|argument| !matches!(argument.as_slice(), [] | [1]))
     {
         return Err(interpreter::Error::PqMinimalIf);
+    }
+    Ok(())
+}
+
+/// Fails an executed `DUP` of an item longer than [`MAX_COPY_BYTES`].
+///
+/// `DUP` is the only opcode in the PQ script language that copies an item, so this bounds
+/// every copy a script makes: an argument up to [`MAX_ARGUMENT_BYTES`] has one copy on the
+/// stack, and `SHA256` hashes it at most once. A `DUP` in a branch that does not execute
+/// copies nothing, and a missing item is the shared evaluator's error to report.
+fn reject_large_copy(state: &interpreter::State) -> Result<(), interpreter::Error> {
+    if interpreter::should_exec(&state.vexec)
+        && state
+            .stack
+            .rget(0)
+            .is_ok_and(|item| item.len() > MAX_COPY_BYTES)
+    {
+        return Err(interpreter::Error::PqCopySize);
     }
     Ok(())
 }
@@ -468,6 +609,10 @@ impl script::iter::Instruction for PqInstruction<'_> {
                 op @ PossiblyBad::Good(Opcode::Control(Control::OP_IF | Control::OP_NOTIF)),
             ) => {
                 reject_non_minimal_if_argument(&state)?;
+                opcode::Evaluable::eval(op, flags, script, checker, state)
+            }
+            Self::SharedOpcode(op @ PossiblyBad::Good(Opcode::Operation(Operation::OP_DUP))) => {
+                reject_large_copy(&state)?;
                 opcode::Evaluable::eval(op, flags, script, checker, state)
             }
             Self::SharedOpcode(op) => opcode::Evaluable::eval(op, flags, script, checker, state),
@@ -556,6 +701,8 @@ fn read_push(mut bytes: &[u8], limit: usize) -> Result<(PushedValue<'_>, &[u8]),
             }
             PushedValue::Bytes(value)
         }
+        // Everything else, OP_RESERVED (0x50) included, is not a push. The legacy push-only
+        // rule counts 0x50 as one; an input script here may not hold it anywhere.
         _ => return Err(Error::NotPushOnly),
     };
     Ok((value, bytes))
@@ -671,12 +818,14 @@ impl<'a> SpendingInput<'a> {
 /// Parses bounded serialized arguments, then executes the authenticated program.
 ///
 /// The caller selects the verifier; no script bytes can select or downgrade it.
-/// A false final stack item returns `Ok(false)`; parsing/encoding errors, failed VERIFY
-/// operations, a failed non-empty signature and a check over `budget` abort. Unlike the
-/// legacy evaluator, a final stack holding anything other than exactly one item aborts, so
-/// leftover or prepended arguments are rejected rather than ignored. Non-minimal pushes in
-/// the input abort before execution. Absolute locktimes use the caller's checker. No
-/// relay-policy flags are added.
+/// `Ok(true)` means the script ended with the single item `0x01`. Any other single final
+/// item, false or true, returns `Ok(false)`. A program outside the PQ script language aborts
+/// before anything runs; parsing/encoding errors, failed VERIFY operations, a `DUP` of more
+/// than [`MAX_COPY_BYTES`], a failed non-empty signature and a check over `budget` abort.
+/// Unlike the legacy evaluator, a final stack holding anything other than exactly one item
+/// aborts, so leftover or prepended arguments are rejected rather than ignored. Non-minimal
+/// pushes in the input abort before execution. Absolute locktimes use the caller's checker.
+/// No relay-policy flags are added.
 ///
 /// `budget` should come from the whole input script, which `input` here (the arguments
 /// alone) is not; see [`SpendingInput::input_bytes`].
@@ -693,6 +842,9 @@ pub fn eval_script(
     if program.0.len() > MAX_BODY_BYTES {
         return Err(script::Error::ScriptSize(Some(program.0.len())).into());
     }
+    // The language rules hold for every instruction, including those in branches that
+    // never execute, so they are checked before anything runs.
+    check_language(program)?;
     let budgeted_checker = BudgetedChecker {
         caller_checker: checker,
         checks_left: Cell::new(budget.max_checks()),
@@ -702,7 +854,7 @@ pub fn eval_script(
     let pq_instructions = program.parse().map(|parsed| {
         parsed
             .map_err(script::Error::Opcode)
-            .and_then(|op| PqInstruction::from_parsed_opcode(op, &budgeted_checker))
+            .map(|op| PqInstruction::from_parsed_opcode(op, &budgeted_checker))
     });
     let stack = script::iter::eval(
         pq_instructions,
@@ -720,13 +872,17 @@ pub fn eval_script(
     if stack.len() != 1 {
         return Err(script::Error::CleanStack.into());
     }
-    Ok(stack
-        .last()
-        .is_ok_and(|item| interpreter::cast_to_bool(item)))
+    // And that item is exactly `0x01`, the true result every comparison and check pushes.
+    // Any other true value, such as an argument the script leaves as its result, has many
+    // spellings, so a third party could respell it.
+    Ok(stack.last().is_ok_and(|item| item.as_slice() == [1]))
 }
 
 #[cfg(test)]
 mod check_tests;
+
+#[cfg(test)]
+mod language_tests;
 
 #[cfg(test)]
 mod tests {
@@ -741,8 +897,8 @@ mod tests {
         check_tests::push(&vec![1; length])
     }
 
-    /// The number of items an ordinary legacy run of this program would leave behind.
-    fn final_items(input: &[u8], program: &script::Code) -> Option<usize> {
+    /// The stack an ordinary legacy run of this program would leave behind.
+    fn legacy_final_stack(input: &[u8], program: &script::Code) -> Option<Stack<Vec<u8>>> {
         script::iter::eval(
             program
                 .parse()
@@ -754,7 +910,6 @@ mod tests {
             None,
         )
         .ok()
-        .map(|stack| stack.len())
     }
 
     #[test]
@@ -862,7 +1017,7 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_programs_keep_legacy_results_and_errors() {
+    fn programs_in_the_language_keep_legacy_results_and_errors() {
         let mut programs = vec![
             vec![],
             vec![0],
@@ -871,12 +1026,12 @@ mod tests {
             vec![0, 0x69], // A false VERIFY aborts.
             vec![0x51, 0x63, 0x51], // An unclosed conditional aborts.
             vec![0, 0x63, 0, 0x67, 0x51, 0x68], // ELSE selects the true branch.
-            vec![0, 0x63, 0x7e, 0x68, 0x51], // Disabled opcodes abort even in inactive branches.
             vec![0x4d, 2, 0, 1], // Truncated program push.
             push_len(521), // Larger PQ arguments do not relax pushes inside the program.
         ];
         for count in [201, 202] {
-            let mut program = vec![0x61; count]; // NOP at either side of the operation limit.
+            // DROP at either side of the operation limit; pushes do not count.
+            let mut program = [0x00, 0x75].repeat(count);
             program.push(0x51);
             programs.push(program);
         }
@@ -886,9 +1041,13 @@ mod tests {
                     .eval(Flags::CHECKLOCKTIMEVERIFY, &NullSignatureChecker())
                     .map_err(|(_, error)| Error::Script(error));
                 // Identical results and errors, except that the PQ rules additionally
-                // require a single final item where the legacy evaluator ignores the rest.
-                let expected = match final_items(&input, &script::Code(program.clone())) {
-                    Some(1) => legacy,
+                // require a single final item, where the legacy evaluator ignores the rest,
+                // and succeed only if that item is exactly 0x01, where the legacy evaluator
+                // takes any true item.
+                let expected = match legacy_final_stack(&input, &script::Code(program.clone())) {
+                    Some(stack) if stack.len() == 1 => {
+                        Ok(stack.last().is_ok_and(|item| item.as_slice() == [1]))
+                    }
                     Some(_) => Err(Error::Script(script::Error::CleanStack)),
                     None => legacy,
                 };
@@ -963,9 +1122,10 @@ mod tests {
             input.extend(push_len(MAX_ARGUMENT_BYTES));
             full_pushes += 1;
         }
-        // The script drops every argument but one, and a filler push with a three-byte
-        // prefix makes the input end exactly at the bound.
-        let program = vec![0x75; full_pushes];
+        // The script drops every argument and ends with OP_1, and a filler push with a
+        // three-byte prefix makes the input end exactly at the bound.
+        let mut program = vec![0x75; full_pushes + 1];
+        program.push(0x51);
         let revealed = check_tests::push(&program);
         input.extend(push_len(
             MAX_INPUT_SCRIPT_BYTES - input.len() - 3 - revealed.len(),
@@ -991,42 +1151,49 @@ mod tests {
 
     #[test]
     fn additional_stack_byte_limit_counts_main_and_alternate_payloads() {
-        let input = push_len(MAX_ARGUMENT_BYTES);
+        // No PQ script reaches MAX_STACK_BYTES, since DUP copies at most MAX_COPY_BYTES and
+        // no other opcode in the language copies. The bound stays for opcodes a later
+        // upgrade adds, so run the shared loop under it with the legacy copy opcodes.
+        let run = |program: &[u8]| {
+            let program = script::Code(program.to_vec());
+            script::iter::eval(
+                program
+                    .parse()
+                    .map(|instruction| instruction.map_err(script::Error::Opcode)),
+                Flags::CHECKLOCKTIMEVERIFY,
+                &program,
+                parse_input_stack(&push_len(MAX_ARGUMENT_BYTES)).unwrap(),
+                &NullSignatureChecker(),
+                Some(MAX_STACK_BYTES),
+            )
+        };
         let copies = MAX_STACK_BYTES / MAX_ARGUMENT_BYTES;
         // DUP twice, then 3DUP up to the byte bound, so the copies fit in the
         // 201-operation limit.
         let triples = (copies - 3) / 3;
-        let items = 3 + 3 * triples;
         let mut duplicates = vec![0x76, 0x76];
         duplicates.extend(vec![0x6f; triples]);
-        let mut program = duplicates.clone();
-        // 2DROP, then DROP if needed, back down to a single item.
-        program.extend(vec![0x6d; (items - 1) / 2]);
-        program.extend(vec![0x75; (items - 1) % 2]);
-        assert_eq!(
-            eval_script(
-                &input,
-                &script::Code(program),
-                &NullSignatureChecker(),
-                NO_CHECKS
-            ),
-            Ok(true)
-        );
+        assert!(run(&duplicates).is_ok());
         let mut program = duplicates;
         program.push(0x6b); // TOALTSTACK must not free the payload budget.
-        program.extend_from_slice(&[0x6f, 0x6a]); // 3DUP crosses the bound before RETURN.
+        program.push(0x6f); // 3DUP crosses the bound.
         assert!(matches!(
+            run(&program),
+            Err(script::Error::Interpreter(
+                Some(_),
+                interpreter::Error::StackBytes
+            ))
+        ));
+        // A PQ script cannot even begin to make these copies.
+        assert_eq!(
             eval_script(
-                &input,
+                &push_len(MAX_ARGUMENT_BYTES),
                 &script::Code(program),
                 &NullSignatureChecker(),
                 NO_CHECKS
             ),
-            Err(Error::Script(script::Error::Interpreter(
-                Some(_),
-                interpreter::Error::StackBytes
-            )))
-        ));
+            Err(Error::UndefinedOpcode(0x6f))
+        );
         assert!(
             eval_script(
                 &vec![0; 1001],

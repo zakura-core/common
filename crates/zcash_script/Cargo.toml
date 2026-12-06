@@ -39,6 +39,7 @@ thiserror = { version = "2", default-features = false }
 
 [dev-dependencies]
 lazy_static = "1.5"
+serde_json = "1.0"
 
 [features]
 default = ["std", "signature-validation"]
