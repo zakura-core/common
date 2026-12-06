@@ -38,10 +38,11 @@ fn items<I>(padded_length: usize, item: fn(u32, Vec<u8>) -> I) -> Vec<Uitem<I>> 
 
 /// Checks the property for one container kind over the padded lengths around both ends
 /// of F4Jumble's range: `try_from_items` accepts exactly F4Jumble's range, and every
-/// length it accepts passes the Bech32m length check of `encode` behind every
-/// Human-Readable Part that the kind uses. F4Jumble keeps the length, and the Bech32m
-/// check depends only on the length, so a buffer of the padded length stands in for the
-/// jumbled encoding.
+/// length it accepts passes the checks of `encode` behind every Human-Readable Part that
+/// the kind uses. Those checks are the padding's room for the Human-Readable Part,
+/// F4Jumble's range and the Bech32m length limit. F4Jumble keeps the length, and the
+/// Bech32m check depends only on the length, so a buffer of the padded length stands in
+/// for the jumbled encoding.
 fn check_encodable_lengths<C: Encoding>(item: fn(u32, Vec<u8>) -> C::Item) {
     let (min, max) = (
         *f4jumble::VALID_LENGTH.start(),
@@ -62,6 +63,8 @@ fn check_encodable_lengths<C: Encoding>(item: fn(u32, Vec<u8>) -> C::Item) {
             for network in NETWORKS {
                 for has_transparent in [false, true] {
                     let hrp = C::network_hrp(&network, revision, has_transparent);
+                    // `encode` asserts that the padding holds the Human-Readable Part.
+                    assert!(hrp.len() <= PADDING_LEN, "{hrp}");
                     assert!(
                         bech32::encoded_length::<Bech32mZip316>(
                             Hrp::parse_unchecked(hrp),
