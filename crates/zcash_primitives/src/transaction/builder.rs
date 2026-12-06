@@ -2315,11 +2315,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .orchard_bundle
             .as_ref()
             .map(|_| {
-                orchard_digests(
-                    prepared.as_ref(),
-                    orchard::ValuePool::Orchard,
-                    &legacy_shielded,
-                )
+                orchard_digests(prepared.as_ref(), orchard::ValuePool::Orchard, || {
+                    *legacy_shielded
+                })
             })
             .transpose()
             .map_err(Error::Sighash)?;
@@ -2327,11 +2325,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .ironwood_bundle
             .as_ref()
             .map(|_| {
-                orchard_digests(
-                    prepared.as_ref(),
-                    orchard::ValuePool::Ironwood,
-                    &legacy_shielded,
-                )
+                orchard_digests(prepared.as_ref(), orchard::ValuePool::Ironwood, || {
+                    *legacy_shielded
+                })
             })
             .transpose()
             .map_err(Error::Sighash)?;
@@ -2644,12 +2640,12 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
 /// sign.
 ///
 /// A v7 transaction (`prepared`) has one digest per signature. Earlier formats have one
-/// digest that every shielded signature shares, which `legacy` holds.
+/// digest that every shielded signature shares, which `legacy` supplies on demand.
 #[cfg(feature = "circuits")]
 fn orchard_digests<A>(
     prepared: Option<&V7SignatureHashes<'_, A>>,
     pool: orchard::ValuePool,
-    legacy: &Result<[u8; 32], SighashError>,
+    legacy: impl FnOnce() -> Result<[u8; 32], SighashError>,
 ) -> Result<orchard::bundle::SignatureDigests, SighashError>
 where
     A: Authorization,
@@ -2659,7 +2655,7 @@ where
         Some(prepared) => prepared
             .shielded_sighashes(pool.into())?
             .into_orchard_digests(pool),
-        None => legacy.map(orchard::bundle::SignatureDigests::shared),
+        None => legacy().map(orchard::bundle::SignatureDigests::shared),
     }
 }
 

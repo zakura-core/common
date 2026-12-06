@@ -629,6 +629,8 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
         .add_orchard_spend::<Infallible>(orchard_fvk, orchard_note, orchard_path)
         .unwrap();
 
+    #[cfg(feature = "std")]
+    let before = crate::transaction::sighash_v7::PREFIXES_COMPUTED.get();
     let tx = builder
         .mock_build(
             &signing_set,
@@ -639,6 +641,12 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
         .unwrap()
         .transaction()
         .clone();
+    #[cfg(feature = "std")]
+    assert_eq!(
+        crate::transaction::sighash_v7::PREFIXES_COMPUTED.get() - before,
+        1,
+        "the transparent input and both shielded bundles must reuse one signing prefix"
+    );
     let tx = round_trip(&tx);
     assert_eq!(delta_sum(&tx), 0);
     let ironwood = tx.ironwood_bundle().unwrap();
