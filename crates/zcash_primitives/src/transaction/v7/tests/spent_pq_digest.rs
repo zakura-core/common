@@ -361,3 +361,43 @@ fn a_digest_needs_one_coin_per_pq_input() {
     assert_eq!(prepared[0].0, "t 0");
     assert_eq!(legacy_input(&without).unwrap(), prepared[0].1);
 }
+
+/// No hash type gives a digest that leaves the PQ coins out, as `SIGHASH_ANYONECANPAY`
+/// leaves the other inputs' coins out of ZIP 244's digests. A legacy input of a
+/// transaction with PQ inputs has a digest for `SIGHASH_ALL` alone, and it commits to
+/// S.4b. (A PQ signature must name `SIGHASH_ALL`, and a shielded signature has no hash
+/// type.)
+#[test]
+fn only_sighash_all_has_a_digest_with_pq_inputs() {
+    let tx = mixed();
+    let coins = mixed_coins();
+    let prepared = V7SignatureHashes::new(&tx, &coins).unwrap();
+    let bundle = tx.transparent_bundle().unwrap();
+    let (amount, script) = (
+        bundle.authorization.amounts[0],
+        bundle.authorization.script_pubkeys[0].clone(),
+    );
+    let digest = |hash_type| {
+        let input =
+            TransparentSignableInput::from_parts(bundle, hash_type, 0, &script, &script, amount)
+                .unwrap();
+        prepared
+            .signature_hash(&SignableInput::Transparent(input))
+            .map(|digest| *digest.as_ref())
+    };
+    let reference = reference_digests(&tx, &coins);
+    assert_eq!(reference[0].0, "t 0");
+    assert_eq!(digest(SighashType::ALL), Ok(reference[0].1));
+    for hash_type in [
+        SighashType::NONE,
+        SighashType::SINGLE,
+        SighashType::ALL_ANYONECANPAY,
+        SighashType::NONE_ANYONECANPAY,
+        SighashType::SINGLE_ANYONECANPAY,
+    ] {
+        assert_eq!(
+            digest(hash_type),
+            Err(SighashError::UnsupportedHashType(hash_type.encode()))
+        );
+    }
+}

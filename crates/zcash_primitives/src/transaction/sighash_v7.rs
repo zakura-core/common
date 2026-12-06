@@ -53,6 +53,14 @@ fn hasher(personal: &[u8; 16]) -> StateWrite {
 /// every variant 0 signature commits to it: legacy transparent, PQ, Sapling, Orchard and
 /// Ironwood. Its definition is in [`SpentOutputs::pq_spent_outputs_digest`].
 ///
+/// No part of the prefix depends on a hash type. Under `SIGHASH_ANYONECANPAY`, ZIP 244
+/// hashes no coins into `amounts_sig_digest` and `scriptpubkeys_sig_digest` (its S.2c and
+/// S.2d), but variant 0 admits only `SIGHASH_ALL`:
+/// [`V7SignatureHashes::signature_hash`] refuses any other hash type for a legacy input,
+/// the PQ script rules refuse any other hash type for a PQ signature, and a shielded
+/// signature has none. So every digest commits to the coins of every input, through S.3,
+/// S.4 and S.4b.
+///
 /// Each signature digest continues a copy of this hash state with the signature's bundle
 /// and context, so the transaction-wide digests are computed once per transaction.
 #[derive(Clone, Debug)]
