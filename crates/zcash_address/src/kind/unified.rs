@@ -543,6 +543,9 @@ pub enum ParseError {
     /// A unified container with a post-quantum item (`0x04`) contains a P2PKH (`0x00`),
     /// P2SH (`0x01`) or Sapling (`0x02`) item.
     InvalidPqCompanion(DataTypecode),
+    /// A Unified Full Viewing Key contains a post-quantum item (`0x04`), which no full
+    /// viewing key may carry.
+    PqItemInFullViewingKey,
     /// The unified container contains a duplicated typecode.
     DuplicateTypecode(Typecode),
     /// The parsed typecode exceeds the maximum allowed CompactSize value.
@@ -590,6 +593,10 @@ impl fmt::Display for ParseError {
                 f,
                 "unified container with a post-quantum item cannot contain data typecode 0x{:02X}",
                 u32::from(*dt)
+            ),
+            ParseError::PqItemInFullViewingKey => write!(
+                f,
+                "a unified full viewing key cannot contain a post-quantum item"
             ),
             ParseError::DuplicateTypecode(c) => write!(f, "Duplicate typecode {}", u32::from(*c)),
             ParseError::InvalidTypecodeValue(v) => write!(f, "Typecode value out of range {v}"),
@@ -1276,7 +1283,7 @@ pub trait Encoding: private::SealedContainer {
     /// Constructs a value of a unified container type from a vector of items,
     /// sorted according to typecode as specified in ZIP 316.
     ///
-    /// A caller may preserve a post-quantum address receiver as opaque bytes. Its numeric
+    /// A caller may preserve a post-quantum data item as opaque bytes. Its numeric
     /// typecode determines how to parse and validate it, just as it does on the wire.
     /// This function will return an error if ZIP 316 invariants are violated.
     fn try_from_items(
@@ -1285,10 +1292,7 @@ pub trait Encoding: private::SealedContainer {
     ) -> Result<Self, ParseError> {
         for item in &mut items {
             match item {
-                Uitem::Data(d)
-                    if Self::IS_ADDRESS
-                        && d.typecode() == DataTypecode::Unknown(PQ_FORMAT_0_TYPECODE) =>
-                {
+                Uitem::Data(d) if d.typecode() == DataTypecode::Unknown(PQ_FORMAT_0_TYPECODE) => {
                     *d = Self::Item::parse(DataTypecode::PqTransparent, d.data())?;
                 }
                 Uitem::Metadata(MetadataItem::Unknown { typecode, .. })
@@ -1488,47 +1492,81 @@ mod tests {
         }
     }
 
+    /// No full viewing key may carry the PQ typecode, at any revision.
     #[test]
-    fn viewing_keys_preserve_the_opaque_pq_typecode() {
-        use super::{
-            Container, Encoding, Fvk, Ivk, PQ_FORMAT_0_TYPECODE, Revision, Ufvk, Uitem, Uivk,
-        };
+    fn a_full_viewing_key_with_a_pq_item_is_rejected() {
         use alloc::vec;
         use zcash_protocol::consensus::NetworkType;
 
-        let items = vec![
-            Uitem::Data(Fvk::Sapling([5; 128])),
-            Uitem::Data(Fvk::Unknown {
-                typecode: PQ_FORMAT_0_TYPECODE,
-                data: vec![2; 32],
-            }),
-        ];
+        use super::{Encoding, PQ_FORMAT_0_TYPECODE, ParseError, Revision, Ufvk, Uitem};
+        use crate::unified::Fvk;
+
         for revision in [Revision::R0, Revision::R2] {
-            let ufvk = Ufvk::try_from_items(revision, items.clone()).unwrap();
-            assert!(ufvk.items().contains(&Fvk::Unknown {
-                typecode: PQ_FORMAT_0_TYPECODE,
-                data: vec![2; 32],
-            }));
+            let items = vec![
+                Uitem::Data(Fvk::Sapling([5; 128])),
+                Uitem::Data(Fvk::Unknown {
+                    typecode: PQ_FORMAT_0_TYPECODE,
+                    data: vec![1; 33],
+                }),
+            ];
+            assert_eq!(
+                Ufvk::try_from_items(revision, items.clone()),
+                Err(ParseError::PqItemInFullViewingKey),
+            );
+            let ufvk = Ufvk { revision, items };
             assert_eq!(
                 Ufvk::decode(&ufvk.encode(&NetworkType::Main)),
-                Ok((NetworkType::Main, revision, ufvk))
+                Err(ParseError::PqItemInFullViewingKey),
+                "{revision:?}"
             );
         }
-        let uivk = Uivk::try_from_items(
-            Revision::R2,
-            vec![
-                Uitem::Data(Ivk::Orchard([4; 64])),
-                Uitem::Data(Ivk::Unknown {
-                    typecode: PQ_FORMAT_0_TYPECODE,
-                    data: vec![2; 32],
-                }),
-            ],
-        )
-        .unwrap();
-        assert_eq!(
-            Uivk::decode(&uivk.encode(&NetworkType::Main)),
-            Ok((NetworkType::Main, Revision::R2, uivk))
-        );
+    }
+
+    /// The UFVK rule does not depend on the item's length or its companions: a consumer
+    /// rejects the item before it reads the data.
+    #[test]
+    fn a_full_viewing_key_rejects_a_pq_item_of_any_shape() {
+        use alloc::vec;
+        use alloc::vec::Vec;
+        use zcash_protocol::consensus::NetworkType;
+
+        use super::{Encoding, PQ_FORMAT_0_TYPECODE, ParseError, Revision, Ufvk, Uitem};
+        use crate::unified::Fvk;
+
+        for length in [0usize, 32, 33, 66] {
+            let pq = Uitem::Data(Fvk::Unknown {
+                typecode: PQ_FORMAT_0_TYPECODE,
+                data: vec![1; length],
+            });
+            let mut cases: Vec<(Revision, Vec<Uitem<Fvk>>)> = vec![
+                (
+                    Revision::R0,
+                    vec![Uitem::Data(Fvk::Orchard([3; 96])), pq.clone()],
+                ),
+                (
+                    Revision::R2,
+                    vec![Uitem::Data(Fvk::Orchard([3; 96])), pq.clone()],
+                ),
+            ];
+            // Revision 2 drops the shielded-item requirement, and an R2 UFVK may hold the
+            // item alone once it is long enough to encode.
+            if length >= 32 {
+                cases.push((Revision::R2, vec![pq.clone()]));
+            }
+            for (revision, items) in cases {
+                assert_eq!(
+                    Ufvk::try_from_items(revision, items.clone()),
+                    Err(ParseError::PqItemInFullViewingKey),
+                    "{length} bytes, {revision:?}: construction"
+                );
+                let ufvk = Ufvk { revision, items };
+                assert_eq!(
+                    Ufvk::decode(&ufvk.encode(&NetworkType::Main)),
+                    Err(ParseError::PqItemInFullViewingKey),
+                    "{length} bytes, {revision:?}: decoding"
+                );
+            }
+        }
     }
 
     #[test]
