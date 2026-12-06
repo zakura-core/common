@@ -7,9 +7,10 @@
 //! `zakura-primitives` encodes; this module holds what the spend rules need from them, [`PqOutput`].
 //!
 //! Format 0 is the only format defined so far: its commitment is always a thirty-two-byte
-//! `SHA-256`, and scheme 1, Bonsai, is its only scheme. A later format can change what the
-//! commitment is without a new bundle type, and a later scheme can be added without a new
-//! format. Within format 0 the scheme selects the parameter set and the signing context,
+//! `SHA-256`, and scheme 1, Bonsai, is its only scheme. Every PQ output of variant 0 is 42
+//! bytes whatever its pair, so a later format can change how its thirty-two-byte commitment
+//! is computed, or its spend rules, without a new bundle variant. A commitment of another
+//! length needs a new bundle variant. A later scheme can be added without a new format. Within format 0 the scheme selects the parameter set and the signing context,
 //! and each pair has its own [`signing_context`], which also names the network.
 //!
 //! A PQ output is never a legacy script, so the legacy rules cannot spend it, and no legacy
@@ -117,8 +118,9 @@ impl PqOutput {
     /// The output that commits to `commitment` under `parameters`.
     ///
     /// This is the spend-side view of a v7 PQ output, which carries its format, scheme and
-    /// commitment as fields; decoding the output already rejects a pair no rules define, so
-    /// no parsing is needed here. The caller takes both from the trusted previous output.
+    /// commitment as fields. The caller takes both from the trusted previous output, and
+    /// `parameters` from the parameter set its format and scheme select. A pair that
+    /// selects none has no spend rules, so no `PqOutput` exists for it.
     /// Nothing here can check that a body exists for a commitment, so a wrong commitment
     /// makes an output nobody can spend, exactly as a wrong address does today.
     pub const fn new(parameters: ParameterSet, commitment: [u8; COMMITMENT_BYTES]) -> Self {

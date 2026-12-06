@@ -46,7 +46,10 @@ pub(crate) use envelope::write_bundle_id;
 pub use envelope::{BundleData, Envelope, EnvelopeError, Header, MapKind, ValuePoolDelta};
 pub(crate) use fields::{ShieldedBalances, value_pool_deltas};
 pub use fields::{V7Fields, ValueDeltas};
-pub use pq::{PQ_FORMAT_0, PqParts, PqTxIn, PqTxOut, pq_outpoint, pq_output_index, pq_parameters};
+pub use pq::{
+    PQ_FORMAT_0, PqParts, PqTxIn, PqTxOut, pq_outpoint, pq_output_index, pq_parameters,
+    pq_parameters_at,
+};
 pub use registry::{BundleId, BundleType, BundleVariant, Registration};
 pub use rules::{BundleRuleError, TransactionRuleError};
 pub(crate) use rules::{check_transaction_local_rules, conform};

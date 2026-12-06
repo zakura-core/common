@@ -3,7 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use transparent::{address::Script, util::sha256};
+use transparent::{address::Script, pq::ParameterSet, util::sha256};
 use zcash_protocol::{TxId, value::Zatoshis};
 use zcash_script::pq;
 
@@ -48,7 +48,7 @@ impl Input {
         script_sig: Option<Vec<u8>>,
         proprietary: BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, ParseError> {
-        let coin = parse_txout(value, format, scheme, commitment)?;
+        let (coin, parameters) = parse_txout(value, format, scheme, commitment)?;
         if body.len() > pq::MAX_BODY_BYTES {
             return Err(ParseError::BodyTooLarge);
         }
@@ -62,7 +62,7 @@ impl Input {
             return Err(ParseError::BodyMismatch);
         }
         if let Some(signature) = &signature {
-            let expected = coin.parameters().signature_bytes();
+            let expected = parameters.signature_bytes();
             if signature.len() != expected {
                 return Err(ParseError::SignatureLength {
                     expected,
@@ -102,23 +102,31 @@ impl Output {
         proprietary: BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, ParseError> {
         Ok(Self {
-            txout: parse_txout(value, format, scheme, commitment)?,
+            txout: parse_txout(value, format, scheme, commitment)?.0,
             key_origin,
             proprietary,
         })
     }
 }
 
+/// Parses a PQ output or coin, and returns it with the parameter set its pair selects.
+///
+/// A PCZT holds only pairs that some rules define, so no role signs for, or pays, a pair
+/// that no rules define. Whether the pair is defined at the transaction's height is a
+/// consensus check that the network makes.
 fn parse_txout(
     value: u64,
     format: u8,
     scheme: u8,
     commitment: [u8; 32],
-) -> Result<PqTxOut, ParseError> {
+) -> Result<(PqTxOut, ParameterSet), ParseError> {
     let value = Zatoshis::from_u64(value).map_err(|_| ParseError::InvalidValue)?;
     let parameters =
         pq_parameters(format, scheme).ok_or(ParseError::UnknownFormat { format, scheme })?;
-    Ok(PqTxOut::new(value, parameters, commitment))
+    Ok((
+        PqTxOut::from_parts(value, format, scheme, commitment),
+        parameters,
+    ))
 }
 
 /// Errors that can occur while parsing a PQ PCZT section.

@@ -8,6 +8,10 @@
 //! does, so a node that enables PQ spends later than v7 has to reject them itself until
 //! then.
 //!
+//! An output's format and scheme decode whatever their values, and the output keeps them
+//! as encoded. Whether a pair is valid depends on the height of the block that contains
+//! the transaction: see [`pq_parameters_at`].
+//!
 //! # Encoding
 //!
 //! The transparent bundle's effecting data is its legacy inputs and outputs followed by
@@ -55,6 +59,7 @@ use ::transparent::{
 };
 use zcash_protocol::{
     TxId,
+    consensus::{BlockHeight, NetworkUpgrade, Parameters},
     encoding::{Array, CompactSize, Vector},
     value::Zatoshis,
 };
@@ -70,13 +75,72 @@ use crate::encoding::{ReadBytesExt, WriteBytesExt};
 /// the committed script.
 pub const PQ_FORMAT_0: u8 = 0;
 
+/// A defined `(format, scheme)` pair: the parameter set it selects, and the network
+/// upgrade from whose activation height a PQ output may carry it.
+struct DefinedPair {
+    format: u8,
+    /// The parameter set the pair selects. [`ParameterSet::scheme`] gives the pair's
+    /// scheme byte.
+    parameters: ParameterSet,
+    /// The network upgrade from which the pair is defined, on every network.
+    activation: NetworkUpgrade,
+}
+
+/// Every defined `(format, scheme)` pair. This table is the only definition of which
+/// pairs exist and from which height each is valid.
+///
+/// Decoding consults none of it: every pair has the same 42-byte encoding, so a PQ
+/// output with any pair decodes and keeps its two bytes. [`pq_parameters_at`] applies
+/// the table at a block height, which is the consensus rule, and [`pq_parameters`]
+/// reads it without one. A later scheme or format is one more row, and its network
+/// upgrade gives the height on each network from which it is valid. A node that does
+/// not know the row then rejects a block that uses the pair as invalid at its height,
+/// not as malformed.
+const DEFINED_PAIRS: [DefinedPair; 1] = [DefinedPair {
+    format: PQ_FORMAT_0,
+    parameters: ParameterSet::Bonsai,
+    activation: NetworkUpgrade::Nu8,
+}];
+
+fn defined_pair(format: u8, scheme: u8) -> Option<&'static DefinedPair> {
+    DEFINED_PAIRS
+        .iter()
+        .find(|pair| pair.format == format && pair.parameters.scheme() == scheme)
+}
+
 /// Returns the parameter set that an output's format and scheme bytes select, or `None`
-/// if no rules define the pair. An output with an undefined pair does not decode.
+/// if no rules define the pair at any height.
+///
+/// This ignores activation heights, so it is not the consensus rule; that is
+/// [`pq_parameters_at`]. A spend uses it to find the rules its coin selects, and a
+/// wallet to refuse a pair that no rules define.
 pub fn pq_parameters(format: u8, scheme: u8) -> Option<ParameterSet> {
-    match format {
-        PQ_FORMAT_0 => ParameterSet::from_scheme(scheme),
-        _ => None,
-    }
+    defined_pair(format, scheme).map(|pair| pair.parameters)
+}
+
+/// Returns the parameter set that an output's format and scheme bytes select in a block
+/// at `height` on the network that `params` describes, or `None` if the pair is not
+/// defined there.
+///
+/// This is the consensus rule on pairs. A transaction in a block at `height` is invalid
+/// if a PQ output it creates, or a PQ coin one of its PQ inputs spends, carries a pair
+/// for which this returns `None`. A block validator passes the height of the block that
+/// contains the transaction, and a mempool the height of the next block.
+/// [`TransactionData::check_pq_pairs`] applies it to a whole transaction.
+///
+/// Format 0 with scheme 1 (Bonsai) is defined from the activation height of NU8 on each
+/// network. No other pair is defined at any height.
+///
+/// [`TransactionData::check_pq_pairs`]: crate::transaction::TransactionData::check_pq_pairs
+pub fn pq_parameters_at<P: Parameters>(
+    params: &P,
+    height: BlockHeight,
+    format: u8,
+    scheme: u8,
+) -> Option<ParameterSet> {
+    defined_pair(format, scheme)
+        .filter(|pair| params.is_nu_active(pair.activation, height))
+        .map(|pair| pair.parameters)
 }
 
 /// The index within its transaction's outpoint space of PQ output `j`, in a transaction
@@ -97,23 +161,42 @@ pub fn pq_outpoint(txid: TxId, legacy_output_count: usize, j: usize) -> Option<O
 }
 
 /// A PQ output: a value locked to the script that `commitment` commits to, under the
-/// format and scheme that `parameters` selects.
+/// output's format and scheme.
 ///
 /// This is also what a PQ input's previous output is: a node supplies one for each PQ
 /// input it verifies, from its set of unspent outputs.
+///
+/// The output holds its format and scheme as the two bytes it encodes, whether or not
+/// any rules define the pair. Decoding then re-encodes every output to the same bytes,
+/// so a transaction keeps its identifier and its authorizing data commitment.
+/// [`pq_parameters_at`] decides whether the pair is valid at a height.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PqTxOut {
     value: Zatoshis,
-    parameters: ParameterSet,
+    format: u8,
+    scheme: u8,
     commitment: [u8; 32],
 }
 
 impl PqTxOut {
-    /// Constructs a PQ output.
+    /// Constructs a PQ output of the pair that `parameters` selects: format 0 and the
+    /// parameter set's scheme, since a parameter set is a scheme of format 0
+    /// ([`ParameterSet::scheme`]).
     pub fn new(value: Zatoshis, parameters: ParameterSet, commitment: [u8; 32]) -> Self {
+        Self::from_parts(value, PQ_FORMAT_0, parameters.scheme(), commitment)
+    }
+
+    /// Constructs a PQ output from the fields it encodes, whether or not any rules
+    /// define its format and scheme pair.
+    ///
+    /// A node uses this for a coin it reads back from its set of unspent outputs, so
+    /// that a coin with any pair reaches [`pq_parameters_at`] instead of failing to
+    /// load.
+    pub fn from_parts(value: Zatoshis, format: u8, scheme: u8, commitment: [u8; 32]) -> Self {
         Self {
             value,
-            parameters,
+            format,
+            scheme,
             commitment,
         }
     }
@@ -123,19 +206,20 @@ impl PqTxOut {
         self.value
     }
 
-    /// The parameter set the output's format and scheme select.
-    pub fn parameters(&self) -> ParameterSet {
-        self.parameters
+    /// The parameter set the output's format and scheme select, or `None` if no rules
+    /// define the pair at any height. See [`pq_parameters`].
+    pub fn parameters(&self) -> Option<ParameterSet> {
+        pq_parameters(self.format, self.scheme)
     }
 
     /// The output's format byte.
     pub fn format(&self) -> u8 {
-        PQ_FORMAT_0
+        self.format
     }
 
     /// The output's scheme byte, within its format.
     pub fn scheme(&self) -> u8 {
-        self.parameters.scheme()
+        self.scheme
     }
 
     /// The commitment to the script that a spend must reveal and satisfy.
@@ -143,38 +227,39 @@ impl PqTxOut {
         &self.commitment
     }
 
-    /// The output as the PQ spend rules check it.
-    pub fn pq_output(&self) -> PqOutput {
-        PqOutput::new(self.parameters, self.commitment)
+    /// The output as the PQ spend rules check it, or `None` if no rules define its pair,
+    /// in which case no spend of it is valid.
+    pub fn pq_output(&self) -> Option<PqOutput> {
+        self.parameters()
+            .map(|parameters| PqOutput::new(parameters, self.commitment))
     }
 
-    /// Reads an output, rejecting a value above `MAX_MONEY` and an undefined format and
-    /// scheme pair.
+    /// Reads an output, rejecting a value above `MAX_MONEY`.
+    ///
+    /// Any format and scheme pair decodes. The output is 42 bytes whatever its pair, so
+    /// the pair cannot affect where the next field starts, and whether the pair is valid
+    /// depends on the height of the block, which [`pq_parameters_at`] checks. A
+    /// transaction with an undefined pair is well-formed and invalid, not malformed.
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
         let value = Zatoshis::from_u64(reader.read_u64_le()?)
             .map_err(|_| invalid("PQ output value is out of range"))?;
         let format = reader.read_u8()?;
         let scheme = reader.read_u8()?;
-        let parameters = pq_parameters(format, scheme)
-            .ok_or_else(|| invalid("PQ output format and scheme are not defined"))?;
         let mut commitment = [0; 32];
         reader.read_exact(&mut commitment)?;
-        Ok(Self {
-            value,
-            parameters,
-            commitment,
-        })
+        Ok(Self::from_parts(value, format, scheme, commitment))
     }
 
-    /// Writes the output.
+    /// Writes the output, with the format and scheme bytes it was constructed or read
+    /// with.
     pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
         writer.write_u64_le(self.value.into_u64())?;
-        writer.write_u8(self.format())?;
-        writer.write_u8(self.scheme())?;
+        writer.write_u8(self.format)?;
+        writer.write_u8(self.scheme)?;
         writer.write_all(&self.commitment)
     }
 
-    /// The `8 + 1 + 1 + 32` bytes of an encoded output.
+    /// The `8 + 1 + 1 + 32` bytes of an encoded output, for every format and scheme.
     pub const SERIALIZED_SIZE: usize = 42;
 }
 

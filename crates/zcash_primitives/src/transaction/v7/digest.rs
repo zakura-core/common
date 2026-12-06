@@ -147,8 +147,7 @@ impl Envelope {
     /// beyond being consumed exactly it must pass the checks those decoders make:
     ///
     /// - a transparent, Sapling, Orchard or Ironwood bundle is not empty;
-    /// - each transparent output value, legacy or PQ, is in {0 .. `MAX_MONEY`}, and each PQ
-    ///   output names a defined format and scheme;
+    /// - each transparent output value, legacy or PQ, is in {0 .. `MAX_MONEY`};
     /// - coinbase fields must have their exact encoding; their accounting, height and
     ///   miner signal validity are checked only when constructing a typed transaction;
     /// - the Sapling `cmu` and `rk`, and the Orchard and Ironwood `nullifier`, `cmx`,
@@ -158,11 +157,12 @@ impl Envelope {
     /// invalid in every epoch. Everything else is left to full validators: the consensus
     /// branch ID need not be known or valid for v7 (the envelope only requires it to be
     /// nonzero), nor an Orchard or Ironwood flag byte permitted by that branch's bundle
-    /// version; a registered pair need not be active, or permitted in the other maps;
-    /// the authorizing data may be absent; and the bundle-local rules that relate bundles
-    /// to each other, such as a value pool delta needing its effecting bundle, are not
-    /// checked. So unlike [`Transaction::read`], this identifies every envelope whose
-    /// registered effecting payloads pass those decoders.
+    /// version; a registered pair need not be active, or permitted in the other maps; a PQ
+    /// output's format and scheme pair need not be defined at any height; the authorizing
+    /// data may be absent; and the bundle-local rules that relate bundles to each other,
+    /// such as a value pool delta needing its effecting bundle, are not checked. So unlike
+    /// [`Transaction::read`], this identifies every envelope whose registered effecting
+    /// payloads pass those decoders.
     ///
     /// Returns [`DigestError::MissingDigest`] if a needed digest is not supplied, and
     /// [`DigestError::InvalidPayload`] if a registered payload does not decode.
