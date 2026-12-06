@@ -74,6 +74,15 @@ impl From<ShieldedBundleType> for BundleType {
     }
 }
 
+impl From<::orchard::ValuePool> for ShieldedBundleType {
+    fn from(pool: ::orchard::ValuePool) -> Self {
+        match pool {
+            ::orchard::ValuePool::Orchard => ShieldedBundleType::Orchard,
+            ::orchard::ValuePool::Ironwood => ShieldedBundleType::Ironwood,
+        }
+    }
+}
+
 /// Which signature of a v7 Sapling, Orchard, or Ironwood bundle is being made or checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShieldedSignature {

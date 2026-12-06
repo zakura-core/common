@@ -33,7 +33,7 @@
 //!
 //! The variant 0 digest does not depend on the hash type, so these checks themselves
 //! require every non-empty signature to name `SIGHASH_ALL`, before a digest is requested.
-//! That holds for `OP_CHECKBONSAISIG`, `OP_CHECKBONSAISIGVERIFY` and `OP_CHECKBONSAISIGADD` alike.
+//! That holds for `OP_CHECKPQSIG`, `OP_CHECKPQSIGVERIFY` and `OP_CHECKPQSIGADD` alike.
 //!
 //! No output rule can check the committed body, which is hidden until the spend:
 //! committing to an unsatisfiable or anyone-can-spend body remains possible, and remains
@@ -134,7 +134,7 @@ impl PqOutput {
     /// shares the PQ script-size bound, so a body no spend could execute is rejected. This
     /// checks size, not satisfiability.
     pub fn committing_to(parameters: ParameterSet, body: &Code) -> Result<Self, Error> {
-        if body.0.len() > pq::MAX_SCRIPT_BYTES {
+        if body.0.len() > pq::MAX_BODY_BYTES {
             return Err(pq::Error::from(script::Error::ScriptSize(None)).into());
         }
         Ok(Self::new(parameters, sha256::hash(&body.0)))
@@ -159,7 +159,7 @@ impl PqOutput {
         // The scan applies the script-size and stack-depth bounds, so an oversized pushed
         // script is rejected without hashing up to the whole input's worth of bytes.
         let scanned = pq::SpendingInput::scan(input)?;
-        if sha256::hash(scanned.redeem_script()) != self.commitment {
+        if sha256::hash(scanned.body()) != self.commitment {
             return Err(Error::CommitmentMismatch);
         }
         Ok(PqSpend {
@@ -222,7 +222,7 @@ impl PqSpend<'_> {
 
     /// The authenticated script: what the output commits to, and all that executes.
     pub fn body(&self) -> &[u8] {
-        self.input.redeem_script()
+        self.input.body()
     }
 
     /// The most signature checks this spend can run: the checking opcodes in the committed

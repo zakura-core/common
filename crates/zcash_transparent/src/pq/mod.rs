@@ -33,6 +33,9 @@ impl core::fmt::Display for Error {
 
 impl core::error::Error for Error {}
 
+/// The scheme number of Bonsai within format 0 of a PQ output.
+pub const PQ_SCHEME_BONSAI: u8 = 1;
+
 /// Explicit signature scheme selection. Script arguments never select this value;
 /// an authenticated output's scheme does, through [`ParameterSet::from_scheme`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +54,7 @@ impl ParameterSet {
     /// carried in [`output::PqOutput`] and the signing context keyed on both.
     pub const fn scheme(self) -> u8 {
         match self {
-            Self::Bonsai => 1,
+            Self::Bonsai => PQ_SCHEME_BONSAI,
         }
     }
     /// The parameter set a format-0 scheme selects, if any scheme does.
@@ -60,7 +63,7 @@ impl ParameterSet {
     /// on the mapping being one to one.
     pub const fn from_scheme(scheme: u8) -> Option<Self> {
         match scheme {
-            1 => Some(Self::Bonsai),
+            PQ_SCHEME_BONSAI => Some(Self::Bonsai),
             _ => None,
         }
     }
@@ -76,10 +79,12 @@ impl ParameterSet {
             Self::Bonsai => bonsai::SIGNATURE_BYTES,
         }
     }
-    /// The signature checks a spending input of `input_bytes` may run under this
-    /// parameter set: one signature's worth of the input for each.
+    /// The signature checks a spending input may run under this parameter set: one per
+    /// signature's worth of its input script, and at most
+    /// [`MAX_INPUT_CHECKS`](zcash_script::pq::MAX_INPUT_CHECKS).
     ///
-    /// `input_bytes` is the whole serialized input, revealed script included.
+    /// `input_bytes` is the length of the input script, body included, without its length
+    /// prefix.
     pub const fn check_budget(self, input_bytes: usize) -> zcash_script::pq::CheckBudget {
         let Some(signature_bytes) = core::num::NonZeroUsize::new(self.signature_bytes()) else {
             unreachable!()
@@ -96,10 +101,16 @@ impl ParameterSet {
             Self::Bonsai => PqScheme::Bonsai,
         }
     }
-    /// The parameter set a Unified Address receiver's scheme names.
-    pub const fn from_address_scheme(scheme: PqScheme) -> Self {
+    /// The parameter set a Unified Address receiver's scheme names, if this crate defines
+    /// one.
+    ///
+    /// A receiver may name a scheme no rules define yet: an address decoder accepts it, and
+    /// an output paying it would be invalid in the transaction that creates it. Returning
+    /// `None` here lets a sender refuse that payment before building it.
+    pub const fn from_address_scheme(scheme: PqScheme) -> Option<Self> {
         match scheme {
-            PqScheme::Bonsai => Self::Bonsai,
+            PqScheme::Bonsai => Some(Self::Bonsai),
+            PqScheme::Unknown(_) => None,
         }
     }
 }
@@ -199,7 +210,7 @@ pub mod bonsai {
 // signature and its hash type byte. `zcash_script` cannot see the parameter sets, so the
 // two are tied here. A parameter set added later with a larger signature must raise the
 // bound and this check with it, or every spend under it is refused as an oversized push.
-const _: () = assert!(zcash_script::pq::MAX_PUSH_BYTES == bonsai::SIGNATURE_BYTES + 1);
+const _: () = assert!(zcash_script::pq::MAX_ARGUMENT_BYTES == bonsai::SIGNATURE_BYTES + 1);
 
 /// Verifies using an explicitly selected parameter set; there is no cross-set fallback.
 pub fn verify(

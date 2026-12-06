@@ -7,13 +7,14 @@ use crate::ValuePool;
 /// The digests that the signatures of a bundle sign.
 ///
 /// In v5 and v6 transactions every signature of a bundle signs one transaction-wide
-/// digest: a `[u8; 32]` converts into that. In a v7 transaction ([ZIP 248]) each
+/// digest, which [`SignatureDigests::shared`] holds. In a v7 transaction ([ZIP 248]) each
 /// signature signs a digest that commits to its position in the bundle, which
 /// [`SignatureDigests::per_signature`] holds.
 ///
 /// Builders and verifiers accept per-signature digests only for a bundle with exactly as
 /// many actions as there are spend authorization digests. When the digests carry a
-/// pool, that pool must also match the bundle.
+/// pool, that pool must also match the bundle. PCZT roles require every per-signature
+/// digest set to carry its pool.
 ///
 /// [ZIP 248]: https://zips.z.cash/zip-0248
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +34,12 @@ enum Repr {
 }
 
 impl SignatureDigests {
+    /// Returns the digests of a bundle whose signatures all sign `sighash`, as in a v5 or
+    /// v6 transaction.
+    pub fn shared(sighash: [u8; 32]) -> Self {
+        Self(Repr::Shared(sighash))
+    }
+
     /// Returns the digests of a bundle whose signatures each sign their own digest.
     ///
     /// `spend_auth` holds the digest that the spend authorization signature of each
@@ -58,6 +65,11 @@ impl SignatureDigests {
             spend_auth,
             binding,
         })
+    }
+
+    #[cfg(feature = "wallet")]
+    pub(crate) fn is_untagged_per_signature(&self) -> bool {
+        matches!(self.0, Repr::PerSignature { pool: None, .. })
     }
 
     /// Checks the pool and action count before the bundle uses these digests.
@@ -94,9 +106,9 @@ impl SignatureDigests {
 }
 
 impl From<[u8; 32]> for SignatureDigests {
-    /// Returns the digests of a bundle whose signatures all sign `sighash`.
+    /// Returns [`SignatureDigests::shared`]`(sighash)`.
     fn from(sighash: [u8; 32]) -> Self {
-        Self(Repr::Shared(sighash))
+        Self::shared(sighash)
     }
 }
 
@@ -130,7 +142,7 @@ mod tests {
 
     #[test]
     fn a_shared_digest_fits_a_bundle_of_any_size() {
-        let digests = SignatureDigests::from([7; 32])
+        let digests = SignatureDigests::shared([7; 32])
             .for_bundle(ValuePool::Orchard, 3)
             .unwrap();
         assert_eq!(digests.spend_auth, vec![[7; 32]; 3]);

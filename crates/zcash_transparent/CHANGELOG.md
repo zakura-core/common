@@ -10,6 +10,23 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.2] - 2026-12-05
+
+### Added
+
+- Added `pq::ParameterSet::address_scheme` and `from_address_scheme`, which
+  convert between a parameter set and the `zcash_address::unified::PqScheme`
+  that a Unified Address receiver names
+  ([#806](https://github.com/zakura-core/common/pull/806)).
+- Added `pq::PQ_SCHEME_BONSAI`, the scheme number of Bonsai within format 0
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+
+### Changed
+
+- `pq::ParameterSet::check_budget` and `pq::output::PqSpend::sig_op_count`
+  now never exceed twenty checks, whatever the size of the input script
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+
 ## [7.0.0-alpha.1] - 2026-12-05
 
 ### Added

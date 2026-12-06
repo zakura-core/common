@@ -552,7 +552,7 @@ fn parsing_checks_the_body_and_the_lengths() {
     );
     assert_eq!(
         parse(
-            alloc::vec![0; zcash_script::pq::MAX_SCRIPT_BYTES + 1],
+            alloc::vec![0; zcash_script::pq::MAX_BODY_BYTES + 1],
             1,
             None,
             None
@@ -564,7 +564,7 @@ fn parsing_checks_the_body_and_the_lengths() {
             body.clone(),
             1,
             None,
-            Some(alloc::vec![0; zcash_script::pq::MAX_INPUT_BYTES + 1])
+            Some(alloc::vec![0; zcash_script::pq::MAX_INPUT_SCRIPT_BYTES + 1])
         ),
         Err(ParseError::ScriptSigTooLarge)
     );

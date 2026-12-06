@@ -99,17 +99,17 @@ impl BatchValidator {
     ) -> bool {
         self.bundles_added = true;
 
+        // Digests that describe another bundle cannot make this one valid.
+        let Ok(digests) = sighashes.into().for_bundle(bundle.shielded_spends().len()) else {
+            return false;
+        };
+
         let mut ctx = SaplingVerificationContextInner::new();
 
         // Proof parsing decompresses and subgroup-checks curve points, which dominates bundle
         // preparation, so parse large bundles' proofs in parallel before the ordered checks.
         let spend_proofs = read_proofs(bundle.shielded_spends().iter().map(|s| s.zkproof()));
         let output_proofs = read_proofs(bundle.shielded_outputs().iter().map(|o| o.zkproof()));
-
-        // Digests that describe another bundle cannot make this one valid.
-        let Ok(digests) = sighashes.into().for_bundle(bundle.shielded_spends().len()) else {
-            return false;
-        };
 
         for ((spend, zkproof), sighash) in bundle
             .shielded_spends()

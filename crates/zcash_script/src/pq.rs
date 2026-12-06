@@ -4,7 +4,7 @@
 //! verifier. This module only runs the script. Legacy parsers and evaluators keep their
 //! existing limits.
 //!
-//! Only the push-only input may hold larger items, up to [`MAX_PUSH_BYTES`] each, so that it
+//! Only the push-only input may hold larger items, up to [`MAX_ARGUMENT_BYTES`] each, so that it
 //! can carry PQ signatures. The script itself keeps the existing opcode parser, size limit and
 //! shared execution loop.
 //!
@@ -24,7 +24,7 @@
 //! accepts every value of the same truth.
 //!
 //! A PQ script checks signatures only with opcodes of its own, which no legacy script
-//! defines: [`OP_CHECKBONSAISIG`], [`OP_CHECKBONSAISIGVERIFY`] and [`OP_CHECKBONSAISIGADD`].
+//! defines: [`OP_CHECKPQSIG`], [`OP_CHECKPQSIGVERIFY`] and [`OP_CHECKPQSIGADD`].
 //! Their bytes are unknown opcodes to the legacy evaluator, which fails a script that
 //! executes one. The legacy `CHECKSIG`, `CHECKSIGVERIFY`, `CHECKMULTISIG` and
 //! `CHECKMULTISIGVERIFY` are invalid wherever they appear in a PQ script, executed or not,
@@ -35,7 +35,7 @@
 //! so the number of checks a block demands is not bounded by how many signatures fit in it.
 //! Here:
 //!
-//! - `CHECKBONSAISIGADD` (Bitcoin's BIP 342 `CHECKSIGADD`) is the threshold primitive. A k-of-n
+//! - `CHECKPQSIGADD` (Bitcoin's BIP 342 `CHECKSIGADD`) is the threshold primitive. A k-of-n
 //!   gives every key its own slot, and each slot holds a signature or an empty item, so it
 //!   runs exactly k checks for k signatures.
 //! - A non-empty signature that fails makes the spend invalid; only an empty one is false.
@@ -44,6 +44,11 @@
 //!   honest check is paid for by its own signature; a copy is a check with no bytes behind
 //!   it. So a block can never demand more checks than its size divided by the signature
 //!   size, however its scripts are written.
+//! - No input runs more than [`MAX_INPUT_CHECKS`] such checks, however large it is. Legacy
+//!   consensus caps a `CHECKMULTISIG` threshold at twenty keys; a PQ script has no such
+//!   opcode, so the cap is on the input. It also bounds how many checks one input runs in
+//!   sequence, and so how much of a block's verification it can keep from running in
+//!   parallel.
 //!
 //! ## How a spend runs
 //!
@@ -55,10 +60,10 @@
 //!    anything that is not a push in its shortest encoding.
 //! 2. The shared parser decodes each opcode of the script, and
 //!    `PqInstruction::from_parsed_opcode` gives it its PQ meaning: the unknown bytes `0xba`
-//!    to `0xbc` become Bonsai checks (`BonsaiCheckOpcode`), the legacy signature checks are
+//!    to `0xbc` become PQ checks (`PqCheckOpcode`), the legacy signature checks are
 //!    refused (`reject_legacy_signature_checks`), and every other opcode keeps its legacy
 //!    meaning.
-//! 3. The shared evaluation loop runs those instructions. A Bonsai check goes to
+//! 3. The shared evaluation loop runs those instructions. A PQ check goes to
 //!    `BudgetedChecker`, which charges it to the spend's [`CheckBudget`] and requires
 //!    `SIGHASH_ALL` before the caller's [`SignatureChecker`] does the cryptography. An
 //!    executed `IF` or `NOTIF` must take an empty item or `0x01`
@@ -76,46 +81,49 @@ use crate::{
     script, signature,
 };
 
-/// `OP_CHECKBONSAISIG` `(sig pubkey -- bool)`: checks a PQ signature, pushing whether it signed.
+/// `OP_CHECKPQSIG` `(sig pubkey -- bool)`: checks a PQ signature, pushing whether it signed.
 ///
 /// A failure at any of the three PQ checking opcodes names the opcode as
 /// [`Bad::Unknown`] holding its byte, since only PQ scripts define it.
 ///
 /// Only PQ scripts define it. Legacy scripts decode it as an unknown opcode, which fails
 /// when executed.
-pub const OP_CHECKBONSAISIG: u8 = 0xba;
-/// `OP_CHECKBONSAISIGVERIFY` `(sig pubkey --)`: [`OP_CHECKBONSAISIG`], then fails unless it
+pub const OP_CHECKPQSIG: u8 = 0xba;
+/// `OP_CHECKPQSIGVERIFY` `(sig pubkey --)`: [`OP_CHECKPQSIG`], then fails unless it
 /// signed.
 ///
 /// Only PQ scripts define it; legacy scripts decode it as an unknown opcode.
-pub const OP_CHECKBONSAISIGVERIFY: u8 = 0xbb;
-/// `OP_CHECKBONSAISIGADD` `(sig n pubkey -- n')`: checks a PQ signature and adds one to `n` when
+pub const OP_CHECKPQSIGVERIFY: u8 = 0xbb;
+/// `OP_CHECKPQSIGADD` `(sig n pubkey -- n')`: checks a PQ signature and adds one to `n` when
 /// it signed, as Bitcoin's BIP 342 `CHECKSIGADD` does.
 ///
 /// Only PQ scripts define it; legacy scripts decode it as an unknown opcode.
-pub const OP_CHECKBONSAISIGADD: u8 = 0xbc;
+pub const OP_CHECKPQSIGADD: u8 = 0xbc;
 
 /// The only hash type a non-empty PQ signature may name, in its last byte.
 pub const SIGHASH_ALL: u8 = 0x01;
 
-/// The largest serialized input, every push and the final pushed script included. Room for
-/// about sixty full signatures, so it also caps a threshold spend at about sixty signers.
-pub const MAX_INPUT_BYTES: usize = 512 * 1024;
-/// One Bonsai signature and its hash type byte, the largest argument a PQ spend needs.
-pub const MAX_PUSH_BYTES: usize = 7_813;
+/// The largest input script, every argument and the final pushed body included. Room for
+/// about thirty full signatures, though [`MAX_INPUT_CHECKS`] lets at most twenty be checked.
+pub const MAX_INPUT_SCRIPT_BYTES: usize = 240 * 1024;
+/// One Bonsai signature and its hash type byte, the largest argument an input script may push.
+pub const MAX_ARGUMENT_BYTES: usize = 7_813;
 /// Combined primary and alternate stack payload bytes, checked after every opcode.
 pub const MAX_STACK_BYTES: usize = 1024 * 1024;
-/// Spending scripts retain the existing script-size bound.
-pub const MAX_SCRIPT_BYTES: usize = script::Code::MAX_SIZE;
+/// The largest body, the script an output commits to. It keeps the existing script-size
+/// bound.
+pub const MAX_BODY_BYTES: usize = script::Code::MAX_SIZE;
+/// The most checks with a non-empty signature one input may run, whatever its size.
+pub const MAX_INPUT_CHECKS: usize = 20;
 
 /// Failure before or during PQ script execution.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    /// The serialized input exceeds [`MAX_INPUT_BYTES`].
-    #[error("PQ input exceeds {MAX_INPUT_BYTES} bytes")]
+    /// The input script exceeds [`MAX_INPUT_SCRIPT_BYTES`].
+    #[error("PQ input exceeds {MAX_INPUT_SCRIPT_BYTES} bytes")]
     InputSize,
     /// A declared pushed item exceeds the bound, before allocating its payload.
-    #[error("PQ push exceeds {MAX_PUSH_BYTES} bytes")]
+    #[error("PQ push exceeds {MAX_ARGUMENT_BYTES} bytes")]
     PushSize,
     /// A pushed item is encoded with a longer push than its payload needs.
     #[error("PQ input push is not minimally encoded")]
@@ -126,9 +134,9 @@ pub enum Error {
     /// The input contains an instruction other than a push.
     #[error("PQ input must be push-only")]
     NotPushOnly,
-    /// The input has no final pushed redeem script.
-    #[error("input has no redeem script")]
-    MissingScript,
+    /// The input script pushes nothing, so it has no body.
+    #[error("PQ input script has no push")]
+    MissingBody,
     /// Existing script parsing or execution rules rejected the spending program.
     #[error("spending script failed: {0}")]
     Script(#[from] script::Error),
@@ -136,8 +144,8 @@ pub enum Error {
 
 /// Checks the signatures and absolute locktimes of a PQ spend.
 ///
-/// The PQ evaluator calls [`SignatureChecker::check_signature`] for [`OP_CHECKBONSAISIG`],
-/// [`OP_CHECKBONSAISIGVERIFY`] and [`OP_CHECKBONSAISIGADD`] only, and
+/// The PQ evaluator calls [`SignatureChecker::check_signature`] for [`OP_CHECKPQSIG`],
+/// [`OP_CHECKPQSIGVERIFY`] and [`OP_CHECKPQSIGADD`] only, and
 /// [`SignatureChecker::check_lock_time`] for `CHECKLOCKTIMEVERIFY`. No PQ opcode reaches the
 /// legacy [`interpreter::SignatureChecker`]'s signature check.
 pub trait SignatureChecker {
@@ -186,22 +194,29 @@ impl SignatureChecker for interpreter::NullSignatureChecker {
     }
 }
 
-/// The signature checks a spend may run: its input's bytes, one signature's worth per check.
+/// The signature checks a spend may run: one per signature's worth of its input script, and
+/// never more than [`MAX_INPUT_CHECKS`].
 ///
 /// Only checks given a non-empty signature are charged; an empty one runs no cryptography.
-/// The input is the whole serialized spending input, including the revealed script, so a
-/// spend can raise its budget only by carrying bytes, at the same rate a real signature
-/// would. That is what bounds a block's checks by its size, whatever its scripts do.
+/// The bytes counted are the whole input script, arguments and body, without its length
+/// prefix, so a spend can raise its budget only by carrying bytes, at the same rate a real
+/// signature would. That is what bounds a block's checks by its size, whatever its scripts do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CheckBudget {
     max_checks: usize,
 }
 
 impl CheckBudget {
-    /// The budget of an input of `input_bytes`, where each check costs `signature_bytes`.
+    /// The budget of an input script of `input_bytes`, where each check costs
+    /// `signature_bytes`, capped at [`MAX_INPUT_CHECKS`].
     pub const fn new(input_bytes: usize, signature_bytes: core::num::NonZeroUsize) -> Self {
+        let by_size = input_bytes / signature_bytes.get();
         Self {
-            max_checks: input_bytes / signature_bytes.get(),
+            max_checks: if by_size < MAX_INPUT_CHECKS {
+                by_size
+            } else {
+                MAX_INPUT_CHECKS
+            },
         }
     }
 
@@ -211,7 +226,7 @@ impl CheckBudget {
     }
 }
 
-/// The caller's [`SignatureChecker`], wrapped with the rules every Bonsai check opcode
+/// The caller's [`SignatureChecker`], wrapped with the rules every PQ check opcode
 /// shares: a non-empty signature is charged to the spend's budget before any cryptography
 /// runs, must name `SIGHASH_ALL`, and must then be valid.
 struct BudgetedChecker<'a> {
@@ -222,7 +237,7 @@ struct BudgetedChecker<'a> {
 }
 
 impl BudgetedChecker<'_> {
-    /// Checks one signature for a Bonsai check opcode, returning whether the key signed.
+    /// Checks one signature for a PQ check opcode, returning whether the key signed.
     ///
     /// An empty `signature` is the key declining to sign: it is free and returns false.
     /// A non-empty one is charged to the budget, must name `SIGHASH_ALL`, and aborts the
@@ -283,32 +298,32 @@ impl interpreter::SignatureChecker for BudgetedChecker<'_> {
 
 /// One of the three signature-checking opcodes only PQ scripts define, `0xba` to `0xbc`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BonsaiCheckOpcode {
-    /// [`OP_CHECKBONSAISIG`].
+enum PqCheckOpcode {
+    /// [`OP_CHECKPQSIG`].
     Sig,
-    /// [`OP_CHECKBONSAISIGVERIFY`].
+    /// [`OP_CHECKPQSIGVERIFY`].
     SigVerify,
-    /// [`OP_CHECKBONSAISIGADD`].
+    /// [`OP_CHECKPQSIGADD`].
     SigAdd,
 }
 
-impl BonsaiCheckOpcode {
-    /// The Bonsai check opcode `byte` encodes, if any. The shared parser decodes these
+impl PqCheckOpcode {
+    /// The PQ check opcode `byte` encodes, if any. The shared parser decodes these
     /// bytes as unknown opcodes, since no legacy script defines them.
     fn from_byte(byte: u8) -> Option<Self> {
         match byte {
-            OP_CHECKBONSAISIG => Some(Self::Sig),
-            OP_CHECKBONSAISIGVERIFY => Some(Self::SigVerify),
-            OP_CHECKBONSAISIGADD => Some(Self::SigAdd),
+            OP_CHECKPQSIG => Some(Self::Sig),
+            OP_CHECKPQSIGVERIFY => Some(Self::SigVerify),
+            OP_CHECKPQSIGADD => Some(Self::SigAdd),
             _ => None,
         }
     }
 
     fn byte(self) -> u8 {
         match self {
-            Self::Sig => OP_CHECKBONSAISIG,
-            Self::SigVerify => OP_CHECKBONSAISIGVERIFY,
-            Self::SigAdd => OP_CHECKBONSAISIGADD,
+            Self::Sig => OP_CHECKPQSIG,
+            Self::SigVerify => OP_CHECKPQSIGVERIFY,
+            Self::SigAdd => OP_CHECKPQSIGADD,
         }
     }
 
@@ -316,7 +331,7 @@ impl BonsaiCheckOpcode {
     /// pushes the result.
     ///
     /// An empty signature is false and runs no cryptography. A non-empty one has to be
-    /// valid, as [`BudgetedChecker`] enforces, so `CHECKBONSAISIGADD`'s count is exactly the number of
+    /// valid, as [`BudgetedChecker`] enforces, so `CHECKPQSIGADD`'s count is exactly the number of
     /// signatures supplied. Its `n` is a minimally encoded number of at most four bytes.
     fn run_on_stack(
         self,
@@ -353,7 +368,7 @@ impl BonsaiCheckOpcode {
     }
 }
 
-/// An instruction of a PQ script: an opcode with its legacy meaning, or a Bonsai signature
+/// An instruction of a PQ script: an opcode with its legacy meaning, or a PQ signature
 /// check bound to the spend's budgeted checker.
 ///
 /// [`PqInstruction::from_parsed_opcode`] builds one from each opcode the shared parser
@@ -364,15 +379,15 @@ impl BonsaiCheckOpcode {
 enum PqInstruction<'a> {
     /// An opcode a PQ script shares with legacy scripts, run with its legacy meaning.
     SharedOpcode(PossiblyBad),
-    /// A Bonsai signature check, charged to and checked by the spend's checker.
-    BonsaiCheck(BonsaiCheckOpcode, &'a BudgetedChecker<'a>),
+    /// A PQ signature check, charged to and checked by the spend's checker.
+    PqCheck(PqCheckOpcode, &'a BudgetedChecker<'a>),
 }
 
 impl<'a> PqInstruction<'a> {
     /// Gives an opcode decoded by the shared parser its meaning in a PQ script.
     ///
     /// The bytes `0xba` to `0xbc`, which the shared parser decodes as unknown opcodes,
-    /// become Bonsai checks bound to `checker`. The legacy signature checks are refused.
+    /// become PQ checks bound to `checker`. The legacy signature checks are refused.
     /// Every other opcode keeps its legacy meaning; other unknown bytes still fail when
     /// executed.
     fn from_parsed_opcode(
@@ -380,8 +395,8 @@ impl<'a> PqInstruction<'a> {
         checker: &'a BudgetedChecker<'a>,
     ) -> Result<Self, script::Error> {
         match op {
-            PossiblyBad::Bad(Bad::Unknown(byte)) => match BonsaiCheckOpcode::from_byte(byte) {
-                Some(check) => Ok(Self::BonsaiCheck(check, checker)),
+            PossiblyBad::Bad(Bad::Unknown(byte)) => match PqCheckOpcode::from_byte(byte) {
+                Some(check) => Ok(Self::PqCheck(check, checker)),
                 None => Ok(Self::SharedOpcode(op)),
             },
             op => reject_legacy_signature_checks(op).map(Self::SharedOpcode),
@@ -392,7 +407,7 @@ impl<'a> PqInstruction<'a> {
 /// Refuses the legacy signature-checking opcodes, which are invalid anywhere in a PQ
 /// script, executed or not, and returns every other opcode unchanged.
 ///
-/// A PQ script checks signatures only with the Bonsai check opcodes, so no opcode means one
+/// A PQ script checks signatures only with the PQ check opcodes, so no opcode means one
 /// thing in a legacy script and another here, and a PQ coin has no path to an ECDSA check.
 fn reject_legacy_signature_checks(op: PossiblyBad) -> Result<PossiblyBad, script::Error> {
     match op {
@@ -434,7 +449,7 @@ impl From<PqInstruction<'_>> for PossiblyBad {
     fn from(instruction: PqInstruction<'_>) -> Self {
         match instruction {
             PqInstruction::SharedOpcode(op) => op,
-            PqInstruction::BonsaiCheck(check, _) => PossiblyBad::Bad(Bad::Unknown(check.byte())),
+            PqInstruction::PqCheck(check, _) => PossiblyBad::Bad(Bad::Unknown(check.byte())),
         }
     }
 }
@@ -455,7 +470,7 @@ impl script::iter::Instruction for PqInstruction<'_> {
                 opcode::Evaluable::eval(op, flags, script, checker, state)
             }
             Self::SharedOpcode(op) => opcode::Evaluable::eval(op, flags, script, checker, state),
-            Self::BonsaiCheck(check, budgeted_checker) => {
+            Self::PqCheck(check, budgeted_checker) => {
                 // An operation like any other, counted whether or not its branch executes.
                 state.increment_op_count(1)?;
                 if interpreter::should_exec(&state.vexec) {
@@ -467,8 +482,8 @@ impl script::iter::Instruction for PqInstruction<'_> {
     }
 }
 
-/// Counts the signature checks a PQ script can run: every `CHECKBONSAISIG`, `CHECKBONSAISIGVERIFY`
-/// and `CHECKBONSAISIGADD`, in every branch.
+/// Counts the signature checks a PQ script can run: every `CHECKPQSIG`, `CHECKPQSIGVERIFY`
+/// and `CHECKPQSIGADD`, in every branch.
 ///
 /// Scripts have no loops, and a PQ script has no other checking opcode, so each of these
 /// runs at most once and this is an upper bound, not an estimate. The legacy counter reads
@@ -479,7 +494,7 @@ pub fn signature_check_count(program: &script::Code) -> u32 {
     for instruction in program.parse() {
         match instruction {
             Ok(PossiblyBad::Bad(Bad::Unknown(byte)))
-                if BonsaiCheckOpcode::from_byte(byte).is_some() =>
+                if PqCheckOpcode::from_byte(byte).is_some() =>
             {
                 count += 1
             }
@@ -565,14 +580,14 @@ fn is_minimal_push(opcode: u8, value: &[u8]) -> bool {
 /// starts from.
 ///
 /// The input must be push-only, each push in its shortest encoding and at most
-/// [`MAX_PUSH_BYTES`], and it may push at most the shared stack-depth limit of items.
+/// [`MAX_ARGUMENT_BYTES`], and it may push at most the shared stack-depth limit of items.
 fn parse_input_stack(mut bytes: &[u8]) -> Result<Stack<Vec<u8>>, Error> {
-    if bytes.len() > MAX_INPUT_BYTES {
+    if bytes.len() > MAX_INPUT_SCRIPT_BYTES {
         return Err(Error::InputSize);
     }
     let mut stack = Stack::new();
     while !bytes.is_empty() {
-        let (value, rest) = read_push(bytes, MAX_PUSH_BYTES)?;
+        let (value, rest) = read_push(bytes, MAX_ARGUMENT_BYTES)?;
         bytes = rest;
         if stack.len() == interpreter::MAX_STACK_DEPTH {
             return Err(
@@ -584,15 +599,15 @@ fn parse_input_stack(mut bytes: &[u8]) -> Result<Stack<Vec<u8>>, Error> {
     Ok(stack)
 }
 
-/// A non-executing, allocation-free scan of a push-only input, which finds the script it
+/// A non-executing, allocation-free scan of a push-only input script, which finds the body it
 /// reveals in its final push.
 ///
 /// A spend runs in three steps: [`SpendingInput::scan`], then the caller checks
-/// [`SpendingInput::redeem_script`] against the output's commitment, then [`eval_script`]
-/// runs that script on [`SpendingInput::arguments`].
+/// [`SpendingInput::body`] against the output's commitment, then [`eval_script`] runs the
+/// body on [`SpendingInput::arguments`].
 pub struct SpendingInput<'a> {
     arguments: &'a [u8],
-    redeem_script: PushedValue<'a>,
+    body: PushedValue<'a>,
     len: usize,
 }
 
@@ -600,12 +615,12 @@ impl<'a> SpendingInput<'a> {
     /// Locates the final pushed value without executing any input instructions.
     ///
     /// Checks only what is cheap, so a caller can run it before hashing the script: the
-    /// input fits [`MAX_INPUT_BYTES`], every push is minimal, there are at most the shared
+    /// input fits [`MAX_INPUT_SCRIPT_BYTES`], every push is minimal, there are at most the shared
     /// stack-depth limit of pushes, the script's own included, and the script fits
-    /// [`MAX_SCRIPT_BYTES`]. A push here may be as long as the input, because the script can
-    /// be longer than [`MAX_PUSH_BYTES`]; [`eval_script`] applies that bound to the arguments.
+    /// [`MAX_BODY_BYTES`]. A push here may be as long as the input, because the script can
+    /// be longer than [`MAX_ARGUMENT_BYTES`]; [`eval_script`] applies that bound to the arguments.
     pub fn scan(input: &'a [u8]) -> Result<Self, Error> {
-        if input.len() > MAX_INPUT_BYTES {
+        if input.len() > MAX_INPUT_SCRIPT_BYTES {
             return Err(Error::InputSize);
         }
         let mut remaining = input;
@@ -618,31 +633,31 @@ impl<'a> SpendingInput<'a> {
                 );
             }
             let arguments = &input[..input.len() - remaining.len()];
-            let (value, rest) = read_push(remaining, MAX_INPUT_BYTES)?;
+            let (value, rest) = read_push(remaining, MAX_INPUT_SCRIPT_BYTES)?;
             remaining = rest;
             last = Some((arguments, value));
             pushes += 1;
         }
-        let (arguments, redeem_script) = last.ok_or(Error::MissingScript)?;
-        if redeem_script.as_bytes().len() > MAX_SCRIPT_BYTES {
-            return Err(script::Error::ScriptSize(Some(redeem_script.as_bytes().len())).into());
+        let (arguments, body) = last.ok_or(Error::MissingBody)?;
+        if body.as_bytes().len() > MAX_BODY_BYTES {
+            return Err(script::Error::ScriptSize(Some(body.as_bytes().len())).into());
         }
         Ok(Self {
             arguments,
-            redeem_script,
+            body,
             len: input.len(),
         })
     }
 
-    /// The whole serialized input's length, revealed script included: what a
-    /// [`CheckBudget`] for this spend is made from.
+    /// The input script's length, arguments and body included, without its length prefix:
+    /// what a [`CheckBudget`] for this spend is made from.
     pub fn input_bytes(&self) -> usize {
         self.len
     }
 
-    /// Returns the final pushed item, the script the output commits to.
-    pub fn redeem_script(&self) -> &[u8] {
-        self.redeem_script.as_bytes()
+    /// Returns the final pushed item, the body: the script the output commits to.
+    pub fn body(&self) -> &[u8] {
+        self.body.as_bytes()
     }
 
     /// Returns the argument bytes, everything before the final push. They still go through
@@ -662,7 +677,7 @@ impl<'a> SpendingInput<'a> {
 /// the input abort before execution. Absolute locktimes use the caller's checker. No
 /// relay-policy flags are added.
 ///
-/// `budget` should come from the whole serialized input, which `input` here (the arguments
+/// `budget` should come from the whole input script, which `input` here (the arguments
 /// alone) is not; see [`SpendingInput::input_bytes`].
 pub fn eval_script(
     input: &[u8],
@@ -671,10 +686,10 @@ pub fn eval_script(
     budget: CheckBudget,
 ) -> Result<bool, Error> {
     // Bound both byte streams before allocating argument values or executing anything.
-    if input.len() > MAX_INPUT_BYTES {
+    if input.len() > MAX_INPUT_SCRIPT_BYTES {
         return Err(Error::InputSize);
     }
-    if program.0.len() > script::Code::MAX_SIZE {
+    if program.0.len() > MAX_BODY_BYTES {
         return Err(script::Error::ScriptSize(Some(program.0.len())).into());
     }
     let budgeted_checker = BudgetedChecker {
@@ -743,12 +758,12 @@ mod tests {
 
     #[test]
     fn scan_borrows_payloads_and_decodes_small_pushes() {
-        let mut input = push_len(MAX_PUSH_BYTES);
+        let mut input = push_len(MAX_ARGUMENT_BYTES);
         let prefix = input.len();
         input.extend_from_slice(&[0x02, 0x51, 0x75]);
         let scanned = SpendingInput::scan(&input).unwrap();
         assert!(core::ptr::eq(
-            scanned.redeem_script().as_ptr(),
+            scanned.body().as_ptr(),
             input[prefix + 1..].as_ptr()
         ));
         assert_eq!(scanned.arguments(), &input[..prefix]);
@@ -759,12 +774,9 @@ mod tests {
             (0x60, &[16][..]),
         ] {
             let bytes = [opcode];
-            assert_eq!(
-                SpendingInput::scan(&bytes).unwrap().redeem_script(),
-                expected
-            );
+            assert_eq!(SpendingInput::scan(&bytes).unwrap().body(), expected);
         }
-        let over_argument_limit = push_len(MAX_PUSH_BYTES + 1);
+        let over_argument_limit = push_len(MAX_ARGUMENT_BYTES + 1);
         assert!(SpendingInput::scan(&over_argument_limit).is_ok());
         assert!(matches!(
             SpendingInput::scan(&[0x4e, 255, 255, 255, 255]),
@@ -777,8 +789,11 @@ mod tests {
         let drop_then_true = script::Code(vec![0x75, 0x51]);
         let check =
             |input: &[u8]| eval_script(input, &drop_then_true, &NullSignatureChecker(), NO_CHECKS);
-        assert_eq!(check(&push_len(MAX_PUSH_BYTES)), Ok(true));
-        assert_eq!(check(&push_len(MAX_PUSH_BYTES + 1)), Err(Error::PushSize));
+        assert_eq!(check(&push_len(MAX_ARGUMENT_BYTES)), Ok(true));
+        assert_eq!(
+            check(&push_len(MAX_ARGUMENT_BYTES + 1)),
+            Err(Error::PushSize)
+        );
         assert_eq!(check(&[0x4e, 255, 255, 255, 255]), Err(Error::PushSize));
         for input in [&[0x4d][..], &[0x4d, 1], &[0x4d, 1, 0]] {
             assert_eq!(check(input), Err(Error::TruncatedPush));
@@ -909,7 +924,7 @@ mod tests {
         }
         for count in [201, 202] {
             let checker = CountingChecker(core::cell::Cell::new(0));
-            let code = script::Code([0, 0, OP_CHECKBONSAISIG].repeat(count));
+            let code = script::Code([0, 0, OP_CHECKPQSIG].repeat(count));
             let result = eval_script(&[], &code, &checker, NO_CHECKS);
             if count == 201 {
                 // Each check leaves its own result behind, which the clean-stack rule
@@ -933,19 +948,21 @@ mod tests {
         let mut input = Vec::new();
         let mut full_pushes = 0;
         // Stop a few hundred bytes short, room for a filler push and the revealed script.
-        while input.len() + MAX_PUSH_BYTES + 400 < MAX_INPUT_BYTES {
-            input.extend(push_len(MAX_PUSH_BYTES));
+        while input.len() + MAX_ARGUMENT_BYTES + 400 < MAX_INPUT_SCRIPT_BYTES {
+            input.extend(push_len(MAX_ARGUMENT_BYTES));
             full_pushes += 1;
         }
         // The script drops every argument but one, and a filler push with a three-byte
         // prefix makes the input end exactly at the bound.
         let program = vec![0x75; full_pushes];
         let revealed = check_tests::push(&program);
-        input.extend(push_len(MAX_INPUT_BYTES - input.len() - 3 - revealed.len()));
+        input.extend(push_len(
+            MAX_INPUT_SCRIPT_BYTES - input.len() - 3 - revealed.len(),
+        ));
         input.extend(revealed);
-        assert_eq!(input.len(), MAX_INPUT_BYTES);
+        assert_eq!(input.len(), 245_760);
         let scanned = SpendingInput::scan(&input).unwrap();
-        assert_eq!(scanned.redeem_script(), &program[..]);
+        assert_eq!(scanned.body(), &program[..]);
         let check = |input: &[u8]| {
             eval_script(
                 input,
@@ -962,8 +979,8 @@ mod tests {
 
     #[test]
     fn additional_stack_byte_limit_counts_main_and_alternate_payloads() {
-        let input = push_len(MAX_PUSH_BYTES);
-        let copies = MAX_STACK_BYTES / MAX_PUSH_BYTES;
+        let input = push_len(MAX_ARGUMENT_BYTES);
+        let copies = MAX_STACK_BYTES / MAX_ARGUMENT_BYTES;
         // DUP twice, then 3DUP up to the byte bound, so the copies fit in the
         // 201-operation limit.
         let triples = (copies - 3) / 3;

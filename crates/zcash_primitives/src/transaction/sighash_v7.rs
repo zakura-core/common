@@ -480,10 +480,10 @@ fn index_bytes(index: usize) -> Result<[u8; 2], SighashError> {
 /// transaction sign: one per spend authorization signature, and one for the binding
 /// signature.
 ///
-/// Obtain these digests from [`V7SignatureHashes::shielded_sighashes`] and pass them
-/// to the corresponding bundle's builder or batch validator, which accept them only for
-/// a bundle with as many spends or actions as these digests describe. The Orchard
-/// conversion preserves the pool for Orchard and Ironwood digests.
+/// Obtain these digests from [`V7SignatureHashes::shielded_sighashes`], and convert them
+/// with [`Self::into_sapling_digests`] or [`Self::into_orchard_digests`] for the bundle's
+/// PCZT roles, builder, or batch validator. Those accept them only for a bundle with as
+/// many spends or actions as these digests describe.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct V7ShieldedSighashes {
     bundle_type: ShieldedBundleType,
@@ -502,35 +502,45 @@ impl V7ShieldedSighashes {
     pub fn binding(&self) -> [u8; 32] {
         self.binding
     }
-}
 
-impl From<V7ShieldedSighashes> for sapling::bundle::SignatureDigests {
-    fn from(sighashes: V7ShieldedSighashes) -> Self {
-        Self::per_signature(sighashes.spend_auth, sighashes.binding)
+    /// Returns these digests for the Sapling bundle.
+    ///
+    /// Returns [`SighashError::IncompatibleShieldedPool`] if they are the digests of the
+    /// Orchard or Ironwood bundle.
+    pub fn into_sapling_digests(self) -> Result<sapling::bundle::SignatureDigests, SighashError> {
+        self.expect_bundle(ShieldedBundleType::Sapling)?;
+        Ok(sapling::bundle::SignatureDigests::per_signature(
+            self.spend_auth,
+            self.binding,
+        ))
     }
-}
 
-impl From<&V7ShieldedSighashes> for sapling::bundle::SignatureDigests {
-    fn from(sighashes: &V7ShieldedSighashes) -> Self {
-        sighashes.clone().into()
+    /// Returns these digests for the bundle of `pool`, the Orchard or Ironwood bundle.
+    ///
+    /// The result carries `pool`, so the bundle of the other pool refuses it.
+    ///
+    /// Returns [`SighashError::IncompatibleShieldedPool`] if they are the digests of
+    /// another bundle.
+    pub fn into_orchard_digests(
+        self,
+        pool: orchard::ValuePool,
+    ) -> Result<orchard::bundle::SignatureDigests, SighashError> {
+        self.expect_bundle(pool.into())?;
+        Ok(orchard::bundle::SignatureDigests::per_signature_for_pool(
+            pool,
+            self.spend_auth,
+            self.binding,
+        ))
     }
-}
 
-impl From<V7ShieldedSighashes> for orchard::bundle::SignatureDigests {
-    fn from(sighashes: V7ShieldedSighashes) -> Self {
-        let pool = match sighashes.bundle_type {
-            ShieldedBundleType::Orchard => orchard::ValuePool::Orchard,
-            ShieldedBundleType::Ironwood => orchard::ValuePool::Ironwood,
-            ShieldedBundleType::Sapling => {
-                return Self::per_signature(sighashes.spend_auth, sighashes.binding);
-            }
-        };
-        Self::per_signature_for_pool(pool, sighashes.spend_auth, sighashes.binding)
-    }
-}
-
-impl From<&V7ShieldedSighashes> for orchard::bundle::SignatureDigests {
-    fn from(sighashes: &V7ShieldedSighashes) -> Self {
-        sighashes.clone().into()
+    fn expect_bundle(&self, expected: ShieldedBundleType) -> Result<(), SighashError> {
+        if self.bundle_type == expected {
+            Ok(())
+        } else {
+            Err(SighashError::IncompatibleShieldedPool {
+                expected,
+                actual: self.bundle_type,
+            })
+        }
     }
 }

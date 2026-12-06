@@ -1,4 +1,4 @@
-//! Tests of the Bonsai check opcodes: what they cost, the limits on how many run, the rules
+//! Tests of the PQ check opcodes: what they cost, the limits on how many run, the rules
 //! on signatures and keys, and that legacy scripts keep their meaning.
 //!
 //! A stand-in signer keeps these exact and fast: a signature is valid when every byte but its
@@ -10,7 +10,7 @@ use alloc::{vec, vec::Vec};
 use core::{cell::Cell, num::NonZeroUsize};
 
 use super::{
-    CheckBudget, Error, OP_CHECKBONSAISIG, OP_CHECKBONSAISIGADD, OP_CHECKBONSAISIGVERIFY,
+    CheckBudget, Error, MAX_INPUT_CHECKS, OP_CHECKPQSIG, OP_CHECKPQSIGADD, OP_CHECKPQSIGVERIFY,
     SIGHASH_ALL, SignatureChecker, eval_script, signature_check_count,
 };
 use crate::{
@@ -23,9 +23,9 @@ const SIG: usize = 100;
 const KEY: usize = 4;
 
 // The PQ checking opcodes, which the comments below call by these short names.
-const CHECKSIG: u8 = OP_CHECKBONSAISIG;
-const CHECKSIGVERIFY: u8 = OP_CHECKBONSAISIGVERIFY;
-const CHECKSIGADD: u8 = OP_CHECKBONSAISIGADD;
+const CHECKSIG: u8 = OP_CHECKPQSIG;
+const CHECKSIGVERIFY: u8 = OP_CHECKPQSIGVERIFY;
+const CHECKSIGADD: u8 = OP_CHECKPQSIGADD;
 // The legacy checking opcodes, which a PQ script may not contain.
 const LEGACY_CHECKSIG: u8 = 0xac;
 const LEGACY_CHECKSIGVERIFY: u8 = 0xad;
@@ -161,8 +161,8 @@ fn slots(signers: &[Option<u8>]) -> Vec<Vec<u8>> {
 }
 
 #[test]
-fn a_k_of_n_runs_exactly_k_checks_and_always_fits_its_budget() {
-    // Well past the twenty keys CHECKMULTISIG allows.
+fn a_k_of_n_runs_exactly_k_checks_up_to_the_input_cap() {
+    // Well past the twenty keys CHECKMULTISIG allows, and the twenty checks an input may run.
     let n = 30u8;
     let keys: Vec<_> = (1..=n).map(key).collect();
     for required in 1..=n {
@@ -177,13 +177,53 @@ fn a_k_of_n_runs_exactly_k_checks_and_always_fits_its_budget() {
         let signed = signers.iter().flatten().count();
         let arguments = slots(&signers);
         let (result, checks) = run(&arguments, &body);
+        assert_eq!(signature_check_count(&script::Code(body)), u32::from(n));
+        if signed > MAX_INPUT_CHECKS {
+            // Every signature pays for its check, but no input runs more than the cap.
+            assert!(
+                failed_with(&result, interpreter::Error::PqCheckBudget),
+                "{required}-of-{n}"
+            );
+            assert_eq!(checks, MAX_INPUT_CHECKS, "{required}-of-{n}");
+            continue;
+        }
         assert_eq!(checks, signed, "{required}-of-{n}");
         assert_eq!(
             result,
             Ok(signed == usize::from(required)),
             "{required}-of-{n}"
         );
-        assert_eq!(signature_check_count(&script::Code(body)), u32::from(n));
+    }
+}
+
+#[test]
+fn no_input_runs_more_than_twenty_checks_however_large() {
+    // The spec's cap: min(floor(L / signature size), 20).
+    assert_eq!(MAX_INPUT_CHECKS, 20);
+    let per_check = NonZeroUsize::new(SIG).unwrap();
+    assert_eq!(
+        CheckBudget::new(19 * SIG + SIG - 1, per_check).max_checks(),
+        19
+    );
+    assert_eq!(CheckBudget::new(20 * SIG, per_check).max_checks(), 20);
+    assert_eq!(CheckBudget::new(21 * SIG, per_check).max_checks(), 20);
+    assert_eq!(CheckBudget::new(usize::MAX, per_check).max_checks(), 20);
+
+    // A 20-of-20 with every signature passes; a 21-of-21 with every signature carries the
+    // bytes for 21 checks but stops at the twenty-first, before its signature is checked.
+    for (n, passes) in [(20u8, true), (21, false)] {
+        let keys: Vec<_> = (1..=n).map(key).collect();
+        let body = threshold(&keys, n);
+        let signers: Vec<_> = (1..=n).map(Some).collect();
+        let arguments = slots(&signers);
+        assert!(budget(&arguments, &body).max_checks() == MAX_INPUT_CHECKS);
+        let (result, checks) = run(&arguments, &body);
+        if passes {
+            assert_eq!((result, checks), (Ok(true), 20));
+        } else {
+            assert!(failed_with(&result, interpreter::Error::PqCheckBudget));
+            assert_eq!(checks, MAX_INPUT_CHECKS);
+        }
     }
 }
 
@@ -357,7 +397,7 @@ fn a_failed_non_empty_signature_invalidates_the_spend() {
 }
 
 #[test]
-fn checkbonsaisigadd_counts_signers_and_checks_its_operands() {
+fn checkpqsigadd_counts_signers_and_checks_its_operands() {
     // (sig n pubkey -- n'), with n taken from the script.
     let mut body = vec![number(5)];
     body.extend(push(&key(1)));

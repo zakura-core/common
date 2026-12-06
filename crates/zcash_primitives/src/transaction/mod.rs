@@ -586,6 +586,7 @@ impl<A: Authorization> TransactionData<A> {
     /// Returns the post-quantum inputs and outputs of a v7 transaction's transparent
     /// bundle, or `None` if it has neither.
     pub fn pq_parts(&self) -> Option<&v7::PqParts<A::TransparentAuth>> {
+        self.v7.as_ref()?;
         self.pq.as_ref()
     }
 
@@ -746,7 +747,7 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// `f_pq` maps the post-quantum inputs and outputs of the
     /// transparent bundle, whose inputs' `scriptSig`s take the transparent authorization
-    /// state.
+    /// state. Adding nonempty PQ parts to an earlier version makes freezing fail.
     pub fn map_bundles<B: Authorization>(
         self,
         f_transparent: impl FnOnce(
@@ -790,7 +791,7 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// `f_pq` maps the post-quantum inputs and outputs of the
     /// transparent bundle, whose inputs' `scriptSig`s take the transparent authorization
-    /// state.
+    /// state. Adding nonempty PQ parts to an earlier version makes freezing fail.
     pub fn try_map_bundles<B: Authorization, E>(
         self,
         f_transparent: impl FnOnce(
@@ -885,9 +886,8 @@ impl<A: Authorization> TransactionData<A> {
 impl TransactionData<Authorized> {
     /// Computes the transaction identifier, and returns the transaction.
     ///
-    /// Returns an error for v7 data that violates a ZIP 248 bundle-local rule, as
-    /// [`TransactionData::from_parts_v7`] would, which data changed by
-    /// [`TransactionData::map_bundles`] can.
+    /// After bundle mapping, rejects PQ inputs or outputs on versions before v7
+    /// and rechecks the ZIP 248 bundle-local rules for v7.
     pub fn freeze(self) -> io::Result<Transaction> {
         Transaction::from_data(self)
     }

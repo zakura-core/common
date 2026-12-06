@@ -39,7 +39,7 @@ const CONTEXT: &[u8] = output::signing_context(NETWORK, PARAMETERS);
 fn program(key: &[u8]) -> Code {
     let mut bytes = vec![u8::try_from(key.len()).unwrap()];
     bytes.extend_from_slice(key);
-    bytes.push(pq_script::OP_CHECKBONSAISIG);
+    bytes.push(pq_script::OP_CHECKPQSIG);
     Code(bytes)
 }
 
@@ -66,16 +66,16 @@ fn pushed(value: &[u8]) -> Vec<u8> {
     }
 }
 
-/// `<K1> CHECKBONSAISIG <K2> CHECKBONSAISIGADD ... <Kn> CHECKBONSAISIGADD <required>
+/// `<K1> CHECKPQSIG <K2> CHECKPQSIGADD ... <Kn> CHECKPQSIGADD <required>
 /// NUMEQUAL`.
 fn threshold_program(required: u8, keys: &[[u8; crypto::PUBLIC_KEY_BYTES]]) -> Code {
     let mut bytes = Vec::new();
     for (index, key) in keys.iter().enumerate() {
         bytes.extend(pushed(key));
         bytes.push(if index == 0 {
-            pq_script::OP_CHECKBONSAISIG
+            pq_script::OP_CHECKPQSIG
         } else {
-            pq_script::OP_CHECKBONSAISIGADD
+            pq_script::OP_CHECKPQSIGADD
         });
     }
     bytes.extend(pushed(&zcash_script::num::serialize(i64::from(required))));
@@ -228,12 +228,12 @@ fn signed_input_at(
     input
 }
 
-/// A spend that its `CHECKBONSAISIG` ends with `error`.
+/// A spend that its `CHECKPQSIG` ends with `error`.
 fn checksig_error(error: InterpreterError) -> Result<bool, output::Error> {
     Err(output::Error::Pq(pq_script::Error::Script(
         script::Error::Interpreter(
             Some(zcash_script::opcode::PossiblyBad::Bad(
-                zcash_script::opcode::Bad::Unknown(pq_script::OP_CHECKBONSAISIG),
+                zcash_script::opcode::Bad::Unknown(pq_script::OP_CHECKPQSIG),
             )),
             error,
         ),
@@ -265,7 +265,7 @@ fn verify_on(
     let prepared = tx
         .prepare_pq_inputs(legacy, pq)
         .expect("the previous outputs match the transparent delta");
-    match prepared.verify(tx, network, index) {
+    match prepared.verify(network, index) {
         Ok(()) => Ok(true),
         Err(PqInputError::ScriptFalse) => Ok(false),
         Err(PqInputError::Output(error)) => Err(error),
@@ -279,12 +279,9 @@ fn transaction_verifier_checks_the_input_and_its_previous_outputs() {
     let tx = transaction(&body);
     let spent = pq_previous_outputs(&tx);
     let prepared = tx.prepare_pq_inputs(&[], &spent).unwrap();
+    assert_eq!(prepared.verify(NETWORK, 1), Err(PqInputError::MissingInput));
     assert_eq!(
-        prepared.verify(&tx, NETWORK, 1),
-        Err(PqInputError::MissingInput)
-    );
-    assert_eq!(
-        prepared.verify(&tx, NETWORK, usize::MAX),
+        prepared.verify(NETWORK, usize::MAX),
         Err(PqInputError::MissingInput)
     );
     assert_eq!(
@@ -301,11 +298,12 @@ fn transaction_verifier_checks_the_input_and_its_previous_outputs() {
         tx.prepare_pq_inputs(&[legacy], &spent).err(),
         Some(PqInputError::PreviousOutputCount)
     );
-    // Outputs prepared for one PQ input do not verify a transaction with two.
-    let two = v7_transaction(&body, 2);
+    // A transaction with two inputs needs both previous outputs at preparation.
     assert_eq!(
-        prepared.verify(&two, NETWORK, 0),
-        Err(PqInputError::PreviousOutputCount)
+        v7_transaction(&body, 2)
+            .prepare_pq_inputs(&[], &spent)
+            .err(),
+        Some(PqInputError::PreviousOutputCount)
     );
     // A transaction without PQ inputs or outputs has nothing to prepare.
     let mut legacy_only = transaction(&body);
@@ -338,7 +336,7 @@ fn prepared_inputs_match_the_per_input_digests_and_verdicts() {
     let spent = pq_previous_outputs(&tx);
     let prepared = tx.prepare_pq_inputs(&[], &spent).unwrap();
     for index in 0..3 {
-        let digest = prepared.input_digest(&tx, index);
+        let digest = prepared.input_digest(index);
         assert!(digest.is_some(), "PQ input {index} has a digest");
         assert_eq!(
             digest,
@@ -346,13 +344,10 @@ fn prepared_inputs_match_the_per_input_digests_and_verdicts() {
             "PQ input {index}"
         );
     }
-    assert_eq!(prepared.verify(&tx, NETWORK, 0), Ok(()));
+    assert_eq!(prepared.verify(NETWORK, 0), Ok(()));
     assert_eq!(check_at(&tx, 1), spend_null_fail());
-    assert_eq!(prepared.verify(&tx, NETWORK, 2), Ok(()));
-    assert_eq!(
-        prepared.verify(&tx, NETWORK, 3),
-        Err(PqInputError::MissingInput)
-    );
+    assert_eq!(prepared.verify(NETWORK, 2), Ok(()));
+    assert_eq!(prepared.verify(NETWORK, 3), Err(PqInputError::MissingInput));
 
     // The node caches the prepared value beside an owned transaction and verifies
     // the inputs on several threads.
@@ -360,7 +355,32 @@ fn prepared_inputs_match_the_per_input_digests_and_verdicts() {
     shared_between_threads(&prepared);
 }
 
-/// A 2-of-3 `CHECKBONSAISIGADD` body accepts each pair of signers, each in its own slot.
+#[test]
+fn prepared_verification_is_bound_to_the_original_payment() {
+    let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
+    let body = program(&key.public_key());
+    let mut tx = transaction(&body);
+    let signed = signed_input(&key, &tx, &body, CONTEXT);
+    install_input(&mut tx, &signed);
+    let original = tx.prepare_pq_inputs(&[], &tx.spent).unwrap();
+
+    // Redirect the payment without changing the inputs, their scripts or the fee.
+    tx.transparent_bundle.as_mut().unwrap().vout[0] =
+        TxOut::new(Zatoshis::const_from_u64(90), Script(Code(vec![0x52])));
+    let redirected = tx.prepare_pq_inputs(&[], &tx.spent).unwrap();
+    assert_ne!(original.input_digest(0), redirected.input_digest(0));
+    assert_eq!(
+        redirected.verify(NETWORK, 0),
+        Err(PqInputError::Output(spend_null_fail().unwrap_err()))
+    );
+
+    // A later script change cannot replace the authorization already prepared either.
+    install_input(&mut tx, &[]);
+    drop(tx);
+    assert_eq!(original.verify(NETWORK, 0), Ok(()));
+}
+
+/// A 2-of-3 `CHECKPQSIGADD` body accepts each pair of signers, each in its own slot.
 #[test]
 fn serialized_threshold_authenticates_each_signer_in_its_own_slot() {
     let keys: Vec<_> = (3..=5)
@@ -528,7 +548,7 @@ fn a_pq_only_spend_keeps_its_lock_time_on_the_wire() {
         parsed
             .prepare_pq_inputs(&[], &pq_previous_outputs(&tx))
             .unwrap()
-            .verify(&parsed, NETWORK, 0),
+            .verify(NETWORK, 0),
         Ok(())
     );
 }
