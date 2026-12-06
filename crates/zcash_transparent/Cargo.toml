@@ -26,7 +26,11 @@ corez = { version = "0.1.1", features = ["alloc"], default-features = false }
 subtle = { version = "2.2.3", default-features = false }
 zcash_spec = "0.2"
 proptest = { version = ">=1,<1.7", optional = true }
-bip32 = { version = "0.6", features = ["alloc"], optional = true, default-features = false }
+# The floor admits 0.6.0-pre.1, which Keystone's firmware pins, so the firmware can link
+# the PCZT code to sign PQ transparent payments. Without `transparent-inputs` this crate
+# uses only `ChildNumber`, which is identical in both versions. Raise the floor to
+# "0.6" again once that firmware moves to 0.6.0.
+bip32 = { version = "0.6.0-pre.1", features = ["alloc"], optional = true, default-features = false }
 secp256k1 = { version = "0.33", features = ["alloc"], optional = true, default-features = false }
 zcash_script.workspace = true
 getset = "0.1"
