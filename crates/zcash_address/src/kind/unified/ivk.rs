@@ -53,9 +53,9 @@ pub enum Ivk {
     P2sh(Vec<u8>),
 
     /// The post-quantum transparent receivers a watch-only wallet may watch, as specified
-    /// in the draft post-quantum transparent ZIP: 1 to [`PQ_RECEIVERS_MAX`] concatenated
-    /// 33-byte receivers, the one at diversifier index `j` first selected by index `j`.
-    /// Defined in Revision 2 alone.
+    /// in the draft post-quantum transparent ZIP: 1 to [`PQ_RECEIVERS_MAX`] distinct
+    /// concatenated 33-byte receivers, the one at diversifier index `j` first selected by
+    /// index `j`. Defined in Revision 2 alone.
     PqTransparent(PqReceivers),
 
     Unknown {
@@ -96,7 +96,7 @@ impl SealedItem for Ivk {
                 .map(Ivk::PqTransparent)
                 .ok_or_else(|| {
                     ParseError::InvalidEncoding(format!(
-                        "Invalid ivk for typecode {}: {} bytes is not 1 to {} \
+                        "Invalid ivk for typecode {}: {} bytes is not 1 to {} distinct \
                          concatenated 33-byte post-quantum receivers",
                         u32::from(typecode),
                         data.len(),

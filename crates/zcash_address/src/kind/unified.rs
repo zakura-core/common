@@ -160,7 +160,8 @@ impl fmt::Debug for PqReceiver {
 pub const PQ_RECEIVERS_MAX: usize = 1 << 16;
 
 /// The post-quantum receivers a Revision 2 Unified Incoming Viewing Key carries, in the order
-/// of the diversifier indices that select them: from 1 to [`PQ_RECEIVERS_MAX`] receivers.
+/// of the diversifier indices that select them: from 1 to [`PQ_RECEIVERS_MAX`] distinct
+/// receivers.
 ///
 /// A hash-based public key cannot be derived without its secret, so there is no extended
 /// public key a watch-only wallet could derive receivers from. The holder of the keys
@@ -188,12 +189,21 @@ impl PqReceivers {
     }
 
     /// Whether `data` is the data of a list: from 1 to [`PQ_RECEIVERS_MAX`] concatenated
-    /// 33-byte receivers. Both constructors enforce these rules, so every list satisfies
-    /// them.
+    /// 33-byte receivers, no two of them equal. Both constructors enforce these rules, so
+    /// every list satisfies them.
+    ///
+    /// A repeated receiver would give one destination two diversifier indices, so a
+    /// watch-only wallet could not tell which index a payment went to.
     fn is_valid(data: &[u8]) -> bool {
-        !data.is_empty()
-            && data.len().is_multiple_of(PQ_RECEIVER_BYTES)
-            && data.len() / PQ_RECEIVER_BYTES <= PQ_RECEIVERS_MAX
+        if data.is_empty()
+            || !data.len().is_multiple_of(PQ_RECEIVER_BYTES)
+            || data.len() / PQ_RECEIVER_BYTES > PQ_RECEIVERS_MAX
+        {
+            return false;
+        }
+        let mut seen = alloc::collections::BTreeSet::new();
+        data.chunks_exact(PQ_RECEIVER_BYTES)
+            .all(|receiver| seen.insert(receiver))
     }
 
     /// The number of receivers. Never zero.
@@ -1794,6 +1804,69 @@ mod tests {
             Uivk::decode(&oversized.encode(&NetworkType::Main)),
             Err(ParseError::InvalidEncoding(_))
         ));
+    }
+
+    /// A list never holds one receiver twice, adjacent or not, at any length up to the
+    /// cap. Receivers that share a commitment but name different schemes are distinct.
+    #[test]
+    fn a_pq_receiver_list_rejects_a_repeated_entry() {
+        use alloc::vec;
+        use alloc::vec::Vec;
+        use zcash_protocol::consensus::NetworkType;
+
+        use super::{
+            Encoding, PQ_FORMAT_0_TYPECODE, PQ_RECEIVERS_MAX, ParseError, PqReceiver, PqReceivers,
+            PqScheme, Revision, Uitem, Uivk,
+        };
+        use crate::unified::Ivk;
+
+        let a = PqReceiver::new(PqScheme::Bonsai, [0xaa; 32]);
+        let b = PqReceiver::new(PqScheme::Bonsai, [0xbb; 32]);
+        let a_other_scheme = PqReceiver::new(PqScheme::Unknown(2), [0xaa; 32]);
+        let mut long: Vec<PqReceiver> = (0..PQ_RECEIVERS_MAX - 1)
+            .map(|i| {
+                let mut commitment = [0; 32];
+                commitment[..8].copy_from_slice(&(i as u64).to_le_bytes());
+                PqReceiver::new(PqScheme::Bonsai, commitment)
+            })
+            .collect();
+        long.push(long[0]);
+
+        for receivers in [vec![a, a], vec![a, b, a], vec![b, a, a], long] {
+            assert_eq!(
+                PqReceivers::new(&receivers),
+                None,
+                "{} entries",
+                receivers.len()
+            );
+            let data: Vec<u8> = receivers
+                .iter()
+                .flat_map(|receiver| receiver.as_bytes().iter().copied())
+                .collect();
+            assert_eq!(PqReceivers::from_bytes(&data), None);
+            let items = vec![
+                Uitem::Data(Ivk::Orchard([4; 64])),
+                Uitem::Data(Ivk::Unknown {
+                    typecode: PQ_FORMAT_0_TYPECODE,
+                    data,
+                }),
+            ];
+            assert!(matches!(
+                Uivk::try_from_items(Revision::R2, items.clone()),
+                Err(ParseError::InvalidEncoding(_))
+            ));
+            let repeated = Uivk {
+                revision: Revision::R2,
+                items,
+            };
+            assert!(matches!(
+                Uivk::decode(&repeated.encode(&NetworkType::Main)),
+                Err(ParseError::InvalidEncoding(_))
+            ));
+        }
+
+        let distinct = PqReceivers::new(&[a, a_other_scheme, b]).unwrap();
+        assert_eq!(distinct.len(), 3);
     }
 
     /// ZIP 316 has a consumer ignore an item whose typecode it does not recognise, also
