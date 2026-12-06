@@ -1898,14 +1898,19 @@ mod tests {
                 Uivk::try_from_items(Revision::R2, items.clone()),
                 Err(ParseError::InvalidEncoding(_))
             ));
-            let repeated = Uivk {
-                revision: Revision::R2,
-                items,
-            };
-            assert!(matches!(
-                Uivk::decode(&repeated.encode(&NetworkType::Main)),
-                Err(ParseError::InvalidEncoding(_))
-            ));
+            // The decoder reads the item through `from_bytes`, checked above at every
+            // length, and the cap test already decodes a full-length list. Decoding the
+            // short lists keeps the wire path covered without a second 2 MB container.
+            if receivers.len() < PQ_RECEIVERS_MAX {
+                let repeated = Uivk {
+                    revision: Revision::R2,
+                    items,
+                };
+                assert!(matches!(
+                    Uivk::decode(&repeated.encode(&NetworkType::Main)),
+                    Err(ParseError::InvalidEncoding(_))
+                ));
+            }
         }
 
         let distinct = PqReceivers::new(&[a, a_other_scheme, b]).unwrap();
