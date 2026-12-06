@@ -69,7 +69,14 @@ impl super::Bundle {
     /// `tx` is the transaction's effects, as for [`Self::sign`]. `public_key` is the
     /// signer's own key material. Given a key origin and the coin's parameter set, it
     /// returns the public key that the signer derives at that origin, or `None` if the
-    /// origin is not the signer's, such as one under another seed's fingerprint.
+    /// signer does not derive a key there, such as for another seed's fingerprint or a
+    /// profile or derivation version that the signer does not implement. It must derive
+    /// the key from the signer's seed or read it from the signer's own records, never
+    /// from the section. A wallet that watches only some origins, such as a window of key
+    /// indices, returns `None` for the others, so that an output to a key it would not
+    /// find appears as a payment. `public_key` may run once for each input and output
+    /// that carries an origin, so a signer with slow key generation keeps the keys it
+    /// derived.
     ///
     /// Besides the checks of [`Self::sign`], this refuses the section unless:
     ///
