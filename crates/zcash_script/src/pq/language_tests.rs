@@ -403,6 +403,16 @@ fn checklocktimeverify_reads_a_number_of_at_most_five_bytes() {
     let largest = num::serialize(i64::from(u32::MAX));
     assert_eq!(largest, [0xff, 0xff, 0xff, 0xff, 0x00]);
     assert_eq!(at(&largest, u32::MAX), Ok(true));
+    // It is the only operand that may take five bytes: ADD refuses the same number.
+    let mut add = push(&largest);
+    add.extend([OP_1, ADD, DROP, OP_1]);
+    assert!(matches!(
+        run(&[], &add),
+        Err(Error::Script(script::Error::Interpreter(
+            Some(PossiblyBad::Good(Opcode::Operation(Operation::OP_ADD))),
+            interpreter::Error::Num(_)
+        )))
+    ));
     // Six bytes are refused, even for a number a lock time could never reach anyway.
     assert!(matches!(
         at(&num::serialize(1 << 40), u32::MAX),

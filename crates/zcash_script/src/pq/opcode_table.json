@@ -1,10 +1,14 @@
 {
+  "source": "The closed PQ script language that zcash_script::pq::eval_script applies since zakura-core/common#830, and that zcash/zips#1518 is to state as normative text. It replaces the earlier rules, under which 72 bytes were valid in a branch that did not execute. pq::language_tests checks every row against the evaluator.",
   "description": "Bytes in opcode position in a PQ transparent spend. 'body': the class of the byte in the script the output commits to; 'undefined' makes the script invalid wherever it appears, in a branch that executes or not. 'input': whether the byte may begin a push in the input script, which holds only pushes. The bytes a push carries are data and are not looked up.",
   "rules": [
     "Every push in the body uses its shortest encoding and carries at most 520 bytes, whether or not it executes.",
     "Every OP_IF or OP_NOTIF has exactly one matching OP_ENDIF and at most one OP_ELSE; no OP_ELSE or OP_ENDIF lacks an OP_IF or OP_NOTIF.",
     "Each body opcode above OP_16 counts toward the limit of 201 operations, whether or not it executes.",
+    "An executed OP_IF or OP_NOTIF takes an empty item or the single byte 0x01.",
     "OP_DUP is the only opcode that copies an item, and it fails on an item longer than 520 bytes.",
+    "An item that an opcode reads as a number is minimally encoded and at most 4 bytes; a result may take 5. The operand of OP_CHECKLOCKTIMEVERIFY is the one exception: it is non-negative and at most 5 bytes, so that every 32-bit lock time fits.",
+    "The input script holds only pushes, each in its shortest encoding; the 'input' column lists the bytes that may begin one.",
     "Evaluation succeeds only if it ends with exactly one stack item, and that item is exactly 0x01."
   ],
   "rows": [
