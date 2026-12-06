@@ -244,6 +244,9 @@ pub enum TransactionRuleError {
     /// A transparent input has a null previous output. Only the coinbase transactions of
     /// earlier versions have one; a v7 coinbase transaction has no transparent inputs.
     NullPrevout,
+    /// The legacy and post-quantum transparent outputs are worth more than `MAX_MONEY`
+    /// in total.
+    TransparentOutputTotalTooLarge,
     /// The transparent delta is below the negated total of the legacy and post-quantum
     /// transparent outputs, which no spent outputs can produce, or a transaction without
     /// legacy or post-quantum inputs has a transparent delta that is not that negated
@@ -285,6 +288,9 @@ impl fmt::Display for TransactionRuleError {
             }
             Self::OrchardBalanceNegative => "the Orchard pool balance is negative",
             Self::SaplingBalanceNegative => "the Sapling pool balance is negative",
+            Self::TransparentOutputTotalTooLarge => {
+                "the transparent outputs are worth more than MAX_MONEY in total"
+            }
             Self::TransparentDeltaMismatch => {
                 "the transparent delta does not match the transparent outputs"
             }
@@ -314,6 +320,8 @@ impl core::error::Error for TransactionRuleError {}
 /// - an Orchard or Ironwood bundle has spends or outputs enabled;
 /// - the Orchard and Sapling pool balances are not negative;
 /// - no transparent or post-quantum input has a null previous output;
+/// - the legacy and post-quantum transparent outputs are worth at most `MAX_MONEY` in
+///   total;
 /// - the transparent delta is at least the negated total of the legacy and
 ///   post-quantum transparent outputs, and equal to it without legacy or post-quantum
 ///   inputs;
@@ -325,11 +333,10 @@ impl core::error::Error for TransactionRuleError {}
 /// and Orchard or Ironwood actions, which a transaction that fits in a block cannot
 /// exceed. It leaves double spends to the validator's sets of spent outputs and
 /// nullifiers, including a previous output or nullifier that the transaction itself
-/// repeats, and it does not cap the total value of the transparent outputs of a
-/// transaction with transparent inputs. Full validators also check what needs more
-/// context: that the coinbase bundle's height and subsidy and the fee delta match the
-/// block, that its lockbox deposits are exactly the nonzero deposits that the block's
-/// funding streams make into each lockbox, and that the transparent delta of a transaction with legacy or
+/// repeats. Full validators also check what needs more context: that the coinbase
+/// bundle's height and subsidy and the fee delta match the block, that its lockbox
+/// deposits are exactly the nonzero deposits that the block's funding streams make into
+/// each lockbox, and that the transparent delta of a transaction with legacy or
 /// post-quantum inputs is the value of every coin those inputs spend less the value of
 /// every legacy and post-quantum output. They also check that each legacy input spends a
 /// legacy coin and each post-quantum input a post-quantum coin, and they count the
@@ -439,12 +446,21 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
     {
         return Err(TransactionRuleError::NullPrevout);
     }
-    let output_total: i128 = transparent_outputs
+    // Legacy and post-quantum outputs are both transparent outputs, so the cap applies
+    // to their combined total, not to each list's. `Zatoshis` addition is checked and
+    // fails past MAX_MONEY, so no number of outputs can wrap the total. A transaction
+    // without inputs, such as a coinbase transaction, already met the cap through the
+    // next rule: its delta is the negated total, and a delta is at least -MAX_MONEY.
+    let output_total: Option<Zatoshis> = transparent_outputs
         .iter()
         .map(|output| output.value())
         .chain(pq_outputs.iter().map(|output| output.value()))
-        .map(|value| i128::from(value.into_u64()))
         .sum();
+    let output_total = i128::from(
+        output_total
+            .ok_or(TransactionRuleError::TransparentOutputTotalTooLarge)?
+            .into_u64(),
+    );
     // The delta is the value of the spent outputs, legacy and post-quantum, which is not
     // negative, less the value of the created outputs.
     let transparent_delta = zat(deltas.transparent);
