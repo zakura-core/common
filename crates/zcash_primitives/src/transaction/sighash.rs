@@ -51,6 +51,13 @@ pub enum SighashError {
     /// The signature's input, spend, or action is not in its bundle, or its position does
     /// not fit in the two bytes the v7 signature context allots to it.
     IndexOutOfRange,
+    /// The v7 digests of one shielded bundle were converted for another bundle.
+    IncompatibleShieldedPool {
+        /// The bundle the digests were converted for.
+        expected: v7::ShieldedBundleType,
+        /// The bundle the digests were computed for.
+        actual: v7::ShieldedBundleType,
+    },
     /// The transaction has no bundle of the type whose signature is requested.
     MissingBundle(v7::ShieldedBundleType),
     /// The transaction's transparent authorizing context does not describe one spent
@@ -71,6 +78,10 @@ impl fmt::Display for SighashError {
                 write!(f, "v7 signatures cannot use sighash type {t:#04x}")
             }
             Self::IndexOutOfRange => write!(f, "the signed input is not in the transaction"),
+            Self::IncompatibleShieldedPool { expected, actual } => write!(
+                f,
+                "the signature digests are for the {actual:?} bundle, not the {expected:?} bundle"
+            ),
             Self::MissingBundle(bundle) => {
                 write!(f, "the transaction has no {bundle:?} bundle to sign")
             }

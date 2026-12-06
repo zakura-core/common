@@ -629,6 +629,8 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
         .add_orchard_spend::<Infallible>(orchard_fvk, orchard_note, orchard_path)
         .unwrap();
 
+    #[cfg(feature = "std")]
+    let before = crate::transaction::sighash_v7::PREFIXES_COMPUTED.get();
     let tx = builder
         .mock_build(
             &signing_set,
@@ -639,6 +641,12 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
         .unwrap()
         .transaction()
         .clone();
+    #[cfg(feature = "std")]
+    assert_eq!(
+        crate::transaction::sighash_v7::PREFIXES_COMPUTED.get() - before,
+        1,
+        "the transparent input and both shielded bundles must reuse one signing prefix"
+    );
     let tx = round_trip(&tx);
     assert_eq!(delta_sum(&tx), 0);
     let ironwood = tx.ironwood_bundle().unwrap();
@@ -657,9 +665,13 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
     let prepared = V7SignatureHashes::new(&verifying).unwrap();
     let sighashes = prepared
         .shielded_sighashes(ShieldedBundleType::Ironwood)
+        .unwrap()
+        .into_orchard_digests(ValuePool::Ironwood)
         .unwrap();
     let orchard_sighashes = prepared
         .shielded_sighashes(ShieldedBundleType::Orchard)
+        .unwrap()
+        .into_orchard_digests(ValuePool::Orchard)
         .unwrap();
     let circuit = orchard::bundle_version_for_branch(BranchId::Nu8, ::orchard::ValuePool::Ironwood)
         .unwrap()
@@ -1076,6 +1088,8 @@ fn v7_coinbase_with_ironwood_reward_verifies() {
     let sighashes = V7SignatureHashes::new(&verifying)
         .unwrap()
         .shielded_sighashes(ShieldedBundleType::Ironwood)
+        .unwrap()
+        .into_orchard_digests(::orchard::ValuePool::Ironwood)
         .unwrap();
     let vk = ::orchard::circuit::VerifyingKey::build(
         orchard::bundle_version_for_branch(BranchId::Nu8, ::orchard::ValuePool::Ironwood)
@@ -1083,7 +1097,7 @@ fn v7_coinbase_with_ironwood_reward_verifies() {
             .circuit_version(),
     );
     let mut validator = ::orchard::bundle::BatchValidator::new(&vk);
-    validator.add_bundle(ironwood, &sighashes).unwrap();
+    validator.add_bundle(ironwood, sighashes).unwrap();
     assert!(validator.validate(thread_rng()));
 }
 
@@ -1146,38 +1160,11 @@ fn pczt_supports_transparent_only_v7() {
     }
 }
 
-/// A v7 PCZT carries transparent and post-quantum parts only, and no coinbase.
+/// A v7 PCZT does not represent a coinbase transaction.
 #[cfg(feature = "pczt")]
 #[test]
-fn pczt_does_not_support_v7_shielded_or_coinbase_parts() {
-    use zcash_protocol::memo::MemoBytes;
-
+fn pczt_does_not_support_v7_coinbase() {
     let fee_rule = crate::transaction::fees::zip317::FeeRule::standard();
-    let mut builder = Builder::new(
-        network(),
-        NU8.into(),
-        standard(Some(::orchard::Anchor::empty_tree())),
-    );
-    builder
-        .propose_version::<Infallible>(TxVersion::V7)
-        .unwrap();
-    let recipient = ::orchard::keys::FullViewingKey::from(
-        &::orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap(),
-    )
-    .address_at(0u32, ::orchard::keys::Scope::External);
-    builder
-        .add_ironwood_output::<Infallible>(
-            None,
-            recipient,
-            Zatoshis::const_from_u64(10_000),
-            MemoBytes::empty(),
-        )
-        .unwrap();
-    assert_matches!(
-        builder.build_for_pczt(thread_rng(), &fee_rule),
-        Err(Error::PcztUnsupported(TxVersion::V7))
-    );
-
     let coinbase = Builder::new(
         network(),
         NU8.into(),
@@ -1245,19 +1232,6 @@ fn pay_pq_change(builder: &mut Builder<LocalNetwork, ()>) {
         .unwrap();
 }
 
-/// Balances `builder` with [`pay_pq_change`] and checks that `build_for_pczt` refuses it.
-#[cfg(feature = "pczt")]
-fn assert_pczt_unsupported(mut builder: Builder<LocalNetwork, ()>) {
-    pay_pq_change(&mut builder);
-    assert_matches!(
-        builder.build_for_pczt(
-            thread_rng(),
-            &crate::transaction::fees::zip317::FeeRule::standard(),
-        ),
-        Err(Error::PcztUnsupported(TxVersion::V7))
-    );
-}
-
 /// The padding that requires a bundle in a pool without spends or outputs.
 #[cfg(feature = "pczt")]
 const REQUIRED_PADDING: BundlePadding = BundlePadding {
@@ -1265,13 +1239,10 @@ const REQUIRED_PADDING: BundlePadding = BundlePadding {
     ..BundlePadding::DEFAULT
 };
 
-/// A v7 PCZT refuses an Orchard change output: the Orchard builder keeps it apart from
-/// the other outputs, and a zero-valued one still builds two Orchard actions.
+/// A wallet-controlled Orchard change output keeps the bundle even when its value is zero.
 #[cfg(feature = "pczt")]
 #[test]
-fn pczt_does_not_support_v7_orchard_change() {
-    use zcash_protocol::memo::MemoBytes;
-
+fn pczt_carries_v7_orchard_change() {
     let mut builder = pczt_v7_builder(BundlePadding::DEFAULT, BundlePadding::DEFAULT);
     let fvk = ::orchard::keys::FullViewingKey::from(
         &::orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap(),
@@ -1283,26 +1254,46 @@ fn pczt_does_not_support_v7_orchard_change() {
             None,
             recipient,
             Zatoshis::ZERO,
-            MemoBytes::empty(),
+            zcash_protocol::memo::MemoBytes::empty(),
         )
         .unwrap();
-    assert_pczt_unsupported(builder);
+    pay_pq_change(&mut builder);
+    let parts = builder
+        .build_for_pczt(
+            thread_rng(),
+            &crate::transaction::fees::zip317::FeeRule::standard(),
+        )
+        .unwrap()
+        .pczt_parts;
+    let orchard = parts.orchard.unwrap();
+    assert_eq!(orchard.actions().len(), 2);
+    assert!(
+        orchard
+            .actions()
+            .iter()
+            .any(|a| a.output().recipient().as_ref() == Some(&recipient))
+    );
 }
 
-/// A v7 PCZT refuses required Orchard padding, which builds Orchard actions without
-/// spends or outputs.
+/// A v7 PCZT carries the Orchard and Ironwood actions that required padding builds in
+/// pools without spends or outputs.
 #[cfg(feature = "pczt")]
 #[test]
-fn pczt_does_not_support_v7_required_orchard_padding() {
-    assert_pczt_unsupported(pczt_v7_builder(REQUIRED_PADDING, BundlePadding::DEFAULT));
-}
-
-/// A v7 PCZT refuses required Ironwood padding, which builds Ironwood actions without
-/// spends or outputs.
-#[cfg(feature = "pczt")]
-#[test]
-fn pczt_does_not_support_v7_required_ironwood_padding() {
-    assert_pczt_unsupported(pczt_v7_builder(BundlePadding::DEFAULT, REQUIRED_PADDING));
+fn pczt_carries_v7_required_padding() {
+    let mut builder = pczt_v7_builder(REQUIRED_PADDING, REQUIRED_PADDING);
+    pay_pq_change(&mut builder);
+    let parts = builder
+        .build_for_pczt(
+            thread_rng(),
+            &crate::transaction::fees::zip317::FeeRule::standard(),
+        )
+        .unwrap()
+        .pczt_parts;
+    assert_eq!(parts.version, TxVersion::V7);
+    assert!(parts.sapling.is_none());
+    assert_eq!(parts.orchard.unwrap().actions().len(), 2);
+    assert_eq!(parts.ironwood.unwrap().actions().len(), 2);
+    assert!(parts.pq_transparent.is_some());
 }
 
 /// A v7 PCZT leaves out configured shielded pools that build nothing.
@@ -1905,3 +1896,7 @@ mod pq_external_signing {
 /// The PCZT section of the post-quantum transparent inputs and outputs.
 #[cfg(feature = "transparent-inputs")]
 mod pq_pczt;
+
+/// v7 PCZTs with Sapling, Orchard and Ironwood bundles beside the post-quantum parts.
+#[cfg(all(feature = "transparent-inputs", feature = "std"))]
+mod shielded_pczt;
