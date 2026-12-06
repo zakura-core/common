@@ -418,7 +418,7 @@ fn check_pq_sighashes(tx: &Transaction, transparent_spent: &[TxOut], expected: &
         check(&format!("PQ sighash {index}"), &digest, expected);
         check(
             &format!("prepared PQ sighash {index}"),
-            &prepared.input_digest(tx, index).unwrap(),
+            &prepared.input_digest(index).unwrap(),
             expected,
         );
     }

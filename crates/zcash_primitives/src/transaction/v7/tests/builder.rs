@@ -466,7 +466,7 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
         .unwrap();
     for index in 0..2 {
         assert_eq!(
-            prepared.verify(&tx, network_type, index),
+            prepared.verify(network_type, index),
             Ok(()),
             "PQ input {index}"
         );
@@ -1662,7 +1662,7 @@ mod pq_external_signing {
         let prepared = tx.prepare_pq_inputs(transparent, pq).unwrap();
         for index in 0..pq.len() {
             assert_eq!(
-                prepared.verify(tx, network_type, index),
+                prepared.verify(network_type, index),
                 Ok(()),
                 "PQ input {index}"
             );
@@ -1700,10 +1700,7 @@ mod pq_external_signing {
             );
             // The request's digest is the one consensus checks the input against: the
             // input's digest in the transparent bundle, at its index among the PQ inputs.
-            assert_eq!(
-                Some(*request.digest()),
-                prepared.input_digest(&software, index)
-            );
+            assert_eq!(Some(*request.digest()), prepared.input_digest(index));
         }
 
         unsigned.apply_pq_signatures(signatures(&unsigned)).unwrap();

@@ -21,7 +21,7 @@ use super::sighash::V7SignatureHashes;
 use super::{
     Authorization, TransactionData, TxIdDigester,
     sighash_v7::{SighashPrefix, SpentOutputs, pq_spent_outputs_digest},
-    v7::PqTxOut,
+    v7::{PqTxIn, PqTxOut},
 };
 
 #[cfg(feature = "pczt")]
@@ -133,9 +133,8 @@ where
             return Err(PqInputError::PreviousOutputCount);
         }
         self.check_transparent_delta(transparent_previous_outputs, pq_previous_outputs)?;
-        // Only a v7 transaction has a digest prefix. Without one every digest is
-        // undefined, so every signature check fails. A committed script that checks no
-        // signature can still succeed.
+        // An undefined digest fails a signature check, but the committed script
+        // may succeed without checking any signatures.
         let prefix = SpentOutputs::from_context(
             transparent_previous_outputs.len(),
             &PreviousOutputs(transparent_previous_outputs),
@@ -147,7 +146,20 @@ where
         Ok(PreparedPqInputs {
             prefix,
             spent_outputs_digest: pq_spent_outputs_digest(pq_previous_outputs),
-            pq_previous_outputs: pq_previous_outputs.to_vec(),
+            lock_time: self.lock_time(),
+            inputs: parts
+                .inputs()
+                .iter()
+                .zip(pq_previous_outputs)
+                .map(|(input, &previous)| {
+                    let input = PqTxIn::from_parts(
+                        input.prevout().clone(),
+                        input.script_sig().clone(),
+                        input.sequence(),
+                    );
+                    (input, previous)
+                })
+                .collect(),
         })
     }
 }
@@ -194,11 +206,9 @@ impl<A: Authorization> TransactionData<A> {
 /// [`TransactionData::prepare_pq_inputs`] after it checked the number of previous
 /// outputs and the transparent value pool delta against them.
 ///
-/// It keeps digests and a copy of the PQ previous outputs, not the transaction, so it can
-/// be cached beside an owned transaction and shared between threads that verify its
-/// inputs. The caller must pass [`PreparedPqInputs::verify`] the transaction it was
-/// prepared from, which nothing checks: the signatures are checked against the prepared
-/// digests, so another transaction with the same PQ inputs would verify.
+/// Owns the PQ inputs, their previous outputs and the lock time alongside the digests.
+/// The transaction can be dropped after preparation. Prepare a new verifier whenever
+/// the transaction changes, including when only an input script changes.
 #[derive(Clone, Debug)]
 pub struct PreparedPqInputs {
     /// The digest state that every signature digest of the transaction continues, or
@@ -207,45 +217,32 @@ pub struct PreparedPqInputs {
     /// The digest of every PQ previous output, which each PQ signature's context
     /// commits to.
     spent_outputs_digest: blake2b_simd::Hash,
-    /// The PQ outputs the PQ inputs spend, one per input in input order.
-    pq_previous_outputs: Vec<PqTxOut>,
+    lock_time: u32,
+    inputs: Vec<(PqTxIn<bundle::Authorized>, PqTxOut)>,
 }
 
 impl PreparedPqInputs {
-    /// Checks the PQ input at `index` of `tx`, the transaction this was prepared from,
-    /// in time proportional to that input.
+    /// Checks the PQ input at `index` of the prepared transaction, in time proportional
+    /// to that input. Returns [`PqInputError::MissingInput`] for an out-of-range index.
     ///
     /// The input's `scriptSig` must push the committed script last, hashing to the
-    /// previous output's commitment, and that script must then succeed. The transaction
-    /// supplies the input script and the locktime, and the prepared digests the digest
-    /// its signatures sign.
+    /// previous output's commitment, and that script must then succeed.
     ///
-    /// Returns [`PqInputError::MissingInput`] if `tx` has no PQ input at `index`, and
-    /// [`PqInputError::PreviousOutputCount`] if `tx` does not have as many PQ inputs as
-    /// this was prepared with.
-    pub fn verify<A: Authorization>(
-        &self,
-        tx: &TransactionData<A>,
-        network: NetworkType,
-        index: usize,
-    ) -> Result<(), PqInputError>
-    where
-        A::TransparentAuth: bundle::Authorization<ScriptSig = Script>,
-    {
-        let parts = tx.pq_parts().ok_or(PqInputError::MissingInput)?;
-        let input = parts
-            .inputs()
-            .get(index)
-            .ok_or(PqInputError::MissingInput)?;
-        if parts.inputs().len() != self.pq_previous_outputs.len() {
-            return Err(PqInputError::PreviousOutputCount);
-        }
-        let previous = &self.pq_previous_outputs[index];
+    /// A different transaction cannot supply the input for a cached signature digest.
+    /// ```compile_fail,E0061
+    /// use zcash_primitives::transaction::{Transaction, pq::PreparedPqInputs};
+    /// use zcash_protocol::consensus::NetworkType;
+    /// fn substitute(prepared: &PreparedPqInputs, other: &Transaction) {
+    ///     let _ = prepared.verify(other, NetworkType::Main, 0);
+    /// }
+    /// ```
+    pub fn verify(&self, network: NetworkType, index: usize) -> Result<(), PqInputError> {
+        let (input, previous) = self.inputs.get(index).ok_or(PqInputError::MissingInput)?;
         // The variant 0 digest does not depend on the hash type, so one digest serves every
         // check in the script; the PQ rules refuse any hash type but `SIGHASH_ALL` first.
         let digest = core::cell::OnceCell::new();
         let sighash = |_: &zcash_script::script::Code, _: &zcash_script::signature::HashType| {
-            *digest.get_or_init(|| self.digest(input.prevout(), previous, input.sequence(), index))
+            *digest.get_or_init(|| self.input_digest(index))
         };
         let valid = previous
             .pq_output()
@@ -254,7 +251,7 @@ impl PreparedPqInputs {
                 &input.script_sig().0.0,
                 &CallbackTransactionSignatureChecker {
                     sighash: &sighash,
-                    lock_time: i64::from(tx.lock_time()),
+                    lock_time: i64::from(self.lock_time),
                     is_final: input.sequence() == u32::MAX,
                 },
             )
@@ -268,41 +265,20 @@ impl PreparedPqInputs {
 
     /// The digest that the signatures of the PQ input at `index` sign, or `None` if it
     /// is undefined.
-    fn digest(
-        &self,
-        prevout: &bundle::OutPoint,
-        previous: &PqTxOut,
-        sequence: u32,
-        index: usize,
-    ) -> Option<[u8; 32]> {
+    pub(crate) fn input_digest(&self, index: usize) -> Option<[u8; 32]> {
+        let (input, previous) = self.inputs.get(index)?;
         let digest = self
             .prefix
             .as_ref()?
             .pq_digest(
                 &self.spent_outputs_digest,
-                prevout,
+                input.prevout(),
                 previous,
-                sequence,
+                input.sequence(),
                 index,
             )
             .ok()?;
         Some(*digest.as_ref())
-    }
-
-    /// The digest that the signatures of the PQ input at `index` of `tx` sign.
-    #[cfg(test)]
-    pub(crate) fn input_digest<A: Authorization>(
-        &self,
-        tx: &TransactionData<A>,
-        index: usize,
-    ) -> Option<[u8; 32]> {
-        let input = tx.pq_parts()?.inputs().get(index)?;
-        self.digest(
-            input.prevout(),
-            self.pq_previous_outputs.get(index)?,
-            input.sequence(),
-            index,
-        )
     }
 }
 
