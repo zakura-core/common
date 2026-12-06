@@ -17,6 +17,7 @@
 //! which one transaction decides by itself. Full validators call it before the checks
 //! that need the block or the spent outputs.
 
+use alloc::vec::Vec;
 use core::fmt;
 
 use zcash_protocol::{
@@ -244,6 +245,9 @@ pub enum TransactionRuleError {
     /// A transparent input has a null previous output. Only the coinbase transactions of
     /// earlier versions have one; a v7 coinbase transaction has no transparent inputs.
     NullPrevout,
+    /// Two transparent inputs, legacy or post-quantum, have the same previous output, so
+    /// the transaction spends one coin twice.
+    DuplicatePrevout,
     /// The transparent delta is below the negated total of the legacy and post-quantum
     /// transparent outputs, which no spent outputs can produce, or a transaction without
     /// legacy or post-quantum inputs has a transparent delta that is not that negated
@@ -275,6 +279,7 @@ impl fmt::Display for TransactionRuleError {
             Self::CoinbaseOrchardActions => "a coinbase transaction has Orchard actions",
             Self::CoinbaseSaplingOutputs => "a coinbase transaction has Sapling outputs",
             Self::NullPrevout => "a transparent input has a null previous output",
+            Self::DuplicatePrevout => "two transparent inputs have the same previous output",
             Self::CoinbaseFeeNegative => "a coinbase transaction has a negative fee delta",
             Self::FeePositive => "a non-coinbase transaction has a positive fee delta",
             Self::CoinbaseDeltaMismatch => {
@@ -314,6 +319,7 @@ impl core::error::Error for TransactionRuleError {}
 /// - an Orchard or Ironwood bundle has spends or outputs enabled;
 /// - the Orchard and Sapling pool balances are not negative;
 /// - no transparent or post-quantum input has a null previous output;
+/// - no previous output appears twice among the legacy and post-quantum inputs;
 /// - the transparent delta is at least the negated total of the legacy and
 ///   post-quantum transparent outputs, and equal to it without legacy or post-quantum
 ///   inputs;
@@ -323,9 +329,9 @@ impl core::error::Error for TransactionRuleError {}
 /// It does not verify proofs or signatures, or any rule on the contents of a shielded
 /// bundle, and it does not check the limit of 65,535 Sapling spends, Sapling outputs,
 /// and Orchard or Ironwood actions, which a transaction that fits in a block cannot
-/// exceed. It leaves double spends to the validator's sets of spent outputs and
-/// nullifiers, including a previous output or nullifier that the transaction itself
-/// repeats, and it does not cap the total value of the transparent outputs of a
+/// exceed. It leaves double spends across transactions, and a nullifier that the
+/// transaction itself repeats, to the validator's sets of spent outputs and nullifiers,
+/// and it does not cap the total value of the transparent outputs of a
 /// transaction with transparent inputs. Full validators also check what needs more
 /// context: that the coinbase bundle's height and subsidy and the fee delta match the
 /// block, that its lockbox deposits are exactly the nonzero deposits that the block's
@@ -438,6 +444,19 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
         .any(|prevout| *prevout == ::transparent::bundle::OutPoint::NULL)
     {
         return Err(TransactionRuleError::NullPrevout);
+    }
+    // No previous output may appear twice among the legacy and post-quantum inputs.
+    // Both kinds spend from one set of coins, so a repeat within either list or across
+    // the two spends one coin twice. zcashd's `CheckTransaction` rejects a repeat among
+    // legacy inputs ("bad-txns-inputs-duplicate"); v7 extends that to the PQ list.
+    let mut prevouts: Vec<&::transparent::bundle::OutPoint> = transparent_inputs
+        .iter()
+        .map(|input| input.prevout())
+        .chain(pq_inputs.iter().map(|input| input.prevout()))
+        .collect();
+    prevouts.sort_unstable();
+    if prevouts.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(TransactionRuleError::DuplicatePrevout);
     }
     let output_total: i128 = transparent_outputs
         .iter()
