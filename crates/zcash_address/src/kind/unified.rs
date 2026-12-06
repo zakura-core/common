@@ -1027,8 +1027,11 @@ pub(crate) mod private {
 
             let container = Self::from_inner(revision, items);
 
-            // F4Jumble accepts only inputs in `VALID_LENGTH`, and its input is the raw
-            // encoding followed by the padding.
+            // `Encoding::encode` jumbles the raw encoding followed by the padding and
+            // writes the result as a Bech32m string. F4Jumble accepts only inputs in
+            // `VALID_LENGTH`, and `Bech32mZip316::CODE_LENGTH` holds every such input, so
+            // bounding the padded length here keeps both steps from failing for any
+            // container this function returns.
             let mut raw = Vec::new();
             container
                 .write_raw_encoding(&mut raw)
@@ -1236,12 +1239,24 @@ use private::SealedItem;
 pub enum Bech32mZip316 {}
 impl Checksum for Bech32mZip316 {
     type MidstateRepr = <Bech32m as Checksum>::MidstateRepr;
-    // l^MAX from ZIP 316.
-    const CODE_LENGTH: usize = 4194368;
+    // ZIP 316 bounds the padded raw encoding by l^MAX_M bytes (F4Jumble's maximum,
+    // 4,194,368) and encodes it with Bech32m "ignoring any length restrictions". The
+    // `bech32` crate counts `CODE_LENGTH` in characters: the Human-Readable Part, the
+    // separator, one character per 5 bits of data, and the checksum. This length holds
+    // l^MAX_M bytes behind a Human-Readable Part of `PADDING_LEN` characters, the longest
+    // that the padding holds. So `encode` can write every container that F4Jumble accepts,
+    // and the Bech32m step of `decode` accepts every string of up to l^MAX_M bytes.
+    const CODE_LENGTH: usize = PADDING_LEN
+        + 1
+        + (*f4jumble::VALID_LENGTH.end() * 8).div_ceil(5)
+        + Bech32m::CHECKSUM_LENGTH;
     const CHECKSUM_LENGTH: usize = Bech32m::CHECKSUM_LENGTH;
     const GENERATOR_SH: [u32; 5] = Bech32m::GENERATOR_SH;
     const TARGET_RESIDUE: u32 = Bech32m::TARGET_RESIDUE;
 }
+
+#[cfg(test)]
+mod encodable_length_tests;
 
 /// Trait providing common encoding and decoding logic for Unified containers.
 pub trait Encoding: private::SealedContainer {
@@ -1308,7 +1323,7 @@ pub trait Encoding: private::SealedContainer {
                 .any(|item| matches!(item, Uitem::Data(d) if d.typecode().is_transparent()));
         let hrp = Self::network_hrp(network, self.revision(), has_transparent);
         bech32::encode::<Bech32mZip316>(Hrp::parse_unchecked(hrp), &self.to_jumbled_bytes(hrp))
-            .expect("F4Jumble ensures length is short enough by construction")
+            .expect("`CODE_LENGTH` holds every padded encoding that `try_from_items` accepts")
     }
 }
 
