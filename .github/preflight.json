@@ -1,0 +1,22 @@
+{
+  "steps": [
+    {"name": "fmt", "argv": ["env", "RUSTUP_AUTO_INSTALL=0", "cargo", "+nightly", "fmt", "--all", "--", "--check"]}
+  ],
+  "focused": [
+    {
+      "name": "pq-transactions",
+      "paths": [
+        "crates/zcash_primitives/src/transaction/mod.rs",
+        "crates/zcash_primitives/src/transaction/pq.rs",
+        "crates/zcash_primitives/src/transaction/v7/rules.rs",
+        "crates/zcash_primitives/src/transaction/tests/pq.rs",
+        "crates/zcash_primitives/src/transaction/v7/tests/transaction.rs"
+      ],
+      "argv": [
+        "cargo", "test", "--locked", "-p", "zakura-primitives", "--features", "transparent-inputs",
+        "--lib", "--", "transaction::tests::pq::", "transaction::v7::tests::transaction::",
+        "transaction::v7::tests::pq_vectors::"
+      ]
+    }
+  ]
+}
