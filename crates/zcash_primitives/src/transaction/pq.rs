@@ -135,9 +135,9 @@ where
         // An undefined digest fails a signature check, but the committed script
         // may succeed without checking any signatures.
         let prefix = SpentOutputs::from_context(
-            transparent_previous_outputs.len(),
+            transparent_inputs,
             &PreviousOutputs(transparent_previous_outputs),
-            pq_previous_outputs.len(),
+            parts.inputs().len(),
             pq_previous_outputs,
         )
         .and_then(|spent| {
