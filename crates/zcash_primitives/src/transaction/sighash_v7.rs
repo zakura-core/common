@@ -117,8 +117,9 @@ impl SighashPrefix {
     /// `sequence`. The digest is in the transparent bundle, and its context begins with
     /// the PQ signature context tag.
     ///
-    /// The context holds no digest of the other PQ coins: the prefix commits to all of
-    /// them through S.4b, so each PQ coin enters the digest once.
+    /// The context holds no digest of the PQ coins, since the prefix commits to all of
+    /// them through S.4b. It still holds the input's own coin, as a legacy input's
+    /// context holds the amount and script public key that S.3 and S.4 also cover.
     ///
     /// The work is proportional to this one input, so a verifier that keeps the prefix
     /// checks every input of a transaction in linear time.

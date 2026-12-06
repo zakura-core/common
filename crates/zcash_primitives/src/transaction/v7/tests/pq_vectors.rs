@@ -14,8 +14,8 @@
 //! the digest their legacy input signs. Every one of those digests commits to the PQ coins
 //! the PQ inputs spend (S.4b), which is the digest of no coins in a vector without PQ
 //! inputs.
-//! `scripts/tests/test_zip248_pq_vectors.py` checks every pinned identifier, commitment
-//! and PQ signature digest against the independent Python oracle,
+//! `scripts/tests/test_zip248_pq_vectors.py` checks every pinned identifier, commitment,
+//! and PQ and legacy signature digest against the independent Python oracle,
 //! `scripts/zip248/oracle.py`, and encodes the mixed vector from its parts. The input
 //! scripts are fixed bytes, not valid spends, and nothing here verifies a signature.
 
