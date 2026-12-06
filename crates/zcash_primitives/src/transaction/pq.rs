@@ -138,8 +138,8 @@ where
     /// with [`TransactionData::check_pq_pairs`]. `transparent_previous_outputs` are the
     /// outputs the legacy transparent inputs spend, one per legacy input in input order
     /// (empty without any), and `pq_previous_outputs` the PQ outputs the PQ inputs spend,
-    /// one per PQ input in input order. Every v7 signature digest commits to the former, and a PQ
-    /// signature's digest also to the latter; see
+    /// one per PQ input in input order. Every v7 signature digest commits to the former,
+    /// and a PQ signature's digest also to the latter; see
     /// [`V7SignatureHashes::pq_signature_hash`].
     ///
     /// Returns [`PqInputError::MissingInput`] if the transaction has no PQ inputs or
@@ -209,13 +209,18 @@ impl<A: Authorization> TransactionData<A> {
     /// does not.
     ///
     /// `pq_previous_outputs` are the coins that the PQ inputs spend, one per PQ input in
-    /// input order, as for [`Self::prepare_pq_inputs`]. A block validator passes the
-    /// height of the block that contains the transaction, and a mempool the height of
-    /// the next block.
+    /// input order, as for [`Self::prepare_pq_inputs`]. This function does not check that
+    /// count; [`Self::prepare_pq_inputs`] does.
     ///
-    /// Decoding accepts every pair, so this check is the only place a pair is rejected.
-    /// A validator calls it for every transaction before it accepts the transaction or
-    /// stores its outputs. A transaction without PQ entries always passes.
+    /// The caller chooses `height`, since nothing here tells a block from a mempool. A
+    /// block validator passes the height of the block that contains the transaction, and
+    /// a mempool the height of the next block.
+    ///
+    /// Decoding accepts every pair, so this is the consensus check on pairs.
+    /// [`PreparedPqInputs::verify`] refuses only a coin whose pair no rules define at any
+    /// height. A validator calls this for every transaction, coinbase included, before it
+    /// accepts the transaction or stores its outputs. A transaction without PQ entries
+    /// always passes.
     pub fn check_pq_pairs<P: Parameters>(
         &self,
         params: &P,

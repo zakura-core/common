@@ -7,9 +7,10 @@
 //! `zakura-primitives` encodes; this module holds what the spend rules need from them, [`PqOutput`].
 //!
 //! Format 0 is the only format defined so far: its commitment is always a thirty-two-byte
-//! `SHA-256`, and scheme 1, Bonsai, is its only scheme. A later format can change what the
-//! commitment is without a new bundle type, and a later scheme can be added without a new
-//! format. Within format 0 the scheme selects the parameter set and the signing context,
+//! `SHA-256`, and scheme 1, Bonsai, is its only scheme. Every PQ output of variant 0 is 42
+//! bytes whatever its pair, so a later format can change how its thirty-two-byte commitment
+//! is computed, or its spend rules, without a new bundle variant. A commitment of another
+//! length needs a new bundle variant. A later scheme can be added without a new format. Within format 0 the scheme selects the parameter set and the signing context,
 //! and each pair has its own [`signing_context`], which also names the network.
 //!
 //! A PQ output is never a legacy script, so the legacy rules cannot spend it, and no legacy

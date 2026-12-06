@@ -160,8 +160,9 @@ impl Envelope {
     /// version; a registered pair need not be active, or permitted in the other maps; a PQ
     /// output's format and scheme pair need not be defined at any height; the authorizing
     /// data may be absent; and the bundle-local rules that relate bundles to each other,
-    /// such as a value pool delta needing its effecting bundle, are not checked. So unlike [`Transaction::read`], this identifies every envelope whose
-    /// registered effecting payloads pass those decoders.
+    /// such as a value pool delta needing its effecting bundle, are not checked. So unlike
+    /// [`Transaction::read`], this identifies every envelope whose registered effecting
+    /// payloads pass those decoders.
     ///
     /// Returns [`DigestError::MissingDigest`] if a needed digest is not supplied, and
     /// [`DigestError::InvalidPayload`] if a registered payload does not decode.
