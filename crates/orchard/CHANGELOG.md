@@ -10,6 +10,20 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.3] - 2026-12-06
+
+### Changed
+
+- Pass a `bundle::SignatureDigests` to `pczt::Bundle::finalize_io` and
+  `Bundle<pczt::Unbound, V>::apply_binding_signature`. For v7, use
+  `SignatureDigests::per_signature_for_pool` when supplying raw digests. For v5
+  and v6, wrap the shared digest with `SignatureDigests::shared`. Both roles
+  reject a missing pool tag, the wrong pool, or an action-count mismatch for
+  per-signature digests. Finalization checks these before consuming dummy keys.
+  The binding step now returns `Result<_, pczt::BindingError>` and identifies
+  the action if its signature fails to verify
+  ([#817](https://github.com/zakura-core/common/pull/817)).
+
 ## [6.0.0-rc.1] - 2026-11-29
 
 ### Added
