@@ -215,6 +215,10 @@ criteria = "safe-to-deploy"
 version = "1.1.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.blake2]]
+version = "0.10.6"
+criteria = "safe-to-deploy"
+
 [[exemptions.blake2b_simd]]
 version = "1.0.4"
 criteria = "safe-to-deploy"
@@ -1315,8 +1319,8 @@ criteria = "safe-to-deploy"
 version = "1.0.23"
 criteria = "safe-to-deploy"
 
-[[exemptions.zpq-sha2-160]]
-version = "0.2.0"
+[[exemptions.zpq-blake2-160]]
+version = "0.3.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zune-inflate]]
