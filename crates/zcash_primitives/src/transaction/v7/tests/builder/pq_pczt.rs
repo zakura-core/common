@@ -541,6 +541,62 @@ fn the_signer_checks_every_input_before_it_signs_one() {
     );
 }
 
+/// A signature or `scriptSig` that the section already holds must spend its coin. The
+/// signer names the input and makes no signature. A valid one passes, and the signer
+/// does not ask for that input again.
+#[test]
+fn the_signer_verifies_an_existing_signature_or_script_sig() {
+    let (mut parts, spent) = pczt(2, false);
+    let tx = effects(&parts);
+    let unsigned = parts.pq_transparent.clone().unwrap();
+    let garbage = alloc::vec![0xaa; bonsai::SIGNATURE_BYTES];
+    let garbage_script_sig = script_sig_of(&unsigned.inputs()[1], &garbage);
+    for (signature, script_sig) in [(Some(garbage), None), (None, Some(garbage_script_sig))] {
+        let mut poisoned = unsigned.clone();
+        poisoned.inputs[1].signature = signature;
+        poisoned.inputs[1].script_sig = script_sig;
+        // Parsing cannot verify either without the transaction's effects.
+        let mut poisoned = reparse(&poisoned);
+        let mut calls = 0;
+        assert_matches!(
+            poisoned.sign(&tx, network().network_type(), |request| {
+                calls += 1;
+                Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[request.pq_input()], request)))
+            }),
+            Err(SignerError::InvalidExistingSignature(1))
+        );
+        assert_eq!(calls, 0);
+        assert_eq!(poisoned.inputs()[0].signature(), None);
+    }
+
+    // Another signer's valid signature, and then its finalized `scriptSig`, pass.
+    sign_pq(&mut parts, &[1]);
+    let mut finalized = parts.pq_transparent.clone().unwrap();
+    let signature = finalized.inputs[1].signature.take().unwrap();
+    finalized.inputs[1].script_sig = Some(script_sig_of(&finalized.inputs()[1], &signature));
+    for bundle in [parts.pq_transparent.clone().unwrap(), finalized] {
+        let mut bundle = reparse(&bundle);
+        let mut asked = Vec::new();
+        bundle
+            .sign(&tx, network().network_type(), |request| {
+                asked.push(request.pq_input());
+                Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[request.pq_input()], request)))
+            })
+            .unwrap();
+        assert_eq!(asked, [0]);
+        bundle.finalize_spends().unwrap();
+        parts.pq_transparent = Some(bundle);
+        assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
+    }
+}
+
+/// The `scriptSig` that the Spend Finalizer writes for `input` from `signature`.
+fn script_sig_of(input: &Input, signature: &[u8]) -> Script {
+    let mut signature = signature.to_vec();
+    signature.push(::transparent::sighash::SIGHASH_ALL);
+    crate::transaction::pq::single_key_script_sig(&signature, input.body())
+}
+
 #[test]
 fn the_spend_finalizer_needs_every_signature() {
     let (mut parts, _) = pczt(2, false);
@@ -651,6 +707,45 @@ fn parsing_checks_that_the_script_sig_spends_the_signature() {
     assert!(parse(Some(script_sig)).is_ok());
     let other = other_script_sig(&finalized.inputs()[0]);
     assert_eq!(parse(Some(&other)), Err(ParseError::ScriptSigMismatch));
+}
+
+/// A `scriptSig` must push the input's body last, minimally, as every spend of the coin
+/// does.
+#[test]
+fn parsing_checks_that_a_script_sig_pushes_the_body_last() {
+    let (parts, _) = pczt(2, false);
+    let bundle = parts.pq_transparent.as_ref().unwrap();
+    let input = &bundle.inputs()[0];
+    let parse = |script_sig: Vec<u8>| {
+        Input::parse(
+            *input.prevout_txid().as_ref(),
+            input.prevout_index(),
+            input.sequence(),
+            input.coin().value().into_u64(),
+            input.coin().format(),
+            input.coin().scheme(),
+            *input.coin().commitment(),
+            input.body().to_vec(),
+            None,
+            None,
+            Some(script_sig),
+            BTreeMap::new(),
+        )
+    };
+    let signature = alloc::vec![0xaa; bonsai::SIGNATURE_BYTES];
+    let script_sig = script_sig_of(input, &signature).0.0;
+    assert!(parse(script_sig.clone()).is_ok());
+    // `OP_1`, a script that pushes another input's body last, and a script that is not
+    // push-only.
+    let mut not_push_only = script_sig.clone();
+    not_push_only.push(0xac);
+    for script_sig in [
+        alloc::vec![0x51],
+        script_sig_of(&bundle.inputs()[1], &signature).0.0,
+        not_push_only,
+    ] {
+        assert_eq!(parse(script_sig), Err(ParseError::InvalidScriptSig));
+    }
 }
 
 /// Rebuilds `bundle` from its accessors through the parsers, as a PCZT format reading

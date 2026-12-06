@@ -3,6 +3,7 @@ use core::fmt;
 
 use transparent::{pq::output::signing_context, sighash::TransparentAuthorizingContext};
 use zcash_protocol::consensus::NetworkType;
+use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 
 use crate::transaction::{
     Authorization, TransactionData,
@@ -22,9 +23,15 @@ impl super::Bundle {
     /// the signing context of `network`. `sign` returns the bare signature, or `None` to
     /// leave the input to another signer.
     ///
-    /// This checks `tx` against the section, and computes the digest and request of every
-    /// input, before it calls `sign` for the first input. A section that this refuses
-    /// costs no signature from any key.
+    /// An input that already has a signature or a `scriptSig` must spend its coin under
+    /// that digest, or this returns [`SignerError::InvalidExistingSignature`]. Another
+    /// Signer or a Spend Finalizer may have written it, and the transaction would
+    /// otherwise fail only at a validator.
+    ///
+    /// This checks `tx` against the section, verifies every existing signature and
+    /// `scriptSig`, and computes the digest and request of every other input, before it
+    /// calls `sign` for the first input. A section that this refuses costs no signature
+    /// from any key.
     ///
     /// Each signature must have the parameter set's length and verify against the
     /// request, or this returns an error. Signatures accepted before the error stay in
@@ -75,24 +82,46 @@ impl super::Bundle {
         let spent = PqSpentOutputs::new(&coins);
         let mut requests = Vec::new();
         for (index, input) in self.inputs.iter().enumerate() {
-            if input.signature.is_some() || input.script_sig.is_some() {
+            let digest = *sighashes
+                .pq_signature_hash_with(index, &spent)
+                .map_err(SignerError::Sighash)?
+                .as_ref();
+            if let Some(script_sig) = &input.script_sig {
+                // Parsing and merging keep any signature in agreement with the
+                // `scriptSig`, so verifying the `scriptSig` covers both.
+                let checker = CallbackTransactionSignatureChecker {
+                    sighash: &|_, _| Some(digest),
+                    lock_time: i64::from(tx.lock_time()),
+                    is_final: input.effective_sequence() == u32::MAX,
+                };
+                let spends =
+                    input
+                        .coin
+                        .pq_output()
+                        .verify_spend(network, &script_sig.0.0, &checker);
+                if !matches!(spends, Ok(true)) {
+                    return Err(SignerError::InvalidExistingSignature(index));
+                }
                 continue;
             }
             let public_key = input
                 .single_key_public_key()
                 .ok_or(SignerError::UnsupportedBody(index))?
                 .to_vec();
-            let digest = sighashes
-                .pq_signature_hash_with(index, &spent)
-                .map_err(SignerError::Sighash)?;
             let parameters = input.coin.parameters();
-            requests.push(PqSigningRequest::new(
+            let request = PqSigningRequest::new(
                 index,
                 parameters,
                 public_key,
-                *digest.as_ref(),
+                digest,
                 signing_context(network, parameters),
-            ));
+            );
+            match &input.signature {
+                Some(signature) => request
+                    .check(signature)
+                    .map_err(|_| SignerError::InvalidExistingSignature(index))?,
+                None => requests.push(request),
+            }
         }
         Ok(requests)
     }
@@ -125,6 +154,9 @@ pub enum SignerError<E> {
     Sighash(SighashError),
     /// The input at this index does not spend a single-key coin, so no one key signs it.
     UnsupportedBody(usize),
+    /// The input at this index already has a signature or a `scriptSig` that does not
+    /// spend its coin under the transaction's digest and the network's signing context.
+    InvalidExistingSignature(usize),
     /// The signer callback failed.
     Signer(E),
     /// The signer callback returned a signature that is the wrong length or does not
@@ -142,6 +174,10 @@ impl<E: fmt::Display> fmt::Display for SignerError<E> {
             Self::UnsupportedBody(index) => {
                 write!(f, "PQ input {index} does not spend a single-key coin")
             }
+            Self::InvalidExistingSignature(index) => write!(
+                f,
+                "PQ input {index} has a signature or scriptSig that does not spend its coin"
+            ),
             Self::Signer(e) => write!(f, "the PQ signer failed: {e}"),
             Self::Signature(e) => e.fmt(f),
         }

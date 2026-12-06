@@ -30,9 +30,12 @@ impl Input {
     /// The coin is `value`, `format`, `scheme` and `commitment`. Parsing checks that the
     /// format and scheme pair is defined, that `body` fits [`pq::MAX_BODY_BYTES`] and
     /// hashes to the commitment, that a signature, if present, has the parameter set's
-    /// signature length, and that a `scriptSig`, if present, fits [`pq::MAX_INPUT_SCRIPT_BYTES`]
-    /// and, with a signature, is the one the Spend Finalizer writes from that signature.
-    /// The PQ rules refuse a spend past either limit.
+    /// signature length, and that a `scriptSig`, if present, fits [`pq::MAX_INPUT_SCRIPT_BYTES`],
+    /// pushes `body` last and, with a signature, is the one the Spend Finalizer writes
+    /// from that signature. The PQ rules refuse a spend past either limit.
+    ///
+    /// Parsing does not verify a signature or a `scriptSig`: that needs the transaction's
+    /// effects. [`Bundle::sign`] verifies both.
     #[allow(clippy::too_many_arguments)]
     pub fn parse(
         prevout_txid: [u8; 32],
@@ -60,6 +63,13 @@ impl Input {
         }
         if sha256::hash(&body) != commitment {
             return Err(ParseError::BodyMismatch);
+        }
+        // A spend reveals the committed script as its final push. A `scriptSig` that
+        // reveals another script, or that the PQ rules cannot scan, cannot spend the coin.
+        if script_sig.as_ref().is_some_and(|bytes| {
+            !pq::SpendingInput::scan(bytes).is_ok_and(|scanned| scanned.body() == body)
+        }) {
+            return Err(ParseError::InvalidScriptSig);
         }
         if let Some(signature) = &signature {
             let expected = coin.parameters().signature_bytes();
@@ -148,6 +158,9 @@ pub enum ParseError {
     },
     /// The input's `scriptSig` is longer than [`pq::MAX_INPUT_SCRIPT_BYTES`].
     ScriptSigTooLarge,
+    /// The input's `scriptSig` is not a push-only script whose final push is the input's
+    /// body.
+    InvalidScriptSig,
     /// The input has both a signature and a `scriptSig`, and the `scriptSig` is not the
     /// one that the Spend Finalizer writes from that signature.
     ScriptSigMismatch,
@@ -178,6 +191,9 @@ impl fmt::Display for ParseError {
                 "the PQ input's scriptSig is over the {}-byte input limit",
                 pq::MAX_INPUT_SCRIPT_BYTES
             ),
+            Self::InvalidScriptSig => {
+                f.write_str("the PQ input's scriptSig does not push its body last")
+            }
             Self::ScriptSigMismatch => {
                 f.write_str("the PQ input's scriptSig does not spend its signature")
             }
