@@ -117,8 +117,9 @@ impl PqOutput {
     /// The output that commits to `commitment` under `parameters`.
     ///
     /// This is the spend-side view of a v7 PQ output, which carries its format, scheme and
-    /// commitment as fields; decoding the output already rejects a pair no rules define, so
-    /// no parsing is needed here. The caller takes both from the trusted previous output.
+    /// commitment as fields. The caller takes both from the trusted previous output, and
+    /// `parameters` from the parameter set its format and scheme select. A pair that
+    /// selects none has no spend rules, so no `PqOutput` exists for it.
     /// Nothing here can check that a body exists for a commitment, so a wrong commitment
     /// makes an output nobody can spend, exactly as a wrong address does today.
     pub const fn new(parameters: ParameterSet, commitment: [u8; COMMITMENT_BYTES]) -> Self {

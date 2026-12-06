@@ -13,7 +13,10 @@ use transparent::{
     pq::output,
     sighash::TransparentAuthorizingContext,
 };
-use zcash_protocol::{consensus::NetworkType, value::Zatoshis};
+use zcash_protocol::{
+    consensus::{BlockHeight, NetworkType, Parameters},
+    value::Zatoshis,
+};
 use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 
 #[cfg(test)]
@@ -21,7 +24,7 @@ use super::sighash::V7SignatureHashes;
 use super::{
     Authorization, TransactionData, TxIdDigester,
     sighash_v7::{SighashPrefix, SpentOutputs, pq_spent_outputs_digest},
-    v7::{PqTxIn, PqTxOut},
+    v7::{PqTxIn, PqTxOut, pq_parameters_at},
 };
 
 #[cfg(feature = "pczt")]
@@ -40,6 +43,9 @@ pub enum PqInputError {
     TransparentDeltaMismatch,
     /// The committed script evaluated to false.
     ScriptFalse,
+    /// No rules define the previous output's format and scheme pair at any height, so no
+    /// spend of it is valid.
+    UndefinedPair,
     /// The previous output or its spending script failed PQ validation.
     Output(output::Error),
 }
@@ -55,6 +61,9 @@ impl fmt::Display for PqInputError {
                 "the transparent value pool delta does not match the coins spent and created",
             ),
             Self::ScriptFalse => f.write_str("the PQ spending script evaluated to false"),
+            Self::UndefinedPair => {
+                f.write_str("no rules define the format and scheme of the spent PQ coin")
+            }
             Self::Output(e) => e.fmt(f),
         }
     }
@@ -68,6 +77,33 @@ impl core::error::Error for PqInputError {
         }
     }
 }
+
+/// A PQ output or spent PQ coin carries a format and scheme pair that is not defined at
+/// the height of the block; see [`pq_parameters_at`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PqPairError {
+    /// The transaction's PQ output at this index carries the pair.
+    Output(usize),
+    /// The coin that the transaction's PQ input at this index spends carries the pair.
+    SpentCoin(usize),
+}
+
+impl fmt::Display for PqPairError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Output(index) => write!(
+                f,
+                "PQ output {index} has a format and scheme that are not defined at this height"
+            ),
+            Self::SpentCoin(index) => write!(
+                f,
+                "PQ input {index} spends a coin whose format and scheme are not defined at this height"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for PqPairError {}
 
 // A decoded transaction carries scripts and signatures. The UTXO set supplies their amounts
 // and locking scripts to the same digest implementation that a signer uses.
@@ -97,11 +133,12 @@ where
     /// signature digest that do not depend on the input. Verify each input with
     /// [`PreparedPqInputs::verify`], in time proportional to that input.
     ///
-    /// The caller resolves every outpoint and decides whether post-quantum inputs and
-    /// outputs are active. `transparent_previous_outputs` are the outputs the legacy
-    /// transparent inputs spend, one per legacy input in input order (empty without
-    /// any), and `pq_previous_outputs` the PQ outputs the PQ inputs spend, one per PQ
-    /// input in input order. Every v7 signature digest commits to the former, and a PQ
+    /// The caller resolves every outpoint, decides whether post-quantum inputs and
+    /// outputs are active, and checks their format and scheme pairs at the block height
+    /// with [`TransactionData::check_pq_pairs`]. `transparent_previous_outputs` are the
+    /// outputs the legacy transparent inputs spend, one per legacy input in input order
+    /// (empty without any), and `pq_previous_outputs` the PQ outputs the PQ inputs spend,
+    /// one per PQ input in input order. Every v7 signature digest commits to the former, and a PQ
     /// signature's digest also to the latter; see
     /// [`V7SignatureHashes::pq_signature_hash`].
     ///
@@ -165,6 +202,43 @@ where
 }
 
 impl<A: Authorization> TransactionData<A> {
+    /// Checks the consensus rule on format and scheme pairs for this transaction in a
+    /// block at `height` on the network that `params` describes: every PQ output it
+    /// creates, and every PQ coin it spends, carries a pair that [`pq_parameters_at`]
+    /// defines at `height`. Returns the first output, then the first spent coin, that
+    /// does not.
+    ///
+    /// `pq_previous_outputs` are the coins that the PQ inputs spend, one per PQ input in
+    /// input order, as for [`Self::prepare_pq_inputs`]. A block validator passes the
+    /// height of the block that contains the transaction, and a mempool the height of
+    /// the next block.
+    ///
+    /// Decoding accepts every pair, so this check is the only place a pair is rejected.
+    /// A validator calls it for every transaction before it accepts the transaction or
+    /// stores its outputs. A transaction without PQ entries always passes.
+    pub fn check_pq_pairs<P: Parameters>(
+        &self,
+        params: &P,
+        height: BlockHeight,
+        pq_previous_outputs: &[PqTxOut],
+    ) -> Result<(), PqPairError> {
+        let defined = |coin: &PqTxOut| {
+            pq_parameters_at(params, height, coin.format(), coin.scheme()).is_some()
+        };
+        let outputs = self.pq_parts().map_or(&[][..], |parts| parts.outputs());
+        if let Some(index) = outputs.iter().position(|output| !defined(output)) {
+            return Err(PqPairError::Output(index));
+        }
+        // A coin's pair was defined at the height of the block that created it, and each
+        // pair stays defined from its upgrade onward, so no coin of a valid chain fails
+        // here today. Spends still go through the rule, so that a later pair whose
+        // definition ends at some height binds spends with no other change.
+        match pq_previous_outputs.iter().position(|coin| !defined(coin)) {
+            Some(index) => Err(PqPairError::SpentCoin(index)),
+            None => Ok(()),
+        }
+    }
+
     /// Checks that the transparent value pool delta is the value of the coins spent,
     /// `transparent_previous_outputs` and `pq_previous_outputs`, less the value of the
     /// legacy and PQ outputs created. A transaction without v7 fields has a delta of zero.
@@ -226,7 +300,9 @@ impl PreparedPqInputs {
     /// to that input. Returns [`PqInputError::MissingInput`] for an out-of-range index.
     ///
     /// The input's `scriptSig` must push the committed script last, hashing to the
-    /// previous output's commitment, and that script must then succeed.
+    /// previous output's commitment, and that script must then succeed. Returns
+    /// [`PqInputError::UndefinedPair`] if no rules define the previous output's format and
+    /// scheme pair at any height.
     ///
     /// A different transaction cannot supply the input for a cached signature digest.
     /// ```compile_fail,E0061
@@ -238,14 +314,17 @@ impl PreparedPqInputs {
     /// ```
     pub fn verify(&self, network: NetworkType, index: usize) -> Result<(), PqInputError> {
         let (input, previous) = self.inputs.get(index).ok_or(PqInputError::MissingInput)?;
+        // A pair that no rules define selects no parameter set, so there are no spend
+        // rules for it to satisfy. Whether a defined pair is active at the block height is
+        // `TransactionData::check_pq_pairs`, which the validator calls with that height.
+        let previous_output = previous.pq_output().ok_or(PqInputError::UndefinedPair)?;
         // The variant 0 digest does not depend on the hash type, so one digest serves every
         // check in the script; the PQ rules refuse any hash type but `SIGHASH_ALL` first.
         let digest = core::cell::OnceCell::new();
         let sighash = |_: &zcash_script::script::Code, _: &zcash_script::signature::HashType| {
             *digest.get_or_init(|| self.input_digest(index))
         };
-        let valid = previous
-            .pq_output()
+        let valid = previous_output
             .verify_spend(
                 network,
                 &input.script_sig().0.0,

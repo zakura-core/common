@@ -94,7 +94,7 @@ const PQ_SIGHASHES: [&str; 2] = [
 /// The PQ-only transaction, as written on the wire: the mixed transaction's PQ inputs and
 /// outputs, with no legacy inputs or outputs, so its legacy digests are taken over empty
 /// lists.
-const PQ_ONLY_TX: &str = concat!(
+pub(super) const PQ_ONLY_TX: &str = concat!(
     "07000080f7ffffff9230e14264000000020000f40100000000000005000cfeffffffffffff010000",
     "ac000002020202020202020202020202020202020202020202020202020202020202020205000000",
     "feffffff030303030303030303030303030303030303030303030303030303030303030301000000",
@@ -156,7 +156,7 @@ fn check(name: &str, actual: &[u8], expected: &str) {
     assert_eq!(hex::encode(actual), expected, "{name}");
 }
 
-fn zat(value: u64) -> Zatoshis {
+pub(super) fn zat(value: u64) -> Zatoshis {
     Zatoshis::const_from_u64(value)
 }
 
@@ -166,7 +166,7 @@ fn transparent_spent() -> Vec<TxOut> {
 }
 
 /// The PQ outputs the PQ inputs spend, in input order.
-fn pq_spent() -> Vec<PqTxOut> {
+pub(super) fn pq_spent() -> Vec<PqTxOut> {
     vec![
         PqTxOut::new(zat(700), ParameterSet::Bonsai, [0x33; 32]),
         PqTxOut::new(zat(800), ParameterSet::Bonsai, [0x44; 32]),
@@ -189,7 +189,7 @@ fn legacy_bundle() -> Bundle<Authorized> {
 }
 
 /// The PQ inputs and outputs of the mixed and PQ-only vectors.
-fn pq_parts() -> PqParts<Authorized> {
+pub(super) fn pq_parts() -> PqParts<Authorized> {
     PqParts::from_parts(
         vec![
             PqTxIn::from_parts(
@@ -227,7 +227,7 @@ fn legacy_input_only() -> Bundle<Authorized> {
 }
 
 /// A v7 transaction with the mixed vector's legacy bundle and, if given, the PQ parts.
-fn transaction(pq: Option<PqParts<Authorized>>) -> Transaction {
+pub(super) fn transaction(pq: Option<PqParts<Authorized>>) -> Transaction {
     transaction_of(Some(legacy_bundle()), pq)
 }
 
@@ -235,7 +235,7 @@ fn transaction(pq: Option<PqParts<Authorized>>) -> Transaction {
 /// a 1,000-zatoshi coin and each PQ input the coin [`pq_spent`] lists at its position,
 /// so its one transparent delta is every coin spent less every output created, and its
 /// fee balances it.
-fn transaction_of(
+pub(super) fn transaction_of(
     legacy: Option<Bundle<Authorized>>,
     pq: Option<PqParts<Authorized>>,
 ) -> Transaction {
@@ -468,7 +468,12 @@ fn prepare_pq_inputs_checks_the_transparent_delta_over_both_kinds_of_coin() {
     let pq_worth = |first| {
         let spent = pq_spent();
         vec![
-            PqTxOut::new(zat(first), spent[0].parameters(), *spent[0].commitment()),
+            PqTxOut::from_parts(
+                zat(first),
+                spent[0].format(),
+                spent[0].scheme(),
+                *spent[0].commitment(),
+            ),
             spent[1],
         ]
     };
@@ -559,26 +564,6 @@ fn the_transaction_rules_count_pq_inputs_and_outputs() {
             rules(None, Some(pq_outputs_parts()), Some(delta)),
             Err(E::TransparentDeltaMismatch),
             "delta {delta}"
-        );
-    }
-}
-
-/// The format and scheme bytes follow the value. Format 0 with scheme 1 (Bonsai) is the
-/// only defined pair, so an output naming another format or another scheme does not
-/// decode.
-#[test]
-fn a_pq_output_with_an_undefined_format_or_scheme_does_not_decode() {
-    let output = PqTxOut::new(zat(400), ParameterSet::Bonsai, [0x11; 32]);
-    let mut wire = Vec::new();
-    output.write(&mut wire).unwrap();
-    assert_eq!(wire[8..10], [0, 1]);
-    assert_eq!(PqTxOut::read(&wire[..]).unwrap(), output);
-    for (at, byte) in [(8, 1), (9, 2)] {
-        let mut undefined = wire.clone();
-        undefined[at] = byte;
-        assert!(
-            PqTxOut::read(&undefined[..]).is_err(),
-            "byte {at} set to {byte}"
         );
     }
 }

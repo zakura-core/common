@@ -318,6 +318,27 @@ fn transaction_verifier_checks_the_input_and_its_previous_outputs() {
     assert_eq!(check(&declined), Ok(false));
 }
 
+/// A coin whose format and scheme pair no rules define selects no spend rules, so no
+/// input spends it, even one whose committed script needs no signature.
+#[test]
+fn a_coin_whose_pair_no_rules_define_cannot_be_spent() {
+    let body = Code(vec![0x51]);
+    let mut tx = transaction(&body);
+    install_input(&mut tx, &pushed(&body.0));
+    assert_eq!(check(&tx), Ok(true));
+    let coin = tx.spent[0];
+    for (format, scheme) in [(0, 0), (0, 2), (1, 1), (0xff, 0xff)] {
+        let undefined = PqTxOut::from_parts(coin.value(), format, scheme, *coin.commitment());
+        assert_eq!(undefined.pq_output(), None);
+        let prepared = tx.prepare_pq_inputs(&[], &[undefined]).unwrap();
+        assert_eq!(
+            prepared.verify(NETWORK, 0),
+            Err(PqInputError::UndefinedPair),
+            "pair ({format}, {scheme})"
+        );
+    }
+}
+
 /// Preparing a transaction once gives each of its PQ inputs the digest that computing
 /// everything for that input alone gives, and the same verdict: the inputs signed for
 /// their own position verify, and one carrying another input's signature does not.
@@ -589,9 +610,10 @@ fn serialized_spend_authenticates_the_committed_script_and_transaction() {
             // The transparent delta follows the spent value, so the change reaches
             // the signature rather than the transaction rules.
             let spent = tx.spent[0];
-            tx.spent[0] = PqTxOut::new(
+            tx.spent[0] = PqTxOut::from_parts(
                 Zatoshis::const_from_u64(101),
-                spent.parameters(),
+                spent.format(),
+                spent.scheme(),
                 *spent.commitment(),
             );
             let fields = tx.v7.as_mut().unwrap();
@@ -623,7 +645,12 @@ fn serialized_spend_authenticates_the_committed_script_and_transaction() {
     // would fail the commitment check before any signature, so only the digest is
     // compared here.
     let spent = pq_previous_outputs(&tx);
-    let other_commitment = PqTxOut::new(spent[0].value(), spent[0].parameters(), [0; 32]);
+    let other_commitment = PqTxOut::from_parts(
+        spent[0].value(),
+        spent[0].format(),
+        spent[0].scheme(),
+        [0; 32],
+    );
     assert_ne!(
         pq_sighash(&tx, 0, &[], &[other_commitment]),
         Some(signed_digest)
