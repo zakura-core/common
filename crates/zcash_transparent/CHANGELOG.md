@@ -10,6 +10,15 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.3] - 2026-12-06
+
+### Changed
+
+- `pq::ParameterSet::from_address_scheme` returns `None` for an address
+  scheme with no parameter set, so a sender refuses that payment before
+  building it
+  ([#812](https://github.com/zakura-core/common/pull/812)).
+
 ## [7.0.0-alpha.2] - 2026-12-05
 
 ### Added
