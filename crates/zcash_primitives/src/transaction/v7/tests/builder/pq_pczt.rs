@@ -1257,6 +1257,25 @@ mod checked_signer {
         );
     }
 
+    /// A valid signature that an earlier session made for one of the signer's own inputs
+    /// passes the checks, and the signer is not asked to sign that input again.
+    #[test]
+    fn the_checked_signer_keeps_a_valid_existing_signature() {
+        let (mut parts, spent) = labelled(2, false);
+        sign_pq(&mut parts, &[1]);
+        let tx = effects(&parts);
+        let (review, asked) = device(&mut parts, &tx, &[SEEDS[0], SEEDS[1], CHANGE_SEED]);
+        review.unwrap();
+        assert_eq!(asked, [0]);
+        parts
+            .pq_transparent
+            .as_mut()
+            .unwrap()
+            .finalize_spends()
+            .unwrap();
+        assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
+    }
+
     #[test]
     fn an_output_is_single_key_output_of_its_key_only() {
         let (parts, _) = pczt(1, false);
