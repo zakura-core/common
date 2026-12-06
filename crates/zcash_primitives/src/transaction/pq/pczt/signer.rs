@@ -90,8 +90,9 @@ impl super::Bundle {
     /// - each output whose origin is the signer's commits to the single-key script of the
     ///   key at that origin ([`SignerError::ForgedChange`]).
     ///
-    /// The review lists those outputs as change, and every other output as a payment.
-    /// [`CheckedSigner::sign`] asks only for the inputs whose origin is the signer's.
+    /// The review lists those outputs as change, and every other PQ or legacy transparent
+    /// output as a payment. [`CheckedSigner::sign`] asks only for the inputs whose origin
+    /// is the signer's.
     /// `public_key` runs only after the checks that need no key pass. No signer callback
     /// runs unless every check passes.
     pub fn checked_signer<A, E>(
@@ -164,6 +165,8 @@ impl super::Bundle {
                 None => payments.push(output.txout),
             }
         }
+        // The signer cannot prove that a legacy output is its own, so each one is a payment.
+        let legacy_payments = legacy.map_or_else(Vec::new, |bundle| bundle.vout.clone());
         let fee = tx
             .v7_fields()
             .map_or(ZatBalance::zero(), |fields| -fields.value_deltas.fee);
@@ -174,6 +177,7 @@ impl super::Bundle {
                 .collect(),
             review: SignerReview {
                 payments,
+                legacy_payments,
                 change,
                 fee,
             },
@@ -315,14 +319,15 @@ impl CheckedSigner<'_> {
     }
 }
 
-/// What a checked Signer shows its user about a PCZT section's PQ outputs and the
-/// transaction's fee.
+/// What a checked Signer shows its user about the transaction's transparent outputs and
+/// its fee.
 ///
-/// The PCZT's other sections carry the transaction's other outputs, such as legacy
-/// transparent and shielded ones. A Signer reviews those too.
+/// The transaction's shielded outputs are in the PCZT's shielded sections, and a Signer
+/// reviews those too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignerReview {
     payments: Vec<PqTxOut>,
+    legacy_payments: Vec<TxOut>,
     change: Vec<PqTxOut>,
     fee: ZatBalance,
 }
@@ -332,6 +337,13 @@ impl SignerReview {
     /// Signer shows each one, with its value and its full receiver, as a payment.
     pub fn payments(&self) -> &[PqTxOut] {
         &self.payments
+    }
+
+    /// The legacy transparent outputs, in output order. The Signer cannot prove that a
+    /// legacy output is its own, so it shows each one, with its value and its address, as
+    /// a payment.
+    pub fn legacy_payments(&self) -> &[TxOut] {
+        &self.legacy_payments
     }
 
     /// The PQ outputs whose commitment the Signer recomputed from a key that it derived

@@ -67,6 +67,16 @@ fn builder(
     pq_inputs: usize,
     with_transparent: bool,
 ) -> (Builder<LocalNetwork, ()>, TransparentSigningSet, Spent) {
+    builder_paying(pq_inputs, with_transparent, None)
+}
+
+/// The builder of [`builder`], which also pays `legacy`, an address and a value, in a
+/// legacy transparent output before the change.
+fn builder_paying(
+    pq_inputs: usize,
+    with_transparent: bool,
+    legacy: Option<(TransparentAddress, Zatoshis)>,
+) -> (Builder<LocalNetwork, ()>, TransparentSigningSet, Spent) {
     let mut signing_set = TransparentSigningSet::new();
     let mut builder = Builder::new(network(), NU8.into(), standard(None));
     let mut transparent_coins = Vec::new();
@@ -98,6 +108,13 @@ fn builder(
             .unwrap();
         pq_coins.push(coin);
     }
+    let paid = match legacy {
+        Some((address, value)) => {
+            builder.add_transparent_output(&address, value).unwrap();
+            value.into_u64()
+        }
+        None => 0,
+    };
     #[allow(deprecated)]
     let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
     let spent_value = transparent_coins
@@ -111,7 +128,7 @@ fn builder(
         .add_transparent_pq_output::<Infallible>(
             ParameterSet::Bonsai,
             &change,
-            Zatoshis::from_u64(spent_value - fee.into_u64()).unwrap(),
+            Zatoshis::from_u64(spent_value - paid - fee.into_u64()).unwrap(),
         )
         .unwrap();
     let spent = Spent {
@@ -123,7 +140,13 @@ fn builder(
 
 /// The PCZT parts of the transaction that [`builder`] describes.
 fn pczt(pq_inputs: usize, with_transparent: bool) -> (PcztParts<LocalNetwork>, Spent) {
-    let (builder, _, spent) = builder(pq_inputs, with_transparent);
+    pczt_of(builder(pq_inputs, with_transparent))
+}
+
+/// The PCZT parts of the transaction that a builder of [`builder_paying`] describes.
+fn pczt_of(
+    (builder, _, spent): (Builder<LocalNetwork, ()>, TransparentSigningSet, Spent),
+) -> (PcztParts<LocalNetwork>, Spent) {
     let parts = builder
         .build_for_pczt(StdRng::seed_from_u64(1), &zip317::FeeRule::standard())
         .unwrap()
@@ -1000,27 +1023,31 @@ mod checked_signer {
         -v7_fields(parts).value_deltas.fee
     }
 
-    /// Genuine change is the positive control: the review shows it as change, the signer
-    /// signs its own inputs, and the transaction verifies.
+    /// Genuine change is the positive control. The transaction pays a legacy address and
+    /// returns change to a fresh key of the signer, as the wallet does. The review shows
+    /// the payment and the change, the signer signs its own inputs, and the transaction
+    /// verifies.
     #[test]
     fn the_checked_signer_signs_a_section_with_genuine_change() {
-        let (mut parts, spent) = labelled(2, true);
+        let payment = (
+            TransparentAddress::PublicKeyHash([7; 20]),
+            Zatoshis::const_from_u64(400_000),
+        );
+        let (mut parts, spent) = pczt_of(builder_paying(2, true, Some(payment)));
+        label(&mut parts);
         let tx = effects(&parts);
         let change = *parts.pq_transparent.as_ref().unwrap().outputs()[0].txout();
         let fee = fee(&parts);
-        let mut asked = Vec::new();
-        let checked = check(&mut parts, &tx, &[SEEDS[0], SEEDS[1], CHANGE_SEED]).unwrap();
-        let review: &SignerReview = checked.review();
+        let (review, asked) = device(&mut parts, &tx, &[SEEDS[0], SEEDS[1], CHANGE_SEED]);
+        let review = review.unwrap();
         assert!(review.payments().is_empty());
+        assert_eq!(
+            review.legacy_payments(),
+            [TxOut::new(payment.1, payment.0.script().into())]
+        );
         assert_eq!(review.change(), [change]);
         assert_eq!(review.fee(), fee);
         assert!(review.fee().is_positive());
-        checked
-            .sign(|request| {
-                asked.push(request.pq_input());
-                Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[request.pq_input()], request)))
-            })
-            .unwrap();
         assert_eq!(asked, [0, 1]);
         parts
             .pq_transparent
