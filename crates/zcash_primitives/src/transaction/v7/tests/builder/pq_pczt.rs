@@ -1160,7 +1160,8 @@ mod checked_signer {
     }
 
     /// A change label over an output that commits to a body other than the single-key
-    /// body of the change key: here, one that lets either the change key or the host's
+    /// body of the change key: here, the 1-of-2 threshold body
+    /// `<change key> CHECKPQSIG <host key> CHECKPQSIGADD 1 NUMEQUAL`, which lets either
     /// key spend. The checked Signer refuses before it signs.
     #[test]
     fn the_checked_signer_refuses_a_labelled_output_that_is_not_single_key() {
@@ -1172,7 +1173,8 @@ mod checked_signer {
         body.push(zcash_script::pq::OP_CHECKPQSIG);
         body.push(attacker_key.len() as u8);
         body.extend_from_slice(&attacker_key);
-        body.extend_from_slice(&[zcash_script::pq::OP_CHECKPQSIGADD, 0x51, 0xa2]);
+        // `OP_1 OP_NUMEQUAL` ends a valid PQ threshold body.
+        body.extend_from_slice(&[zcash_script::pq::OP_CHECKPQSIGADD, 0x51, 0x9c]);
         {
             let output = &mut parts.pq_transparent.as_mut().unwrap().outputs[0];
             output.txout = PqTxOut::new(
