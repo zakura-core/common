@@ -66,6 +66,14 @@ pub const PQ_COMMITMENT_BYTES: usize = 32;
 /// The length of a post-quantum receiver's data: the scheme byte, then the commitment.
 pub const PQ_RECEIVER_BYTES: usize = 1 + PQ_COMMITMENT_BYTES;
 
+/// The data items that a container with a [`PQ_FORMAT_0_TYPECODE`] item must not hold: the
+/// receivers and viewing keys of P2PKH, P2SH and Sapling.
+const PQ_FORBIDDEN_COMPANIONS: [DataTypecode; 3] = [
+    DataTypecode::P2pkh,
+    DataTypecode::P2sh,
+    DataTypecode::Sapling,
+];
+
 /// The post-quantum signature scheme that a post-quantum receiver names, within format 0.
 ///
 /// A consumer must not reject a receiver because it does not know its scheme, so a scheme
@@ -607,8 +615,8 @@ impl Error for P2shItemError {}
 pub enum ParseError {
     /// The unified container contains both P2PKH and P2SH items.
     BothP2phkAndP2sh,
-    /// A Unified Address or Incoming Viewing Key with a post-quantum item (`0x04`) contains
-    /// a data item other than that one and an Orchard-protocol item (`0x03`).
+    /// A unified container with a post-quantum item (`0x04`) contains a P2PKH (`0x00`),
+    /// P2SH (`0x01`) or Sapling (`0x02`) item.
     InvalidPqCompanion(DataTypecode),
     /// A Unified Full Viewing Key contains a post-quantum item (`0x04`), which no full
     /// viewing key may carry.
@@ -732,8 +740,8 @@ pub(crate) mod private {
     use corez::io::Write;
 
     use super::{
-        MUST_UNDERSTAND_METADATA_MIN, MetadataItem, MetadataTypecode, PADDING_LEN, ParseError,
-        Typecode, Uitem, f4jumble,
+        MUST_UNDERSTAND_METADATA_MIN, MetadataItem, MetadataTypecode, PADDING_LEN,
+        PQ_FORBIDDEN_COMPANIONS, ParseError, Typecode, Uitem, f4jumble,
     };
     use crate::unified::Revision;
     use zcash_protocol::consensus::NetworkType;
@@ -1077,13 +1085,15 @@ pub(crate) mod private {
                 return Err(ParseError::NoDataItems);
             }
 
-            // A Unified Address or Incoming Viewing Key with a post-quantum item (0x04) may
-            // contain only that item and optionally one Orchard-protocol item (0x03), so a
-            // sender that does not know the post-quantum receiver falls back only to a
-            // shielded payment that stays recoverable. Metadata items are evaluated
-            // independently under ZIP 316. A full viewing key cannot carry 0x04 at all. The
-            // Orchard typecode is compared by value, because a consumer built without Orchard
-            // support carries an Orchard item as an opaque item with typecode 0x03.
+            // A container with a post-quantum item (0x04) must not hold a P2PKH (0x00),
+            // P2SH (0x01) or Sapling (0x02) item. A sender that does not know 0x04 would
+            // pay one of those instead, and its funds would lack post-quantum protection.
+            // An Orchard item (0x03) is a safe fallback and stays allowed. An item whose
+            // typecode this crate does not recognise is ignored, as ZIP 316 requires, so
+            // a container that pairs 0x04 with an item defined later still parses. The
+            // typecodes are compared by value, because a consumer built without support
+            // for a pool carries that pool's item as an opaque item. Metadata is checked
+            // independently.
             let has_pq = items.iter().any(|item| {
                 matches!(
                     item,
@@ -1101,8 +1111,9 @@ pub(crate) mod private {
                 for item in &items {
                     if let Uitem::Data(d) = item {
                         let dt = d.typecode();
-                        if dt != super::DataTypecode::PqTransparent
-                            && u32::from(dt) != u32::from(super::DataTypecode::Orchard)
+                        if PQ_FORBIDDEN_COMPANIONS
+                            .iter()
+                            .any(|forbidden| u32::from(*forbidden) == u32::from(dt))
                         {
                             return Err(ParseError::InvalidPqCompanion(dt));
                         }
@@ -1674,17 +1685,10 @@ mod tests {
             })
         );
 
-        // Beside it, only an Orchard item: every other item makes the key invalid.
+        // Beside it, a P2PKH or Sapling item makes the key invalid.
         for (companion, typecode) in [
             (Ivk::P2pkh([5; 65]), DataTypecode::P2pkh),
             (Ivk::Sapling([6; 64]), DataTypecode::Sapling),
-            (
-                Ivk::Unknown {
-                    typecode: 0x05,
-                    data: vec![7; 32],
-                },
-                DataTypecode::Unknown(0x05),
-            ),
         ] {
             assert_eq!(
                 Uivk::try_from_items(
@@ -1704,6 +1708,61 @@ mod tests {
                 vec![Uitem::Data(Ivk::PqTransparent(receivers))]
             )
             .is_ok()
+        );
+    }
+
+    /// ZIP 316 has a consumer ignore an item whose typecode it does not recognise, also
+    /// beside a PQ receiver list, so a key that pairs the list with an item defined later
+    /// imports and re-exports unchanged. P2PKH and Sapling items stay forbidden.
+    #[test]
+    fn unknown_items_beside_a_pq_receiver_list_are_ignored() {
+        use alloc::vec;
+        use zcash_protocol::consensus::NetworkType;
+
+        use super::{
+            DataTypecode, Encoding, ParseError, PqReceiver, PqReceivers, PqScheme, Revision, Uitem,
+            Uivk,
+        };
+        use crate::unified::{Container, Ivk};
+
+        let list = Ivk::PqTransparent(
+            PqReceivers::new(&[PqReceiver::new(PqScheme::Bonsai, [0xaa; 32])]).unwrap(),
+        );
+        for typecode in [0x05, 0xbf, 0xfffa, 0x0200_0000] {
+            let unknown = Ivk::Unknown {
+                typecode,
+                data: vec![7; 40],
+            };
+            for items in [
+                vec![list.clone(), unknown.clone()],
+                vec![Ivk::Orchard([4; 64]), list.clone(), unknown.clone()],
+            ] {
+                let items: vec::Vec<_> = items.into_iter().map(Uitem::Data).collect();
+                let uivk = Uivk::try_from_items(Revision::R2, items.clone())
+                    .unwrap_or_else(|e| panic!("{typecode:#x}: {e}"));
+                assert_eq!(uivk.items_as_parsed(), &items[..]);
+                let encoded = uivk.encode(&NetworkType::Main);
+                assert_eq!(
+                    Uivk::decode(&encoded),
+                    Ok((NetworkType::Main, Revision::R2, uivk)),
+                    "{typecode:#x}"
+                );
+            }
+        }
+
+        // Typecodes are compared by value, so an opaque Sapling item is refused too.
+        assert_eq!(
+            Uivk::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(Ivk::Unknown {
+                        typecode: 0x02,
+                        data: vec![6; 64],
+                    }),
+                    Uitem::Data(list),
+                ],
+            ),
+            Err(ParseError::InvalidPqCompanion(DataTypecode::Unknown(0x02)))
         );
     }
 

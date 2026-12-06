@@ -704,7 +704,7 @@ mod tests {
 
         // Forbidden companion receivers: rejected on both construction and decoding.
         // Includes non-adjacent combinations (`P2pkh + Orchard + Bonsai`) and
-        // extra-receiver combinations (`Orchard + Bonsai + Unknown`).
+        // extra-receiver combinations (`Bonsai + Sapling + Unknown`).
         let forbidden_cases: &[(&str, Vec<Receiver>, DataTypecode)] = &[
             (
                 "bonsai + p2pkh",
@@ -722,11 +722,6 @@ mod tests {
                 DataTypecode::Sapling,
             ),
             (
-                "bonsai + unknown",
-                vec![bonsai.clone(), unknown.clone()],
-                DataTypecode::Unknown(0x05),
-            ),
-            (
                 "p2pkh + orchard + bonsai",
                 vec![p2pkh.clone(), orchard.clone(), bonsai.clone()],
                 DataTypecode::P2pkh,
@@ -742,9 +737,9 @@ mod tests {
                 DataTypecode::Sapling,
             ),
             (
-                "orchard + bonsai + unknown",
-                vec![orchard.clone(), bonsai.clone(), unknown.clone()],
-                DataTypecode::Unknown(0x05),
+                "sapling + bonsai + unknown",
+                vec![sapling.clone(), bonsai.clone(), unknown.clone()],
+                DataTypecode::Sapling,
             ),
         ];
 
@@ -771,6 +766,21 @@ mod tests {
             );
         }
 
+        // The rule compares typecodes by value, so an opaque P2PKH item is refused too.
+        assert_eq!(
+            Address::try_from_items(
+                Revision::R2,
+                data_items(&[
+                    Receiver::Unknown {
+                        typecode: 0x00,
+                        data: vec![5; 20],
+                    },
+                    bonsai.clone(),
+                ])
+            ),
+            Err(ParseError::InvalidPqCompanion(DataTypecode::Unknown(0x00)))
+        );
+
         // Forward compatibility: an address *without* Bonsai containing a known receiver
         // and an unknown receiver remains valid.
         let non_bonsai_with_unknown =
@@ -779,6 +789,62 @@ mod tests {
         assert_eq!(
             Address::decode(&non_bonsai_with_unknown.encode(&NetworkType::Main)),
             Ok((NetworkType::Main, Revision::R2, non_bonsai_with_unknown))
+        );
+    }
+
+    /// ZIP 316 requires a consumer to ignore a receiver whose typecode it does not
+    /// recognise. That holds beside a PQ receiver too, so an address that pairs it with a
+    /// receiver defined later decodes, keeps the unknown receiver and re-encodes to the
+    /// same string, while selection prefers Orchard, then the PQ receiver.
+    #[test]
+    fn unknown_receivers_beside_a_pq_receiver_are_ignored() {
+        let bonsai = Receiver::PqTransparent(PqReceiver::new(PqScheme::Bonsai, [2; 32]));
+        let orchard = Receiver::Orchard([3; 43]);
+
+        // Unassigned codes, the experimental range and the largest typecode a container
+        // can hold.
+        for typecode in [0x05, 0x06, 0x7f, 0xbf, 0xfd, 0xfffa, 0xffff, 0x0200_0000] {
+            let unknown = Receiver::Unknown {
+                typecode,
+                data: vec![0xab; 40],
+            };
+            for receivers in [
+                vec![bonsai.clone(), unknown.clone()],
+                vec![orchard.clone(), bonsai.clone(), unknown.clone()],
+            ] {
+                let ua = Address::try_from_items(Revision::R2, data_items(&receivers))
+                    .unwrap_or_else(|e| panic!("{typecode:#x} {receivers:?}: {e}"));
+                assert_eq!(ua.items_as_parsed(), &data_items(&receivers)[..]);
+                let encoded = ua.encode(&NetworkType::Main);
+                assert!(encoded.starts_with("tu1"), "{encoded}");
+                let (_, _, decoded) = Address::decode(&encoded)
+                    .unwrap_or_else(|e| panic!("{typecode:#x} {receivers:?}: {e}"));
+                assert_eq!(decoded, ua);
+                assert_eq!(decoded.encode(&NetworkType::Main), encoded);
+
+                // Selection treats the unknown receiver as absent: it comes last.
+                let preferred = decoded.items();
+                assert_eq!(preferred.last(), Some(&unknown));
+                assert_eq!(preferred[preferred.len() - 2], bonsai);
+                assert!(!decoded.has_receiver_of_type(PoolType::SAPLING));
+            }
+        }
+
+        // An unknown MUST-understand metadata item still makes the address invalid.
+        let mut items = data_items(&[
+            bonsai.clone(),
+            Receiver::Unknown {
+                typecode: 0x05,
+                data: vec![0xab; 40],
+            },
+        ]);
+        items.push(Uitem::Metadata(MetadataItem::Unknown {
+            typecode: 0xe5,
+            data: vec![0; 4],
+        }));
+        assert_eq!(
+            Address::try_from_items(Revision::R2, items),
+            Err(ParseError::NotUnderstood(0xe5))
         );
     }
 
