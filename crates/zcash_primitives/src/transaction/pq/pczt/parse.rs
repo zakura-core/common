@@ -1,9 +1,9 @@
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use transparent::{address::Script, util::sha256};
+use transparent::{address::Script, bundle::OutPoint, util::sha256};
 use zcash_protocol::{TxId, value::Zatoshis};
 use zcash_script::pq;
 
@@ -15,10 +15,22 @@ impl Bundle {
     ///
     /// Returns [`ParseError::TooManyInputs`] if the section has more inputs than a PQ
     /// signature digest can number: each digest commits to its input's index among the
-    /// PQ inputs in two bytes.
+    /// PQ inputs in two bytes. Returns [`ParseError::DuplicatePrevout`] if two inputs
+    /// spend one outpoint.
     pub fn parse(inputs: Vec<Input>, outputs: Vec<Output>) -> Result<Self, ParseError> {
         if inputs.len() > usize::from(u16::MAX) + 1 {
             return Err(ParseError::TooManyInputs);
+        }
+        // A transaction that spends one outpoint twice is invalid, so a Signer would
+        // spend part of a key's signing budget on each input for nothing. The builder
+        // and this parser are the only ways to make a section, so no section holds a
+        // repeated outpoint.
+        let mut spent = BTreeSet::new();
+        if let Some(index) = inputs
+            .iter()
+            .position(|input| !spent.insert(input.outpoint()))
+        {
+            return Err(ParseError::DuplicatePrevout(index));
         }
         Ok(Self { inputs, outputs })
     }
@@ -28,11 +40,17 @@ impl Input {
     /// Parses a PCZT input from its component parts.
     ///
     /// The coin is `value`, `format`, `scheme` and `commitment`. Parsing checks that the
-    /// format and scheme pair is defined, that `body` fits [`pq::MAX_BODY_BYTES`] and
-    /// hashes to the commitment, that a signature, if present, has the parameter set's
-    /// signature length, and that a `scriptSig`, if present, fits [`pq::MAX_INPUT_SCRIPT_BYTES`]
-    /// and, with a signature, is the one the Spend Finalizer writes from that signature.
-    /// The PQ rules refuse a spend past either limit.
+    /// outpoint is not the null one, that the format and scheme pair is defined, that
+    /// `body` fits [`pq::MAX_BODY_BYTES`] and hashes to the commitment, that a signature,
+    /// if present, has the parameter set's signature length, and that a `scriptSig`, if
+    /// present, fits [`pq::MAX_INPUT_SCRIPT_BYTES`],
+    /// pushes `body` last and, with a signature, is the one the Spend Finalizer writes
+    /// from that signature. The PQ rules refuse a spend past either limit.
+    ///
+    /// A key origin, if present, must name a ZIP 32 account and key index below 2^31.
+    ///
+    /// Parsing does not verify a signature or a `scriptSig`: that needs the transaction's
+    /// effects. [`Bundle::sign`] verifies both.
     #[allow(clippy::too_many_arguments)]
     pub fn parse(
         prevout_txid: [u8; 32],
@@ -48,7 +66,13 @@ impl Input {
         script_sig: Option<Vec<u8>>,
         proprietary: BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, ParseError> {
+        // Only a coinbase input names the null outpoint, and a v7 coinbase transaction
+        // has no inputs.
+        if OutPoint::new(prevout_txid, prevout_index) == OutPoint::NULL {
+            return Err(ParseError::NullPrevout);
+        }
         let coin = parse_txout(value, format, scheme, commitment)?;
+        check_key_origin(key_origin.as_ref())?;
         if body.len() > pq::MAX_BODY_BYTES {
             return Err(ParseError::BodyTooLarge);
         }
@@ -60,6 +84,13 @@ impl Input {
         }
         if sha256::hash(&body) != commitment {
             return Err(ParseError::BodyMismatch);
+        }
+        // A spend reveals the committed script as its final push. A `scriptSig` that
+        // reveals another script, or that the PQ rules cannot scan, cannot spend the coin.
+        if script_sig.as_ref().is_some_and(|bytes| {
+            !pq::SpendingInput::scan(bytes).is_ok_and(|scanned| scanned.body() == body)
+        }) {
+            return Err(ParseError::InvalidScriptSig);
         }
         if let Some(signature) = &signature {
             let expected = coin.parameters().signature_bytes();
@@ -92,7 +123,8 @@ impl Output {
     /// Parses a PCZT output from its component parts.
     ///
     /// The output is `value`, `format`, `scheme` and `commitment`. Parsing checks that
-    /// the format and scheme pair is defined.
+    /// the format and scheme pair is defined, and that a key origin, if present, names a
+    /// ZIP 32 account and key index below 2^31.
     pub fn parse(
         value: u64,
         format: u8,
@@ -101,11 +133,27 @@ impl Output {
         key_origin: Option<KeyOrigin>,
         proprietary: BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, ParseError> {
+        check_key_origin(key_origin.as_ref())?;
         Ok(Self {
             txout: parse_txout(value, format, scheme, commitment)?,
             key_origin,
             proprietary,
         })
+    }
+}
+
+/// Checks that a key origin names a ZIP 32 account and key index below 2^31.
+///
+/// The key derivation uses both as hardened child indices: it adds 2^31 to each and
+/// refuses a value that does not fit. Parsing refuses such an origin first, so no Signer
+/// derives from one.
+fn check_key_origin(key_origin: Option<&KeyOrigin>) -> Result<(), ParseError> {
+    const HARDENED: u32 = 1 << 31;
+    match key_origin {
+        Some(origin) if origin.account() >= HARDENED || origin.key_index() >= HARDENED => {
+            Err(ParseError::InvalidKeyOrigin)
+        }
+        _ => Ok(()),
     }
 }
 
@@ -126,6 +174,12 @@ fn parse_txout(
 pub enum ParseError {
     /// The section has more than 65,536 inputs.
     TooManyInputs,
+    /// The input at this index spends the outpoint of an earlier input.
+    DuplicatePrevout(usize),
+    /// The input spends the null outpoint.
+    NullPrevout,
+    /// The key origin's account or key index is 2^31 or more.
+    InvalidKeyOrigin,
     /// A value is above `MAX_MONEY`.
     InvalidValue,
     /// No rules define the format and scheme pair.
@@ -148,6 +202,9 @@ pub enum ParseError {
     },
     /// The input's `scriptSig` is longer than [`pq::MAX_INPUT_SCRIPT_BYTES`].
     ScriptSigTooLarge,
+    /// The input's `scriptSig` is not a push-only script whose final push is the input's
+    /// body.
+    InvalidScriptSig,
     /// The input has both a signature and a `scriptSig`, and the `scriptSig` is not the
     /// one that the Spend Finalizer writes from that signature.
     ScriptSigMismatch,
@@ -157,6 +214,16 @@ impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooManyInputs => f.write_str("a transaction has at most 65536 PQ inputs"),
+            Self::DuplicatePrevout(index) => {
+                write!(
+                    f,
+                    "PQ input {index} spends the outpoint of an earlier input"
+                )
+            }
+            Self::NullPrevout => f.write_str("a PQ input cannot spend the null outpoint"),
+            Self::InvalidKeyOrigin => {
+                f.write_str("a PQ key origin's account and key index must be below 2^31")
+            }
             Self::InvalidValue => f.write_str("a PQ value is above MAX_MONEY"),
             Self::UnknownFormat { format, scheme } => {
                 write!(f, "PQ format {format} and scheme {scheme} are not defined")
@@ -178,6 +245,9 @@ impl fmt::Display for ParseError {
                 "the PQ input's scriptSig is over the {}-byte input limit",
                 pq::MAX_INPUT_SCRIPT_BYTES
             ),
+            Self::InvalidScriptSig => {
+                f.write_str("the PQ input's scriptSig does not push its body last")
+            }
             Self::ScriptSigMismatch => {
                 f.write_str("the PQ input's scriptSig does not spend its signature")
             }
