@@ -1312,20 +1312,36 @@ pub trait Encoding: private::SealedContainer {
     /// Decodes a unified container from its string representation, preserving
     /// the order of its components so that it correctly obeys round-trip
     /// serialization invariants.
+    ///
+    /// A Revision 2 string follows [BIP 350]: it may be all uppercase, and its padding
+    /// bits must be zero and at most four. A Revision 0 string must be lowercase, and its
+    /// padding bits are not checked.
+    ///
+    /// [BIP 350]: https://github.com/bitcoin/bips/blob/master/bip-0350.mediawiki
     fn decode(s: &str) -> Result<(NetworkType, Revision, Self), ParseError> {
-        if let Ok(parsed) = CheckedHrpstring::new::<Bech32mZip316>(s) {
-            let hrp = parsed.hrp();
-            let hrp = hrp.as_str();
-            // validate that the HRP corresponds to a known network.
-            let (net, revision) =
-                Self::hrp_network(hrp).ok_or_else(|| ParseError::UnknownPrefix(hrp.to_string()))?;
-
-            let data = parsed.byte_iter().collect::<Vec<_>>();
-
-            Self::parse_internal(hrp, data, revision).map(|value| (net, revision, value))
-        } else {
-            Err(ParseError::NotUnified)
+        // `CheckedHrpstring` verifies the checksum and rejects a mixed-case string.
+        let parsed =
+            CheckedHrpstring::new::<Bech32mZip316>(s).map_err(|_| ParseError::NotUnified)?;
+        let hrp = parsed.hrp().to_lowercase();
+        // Validate that the HRP corresponds to a known network. BIP 350 lets a string be
+        // all uppercase, and Revision 2 follows it. Revision 0 strings are deployed, so
+        // they keep the lowercase-only rule.
+        let (net, revision) = Self::hrp_network(&hrp)
+            .filter(|(_, revision)| *revision == Revision::R2 || parsed.hrp().as_str() == hrp)
+            .ok_or_else(|| ParseError::UnknownPrefix(parsed.hrp().as_str().to_string()))?;
+        // BIP 350 requires the padding bits after the last whole byte to be zero and at
+        // most four. Without this check, a string with non-zero padding bits or an extra
+        // 5-bit group decodes to the same container as the canonical string, so one
+        // container would have several spellings. Revision 0 keeps its deployed rule.
+        if revision == Revision::R2 {
+            parsed.validate_segwit_padding().map_err(|e| {
+                ParseError::InvalidEncoding(format!("Invalid Bech32m padding: {e}"))
+            })?;
         }
+
+        let data = parsed.byte_iter().collect::<Vec<_>>();
+
+        Self::parse_internal(&hrp, data, revision).map(|value| (net, revision, value))
     }
 
     /// Encodes the contents of the unified container to its string representation
@@ -1567,6 +1583,172 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Rewrites the Bech32m string `s` after `edit` changes its 5-bit data groups, with a
+    /// valid checksum.
+    pub(crate) fn respell(
+        s: &str,
+        edit: impl FnOnce(&mut alloc::vec::Vec<bech32::Fe32>),
+    ) -> alloc::string::String {
+        use bech32::{Fe32, primitives::iter::Fe32IterExt};
+
+        let parsed = super::CheckedHrpstring::new::<super::Bech32mZip316>(s).unwrap();
+        let hrp = parsed.hrp();
+        let data = &s
+            [hrp.len() + 1..s.len() - <super::Bech32mZip316 as bech32::Checksum>::CHECKSUM_LENGTH];
+        let mut fes: alloc::vec::Vec<Fe32> =
+            data.chars().map(|c| Fe32::from_char(c).unwrap()).collect();
+        edit(&mut fes);
+        fes.into_iter()
+            .with_checksum::<super::Bech32mZip316>(&hrp)
+            .chars()
+            .collect()
+    }
+
+    /// The canonical Revision 2 strings of every container kind and network, each with
+    /// at least one padding bit.
+    fn revision_2_strings() -> alloc::vec::Vec<alloc::string::String> {
+        use alloc::vec;
+        use zcash_protocol::consensus::NetworkType;
+
+        use super::{Encoding, Fvk, Ivk, PqReceiver, PqScheme, Revision, Ufvk, Uitem, Uivk};
+        use crate::unified::{Address, address::Receiver};
+
+        let pq = || Receiver::PqTransparent(PqReceiver::new(PqScheme::Bonsai, [9; 32]));
+        let mut strings = vec![];
+        for net in [NetworkType::Main, NetworkType::Test, NetworkType::Regtest] {
+            let addresses = [
+                vec![Uitem::Data(pq())],
+                vec![Uitem::Data(Receiver::Orchard([3; 43])), Uitem::Data(pq())],
+                vec![Uitem::Data(Receiver::Orchard([3; 43]))],
+            ];
+            for items in addresses {
+                strings.push(
+                    Address::try_from_items(Revision::R2, items)
+                        .unwrap()
+                        .encode(&net),
+                );
+            }
+            strings.push(
+                Uivk::try_from_items(Revision::R2, vec![Uitem::Data(Ivk::Orchard([4; 64]))])
+                    .unwrap()
+                    .encode(&net),
+            );
+            strings.push(
+                Ufvk::try_from_items(Revision::R2, vec![Uitem::Data(Fvk::Orchard([5; 96]))])
+                    .unwrap()
+                    .encode(&net),
+            );
+        }
+        strings
+    }
+
+    fn decodes<T: super::Encoding + PartialEq + core::fmt::Debug>(
+        s: &str,
+    ) -> Result<(zcash_protocol::consensus::NetworkType, super::Revision, T), super::ParseError>
+    {
+        T::decode(s)
+    }
+
+    /// A Revision 2 string follows BIP 350, in every container kind: an all-uppercase
+    /// string decodes as its lowercase form, a mixed-case string fails, and so does a
+    /// string whose padding bits are non-zero or longer than four bits.
+    #[test]
+    fn revision_2_strings_follow_bip_350() {
+        use bech32::Fe32;
+
+        use super::{Address, Encoding, ParseError, Ufvk, Uivk};
+
+        fn check<T: super::Encoding + PartialEq + core::fmt::Debug>(s: &str) {
+            let data_groups = s.len() - s.find('1').unwrap() - 1 - 6;
+            assert_ne!(data_groups * 5 % 8, 0, "{s} has no padding bits");
+            let canonical = decodes::<T>(s).unwrap();
+            assert_eq!(decodes::<T>(&s.to_ascii_uppercase()), Ok(canonical), "{s}");
+
+            let mut mixed = s.to_ascii_uppercase();
+            mixed.replace_range(..1, &s[..1]);
+            assert_eq!(decodes::<T>(&mixed), Err(ParseError::NotUnified), "{s}");
+
+            // The last data group holds the padding bits; set the lowest one.
+            let nonzero = respell(s, |fes| {
+                let last = fes.pop().unwrap();
+                fes.push(Fe32::try_from(last.to_u8() | 1).unwrap());
+            });
+            assert_ne!(nonzero, s);
+            assert!(
+                matches!(decodes::<T>(&nonzero), Err(ParseError::InvalidEncoding(_))),
+                "{nonzero}"
+            );
+            assert!(
+                matches!(
+                    decodes::<T>(&nonzero.to_ascii_uppercase()),
+                    Err(ParseError::InvalidEncoding(_))
+                ),
+                "{nonzero}"
+            );
+        }
+
+        for s in revision_2_strings() {
+            match &s[..2] {
+                "tu" | "zu" => check::<Address>(&s),
+                "uv" if s.starts_with("uvi") => check::<Uivk>(&s),
+                "uv" => check::<Ufvk>(&s),
+                other => panic!("unexpected prefix {other}"),
+            }
+        }
+
+        // A PQ-only `tu` string has two padding bits. One more zero group makes seven,
+        // which still yields the same bytes, so without the rule the container would have
+        // a second spelling.
+        let s = &revision_2_strings()[0];
+        assert!(s.starts_with("tu1"));
+        let excess = respell(s, |fes| fes.push(Fe32::Q));
+        let bytes = |s: &str| {
+            super::CheckedHrpstring::new::<super::Bech32mZip316>(s)
+                .unwrap()
+                .byte_iter()
+                .collect::<alloc::vec::Vec<_>>()
+        };
+        assert_eq!(bytes(&excess), bytes(s));
+        assert!(
+            matches!(
+                Address::decode(&excess),
+                Err(ParseError::InvalidEncoding(_))
+            ),
+            "{excess}"
+        );
+    }
+
+    /// Revision 0 strings are deployed, so their rules stay as they were until deployed
+    /// strings are measured: an all-uppercase string has an unknown prefix, and non-zero
+    /// padding bits are not checked.
+    #[test]
+    fn revision_0_strings_keep_their_rules() {
+        use alloc::vec;
+        use bech32::Fe32;
+        use zcash_protocol::consensus::NetworkType;
+
+        use super::{Encoding, ParseError, Revision, Uitem};
+        use crate::unified::{Address, address::Receiver};
+
+        let ua =
+            Address::try_from_items(Revision::R0, vec![Uitem::Data(Receiver::Orchard([3; 43]))])
+                .unwrap();
+        let s = ua.encode(&NetworkType::Main);
+        assert_eq!(
+            Address::decode(&s.to_ascii_uppercase()),
+            Err(ParseError::UnknownPrefix("U".into()))
+        );
+        let nonzero = respell(&s, |fes| {
+            let last = fes.pop().unwrap();
+            fes.push(Fe32::try_from(last.to_u8() | 1).unwrap());
+        });
+        assert_ne!(nonzero, s);
+        assert_eq!(
+            Address::decode(&nonzero),
+            Ok((NetworkType::Main, Revision::R0, ua))
+        );
     }
 
     #[test]

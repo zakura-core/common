@@ -1289,10 +1289,8 @@ mod tests {
                 "regtest" => NetworkType::Regtest,
                 other => panic!("unknown network {other}"),
             };
-            // BIP 350 makes an all-uppercase string equivalent to its lowercase form, which
-            // the general decoder requires.
-            let address = case["address"].as_str().unwrap().to_ascii_lowercase();
-            let (found, _, container) = unified::Address::decode(&address)
+            let address = case["address"].as_str().unwrap();
+            let (found, _, container) = unified::Address::decode(address)
                 .unwrap_or_else(|e| panic!("{name} ({net:?}): {e}"));
             assert_eq!(found, net, "{name}");
             let ua = UnifiedAddress::try_from(container)
