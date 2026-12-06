@@ -237,6 +237,29 @@ impl PqReceivers {
         other.0.starts_with(&self.0)
     }
 
+    /// Compares `imported` with this list, which a wallet already holds for an account, as
+    /// the wallet must when it imports a list for that account again.
+    ///
+    /// The comparison covers every index the two lists share, so an equal entry 0 alone
+    /// never makes two lists match. An imported list that is a prefix of this one changes
+    /// nothing: the wallet keeps every receiver it already watches.
+    ///
+    /// A matching entry 0 can point the caller to a candidate account, but it proves
+    /// nothing. Before it applies [`PqReceiversUpdate::Extended`], the caller must know
+    /// from its own account records that both lists belong to one account, and must
+    /// authorize the import.
+    pub fn import_update(&self, imported: &Self) -> PqReceiversUpdate {
+        let held = self.0.chunks_exact(PQ_RECEIVER_BYTES);
+        let new = imported.0.chunks_exact(PQ_RECEIVER_BYTES);
+        match held.zip(new).position(|(held, new)| held != new) {
+            Some(index) => PqReceiversUpdate::Conflict { index },
+            None if imported.len() <= self.len() => PqReceiversUpdate::Unchanged,
+            None => PqReceiversUpdate::Extended {
+                added: imported.len() - self.len(),
+            },
+        }
+    }
+
     /// The item's data, as a viewing key carries it.
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
@@ -247,6 +270,26 @@ impl fmt::Debug for PqReceivers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list().entries(self.iter()).finish()
     }
+}
+
+/// How an imported [`PqReceivers`] list relates to the list a wallet holds for the same
+/// account, as [`PqReceivers::import_update`] reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PqReceiversUpdate {
+    /// The imported list equals the held list or is a prefix of it. The wallet keeps the
+    /// held list as it is.
+    Unchanged,
+    /// The imported list holds every held receiver at its index, then `added` more.
+    Extended {
+        /// The number of receivers the imported list appends.
+        added: usize,
+    },
+    /// The two lists hold different receivers at `index`, the first such index. The
+    /// wallet must reject the import.
+    Conflict {
+        /// The first index at which the lists differ.
+        index: usize,
+    },
 }
 
 /// Typecodes for data items (receivers / viewing keys).
@@ -1867,6 +1910,76 @@ mod tests {
 
         let distinct = PqReceivers::new(&[a, a_other_scheme, b]).unwrap();
         assert_eq!(distinct.len(), 3);
+    }
+
+    /// A re-imported list is unchanged when it equals the held list or is a prefix of it,
+    /// extends it when it keeps every held entry and appends more, and conflicts at the
+    /// first index where the lists differ, whatever their lengths. An equal entry 0 alone
+    /// never matches.
+    #[test]
+    fn a_reimported_pq_receiver_list_is_unchanged_extended_or_in_conflict() {
+        use super::{PqReceiver, PqReceivers, PqReceiversUpdate, PqScheme};
+
+        let r = |byte| PqReceiver::new(PqScheme::Bonsai, [byte; 32]);
+        let (a, b, c, d) = (r(0xaa), r(0xbb), r(0xcc), r(0xdd));
+        let list = |receivers: &[PqReceiver]| PqReceivers::new(receivers).unwrap();
+        let (one, two, three) = (list(&[a]), list(&[a, b]), list(&[a, b, c]));
+
+        assert_eq!(two.import_update(&two), PqReceiversUpdate::Unchanged);
+        assert_eq!(three.import_update(&two), PqReceiversUpdate::Unchanged);
+        assert_eq!(three.import_update(&one), PqReceiversUpdate::Unchanged);
+        assert_eq!(
+            two.import_update(&three),
+            PqReceiversUpdate::Extended { added: 1 }
+        );
+        assert_eq!(
+            one.import_update(&three),
+            PqReceiversUpdate::Extended { added: 2 }
+        );
+        assert_eq!(
+            three.import_update(&list(&[a, c, b])),
+            PqReceiversUpdate::Conflict { index: 1 }
+        );
+        assert_eq!(
+            two.import_update(&list(&[a, d, c])),
+            PqReceiversUpdate::Conflict { index: 1 },
+            "a longer list that keeps entry 0 but changes entry 1"
+        );
+        assert_eq!(
+            three.import_update(&list(&[a, d])),
+            PqReceiversUpdate::Conflict { index: 1 },
+            "a shorter list that changes a shared entry"
+        );
+        assert_eq!(
+            two.import_update(&list(&[b])),
+            PqReceiversUpdate::Conflict { index: 0 }
+        );
+
+        // Every single-bit change to a held entry conflicts at that entry, in an import of
+        // equal length and in one that also appends an entry.
+        for index in 0..2 {
+            for bit in 0..8 * super::PQ_RECEIVER_BYTES {
+                for base in [&two, &three] {
+                    let mut bytes = base.as_bytes().to_vec();
+                    bytes[index * super::PQ_RECEIVER_BYTES + bit / 8] ^= 1 << (bit % 8);
+                    let imported = PqReceivers::from_bytes(&bytes).unwrap();
+                    assert_eq!(
+                        two.import_update(&imported),
+                        PqReceiversUpdate::Conflict { index }
+                    );
+                }
+            }
+        }
+
+        // `Unchanged` at equal length and `Extended` are the cases `is_extended_by` accepts.
+        for (held, imported) in [(&two, &two), (&two, &three), (&three, &two), (&one, &two)] {
+            let update = held.import_update(imported);
+            assert_eq!(
+                held.is_extended_by(imported),
+                matches!(update, PqReceiversUpdate::Extended { .. })
+                    || (update == PqReceiversUpdate::Unchanged && held.len() == imported.len())
+            );
+        }
     }
 
     /// ZIP 316 has a consumer ignore an item whose typecode it does not recognise, also
