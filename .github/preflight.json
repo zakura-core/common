@@ -1,0 +1,33 @@
+{
+  "steps": [
+    {
+      "name": "changelog",
+      "argv": [
+        "python3",
+        "scripts/changelog.py",
+        "check"
+      ]
+    }
+  ],
+  "focused": [
+    {
+      "name": "transaction-v7",
+      "paths": [
+        "crates/zcash_primitives/src/transaction/mod.rs",
+        "crates/zcash_primitives/src/transaction/builder.rs",
+        "crates/zcash_primitives/src/transaction/v7/**"
+      ],
+      "argv": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "zakura-primitives",
+        "--features",
+        "non-standard-fees,transparent-inputs",
+        "--lib",
+        "transaction::v7::tests"
+      ]
+    }
+  ]
+}
