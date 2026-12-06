@@ -1,9 +1,9 @@
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use transparent::{address::Script, util::sha256};
+use transparent::{address::Script, bundle::OutPoint, util::sha256};
 use zcash_protocol::{TxId, value::Zatoshis};
 use zcash_script::pq;
 
@@ -15,10 +15,22 @@ impl Bundle {
     ///
     /// Returns [`ParseError::TooManyInputs`] if the section has more inputs than a PQ
     /// signature digest can number: each digest commits to its input's index among the
-    /// PQ inputs in two bytes.
+    /// PQ inputs in two bytes. Returns [`ParseError::DuplicatePrevout`] if two inputs
+    /// spend one outpoint.
     pub fn parse(inputs: Vec<Input>, outputs: Vec<Output>) -> Result<Self, ParseError> {
         if inputs.len() > usize::from(u16::MAX) + 1 {
             return Err(ParseError::TooManyInputs);
+        }
+        // A transaction that spends one outpoint twice is invalid, so a Signer would
+        // spend part of a key's signing budget on each input for nothing. The builder
+        // and this parser are the only ways to make a section, so no section holds a
+        // repeated outpoint.
+        let mut spent = BTreeSet::new();
+        if let Some(index) = inputs
+            .iter()
+            .position(|input| !spent.insert(input.outpoint()))
+        {
+            return Err(ParseError::DuplicatePrevout(index));
         }
         Ok(Self { inputs, outputs })
     }
@@ -28,9 +40,10 @@ impl Input {
     /// Parses a PCZT input from its component parts.
     ///
     /// The coin is `value`, `format`, `scheme` and `commitment`. Parsing checks that the
-    /// format and scheme pair is defined, that `body` fits [`pq::MAX_BODY_BYTES`] and
-    /// hashes to the commitment, that a signature, if present, has the parameter set's
-    /// signature length, and that a `scriptSig`, if present, fits [`pq::MAX_INPUT_SCRIPT_BYTES`],
+    /// outpoint is not the null one, that the format and scheme pair is defined, that
+    /// `body` fits [`pq::MAX_BODY_BYTES`] and hashes to the commitment, that a signature,
+    /// if present, has the parameter set's signature length, and that a `scriptSig`, if
+    /// present, fits [`pq::MAX_INPUT_SCRIPT_BYTES`],
     /// pushes `body` last and, with a signature, is the one the Spend Finalizer writes
     /// from that signature. The PQ rules refuse a spend past either limit.
     ///
@@ -51,6 +64,11 @@ impl Input {
         script_sig: Option<Vec<u8>>,
         proprietary: BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, ParseError> {
+        // Only a coinbase input names the null outpoint, and a v7 coinbase transaction
+        // has no inputs.
+        if OutPoint::new(prevout_txid, prevout_index) == OutPoint::NULL {
+            return Err(ParseError::NullPrevout);
+        }
         let coin = parse_txout(value, format, scheme, commitment)?;
         if body.len() > pq::MAX_BODY_BYTES {
             return Err(ParseError::BodyTooLarge);
@@ -136,6 +154,10 @@ fn parse_txout(
 pub enum ParseError {
     /// The section has more than 65,536 inputs.
     TooManyInputs,
+    /// The input at this index spends the outpoint of an earlier input.
+    DuplicatePrevout(usize),
+    /// The input spends the null outpoint.
+    NullPrevout,
     /// A value is above `MAX_MONEY`.
     InvalidValue,
     /// No rules define the format and scheme pair.
@@ -170,6 +192,13 @@ impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooManyInputs => f.write_str("a transaction has at most 65536 PQ inputs"),
+            Self::DuplicatePrevout(index) => {
+                write!(
+                    f,
+                    "PQ input {index} spends the outpoint of an earlier input"
+                )
+            }
+            Self::NullPrevout => f.write_str("a PQ input cannot spend the null outpoint"),
             Self::InvalidValue => f.write_str("a PQ value is above MAX_MONEY"),
             Self::UnknownFormat { format, scheme } => {
                 write!(f, "PQ format {format} and scheme {scheme} are not defined")

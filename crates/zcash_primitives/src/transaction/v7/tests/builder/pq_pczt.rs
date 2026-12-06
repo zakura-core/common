@@ -709,6 +709,42 @@ fn parsing_checks_that_the_script_sig_spends_the_signature() {
     assert_eq!(parse(Some(&other)), Err(ParseError::ScriptSigMismatch));
 }
 
+/// A section cannot spend one outpoint twice, or the null outpoint: the transaction would
+/// be invalid, and each signature made for it would be wasted.
+#[test]
+fn parsing_refuses_a_repeated_or_null_outpoint() {
+    let (parts, _) = pczt(3, false);
+    let bundle = parts.pq_transparent.unwrap();
+    let mut inputs = bundle.inputs().to_vec();
+    inputs[2] = inputs[0].clone();
+    assert_eq!(
+        Bundle::parse(inputs, bundle.outputs().to_vec()),
+        Err(ParseError::DuplicatePrevout(2))
+    );
+
+    let input = &bundle.inputs()[0];
+    let parse = |prevout_txid: [u8; 32], prevout_index: u32| {
+        Input::parse(
+            prevout_txid,
+            prevout_index,
+            input.sequence(),
+            input.coin().value().into_u64(),
+            input.coin().format(),
+            input.coin().scheme(),
+            *input.coin().commitment(),
+            input.body().to_vec(),
+            None,
+            None,
+            None,
+            BTreeMap::new(),
+        )
+    };
+    assert_eq!(parse([0; 32], u32::MAX), Err(ParseError::NullPrevout));
+    // Either half of the null outpoint alone names a coin.
+    assert!(parse([0; 32], 0).is_ok());
+    assert!(parse([2; 32], u32::MAX).is_ok());
+}
+
 /// A `scriptSig` must push the input's body last, minimally, as every spend of the coin
 /// does.
 #[test]
