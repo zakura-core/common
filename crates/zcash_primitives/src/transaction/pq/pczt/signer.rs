@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use core::fmt;
 
 use transparent::{pq::output::signing_context, sighash::TransparentAuthorizingContext};
@@ -21,6 +22,10 @@ impl super::Bundle {
     /// the signing context of `network`. `sign` returns the bare signature, or `None` to
     /// leave the input to another signer.
     ///
+    /// This checks `tx` against the section, and computes the digest and request of every
+    /// input, before it calls `sign` for the first input. A section that this refuses
+    /// costs no signature from any key.
+    ///
     /// Each signature must have the parameter set's length and verify against the
     /// request, or this returns an error. Signatures accepted before the error stay in
     /// the section.
@@ -31,8 +36,32 @@ impl super::Bundle {
         &mut self,
         tx: &TransactionData<A>,
         network: NetworkType,
-        mut sign: impl FnMut(&PqSigningRequest) -> Result<Option<alloc::vec::Vec<u8>>, E>,
+        mut sign: impl FnMut(&PqSigningRequest) -> Result<Option<Vec<u8>>, E>,
     ) -> Result<(), SignerError<E>>
+    where
+        A: Authorization,
+        A::TransparentAuth: TransparentAuthorizingContext,
+    {
+        let requests = self.signing_requests(tx, network)?;
+        for request in requests {
+            if let Some(signature) = sign(&request).map_err(SignerError::Signer)? {
+                request.check(&signature).map_err(SignerError::Signature)?;
+                self.inputs[request.pq_input()].signature = Some(signature);
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks `tx` against the section and returns the signing request of every input
+    /// that has neither a signature nor a `scriptSig`, in input order.
+    ///
+    /// The Signer calls no signer callback until this succeeds for every input, so that a
+    /// refused section releases no signature.
+    fn signing_requests<A, E>(
+        &self,
+        tx: &TransactionData<A>,
+        network: NetworkType,
+    ) -> Result<Vec<PqSigningRequest>, SignerError<E>>
     where
         A: Authorization,
         A::TransparentAuth: TransparentAuthorizingContext,
@@ -44,7 +73,8 @@ impl super::Bundle {
         // Every digest commits to every coin, so the coins' digest is computed once.
         let coins = self.coins();
         let spent = PqSpentOutputs::new(&coins);
-        for (index, input) in self.inputs.iter_mut().enumerate() {
+        let mut requests = Vec::new();
+        for (index, input) in self.inputs.iter().enumerate() {
             if input.signature.is_some() || input.script_sig.is_some() {
                 continue;
             }
@@ -56,19 +86,15 @@ impl super::Bundle {
                 .pq_signature_hash_with(index, &spent)
                 .map_err(SignerError::Sighash)?;
             let parameters = input.coin.parameters();
-            let request = PqSigningRequest::new(
+            requests.push(PqSigningRequest::new(
                 index,
                 parameters,
                 public_key,
                 *digest.as_ref(),
                 signing_context(network, parameters),
-            );
-            if let Some(signature) = sign(&request).map_err(SignerError::Signer)? {
-                request.check(&signature).map_err(SignerError::Signature)?;
-                input.signature = Some(signature);
-            }
+            ));
         }
-        Ok(())
+        Ok(requests)
     }
 
     /// Returns `true` if the PQ inputs and outputs of `tx` have exactly this section's

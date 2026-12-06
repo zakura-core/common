@@ -507,6 +507,40 @@ fn the_signer_refuses_a_transaction_with_other_effects() {
     );
 }
 
+/// The signer refuses an input that it cannot sign before it asks for any signature: a
+/// refused section spends nothing of any key's signing budget.
+#[test]
+fn the_signer_checks_every_input_before_it_signs_one() {
+    let (mut parts, _) = pczt(2, false);
+    {
+        // Input 1 spends a coin that commits to `OP_1`, which no key signs.
+        let input = &mut parts.pq_transparent.as_mut().unwrap().inputs[1];
+        input.body = alloc::vec![0x51];
+        input.coin = PqTxOut::new(
+            input.coin.value(),
+            ParameterSet::Bonsai,
+            ::transparent::util::sha256::hash(&input.body),
+        );
+    }
+    let tx = effects(&parts);
+    let mut calls = 0;
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    assert_matches!(
+        bundle.sign(&tx, network().network_type(), |request| {
+            calls += 1;
+            Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[request.pq_input()], request)))
+        }),
+        Err(SignerError::UnsupportedBody(1))
+    );
+    assert_eq!(calls, 0);
+    assert!(
+        bundle
+            .inputs()
+            .iter()
+            .all(|input| input.signature().is_none())
+    );
+}
+
 #[test]
 fn the_spend_finalizer_needs_every_signature() {
     let (mut parts, _) = pczt(2, false);
