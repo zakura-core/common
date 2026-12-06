@@ -21,7 +21,7 @@ use zcash_script::script::Code;
 use crate::transaction::{
     Authorized as AuthorizedTransaction, Transaction, TransactionData,
     pq::pq_sighash,
-    v7::{MAX_V7_INPUT_COUNT, PqParts, PqTxIn, PqTxOut, TransactionRuleError, V7Fields},
+    v7::{Envelope, MAX_V7_INPUT_COUNT, PqParts, PqTxIn, PqTxOut, TransactionRuleError, V7Fields},
 };
 
 /// The most entries each input list may hold: a two-byte index reaches positions 0 to
@@ -96,20 +96,30 @@ fn check_free_coins(pq: usize) -> Vec<PqTxOut> {
 }
 
 /// Lists of exactly 65,536 entries decode, each list on its own and both together.
-/// One entry more in either list does not.
+/// One entry more in either list does not. The envelope digests decode the transparent
+/// bundle with the same reader, so they agree: the envelope of a longer list still
+/// parses, but computing its transaction identifier or authorizing data commitment fails.
 #[test]
 fn decoding_rejects_an_input_list_longer_than_65_536_entries() {
     for (legacy, pq) in [(MAX, 1), (1, MAX), (MAX, MAX)] {
-        let read = Transaction::read(&encode(with_inputs(legacy, pq))[..], BranchId::Nu8);
-        assert!(read.is_ok(), "{legacy} legacy and {pq} PQ inputs: {read:?}");
+        let wire = encode(with_inputs(legacy, pq));
+        let read = Transaction::read(&wire[..], BranchId::Nu8);
+        assert!(read.is_ok(), "{legacy} legacy and {pq} PQ inputs");
+        let envelope = Envelope::read(&wire[..]).unwrap();
+        assert!(envelope.txid(|_| None).is_ok());
+        assert!(envelope.auth_digest(|_| None).is_ok());
     }
     for (legacy, pq) in [(MAX + 1, 1), (1, MAX + 1)] {
-        let read = Transaction::read(&encode(with_inputs(legacy, pq))[..], BranchId::Nu8);
+        let wire = encode(with_inputs(legacy, pq));
+        let read = Transaction::read(&wire[..], BranchId::Nu8);
         assert_eq!(
             read.map(|_| ()).map_err(|e| e.to_string()),
             Err("a v7 transparent input list has more than 65,536 entries".into()),
             "{legacy} legacy and {pq} PQ inputs"
         );
+        let envelope = Envelope::read(&wire[..]).unwrap();
+        assert!(envelope.txid(|_| None).is_err());
+        assert!(envelope.auth_digest(|_| None).is_err());
     }
 }
 
