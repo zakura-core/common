@@ -218,14 +218,20 @@ pub enum TransactionRuleError {
     /// coinbase bundle.
     CoinbaseExpiryMismatch,
     /// A coinbase transaction has an Orchard bundle. From NU6.3 a coinbase transaction
-    /// has no Orchard actions; its shielded outputs go to the Sapling or Ironwood pool.
+    /// has no Orchard actions; its shielded outputs go to the Ironwood pool.
     CoinbaseOrchardActions,
+    /// A coinbase transaction has Sapling outputs. From NU8 a coinbase transaction has
+    /// no Sapling outputs (ZIP 219).
+    CoinbaseSaplingOutputs,
     /// The Orchard or Ironwood bundle of this type has neither spends nor outputs
     /// enabled. A bundle with actions enables at least one of the two.
     NoSpendsOrOutputs(BundleType),
     /// The Orchard pool balance is negative: the transaction moves value into the Orchard
     /// pool, which has been closed to deposits since NU6.3.
     OrchardBalanceNegative,
+    /// The Sapling pool balance is negative: the transaction moves value into the Sapling
+    /// pool, which is closed to deposits from NU8 (ZIP 219).
+    SaplingBalanceNegative,
     /// The ZIP 233 NSM delta is positive. It is the negated amount the transaction
     /// removes from circulation, so it can only take value out of the transaction.
     NsmDeltaPositive,
@@ -261,6 +267,7 @@ impl fmt::Display for TransactionRuleError {
                 return write!(f, "lockbox identifier {} is not assigned", id.id());
             }
             Self::CoinbaseOrchardActions => "a coinbase transaction has Orchard actions",
+            Self::CoinbaseSaplingOutputs => "a coinbase transaction has Sapling outputs",
             Self::NullPrevout => "a transparent input has a null previous output",
             Self::CoinbaseFeeNegative => "a coinbase transaction has a negative fee delta",
             Self::FeePositive => "a non-coinbase transaction has a positive fee delta",
@@ -271,6 +278,7 @@ impl fmt::Display for TransactionRuleError {
                 "a coinbase transaction does not expire at its block height"
             }
             Self::OrchardBalanceNegative => "the Orchard pool balance is negative",
+            Self::SaplingBalanceNegative => "the Sapling pool balance is negative",
             Self::NsmDeltaPositive => "the ZIP 233 NSM delta is positive",
             Self::TransparentDeltaMismatch => {
                 "the transparent delta does not match the transparent outputs"
@@ -297,9 +305,9 @@ impl core::error::Error for TransactionRuleError {}
 ///   the coinbase delta is the block subsidy less the lockbox deposits and the fee
 ///   contribution ZIP 235 removes from circulation, which is 60% of the fee delta,
 ///   rounded down, and the expiry height is the block height;
-/// - a coinbase transaction has no Orchard actions;
+/// - a coinbase transaction has no Orchard actions or Sapling outputs;
 /// - an Orchard or Ironwood bundle has spends or outputs enabled;
-/// - the Orchard pool balance is not negative;
+/// - the Orchard and Sapling pool balances are not negative;
 /// - the ZIP 233 NSM delta is not positive;
 /// - no transparent or post-quantum input has a null previous output;
 /// - the transparent delta is at least the negated total of the legacy and
@@ -366,6 +374,15 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
             if tx.orchard_bundle.is_some() {
                 return Err(TransactionRuleError::CoinbaseOrchardActions);
             }
+            // > [NU8 onward] A coinbase transaction MUST NOT contain any Sapling Output
+            // > descriptions.
+            if tx
+                .sapling_bundle
+                .as_ref()
+                .is_some_and(|b| !b.shielded_outputs().is_empty())
+            {
+                return Err(TransactionRuleError::CoinbaseSaplingOutputs);
+            }
         }
         None if fee > 0 => return Err(TransactionRuleError::FeePositive),
         None => {}
@@ -389,6 +406,13 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
 
     if zat(shielded.orchard) < 0 {
         return Err(TransactionRuleError::OrchardBalanceNegative);
+    }
+    // > [NU8 onward] v^SaplingPoolBalance MUST be nonnegative.
+    //
+    // ZIP 219 applies this to every transaction version from NU8, and v7 is only valid
+    // from NU8.
+    if zat(shielded.sapling) < 0 {
+        return Err(TransactionRuleError::SaplingBalanceNegative);
     }
     // > The value of mValuePoolDeltas[NSMBundleId], if present, MUST be nonpositive.
     if zat(deltas.nsm) > 0 {

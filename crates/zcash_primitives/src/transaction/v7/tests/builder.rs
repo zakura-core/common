@@ -892,36 +892,38 @@ fn v7_coinbase_derives_the_rounded_zip235_contribution() {
     }
 }
 
+/// From NU8 a coinbase transaction has no Sapling outputs (ZIP 219), so neither coinbase
+/// configuration takes one. Before NU8 a coinbase transaction still can.
 #[test]
-fn v7_coinbase_checks_the_total_value_of_sapling_outputs() {
+fn coinbase_builders_refuse_sapling_outputs_from_nu8() {
     use ::sapling::{Diversifier, zip32::ExtendedSpendingKey};
-    use zcash_protocol::{
-        memo::MemoBytes,
-        value::{BalanceError, MAX_MONEY},
-    };
+    use zcash_protocol::memo::MemoBytes;
 
     let recipient = ExtendedSpendingKey::master(&[7; 32])
         .to_diversifiable_full_viewing_key()
         .diversified_address(Diversifier([0; 11]))
         .unwrap();
-    let build = |last_output| {
-        let config =
-            V7CoinbaseConfig::new(Zatoshis::const_from_u64(MAX_MONEY), vec![], Zatoshis::ZERO);
-        let mut builder = Builder::new(network(), NU8.into(), BuildConfig::V7Coinbase(config));
-        for amount in [MAX_MONEY - 1, last_output] {
-            builder
-                .add_sapling_output::<Infallible>(
-                    None,
-                    recipient,
-                    Zatoshis::const_from_u64(amount),
-                    MemoBytes::empty(),
-                )
-                .unwrap();
-        }
-        build_coinbase(builder)
+    let add_output = |height: u32, config| {
+        Builder::new(network(), height.into(), config).add_sapling_output::<Infallible>(
+            None,
+            recipient,
+            Zatoshis::const_from_u64(100_000),
+            MemoBytes::empty(),
+        )
     };
-    assert_matches!(build(2), Err(Error::Balance(BalanceError::Underflow)));
-    assert_eq!(build(1).unwrap().check_v7_transaction_rules(), Ok(()));
+    for config in [
+        BuildConfig::Coinbase { miner_data: None },
+        BuildConfig::V7Coinbase(v7_coinbase(0)),
+    ] {
+        assert_matches!(
+            add_output(NU8, config),
+            Err(Error::SaplingBuilderNotAvailable)
+        );
+    }
+    assert_matches!(
+        add_output(NU8 - 1, BuildConfig::Coinbase { miner_data: None }),
+        Ok(())
+    );
 }
 
 #[test]
@@ -1070,24 +1072,27 @@ fn shielded_coinbase_payouts_are_publicly_recoverable() {
     )
     .address_at(0u32, ::orchard::keys::Scope::External);
 
-    for config in [
-        BuildConfig::Coinbase { miner_data: None },
-        BuildConfig::V7Coinbase(v7_coinbase(0)),
+    // A coinbase transaction pays Sapling outputs only before NU8 (ZIP 219).
+    for (config, height, sapling) in [
+        (BuildConfig::Coinbase { miner_data: None }, NU8 - 1, 100_000),
+        (BuildConfig::V7Coinbase(v7_coinbase(0)), NU8, 0),
     ] {
-        let mut builder = Builder::new(network(), NU8.into(), config);
-        builder
-            .add_sapling_output::<Infallible>(
-                Some(OutgoingViewingKey([1; 32])),
-                sapling_recipient,
-                Zatoshis::const_from_u64(100_000),
-                MemoBytes::empty(),
-            )
-            .unwrap();
+        let mut builder = Builder::new(network(), height.into(), config);
+        if sapling > 0 {
+            builder
+                .add_sapling_output::<Infallible>(
+                    Some(OutgoingViewingKey([1; 32])),
+                    sapling_recipient,
+                    Zatoshis::const_from_u64(sapling),
+                    MemoBytes::empty(),
+                )
+                .unwrap();
+        }
         builder
             .add_ironwood_output::<Infallible>(
                 None,
                 ironwood_recipient,
-                Zatoshis::const_from_u64(miner_reward(0, 0) - 100_000),
+                Zatoshis::const_from_u64(miner_reward(0, 0) - sapling),
                 MemoBytes::empty(),
             )
             .unwrap();
@@ -1101,23 +1106,27 @@ fn shielded_coinbase_payouts_are_publicly_recoverable() {
             "the two pre-v7 shielded pools share one digest"
         );
 
-        let outputs = tx.sapling_bundle().unwrap().shielded_outputs();
-        assert_eq!(outputs.len(), 1);
-        let (note, recipient, _) = try_sapling_output_recovery(
-            &OutgoingViewingKey([0; 32]),
-            &outputs[0],
-            Zip212Enforcement::On,
-        )
-        .unwrap();
-        assert_eq!(recipient, sapling_recipient);
-        assert_eq!(note.value().inner(), 100_000);
+        if sapling > 0 {
+            let outputs = tx.sapling_bundle().unwrap().shielded_outputs();
+            assert_eq!(outputs.len(), 1);
+            let (note, recipient, _) = try_sapling_output_recovery(
+                &OutgoingViewingKey([0; 32]),
+                &outputs[0],
+                Zip212Enforcement::On,
+            )
+            .unwrap();
+            assert_eq!(recipient, sapling_recipient);
+            assert_eq!(note.value().inner(), sapling);
+        } else {
+            assert!(tx.sapling_bundle().is_none());
+        }
         let ironwood = tx.ironwood_bundle().unwrap();
         assert_eq!(ironwood.actions().len(), 1);
         let (note, recipient, _) = ironwood
             .recover_output_with_ovk(0, &[0; 32].into())
             .unwrap();
         assert_eq!(recipient, ironwood_recipient);
-        assert_eq!(note.value().inner(), miner_reward(0, 0) - 100_000);
+        assert_eq!(note.value().inner(), miner_reward(0, 0) - sapling);
     }
 }
 
