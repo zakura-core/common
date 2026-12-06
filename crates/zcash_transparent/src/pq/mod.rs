@@ -1,9 +1,9 @@
-//! Standalone Bonsai (ZPQ-SHA2-160) primitives, backed by the `zpq-sha2-160` reference crate.
+//! Standalone Bonsai (ZPQ-B2SB-160) primitives, backed by the `zpq-blake2-160` reference crate.
 //!
 //! Bonsai is a SPHINCS+-style hash-based signature with 160-bit hash values, proposed in the
 //! draft ZIP "Post-Quantum Transparent Signature Scheme". The exact byte layout this crate
-//! verifies is the pinned `zpq-sha2-160` specification,
-//! <https://github.com/valargroup/bonsai/blob/zpq-sha2-160-v0.2.0/docs/spec.md>.
+//! verifies is the pinned `zpq-blake2-160` specification,
+//! <https://github.com/valargroup/bonsai/blob/zpq-blake2-160-v0.3.0/docs/spec.md>.
 //! Bonsai takes no signing context of its own, so this module binds one by signing the
 //! context's length as one byte, the context, then the message.
 //! The message and context are supplied by the caller; no transaction digest, wallet
@@ -40,7 +40,7 @@ pub const PQ_SCHEME_BONSAI: u8 = 1;
 /// an authenticated output's scheme does, through [`ParameterSet::from_scheme`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParameterSet {
-    /// Bonsai (ZPQ-SHA2-160). The only parameter set defined so far; a further one arrives as
+    /// Bonsai (ZPQ-B2SB-160). The only parameter set defined so far; a further one arrives as
     /// a new variant with a scheme number of its own.
     Bonsai,
 }
@@ -129,21 +129,21 @@ fn context_message(message: &[u8], context: &[u8]) -> Result<alloc::vec::Vec<u8>
     Ok(bytes)
 }
 
-/// Bonsai (ZPQ-SHA2-160) with exact typed seeds and public keys.
+/// Bonsai (ZPQ-B2SB-160) with exact typed seeds and public keys.
 pub mod bonsai {
     use super::{Error, context_message};
     use alloc::vec::Vec;
 
-    pub use zpq_sha2_160::{KeyMode, PUBLIC_KEY_BYTES, SIGNATURE_BYTES};
+    pub use zpq_blake2_160::{KeyMode, PUBLIC_KEY_BYTES, SIGNATURE_BYTES};
 
     /// Bytes in each seed, and in each half of a public key.
-    const N: usize = zpq_sha2_160::params::N;
+    const N: usize = zpq_blake2_160::params::N;
     /// Three concatenated seeds: the two secret inputs, then the public seed.
     pub const SEED_BYTES: usize = 3 * N;
 
     /// Reusable private signing key, with no debug formatting or secret export.
     /// Stored secrets are zeroized by the dependency on drop.
-    pub struct SigningKey(zpq_sha2_160::SigningKey);
+    pub struct SigningKey(zpq_blake2_160::SigningKey);
 
     impl SigningKey {
         /// Constructs a `mode` key from three concatenated seeds. Callers supply secure
@@ -163,7 +163,7 @@ pub mod bonsai {
                     .try_into()
                     .expect("the seed holds three parts of N bytes")
             };
-            Self(zpq_sha2_160::SigningKey::from_seeds(
+            Self(zpq_blake2_160::SigningKey::from_seeds(
                 mode,
                 part(0),
                 part(1),
@@ -198,7 +198,7 @@ pub mod bonsai {
             return Err(Error);
         }
         let message = context_message(message, context)?;
-        if zpq_sha2_160::verify(public_key, &message, signature) {
+        if zpq_blake2_160::verify(public_key, &message, signature) {
             Ok(())
         } else {
             Err(Error)
