@@ -10,6 +10,49 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.3] - 2026-12-06
+
+### Added
+
+- Added `v7::TransactionRuleError::SaplingBalanceNegative` and
+  `v7::TransactionRuleError::CoinbaseSaplingOutputs`, which
+  `TransactionData::check_v7_transaction_rules` returns for a v7 transaction
+  that moves value into the Sapling pool or pays a Sapling output in a
+  coinbase transaction, as ZIP 219 forbids from NU8
+  ([#809](https://github.com/zakura-core/common/pull/809)).
+- Convert `orchard::ValuePool` into `v7::ShieldedBundleType`
+  ([#817](https://github.com/zakura-core/common/pull/817)).
+
+### Changed
+
+- **Breaking:** `builder::Error` gains `SaplingDeposit`, which `Builder::build`
+  and `Builder::build_for_pczt` return from NU8 when the Sapling outputs are
+  worth more than the Sapling spends (ZIP 219)
+  ([#809](https://github.com/zakura-core/common/pull/809)).
+- From NU8 a coinbase `Builder` has no Sapling builder, so
+  `Builder::add_sapling_output` returns `Error::SaplingBuilderNotAvailable`
+  (ZIP 219) ([#809](https://github.com/zakura-core/common/pull/809)).
+- Build v7 PCZTs with Sapling, Orchard and Ironwood bundles alongside the legacy
+  and post-quantum transparent parts using `Builder::build_for_pczt`. Empty
+  shielded pools are omitted and v7 coinbase PCZTs remain unsupported
+  ([#817](https://github.com/zakura-core/common/pull/817)).
+- Convert `V7ShieldedSighashes` with `into_sapling_digests()` or
+  `into_orchard_digests(pool)`. A pool mismatch reports the expected and actual
+  bundle in `SighashError::IncompatibleShieldedPool`
+  ([#817](https://github.com/zakura-core/common/pull/817)).
+- `PreparedPqInputs::verify` now takes only the network and input index.
+  Preparing the verifier copies the PQ inputs and lock time so the cached
+  digests cannot be used with another transaction. Prepare again after
+  changing the transaction or its input scripts
+  ([#820](https://github.com/zakura-core/common/pull/820)).
+
+### Fixed
+
+- Transactions before v7 no longer expose mapped PQ inputs or outputs through
+  `pq_parts`. Freezing rejects these entries because the transaction format
+  cannot encode them or include them in the transaction ID
+  ([#820](https://github.com/zakura-core/common/pull/820)).
+
 ## [7.0.0-alpha.2] - 2026-12-05
 
 ### Added

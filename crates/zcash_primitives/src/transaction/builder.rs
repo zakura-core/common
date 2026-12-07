@@ -2261,8 +2261,14 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         unauthed_tx
             .check_v7_transaction_rules()
             .map_err(Error::V7Transaction)?;
+        // The PQ coins spent, in the order of the PQ inputs. Every v7 digest commits to
+        // them, the legacy transparent and shielded ones included.
+        let pq_spent = pq_signers
+            .iter()
+            .map(|signer| signer.coin)
+            .collect::<Vec<_>>();
         let prepared = (version == TxVersion::V7)
-            .then(|| V7SignatureHashes::new(&unauthed_tx))
+            .then(|| V7SignatureHashes::new(&unauthed_tx, &pq_spent))
             .transpose()
             .map_err(Error::Sighash)?;
         // Preparing v7 already computed the txid. Only earlier formats need its parts here.
@@ -2293,16 +2299,10 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 let prepared = prepared
                     .as_ref()
                     .expect("only a v7 transaction has post-quantum inputs or outputs");
-                let spent = pq_signers
-                    .iter()
-                    .map(|signer| signer.coin)
-                    .collect::<Vec<_>>();
                 let mut inputs = Vec::with_capacity(pq_signers.len());
                 let mut keys = Vec::new();
                 for (index, (input, signer)) in parts.inputs().iter().zip(pq_signers).enumerate() {
-                    let digest = prepared
-                        .pq_signature_hash(index, &spent)
-                        .map_err(Error::Sighash)?;
+                    let digest = prepared.pq_signature_hash(index).map_err(Error::Sighash)?;
                     let parameters = signer.coin.parameters();
                     let external = signer.key.is_none();
                     if let Some(key) = signer.key {
