@@ -242,7 +242,6 @@ impl BlockSpacing {
     pub const fn with_nu7_activation(nu7_activation: BlockHeight) -> Self {
         Self {
             nu7_activation: Some(nu7_activation),
-            ..Self::UNIFORM
         }
     }
 
