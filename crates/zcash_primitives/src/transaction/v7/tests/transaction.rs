@@ -1448,7 +1448,7 @@ fn coinbase_digest_precedes_accounting_validation() {
     // Independently computed by the ZIP 248 Python oracle.
     assert_eq!(
         hex::encode(actual.as_ref()),
-        "549c23a8618a5a34816825a583b6f3a637a6224b9f6489a5cfaaf88b508b3285"
+        "675f62fc1d14976674519285f99cd13b2d0158f5b12b3a7e951ba21b0ab4decb"
     );
     let (header, deltas, mut effects, auth) = envelope.into_parts();
     let cb = effects

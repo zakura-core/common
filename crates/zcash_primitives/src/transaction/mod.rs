@@ -81,8 +81,7 @@ pub enum TxVersion {
     /// Transaction version 6, specified in [ZIP 229](https://zips.z.cash/zip-0229).
     V6,
     /// Transaction version 7, the extensible transaction format specified in
-    /// [ZIP 248](https://zips.z.cash/zip-0248). Its version group ID is a placeholder; see
-    /// [`zcash_protocol::constants::V7_VERSION_GROUP_ID`].
+    /// [ZIP 248](https://zips.z.cash/zip-0248).
     V7,
 }
 
@@ -560,21 +559,23 @@ impl<A: Authorization> TransactionData<A> {
     /// the sign of the fee, that the value pool deltas sum to zero, that the transaction
     /// has an input and an output, that an Orchard or Ironwood bundle has spends or
     /// outputs enabled, that the Orchard and Sapling pool balances are not negative, that
-    /// the ZIP 233 NSM delta is not positive, that no transparent input has a null
-    /// previous output, that the transparent delta is consistent with the transparent
-    /// outputs, and that a coinbase transaction has no Orchard actions or Sapling
-    /// outputs, expires at its block height, deposits only into assigned lockboxes, and
-    /// has a coinbase delta equal to the block subsidy less the lockbox deposits and the
-    /// ZIP 235 fee contribution.
+    /// the ZIP 233 NSM delta is not positive, that the legacy and post-quantum input lists
+    /// each have at most [`v7::MAX_V7_INPUT_COUNT`] entries, that no transparent input
+    /// has a null previous output, that no previous output appears twice among the legacy
+    /// and post-quantum inputs, that the legacy and post-quantum transparent outputs are
+    /// worth at most `MAX_MONEY` in total, that the transparent delta is consistent with
+    /// the transparent outputs, and that a coinbase transaction has no Orchard actions or
+    /// Sapling outputs, expires at its block height, deposits only into assigned
+    /// lockboxes, and has a coinbase delta equal to the block subsidy less the lockbox
+    /// deposits and the ZIP 235 fee contribution.
     ///
     /// It does not verify proofs or signatures, or any rule on the contents of a shielded
     /// bundle, and it does not check the limit of 65,535 Sapling spends, Sapling outputs,
-    /// and Orchard or Ironwood actions, a previous output or nullifier that the
-    /// transaction repeats, or the total value of the transparent outputs of a
-    /// transaction with transparent inputs. Decoding does not check these rules, because a
-    /// transaction that breaks one is well-formed. Full validators call this, and then
-    /// check the rules that need the block or the spent outputs. Transactions of earlier
-    /// versions always pass.
+    /// and Orchard or Ironwood actions, or a nullifier that the transaction repeats.
+    /// Decoding checks the input count rule as well. It does not check the other rules,
+    /// because a transaction that breaks one is well-formed. Full validators call this, and
+    /// then check the rules that need the block or the spent outputs. Transactions of
+    /// earlier versions always pass.
     pub fn check_v7_transaction_rules(&self) -> Result<(), v7::TransactionRuleError> {
         v7::check_transaction_local_rules(self)
     }
