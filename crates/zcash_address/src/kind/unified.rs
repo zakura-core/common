@@ -1285,8 +1285,10 @@ pub trait Encoding: private::SealedContainer {
     /// Constructs a value of a unified container type from a vector of items,
     /// sorted according to typecode as specified in ZIP 316.
     ///
-    /// Callers may supply opaque address receivers or post-quantum viewing-key items.
-    /// The constructor parses recognized receivers by their wire typecode.
+    /// Callers may supply any data item as an opaque `Unknown` item. The constructor
+    /// parses an opaque item whose typecode it recognizes, as decoding does, and refuses
+    /// one whose typecode is in the metadata range. A Revision 0 viewing key keeps an
+    /// opaque item with typecode 0x01, which has no meaning there.
     /// This function will return an error if ZIP 316 invariants are violated.
     fn try_from_items(
         revision: Revision,
@@ -1294,21 +1296,21 @@ pub trait Encoding: private::SealedContainer {
     ) -> Result<Self, ParseError> {
         for item in &mut items {
             match item {
-                Uitem::Data(d) if Self::IS_ADDRESS => {
+                Uitem::Data(d) => {
                     if let DataTypecode::Unknown(raw) = d.typecode() {
                         match Typecode::try_from(raw)? {
                             Typecode::Data(DataTypecode::Unknown(_)) => {}
+                            // Decoding keeps this item opaque too.
+                            Typecode::Data(DataTypecode::P2sh)
+                                if revision == Revision::R0 && !Self::IS_ADDRESS => {}
                             Typecode::Data(known) => *d = Self::Item::parse(known, d.data())?,
                             Typecode::Metadata(_) => {
                                 return Err(ParseError::InvalidEncoding(format!(
-                                    "Metadata typecode {raw:#x} cannot identify a receiver"
+                                    "Metadata typecode {raw:#x} cannot identify a data item"
                                 )));
                             }
                         }
                     }
-                }
-                Uitem::Data(d) if d.typecode() == DataTypecode::Unknown(PQ_FORMAT_0_TYPECODE) => {
-                    *d = Self::Item::parse(DataTypecode::PqTransparent, d.data())?;
                 }
                 Uitem::Metadata(MetadataItem::Unknown { typecode, .. })
                     if !(METADATA_TYPECODE_MIN..=METADATA_TYPECODE_MAX).contains(typecode) =>
@@ -1521,6 +1523,116 @@ mod tests {
                 Err(ParseError::InvalidEncoding(_))
             ));
         }
+    }
+
+    /// A viewing key, like an address, may carry an item as an opaque `Unknown` item. The
+    /// constructor reads an opaque item whose typecode it recognizes the way decoding
+    /// does, at Revision 0 and Revision 2, so that every viewing key it builds decodes to
+    /// itself.
+    #[test]
+    fn opaque_viewing_key_items_follow_item_rules() {
+        use alloc::{format, vec, vec::Vec};
+        use core::fmt::Debug;
+        use zcash_protocol::{consensus::NetworkType, encoding::CompactSize};
+
+        use super::{DataTypecode, Encoding, ParseError, Revision, Uitem, private::SealedItem};
+        use crate::unified::{Ufvk, Uivk};
+
+        /// A P2SH viewing key item: a 2-of-2 BIP 388 wallet policy whose key placeholders
+        /// end in `multipath`, with zeroed key information.
+        fn policy(multipath: &str) -> Vec<u8> {
+            let template = format!("sh(sortedmulti(2,@0{multipath},@1{multipath}))");
+            let mut payload = vec![];
+            CompactSize::write(&mut payload, template.len()).unwrap();
+            payload.extend_from_slice(template.as_bytes());
+            CompactSize::write(&mut payload, 2).unwrap();
+            // A chain code and a compressed public key for each key.
+            payload.extend_from_slice(&[0; 2 * 65]);
+            payload
+        }
+
+        /// Checks a container kind whose P2PKH, Sapling and Orchard items are `lengths`
+        /// bytes long, and whose P2SH item placeholders end in `multipath`, not `other`.
+        fn check<C>(lengths: [usize; 3], multipath: &str, other: &str)
+        where
+            C: Encoding + PartialEq + Debug,
+            C::Item: PartialEq + Debug,
+        {
+            let opaque = |typecode: u32, data: &[u8]| {
+                Uitem::Data(C::Item::parse(DataTypecode::Unknown(typecode), data).unwrap())
+            };
+            let decode = |container: &C| {
+                C::decode(&container.encode(&NetworkType::Main)).map(|(_, _, decoded)| decoded)
+            };
+            // ZIP 316 defines no item with typecode 0x05, so the item stays opaque. It is
+            // not transparent, as a Revision 0 container needs.
+            let unknown = opaque(0x05, &[34; 50]);
+
+            for revision in [Revision::R0, Revision::R2] {
+                let build = |items: Vec<Uitem<C::Item>>| C::try_from_items(revision, items);
+
+                // A malformed P2PKH, Sapling or Orchard item, or an item with a metadata
+                // typecode. No item of a known typecode is 50 bytes long. At Revision 2,
+                // also a malformed P2SH item, and one whose placeholders end in the other
+                // kind's suffix. Revision 0 keeps an opaque 0x01 item opaque, as decoding
+                // does: `r0_ufvk_treats_p2sh_item_as_unrecognised` and
+                // `r0_uivk_treats_p2sh_item_as_unrecognised` check it.
+                let mut malformed: Vec<(u32, Vec<u8>)> = [0x00, 0x02, 0x03, 0xc0, 0xe0, 0xfc]
+                    .into_iter()
+                    .map(|typecode| (typecode, vec![34; 50]))
+                    .collect();
+                if revision == Revision::R2 {
+                    malformed.extend([(0x01, vec![34; 50]), (0x01, policy(other))]);
+                }
+                for (typecode, data) in malformed {
+                    if let Ok(built) = build(vec![opaque(typecode, &data), unknown.clone()]) {
+                        panic!(
+                            "built a {revision} container with opaque typecode {typecode:#x}, \
+                             and decoding its encoding gives {:?}",
+                            decode(&built)
+                        );
+                    }
+                }
+
+                // A well-formed item of a known typecode becomes the parsed item, and one
+                // of a typecode above the metadata range stays opaque.
+                let mut well_formed: Vec<(u32, Vec<u8>)> = [0x00, 0x02, 0x03]
+                    .into_iter()
+                    .zip(lengths)
+                    .map(|(typecode, length)| (typecode, vec![34; length]))
+                    .collect();
+                if revision == Revision::R2 {
+                    well_formed.push((0x01, policy(multipath)));
+                }
+                well_formed.push((0xfd, vec![34; 50]));
+                for (typecode, data) in well_formed {
+                    let built = build(vec![opaque(typecode, &data), unknown.clone()]).unwrap();
+                    assert_eq!(
+                        decode(&built).as_ref(),
+                        Ok(&built),
+                        "{revision}, typecode {typecode:#x}"
+                    );
+                    let Typecode::Data(data_typecode) = Typecode::try_from(typecode).unwrap()
+                    else {
+                        unreachable!("a data typecode");
+                    };
+                    let item = Uitem::Data(C::Item::parse(data_typecode, &data).unwrap());
+                    assert!(built.items_as_parsed().contains(&item));
+                    assert_eq!(built.items_as_parsed().len(), 2);
+                }
+            }
+
+            // A Revision 0 container needs an item that is not transparent. The
+            // constructor parses an opaque P2PKH item before it checks that, as decoding
+            // does.
+            assert_eq!(
+                C::try_from_items(Revision::R0, vec![opaque(0x00, &vec![34; lengths[0]])]),
+                Err(ParseError::OnlyTransparent)
+            );
+        }
+
+        check::<Ufvk>([65, 128, 96], "/**", "/*");
+        check::<Uivk>([65, 64, 64], "/*", "/**");
     }
 
     /// No full viewing key may carry the PQ typecode, at any revision.
