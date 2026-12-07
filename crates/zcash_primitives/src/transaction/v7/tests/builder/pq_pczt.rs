@@ -521,6 +521,51 @@ fn the_signer_refuses_a_bad_signature() {
     assert_eq!(bundle.inputs()[0].signature(), None);
 }
 
+/// A batch that fails at its second input stores no signature, not even the valid one
+/// the signer callback returned for the first input: the section is unchanged.
+#[test]
+fn a_refused_batch_leaves_every_input_unchanged() {
+    let (mut parts, _) = pczt(2, false);
+    let tx = effects(&parts);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    let before = bundle.clone();
+    // The second input gets a signature that does not verify, a signature with a
+    // trailing byte, or a failing callback.
+    for failure in 0..3 {
+        let result = bundle.sign(&tx, network().network_type(), |request| {
+            let mut signature = bonsai_sign(SEEDS[request.pq_input()], request);
+            match (request.pq_input(), failure) {
+                (0, _) => Ok(Some(signature)),
+                (_, 0) => {
+                    signature[0] ^= 1;
+                    Ok(Some(signature))
+                }
+                (_, 1) => {
+                    signature.push(0);
+                    Ok(Some(signature))
+                }
+                _ => Err("the device was unplugged"),
+            }
+        });
+        match failure {
+            0 => assert_matches!(
+                result,
+                Err(SignerError::Signature(PqSignatureError::Invalid(_)))
+            ),
+            1 => assert_matches!(
+                result,
+                Err(SignerError::Signature(PqSignatureError::Length { .. }))
+            ),
+            _ => assert_matches!(result, Err(SignerError::Signer(_))),
+        }
+        assert!(
+            bundle.inputs()[0].signature().is_none(),
+            "failure {failure} left input 0 signed"
+        );
+        assert_eq!(*bundle, before);
+    }
+}
+
 #[test]
 fn the_signer_refuses_a_transaction_with_other_effects() {
     let (mut parts, _) = pczt(2, false);
@@ -1309,6 +1354,36 @@ mod checked_signer {
             parts.pq_transparent.as_ref().unwrap().inputs()[0].signature(),
             None
         );
+    }
+
+    /// [`CheckedSigner::sign`] stores signatures as [`Bundle::sign`] does: a batch that
+    /// fails at its last input stores no signature, not even the valid one that the signer
+    /// callback returned for the first input.
+    #[test]
+    fn the_checked_signer_stores_no_signature_from_a_refused_batch() {
+        let (mut parts, _) = labelled(2, false);
+        let tx = effects(&parts);
+        let before = parts.pq_transparent.clone().unwrap();
+        let checked = check(&mut parts, &tx, &[SEEDS[0], SEEDS[1]]).unwrap();
+        let mut asked = Vec::new();
+        let signed = checked.sign(|request| {
+            asked.push(request.pq_input());
+            Ok::<_, Infallible>(Some(match request.pq_input() {
+                0 => bonsai_sign(SEEDS[0], request),
+                _ => alloc::vec![0xaa; bonsai::SIGNATURE_BYTES],
+            }))
+        });
+        assert_matches!(
+            signed,
+            Err(SignerError::Signature(PqSignatureError::Invalid(_)))
+        );
+        assert_eq!(asked, [0, 1]);
+        let bundle = parts.pq_transparent.as_ref().unwrap();
+        assert!(
+            bundle.inputs()[0].signature().is_none(),
+            "the refused batch left input 0 signed"
+        );
+        assert_eq!(*bundle, before);
     }
 
     /// A valid signature that an earlier session made for one of the signer's own inputs

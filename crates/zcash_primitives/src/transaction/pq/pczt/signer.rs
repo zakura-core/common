@@ -41,8 +41,8 @@ impl super::Bundle {
     /// from any key.
     ///
     /// Each signature must have the parameter set's length and verify against the
-    /// request, or this returns an error. Signatures accepted before the error stay in
-    /// the section.
+    /// request, or this returns an error. This stores the signatures only after `sign`
+    /// returned and this checked all of them, so an error leaves the section unchanged.
     ///
     /// This is the unchecked Signer primitive. It signs for whatever key a body names,
     /// and it checks neither the outputs, nor the claimed values, nor the legacy inputs.
@@ -192,18 +192,23 @@ impl super::Bundle {
         })
     }
 
-    /// Asks `sign` for each request in turn, and stores each signature it returns after
-    /// checking it against the request.
+    /// Asks `sign` for each request in turn and checks each signature it returns against
+    /// the request. Stores the signatures only after every request succeeds, so a refused
+    /// batch leaves the section unchanged.
     fn apply_signatures<E>(
         &mut self,
         requests: Vec<PqSigningRequest>,
         mut sign: impl FnMut(&PqSigningRequest) -> Result<Option<Vec<u8>>, E>,
     ) -> Result<(), SignerError<E>> {
+        let mut signatures = Vec::with_capacity(requests.len());
         for request in requests {
             if let Some(signature) = sign(&request).map_err(SignerError::Signer)? {
                 request.check(&signature).map_err(SignerError::Signature)?;
-                self.inputs[request.pq_input()].signature = Some(signature);
+                signatures.push((request.pq_input(), signature));
             }
+        }
+        for (index, signature) in signatures {
+            self.inputs[index].signature = Some(signature);
         }
         Ok(())
     }
