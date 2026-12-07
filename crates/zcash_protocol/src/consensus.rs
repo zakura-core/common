@@ -56,14 +56,20 @@ pub const NU7_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT: usize = 330;
 /// [ZIP 218]: https://zips.z.cash/zip-0218#shielded-pool-action-limits
 pub const NU7_GLOBAL_SHIELDED_BUDGET: usize = 330;
 
-/// Target spacing in seconds from the ZIP 223 activation.
-pub const NU8_TARGET_SPACING: u32 = 20;
-/// ZIP 223 limit on Sapling spends plus outputs per block.
-pub const NU8_SAPLING_BLOCK_IO_LIMIT: usize = 240;
-/// ZIP 223 limit on actions in each of the Orchard and Ironwood pools.
-pub const NU8_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT: usize = 264;
-/// ZIP 223 limit on the combined shielded cost per block.
-pub const NU8_GLOBAL_SHIELDED_BUDGET: usize = 264;
+/// The target spacing in seconds from NU8: NU7's 25 seconds.
+///
+/// NU8 keeps NU7's spacing and block limits, because Zakura backed out ZIP 223's
+/// 20-second blocks ([zakura#2874]).
+///
+/// [zakura#2874]: https://github.com/zakura-core/zakura/pull/2874
+pub const NU8_TARGET_SPACING: u32 = SECONDS_PER_BLOCK / NU7_POW_TARGET_SPACING_RATIO;
+/// The limit on Sapling spends plus outputs per block from NU8: NU7's limit.
+pub const NU8_SAPLING_BLOCK_IO_LIMIT: usize = NU7_SAPLING_BLOCK_IO_LIMIT;
+/// The limit on actions in each of the Orchard and Ironwood pools per block from NU8:
+/// NU7's limit.
+pub const NU8_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT: usize = NU7_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT;
+/// The limit on the combined shielded cost per block from NU8: NU7's limit.
+pub const NU8_GLOBAL_SHIELDED_BUDGET: usize = NU7_GLOBAL_SHIELDED_BUDGET;
 
 impl BlockHeight {
     pub const fn from_u32(v: u32) -> BlockHeight {

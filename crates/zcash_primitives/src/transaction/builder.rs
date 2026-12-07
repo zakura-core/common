@@ -71,8 +71,9 @@ pub const PRE_NU7_DEFAULT_TX_EXPIRY_DELTA: u32 = 40;
 pub const NU7_DEFAULT_TX_EXPIRY_DELTA: u32 =
     consensus::NU7_POW_TARGET_SPACING_RATIO * PRE_NU7_DEFAULT_TX_EXPIRY_DELTA;
 
-/// ZIP 223's default expiry delta at 20 seconds per block (about 50 minutes).
-pub const NU8_DEFAULT_TX_EXPIRY_DELTA: u32 = 150;
+/// The default expiry delta from NU8: NU7's delta, because NU8 keeps NU7's 25-second
+/// spacing.
+pub const NU8_DEFAULT_TX_EXPIRY_DELTA: u32 = NU7_DEFAULT_TX_EXPIRY_DELTA;
 
 /// Returns the ordinary transaction expiry delta at the candidate inclusion height.
 /// Explicit expiry overrides and coinbase expiry are independent of this default.
@@ -80,9 +81,7 @@ pub fn default_tx_expiry_delta<P: consensus::Parameters>(
     params: &P,
     target_height: BlockHeight,
 ) -> u32 {
-    if params.is_nu_active(consensus::NetworkUpgrade::Nu8, target_height) {
-        NU8_DEFAULT_TX_EXPIRY_DELTA
-    } else if consensus::nu7_activation_height(params).is_some_and(|h| h <= target_height) {
+    if consensus::nu7_activation_height(params).is_some_and(|h| h <= target_height) {
         NU7_DEFAULT_TX_EXPIRY_DELTA
     } else {
         PRE_NU7_DEFAULT_TX_EXPIRY_DELTA
@@ -100,36 +99,24 @@ pub fn check_shielded_budget<P: consensus::Parameters>(
     orchard_actions: usize,
     ironwood_actions: usize,
 ) -> Result<(), &'static str> {
-    let (sapling_limit, orchard_limit, combined_limit) =
-        if params.is_nu_active(consensus::NetworkUpgrade::Nu8, target_height) {
-            // ZIP 223 scales each ZIP 218 limit by 4/5 at 20-second spacing.
-            (
-                consensus::NU8_SAPLING_BLOCK_IO_LIMIT,
-                consensus::NU8_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT,
-                consensus::NU8_GLOBAL_SHIELDED_BUDGET,
-            )
-        } else if consensus::nu7_activation_height(params).is_some_and(|h| h <= target_height) {
-            (
-                consensus::NU7_SAPLING_BLOCK_IO_LIMIT,
-                consensus::NU7_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT,
-                consensus::NU7_GLOBAL_SHIELDED_BUDGET,
-            )
-        } else {
-            return Ok(());
-        };
+    if consensus::nu7_activation_height(params).is_none_or(|h| target_height < h) {
+        return Ok(());
+    }
     let sapling = sapling_spends
         .checked_add(sapling_outputs)
         .ok_or("Sapling count overflow")?;
-    if sapling > sapling_limit {
+    if sapling > consensus::NU7_SAPLING_BLOCK_IO_LIMIT {
         return Err("NU7 Sapling spends plus outputs exceed the per-pool limit");
     }
-    if orchard_actions > orchard_limit || ironwood_actions > orchard_limit {
+    if orchard_actions > consensus::NU7_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT
+        || ironwood_actions > consensus::NU7_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT
+    {
         return Err("NU7 Orchard or Ironwood actions exceed the per-pool limit");
     }
     if sapling
         .checked_add(orchard_actions)
         .and_then(|n| n.checked_add(ironwood_actions))
-        .is_none_or(|n| n > combined_limit)
+        .is_none_or(|n| n > consensus::NU7_GLOBAL_SHIELDED_BUDGET)
     {
         return Err("NU7 combined shielded budget exceeds the block limit");
     }
@@ -1314,7 +1301,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
     /// # Default values
     ///
     /// The expiry height will be set to the given height plus the default transaction
-    /// expiry delta (40 blocks before NU7, 120 at NU7, and 150 at NU8).
+    /// expiry delta (40 blocks before NU7 and 120 from NU7).
     pub fn new(params: P, target_height: BlockHeight, build_config: BuildConfig) -> Self {
         let consensus_branch_id = BranchId::for_height(&params, target_height);
         // Historical bundle versions remain available to readers; construction
@@ -2809,23 +2796,14 @@ mod tests {
 
     #[test]
     #[cfg(feature = "circuits")]
-    fn wallet_policy_follows_the_active_spacing_even_when_local_upgrades_coincide() {
+    fn nu8_keeps_nu7_wallet_policy_even_when_local_upgrades_coincide() {
         use zcash_protocol::zip318::BlockSpacing;
-        for (nu7, nu8, middle_expiry, middle_seconds) in [
-            (None, 12, 150, 20),
-            (Some(12), 12, 150, 20),
-            (Some(13), 12, 150, 20),
-            (Some(12), 13, 120, 25),
-        ] {
+        for (nu7, nu8) in [(None, 12), (Some(12), 12), (Some(13), 12), (Some(12), 13)] {
             let mut network = nu7_test_network();
             network.nu7 = nu7.map(Into::into);
             network.nu8 = Some(nu8.into());
             let spacing = BlockSpacing::for_network(&network);
-            for (height, expiry, seconds) in [
-                (11, 40, 75),
-                (12, middle_expiry, middle_seconds),
-                (13, 150, 20),
-            ] {
+            for (height, expiry, seconds) in [(11, 40, 75), (12, 120, 25), (13, 120, 25)] {
                 let height = height.into();
                 assert_eq!(super::default_tx_expiry_delta(&network, height), expiry);
                 assert_eq!(spacing.target_spacing_seconds(height), seconds);
@@ -2833,28 +2811,25 @@ mod tests {
                     super::check_shielded_budget(&network, height, 0, 0, 331, 0).is_ok(),
                     seconds == 75
                 );
-                assert_eq!(
-                    super::check_shielded_budget(&network, height, 0, 0, 300, 0).is_ok(),
-                    seconds != 20
-                );
+                assert!(super::check_shielded_budget(&network, height, 0, 0, 330, 0).is_ok());
             }
         }
     }
 
     #[test]
     #[cfg(feature = "circuits")]
-    fn twenty_second_shielded_limits_apply_at_candidate_height() {
+    fn nu8_keeps_nu7_shielded_limits() {
         let mut network = nu7_test_network();
         network.nu8 = Some(20u32.into());
         for (spends, outputs, orchard, ironwood, allowed) in [
-            (239, 1, 24, 0, true),
-            (240, 1, 0, 0, false),
-            (0, 0, 264, 0, true),
-            (0, 0, 265, 0, false),
-            (0, 0, 0, 264, true),
-            (0, 0, 0, 265, false),
-            (0, 0, 132, 132, true),
-            (0, 0, 132, 133, false),
+            (299, 1, 30, 0, true),
+            (300, 1, 0, 0, false),
+            (0, 0, 330, 0, true),
+            (0, 0, 331, 0, false),
+            (0, 0, 0, 330, true),
+            (0, 0, 0, 331, false),
+            (0, 0, 165, 165, true),
+            (0, 0, 165, 166, false),
         ] {
             for height in [19u32, 20, 21] {
                 let result = super::check_shielded_budget(
@@ -2865,7 +2840,7 @@ mod tests {
                     orchard,
                     ironwood,
                 );
-                assert_eq!(result.is_ok(), height < 20 || allowed);
+                assert_eq!(result.is_ok(), allowed);
             }
         }
     }
@@ -3074,14 +3049,14 @@ mod tests {
     fn ordinary_and_deferred_expiry_use_the_target_height() {
         let mut params = nu7_test_network();
         let activation = params.activation_height(NetworkUpgrade::Nu7).unwrap();
-        let twenty_seconds = activation + 10;
-        params.nu8 = Some(twenty_seconds);
+        let nu8 = activation + 10;
+        params.nu8 = Some(nu8);
         for (target, delta) in [
             (activation - 1, 40),
             (activation, 120),
-            (twenty_seconds - 1, 120),
-            (twenty_seconds, 150),
-            (twenty_seconds + 1, 150),
+            (nu8 - 1, 120),
+            (nu8, 120),
+            (nu8 + 1, 120),
         ] {
             let builder = Builder::new(
                 params,
