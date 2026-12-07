@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     CheckBudget, Error, MAX_ARGUMENT_BYTES, MAX_COPY_BYTES, SignatureChecker, SpendingInput,
-    check_tests::push, defines, eval_script,
+    check_tests::push, defines, eval_script, execute,
 };
 use crate::{
     Opcode,
@@ -27,8 +27,10 @@ const ELSE: u8 = 0x67;
 const ENDIF: u8 = 0x68;
 const DROP: u8 = 0x75;
 const DUP: u8 = 0x76;
+const SWAP: u8 = 0x7c;
 const SIZE: u8 = 0x82;
 const EQUAL: u8 = 0x87;
+const EQUALVERIFY: u8 = 0x88;
 const NUMEQUALVERIFY: u8 = 0x9d;
 const ADD: u8 = 0x93;
 const SHA256: u8 = 0xa8;
@@ -353,6 +355,112 @@ fn dup_copies_at_most_520_bytes() {
     measured.extend([NUMEQUALVERIFY, DROP, OP_1]);
     assert_eq!(run(core::slice::from_ref(&argument), &measured), Ok(true));
     assert_eq!(run(&[argument.clone(), argument], &[EQUAL]), Ok(true));
+}
+
+/// Accepts every non-empty signature and every lock time, so that the checks and
+/// `CHECKLOCKTIMEVERIFY` run to their results instead of failing.
+struct AcceptAll;
+
+impl SignatureChecker for AcceptAll {
+    fn check_signature(
+        &self,
+        signature: &[u8],
+        _: &[u8],
+        _: &script::Code,
+    ) -> Result<bool, interpreter::Error> {
+        Ok(!signature.is_empty())
+    }
+
+    fn check_lock_time(&self, _: i64) -> bool {
+        true
+    }
+}
+
+/// The items of a stack longer than [`MAX_COPY_BYTES`], sorted.
+fn large_items(mut stack: interpreter::Stack<Vec<u8>>) -> Vec<Vec<u8>> {
+    let mut items = Vec::new();
+    while let Ok(item) = stack.pop() {
+        if item.len() > MAX_COPY_BYTES {
+            items.push(item);
+        }
+    }
+    items.sort();
+    items
+}
+
+#[test]
+fn only_the_input_supplies_an_item_longer_than_520_bytes() {
+    // Every opcode of the table that is not a push or a branch: fifteen shared operations,
+    // CHECKLOCKTIMEVERIFY and the three checks.
+    let operations: Vec<u8> = (0..=u8::MAX)
+        .filter(|&byte| defines(byte) && !matches!(byte, 0x00..=0x60 | IF | NOTIF | ELSE | ENDIF))
+        .collect();
+    assert_eq!(operations.len(), 19);
+    // Each operation alone, each ordered pair, and each pair as the two arms of a branch.
+    let mut bodies = Vec::new();
+    for &first in &operations {
+        bodies.push(vec![first]);
+        for &second in &operations {
+            bodies.push(vec![first, second]);
+            bodies.push(vec![IF, first, ELSE, second, ENDIF]);
+        }
+    }
+    // Arguments just over and at the copy bound, and the true and false items a branch takes.
+    let pool = [
+        vec![0xaa; MAX_ARGUMENT_BYTES],
+        vec![0xbb; MAX_COPY_BYTES + 1],
+        vec![0xcc; MAX_COPY_BYTES],
+        vec![1],
+        vec![],
+    ];
+    let budget = CheckBudget::new(usize::MAX, core::num::NonZeroUsize::MIN);
+    let mut runs_keeping_a_large_item = 0;
+    for first in &pool {
+        for second in &pool {
+            for third in &pool {
+                let arguments = [first.clone(), second.clone(), third.clone()];
+                let input: Vec<u8> = arguments.iter().flat_map(|item| push(item)).collect();
+                let before = large_items(super::parse_input_stack(&input).unwrap());
+                for body in &bodies {
+                    let Ok(stack) =
+                        execute(&input, &script::Code(body.clone()), &AcceptAll, budget)
+                    else {
+                        continue;
+                    };
+                    // Every item over 520 bytes left on the stack is an argument, and no
+                    // argument appears more often than the input pushed it.
+                    let mut unclaimed = before.clone();
+                    for item in large_items(stack) {
+                        let position = unclaimed.iter().position(|argument| *argument == item);
+                        assert!(
+                            position.map(|index| unclaimed.remove(index)).is_some(),
+                            "{body:02x?} made an item of {} bytes",
+                            item.len()
+                        );
+                        runs_keeping_a_large_item += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(runs_keeping_a_large_item > 0);
+}
+
+#[test]
+fn swap_and_drop_move_an_item_of_any_size() {
+    let (a, b) = (
+        vec![0xaa; MAX_ARGUMENT_BYTES],
+        vec![0xbb; MAX_ARGUMENT_BYTES],
+    );
+    // SWAP SHA256 <H(a)> EQUALVERIFY SHA256 <H(b)> EQUAL: both arguments arrive intact, in
+    // swapped order.
+    let mut body = vec![SWAP, SHA256];
+    body.extend(push(&Sha256::digest(&a)));
+    body.extend([EQUALVERIFY, SHA256]);
+    body.extend(push(&Sha256::digest(&b)));
+    body.push(EQUAL);
+    assert_eq!(run(&[a.clone(), b.clone()], &body), Ok(true));
+    assert_eq!(run(&[a, b], &[SWAP, DROP, DROP, OP_1]), Ok(true));
 }
 
 /// A checker for spends that run no signature check, with the lock time rule of a real

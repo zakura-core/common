@@ -43,10 +43,22 @@
 //! ## Bounded work outside the signature checks
 //!
 //! An argument may hold [`MAX_ARGUMENT_BYTES`], fifteen times the 520 bytes a legacy item may
-//! hold. `DUP`, the only opcode in the table that copies an item, copies at most
-//! [`MAX_COPY_BYTES`]. So a script holds one copy of each larger argument, and `SHA256`,
-//! `EQUAL` or `SIZE` reads it at most once. Every other item a script hashes or copies is at
-//! most 520 bytes, as in a legacy script.
+//! hold. Only the input supplies an item longer than [`MAX_COPY_BYTES`]; no opcode in the
+//! table makes one:
+//!
+//! - every push in the script carries at most 520 bytes, executed or not;
+//! - `DUP`, the only opcode that copies an item, fails on an item longer than
+//!   [`MAX_COPY_BYTES`];
+//! - `SWAP` moves an item and `DROP` removes one, at any size, so neither adds bytes;
+//! - every other opcode that pushes an item pushes at most 32 bytes: a hash, a number of at
+//!   most 5 bytes or a truth value;
+//! - the table has no alternate stack, so no item leaves the stack and comes back.
+//!
+//! So a script holds one copy of each larger argument. `SHA256` and `EQUAL` remove the items
+//! they read, so each hashes or compares that argument at most once. `SIZE` leaves its
+//! operand on the stack and pushes only its length, and `CHECKLOCKTIMEVERIFY` refuses an
+//! operand longer than 5 bytes. Every other item a script hashes or copies is at most 520
+//! bytes, as in a legacy script.
 //!
 //! ## Canonical spends
 //!
@@ -870,6 +882,26 @@ pub fn eval_script(
     checker: &dyn SignatureChecker,
     budget: CheckBudget,
 ) -> Result<bool, Error> {
+    let stack = execute(input, program, checker, budget)?;
+    // Exactly one item, so neither an extra argument nor an unconsumed result can be
+    // ignored. The legacy evaluator applies this only as the optional `CleanStack` policy.
+    if stack.len() != 1 {
+        return Err(script::Error::CleanStack.into());
+    }
+    // And that item is exactly `0x01`, the true result every comparison and check pushes.
+    // Any other true value, such as an argument the script leaves as its result, has many
+    // spellings, so a third party could respell it.
+    Ok(stack.last().is_ok_and(|item| item.as_slice() == [1]))
+}
+
+/// Runs `program` on the arguments `input` pushes, as [`eval_script`] does, and returns the
+/// final stack, before the rules on that stack apply.
+fn execute(
+    input: &[u8],
+    program: &script::Code,
+    checker: &dyn SignatureChecker,
+    budget: CheckBudget,
+) -> Result<Stack<Vec<u8>>, Error> {
     // Bound both byte streams before allocating argument values or executing anything.
     if input.len() > MAX_INPUT_SCRIPT_BYTES {
         return Err(Error::InputSize);
@@ -891,7 +923,7 @@ pub fn eval_script(
             .map_err(script::Error::Opcode)
             .map(|op| PqInstruction::from_parsed_opcode(op, &budgeted_checker))
     });
-    let stack = script::iter::eval(
+    Ok(script::iter::eval(
         pq_instructions,
         // Locktimes have to mean what they say, and numbers and the script's own pushes
         // have one encoding each. Every other legacy flag is either specific to ECDSA or
@@ -901,16 +933,7 @@ pub fn eval_script(
         parse_input_stack(input)?,
         &budgeted_checker,
         Some(MAX_STACK_BYTES),
-    )?;
-    // Exactly one item, so neither an extra argument nor an unconsumed result can be
-    // ignored. The legacy evaluator applies this only as the optional `CleanStack` policy.
-    if stack.len() != 1 {
-        return Err(script::Error::CleanStack.into());
-    }
-    // And that item is exactly `0x01`, the true result every comparison and check pushes.
-    // Any other true value, such as an argument the script leaves as its result, has many
-    // spellings, so a third party could respell it.
-    Ok(stack.last().is_ok_and(|item| item.as_slice() == [1]))
+    )?)
 }
 
 #[cfg(test)]
