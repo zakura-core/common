@@ -25,6 +25,7 @@ const IF: u8 = 0x63;
 const NOTIF: u8 = 0x64;
 const ELSE: u8 = 0x67;
 const ENDIF: u8 = 0x68;
+const VERIFY: u8 = 0x69;
 const DROP: u8 = 0x75;
 const DUP: u8 = 0x76;
 const SWAP: u8 = 0x7c;
@@ -214,14 +215,29 @@ fn every_if_has_one_endif_and_at_most_one_else() {
     ] {
         assert_eq!(run(&[], &body), unbalanced(Control::OP_ELSE), "{body:?}");
     }
-    // An ELSE or ENDIF with no open IF, and an IF that never closes, even when the ENDIF
-    // would come only after a failure.
-    assert_eq!(run(&[], &[OP_1, ELSE]), unbalanced(Control::OP_ELSE));
-    assert_eq!(run(&[], &[OP_1, ENDIF]), unbalanced(Control::OP_ENDIF));
-    assert_eq!(
-        run(&[], &[OP_1, IF, OP_0, IF, ENDIF]),
-        Err(Error::Script(script::Error::UnclosedConditional(1)))
-    );
+    // An ELSE or ENDIF with no open IF, and an IF that never closes. Each fails before
+    // anything runs, so a VERIFY that would fail first does not decide the error, and the
+    // rule holds where execution never reaches the bad branch opcode.
+    let fails_first = [OP_0, VERIFY];
+    for (tail, expected) in [
+        (vec![ELSE], unbalanced(Control::OP_ELSE)),
+        (vec![ENDIF], unbalanced(Control::OP_ENDIF)),
+        (
+            vec![OP_1, IF, OP_0, IF, ENDIF],
+            Err(Error::Script(script::Error::UnclosedConditional(1))),
+        ),
+    ] {
+        assert_eq!(
+            run(&[], &[&[OP_1][..], &tail].concat()),
+            expected,
+            "{tail:?}"
+        );
+        assert_eq!(
+            run(&[], &[&fails_first[..], &tail].concat()),
+            expected,
+            "{tail:?}"
+        );
+    }
 }
 
 #[test]
