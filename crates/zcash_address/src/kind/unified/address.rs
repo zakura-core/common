@@ -696,6 +696,18 @@ mod tests {
     }
 
     #[test]
+    fn metadata_typecodes_cannot_identify_address_receivers() {
+        let items = data_items(&[Receiver::Unknown {
+            typecode: 0xe0,
+            data: vec![1; 4],
+        }]);
+        assert!(matches!(
+            Address::try_from_items(Revision::R2, items),
+            Err(ParseError::InvalidEncoding(_))
+        ));
+    }
+
+    #[test]
     fn pq_companion_rule_enforced_on_construction_and_decoding() {
         let bonsai = Receiver::PqTransparent(PqReceiver::new(PqScheme::Bonsai, [2; 32]));
         let orchard = Receiver::Orchard([3; 43]);
@@ -712,7 +724,17 @@ mod tests {
             typecode: 3,
             data: vec![3; 43],
         };
-        // The companion rule accepts it, and a decoder reads it back as the Orchard receiver.
+        let malformed_orchard = Receiver::Unknown {
+            typecode: 3,
+            data: vec![3; 5],
+        };
+        assert!(matches!(
+            Address::try_from_items(
+                Revision::R2,
+                data_items(&[bonsai.clone(), malformed_orchard])
+            ),
+            Err(ParseError::InvalidEncoding(_))
+        ));
         let mixed =
             Address::try_from_items(Revision::R2, data_items(&[bonsai.clone(), opaque_orchard]))
                 .unwrap();
@@ -845,7 +867,7 @@ mod tests {
                     bonsai.clone(),
                 ])
             ),
-            Err(ParseError::InvalidPqCompanion(DataTypecode::Unknown(0x00)))
+            Err(ParseError::InvalidPqCompanion(DataTypecode::P2pkh))
         );
 
         // Forward compatibility: an address *without* Bonsai containing a known receiver
