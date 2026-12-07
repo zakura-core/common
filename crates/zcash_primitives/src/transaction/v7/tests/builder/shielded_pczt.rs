@@ -676,6 +676,27 @@ fn a_pczt_spends_and_pays_both_pq_and_ironwood() {
     assert!(tx.ironwood_bundle().unwrap().actions().len() >= 2);
 }
 
+/// The checked Signer runs the v7 transaction rules on the effects of the whole PCZT,
+/// its shielded bundles included. A transaction that shields PQ coins into Ironwood
+/// deposits into a shielded pool and passes them, and the review shows the fee that the
+/// transaction commits to.
+#[test]
+fn the_checked_signer_accepts_a_pczt_that_shields_pq_coins() {
+    let mut parts = pczt(&SHIELDING);
+    let tx = effects(&parts);
+    let fee = -v7_fields(&parts).value_deltas.fee;
+    let checked = parts
+        .pq_transparent
+        .as_mut()
+        .unwrap()
+        .checked_signer(&tx, network().network_type(), |_, _| {
+            Ok::<_, Infallible>(None)
+        })
+        .unwrap();
+    assert_eq!(checked.review().fee(), fee);
+    assert!(fee.is_positive());
+}
+
 /// The digests of one shielded bundle convert only for that bundle, and the IO
 /// Finalizer and the Transaction Extractor refuse digests for another pool or another
 /// number of spends or actions, leaving the bundle as it was. Each refusal names both

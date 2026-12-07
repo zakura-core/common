@@ -16,7 +16,7 @@ use crate::transaction::{
     builder::{PqSignatureError, PqSigningRequest},
     sighash::{SighashError, V7SignatureHashes},
     sighash_v7::PqSpentOutputs,
-    v7::PqTxOut,
+    v7::{PqTxOut, TransactionRuleError},
 };
 
 impl super::Bundle {
@@ -85,6 +85,9 @@ impl super::Bundle {
     /// - the claimed values of the coins that the legacy and PQ inputs spend, less the
     ///   values of the legacy and PQ outputs, equal the transparent value pool delta that
     ///   `tx` commits to ([`SignerError::TransparentDeltaMismatch`]);
+    /// - `tx` passes [`TransactionData::check_v7_transaction_rules`], so that its value
+    ///   pool deltas balance and, unless it is a coinbase transaction, its fee is not
+    ///   negative ([`SignerError::TransactionRule`]);
     /// - each input whose origin is the signer's spends the single-key coin of the key at
     ///   that origin ([`SignerError::KeyOriginMismatch`]);
     /// - each output whose origin is the signer's commits to the single-key script of the
@@ -132,6 +135,10 @@ impl super::Bundle {
         });
         tx.check_transparent_delta(&legacy_coins, &self.coins())
             .map_err(|_| SignerError::TransparentDeltaMismatch)?;
+        // The review shows the committed fee. Only a transaction whose value pool deltas
+        // balance, with a fee delta that is not positive, commits to the fee it pays.
+        tx.check_v7_transaction_rules()
+            .map_err(SignerError::TransactionRule)?;
         let requests = self.signing_requests(tx, network)?;
 
         // The key origin of an input or output is the host's claim. Only the key that the
@@ -378,6 +385,10 @@ pub enum SignerError<E> {
     /// of the legacy and PQ outputs, are not the transparent value pool delta that the
     /// transaction commits to.
     TransparentDeltaMismatch,
+    /// The transaction breaks a consensus rule that a v7 transaction decides by itself,
+    /// such as the balance of its value pool deltas or the sign of its fee
+    /// ([`TransactionData::check_v7_transaction_rules`]).
+    TransactionRule(TransactionRuleError),
     /// The input at this index names a key origin of the signer, and does not spend the
     /// single-key coin of the key at that origin.
     KeyOriginMismatch(usize),
@@ -412,6 +423,7 @@ impl<E: fmt::Display> fmt::Display for SignerError<E> {
             Self::TransparentDeltaMismatch => f.write_str(
                 "the claimed values of the spent coins do not match the transparent value pool delta",
             ),
+            Self::TransactionRule(e) => write!(f, "the transaction is invalid: {e}"),
             Self::KeyOriginMismatch(index) => write!(
                 f,
                 "PQ input {index} does not spend the coin of the key at its key origin"

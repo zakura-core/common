@@ -39,7 +39,7 @@ use crate::transaction::{
         TxExtractorError,
     },
     sighash::{SignableInput, V7SignatureHashes},
-    v7::{PqTxOut, V7Fields, ValueDeltas},
+    v7::{PqTxOut, TransactionRuleError, V7Fields, ValueDeltas},
 };
 
 /// The seeds of the PQ keys, one per input. Each key differs, so a signature by one is
@@ -192,6 +192,12 @@ fn v7_fields(parts: &PcztParts<LocalNetwork>) -> V7Fields {
 
 /// The transaction's effects, derived from the PCZT parts alone.
 fn effects(parts: &PcztParts<LocalNetwork>) -> TransactionData<PcztEffects> {
+    effects_with(parts, v7_fields(parts))
+}
+
+/// The effects of [`effects`], with the v7 fields `fields` instead of those that the
+/// parts give.
+fn effects_with(parts: &PcztParts<LocalNetwork>, fields: V7Fields) -> TransactionData<PcztEffects> {
     TransactionData::from_parts_v7_with_pq(
         parts.consensus_branch_id,
         parts.lock_time,
@@ -203,7 +209,7 @@ fn effects(parts: &PcztParts<LocalNetwork>) -> TransactionData<PcztEffects> {
         None,
         None,
         None,
-        v7_fields(parts),
+        fields,
         parts
             .pq_transparent
             .as_ref()
@@ -1222,6 +1228,52 @@ mod checked_signer {
         assert_matches!(review, Err(SignerError::TransparentDeltaMismatch));
         assert!(asked.is_empty());
         assert_unsigned(&parts);
+    }
+
+    /// The transaction breaks a v7 rule, while the claimed values match its transparent
+    /// delta. A fee delta of -1 that does not balance the value pool deltas would show a
+    /// fee of one zatoshi, and a positive fee delta a negative fee. A legacy input at the
+    /// null outpoint would show an honest review of a transaction that no block can
+    /// include. A validator refuses each transaction, so the checked Signer refuses it
+    /// before it derives a key, shows a review or signs.
+    #[test]
+    fn the_checked_signer_refuses_a_transaction_that_breaks_a_v7_rule() {
+        let (mut parts, _) = labelled(1, true);
+        for rule in [
+            TransactionRuleError::Unbalanced,
+            TransactionRuleError::FeePositive,
+            TransactionRuleError::NullPrevout,
+        ] {
+            let mut fields = v7_fields(&parts);
+            match rule {
+                TransactionRuleError::Unbalanced => {
+                    fields.value_deltas.fee = ZatBalance::from_i64(-1).unwrap()
+                }
+                TransactionRuleError::FeePositive => {
+                    fields.value_deltas.fee = ZatBalance::from_i64(10_000).unwrap()
+                }
+                _ => {}
+            }
+            let mut tx = effects_with(&parts, fields);
+            if rule == TransactionRuleError::NullPrevout {
+                #[allow(deprecated)]
+                let prevout = &mut tx.transparent_bundle.as_mut().unwrap().vin[0].prevout;
+                *prevout = OutPoint::NULL;
+            }
+            let mut derived = 0;
+            let mut keys = public_key(&[SEEDS[0], CHANGE_SEED]);
+            let checked = parts.pq_transparent.as_mut().unwrap().checked_signer(
+                &tx,
+                network().network_type(),
+                |origin, parameters| {
+                    derived += 1;
+                    keys(origin, parameters)
+                },
+            );
+            assert_matches!(checked, Err(SignerError::TransactionRule(e)) if e == rule);
+            assert_eq!(derived, 0, "{rule:?}");
+            assert_unsigned(&parts);
+        }
     }
 
     /// A PQ input that spends the outpoint of a legacy input. A validator refuses the
