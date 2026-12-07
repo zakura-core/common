@@ -270,9 +270,7 @@ pub struct Output {
     /// Where the key of a wallet-controlled output comes from, such as change.
     ///
     /// - The Constructor or an Updater sets this.
-    /// - A Signer may use it to check that change returns to the wallet: it derives the
-    ///   key from the origin, compares the result with this output, and treats the output
-    ///   as change only if the origin's [scope](KeyOrigin::scope) is internal.
+    /// - A Signer may use it to check that change returns to the wallet.
     pub(crate) key_origin: Option<KeyOrigin>,
 
     /// Proprietary fields related to the PQ coin being created.
@@ -352,9 +350,10 @@ impl KeyOrigin {
         self.account
     }
 
-    /// The key's scope code: 0 for the external scope, whose receivers a wallet gives out,
-    /// and 1 for the internal scope, whose receivers a wallet pays change to. Each scope
-    /// has its own sequence of keys, so one index names a different key in each.
+    /// The key's scope code: the hardened level of the derivation path between the account
+    /// and the key index. 0 is the external scope, whose receivers a wallet gives out, and
+    /// the only scope defined so far. The level exists so that a later scope gets a
+    /// sequence of keys of its own without changing any external key.
     pub fn scope(&self) -> u8 {
         self.scope
     }
