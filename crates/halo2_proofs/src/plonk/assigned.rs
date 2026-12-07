@@ -365,39 +365,29 @@ impl<F: Field> Assigned<F> {
     }
 }
 
-/// Evaluate assigned columns in column and row order, batching the denominators
-/// across columns. A zero denominator evaluates to zero.
+/// Evaluate assigned columns in column and row order, batching the rational
+/// denominators across columns. A zero denominator evaluates to zero.
 #[cfg(feature = "unstable-hinoki")]
 pub(crate) fn evaluate_columns<F: Field>(assigned: Vec<Vec<Assigned<F>>>) -> Vec<Vec<F>> {
     use ff::BatchInvert;
 
-    let mut assigned_denominators: Vec<_> = assigned
+    let mut denominators: Vec<F> = assigned
         .iter()
-        .map(|f| {
-            f.iter()
-                .map(|value| value.denominator())
-                .collect::<Vec<_>>()
-        })
+        .flatten()
+        .filter_map(Assigned::denominator)
         .collect();
-
-    assigned_denominators
-        .iter_mut()
-        .flat_map(|f| {
-            f.iter_mut()
-                // If the denominator is trivial, we can skip it, reducing the
-                // size of the batch inversion.
-                .filter_map(|d| d.as_mut())
-        })
-        .batch_invert();
-
+    denominators.iter_mut().batch_invert();
+    let mut inverses = denominators.into_iter();
     assigned
-        .iter()
-        .zip(assigned_denominators)
-        .map(|(column, inv_denoms)| {
+        .into_iter()
+        .map(|column| {
             column
-                .iter()
-                .zip(inv_denoms.into_iter().map(|d| d.unwrap_or(F::ONE)))
-                .map(|(a, inv_den)| a.numerator() * inv_den)
+                .into_iter()
+                .map(|value| match value {
+                    Assigned::Zero => F::ZERO,
+                    Assigned::Trivial(value) => value,
+                    Assigned::Rational(numerator, _) => numerator * inverses.next().unwrap(),
+                })
                 .collect()
         })
         .collect()
