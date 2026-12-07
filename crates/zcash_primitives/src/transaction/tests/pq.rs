@@ -727,7 +727,7 @@ fn a_pq_signature_commits_to_every_coin_spent() {
     // The legacy and PQ digests of input 0 are in the same bundle, (0, 0), and the PQ
     // context tag keeps them apart: the PQ key's signature over the legacy digest does
     // not spend the PQ coin.
-    let legacy_digest = transparent_sighash(&tx, 0, &legacy).unwrap();
+    let legacy_digest = transparent_sighash(&tx, 0, &legacy, &pq).unwrap();
     assert_ne!(Some(legacy_digest), pq_sighash(&tx, 0, &legacy, &pq));
     install_input_at(&mut tx, 0, &signed(legacy_digest));
     assert_eq!(verify_on(&tx, &legacy, &pq, 0, NETWORK), spend_null_fail());
