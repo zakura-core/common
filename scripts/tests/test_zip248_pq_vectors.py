@@ -126,7 +126,7 @@ class PqVectorsTest(unittest.TestCase):
     def test_the_mixed_vector_encodes_its_parts(self):
         """Encodes the mixed transaction from the parts `pq_vectors.rs` builds it from,
         without the Rust writer or the pinned bytes."""
-        header = struct.pack("<IIII", 0x80000007, 0xFFFFFFF7, 0x42E13092, 100)
+        header = struct.pack("<IIII", 0x80000007, 0x8787A320, 0x42E13092, 100)
         # Transparent (0, 0) and fee (5, 0) deltas: 2,500 zatoshis spent, 1,500 created.
         deltas = vector([oracle.cs(kind) + oracle.cs(0) + struct.pack("<q", delta)
                          for kind, delta in [(0, 1000), (5, -1000)]])
