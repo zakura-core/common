@@ -1,8 +1,8 @@
 {
-  "source": "The closed PQ script language that zcash_script::pq::eval_script applies since zakura-core/common#830, and that zcash/zips#1518 is to state as normative text. It replaces the earlier rules, under which 72 bytes were valid in a branch that did not execute. pq::language_tests checks every row against the evaluator.",
+  "source": "The closed PQ script language that zcash_script::pq::eval_script applies since zakura-core/common#830, and that valargroup/zips#39 states as the normative opcode table of the draft ZIP in zcash/zips#1518; the two change only together. It replaces the earlier rules, under which 72 bytes were valid in a branch that did not execute. pq::language_tests checks every row against the evaluator.",
   "description": "Bytes in opcode position in a PQ transparent spend. 'body': the class of the byte in the script the output commits to; 'undefined' makes the script invalid wherever it appears, in a branch that executes or not. 'input': whether the byte may begin a push in the input script, which holds only pushes. The bytes a push carries are data and are not looked up.",
   "rules": [
-    "Every push in the body uses its shortest encoding and carries at most 520 bytes, whether or not it executes.",
+    "Every push in the body uses its shortest encoding, carries at most 520 bytes and ends within the body, whether or not it executes.",
     "Every OP_IF or OP_NOTIF has exactly one matching OP_ENDIF and at most one OP_ELSE; no OP_ELSE or OP_ENDIF lacks an OP_IF or OP_NOTIF.",
     "Each body opcode above OP_16 counts toward the limit of 201 operations, whether or not it executes.",
     "An executed OP_IF or OP_NOTIF takes an empty item or the single byte 0x01.",
@@ -89,7 +89,7 @@
     {"byte": "4a", "name": "push 74 bytes", "body": "push", "input": "push"},
     {"byte": "4b", "name": "push 75 bytes", "body": "push", "input": "push"},
     {"byte": "4c", "name": "OP_PUSHDATA1", "body": "push", "input": "push", "rule": "payload of 76 to 255 bytes"},
-    {"byte": "4d", "name": "OP_PUSHDATA2", "body": "push", "input": "push", "rule": "payload of 256 to 520 bytes"},
+    {"byte": "4d", "name": "OP_PUSHDATA2", "body": "push", "input": "push", "rule": "payload of 256 to 520 bytes in a body"},
     {"byte": "4e", "name": "OP_PUSHDATA4", "body": "undefined", "input": "invalid"},
     {"byte": "4f", "name": "OP_1NEGATE", "body": "push", "input": "push"},
     {"byte": "50", "name": "OP_RESERVED", "body": "undefined", "input": "invalid"},
