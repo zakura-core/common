@@ -262,19 +262,14 @@ pub mod testing {
 
     /// A strategy to generate an arbitrary valid set of R0 data typecodes.
     ///
-    /// An address with a PQ receiver may contain only it and an Orchard-protocol receiver;
-    /// addresses without one may combine at most one of P2PKH/P2SH with any shielded or
-    /// unknown receivers.
+    /// A Revision 0 address may combine at most one of P2PKH/P2SH with any shielded or
+    /// unknown receivers. It cannot carry a PQ receiver; [`arb_r2_pq_address`] generates
+    /// addresses that do.
     pub fn arb_typecodes() -> impl Strategy<Value = BTreeSet<DataTypecode>> {
-        prop_oneof![
-            3 => prop::option::of(arb_transparent_typecode()).prop_flat_map(|transparent| {
-                prop::collection::hash_set(arb_shielded_typecode(), 1..4)
-                    .prop_map(move |xs| xs.into_iter().chain(transparent).collect())
-            }),
-            1 => arb_pq_typecode().prop_map(|pq| {
-                [DataTypecode::Orchard, pq].into_iter().collect()
-            }),
-        ]
+        prop::option::of(arb_transparent_typecode()).prop_flat_map(|transparent| {
+            prop::collection::hash_set(arb_shielded_typecode(), 1..4)
+                .prop_map(move |xs| xs.into_iter().chain(transparent).collect())
+        })
     }
 
     /// Generates an arbitrary sequence of Unified address items containing receivers
@@ -357,6 +352,37 @@ pub mod testing {
             })
     }
 
+    /// Generates an arbitrary R2 transparent-including (`tu`) Unified address with a PQ
+    /// receiver: the PQ receiver, optionally an Orchard receiver, any number of unknown
+    /// receivers, and optional metadata.
+    ///
+    /// A Consumer accepts every generated address. `Encoding::try_from_items` refuses to
+    /// build one with an unknown receiver, because a Producer must not write it.
+    pub fn arb_r2_pq_address() -> impl Strategy<Value = Address> {
+        (
+            arb_pq_typecode(),
+            any::<bool>(),
+            prop::collection::btree_set(
+                ((PQ_FORMAT_0_TYPECODE + 1)..0xC0u32).prop_map(DataTypecode::Unknown),
+                0..3,
+            ),
+            arb_metadata_items(),
+        )
+            .prop_flat_map(|(pq, with_orchard, unknown, metadata)| {
+                let typecodes: BTreeSet<DataTypecode> = core::iter::once(pq)
+                    .chain(with_orchard.then_some(DataTypecode::Orchard))
+                    .chain(unknown)
+                    .collect();
+                arb_unified_address_for_typecodes(typecodes).prop_map(move |mut items| {
+                    items.extend(metadata.clone());
+                    Address {
+                        revision: Revision::R2,
+                        items,
+                    }
+                })
+            })
+    }
+
     /// Generates an arbitrary R2 transparent-including (`tu`) Unified address: at least one
     /// shielded receiver plus a transparent receiver, with optional metadata.
     pub fn arb_r2_transparent_including_address() -> impl Strategy<Value = Address> {
@@ -400,7 +426,8 @@ mod tests {
             private::{SealedContainer, SealedItem},
         },
         unified::address::testing::{
-            arb_r2_shielded_address, arb_r2_transparent_including_address, arb_unified_address,
+            arb_r2_pq_address, arb_r2_shielded_address, arb_r2_transparent_including_address,
+            arb_unified_address,
         },
     };
 
@@ -436,6 +463,33 @@ mod tests {
             prop_assert_eq!(&decoded, &Ok((network, ua)));
             let reencoded = decoded.unwrap().1.encode(&network);
             prop_assert_eq!(reencoded, encoded);
+        }
+
+        #[test]
+        fn r2_pq_ua_roundtrip(
+            network in select(vec![NetworkType::Main, NetworkType::Test, NetworkType::Regtest]),
+            ua in arb_r2_pq_address(),
+        ) {
+            let encoded = ua.encode(&network);
+            let decoded = Address::decode(&encoded);
+            let decoded = decoded.map(|(net, _rev, addr)| (net, addr));
+            prop_assert_eq!(&decoded, &Ok((network, ua.clone())));
+            let reencoded = decoded.unwrap().1.encode(&network);
+            prop_assert_eq!(reencoded, encoded);
+
+            // A Producer may write the address only if it has no unknown receiver.
+            let items = ua.items_as_parsed().to_vec();
+            let has_unknown = items
+                .iter()
+                .any(|item| matches!(item, Uitem::Data(Receiver::Unknown { .. })));
+            prop_assert_eq!(
+                Address::try_from_decoded_items(Revision::R2, items.clone()),
+                Ok(ua.clone())
+            );
+            prop_assert_eq!(
+                Address::try_from_items(Revision::R2, items).is_ok(),
+                !has_unknown
+            );
         }
 
         #[test]
@@ -605,25 +659,57 @@ mod tests {
         }
     }
 
+    /// The post-quantum receiver is defined for Revision 2 alone. A Revision 0 address
+    /// that holds it is rejected on construction and on decoding, alone, beside Orchard
+    /// and as an opaque item, while Revision 2 accepts the same receivers.
     #[test]
-    fn pq_only_address_is_rejected() {
-        // A PQ receiver is transparent, so an address offering nothing else is a
-        // transparent-only address, which Revision 0 rejects.
-        let pq = Receiver::PqTransparent(PqReceiver::new(PqScheme::Bonsai, [1; 32]));
-        assert_matches!(
-            Address::try_from_items(Revision::R0, data_items(core::slice::from_ref(&pq))),
-            Err(ParseError::OnlyTransparent)
-        );
-
-        let encoded = Address {
+    fn revision_0_rejects_a_pq_receiver() {
+        let bonsai = Receiver::PqTransparent(PqReceiver::new(PqScheme::Bonsai, [1; 32]));
+        let opaque = Receiver::Unknown {
+            typecode: PQ_FORMAT_0_TYPECODE,
+            data: bonsai_bytes(&bonsai),
+        };
+        let orchard = Receiver::Orchard([2; 43]);
+        let not_defined = || ParseError::NotDefinedInRevision {
+            typecode: Typecode::Data(DataTypecode::PqTransparent),
             revision: Revision::R0,
-            items: data_items(&[pq]),
+        };
+
+        for receivers in [
+            vec![bonsai.clone()],
+            vec![orchard.clone(), bonsai.clone()],
+            vec![orchard.clone(), opaque],
+        ] {
+            assert_eq!(
+                Address::try_from_items(Revision::R0, data_items(&receivers)),
+                Err(not_defined()),
+                "{receivers:?}: construction"
+            );
+
+            // Bypass `try_from_items` to write the Revision 0 string.
+            let encoded = Address {
+                revision: Revision::R0,
+                items: data_items(&receivers),
+            }
+            .encode(&NetworkType::Main);
+            assert!(encoded.starts_with("u1"), "{encoded}");
+            assert_eq!(
+                Address::decode(&encoded),
+                Err(not_defined()),
+                "{receivers:?}: decoding"
+            );
+
+            let r2 = Address::try_from_items(Revision::R2, data_items(&receivers))
+                .expect("Revision 2 accepts the receiver");
+            assert!(r2.encode(&NetworkType::Main).starts_with("tu1"));
         }
-        .to_jumbled_bytes(Address::MAINNET);
-        assert_matches!(
-            Address::parse_internal(Address::MAINNET, &encoded[..], Revision::R0),
-            Err(ParseError::OnlyTransparent)
-        );
+    }
+
+    fn bonsai_bytes(receiver: &Receiver) -> Vec<u8> {
+        match receiver {
+            Receiver::PqTransparent(pq) => pq.as_bytes().to_vec(),
+            other => panic!("{other:?} is not a post-quantum receiver"),
+        }
     }
 
     #[test]
@@ -643,7 +729,8 @@ mod tests {
             typecode: 3,
             data: vec![3; 43],
         };
-        // The companion rule accepts it, and a decoder reads it back as the Orchard receiver.
+        // The Producer rule counts it as the Orchard receiver, and a decoder reads it back
+        // as one.
         let mixed =
             Address::try_from_items(Revision::R2, data_items(&[bonsai.clone(), opaque_orchard]))
                 .unwrap();
@@ -668,19 +755,17 @@ mod tests {
             Ok((NetworkType::Main, Revision::R2, bonsai_only))
         );
 
-        for revision in [Revision::R0, Revision::R2] {
-            let mixed =
-                Address::try_from_items(revision, data_items(&[orchard.clone(), bonsai.clone()]))
-                    .expect("Bonsai + Orchard is valid");
-            assert!(mixed.has_receiver_of_type(PoolType::TRANSPARENT));
-            assert!(mixed.has_receiver_of_type(PoolType::ORCHARD));
-            assert!(mixed.can_receive_memo());
-            let encoded = mixed.encode(&NetworkType::Main);
-            assert_eq!(
-                Address::decode(&encoded),
-                Ok((NetworkType::Main, revision, mixed))
-            );
-        }
+        let mixed =
+            Address::try_from_items(Revision::R2, data_items(&[orchard.clone(), bonsai.clone()]))
+                .expect("Bonsai + Orchard is valid");
+        assert!(mixed.has_receiver_of_type(PoolType::TRANSPARENT));
+        assert!(mixed.has_receiver_of_type(PoolType::ORCHARD));
+        assert!(mixed.can_receive_memo());
+        let encoded = mixed.encode(&NetworkType::Main);
+        assert_eq!(
+            Address::decode(&encoded),
+            Ok((NetworkType::Main, Revision::R2, mixed))
+        );
 
         // Permitted ZIP 316 metadata does not count as a companion receiver.
         let with_meta = Address::try_from_items(
@@ -704,7 +789,7 @@ mod tests {
 
         // Forbidden companion receivers: rejected on both construction and decoding.
         // Includes non-adjacent combinations (`P2pkh + Orchard + Bonsai`) and
-        // extra-receiver combinations (`Orchard + Bonsai + Unknown`).
+        // extra-receiver combinations (`Bonsai + Sapling + Unknown`).
         let forbidden_cases: &[(&str, Vec<Receiver>, DataTypecode)] = &[
             (
                 "bonsai + p2pkh",
@@ -722,11 +807,6 @@ mod tests {
                 DataTypecode::Sapling,
             ),
             (
-                "bonsai + unknown",
-                vec![bonsai.clone(), unknown.clone()],
-                DataTypecode::Unknown(0x05),
-            ),
-            (
                 "p2pkh + orchard + bonsai",
                 vec![p2pkh.clone(), orchard.clone(), bonsai.clone()],
                 DataTypecode::P2pkh,
@@ -742,9 +822,9 @@ mod tests {
                 DataTypecode::Sapling,
             ),
             (
-                "orchard + bonsai + unknown",
-                vec![orchard.clone(), bonsai.clone(), unknown.clone()],
-                DataTypecode::Unknown(0x05),
+                "sapling + bonsai + unknown",
+                vec![sapling.clone(), bonsai.clone(), unknown.clone()],
+                DataTypecode::Sapling,
             ),
         ];
 
@@ -754,6 +834,11 @@ mod tests {
                 Address::try_from_items(Revision::R2, items.clone()),
                 Err(ParseError::InvalidPqCompanion(*expected_bad)),
                 "{label}: direct construction"
+            );
+            assert_eq!(
+                Address::try_from_decoded_items(Revision::R2, items.clone()),
+                Err(ParseError::InvalidPqCompanion(*expected_bad)),
+                "{label}: construction under the Consumer rule"
             );
 
             // Bypass `try_from_items` to encode wire bytes and verify decoding also rejects.
@@ -771,6 +856,21 @@ mod tests {
             );
         }
 
+        // The rule compares typecodes by value, so an opaque P2PKH item is refused too.
+        assert_eq!(
+            Address::try_from_items(
+                Revision::R2,
+                data_items(&[
+                    Receiver::Unknown {
+                        typecode: 0x00,
+                        data: vec![5; 20],
+                    },
+                    bonsai.clone(),
+                ])
+            ),
+            Err(ParseError::InvalidPqCompanion(DataTypecode::Unknown(0x00)))
+        );
+
         // Forward compatibility: an address *without* Bonsai containing a known receiver
         // and an unknown receiver remains valid.
         let non_bonsai_with_unknown =
@@ -782,11 +882,84 @@ mod tests {
         );
     }
 
+    /// ZIP 316 requires a Consumer to ignore a receiver whose typecode it does not
+    /// recognise. That holds beside a PQ receiver too, so an address that pairs it with a
+    /// receiver defined later decodes, keeps the unknown receiver and re-encodes to the
+    /// same string, while selection prefers Orchard, then the PQ receiver. The protocol ZIP
+    /// forbids a Producer to write that address, so `try_from_items` refuses to build it.
+    #[test]
+    fn unknown_receivers_beside_a_pq_receiver_are_ignored() {
+        let bonsai = Receiver::PqTransparent(PqReceiver::new(PqScheme::Bonsai, [2; 32]));
+        let orchard = Receiver::Orchard([3; 43]);
+
+        // Unassigned codes, the experimental range and the largest typecode a container
+        // can hold.
+        for typecode in [0x05, 0x06, 0x7f, 0xbf, 0xfd, 0xfffa, 0xffff, 0x0200_0000] {
+            let unknown = Receiver::Unknown {
+                typecode,
+                data: vec![0xab; 40],
+            };
+            for receivers in [
+                vec![bonsai.clone(), unknown.clone()],
+                vec![orchard.clone(), bonsai.clone(), unknown.clone()],
+            ] {
+                let items = data_items(&receivers);
+                assert_eq!(
+                    Address::try_from_items(Revision::R2, items.clone()),
+                    Err(ParseError::InvalidPqCompanion(DataTypecode::Unknown(
+                        typecode
+                    ))),
+                    "{typecode:#x} {receivers:?}: construction"
+                );
+
+                // Bypass `try_from_items` to write the string that another Producer could
+                // send. The receivers are already in encoding order.
+                let encoded = Address {
+                    revision: Revision::R2,
+                    items: items.clone(),
+                }
+                .encode(&NetworkType::Main);
+                assert!(encoded.starts_with("tu1"), "{encoded}");
+                let (_, _, decoded) = Address::decode(&encoded)
+                    .unwrap_or_else(|e| panic!("{typecode:#x} {receivers:?}: {e}"));
+                assert_eq!(decoded.items_as_parsed(), &items[..]);
+                assert_eq!(decoded.encode(&NetworkType::Main), encoded);
+                assert_eq!(
+                    Address::try_from_decoded_items(Revision::R2, items),
+                    Ok(decoded.clone())
+                );
+
+                // Selection treats the unknown receiver as absent: it comes last.
+                let preferred = decoded.items();
+                assert_eq!(preferred.last(), Some(&unknown));
+                assert_eq!(preferred[preferred.len() - 2], bonsai);
+                assert!(!decoded.has_receiver_of_type(PoolType::SAPLING));
+            }
+        }
+
+        // An unknown MUST-understand metadata item still makes the address invalid.
+        let mut items = data_items(&[
+            bonsai.clone(),
+            Receiver::Unknown {
+                typecode: 0x05,
+                data: vec![0xab; 40],
+            },
+        ]);
+        items.push(Uitem::Metadata(MetadataItem::Unknown {
+            typecode: 0xe5,
+            data: vec![0; 4],
+        }));
+        assert_eq!(
+            Address::try_from_decoded_items(Revision::R2, items),
+            Err(ParseError::NotUnderstood(0xe5))
+        );
+    }
+
     #[test]
     fn two_receivers_of_one_pq_scheme_are_rejected() {
         assert_matches!(
             Address::try_from_items(
-                Revision::R0,
+                Revision::R2,
                 data_items(&[
                     Receiver::Orchard([0; 43]),
                     Receiver::PqTransparent(PqReceiver::new(PqScheme::Bonsai, [3; 32])),
@@ -874,7 +1047,7 @@ mod tests {
             Receiver::Orchard([7; 43]),
             Receiver::PqTransparent(PqReceiver::new(PqScheme::Bonsai, [9; 32])),
         ];
-        let ua = Address::try_from_items(Revision::R0, data_items(&receivers))
+        let ua = Address::try_from_items(Revision::R2, data_items(&receivers))
             .expect("the address is well formed");
 
         for network in [NetworkType::Main, NetworkType::Test, NetworkType::Regtest] {
@@ -882,7 +1055,7 @@ mod tests {
             let (decoded_network, decoded_revision, decoded) =
                 Address::decode(&encoded).expect("the address decodes");
             assert_eq!(decoded_network, network);
-            assert_eq!(decoded_revision, Revision::R0);
+            assert_eq!(decoded_revision, Revision::R2);
             assert_eq!(decoded, ua);
             // The PQ receiver is preferred over neither shielded receiver, and survives
             // encoding with its scheme and commitment intact.

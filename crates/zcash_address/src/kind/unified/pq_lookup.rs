@@ -15,8 +15,8 @@
 //!   coins. Every other MUST-understand metadata item makes the address invalid, as
 //!   ZIP 316 requires, and unknown SHOULD-understand metadata items are ignored.
 //!
-//! [`parse`] also enforces two points of Bech32m that the general decoder does not: it
-//! accepts an all-uppercase string, and it rejects non-zero padding bits ([BIP 350]).
+//! Like the general decoder for Revision 2 strings, [`parse`] follows [BIP 350]: it
+//! accepts an all-uppercase string, and it rejects non-zero padding bits.
 //!
 //! The post-quantum typecode is provisional, so lookup strings change when the ZIP
 //! process assigns it.
@@ -175,8 +175,8 @@ pub fn parse(s: &str, network: NetworkType) -> Result<PqLookup, PqLookupError> {
         return Err(PqLookupError::TooLong(s.len()));
     }
 
-    // This is `Encoding::decode` with BIP 350's case rule, which accepts an all-uppercase
-    // string, and its padding rule, which the general decoder skips.
+    // `Encoding::decode` applies the same BIP 350 case and padding rules to a Revision 2
+    // string. This copy reports each failure as a lookup error.
     let checked = CheckedHrpstring::new::<Bech32mZip316>(s).map_err(|e| match e {
         CheckedHrpstringError::Parse(UncheckedHrpstringError::Char(CharError::MixedCase)) => {
             PqLookupError::MixedCase
@@ -252,10 +252,6 @@ mod tests {
     use super::{MAX_LENGTH, PqLookupError, TEST_VECTORS_JSON, encode, parse};
     use crate::unified::{Address, Encoding, ParseError, PqReceiver, PqScheme};
 
-    /// Cases where the general decoder departs from Bech32m as BIP 350 states it, so its
-    /// verdict differs from `ua_valid`. [`parse`] follows BIP 350 for both.
-    const GENERAL_DECODER_DIVERGENCES: &[&str] = &["pq_only_uppercase", "nonzero_padding_bits"];
-
     fn network(name: &str) -> NetworkType {
         match name {
             "main" => NetworkType::Main,
@@ -323,9 +319,6 @@ mod tests {
         let vectors = vectors();
         for case in vectors["cases"].as_array().unwrap() {
             let name = case["name"].as_str().unwrap();
-            if GENERAL_DECODER_DIVERGENCES.contains(&name) {
-                continue;
-            }
             let net = network(case["network"].as_str().unwrap());
             let address = case["address"].as_str().unwrap();
             let valid = matches!(Address::decode(address), Ok((found, _, _)) if found == net);
@@ -337,21 +330,55 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_divergences_are_still_divergences() {
-        // If the general decoder comes to follow BIP 350, drop these from the list.
-        let vectors = vectors();
-        for case in vectors["cases"].as_array().unwrap() {
-            let name = case["name"].as_str().unwrap();
-            if !GENERAL_DECODER_DIVERGENCES.contains(&name) {
-                continue;
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(32))]
+
+        /// The general decoder and [`parse`] agree on every spelling of a lookup string:
+        /// canonical, all uppercase, mixed case, non-zero padding bits and an extra
+        /// padding group. When both accept, they name the same receiver.
+        #[test]
+        fn the_general_decoder_agrees_with_parse_on_spelling(
+            scheme in proptest::prelude::any::<u8>(),
+            commitment in proptest::prelude::any::<[u8; 32]>(),
+            net in proptest::sample::select(alloc::vec![
+                NetworkType::Main,
+                NetworkType::Test,
+                NetworkType::Regtest,
+            ]),
+        ) {
+            use bech32::Fe32;
+            use proptest::prop_assert_eq;
+
+            use crate::kind::unified::{Container, Receiver, tests::respell};
+
+            let canonical = encode(net, PqReceiver::new(PqScheme::from_byte(scheme), commitment));
+            let mut mixed = canonical.to_ascii_uppercase();
+            mixed.replace_range(..1, &canonical[..1]);
+            let spellings = [
+                canonical.clone(),
+                canonical.to_ascii_uppercase(),
+                mixed,
+                respell(&canonical, |fes| {
+                    let last = fes.pop().unwrap();
+                    fes.push(Fe32::try_from(last.to_u8() | 1).unwrap());
+                }),
+                respell(&canonical, |fes| fes.push(Fe32::Q)),
+            ];
+            for (i, s) in spellings.iter().enumerate() {
+                let lookup = parse(s, net);
+                let general = Address::decode(s);
+                // Only the first two spellings are valid.
+                prop_assert_eq!(lookup.is_ok(), i < 2, "{}: {:?}", s, lookup);
+                prop_assert_eq!(general.is_ok(), i < 2, "{}: {:?}", s, general);
+                if let (Ok(lookup), Ok((found, _, address))) = (lookup, general) {
+                    prop_assert_eq!(found, net);
+                    prop_assert_eq!(
+                        address.items(),
+                        alloc::vec![Receiver::PqTransparent(lookup.receiver())]
+                    );
+                    prop_assert_eq!(lookup.canonical(), canonical.as_str());
+                }
             }
-            let address = case["address"].as_str().unwrap();
-            assert_ne!(
-                Address::decode(address).is_ok(),
-                case["ua_valid"].as_bool().unwrap(),
-                "{name}"
-            );
         }
     }
 
