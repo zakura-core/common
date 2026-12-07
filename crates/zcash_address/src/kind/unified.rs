@@ -74,7 +74,7 @@ pub const PQ_RECEIVER_BYTES: usize = 1 + PQ_COMMITMENT_BYTES;
 /// undefined pair is invalid in the transaction that creates it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PqScheme {
-    /// Bonsai (ZPQ-SHA2-160), scheme byte `0x01`.
+    /// Bonsai (ZPQ-B2SB-160), scheme byte `0x01`.
     Bonsai,
     /// A scheme byte this crate does not define. It never holds a defined scheme's byte.
     Unknown(u8),
