@@ -958,10 +958,12 @@ fn the_section_round_trips_through_the_parsers() {
     {
         let bundle = parts.pq_transparent.as_mut().unwrap();
         for (index, input) in bundle.inputs_mut().iter_mut().enumerate() {
-            input.set_key_origin(key_origin(index as u32));
+            input.set_key_origin(key_origin(index as u32)).unwrap();
             input.set_proprietary("wallet:note".into(), alloc::vec![index as u8]);
         }
-        bundle.outputs_mut()[0].set_key_origin(key_origin(99));
+        bundle.outputs_mut()[0]
+            .set_key_origin(key_origin(99))
+            .unwrap();
         states.push(bundle.clone());
     }
     sign_pq(&mut parts, &[1]);
@@ -1013,9 +1015,11 @@ mod checked_signer {
     fn label(parts: &mut PcztParts<LocalNetwork>) {
         let bundle = parts.pq_transparent.as_mut().unwrap();
         for (input, seed) in bundle.inputs_mut().iter_mut().zip(SEEDS) {
-            input.set_key_origin(origin(seed));
+            input.set_key_origin(origin(seed)).unwrap();
         }
-        bundle.outputs_mut()[0].set_key_origin(origin(CHANGE_SEED));
+        bundle.outputs_mut()[0]
+            .set_key_origin(origin(CHANGE_SEED))
+            .unwrap();
     }
 
     /// The PCZT of [`pczt`], with the key origins of [`label`].
@@ -1118,8 +1122,10 @@ mod checked_signer {
         let foreign = KeyOrigin::new([0x0f; 32], 0, u32::from(SEEDS[1]), 0, 1);
         {
             let bundle = parts.pq_transparent.as_mut().unwrap();
-            bundle.inputs_mut()[1].set_key_origin(foreign.clone());
-            bundle.outputs_mut()[0].set_key_origin(foreign);
+            bundle.inputs_mut()[1]
+                .set_key_origin(foreign.clone())
+                .unwrap();
+            bundle.outputs_mut()[0].set_key_origin(foreign).unwrap();
         }
         let tx = effects(&parts);
         let change = *parts.pq_transparent.as_ref().unwrap().outputs()[0].txout();
@@ -1199,7 +1205,7 @@ mod checked_signer {
                     output.txout =
                         PqTxOut::new(output.txout.value(), ParameterSet::Bonsai, input_commitment);
                 } else {
-                    output.set_key_origin(origin(SEEDS[0]));
+                    output.set_key_origin(origin(SEEDS[0])).unwrap();
                 }
             }
             let tx = effects(&parts);
@@ -1246,7 +1252,9 @@ mod checked_signer {
     #[test]
     fn the_checked_signer_refuses_an_input_origin_that_does_not_hold_its_coin() {
         let (mut parts, _) = labelled(2, false);
-        parts.pq_transparent.as_mut().unwrap().inputs_mut()[0].set_key_origin(origin(SEEDS[1]));
+        parts.pq_transparent.as_mut().unwrap().inputs_mut()[0]
+            .set_key_origin(origin(SEEDS[1]))
+            .unwrap();
         let tx = effects(&parts);
         let (review, asked) = device(&mut parts, &tx, &[SEEDS[0], SEEDS[1], CHANGE_SEED]);
         assert_matches!(review, Err(SignerError::KeyOriginMismatch(0)));
@@ -1403,6 +1411,57 @@ mod checked_signer {
             .finalize_spends()
             .unwrap();
         assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
+    }
+
+    /// A key origin names a ZIP 32 account and key index below 2^31, as the parsers
+    /// require. The Updater refuses any other origin, so the checked Signer never asks its
+    /// key material for a key at one.
+    #[test]
+    fn the_updater_refuses_a_key_origin_outside_the_hardened_range() {
+        const LAST: u32 = (1 << 31) - 1;
+        let (mut parts, _) = labelled(1, false);
+        let bundle = parts.pq_transparent.as_mut().unwrap();
+        let before = bundle.clone();
+        for (account, key_index) in [(LAST + 1, 0), (0, LAST + 1), (u32::MAX, u32::MAX)] {
+            let origin = KeyOrigin::new(FINGERPRINT, account, key_index, 0, 1);
+            assert_eq!(
+                bundle.inputs_mut()[0].set_key_origin(origin.clone()),
+                Err(ParseError::InvalidKeyOrigin)
+            );
+            assert_eq!(
+                bundle.outputs_mut()[0].set_key_origin(origin),
+                Err(ParseError::InvalidKeyOrigin)
+            );
+        }
+        let tx = effects(&parts);
+        let mut asked_for = Vec::new();
+        let mut keys = public_key(&[SEEDS[0], CHANGE_SEED]);
+        let checked = parts.pq_transparent.as_mut().unwrap().checked_signer(
+            &tx,
+            network().network_type(),
+            |origin, parameters| {
+                asked_for.push((origin.account(), origin.key_index()));
+                keys(origin, parameters)
+            },
+        );
+        assert!(checked.is_ok());
+        assert_eq!(
+            asked_for,
+            [(0, u32::from(SEEDS[0])), (0, u32::from(CHANGE_SEED))]
+        );
+        let bundle = parts.pq_transparent.as_mut().unwrap();
+        assert_eq!(*bundle, before);
+
+        // The last hardened index is in range.
+        let origin = KeyOrigin::new(FINGERPRINT, LAST, LAST, 0, 1);
+        bundle.inputs_mut()[0]
+            .set_key_origin(origin.clone())
+            .unwrap();
+        bundle.outputs_mut()[0]
+            .set_key_origin(origin.clone())
+            .unwrap();
+        assert_eq!(bundle.inputs()[0].key_origin(), Some(&origin));
+        assert_eq!(bundle.outputs()[0].key_origin(), Some(&origin));
     }
 
     #[test]
