@@ -6,5 +6,6 @@ mod input_counts;
 mod output_total;
 mod pq_vectors;
 mod repeated_prevouts;
+mod spent_pq_digest;
 mod transaction;
 pub(crate) mod vectors;

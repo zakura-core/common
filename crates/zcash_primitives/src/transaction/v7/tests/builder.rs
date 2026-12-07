@@ -718,7 +718,7 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
             script_pubkeys: vec![prev_coin.script_pubkey().clone()],
         },
     );
-    let prepared = V7SignatureHashes::new(&verifying).unwrap();
+    let prepared = V7SignatureHashes::new(&verifying, &[]).unwrap();
     let sighashes = prepared
         .shielded_sighashes(ShieldedBundleType::Ironwood)
         .unwrap()
@@ -1167,7 +1167,7 @@ fn v7_coinbase_with_ironwood_reward_verifies() {
             script_pubkeys: vec![],
         },
     );
-    let sighashes = V7SignatureHashes::new(&verifying)
+    let sighashes = V7SignatureHashes::new(&verifying, &[])
         .unwrap()
         .shielded_sighashes(ShieldedBundleType::Ironwood)
         .unwrap()
@@ -1565,7 +1565,7 @@ fn sapling_spends_sign_their_own_digests() {
             script_pubkeys: vec![],
         },
     );
-    let sighashes = V7SignatureHashes::new(&verifying)
+    let sighashes = V7SignatureHashes::new(&verifying, &[])
         .unwrap()
         .shielded_sighashes(ShieldedBundleType::Sapling)
         .unwrap();
