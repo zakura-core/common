@@ -1288,8 +1288,8 @@ pub trait Encoding: private::SealedContainer {
     /// Constructs a value of a unified container type from a vector of items,
     /// sorted according to typecode as specified in ZIP 316.
     ///
-    /// A caller may preserve a post-quantum data item as opaque bytes. Its numeric
-    /// typecode determines how to parse and validate it, just as it does on the wire.
+    /// Callers may supply opaque address receivers or post-quantum viewing-key items.
+    /// The constructor parses recognized receivers by their wire typecode.
     /// This function will return an error if ZIP 316 invariants are violated.
     ///
     /// This function builds a new container, so it applies the rules for a Producer. The
@@ -1346,6 +1346,19 @@ pub trait Encoding: private::SealedContainer {
     ) -> Result<Self, ParseError> {
         for item in &mut items {
             match item {
+                Uitem::Data(d) if Self::IS_ADDRESS => {
+                    if let DataTypecode::Unknown(raw) = d.typecode() {
+                        match Typecode::try_from(raw)? {
+                            Typecode::Data(DataTypecode::Unknown(_)) => {}
+                            Typecode::Data(known) => *d = Self::Item::parse(known, d.data())?,
+                            Typecode::Metadata(_) => {
+                                return Err(ParseError::InvalidEncoding(format!(
+                                    "Metadata typecode {raw:#x} cannot identify a receiver"
+                                )));
+                            }
+                        }
+                    }
+                }
                 Uitem::Data(d) if d.typecode() == DataTypecode::Unknown(PQ_FORMAT_0_TYPECODE) => {
                     *d = Self::Item::parse(DataTypecode::PqTransparent, d.data())?;
                 }
