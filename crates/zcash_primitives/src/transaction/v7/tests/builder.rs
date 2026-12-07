@@ -362,9 +362,56 @@ fn v7_builder_creates_a_post_quantum_output() {
     let outputs = tx.pq_parts().unwrap().outputs();
     assert_eq!(outputs.len(), 1);
     assert_eq!(outputs[0].value(), Zatoshis::const_from_u64(30_000));
-    assert_eq!(outputs[0].parameters(), parameters);
+    assert_eq!(outputs[0].parameters(), Some(parameters));
     assert_eq!((outputs[0].format(), outputs[0].scheme()), (0, 1));
     assert_eq!(outputs[0].commitment(), &commitment);
+}
+
+/// The builder makes a transaction for a block at its target height, so it refuses to
+/// pay or spend a PQ format and scheme pair that is not defined there: Bonsai before
+/// NU8, and every other pair at every height.
+#[test]
+fn the_builder_refuses_pq_pairs_undefined_at_its_target_height() {
+    use crate::transaction::v7::PqTxOut;
+    use ::transparent::{bundle::OutPoint, pq::ParameterSet};
+
+    let value = Zatoshis::const_from_u64(1_000);
+    let (key, commitment) = pq_key(3);
+    let bonsai = PqTxOut::new(value, ParameterSet::Bonsai, commitment);
+    let outpoint = OutPoint::new([2; 32], 0);
+
+    let mut early = Builder::new(network(), (NU8 - 1).into(), standard(None));
+    assert_matches!(
+        early.add_transparent_pq_output::<Infallible>(ParameterSet::Bonsai, &commitment, value),
+        Err(Error::PqPairUndefined)
+    );
+    assert_matches!(
+        early.add_transparent_pq_input_external::<Infallible>(
+            &key.public_key(),
+            outpoint.clone(),
+            bonsai
+        ),
+        Err(Error::PqPairUndefined)
+    );
+
+    let mut builder = Builder::new(network(), NU8.into(), standard(None));
+    builder
+        .add_transparent_pq_output::<Infallible>(ParameterSet::Bonsai, &commitment, value)
+        .unwrap();
+    for (format, scheme) in [(0, 0), (0, 2), (1, 1), (0xff, 0xff)] {
+        let undefined = PqTxOut::from_parts(value, format, scheme, commitment);
+        assert_matches!(
+            builder.add_transparent_pq_input_external::<Infallible>(
+                &key.public_key(),
+                outpoint.clone(),
+                undefined
+            ),
+            Err(Error::PqPairUndefined)
+        );
+    }
+    builder
+        .add_transparent_pq_input_external::<Infallible>(&key.public_key(), outpoint, bonsai)
+        .unwrap();
 }
 
 /// A single Bonsai key, and the commitment of the PQ output that pays it.

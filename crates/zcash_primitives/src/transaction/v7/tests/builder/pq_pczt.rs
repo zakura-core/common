@@ -589,6 +589,23 @@ fn parsing_checks_the_body_and_the_lengths() {
     );
 }
 
+/// A PCZT holds only pairs that some rules define, in the coins its inputs spend and in
+/// its outputs, so no role signs for or pays a pair that no rules define. A parsed
+/// output keeps the pair it was given.
+#[test]
+fn pczt_parsing_refuses_a_pq_pair_that_no_rules_define() {
+    let parse = |format, scheme| Output::parse(400, format, scheme, [7; 32], None, BTreeMap::new());
+    let output = parse(0, 1).unwrap();
+    assert_eq!((output.txout().format(), output.txout().scheme()), (0, 1));
+    assert_eq!(output.txout().parameters(), Some(ParameterSet::Bonsai));
+    for (format, scheme) in [(0, 0), (0, 2), (1, 1), (0xff, 0xff)] {
+        assert_eq!(
+            parse(format, scheme),
+            Err(ParseError::UnknownFormat { format, scheme })
+        );
+    }
+}
+
 #[test]
 fn parsing_checks_that_the_script_sig_spends_the_signature() {
     let (mut parts, _) = pczt(1, false);

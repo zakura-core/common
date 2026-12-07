@@ -48,6 +48,12 @@ impl super::Bundle {
             if input.signature.is_some() || input.script_sig.is_some() {
                 continue;
             }
+            // A coin whose pair no rules define has no single-key script. Parsing and the
+            // builder already refuse one.
+            let parameters = input
+                .coin
+                .parameters()
+                .ok_or(SignerError::UnsupportedBody(index))?;
             let public_key = input
                 .single_key_public_key()
                 .ok_or(SignerError::UnsupportedBody(index))?
@@ -55,7 +61,6 @@ impl super::Bundle {
             let digest = sighashes
                 .pq_signature_hash_with(index, &spent)
                 .map_err(SignerError::Sighash)?;
-            let parameters = input.coin.parameters();
             let request = PqSigningRequest::new(
                 index,
                 parameters,

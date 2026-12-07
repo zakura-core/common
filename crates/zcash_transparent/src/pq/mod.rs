@@ -36,8 +36,13 @@ impl core::error::Error for Error {}
 /// The scheme number of Bonsai within format 0 of a PQ output.
 pub const PQ_SCHEME_BONSAI: u8 = 1;
 
-/// Explicit signature scheme selection. Script arguments never select this value;
-/// an authenticated output's scheme does, through [`ParameterSet::from_scheme`].
+/// Explicit signature scheme selection. Script arguments never select this value; the
+/// format and scheme pair of an authenticated output does.
+///
+/// `zakura-primitives` holds the one table of defined pairs and the height from which
+/// each is valid (`transaction::v7::pq_parameters_at`). [`ParameterSet::from_scheme`]
+/// only inverts [`ParameterSet::scheme`] within format 0. It does not say whether a pair
+/// is valid at a height.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParameterSet {
     /// Bonsai (ZPQ-B2SB-160). The only parameter set defined so far; a further one arrives as

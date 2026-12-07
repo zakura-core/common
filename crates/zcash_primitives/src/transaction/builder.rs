@@ -227,6 +227,10 @@ pub enum Error<FE> {
     /// A post-quantum input's signing key does not hold the output it spends: the output
     /// does not commit to the single-key script of that key under its parameter set.
     PqInputKeyMismatch,
+    /// A post-quantum output to pay, or a post-quantum coin to spend, carries a format and
+    /// scheme pair that is not defined at the target height, so consensus would reject
+    /// the transaction.
+    PqPairUndefined,
     /// A post-quantum input could not be signed.
     PqSigning,
     /// A post-quantum input's external signature is missing or was refused. `Builder::build`
@@ -319,6 +323,10 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             Error::PqInputKeyMismatch => {
                 write!(f, "The post-quantum input's key does not hold its output")
             }
+            Error::PqPairUndefined => write!(
+                f,
+                "A post-quantum output or coin has a format and scheme that are not defined at the target height"
+            ),
             Error::PqSigning => write!(f, "A post-quantum input could not be signed"),
             Error::PqSignature(err) => err.fmt(f),
             Error::V7Coinbase(err) => write!(f, "Invalid v7 coinbase bundle: {err}"),
@@ -1009,6 +1017,8 @@ struct PqBuilder {
 struct PqInputInfo {
     prevout: ::transparent::bundle::OutPoint,
     coin: v7::PqTxOut,
+    /// The parameter set the coin's format and scheme select at the target height.
+    parameters: ::transparent::pq::ParameterSet,
     public_key: Vec<u8>,
     /// The key the builder signs with, or `None` if the caller signs the input.
     key: Option<::transparent::pq::bonsai::SigningKey>,
@@ -1021,17 +1031,18 @@ impl PqBuilder {
         self.inputs.is_empty() && self.outputs.is_empty()
     }
 
-    /// Adds an input spending `coin`, which must commit to the single-key script of
-    /// `public_key` under the coin's parameter set, and leaves the builder unchanged if it
-    /// does not.
+    /// Adds an input spending `coin`, whose format and scheme select `parameters` at the
+    /// target height. The coin must commit to the single-key script of `public_key` under
+    /// `parameters`, and the builder is left unchanged if it does not.
     fn add_input<FE>(
         &mut self,
+        parameters: ::transparent::pq::ParameterSet,
         public_key: &[u8],
         key: Option<::transparent::pq::bonsai::SigningKey>,
         prevout: ::transparent::bundle::OutPoint,
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
-        let body = ::transparent::pq::single_key::body(coin.parameters(), public_key)
+        let body = ::transparent::pq::single_key::body(parameters, public_key)
             .map_err(|_| Error::PqInputKeyMismatch)?;
         if ::transparent::util::sha256::hash(&body.0) != *coin.commitment() {
             return Err(Error::PqInputKeyMismatch);
@@ -1039,6 +1050,7 @@ impl PqBuilder {
         self.inputs.push(PqInputInfo {
             prevout,
             coin,
+            parameters,
             public_key: public_key.to_vec(),
             key,
             body: body.0,
@@ -1109,7 +1121,7 @@ impl PqBuilder {
     ) -> impl Iterator<Item = crate::transaction::fees::transparent::InputSize> + '_ {
         self.inputs.iter().map(|input| {
             let script_len = crate::transaction::pq::single_key_script_sig_len(
-                input.coin.parameters(),
+                input.parameters,
                 input.body.len(),
             );
             crate::transaction::fees::transparent::InputSize::Known(
@@ -1675,17 +1687,35 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// Only a v7 transaction can carry one, so the builder then selects v7 by default and
     /// refuses another proposed version with [`Error::PqRequiresV7`]. A v7 coinbase
-    /// transaction may pay one.
+    /// transaction may pay one. Returns [`Error::PqPairUndefined`] if the parameter set's
+    /// format and scheme pair is not defined at the target height.
     pub fn add_transparent_pq_output<FE>(
         &mut self,
         parameters: transparent::pq::ParameterSet,
         commitment: &[u8; 32],
         value: Zatoshis,
     ) -> Result<(), Error<FE>> {
-        self.pq_builder
-            .outputs
-            .push(v7::PqTxOut::new(value, parameters, *commitment));
+        let output = v7::PqTxOut::new(value, parameters, *commitment);
+        self.pq_parameters_at_target(&output)?;
+        self.pq_builder.outputs.push(output);
         Ok(())
+    }
+
+    /// The parameter set that a PQ output's format and scheme select at the target height.
+    ///
+    /// The builder makes a transaction for a block at its target height, so it refuses a
+    /// pair that consensus rejects there, in an output it pays and in a coin it spends.
+    fn pq_parameters_at_target<FE>(
+        &self,
+        output: &v7::PqTxOut,
+    ) -> Result<transparent::pq::ParameterSet, Error<FE>> {
+        v7::pq_parameters_at(
+            &self.params,
+            self.target_height,
+            output.format(),
+            output.scheme(),
+        )
+        .ok_or(Error::PqPairUndefined)
     }
 
     /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, to the
@@ -1693,17 +1723,20 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// `signing_key`, whose single-key script the coin must commit to.
     ///
     /// Only a v7 transaction can carry one, as for [`Self::add_transparent_pq_output`], and
-    /// a coinbase transaction cannot. Returns [`Error::PqInputKeyMismatch`] if the coin
-    /// does not commit to the key's single-key script under its parameter set.
+    /// a coinbase transaction cannot. Returns [`Error::PqPairUndefined`] if the coin's
+    /// format and scheme pair is not defined at the target height, and
+    /// [`Error::PqInputKeyMismatch`] if the coin does not commit to the key's single-key
+    /// script under its parameter set.
     pub fn add_transparent_pq_input<FE>(
         &mut self,
         signing_key: transparent::pq::bonsai::SigningKey,
         utxo: transparent::bundle::OutPoint,
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
+        let parameters = self.pq_parameters_at_target(&coin)?;
         let public_key = signing_key.public_key();
         self.pq_builder
-            .add_input(&public_key, Some(signing_key), utxo, coin)
+            .add_input(parameters, &public_key, Some(signing_key), utxo, coin)
     }
 
     /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, that the caller
@@ -1713,16 +1746,19 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// Only `Self::build_for_pq_signing` and `Self::build_for_pczt` can build a
     /// transaction with such an input. The first returns a [`PqSigningRequest`] for the
     /// input, and the caller applies the signature to the `PqUnsignedTransaction` it
-    /// returns. Returns [`Error::PqInputKeyMismatch`] if
-    /// the coin does not commit to the key's single-key script under its parameter set, or
-    /// if `public_key` is not that parameter set's public-key length.
+    /// returns. Returns [`Error::PqPairUndefined`] if the coin's format and scheme pair is
+    /// not defined at the target height, and [`Error::PqInputKeyMismatch`] if the coin
+    /// does not commit to the key's single-key script under its parameter set, or if
+    /// `public_key` is not that parameter set's public-key length.
     pub fn add_transparent_pq_input_external<FE>(
         &mut self,
         public_key: &[u8],
         utxo: transparent::bundle::OutPoint,
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
-        self.pq_builder.add_input(public_key, None, utxo, coin)
+        let parameters = self.pq_parameters_at_target(&coin)?;
+        self.pq_builder
+            .add_input(parameters, public_key, None, utxo, coin)
     }
 
     /// Adds a transparent "null data" (OP_RETURN) output with the given data payload.
@@ -2303,7 +2339,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                     let digest = prepared
                         .pq_signature_hash(index, &spent)
                         .map_err(Error::Sighash)?;
-                    let parameters = signer.coin.parameters();
+                    let parameters = signer.parameters;
                     let external = signer.key.is_none();
                     if let Some(key) = signer.key {
                         keys.push((index, key));
