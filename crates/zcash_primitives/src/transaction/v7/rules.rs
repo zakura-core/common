@@ -241,6 +241,11 @@ pub enum TransactionRuleError {
     /// The Sapling pool balance is negative: the transaction moves value into the Sapling
     /// pool, which is closed to deposits from NU8 (ZIP 219).
     SaplingBalanceNegative,
+    /// The legacy or the post-quantum input list has more than
+    /// [`MAX_V7_INPUT_COUNT`](super::MAX_V7_INPUT_COUNT) entries, so an input's position
+    /// does not fit the two bytes of its signature digest. Decoding rejects such a
+    /// transaction; this covers transaction data built in code.
+    TooManyInputs,
     /// A transparent input has a null previous output. Only the coinbase transactions of
     /// earlier versions have one; a v7 coinbase transaction has no transparent inputs.
     NullPrevout,
@@ -277,6 +282,7 @@ impl fmt::Display for TransactionRuleError {
             }
             Self::CoinbaseOrchardActions => "a coinbase transaction has Orchard actions",
             Self::CoinbaseSaplingOutputs => "a coinbase transaction has Sapling outputs",
+            Self::TooManyInputs => "a transparent input list has more than 65,536 entries",
             Self::NullPrevout => "a transparent input has a null previous output",
             Self::CoinbaseFeeNegative => "a coinbase transaction has a negative fee delta",
             Self::FeePositive => "a non-coinbase transaction has a positive fee delta",
@@ -319,6 +325,8 @@ impl core::error::Error for TransactionRuleError {}
 /// - a coinbase transaction has no Orchard actions or Sapling outputs;
 /// - an Orchard or Ironwood bundle has spends or outputs enabled;
 /// - the Orchard and Sapling pool balances are not negative;
+/// - the legacy and the post-quantum input lists each have at most
+///   [`MAX_V7_INPUT_COUNT`](super::MAX_V7_INPUT_COUNT) entries;
 /// - no transparent or post-quantum input has a null previous output;
 /// - the legacy and post-quantum transparent outputs are worth at most `MAX_MONEY` in
 ///   total;
@@ -434,6 +442,15 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
     let (pq_inputs, pq_outputs) = tx.pq.as_ref().map_or((&[][..], &[][..]), |parts| {
         (parts.inputs(), parts.outputs())
     });
+    // Each signature digest of a legacy or post-quantum input commits to the input's
+    // position in its own list in two bytes, so neither list may be longer than 2^16
+    // entries. With a longer list, an input whose script checks no signature would be
+    // valid at a position that has no digest. Decoding rejects such a list too.
+    if transparent_inputs.len() > super::MAX_V7_INPUT_COUNT
+        || pq_inputs.len() > super::MAX_V7_INPUT_COUNT
+    {
+        return Err(TransactionRuleError::TooManyInputs);
+    }
     // > A transparent input in a non-coinbase transaction MUST NOT have a null prevout.
     //
     // A v7 coinbase transaction has no transparent inputs, so no v7 input, legacy or

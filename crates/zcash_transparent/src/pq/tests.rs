@@ -22,7 +22,7 @@ fn key_generation_matches_the_published_vector() {
 fn the_published_signature_verifies_under_the_public_key() {
     // The fixture signs its message with no context, so it is checked against the scheme
     // directly. That keeps it an independent check of the dependency this module wraps.
-    assert!(zpq_sha2_160::verify(
+    assert!(zpq_blake2_160::verify(
         PUBLIC_KEY,
         FIXTURE_MESSAGE,
         FIXTURE_SIGNATURE
@@ -35,7 +35,7 @@ fn a_context_binds_as_a_length_prefix() {
     let mut framed = vec![u8::try_from(CONTEXT.len()).unwrap()];
     framed.extend_from_slice(CONTEXT);
     framed.extend_from_slice(&MESSAGE);
-    assert!(zpq_sha2_160::verify(PUBLIC_KEY, &framed, &signature));
+    assert!(zpq_blake2_160::verify(PUBLIC_KEY, &framed, &signature));
     assert!(verify(PUBLIC_KEY, &MESSAGE, CONTEXT, &signature).is_ok());
 }
 
