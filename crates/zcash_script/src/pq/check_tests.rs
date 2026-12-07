@@ -11,7 +11,7 @@ use core::{cell::Cell, num::NonZeroUsize};
 
 use super::{
     CheckBudget, Error, MAX_INPUT_CHECKS, OP_CHECKPQSIG, OP_CHECKPQSIGADD, OP_CHECKPQSIGVERIFY,
-    SIGHASH_ALL, SignatureChecker, eval_script, signature_check_count,
+    SIGHASH_ALL, SignatureChecker, check_language, eval_script, signature_check_count,
 };
 use crate::{
     interpreter::{self, Flags},
@@ -526,16 +526,33 @@ fn legacy_scripts_keep_their_meaning_for_every_opcode() {
 }
 
 #[test]
-fn the_check_count_covers_every_branch_and_stops_where_parsing_does() {
+fn the_check_count_covers_every_branch_and_stops_where_the_language_check_does() {
     let mut body = push(&key(1));
     body.extend([CHECKSIG, IF, CHECKSIGVERIFY, 0x67, CHECKSIGADD, ENDIF]);
-    assert_eq!(signature_check_count(&script::Code(body.clone())), 3);
-    // A disabled opcode adds nothing and counting continues past it.
-    body.extend([0x7e, CHECKSIG]);
-    assert_eq!(signature_check_count(&script::Code(body.clone())), 4);
-    // A truncated push ends it.
-    body.extend([0x4c, 0x05, CHECKSIG]);
-    assert_eq!(signature_check_count(&script::Code(body)), 4);
+    let count = |tail: &[u8]| signature_check_count(&script::Code([&body[..], tail].concat()));
+    assert_eq!(count(&[]), 3);
+    // A push carries data, not opcodes, and counting continues past it.
+    assert_eq!(count(&[0x01, CHECKSIG, CHECKSIG]), 4);
+    // Counting stops at the first instruction the language check refuses, so a later check
+    // adds nothing: an undefined byte, whether the legacy parser reads it as an opcode, a
+    // disabled opcode or a push (OP_PUSHDATA4, whose payload would hide the check from it);
+    // a push that runs past the end; a push of more than 520 bytes; and a push that does not
+    // use its shortest encoding.
+    let mut oversized = vec![0x4d, 0x09, 0x02];
+    oversized.extend([0x07; 521]);
+    for tail in [
+        vec![0x61, CHECKSIG],
+        vec![0x7e, CHECKSIG],
+        vec![0x4e, 0x01, 0x00, 0x00, 0x00, CHECKSIG, CHECKSIG],
+        vec![0x4c, 0x05, CHECKSIG],
+        [oversized, vec![CHECKSIG]].concat(),
+        vec![0x4c, 0x01, 0x07, CHECKSIG],
+    ] {
+        let mut whole = body.clone();
+        whole.extend(&tail);
+        assert!(check_language(&script::Code(whole)).is_err(), "{tail:?}");
+        assert_eq!(count(&tail), 3, "{tail:?}");
+    }
 }
 
 /// Each checking opcode with `signature` for key 1, and the count operand where it takes one.

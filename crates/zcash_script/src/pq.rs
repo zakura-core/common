@@ -498,37 +498,66 @@ const fn defines(byte: u8) -> bool {
     )
 }
 
-/// Checks the rules of the PQ script language, which depend on `program` alone, before any
-/// of it runs. They hold in every branch, whether or not it would execute:
+/// Reads `program` one instruction at a time, as the PQ script language reads it, in every
+/// branch.
 ///
-/// - every byte in opcode position is one the language [`defines`];
+/// Each item is the next instruction, or the error of the first instruction that breaks a
+/// rule of the language that applies to one instruction alone: a byte in opcode position that
+/// the language does not [`defines`], or a push that carries more than 520 bytes, runs past
+/// the end of the script or does not use its shortest encoding. The walk ends after that
+/// error. [`check_language`] and [`signature_check_count`] both read a script through this
+/// walk, so a count stops exactly where the language check fails.
+fn language_instructions(
+    program: &script::Code,
+) -> impl Iterator<Item = Result<PossiblyBad, Error>> + '_ {
+    let mut rest = &program.0[..];
+    core::iter::from_fn(move || {
+        let &byte = rest.first()?;
+        if !defines(byte) {
+            rest = &[];
+            return Some(Err(Error::UndefinedOpcode(byte)));
+        }
+        // The parser skips the bytes a push carries, so those are never looked up.
+        let (parsed, remaining) = PossiblyBad::parse(rest);
+        rest = remaining;
+        let instruction = match parsed {
+            // A push of more than 520 bytes, or one that runs past the end, fails here.
+            Err(error) => Err(script::Error::Opcode(error).into()),
+            Ok(op) => match op {
+                // The legacy rule applies to executed pushes only. Here a skipped push needs
+                // the same single spelling, so no byte string is valid in a skipped branch
+                // alone.
+                PossiblyBad::Good(Opcode::PushValue(ref push)) if !push.is_minimal_push() => Err(
+                    script::Error::Interpreter(Some(op), interpreter::Error::MinimalData).into(),
+                ),
+                op => Ok(op),
+            },
+        };
+        if instruction.is_err() {
+            rest = &[];
+        }
+        Some(instruction)
+    })
+}
+
+/// Checks the rules of the PQ script language that depend on `program` alone. They hold in
+/// every branch, whether or not it would execute:
+///
+/// - every byte in opcode position is one the language defines;
 /// - every push carries at most 520 bytes, lies within the script and uses its shortest
 ///   encoding;
 /// - every `IF` or `NOTIF` has exactly one matching `ENDIF` and at most one `ELSE`, and no
 ///   `ELSE` or `ENDIF` lacks an `IF` or `NOTIF`.
+///
+/// [`eval_script`] applies these rules before any of the script runs.
 fn check_language(program: &script::Code) -> Result<(), Error> {
     // Whether each open `IF` or `NOTIF`, innermost last, has had its `ELSE`.
     let mut open_branches: Vec<bool> = Vec::new();
     let unbalanced =
         |op| script::Error::Interpreter(Some(op), interpreter::Error::UnbalancedConditional);
-    let mut rest = &program.0[..];
-    while let Some(&byte) = rest.first() {
-        if !defines(byte) {
-            return Err(Error::UndefinedOpcode(byte));
-        }
-        // The parser skips the bytes a push carries, so those are never looked up.
-        let (parsed, remaining) = PossiblyBad::parse(rest);
-        rest = remaining;
-        // A push of more than 520 bytes, or one that runs past the end, fails here.
-        let op = parsed.map_err(script::Error::Opcode)?;
+    for instruction in language_instructions(program) {
+        let op = instruction?;
         match op {
-            // The legacy rule applies to executed pushes only. Here a skipped push needs the
-            // same single spelling, so no byte string is valid in a skipped branch alone.
-            PossiblyBad::Good(Opcode::PushValue(ref push)) if !push.is_minimal_push() => {
-                return Err(
-                    script::Error::Interpreter(Some(op), interpreter::Error::MinimalData).into(),
-                );
-            }
             PossiblyBad::Good(Opcode::Control(Control::OP_IF | Control::OP_NOTIF)) => {
                 open_branches.push(false)
             }
@@ -634,21 +663,22 @@ impl script::iter::Instruction for PqInstruction<'_> {
 /// Scripts have no loops, and a PQ script has no other checking opcode, so each of these
 /// runs at most once and this is an upper bound, not an estimate. The legacy counter reads
 /// these bytes as unknown opcodes and counts nothing for them, so it must not be used for a
-/// PQ script. Counting stops where parsing does; such a script cannot be spent.
+/// PQ script.
+///
+/// Counting reads the script as [`check_language`] does and stops where that check fails: at
+/// the first byte in opcode position that the language does not define, or the first push
+/// that carries more than 520 bytes, runs past the end or does not use its shortest encoding.
+/// No spend can satisfy such a script.
 pub fn signature_check_count(program: &script::Code) -> u32 {
-    let mut count = 0;
-    for instruction in program.parse() {
-        match instruction {
-            Ok(PossiblyBad::Bad(Bad::Unknown(byte)))
-                if PqCheckOpcode::from_byte(byte).is_some() =>
-            {
-                count += 1
-            }
-            Ok(_) | Err(opcode::Error::Disabled(_)) => {}
-            Err(opcode::Error::Read { .. } | opcode::Error::PushSize(_)) => break,
-        }
-    }
-    count
+    let checks = language_instructions(program)
+        .map_while(Result::ok)
+        .filter(|op| {
+            matches!(op, PossiblyBad::Bad(Bad::Unknown(byte))
+                if PqCheckOpcode::from_byte(*byte).is_some())
+        })
+        .count();
+    // Saturates, though a script of at most `MAX_BODY_BYTES` holds far fewer opcodes.
+    u32::try_from(checks).unwrap_or(u32::MAX)
 }
 
 // Large pushes borrow their payload; small integer opcodes store one decoded byte.
