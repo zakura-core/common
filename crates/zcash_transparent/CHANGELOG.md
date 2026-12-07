@@ -10,6 +10,24 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.5] - 2026-12-07
+
+### Changed
+
+- **Breaking:** Bonsai now uses `zpq-blake2-160` 0.4.0-rc.1. The first 40 bytes of
+  the 60-byte seed form one secret. The revised key derivation and tree hash change
+  public keys and signatures. Keep the 0.3.0 implementation to recover old keys
+  or verify old signatures.
+
+## [7.0.0-alpha.4] - 2026-12-06
+
+### Changed
+
+- PQ transparent scheme 1 now uses Bonsai with BLAKE2s and BLAKE2b.
+  The same seed produces a different public key. SHA-2 signatures no longer
+  verify, even though the key and signature lengths are unchanged
+  ([#838](https://github.com/zakura-core/common/pull/838)).
+
 ## [7.0.0-alpha.3] - 2026-12-06
 
 ### Changed

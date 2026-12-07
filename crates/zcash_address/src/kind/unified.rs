@@ -82,7 +82,7 @@ const PQ_FORBIDDEN_COMPANIONS: [DataTypecode; 3] = [
 /// undefined pair is invalid in the transaction that creates it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PqScheme {
-    /// Bonsai (ZPQ-SHA2-160), scheme byte `0x01`.
+    /// Bonsai (ZPQ-B2SB-160), scheme byte `0x01`.
     Bonsai,
     /// A scheme byte this crate does not define. It never holds a defined scheme's byte.
     Unknown(u8),
@@ -540,8 +540,10 @@ impl Error for P2shItemError {}
 pub enum ParseError {
     /// The unified container contains both P2PKH and P2SH items.
     BothP2phkAndP2sh,
-    /// A unified container with a post-quantum item (`0x04`) contains a P2PKH (`0x00`),
-    /// P2SH (`0x01`) or Sapling (`0x02`) item.
+    /// A unified container with a post-quantum item (`0x04`) contains a data item that may
+    /// not accompany it. Every constructor and the decoder reject a P2PKH (`0x00`), P2SH
+    /// (`0x01`) or Sapling (`0x02`) item. [`Encoding::try_from_items`] also rejects any
+    /// other data item beside a post-quantum receiver, except one Orchard receiver (`0x03`).
     InvalidPqCompanion(DataTypecode),
     /// A Unified Full Viewing Key contains a post-quantum item (`0x04`), which no full
     /// viewing key may carry.
@@ -1033,7 +1035,8 @@ pub(crate) mod private {
             // a container that pairs 0x04 with an item defined later still parses. The
             // typecodes are compared by value, because a consumer built without support
             // for a pool carries that pool's item as an opaque item. Metadata is checked
-            // independently.
+            // independently. This is the Consumer rule. `Encoding::try_from_items` also
+            // applies the stricter Producer rule.
             let has_pq = items.iter().any(|item| {
                 matches!(
                     item,
@@ -1288,7 +1291,56 @@ pub trait Encoding: private::SealedContainer {
     /// Callers may supply opaque address receivers or post-quantum viewing-key items.
     /// The constructor parses recognized receivers by their wire typecode.
     /// This function will return an error if ZIP 316 invariants are violated.
+    ///
+    /// This function builds a new container, so it applies the rules for a Producer. The
+    /// post-quantum transparent ZIP lets a Producer pair a post-quantum receiver (typecode
+    /// `0x04`) only with one Orchard receiver (`0x03`). This function returns
+    /// [`ParseError::InvalidPqCompanion`] for any other data item beside a post-quantum
+    /// receiver, including a receiver whose typecode this crate does not recognise.
+    /// [`Self::decode`] ignores such a receiver, as ZIP 316 requires of a Consumer. To
+    /// rebuild a container from the items of a decoded one, use
+    /// [`Self::try_from_decoded_items`].
     fn try_from_items(
+        revision: Revision,
+        items: Vec<Uitem<Self::Item>>,
+    ) -> Result<Self, ParseError> {
+        let container = Self::try_from_decoded_items(revision, items)?;
+
+        // A Producer must not add any receiver beside an address's post-quantum receiver
+        // (0x04) except one Orchard receiver (0x03), until a later ZIP permits another
+        // combination. The typecodes are compared by value, so an opaque Orchard item
+        // counts as the Orchard receiver. The protocol ZIP sets a matching rule for a
+        // UIVK, which this check does not cover.
+        if Self::IS_ADDRESS {
+            let data_typecodes = || {
+                container
+                    .items_as_parsed()
+                    .iter()
+                    .filter_map(|item| match item {
+                        Uitem::Data(d) => Some(d.typecode()),
+                        Uitem::Metadata(_) => None,
+                    })
+            };
+            let allowed = [PQ_FORMAT_0_TYPECODE, u32::from(DataTypecode::Orchard)];
+            if data_typecodes().any(|dt| dt == DataTypecode::PqTransparent)
+                && let Some(dt) = data_typecodes().find(|dt| !allowed.contains(&u32::from(*dt)))
+            {
+                return Err(ParseError::InvalidPqCompanion(dt));
+            }
+        }
+
+        Ok(container)
+    }
+
+    /// Constructs a value of a unified container type from items that a Consumer
+    /// accepts, sorted according to typecode as specified in ZIP 316.
+    ///
+    /// This function applies the rules that [`Self::decode`] applies, so it rebuilds a
+    /// container from the items of a decoded one, for example to re-encode it. Unlike
+    /// [`Self::try_from_items`], it accepts a receiver whose typecode this crate does not
+    /// recognise beside a post-quantum receiver. Use [`Self::try_from_items`] to build a
+    /// new container.
+    fn try_from_decoded_items(
         revision: Revision,
         mut items: Vec<Uitem<Self::Item>>,
     ) -> Result<Self, ParseError> {

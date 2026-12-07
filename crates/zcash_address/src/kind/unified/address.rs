@@ -355,6 +355,9 @@ pub mod testing {
     /// Generates an arbitrary R2 transparent-including (`tu`) Unified address with a PQ
     /// receiver: the PQ receiver, optionally an Orchard receiver, any number of unknown
     /// receivers, and optional metadata.
+    ///
+    /// A Consumer accepts every generated address. `Encoding::try_from_items` refuses to
+    /// build one with an unknown receiver, because a Producer must not write it.
     pub fn arb_r2_pq_address() -> impl Strategy<Value = Address> {
         (
             arb_pq_typecode(),
@@ -470,9 +473,23 @@ mod tests {
             let encoded = ua.encode(&network);
             let decoded = Address::decode(&encoded);
             let decoded = decoded.map(|(net, _rev, addr)| (net, addr));
-            prop_assert_eq!(&decoded, &Ok((network, ua)));
+            prop_assert_eq!(&decoded, &Ok((network, ua.clone())));
             let reencoded = decoded.unwrap().1.encode(&network);
             prop_assert_eq!(reencoded, encoded);
+
+            // A Producer may write the address only if it has no unknown receiver.
+            let items = ua.items_as_parsed().to_vec();
+            let has_unknown = items
+                .iter()
+                .any(|item| matches!(item, Uitem::Data(Receiver::Unknown { .. })));
+            prop_assert_eq!(
+                Address::try_from_decoded_items(Revision::R2, items.clone()),
+                Ok(ua.clone())
+            );
+            prop_assert_eq!(
+                Address::try_from_items(Revision::R2, items).is_ok(),
+                !has_unknown
+            );
         }
 
         #[test]
@@ -735,6 +752,8 @@ mod tests {
             ),
             Err(ParseError::InvalidEncoding(_))
         ));
+        // The Producer rule counts it as the Orchard receiver, and a decoder reads it back
+        // as one.
         let mixed =
             Address::try_from_items(Revision::R2, data_items(&[bonsai.clone(), opaque_orchard]))
                 .unwrap();
@@ -839,6 +858,11 @@ mod tests {
                 Err(ParseError::InvalidPqCompanion(*expected_bad)),
                 "{label}: direct construction"
             );
+            assert_eq!(
+                Address::try_from_decoded_items(Revision::R2, items.clone()),
+                Err(ParseError::InvalidPqCompanion(*expected_bad)),
+                "{label}: construction under the Consumer rule"
+            );
 
             // Bypass `try_from_items` to encode wire bytes and verify decoding also rejects.
             let mut sorted = items;
@@ -881,10 +905,11 @@ mod tests {
         );
     }
 
-    /// ZIP 316 requires a consumer to ignore a receiver whose typecode it does not
+    /// ZIP 316 requires a Consumer to ignore a receiver whose typecode it does not
     /// recognise. That holds beside a PQ receiver too, so an address that pairs it with a
     /// receiver defined later decodes, keeps the unknown receiver and re-encodes to the
-    /// same string, while selection prefers Orchard, then the PQ receiver.
+    /// same string, while selection prefers Orchard, then the PQ receiver. The protocol ZIP
+    /// forbids a Producer to write that address, so `try_from_items` refuses to build it.
     #[test]
     fn unknown_receivers_beside_a_pq_receiver_are_ignored() {
         let bonsai = Receiver::PqTransparent(PqReceiver::new(PqScheme::Bonsai, [2; 32]));
@@ -901,15 +926,31 @@ mod tests {
                 vec![bonsai.clone(), unknown.clone()],
                 vec![orchard.clone(), bonsai.clone(), unknown.clone()],
             ] {
-                let ua = Address::try_from_items(Revision::R2, data_items(&receivers))
-                    .unwrap_or_else(|e| panic!("{typecode:#x} {receivers:?}: {e}"));
-                assert_eq!(ua.items_as_parsed(), &data_items(&receivers)[..]);
-                let encoded = ua.encode(&NetworkType::Main);
+                let items = data_items(&receivers);
+                assert_eq!(
+                    Address::try_from_items(Revision::R2, items.clone()),
+                    Err(ParseError::InvalidPqCompanion(DataTypecode::Unknown(
+                        typecode
+                    ))),
+                    "{typecode:#x} {receivers:?}: construction"
+                );
+
+                // Bypass `try_from_items` to write the string that another Producer could
+                // send. The receivers are already in encoding order.
+                let encoded = Address {
+                    revision: Revision::R2,
+                    items: items.clone(),
+                }
+                .encode(&NetworkType::Main);
                 assert!(encoded.starts_with("tu1"), "{encoded}");
                 let (_, _, decoded) = Address::decode(&encoded)
                     .unwrap_or_else(|e| panic!("{typecode:#x} {receivers:?}: {e}"));
-                assert_eq!(decoded, ua);
+                assert_eq!(decoded.items_as_parsed(), &items[..]);
                 assert_eq!(decoded.encode(&NetworkType::Main), encoded);
+                assert_eq!(
+                    Address::try_from_decoded_items(Revision::R2, items),
+                    Ok(decoded.clone())
+                );
 
                 // Selection treats the unknown receiver as absent: it comes last.
                 let preferred = decoded.items();
@@ -932,7 +973,7 @@ mod tests {
             data: vec![0; 4],
         }));
         assert_eq!(
-            Address::try_from_items(Revision::R2, items),
+            Address::try_from_decoded_items(Revision::R2, items),
             Err(ParseError::NotUnderstood(0xe5))
         );
     }
