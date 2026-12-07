@@ -365,6 +365,44 @@ impl<F: Field> Assigned<F> {
     }
 }
 
+/// Evaluate assigned columns in column and row order, batching the denominators
+/// across columns. A zero denominator evaluates to zero.
+#[cfg(feature = "unstable-hinoki")]
+pub(crate) fn evaluate_columns<F: Field>(assigned: Vec<Vec<Assigned<F>>>) -> Vec<Vec<F>> {
+    use ff::BatchInvert;
+
+    let mut assigned_denominators: Vec<_> = assigned
+        .iter()
+        .map(|f| {
+            f.iter()
+                .map(|value| value.denominator())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+
+    assigned_denominators
+        .iter_mut()
+        .flat_map(|f| {
+            f.iter_mut()
+                // If the denominator is trivial, we can skip it, reducing the
+                // size of the batch inversion.
+                .filter_map(|d| d.as_mut())
+        })
+        .batch_invert();
+
+    assigned
+        .iter()
+        .zip(assigned_denominators)
+        .map(|(column, inv_denoms)| {
+            column
+                .iter()
+                .zip(inv_denoms.into_iter().map(|d| d.unwrap_or(F::ONE)))
+                .map(|(a, inv_den)| a.numerator() * inv_den)
+                .collect()
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use group::ff::Field;
