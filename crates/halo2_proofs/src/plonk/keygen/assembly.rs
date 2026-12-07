@@ -18,7 +18,7 @@ use crate::circuit::Value;
 
 /// Assembly to be used in circuit synthesis.
 #[derive(Debug)]
-pub(super) struct Assembly<F: Field> {
+pub(in crate::plonk) struct Assembly<F: Field> {
     pub(super) k: u32,
     pub(super) fixed: Vec<Vec<Assigned<F>>>,
     pub(super) permutation: permutation::keygen::Assembly,
@@ -31,6 +31,8 @@ pub(in crate::plonk) struct Assembled<F: Field> {
     pub(in crate::plonk) cs: ConstraintSystem<F>,
     pub(in crate::plonk) fixed: Vec<Vec<F>>,
     pub(in crate::plonk) permutation: permutation::keygen::Mapping,
+    pub(in crate::plonk) usable_rows: Range<usize>,
+    pub(in crate::plonk) rows: usize,
 }
 
 pub(in crate::plonk) fn assemble<F, ConcreteCircuit>(
@@ -43,18 +45,7 @@ where
     F: Field,
     ConcreteCircuit: Circuit<F>,
 {
-    let rows = 1usize.checked_shl(k).ok_or(Error::BoundsFailure)?;
-    if rows < cs.minimum_rows() {
-        return Err(Error::not_enough_rows_available(k));
-    }
-
-    let mut assembly: Assembly<F> = Assembly {
-        k,
-        fixed: vec![vec![Assigned::Zero; rows]; cs.num_fixed_columns],
-        permutation: permutation::keygen::Assembly::new(rows, &cs.permutation),
-        selectors: vec![vec![false; rows]; cs.num_selectors],
-        usable_rows: 0..rows - (cs.blinding_factors() + 1),
-    };
+    let mut assembly = Assembly::new(k, &cs)?;
 
     // Synthesize the circuit to obtain URS
     ConcreteCircuit::FloorPlanner::synthesize(
@@ -64,15 +55,41 @@ where
         cs.constants.clone(),
     )?;
 
-    let mut fixed = evaluate_columns(assembly.fixed);
-    let (cs, selector_polys, _) = cs.compress_selectors(assembly.selectors);
-    fixed.extend(selector_polys);
+    Ok(assembly.finish(cs))
+}
 
-    Ok(Assembled {
-        cs,
-        fixed,
-        permutation: assembly.permutation.into_mapping(),
-    })
+impl<F: Field> Assembly<F> {
+    pub(in crate::plonk) fn new(k: u32, cs: &ConstraintSystem<F>) -> Result<Self, Error> {
+        let rows = 1usize.checked_shl(k).ok_or(Error::BoundsFailure)?;
+        if rows < cs.minimum_rows() {
+            return Err(Error::not_enough_rows_available(k));
+        }
+
+        Ok(Self {
+            k,
+            fixed: vec![vec![Assigned::Zero; rows]; cs.num_fixed_columns],
+            permutation: permutation::keygen::Assembly::new(rows, &cs.permutation),
+            selectors: vec![vec![false; rows]; cs.num_selectors],
+            usable_rows: 0..rows - (cs.blinding_factors() + 1),
+        })
+    }
+}
+
+impl<F: Field> Assembly<F> {
+    pub(in crate::plonk) fn finish(self, cs: ConstraintSystem<F>) -> Assembled<F> {
+        let rows = 1usize << self.k;
+        let mut fixed = evaluate_columns(self.fixed);
+        let (cs, selector_polys, _) = cs.compress_selectors(self.selectors);
+        fixed.extend(selector_polys);
+
+        Assembled {
+            cs,
+            fixed,
+            permutation: self.permutation.into_mapping(),
+            usable_rows: self.usable_rows,
+            rows,
+        }
+    }
 }
 
 impl<F: Field> Assignment<F> for Assembly<F> {
