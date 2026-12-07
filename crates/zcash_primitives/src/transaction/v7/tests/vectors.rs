@@ -1130,7 +1130,7 @@ pub(crate) const TEST_VECTORS: &[TestVector] = &[
     TestVector {
         bundles: "deltas: transparent, fee, NSM; effects: transparent; auth: transparent",
         tx: concat!(
-            "07000080f7ffffff9230e142e8c62d0003000060900f00000000000500e0b1ffffffffffff0600c0bdf0ffff",
+            "0700008020a387879230e142e8c62d0003000060900f00000000000500e0b1ffffffffffff0600c0bdf0ffff",
             "ffffff0100007a0244cdcf18462cd975f32d02233acaf533e343ac7a3534aace380fa910326252ca4b000000",
             "4fea1c3d9d32fc717f347140c19e2a02c37e404e6daefb4558c031649c79f950b905aaa26000000015ffd08a",
             "0160011200000000001976a914000102030405060708090a0b0c0d0e0f1011121388ac000000000000010000",
@@ -1144,16 +1144,16 @@ pub(crate) const TEST_VECTORS: &[TestVector] = &[
             "76a9141c1d1e1f202122232425262728292a2b2c2d2e2f88ac",
             "a9143b3c3d3e3f404142434445464748494a4b4c4d4e87",
         ],
-        txid: "63ce0febde2737d1e6355376bdd435cae07cda7c3a937c4517345a7825d5ca91",
+        txid: "a091ed255c2a01b03fa467e4e9fe9cb87bf4668721a810beddeeea1e98e53406",
         auth_digest: "f4b8e69b524496331989029d30e9a416d9b932fead189507dda8686217b941b1",
         sighashes: &[
             (
                 "t 0",
-                "d262a6b7c51e12b53be45e96c80ecf625c072b504e0261a9d02cab0b7fb26073",
+                "f48827c08c470eca4a6a925e2f3506d4d94db25947bbe8ab0cb76527ebabc72d",
             ),
             (
                 "t 1",
-                "17745a3b467ada761cb0e22500ba8f4a8354c9e9eefae2e4d0a01fc3b8c13aaf",
+                "8319ed704323ddd65e69787806733f19e54caf6998f3234cd6414962654429dc",
             ),
         ],
     },
