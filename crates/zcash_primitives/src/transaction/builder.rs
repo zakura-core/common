@@ -1645,12 +1645,18 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     }
 
     /// Adds a transparent coin to be spent in this transaction.
+    ///
+    /// This cannot refuse an input. If a post-quantum input spends the same outpoint, the
+    /// build returns [`Error::PqInputDuplicatePrevout`].
     #[cfg(feature = "transparent-inputs")]
     pub fn add_transparent_input(&mut self, input: TransparentInputInfo) {
         self.transparent_builder.add_input(input)
     }
 
     /// Adds a transparent P2PKH coin to be spent in this transaction.
+    ///
+    /// Returns [`transparent::builder::Error::DuplicatePrevout`] if a post-quantum input
+    /// added before spends `utxo`.
     #[cfg(feature = "transparent-inputs")]
     pub fn add_transparent_p2pkh_input(
         &mut self,
@@ -1658,10 +1664,14 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         utxo: transparent::bundle::OutPoint,
         coin: TxOut,
     ) -> Result<(), transparent::builder::Error> {
+        self.check_legacy_prevout(&utxo)?;
         self.transparent_builder.add_p2pkh_input(pubkey, utxo, coin)
     }
 
     /// Adds a transparent P2SH coin to be spent in this transaction.
+    ///
+    /// Returns [`transparent::builder::Error::DuplicatePrevout`] if a post-quantum input
+    /// added before spends `utxo`.
     #[cfg(feature = "transparent-inputs")]
     pub fn add_transparent_p2sh_input(
         &mut self,
@@ -1669,8 +1679,29 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         utxo: transparent::bundle::OutPoint,
         coin: TxOut,
     ) -> Result<(), transparent::builder::Error> {
+        self.check_legacy_prevout(&utxo)?;
         self.transparent_builder
             .add_p2sh_input(redeem_script, utxo, coin)
+    }
+
+    /// Checks that no post-quantum input added before spends `prevout`, the outpoint of a
+    /// new transparent input. [`Self::check_pq_prevout`] covers the other order.
+    #[cfg(feature = "transparent-inputs")]
+    fn check_legacy_prevout(
+        &self,
+        prevout: &transparent::bundle::OutPoint,
+    ) -> Result<(), transparent::builder::Error> {
+        if self
+            .pq_builder
+            .inputs
+            .iter()
+            .any(|input| input.prevout == *prevout)
+        {
+            return Err(transparent::builder::Error::DuplicatePrevout(
+                prevout.clone(),
+            ));
+        }
+        Ok(())
     }
 
     /// Adds a transparent address to send funds to.
@@ -1748,7 +1779,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// A transaction that spends one outpoint twice is invalid, so each signature made for
     /// it would spend part of a key's signing budget for nothing. A legacy input added
-    /// after this one is outside this check.
+    /// after this one is outside this check: [`Self::check_legacy_prevout`] and
+    /// [`Self::check_pq_prevouts`] cover it.
     fn check_pq_prevout<FE>(
         &self,
         prevout: &transparent::bundle::OutPoint,
@@ -1771,6 +1803,33 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             return Err(Error::PqInputDuplicatePrevout(prevout.clone()));
         }
         Ok(())
+    }
+
+    /// Checks, before the build signs anything, that no two inputs of which one is
+    /// post-quantum spend one outpoint. `Self::add_transparent_input` cannot refuse a
+    /// legacy input at the outpoint of a post-quantum input added before it.
+    #[cfg(any(feature = "circuits", feature = "pczt"))]
+    fn check_pq_prevouts<FE>(&self) -> Result<(), Error<FE>> {
+        if self.pq_builder.inputs.is_empty() {
+            return Ok(());
+        }
+        let mut spent = alloc::collections::BTreeSet::new();
+        #[cfg(feature = "transparent-inputs")]
+        spent.extend(
+            self.transparent_builder
+                .inputs()
+                .iter()
+                .map(|input| input.outpoint()),
+        );
+        match self
+            .pq_builder
+            .inputs
+            .iter()
+            .find(|input| !spent.insert(&input.prevout))
+        {
+            Some(input) => Err(Error::PqInputDuplicatePrevout(input.prevout.clone())),
+            None => Ok(()),
+        }
     }
 
     /// Adds a transparent "null data" (OP_RETURN) output with the given data payload.
@@ -2160,6 +2219,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         self.check_version_compatibility::<FE>(version)?;
         self.check_coinbase_expiry_height::<FE>()?;
         self.check_sapling_deposits::<FE>()?;
+        self.check_pq_prevouts::<FE>()?;
         self.check_shielded_budget()
             .map_err(|e| Error::Fee(FeeError::Bundle(e)))?;
 
@@ -2592,6 +2652,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         self.check_version_compatibility::<FR::Error>(version)?;
         self.check_coinbase_expiry_height::<FR::Error>()?;
         self.check_sapling_deposits::<FR::Error>()?;
+        self.check_pq_prevouts::<FR::Error>()?;
 
         //
         // Consistency checks
