@@ -130,13 +130,16 @@ impl PqOutput {
 
     /// The output that commits to `body` under `parameters`.
     ///
-    /// The body is both what the output commits to and what a spend executes, and it
-    /// shares the PQ script-size bound, so a body no spend could execute is rejected. This
-    /// checks size, not satisfiability.
+    /// The body is both what the output commits to and what a spend executes, so a body no
+    /// spend could execute is rejected: one over the PQ script-size bound, or one that breaks
+    /// a rule of the PQ script language that depends on the body alone, such as an opcode
+    /// outside the PQ opcode table in any branch (see [`pq::check_language`]). This checks
+    /// that the body can run, not that any spend satisfies it.
     pub fn committing_to(parameters: ParameterSet, body: &Code) -> Result<Self, Error> {
         if body.0.len() > pq::MAX_BODY_BYTES {
             return Err(pq::Error::from(script::Error::ScriptSize(None)).into());
         }
+        pq::check_language(body)?;
         Ok(Self::new(parameters, sha256::hash(&body.0)))
     }
 

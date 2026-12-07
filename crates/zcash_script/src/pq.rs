@@ -30,12 +30,15 @@
 //! legacy evaluator, which fails a script that executes one. No opcode means one thing in a
 //! legacy script and another here.
 //!
-//! These rules depend on the script alone, so `check_language` applies them before any of it
-//! runs:
+//! These rules depend on the script alone, so [`check_language`] applies them before any of
+//! it runs:
 //!
 //! - every byte in opcode position is in the table;
 //! - every push uses its shortest encoding and carries at most 520 bytes, executed or not;
 //! - every `IF` or `NOTIF` has exactly one matching `ENDIF` and at most one `ELSE`.
+//!
+//! No spend can satisfy a script that breaks one of them, so a wallet checks a script with
+//! [`check_language`] before it commits to it.
 //!
 //! ## Bounded work outside the signature checks
 //!
@@ -88,7 +91,7 @@
 //! output's commitment. [`eval_script`] then runs it on the shared legacy interpreter, with
 //! the PQ rules added around it:
 //!
-//! 1. `check_language` checks the script against the PQ script language, before anything
+//! 1. [`check_language`] checks the script against the PQ script language, before anything
 //!    runs.
 //! 2. `parse_input_stack` reads the input's pushes onto the starting stack, refusing
 //!    anything that is not a push in its shortest encoding.
@@ -543,14 +546,16 @@ fn language_instructions(
 /// Checks the rules of the PQ script language that depend on `program` alone. They hold in
 /// every branch, whether or not it would execute:
 ///
-/// - every byte in opcode position is one the language defines;
+/// - every byte in opcode position is in the PQ opcode table;
 /// - every push carries at most 520 bytes, lies within the script and uses its shortest
 ///   encoding;
 /// - every `IF` or `NOTIF` has exactly one matching `ENDIF` and at most one `ELSE`, and no
 ///   `ELSE` or `ENDIF` lacks an `IF` or `NOTIF`.
 ///
-/// [`eval_script`] applies these rules before any of the script runs.
-fn check_language(program: &script::Code) -> Result<(), Error> {
+/// [`eval_script`] applies these rules before any of the script runs, so no spend can
+/// satisfy a script that breaks one. A wallet applies them before it commits to a script.
+/// This does not check the script's size, [`MAX_BODY_BYTES`].
+pub fn check_language(program: &script::Code) -> Result<(), Error> {
     // Whether each open `IF` or `NOTIF`, innermost last, has had its `ELSE`.
     let mut open_branches: Vec<bool> = Vec::new();
     let unbalanced =

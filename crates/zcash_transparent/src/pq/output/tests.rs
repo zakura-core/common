@@ -123,6 +123,33 @@ fn bodies_past_the_script_size_bound_are_refused() {
     assert!(PqOutput::committing_to(PARAMETERS, &Code(too_large)).is_err());
 }
 
+/// No spend can run a body that breaks a rule of the PQ script language that depends on the
+/// body alone, in any branch, so no output commits to one.
+#[test]
+fn bodies_outside_the_pq_script_language_are_refused() {
+    let key = signing_key(1);
+    let single_key = crate::pq::single_key::body(PARAMETERS, &key.public_key()).unwrap();
+    // `0 IF <x> ENDIF` before the single-key body: x never runs.
+    let skipped = |x: &[u8]| Code([&[0x00, 0x63][..], x, &[0x68], &single_key.0].concat());
+    assert!(PqOutput::committing_to(PARAMETERS, &single_key).is_ok());
+    assert!(PqOutput::committing_to(PARAMETERS, &skipped(&[0x51, 0x75])).is_ok());
+    let refused = |body: &Code| {
+        assert_eq!(
+            PqOutput::committing_to(PARAMETERS, body),
+            Err(Error::Pq(pq::check_language(body).unwrap_err())),
+            "{:?}",
+            body.0
+        );
+    };
+    // An opcode outside the table, a non-minimal push, and a second ELSE.
+    refused(&skipped(&[0x61]));
+    refused(&skipped(&[0x6d]));
+    refused(&skipped(&[0x4c, 0x01, 0x07]));
+    refused(&skipped(&[0x67, 0x67]));
+    // An unclosed IF, executed.
+    refused(&Code([&single_key.0[..], &[0x51, 0x63]].concat()));
+}
+
 #[test]
 fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
     let mut body = vec![u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap()]; // push key

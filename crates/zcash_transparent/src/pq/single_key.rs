@@ -154,7 +154,7 @@ mod tests {
             parameters,
             &body(parameters, &key).expect("key length matches"),
         )
-        .expect("the body is within the size bound");
+        .expect("the single-key body can run");
         assert_eq!(output.parameters(), parameters);
         assert_eq!(
             output.commitment(),
@@ -215,7 +215,7 @@ mod tests {
         assert_eq!(
             paid,
             output::PqOutput::committing_to(parameters, &body)
-                .expect("the body is within the size bound")
+                .expect("the single-key body can run")
         );
     }
 
