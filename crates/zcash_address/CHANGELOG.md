@@ -10,6 +10,36 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.3] - 2026-12-06
+
+### Added
+
+- Added `unified::PqReceiver`, a post-quantum receiver as the draft
+  post-quantum transparent ZIP defines it: a scheme byte followed by the
+  32-byte commitment an output carries, and the constants
+  `unified::PQ_FORMAT_0`, `unified::PQ_COMMITMENT_BYTES` and
+  `unified::PQ_RECEIVER_BYTES`
+  ([#812](https://github.com/zakura-core/common/pull/812)).
+
+### Changed
+
+- A post-quantum receiver's data is now 33 bytes, the scheme byte then the
+  commitment, under typecode `0x04` for output format 0. Addresses and lookup
+  strings written with the previous 32-byte form no longer decode
+  ([#812](https://github.com/zakura-core/common/pull/812)).
+- Renamed `unified::PQ_BONSAI_TYPECODE` to `unified::PQ_FORMAT_0_TYPECODE`,
+  and `unified::ParseError::InvalidBonsaiCompanion` to
+  `unified::ParseError::InvalidPqCompanion`
+  ([#812](https://github.com/zakura-core/common/pull/812)).
+- `unified::PqScheme` gains `Unknown(u8)`, so a receiver whose scheme this
+  crate does not know still decodes, with `from_byte` and `byte` in place of
+  its typecode, format, scheme and length methods
+  ([#812](https://github.com/zakura-core/common/pull/812)).
+- `unified::Receiver::PqTransparent` now holds a `unified::PqReceiver`,
+  `unified::DataTypecode::PqTransparent` carries no scheme, and
+  `unified::pq_lookup::encode` takes a `unified::PqReceiver`
+  ([#812](https://github.com/zakura-core/common/pull/812)).
+
 ## [7.0.0-alpha.2] - 2026-12-05
 
 ### Added

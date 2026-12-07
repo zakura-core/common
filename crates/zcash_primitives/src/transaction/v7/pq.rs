@@ -62,7 +62,9 @@ use zcash_protocol::{
 use super::{
     digest::hasher,
     sighash_info,
-    transparent::{InputAuth, PQ_AUTH_PERSONALIZATION, PQ_EFFECTS_PERSONALIZATION},
+    transparent::{
+        InputAuth, PQ_AUTH_PERSONALIZATION, PQ_EFFECTS_PERSONALIZATION, read_input_count,
+    },
 };
 use crate::encoding::{ReadBytesExt, WriteBytesExt};
 
@@ -315,7 +317,8 @@ pub(crate) struct Effects {
 impl Effects {
     /// Reads the PQ lists, which may both be empty.
     pub(crate) fn read<R: Read>(mut reader: R) -> io::Result<Self> {
-        let inputs = Vector::read(&mut reader, |r| {
+        let input_count = read_input_count(&mut reader)?;
+        let inputs = Array::read(&mut reader, input_count, |r| {
             let prevout = OutPoint::read(&mut *r)?;
             Ok((prevout, r.read_u32_le()?))
         })?;
