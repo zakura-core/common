@@ -270,7 +270,9 @@ pub struct Output {
     /// Where the key of a wallet-controlled output comes from, such as change.
     ///
     /// - The Constructor or an Updater sets this.
-    /// - A Signer may use it to check that change returns to the wallet.
+    /// - A Signer may use it to check that change returns to the wallet: it derives the
+    ///   key from the origin, compares the result with this output, and treats the output
+    ///   as change only if the origin's [scope](KeyOrigin::scope) is internal.
     pub(crate) key_origin: Option<KeyOrigin>,
 
     /// Proprietary fields related to the PQ coin being created.
@@ -313,6 +315,7 @@ impl Output {
 pub struct KeyOrigin {
     seed_fingerprint: [u8; 32],
     account: u32,
+    scope: u8,
     key_index: u32,
     profile: u8,
     derivation_version: u8,
@@ -323,6 +326,7 @@ impl KeyOrigin {
     pub fn new(
         seed_fingerprint: [u8; 32],
         account: u32,
+        scope: u8,
         key_index: u32,
         profile: u8,
         derivation_version: u8,
@@ -330,6 +334,7 @@ impl KeyOrigin {
         Self {
             seed_fingerprint,
             account,
+            scope,
             key_index,
             profile,
             derivation_version,
@@ -347,7 +352,14 @@ impl KeyOrigin {
         self.account
     }
 
-    /// The key's index within the account.
+    /// The key's scope code: 0 for the external scope, whose receivers a wallet gives out,
+    /// and 1 for the internal scope, whose receivers a wallet pays change to. Each scope
+    /// has its own sequence of keys, so one index names a different key in each.
+    pub fn scope(&self) -> u8 {
+        self.scope
+    }
+
+    /// The key's index within the account and scope.
     pub fn key_index(&self) -> u32 {
         self.key_index
     }

@@ -293,7 +293,7 @@ fn externally_signed(pq_inputs: usize, with_transparent: bool) -> Transaction {
 }
 
 fn key_origin(index: u32) -> KeyOrigin {
-    KeyOrigin::new([0xf0; 32], 0, index, 0, 1)
+    KeyOrigin::new([0xf0; 32], 0, 0, index, 0, 1)
 }
 
 #[test]
@@ -671,7 +671,12 @@ fn the_section_round_trips_through_the_parsers() {
             input.set_key_origin(key_origin(index as u32));
             input.set_proprietary("wallet:note".into(), alloc::vec![index as u8]);
         }
-        bundle.outputs_mut()[0].set_key_origin(key_origin(99));
+        // The output is change: its key comes from the internal scope.
+        bundle.outputs_mut()[0].set_key_origin(KeyOrigin::new([0xf0; 32], 0, 1, 99, 0, 1));
+        let reparsed = reparse(bundle);
+        assert_eq!(reparsed.inputs()[1].key_origin().unwrap().scope(), 0);
+        let change = reparsed.outputs()[0].key_origin().unwrap();
+        assert_eq!((change.scope(), change.key_index()), (1, 99));
         states.push(bundle.clone());
     }
     sign_pq(&mut parts, &[1]);
