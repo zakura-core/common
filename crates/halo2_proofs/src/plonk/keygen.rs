@@ -31,6 +31,9 @@ use crate::{
 
 // Compacting pays for its scan and allocation once at least a quarter of a
 // fixed polynomial's terms are zero.
+#[cfg(feature = "unstable-hinoki")]
+pub(in crate::plonk) mod assembly;
+
 const SPARSE_FIXED_COMMITMENT_ZERO_FRACTION_DENOMINATOR: usize = 4;
 
 #[cfg(any(feature = "batch", feature = "multicore"))]
