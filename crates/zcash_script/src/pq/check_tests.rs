@@ -1,5 +1,6 @@
 //! Tests of the PQ check opcodes: what they cost, the limits on how many run, the rules
-//! on signatures and keys, and that legacy scripts keep their meaning.
+//! on signatures and keys, the legacy opcodes a PQ script may not contain, and that legacy
+//! scripts keep their meaning.
 //!
 //! A stand-in signer keeps these exact and fast: a signature is valid when every byte but its
 //! last, the hash type, equals the first byte of its four-byte key, and every check with a
@@ -8,6 +9,10 @@
 
 use alloc::{vec, vec::Vec};
 use core::{cell::Cell, num::NonZeroUsize};
+
+use ripemd::{Digest, Ripemd160};
+use sha1::Sha1;
+use sha2::Sha256;
 
 use super::{
     CheckBudget, Error, MAX_INPUT_CHECKS, OP_CHECKPQSIG, OP_CHECKPQSIGADD, OP_CHECKPQSIGVERIFY,
@@ -41,6 +46,13 @@ const NIP: u8 = 0x77;
 const TWO_DUP: u8 = 0x6e;
 const IF: u8 = 0x63;
 const ENDIF: u8 = 0x68;
+const EQUALVERIFY: u8 = 0x88;
+// The 160-bit hashes, which a PQ script may not contain, and the hashes it keeps.
+const RIPEMD160: u8 = 0xa6;
+const SHA1: u8 = 0xa7;
+const SHA256: u8 = 0xa8;
+const HASH160: u8 = 0xa9;
+const HASH256: u8 = 0xaa;
 
 struct Signer {
     checks: Cell<usize>,
@@ -504,6 +516,70 @@ fn multisig_is_invalid_anywhere_in_a_pq_script() {
     }
 }
 
+/// `<hash> <digest> EQUALVERIFY <K1> CHECKSIG`: a hash lock that key 1 also signs for,
+/// spent with key 1's signature and the preimage.
+fn hash_lock(hash: u8, digest: &[u8]) -> Vec<u8> {
+    let mut body = vec![hash];
+    body.extend(push(digest));
+    body.push(EQUALVERIFY);
+    body.extend(push(&key(1)));
+    body.push(CHECKSIG);
+    body
+}
+
+#[test]
+fn a_hash_lock_takes_sha256_or_hash256_but_no_160_bit_hash() {
+    let preimage = [7; 32];
+    let sha256 = |data: &[u8]| Sha256::digest(data).to_vec();
+    let arguments = [sig(1), preimage.to_vec()];
+
+    for (hash, digest) in [
+        (SHA256, sha256(&preimage)),
+        (HASH256, sha256(&sha256(&preimage))),
+    ] {
+        assert_eq!(
+            run(&arguments, &hash_lock(hash, &digest)),
+            (Ok(true), 1),
+            "{hash:#x}"
+        );
+    }
+
+    // The same lock with the right preimage and signature fails before any check runs.
+    for (hash, digest) in [
+        (RIPEMD160, Ripemd160::digest(preimage).to_vec()),
+        (SHA1, Sha1::digest(preimage).to_vec()),
+        (HASH160, Ripemd160::digest(sha256(&preimage)).to_vec()),
+    ] {
+        let (result, checks) = run(&arguments, &hash_lock(hash, &digest));
+        assert!(
+            failed_with(&result, interpreter::Error::Pq160BitHash),
+            "{hash:#x}"
+        );
+        assert_eq!(checks, 0, "{hash:#x}");
+    }
+}
+
+#[test]
+fn the_160_bit_hashes_are_invalid_anywhere_in_a_pq_script() {
+    for hash in [RIPEMD160, SHA1, HASH160] {
+        // Skipped, at the end of an otherwise passing script.
+        let skipped = vec![number(1), 0x00, IF, hash, ENDIF];
+        assert!(
+            failed_with(&run(&[], &skipped).0, interpreter::Error::Pq160BitHash),
+            "{hash:#x}"
+        );
+        // As pushed data, in the script or in an argument, the byte is not an opcode.
+        let mut pushed = push(&[hash]);
+        pushed.extend([DROP, number(1)]);
+        assert_eq!(run(&[], &pushed), (Ok(true), 0), "{hash:#x}");
+        assert_eq!(
+            run(&[vec![hash]], &[DROP, number(1)]),
+            (Ok(true), 0),
+            "{hash:#x}"
+        );
+    }
+}
+
 #[test]
 fn legacy_scripts_keep_their_meaning_for_every_opcode() {
     let legacy = |pub_key: Vec<u8>| {
@@ -532,6 +608,14 @@ fn legacy_scripts_keep_their_meaning_for_every_opcode() {
     // And a legacy zero-of-zero multisig and a declined legacy CHECKSIG still run.
     assert_eq!(legacy(vec![0x00, 0x00, 0x00, CHECKMULTISIG]), Ok(true));
     assert_eq!(legacy(vec![0x00, 0x00, LEGACY_CHECKSIG, NOT]), Ok(true));
+    // The 160-bit hashes still run in a legacy script, as P2PKH and P2SH need.
+    for hash in [RIPEMD160, SHA1, HASH160] {
+        assert_eq!(
+            legacy(vec![number(1), hash, DROP, number(1)]),
+            Ok(true),
+            "{hash:#x}"
+        );
+    }
 }
 
 #[test]

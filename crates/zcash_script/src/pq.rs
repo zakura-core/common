@@ -30,6 +30,15 @@
 //! `CHECKMULTISIGVERIFY` are invalid wherever they appear in a PQ script, executed or not,
 //! so no opcode means one thing in a legacy script and another here.
 //!
+//! The 160-bit hash opcodes `RIPEMD160`, `SHA1` and `HASH160` are invalid wherever they
+//! appear in a PQ script too. A 160-bit result gives about 2^80 work for a collision, below
+//! the SHA-256 commitment that the script itself is held to, and SHA-1 has known collisions.
+//! RIPEMD-160 is also the slowest hash a script can apply to an argument of up to
+//! [`MAX_ARGUMENT_BYTES`]. `SHA256` and `HASH256` remain. A hash lock that pairs with a
+//! `HASH160` lock elsewhere uses `SHA256` of the same preimage: `HASH160(x)` is
+//! `RIPEMD160(SHA256(x))`, so the other party can match the two locks without the
+//! preimage. Legacy scripts keep all three opcodes.
+//!
 //! The signature checks a spend may run are bounded by its size. A legacy script can check
 //! one signature many times, by copying it or through the key trials of `CHECKMULTISIG`,
 //! so the number of checks a block demands is not bounded by how many signatures fit in it.
@@ -60,9 +69,9 @@
 //!    anything that is not a push in its shortest encoding.
 //! 2. The shared parser decodes each opcode of the script, and
 //!    `PqInstruction::from_parsed_opcode` gives it its PQ meaning: the unknown bytes `0xba`
-//!    to `0xbc` become PQ checks (`PqCheckOpcode`), the legacy signature checks are
-//!    refused (`reject_legacy_signature_checks`), and every other opcode keeps its legacy
-//!    meaning.
+//!    to `0xbc` become PQ checks (`PqCheckOpcode`), the legacy signature checks and the
+//!    160-bit hashes are refused (`reject_legacy_signature_checks`,
+//!    `reject_160_bit_hashes`), and every other opcode keeps its legacy meaning.
 //! 3. The shared evaluation loop runs those instructions. A PQ check goes to
 //!    `BudgetedChecker`, which charges it to the spend's [`CheckBudget`] and requires
 //!    `SIGHASH_ALL` before the caller's [`SignatureChecker`] does the cryptography. An
@@ -388,9 +397,9 @@ impl<'a> PqInstruction<'a> {
     /// Gives an opcode decoded by the shared parser its meaning in a PQ script.
     ///
     /// The bytes `0xba` to `0xbc`, which the shared parser decodes as unknown opcodes,
-    /// become PQ checks bound to `checker`. The legacy signature checks are refused.
-    /// Every other opcode keeps its legacy meaning; other unknown bytes still fail when
-    /// executed.
+    /// become PQ checks bound to `checker`. The legacy signature checks and the 160-bit
+    /// hashes are refused. Every other opcode keeps its legacy meaning; other unknown bytes
+    /// still fail when executed.
     fn from_parsed_opcode(
         op: PossiblyBad,
         checker: &'a BudgetedChecker<'a>,
@@ -400,7 +409,9 @@ impl<'a> PqInstruction<'a> {
                 Some(check) => Ok(Self::PqCheck(check, checker)),
                 None => Ok(Self::SharedOpcode(op)),
             },
-            op => reject_legacy_signature_checks(op).map(Self::SharedOpcode),
+            op => reject_legacy_signature_checks(op)
+                .and_then(reject_160_bit_hashes)
+                .map(Self::SharedOpcode),
         }
     }
 }
@@ -423,6 +434,24 @@ fn reject_legacy_signature_checks(op: PossiblyBad) -> Result<PossiblyBad, script
         )) => Err(script::Error::Interpreter(
             Some(op),
             interpreter::Error::PqMultisig,
+        )),
+        op => Ok(op),
+    }
+}
+
+/// Refuses the 160-bit hash opcodes `RIPEMD160`, `SHA1` and `HASH160`, which are invalid
+/// anywhere in a PQ script, executed or not, and returns every other opcode unchanged.
+///
+/// A PQ coin commits to its script with SHA-256, and a 160-bit hash in the script would
+/// give a lock less collision resistance than the commitment. `SHA256` and `HASH256`
+/// remain.
+fn reject_160_bit_hashes(op: PossiblyBad) -> Result<PossiblyBad, script::Error> {
+    match op {
+        PossiblyBad::Good(Opcode::Operation(
+            Operation::OP_RIPEMD160 | Operation::OP_SHA1 | Operation::OP_HASH160,
+        )) => Err(script::Error::Interpreter(
+            Some(op),
+            interpreter::Error::Pq160BitHash,
         )),
         op => Ok(op),
     }

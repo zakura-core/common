@@ -94,6 +94,13 @@ pub enum Error {
     #[error("multisig opcodes are invalid in PQ scripts; use OP_CHECKPQSIGADD")]
     PqMultisig,
 
+    /// `OP_RIPEMD160`, `OP_SHA1` and `OP_HASH160` are invalid anywhere in a PQ script,
+    /// executed or not. Their 160-bit results fall below the collision resistance of the
+    /// SHA-256 commitment, SHA-1 has known collisions, and RIPEMD-160 is the slowest hash a
+    /// script can apply to a PQ input's large arguments.
+    #[error("OP_RIPEMD160, OP_SHA1 and OP_HASH160 are invalid in PQ scripts; use OP_SHA256")]
+    Pq160BitHash,
+
     /// A PQ spend ran more signature checks than its input pays for.
     #[error("PQ signature checks exceed the input's byte budget")]
     PqCheckBudget,
