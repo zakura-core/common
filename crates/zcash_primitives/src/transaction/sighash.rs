@@ -61,7 +61,8 @@ pub enum SighashError {
     /// The transaction has no bundle of the type whose signature is requested.
     MissingBundle(v7::ShieldedBundleType),
     /// The transaction's transparent authorizing context does not describe one spent
-    /// output per input, or the signer's spent output differs from it.
+    /// output per legacy input, the PQ coins supplied are not one per PQ input, or the
+    /// signer's spent output differs from the authorizing context's.
     SpentOutputMismatch,
     /// The transaction digests lack the parts of a v7 transaction, which
     /// [`TxIdDigester`](super::txid::TxIdDigester) computes for every v7 transaction.
@@ -114,7 +115,10 @@ impl AsRef<[u8; 32]> for SignatureHash {
 /// to reuse the transaction ID and spent-output commitments.
 ///
 /// Returns an error if `signable_input` cannot be signed in this transaction: see
-/// [`SighashError`]. Before v7, only [`SignableInput::V7Shielded`] is rejected.
+/// [`SighashError`]. Before v7, only [`SignableInput::V7Shielded`] is rejected. Every v7
+/// digest commits to the PQ coins that the transaction's PQ inputs spend, which this
+/// function is not given, so it returns [`SighashError::SpentOutputMismatch`] for a v7
+/// transaction with PQ inputs; use [`V7SignatureHashes::new`] for those.
 pub fn signature_hash<
     TA: ::transparent::sighash::TransparentAuthorizingContext,
     SA: sapling::bundle::Authorization<SpendProof = GrothProofBytes, OutputProof = GrothProofBytes>,
