@@ -1293,20 +1293,16 @@ mod tests {
             );
         }
 
-        // A build without Sapling support carries a Sapling receiver as an unknown receiver,
-        // and the typecode still forbids it.
+        // A build without Sapling support carries a Sapling receiver as an unknown receiver.
+        // The constructor parses it back as Sapling, which the companion rule forbids.
         let sapling = test_vectors::UNIFIED
             .iter()
             .find_map(|tv| tv.sapling_raw_addr)
             .expect("a test vector carries a Sapling receiver");
-        #[cfg(feature = "sapling")]
-        let expected = DataTypecode::Sapling;
-        #[cfg(not(feature = "sapling"))]
-        let expected = DataTypecode::Unknown(u32::from(DataTypecode::Sapling));
         assert_eq!(
             decode(vec![Uitem::Data(unified::Receiver::Sapling(sapling))])
                 .with_pq_transparent_receiver(PqScheme::Bonsai, [1; 32]),
-            Err(ParseError::InvalidPqCompanion(expected))
+            Err(ParseError::InvalidPqCompanion(DataTypecode::Sapling))
         );
     }
 
