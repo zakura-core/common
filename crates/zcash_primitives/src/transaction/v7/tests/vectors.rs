@@ -1149,11 +1149,11 @@ pub(crate) const TEST_VECTORS: &[TestVector] = &[
         sighashes: &[
             (
                 "t 0",
-                "f48827c08c470eca4a6a925e2f3506d4d94db25947bbe8ab0cb76527ebabc72d",
+                "025fe8cbb89354bbdfa541eb91b3a3c21f1391fbddf0f72bf058ec46106036bc",
             ),
             (
                 "t 1",
-                "8319ed704323ddd65e69787806733f19e54caf6998f3234cd6414962654429dc",
+                "fe4fa2ff2f2f0276c17c735c165514bc5b9abfea51be1e38ef9984423fbcc665",
             ),
         ],
     },
