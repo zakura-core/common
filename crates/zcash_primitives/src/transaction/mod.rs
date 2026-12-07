@@ -562,7 +562,8 @@ impl<A: Authorization> TransactionData<A> {
     /// outputs enabled, that the Orchard and Sapling pool balances are not negative, that
     /// the legacy and post-quantum input lists each have at most
     /// [`v7::MAX_V7_INPUT_COUNT`] entries, that no transparent input has a null previous
-    /// output, that the legacy and post-quantum transparent outputs are worth at most
+    /// output, that no previous output appears twice among the legacy and post-quantum
+    /// inputs, that the legacy and post-quantum transparent outputs are worth at most
     /// `MAX_MONEY` in total, that the transparent delta is consistent with the transparent
     /// outputs, and that a coinbase transaction has no Orchard actions or Sapling outputs,
     /// expires at its block height, deposits only into assigned lockboxes, and has a
@@ -571,11 +572,11 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// It does not verify proofs or signatures, or any rule on the contents of a shielded
     /// bundle, and it does not check the limit of 65,535 Sapling spends, Sapling outputs,
-    /// and Orchard or Ironwood actions, or a previous output or nullifier that the
-    /// transaction repeats. Decoding checks the input count rule as well. It does not
-    /// check the other rules, because a transaction that breaks one is well-formed. Full
-    /// validators call this, and then check the rules that need the block or the spent
-    /// outputs. Transactions of earlier versions always pass.
+    /// and Orchard or Ironwood actions, or a nullifier that the transaction repeats.
+    /// Decoding checks the input count rule as well. It does not check the other rules,
+    /// because a transaction that breaks one is well-formed. Full validators call this, and
+    /// then check the rules that need the block or the spent outputs. Transactions of
+    /// earlier versions always pass.
     pub fn check_v7_transaction_rules(&self) -> Result<(), v7::TransactionRuleError> {
         v7::check_transaction_local_rules(self)
     }

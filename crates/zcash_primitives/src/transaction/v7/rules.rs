@@ -17,6 +17,7 @@
 //! which one transaction decides by itself. Full validators call it before the checks
 //! that need the block or the spent outputs.
 
+use alloc::vec::Vec;
 use core::fmt;
 
 use zcash_protocol::{
@@ -249,6 +250,9 @@ pub enum TransactionRuleError {
     /// A transparent input has a null previous output. Only the coinbase transactions of
     /// earlier versions have one; a v7 coinbase transaction has no transparent inputs.
     NullPrevout,
+    /// Two transparent inputs, legacy or post-quantum, have the same previous output, so
+    /// the transaction spends one coin twice.
+    DuplicatePrevout,
     /// The legacy and post-quantum transparent outputs are worth more than `MAX_MONEY`
     /// in total.
     TransparentOutputTotalTooLarge,
@@ -284,6 +288,7 @@ impl fmt::Display for TransactionRuleError {
             Self::CoinbaseSaplingOutputs => "a coinbase transaction has Sapling outputs",
             Self::TooManyInputs => "a transparent input list has more than 65,536 entries",
             Self::NullPrevout => "a transparent input has a null previous output",
+            Self::DuplicatePrevout => "two transparent inputs have the same previous output",
             Self::CoinbaseFeeNegative => "a coinbase transaction has a negative fee delta",
             Self::FeePositive => "a non-coinbase transaction has a positive fee delta",
             Self::CoinbaseDeltaMismatch => {
@@ -328,6 +333,7 @@ impl core::error::Error for TransactionRuleError {}
 /// - the legacy and the post-quantum input lists each have at most
 ///   [`MAX_V7_INPUT_COUNT`](super::MAX_V7_INPUT_COUNT) entries;
 /// - no transparent or post-quantum input has a null previous output;
+/// - no previous output appears twice among the legacy and post-quantum inputs;
 /// - the legacy and post-quantum transparent outputs are worth at most `MAX_MONEY` in
 ///   total;
 /// - the transparent delta is at least the negated total of the legacy and
@@ -339,12 +345,12 @@ impl core::error::Error for TransactionRuleError {}
 /// It does not verify proofs or signatures, or any rule on the contents of a shielded
 /// bundle, and it does not check the limit of 65,535 Sapling spends, Sapling outputs,
 /// and Orchard or Ironwood actions, which a transaction that fits in a block cannot
-/// exceed. It leaves double spends to the validator's sets of spent outputs and
-/// nullifiers, including a previous output or nullifier that the transaction itself
-/// repeats. Full validators also check what needs more context: that the coinbase
-/// bundle's height and subsidy and the fee delta match the block, that its lockbox
-/// deposits are exactly the nonzero deposits that the block's funding streams make into
-/// each lockbox, and that the transparent delta of a transaction with legacy or
+/// exceed. It leaves double spends across transactions, and a nullifier that the
+/// transaction itself repeats, to the validator's sets of spent outputs and nullifiers.
+/// Full validators also check what needs more context: that the coinbase bundle's height
+/// and subsidy and the fee delta match the block, that its lockbox deposits are exactly
+/// the nonzero deposits that the block's funding streams make into each lockbox, and
+/// that the transparent delta of a transaction with legacy or
 /// post-quantum inputs is the value of every coin those inputs spend less the value of
 /// every legacy and post-quantum output. They also check that each legacy input spends a
 /// legacy coin and each post-quantum input a post-quantum coin, and they count the
@@ -462,6 +468,19 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
         .any(|prevout| *prevout == ::transparent::bundle::OutPoint::NULL)
     {
         return Err(TransactionRuleError::NullPrevout);
+    }
+    // No previous output may appear twice among the legacy and post-quantum inputs.
+    // Both kinds spend from one set of coins, so a repeat within either list or across
+    // the two spends one coin twice. zcashd's `CheckTransaction` rejects a repeat among
+    // legacy inputs ("bad-txns-inputs-duplicate"); v7 extends that to the PQ list.
+    let mut prevouts: Vec<&::transparent::bundle::OutPoint> = transparent_inputs
+        .iter()
+        .map(|input| input.prevout())
+        .chain(pq_inputs.iter().map(|input| input.prevout()))
+        .collect();
+    prevouts.sort_unstable();
+    if prevouts.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(TransactionRuleError::DuplicatePrevout);
     }
     // Legacy and post-quantum outputs are both transparent outputs, so the cap applies
     // to their combined total, not to each list's. `Zatoshis` addition is checked and
