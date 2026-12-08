@@ -113,6 +113,15 @@ pub enum Error {
     #[error("OP_DUP and OP_IFDUP take at most 520 bytes in a PQ script")]
     PqDupSize,
 
+    /// An executed `OP_SHA256`, `OP_HASH256`, `OP_EQUAL`, `OP_EQUALVERIFY` or `OP_VERIFY`
+    /// in a PQ script would read an item longer than 520 bytes, the legacy limit on a stack
+    /// element. A signature-size argument can be consumed by a PQ check, not hashed,
+    /// compared or tested for truth.
+    #[error(
+        "OP_SHA256, OP_HASH256, OP_EQUAL, OP_EQUALVERIFY and OP_VERIFY read at most 520 bytes per item in a PQ script"
+    )]
+    PqOperandSize,
+
     /// A PQ spend ran more signature checks than its input pays for.
     #[error("PQ signature checks exceed the input's byte budget")]
     PqCheckBudget,
