@@ -115,10 +115,10 @@ pub enum Error {
 
     /// An executed `OP_SHA256`, `OP_HASH256`, `OP_EQUAL`, `OP_EQUALVERIFY` or `OP_VERIFY`
     /// in a PQ script would read an item longer than 520 bytes, the legacy limit on a stack
-    /// element, or an executed `OP_SWAP`, `OP_ROT`, `OP_2SWAP` or `OP_2ROT` would reorder
-    /// one. A signature-size argument can be consumed by a PQ check, not hashed, compared,
-    /// reordered or tested for truth by an opcode; only the final result's truth is read
-    /// whatever its length, once per input. The error carries the opcode that failed.
+    /// element, or an executed `OP_SWAP`, `OP_ROT`, `OP_2SWAP`, `OP_2ROT` or `OP_ROLL` would
+    /// reorder one. A signature-size argument can be consumed by a PQ check, not hashed,
+    /// compared, reordered or tested for truth by an opcode; only the final result's truth is
+    /// read whatever its length, once per input. The error carries the opcode that failed.
     #[error("this opcode takes items of at most 520 bytes in a PQ script")]
     PqOperandSize,
 
