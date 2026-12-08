@@ -1,11 +1,8 @@
-use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use core::fmt;
 
 use transparent::{
-    bundle::{OutPoint, TxOut},
-    pq::output::signing_context,
-    sighash::TransparentAuthorizingContext,
+    bundle::TxOut, pq::output::signing_context, sighash::TransparentAuthorizingContext,
 };
 use zcash_protocol::consensus::NetworkType;
 use zcash_script::interpreter::CallbackTransactionSignatureChecker;
@@ -74,19 +71,6 @@ impl super::Bundle {
         tx.check_v7_transaction_rules()
             .map_err(SignerError::TransactionRule)?;
         let legacy = tx.transparent_bundle();
-        // A transaction that spends one outpoint twice is invalid, so every signature
-        // made for it would be wasted.
-        let mut spent_outpoints = BTreeSet::new();
-        for prevout in legacy
-            .into_iter()
-            .flat_map(|bundle| bundle.vin.iter().map(|input| input.prevout().clone()))
-            .chain(self.inputs.iter().map(super::Input::outpoint))
-        {
-            if spent_outpoints.contains(&prevout) {
-                return Err(SignerError::DuplicatePrevout(prevout));
-            }
-            spent_outpoints.insert(prevout);
-        }
         // The values of the spent coins are the host's claims. Every digest commits to
         // them, so a claim that disagrees with the committed delta makes the transaction
         // invalid, and a review computed from it shows the wrong fee.
@@ -232,8 +216,6 @@ pub enum SignerError<E> {
     /// The input at this index already has a signature or a `scriptSig` that does not
     /// spend its coin under the transaction's digest and the network's signing context.
     InvalidExistingSignature(usize),
-    /// Two inputs of the transaction, legacy or PQ, spend this outpoint.
-    DuplicatePrevout(OutPoint),
     /// The claimed values of the coins that the legacy and PQ inputs spend, less the values
     /// of the legacy and PQ outputs, are not the transparent value pool delta that the
     /// transaction commits to.
@@ -260,9 +242,6 @@ impl<E: fmt::Display> fmt::Display for SignerError<E> {
                 f,
                 "PQ input {index} has a signature or scriptSig that does not spend its coin"
             ),
-            Self::DuplicatePrevout(prevout) => {
-                write!(f, "two inputs of the transaction spend outpoint {prevout:?}")
-            }
             Self::TransparentDeltaMismatch => f.write_str(
                 "the claimed values of the spent coins do not match the transparent value pool delta",
             ),
