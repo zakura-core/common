@@ -94,6 +94,34 @@ pub enum Error {
     #[error("multisig opcodes are invalid in PQ scripts; use OP_CHECKPQSIGADD")]
     PqMultisig,
 
+    /// `OP_RIPEMD160`, `OP_SHA1` and `OP_HASH160` are invalid anywhere in a PQ script,
+    /// executed or not. Their 160-bit results give about 2^80 resistance to collisions and
+    /// to a quantum preimage search, against about 2^128 for the SHA-256 commitment.
+    #[error("OP_RIPEMD160, OP_SHA1 and OP_HASH160 are invalid in PQ scripts; use OP_SHA256")]
+    Pq160BitHash,
+
+    /// `OP_2DUP`, `OP_3DUP`, `OP_OVER`, `OP_2OVER`, `OP_PICK` and `OP_TUCK` are invalid
+    /// anywhere in a PQ script, executed or not. `OP_DUP` and `OP_IFDUP` are the only
+    /// opcodes that copy a stack item there.
+    #[error("copy opcodes other than OP_DUP and OP_IFDUP are invalid in PQ scripts")]
+    PqCopyOpcode,
+
+    /// An executed `OP_DUP` or `OP_IFDUP` in a PQ script found an item longer than 520
+    /// bytes, the legacy limit on a stack element. A PQ input may push items up to a
+    /// signature's length, but these copy at most what a legacy script could; `OP_IFDUP`
+    /// refuses such an item even when it is false.
+    #[error("OP_DUP and OP_IFDUP take at most 520 bytes in a PQ script")]
+    PqDupSize,
+
+    /// An executed `OP_SHA256`, `OP_HASH256`, `OP_EQUAL`, `OP_EQUALVERIFY` or `OP_VERIFY`
+    /// in a PQ script would read an item longer than 520 bytes, the legacy limit on a stack
+    /// element, or an executed `OP_SWAP`, `OP_ROT`, `OP_2SWAP`, `OP_2ROT` or `OP_ROLL` would
+    /// reorder one. A signature-size argument can be consumed by a PQ check, not hashed,
+    /// compared, reordered or tested for truth by an opcode; only the final result's truth is
+    /// read whatever its length, once per input. The error carries the opcode that failed.
+    #[error("this opcode takes items of at most 520 bytes in a PQ script")]
+    PqOperandSize,
+
     /// A PQ spend ran more signature checks than its input pays for.
     #[error("PQ signature checks exceed the input's byte budget")]
     PqCheckBudget,

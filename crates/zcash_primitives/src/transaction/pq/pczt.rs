@@ -318,6 +318,7 @@ impl Output {
 pub struct KeyOrigin {
     seed_fingerprint: [u8; 32],
     account: u32,
+    scope: u8,
     key_index: u32,
     profile: u8,
     derivation_version: u8,
@@ -328,6 +329,7 @@ impl KeyOrigin {
     pub fn new(
         seed_fingerprint: [u8; 32],
         account: u32,
+        scope: u8,
         key_index: u32,
         profile: u8,
         derivation_version: u8,
@@ -335,6 +337,7 @@ impl KeyOrigin {
         Self {
             seed_fingerprint,
             account,
+            scope,
             key_index,
             profile,
             derivation_version,
@@ -352,7 +355,15 @@ impl KeyOrigin {
         self.account
     }
 
-    /// The key's index within the account.
+    /// The key's scope code: the hardened level of the derivation path between the account
+    /// and the key index. 0 is the external scope, whose receivers a wallet gives out, and
+    /// the only scope defined so far. The level exists so that a later scope gets a
+    /// sequence of keys of its own without changing any external key.
+    pub fn scope(&self) -> u8 {
+        self.scope
+    }
+
+    /// The key's index within the account and scope.
     pub fn key_index(&self) -> u32 {
         self.key_index
     }
