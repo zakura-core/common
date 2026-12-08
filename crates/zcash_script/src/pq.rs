@@ -72,15 +72,15 @@
 //!   520 bytes too, since a script has no need to hash, compare or test the truth of a
 //!   signature-size argument. `SIZE` takes any item, because it reads only its length.
 //! - `SWAP`, `ROT`, `2SWAP`, `2ROT` and `ROLL` reorder only items of at most 520 bytes:
-//!   every item whose position they change is bounded, which for `ROLL n` is the `n + 1`
-//!   items under `n`. Scripts such as Lightning's HTLCs reorder keys,
-//!   preimages, numbers and empty items, all far smaller. A signature-size argument keeps
-//!   its place: a PQ check can consume it, and it can be dropped, moved to the alternate
-//!   stack and back in order, have its length read, or be left as the final result, but
-//!   not copied, hashed, compared, reordered or tested for truth by an opcode. The final
-//!   result is the one exception to the 520-byte bound: its truth is checked once per
-//!   input, over at most one argument the input already pays for, so it cannot be
-//!   repeated the way an opcode can.
+//!   every item whose position they change is bounded. For `ROLL n` that is the `n + 1`
+//!   items under `n`, or none for `0 ROLL`, which moves nothing. Scripts such as
+//!   Lightning's HTLCs reorder keys, preimages, numbers and empty items, all far smaller.
+//!   A signature-size argument keeps its place: a PQ check can consume it, and it can be
+//!   dropped, moved to the alternate stack and back in order, have its length read, or be
+//!   left as the final result, but not copied, hashed, compared, reordered or tested for
+//!   truth by an opcode. The final result is the one exception to the 520-byte bound: its
+//!   truth is checked once per input, over at most one argument the input already pays
+//!   for, so it cannot be repeated the way an opcode can.
 //! - No input runs more than [`MAX_INPUT_CHECKS`] such checks, however large it is. Legacy
 //!   consensus caps a `CHECKMULTISIG` threshold at twenty keys; a PQ script has no such
 //!   opcode, so the cap is on the input. It also bounds how many checks one input runs in
@@ -591,10 +591,11 @@ fn reject_long_operands(
 }
 
 /// Fails an executed `ROLL` when any item whose position it changes is longer than
-/// [`MAX_OPERAND_BYTES`]. `ROLL n` lifts the item `n` deep under its argument and moves the
-/// `n` items above it down one, so all `n + 1` are bounded: it can neither lift a
-/// signature-size item nor move other items past one. An argument that is not a minimally
-/// encoded depth within the stack is left for `ROLL` to report, and a skipped `ROLL` passes.
+/// [`MAX_OPERAND_BYTES`]. For `n` of one or more, `ROLL n` lifts the item `n` deep under its
+/// argument and moves the `n` items above it down one, so all `n + 1` are bounded: it can
+/// neither lift a signature-size item nor move other items past one. `0 ROLL` moves nothing,
+/// so it checks nothing. An argument that is not a minimally encoded depth within the stack
+/// is left for `ROLL` to report, and a skipped `ROLL` passes.
 fn reject_long_roll(state: &interpreter::State) -> Result<(), interpreter::Error> {
     if !interpreter::should_exec(&state.vexec) {
         return Ok(());
@@ -609,12 +610,14 @@ fn reject_long_roll(state: &interpreter::State) -> Result<(), interpreter::Error
     else {
         return Ok(());
     };
-    if (1..=depth + 1).any(|i| {
-        state
-            .stack
-            .rget(i)
-            .is_ok_and(|item| item.len() > MAX_OPERAND_BYTES)
-    }) {
+    if depth > 0
+        && (1..=depth + 1).any(|i| {
+            state
+                .stack
+                .rget(i)
+                .is_ok_and(|item| item.len() > MAX_OPERAND_BYTES)
+        })
+    {
         return Err(interpreter::Error::PqOperandSize);
     }
     Ok(())
@@ -1365,6 +1368,11 @@ mod tests {
             &items(&[small, small, MAX_OPERAND_BYTES + 1]),
             &roll(2, 3)
         )));
+        // 0 ROLL leaves the top item where it is, so a long one is not bounded.
+        assert_eq!(
+            run_program(&items(&[large]), &[0x00, 0x7a, 0x75, 0x51]),
+            Ok(true)
+        );
         // An item below the reach of ROLL stays where it is and is not bounded.
         assert_eq!(
             run_program(&items(&[large, small, small]), &roll(1, 3)),
