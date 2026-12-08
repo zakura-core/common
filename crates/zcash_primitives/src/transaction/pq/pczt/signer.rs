@@ -1,12 +1,17 @@
+use alloc::vec::Vec;
 use core::fmt;
 
-use transparent::{pq::output::signing_context, sighash::TransparentAuthorizingContext};
+use transparent::{
+    bundle::TxOut, pq::output::signing_context, sighash::TransparentAuthorizingContext,
+};
 use zcash_protocol::consensus::NetworkType;
+use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 
 use crate::transaction::{
     Authorization, TransactionData,
     builder::{PqSignatureError, PqSigningRequest},
     sighash::{SighashError, V7SignatureHashes},
+    v7::TransactionRuleError,
 };
 
 impl super::Bundle {
@@ -20,18 +25,42 @@ impl super::Bundle {
     /// the signing context of `network`. `sign` returns the bare signature, or `None` to
     /// leave the input to another signer.
     ///
+    /// An input that already has a signature or a `scriptSig` must spend its coin under
+    /// that digest, or this returns [`SignerError::InvalidExistingSignature`]. Another
+    /// Signer or a Spend Finalizer may have written it, and the transaction would
+    /// otherwise fail only at a validator.
+    ///
+    /// This checks `tx` against the section, verifies every existing signature and
+    /// `scriptSig`, and computes the digest and request of every other input, before it
+    /// calls `sign` for the first input. A section that this refuses costs no signature
+    /// from any key.
+    ///
     /// Each signature must have the parameter set's length and verify against the
     /// request, or this returns an error. Signatures accepted before the error stay in
     /// the section.
     ///
-    /// The caller performs the semantic checks of a Signer first, such as confirming
-    /// the outputs and the fee with the user.
+    /// The wallet verifies ownership and approves payments before signing.
     pub fn sign<A, E>(
         &mut self,
         tx: &TransactionData<A>,
         network: NetworkType,
-        mut sign: impl FnMut(&PqSigningRequest) -> Result<Option<alloc::vec::Vec<u8>>, E>,
+        sign: impl FnMut(&PqSigningRequest) -> Result<Option<Vec<u8>>, E>,
     ) -> Result<(), SignerError<E>>
+    where
+        A: Authorization,
+        A::TransparentAuth: TransparentAuthorizingContext,
+    {
+        self.prepare_signing(tx, network)?.sign(sign)
+    }
+
+    /// Checks v7 transaction rules, outpoints, claimed coin values, and existing
+    /// signatures before preparing the unsigned inputs. The returned signer borrows
+    /// the bundle so a wallet can review it before releasing any signatures.
+    pub fn prepare_signing<A, E>(
+        &mut self,
+        tx: &TransactionData<A>,
+        network: NetworkType,
+    ) -> Result<PreparedSigner<'_>, SignerError<E>>
     where
         A: Authorization,
         A::TransparentAuth: TransparentAuthorizingContext,
@@ -39,34 +68,91 @@ impl super::Bundle {
         if !self.has_effects_of(tx) {
             return Err(SignerError::EffectsMismatch);
         }
+        tx.check_v7_transaction_rules()
+            .map_err(SignerError::TransactionRule)?;
+        let legacy = tx.transparent_bundle();
+        // The values of the spent coins are the host's claims. Every digest commits to
+        // them, so a claim that disagrees with the committed delta makes the transaction
+        // invalid, and a review computed from it shows the wrong fee.
+        let legacy_coins = legacy.map_or_else(Vec::new, |bundle| {
+            let auth = &bundle.authorization;
+            auth.input_amounts()
+                .into_iter()
+                .zip(auth.input_scriptpubkeys())
+                .map(|(value, script_pubkey)| TxOut::new(value, script_pubkey))
+                .collect()
+        });
+        tx.check_transparent_delta(&legacy_coins, &self.coins())
+            .map_err(|_| SignerError::TransparentDeltaMismatch)?;
+        let requests = self.signing_requests(tx, network)?;
+
+        Ok(PreparedSigner {
+            bundle: self,
+            requests,
+        })
+    }
+
+    /// Checks `tx` against the section and returns the signing request of every input
+    /// that has neither a signature nor a `scriptSig`, in input order.
+    ///
+    /// The Signer calls no signer callback until this succeeds for every input, so that a
+    /// refused section releases no signature.
+    fn signing_requests<A, E>(
+        &self,
+        tx: &TransactionData<A>,
+        network: NetworkType,
+    ) -> Result<Vec<PqSigningRequest>, SignerError<E>>
+    where
+        A: Authorization,
+        A::TransparentAuth: TransparentAuthorizingContext,
+    {
         // Every digest commits to every coin, so preparation hashes the coins once.
         let coins = self.coins();
         let sighashes = V7SignatureHashes::new(tx, &coins).map_err(SignerError::Sighash)?;
-        for (index, input) in self.inputs.iter_mut().enumerate() {
-            if input.signature.is_some() || input.script_sig.is_some() {
+        let mut requests = Vec::new();
+        for (index, input) in self.inputs.iter().enumerate() {
+            let digest = *sighashes
+                .pq_signature_hash(index)
+                .map_err(SignerError::Sighash)?
+                .as_ref();
+            if let Some(script_sig) = &input.script_sig {
+                // Parsing and merging keep any signature in agreement with the
+                // `scriptSig`, so verifying the `scriptSig` covers both.
+                let checker = CallbackTransactionSignatureChecker {
+                    sighash: &|_, _| Some(digest),
+                    lock_time: i64::from(tx.lock_time()),
+                    is_final: input.effective_sequence() == u32::MAX,
+                };
+                let spends =
+                    input
+                        .coin
+                        .pq_output()
+                        .verify_spend(network, &script_sig.0.0, &checker);
+                if !matches!(spends, Ok(true)) {
+                    return Err(SignerError::InvalidExistingSignature(index));
+                }
                 continue;
             }
             let public_key = input
                 .single_key_public_key()
                 .ok_or(SignerError::UnsupportedBody(index))?
                 .to_vec();
-            let digest = sighashes
-                .pq_signature_hash(index)
-                .map_err(SignerError::Sighash)?;
             let parameters = input.coin.parameters();
             let request = PqSigningRequest::new(
                 index,
                 parameters,
                 public_key,
-                *digest.as_ref(),
+                digest,
                 signing_context(network, parameters),
             );
-            if let Some(signature) = sign(&request).map_err(SignerError::Signer)? {
-                request.check(&signature).map_err(SignerError::Signature)?;
-                input.signature = Some(signature);
+            match &input.signature {
+                Some(signature) => request
+                    .check(signature)
+                    .map_err(|_| SignerError::InvalidExistingSignature(index))?,
+                None => requests.push(request),
             }
         }
-        Ok(())
+        Ok(requests)
     }
 
     /// Returns `true` if the PQ inputs and outputs of `tx` have exactly this section's
@@ -87,17 +173,54 @@ impl super::Bundle {
     }
 }
 
+/// A validated PQ section and its unsigned requests in input order.
+#[derive(Debug)]
+pub struct PreparedSigner<'a> {
+    bundle: &'a mut super::Bundle,
+    requests: Vec<PqSigningRequest>,
+}
+
+impl PreparedSigner<'_> {
+    /// The section whose inputs and outputs the wallet can now review.
+    pub fn bundle(&self) -> &super::Bundle {
+        self.bundle
+    }
+
+    /// Verifies and stores each signature supplied by the caller.
+    pub fn sign<E>(
+        self,
+        mut sign: impl FnMut(&PqSigningRequest) -> Result<Option<Vec<u8>>, E>,
+    ) -> Result<(), SignerError<E>> {
+        for request in self.requests {
+            if let Some(signature) = sign(&request).map_err(SignerError::Signer)? {
+                request.check(&signature).map_err(SignerError::Signature)?;
+                self.bundle.inputs[request.pq_input()].signature = Some(signature);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Errors that can occur while signing the PQ inputs of a PCZT.
 #[derive(Debug)]
 pub enum SignerError<E> {
     /// The transaction's PQ inputs and outputs do not have this PCZT section's effects.
     EffectsMismatch,
+    /// The transaction violates a v7 transaction-local rule.
+    TransactionRule(TransactionRuleError),
     /// A signature digest could not be computed. The transaction is not v7, or its
     /// transparent previous outputs do not match its inputs.
     Sighash(SighashError),
     /// The input at this index does not spend a single-key coin, so no one key signs it.
     UnsupportedBody(usize),
-    /// The signer callback failed.
+    /// The input at this index already has a signature or a `scriptSig` that does not
+    /// spend its coin under the transaction's digest and the network's signing context.
+    InvalidExistingSignature(usize),
+    /// The claimed values of the coins that the legacy and PQ inputs spend, less the values
+    /// of the legacy and PQ outputs, are not the transparent value pool delta that the
+    /// transaction commits to.
+    TransparentDeltaMismatch,
+    /// A signer callback failed.
     Signer(E),
     /// The signer callback returned a signature that is the wrong length or does not
     /// verify.
@@ -110,10 +233,18 @@ impl<E: fmt::Display> fmt::Display for SignerError<E> {
             Self::EffectsMismatch => {
                 f.write_str("the transaction's PQ inputs and outputs do not match the PCZT's")
             }
+            Self::TransactionRule(e) => e.fmt(f),
             Self::Sighash(e) => write!(f, "cannot compute a PQ signature digest: {e}"),
             Self::UnsupportedBody(index) => {
                 write!(f, "PQ input {index} does not spend a single-key coin")
             }
+            Self::InvalidExistingSignature(index) => write!(
+                f,
+                "PQ input {index} has a signature or scriptSig that does not spend its coin"
+            ),
+            Self::TransparentDeltaMismatch => f.write_str(
+                "the claimed values of the spent coins do not match the transparent value pool delta",
+            ),
             Self::Signer(e) => write!(f, "the PQ signer failed: {e}"),
             Self::Signature(e) => e.fmt(f),
         }

@@ -67,6 +67,16 @@ fn builder(
     pq_inputs: usize,
     with_transparent: bool,
 ) -> (Builder<LocalNetwork, ()>, TransparentSigningSet, Spent) {
+    builder_paying(pq_inputs, with_transparent, None)
+}
+
+/// The builder of [`builder`], which also pays `legacy`, an address and a value, in a
+/// legacy transparent output before the change.
+fn builder_paying(
+    pq_inputs: usize,
+    with_transparent: bool,
+    legacy: Option<(TransparentAddress, Zatoshis)>,
+) -> (Builder<LocalNetwork, ()>, TransparentSigningSet, Spent) {
     let mut signing_set = TransparentSigningSet::new();
     let mut builder = Builder::new(network(), NU8.into(), standard(None));
     let mut transparent_coins = Vec::new();
@@ -98,6 +108,13 @@ fn builder(
             .unwrap();
         pq_coins.push(coin);
     }
+    let paid = match legacy {
+        Some((address, value)) => {
+            builder.add_transparent_output(&address, value).unwrap();
+            value.into_u64()
+        }
+        None => 0,
+    };
     #[allow(deprecated)]
     let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
     let spent_value = transparent_coins
@@ -111,7 +128,7 @@ fn builder(
         .add_transparent_pq_output::<Infallible>(
             ParameterSet::Bonsai,
             &change,
-            Zatoshis::from_u64(spent_value - fee.into_u64()).unwrap(),
+            Zatoshis::from_u64(spent_value - paid - fee.into_u64()).unwrap(),
         )
         .unwrap();
     let spent = Spent {
@@ -123,7 +140,13 @@ fn builder(
 
 /// The PCZT parts of the transaction that [`builder`] describes.
 fn pczt(pq_inputs: usize, with_transparent: bool) -> (PcztParts<LocalNetwork>, Spent) {
-    let (builder, _, spent) = builder(pq_inputs, with_transparent);
+    pczt_of(builder(pq_inputs, with_transparent))
+}
+
+/// The PCZT parts of the transaction that a builder of [`builder_paying`] describes.
+fn pczt_of(
+    (builder, _, spent): (Builder<LocalNetwork, ()>, TransparentSigningSet, Spent),
+) -> (PcztParts<LocalNetwork>, Spent) {
     let parts = builder
         .build_for_pczt(StdRng::seed_from_u64(1), &zip317::FeeRule::standard())
         .unwrap()
@@ -511,6 +534,96 @@ fn the_signer_refuses_a_transaction_with_other_effects() {
     );
 }
 
+/// The signer refuses an input that it cannot sign before it asks for any signature: a
+/// refused section spends nothing of any key's signing budget.
+#[test]
+fn the_signer_checks_every_input_before_it_signs_one() {
+    let (mut parts, _) = pczt(2, false);
+    {
+        // Input 1 spends a coin that commits to `OP_1`, which no key signs.
+        let input = &mut parts.pq_transparent.as_mut().unwrap().inputs[1];
+        input.body = alloc::vec![0x51];
+        input.coin = PqTxOut::new(
+            input.coin.value(),
+            ParameterSet::Bonsai,
+            ::transparent::util::sha256::hash(&input.body),
+        );
+    }
+    let tx = effects(&parts);
+    let mut calls = 0;
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    assert_matches!(
+        bundle.sign(&tx, network().network_type(), |request| {
+            calls += 1;
+            Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[request.pq_input()], request)))
+        }),
+        Err(SignerError::UnsupportedBody(1))
+    );
+    assert_eq!(calls, 0);
+    assert!(
+        bundle
+            .inputs()
+            .iter()
+            .all(|input| input.signature().is_none())
+    );
+}
+
+/// A signature or `scriptSig` that the section already holds must spend its coin. The
+/// signer names the input and makes no signature. A valid one passes, and the signer
+/// does not ask for that input again.
+#[test]
+fn the_signer_verifies_an_existing_signature_or_script_sig() {
+    let (mut parts, spent) = pczt(2, false);
+    let tx = effects(&parts);
+    let unsigned = parts.pq_transparent.clone().unwrap();
+    let garbage = alloc::vec![0xaa; bonsai::SIGNATURE_BYTES];
+    let garbage_script_sig = script_sig_of(&unsigned.inputs()[1], &garbage);
+    for (signature, script_sig) in [(Some(garbage), None), (None, Some(garbage_script_sig))] {
+        let mut poisoned = unsigned.clone();
+        poisoned.inputs[1].signature = signature;
+        poisoned.inputs[1].script_sig = script_sig;
+        // Parsing cannot verify either without the transaction's effects.
+        let mut poisoned = reparse(&poisoned);
+        let mut calls = 0;
+        assert_matches!(
+            poisoned.sign(&tx, network().network_type(), |request| {
+                calls += 1;
+                Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[request.pq_input()], request)))
+            }),
+            Err(SignerError::InvalidExistingSignature(1))
+        );
+        assert_eq!(calls, 0);
+        assert_eq!(poisoned.inputs()[0].signature(), None);
+    }
+
+    // Another signer's valid signature, and then its finalized `scriptSig`, pass.
+    sign_pq(&mut parts, &[1]);
+    let mut finalized = parts.pq_transparent.clone().unwrap();
+    let signature = finalized.inputs[1].signature.take().unwrap();
+    finalized.inputs[1].script_sig = Some(script_sig_of(&finalized.inputs()[1], &signature));
+    for bundle in [parts.pq_transparent.clone().unwrap(), finalized] {
+        let mut bundle = reparse(&bundle);
+        let mut asked = Vec::new();
+        bundle
+            .sign(&tx, network().network_type(), |request| {
+                asked.push(request.pq_input());
+                Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[request.pq_input()], request)))
+            })
+            .unwrap();
+        assert_eq!(asked, [0]);
+        bundle.finalize_spends().unwrap();
+        parts.pq_transparent = Some(bundle);
+        assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
+    }
+}
+
+/// The `scriptSig` that the Spend Finalizer writes for `input` from `signature`.
+fn script_sig_of(input: &Input, signature: &[u8]) -> Script {
+    let mut signature = signature.to_vec();
+    signature.push(::transparent::sighash::SIGHASH_ALL);
+    crate::transaction::pq::single_key_script_sig(&signature, input.body())
+}
+
 #[test]
 fn the_spend_finalizer_needs_every_signature() {
     let (mut parts, _) = pczt(2, false);
@@ -623,6 +736,132 @@ fn parsing_checks_that_the_script_sig_spends_the_signature() {
     assert_eq!(parse(Some(&other)), Err(ParseError::ScriptSigMismatch));
 }
 
+/// A section cannot spend one outpoint twice, or the null outpoint: the transaction would
+/// be invalid, and each signature made for it would be wasted.
+#[test]
+fn parsing_refuses_a_repeated_or_null_outpoint() {
+    let (parts, _) = pczt(3, false);
+    let bundle = parts.pq_transparent.unwrap();
+    let mut inputs = bundle.inputs().to_vec();
+    inputs[2] = inputs[0].clone();
+    assert_eq!(
+        Bundle::parse(inputs, bundle.outputs().to_vec()),
+        Err(ParseError::DuplicatePrevout(2))
+    );
+
+    let input = &bundle.inputs()[0];
+    let parse = |prevout_txid: [u8; 32], prevout_index: u32| {
+        Input::parse(
+            prevout_txid,
+            prevout_index,
+            input.sequence(),
+            input.coin().value().into_u64(),
+            input.coin().format(),
+            input.coin().scheme(),
+            *input.coin().commitment(),
+            input.body().to_vec(),
+            None,
+            None,
+            None,
+            BTreeMap::new(),
+        )
+    };
+    assert_eq!(parse([0; 32], u32::MAX), Err(ParseError::NullPrevout));
+    // Either half of the null outpoint alone names a coin.
+    assert!(parse([0; 32], 0).is_ok());
+    assert!(parse([2; 32], u32::MAX).is_ok());
+}
+
+/// A key origin names a ZIP 32 account and key index below 2^31, which the key derivation
+/// uses as hardened child indices.
+#[test]
+fn parsing_checks_the_key_origin_ranges() {
+    let (parts, _) = pczt(1, false);
+    let bundle = parts.pq_transparent.unwrap();
+    let input = &bundle.inputs()[0];
+    let output = &bundle.outputs()[0];
+    let parse = |key_origin: KeyOrigin| {
+        let input = Input::parse(
+            *input.prevout_txid().as_ref(),
+            input.prevout_index(),
+            input.sequence(),
+            input.coin().value().into_u64(),
+            input.coin().format(),
+            input.coin().scheme(),
+            *input.coin().commitment(),
+            input.body().to_vec(),
+            Some(key_origin.clone()),
+            None,
+            None,
+            BTreeMap::new(),
+        )
+        .map(|_| ());
+        let output = Output::parse(
+            output.txout().value().into_u64(),
+            output.txout().format(),
+            output.txout().scheme(),
+            *output.txout().commitment(),
+            Some(key_origin),
+            BTreeMap::new(),
+        )
+        .map(|_| ());
+        assert_eq!(input, output);
+        input
+    };
+    const LAST: u32 = (1 << 31) - 1;
+    for (account, key_index) in [(0, 0), (LAST, LAST)] {
+        assert_eq!(
+            parse(KeyOrigin::new([0xf0; 32], account, 0, key_index, 0, 1)),
+            Ok(())
+        );
+    }
+    for (account, key_index) in [(LAST + 1, 0), (0, LAST + 1), (u32::MAX, u32::MAX)] {
+        assert_eq!(
+            parse(KeyOrigin::new([0xf0; 32], account, 0, key_index, 0, 1)),
+            Err(ParseError::InvalidKeyOrigin)
+        );
+    }
+}
+
+/// A `scriptSig` must push the input's body last, minimally, as every spend of the coin
+/// does.
+#[test]
+fn parsing_checks_that_a_script_sig_pushes_the_body_last() {
+    let (parts, _) = pczt(2, false);
+    let bundle = parts.pq_transparent.as_ref().unwrap();
+    let input = &bundle.inputs()[0];
+    let parse = |script_sig: Vec<u8>| {
+        Input::parse(
+            *input.prevout_txid().as_ref(),
+            input.prevout_index(),
+            input.sequence(),
+            input.coin().value().into_u64(),
+            input.coin().format(),
+            input.coin().scheme(),
+            *input.coin().commitment(),
+            input.body().to_vec(),
+            None,
+            None,
+            Some(script_sig),
+            BTreeMap::new(),
+        )
+    };
+    let signature = alloc::vec![0xaa; bonsai::SIGNATURE_BYTES];
+    let script_sig = script_sig_of(input, &signature).0.0;
+    assert!(parse(script_sig.clone()).is_ok());
+    // `OP_1`, a script that pushes another input's body last, and a script that is not
+    // push-only.
+    let mut not_push_only = script_sig.clone();
+    not_push_only.push(0xac);
+    for script_sig in [
+        alloc::vec![0x51],
+        script_sig_of(&bundle.inputs()[1], &signature).0.0,
+        not_push_only,
+    ] {
+        assert_eq!(parse(script_sig), Err(ParseError::InvalidScriptSig));
+    }
+}
+
 /// Rebuilds `bundle` from its accessors through the parsers, as a PCZT format reading
 /// the section back does.
 fn reparse(bundle: &Bundle) -> Bundle {
@@ -692,4 +931,77 @@ fn the_section_round_trips_through_the_parsers() {
     for state in states {
         assert_eq!(reparse(&state), state);
     }
+}
+
+#[test]
+fn invalid_fee_deltas_fail_before_signing() {
+    use crate::transaction::v7::TransactionRuleError;
+
+    for (fee, expected) in [
+        (-1, TransactionRuleError::Unbalanced),
+        (1, TransactionRuleError::FeePositive),
+    ] {
+        let (mut parts, _) = pczt(1, false);
+        let mut tx = effects(&parts);
+        tx.v7.as_mut().unwrap().value_deltas.fee = ZatBalance::const_from_i64(fee);
+        let result = parts
+            .pq_transparent
+            .as_mut()
+            .unwrap()
+            .sign::<_, Infallible>(&tx, network().network_type(), |_| {
+                panic!("signing invalid transaction")
+            });
+        assert_matches!(result, Err(SignerError::TransactionRule(err)) if err == expected);
+    }
+}
+
+#[test]
+fn an_output_is_single_key_output_of_its_key_only() {
+    let (parts, _) = pczt(1, false);
+    let output = &parts.pq_transparent.as_ref().unwrap().outputs()[0];
+    let change = pq_key(CHANGE_SEED).0.public_key();
+    assert!(output.is_single_key_output_of(&change));
+    assert!(!output.is_single_key_output_of(&pq_key(66).0.public_key()));
+    assert!(!output.is_single_key_output_of(&change[..32]));
+}
+
+#[test]
+fn the_signer_checks_claimed_coin_values_before_signing() {
+    let (mut parts, _) = pczt(1, true);
+    let tx = effects(&parts);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    let coin = &mut bundle.inputs[0].coin;
+    *coin = PqTxOut::new(
+        (coin.value() + Zatoshis::const_from_u64(1)).unwrap(),
+        coin.parameters(),
+        *coin.commitment(),
+    );
+    let result = bundle.sign::<_, Infallible>(&tx, network().network_type(), |_| {
+        panic!("signing invalid transaction")
+    });
+    assert_matches!(result, Err(SignerError::TransparentDeltaMismatch));
+}
+
+#[test]
+fn the_signer_checks_for_repeated_legacy_and_pq_outpoints() {
+    let (mut parts, _) = pczt(1, true);
+    let legacy = OutPoint::new([1; 32], 0);
+    let input = &mut parts.pq_transparent.as_mut().unwrap().inputs[0];
+    input.prevout_txid = zcash_protocol::TxId::from_bytes(*legacy.hash());
+    input.prevout_index = legacy.n();
+    let tx = effects(&parts);
+    let result = parts
+        .pq_transparent
+        .as_mut()
+        .unwrap()
+        .sign::<_, Infallible>(&tx, network().network_type(), |_| {
+            panic!("signing invalid transaction")
+        });
+    // The v7 transaction rules see the repeated outpoint before the Signer's own pass.
+    assert_matches!(
+        result,
+        Err(SignerError::TransactionRule(
+            crate::transaction::v7::TransactionRuleError::DuplicatePrevout
+        ))
+    );
 }

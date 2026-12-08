@@ -9,8 +9,8 @@ impl super::Bundle {
     /// which the `scriptSig` no longer needs. The coin stays, so that a Transaction
     /// Extractor can verify the spend.
     ///
-    /// This does not verify the signatures. A Signer checks each one it adds, and
-    /// [`PreparedPqInputs::verify`] checks the extracted transaction.
+    /// This does not verify the signatures. A Signer checks each one it adds or finds,
+    /// and [`PreparedPqInputs::verify`] checks the extracted transaction.
     ///
     /// Returns an error, and changes nothing, if an input lacks a signature or spends a
     /// coin that is not single-key.
