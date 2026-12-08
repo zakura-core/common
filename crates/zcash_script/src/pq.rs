@@ -31,13 +31,15 @@
 //! so no opcode means one thing in a legacy script and another here.
 //!
 //! The 160-bit hash opcodes `RIPEMD160`, `SHA1` and `HASH160` are invalid wherever they
-//! appear in a PQ script too. A 160-bit result gives about 2^80 work for a collision, below
-//! the SHA-256 commitment that the script itself is held to, and SHA-1 has known collisions.
-//! RIPEMD-160 is also the slowest hash a script can apply to an argument of up to
-//! [`MAX_ARGUMENT_BYTES`]. `SHA256` and `HASH256` remain. A hash lock that pairs with a
-//! `HASH160` lock elsewhere uses `SHA256` of the same preimage: `HASH160(x)` is
-//! `RIPEMD160(SHA256(x))`, so the other party can match the two locks without the
-//! preimage. Legacy scripts keep all three opcodes.
+//! appear in a PQ script too. Generic attacks on a 160-bit hash find a collision in about
+//! 2^80 evaluations, and Grover's algorithm finds a preimage in about 2^80 quantum
+//! evaluations; for SHA-256, which the commitment uses, both are about 2^128. Practical
+//! collisions are known for SHA-1. SHA extensions accelerate SHA-1 and SHA-256 but not
+//! RIPEMD-160, which on such CPUs makes it the costliest hash per byte of an argument of up
+//! to [`MAX_ARGUMENT_BYTES`]. `SHA256` and `HASH256` remain. A hash lock that pairs with a
+//! `HASH160` lock elsewhere can use `SHA256` of the same preimage: `HASH160(x)` is
+//! `RIPEMD160(SHA256(x))`, so the other party can check that the two locks match from the
+//! SHA-256 digest alone. Legacy scripts keep all three opcodes.
 //!
 //! The signature checks a spend may run are bounded by its size. A legacy script can check
 //! one signature many times, by copying it or through the key trials of `CHECKMULTISIG`,
@@ -442,9 +444,8 @@ fn reject_legacy_signature_checks(op: PossiblyBad) -> Result<PossiblyBad, script
 /// Refuses the 160-bit hash opcodes `RIPEMD160`, `SHA1` and `HASH160`, which are invalid
 /// anywhere in a PQ script, executed or not, and returns every other opcode unchanged.
 ///
-/// A PQ coin commits to its script with SHA-256, and a 160-bit hash in the script would
-/// give a lock less collision resistance than the commitment. `SHA256` and `HASH256`
-/// remain.
+/// A 160-bit hash gives a lock about 2^80 resistance to collisions and to a quantum preimage
+/// search, against about 2^128 for the SHA-256 commitment. `SHA256` and `HASH256` remain.
 fn reject_160_bit_hashes(op: PossiblyBad) -> Result<PossiblyBad, script::Error> {
     match op {
         PossiblyBad::Good(Opcode::Operation(
