@@ -71,8 +71,9 @@
 //! - `SHA256`, `HASH256`, `EQUAL`, `EQUALVERIFY` and `VERIFY` read only items of at most
 //!   520 bytes too, since a script has no need to hash, compare or test the truth of a
 //!   signature-size argument. `SIZE` takes any item, because it reads only its length.
-//! - `SWAP`, `ROT`, `2SWAP` and `2ROT` reorder only items of at most 520 bytes: every item
-//!   whose position they change is bounded. Scripts such as Lightning's HTLCs reorder keys,
+//! - `SWAP`, `ROT`, `2SWAP`, `2ROT` and `ROLL` reorder only items of at most 520 bytes:
+//!   every item whose position they change is bounded, which for `ROLL n` is the `n + 1`
+//!   items under `n`. Scripts such as Lightning's HTLCs reorder keys,
 //!   preimages, numbers and empty items, all far smaller. A signature-size argument keeps
 //!   its place: a PQ check can consume it, and it can be dropped, moved to the alternate
 //!   stack and back in order, have its length read, or be left as the final result, but
@@ -152,8 +153,8 @@ pub const MAX_STACK_BYTES: usize = 1024 * 1024;
 /// element.
 const MAX_DUP_BYTES: usize = opcode::push_value::LargeValue::MAX_SIZE;
 /// The longest item an executed `SHA256`, `HASH256`, `EQUAL`, `EQUALVERIFY` or `VERIFY` may
-/// read, or `SWAP`, `ROT`, `2SWAP` or `2ROT` may reorder: the legacy limit on a stack
-/// element.
+/// read, or `SWAP`, `ROT`, `2SWAP`, `2ROT` or `ROLL` may reorder: the legacy limit on a
+/// stack element.
 const MAX_OPERAND_BYTES: usize = opcode::push_value::LargeValue::MAX_SIZE;
 /// The largest body, the script an output commits to. It keeps the existing script-size
 /// bound.
@@ -589,6 +590,36 @@ fn reject_long_operands(
     Ok(())
 }
 
+/// Fails an executed `ROLL` when any item whose position it changes is longer than
+/// [`MAX_OPERAND_BYTES`]. `ROLL n` lifts the item `n` deep under its argument and moves the
+/// `n` items above it down one, so all `n + 1` are bounded: it can neither lift a
+/// signature-size item nor move other items past one. An argument that is not a minimally
+/// encoded depth within the stack is left for `ROLL` to report, and a skipped `ROLL` passes.
+fn reject_long_roll(state: &interpreter::State) -> Result<(), interpreter::Error> {
+    if !interpreter::should_exec(&state.vexec) {
+        return Ok(());
+    }
+    let Some(depth) = state
+        .stack
+        .rget(0)
+        .ok()
+        .and_then(|argument| num::parse(argument, true, None).ok())
+        .and_then(|depth| usize::try_from(depth).ok())
+        .filter(|depth| state.stack.rget(depth.saturating_add(1)).is_ok())
+    else {
+        return Ok(());
+    };
+    if (1..=depth + 1).any(|i| {
+        state
+            .stack
+            .rget(i)
+            .is_ok_and(|item| item.len() > MAX_OPERAND_BYTES)
+    }) {
+        return Err(interpreter::Error::PqOperandSize);
+    }
+    Ok(())
+}
+
 /// Fails an executed `IF` or `NOTIF` whose argument is anything but an empty item or
 /// `0x01` (Bitcoin's `MINIMALIF`), so a third party cannot swap the spender's branch choice
 /// for another value of the same truth.
@@ -635,6 +666,10 @@ impl script::iter::Instruction for PqInstruction<'_> {
                 op @ PossiblyBad::Good(Opcode::Operation(Operation::OP_DUP | Operation::OP_IFDUP)),
             ) => {
                 reject_long_dup(&state)?;
+                opcode::Evaluable::eval(op, flags, script, checker, state)
+            }
+            Self::SharedOpcode(op @ PossiblyBad::Good(Opcode::Operation(Operation::OP_ROLL))) => {
+                reject_long_roll(&state)?;
                 opcode::Evaluable::eval(op, flags, script, checker, state)
             }
             Self::SharedOpcode(op @ PossiblyBad::Good(Opcode::Operation(operation)))
@@ -1292,6 +1327,65 @@ mod tests {
                 "{opcode:#x}"
             );
         }
+    }
+
+    #[test]
+    fn roll_moves_only_legacy_size_items_within_its_reach() {
+        let items = |lengths: &[usize]| -> Vec<u8> {
+            lengths
+                .iter()
+                .flat_map(|&length| push_len(length))
+                .collect()
+        };
+        // <items> | <n> ROLL, then DROP each item and push 1.
+        let roll = |depth: u8, count: usize| {
+            let mut program = vec![0x50 + depth, 0x7a];
+            program.extend(core::iter::repeat_n(0x75, count));
+            program.push(0x51);
+            program
+        };
+        let refused = |result: Result<bool, Error>| {
+            matches!(
+                result,
+                Err(Error::Script(script::Error::Interpreter(
+                    Some(PossiblyBad::Good(Opcode::Operation(Operation::OP_ROLL))),
+                    interpreter::Error::PqOperandSize
+                )))
+            )
+        };
+        let (small, large) = (MAX_OPERAND_BYTES, MAX_ARGUMENT_BYTES);
+        assert_eq!(
+            run_program(&items(&[small, small, small]), &roll(2, 3)),
+            Ok(true)
+        );
+        // Lifting a signature-size item, or moving an item past one, is refused.
+        assert!(refused(run_program(&items(&[large, small]), &roll(1, 2))));
+        assert!(refused(run_program(&items(&[small, large]), &roll(1, 2))));
+        assert!(refused(run_program(
+            &items(&[small, small, MAX_OPERAND_BYTES + 1]),
+            &roll(2, 3)
+        )));
+        // An item below the reach of ROLL stays where it is and is not bounded.
+        assert_eq!(
+            run_program(&items(&[large, small, small]), &roll(1, 3)),
+            Ok(true)
+        );
+        // A depth past the stack is still ROLL's own error.
+        assert!(matches!(
+            run_program(&items(&[large]), &roll(5, 1)),
+            Err(Error::Script(script::Error::Interpreter(
+                _,
+                interpreter::Error::InvalidStackOperation(_)
+            )))
+        ));
+        // A ROLL in a branch that does not run moves nothing: 0 IF 1 ROLL ENDIF.
+        assert_eq!(
+            run_program(
+                &items(&[large, small]),
+                &[0x00, 0x63, 0x51, 0x7a, 0x68, 0x75, 0x75, 0x51]
+            ),
+            Ok(true)
+        );
     }
 
     #[test]
