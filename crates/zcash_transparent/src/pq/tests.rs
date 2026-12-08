@@ -40,12 +40,18 @@ fn a_context_binds_as_a_length_prefix() {
 }
 
 #[test]
+fn modes_map_to_the_recommended_pruning_sizes() {
+    assert_eq!(KeyMode::Regular.pruning_size().get(), 9);
+    assert_eq!(KeyMode::HighVolume.pruning_size().get(), 16);
+}
+
+#[test]
 fn the_two_modes_give_different_keys_from_one_seed() {
-    let custody = SigningKey::from_seed(KeyMode::Custody, SEED).public_key();
-    assert_ne!(custody, *PUBLIC_KEY);
+    let high_volume = SigningKey::from_seed(KeyMode::HighVolume, SEED).public_key();
+    assert_ne!(high_volume, *PUBLIC_KEY);
     // Both modes share the public seed and differ in the root.
     assert_eq!(
-        custody[..PUBLIC_KEY_BYTES / 2],
+        high_volume[..PUBLIC_KEY_BYTES / 2],
         PUBLIC_KEY[..PUBLIC_KEY_BYTES / 2]
     );
 }

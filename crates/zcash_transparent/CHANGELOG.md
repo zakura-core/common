@@ -10,6 +10,13 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** Bonsai key generation follows the pruning-size change in `zpq-blake2-160`.
+  `bonsai::KeyMode` is now this crate's own type: `Regular` maps to Bonsai pruning size 9
+  and `HighVolume`, formerly `Custody`, to pruning size 16. The seed and the mode codes are
+  unchanged, but every Bonsai public key and signature changes.
+
 ## [7.0.0-alpha.5] - 2026-12-07
 
 ### Changed

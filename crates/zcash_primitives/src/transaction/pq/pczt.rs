@@ -382,8 +382,9 @@ impl KeyOrigin {
         self.key_index
     }
 
-    /// The key's profile code. For Bonsai this is the key mode byte: 0 for
-    /// `KeyMode::Regular`, 1 for `KeyMode::Custody`. One seed gives a different key in each mode.
+    /// The key's profile code. For Bonsai this is the key mode: 0 for `KeyMode::Regular`
+    /// (Bonsai pruning size 9), 1 for `KeyMode::HighVolume` (pruning size 16). One seed gives a
+    /// different key in each mode.
     pub fn profile(&self) -> u8 {
         self.profile
     }

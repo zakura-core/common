@@ -134,7 +134,30 @@ pub mod bonsai {
     use super::{Error, context_message};
     use alloc::vec::Vec;
 
-    pub use zpq_blake2_160::{KeyMode, PUBLIC_KEY_BYTES, SIGNATURE_BYTES};
+    pub use zpq_blake2_160::{PUBLIC_KEY_BYTES, SIGNATURE_BYTES};
+
+    /// The key mode a Zcash wallet records for a Bonsai key. Each mode selects one Bonsai
+    /// pruning size: how much of the hypertree the signer builds, and so its setup time and
+    /// signing budget.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum KeyMode {
+        /// For hardware wallets and phones: Bonsai pruning size 9, a 512-leaf slice of the
+        /// top tree. At most 2^21 signatures.
+        Regular,
+        /// For signers that make many signatures: Bonsai pruning size 16, every tree in full.
+        /// At most 2^28 signatures.
+        HighVolume,
+    }
+
+    impl KeyMode {
+        /// The Bonsai pruning size key generation uses for this mode.
+        pub fn pruning_size(self) -> zpq_blake2_160::PruningSize {
+            match self {
+                Self::Regular => zpq_blake2_160::PruningSize::REGULAR,
+                Self::HighVolume => zpq_blake2_160::PruningSize::HIGH_VOLUME,
+            }
+        }
+    }
 
     /// Bytes in each seed, and in each half of a public key.
     const N: usize = zpq_blake2_160::params::N;
@@ -156,11 +179,11 @@ pub mod bonsai {
         /// mode with the seed to restore the key. The two keys share the public seed, the
         /// first half of each public key, so revealing both links them; a wallet that issues
         /// keys in both modes should give each its own seeds. A regular key builds a 512-leaf
-        /// slice of the top tree; a custody key builds all of it.
+        /// slice of the top tree; a high-volume key builds all of it.
         pub fn from_seed(mode: KeyMode, seed: &[u8; SEED_BYTES]) -> Self {
             let (secret, public_seed) = seed.split_at(2 * N);
             Self(zpq_blake2_160::SigningKey::from_seed(
-                mode,
+                mode.pruning_size(),
                 secret.try_into().expect("the first 2 * N bytes"),
                 public_seed.try_into().expect("the remaining N bytes"),
             ))
@@ -172,7 +195,7 @@ pub mod bonsai {
         /// Deterministic signing with a context of at most 255 bytes. The message is used as
         /// supplied, without an additional application hash.
         ///
-        /// A key must make at most 2^21 signatures in regular mode or 2^28 in custody mode,
+        /// A key must make at most 2^21 signatures in regular mode or 2^28 in high-volume mode,
         /// counted across every copy and restore of the seed. Security falls quickly past
         /// that. This key keeps no count, so the caller enforces the limit.
         pub fn sign(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>, Error> {

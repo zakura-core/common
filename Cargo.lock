@@ -3870,8 +3870,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 [[package]]
 name = "zpq-blake2-160"
 version = "0.4.0-rc.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54c07746ffda57faf72012abf7e3ae75c1f9d5ea5a0fa82a71cac192b3d8ceac"
+source = "git+https://github.com/valargroup/bonsai?rev=d4cdb9f2cf2027e746bfb42a3293c6653d6f5804#d4cdb9f2cf2027e746bfb42a3293c6653d6f5804"
 dependencies = [
  "blake2",
  "zeroize",

@@ -35,7 +35,8 @@ sha2 = { version = "0.10", default-features = false }
 bs58 = { version = "0.5", features = ["alloc", "check"], default-features = false }
 hex = { version = "0.4", features = ["alloc"], default-features = false }
 ripemd = { version = "0.1", default-features = false }
-zpq-blake2-160 = { version = "=0.4.0-rc.1", default-features = false, features = ["sign"] }
+# Pinned to the pruning-size change until zpq-blake2-160 0.4.0-rc.2 is published.
+zpq-blake2-160 = { git = "https://github.com/valargroup/bonsai", rev = "d4cdb9f2cf2027e746bfb42a3293c6653d6f5804", default-features = false, features = ["sign"] }
 
 [dev-dependencies]
 proptest = ">=1,<1.7"
