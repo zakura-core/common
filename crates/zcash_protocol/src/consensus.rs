@@ -56,14 +56,20 @@ pub const NU7_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT: usize = 330;
 /// [ZIP 218]: https://zips.z.cash/zip-0218#shielded-pool-action-limits
 pub const NU7_GLOBAL_SHIELDED_BUDGET: usize = 330;
 
-/// Target spacing in seconds from the ZIP 223 activation.
-pub const NU8_TARGET_SPACING: u32 = 20;
-/// ZIP 223 limit on Sapling spends plus outputs per block.
-pub const NU8_SAPLING_BLOCK_IO_LIMIT: usize = 240;
-/// ZIP 223 limit on actions in each of the Orchard and Ironwood pools.
-pub const NU8_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT: usize = 264;
-/// ZIP 223 limit on the combined shielded cost per block.
-pub const NU8_GLOBAL_SHIELDED_BUDGET: usize = 264;
+/// The target spacing in seconds from NU8: NU7's 25 seconds.
+///
+/// NU8 keeps NU7's spacing and block limits, because Zakura backed out ZIP 223's
+/// 20-second blocks ([zakura#2874]).
+///
+/// [zakura#2874]: https://github.com/zakura-core/zakura/pull/2874
+pub const NU8_TARGET_SPACING: u32 = SECONDS_PER_BLOCK / NU7_POW_TARGET_SPACING_RATIO;
+/// The limit on Sapling spends plus outputs per block from NU8: NU7's limit.
+pub const NU8_SAPLING_BLOCK_IO_LIMIT: usize = NU7_SAPLING_BLOCK_IO_LIMIT;
+/// The limit on actions in each of the Orchard and Ironwood pools per block from NU8:
+/// NU7's limit.
+pub const NU8_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT: usize = NU7_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT;
+/// The limit on the combined shielded cost per block from NU8: NU7's limit.
+pub const NU8_GLOBAL_SHIELDED_BUDGET: usize = NU7_GLOBAL_SHIELDED_BUDGET;
 
 impl BlockHeight {
     pub const fn from_u32(v: u32) -> BlockHeight {
@@ -556,7 +562,7 @@ impl Parameters for TestNetwork {
             NetworkUpgrade::Nu6_2 => Some(BlockHeight(4_052_000)),
             NetworkUpgrade::Nu6_3 => Some(BlockHeight(4_134_000)),
             NetworkUpgrade::Nu7 => Some(BlockHeight(4_465_026)),
-            NetworkUpgrade::Nu8 => None,
+            NetworkUpgrade::Nu8 => Some(BlockHeight(4_726_000)),
         }
     }
 }
@@ -637,8 +643,8 @@ pub enum NetworkUpgrade {
     /// The NU8 network upgrade.
     ///
     /// Its rules, including the v7 transaction format of [ZIP 248], are being prepared
-    /// ahead of a deployment ZIP. It has no Mainnet or Testnet activation height, so it
-    /// can only activate on local networks.
+    /// ahead of a deployment ZIP. It activates on Testnet and has no Mainnet activation
+    /// height.
     ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     Nu8,
@@ -1123,18 +1129,35 @@ mod tests {
     }
 
     #[test]
-    fn nu8_is_only_configurable_locally() {
+    fn nu8_activates_on_testnet_only() {
         assert_eq!(BranchId::try_from(0x42e1_3092), Ok(BranchId::Nu8));
         assert_eq!(u32::from(BranchId::Nu8), 0x42e1_3092);
         assert_eq!(BranchId::Nu8.network_upgrade(), Some(NetworkUpgrade::Nu8));
-        for network in [Network::MainNetwork, Network::TestNetwork] {
-            assert_eq!(network.activation_height(NetworkUpgrade::Nu8), None);
-            assert_eq!(BranchId::Nu8.height_bounds(&network), None);
-            assert_eq!(
-                BranchId::for_height(&network, BlockHeight(u32::MAX)),
-                BranchId::Nu7,
-            );
-        }
+
+        assert_eq!(MAIN_NETWORK.activation_height(NetworkUpgrade::Nu8), None);
+        assert_eq!(BranchId::Nu8.height_bounds(&MAIN_NETWORK), None);
+        assert_eq!(
+            BranchId::for_height(&MAIN_NETWORK, BlockHeight(u32::MAX)),
+            BranchId::Nu7,
+        );
+
+        let activation = BlockHeight(4_726_000);
+        assert_eq!(
+            TEST_NETWORK.activation_height(NetworkUpgrade::Nu8),
+            Some(activation),
+        );
+        assert_eq!(
+            BranchId::Nu8.height_bounds(&TEST_NETWORK),
+            Some((activation, None)),
+        );
+        assert_eq!(
+            BranchId::for_height(&TEST_NETWORK, activation - 1),
+            BranchId::Nu7,
+        );
+        assert_eq!(
+            BranchId::for_height(&TEST_NETWORK, activation),
+            BranchId::Nu8,
+        );
     }
 
     #[test]
@@ -1184,16 +1207,12 @@ mod tests {
             BranchId::Nu7,
         );
         assert_eq!(
-            BranchId::for_height(&TEST_NETWORK, BlockHeight(u32::MAX)),
-            BranchId::Nu7,
-        );
-        assert_eq!(
             BranchId::Nu6_3.height_bounds(&TEST_NETWORK),
             Some((BlockHeight(4_134_000), Some(BlockHeight(4_465_026)))),
         );
         assert_eq!(
             BranchId::Nu7.height_bounds(&TEST_NETWORK),
-            Some((BlockHeight(4_465_026), None)),
+            Some((BlockHeight(4_465_026), Some(BlockHeight(4_726_000)))),
         );
     }
 
