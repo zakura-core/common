@@ -75,8 +75,11 @@
 //!   whose position they change is bounded. Scripts such as Lightning's HTLCs reorder keys,
 //!   preimages, numbers and empty items, all far smaller. A signature-size argument keeps
 //!   its place: a PQ check can consume it, and it can be dropped, moved to the alternate
-//!   stack and back in order, or have its length read, but not copied, hashed, compared,
-//!   tested for truth or reordered.
+//!   stack and back in order, have its length read, or be left as the final result, but
+//!   not copied, hashed, compared, reordered or tested for truth by an opcode. The final
+//!   result is the one exception to the 520-byte bound: its truth is checked once per
+//!   input, over at most one argument the input already pays for, so it cannot be
+//!   repeated the way an opcode can.
 //! - No input runs more than [`MAX_INPUT_CHECKS`] such checks, however large it is. Legacy
 //!   consensus caps a `CHECKMULTISIG` threshold at twenty keys; a PQ script has no such
 //!   opcode, so the cap is on the input. It also bounds how many checks one input runs in
@@ -890,6 +893,8 @@ pub fn eval_script(
     if stack.len() != 1 {
         return Err(script::Error::CleanStack.into());
     }
+    // The result's truth is read whatever its length. This runs once per input, so unlike
+    // the opcodes bounded by `MAX_OPERAND_BYTES` it cannot be repeated over a long item.
     Ok(stack
         .last()
         .is_ok_and(|item| interpreter::cast_to_bool(item)))
