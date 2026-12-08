@@ -4,19 +4,18 @@ use core::fmt;
 
 use transparent::{
     bundle::{OutPoint, TxOut},
-    pq::{ParameterSet, output::signing_context},
+    pq::output::signing_context,
     sighash::TransparentAuthorizingContext,
 };
-use zcash_protocol::{consensus::NetworkType, value::ZatBalance};
+use zcash_protocol::consensus::NetworkType;
 use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 
-use super::KeyOrigin;
 use crate::transaction::{
     Authorization, TransactionData,
     builder::{PqSignatureError, PqSigningRequest},
     sighash::{SighashError, V7SignatureHashes},
     sighash_v7::PqSpentOutputs,
-    v7::{PqTxOut, TransactionRuleError},
+    v7::TransactionRuleError,
 };
 
 impl super::Bundle {
@@ -44,10 +43,7 @@ impl super::Bundle {
     /// request, or this returns an error. Signatures accepted before the error stay in
     /// the section.
     ///
-    /// This is the unchecked Signer primitive. It signs for whatever key a body names,
-    /// and it checks neither the outputs, nor the claimed values, nor the legacy inputs.
-    /// A Signer that shows its user what they approve, such as a hardware device, uses
-    /// [`Self::checked_signer`] instead.
+    /// The wallet verifies ownership and approves payments before signing.
     pub fn sign<A, E>(
         &mut self,
         tx: &TransactionData<A>,
@@ -58,54 +54,24 @@ impl super::Bundle {
         A: Authorization,
         A::TransparentAuth: TransparentAuthorizingContext,
     {
-        let requests = self.signing_requests(tx, network)?;
-        self.apply_signatures(requests, sign)
+        self.prepare_signing(tx, network)?.sign(sign)
     }
 
-    /// Applies the checks of a Signer that shows its user what they approve, and returns
-    /// what to show. This is the checked Signer role: show [`CheckedSigner::review`],
-    /// then sign with [`CheckedSigner::sign`].
-    ///
-    /// `tx` is the transaction's effects, as for [`Self::sign`]. `public_key` is the
-    /// signer's own key material. Given a key origin and the coin's parameter set, it
-    /// returns the public key that the signer derives at that origin, or `None` if the
-    /// signer does not derive a key there, such as for another seed's fingerprint or a
-    /// profile or derivation version that the signer does not implement. It must derive
-    /// the key from the signer's seed or read it from the signer's own records, never
-    /// from the section. A wallet that watches only some origins, such as a window of key
-    /// indices, returns `None` for the others, so that an output to a key it would not
-    /// find appears as a payment. `public_key` may run once for each input and output
-    /// that carries an origin, so a signer with slow key generation keeps the keys it
-    /// derived.
-    ///
-    /// Besides the checks of [`Self::sign`], this refuses the section unless:
-    ///
-    /// - the transaction passes the v7 transaction-local rules ([`SignerError::TransactionRule`]);
-    /// - no two inputs, legacy or PQ, spend one outpoint
-    ///   ([`SignerError::DuplicatePrevout`]);
-    /// - the claimed values of the coins that the legacy and PQ inputs spend, less the
-    ///   values of the legacy and PQ outputs, equal the transparent value pool delta that
-    ///   `tx` commits to ([`SignerError::TransparentDeltaMismatch`]);
-    /// - each input whose origin is the signer's spends the single-key coin of the key at
-    ///   that origin ([`SignerError::KeyOriginMismatch`]);
-    /// - each output whose origin is the signer's commits to the single-key script of the
-    ///   key at that origin ([`SignerError::ForgedChange`]).
-    ///
-    /// The review lists those outputs as change, and every other PQ or legacy transparent
-    /// output as a payment. [`CheckedSigner::sign`] asks only for the inputs whose origin
-    /// is the signer's.
-    /// `public_key` runs only after the checks that need no key pass. No signer callback
-    /// runs unless every check passes.
-    pub fn checked_signer<A, E>(
+    /// Checks v7 transaction rules, outpoints, claimed coin values, and existing
+    /// signatures before preparing the unsigned inputs. The returned signer borrows
+    /// the bundle so a wallet can review it before releasing any signatures.
+    pub fn prepare_signing<A, E>(
         &mut self,
         tx: &TransactionData<A>,
         network: NetworkType,
-        mut public_key: impl FnMut(&KeyOrigin, ParameterSet) -> Result<Option<Vec<u8>>, E>,
-    ) -> Result<CheckedSigner<'_>, SignerError<E>>
+    ) -> Result<PreparedSigner<'_>, SignerError<E>>
     where
         A: Authorization,
         A::TransparentAuth: TransparentAuthorizingContext,
     {
+        if !self.has_effects_of(tx) {
+            return Err(SignerError::EffectsMismatch);
+        }
         tx.check_v7_transaction_rules()
             .map_err(SignerError::TransactionRule)?;
         let legacy = tx.transparent_bundle();
@@ -137,75 +103,10 @@ impl super::Bundle {
             .map_err(|_| SignerError::TransparentDeltaMismatch)?;
         let requests = self.signing_requests(tx, network)?;
 
-        // The key origin of an input or output is the host's claim. Only the key that the
-        // signer derives at that origin makes the input or output the signer's own.
-        let mut own_inputs = BTreeSet::new();
-        for (index, input) in self.inputs.iter().enumerate() {
-            let Some(origin) = &input.key_origin else {
-                continue;
-            };
-            if let Some(key) =
-                public_key(origin, input.coin.parameters()).map_err(SignerError::Signer)?
-            {
-                if input.single_key_public_key() != Some(&key[..]) {
-                    return Err(SignerError::KeyOriginMismatch(index));
-                }
-                own_inputs.insert(index);
-            }
-        }
-        let mut payments = Vec::new();
-        let mut change = Vec::new();
-        for (index, output) in self.outputs.iter().enumerate() {
-            let key = match &output.key_origin {
-                Some(origin) => {
-                    public_key(origin, output.txout.parameters()).map_err(SignerError::Signer)?
-                }
-                None => None,
-            };
-            match key {
-                Some(key) if output.is_single_key_output_of(&key) => change.push(output.txout),
-                Some(_) => return Err(SignerError::ForgedChange(index)),
-                None => payments.push(output.txout),
-            }
-        }
-        // The signer cannot prove that a legacy output is its own, so each one is a payment.
-        let legacy_payments = legacy.map_or_else(Vec::new, |bundle| bundle.vout.clone());
-        let fee = tx
-            .v7_fields()
-            .map_or(ZatBalance::zero(), |fields| -fields.value_deltas.fee);
-        Ok(CheckedSigner {
-            requests: requests
-                .into_iter()
-                .filter(|request| own_inputs.contains(&request.pq_input()))
-                .collect(),
-            review: SignerReview {
-                owned_inputs: own_inputs
-                    .into_iter()
-                    .map(|i| self.inputs[i].coin)
-                    .collect(),
-                payments,
-                legacy_payments,
-                change,
-                fee,
-            },
+        Ok(PreparedSigner {
             bundle: self,
+            requests,
         })
-    }
-
-    /// Asks `sign` for each request in turn, and stores each signature it returns after
-    /// checking it against the request.
-    fn apply_signatures<E>(
-        &mut self,
-        requests: Vec<PqSigningRequest>,
-        mut sign: impl FnMut(&PqSigningRequest) -> Result<Option<Vec<u8>>, E>,
-    ) -> Result<(), SignerError<E>> {
-        for request in requests {
-            if let Some(signature) = sign(&request).map_err(SignerError::Signer)? {
-                request.check(&signature).map_err(SignerError::Signature)?;
-                self.inputs[request.pq_input()].signature = Some(signature);
-            }
-        }
-        Ok(())
     }
 
     /// Checks `tx` against the section and returns the signing request of every input
@@ -222,9 +123,6 @@ impl super::Bundle {
         A: Authorization,
         A::TransparentAuth: TransparentAuthorizingContext,
     {
-        if !self.has_effects_of(tx) {
-            return Err(SignerError::EffectsMismatch);
-        }
         let sighashes = V7SignatureHashes::new(tx).map_err(SignerError::Sighash)?;
         // Every digest commits to every coin, so the coins' digest is computed once.
         let coins = self.coins();
@@ -293,83 +191,31 @@ impl super::Bundle {
     }
 }
 
-/// A PCZT section that passed the checks of [`Bundle::checked_signer`], with what its
-/// Signer shows the user before it signs.
-///
-/// It borrows the section, so the section cannot change between the review and the
-/// signatures.
-///
-/// [`Bundle::checked_signer`]: super::Bundle::checked_signer
+/// A validated PQ section and its unsigned requests in input order.
 #[derive(Debug)]
-pub struct CheckedSigner<'a> {
+pub struct PreparedSigner<'a> {
     bundle: &'a mut super::Bundle,
-    /// The requests of the signer's own inputs that have no signature yet, in input order.
     requests: Vec<PqSigningRequest>,
-    review: SignerReview,
 }
 
-impl CheckedSigner<'_> {
-    /// What the Signer shows its user before it signs.
-    pub fn review(&self) -> &SignerReview {
-        &self.review
+impl PreparedSigner<'_> {
+    /// The section whose inputs and outputs the wallet can now review.
+    pub fn bundle(&self) -> &super::Bundle {
+        self.bundle
     }
 
-    /// Signs the signer's own inputs through `sign`, as [`Bundle::sign`] does, and asks
-    /// for no other input. Call this only after the user approves [`Self::review`].
-    ///
-    /// [`Bundle::sign`]: super::Bundle::sign
+    /// Verifies and stores each signature supplied by the caller.
     pub fn sign<E>(
         self,
-        sign: impl FnMut(&PqSigningRequest) -> Result<Option<Vec<u8>>, E>,
+        mut sign: impl FnMut(&PqSigningRequest) -> Result<Option<Vec<u8>>, E>,
     ) -> Result<(), SignerError<E>> {
-        self.bundle.apply_signatures(self.requests, sign)
-    }
-}
-
-/// What a checked Signer shows its user about the transaction's PQ inputs, transparent outputs and
-/// its fee.
-///
-/// The transaction's shielded outputs are in the PCZT's shielded sections, and a Signer
-/// reviews those too.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SignerReview {
-    owned_inputs: Vec<PqTxOut>,
-    payments: Vec<PqTxOut>,
-    legacy_payments: Vec<TxOut>,
-    change: Vec<PqTxOut>,
-    fee: ZatBalance,
-}
-
-impl SignerReview {
-    /// The PQ coins the signer recognizes by key origin, in input order.
-    /// Each coin carries its claimed value, including coins already signed for.
-    pub fn owned_inputs(&self) -> &[PqTxOut] {
-        &self.owned_inputs
-    }
-
-    /// The PQ outputs that the Signer did not prove to be its own, in output order. A
-    /// Signer shows each one, with its value and its full receiver, as a payment.
-    pub fn payments(&self) -> &[PqTxOut] {
-        &self.payments
-    }
-
-    /// The legacy transparent outputs, in output order. The Signer cannot prove that a
-    /// legacy output is its own, so it shows each one, with its value and its address, as
-    /// a payment.
-    pub fn legacy_payments(&self) -> &[TxOut] {
-        &self.legacy_payments
-    }
-
-    /// The PQ outputs whose commitment the Signer recomputed from a key that it derived
-    /// at the output's key origin, in output order.
-    pub fn change(&self) -> &[PqTxOut] {
-        &self.change
-    }
-
-    /// The fee that the transaction commits to: its negated fee pool delta (ZIP 2002). A
-    /// Signer shows this, never a fee computed from the claimed values of the coins.
-    pub fn fee(&self) -> ZatBalance {
-        self.fee
+        for request in self.requests {
+            if let Some(signature) = sign(&request).map_err(SignerError::Signer)? {
+                request.check(&signature).map_err(SignerError::Signature)?;
+                self.bundle.inputs[request.pq_input()].signature = Some(signature);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -394,13 +240,6 @@ pub enum SignerError<E> {
     /// of the legacy and PQ outputs, are not the transparent value pool delta that the
     /// transaction commits to.
     TransparentDeltaMismatch,
-    /// The input at this index names a key origin of the signer, and does not spend the
-    /// single-key coin of the key at that origin.
-    KeyOriginMismatch(usize),
-    /// The output at this index names a key origin of the signer, and does not commit to
-    /// the single-key script of the key at that origin. A host that labels its own output
-    /// as the signer's change makes this.
-    ForgedChange(usize),
     /// A signer callback failed.
     Signer(E),
     /// The signer callback returned a signature that is the wrong length or does not
@@ -428,14 +267,6 @@ impl<E: fmt::Display> fmt::Display for SignerError<E> {
             }
             Self::TransparentDeltaMismatch => f.write_str(
                 "the claimed values of the spent coins do not match the transparent value pool delta",
-            ),
-            Self::KeyOriginMismatch(index) => write!(
-                f,
-                "PQ input {index} does not spend the coin of the key at its key origin"
-            ),
-            Self::ForgedChange(index) => write!(
-                f,
-                "PQ output {index} does not pay the key at its key origin"
             ),
             Self::Signer(e) => write!(f, "the PQ signer failed: {e}"),
             Self::Signature(e) => e.fmt(f),

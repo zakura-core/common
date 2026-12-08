@@ -11,9 +11,8 @@
 //!   spends and the script that coin commits to, and each output;
 //! - an Updater adds the [`KeyOrigin`] that lets a signer find its key;
 //! - a Signer computes each input's PQ signature digest from the transaction's effects
-//!   and asks a signer callback for a signature. [`Bundle::checked_signer`] first checks
-//!   the section against the signer's own keys and returns what the user approves;
-//!   [`Bundle::sign`] is the unchecked primitive;
+//!   and asks a signer callback for a signature. [`Bundle::prepare_signing`] lets a
+//!   wallet review the validated section before signing;
 //! - the Combiner ([`Bundle::merge`]) merges the signatures of several signers;
 //! - the Spend Finalizer ([`Bundle::finalize_spends`]) writes each input's `scriptSig`;
 //! - the Transaction Extractor ([`Bundle::extract`]) gives the authorized PQ parts.
@@ -45,7 +44,7 @@ mod spend_finalizer;
 mod tx_extractor;
 
 pub use parse::ParseError;
-pub use signer::{CheckedSigner, SignerError, SignerReview};
+pub use signer::{PreparedSigner, SignerError};
 pub use spend_finalizer::SpendFinalizerError;
 pub use tx_extractor::TxExtractorError;
 
@@ -142,7 +141,6 @@ pub struct Input {
     /// - The Constructor or an Updater sets this.
     /// - A Signer derives its key from it. The origin is the host's claim, so the Signer
     ///   MUST check that [`Self::body`] is the single-key script of the derived key.
-    ///   [`Bundle::checked_signer`] does.
     pub(crate) key_origin: Option<KeyOrigin>,
 
     /// The bare signature for this input: exactly the parameter set's signature length,
@@ -223,7 +221,7 @@ impl Input {
 
     /// The public key that [`Self::body`] names, if it is the single-key script of a key
     /// under the coin's parameter set.
-    pub(crate) fn single_key_public_key(&self) -> Option<&[u8]> {
+    pub fn single_key_public_key(&self) -> Option<&[u8]> {
         let public_key = self.body.get(1..self.body.len().checked_sub(1)?)?;
         let body = transparent::pq::single_key::body(self.coin.parameters(), public_key).ok()?;
         (body.0 == self.body).then_some(public_key)
@@ -276,7 +274,7 @@ pub struct Output {
     /// - The origin is the host's claim. A Signer MUST recompute the output's commitment
     ///   from the key that it derives at this origin before it treats the output as its
     ///   own ([`Output::is_single_key_output_of`]). A host can keep the label and replace
-    ///   the commitment with its own. [`Bundle::checked_signer`] refuses such an output.
+    ///   the commitment with its own.
     pub(crate) key_origin: Option<KeyOrigin>,
 
     /// Proprietary fields related to the PQ coin being created.
