@@ -63,6 +63,11 @@
 //!   honest check is paid for by its own signature; a copy is a check with no bytes behind
 //!   it. So a block can never demand more checks than its size divided by the signature
 //!   size, however its scripts are written.
+//! - `DUP` and `IFDUP` take an item of at most 520 bytes, the legacy limit on a stack
+//!   element. A PQ input may push items up to [`MAX_ARGUMENT_BYTES`]. Each round of
+//!   `DUP SHA256 DROP` hashes at most 520 bytes because `DUP` rejects a larger item before
+//!   copying it. `IFDUP` rejects a larger item whether or not it is true, so it neither
+//!   copies one nor scans one for its truth.
 //! - No input runs more than [`MAX_INPUT_CHECKS`] such checks, however large it is. Legacy
 //!   consensus caps a `CHECKMULTISIG` threshold at twenty keys; a PQ script has no such
 //!   opcode, so the cap is on the input. It also bounds how many checks one input runs in
@@ -131,6 +136,9 @@ pub const MAX_INPUT_SCRIPT_BYTES: usize = 170 * 1024;
 pub const MAX_ARGUMENT_BYTES: usize = 7_813;
 /// Combined primary and alternate stack payload bytes, checked after every opcode.
 pub const MAX_STACK_BYTES: usize = 1024 * 1024;
+/// The longest item an executed `DUP` or `IFDUP` may take: the legacy limit on a stack
+/// element.
+const MAX_DUP_BYTES: usize = opcode::push_value::LargeValue::MAX_SIZE;
 /// The largest body, the script an output commits to. It keeps the existing script-size
 /// bound.
 pub const MAX_BODY_BYTES: usize = script::Code::MAX_SIZE;
@@ -515,6 +523,21 @@ fn reject_copy_opcodes(op: PossiblyBad) -> Result<PossiblyBad, script::Error> {
     }
 }
 
+/// Fails an executed `DUP` or `IFDUP` whose top item is longer than [`MAX_DUP_BYTES`], so a
+/// script copies no more than a legacy script could. `IFDUP` fails on such an item even
+/// when it is false and would not be copied. A skipped one reads nothing and passes.
+fn reject_long_dup(state: &interpreter::State) -> Result<(), interpreter::Error> {
+    if interpreter::should_exec(&state.vexec)
+        && state
+            .stack
+            .rget(0)
+            .is_ok_and(|top| top.len() > MAX_DUP_BYTES)
+    {
+        return Err(interpreter::Error::PqDupSize);
+    }
+    Ok(())
+}
+
 /// Fails an executed `IF` or `NOTIF` whose argument is anything but an empty item or
 /// `0x01` (Bitcoin's `MINIMALIF`), so a third party cannot swap the spender's branch choice
 /// for another value of the same truth.
@@ -555,6 +578,12 @@ impl script::iter::Instruction for PqInstruction<'_> {
                 op @ PossiblyBad::Good(Opcode::Control(Control::OP_IF | Control::OP_NOTIF)),
             ) => {
                 reject_non_minimal_if_argument(&state)?;
+                opcode::Evaluable::eval(op, flags, script, checker, state)
+            }
+            Self::SharedOpcode(
+                op @ PossiblyBad::Good(Opcode::Operation(Operation::OP_DUP | Operation::OP_IFDUP)),
+            ) => {
+                reject_long_dup(&state)?;
                 opcode::Evaluable::eval(op, flags, script, checker, state)
             }
             Self::SharedOpcode(op) => opcode::Evaluable::eval(op, flags, script, checker, state),
@@ -1076,41 +1105,165 @@ mod tests {
         assert_eq!(check(&input), Err(Error::InputSize));
     }
 
+    fn failed_with_dup_size(result: Result<bool, Error>) -> bool {
+        matches!(
+            result,
+            Err(Error::Script(script::Error::Interpreter(
+                Some(PossiblyBad::Good(Opcode::Operation(Operation::OP_DUP))),
+                interpreter::Error::PqDupSize
+            )))
+        )
+    }
+
     #[test]
-    fn additional_stack_byte_limit_counts_main_and_alternate_payloads() {
-        let input = push_len(MAX_ARGUMENT_BYTES);
-        let items = MAX_STACK_BYTES / MAX_ARGUMENT_BYTES;
-        // DUP up to the byte bound; with the drops below that is 200 operations, inside the
-        // 201-operation limit.
-        let duplicates = vec![0x76; items - 1];
-        let mut program = duplicates.clone();
-        // 2DROP, then DROP if needed, back down to a single item.
-        program.extend(vec![0x6d; (items - 1) / 2]);
-        program.extend(vec![0x75; (items - 1) % 2]);
+    fn dup_copies_at_most_a_legacy_stack_element() {
+        // <argument> | DUP DROP: copies the argument, then leaves it as the result.
+        let dup_drop = script::Code(vec![0x76, 0x75]);
+        let check = |length: usize| {
+            eval_script(
+                &push_len(length),
+                &dup_drop,
+                &NullSignatureChecker(),
+                NO_CHECKS,
+            )
+        };
+        assert_eq!(MAX_DUP_BYTES, 520);
+        assert_eq!(check(MAX_DUP_BYTES), Ok(true));
+        assert!(failed_with_dup_size(check(MAX_DUP_BYTES + 1)));
+        // A whole signature argument cannot be copied.
+        assert!(failed_with_dup_size(check(MAX_ARGUMENT_BYTES)));
+        // A DUP in a branch that does not run copies nothing: <argument> | 0 IF DUP ENDIF.
         assert_eq!(
             eval_script(
-                &input,
-                &script::Code(program),
+                &push_len(MAX_ARGUMENT_BYTES),
+                &script::Code(vec![0x00, 0x63, 0x76, 0x68]),
                 &NullSignatureChecker(),
-                NO_CHECKS
+                NO_CHECKS,
             ),
             Ok(true)
         );
-        let mut program = duplicates;
-        program.push(0x6b); // TOALTSTACK must not free the payload budget.
-        program.extend_from_slice(&[0x76, 0x6a]); // DUP crosses the bound before RETURN.
-        assert!(matches!(
+    }
+
+    #[test]
+    fn ifdup_takes_at_most_a_legacy_stack_element_true_or_false() {
+        let failed_with_ifdup_size = |result: Result<bool, Error>| {
+            matches!(
+                result,
+                Err(Error::Script(script::Error::Interpreter(
+                    Some(PossiblyBad::Good(Opcode::Operation(Operation::OP_IFDUP))),
+                    interpreter::Error::PqDupSize
+                )))
+            )
+        };
+        // <argument> | IFDUP DROP: a true argument is copied, then the copy is dropped.
+        let ifdup_drop = script::Code(vec![0x73, 0x75]);
+        let true_item = |length: usize| {
             eval_script(
-                &input,
-                &script::Code(program),
+                &push_len(length),
+                &ifdup_drop,
                 &NullSignatureChecker(),
-                NO_CHECKS
+                NO_CHECKS,
+            )
+        };
+        assert_eq!(true_item(MAX_DUP_BYTES), Ok(true));
+        assert!(failed_with_ifdup_size(true_item(MAX_DUP_BYTES + 1)));
+        assert!(failed_with_ifdup_size(true_item(MAX_ARGUMENT_BYTES)));
+        // <zeros> | IFDUP: a false argument is not copied and ends the script false, but a
+        // long one is refused before its truth is read.
+        let false_item = |length: usize| {
+            eval_script(
+                &check_tests::push(&vec![0; length]),
+                &script::Code(vec![0x73]),
+                &NullSignatureChecker(),
+                NO_CHECKS,
+            )
+        };
+        assert_eq!(false_item(MAX_DUP_BYTES), Ok(false));
+        assert!(failed_with_ifdup_size(false_item(MAX_DUP_BYTES + 1)));
+        // An IFDUP in a branch that does not run reads nothing: <argument> | 0 IF IFDUP ENDIF.
+        assert_eq!(
+            eval_script(
+                &push_len(MAX_ARGUMENT_BYTES),
+                &script::Code(vec![0x00, 0x63, 0x73, 0x68]),
+                &NullSignatureChecker(),
+                NO_CHECKS,
             ),
-            Err(Error::Script(script::Error::Interpreter(
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn repeated_hashing_of_a_copy_is_bounded_by_the_legacy_element_size() {
+        // <argument> | (DUP SHA256 DROP) x 66: 198 operations, each hashing a copy.
+        let rounds = 66;
+        let program = script::Code([0x76, 0xa8, 0x75].repeat(rounds));
+        let check = |length: usize| {
+            eval_script(
+                &push_len(length),
+                &program,
+                &NullSignatureChecker(),
+                NO_CHECKS,
+            )
+        };
+        // At most 66 x 520 bytes hashed, as a legacy script could.
+        assert_eq!(check(MAX_DUP_BYTES), Ok(true));
+        // A signature-size argument would be hashed 66 times over (about 515 KB) for one
+        // 7,813-byte push; the first DUP refuses it before any hashing.
+        assert!(failed_with_dup_size(check(MAX_ARGUMENT_BYTES)));
+    }
+
+    #[test]
+    fn a_copied_signature_buys_no_second_check_even_without_the_dup_limit() {
+        // <signature> | DUP <key> CHECKPQSIGVERIFY <key> CHECKPQSIG at real sizes: one
+        // argument of a signature and its hash type, and a 40-byte key. The DUP limit stops
+        // the copy, but the budget would refuse its check anyway: the input pays for one.
+        let signature_bytes = MAX_ARGUMENT_BYTES - 1;
+        let key = check_tests::push(&[0x11; 40]);
+        let mut body = vec![0x76];
+        body.extend(&key);
+        body.push(OP_CHECKPQSIGVERIFY);
+        body.extend(&key);
+        body.push(OP_CHECKPQSIG);
+        let input_bytes = push_len(MAX_ARGUMENT_BYTES).len() + check_tests::push(&body).len();
+        let budget = CheckBudget::new(
+            input_bytes,
+            core::num::NonZeroUsize::new(signature_bytes).unwrap(),
+        );
+        assert_eq!(signature_check_count(&script::Code(body)), 2);
+        assert_eq!(budget.max_checks(), 1);
+        assert!(input_bytes < 2 * signature_bytes);
+    }
+
+    #[test]
+    fn additional_stack_byte_limit_counts_main_and_alternate_payloads() {
+        // DUP TOALTSTACK 1 leaves one copy on each stack and pushes one more byte.
+        // Use a small limit to test the exact boundary with a permitted copy.
+        let program = script::Code(vec![0x76, 0x6b, 0x51]);
+        let check = |limit| {
+            script::iter::eval(
+                program
+                    .parse()
+                    .map(|instruction| instruction.map_err(script::Error::Opcode)),
+                Flags::MinimalData,
+                &program,
+                parse_input_stack(&push_len(MAX_DUP_BYTES)).unwrap(),
+                &NullSignatureChecker(),
+                Some(limit),
+            )
+        };
+        let copies = 2 * MAX_DUP_BYTES;
+        assert!(check(copies + 1).is_ok());
+        assert!(matches!(
+            check(copies),
+            Err(script::Error::Interpreter(
                 Some(_),
                 interpreter::Error::StackBytes
-            )))
+            ))
         ));
+    }
+
+    #[test]
+    fn input_rejects_more_than_the_stack_depth_limit() {
         assert!(
             eval_script(
                 &vec![0; 1001],
