@@ -540,8 +540,10 @@ impl Error for P2shItemError {}
 pub enum ParseError {
     /// The unified container contains both P2PKH and P2SH items.
     BothP2phkAndP2sh,
-    /// A unified container with a post-quantum item (`0x04`) contains a P2PKH (`0x00`),
-    /// P2SH (`0x01`) or Sapling (`0x02`) item.
+    /// A unified container with a post-quantum item (`0x04`) contains a data item that may
+    /// not accompany it. Every constructor and the decoder reject a P2PKH (`0x00`), P2SH
+    /// (`0x01`) or Sapling (`0x02`) item. [`Encoding::try_from_items`] also rejects any
+    /// other data item beside a post-quantum receiver, except one Orchard receiver (`0x03`).
     InvalidPqCompanion(DataTypecode),
     /// A Unified Full Viewing Key contains a post-quantum item (`0x04`), which no full
     /// viewing key may carry.
@@ -1033,7 +1035,8 @@ pub(crate) mod private {
             // a container that pairs 0x04 with an item defined later still parses. The
             // typecodes are compared by value, because a consumer built without support
             // for a pool carries that pool's item as an opaque item. Metadata is checked
-            // independently.
+            // independently. This is the Consumer rule. `Encoding::try_from_items` also
+            // applies the stricter Producer rule.
             let has_pq = items.iter().any(|item| {
                 matches!(
                     item,
@@ -1064,8 +1067,11 @@ pub(crate) mod private {
 
             let container = Self::from_inner(revision, items);
 
-            // F4Jumble accepts only inputs in `VALID_LENGTH`, and its input is the raw
-            // encoding followed by the padding.
+            // `Encoding::encode` jumbles the raw encoding followed by the padding and
+            // writes the result as a Bech32m string. F4Jumble accepts only inputs in
+            // `VALID_LENGTH`, and `Bech32mZip316::CODE_LENGTH` holds every such input, so
+            // bounding the padded length here keeps both steps from failing for any
+            // container this function returns.
             let mut raw = Vec::new();
             container
                 .write_raw_encoding(&mut raw)
@@ -1273,12 +1279,24 @@ use private::SealedItem;
 pub enum Bech32mZip316 {}
 impl Checksum for Bech32mZip316 {
     type MidstateRepr = <Bech32m as Checksum>::MidstateRepr;
-    // l^MAX from ZIP 316.
-    const CODE_LENGTH: usize = 4194368;
+    // ZIP 316 bounds the padded raw encoding by l^MAX_M bytes (F4Jumble's maximum,
+    // 4,194,368) and encodes it with Bech32m "ignoring any length restrictions". The
+    // `bech32` crate counts `CODE_LENGTH` in characters: the Human-Readable Part, the
+    // separator, one character per 5 bits of data, and the checksum. This length holds
+    // l^MAX_M bytes behind a Human-Readable Part of `PADDING_LEN` characters, the longest
+    // that the padding holds. So `encode` can write every container that F4Jumble accepts,
+    // and the Bech32m step of `decode` accepts every string of up to l^MAX_M bytes.
+    const CODE_LENGTH: usize = PADDING_LEN
+        + 1
+        + (*f4jumble::VALID_LENGTH.end() * 8).div_ceil(5)
+        + Bech32m::CHECKSUM_LENGTH;
     const CHECKSUM_LENGTH: usize = Bech32m::CHECKSUM_LENGTH;
     const GENERATOR_SH: [u32; 5] = Bech32m::GENERATOR_SH;
     const TARGET_RESIDUE: u32 = Bech32m::TARGET_RESIDUE;
 }
+
+#[cfg(test)]
+mod encodable_length_tests;
 
 /// Trait providing common encoding and decoding logic for Unified containers.
 pub trait Encoding: private::SealedContainer {
@@ -1290,7 +1308,56 @@ pub trait Encoding: private::SealedContainer {
     /// one whose typecode is in the metadata range. A Revision 0 viewing key keeps an
     /// opaque item with typecode 0x01, which has no meaning there.
     /// This function will return an error if ZIP 316 invariants are violated.
+    ///
+    /// This function builds a new container, so it applies the rules for a Producer. The
+    /// post-quantum transparent ZIP lets a Producer pair a post-quantum receiver (typecode
+    /// `0x04`) only with one Orchard receiver (`0x03`). This function returns
+    /// [`ParseError::InvalidPqCompanion`] for any other data item beside a post-quantum
+    /// receiver, including a receiver whose typecode this crate does not recognise.
+    /// [`Self::decode`] ignores such a receiver, as ZIP 316 requires of a Consumer. To
+    /// rebuild a container from the items of a decoded one, use
+    /// [`Self::try_from_decoded_items`].
     fn try_from_items(
+        revision: Revision,
+        items: Vec<Uitem<Self::Item>>,
+    ) -> Result<Self, ParseError> {
+        let container = Self::try_from_decoded_items(revision, items)?;
+
+        // A Producer must not add any receiver beside an address's post-quantum receiver
+        // (0x04) except one Orchard receiver (0x03), until a later ZIP permits another
+        // combination. The typecodes are compared by value, so an opaque Orchard item
+        // counts as the Orchard receiver. The protocol ZIP sets a matching rule for a
+        // UIVK, which this check does not cover.
+        if Self::IS_ADDRESS {
+            let data_typecodes = || {
+                container
+                    .items_as_parsed()
+                    .iter()
+                    .filter_map(|item| match item {
+                        Uitem::Data(d) => Some(d.typecode()),
+                        Uitem::Metadata(_) => None,
+                    })
+            };
+            let allowed = [PQ_FORMAT_0_TYPECODE, u32::from(DataTypecode::Orchard)];
+            if data_typecodes().any(|dt| dt == DataTypecode::PqTransparent)
+                && let Some(dt) = data_typecodes().find(|dt| !allowed.contains(&u32::from(*dt)))
+            {
+                return Err(ParseError::InvalidPqCompanion(dt));
+            }
+        }
+
+        Ok(container)
+    }
+
+    /// Constructs a value of a unified container type from items that a Consumer
+    /// accepts, sorted according to typecode as specified in ZIP 316.
+    ///
+    /// This function applies the rules that [`Self::decode`] applies, so it rebuilds a
+    /// container from the items of a decoded one, for example to re-encode it. Unlike
+    /// [`Self::try_from_items`], it accepts a receiver whose typecode this crate does not
+    /// recognise beside a post-quantum receiver. Use [`Self::try_from_items`] to build a
+    /// new container.
+    fn try_from_decoded_items(
         revision: Revision,
         mut items: Vec<Uitem<Self::Item>>,
     ) -> Result<Self, ParseError> {
@@ -1373,7 +1440,7 @@ pub trait Encoding: private::SealedContainer {
                 .any(|item| matches!(item, Uitem::Data(d) if d.typecode().is_transparent()));
         let hrp = Self::network_hrp(network, self.revision(), has_transparent);
         bech32::encode::<Bech32mZip316>(Hrp::parse_unchecked(hrp), &self.to_jumbled_bytes(hrp))
-            .expect("F4Jumble ensures length is short enough by construction")
+            .expect("`CODE_LENGTH` holds every padded encoding that `try_from_items` accepts")
     }
 }
 

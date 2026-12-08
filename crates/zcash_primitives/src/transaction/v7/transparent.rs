@@ -43,6 +43,7 @@ use zcash_protocol::encoding::{Array, CompactSize, Vector};
 
 use super::pq::{self, PqParts};
 use super::{
+    MAX_V7_INPUT_COUNT,
     digest::{TRANSPARENT_PERSONALIZATION, hasher},
     sighash_info::{self, SighashInfo},
 };
@@ -95,6 +96,20 @@ pub(crate) fn pq_input_count<A: Authorization>(tx: &TransactionData<A>) -> usize
     tx.pq.as_ref().map_or(0, |parts| parts.inputs().len())
 }
 
+/// Reads the `compactSize` count of the legacy or the PQ input list, before any entry.
+///
+/// Each list holds at most [`MAX_V7_INPUT_COUNT`] entries, so that every input's
+/// position fits the two bytes of its signature digest whatever its script does.
+pub(crate) fn read_input_count<R: Read>(reader: R) -> io::Result<usize> {
+    let count: usize = CompactSize::read_t(reader)?;
+    if count > MAX_V7_INPUT_COUNT {
+        return Err(invalid(
+            "a v7 transparent input list has more than 65,536 entries",
+        ));
+    }
+    Ok(count)
+}
+
 /// The effecting data of a v7 transparent bundle: each legacy input's previous output
 /// and sequence number, the legacy outputs, the PQ lists, and the lock time, which is
 /// encoded exactly when there is a legacy or PQ input.
@@ -109,7 +124,8 @@ impl Effects {
     /// Reads the effecting data, which must have at least one legacy or PQ input or
     /// output.
     pub(crate) fn read<R: Read>(mut reader: R) -> io::Result<Self> {
-        let inputs = Vector::read(&mut reader, |r| {
+        let input_count = read_input_count(&mut reader)?;
+        let inputs = Array::read(&mut reader, input_count, |r| {
             let prevout = OutPoint::read(&mut *r)?;
             Ok(TxIn::from_parts(prevout, (), r.read_u32_le()?))
         })?;

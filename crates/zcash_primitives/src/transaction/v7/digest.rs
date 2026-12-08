@@ -147,6 +147,8 @@ impl Envelope {
     /// beyond being consumed exactly it must pass the checks those decoders make:
     ///
     /// - a transparent, Sapling, Orchard or Ironwood bundle is not empty;
+    /// - the legacy and the PQ input lists each have at most
+    ///   [`MAX_V7_INPUT_COUNT`](super::MAX_V7_INPUT_COUNT) entries;
     /// - each transparent output value, legacy or PQ, is in {0 .. `MAX_MONEY`}, and each PQ
     ///   output names a defined format and scheme;
     /// - coinbase fields must have their exact encoding; their accounting, height and

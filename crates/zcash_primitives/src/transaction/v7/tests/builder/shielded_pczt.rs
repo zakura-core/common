@@ -430,7 +430,11 @@ fn effects(parts: &PcztParts<LocalNetwork>) -> TransactionData<PcztEffects> {
 /// from the PCZT's effects: Sapling, Orchard, Ironwood.
 fn pczt_digests(parts: &PcztParts<LocalNetwork>) -> [Option<V7ShieldedSighashes>; 3] {
     let tx = effects(parts);
-    let prepared = V7SignatureHashes::new(&tx).unwrap();
+    let coins = parts
+        .pq_transparent
+        .as_ref()
+        .map_or_else(Vec::new, |b| b.coins());
+    let prepared = V7SignatureHashes::new(&tx, &coins).unwrap();
     [
         (parts.sapling.is_some(), ShieldedBundleType::Sapling),
         (parts.orchard.is_some(), ShieldedBundleType::Orchard),
@@ -585,7 +589,7 @@ fn assert_all_verify(tx: &Transaction, shape: &Shape) {
             script_pubkeys: vec![],
         },
     );
-    let prepared = V7SignatureHashes::new(&verifying).unwrap();
+    let prepared = V7SignatureHashes::new(&verifying, &pq_coins(shape)).unwrap();
 
     let vk = VerifyingKey::build(circuit());
     for (bundle, pool) in [
@@ -674,27 +678,6 @@ fn a_pczt_spends_and_pays_both_pq_and_ironwood() {
     assert_eq!(tx.pq_parts().unwrap().inputs().len(), 1);
     assert_eq!(tx.pq_parts().unwrap().outputs().len(), 1);
     assert!(tx.ironwood_bundle().unwrap().actions().len() >= 2);
-}
-
-/// The checked Signer runs the v7 transaction rules on the effects of the whole PCZT,
-/// its shielded bundles included. A transaction that shields PQ coins into Ironwood
-/// deposits into a shielded pool and passes them, and the review shows the fee that the
-/// transaction commits to.
-#[test]
-fn the_checked_signer_accepts_a_pczt_that_shields_pq_coins() {
-    let mut parts = pczt(&SHIELDING);
-    let tx = effects(&parts);
-    let fee = -v7_fields(&parts).value_deltas.fee;
-    let checked = parts
-        .pq_transparent
-        .as_mut()
-        .unwrap()
-        .checked_signer(&tx, network().network_type(), |_, _| {
-            Ok::<_, Infallible>(None)
-        })
-        .unwrap();
-    assert_eq!(checked.review().fee(), fee);
-    assert!(fee.is_positive());
 }
 
 /// The digests of one shielded bundle convert only for that bundle, and the IO

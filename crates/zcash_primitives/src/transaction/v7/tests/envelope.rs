@@ -34,14 +34,14 @@ fn data(bundle_type: u32, variant: u32, payload: &[u8]) -> BundleData {
 /// A vector with a transparent bundle and fee and NSM deltas. The encoding, transaction
 /// identifier and authorizing data commitment below were computed independently with
 /// Python's `hashlib.blake2b`.
-const VECTOR_ENCODING: &str = "07000080f7fffffffeffffff0a000000030000e80300000000000005007cfcffffffffffff06009cffffffffffffff01000002aabb01000001cc";
-const VECTOR_TXID: &str = "b56502fdfa8414735eb72dd44bd12e4fa83c15bee099c85cb8432d7913e1c800";
+const VECTOR_ENCODING: &str = "0700008020a38787feffffff0a000000030000e80300000000000005007cfcffffffffffff06009cffffffffffffff01000002aabb01000001cc";
+const VECTOR_TXID: &str = "eb13bbf6fa4da0d44ece87a5f6bfc4875ef77ea29e2944d603c21ef8390845f6";
 const VECTOR_AUTH_DIGEST: &str = "d200c7d8543d608840b0c6c140671b2c7f43045dfd6520afbf258e30e30ceeac";
-const EMPTY_TXID: &str = "facbf7dd263cdec2023d96f117aca84b15b65db3d93383178551d2a3d76e572b";
+const EMPTY_TXID: &str = "d518b6d4022dfe8ef3dc275ccfa6229640d561de8c14a123b47671f3eeafb38e";
 /// A second vector with two entries per digest map and a bundle type (253) whose
 /// `compactSize` encoding takes three bytes.
-const MULTI_ENCODING: &str = "07000080f7fffffffeffffff0a000000020200fbfffffffffffffffdfd000105000000000000000202000101fdfd00010001fdfd0001020203";
-const MULTI_TXID: &str = "6d40572cf6c08b37f75329d44517d2cb93845f263bf46627f34f0f9b12839691";
+const MULTI_ENCODING: &str = "0700008020a38787feffffff0a000000020200fbfffffffffffffffdfd000105000000000000000202000101fdfd00010001fdfd0001020203";
+const MULTI_TXID: &str = "04b75575c83e0e206ef527855fcae2f05c08756bf3d0d0e5cf2f6df5d7dba0de";
 const MULTI_AUTH_DIGEST: &str = "e9f307165879540f6654b55105694dc08fee1d7ace046c358419c742908c8dc2";
 
 fn vector_envelope() -> Envelope {

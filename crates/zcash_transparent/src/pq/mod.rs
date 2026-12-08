@@ -3,7 +3,7 @@
 //! Bonsai is a SPHINCS+-style hash-based signature with 160-bit hash values, proposed in the
 //! draft ZIP "Post-Quantum Transparent Signature Scheme". The exact byte layout this crate
 //! verifies is the pinned `zpq-blake2-160` specification,
-//! <https://github.com/valargroup/bonsai/blob/zpq-blake2-160-v0.3.0/docs/spec.md>.
+//! <https://github.com/valargroup/bonsai/blob/ee1a5e4cdfe1bf5ea086030b26a60e6fb11d2c7f/docs/spec.md>.
 //! Bonsai takes no signing context of its own, so this module binds one by signing the
 //! context's length as one byte, the context, then the message.
 //! The message and context are supplied by the caller; no transaction digest, wallet
@@ -138,7 +138,7 @@ pub mod bonsai {
 
     /// Bytes in each seed, and in each half of a public key.
     const N: usize = zpq_blake2_160::params::N;
-    /// Three concatenated seeds: the two secret inputs, then the public seed.
+    /// A 40-byte secret followed by a 20-byte public seed.
     pub const SEED_BYTES: usize = 3 * N;
 
     /// Reusable private signing key, with no debug formatting or secret export.
@@ -146,7 +146,7 @@ pub mod bonsai {
     pub struct SigningKey(zpq_blake2_160::SigningKey);
 
     impl SigningKey {
-        /// Constructs a `mode` key from three concatenated seeds. Callers supply secure
+        /// Constructs a `mode` key from the secret and public seed. Callers supply secure
         /// entropy or derivation, and remain responsible for clearing their seed copy. The
         /// last 20 bytes, the public seed, must be fresh for each key: random, or derived from
         /// a wallet secret on a path no other key uses. Keys that share a public seed share
@@ -158,16 +158,11 @@ pub mod bonsai {
         /// keys in both modes should give each its own seeds. A regular key builds a 512-leaf
         /// slice of the top tree; a custody key builds all of it.
         pub fn from_seed(mode: KeyMode, seed: &[u8; SEED_BYTES]) -> Self {
-            let part = |index: usize| -> [u8; N] {
-                seed[index * N..(index + 1) * N]
-                    .try_into()
-                    .expect("the seed holds three parts of N bytes")
-            };
-            Self(zpq_blake2_160::SigningKey::from_seeds(
+            let (secret, public_seed) = seed.split_at(2 * N);
+            Self(zpq_blake2_160::SigningKey::from_seed(
                 mode,
-                part(0),
-                part(1),
-                part(2),
+                secret.try_into().expect("the first 2 * N bytes"),
+                public_seed.try_into().expect("the remaining N bytes"),
             ))
         }
         /// Returns the canonical encoded public key.

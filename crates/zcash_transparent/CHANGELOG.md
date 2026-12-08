@@ -10,6 +10,15 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.5] - 2026-12-07
+
+### Changed
+
+- **Breaking:** Bonsai now uses `zpq-blake2-160` 0.4.0-rc.1. The first 40 bytes of
+  the 60-byte seed form one secret. The revised key derivation and tree hash change
+  public keys and signatures. Keep the 0.3.0 implementation to recover old keys
+  or verify old signatures.
+
 ## [7.0.0-alpha.4] - 2026-12-06
 
 ### Changed
