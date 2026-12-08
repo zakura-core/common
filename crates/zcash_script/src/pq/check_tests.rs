@@ -273,7 +273,9 @@ fn every_k_of_n_with_k_signers_passes() {
 
 #[test]
 fn checking_a_copied_signature_is_over_budget() {
-    // DUP <A> CHECKSIGVERIFY <A> CHECKSIG: one signature, checked twice.
+    // DUP <A> CHECKSIGVERIFY <A> CHECKSIG: one signature, checked twice. The stand-in
+    // signature is under the 520 bytes DUP may copy, so the budget, not the DUP limit,
+    // refuses the copy's check.
     let mut body = vec![DUP];
     body.extend(push(&key(1)));
     body.push(CHECKSIGVERIFY);

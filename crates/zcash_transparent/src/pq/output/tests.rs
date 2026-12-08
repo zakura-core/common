@@ -163,7 +163,7 @@ fn bodies_every_spend_would_reject_are_refused_before_an_output_commits_to_them(
 
 #[test]
 fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
-    let mut body = vec![0x76, u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap()]; // DUP argument; push key
+    let mut body = vec![u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap()]; // push key
     body.extend_from_slice(&[0; crypto::PUBLIC_KEY_BYTES]);
     body.extend_from_slice(&[
         pq::OP_CHECKPQSIG,
@@ -360,7 +360,7 @@ fn a_two_of_three_checkpqsigadd_spend_runs_two_checks() {
 }
 
 #[test]
-fn a_copied_real_signature_needs_another_signatures_worth_of_bytes() {
+fn a_copied_real_signature_is_refused_at_the_copy_even_when_the_input_pays_for_it() {
     let key = signing_key(1);
     // SWAP DROP, then DUP <K> CHECKPQSIGVERIFY <K> CHECKPQSIG: one signature, two checks,
     // and a junk argument below it the body discards.
@@ -375,23 +375,22 @@ fn a_copied_real_signature_needs_another_signatures_worth_of_bytes() {
         arguments.extend_from_slice(&signature);
         arguments
     };
-    let two_checks = 2 * crypto::SIGNATURE_BYTES;
-    let junk = (1..crypto::SIGNATURE_BYTES)
-        .find(|&junk| input(&arguments(junk), &body).len() >= two_checks)
-        .unwrap();
-    assert_eq!(input(&arguments(junk), &body).len(), two_checks);
-    assert_eq!(spend(&arguments(junk), &body), (Ok(true), 2));
-    // One byte short of paying for the copy: the second check is refused before it runs.
-    assert_eq!(
-        spend(&arguments(junk - 1), &body),
-        (
-            Err(script_error(
-                pq_opcode(pq::OP_CHECKPQSIG),
-                InterpreterError::PqCheckBudget
-            )),
-            1
-        )
+    let dup_size = script_error(
+        zcash_script::opcode::PossiblyBad::Good(zcash_script::Opcode::Operation(
+            zcash_script::opcode::Operation::OP_DUP,
+        )),
+        InterpreterError::PqDupSize,
     );
+    // Without junk the input pays for one check, so the budget alone would refuse the
+    // copy's check; with a signature's worth of junk it pays for two. Either way DUP, which
+    // copies at most 520 bytes, refuses the copy before any check runs.
+    // The second value is how many checks the input pays for.
+    for (junk, paid) in [(0, 1), (crypto::SIGNATURE_BYTES, 2)] {
+        assert_eq!(
+            spend(&arguments(junk), &body),
+            (Err(dup_size.clone()), paid)
+        );
+    }
 }
 
 #[test]
