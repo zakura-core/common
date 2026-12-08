@@ -617,7 +617,7 @@ fn a_pq_output_with_an_undefined_format_or_scheme_does_not_decode() {
 #[test]
 fn the_draft_zip_worked_example_output_encodes_as_specified() {
     let commitment: [u8; 32] =
-        hex::decode("1d37445361e9b23fa9621e2f64044c012bb0160b575cf5b9ec80f3fb0d446f43")
+        hex::decode("40ea1dc25507b3479d9b268a47f3fd5b69abab599f6291780fb799d9ea5f1303")
             .unwrap()
             .try_into()
             .unwrap();
@@ -626,7 +626,7 @@ fn the_draft_zip_worked_example_output_encodes_as_specified() {
     output.write(&mut wire).unwrap();
     assert_eq!(
         hex::encode(&wire),
-        "00e40b540200000000011d37445361e9b23fa9621e2f64044c012bb0160b575cf5b9ec80f3fb0d446f43"
+        "00e40b5402000000000140ea1dc25507b3479d9b268a47f3fd5b69abab599f6291780fb799d9ea5f1303"
     );
     assert_eq!(wire.len(), PqTxOut::SERIALIZED_SIZE);
     assert_eq!(PqTxOut::read(&wire[..]).unwrap(), output);

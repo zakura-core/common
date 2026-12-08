@@ -92,7 +92,7 @@ fn output_commits_the_exact_body() {
     // Independently computed using hashlib BLAKE2b-256 with the same personalization.
     assert_eq!(
         hex::encode(output.commitment()),
-        "4237bcaa17e5cf38ae93a2b6e695f6c4393e0b34482f9f7ad19a2b10e149ccfc"
+        "eeaeb30a2619a4cd19ad1a56f558fbde141e37dce05ca6bac3606ea68545f552"
     );
     assert_eq!(check(&[], &body.0), Ok(true));
 

@@ -54,7 +54,7 @@ use super::ParameterSet;
 pub const COMMITMENT_BYTES: usize = 32;
 
 /// The `BLAKE2b` personalization of a format 0 commitment.
-pub const COMMITMENT_PERSONALIZATION: &[u8; 16] = b"ZcashPQBody_Hash";
+pub const COMMITMENT_PERSONALIZATION: &[u8; 16] = b"ZcashIP273Script";
 
 /// The format 0 commitment to `body`: `BLAKE2b-256` over the exact body bytes, personalized
 /// with [`COMMITMENT_PERSONALIZATION`].

@@ -131,7 +131,7 @@ mod tests {
         );
         assert_eq!(
             hex::encode(commitment(ParameterSet::Bonsai, &key).expect("key length matches")),
-            "1d37445361e9b23fa9621e2f64044c012bb0160b575cf5b9ec80f3fb0d446f43"
+            "40ea1dc25507b3479d9b268a47f3fd5b69abab599f6291780fb799d9ea5f1303"
         );
     }
 
