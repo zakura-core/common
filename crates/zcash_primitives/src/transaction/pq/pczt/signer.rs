@@ -16,7 +16,7 @@ use crate::transaction::{
     builder::{PqSignatureError, PqSigningRequest},
     sighash::{SighashError, V7SignatureHashes},
     sighash_v7::PqSpentOutputs,
-    v7::PqTxOut,
+    v7::{PqTxOut, TransactionRuleError},
 };
 
 impl super::Bundle {
@@ -80,6 +80,7 @@ impl super::Bundle {
     ///
     /// Besides the checks of [`Self::sign`], this refuses the section unless:
     ///
+    /// - the transaction passes the v7 transaction-local rules ([`SignerError::TransactionRule`]);
     /// - no two inputs, legacy or PQ, spend one outpoint
     ///   ([`SignerError::DuplicatePrevout`]);
     /// - the claimed values of the coins that the legacy and PQ inputs spend, less the
@@ -105,6 +106,8 @@ impl super::Bundle {
         A: Authorization,
         A::TransparentAuth: TransparentAuthorizingContext,
     {
+        tx.check_v7_transaction_rules()
+            .map_err(SignerError::TransactionRule)?;
         let legacy = tx.transparent_bundle();
         // A transaction that spends one outpoint twice is invalid, so every signature
         // made for it would be wasted.
@@ -176,6 +179,10 @@ impl super::Bundle {
                 .filter(|request| own_inputs.contains(&request.pq_input()))
                 .collect(),
             review: SignerReview {
+                owned_inputs: own_inputs
+                    .into_iter()
+                    .map(|i| self.inputs[i].coin)
+                    .collect(),
                 payments,
                 legacy_payments,
                 change,
@@ -319,13 +326,14 @@ impl CheckedSigner<'_> {
     }
 }
 
-/// What a checked Signer shows its user about the transaction's transparent outputs and
+/// What a checked Signer shows its user about the transaction's PQ inputs, transparent outputs and
 /// its fee.
 ///
 /// The transaction's shielded outputs are in the PCZT's shielded sections, and a Signer
 /// reviews those too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignerReview {
+    owned_inputs: Vec<PqTxOut>,
     payments: Vec<PqTxOut>,
     legacy_payments: Vec<TxOut>,
     change: Vec<PqTxOut>,
@@ -333,6 +341,12 @@ pub struct SignerReview {
 }
 
 impl SignerReview {
+    /// The PQ coins the signer recognizes by key origin, in input order.
+    /// Each coin carries its claimed value, including coins already signed for.
+    pub fn owned_inputs(&self) -> &[PqTxOut] {
+        &self.owned_inputs
+    }
+
     /// The PQ outputs that the Signer did not prove to be its own, in output order. A
     /// Signer shows each one, with its value and its full receiver, as a payment.
     pub fn payments(&self) -> &[PqTxOut] {
@@ -364,6 +378,8 @@ impl SignerReview {
 pub enum SignerError<E> {
     /// The transaction's PQ inputs and outputs do not have this PCZT section's effects.
     EffectsMismatch,
+    /// The transaction violates a v7 transaction-local rule.
+    TransactionRule(TransactionRuleError),
     /// A signature digest could not be computed. The transaction is not v7, or its
     /// transparent previous outputs do not match its inputs.
     Sighash(SighashError),
@@ -398,6 +414,7 @@ impl<E: fmt::Display> fmt::Display for SignerError<E> {
             Self::EffectsMismatch => {
                 f.write_str("the transaction's PQ inputs and outputs do not match the PCZT's")
             }
+            Self::TransactionRule(e) => e.fmt(f),
             Self::Sighash(e) => write!(f, "cannot compute a PQ signature digest: {e}"),
             Self::UnsupportedBody(index) => {
                 write!(f, "PQ input {index} does not spend a single-key coin")

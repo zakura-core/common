@@ -1074,6 +1074,10 @@ mod checked_signer {
         let change = *parts.pq_transparent.as_ref().unwrap().outputs()[0].txout();
         let (review, asked) = device(&mut parts, &tx, &[SEEDS[0], SEEDS[1], CHANGE_SEED]);
         let review = review.unwrap();
+        assert_eq!(
+            review.owned_inputs(),
+            &parts.pq_transparent.as_ref().unwrap().coins()[..1]
+        );
         assert_eq!(review.payments(), [change]);
         assert!(review.change().is_empty());
         assert_eq!(asked, [0]);
@@ -1242,6 +1246,30 @@ mod checked_signer {
         assert_unsigned(&parts);
     }
 
+    #[test]
+    fn invalid_fee_deltas_fail_before_key_lookup_or_signing() {
+        use crate::transaction::v7::TransactionRuleError;
+
+        for (fee, expected) in [
+            (-1, TransactionRuleError::Unbalanced),
+            (1, TransactionRuleError::FeePositive),
+        ] {
+            let (mut parts, _) = labelled(1, false);
+            let mut tx = effects(&parts);
+            tx.v7.as_mut().unwrap().value_deltas.fee = ZatBalance::const_from_i64(fee);
+            let result = parts
+                .pq_transparent
+                .as_mut()
+                .unwrap()
+                .checked_signer::<_, Infallible>(&tx, network().network_type(), |_, _| {
+                    panic!("key lookup for invalid transaction")
+                })
+                .and_then(|checked| checked.sign(|_| panic!("signing invalid transaction")));
+            assert_matches!(result, Err(SignerError::TransactionRule(err)) if err == expected);
+            assert_unsigned(&parts);
+        }
+    }
+
     /// The checked Signer applies the checks of [`Bundle::sign`] too: it verifies an
     /// existing signature before it returns.
     #[test]
@@ -1267,7 +1295,7 @@ mod checked_signer {
         sign_pq(&mut parts, &[1]);
         let tx = effects(&parts);
         let (review, asked) = device(&mut parts, &tx, &[SEEDS[0], SEEDS[1], CHANGE_SEED]);
-        review.unwrap();
+        assert_eq!(review.unwrap().owned_inputs(), spent.pq);
         assert_eq!(asked, [0]);
         parts
             .pq_transparent
