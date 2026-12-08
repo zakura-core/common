@@ -1032,7 +1032,7 @@ impl PqBuilder {
     ) -> Result<(), Error<FE>> {
         let body = ::transparent::pq::single_key::body(coin.parameters(), public_key)
             .map_err(|_| Error::PqInputKeyMismatch)?;
-        if ::transparent::util::sha256::hash(&body.0) != *coin.commitment() {
+        if ::transparent::pq::output::commitment_to(&body.0) != *coin.commitment() {
             return Err(Error::PqInputKeyMismatch);
         }
         self.inputs.push(PqInputInfo {

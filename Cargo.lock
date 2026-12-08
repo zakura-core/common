@@ -3739,6 +3739,7 @@ name = "zakura-transparent"
 version = "7.0.0-alpha.5"
 dependencies = [
  "bip32",
+ "blake2b_simd",
  "bs58",
  "corez",
  "getset",

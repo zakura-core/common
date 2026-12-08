@@ -31,7 +31,7 @@ fn push(value: &[u8]) -> Vec<u8> {
 
 /// The PQ output committing to this body.
 fn output(body: &[u8]) -> PqOutput {
-    PqOutput::new(PARAMETERS, sha256::hash(body))
+    PqOutput::new(PARAMETERS, commitment_to(body))
 }
 
 /// The serialized spending input: arguments, then the committed body.
@@ -87,12 +87,12 @@ fn output_commits_the_exact_body() {
     let body = Code(vec![0x51]);
     let output = PqOutput::committing_to(PARAMETERS, &body).unwrap();
     assert_eq!(output.parameters(), PARAMETERS);
-    assert_eq!(output.commitment(), &sha256::hash(&body.0));
+    assert_eq!(output.commitment(), &commitment_to(&body.0));
     assert_eq!(output.commitment().len(), COMMITMENT_BYTES);
-    // Independently computed using hashlib SHA-256.
+    // Independently computed using hashlib BLAKE2b-256 with the same personalization.
     assert_eq!(
         hex::encode(output.commitment()),
-        "4ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260"
+        "4237bcaa17e5cf38ae93a2b6e695f6c4393e0b34482f9f7ad19a2b10e149ccfc"
     );
     assert_eq!(check(&[], &body.0), Ok(true));
 

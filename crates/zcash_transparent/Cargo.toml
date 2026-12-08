@@ -25,6 +25,7 @@ zip32 = { version = "0.2", default-features = false, optional = true }
 corez = { version = "0.1.1", features = ["alloc"], default-features = false }
 subtle = { version = "2.2.3", default-features = false }
 zcash_spec = "0.2"
+blake2b_simd = { version = "1", default-features = false }
 proptest = { version = ">=1,<1.7", optional = true }
 bip32 = { version = "0.6", features = ["alloc"], optional = true, default-features = false }
 secp256k1 = { version = "0.33", features = ["alloc"], optional = true, default-features = false }
