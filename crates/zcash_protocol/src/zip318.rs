@@ -16,8 +16,7 @@
 use core::num::NonZeroU32;
 
 use crate::consensus::{
-    BlockHeight, NU7_POW_TARGET_SPACING_RATIO, NU8_TARGET_SPACING, NetworkUpgrade, Parameters,
-    SECONDS_PER_BLOCK, nu7_activation_height,
+    BlockHeight, NU7_POW_TARGET_SPACING_RATIO, Parameters, SECONDS_PER_BLOCK, nu7_activation_height,
 };
 use crate::value::{COIN, Zatoshis};
 
@@ -185,8 +184,8 @@ pub fn is_canonical_denomination(value: Zatoshis) -> bool {
 /// EXPIRY MUST): the most recent multiple of the expiry modulus at or below `target_height`, plus
 /// twice the modulus.
 ///
-/// At 75-, 25-, and 20-second spacing, [`EXPIRY_MODULUS`] reference blocks correspond to
-/// 34,560, 103,680, and 129,600 blocks respectively, about 30 days in each era.
+/// At 75- and 25-second spacing, [`EXPIRY_MODULUS`] reference blocks correspond to 34,560 and
+/// 103,680 blocks respectively, about 30 days in each era.
 ///
 /// This is a pure function of the height, so it reveals nothing per-wallet: every transaction in the
 /// same modulus period shares one expiry, whereas an ordinary per-transaction expiry would single a
@@ -220,25 +219,22 @@ fn scaled_block_count(reference_blocks: u32, seconds: u32) -> u64 {
 }
 
 /// The block spacing of a chain for converting ZIP 318 reference blocks (75 seconds)
-/// to heights. The target spacing changes to 25 seconds at NU7 and 20 at NU8.
+/// to heights. The target spacing changes to 25 seconds at NU7, and NU8 keeps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockSpacing {
     nu7_activation: Option<BlockHeight>,
-    nu8_activation: Option<BlockHeight>,
 }
 
 impl BlockSpacing {
     /// A chain with 75-second spacing at every height.
     pub const UNIFORM: Self = Self {
         nu7_activation: None,
-        nu8_activation: None,
     };
 
     /// The spacing of the chain that `params` describe.
     pub fn for_network<P: Parameters>(params: &P) -> Self {
         Self {
             nu7_activation: nu7_activation_height(params),
-            nu8_activation: params.activation_height(NetworkUpgrade::Nu8),
         }
     }
 
@@ -246,7 +242,6 @@ impl BlockSpacing {
     pub const fn with_nu7_activation(nu7_activation: BlockHeight) -> Self {
         Self {
             nu7_activation: Some(nu7_activation),
-            ..Self::UNIFORM
         }
     }
 
@@ -255,22 +250,19 @@ impl BlockSpacing {
         self.nu7_activation
     }
 
-    /// Half-open height ranges and their spacing in seconds. If a local network
-    /// skips NU7, its 25-second range is empty.
-    fn eras(&self) -> [(core::ops::Range<u64>, u32); 3] {
+    /// Half-open height ranges and their spacing in seconds. The 25-second range starts
+    /// at NU7, or at the first later upgrade on a local network that skips NU7, and is
+    /// empty on a chain with neither.
+    fn eras(&self) -> [(core::ops::Range<u64>, u32); 2] {
         let end = u64::from(u32::MAX) + 1;
-        let height = |h: Option<BlockHeight>| h.map_or(end, |h| u64::from(u32::from(h)));
-        let nu7 = height(self.nu7_activation);
-        let nu8 = height(self.nu8_activation);
+        let nu7 = self.nu7_activation.map_or(end, |h| u64::from(u32::from(h)));
         [
             (0..nu7, SECONDS_PER_BLOCK),
-            (nu7..nu8, SECONDS_PER_BLOCK / NU7_POW_TARGET_SPACING_RATIO),
-            (nu8..end, NU8_TARGET_SPACING),
+            (nu7..end, SECONDS_PER_BLOCK / NU7_POW_TARGET_SPACING_RATIO),
         ]
     }
 
-    /// The target spacing in seconds at this height. Four reference blocks span
-    /// fifteen blocks when the target spacing is 20 seconds.
+    /// The target spacing in seconds at this height.
     pub fn target_spacing_seconds(&self, height: BlockHeight) -> u32 {
         self.eras()
             .into_iter()
@@ -329,7 +321,7 @@ impl BlockSpacing {
 ///
 /// Within each spacing era, boundaries are multiples of the interval converted
 /// to blocks at that era's spacing. ZIP 318's 144-reference-block interval
-/// therefore has steps of 144, 432 and 540 blocks.
+/// therefore has steps of 144 and 432 blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AnchorGrid {
     interval: AnchorBucketInterval,
@@ -422,7 +414,7 @@ pub struct AnchorBucketInterval(NonZeroU32);
 
 impl AnchorBucketInterval {
     /// The interval specified by [ZIP 318]: 144 reference blocks, about three hours (8 per day).
-    /// The interval spans 144, 432, or 540 blocks at 75-, 25-, or 20-second spacing.
+    /// The interval spans 144 or 432 blocks at 75- or 25-second spacing.
     ///
     /// [ZIP 318]: https://zips.z.cash/zip-0318
     pub const ZIP_318: Self = Self(NonZeroU32::new(144).expect("144 is nonzero"));
@@ -1028,89 +1020,16 @@ mod tests {
     }
 
     #[test]
-    fn durations_across_twenty_second_activation_round_only_the_final_height() {
-        let h = BlockHeight::from_u32;
-        let spacing = BlockSpacing {
-            nu7_activation: Some(h(100)),
-            nu8_activation: Some(h(102)),
-        };
-        assert_eq!(spacing.advance(h(99), 4), h(111)); // 75 + 2*25 + 9*20 >= 300 seconds
-        assert_eq!(spacing.advance(h(101), 1), h(105)); // 25 + 3*20 >= 75 seconds
-        assert_eq!(spacing.advance(h(102), 1), h(106));
-        assert_eq!(spacing.advance(h(103), 4), h(118));
-        assert_eq!(spacing.shift(h(103), h(99), h(103)), h(111)); // ceil(145 / 20)
-        assert!(!spacing.exceeds(h(102), h(117), 4));
-        assert!(spacing.exceeds(h(102), h(118), 4));
-        assert!(!spacing.exceeds(h(99), h(110), 4));
-        assert!(spacing.exceeds(h(99), h(111), 4));
-        assert_eq!(spacing.advance(h(u32::MAX - 1), 1), h(u32::MAX));
-    }
-
-    #[test]
-    fn anchor_grid_and_rolling_expiry_follow_the_spacing_at_the_target() {
-        let h = BlockHeight::from_u32;
-        // No 25-second grid boundary lies between the two upgrades.
-        let spacing = BlockSpacing {
-            nu7_activation: Some(h(145)),
-            nu8_activation: Some(h(150)),
-        };
-        let grid = AnchorGrid::new(AnchorBucketInterval::ZIP_318, spacing);
-        for (target, below, above) in [
-            (144, 144, 144),
-            (149, 144, 540),
-            (150, 144, 540),
-            (151, 144, 540),
-            (540, 540, 540),
-        ] {
-            assert_eq!(grid.boundary_at_or_below(h(target)), h(below));
-            assert_eq!(grid.boundary_at_or_above(h(target)), h(above));
-            assert_eq!(grid.is_boundary(h(target)), below == above);
+    fn nu8_keeps_nu7_spacing_on_testnet() {
+        use crate::consensus::{NetworkUpgrade, TEST_NETWORK};
+        let nu7 = TEST_NETWORK.activation_height(NetworkUpgrade::Nu7).unwrap();
+        let nu8 = TEST_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let spacing = BlockSpacing::for_network(&TEST_NETWORK);
+        assert_eq!(spacing, BlockSpacing::with_nu7_activation(nu7));
+        for height in [nu8 - 1, nu8, nu8 + 1] {
+            assert_eq!(spacing.target_spacing_seconds(height), 25);
         }
-
-        #[derive(Clone)]
-        struct Scheduled(BlockSpacing);
-        impl PoolMigrationConstants for Scheduled {
-            fn block_spacing(&self) -> BlockSpacing {
-                self.0
-            }
-        }
-        let params = Scheduled(spacing);
-        for (target, expiry) in [
-            (144, 69_120),
-            (149, 207_360),
-            (150, 259_200),
-            (151, 259_200),
-            (129_600, 388_800),
-        ] {
-            assert_eq!(params.canonical_expiry(h(target)), h(expiry));
-            assert!(params.is_canonical_expiry_value(h(expiry)));
-            assert!(!params.is_canonical_expiry_value(h(expiry + 1)));
-        }
-    }
-
-    proptest! {
-        #[test]
-        fn twenty_second_timing_matches_individual_block_steps(
-            first in 0u32..30, gap in 0u32..30, start in 0u32..75, delay in 0u32..20,
-            interval in 1u32..12,
-        ) {
-            let second = first + gap;
-            let spacing = BlockSpacing { nu7_activation: Some(first.into()), nu8_activation: Some(second.into()) };
-            let seconds_at = |h| if h < first { 75 } else if h < second { 25 } else { 20 };
-            let mut expected = start;
-            let mut elapsed = 0;
-            while elapsed < delay * 75 {
-                elapsed += seconds_at(expected);
-                expected += 1;
-            }
-            prop_assert_eq!(spacing.advance(start.into(), delay), expected.into());
-            let grid = AnchorGrid::new(AnchorBucketInterval::custom(NonZeroU32::new(interval).unwrap()), spacing);
-            let boundary = |h: &u32| h.is_multiple_of((interval * 75).div_ceil(seconds_at(*h)));
-            let below = (0..=start).rev().find(boundary).unwrap();
-            let above = (start..).find(boundary).unwrap();
-            prop_assert_eq!(grid.boundary_at_or_below(start.into()), below.into());
-            prop_assert_eq!(grid.boundary_at_or_above(start.into()), above.into());
-        }
+        assert_eq!(spacing.advance(nu8 - 1, 1), nu8 + 2);
     }
 
     #[test]
