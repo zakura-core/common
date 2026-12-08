@@ -136,7 +136,8 @@ pub struct Input {
     /// The script that the coin commits to, which the spend reveals.
     ///
     /// - The Constructor sets this.
-    /// - Its SHA-256 hash is the coin's commitment; parsing checks this.
+    /// - Its format 0 commitment ([`transparent::pq::output::commitment_to`]) is the coin's
+    ///   commitment; parsing checks this.
     /// - For a single-key coin this is `push(public key) ‖ OP_CHECKPQSIG`, so it names
     ///   the key that must sign.
     pub(crate) body: Vec<u8>,
