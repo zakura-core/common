@@ -338,33 +338,59 @@ def digests(tx, variant0_only=True):
     return txid, auth_digest, dict(effects=effects, counts=counts)
 
 
+def pq_coin(value, fmt, scheme, commitment):
+    """A PQ coin as S.4b and the PQ signature context take it: 42 bytes."""
+    return struct.pack("<q", value) + bytes([fmt, scheme]) + commitment
+
+
+def transparent_context(prevout, seq, amount, script, i):
+    """S.7 for the legacy transparent input at position `i`."""
+    return (prevout + struct.pack("<q", amount) + cs(len(script)) + script
+            + struct.pack("<I", seq) + struct.pack("<H", i))
+
+
 def pq_signature_digests(tx, amounts, scripts, pq_spent):
     """The digest each PQ input signs. `amounts` and `scripts` describe the coins the
     legacy inputs spend, and `pq_spent` the PQ coins the PQ inputs spend, each as
     (value, format, scheme, commitment), in input order. A PQ input signs in the
-    transparent bundle (0, 0), with a context that starts with the PQ signature tag."""
+    transparent bundle (0, 0), with a context that starts with the PQ signature tag and
+    holds only its own coin: S.4b commits to all of them."""
     txid, _, info = digests(tx)
     payloads = dict((t, p) for t, _, p in info["effects"])
     inputs, _, pq_inputs, _, _, _ = transparent_effects(payloads[0])
     assert len(amounts) == len(scripts) == len(inputs)
     assert len(pq_spent) == len(pq_inputs)
-
-    def coin(value, fmt, scheme, commitment):
-        return struct.pack("<q", value) + bytes([fmt, scheme]) + commitment
-
-    spent_digest = H(b"ZTxPqSpentOutHsh", b"".join(coin(*c) for c in pq_spent))
     out = []
     for i, ((prevout, seq), spent) in enumerate(zip(pq_inputs, pq_spent)):
-        context = (b"ZTxPqSigContext_" + spent_digest + prevout + coin(*spent)
+        context = (b"ZTxPqSigContext_" + prevout + pq_coin(*spent)
                    + struct.pack("<I", seq) + struct.pack("<H", i))
-        out.append(signature_digest(txid, amounts, scripts, 0, 0, context))
+        out.append(signature_digest(txid, amounts, scripts, pq_spent, 0, 0, context))
     return out
 
 
-def signature_digest(txid, amounts, scripts, t, v, context):
+def legacy_signature_digests(tx, amounts, scripts, pq_spent):
+    """The digest each legacy transparent input signs, with the coins described as for
+    `pq_signature_digests`."""
+    txid, _, info = digests(tx)
+    payloads = dict((t, p) for t, _, p in info["effects"])
+    inputs, _, pq_inputs, _, _, _ = transparent_effects(payloads[0])
+    assert len(amounts) == len(scripts) == len(inputs)
+    assert len(pq_spent) == len(pq_inputs)
+    return [
+        signature_digest(txid, amounts, scripts, pq_spent, 0, 0,
+                         transparent_context(prevout, seq, amounts[i], scripts[i], i))
+        for i, (prevout, seq) in enumerate(inputs)
+    ]
+
+
+def signature_digest(txid, amounts, scripts, pq_spent, t, v, context):
+    """S.1 to S.7. S.4b, `pq_spent_outputs_digest`, follows S.4 and commits every
+    signature to the PQ coins spent; with no PQ inputs it hashes nothing."""
     amounts_digest = H(b"ZTxTrAmountsHash", b"".join(struct.pack("<q", a) for a in amounts))
     scripts_digest = H(b"ZTxTrScriptsHash", b"".join(cs(len(s)) + s for s in scripts))
-    return H(b"ZcashSigHash_v7_", b"\x00" + txid + amounts_digest + scripts_digest + cs(t) + cs(v) + context)
+    pq_spent_digest = H(b"ZTxPqSpentOutHsh", b"".join(pq_coin(*c) for c in pq_spent))
+    return H(b"ZcashSigHash_v7_", b"\x00" + txid + amounts_digest + scripts_digest
+             + pq_spent_digest + cs(t) + cs(v) + context)
 
 
 NSM_BUNDLE_TYPE = 6
@@ -415,13 +441,13 @@ def check_vector(vector):
         if sig[0] == "t":
             i = int(sig[1])
             prevout, seq = inputs[i]
-            context = (prevout + struct.pack("<q", amounts[i]) + cs(len(scripts[i])) + scripts[i]
-                       + struct.pack("<I", seq) + struct.pack("<H", i))
-            expected = signature_digest(txid, amounts, scripts, 0, 0, context)
+            context = transparent_context(prevout, seq, amounts[i], scripts[i], i)
+            # `check_plausible` refused PQ inputs, so S.4b hashes no coins.
+            expected = signature_digest(txid, amounts, scripts, [], 0, 0, context)
         else:
             t = int(sig[1])
             context = b"" if sig[2] == "b" else struct.pack("<H", int(sig[2]))
-            expected = signature_digest(txid, amounts, scripts, t, 0, context)
+            expected = signature_digest(txid, amounts, scripts, [], t, 0, context)
         assert expected.hex() == got, ("sig", label, expected.hex())
     return len(vector["sigs"])
 

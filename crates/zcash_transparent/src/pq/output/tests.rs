@@ -124,8 +124,46 @@ fn bodies_past_the_script_size_bound_are_refused() {
 }
 
 #[test]
+fn bodies_every_spend_would_reject_are_refused_before_an_output_commits_to_them() {
+    // `0 IF <op> ENDIF 1`: the opcode sits in a branch no spend takes.
+    let unreached = |op: u8| vec![0x00, 0x63, op, 0x68, 0x51];
+    let refused = [
+        unreached(0xac),        // CHECKSIG
+        unreached(0xae),        // CHECKMULTISIG
+        unreached(0xa9),        // HASH160
+        unreached(0xa6),        // RIPEMD160
+        unreached(0x6e),        // 2DUP
+        unreached(0x7d),        // TUCK
+        unreached(0x7e),        // CAT, disabled everywhere
+        vec![0x51, 0x02, 0x01], // a push that runs past the end
+    ];
+    for body in refused {
+        // Every spend of this body fails, so no output may be built for it.
+        assert!(check(&[], &body).is_err(), "{body:02x?}");
+        assert!(
+            PqOutput::committing_to(PARAMETERS, &Code(body.clone())).is_err(),
+            "{body:02x?}"
+        );
+    }
+    let accepted = [
+        unreached(0x76), // DUP
+        unreached(0x73), // IFDUP
+        unreached(0xa8), // SHA256
+        unreached(0xba), // CHECKPQSIG
+        unreached(0x50), // RESERVED fails only when executed
+    ];
+    for body in accepted {
+        assert_eq!(check(&[], &body), Ok(true), "{body:02x?}");
+        assert!(
+            PqOutput::committing_to(PARAMETERS, &Code(body.clone())).is_ok(),
+            "{body:02x?}"
+        );
+    }
+}
+
+#[test]
 fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
-    let mut body = vec![0x76, u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap()]; // DUP argument; push key
+    let mut body = vec![u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap()]; // push key
     body.extend_from_slice(&[0; crypto::PUBLIC_KEY_BYTES]);
     body.extend_from_slice(&[
         pq::OP_CHECKPQSIG,
@@ -322,11 +360,11 @@ fn a_two_of_three_checkpqsigadd_spend_runs_two_checks() {
 }
 
 #[test]
-fn a_copied_real_signature_needs_another_signatures_worth_of_bytes() {
+fn a_copied_real_signature_is_refused_at_the_copy_even_when_the_input_pays_for_it() {
     let key = signing_key(1);
-    // SWAP DROP, then DUP <K> CHECKPQSIGVERIFY <K> CHECKPQSIG: one signature, two checks,
-    // and a junk argument below it the body discards.
-    let mut body = vec![0x7c, 0x75, 0x76];
+    // NIP, then DUP <K> CHECKPQSIGVERIFY <K> CHECKPQSIG: one signature, two checks, and a
+    // junk argument below it the body discards without moving the signature.
+    let mut body = vec![0x77, 0x76];
     body.extend(push(&key.public_key()));
     body.push(pq::OP_CHECKPQSIGVERIFY);
     body.extend(push(&key.public_key()));
@@ -337,23 +375,22 @@ fn a_copied_real_signature_needs_another_signatures_worth_of_bytes() {
         arguments.extend_from_slice(&signature);
         arguments
     };
-    let two_checks = 2 * crypto::SIGNATURE_BYTES;
-    let junk = (1..crypto::SIGNATURE_BYTES)
-        .find(|&junk| input(&arguments(junk), &body).len() >= two_checks)
-        .unwrap();
-    assert_eq!(input(&arguments(junk), &body).len(), two_checks);
-    assert_eq!(spend(&arguments(junk), &body), (Ok(true), 2));
-    // One byte short of paying for the copy: the second check is refused before it runs.
-    assert_eq!(
-        spend(&arguments(junk - 1), &body),
-        (
-            Err(script_error(
-                pq_opcode(pq::OP_CHECKPQSIG),
-                InterpreterError::PqCheckBudget
-            )),
-            1
-        )
+    let dup_size = script_error(
+        zcash_script::opcode::PossiblyBad::Good(zcash_script::Opcode::Operation(
+            zcash_script::opcode::Operation::OP_DUP,
+        )),
+        InterpreterError::PqDupSize,
     );
+    // Without junk the input pays for one check, so the budget alone would refuse the
+    // copy's check; with a signature's worth of junk it pays for two. Either way DUP, which
+    // copies at most 520 bytes, refuses the copy before any check runs.
+    // The second value is how many checks the input pays for.
+    for (junk, paid) in [(0, 1), (crypto::SIGNATURE_BYTES, 2)] {
+        assert_eq!(
+            spend(&arguments(junk), &body),
+            (Err(dup_size.clone()), paid)
+        );
+    }
 }
 
 #[test]
@@ -459,13 +496,11 @@ fn the_signature_operation_count_is_capped_at_twenty_checks() {
     }
     body.push(0x51);
     assert_eq!(pq::signature_check_count(&Code(body.clone())), 30);
-    // Twenty-five signatures' worth of bytes pays for more than twenty checks.
-    let mut arguments = Vec::new();
-    for _ in 0..25 {
-        arguments.extend(push(&vec![0xee; pq::MAX_ARGUMENT_BYTES]));
-    }
+    // Supply enough bytes for one check beyond the cap while staying within the input limit.
+    let arguments = push(&vec![0xee; pq::MAX_ARGUMENT_BYTES]).repeat(pq::MAX_INPUT_CHECKS + 1);
     let serialized = input(&arguments, &body);
-    assert!(serialized.len() / crypto::SIGNATURE_BYTES >= 25);
+    assert!(serialized.len() <= pq::MAX_INPUT_SCRIPT_BYTES);
+    assert!(serialized.len() / crypto::SIGNATURE_BYTES > pq::MAX_INPUT_CHECKS);
     let spend = output(&body).authenticate_spend(&serialized).unwrap();
     assert_eq!(
         spend.sig_op_count(),

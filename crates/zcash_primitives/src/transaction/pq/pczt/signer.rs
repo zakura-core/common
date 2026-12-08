@@ -14,7 +14,6 @@ use crate::transaction::{
     Authorization, TransactionData,
     builder::{PqSignatureError, PqSigningRequest},
     sighash::{SighashError, V7SignatureHashes},
-    sighash_v7::PqSpentOutputs,
     v7::TransactionRuleError,
 };
 
@@ -123,14 +122,13 @@ impl super::Bundle {
         A: Authorization,
         A::TransparentAuth: TransparentAuthorizingContext,
     {
-        let sighashes = V7SignatureHashes::new(tx).map_err(SignerError::Sighash)?;
-        // Every digest commits to every coin, so the coins' digest is computed once.
+        // Every digest commits to every coin, so preparation hashes the coins once.
         let coins = self.coins();
-        let spent = PqSpentOutputs::new(&coins);
+        let sighashes = V7SignatureHashes::new(tx, &coins).map_err(SignerError::Sighash)?;
         let mut requests = Vec::new();
         for (index, input) in self.inputs.iter().enumerate() {
             let digest = *sighashes
-                .pq_signature_hash_with(index, &spent)
+                .pq_signature_hash(index)
                 .map_err(SignerError::Sighash)?
                 .as_ref();
             if let Some(script_sig) = &input.script_sig {

@@ -215,7 +215,11 @@ fn effects(parts: &PcztParts<LocalNetwork>) -> TransactionData<PcztEffects> {
 /// Signs and finalizes the transparent inputs, as a PCZT Signer and Spend Finalizer do.
 fn sign_transparent(parts: &mut PcztParts<LocalNetwork>) {
     let tx = effects(parts);
-    let sighashes = V7SignatureHashes::new(&tx).unwrap();
+    let coins = parts
+        .pq_transparent
+        .as_ref()
+        .map_or_else(Vec::new, Bundle::coins);
+    let sighashes = V7SignatureHashes::new(&tx, &coins).unwrap();
     if let Some(bundle) = parts.transparent.as_mut() {
         for (index, input) in bundle.inputs_mut().iter_mut().enumerate() {
             input
@@ -316,7 +320,7 @@ fn externally_signed(pq_inputs: usize, with_transparent: bool) -> Transaction {
 }
 
 fn key_origin(index: u32) -> KeyOrigin {
-    KeyOrigin::new([0xf0; 32], 0, index, 0, 1)
+    KeyOrigin::new([0xf0; 32], 0, 0, index, 0, 1)
 }
 
 #[test]
@@ -807,13 +811,13 @@ fn parsing_checks_the_key_origin_ranges() {
     const LAST: u32 = (1 << 31) - 1;
     for (account, key_index) in [(0, 0), (LAST, LAST)] {
         assert_eq!(
-            parse(KeyOrigin::new([0xf0; 32], account, key_index, 0, 1)),
+            parse(KeyOrigin::new([0xf0; 32], account, 0, key_index, 0, 1)),
             Ok(())
         );
     }
     for (account, key_index) in [(LAST + 1, 0), (0, LAST + 1), (u32::MAX, u32::MAX)] {
         assert_eq!(
-            parse(KeyOrigin::new([0xf0; 32], account, key_index, 0, 1)),
+            parse(KeyOrigin::new([0xf0; 32], account, 0, key_index, 0, 1)),
             Err(ParseError::InvalidKeyOrigin)
         );
     }
@@ -910,7 +914,12 @@ fn the_section_round_trips_through_the_parsers() {
             input.set_key_origin(key_origin(index as u32));
             input.set_proprietary("wallet:note".into(), alloc::vec![index as u8]);
         }
-        bundle.outputs_mut()[0].set_key_origin(key_origin(99));
+        // The scope is carried as written, whatever its value.
+        bundle.outputs_mut()[0].set_key_origin(KeyOrigin::new([0xf0; 32], 0, 1, 99, 0, 1));
+        let reparsed = reparse(bundle);
+        assert_eq!(reparsed.inputs()[1].key_origin().unwrap().scope(), 0);
+        let output = reparsed.outputs()[0].key_origin().unwrap();
+        assert_eq!((output.scope(), output.key_index()), (1, 99));
         states.push(bundle.clone());
     }
     sign_pq(&mut parts, &[1]);
@@ -988,5 +997,11 @@ fn the_signer_checks_for_repeated_legacy_and_pq_outpoints() {
         .sign::<_, Infallible>(&tx, network().network_type(), |_| {
             panic!("signing invalid transaction")
         });
-    assert_matches!(result, Err(SignerError::DuplicatePrevout(outpoint)) if outpoint == legacy);
+    // The v7 transaction rules see the repeated outpoint before the Signer's own pass.
+    assert_matches!(
+        result,
+        Err(SignerError::TransactionRule(
+            crate::transaction::v7::TransactionRuleError::DuplicatePrevout
+        ))
+    );
 }

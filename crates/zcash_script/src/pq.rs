@@ -30,6 +30,25 @@
 //! `CHECKMULTISIGVERIFY` are invalid wherever they appear in a PQ script, executed or not,
 //! so no opcode means one thing in a legacy script and another here.
 //!
+//! The 160-bit hash opcodes `RIPEMD160`, `SHA1` and `HASH160` are invalid wherever they
+//! appear in a PQ script too. Generic attacks on a 160-bit hash find a collision in about
+//! 2^80 evaluations, and Grover's algorithm finds a preimage in about 2^80 quantum
+//! evaluations; for SHA-256, which the commitment uses, both are about 2^128. Practical
+//! collisions are known for SHA-1. SHA extensions accelerate SHA-1 and SHA-256 but not
+//! RIPEMD-160, which on such CPUs makes it the costliest hash per byte of an argument of up
+//! to [`MAX_ARGUMENT_BYTES`]. `SHA256` and `HASH256` remain. A hash lock that pairs with a
+//! `HASH160` lock elsewhere can use `SHA256` of the same preimage: `HASH160(x)` is
+//! `RIPEMD160(SHA256(x))`, so the other party can check that the two locks match from the
+//! SHA-256 digest alone. Legacy scripts keep all three opcodes.
+//!
+//! Of the opcodes that copy stack items, a PQ script keeps only `DUP` and `IFDUP`, which
+//! copies the top item only when it is true. `2DUP`, `3DUP`, `OVER`, `2OVER`, `PICK` and
+//! `TUCK` are invalid wherever they appear in it, executed or not. Three years of Zcash
+//! mainnet, December 2023 to December 2026, ran none of the six in any transparent input,
+//! while `DUP` copied only public keys for pay-to-public-key-hash. Leaving them out keeps
+//! the PQ interpreter's surface to what scripts use; a later network upgrade can allow one
+//! when a script needs it. Legacy scripts keep all eight.
+//!
 //! The signature checks a spend may run are bounded by its size. A legacy script can check
 //! one signature many times, by copying it or through the key trials of `CHECKMULTISIG`,
 //! so the number of checks a block demands is not bounded by how many signatures fit in it.
@@ -44,6 +63,24 @@
 //!   honest check is paid for by its own signature; a copy is a check with no bytes behind
 //!   it. So a block can never demand more checks than its size divided by the signature
 //!   size, however its scripts are written.
+//! - `DUP` and `IFDUP` take an item of at most 520 bytes, the legacy limit on a stack
+//!   element. A PQ input may push items up to [`MAX_ARGUMENT_BYTES`]. Each round of
+//!   `DUP SHA256 DROP` hashes at most 520 bytes because `DUP` rejects a larger item before
+//!   copying it. `IFDUP` rejects a larger item whether or not it is true, so it neither
+//!   copies one nor scans one for its truth.
+//! - `SHA256`, `HASH256`, `EQUAL`, `EQUALVERIFY` and `VERIFY` read only items of at most
+//!   520 bytes too, since a script has no need to hash, compare or test the truth of a
+//!   signature-size argument. `SIZE` takes any item, because it reads only its length.
+//! - `SWAP`, `ROT`, `2SWAP`, `2ROT` and `ROLL` reorder only items of at most 520 bytes:
+//!   every item whose position they change is bounded. For `ROLL n` that is the `n + 1`
+//!   items under `n`, or none for `0 ROLL`, which moves nothing. Scripts such as
+//!   Lightning's HTLCs reorder keys, preimages, numbers and empty items, all far smaller.
+//!   A signature-size argument keeps its place: a PQ check can consume it, and it can be
+//!   dropped, moved to the alternate stack and back in order, have its length read, or be
+//!   left as the final result, but not copied, hashed, compared, reordered or tested for
+//!   truth by an opcode. The final result is the one exception to the 520-byte bound: its
+//!   truth is checked once per input, over at most one argument the input already pays
+//!   for, so it cannot be repeated the way an opcode can.
 //! - No input runs more than [`MAX_INPUT_CHECKS`] such checks, however large it is. Legacy
 //!   consensus caps a `CHECKMULTISIG` threshold at twenty keys; a PQ script has no such
 //!   opcode, so the cap is on the input. It also bounds how many checks one input runs in
@@ -60,9 +97,10 @@
 //!    anything that is not a push in its shortest encoding.
 //! 2. The shared parser decodes each opcode of the script, and
 //!    `PqInstruction::from_parsed_opcode` gives it its PQ meaning: the unknown bytes `0xba`
-//!    to `0xbc` become PQ checks (`PqCheckOpcode`), the legacy signature checks are
-//!    refused (`reject_legacy_signature_checks`), and every other opcode keeps its legacy
-//!    meaning.
+//!    to `0xbc` become PQ checks (`PqCheckOpcode`), the legacy signature checks, the
+//!    160-bit hashes and the copy opcodes other than `DUP` and `IFDUP` are refused
+//!    (`reject_legacy_signature_checks`, `reject_160_bit_hashes`, `reject_copy_opcodes`),
+//!    and every other opcode keeps its legacy meaning.
 //! 3. The shared evaluation loop runs those instructions. A PQ check goes to
 //!    `BudgetedChecker`, which charges it to the spend's [`CheckBudget`] and requires
 //!    `SIGHASH_ALL` before the caller's [`SignatureChecker`] does the cryptography. An
@@ -103,13 +141,21 @@ pub const OP_CHECKPQSIGADD: u8 = 0xbc;
 /// The only hash type a non-empty PQ signature may name, in its last byte.
 pub const SIGHASH_ALL: u8 = 0x01;
 
-/// The largest input script, every argument and the final pushed body included. Room for
-/// about thirty full signatures, though [`MAX_INPUT_CHECKS`] lets at most twenty be checked.
-pub const MAX_INPUT_SCRIPT_BYTES: usize = 240 * 1024;
+/// The largest input script, including all arguments and the final pushed body.
+/// It fits twenty Bonsai signature pushes and a maximum-size body, or twenty-two
+/// pushes with a smaller body. [`MAX_INPUT_CHECKS`] still limits checks to twenty.
+pub const MAX_INPUT_SCRIPT_BYTES: usize = 170 * 1024;
 /// One Bonsai signature and its hash type byte, the largest argument an input script may push.
 pub const MAX_ARGUMENT_BYTES: usize = 7_813;
 /// Combined primary and alternate stack payload bytes, checked after every opcode.
 pub const MAX_STACK_BYTES: usize = 1024 * 1024;
+/// The longest item an executed `DUP` or `IFDUP` may take: the legacy limit on a stack
+/// element.
+const MAX_DUP_BYTES: usize = opcode::push_value::LargeValue::MAX_SIZE;
+/// The longest item an executed `SHA256`, `HASH256`, `EQUAL`, `EQUALVERIFY` or `VERIFY` may
+/// read, or `SWAP`, `ROT`, `2SWAP`, `2ROT` or `ROLL` may reorder: the legacy limit on a
+/// stack element.
+const MAX_OPERAND_BYTES: usize = opcode::push_value::LargeValue::MAX_SIZE;
 /// The largest body, the script an output commits to. It keeps the existing script-size
 /// bound.
 pub const MAX_BODY_BYTES: usize = script::Code::MAX_SIZE;
@@ -387,9 +433,9 @@ impl<'a> PqInstruction<'a> {
     /// Gives an opcode decoded by the shared parser its meaning in a PQ script.
     ///
     /// The bytes `0xba` to `0xbc`, which the shared parser decodes as unknown opcodes,
-    /// become PQ checks bound to `checker`. The legacy signature checks are refused.
-    /// Every other opcode keeps its legacy meaning; other unknown bytes still fail when
-    /// executed.
+    /// become PQ checks bound to `checker`. The legacy signature checks, the 160-bit hashes
+    /// and the copy opcodes other than `DUP` and `IFDUP` are refused. Every other opcode
+    /// keeps its legacy meaning; other unknown bytes still fail when executed.
     fn from_parsed_opcode(
         op: PossiblyBad,
         checker: &'a BudgetedChecker<'a>,
@@ -399,9 +445,36 @@ impl<'a> PqInstruction<'a> {
                 Some(check) => Ok(Self::PqCheck(check, checker)),
                 None => Ok(Self::SharedOpcode(op)),
             },
-            op => reject_legacy_signature_checks(op).map(Self::SharedOpcode),
+            op => reject_refused_opcodes(op).map(Self::SharedOpcode),
         }
     }
+}
+
+/// Refuses every opcode that is invalid anywhere in a PQ script, executed or not, and
+/// returns every other opcode unchanged. The bytes of the PQ checks are unknown opcodes to
+/// the shared parser, so they pass through.
+fn reject_refused_opcodes(op: PossiblyBad) -> Result<PossiblyBad, script::Error> {
+    reject_legacy_signature_checks(op)
+        .and_then(reject_160_bit_hashes)
+        .and_then(reject_copy_opcodes)
+}
+
+/// Refuses a body that no spend could execute, whatever its arguments: one longer than
+/// [`MAX_BODY_BYTES`], one the shared parser cannot read or that holds a disabled opcode,
+/// and one holding an opcode refused anywhere in a PQ script (a legacy signature check, a
+/// 160-bit hash, or a copy opcode other than `DUP` and `IFDUP`).
+///
+/// Every spend of such a body fails before it runs anything, so a wallet should check a body
+/// with this before committing an output to it. A body this accepts may still be
+/// unsatisfiable; this checks only what fails a spend in every branch.
+pub fn check_body(program: &script::Code) -> Result<(), Error> {
+    if program.0.len() > MAX_BODY_BYTES {
+        return Err(script::Error::ScriptSize(Some(program.0.len())).into());
+    }
+    for parsed in program.parse() {
+        reject_refused_opcodes(parsed.map_err(script::Error::Opcode)?)?;
+    }
+    Ok(())
 }
 
 /// Refuses the legacy signature-checking opcodes, which are invalid anywhere in a PQ
@@ -425,6 +498,129 @@ fn reject_legacy_signature_checks(op: PossiblyBad) -> Result<PossiblyBad, script
         )),
         op => Ok(op),
     }
+}
+
+/// Refuses the 160-bit hash opcodes `RIPEMD160`, `SHA1` and `HASH160`, which are invalid
+/// anywhere in a PQ script, executed or not, and returns every other opcode unchanged.
+///
+/// A 160-bit hash gives a lock about 2^80 resistance to collisions and to a quantum preimage
+/// search, against about 2^128 for the SHA-256 commitment. `SHA256` and `HASH256` remain.
+fn reject_160_bit_hashes(op: PossiblyBad) -> Result<PossiblyBad, script::Error> {
+    match op {
+        PossiblyBad::Good(Opcode::Operation(
+            Operation::OP_RIPEMD160 | Operation::OP_SHA1 | Operation::OP_HASH160,
+        )) => Err(script::Error::Interpreter(
+            Some(op),
+            interpreter::Error::Pq160BitHash,
+        )),
+        op => Ok(op),
+    }
+}
+
+/// Refuses the copy opcodes other than `DUP` and `IFDUP` (`2DUP`, `3DUP`, `OVER`, `2OVER`,
+/// `PICK` and `TUCK`), which are invalid anywhere in a PQ script, executed or not, and
+/// returns every other opcode unchanged.
+///
+/// No Zcash transparent input ran any of them in three years of mainnet; `DUP` and `IFDUP`
+/// remain.
+fn reject_copy_opcodes(op: PossiblyBad) -> Result<PossiblyBad, script::Error> {
+    match op {
+        PossiblyBad::Good(Opcode::Operation(
+            Operation::OP_2DUP
+            | Operation::OP_3DUP
+            | Operation::OP_OVER
+            | Operation::OP_2OVER
+            | Operation::OP_PICK
+            | Operation::OP_TUCK,
+        )) => Err(script::Error::Interpreter(
+            Some(op),
+            interpreter::Error::PqCopyOpcode,
+        )),
+        op => Ok(op),
+    }
+}
+
+/// Fails an executed `DUP` or `IFDUP` whose top item is longer than [`MAX_DUP_BYTES`], so a
+/// script copies no more than a legacy script could. `IFDUP` fails on such an item even
+/// when it is false and would not be copied. A skipped one reads nothing and passes.
+fn reject_long_dup(state: &interpreter::State) -> Result<(), interpreter::Error> {
+    if interpreter::should_exec(&state.vexec)
+        && state
+            .stack
+            .rget(0)
+            .is_ok_and(|top| top.len() > MAX_DUP_BYTES)
+    {
+        return Err(interpreter::Error::PqDupSize);
+    }
+    Ok(())
+}
+
+/// How many items from the top of the stack `operation` reads or reorders whose length
+/// [`MAX_OPERAND_BYTES`] bounds: one for `SHA256`, `HASH256` and `VERIFY`, two for `EQUAL`,
+/// `EQUALVERIFY` and `SWAP`, three for `ROT`, four for `2SWAP`, six for `2ROT`, and none for
+/// every other opcode. A reorder counts every item whose position it changes.
+fn bounded_operands(operation: Operation) -> usize {
+    match operation {
+        Operation::OP_SHA256 | Operation::OP_HASH256 | Operation::OP_VERIFY => 1,
+        Operation::OP_EQUAL | Operation::OP_EQUALVERIFY | Operation::OP_SWAP => 2,
+        Operation::OP_ROT => 3,
+        Operation::OP_2SWAP => 4,
+        Operation::OP_2ROT => 6,
+        _ => 0,
+    }
+}
+
+/// Fails an executed opcode when any of the top `count` items is longer than
+/// [`MAX_OPERAND_BYTES`]. Missing items are left for the opcode to report, and a skipped
+/// opcode reads nothing and passes.
+fn reject_long_operands(
+    state: &interpreter::State,
+    count: usize,
+) -> Result<(), interpreter::Error> {
+    if interpreter::should_exec(&state.vexec)
+        && (0..count).any(|i| {
+            state
+                .stack
+                .rget(i)
+                .is_ok_and(|item| item.len() > MAX_OPERAND_BYTES)
+        })
+    {
+        return Err(interpreter::Error::PqOperandSize);
+    }
+    Ok(())
+}
+
+/// Fails an executed `ROLL` when any item whose position it changes is longer than
+/// [`MAX_OPERAND_BYTES`]. For `n` of one or more, `ROLL n` lifts the item `n` deep under its
+/// argument and moves the `n` items above it down one, so all `n + 1` are bounded: it can
+/// neither lift a signature-size item nor move other items past one. `0 ROLL` moves nothing,
+/// so it checks nothing. An argument that is not a minimally encoded depth within the stack
+/// is left for `ROLL` to report, and a skipped `ROLL` passes.
+fn reject_long_roll(state: &interpreter::State) -> Result<(), interpreter::Error> {
+    if !interpreter::should_exec(&state.vexec) {
+        return Ok(());
+    }
+    let Some(depth) = state
+        .stack
+        .rget(0)
+        .ok()
+        .and_then(|argument| num::parse(argument, true, None).ok())
+        .and_then(|depth| usize::try_from(depth).ok())
+        .filter(|depth| state.stack.rget(depth.saturating_add(1)).is_ok())
+    else {
+        return Ok(());
+    };
+    if depth > 0
+        && (1..=depth + 1).any(|i| {
+            state
+                .stack
+                .rget(i)
+                .is_ok_and(|item| item.len() > MAX_OPERAND_BYTES)
+        })
+    {
+        return Err(interpreter::Error::PqOperandSize);
+    }
+    Ok(())
 }
 
 /// Fails an executed `IF` or `NOTIF` whose argument is anything but an empty item or
@@ -467,6 +663,22 @@ impl script::iter::Instruction for PqInstruction<'_> {
                 op @ PossiblyBad::Good(Opcode::Control(Control::OP_IF | Control::OP_NOTIF)),
             ) => {
                 reject_non_minimal_if_argument(&state)?;
+                opcode::Evaluable::eval(op, flags, script, checker, state)
+            }
+            Self::SharedOpcode(
+                op @ PossiblyBad::Good(Opcode::Operation(Operation::OP_DUP | Operation::OP_IFDUP)),
+            ) => {
+                reject_long_dup(&state)?;
+                opcode::Evaluable::eval(op, flags, script, checker, state)
+            }
+            Self::SharedOpcode(op @ PossiblyBad::Good(Opcode::Operation(Operation::OP_ROLL))) => {
+                reject_long_roll(&state)?;
+                opcode::Evaluable::eval(op, flags, script, checker, state)
+            }
+            Self::SharedOpcode(op @ PossiblyBad::Good(Opcode::Operation(operation)))
+                if bounded_operands(*operation) > 0 =>
+            {
+                reject_long_operands(&state, bounded_operands(*operation))?;
                 opcode::Evaluable::eval(op, flags, script, checker, state)
             }
             Self::SharedOpcode(op) => opcode::Evaluable::eval(op, flags, script, checker, state),
@@ -719,6 +931,8 @@ pub fn eval_script(
     if stack.len() != 1 {
         return Err(script::Error::CleanStack.into());
     }
+    // The result's truth is read whatever its length. This runs once per input, so unlike
+    // the opcodes bounded by `MAX_OPERAND_BYTES` it cannot be repeated over a long item.
     Ok(stack
         .last()
         .is_ok_and(|item| interpreter::cast_to_bool(item)))
@@ -944,6 +1158,16 @@ mod tests {
     }
 
     #[test]
+    fn twenty_signature_pushes_fit_with_a_maximum_size_body() {
+        let mut input = push_len(MAX_ARGUMENT_BYTES).repeat(20);
+        input.extend(push_len(MAX_BODY_BYTES));
+        assert_eq!(input.len(), 166_323);
+        let scanned = SpendingInput::scan(&input).unwrap();
+        assert_eq!(scanned.body().len(), MAX_BODY_BYTES);
+        assert_eq!(parse_input_stack(scanned.arguments()).unwrap().len(), 20);
+    }
+
+    #[test]
     fn complete_serialized_input_fits_at_the_byte_boundary() {
         let mut input = Vec::new();
         let mut full_pushes = 0;
@@ -960,7 +1184,8 @@ mod tests {
             MAX_INPUT_SCRIPT_BYTES - input.len() - 3 - revealed.len(),
         ));
         input.extend(revealed);
-        assert_eq!(input.len(), 245_760);
+        assert_eq!(full_pushes, 22);
+        assert_eq!(input.len(), 174_080);
         let scanned = SpendingInput::scan(&input).unwrap();
         assert_eq!(scanned.body(), &program[..]);
         let check = |input: &[u8]| {
@@ -977,44 +1202,382 @@ mod tests {
         assert_eq!(check(&input), Err(Error::InputSize));
     }
 
+    fn failed_with_dup_size(result: Result<bool, Error>) -> bool {
+        matches!(
+            result,
+            Err(Error::Script(script::Error::Interpreter(
+                Some(PossiblyBad::Good(Opcode::Operation(Operation::OP_DUP))),
+                interpreter::Error::PqDupSize
+            )))
+        )
+    }
+
+    fn failed_with_operand_size(result: Result<bool, Error>) -> bool {
+        matches!(
+            result,
+            Err(Error::Script(script::Error::Interpreter(
+                Some(_),
+                interpreter::Error::PqOperandSize
+            )))
+        )
+    }
+
+    fn run_program(input: &[u8], program: &[u8]) -> Result<bool, Error> {
+        eval_script(
+            input,
+            &script::Code(program.to_vec()),
+            &NullSignatureChecker(),
+            NO_CHECKS,
+        )
+    }
+
     #[test]
-    fn additional_stack_byte_limit_counts_main_and_alternate_payloads() {
-        let input = push_len(MAX_ARGUMENT_BYTES);
-        let copies = MAX_STACK_BYTES / MAX_ARGUMENT_BYTES;
-        // DUP twice, then 3DUP up to the byte bound, so the copies fit in the
-        // 201-operation limit.
-        let triples = (copies - 3) / 3;
-        let items = 3 + 3 * triples;
-        let mut duplicates = vec![0x76, 0x76];
-        duplicates.extend(vec![0x6f; triples]);
-        let mut program = duplicates.clone();
-        // 2DROP, then DROP if needed, back down to a single item.
-        program.extend(vec![0x6d; (items - 1) / 2]);
-        program.extend(vec![0x75; (items - 1) % 2]);
+    fn hashing_and_verify_read_at_most_a_legacy_stack_element() {
+        assert_eq!(MAX_OPERAND_BYTES, 520);
+        // SHA256 and HASH256 leave a digest; VERIFY consumes the item, then 1 is the result.
+        for program in [vec![0xa8], vec![0xaa], vec![0x69, 0x51]] {
+            let opcode = program[0];
+            assert_eq!(
+                run_program(&push_len(MAX_OPERAND_BYTES), &program),
+                Ok(true),
+                "{opcode:#x}"
+            );
+            for length in [MAX_OPERAND_BYTES + 1, MAX_ARGUMENT_BYTES] {
+                assert!(
+                    failed_with_operand_size(run_program(&push_len(length), &program)),
+                    "{opcode:#x} on {length} bytes"
+                );
+            }
+            // In a branch that does not run, the opcode reads nothing: 0 IF <op> ENDIF.
+            assert_eq!(
+                run_program(&push_len(MAX_ARGUMENT_BYTES), &[0x00, 0x63, opcode, 0x68]),
+                Ok(true),
+                "{opcode:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn equal_and_equalverify_read_at_most_a_legacy_stack_element_on_either_side() {
+        let two = |first: usize, second: usize| {
+            let mut input = push_len(first);
+            input.extend(push_len(second));
+            input
+        };
+        // EQUAL leaves its result; EQUALVERIFY consumes it, then 1 is the result.
+        for program in [vec![0x87], vec![0x88, 0x51]] {
+            let opcode = program[0];
+            assert_eq!(
+                run_program(&two(MAX_OPERAND_BYTES, MAX_OPERAND_BYTES), &program),
+                Ok(true),
+                "{opcode:#x}"
+            );
+            for (first, second) in [
+                (MAX_OPERAND_BYTES + 1, MAX_OPERAND_BYTES),
+                (MAX_OPERAND_BYTES, MAX_OPERAND_BYTES + 1),
+                (MAX_ARGUMENT_BYTES, MAX_ARGUMENT_BYTES),
+            ] {
+                assert!(
+                    failed_with_operand_size(run_program(&two(first, second), &program)),
+                    "{opcode:#x} on {first} and {second} bytes"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn swap_rot_2swap_and_2rot_reorder_only_legacy_size_items() {
+        // <items> | op DROP x window 1: reorders the items, then discards them.
+        for (opcode, window) in [(0x7c, 2), (0x7b, 3), (0x72, 4), (0x71, 6)] {
+            let program = |prefix: &[u8]| {
+                let mut program = prefix.to_vec();
+                program.extend(core::iter::repeat_n(0x75, window));
+                program.push(0x51);
+                program
+            };
+            let items = |long: Option<(usize, usize)>| {
+                (0..window)
+                    .flat_map(|position| match long {
+                        Some((at, length)) if at == position => push_len(length),
+                        _ => push_len(MAX_OPERAND_BYTES),
+                    })
+                    .collect::<Vec<u8>>()
+            };
+            assert_eq!(
+                run_program(&items(None), &program(&[opcode])),
+                Ok(true),
+                "{opcode:#x}"
+            );
+            // A longer item anywhere in the window is refused.
+            for position in 0..window {
+                for length in [MAX_OPERAND_BYTES + 1, MAX_ARGUMENT_BYTES] {
+                    assert!(
+                        failed_with_operand_size(run_program(
+                            &items(Some((position, length))),
+                            &program(&[opcode])
+                        )),
+                        "{opcode:#x} at {position} with {length} bytes"
+                    );
+                }
+            }
+            // A reorder in a branch that does not run moves nothing: 0 IF op ENDIF.
+            assert_eq!(
+                run_program(
+                    &items(Some((0, MAX_ARGUMENT_BYTES))),
+                    &program(&[0x00, 0x63, opcode, 0x68])
+                ),
+                Ok(true),
+                "{opcode:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn roll_moves_only_legacy_size_items_within_its_reach() {
+        let items = |lengths: &[usize]| -> Vec<u8> {
+            lengths
+                .iter()
+                .flat_map(|&length| push_len(length))
+                .collect()
+        };
+        // <items> | <n> ROLL, then DROP each item and push 1.
+        let roll = |depth: u8, count: usize| {
+            let mut program = vec![0x50 + depth, 0x7a];
+            program.extend(core::iter::repeat_n(0x75, count));
+            program.push(0x51);
+            program
+        };
+        let refused = |result: Result<bool, Error>| {
+            matches!(
+                result,
+                Err(Error::Script(script::Error::Interpreter(
+                    Some(PossiblyBad::Good(Opcode::Operation(Operation::OP_ROLL))),
+                    interpreter::Error::PqOperandSize
+                )))
+            )
+        };
+        let (small, large) = (MAX_OPERAND_BYTES, MAX_ARGUMENT_BYTES);
         assert_eq!(
-            eval_script(
-                &input,
-                &script::Code(program),
-                &NullSignatureChecker(),
-                NO_CHECKS
+            run_program(&items(&[small, small, small]), &roll(2, 3)),
+            Ok(true)
+        );
+        // Lifting a signature-size item, or moving an item past one, is refused.
+        assert!(refused(run_program(&items(&[large, small]), &roll(1, 2))));
+        assert!(refused(run_program(&items(&[small, large]), &roll(1, 2))));
+        assert!(refused(run_program(
+            &items(&[small, small, MAX_OPERAND_BYTES + 1]),
+            &roll(2, 3)
+        )));
+        // 0 ROLL leaves the top item where it is, so a long one is not bounded.
+        assert_eq!(
+            run_program(&items(&[large]), &[0x00, 0x7a, 0x75, 0x51]),
+            Ok(true)
+        );
+        // An item below the reach of ROLL stays where it is and is not bounded.
+        assert_eq!(
+            run_program(&items(&[large, small, small]), &roll(1, 3)),
+            Ok(true)
+        );
+        // A depth past the stack is still ROLL's own error.
+        assert!(matches!(
+            run_program(&items(&[large]), &roll(5, 1)),
+            Err(Error::Script(script::Error::Interpreter(
+                _,
+                interpreter::Error::InvalidStackOperation(_)
+            )))
+        ));
+        // A ROLL in a branch that does not run moves nothing: 0 IF 1 ROLL ENDIF.
+        assert_eq!(
+            run_program(
+                &items(&[large, small]),
+                &[0x00, 0x63, 0x51, 0x7a, 0x68, 0x75, 0x75, 0x51]
             ),
             Ok(true)
         );
-        let mut program = duplicates;
-        program.push(0x6b); // TOALTSTACK must not free the payload budget.
-        program.extend_from_slice(&[0x6f, 0x6a]); // 3DUP crosses the bound before RETURN.
+    }
+
+    #[test]
+    fn an_htlc_style_swap_of_a_key_and_a_preimage_still_runs() {
+        use sha2::{Digest, Sha256};
+        // <preimage> | <key> SWAP SIZE 32 EQUALVERIFY SHA256 <digest> EQUALVERIFY DROP 1: the
+        // way Lightning's HTLCs bring a preimage above a key to check it.
+        let preimage = [7; 32];
+        let mut program = check_tests::push(&[9; 40]);
+        program.extend([0x7c, 0x82, 0x01, 0x20, 0x88, 0xa8]);
+        program.extend(check_tests::push(&Sha256::digest(preimage)));
+        program.extend([0x88, 0x75, 0x51]);
+        assert_eq!(
+            run_program(&check_tests::push(&preimage), &program),
+            Ok(true)
+        );
+        // A signature-size item in the preimage's place is refused at the SWAP.
         assert!(matches!(
-            eval_script(
-                &input,
-                &script::Code(program),
-                &NullSignatureChecker(),
-                NO_CHECKS
-            ),
+            run_program(&push_len(MAX_ARGUMENT_BYTES), &program),
             Err(Error::Script(script::Error::Interpreter(
-                Some(_),
-                interpreter::Error::StackBytes
+                Some(PossiblyBad::Good(Opcode::Operation(Operation::OP_SWAP))),
+                interpreter::Error::PqOperandSize
             )))
         ));
+    }
+
+    #[test]
+    fn size_still_reads_the_length_of_a_signature_size_argument() {
+        // <argument> | SIZE DROP: reads only the length, so no bound applies.
+        assert_eq!(
+            run_program(&push_len(MAX_ARGUMENT_BYTES), &[0x82, 0x75]),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn dup_copies_at_most_a_legacy_stack_element() {
+        // <argument> | DUP DROP: copies the argument, then leaves it as the result.
+        let dup_drop = script::Code(vec![0x76, 0x75]);
+        let check = |length: usize| {
+            eval_script(
+                &push_len(length),
+                &dup_drop,
+                &NullSignatureChecker(),
+                NO_CHECKS,
+            )
+        };
+        assert_eq!(MAX_DUP_BYTES, 520);
+        assert_eq!(check(MAX_DUP_BYTES), Ok(true));
+        assert!(failed_with_dup_size(check(MAX_DUP_BYTES + 1)));
+        // A whole signature argument cannot be copied.
+        assert!(failed_with_dup_size(check(MAX_ARGUMENT_BYTES)));
+        // A DUP in a branch that does not run copies nothing: <argument> | 0 IF DUP ENDIF.
+        assert_eq!(
+            eval_script(
+                &push_len(MAX_ARGUMENT_BYTES),
+                &script::Code(vec![0x00, 0x63, 0x76, 0x68]),
+                &NullSignatureChecker(),
+                NO_CHECKS,
+            ),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn ifdup_takes_at_most_a_legacy_stack_element_true_or_false() {
+        let failed_with_ifdup_size = |result: Result<bool, Error>| {
+            matches!(
+                result,
+                Err(Error::Script(script::Error::Interpreter(
+                    Some(PossiblyBad::Good(Opcode::Operation(Operation::OP_IFDUP))),
+                    interpreter::Error::PqDupSize
+                )))
+            )
+        };
+        // <argument> | IFDUP DROP: a true argument is copied, then the copy is dropped.
+        let ifdup_drop = script::Code(vec![0x73, 0x75]);
+        let true_item = |length: usize| {
+            eval_script(
+                &push_len(length),
+                &ifdup_drop,
+                &NullSignatureChecker(),
+                NO_CHECKS,
+            )
+        };
+        assert_eq!(true_item(MAX_DUP_BYTES), Ok(true));
+        assert!(failed_with_ifdup_size(true_item(MAX_DUP_BYTES + 1)));
+        assert!(failed_with_ifdup_size(true_item(MAX_ARGUMENT_BYTES)));
+        // <zeros> | IFDUP: a false argument is not copied and ends the script false, but a
+        // long one is refused before its truth is read.
+        let false_item = |length: usize| {
+            eval_script(
+                &check_tests::push(&vec![0; length]),
+                &script::Code(vec![0x73]),
+                &NullSignatureChecker(),
+                NO_CHECKS,
+            )
+        };
+        assert_eq!(false_item(MAX_DUP_BYTES), Ok(false));
+        assert!(failed_with_ifdup_size(false_item(MAX_DUP_BYTES + 1)));
+        // An IFDUP in a branch that does not run reads nothing: <argument> | 0 IF IFDUP ENDIF.
+        assert_eq!(
+            eval_script(
+                &push_len(MAX_ARGUMENT_BYTES),
+                &script::Code(vec![0x00, 0x63, 0x73, 0x68]),
+                &NullSignatureChecker(),
+                NO_CHECKS,
+            ),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn repeated_hashing_of_a_copy_is_bounded_by_the_legacy_element_size() {
+        // <argument> | (DUP SHA256 DROP) x 66: 198 operations, each hashing a copy.
+        let rounds = 66;
+        let program = script::Code([0x76, 0xa8, 0x75].repeat(rounds));
+        let check = |length: usize| {
+            eval_script(
+                &push_len(length),
+                &program,
+                &NullSignatureChecker(),
+                NO_CHECKS,
+            )
+        };
+        // At most 66 x 520 bytes hashed, as a legacy script could.
+        assert_eq!(check(MAX_DUP_BYTES), Ok(true));
+        // A signature-size argument would be hashed 66 times over (about 515 KB) for one
+        // 7,813-byte push; the first DUP refuses it before any hashing.
+        assert!(failed_with_dup_size(check(MAX_ARGUMENT_BYTES)));
+    }
+
+    #[test]
+    fn a_copied_signature_buys_no_second_check_even_without_the_dup_limit() {
+        // <signature> | DUP <key> CHECKPQSIGVERIFY <key> CHECKPQSIG at real sizes: one
+        // argument of a signature and its hash type, and a 40-byte key. The DUP limit stops
+        // the copy, but the budget would refuse its check anyway: the input pays for one.
+        let signature_bytes = MAX_ARGUMENT_BYTES - 1;
+        let key = check_tests::push(&[0x11; 40]);
+        let mut body = vec![0x76];
+        body.extend(&key);
+        body.push(OP_CHECKPQSIGVERIFY);
+        body.extend(&key);
+        body.push(OP_CHECKPQSIG);
+        let input_bytes = push_len(MAX_ARGUMENT_BYTES).len() + check_tests::push(&body).len();
+        let budget = CheckBudget::new(
+            input_bytes,
+            core::num::NonZeroUsize::new(signature_bytes).unwrap(),
+        );
+        assert_eq!(signature_check_count(&script::Code(body)), 2);
+        assert_eq!(budget.max_checks(), 1);
+        assert!(input_bytes < 2 * signature_bytes);
+    }
+
+    #[test]
+    fn additional_stack_byte_limit_counts_main_and_alternate_payloads() {
+        // DUP TOALTSTACK 1 leaves one copy on each stack and pushes one more byte.
+        // Use a small limit to test the exact boundary with a permitted copy.
+        let program = script::Code(vec![0x76, 0x6b, 0x51]);
+        let check = |limit| {
+            script::iter::eval(
+                program
+                    .parse()
+                    .map(|instruction| instruction.map_err(script::Error::Opcode)),
+                Flags::MinimalData,
+                &program,
+                parse_input_stack(&push_len(MAX_DUP_BYTES)).unwrap(),
+                &NullSignatureChecker(),
+                Some(limit),
+            )
+        };
+        let copies = 2 * MAX_DUP_BYTES;
+        assert!(check(copies + 1).is_ok());
+        assert!(matches!(
+            check(copies),
+            Err(script::Error::Interpreter(
+                Some(_),
+                interpreter::Error::StackBytes
+            ))
+        ));
+    }
+
+    #[test]
+    fn input_rejects_more_than_the_stack_depth_limit() {
         assert!(
             eval_script(
                 &vec![0; 1001],

@@ -10,6 +10,15 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.0.4-alpha.3] - 2026-12-06
+
+### Changed
+
+- Reduced the maximum serialized post-quantum input script from 512 KiB to
+  170 KiB (174,080 bytes), including all arguments and the pushed script body
+  ([#815](https://github.com/zakura-core/common/pull/815),
+  [#822](https://github.com/zakura-core/common/pull/822)).
+
 ## [0.0.4-alpha.2] - 2026-12-05
 
 ### Added
