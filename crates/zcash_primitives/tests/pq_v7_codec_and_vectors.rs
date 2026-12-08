@@ -327,9 +327,9 @@ mod ref_oracle {
         m.extend_from_slice(txid); // S.2
         m.extend_from_slice(&blake2b(b"ZTxTrAmountsHash", &amounts)); // S.3
         m.extend_from_slice(&blake2b(b"ZTxTrScriptsHash", &scripts)); // S.4
+        m.extend_from_slice(&pq_spent_digest); // S.4b
         m.extend_from_slice(&[0, 0]); // S.5/S.6: transparent bundle (0, 0)
         m.extend_from_slice(b"ZTxPqSigContext_"); // P.1
-        m.extend_from_slice(&pq_spent_digest); // P.2
         m.extend_from_slice(prevout.hash()); // P.3
         m.extend_from_slice(&prevout.n().to_le_bytes());
         m.extend_from_slice(&pq_out_bytes(&pq_spent[index])); // P.4..P.7
@@ -727,18 +727,18 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
         assert_eq!(s.pq_in[0].2.len(), 7_859);
         assert_eq!(
             hex::encode(d0),
-            "a7bd9a326c8544a782eab141474e276afce75e0ae06d8ac12d2daf22d804b14f"
+            "5e82292297f6adc514068aaf517eb8c3dd6b550695dd3e3e8b9a5970698f1a51"
         );
         let tx = s.tx();
         let wire = write_tx(&tx);
         let parsed = ref_oracle::txid_and_auth_digest(&wire);
         assert_eq!(
             hex::encode(tx.txid().as_ref()),
-            "b6b00c4fb9d9595eea4035697cef2222c7c238f6425e512b14d139042169e8be"
+            "e926f3b2c13b5b0b1d6a7d5b75eac20edb4474010f9997d1a05b51437f816836"
         );
         assert_eq!(
             hex::encode(tx.auth_commitment().as_bytes()),
-            "99a9850c2f9bf4e2cec04cfc5a954bf03b7808a59e23bc83fe50eb9dcf37af9e"
+            "8280f682e765cce6b4bf0f90b87d3e758b20af3a730de4898768692f0e805923"
         );
         assert_eq!(parsed.txid, *tx.txid().as_ref());
         assert_eq!(parsed.auth_digest, *tx.auth_commitment().as_bytes());
@@ -752,15 +752,15 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
         );
         assert_eq!(
             hex::encode(parsed.pq_auth_digest.unwrap()),
-            "b54b32426d17dc89b7f57b4f241559a15d97606162df94050fcad9dc59ad3733"
+            "93cde6f4daf8fea79e9f178b95903cfb76cd8f258286e6b05617000c35b3319f"
         );
         assert_eq!(
             hex::encode(parsed.transparent_auth_digest.unwrap()),
-            "7bc6f09265010cd90f3aaa2877b8baed9c756b9423e9361230fa4ce459ea0c59"
+            "1f108c8dd785ebb2b7934b27f367ab3d5d57b4232af11c213532881c9523b5a9"
         );
         assert_eq!(
             hex::encode(ref_oracle::pq_spent_outputs_digest(&s.pq_spent)),
-            "e5c8c0cd107bd3c825e3d43d32aa33557ef46e49070ca4d2261a469ed4844c60"
+            "a5455fbf10053b0433b1dc90c47a6eedb8b97f0e0a3a06da6efec306bdc25e6b"
         );
         assert_eq!(s.verify(0, MAIN), Ok(()));
         assert_eq!(tx.into_data().check_v7_transaction_rules(), Ok(()));
@@ -783,18 +783,18 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
         assert_eq!(s.pq_in[0].2.len(), 15_763);
         assert_eq!(
             hex::encode(d0),
-            "ac7b7af52bb97a8e828c415a739f2389cddaa30cbaf8c2571b8daf9133bb72cf"
+            "3f36fff6932831ac52a7af305b8caa8e7c16030c311f86b561e687195704c992"
         );
         let tx = s.tx();
         let wire = write_tx(&tx);
         let parsed = ref_oracle::txid_and_auth_digest(&wire);
         assert_eq!(
             hex::encode(tx.txid().as_ref()),
-            "5c82493535de663683a070d64dc5daa99a37ab4b77b8b2233657f8dc643b4d64"
+            "955ce954e429e6203a62aafee707e33e410194942a06fb19dcbf178af0e3127a"
         );
         assert_eq!(
             hex::encode(tx.auth_commitment().as_bytes()),
-            "88c8e691bacea2c567b7096befebec1981fcf65db16a54c04fb2e0bd43714755"
+            "416322c1e6d0555ebe95ab6e3207462353ca2cd5de31f835c66ac5d6d29c2fc8"
         );
         assert_eq!(parsed.txid, *tx.txid().as_ref());
         assert_eq!(parsed.auth_digest, *tx.auth_commitment().as_bytes());
@@ -831,22 +831,22 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
         let d1 = sign_slots(&mut s, 1, &bb, &[Some(&b)]);
         assert_eq!(
             hex::encode(d0),
-            "64f859930c7bc1fa726451d597156b36b375b5294d61eb5cbf010cb6da5b741e"
+            "95f29ebf593f7fbf1f22836c944caa702e67f3322132d2b67b5977e08fbd5ff1"
         );
         assert_eq!(
             hex::encode(d1),
-            "7ee9136fb78080162011907afc7f750019197d6953c939071edea9298e98bfd1"
+            "617c632539deca8f38bf719040f9318a87f7c81f6583459c25e53c36d7c44f43"
         );
         let tx = s.tx();
         let wire = write_tx(&tx);
         let parsed = ref_oracle::txid_and_auth_digest(&wire);
         assert_eq!(
             hex::encode(tx.txid().as_ref()),
-            "4fbd0a1e7151036dee854c6f829c67ede00eccb390cc040341a06e807cc2b3a2"
+            "45d44a081784e92e75aff17d06651b65af862c599370ab16e759cb73b96aff88"
         );
         assert_eq!(
             hex::encode(tx.auth_commitment().as_bytes()),
-            "46c542aa1db4944fba627bc0ccaa9e2f46c9757e9d8b1f7f17da62ae4d353a23"
+            "7b3a57c1129b802aea77138a4c2f7c283d86c5e4bccb63a52af264fc5ee6ce39"
         );
         assert_eq!(parsed.txid, *tx.txid().as_ref());
         assert_eq!(parsed.auth_digest, *tx.auth_commitment().as_bytes());
@@ -872,22 +872,22 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
         let d1 = sign_slots(&mut s, 1, &body, &[Some(&c)]);
         assert_eq!(
             hex::encode(d0),
-            "2363fe0a41393fe3acbd03a7fac6678f09ad4889fb42437776a3f6cd1eea5aa9"
+            "29df9123dfc2a8145cb16dfa24f9e70d2d1248693244a150c4cc6fa241578dc5"
         );
         assert_eq!(
             hex::encode(d1),
-            "3555f17591668d6fbed1c390543cef36dd5fab963f5b711206b20268c9bf21a9"
+            "ca56f4d50f3d028a8ad307d88a7386d80737463dbc3fdf16f5301003632d8d25"
         );
         let tx = s.tx();
         let wire = write_tx(&tx);
         let parsed = ref_oracle::txid_and_auth_digest(&wire);
         assert_eq!(
             hex::encode(tx.txid().as_ref()),
-            "36977e447df453e6b61e6a8397083d78d4347b0b4b3421f5dbe4e9cca84f1705"
+            "378027a4d1cff6948174a87bcc3b9094e3508b6640e0ed809f1f218fe1086bbc"
         );
         assert_eq!(
             hex::encode(tx.auth_commitment().as_bytes()),
-            "a401b11a6c349f56fc1fd945a4f4db5d060be1c4b0a30f51b7bca9cf11f76f62"
+            "cdbb352ab70e4ed995242899be896091cb6fd54e2a1da2a0a220f96f7da610d4"
         );
         assert_eq!(parsed.txid, *tx.txid().as_ref());
         assert_eq!(parsed.auth_digest, *tx.auth_commitment().as_bytes());
@@ -922,7 +922,7 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
         let parsed = ref_oracle::txid_and_auth_digest(&wire);
         assert_eq!(
             hex::encode(tx.txid().as_ref()),
-            "34758d59735646edfab436b6f48e880993942fdccc5f631840d2a429f1d813d1"
+            "3b7017638fa2b69a98f3e72d4bb1d1bbadc09bb6f12097f1c05e40dab51b7033"
         );
         assert_eq!(
             hex::encode(tx.auth_commitment().as_bytes()),
@@ -947,39 +947,39 @@ fn five_signed_protocol_vectors_match_independent_zip_digests() {
 // Properties: PP-2, PP-13, PP-33, PP-38, PP-39, PP-97, PP-99, PP-134, PP-142
 #[test]
 fn three_network_signed_spends_match_pinned_digests_and_network_domains() {
-    // Seed [3; 60] matches the signed spend fixtures (distinct from bonsai_key(3) which xors 0x5a).
+    // Repeated seed byte 3 matches the signed spend fixtures (distinct from bonsai_key(3) which xors 0x5a).
     let key = SigningKey::from_seed(KeyMode::Regular, &[3; bonsai::SEED_BYTES]);
     let pk = key.public_key();
     assert_eq!(
         hex::encode(pk),
-        "0303030303030303030303030303030303030303b37e1fd7722ed227ae13fc82f1c0d74746416a1e"
+        "030303030303030303030303030303030303030364dcad9f2a4e868eda681d60f9107b2ffcd2be2a"
     );
     let body = single_key_body(&pk);
     let commitment = sha256(&body);
     assert_eq!(
         hex::encode(commitment),
-        "e8ef3f88459f159017211b181e1e4a7e135ca174cd5e06e29eb54de86083d286"
+        "01c84ccfd31713481e5a7cd512c3b7d408933931472c0ac758aeba736dfa0394"
     );
 
-    const EXPECTED_TXID: &str = "5f1376dc451a0b0102e0ca1d6603d006ab716513b0dc2cfc19f12b78043e4b32";
+    const EXPECTED_TXID: &str = "c588dc3e0f2615a3f8ff3ba96901fc0794c80f25c21ffecd8e7f24ac038cf37a";
     const EXPECTED_DIGEST: &str =
-        "5edddc6a851deac7d84e56eae6329800ce248f4371616923f612c050c89f90b5";
+        "c8fa5c868c27eca1932388ad22dc2bd4dc4f5138ca5bfc731903ceaf39a38624";
 
     for (network, expected_auth, expected_file_sha256) in [
         (
             NetworkType::Main,
-            "21317c1af1a88ff19cc1e44f12c41b6fb3b9985913404b102143b29030b7cb0e",
-            "efbb6664427d00c07913a264b67aa2f3ca290a4a30859a012bc97b8c35e2a77d",
+            "1ef78a65dce945727df49ecffc09c6c18a2f21233519cdab405c806e51507879",
+            "fe6aabccfd7cb7205d85e592e7b5dc4b03fc246dfa6f5d85818f4d2217d30c6b",
         ),
         (
             NetworkType::Test,
-            "fb6a9aa01c9baa73cbb35021df9278cb464cf825112ed15d9f57154afd8fb5b3",
-            "f6f0638ac5ac9aa7a3af5cf4374f785b98ed8190e76821456cb7f224344e530d",
+            "e61050cb5657f3cbc9afbfafb8cc5c94392d1a8e66d226e455e1a35747c43957",
+            "29cf36db71adebdd749c39b8304a439a1f573e89e50abf8a814675bd2a7b421d",
         ),
         (
             NetworkType::Regtest,
-            "3db901b61398a383cdc0652517dae2ea8d9d6e301d1f18b55833ee1aaab54d41",
-            "2c0409f3323f2377ea6f7a42ad1e7623ea0f14e686a5e1dfb41464bd3a224c0a",
+            "d7110e8b5167c36eee9d2c47cbf556a3bed45abf66d9a064bb096c1826199419",
+            "cb980fd63d5cc77088d2e64247f0a7bf1b28ba7de3a36219cee2888bdc99bb31",
         ),
     ] {
         let mut s = Spec::empty();
@@ -1198,7 +1198,7 @@ fn build_wire_matrix_case(
 
     let mut header = Vec::with_capacity(16);
     header.extend_from_slice(&0x8000_0007u32.to_le_bytes());
-    header.extend_from_slice(&0xffff_fff7u32.to_le_bytes());
+    header.extend_from_slice(&0x8787_a320u32.to_le_bytes());
     header.extend_from_slice(&0x42e1_3092u32.to_le_bytes());
     header.extend_from_slice(&height.to_le_bytes());
 
@@ -1929,12 +1929,6 @@ impl zcash_primitives::transaction::Authorization for LegacyUnauthorized {
 /// D-07 / pzip-26: every v7 signer (legacy transparent and shielded as well as PQ) MUST
 /// commit to `pq_spent_outputs_digest` via shared `S.4b` so a legacy signer cannot be blind
 /// to how spent PQ coin values are split across PQ inputs.
-///
-/// Expected to FAIL on `origin/main` (`ae5f68ebe`): `SighashPrefix::new` in
-/// `crates/zcash_primitives/src/transaction/sighash_v7.rs` hashes only S.1..S.4 (legacy
-/// amounts and scripts) and omits `pq_spent_outputs_digest` (`S.4b`), so
-/// `V7SignatureHashes::signature_hash` for a legacy input produces the pre-S.4b digest and
-/// does not change when spent PQ coin values are shifted while keeping the total constant.
 // Properties: PP-34, PP-35, PP-136
 #[test]
 fn legacy_sighash_commits_to_spent_pq_coins_s4b() {
@@ -2025,7 +2019,7 @@ fn legacy_sighash_commits_to_spent_pq_coins_s4b() {
         )
         .unwrap(),
     );
-    let actual_legacy_digest = *V7SignatureHashes::new(&tx_data)
+    let actual_legacy_digest = *V7SignatureHashes::new(&tx_data, &pq_spent_a)
         .unwrap()
         .signature_hash(&signable)
         .unwrap()

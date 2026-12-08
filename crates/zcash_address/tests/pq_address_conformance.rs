@@ -369,11 +369,14 @@ fn pq_receiver_scheme_length_companion_and_structure_rules() {
         core::cmp::Ordering::Less
     );
 
-    // Revision 0 PQ-only is rejected (`OnlyTransparent`).
+    // Revision 0 does not define the PQ typecode.
     for hrp in U0 {
         assert_eq!(
             Address::decode(&encode_items(hrp, &[pq_item(1, 3)])).unwrap_err(),
-            ParseError::OnlyTransparent
+            ParseError::NotDefinedInRevision {
+                typecode: DataTypecode::PqTransparent.into(),
+                revision: Revision::R0
+            }
         );
     }
 
@@ -569,18 +572,6 @@ proptest! {
 /// common-7: `Address::try_from_items` MUST NOT accept `Receiver::Unknown` carrying a known
 /// typecode (`0x00..=0x03`) with invalid length; every container accepted by `try_from_items`
 /// MUST round-trip through `encode` and `decode`.
-///
-/// Expected to FAIL on `origin/main` (`ae5f68ebe`): `Encoding::try_from_items` in
-/// `crates/zcash_address/src/kind/unified.rs` re-parses only `DataTypecode::Unknown(0x04)` and
-/// leaves `Receiver::Unknown { typecode: 0x03, data: [1; 5] }` unchecked, producing an encoded
-/// address that `Address::decode` rejects.
-///
-/// Suggested fix (non-consensus, wallet/address):
-/// - File & function: `crates/zcash_address/src/kind/unified.rs`, `Encoding::try_from_items`.
-/// - Root cause: Only `DataTypecode::Unknown(PQ_FORMAT_0_TYPECODE)` is re-parsed; other known
-///   data typecodes (`0x00..=0x03`) wrapped in `Unknown` bypass length validation.
-/// - Proposed fix: Re-parse every `Unknown` item whose numeric typecode is defined (`0x00..=0x04`)
-///   via `Self::Item::parse`, or reject `Unknown` for defined typecodes across all container kinds.
 #[test]
 fn common_7_unknown_receiver_with_known_typecode_rejected_at_construction() {
     let pq = Receiver::PqTransparent(PqReceiver::from_bytes([1; 33]));
@@ -606,20 +597,6 @@ fn common_7_unknown_receiver_with_known_typecode_rejected_at_construction() {
 /// common-10 / Decision D-11: Revision 2 `Address::decode` MUST conform to BIP 350 and agree
 /// with `pq_lookup::parse` on all 74 vectors — accepting all-uppercase strings (`TU1...`) and
 /// rejecting non-zero Bech32m padding bits so each address has one canonical spelling.
-///
-/// Expected to FAIL on `origin/main` (`ae5f68ebe`): `Encoding::decode` in
-/// `crates/zcash_address/src/kind/unified.rs` rejects `pq_only_uppercase` (passes un-lowercased
-/// HRP to `hrp_network`) and accepts `nonzero_padding_bits` (`byte_iter()` ignores non-zero
-/// trailing bits), diverging from `pq_lookup::parse`.
-///
-/// Suggested fix (non-consensus, address wire interoperability):
-/// - File & function: `crates/zcash_address/src/kind/unified.rs`, `Encoding::decode`.
-/// - Root cause: `CheckedHrpstring::new` leaves case handling to `hrp.as_str()` without
-///   lowercasing for Revision 2 HRPs, and `parsed.byte_iter()` does not reject non-zero / excess
-///   padding bits.
-/// - Proposed fix: For Revision 2 HRPs (`tu`, `zu`, `uvi`, `uvf`, and testnet/regtest variants),
-///   enforce BIP 350 case-folding (accept all-uppercase, reject mixed case) and reject non-zero or
-///   >=5-bit padding as `pq_lookup::parse` already does, then empty `GENERAL_DECODER_DIVERGENCES`.
 #[test]
 fn common_10_general_decoder_conforms_to_bip350_on_r2_pq_addresses() {
     let v: Value = serde_json::from_str(LOOKUP_VECTORS_JSON).expect("valid JSON");
@@ -650,19 +627,6 @@ fn common_10_general_decoder_conforms_to_bip350_on_r2_pq_addresses() {
 ///   including 1,056 bytes = 32 entries of 33 bytes) and rejects empty, 32-, 34-, 65-, and
 ///   67-byte items as well as P2PKH (`0x00`) and Sapling (`0x02`) companions.
 /// - `Ufvk::decode` rejects any `0x04` item in both Revision 2 (`uvf`) and Revision 0 (`uview`).
-///
-/// Expected to FAIL on `origin/main` (`ae5f68ebe`): viewing keys treat typecode `0x04` as opaque
-/// `Unknown` and implement none of the zcash/zips#1518 viewing-key validation rules (addressed in
-/// draft PR #816).
-///
-/// Suggested fix (non-consensus, wallet viewing keys):
-/// - File & function: `crates/zcash_address/src/kind/unified.rs`, `Uivk` / `Ufvk` item parsing
-///   and `try_from_items_internal` (landing the rules of #816).
-/// - Root cause: `Ivk::parse` and `Fvk::parse` leave typecode `0x04` in `Unknown`, skipping
-///   length (`len > 0 && len % 33 == 0`), companion, and UFVK prohibition checks.
-/// - Proposed fix: Parse `0x04` as a typed PQ receiver list (`Vec<PqReceiver>`, `len > 0`,
-///   `len % 33 == 0`, capped per D-11) in `Uivk` with Orchard-only companion checks, and reject
-///   typecode `0x04` unconditionally in `Ufvk`.
 #[test]
 fn common_5_viewing_key_pq_rules_and_fixtures() {
     // 13 pinned fixtures from the pre-deployment audit viewing-keys and shared-width suites.
@@ -773,24 +737,9 @@ fn common_5_viewing_key_pq_rules_and_fixtures() {
 }
 
 // Properties: PP-109, PP-111
-/// common-6 / Decision D-11: `Uivk::try_from_items` MUST reject a container whose encoded
-/// Bech32m representation exceeds `Bech32mZip316::CODE_LENGTH` (4,194,368 characters, reached
-/// around ~79,439 entries / ~2.62 MB) or the D-11 65,536-entry list cap, rather than accepting
-/// it and panicking in `Encoding::encode`.
-///
-/// Expected to FAIL on `origin/main` (`ae5f68ebe`): `try_from_items` bounds raw bytes against
-/// F4Jumble (`<= 4,194,368` bytes) instead of Bech32m 5-bit characters, so 80,000 entries
-/// (2,640,000 bytes -> ~4,224,000 chars) pass `try_from_items` and panic in `encode()`.
-///
-/// Suggested fix (non-consensus, wallet/address):
-/// - File & function: `crates/zcash_address/src/kind/unified.rs`, `Encoding::try_from_items` /
-///   container length validation (and `Bech32mZip316::CODE_LENGTH`).
-/// - Root cause: Raw payload length is checked against `4,194,368` bytes (F4Jumble limit) while
-///   `bech32::encode::<Bech32mZip316>` enforces `4,194,368` characters (roughly 5/8 as many bytes).
-/// - Proposed fix: Enforce the Bech32m character ceiling (plus the D-11 65,536-entry UIVK PQ list
-///   bound) inside `try_from_items_internal` so `encode()` is panic-free for every constructed value.
+/// The proposed D-11 PQ receiver list holds at most 65,536 entries.
 #[test]
-fn common_6_uivk_container_exceeding_bech32m_code_length_rejected_at_construction() {
+fn common_6_uivk_enforces_the_pq_receiver_list_cap() {
     let over_cap = Uivk::try_from_items(
         Revision::R2,
         vec![
@@ -803,6 +752,6 @@ fn common_6_uivk_container_exceeding_bech32m_code_length_rejected_at_constructio
     );
     assert!(
         over_cap.is_err(),
-        "common-6 (D-11 / PP-109): 80,000-entry UIVK (~4.22M Bech32m chars > CODE_LENGTH) must be rejected in try_from_items"
+        "common-6 (D-11 / PP-109): 80,000 receivers exceed the D-11 list limit"
     );
 }

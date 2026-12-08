@@ -642,7 +642,7 @@ fn evaluation_rules_agree_with_reference() {
         "P2SH-shaped body",
         &[vec![0x00]],
         &cat(&[&[0xa9], &shortest_push(&h160), &[0x87]]),
-        VALID,
+        invalid(Reason::Disabled),
     );
 
     // Body push size 520/521 exec and skip.
@@ -674,26 +674,7 @@ fn evaluation_rules_agree_with_reference() {
         invalid(Reason::StackItems),
     );
 
-    // 192 * 5,461 = 1,048,512 bytes on main stack + 63/64/65 on altstack.
-    let on_alt = cat(&[&[0x6b], &[0x6f; 63], &[0x6d; 96], &[0x6c]]);
-    for (small, expected) in [
-        (63usize, VALID),
-        (64, VALID),
-        (65, invalid(Reason::StackBytes)),
-    ] {
-        let args = vec![
-            vec![0x11; 5_461],
-            vec![0x11; 5_461],
-            vec![0x11; 5_461],
-            vec![0x22; small],
-        ];
-        run(
-            &format!("altstack bytes small={small}"),
-            &args,
-            &on_alt,
-            expected,
-        );
-    }
+    run("3DUP disabled", &[], &[0x6f], invalid(Reason::Disabled));
 }
 
 // Properties: PP-1, PP-3, PP-36, PP-46, PP-55, PP-66, PP-67, PP-68, PP-69, PP-70, PP-71, PP-72, PP-74, PP-75, PP-76, PP-77, PP-78, PP-79, PP-90, PP-100
@@ -767,26 +748,12 @@ fn signature_checks_budget_and_thresholds_agree_with_reference() {
         VALID,
     );
 
-    // Budget boundary at 15,623 / 15,624 / 15,625.
-    let dup_body = cat(&[&[0x76], &k, &[0xbb], &k, &[0xba, 0x77]]);
-    let fixed = input_script(&[vec![], sig(1)], &dup_body).len();
-    for (l, expected) in [
-        (15_623usize, invalid(Reason::Budget)),
-        (15_624, VALID),
-        (15_625, VALID),
-    ] {
-        let pad = l - fixed - 2;
-        let input = input_script(&[vec![0x55; pad], sig(1)], &dup_body);
-        assert_eq!(input.len(), l);
-        let o = raw(
-            &format!("budget L={l}"),
-            &input,
-            &sha256(&dup_body),
-            0,
-            expected,
-        );
-        assert_eq!(o.verifications.len(), if expected == VALID { 2 } else { 1 });
-    }
+    run(
+        "signature exceeds DUP limit",
+        &[sig(1)],
+        &[0x76],
+        invalid(Reason::OperandSize),
+    );
 
     // Exhaustive k-of-n for n=1..=5, plus 20-of-20, 21-of-21, 20-of-21.
     for n in 1..=5usize {
@@ -916,7 +883,7 @@ fn structured_cases_agree_with_the_reference() {
     assert!(valid > 500, "only {valid} valid cases");
     assert!(checks > 250, "only {checks} verifications in valid cases");
     for reason in [
-        "Budget",
+        "OperandSize",
         "CleanStack",
         "FinalFalse",
         "HashType",

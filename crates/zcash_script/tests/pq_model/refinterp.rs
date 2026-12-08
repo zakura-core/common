@@ -40,6 +40,7 @@ pub enum Reason {
     Commitment,
     BodyParse,
     BodyPushSize,
+    OperandSize,
     OpCount,
     Disabled,
     LegacyCheck,
@@ -367,7 +368,16 @@ fn need(stack: &[Vec<u8>], n: usize) -> Result<(), Reason> {
 fn is_disabled(op: u8) -> bool {
     matches!(
         op,
-        0x7e | 0x7f
+        0xa6 | 0xa7
+            | 0xa9
+            | 0x6e
+            | 0x6f
+            | 0x70
+            | 0x78
+            | 0x79
+            | 0x7d
+            | 0x7e
+            | 0x7f
             | 0x80
             | 0x81
             | 0x83
@@ -544,6 +554,22 @@ impl Machine<'_> {
             return Ok(());
         }
         let number = |item: &[u8]| read_number(item, 4);
+        let bounded_items = match op {
+            0x69 | 0x73 | 0x76 | 0xa8 | 0xaa => 1,
+            0x7c | 0x87 | 0x88 => 2,
+            0x7b => 3,
+            0x72 => 4,
+            0x71 => 6,
+            _ => 0,
+        };
+        if stack
+            .iter()
+            .rev()
+            .take(bounded_items)
+            .any(|item| item.len() > 520)
+        {
+            return Err(Reason::OperandSize);
+        }
         match op {
             0x61 | 0xb0 | 0xb2..=0xb9 => {}
             0x69 => {
@@ -559,21 +585,6 @@ impl Machine<'_> {
             0x6d => {
                 need(stack, 2)?;
                 stack.truncate(stack.len() - 2);
-            }
-            0x6e => {
-                need(stack, 2)?;
-                let n = stack.len();
-                stack.extend_from_within(n - 2..);
-            }
-            0x6f => {
-                need(stack, 3)?;
-                let n = stack.len();
-                stack.extend_from_within(n - 3..);
-            }
-            0x70 => {
-                need(stack, 4)?;
-                let n = stack.len();
-                stack.extend_from_within(n - 4..n - 2);
             }
             0x71 => {
                 need(stack, 6)?;
@@ -606,11 +617,7 @@ impl Machine<'_> {
                 let n = stack.len();
                 stack.remove(n - 2);
             }
-            0x78 => {
-                need(stack, 2)?;
-                stack.push(stack[stack.len() - 2].clone());
-            }
-            0x79 | 0x7a => {
+            0x7a => {
                 need(stack, 2)?;
                 let n = number(stack.last().unwrap())?;
                 stack.pop();
@@ -618,11 +625,10 @@ impl Machine<'_> {
                     return Err(Reason::StackUnderflow);
                 }
                 let at = stack.len() - 1 - n as usize;
-                let item = if op == 0x79 {
-                    stack[at].clone()
-                } else {
-                    stack.remove(at)
-                };
+                if n > 0 && stack[at..].iter().any(|item| item.len() > 520) {
+                    return Err(Reason::OperandSize);
+                }
+                let item = stack.remove(at);
                 stack.push(item);
             }
             0x7b => {
@@ -635,12 +641,6 @@ impl Machine<'_> {
                 need(stack, 2)?;
                 let n = stack.len();
                 stack.swap(n - 2, n - 1);
-            }
-            0x7d => {
-                need(stack, 2)?;
-                let n = stack.len();
-                let top = stack[n - 1].clone();
-                stack.insert(n - 2, top);
             }
             0x82 => {
                 need(stack, 1)?;
@@ -705,16 +705,12 @@ impl Machine<'_> {
                 stack.truncate(stack.len() - 3);
                 stack.push(boolean(min <= x && x < max));
             }
-            0xa6..=0xaa => {
-                let item = pop(stack)?;
-                let sha256 = |d: &[u8]| -> Vec<u8> { sha2::Sha256::digest(d).to_vec() };
-                let ripemd = |d: &[u8]| -> Vec<u8> { ripemd::Ripemd160::digest(d).to_vec() };
-                stack.push(match op {
-                    0xa6 => ripemd(&item),
-                    0xa7 => sha1::Sha1::digest(&item).to_vec(),
-                    0xa8 => sha256(&item),
-                    0xa9 => ripemd(&sha256(&item)),
-                    _ => sha256(&sha256(&item)),
+            0xa8 | 0xaa => {
+                let digest = sha2::Sha256::digest(pop(stack)?);
+                stack.push(if op == 0xa8 {
+                    digest.to_vec()
+                } else {
+                    sha2::Sha256::digest(digest).to_vec()
                 });
             }
             0xb1 => {

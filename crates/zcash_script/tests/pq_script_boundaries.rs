@@ -35,10 +35,8 @@ const OP_ENDIF: u8 = 0x68;
 const OP_VERIFY: u8 = 0x69;
 const OP_RETURN: u8 = 0x6a;
 const OP_TOALTSTACK: u8 = 0x6b;
-const OP_FROMALTSTACK: u8 = 0x6c;
 const OP_2DROP: u8 = 0x6d;
 const OP_2DUP: u8 = 0x6e;
-const OP_3DUP: u8 = 0x6f;
 const OP_DROP: u8 = 0x75;
 const OP_DUP: u8 = 0x76;
 const OP_SWAP: u8 = 0x7c;
@@ -308,52 +306,13 @@ fn limit_argument_body_and_body_push_sizes() {
 }
 
 // Properties: PP-1, PP-62, PP-64
-/// `MAX_STACK_BYTES` (1,048,576) at 1,048,575 / 1,048,576 / 1,048,577 across main and alt stacks.
+/// PQ scripts can duplicate a 520-byte item. Larger arguments remain usable without copying.
 #[test]
-fn limit_max_stack_bytes_with_altstack() {
+fn dup_operand_size_boundary() {
     assert_eq!(MAX_STACK_BYTES, 1_048_576);
-
-    // Case A: main stack only — 134 * 7,813 = 1,046,942 bytes + filler 1,633 / 1,634 / 1,635.
-    for (rest, ok) in [(1_633, true), (1_634, true), (1_635, false)] {
-        let mut body = vec![OP_DUP; 133];
-        body.extend(vec![OP_2DROP; 67]);
-        let args = [vec![3u8; rest], vec![1u8; 7_813]];
-        let (r, _) = run(&args, &body);
-        if ok {
-            assert_eq!(r, Ok(true), "main stack filler {rest}");
-        } else {
-            assert_eq!(
-                interp_err(&r),
-                Some(InterpreterError::StackBytes),
-                "main stack filler {rest}: {r:?}"
-            );
-        }
-    }
-
-    // Case B: single-byte step across combined main + alt stack.
-    // 192 items of 5,461 bytes = 1,048,512 bytes; an extra item parked on altstack supplies
-    // the final 63, 64, or 65 bytes (totals 1,048,575 / 1,048,576 / 1,048,577).
-    for small in [63usize, 64, 65] {
-        let args = vec![
-            vec![0x11u8; 5_461],
-            vec![0x11u8; 5_461],
-            vec![0x11u8; 5_461],
-            vec![0x22u8; small],
-        ];
-        let mut body = vec![OP_TOALTSTACK];
-        body.extend([OP_3DUP; 63]); // 3 + 63 * 3 = 192 items = 1,048,512 bytes on main stack
-        body.extend([OP_2DROP; 96]); // clear main stack
-        body.push(OP_FROMALTSTACK); // leave `small` (non-empty -> true)
-        let (r, _) = run(&args, &body);
-        if small <= 64 {
-            assert_eq!(r, Ok(true), "combined stack small={small}");
-        } else {
-            assert_eq!(
-                interp_err(&r),
-                Some(InterpreterError::StackBytes),
-                "combined stack small={small}: {r:?}"
-            );
-        }
+    for (size, expected) in [(520, None), (521, Some(InterpreterError::PqDupSize))] {
+        let (result, _) = run(&[vec![1; size]], &[OP_DUP, OP_DROP]);
+        assert_eq!(interp_err(&result), expected);
     }
 }
 
@@ -457,8 +416,7 @@ fn limit_op_count_executed_and_skipped() {
 // ---------------------------------------------------------------------------
 
 // Properties: PP-1, PP-67, PP-78, PP-79, PP-80
-/// Budget formula sweep across every length `0..=524_288`, exact evaluation boundary at
-/// `15,623 / 15,624 / 15,625`, `MAX_INPUT_CHECKS` (19 / 20 / 21), 20-of-20 with a 10,000-byte
+/// Budget formula sweep across every length `0..=524_288`, two independent signature arguments, `MAX_INPUT_CHECKS` (19 / 20 / 21), 20-of-20 with a 10,000-byte
 /// body at 166,323 bytes, and padding/filler check-budget behavior.
 #[test]
 fn check_budget_formula_boundaries_and_max_input_checks() {
@@ -473,51 +431,15 @@ fn check_budget_formula_boundaries_and_max_input_checks() {
     assert_eq!(MAX_INPUT_CHECKS * SIG_PUSH + BODY_PUSH_MAX, 166_323);
     assert_eq!(15 * SIG_PUSH + BODY_PUSH_MAX, 127_243);
 
-    // Exact evaluation boundary at 2 * 7,812 = 15,624: one signature checked twice.
+    // Each nonempty check consumes its own signature argument.
     let key = mock_key(5);
-    let mut dup_body = vec![OP_DUP];
-    dup_body.extend(push(&key));
-    dup_body.push(OP_CHECKPQSIGVERIFY);
-    dup_body.extend(push(&key));
-    dup_body.push(OP_CHECKPQSIG);
-    dup_body.extend([OP_SWAP, OP_DROP]);
-    for (total, ok) in [(15_623usize, false), (15_624, true), (15_625, true)] {
-        let fixed = push(&mock_sig(5)).len() + push(&dup_body).len() + 3;
-        let pad = vec![1u8; total - fixed];
-        let args = [pad, mock_sig(5)];
-        assert_eq!(input_script(&args, &dup_body).len(), total);
-        let (r, c) = run(&args, &dup_body);
-        if ok {
-            assert_eq!(r, Ok(true), "L={total}");
-            assert_eq!(c.non_empty.get(), 2);
-        } else {
-            assert_eq!(
-                interp_err(&r),
-                Some(InterpreterError::PqCheckBudget),
-                "L={total}"
-            );
-            assert_eq!(
-                c.non_empty.get(),
-                1,
-                "over-budget check must not reach verifier"
-            );
-        }
-    }
-
-    // Skipped body filler also counts toward L (budget counts every encoded input-script byte).
-    let mut body_paid = vec![OP_DUP];
-    body_paid.extend(push(&key));
-    body_paid.push(OP_CHECKPQSIGVERIFY);
-    body_paid.extend(push(&key));
-    body_paid.push(OP_CHECKPQSIG);
-    body_paid.extend([OP_0, OP_IF]);
-    for _ in 0..15 {
-        body_paid.extend(push(&[0u8; 520]));
-    }
-    body_paid.push(OP_ENDIF);
-    let (r, c) = run(&[mock_sig(5)], &body_paid);
-    assert_eq!(r, Ok(true));
-    assert_eq!(c.non_empty.get(), 2);
+    let mut body = push(&key);
+    body.push(OP_CHECKPQSIGVERIFY);
+    body.extend(push(&key));
+    body.push(OP_CHECKPQSIG);
+    let (result, checks) = run(&[mock_sig(5), mock_sig(5)], &body);
+    assert_eq!(result, Ok(true));
+    assert_eq!(checks.non_empty.get(), 2);
 
     // MAX_INPUT_CHECKS = 20: 19 and 20 pass; 21 aborts after exactly 20 verifications.
     for (k, ok) in [(19usize, true), (20, true), (21, false)] {
@@ -808,13 +730,16 @@ fn push_rules_minimal_encodings_no_p2sh_and_cltv() {
         );
     }
 
-    // No P2SH re-evaluation: HASH160 <20B> EQUAL over a failing inner script (`OP_RETURN`) passes.
+    // PQ scripts reject HASH160 even in the legacy P2SH template.
     let fake_redeem = [OP_RETURN];
     let h160: [u8; 20] = ripemd::Ripemd160::digest(Sha256::digest(fake_redeem)).into();
     let mut p2sh_like = vec![0xa9]; // OP_HASH160
     p2sh_like.extend(push(&h160));
     p2sh_like.push(OP_EQUAL);
-    assert_eq!(run(&[fake_redeem.to_vec()], &p2sh_like).0, Ok(true));
+    assert_eq!(
+        interp_err(&run(&[fake_redeem.to_vec()], &p2sh_like).0),
+        Some(InterpreterError::Pq160BitHash)
+    );
 
     // BIP 65 OP_CHECKLOCKTIMEVERIFY height/time/finality/5-byte u32::MAX endpoints.
     for (operand, lock_time, is_final, ok) in [
@@ -850,7 +775,7 @@ fn push_rules_minimal_encodings_no_p2sh_and_cltv() {
 // Properties: PP-50, PP-52, PP-65, PP-144
 /// Exhaustive 256-opcode sweep (`0x00..=0xff`) in executed and skipped branches, verified
 /// against the exact `invalid_anywhere` and `fails_only_when_executed` classifications of
-/// `opcode_table.json` (22 bytes invalid anywhere, 72 bytes invalid only when executed).
+/// `opcode_table.json` and the NU8 PQ opcode restrictions.
 #[test]
 fn exhaustive_256_opcode_sweep_matches_opcode_table() {
     let checker = MockChecker::accepting_all();
@@ -858,7 +783,9 @@ fn exhaustive_256_opcode_sweep_matches_opcode_table() {
     // Pinned sets from the pre-deployment audit `opcode_table.json` for bytes 0x4f..=0xff.
     const EXPECTED_INVALID_ANYWHERE: &[u8] = &[
         0x65, 0x66, // OP_VERIF, OP_VERNOTIF
+        0x6e, 0x6f, 0x70, 0x78, 0x79, 0x7d, // disabled copy opcodes
         0x7e, 0x7f, 0x80, 0x81, 0x83, 0x84, 0x85, 0x86, 0x8d, 0x8e, 0x95, 0x96, 0x97, 0x98, 0x99,
+        0xa6, 0xa7, 0xa9, // 160-bit hash opcodes
         0xab, // 15 disabled opcodes + OP_CODESEPARATOR (0xab)
         0xac, 0xad, 0xae, 0xaf, // 4 legacy signature opcodes
     ];
@@ -950,6 +877,14 @@ fn exhaustive_256_opcode_sweep_matches_opcode_table() {
             // Verify specific error classes for legacy checks vs disabled vs VERIF/VERNOTIF.
             let skipped_res = run_with(&[], &skipped, &checker);
             match byte {
+                0x6e | 0x6f | 0x70 | 0x78 | 0x79 | 0x7d => assert_eq!(
+                    interp_err(&skipped_res),
+                    Some(InterpreterError::PqCopyOpcode)
+                ),
+                0xa6 | 0xa7 | 0xa9 => assert_eq!(
+                    interp_err(&skipped_res),
+                    Some(InterpreterError::Pq160BitHash)
+                ),
                 0xac | 0xad => assert_eq!(
                     interp_err(&skipped_res),
                     Some(InterpreterError::PqLegacyCheckSig)

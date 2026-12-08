@@ -536,7 +536,7 @@ fn value_totals_above_64_bits_do_not_wrap_and_coinbase_rules_hold() {
         c.build_with_fields(fields.clone())
             .unwrap()
             .check_v7_transaction_rules(),
-        Err(TransactionRuleError::TransparentDeltaMismatch)
+        Err(TransactionRuleError::TransparentOutputTotalTooLarge)
     );
 
     // Exact coinbase PQ output passes; off-by-one fails; adding a PQ input fails construction.
@@ -875,9 +875,9 @@ fn threshold_authorizations_round_trip_with_one_transaction_id() {
         s.pq_out = vec![pq_out(4_000)];
 
         let unsigned_effects = s.balanced_effects_only().unwrap();
-        let digest = *V7SignatureHashes::new(&unsigned_effects)
+        let digest = *V7SignatureHashes::new(&unsigned_effects, &s.pq_spent)
             .unwrap()
-            .pq_signature_hash(0, &s.pq_spent)
+            .pq_signature_hash(0)
             .unwrap()
             .as_ref();
         let txid = s.tx().txid();
@@ -945,10 +945,10 @@ fn prepared_pq_inputs_is_send_sync_and_verifies_in_parallel() {
     s.pq_spent = vec![coin(5_000, &body), coin(5_000, &body)];
     s.pq_out = vec![pq_out(9_000)];
     let unsigned_effects = s.balanced_effects_only().unwrap();
-    let hashes = V7SignatureHashes::new(&unsigned_effects).unwrap();
+    let hashes = V7SignatureHashes::new(&unsigned_effects, &s.pq_spent).unwrap();
     let ctx = output::signing_context(NetworkType::Main, PARAMS);
     for i in 0..2 {
-        let d = *hashes.pq_signature_hash(i, &s.pq_spent).unwrap().as_ref();
+        let d = *hashes.pq_signature_hash(i).unwrap().as_ref();
         let mut sig = key.sign(&d, ctx).unwrap();
         sig.push(SIGHASH_ALL);
         s.pq_in[i].2 = input_script(&[sig], &body);
@@ -967,7 +967,7 @@ fn prepared_pq_inputs_is_send_sync_and_verifies_in_parallel() {
 }
 
 // ---------------------------------------------------------------------------
-// Spec-correct tests exposing unfixed D-06 / common-3 / common-8 / common-14 / pzip-18 issues
+// Regression tests for input counts, duplicate outpoints and output totals
 // ---------------------------------------------------------------------------
 
 // Properties: PP-22
@@ -976,20 +976,6 @@ fn prepared_pq_inputs_is_send_sync_and_verifies_in_parallel() {
 /// `Builder::add_transparent_pq_input_external`, and `pczt::Bundle::parse` MUST all reject
 /// duplicate PQ prevouts rather than wasting few-time signatures and deferring conflict
 /// detection to the node coin set.
-///
-/// Expected to FAIL on `origin/main` (`ae5f68ebe`): none of `check_transaction_local_rules`,
-/// `PqBuilder::add_input`, or `pczt::Bundle::parse` checks for repeated prevouts.
-///
-/// Suggested fix (consensus-critical in rules + non-consensus in builder/PCZT):
-/// - Files & functions:
-///   1. `crates/zcash_primitives/src/transaction/v7/rules.rs`, `check_transaction_local_rules`
-///   2. `crates/zcash_primitives/src/transaction/builder.rs`, `PqBuilder::add_input`
-///   3. `crates/zcash_primitives/src/transaction/pq/pczt/parse.rs`, `Bundle::parse`
-/// - Root cause: None of the three paths tracks seen `OutPoint`s across inputs.
-/// - Proposed fix: Track a `BTreeSet<&OutPoint>` across `transparent_inputs` and `pq_inputs`
-///   in `check_transaction_local_rules` returning a new `TransactionRuleError::DuplicatePrevout`,
-///   and reject duplicate outpoints eagerly in `Builder` (checking both legacy and PQ builders)
-///   and `pczt::Bundle::parse` (`ParseError::DuplicatePrevout`).
 #[test]
 fn d06_common_3_duplicate_pq_outpoints_rejected_by_rules_builder_and_pczt() {
     // 1. Consensus-level transaction-local rules.
@@ -1095,17 +1081,6 @@ fn d06_common_3_duplicate_pq_outpoints_rejected_by_rules_builder_and_pczt() {
 // Properties: PP-22
 /// D-06 / common-3 / pzip-17: an outpoint MUST NOT appear in both `tx_in` (legacy) and `pq_in`
 /// (post-quantum) in one v7 transaction.
-///
-/// Expected to FAIL on `origin/main` (`ae5f68ebe`): `check_transaction_local_rules` does not
-/// compare prevouts across `transparent_bundle.vin` and `pq.inputs`.
-///
-/// Suggested fix (consensus-critical):
-/// - File & function: `crates/zcash_primitives/src/transaction/v7/rules.rs`,
-///   `check_transaction_local_rules` (plus `Builder::add_transparent_pq_input` / legacy adders).
-/// - Root cause: Legacy and PQ input lists are validated independently with no cross-list
-///   uniqueness check.
-/// - Proposed fix: Insert every prevout from `transparent_inputs.iter().chain(pq_inputs.iter())`
-///   into one `BTreeSet` and return `TransactionRuleError::DuplicatePrevout` on collision.
 #[test]
 fn d06_common_3_cross_list_duplicate_outpoint_rejected_by_rules() {
     let mut s = Spec::empty();
@@ -1127,16 +1102,6 @@ fn d06_common_3_cross_list_duplicate_outpoint_rejected_by_rules() {
 // Properties: PP-12
 /// common-14: `Builder::add_transparent_pq_input` and `add_transparent_pq_input_external` MUST
 /// reject `OutPoint::NULL` immediately rather than accepting it and failing later at `build()`.
-///
-/// Expected to FAIL on `origin/main` (`ae5f68ebe`): `PqBuilder::add_input` in
-/// `crates/zcash_primitives/src/transaction/builder.rs` does not check `utxo == OutPoint::NULL`.
-///
-/// Suggested fix (non-consensus, builder ergonomics):
-/// - File & function: `crates/zcash_primitives/src/transaction/builder.rs`,
-///   `PqBuilder::add_input`.
-/// - Root cause: Null prevout check runs only inside `check_v7_transaction_rules` at build time.
-/// - Proposed fix: Reject `utxo == OutPoint::NULL` at entry to `PqBuilder::add_input` alongside
-///   the duplicate-prevout check of `common-3`.
 #[test]
 fn common_14_null_prevout_rejected_at_builder_add_input() {
     use zcash_primitives::transaction::builder::{BuildConfig, Builder, BundlePadding};
@@ -1171,21 +1136,6 @@ fn common_14_null_prevout_rejected_at_builder_add_input() {
 /// zero-based `pq_input_index`, `0..=65,535`). A transaction with 65,536 PQ inputs MUST decode
 /// and pass local rules; a transaction with 65,537 PQ inputs (even with check-free `OP_1` bodies)
 /// MUST be rejected so validity does not depend on body content at index 65,536.
-///
-/// Expected to FAIL on `origin/main` (`ae5f68ebe`): neither `v7::transparent::Effects::read` nor
-/// `check_transaction_local_rules` caps `pq_in_count` (or `tx_in_count`) at 65,536; only
-/// `sighash_v7::index_bytes` rejects index 65,536 when a body actually checks a signature.
-///
-/// Suggested fix (consensus-critical):
-/// - Files & functions:
-///   1. `crates/zcash_primitives/src/transaction/v7/transparent.rs`, `Effects::read`
-///   2. `crates/zcash_primitives/src/transaction/v7/pq.rs`, `Effects::read`
-///   3. `crates/zcash_primitives/src/transaction/v7/rules.rs`, `check_transaction_local_rules`
-/// - Root cause: Input lists decode unbounded `CompactSize` vectors while v7 sighash indices are
-///   2 bytes (`u16`).
-/// - Proposed fix: Enforce `inputs.len() <= 65_536` for both `tx_in` and `pq_in` during v7
-///   effecting decode (`InvalidData`) and in `check_transaction_local_rules` (`TooManyInputs`),
-///   matching `pczt::Bundle::parse` (`usize::from(u16::MAX) + 1`).
 #[test]
 fn d06_common_8_pq_input_count_cap_65536_accepts_and_65537_rejects() {
     let make_spec = |n: usize| {
@@ -1221,19 +1171,6 @@ fn d06_common_8_pq_input_count_cap_65536_accepts_and_65537_rejects() {
 // Properties: PP-25
 /// D-06 / pzip-18: the combined transparent output total (`sum(tx_out.value) + sum(pq_out.value)`)
 /// of a v7 transaction MUST NOT exceed `MAX_MONEY` (21,000,000 ZEC).
-///
-/// Expected to FAIL on `origin/main` (`ae5f68ebe`): `check_transaction_local_rules` in
-/// `crates/zcash_primitives/src/transaction/v7/rules.rs` computes `output_total: i128` to check
-/// `transparent_delta >= -output_total` but never bounds `output_total <= MAX_MONEY`.
-///
-/// Suggested fix (consensus-critical):
-/// - File & function: `crates/zcash_primitives/src/transaction/v7/rules.rs`,
-///   `check_transaction_local_rules`.
-/// - Root cause: Individual `TxOut`/`PqTxOut` values are bounded by `Zatoshis` (`<= MAX_MONEY`),
-///   but their combined sum `output_total` is unchecked against `MAX_MONEY`.
-/// - Proposed fix: Right after computing `output_total: i128`, return a new
-///   `TransactionRuleError::TransparentOutputTotalTooLarge` when
-///   `output_total > i128::from(MAX_MONEY)`.
 #[test]
 fn d06_pzip_18_combined_transparent_output_total_above_max_money_rejected() {
     // Case A: two PQ outputs of MAX_MONEY (sum = 2 * MAX_MONEY).

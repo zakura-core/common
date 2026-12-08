@@ -110,9 +110,9 @@ fn ref_pq_digest(
     pre.extend_from_slice(txid); // S.2
     pre.extend_from_slice(&amounts_sig_digest); // S.3
     pre.extend_from_slice(&scripts_sig_digest); // S.4
+    pre.extend_from_slice(&pq_spent_digest); // S.4b
     pre.extend_from_slice(&[0x00, 0x00]); // S.5-S.6 transparent bundle (0, 0)
     pre.extend_from_slice(b"ZTxPqSigContext_"); // P.1
-    pre.extend_from_slice(&pq_spent_digest); // P.2
     pre.extend_from_slice(prevout.hash()); // P.3
     pre.extend_from_slice(&prevout.n().to_le_bytes()); // P.4
     let coin = &pq_spent[index];
