@@ -64,10 +64,8 @@
 //!   it. So a block can never demand more checks than its size divided by the signature
 //!   size, however its scripts are written.
 //! - `DUP` copies an item of at most 520 bytes, the legacy limit on a stack element. A PQ
-//!   input may push items up to [`MAX_ARGUMENT_BYTES`], but a script cannot repeat work on
-//!   one of them: `DUP SHA256 DROP`, repeated, hashes at most 520 bytes per round, as in a
-//!   legacy script, not a whole signature. A copied signature could not buy a second check
-//!   anyway, since the budget above charges every check a signature's worth of input.
+//!   input may push items up to [`MAX_ARGUMENT_BYTES`]. Each round of `DUP SHA256 DROP`
+//!   hashes at most 520 bytes because `DUP` rejects a larger item before copying it.
 //! - No input runs more than [`MAX_INPUT_CHECKS`] such checks, however large it is. Legacy
 //!   consensus caps a `CHECKMULTISIG` threshold at twenty keys; a PQ script has no such
 //!   opcode, so the cap is on the input. It also bounds how many checks one input runs in
@@ -1184,41 +1182,34 @@ mod tests {
 
     #[test]
     fn additional_stack_byte_limit_counts_main_and_alternate_payloads() {
-        // Three maximum-size arguments, then 3DUP up to the byte bound, so the copies fit in
-        // the 201-operation limit. (DUP copies at most 520 bytes, so it cannot fill the stack.)
-        let input = push_len(MAX_ARGUMENT_BYTES).repeat(3);
-        let copies = MAX_STACK_BYTES / MAX_ARGUMENT_BYTES;
-        let triples = (copies - 3) / 3;
-        let items = 3 + 3 * triples;
-        let duplicates = vec![0x6f; triples];
-        let mut program = duplicates.clone();
-        // 2DROP, then DROP if needed, back down to a single item.
-        program.extend(vec![0x6d; (items - 1) / 2]);
-        program.extend(vec![0x75; (items - 1) % 2]);
-        assert_eq!(
-            eval_script(
-                &input,
-                &script::Code(program),
+        // DUP TOALTSTACK 1 leaves one copy on each stack and pushes one more byte.
+        // Use a small limit to test the exact boundary with a permitted copy.
+        let program = script::Code(vec![0x76, 0x6b, 0x51]);
+        let check = |limit| {
+            script::iter::eval(
+                program
+                    .parse()
+                    .map(|instruction| instruction.map_err(script::Error::Opcode)),
+                Flags::MinimalData,
+                &program,
+                parse_input_stack(&push_len(MAX_DUP_BYTES)).unwrap(),
                 &NullSignatureChecker(),
-                NO_CHECKS
-            ),
-            Ok(true)
-        );
-        let mut program = duplicates;
-        program.push(0x6b); // TOALTSTACK must not free the payload budget.
-        program.extend_from_slice(&[0x6f, 0x6a]); // 3DUP crosses the bound before RETURN.
+                Some(limit),
+            )
+        };
+        let copies = 2 * MAX_DUP_BYTES;
+        assert!(check(copies + 1).is_ok());
         assert!(matches!(
-            eval_script(
-                &input,
-                &script::Code(program),
-                &NullSignatureChecker(),
-                NO_CHECKS
-            ),
-            Err(Error::Script(script::Error::Interpreter(
+            check(copies),
+            Err(script::Error::Interpreter(
                 Some(_),
                 interpreter::Error::StackBytes
-            )))
+            ))
         ));
+    }
+
+    #[test]
+    fn input_rejects_more_than_the_stack_depth_limit() {
         assert!(
             eval_script(
                 &vec![0; 1001],

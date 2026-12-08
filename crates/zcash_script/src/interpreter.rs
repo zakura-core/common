@@ -108,7 +108,7 @@ pub enum Error {
 
     /// An executed `OP_DUP` in a PQ script would copy an item longer than 520 bytes, the
     /// legacy limit on a stack element. A PQ input may push items up to a signature's
-    /// length, but a script copies at most what a legacy script could.
+    /// length, but `OP_DUP` copies at most what a legacy script could.
     #[error("OP_DUP copies at most 520 bytes in a PQ script")]
     PqDupSize,
 
