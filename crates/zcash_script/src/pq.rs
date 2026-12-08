@@ -68,6 +68,10 @@
 //!   `DUP SHA256 DROP` hashes at most 520 bytes because `DUP` rejects a larger item before
 //!   copying it. `IFDUP` rejects a larger item whether or not it is true, so it neither
 //!   copies one nor scans one for its truth.
+//! - `SHA256`, `HASH256`, `EQUAL`, `EQUALVERIFY` and `VERIFY` read only items of at most
+//!   520 bytes too, since a script has no need to hash, compare or test the truth of a
+//!   signature-size argument. Such an argument can only be consumed by a PQ check, moved
+//!   or dropped. `SIZE` takes any item, because it reads only its length.
 //! - No input runs more than [`MAX_INPUT_CHECKS`] such checks, however large it is. Legacy
 //!   consensus caps a `CHECKMULTISIG` threshold at twenty keys; a PQ script has no such
 //!   opcode, so the cap is on the input. It also bounds how many checks one input runs in
@@ -139,6 +143,9 @@ pub const MAX_STACK_BYTES: usize = 1024 * 1024;
 /// The longest item an executed `DUP` or `IFDUP` may take: the legacy limit on a stack
 /// element.
 const MAX_DUP_BYTES: usize = opcode::push_value::LargeValue::MAX_SIZE;
+/// The longest item an executed `SHA256`, `HASH256`, `EQUAL`, `EQUALVERIFY` or `VERIFY` may
+/// read: the legacy limit on a stack element.
+const MAX_OPERAND_BYTES: usize = opcode::push_value::LargeValue::MAX_SIZE;
 /// The largest body, the script an output commits to. It keeps the existing script-size
 /// bound.
 pub const MAX_BODY_BYTES: usize = script::Code::MAX_SIZE;
@@ -538,6 +545,37 @@ fn reject_long_dup(state: &interpreter::State) -> Result<(), interpreter::Error>
     Ok(())
 }
 
+/// How many items from the top of the stack `operation` reads whose length
+/// [`MAX_OPERAND_BYTES`] bounds: one for `SHA256`, `HASH256` and `VERIFY`, two for `EQUAL`
+/// and `EQUALVERIFY`, and none for every other opcode.
+fn bounded_operands(operation: Operation) -> usize {
+    match operation {
+        Operation::OP_SHA256 | Operation::OP_HASH256 | Operation::OP_VERIFY => 1,
+        Operation::OP_EQUAL | Operation::OP_EQUALVERIFY => 2,
+        _ => 0,
+    }
+}
+
+/// Fails an executed opcode when any of the top `count` items is longer than
+/// [`MAX_OPERAND_BYTES`]. Missing items are left for the opcode to report, and a skipped
+/// opcode reads nothing and passes.
+fn reject_long_operands(
+    state: &interpreter::State,
+    count: usize,
+) -> Result<(), interpreter::Error> {
+    if interpreter::should_exec(&state.vexec)
+        && (0..count).any(|i| {
+            state
+                .stack
+                .rget(i)
+                .is_ok_and(|item| item.len() > MAX_OPERAND_BYTES)
+        })
+    {
+        return Err(interpreter::Error::PqOperandSize);
+    }
+    Ok(())
+}
+
 /// Fails an executed `IF` or `NOTIF` whose argument is anything but an empty item or
 /// `0x01` (Bitcoin's `MINIMALIF`), so a third party cannot swap the spender's branch choice
 /// for another value of the same truth.
@@ -584,6 +622,12 @@ impl script::iter::Instruction for PqInstruction<'_> {
                 op @ PossiblyBad::Good(Opcode::Operation(Operation::OP_DUP | Operation::OP_IFDUP)),
             ) => {
                 reject_long_dup(&state)?;
+                opcode::Evaluable::eval(op, flags, script, checker, state)
+            }
+            Self::SharedOpcode(op @ PossiblyBad::Good(Opcode::Operation(operation)))
+                if bounded_operands(*operation) > 0 =>
+            {
+                reject_long_operands(&state, bounded_operands(*operation))?;
                 opcode::Evaluable::eval(op, flags, script, checker, state)
             }
             Self::SharedOpcode(op) => opcode::Evaluable::eval(op, flags, script, checker, state),
@@ -1113,6 +1157,88 @@ mod tests {
                 interpreter::Error::PqDupSize
             )))
         )
+    }
+
+    fn failed_with_operand_size(result: Result<bool, Error>) -> bool {
+        matches!(
+            result,
+            Err(Error::Script(script::Error::Interpreter(
+                Some(_),
+                interpreter::Error::PqOperandSize
+            )))
+        )
+    }
+
+    fn run_program(input: &[u8], program: &[u8]) -> Result<bool, Error> {
+        eval_script(
+            input,
+            &script::Code(program.to_vec()),
+            &NullSignatureChecker(),
+            NO_CHECKS,
+        )
+    }
+
+    #[test]
+    fn hashing_and_verify_read_at_most_a_legacy_stack_element() {
+        assert_eq!(MAX_OPERAND_BYTES, 520);
+        // SHA256 and HASH256 leave a digest; VERIFY consumes the item, then 1 is the result.
+        for program in [vec![0xa8], vec![0xaa], vec![0x69, 0x51]] {
+            let opcode = program[0];
+            assert_eq!(
+                run_program(&push_len(MAX_OPERAND_BYTES), &program),
+                Ok(true),
+                "{opcode:#x}"
+            );
+            for length in [MAX_OPERAND_BYTES + 1, MAX_ARGUMENT_BYTES] {
+                assert!(
+                    failed_with_operand_size(run_program(&push_len(length), &program)),
+                    "{opcode:#x} on {length} bytes"
+                );
+            }
+            // In a branch that does not run, the opcode reads nothing: 0 IF <op> ENDIF.
+            assert_eq!(
+                run_program(&push_len(MAX_ARGUMENT_BYTES), &[0x00, 0x63, opcode, 0x68]),
+                Ok(true),
+                "{opcode:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn equal_and_equalverify_read_at_most_a_legacy_stack_element_on_either_side() {
+        let two = |first: usize, second: usize| {
+            let mut input = push_len(first);
+            input.extend(push_len(second));
+            input
+        };
+        // EQUAL leaves its result; EQUALVERIFY consumes it, then 1 is the result.
+        for program in [vec![0x87], vec![0x88, 0x51]] {
+            let opcode = program[0];
+            assert_eq!(
+                run_program(&two(MAX_OPERAND_BYTES, MAX_OPERAND_BYTES), &program),
+                Ok(true),
+                "{opcode:#x}"
+            );
+            for (first, second) in [
+                (MAX_OPERAND_BYTES + 1, MAX_OPERAND_BYTES),
+                (MAX_OPERAND_BYTES, MAX_OPERAND_BYTES + 1),
+                (MAX_ARGUMENT_BYTES, MAX_ARGUMENT_BYTES),
+            ] {
+                assert!(
+                    failed_with_operand_size(run_program(&two(first, second), &program)),
+                    "{opcode:#x} on {first} and {second} bytes"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn size_still_reads_the_length_of_a_signature_size_argument() {
+        // <argument> | SIZE DROP: reads only the length, so no bound applies.
+        assert_eq!(
+            run_program(&push_len(MAX_ARGUMENT_BYTES), &[0x82, 0x75]),
+            Ok(true)
+        );
     }
 
     #[test]
