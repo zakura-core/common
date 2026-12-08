@@ -60,7 +60,8 @@ pub const PQ_FORMAT_0_TYPECODE: u32 = 0x04;
 /// The output format byte a payment to a [`PQ_FORMAT_0_TYPECODE`] receiver carries.
 pub const PQ_FORMAT_0: u8 = 0;
 
-/// The length of a format 0 commitment: a SHA-256 hash of the spending script.
+/// The length of a format 0 commitment: a personalized BLAKE2b-256 hash of the spending
+/// script.
 pub const PQ_COMMITMENT_BYTES: usize = 32;
 
 /// The length of a post-quantum receiver's data: the scheme byte, then the commitment.

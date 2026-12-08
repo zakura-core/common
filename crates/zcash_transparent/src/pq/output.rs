@@ -1,13 +1,13 @@
 //! A PQ transparent output, carrying a format and a scheme, and the spends that satisfy it.
 //!
 //! A PQ output is not a script. It is a value, an output format, a signature scheme
-//! within that format, and a commitment: the `SHA-256` of the script (the *body*) that a
-//! spend must reveal and satisfy. In a v7 transaction these are fields of an entry in the
+//! within that format, and a commitment: the personalized `BLAKE2b-256` of the script (the *body*) that a
+//! spend must reveal and satisfy (see [`commitment_to`]). In a v7 transaction these are fields of an entry in the
 //! PQ output list of the transparent bundle (ZIP 248 type 0, variant 0), which
 //! `zakura-primitives` encodes; this module holds what the spend rules need from them, [`PqOutput`].
 //!
 //! Format 0 is the only format defined so far: its commitment is always a thirty-two-byte
-//! `SHA-256`, and scheme 1, Bonsai, is its only scheme. A later format can change what the
+//! personalized `BLAKE2b-256`, and scheme 1, Bonsai, is its only scheme. A later format can change what the
 //! commitment is without a new bundle type, and a later scheme can be added without a new
 //! format. Within format 0 the scheme selects the parameter set and the signing context,
 //! and each pair has its own [`signing_context`], which also names the network.
@@ -48,12 +48,29 @@ use zcash_script::{
     script::{self, Code},
 };
 
-use crate::util::sha256;
-
 use super::ParameterSet;
 
 /// The commitment length format 0 fixes.
 pub const COMMITMENT_BYTES: usize = 32;
+
+/// The `BLAKE2b` personalization of a format 0 commitment.
+pub const COMMITMENT_PERSONALIZATION: &[u8; 16] = b"ZcashIP273Script";
+
+/// The format 0 commitment to `body`: `BLAKE2b-256` over the exact body bytes, personalized
+/// with [`COMMITMENT_PERSONALIZATION`].
+///
+/// The personalization keeps the commitment apart from every other hash of the same bytes,
+/// such as a pay-to-script hash of an identical script on another chain, and matches the
+/// personalized `BLAKE2b-256` the transaction digests already use.
+pub fn commitment_to(body: &[u8]) -> [u8; COMMITMENT_BYTES] {
+    blake2b_simd::Params::new()
+        .hash_length(COMMITMENT_BYTES)
+        .personal(COMMITMENT_PERSONALIZATION)
+        .hash(body)
+        .as_bytes()
+        .try_into()
+        .expect("the hash length is COMMITMENT_BYTES")
+}
 
 /// Fixed signing context, bound to the output format, its scheme, and the network.
 ///
@@ -137,7 +154,7 @@ impl PqOutput {
     /// not that it can succeed.
     pub fn committing_to(parameters: ParameterSet, body: &Code) -> Result<Self, Error> {
         pq::check_body(body)?;
-        Ok(Self::new(parameters, sha256::hash(&body.0)))
+        Ok(Self::new(parameters, commitment_to(&body.0)))
     }
 
     /// The parameter set this output's scheme selects.
@@ -159,7 +176,7 @@ impl PqOutput {
         // The scan applies the script-size and stack-depth bounds, so an oversized pushed
         // script is rejected without hashing up to the whole input's worth of bytes.
         let scanned = pq::SpendingInput::scan(input)?;
-        if sha256::hash(scanned.body()) != self.commitment {
+        if commitment_to(scanned.body()) != self.commitment {
             return Err(Error::CommitmentMismatch);
         }
         Ok(PqSpend {

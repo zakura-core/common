@@ -27,9 +27,7 @@ use core::fmt;
 
 use zcash_script::{pq::OP_CHECKPQSIG, script::Code};
 
-use crate::util::sha256;
-
-use super::ParameterSet;
+use super::{ParameterSet, output::commitment_to};
 
 /// The largest number of bytes a single byte can push directly.
 ///
@@ -89,7 +87,7 @@ pub fn body(parameters: ParameterSet, public_key: &[u8]) -> Result<Code, Error> 
 
 /// The commitment an output carries for a single signer holding `public_key`.
 pub fn commitment(parameters: ParameterSet, public_key: &[u8]) -> Result<[u8; 32], Error> {
-    body(parameters, public_key).map(|body| sha256::hash(&body.0))
+    body(parameters, public_key).map(|body| commitment_to(&body.0))
 }
 
 #[cfg(test)]
@@ -133,7 +131,7 @@ mod tests {
         );
         assert_eq!(
             hex::encode(commitment(ParameterSet::Bonsai, &key).expect("key length matches")),
-            "28e3c0184c4c19c99ba71f135629cc9be25f4ecd0dc8429265e1c6e6cb70012e"
+            "40ea1dc25507b3479d9b268a47f3fd5b69abab599f6291780fb799d9ea5f1303"
         );
     }
 
@@ -143,7 +141,7 @@ mod tests {
         let body = body(ParameterSet::Bonsai, &key).expect("key length matches");
         assert_eq!(
             commitment(ParameterSet::Bonsai, &key).expect("key length matches"),
-            sha256::hash(&body.0)
+            commitment_to(&body.0)
         );
     }
 

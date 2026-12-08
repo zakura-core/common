@@ -546,7 +546,7 @@ fn the_signer_checks_every_input_before_it_signs_one() {
         input.coin = PqTxOut::new(
             input.coin.value(),
             ParameterSet::Bonsai,
-            ::transparent::util::sha256::hash(&input.body),
+            ::transparent::pq::output::commitment_to(&input.body),
         );
     }
     let tx = effects(&parts);

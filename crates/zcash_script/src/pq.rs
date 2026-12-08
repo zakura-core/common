@@ -33,7 +33,7 @@
 //! The 160-bit hash opcodes `RIPEMD160`, `SHA1` and `HASH160` are invalid wherever they
 //! appear in a PQ script too. Generic attacks on a 160-bit hash find a collision in about
 //! 2^80 evaluations, and Grover's algorithm finds a preimage in about 2^80 quantum
-//! evaluations; for SHA-256, which the commitment uses, both are about 2^128. Practical
+//! evaluations; for the 32-byte commitment and for SHA-256, both are about 2^128. Practical
 //! collisions are known for SHA-1. SHA extensions accelerate SHA-1 and SHA-256 but not
 //! RIPEMD-160, which on such CPUs makes it the costliest hash per byte of an argument of up
 //! to [`MAX_ARGUMENT_BYTES`]. `SHA256` and `HASH256` remain. A hash lock that pairs with a
@@ -504,7 +504,7 @@ fn reject_legacy_signature_checks(op: PossiblyBad) -> Result<PossiblyBad, script
 /// anywhere in a PQ script, executed or not, and returns every other opcode unchanged.
 ///
 /// A 160-bit hash gives a lock about 2^80 resistance to collisions and to a quantum preimage
-/// search, against about 2^128 for the SHA-256 commitment. `SHA256` and `HASH256` remain.
+/// search, against about 2^128 for the 32-byte commitment. `SHA256` and `HASH256` remain.
 fn reject_160_bit_hashes(op: PossiblyBad) -> Result<PossiblyBad, script::Error> {
     match op {
         PossiblyBad::Good(Opcode::Operation(
