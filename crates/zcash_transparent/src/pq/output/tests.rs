@@ -362,9 +362,9 @@ fn a_two_of_three_checkpqsigadd_spend_runs_two_checks() {
 #[test]
 fn a_copied_real_signature_is_refused_at_the_copy_even_when_the_input_pays_for_it() {
     let key = signing_key(1);
-    // SWAP DROP, then DUP <K> CHECKPQSIGVERIFY <K> CHECKPQSIG: one signature, two checks,
-    // and a junk argument below it the body discards.
-    let mut body = vec![0x7c, 0x75, 0x76];
+    // NIP, then DUP <K> CHECKPQSIGVERIFY <K> CHECKPQSIG: one signature, two checks, and a
+    // junk argument below it the body discards without moving the signature.
+    let mut body = vec![0x77, 0x76];
     body.extend(push(&key.public_key()));
     body.push(pq::OP_CHECKPQSIGVERIFY);
     body.extend(push(&key.public_key()));

@@ -70,8 +70,16 @@
 //!   copies one nor scans one for its truth.
 //! - `SHA256`, `HASH256`, `EQUAL`, `EQUALVERIFY` and `VERIFY` read only items of at most
 //!   520 bytes too, since a script has no need to hash, compare or test the truth of a
-//!   signature-size argument. Such an argument can only be consumed by a PQ check, moved
-//!   or dropped. `SIZE` takes any item, because it reads only its length.
+//!   signature-size argument. `SIZE` takes any item, because it reads only its length.
+//! - `SWAP`, `ROT`, `2SWAP` and `2ROT` reorder only items of at most 520 bytes: every item
+//!   whose position they change is bounded. Scripts such as Lightning's HTLCs reorder keys,
+//!   preimages, numbers and empty items, all far smaller. A signature-size argument keeps
+//!   its place: a PQ check can consume it, and it can be dropped, moved to the alternate
+//!   stack and back in order, have its length read, or be left as the final result, but
+//!   not copied, hashed, compared, reordered or tested for truth by an opcode. The final
+//!   result is the one exception to the 520-byte bound: its truth is checked once per
+//!   input, over at most one argument the input already pays for, so it cannot be
+//!   repeated the way an opcode can.
 //! - No input runs more than [`MAX_INPUT_CHECKS`] such checks, however large it is. Legacy
 //!   consensus caps a `CHECKMULTISIG` threshold at twenty keys; a PQ script has no such
 //!   opcode, so the cap is on the input. It also bounds how many checks one input runs in
@@ -144,7 +152,8 @@ pub const MAX_STACK_BYTES: usize = 1024 * 1024;
 /// element.
 const MAX_DUP_BYTES: usize = opcode::push_value::LargeValue::MAX_SIZE;
 /// The longest item an executed `SHA256`, `HASH256`, `EQUAL`, `EQUALVERIFY` or `VERIFY` may
-/// read: the legacy limit on a stack element.
+/// read, or `SWAP`, `ROT`, `2SWAP` or `2ROT` may reorder: the legacy limit on a stack
+/// element.
 const MAX_OPERAND_BYTES: usize = opcode::push_value::LargeValue::MAX_SIZE;
 /// The largest body, the script an output commits to. It keeps the existing script-size
 /// bound.
@@ -545,13 +554,17 @@ fn reject_long_dup(state: &interpreter::State) -> Result<(), interpreter::Error>
     Ok(())
 }
 
-/// How many items from the top of the stack `operation` reads whose length
-/// [`MAX_OPERAND_BYTES`] bounds: one for `SHA256`, `HASH256` and `VERIFY`, two for `EQUAL`
-/// and `EQUALVERIFY`, and none for every other opcode.
+/// How many items from the top of the stack `operation` reads or reorders whose length
+/// [`MAX_OPERAND_BYTES`] bounds: one for `SHA256`, `HASH256` and `VERIFY`, two for `EQUAL`,
+/// `EQUALVERIFY` and `SWAP`, three for `ROT`, four for `2SWAP`, six for `2ROT`, and none for
+/// every other opcode. A reorder counts every item whose position it changes.
 fn bounded_operands(operation: Operation) -> usize {
     match operation {
         Operation::OP_SHA256 | Operation::OP_HASH256 | Operation::OP_VERIFY => 1,
-        Operation::OP_EQUAL | Operation::OP_EQUALVERIFY => 2,
+        Operation::OP_EQUAL | Operation::OP_EQUALVERIFY | Operation::OP_SWAP => 2,
+        Operation::OP_ROT => 3,
+        Operation::OP_2SWAP => 4,
+        Operation::OP_2ROT => 6,
         _ => 0,
     }
 }
@@ -880,6 +893,8 @@ pub fn eval_script(
     if stack.len() != 1 {
         return Err(script::Error::CleanStack.into());
     }
+    // The result's truth is read whatever its length. This runs once per input, so unlike
+    // the opcodes bounded by `MAX_OPERAND_BYTES` it cannot be repeated over a long item.
     Ok(stack
         .last()
         .is_ok_and(|item| interpreter::cast_to_bool(item)))
@@ -1230,6 +1245,77 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn swap_rot_2swap_and_2rot_reorder_only_legacy_size_items() {
+        // <items> | op DROP x window 1: reorders the items, then discards them.
+        for (opcode, window) in [(0x7c, 2), (0x7b, 3), (0x72, 4), (0x71, 6)] {
+            let program = |prefix: &[u8]| {
+                let mut program = prefix.to_vec();
+                program.extend(core::iter::repeat_n(0x75, window));
+                program.push(0x51);
+                program
+            };
+            let items = |long: Option<(usize, usize)>| {
+                (0..window)
+                    .flat_map(|position| match long {
+                        Some((at, length)) if at == position => push_len(length),
+                        _ => push_len(MAX_OPERAND_BYTES),
+                    })
+                    .collect::<Vec<u8>>()
+            };
+            assert_eq!(
+                run_program(&items(None), &program(&[opcode])),
+                Ok(true),
+                "{opcode:#x}"
+            );
+            // A longer item anywhere in the window is refused.
+            for position in 0..window {
+                for length in [MAX_OPERAND_BYTES + 1, MAX_ARGUMENT_BYTES] {
+                    assert!(
+                        failed_with_operand_size(run_program(
+                            &items(Some((position, length))),
+                            &program(&[opcode])
+                        )),
+                        "{opcode:#x} at {position} with {length} bytes"
+                    );
+                }
+            }
+            // A reorder in a branch that does not run moves nothing: 0 IF op ENDIF.
+            assert_eq!(
+                run_program(
+                    &items(Some((0, MAX_ARGUMENT_BYTES))),
+                    &program(&[0x00, 0x63, opcode, 0x68])
+                ),
+                Ok(true),
+                "{opcode:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_htlc_style_swap_of_a_key_and_a_preimage_still_runs() {
+        use sha2::{Digest, Sha256};
+        // <preimage> | <key> SWAP SIZE 32 EQUALVERIFY SHA256 <digest> EQUALVERIFY DROP 1: the
+        // way Lightning's HTLCs bring a preimage above a key to check it.
+        let preimage = [7; 32];
+        let mut program = check_tests::push(&[9; 40]);
+        program.extend([0x7c, 0x82, 0x01, 0x20, 0x88, 0xa8]);
+        program.extend(check_tests::push(&Sha256::digest(preimage)));
+        program.extend([0x88, 0x75, 0x51]);
+        assert_eq!(
+            run_program(&check_tests::push(&preimage), &program),
+            Ok(true)
+        );
+        // A signature-size item in the preimage's place is refused at the SWAP.
+        assert!(matches!(
+            run_program(&push_len(MAX_ARGUMENT_BYTES), &program),
+            Err(Error::Script(script::Error::Interpreter(
+                Some(PossiblyBad::Good(Opcode::Operation(Operation::OP_SWAP))),
+                interpreter::Error::PqOperandSize
+            )))
+        ));
     }
 
     #[test]
