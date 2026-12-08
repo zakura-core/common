@@ -66,6 +66,14 @@ pub const PQ_COMMITMENT_BYTES: usize = 32;
 /// The length of a post-quantum receiver's data: the scheme byte, then the commitment.
 pub const PQ_RECEIVER_BYTES: usize = 1 + PQ_COMMITMENT_BYTES;
 
+/// The data items that a container with a [`PQ_FORMAT_0_TYPECODE`] item must not hold: the
+/// receivers and viewing keys of P2PKH, P2SH and Sapling.
+const PQ_FORBIDDEN_COMPANIONS: [DataTypecode; 3] = [
+    DataTypecode::P2pkh,
+    DataTypecode::P2sh,
+    DataTypecode::Sapling,
+];
+
 /// The post-quantum signature scheme that a post-quantum receiver names, within format 0.
 ///
 /// A consumer must not reject a receiver because it does not know its scheme, so a scheme
@@ -74,7 +82,7 @@ pub const PQ_RECEIVER_BYTES: usize = 1 + PQ_COMMITMENT_BYTES;
 /// undefined pair is invalid in the transaction that creates it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PqScheme {
-    /// Bonsai (ZPQ-SHA2-160), scheme byte `0x01`.
+    /// Bonsai (ZPQ-B2SB-160), scheme byte `0x01`.
     Bonsai,
     /// A scheme byte this crate does not define. It never holds a defined scheme's byte.
     Unknown(u8),
@@ -183,9 +191,8 @@ pub enum DataTypecode {
 impl DataTypecode {
     pub fn is_transparent(&self) -> bool {
         // A PQ receiver is transparent: it has the on-chain visibility of any transparent
-        // output, so an address offering nothing else is still a transparent-only address and
-        // is rejected as one under Revision 0. That is what makes `ParseError::OnlyTransparent`
-        // reachable for a PQ-only Revision 0 address.
+        // output, so a Revision 2 address that offers it uses the transparent-including
+        // (`tu`) prefix.
         matches!(
             self,
             DataTypecode::P2pkh | DataTypecode::P2sh | DataTypecode::PqTransparent
@@ -211,8 +218,8 @@ impl DataTypecode {
 
             // A PQ receiver outranks legacy transparent, being strictly stronger
             // authorization, and ranks below both shielded pools, being transparent. The PQ
-            // companion rule allows it beside Orchard alone, so in an address the order is
-            // Orchard, then this receiver.
+            // companion rule forbids P2PKH, P2SH and Sapling beside it, so in an address the
+            // order is Orchard, then this receiver, then any unknown receivers.
             (PqTransparent, _) => cmp::Ordering::Less,
             (_, PqTransparent) => cmp::Ordering::Greater,
 
@@ -533,9 +540,14 @@ impl Error for P2shItemError {}
 pub enum ParseError {
     /// The unified container contains both P2PKH and P2SH items.
     BothP2phkAndP2sh,
-    /// A Unified Address with a post-quantum item (`0x04`) contains
-    /// a data item other than that one and an Orchard-protocol item (`0x03`).
+    /// A unified container with a post-quantum item (`0x04`) contains a data item that may
+    /// not accompany it. Every constructor and the decoder reject a P2PKH (`0x00`), P2SH
+    /// (`0x01`) or Sapling (`0x02`) item. [`Encoding::try_from_items`] also rejects any
+    /// other data item beside a post-quantum receiver, except one Orchard receiver (`0x03`).
     InvalidPqCompanion(DataTypecode),
+    /// A Unified Full Viewing Key contains a post-quantum item (`0x04`), which no full
+    /// viewing key may carry.
+    PqItemInFullViewingKey,
     /// The unified container contains a duplicated typecode.
     DuplicateTypecode(Typecode),
     /// The parsed typecode exceeds the maximum allowed CompactSize value.
@@ -583,6 +595,10 @@ impl fmt::Display for ParseError {
                 f,
                 "unified container with a post-quantum item cannot contain data typecode 0x{:02X}",
                 u32::from(*dt)
+            ),
+            ParseError::PqItemInFullViewingKey => write!(
+                f,
+                "a unified full viewing key cannot contain a post-quantum item"
             ),
             ParseError::DuplicateTypecode(c) => write!(f, "Duplicate typecode {}", u32::from(*c)),
             ParseError::InvalidTypecodeValue(v) => write!(f, "Typecode value out of range {v}"),
@@ -651,8 +667,8 @@ pub(crate) mod private {
     use corez::io::Write;
 
     use super::{
-        MUST_UNDERSTAND_METADATA_MIN, MetadataItem, MetadataTypecode, PADDING_LEN, ParseError,
-        Typecode, Uitem, f4jumble,
+        MUST_UNDERSTAND_METADATA_MIN, MetadataItem, MetadataTypecode, PADDING_LEN,
+        PQ_FORBIDDEN_COMPANIONS, ParseError, Typecode, Uitem, f4jumble,
     };
     use crate::unified::Revision;
     use zcash_protocol::consensus::NetworkType;
@@ -947,6 +963,21 @@ pub(crate) mod private {
                                 revision,
                             });
                         }
+                        // The post-quantum item (0x04) is defined for Revision 2 alone, in
+                        // every container kind. Revision 0 counts only 0x00 and 0x01 as
+                        // transparent, so a Revision 0 consumer could not tell that an
+                        // address holding 0x04 offers a transparent receiver. At Revision 2
+                        // the `tu` prefix says so. The typecode is compared by value,
+                        // because a container kind that does not parse the item carries it
+                        // as an opaque item.
+                        if revision == Revision::R0
+                            && u32::from(d.typecode()) == super::PQ_FORMAT_0_TYPECODE
+                        {
+                            return Err(ParseError::NotDefinedInRevision {
+                                typecode: Typecode::Data(super::DataTypecode::PqTransparent),
+                                revision,
+                            });
+                        }
                     }
                     Uitem::Metadata(m) => match m.typecode() {
                         // No revision permits a MUST-understand item that this
@@ -996,8 +1027,16 @@ pub(crate) mod private {
                 return Err(ParseError::NoDataItems);
             }
 
-            // A PQ address may also carry an Orchard receiver, including when Orchard is
-            // opaque to this build. Metadata is checked independently.
+            // A container with a post-quantum item (0x04) must not hold a P2PKH (0x00),
+            // P2SH (0x01) or Sapling (0x02) item. A sender that does not know 0x04 would
+            // pay one of those instead, and its funds would lack post-quantum protection.
+            // An Orchard item (0x03) is a safe fallback and stays allowed. An item whose
+            // typecode this crate does not recognise is ignored, as ZIP 316 requires, so
+            // a container that pairs 0x04 with an item defined later still parses. The
+            // typecodes are compared by value, because a consumer built without support
+            // for a pool carries that pool's item as an opaque item. Metadata is checked
+            // independently. This is the Consumer rule. `Encoding::try_from_items` also
+            // applies the stricter Producer rule.
             let has_pq = items.iter().any(|item| {
                 matches!(
                     item,
@@ -1008,8 +1047,9 @@ pub(crate) mod private {
                 for item in &items {
                     if let Uitem::Data(d) = item {
                         let dt = d.typecode();
-                        if dt != super::DataTypecode::PqTransparent
-                            && u32::from(dt) != u32::from(super::DataTypecode::Orchard)
+                        if PQ_FORBIDDEN_COMPANIONS
+                            .iter()
+                            .any(|forbidden| u32::from(*forbidden) == u32::from(dt))
                         {
                             return Err(ParseError::InvalidPqCompanion(dt));
                         }
@@ -1027,8 +1067,11 @@ pub(crate) mod private {
 
             let container = Self::from_inner(revision, items);
 
-            // F4Jumble accepts only inputs in `VALID_LENGTH`, and its input is the raw
-            // encoding followed by the padding.
+            // `Encoding::encode` jumbles the raw encoding followed by the padding and
+            // writes the result as a Bech32m string. F4Jumble accepts only inputs in
+            // `VALID_LENGTH`, and `Bech32mZip316::CODE_LENGTH` holds every such input, so
+            // bounding the padded length here keeps both steps from failing for any
+            // container this function returns.
             let mut raw = Vec::new();
             container
                 .write_raw_encoding(&mut raw)
@@ -1236,31 +1279,102 @@ use private::SealedItem;
 pub enum Bech32mZip316 {}
 impl Checksum for Bech32mZip316 {
     type MidstateRepr = <Bech32m as Checksum>::MidstateRepr;
-    // l^MAX from ZIP 316.
-    const CODE_LENGTH: usize = 4194368;
+    // ZIP 316 bounds the padded raw encoding by l^MAX_M bytes (F4Jumble's maximum,
+    // 4,194,368) and encodes it with Bech32m "ignoring any length restrictions". The
+    // `bech32` crate counts `CODE_LENGTH` in characters: the Human-Readable Part, the
+    // separator, one character per 5 bits of data, and the checksum. This length holds
+    // l^MAX_M bytes behind a Human-Readable Part of `PADDING_LEN` characters, the longest
+    // that the padding holds. So `encode` can write every container that F4Jumble accepts,
+    // and the Bech32m step of `decode` accepts every string of up to l^MAX_M bytes.
+    const CODE_LENGTH: usize = PADDING_LEN
+        + 1
+        + (*f4jumble::VALID_LENGTH.end() * 8).div_ceil(5)
+        + Bech32m::CHECKSUM_LENGTH;
     const CHECKSUM_LENGTH: usize = Bech32m::CHECKSUM_LENGTH;
     const GENERATOR_SH: [u32; 5] = Bech32m::GENERATOR_SH;
     const TARGET_RESIDUE: u32 = Bech32m::TARGET_RESIDUE;
 }
+
+#[cfg(test)]
+mod encodable_length_tests;
 
 /// Trait providing common encoding and decoding logic for Unified containers.
 pub trait Encoding: private::SealedContainer {
     /// Constructs a value of a unified container type from a vector of items,
     /// sorted according to typecode as specified in ZIP 316.
     ///
-    /// A caller may preserve a post-quantum address receiver as opaque bytes. Its numeric
-    /// typecode determines how to parse and validate it, just as it does on the wire.
+    /// Callers may supply opaque address receivers or post-quantum viewing-key items.
+    /// The constructor parses recognized receivers by their wire typecode.
     /// This function will return an error if ZIP 316 invariants are violated.
+    ///
+    /// This function builds a new container, so it applies the rules for a Producer. The
+    /// post-quantum transparent ZIP lets a Producer pair a post-quantum receiver (typecode
+    /// `0x04`) only with one Orchard receiver (`0x03`). This function returns
+    /// [`ParseError::InvalidPqCompanion`] for any other data item beside a post-quantum
+    /// receiver, including a receiver whose typecode this crate does not recognise.
+    /// [`Self::decode`] ignores such a receiver, as ZIP 316 requires of a Consumer. To
+    /// rebuild a container from the items of a decoded one, use
+    /// [`Self::try_from_decoded_items`].
     fn try_from_items(
+        revision: Revision,
+        items: Vec<Uitem<Self::Item>>,
+    ) -> Result<Self, ParseError> {
+        let container = Self::try_from_decoded_items(revision, items)?;
+
+        // A Producer must not add any receiver beside an address's post-quantum receiver
+        // (0x04) except one Orchard receiver (0x03), until a later ZIP permits another
+        // combination. The typecodes are compared by value, so an opaque Orchard item
+        // counts as the Orchard receiver. The protocol ZIP sets a matching rule for a
+        // UIVK, which this check does not cover.
+        if Self::IS_ADDRESS {
+            let data_typecodes = || {
+                container
+                    .items_as_parsed()
+                    .iter()
+                    .filter_map(|item| match item {
+                        Uitem::Data(d) => Some(d.typecode()),
+                        Uitem::Metadata(_) => None,
+                    })
+            };
+            let allowed = [PQ_FORMAT_0_TYPECODE, u32::from(DataTypecode::Orchard)];
+            if data_typecodes().any(|dt| dt == DataTypecode::PqTransparent)
+                && let Some(dt) = data_typecodes().find(|dt| !allowed.contains(&u32::from(*dt)))
+            {
+                return Err(ParseError::InvalidPqCompanion(dt));
+            }
+        }
+
+        Ok(container)
+    }
+
+    /// Constructs a value of a unified container type from items that a Consumer
+    /// accepts, sorted according to typecode as specified in ZIP 316.
+    ///
+    /// This function applies the rules that [`Self::decode`] applies, so it rebuilds a
+    /// container from the items of a decoded one, for example to re-encode it. Unlike
+    /// [`Self::try_from_items`], it accepts a receiver whose typecode this crate does not
+    /// recognise beside a post-quantum receiver. Use [`Self::try_from_items`] to build a
+    /// new container.
+    fn try_from_decoded_items(
         revision: Revision,
         mut items: Vec<Uitem<Self::Item>>,
     ) -> Result<Self, ParseError> {
         for item in &mut items {
             match item {
-                Uitem::Data(d)
-                    if Self::IS_ADDRESS
-                        && d.typecode() == DataTypecode::Unknown(PQ_FORMAT_0_TYPECODE) =>
-                {
+                Uitem::Data(d) if Self::IS_ADDRESS => {
+                    if let DataTypecode::Unknown(raw) = d.typecode() {
+                        match Typecode::try_from(raw)? {
+                            Typecode::Data(DataTypecode::Unknown(_)) => {}
+                            Typecode::Data(known) => *d = Self::Item::parse(known, d.data())?,
+                            Typecode::Metadata(_) => {
+                                return Err(ParseError::InvalidEncoding(format!(
+                                    "Metadata typecode {raw:#x} cannot identify a receiver"
+                                )));
+                            }
+                        }
+                    }
+                }
+                Uitem::Data(d) if d.typecode() == DataTypecode::Unknown(PQ_FORMAT_0_TYPECODE) => {
                     *d = Self::Item::parse(DataTypecode::PqTransparent, d.data())?;
                 }
                 Uitem::Metadata(MetadataItem::Unknown { typecode, .. })
@@ -1280,20 +1394,36 @@ pub trait Encoding: private::SealedContainer {
     /// Decodes a unified container from its string representation, preserving
     /// the order of its components so that it correctly obeys round-trip
     /// serialization invariants.
+    ///
+    /// A Revision 2 string follows [BIP 350]: it may be all uppercase, and its padding
+    /// bits must be zero and at most four. A Revision 0 string must be lowercase, and its
+    /// padding bits are not checked.
+    ///
+    /// [BIP 350]: https://github.com/bitcoin/bips/blob/master/bip-0350.mediawiki
     fn decode(s: &str) -> Result<(NetworkType, Revision, Self), ParseError> {
-        if let Ok(parsed) = CheckedHrpstring::new::<Bech32mZip316>(s) {
-            let hrp = parsed.hrp();
-            let hrp = hrp.as_str();
-            // validate that the HRP corresponds to a known network.
-            let (net, revision) =
-                Self::hrp_network(hrp).ok_or_else(|| ParseError::UnknownPrefix(hrp.to_string()))?;
-
-            let data = parsed.byte_iter().collect::<Vec<_>>();
-
-            Self::parse_internal(hrp, data, revision).map(|value| (net, revision, value))
-        } else {
-            Err(ParseError::NotUnified)
+        // `CheckedHrpstring` verifies the checksum and rejects a mixed-case string.
+        let parsed =
+            CheckedHrpstring::new::<Bech32mZip316>(s).map_err(|_| ParseError::NotUnified)?;
+        let hrp = parsed.hrp().to_lowercase();
+        // Validate that the HRP corresponds to a known network. BIP 350 lets a string be
+        // all uppercase, and Revision 2 follows it. Revision 0 strings are deployed, so
+        // they keep the lowercase-only rule.
+        let (net, revision) = Self::hrp_network(&hrp)
+            .filter(|(_, revision)| *revision == Revision::R2 || parsed.hrp().as_str() == hrp)
+            .ok_or_else(|| ParseError::UnknownPrefix(parsed.hrp().as_str().to_string()))?;
+        // BIP 350 requires the padding bits after the last whole byte to be zero and at
+        // most four. Without this check, a string with non-zero padding bits or an extra
+        // 5-bit group decodes to the same container as the canonical string, so one
+        // container would have several spellings. Revision 0 keeps its deployed rule.
+        if revision == Revision::R2 {
+            parsed.validate_segwit_padding().map_err(|e| {
+                ParseError::InvalidEncoding(format!("Invalid Bech32m padding: {e}"))
+            })?;
         }
+
+        let data = parsed.byte_iter().collect::<Vec<_>>();
+
+        Self::parse_internal(&hrp, data, revision).map(|value| (net, revision, value))
     }
 
     /// Encodes the contents of the unified container to its string representation
@@ -1308,7 +1438,7 @@ pub trait Encoding: private::SealedContainer {
                 .any(|item| matches!(item, Uitem::Data(d) if d.typecode().is_transparent()));
         let hrp = Self::network_hrp(network, self.revision(), has_transparent);
         bech32::encode::<Bech32mZip316>(Hrp::parse_unchecked(hrp), &self.to_jumbled_bytes(hrp))
-            .expect("F4Jumble ensures length is short enough by construction")
+            .expect("`CODE_LENGTH` holds every padded encoding that `try_from_items` accepts")
     }
 }
 
@@ -1460,46 +1590,284 @@ mod tests {
         }
     }
 
+    /// No full viewing key may carry the PQ typecode, at any revision.
     #[test]
-    fn viewing_keys_preserve_the_opaque_pq_typecode() {
-        use super::{
-            Container, Encoding, Fvk, Ivk, PQ_FORMAT_0_TYPECODE, Revision, Ufvk, Uitem, Uivk,
-        };
+    fn a_full_viewing_key_with_a_pq_item_is_rejected() {
         use alloc::vec;
         use zcash_protocol::consensus::NetworkType;
 
-        let items = vec![
-            Uitem::Data(Fvk::Sapling([5; 128])),
-            Uitem::Data(Fvk::Unknown {
-                typecode: PQ_FORMAT_0_TYPECODE,
-                data: vec![2; 32],
-            }),
-        ];
+        use super::{Encoding, PQ_FORMAT_0_TYPECODE, ParseError, Revision, Ufvk, Uitem};
+        use crate::unified::Fvk;
+
         for revision in [Revision::R0, Revision::R2] {
-            let ufvk = Ufvk::try_from_items(revision, items.clone()).unwrap();
-            assert!(ufvk.items().contains(&Fvk::Unknown {
-                typecode: PQ_FORMAT_0_TYPECODE,
-                data: vec![2; 32],
-            }));
+            let items = vec![
+                Uitem::Data(Fvk::Sapling([5; 128])),
+                Uitem::Data(Fvk::Unknown {
+                    typecode: PQ_FORMAT_0_TYPECODE,
+                    data: vec![1; 33],
+                }),
+            ];
+            assert_eq!(
+                Ufvk::try_from_items(revision, items.clone()),
+                Err(ParseError::PqItemInFullViewingKey),
+            );
+            let ufvk = Ufvk { revision, items };
             assert_eq!(
                 Ufvk::decode(&ufvk.encode(&NetworkType::Main)),
-                Ok((NetworkType::Main, revision, ufvk))
+                Err(ParseError::PqItemInFullViewingKey),
+                "{revision:?}"
             );
         }
-        let uivk = Uivk::try_from_items(
-            Revision::R2,
-            vec![
-                Uitem::Data(Ivk::Orchard([4; 64])),
-                Uitem::Data(Ivk::Unknown {
-                    typecode: PQ_FORMAT_0_TYPECODE,
-                    data: vec![2; 32],
-                }),
-            ],
-        )
-        .unwrap();
+    }
+
+    /// The UFVK rule does not depend on the item's length or its companions: a consumer
+    /// rejects the item before it reads the data.
+    #[test]
+    fn a_full_viewing_key_rejects_a_pq_item_of_any_shape() {
+        use alloc::vec;
+        use alloc::vec::Vec;
+        use zcash_protocol::consensus::NetworkType;
+
+        use super::{Encoding, PQ_FORMAT_0_TYPECODE, ParseError, Revision, Ufvk, Uitem};
+        use crate::unified::Fvk;
+
+        for length in [0usize, 32, 33, 66] {
+            let pq = Uitem::Data(Fvk::Unknown {
+                typecode: PQ_FORMAT_0_TYPECODE,
+                data: vec![1; length],
+            });
+            let mut cases: Vec<(Revision, Vec<Uitem<Fvk>>)> = vec![
+                (
+                    Revision::R0,
+                    vec![Uitem::Data(Fvk::Orchard([3; 96])), pq.clone()],
+                ),
+                (
+                    Revision::R2,
+                    vec![Uitem::Data(Fvk::Orchard([3; 96])), pq.clone()],
+                ),
+            ];
+            // Revision 2 drops the shielded-item requirement, and an R2 UFVK may hold the
+            // item alone once it is long enough to encode.
+            if length >= 32 {
+                cases.push((Revision::R2, vec![pq.clone()]));
+            }
+            for (revision, items) in cases {
+                assert_eq!(
+                    Ufvk::try_from_items(revision, items.clone()),
+                    Err(ParseError::PqItemInFullViewingKey),
+                    "{length} bytes, {revision:?}: construction"
+                );
+                let ufvk = Ufvk { revision, items };
+                assert_eq!(
+                    Ufvk::decode(&ufvk.encode(&NetworkType::Main)),
+                    Err(ParseError::PqItemInFullViewingKey),
+                    "{length} bytes, {revision:?}: decoding"
+                );
+            }
+        }
+    }
+
+    /// The post-quantum item is defined for Revision 2 alone in an incoming viewing key
+    /// too, also where this build carries it as an opaque item.
+    #[test]
+    fn a_revision_0_incoming_viewing_key_rejects_a_pq_item() {
+        use alloc::vec;
+        use zcash_protocol::consensus::NetworkType;
+
+        use super::{
+            DataTypecode, Encoding, Ivk, PQ_FORMAT_0_TYPECODE, ParseError, Revision, Typecode,
+            Uitem, Uivk,
+        };
+
+        let items = vec![
+            Uitem::Data(Ivk::Orchard([4; 64])),
+            Uitem::Data(Ivk::Unknown {
+                typecode: PQ_FORMAT_0_TYPECODE,
+                data: vec![1; 33],
+            }),
+        ];
+        let not_defined = || ParseError::NotDefinedInRevision {
+            typecode: Typecode::Data(DataTypecode::PqTransparent),
+            revision: Revision::R0,
+        };
+        assert_eq!(
+            Uivk::try_from_items(Revision::R0, items.clone()),
+            Err(not_defined())
+        );
+        let uivk = Uivk {
+            revision: Revision::R0,
+            items: items.clone(),
+        };
         assert_eq!(
             Uivk::decode(&uivk.encode(&NetworkType::Main)),
-            Ok((NetworkType::Main, Revision::R2, uivk))
+            Err(not_defined())
+        );
+        assert!(Uivk::try_from_items(Revision::R2, items).is_ok());
+    }
+
+    /// Rewrites the Bech32m string `s` after `edit` changes its 5-bit data groups, with a
+    /// valid checksum.
+    pub(crate) fn respell(
+        s: &str,
+        edit: impl FnOnce(&mut alloc::vec::Vec<bech32::Fe32>),
+    ) -> alloc::string::String {
+        use bech32::{Fe32, primitives::iter::Fe32IterExt};
+
+        let parsed = super::CheckedHrpstring::new::<super::Bech32mZip316>(s).unwrap();
+        let hrp = parsed.hrp();
+        let data = &s
+            [hrp.len() + 1..s.len() - <super::Bech32mZip316 as bech32::Checksum>::CHECKSUM_LENGTH];
+        let mut fes: alloc::vec::Vec<Fe32> =
+            data.chars().map(|c| Fe32::from_char(c).unwrap()).collect();
+        edit(&mut fes);
+        fes.into_iter()
+            .with_checksum::<super::Bech32mZip316>(&hrp)
+            .chars()
+            .collect()
+    }
+
+    /// The canonical Revision 2 strings of every container kind and network, each with
+    /// at least one padding bit.
+    fn revision_2_strings() -> alloc::vec::Vec<alloc::string::String> {
+        use alloc::vec;
+        use zcash_protocol::consensus::NetworkType;
+
+        use super::{Encoding, Fvk, Ivk, PqReceiver, PqScheme, Revision, Ufvk, Uitem, Uivk};
+        use crate::unified::{Address, address::Receiver};
+
+        let pq = || Receiver::PqTransparent(PqReceiver::new(PqScheme::Bonsai, [9; 32]));
+        let mut strings = vec![];
+        for net in [NetworkType::Main, NetworkType::Test, NetworkType::Regtest] {
+            let addresses = [
+                vec![Uitem::Data(pq())],
+                vec![Uitem::Data(Receiver::Orchard([3; 43])), Uitem::Data(pq())],
+                vec![Uitem::Data(Receiver::Orchard([3; 43]))],
+            ];
+            for items in addresses {
+                strings.push(
+                    Address::try_from_items(Revision::R2, items)
+                        .unwrap()
+                        .encode(&net),
+                );
+            }
+            strings.push(
+                Uivk::try_from_items(Revision::R2, vec![Uitem::Data(Ivk::Orchard([4; 64]))])
+                    .unwrap()
+                    .encode(&net),
+            );
+            strings.push(
+                Ufvk::try_from_items(Revision::R2, vec![Uitem::Data(Fvk::Orchard([5; 96]))])
+                    .unwrap()
+                    .encode(&net),
+            );
+        }
+        strings
+    }
+
+    fn decodes<T: super::Encoding + PartialEq + core::fmt::Debug>(
+        s: &str,
+    ) -> Result<(zcash_protocol::consensus::NetworkType, super::Revision, T), super::ParseError>
+    {
+        T::decode(s)
+    }
+
+    /// A Revision 2 string follows BIP 350, in every container kind: an all-uppercase
+    /// string decodes as its lowercase form, a mixed-case string fails, and so does a
+    /// string whose padding bits are non-zero or longer than four bits.
+    #[test]
+    fn revision_2_strings_follow_bip_350() {
+        use bech32::Fe32;
+
+        use super::{Address, Encoding, ParseError, Ufvk, Uivk};
+
+        fn check<T: super::Encoding + PartialEq + core::fmt::Debug>(s: &str) {
+            let data_groups = s.len() - s.find('1').unwrap() - 1 - 6;
+            assert_ne!(data_groups * 5 % 8, 0, "{s} has no padding bits");
+            let canonical = decodes::<T>(s).unwrap();
+            assert_eq!(decodes::<T>(&s.to_ascii_uppercase()), Ok(canonical), "{s}");
+
+            let mut mixed = s.to_ascii_uppercase();
+            mixed.replace_range(..1, &s[..1]);
+            assert_eq!(decodes::<T>(&mixed), Err(ParseError::NotUnified), "{s}");
+
+            // The last data group holds the padding bits; set the lowest one.
+            let nonzero = respell(s, |fes| {
+                let last = fes.pop().unwrap();
+                fes.push(Fe32::try_from(last.to_u8() | 1).unwrap());
+            });
+            assert_ne!(nonzero, s);
+            assert!(
+                matches!(decodes::<T>(&nonzero), Err(ParseError::InvalidEncoding(_))),
+                "{nonzero}"
+            );
+            assert!(
+                matches!(
+                    decodes::<T>(&nonzero.to_ascii_uppercase()),
+                    Err(ParseError::InvalidEncoding(_))
+                ),
+                "{nonzero}"
+            );
+        }
+
+        for s in revision_2_strings() {
+            match &s[..2] {
+                "tu" | "zu" => check::<Address>(&s),
+                "uv" if s.starts_with("uvi") => check::<Uivk>(&s),
+                "uv" => check::<Ufvk>(&s),
+                other => panic!("unexpected prefix {other}"),
+            }
+        }
+
+        // A PQ-only `tu` string has two padding bits. One more zero group makes seven,
+        // which still yields the same bytes, so without the rule the container would have
+        // a second spelling.
+        let s = &revision_2_strings()[0];
+        assert!(s.starts_with("tu1"));
+        let excess = respell(s, |fes| fes.push(Fe32::Q));
+        let bytes = |s: &str| {
+            super::CheckedHrpstring::new::<super::Bech32mZip316>(s)
+                .unwrap()
+                .byte_iter()
+                .collect::<alloc::vec::Vec<_>>()
+        };
+        assert_eq!(bytes(&excess), bytes(s));
+        assert!(
+            matches!(
+                Address::decode(&excess),
+                Err(ParseError::InvalidEncoding(_))
+            ),
+            "{excess}"
+        );
+    }
+
+    /// Revision 0 strings are deployed, so their rules stay as they were until deployed
+    /// strings are measured: an all-uppercase string has an unknown prefix, and non-zero
+    /// padding bits are not checked.
+    #[test]
+    fn revision_0_strings_keep_their_rules() {
+        use alloc::vec;
+        use bech32::Fe32;
+        use zcash_protocol::consensus::NetworkType;
+
+        use super::{Encoding, ParseError, Revision, Uitem};
+        use crate::unified::{Address, address::Receiver};
+
+        let ua =
+            Address::try_from_items(Revision::R0, vec![Uitem::Data(Receiver::Orchard([3; 43]))])
+                .unwrap();
+        let s = ua.encode(&NetworkType::Main);
+        assert_eq!(
+            Address::decode(&s.to_ascii_uppercase()),
+            Err(ParseError::UnknownPrefix("U".into()))
+        );
+        let nonzero = respell(&s, |fes| {
+            let last = fes.pop().unwrap();
+            fes.push(Fe32::try_from(last.to_u8() | 1).unwrap());
+        });
+        assert_ne!(nonzero, s);
+        assert_eq!(
+            Address::decode(&nonzero),
+            Ok((NetworkType::Main, Revision::R0, ua))
         );
     }
 

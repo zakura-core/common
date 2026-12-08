@@ -10,6 +10,14 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.3] - 2026-12-06
+
+### Changed
+
+- Unified Addresses with a post-quantum receiver encode it in the 33-byte
+  form, and decode receivers of schemes this crate does not know
+  ([#812](https://github.com/zakura-core/common/pull/812)).
+
 ## [7.0.0-alpha.2] - 2026-12-05
 
 ### Added

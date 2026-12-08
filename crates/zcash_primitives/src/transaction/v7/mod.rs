@@ -25,6 +25,19 @@ mod bundle_digests;
 /// [ZIP 203]: https://zips.z.cash/zip-0203
 pub(crate) const MAX_V7_EXPIRY_HEIGHT: u32 = 499_999_999;
 
+/// Largest number of entries in each of the two input lists of a v7 transparent bundle:
+/// the legacy inputs (`tx_in_count`) and the post-quantum inputs (`pq_in_count`).
+///
+/// The signature digest of each legacy or post-quantum input commits to the input's
+/// zero-based position in its list as a two-byte integer, so every position fits
+/// exactly when a list has at most 2^16 entries. Past that, an input would have no
+/// digest: a script that checks a signature would fail there while one that checks
+/// none would pass, so validity would depend on the script. Decoding and
+/// [`TransactionData::check_v7_transaction_rules`] both enforce this cap.
+///
+/// [`TransactionData::check_v7_transaction_rules`]: super::TransactionData::check_v7_transaction_rules
+pub const MAX_V7_INPUT_COUNT: usize = 1 << 16;
+
 mod coinbase;
 pub(crate) mod digest;
 mod envelope;

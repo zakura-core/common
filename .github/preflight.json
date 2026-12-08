@@ -1,0 +1,6 @@
+{
+  "steps": [{"name": "format", "argv": ["cargo", "fmt", "--all", "--check"]}],
+  "focused": [
+    {"name": "zcash-script", "paths": ["crates/zcash_script/**"], "argv": ["cargo", "test", "-p", "zakura-zcash-script"]}
+  ]
+}

@@ -662,7 +662,7 @@ fn shielding_v7_transaction_signs_each_signature_over_its_own_digest() {
             script_pubkeys: vec![prev_coin.script_pubkey().clone()],
         },
     );
-    let prepared = V7SignatureHashes::new(&verifying).unwrap();
+    let prepared = V7SignatureHashes::new(&verifying, &[]).unwrap();
     let sighashes = prepared
         .shielded_sighashes(ShieldedBundleType::Ironwood)
         .unwrap()
@@ -1094,7 +1094,7 @@ fn v7_coinbase_with_ironwood_reward_verifies() {
             script_pubkeys: vec![],
         },
     );
-    let sighashes = V7SignatureHashes::new(&verifying)
+    let sighashes = V7SignatureHashes::new(&verifying, &[])
         .unwrap()
         .shielded_sighashes(ShieldedBundleType::Ironwood)
         .unwrap()
@@ -1476,7 +1476,7 @@ fn sapling_spends_sign_their_own_digests() {
             script_pubkeys: vec![],
         },
     );
-    let sighashes = V7SignatureHashes::new(&verifying)
+    let sighashes = V7SignatureHashes::new(&verifying, &[])
         .unwrap()
         .shielded_sighashes(ShieldedBundleType::Sapling)
         .unwrap();
@@ -1896,6 +1896,43 @@ mod pq_external_signing {
                 Err(Error::PqInputKeyMismatch)
             );
         }
+    }
+
+    /// A PQ input cannot spend the null outpoint, or an outpoint that a legacy or PQ
+    /// input added before it spends. Either would make every signature of the
+    /// transaction useless.
+    #[test]
+    fn a_pq_input_must_spend_a_new_outpoint() {
+        let (builder_with_inputs, _, spent) = builder([true, false]);
+        let (key, _) = pq_key(SEEDS[0]);
+        let coin = spent.pq[0];
+        for (mut builder, prevout) in [
+            (builder_with_inputs, OutPoint::new([1; 32], 0)),
+            (builder([true, false]).0, OutPoint::new([2; 32], 0)),
+            (builder([true, false]).0, OutPoint::new([2; 32], 1)),
+        ] {
+            assert_matches!(
+                builder.add_transparent_pq_input_external::<Infallible>(
+                    &key.public_key(),
+                    prevout.clone(),
+                    coin
+                ),
+                Err(Error::PqInputDuplicatePrevout(p)) if p == prevout
+            );
+        }
+        let mut builder = Builder::new(network(), NU8.into(), standard(None));
+        assert_matches!(
+            builder.add_transparent_pq_input_external::<Infallible>(
+                &key.public_key(),
+                OutPoint::NULL,
+                coin
+            ),
+            Err(Error::PqInputNullPrevout)
+        );
+        assert_matches!(
+            builder.add_transparent_pq_input::<Infallible>(key, OutPoint::NULL, coin),
+            Err(Error::PqInputNullPrevout)
+        );
     }
 }
 

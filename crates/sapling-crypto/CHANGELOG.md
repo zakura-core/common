@@ -10,6 +10,18 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.3] - 2026-12-06
+
+### Changed
+
+- Pass a `bundle::SignatureDigests` to `pczt::Bundle::finalize_io` and
+  `Bundle<pczt::Unbound, V>::apply_binding_signature`. For v7, supply one digest
+  per spend and a separate binding digest. For earlier transactions, wrap the
+  shared digest with `SignatureDigests::shared`. Both roles report a spend-count
+  mismatch. The binding step now returns `Result<_, pczt::BindingError>` and
+  identifies the spend if its signature fails to verify
+  ([#817](https://github.com/zakura-core/common/pull/817)).
+
 ## [6.0.0-rc.1] - 2026-11-29
 
 ### Added

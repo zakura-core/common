@@ -430,7 +430,11 @@ fn effects(parts: &PcztParts<LocalNetwork>) -> TransactionData<PcztEffects> {
 /// from the PCZT's effects: Sapling, Orchard, Ironwood.
 fn pczt_digests(parts: &PcztParts<LocalNetwork>) -> [Option<V7ShieldedSighashes>; 3] {
     let tx = effects(parts);
-    let prepared = V7SignatureHashes::new(&tx).unwrap();
+    let coins = parts
+        .pq_transparent
+        .as_ref()
+        .map_or_else(Vec::new, |b| b.coins());
+    let prepared = V7SignatureHashes::new(&tx, &coins).unwrap();
     [
         (parts.sapling.is_some(), ShieldedBundleType::Sapling),
         (parts.orchard.is_some(), ShieldedBundleType::Orchard),
@@ -585,7 +589,7 @@ fn assert_all_verify(tx: &Transaction, shape: &Shape) {
             script_pubkeys: vec![],
         },
     );
-    let prepared = V7SignatureHashes::new(&verifying).unwrap();
+    let prepared = V7SignatureHashes::new(&verifying, &pq_coins(shape)).unwrap();
 
     let vk = VerifyingKey::build(circuit());
     for (bundle, pool) in [

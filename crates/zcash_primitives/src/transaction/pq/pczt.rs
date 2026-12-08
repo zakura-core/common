@@ -10,21 +10,25 @@
 //! - the Constructor (`Builder::build_for_pczt`) adds each input with the PQ coin it
 //!   spends and the script that coin commits to, and each output;
 //! - an Updater adds the [`KeyOrigin`] that lets a signer find its key;
-//! - a Signer ([`Bundle::sign`]) computes each input's PQ signature digest from the
-//!   transaction's effects and asks a signer callback for a signature;
+//! - a Signer computes each input's PQ signature digest from the transaction's effects
+//!   and asks a signer callback for a signature. [`Bundle::prepare_signing`] lets a
+//!   wallet review the validated section before signing;
 //! - the Combiner ([`Bundle::merge`]) merges the signatures of several signers;
 //! - the Spend Finalizer ([`Bundle::finalize_spends`]) writes each input's `scriptSig`;
 //! - the Transaction Extractor ([`Bundle::extract`]) gives the authorized PQ parts.
 //!
 //! A PQ signature digest is a digest in the transparent bundle. Its context begins with a
 //! tag that keeps it apart from a legacy input's digest, and ends with the input's index
-//! among the PQ inputs. It commits to the transaction identifier, to the amounts and
-//! script public keys of the coins every legacy transparent input spends, and to every PQ
-//! coin the PQ inputs spend (see [`V7SignatureHashes::pq_signature_hash`]). The
-//! transparent section carries the former. This section carries the latter: each input's
-//! PQ coin (value, format, scheme and commitment), so a signer computes the digest itself
-//! instead of trusting one.
+//! among the PQ inputs (see [`V7SignatureHashes::pq_signature_hash`]). Every v7 signature
+//! digest, legacy transparent and shielded ones included, commits to the transaction
+//! identifier, to the amounts and script public keys of the coins every legacy
+//! transparent input spends, and to every PQ coin the PQ inputs spend. The transparent
+//! section carries the former. This section carries the latter: each input's PQ coin
+//! (value, format, scheme and commitment), which [`Bundle::coins`] lists for
+//! [`V7SignatureHashes::new`], so a signer of any kind computes its digest itself instead
+//! of trusting one.
 //!
+//! [`V7SignatureHashes::new`]: crate::transaction::sighash::V7SignatureHashes::new
 //! [`V7SignatureHashes::pq_signature_hash`]: crate::transaction::sighash::V7SignatureHashes::pq_signature_hash
 
 use alloc::collections::BTreeMap;
@@ -43,7 +47,7 @@ mod spend_finalizer;
 mod tx_extractor;
 
 pub use parse::ParseError;
-pub use signer::SignerError;
+pub use signer::{PreparedSigner, SignerError};
 pub use spend_finalizer::SpendFinalizerError;
 pub use tx_extractor::TxExtractorError;
 
@@ -90,11 +94,13 @@ impl Bundle {
 
     /// The PQ coins that the inputs spend, in input order.
     ///
-    /// Every PQ signature digest commits to all of them. Pass them to
-    /// [`TransactionData::prepare_pq_inputs`], then verify each input with
+    /// Every v7 signature digest of the transaction commits to all of them. A signer
+    /// passes them to [`V7SignatureHashes::new`]. A verifier passes them to
+    /// [`TransactionData::prepare_pq_inputs`], then verifies each input with
     /// [`PreparedPqInputs::verify`]. In a section received from elsewhere they are only
     /// claims, so resolve each against the output at its outpoint first.
     ///
+    /// [`V7SignatureHashes::new`]: crate::transaction::sighash::V7SignatureHashes::new
     /// [`TransactionData::prepare_pq_inputs`]: crate::transaction::TransactionData::prepare_pq_inputs
     /// [`PreparedPqInputs::verify`]: crate::transaction::pq::PreparedPqInputs::verify
     pub fn coins(&self) -> Vec<PqTxOut> {
@@ -138,8 +144,8 @@ pub struct Input {
     /// Where the signing key comes from.
     ///
     /// - The Constructor or an Updater sets this.
-    /// - A Signer may use it to derive its key. It must still check the key against
-    ///   [`Self::body`].
+    /// - A Signer derives its key from it. The origin is the host's claim, so the Signer
+    ///   MUST check that [`Self::body`] is the single-key script of the derived key.
     pub(crate) key_origin: Option<KeyOrigin>,
 
     /// The bare signature for this input: exactly the parameter set's signature length,
@@ -220,7 +226,7 @@ impl Input {
 
     /// The public key that [`Self::body`] names, if it is the single-key script of a key
     /// under the coin's parameter set.
-    pub(crate) fn single_key_public_key(&self) -> Option<&[u8]> {
+    pub fn single_key_public_key(&self) -> Option<&[u8]> {
         let public_key = self.body.get(1..self.body.len().checked_sub(1)?)?;
         let body = transparent::pq::single_key::body(self.coin.parameters(), public_key).ok()?;
         (body.0 == self.body).then_some(public_key)
@@ -270,7 +276,10 @@ pub struct Output {
     /// Where the key of a wallet-controlled output comes from, such as change.
     ///
     /// - The Constructor or an Updater sets this.
-    /// - A Signer may use it to check that change returns to the wallet.
+    /// - The origin is the host's claim. A Signer MUST recompute the output's commitment
+    ///   from the key that it derives at this origin before it treats the output as its
+    ///   own ([`Output::is_single_key_output_of`]). A host can keep the label and replace
+    ///   the commitment with its own.
     pub(crate) key_origin: Option<KeyOrigin>,
 
     /// Proprietary fields related to the PQ coin being created.
@@ -293,6 +302,16 @@ impl Output {
         &self.proprietary
     }
 
+    /// Returns `true` if the output commits to the single-key script of `public_key`
+    /// under the output's parameter set.
+    ///
+    /// A Signer calls this with the key that it derives at [`Self::key_origin`] before it
+    /// treats the output as its change.
+    pub fn is_single_key_output_of(&self, public_key: &[u8]) -> bool {
+        transparent::pq::single_key::commitment(self.txout.parameters(), public_key)
+            .is_ok_and(|commitment| commitment == *self.txout.commitment())
+    }
+
     /// Records where the output's key comes from. This is an Updater operation.
     pub fn set_key_origin(&mut self, key_origin: KeyOrigin) {
         self.key_origin = Some(key_origin);
@@ -313,6 +332,7 @@ impl Output {
 pub struct KeyOrigin {
     seed_fingerprint: [u8; 32],
     account: u32,
+    scope: u8,
     key_index: u32,
     profile: u8,
     derivation_version: u8,
@@ -323,6 +343,7 @@ impl KeyOrigin {
     pub fn new(
         seed_fingerprint: [u8; 32],
         account: u32,
+        scope: u8,
         key_index: u32,
         profile: u8,
         derivation_version: u8,
@@ -330,6 +351,7 @@ impl KeyOrigin {
         Self {
             seed_fingerprint,
             account,
+            scope,
             key_index,
             profile,
             derivation_version,
@@ -347,7 +369,15 @@ impl KeyOrigin {
         self.account
     }
 
-    /// The key's index within the account.
+    /// The key's scope code: the hardened level of the derivation path between the account
+    /// and the key index. 0 is the external scope, whose receivers a wallet gives out, and
+    /// the only scope defined so far. The level exists so that a later scope gets a
+    /// sequence of keys of its own without changing any external key.
+    pub fn scope(&self) -> u8 {
+        self.scope
+    }
+
+    /// The key's index within the account and scope.
     pub fn key_index(&self) -> u32 {
         self.key_index
     }

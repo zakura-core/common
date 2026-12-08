@@ -130,13 +130,13 @@ impl PqOutput {
 
     /// The output that commits to `body` under `parameters`.
     ///
-    /// The body is both what the output commits to and what a spend executes, and it
-    /// shares the PQ script-size bound, so a body no spend could execute is rejected. This
-    /// checks size, not satisfiability.
+    /// The body is both what the output commits to and what a spend executes, so a body
+    /// every spend would reject is refused here, before coins can be locked to it: one past
+    /// the PQ script-size bound, one that does not parse, and one holding an opcode refused
+    /// anywhere in a PQ script (see [`pq::check_body`]). This checks that a spend can run,
+    /// not that it can succeed.
     pub fn committing_to(parameters: ParameterSet, body: &Code) -> Result<Self, Error> {
-        if body.0.len() > pq::MAX_BODY_BYTES {
-            return Err(pq::Error::from(script::Error::ScriptSize(None)).into());
-        }
+        pq::check_body(body)?;
         Ok(Self::new(parameters, sha256::hash(&body.0)))
     }
 
