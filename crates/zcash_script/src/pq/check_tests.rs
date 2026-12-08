@@ -1,6 +1,7 @@
 //! Tests of the PQ check opcodes: what they cost, the limits on how many run, the rules
-//! on signatures and keys, the legacy opcodes a PQ script may not contain, and that legacy
-//! scripts keep their meaning.
+//! on signatures and keys, the legacy opcodes a PQ script may not contain (signature checks,
+//! 160-bit hashes and every copy opcode but `DUP`), and that legacy scripts keep their
+//! meaning.
 //!
 //! A stand-in signer keeps these exact and fast: a signature is valid when every byte but its
 //! last, the hash type, equals the first byte of its four-byte key, and every check with a
@@ -41,9 +42,17 @@ const NOT: u8 = 0x91;
 const DUP: u8 = 0x76;
 const DROP: u8 = 0x75;
 const SWAP: u8 = 0x7c;
-const OVER: u8 = 0x78;
+const ROT: u8 = 0x7b;
 const NIP: u8 = 0x77;
+// The copy opcodes other than DUP, which a PQ script may not contain.
 const TWO_DUP: u8 = 0x6e;
+const THREE_DUP: u8 = 0x6f;
+const TWO_OVER: u8 = 0x70;
+const IFDUP: u8 = 0x73;
+const OVER: u8 = 0x78;
+const PICK: u8 = 0x79;
+const TUCK: u8 = 0x7d;
+const REFUSED_COPIES: [u8; 6] = [TWO_DUP, THREE_DUP, OVER, TWO_OVER, PICK, TUCK];
 const IF: u8 = 0x63;
 const ENDIF: u8 = 0x68;
 const EQUALVERIFY: u8 = 0x88;
@@ -284,26 +293,30 @@ fn checking_a_copied_signature_is_over_budget() {
 
 #[test]
 fn checks_of_a_copied_signature_stop_at_the_budget() {
-    // <A> then (2DUP CHECKSIGVERIFY) x 99 then CHECKSIG: 199 operations, 100 checks of one
+    // (DUP <A> CHECKSIGVERIFY) x 99 then <A> CHECKSIG: 199 operations, 100 checks of one
     // signature.
-    let mut verify_copies = push(&key(1));
+    let mut verify_copies = Vec::new();
     for _ in 0..99 {
-        verify_copies.extend([TWO_DUP, CHECKSIGVERIFY]);
+        verify_copies.push(DUP);
+        verify_copies.extend(push(&key(1)));
+        verify_copies.push(CHECKSIGVERIFY);
     }
+    verify_copies.extend(push(&key(1)));
     verify_copies.push(CHECKSIG);
 
-    // The CHECKSIGADD form: 0, then (OVER SWAP <A> CHECKSIGADD) x 60, NIP, then count = 60.
+    // The CHECKSIGADD form: 0, then (SWAP DUP ROT <A> CHECKSIGADD) x 45, NIP, then
+    // count = 45. Each round copies the signature from under the count.
     let mut add_copies = vec![0x00];
-    for _ in 0..60 {
-        add_copies.extend([OVER, SWAP]);
+    for _ in 0..45 {
+        add_copies.extend([SWAP, DUP, ROT]);
         add_copies.extend(push(&key(1)));
         add_copies.push(CHECKSIGADD);
     }
     add_copies.push(NIP);
-    add_copies.extend(push(&[60]));
+    add_copies.extend(push(&[45]));
     add_copies.push(NUMEQUAL);
 
-    for (body, intended) in [(verify_copies, 100u32), (add_copies, 60)] {
+    for (body, intended) in [(verify_copies, 100u32), (add_copies, 45)] {
         assert_eq!(signature_check_count(&script::Code(body.clone())), intended);
         // Every byte of the input pays, the revealed script's included, so the long script
         // buys a few checks of its own here; with real signature sizes a script (at most
@@ -581,6 +594,55 @@ fn the_160_bit_hashes_are_invalid_anywhere_in_a_pq_script() {
 }
 
 #[test]
+fn the_copy_opcodes_other_than_dup_and_ifdup_are_invalid_anywhere_in_a_pq_script() {
+    for copy in REFUSED_COPIES {
+        // Executed, on enough items for any of them, before a check that would pass.
+        let mut executed = vec![number(1), number(1), number(1), number(1), copy];
+        executed.extend(push(&key(1)));
+        executed.push(CHECKSIG);
+        let (result, checks) = run(&[sig(1)], &executed);
+        assert!(
+            failed_with(&result, interpreter::Error::PqCopyOpcode),
+            "{copy:#x}"
+        );
+        assert_eq!(checks, 0, "{copy:#x}");
+        // Skipped, at the end of an otherwise passing script.
+        let skipped = vec![number(1), 0x00, IF, copy, ENDIF];
+        assert!(
+            failed_with(&run(&[], &skipped).0, interpreter::Error::PqCopyOpcode),
+            "{copy:#x}"
+        );
+        // As pushed data, in the script or in an argument, the byte is not an opcode.
+        let mut pushed = push(&[copy]);
+        pushed.extend([DROP, number(1)]);
+        assert_eq!(run(&[], &pushed), (Ok(true), 0), "{copy:#x}");
+        assert_eq!(
+            run(&[vec![copy]], &[DROP, number(1)]),
+            (Ok(true), 0),
+            "{copy:#x}"
+        );
+    }
+}
+
+#[test]
+fn dup_still_copies_a_key_in_a_pq_script() {
+    // <sig> <key> | DUP SHA256 <digest> EQUALVERIFY CHECKSIG: the key-hash shape.
+    let digest = Sha256::digest(key(1)).to_vec();
+    let mut body = vec![DUP, SHA256];
+    body.extend(push(&digest));
+    body.extend([EQUALVERIFY, CHECKSIG]);
+    assert_eq!(run(&[sig(1), key(1)], &body), (Ok(true), 1));
+}
+
+#[test]
+fn ifdup_still_copies_only_a_true_item_in_a_pq_script() {
+    // A true item is copied, so dropping the copy leaves the original.
+    assert_eq!(run(&[], &[number(1), IFDUP, DROP]), (Ok(true), 0));
+    // A false item is not copied, so the script ends on that one item.
+    assert_eq!(run(&[], &[0x00, IFDUP, NOT]), (Ok(true), 0));
+}
+
+#[test]
 fn legacy_scripts_keep_their_meaning_for_every_opcode() {
     let legacy = |pub_key: Vec<u8>| {
         script::Raw::from_raw_parts(vec![], pub_key)
@@ -608,6 +670,14 @@ fn legacy_scripts_keep_their_meaning_for_every_opcode() {
     // And a legacy zero-of-zero multisig and a declined legacy CHECKSIG still run.
     assert_eq!(legacy(vec![0x00, 0x00, 0x00, CHECKMULTISIG]), Ok(true));
     assert_eq!(legacy(vec![0x00, 0x00, LEGACY_CHECKSIG, NOT]), Ok(true));
+    // Every copy opcode still runs in a legacy script.
+    for copy in REFUSED_COPIES {
+        assert_eq!(
+            legacy(vec![number(1), number(1), number(1), number(1), copy]),
+            Ok(true),
+            "{copy:#x}"
+        );
+    }
     // The 160-bit hashes still run in a legacy script, as P2PKH and P2SH need.
     for hash in [RIPEMD160, SHA1, HASH160] {
         assert_eq!(

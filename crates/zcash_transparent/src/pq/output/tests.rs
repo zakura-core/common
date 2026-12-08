@@ -124,6 +124,44 @@ fn bodies_past_the_script_size_bound_are_refused() {
 }
 
 #[test]
+fn bodies_every_spend_would_reject_are_refused_before_an_output_commits_to_them() {
+    // `0 IF <op> ENDIF 1`: the opcode sits in a branch no spend takes.
+    let unreached = |op: u8| vec![0x00, 0x63, op, 0x68, 0x51];
+    let refused = [
+        unreached(0xac),        // CHECKSIG
+        unreached(0xae),        // CHECKMULTISIG
+        unreached(0xa9),        // HASH160
+        unreached(0xa6),        // RIPEMD160
+        unreached(0x6e),        // 2DUP
+        unreached(0x7d),        // TUCK
+        unreached(0x7e),        // CAT, disabled everywhere
+        vec![0x51, 0x02, 0x01], // a push that runs past the end
+    ];
+    for body in refused {
+        // Every spend of this body fails, so no output may be built for it.
+        assert!(check(&[], &body).is_err(), "{body:02x?}");
+        assert!(
+            PqOutput::committing_to(PARAMETERS, &Code(body.clone())).is_err(),
+            "{body:02x?}"
+        );
+    }
+    let accepted = [
+        unreached(0x76), // DUP
+        unreached(0x73), // IFDUP
+        unreached(0xa8), // SHA256
+        unreached(0xba), // CHECKPQSIG
+        unreached(0x50), // RESERVED fails only when executed
+    ];
+    for body in accepted {
+        assert_eq!(check(&[], &body), Ok(true), "{body:02x?}");
+        assert!(
+            PqOutput::committing_to(PARAMETERS, &Code(body.clone())).is_ok(),
+            "{body:02x?}"
+        );
+    }
+}
+
+#[test]
 fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
     let mut body = vec![0x76, u8::try_from(crypto::PUBLIC_KEY_BYTES).unwrap()]; // DUP argument; push key
     body.extend_from_slice(&[0; crypto::PUBLIC_KEY_BYTES]);

@@ -100,6 +100,12 @@ pub enum Error {
     #[error("OP_RIPEMD160, OP_SHA1 and OP_HASH160 are invalid in PQ scripts; use OP_SHA256")]
     Pq160BitHash,
 
+    /// `OP_2DUP`, `OP_3DUP`, `OP_OVER`, `OP_2OVER`, `OP_PICK` and `OP_TUCK` are invalid
+    /// anywhere in a PQ script, executed or not. `OP_DUP` and `OP_IFDUP` are the only
+    /// opcodes that copy a stack item there.
+    #[error("copy opcodes other than OP_DUP and OP_IFDUP are invalid in PQ scripts")]
+    PqCopyOpcode,
+
     /// A PQ spend ran more signature checks than its input pays for.
     #[error("PQ signature checks exceed the input's byte budget")]
     PqCheckBudget,
