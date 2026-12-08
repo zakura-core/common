@@ -63,9 +63,11 @@
 //!   honest check is paid for by its own signature; a copy is a check with no bytes behind
 //!   it. So a block can never demand more checks than its size divided by the signature
 //!   size, however its scripts are written.
-//! - `DUP` copies an item of at most 520 bytes, the legacy limit on a stack element. A PQ
-//!   input may push items up to [`MAX_ARGUMENT_BYTES`]. Each round of `DUP SHA256 DROP`
-//!   hashes at most 520 bytes because `DUP` rejects a larger item before copying it.
+//! - `DUP` and `IFDUP` take an item of at most 520 bytes, the legacy limit on a stack
+//!   element. A PQ input may push items up to [`MAX_ARGUMENT_BYTES`]. Each round of
+//!   `DUP SHA256 DROP` hashes at most 520 bytes because `DUP` rejects a larger item before
+//!   copying it. `IFDUP` rejects a larger item whether or not it is true, so it neither
+//!   copies one nor scans one for its truth.
 //! - No input runs more than [`MAX_INPUT_CHECKS`] such checks, however large it is. Legacy
 //!   consensus caps a `CHECKMULTISIG` threshold at twenty keys; a PQ script has no such
 //!   opcode, so the cap is on the input. It also bounds how many checks one input runs in
@@ -134,7 +136,8 @@ pub const MAX_INPUT_SCRIPT_BYTES: usize = 170 * 1024;
 pub const MAX_ARGUMENT_BYTES: usize = 7_813;
 /// Combined primary and alternate stack payload bytes, checked after every opcode.
 pub const MAX_STACK_BYTES: usize = 1024 * 1024;
-/// The longest item an executed `DUP` may copy: the legacy limit on a stack element.
+/// The longest item an executed `DUP` or `IFDUP` may take: the legacy limit on a stack
+/// element.
 const MAX_DUP_BYTES: usize = opcode::push_value::LargeValue::MAX_SIZE;
 /// The largest body, the script an output commits to. It keeps the existing script-size
 /// bound.
@@ -520,8 +523,9 @@ fn reject_copy_opcodes(op: PossiblyBad) -> Result<PossiblyBad, script::Error> {
     }
 }
 
-/// Fails an executed `DUP` whose top item is longer than [`MAX_DUP_BYTES`], so a script
-/// copies no more than a legacy script could. A skipped `DUP` copies nothing and passes.
+/// Fails an executed `DUP` or `IFDUP` whose top item is longer than [`MAX_DUP_BYTES`], so a
+/// script copies no more than a legacy script could. `IFDUP` fails on such an item even
+/// when it is false and would not be copied. A skipped one reads nothing and passes.
 fn reject_long_dup(state: &interpreter::State) -> Result<(), interpreter::Error> {
     if interpreter::should_exec(&state.vexec)
         && state
@@ -576,7 +580,9 @@ impl script::iter::Instruction for PqInstruction<'_> {
                 reject_non_minimal_if_argument(&state)?;
                 opcode::Evaluable::eval(op, flags, script, checker, state)
             }
-            Self::SharedOpcode(op @ PossiblyBad::Good(Opcode::Operation(Operation::OP_DUP))) => {
+            Self::SharedOpcode(
+                op @ PossiblyBad::Good(Opcode::Operation(Operation::OP_DUP | Operation::OP_IFDUP)),
+            ) => {
                 reject_long_dup(&state)?;
                 opcode::Evaluable::eval(op, flags, script, checker, state)
             }
@@ -1131,6 +1137,54 @@ mod tests {
             eval_script(
                 &push_len(MAX_ARGUMENT_BYTES),
                 &script::Code(vec![0x00, 0x63, 0x76, 0x68]),
+                &NullSignatureChecker(),
+                NO_CHECKS,
+            ),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn ifdup_takes_at_most_a_legacy_stack_element_true_or_false() {
+        let failed_with_ifdup_size = |result: Result<bool, Error>| {
+            matches!(
+                result,
+                Err(Error::Script(script::Error::Interpreter(
+                    Some(PossiblyBad::Good(Opcode::Operation(Operation::OP_IFDUP))),
+                    interpreter::Error::PqDupSize
+                )))
+            )
+        };
+        // <argument> | IFDUP DROP: a true argument is copied, then the copy is dropped.
+        let ifdup_drop = script::Code(vec![0x73, 0x75]);
+        let true_item = |length: usize| {
+            eval_script(
+                &push_len(length),
+                &ifdup_drop,
+                &NullSignatureChecker(),
+                NO_CHECKS,
+            )
+        };
+        assert_eq!(true_item(MAX_DUP_BYTES), Ok(true));
+        assert!(failed_with_ifdup_size(true_item(MAX_DUP_BYTES + 1)));
+        assert!(failed_with_ifdup_size(true_item(MAX_ARGUMENT_BYTES)));
+        // <zeros> | IFDUP: a false argument is not copied and ends the script false, but a
+        // long one is refused before its truth is read.
+        let false_item = |length: usize| {
+            eval_script(
+                &check_tests::push(&vec![0; length]),
+                &script::Code(vec![0x73]),
+                &NullSignatureChecker(),
+                NO_CHECKS,
+            )
+        };
+        assert_eq!(false_item(MAX_DUP_BYTES), Ok(false));
+        assert!(failed_with_ifdup_size(false_item(MAX_DUP_BYTES + 1)));
+        // An IFDUP in a branch that does not run reads nothing: <argument> | 0 IF IFDUP ENDIF.
+        assert_eq!(
+            eval_script(
+                &push_len(MAX_ARGUMENT_BYTES),
+                &script::Code(vec![0x00, 0x63, 0x73, 0x68]),
                 &NullSignatureChecker(),
                 NO_CHECKS,
             ),

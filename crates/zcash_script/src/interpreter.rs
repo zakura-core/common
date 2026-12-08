@@ -106,10 +106,11 @@ pub enum Error {
     #[error("copy opcodes other than OP_DUP and OP_IFDUP are invalid in PQ scripts")]
     PqCopyOpcode,
 
-    /// An executed `OP_DUP` in a PQ script would copy an item longer than 520 bytes, the
-    /// legacy limit on a stack element. A PQ input may push items up to a signature's
-    /// length, but `OP_DUP` copies at most what a legacy script could.
-    #[error("OP_DUP copies at most 520 bytes in a PQ script")]
+    /// An executed `OP_DUP` or `OP_IFDUP` in a PQ script found an item longer than 520
+    /// bytes, the legacy limit on a stack element. A PQ input may push items up to a
+    /// signature's length, but these copy at most what a legacy script could; `OP_IFDUP`
+    /// refuses such an item even when it is false.
+    #[error("OP_DUP and OP_IFDUP take at most 520 bytes in a PQ script")]
     PqDupSize,
 
     /// A PQ spend ran more signature checks than its input pays for.
