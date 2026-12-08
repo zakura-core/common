@@ -894,7 +894,7 @@ fn structured_cases_agree_with_the_reference() {
         "StackUnderflow",
         "Verify",
         "LockTime",
-        "OpCount",
+        "Disabled",
     ] {
         assert!(histogram.contains_key(reason), "no case reached {reason}");
     }
