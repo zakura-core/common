@@ -19,8 +19,8 @@
 //!   `OP_2`, nor a false `OP_0` a pushed `0x00` or `0x80` (Bitcoin's `MINIMALIF`);
 //! - execution ends with exactly one item on the stack.
 //!
-//! An item a script reads only for its truth elsewhere, through `VERIFY` or as the final
-//! result, is not constrained; a script that takes such an item from its input
+//! An item a script reads only for its truth elsewhere, through `VERIFY`, `IFDUP` or as the
+//! final result, is not constrained; a script that takes such an item from its input
 //! accepts every value of the same truth.
 //!
 //! A PQ script checks signatures only with opcodes of its own, which no legacy script
@@ -41,13 +41,13 @@
 //! `RIPEMD160(SHA256(x))`, so the other party can check that the two locks match from the
 //! SHA-256 digest alone. Legacy scripts keep all three opcodes.
 //!
-//! Of the opcodes that copy stack items, a PQ script keeps only `DUP`. `2DUP`, `3DUP`,
-//! `OVER`, `2OVER`, `PICK`, `TUCK` and `IFDUP` are invalid wherever they appear in it,
-//! executed or not. Three years of Zcash mainnet, December 2023 to December 2026, ran
-//! none of the seven in any transparent input, while `DUP` copied only public keys for
-//! pay-to-public-key-hash. Leaving them out keeps the PQ interpreter's surface to what
-//! scripts use; a later network upgrade can allow one when a script needs it. Legacy
-//! scripts keep all eight.
+//! Of the opcodes that copy stack items, a PQ script keeps only `DUP` and `IFDUP`, which
+//! copies the top item only when it is true. `2DUP`, `3DUP`, `OVER`, `2OVER`, `PICK` and
+//! `TUCK` are invalid wherever they appear in it, executed or not. Three years of Zcash
+//! mainnet, December 2023 to December 2026, ran none of the six in any transparent input,
+//! while `DUP` copied only public keys for pay-to-public-key-hash. Leaving them out keeps
+//! the PQ interpreter's surface to what scripts use; a later network upgrade can allow one
+//! when a script needs it. Legacy scripts keep all eight.
 //!
 //! The signature checks a spend may run are bounded by its size. A legacy script can check
 //! one signature many times, by copying it or through the key trials of `CHECKMULTISIG`,
@@ -80,7 +80,7 @@
 //! 2. The shared parser decodes each opcode of the script, and
 //!    `PqInstruction::from_parsed_opcode` gives it its PQ meaning: the unknown bytes `0xba`
 //!    to `0xbc` become PQ checks (`PqCheckOpcode`), the legacy signature checks, the
-//!    160-bit hashes and the copy opcodes other than `DUP` are refused
+//!    160-bit hashes and the copy opcodes other than `DUP` and `IFDUP` are refused
 //!    (`reject_legacy_signature_checks`, `reject_160_bit_hashes`, `reject_copy_opcodes`),
 //!    and every other opcode keeps its legacy meaning.
 //! 3. The shared evaluation loop runs those instructions. A PQ check goes to
@@ -409,8 +409,8 @@ impl<'a> PqInstruction<'a> {
     ///
     /// The bytes `0xba` to `0xbc`, which the shared parser decodes as unknown opcodes,
     /// become PQ checks bound to `checker`. The legacy signature checks, the 160-bit hashes
-    /// and the copy opcodes other than `DUP` are refused. Every other opcode keeps its
-    /// legacy meaning; other unknown bytes still fail when executed.
+    /// and the copy opcodes other than `DUP` and `IFDUP` are refused. Every other opcode
+    /// keeps its legacy meaning; other unknown bytes still fail when executed.
     fn from_parsed_opcode(
         op: PossiblyBad,
         checker: &'a BudgetedChecker<'a>,
@@ -437,7 +437,7 @@ fn reject_refused_opcodes(op: PossiblyBad) -> Result<PossiblyBad, script::Error>
 /// Refuses a body that no spend could execute, whatever its arguments: one longer than
 /// [`MAX_BODY_BYTES`], one the shared parser cannot read or that holds a disabled opcode,
 /// and one holding an opcode refused anywhere in a PQ script (a legacy signature check, a
-/// 160-bit hash, or a copy opcode other than `DUP`).
+/// 160-bit hash, or a copy opcode other than `DUP` and `IFDUP`).
 ///
 /// Every spend of such a body fails before it runs anything, so a wallet should check a body
 /// with this before committing an output to it. A body this accepts may still be
@@ -492,11 +492,12 @@ fn reject_160_bit_hashes(op: PossiblyBad) -> Result<PossiblyBad, script::Error> 
     }
 }
 
-/// Refuses the copy opcodes other than `DUP` (`2DUP`, `3DUP`, `OVER`, `2OVER`, `PICK`,
-/// `TUCK` and `IFDUP`), which are invalid anywhere in a PQ script, executed or not, and
+/// Refuses the copy opcodes other than `DUP` and `IFDUP` (`2DUP`, `3DUP`, `OVER`, `2OVER`,
+/// `PICK` and `TUCK`), which are invalid anywhere in a PQ script, executed or not, and
 /// returns every other opcode unchanged.
 ///
-/// No Zcash transparent input ran any of them in three years of mainnet; `DUP` remains.
+/// No Zcash transparent input ran any of them in three years of mainnet; `DUP` and `IFDUP`
+/// remain.
 fn reject_copy_opcodes(op: PossiblyBad) -> Result<PossiblyBad, script::Error> {
     match op {
         PossiblyBad::Good(Opcode::Operation(
@@ -505,8 +506,7 @@ fn reject_copy_opcodes(op: PossiblyBad) -> Result<PossiblyBad, script::Error> {
             | Operation::OP_OVER
             | Operation::OP_2OVER
             | Operation::OP_PICK
-            | Operation::OP_TUCK
-            | Operation::OP_IFDUP,
+            | Operation::OP_TUCK,
         )) => Err(script::Error::Interpreter(
             Some(op),
             interpreter::Error::PqCopyOpcode,

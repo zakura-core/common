@@ -52,7 +52,7 @@ const IFDUP: u8 = 0x73;
 const OVER: u8 = 0x78;
 const PICK: u8 = 0x79;
 const TUCK: u8 = 0x7d;
-const REFUSED_COPIES: [u8; 7] = [TWO_DUP, THREE_DUP, OVER, TWO_OVER, PICK, TUCK, IFDUP];
+const REFUSED_COPIES: [u8; 6] = [TWO_DUP, THREE_DUP, OVER, TWO_OVER, PICK, TUCK];
 const IF: u8 = 0x63;
 const ENDIF: u8 = 0x68;
 const EQUALVERIFY: u8 = 0x88;
@@ -594,7 +594,7 @@ fn the_160_bit_hashes_are_invalid_anywhere_in_a_pq_script() {
 }
 
 #[test]
-fn the_copy_opcodes_other_than_dup_are_invalid_anywhere_in_a_pq_script() {
+fn the_copy_opcodes_other_than_dup_and_ifdup_are_invalid_anywhere_in_a_pq_script() {
     for copy in REFUSED_COPIES {
         // Executed, on enough items for any of them, before a check that would pass.
         let mut executed = vec![number(1), number(1), number(1), number(1), copy];
@@ -632,6 +632,14 @@ fn dup_still_copies_a_key_in_a_pq_script() {
     body.extend(push(&digest));
     body.extend([EQUALVERIFY, CHECKSIG]);
     assert_eq!(run(&[sig(1), key(1)], &body), (Ok(true), 1));
+}
+
+#[test]
+fn ifdup_still_copies_only_a_true_item_in_a_pq_script() {
+    // A true item is copied, so dropping the copy leaves the original.
+    assert_eq!(run(&[], &[number(1), IFDUP, DROP]), (Ok(true), 0));
+    // A false item is not copied, so the script ends on that one item.
+    assert_eq!(run(&[], &[0x00, IFDUP, NOT]), (Ok(true), 0));
 }
 
 #[test]

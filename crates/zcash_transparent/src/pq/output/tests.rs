@@ -134,7 +134,6 @@ fn bodies_every_spend_would_reject_are_refused_before_an_output_commits_to_them(
         unreached(0xa6),        // RIPEMD160
         unreached(0x6e),        // 2DUP
         unreached(0x7d),        // TUCK
-        unreached(0x73),        // IFDUP
         unreached(0x7e),        // CAT, disabled everywhere
         vec![0x51, 0x02, 0x01], // a push that runs past the end
     ];
@@ -148,6 +147,7 @@ fn bodies_every_spend_would_reject_are_refused_before_an_output_commits_to_them(
     }
     let accepted = [
         unreached(0x76), // DUP
+        unreached(0x73), // IFDUP
         unreached(0xa8), // SHA256
         unreached(0xba), // CHECKPQSIG
         unreached(0x50), // RESERVED fails only when executed
