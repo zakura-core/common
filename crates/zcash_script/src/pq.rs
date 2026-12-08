@@ -420,12 +420,36 @@ impl<'a> PqInstruction<'a> {
                 Some(check) => Ok(Self::PqCheck(check, checker)),
                 None => Ok(Self::SharedOpcode(op)),
             },
-            op => reject_legacy_signature_checks(op)
-                .and_then(reject_160_bit_hashes)
-                .and_then(reject_copy_opcodes)
-                .map(Self::SharedOpcode),
+            op => reject_refused_opcodes(op).map(Self::SharedOpcode),
         }
     }
+}
+
+/// Refuses every opcode that is invalid anywhere in a PQ script, executed or not, and
+/// returns every other opcode unchanged. The bytes of the PQ checks are unknown opcodes to
+/// the shared parser, so they pass through.
+fn reject_refused_opcodes(op: PossiblyBad) -> Result<PossiblyBad, script::Error> {
+    reject_legacy_signature_checks(op)
+        .and_then(reject_160_bit_hashes)
+        .and_then(reject_copy_opcodes)
+}
+
+/// Refuses a body that no spend could execute, whatever its arguments: one longer than
+/// [`MAX_BODY_BYTES`], one the shared parser cannot read or that holds a disabled opcode,
+/// and one holding an opcode refused anywhere in a PQ script (a legacy signature check, a
+/// 160-bit hash, or a copy opcode other than `DUP`).
+///
+/// Every spend of such a body fails before it runs anything, so a wallet should check a body
+/// with this before committing an output to it. A body this accepts may still be
+/// unsatisfiable; this checks only what fails a spend in every branch.
+pub fn check_body(program: &script::Code) -> Result<(), Error> {
+    if program.0.len() > MAX_BODY_BYTES {
+        return Err(script::Error::ScriptSize(Some(program.0.len())).into());
+    }
+    for parsed in program.parse() {
+        reject_refused_opcodes(parsed.map_err(script::Error::Opcode)?)?;
+    }
+    Ok(())
 }
 
 /// Refuses the legacy signature-checking opcodes, which are invalid anywhere in a PQ
