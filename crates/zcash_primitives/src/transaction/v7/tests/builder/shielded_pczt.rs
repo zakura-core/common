@@ -589,7 +589,11 @@ fn assert_all_verify(tx: &Transaction, shape: &Shape) {
             script_pubkeys: vec![],
         },
     );
-    let prepared = V7SignatureHashes::new(&verifying, &pq_coins(shape)).unwrap();
+    let prepared = V7SignatureHashes::new(
+        &verifying,
+        &verifying.paired_with_prevouts(&pq_coins(shape)),
+    )
+    .unwrap();
 
     let vk = VerifyingKey::build(circuit());
     for (bundle, pool) in [

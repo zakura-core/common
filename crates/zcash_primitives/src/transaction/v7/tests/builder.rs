@@ -462,7 +462,7 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
     assert_eq!(deltas.transparent, ZatBalance::from(fee));
 
     let prepared = tx
-        .prepare_pq_inputs(&[transparent_coin], &pq_coins)
+        .prepare_pq_inputs(&[transparent_coin], &tx.paired_with_prevouts(&pq_coins))
         .unwrap();
     for index in 0..2 {
         assert_eq!(
@@ -1668,7 +1668,9 @@ mod pq_external_signing {
     /// coins `pq`, passes the consensus check.
     pub(super) fn assert_verifies(tx: &Transaction, transparent: &[TxOut], pq: &[PqTxOut]) {
         let network_type = network().network_type();
-        let prepared = tx.prepare_pq_inputs(transparent, pq).unwrap();
+        let prepared = tx
+            .prepare_pq_inputs(transparent, &tx.paired_with_prevouts(pq))
+            .unwrap();
         for index in 0..pq.len() {
             assert_eq!(
                 prepared.verify(network_type, index),
@@ -1690,7 +1692,10 @@ mod pq_external_signing {
         let (mut unsigned, _) = build_unsigned([true, true]);
 
         let prepared = software
-            .prepare_pq_inputs(&spent.transparent, &spent.pq)
+            .prepare_pq_inputs(
+                &spent.transparent,
+                &software.paired_with_prevouts(&spent.pq),
+            )
             .unwrap();
         let requests = unsigned.pq_signing_requests().to_vec();
         assert_eq!(requests.len(), 2);

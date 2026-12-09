@@ -1002,8 +1002,8 @@ struct PqBuilder {
 }
 
 /// A post-quantum input to be signed by a single Bonsai key.
-// Only a `circuits` build signs, which reads `public_key` and `key`. A `pczt` build
-// also reads `prevout`.
+// Only a `circuits` build signs, which reads `prevout`, `public_key` and `key`. A `pczt`
+// build also reads `prevout`.
 #[cfg_attr(not(feature = "circuits"), allow(dead_code))]
 struct PqInputInfo {
     prevout: ::transparent::bundle::OutPoint,
@@ -2296,11 +2296,11 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         unauthed_tx
             .check_v7_transaction_rules()
             .map_err(Error::V7Transaction)?;
-        // The PQ coins spent, in the order of the PQ inputs. Every v7 digest commits to
-        // them, the legacy transparent and shielded ones included.
+        // The PQ coins spent, with their outpoints, in the order of the PQ inputs. Every v7
+        // digest commits to the coins, the legacy transparent and shielded ones included.
         let pq_spent = pq_signers
             .iter()
-            .map(|signer| signer.coin)
+            .map(|signer| (signer.prevout.clone(), signer.coin))
             .collect::<Vec<_>>();
         let prepared = (version == TxVersion::V7)
             .then(|| V7SignatureHashes::new(&unauthed_tx, &pq_spent))

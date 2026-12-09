@@ -134,7 +134,9 @@ pub(super) fn all_signature_digests(
     pq_spent: &[PqTxOut],
 ) -> Vec<(String, [u8; 32])> {
     let mut digests = Vec::new();
-    let prepared = crate::transaction::sighash::V7SignatureHashes::new(tx, pq_spent).unwrap();
+    let prepared =
+        crate::transaction::sighash::V7SignatureHashes::new(tx, &tx.paired_with_prevouts(pq_spent))
+            .unwrap();
     let one_shot = |signer: &SignableInput<'_>| {
         if pq_spent.is_empty() {
             Some(*signature_hash(tx, signer, txid_parts).unwrap().as_ref())

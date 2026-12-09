@@ -82,7 +82,7 @@ impl super::Bundle {
                 .map(|(value, script_pubkey)| TxOut::new(value, script_pubkey))
                 .collect()
         });
-        tx.check_transparent_delta(&legacy_coins, &self.coins())
+        tx.check_transparent_delta(&legacy_coins, self.inputs.iter().map(|input| &input.coin))
             .map_err(|_| SignerError::TransparentDeltaMismatch)?;
         let requests = self.signing_requests(tx, network)?;
 

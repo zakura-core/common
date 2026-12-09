@@ -164,7 +164,9 @@ fn every_position_of_a_full_list_has_a_digest() {
         pq_sighash(&tx, MAX - 1, &legacy_spent, &coins).unwrap(),
         pq_sighash(&tx, 0, &legacy_spent, &coins).unwrap(),
     );
-    let prepared = tx.prepare_pq_inputs(&legacy_spent, &coins).unwrap();
+    let prepared = tx
+        .prepare_pq_inputs(&legacy_spent, &tx.paired_with_prevouts(&coins))
+        .unwrap();
     for index in [0, MAX - 1] {
         assert_eq!(
             prepared.verify(NetworkType::Main, index),

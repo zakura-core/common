@@ -438,7 +438,7 @@ fn check_legacy_sighashes(tx: &Transaction, pq_spent: &[PqTxOut], expected: &[&s
 /// signer computes it and as the verifier does after preparing the transaction once.
 fn check_pq_sighashes(tx: &Transaction, transparent_spent: &[TxOut], expected: &[&str]) {
     let prepared = tx
-        .prepare_pq_inputs(transparent_spent, &pq_spent())
+        .prepare_pq_inputs(transparent_spent, &tx.paired_with_prevouts(&pq_spent()))
         .expect("the vector's spent outputs match its inputs and delta");
     for (index, expected) in expected.iter().enumerate() {
         let digest = pq_sighash(tx, index, transparent_spent, &pq_spent())
@@ -511,7 +511,8 @@ fn prepare_pq_inputs_checks_the_transparent_delta_over_both_kinds_of_coin() {
         (&pq_only, vec![], pq_worth(701)),
     ] {
         assert_eq!(
-            tx.prepare_pq_inputs(&legacy, &pq).err(),
+            tx.prepare_pq_inputs(&legacy, &tx.paired_with_prevouts(&pq))
+                .err(),
             Some(PqInputError::TransparentDeltaMismatch)
         );
     }

@@ -263,7 +263,7 @@ fn verify_on(
     network: NetworkType,
 ) -> Result<bool, output::Error> {
     let prepared = tx
-        .prepare_pq_inputs(legacy, pq)
+        .prepare_pq_inputs(legacy, &tx.paired_with_prevouts(pq))
         .expect("the previous outputs match the transparent delta");
     match prepared.verify(network, index) {
         Ok(()) => Ok(true),
@@ -278,7 +278,9 @@ fn transaction_verifier_checks_the_input_and_its_previous_outputs() {
     let body = Code(vec![0x51]);
     let tx = transaction(&body);
     let spent = pq_previous_outputs(&tx);
-    let prepared = tx.prepare_pq_inputs(&[], &spent).unwrap();
+    let prepared = tx
+        .prepare_pq_inputs(&[], &tx.paired_with_prevouts(&spent))
+        .unwrap();
     assert_eq!(prepared.verify(NETWORK, 1), Err(PqInputError::MissingInput));
     assert_eq!(
         prepared.verify(NETWORK, usize::MAX),
@@ -289,19 +291,21 @@ fn transaction_verifier_checks_the_input_and_its_previous_outputs() {
         Some(PqInputError::PreviousOutputCount)
     );
     assert_eq!(
-        tx.prepare_pq_inputs(&[], &[spent[0], spent[0]]).err(),
+        tx.prepare_pq_inputs(&[], &tx.paired_with_prevouts(&[spent[0], spent[0]]))
+            .err(),
         Some(PqInputError::PreviousOutputCount)
     );
     // The transaction has no transparent inputs, so no transparent outputs are spent.
     let legacy = TxOut::new(spent[0].value(), Script(body.clone()));
     assert_eq!(
-        tx.prepare_pq_inputs(&[legacy], &spent).err(),
+        tx.prepare_pq_inputs(&[legacy], &tx.paired_with_prevouts(&spent))
+            .err(),
         Some(PqInputError::PreviousOutputCount)
     );
     // A transaction with two inputs needs both previous outputs at preparation.
     assert_eq!(
         v7_transaction(&body, 2)
-            .prepare_pq_inputs(&[], &spent)
+            .prepare_pq_inputs(&[], &tx.paired_with_prevouts(&spent))
             .err(),
         Some(PqInputError::PreviousOutputCount)
     );
@@ -316,6 +320,28 @@ fn transaction_verifier_checks_the_input_and_its_previous_outputs() {
     let mut declined = transaction(&false_body);
     install_input(&mut declined, &pushed(&false_body.0));
     assert_eq!(check(&declined), Ok(false));
+}
+
+/// Each PQ coin comes with the outpoint the caller found it at. Preparation refuses a
+/// coin that is not at its input's previous output, so coins found out of order are an
+/// error, not digests that commit to each coin in another input's place.
+#[test]
+fn preparation_refuses_a_coin_at_another_outpoint() {
+    let body = Code(vec![0x51]);
+    let tx = v7_transaction(&body, 2);
+    let mut spent = tx.paired_with_prevouts(&tx.spent);
+    assert!(tx.prepare_pq_inputs(&[], &spent).is_ok());
+    spent.swap(0, 1);
+    assert_eq!(
+        tx.prepare_pq_inputs(&[], &spent).err(),
+        Some(PqInputError::PreviousOutputMismatch { index: 0 })
+    );
+    spent.swap(0, 1);
+    spent[1].0 = OutPoint::new([8; 32], 1);
+    assert_eq!(
+        tx.prepare_pq_inputs(&[], &spent).err(),
+        Some(PqInputError::PreviousOutputMismatch { index: 1 })
+    );
 }
 
 /// Preparing a transaction once gives each of its PQ inputs the digest that computing
@@ -334,7 +360,9 @@ fn prepared_inputs_match_the_per_input_digests_and_verdicts() {
     install_input_at(&mut tx, 2, &signed[2]);
 
     let spent = pq_previous_outputs(&tx);
-    let prepared = tx.prepare_pq_inputs(&[], &spent).unwrap();
+    let prepared = tx
+        .prepare_pq_inputs(&[], &tx.paired_with_prevouts(&spent))
+        .unwrap();
     for index in 0..3 {
         let digest = prepared.input_digest(index);
         assert!(digest.is_some(), "PQ input {index} has a digest");
@@ -362,12 +390,16 @@ fn prepared_verification_is_bound_to_the_original_payment() {
     let mut tx = transaction(&body);
     let signed = signed_input(&key, &tx, &body, CONTEXT);
     install_input(&mut tx, &signed);
-    let original = tx.prepare_pq_inputs(&[], &tx.spent).unwrap();
+    let original = tx
+        .prepare_pq_inputs(&[], &tx.paired_with_prevouts(&tx.spent))
+        .unwrap();
 
     // Redirect the payment without changing the inputs, their scripts or the fee.
     tx.transparent_bundle.as_mut().unwrap().vout[0] =
         TxOut::new(Zatoshis::const_from_u64(90), Script(Code(vec![0x52])));
-    let redirected = tx.prepare_pq_inputs(&[], &tx.spent).unwrap();
+    let redirected = tx
+        .prepare_pq_inputs(&[], &tx.paired_with_prevouts(&tx.spent))
+        .unwrap();
     assert_ne!(original.input_digest(0), redirected.input_digest(0));
     assert_eq!(
         redirected.verify(NETWORK, 0),
@@ -546,7 +578,7 @@ fn a_pq_only_spend_keeps_its_lock_time_on_the_wire() {
     assert_eq!(parsed.lock_time(), 100);
     assert_eq!(
         parsed
-            .prepare_pq_inputs(&[], &pq_previous_outputs(&tx))
+            .prepare_pq_inputs(&[], &parsed.paired_with_prevouts(&pq_previous_outputs(&tx)))
             .unwrap()
             .verify(NETWORK, 0),
         Ok(())
@@ -705,7 +737,8 @@ fn a_pq_signature_commits_to_every_coin_spent() {
         pq_sighash(&tx, 0, &legacy, &pq)
     );
     assert_eq!(
-        tx.prepare_pq_inputs(&legacy, &other_value).err(),
+        tx.prepare_pq_inputs(&legacy, &tx.paired_with_prevouts(&other_value))
+            .err(),
         Some(PqInputError::TransparentDeltaMismatch)
     );
     // With the PQ coins' values swapped the delta still matches, but each signature

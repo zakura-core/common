@@ -92,7 +92,7 @@ impl Bundle {
         &mut self.outputs
     }
 
-    /// The PQ coins that the inputs spend, in input order.
+    /// The PQ coins that the inputs spend, each paired with its outpoint, in input order.
     ///
     /// Every v7 signature digest of the transaction commits to all of them. A signer
     /// passes them to [`V7SignatureHashes::new`]. A verifier passes them to
@@ -103,8 +103,11 @@ impl Bundle {
     /// [`V7SignatureHashes::new`]: crate::transaction::sighash::V7SignatureHashes::new
     /// [`TransactionData::prepare_pq_inputs`]: crate::transaction::TransactionData::prepare_pq_inputs
     /// [`PreparedPqInputs::verify`]: crate::transaction::pq::PreparedPqInputs::verify
-    pub fn coins(&self) -> Vec<PqTxOut> {
-        self.inputs.iter().map(|input| input.coin).collect()
+    pub fn coins(&self) -> Vec<(OutPoint, PqTxOut)> {
+        self.inputs
+            .iter()
+            .map(|input| (input.outpoint(), input.coin))
+            .collect()
     }
 }
 

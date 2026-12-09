@@ -61,8 +61,9 @@ pub enum SighashError {
     /// The transaction has no bundle of the type whose signature is requested.
     MissingBundle(v7::ShieldedBundleType),
     /// The transaction's transparent authorizing context does not describe one spent
-    /// output per legacy input, the PQ coins supplied are not one per PQ input, or the
-    /// signer's spent output differs from the authorizing context's.
+    /// output per legacy input, the PQ coins supplied are not one per PQ input at that
+    /// input's previous output, or the signer's spent output differs from the
+    /// authorizing context's.
     SpentOutputMismatch,
     /// The transaction digests lack the parts of a v7 transaction, which
     /// [`TxIdDigester`](super::txid::TxIdDigester) computes for every v7 transaction.
