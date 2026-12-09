@@ -4,7 +4,7 @@ impl super::Bundle {
     /// Writes the `scriptSig` of each input. This is the Spend Finalizer role.
     ///
     /// Each input that has no `scriptSig` yet must have a signature and spend a
-    /// single-key coin. Its `scriptSig` pushes the signature with `SIGHASH_ALL` appended,
+    /// single-key coin. Its `scriptSig` pushes the signature directly,
     /// then the committed script. This then clears the signature and the key origin,
     /// which the `scriptSig` no longer needs. The coin stays, so that a Transaction
     /// Extractor can verify the spend.

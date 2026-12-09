@@ -153,7 +153,7 @@ pub struct Input {
     /// without a hash-type byte.
     ///
     /// - A Signer sets this.
-    /// - The Spend Finalizer appends `SIGHASH_ALL`, writes the `scriptSig` and clears
+    /// - The Spend Finalizer writes the `scriptSig` and clears
     ///   this.
     pub(crate) signature: Option<Vec<u8>>,
 
@@ -244,11 +244,9 @@ impl Input {
     }
 
     /// The `scriptSig` that the Spend Finalizer writes from `signature`: the signature
-    /// with `SIGHASH_ALL` appended, then the committed script.
+    /// followed by the committed script.
     fn single_key_script_sig(&self, signature: &[u8]) -> Script {
-        let mut signature = signature.to_vec();
-        signature.push(transparent::sighash::SIGHASH_ALL);
-        super::single_key_script_sig(&signature, &self.body)
+        super::single_key_script_sig(signature, &self.body)
     }
 
     /// Returns `false` if the input has both a signature and a `scriptSig`, and the

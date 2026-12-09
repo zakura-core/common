@@ -31,9 +31,7 @@
 //! and to the input's own position. It does not commit to the input scripts of other
 //! inputs, and nothing here can check that the callback supplies it.
 //!
-//! The variant 0 digest does not depend on the hash type, so these checks themselves
-//! require every non-empty signature to name `SIGHASH_ALL`, before a digest is requested.
-//! That holds for `OP_CHECKPQSIG`, `OP_CHECKPQSIGVERIFY` and `OP_CHECKPQSIGADD` alike.
+//! All three PQ signature opcodes request the variant 0 digest with implicit `SIGHASH_ALL`.
 //!
 //! No output rule can check the committed body, which is hidden until the spend:
 //! committing to an unsatisfiable or anyone-can-spend body remains possible, and remains
@@ -42,11 +40,7 @@
 use core::fmt;
 
 use zcash_protocol::consensus::NetworkType;
-use zcash_script::{
-    interpreter::CallbackTransactionSignatureChecker,
-    pq,
-    script::{self, Code},
-};
+use zcash_script::{interpreter::CallbackTransactionSignatureChecker, pq, script::Code};
 
 use super::ParameterSet;
 
@@ -196,10 +190,7 @@ impl PqOutput {
     /// output commits to. The v7 digest also commits to the previous output, hence directly
     /// to its format, scheme and commitment, and through the commitment to the body.
     ///
-    /// A non-empty signature naming a hash type other than `SIGHASH_ALL` fails the spend,
-    /// and no digest is requested for it. Supplying the v7 digest remains the callback's
-    /// duty; it returns `None` where there is none, and a non-empty signature with no digest
-    /// fails the spend.
+    /// If the callback returns `None`, verification of a non-empty signature fails.
     ///
     /// Only `Ok(true)` authorizes the spend. `Ok(false)` is a script that ended false, such
     /// as a threshold short of signatures, and the caller rejects it like an error.

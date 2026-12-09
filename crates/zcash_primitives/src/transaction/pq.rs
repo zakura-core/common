@@ -236,8 +236,7 @@ impl PreparedPqInputs {
     /// ```
     pub fn verify(&self, network: NetworkType, index: usize) -> Result<(), PqInputError> {
         let (input, previous) = self.inputs.get(index).ok_or(PqInputError::MissingInput)?;
-        // The variant 0 digest does not depend on the hash type, so one digest serves every
-        // check in the script; the PQ rules refuse any hash type but `SIGHASH_ALL` first.
+        // Every PQ signature check in this input uses the same variant 0 digest.
         let digest = core::cell::OnceCell::new();
         let sighash = |_: &zcash_script::script::Code, _: &zcash_script::signature::HashType| {
             *digest.get_or_init(|| self.input_digest(index))
@@ -338,8 +337,7 @@ fn verifier_sighashes<'a, A: Authorization>(
     V7SignatureHashes::with_spent_outputs(tx, &tx.digest(TxIdDigester), spent).ok()
 }
 
-/// Builds the `scriptSig` that spends a PQ output paying a single Bonsai key: the
-/// signature with its `SIGHASH_ALL` byte, then the committed script.
+/// Builds a single-key PQ `scriptSig` by pushing the raw signature and then the committed script.
 #[cfg(any(feature = "circuits", feature = "pczt"))]
 pub(crate) fn single_key_script_sig(signature: &[u8], body: &[u8]) -> Script {
     let mut script_sig = Vec::with_capacity(signature.len() + body.len() + 8);
@@ -380,5 +378,5 @@ pub(crate) fn single_key_script_sig_len(
             3
         }
     };
-    push_len(parameters.signature_bytes() + 1) + push_len(body_len)
+    push_len(parameters.signature_bytes()) + push_len(body_len)
 }

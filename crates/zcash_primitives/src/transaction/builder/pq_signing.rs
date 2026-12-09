@@ -68,8 +68,7 @@ impl fmt::Display for PqSigningRequestId {
 /// The signer signs [`Self::digest`] under [`Self::signing_context`] with the key that
 /// [`Self::public_key`] names, as `transparent::pq::verify` checks it under
 /// [`Self::parameters`]. It returns the bare signature: exactly
-/// [`ParameterSet::signature_bytes`] bytes, without a hash-type byte. The builder appends
-/// `SIGHASH_ALL` and writes the input script.
+/// [`ParameterSet::signature_bytes`] bytes, which the builder pushes into the input script.
 ///
 /// Raw Bonsai takes no context, so a signer that calls it directly signs the context's
 /// length as one byte, the context, then the digest. `transparent::pq::bonsai::SigningKey`
@@ -334,8 +333,7 @@ impl PqUnsignedTransaction {
             .into_iter()
             .zip(self.signatures)
             .map(|(input, signature)| {
-                let mut signature = signature.ok_or(PqSignatureError::Missing(input.request.id))?;
-                signature.push(::transparent::sighash::SIGHASH_ALL);
+                let signature = signature.ok_or(PqSignatureError::Missing(input.request.id))?;
                 Ok(v7::PqTxIn::from_parts(
                     input.prevout,
                     crate::transaction::pq::single_key_script_sig(&signature, &input.body),
