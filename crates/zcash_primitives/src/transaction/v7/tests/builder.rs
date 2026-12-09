@@ -1398,20 +1398,74 @@ fn pczt_supports_v7_with_unused_shielded_pools() {
     assert!(parts.pq_transparent.is_some());
 }
 
-/// A v7 PCZT can't carry a removal from circulation (ZIP 233).
+/// A v7 PCZT carries a removal from circulation (ZIP 233): the parts state the amount, and
+/// the inputs pay it beside the change and the fee.
 #[cfg(feature = "pczt")]
 #[test]
-fn pczt_does_not_support_a_v7_removal_from_circulation() {
+fn pczt_carries_a_v7_removal_from_circulation() {
+    let removal = Zatoshis::const_from_u64(1_000);
     let mut builder = pczt_v7_builder(BundlePadding::DEFAULT, BundlePadding::DEFAULT);
-    builder.set_zip233_amount(Zatoshis::const_from_u64(1_000));
-    pay_pq_change(&mut builder);
-    assert_matches!(
-        builder.build_for_pczt(
+    builder.set_zip233_amount(removal);
+    #[allow(deprecated)]
+    let fee = builder
+        .get_fee(&crate::transaction::fees::zip317::FeeRule::standard())
+        .unwrap();
+    let (_, change) = pq_key(5);
+    builder
+        .add_transparent_pq_output::<Infallible>(
+            ::transparent::pq::ParameterSet::Bonsai,
+            &change,
+            ((Zatoshis::const_from_u64(1_000_000) - fee).unwrap() - removal).unwrap(),
+        )
+        .unwrap();
+    let parts = builder
+        .build_for_pczt(
             thread_rng(),
             &crate::transaction::fees::zip317::FeeRule::standard(),
-        ),
-        Err(Error::PcztUnsupported(TxVersion::V7))
-    );
+        )
+        .unwrap()
+        .pczt_parts;
+    assert_eq!(parts.version, TxVersion::V7);
+    assert_eq!(parts.zip233_amount, removal);
+}
+
+/// A removal is the only output a v7 PCZT needs: one that spends a coin and removes all of
+/// it but the fee passes the rule that a v7 transaction has an output.
+#[cfg(feature = "pczt")]
+#[test]
+fn pczt_accepts_a_v7_removal_without_other_outputs() {
+    let mut builder = pczt_v7_builder(BundlePadding::DEFAULT, BundlePadding::DEFAULT);
+    #[allow(deprecated)]
+    let fee = builder
+        .get_fee(&crate::transaction::fees::zip317::FeeRule::standard())
+        .unwrap();
+    let removal = (Zatoshis::const_from_u64(1_000_000) - fee).unwrap();
+    builder.set_zip233_amount(removal);
+    let parts = builder
+        .build_for_pczt(
+            thread_rng(),
+            &crate::transaction::fees::zip317::FeeRule::standard(),
+        )
+        .unwrap()
+        .pczt_parts;
+    assert_eq!(parts.zip233_amount, removal);
+    assert!(parts.pq_transparent.unwrap().outputs().is_empty());
+}
+
+/// A PCZT without a removal states zero.
+#[cfg(feature = "pczt")]
+#[test]
+fn pczt_without_a_removal_states_zero() {
+    let mut builder = pczt_v7_builder(BundlePadding::DEFAULT, BundlePadding::DEFAULT);
+    pay_pq_change(&mut builder);
+    let parts = builder
+        .build_for_pczt(
+            thread_rng(),
+            &crate::transaction::fees::zip317::FeeRule::standard(),
+        )
+        .unwrap()
+        .pczt_parts;
+    assert_eq!(parts.zip233_amount, Zatoshis::ZERO);
 }
 
 /// A v7 PCZT meets the rules that `build` checks, such as having an output, which a
