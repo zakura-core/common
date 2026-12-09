@@ -1,0 +1,57 @@
+# Differential fuzz targets for the post-quantum (Bonsai) transparent spend path.
+#
+# Not a member of the Common workspace and never published: cargo-fuzz builds it on a
+# nightly toolchain with sanitizer flags the workspace does not use. See README.md.
+[package]
+name = "zakura-primitives-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+blake2b_simd = { version = "1", default-features = false }
+libfuzzer-sys = "0.4"
+sha2 = { version = "0.10", default-features = false }
+# Signing and the Bonsai check itself, both already covered by Bonsai's own audit and
+# differential fuzzing. The reference calls `verify` directly; production goes through
+# its own wrapper.
+zpq-blake2-160 = { version = "=0.4.0-rc.2", default-features = false, features = ["std"] }
+
+# The code under test.
+zcash_primitives = { package = "zakura-primitives", path = "..", default-features = false, features = ["std", "backend-halo2"] }
+zcash_protocol = { package = "zakura-protocol", path = "../../zcash_protocol" }
+zcash_script = { package = "zakura-zcash-script", path = "../../zcash_script" }
+transparent = { package = "zakura-transparent", path = "../../zcash_transparent" }
+
+[[bin]]
+name = "pq_script"
+path = "fuzz_targets/pq_script.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pq_spend"
+path = "fuzz_targets/pq_spend.rs"
+test = false
+doc = false
+bench = false
+
+# The harness itself, outside libFuzzer: replays inputs, generates the seed corpus and
+# times the planted-bug controls.
+[[bin]]
+name = "pq_fuzz_tool"
+path = "src/bin/pq_fuzz_tool.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1
+
+[workspace]
+members = ["."]
