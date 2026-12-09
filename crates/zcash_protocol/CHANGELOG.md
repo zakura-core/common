@@ -10,6 +10,27 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.6] - 2026-12-09
+
+### Changed
+
+- `constants::V7_VERSION_GROUP_ID` is now `0x8787A320`, the value ZIP 248
+  assigns, in place of the placeholder `0xFFFFFFF7`. A v7 transaction encoded
+  or signed with the placeholder does not parse or verify under the new value
+  ([#823](https://github.com/zakura-core/common/pull/823)).
+- Set the NU8 activation height for Testnet to 4726000: `TEST_NETWORK` now
+  returns `Some(4726000)` from `activation_height(NetworkUpgrade::Nu8)` and
+  selects `BranchId::Nu8` from that height onward. Mainnet has no NU8
+  activation height
+  ([#853](https://github.com/zakura-core/common/pull/853)).
+- NU8 keeps NU7's 25-second spacing in ZIP 318 scheduling, anchor boundaries
+  and rolling expiry, because Zakura backed out ZIP 223's 20-second blocks
+  ([zakura#2874](https://github.com/zakura-core/zakura/pull/2874)).
+  `NU8_TARGET_SPACING` is now 25, and `NU8_SAPLING_BLOCK_IO_LIMIT`,
+  `NU8_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT` and `NU8_GLOBAL_SHIELDED_BUDGET`
+  equal the NU7 limits
+  ([#853](https://github.com/zakura-core/common/pull/853)).
+
 ## [7.0.0-alpha.1] - 2026-12-05
 
 ### Changed

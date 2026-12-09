@@ -10,6 +10,64 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.6] - 2026-12-09
+
+### Added
+
+- Added `unified::ParseError::PqItemInFullViewingKey`, returned for a Unified
+  Full Viewing Key that holds a post-quantum item (typecode `0x04`)
+  ([#833](https://github.com/zakura-core/common/pull/833)).
+- Added `unified::testing::arb_r2_pq_address`, which generates
+  Revision 2 `tu` addresses with a post-quantum receiver
+  ([#833](https://github.com/zakura-core/common/pull/833)).
+- Added `unified::Encoding::try_from_decoded_items`, which builds a unified
+  container under the rules that `unified::Encoding::decode` applies. Use it to
+  rebuild a decoded container from its items
+  ([#833](https://github.com/zakura-core/common/pull/833)).
+
+### Changed
+
+- A Revision 0 unified container with a post-quantum item (typecode `0x04`)
+  is now rejected with `ParseError::NotDefinedInRevision`, on construction and
+  on decoding. A post-quantum-only Revision 0 address fails with that error
+  instead of `ParseError::OnlyTransparent`
+  ([#833](https://github.com/zakura-core/common/pull/833)).
+- `unified::Encoding::decode` now accepts a Unified Address that pairs a
+  post-quantum receiver with receivers whose typecodes this crate does not
+  recognise, as ZIP 316 requires of a Consumer. It still rejects P2PKH, P2SH
+  and Sapling receivers with `ParseError::InvalidPqCompanion`.
+  `unified::Encoding::try_from_items` still rejects every data item beside a
+  post-quantum receiver except one Orchard receiver, because the post-quantum
+  transparent ZIP forbids a Producer to write any other combination
+  ([#833](https://github.com/zakura-core/common/pull/833)).
+- `unified::testing::arb_typecodes` and `arb_unified_address` no
+  longer generate a post-quantum receiver, because they generate Revision 0
+  addresses ([#833](https://github.com/zakura-core/common/pull/833)).
+- `unified::Encoding::decode` now accepts a unified string longer than
+  4,194,368 characters, up to ZIP 316's limit of 4,194,368 bytes for the
+  padded raw encoding. Decoders that use the earlier `CODE_LENGTH`, such as
+  upstream `zcash_address`, reject these strings
+  ([#835](https://github.com/zakura-core/common/pull/835)).
+
+### Fixed
+
+- A Unified Full Viewing Key with a post-quantum item is now rejected on
+  construction and on decoding, at every revision
+  ([#833](https://github.com/zakura-core/common/pull/833)).
+- `unified::Encoding::decode` now follows BIP 350 for Revision 2 strings: it
+  accepts an all-uppercase string and rejects non-zero or excess padding bits,
+  as `unified::pq_lookup::parse` does. Revision 0 strings decode as before
+  ([#833](https://github.com/zakura-core/common/pull/833)).
+- `unified::Encoding::encode` no longer panics on a container whose padded raw
+  encoding is between about 2.62 MB and 4.19 MB.
+  `unified::Bech32mZip316::CODE_LENGTH` counts characters, and it is now
+  6,711,012: enough for ZIP 316's limit of 4,194,368 bytes behind any
+  Human-Readable Part of up to 16 characters. `encode` can therefore write
+  every container that `unified::Encoding::try_from_items` accepts
+  ([#835](https://github.com/zakura-core/common/pull/835)).
+- Validate opaque receivers with recognized typecodes when constructing Unified Addresses
+  ([#848](https://github.com/zakura-core/common/pull/848)).
+
 ## [7.0.0-alpha.3] - 2026-12-06
 
 ### Added

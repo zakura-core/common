@@ -10,6 +10,28 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.6] - 2026-12-09
+
+### Added
+
+- `pq::output::commitment_to` and `pq::output::COMMITMENT_PERSONALIZATION`,
+  the format 0 commitment to a PQ spending script
+  ([#862](https://github.com/zakura-core/common/pull/862)).
+
+### Changed
+
+- `PqOutput::committing_to` now refuses a body that every spend would
+  reject, using `pq::check_body`, so a wallet cannot lock coins to a script
+  that holds a refused opcode. It previously checked only the body's size
+  ([#855](https://github.com/zakura-core/common/pull/855)).
+- A format 0 PQ output now commits to its spending script with BLAKE2b-256
+  personalized with `ZcashIP273Script`, instead of SHA-256. Every PQ output
+  commitment and PQ address changes: `pq::output::PqOutput::committing_to`,
+  `pq::output::PqOutput::authenticate_spend` and `pq::single_key::commitment`
+  all use the new hash
+  ([#862](https://github.com/zakura-core/common/pull/862)).
+- The Bonsai checker verifies raw signatures with implicit SIGHASH_ALL for v7 PQ inputs ([#865](https://github.com/zakura-core/common/pull/865)).
+
 ## [7.0.0-alpha.5] - 2026-12-07
 
 ### Changed

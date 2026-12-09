@@ -10,6 +10,20 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.6] - 2026-12-09
+
+### Changed
+
+- `UnifiedAddress::encode_revision` and `to_zcash_address_revision` return
+  `UnifiedEncodingError::NotRepresentable` for an address with a post-quantum
+  receiver at Revision 0
+  ([#833](https://github.com/zakura-core/common/pull/833)).
+- A Unified Address with a post-quantum receiver and an unknown receiver now
+  decodes, keeps the unknown receiver and re-encodes to the same string.
+  `UnifiedAddress::with_pq_transparent_receiver` still rejects an address that
+  holds an unknown receiver
+  ([#833](https://github.com/zakura-core/common/pull/833)).
+
 ## [7.0.0-alpha.3] - 2026-12-06
 
 ### Changed
