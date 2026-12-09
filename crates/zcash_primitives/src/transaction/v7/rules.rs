@@ -342,8 +342,8 @@ impl core::error::Error for TransactionRuleError {}
 /// - the ZIP 233 NSM delta is not positive;
 /// - the legacy and the post-quantum input lists each have at most
 ///   [`MAX_V7_INPUT_COUNT`](super::MAX_V7_INPUT_COUNT) entries;
-/// - in an authorization state whose post-quantum inputs carry their scripts, such as
-///   [`Authorized`](crate::transaction::Authorized), each of those scripts is at most
+/// - for [`Authorized`](crate::transaction::Authorized) only, each post-quantum input
+///   script is at most
 ///   [`MAX_INPUT_SCRIPT_BYTES`](zcash_script::pq::MAX_INPUT_SCRIPT_BYTES) bytes long;
 /// - no transparent or post-quantum input has a null previous output;
 /// - no previous output appears twice among the legacy and post-quantum inputs;
@@ -480,7 +480,7 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
     //
     // Verifying the spend checks this as well. Checking it here rejects an oversize
     // script without the spent coins, so a caller can refuse it before looking them up.
-    // Only authorization states that carry the scripts report their lengths.
+    // Only the built-in Authorized state reports script lengths.
     if let Some(index) = pq_inputs.iter().position(|input| {
         A::pq_input_script_len(SealedToken, input.script_sig())
             .is_some_and(|len| len > zcash_script::pq::MAX_INPUT_SCRIPT_BYTES)

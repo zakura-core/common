@@ -42,6 +42,15 @@ use zcash_protocol::value::ZatBalance;
 pub mod data;
 
 #[test]
+fn authorization_is_dyn_compatible() {
+    let _: &dyn Authorization<
+        TransparentAuth = transparent::Authorized,
+        SaplingAuth = sapling::bundle::Authorized,
+        OrchardAuth = orchard::bundle::Authorized,
+    > = &super::Authorized;
+}
+
+#[test]
 fn tx_read_write() {
     let data = &self::data::tx_read_write::TX_READ_WRITE;
     let tx = Transaction::read(&data[..], BranchId::Canopy).unwrap();

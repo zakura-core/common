@@ -251,8 +251,8 @@ pub trait Authorization {
     type SaplingAuth: sapling::bundle::Authorization;
     type OrchardAuth: orchard::bundle::Authorization;
 
-    /// Returns the length in bytes of a post-quantum input's script in an authorization
-    /// state whose inputs carry the encoded script, and `None` in any other state.
+    /// Returns the encoded length of a post-quantum input script for [`Authorized`].
+    /// All other authorization states return `None`.
     ///
     /// [`TransactionData::check_v7_transaction_rules`] uses it to check each script's
     /// length without the spent coins. Its first argument can only be made in this
@@ -261,7 +261,10 @@ pub trait Authorization {
     fn pq_input_script_len(
         _: sealed::Token,
         _script_sig: &<Self::TransparentAuth as transparent::Authorization>::ScriptSig,
-    ) -> Option<usize> {
+    ) -> Option<usize>
+    where
+        Self: Sized,
+    {
         None
     }
 }
@@ -586,8 +589,8 @@ impl<A: Authorization> TransactionData<A> {
     /// has an input and an output, that an Orchard or Ironwood bundle has spends or
     /// outputs enabled, that the Orchard and Sapling pool balances are not negative, that
     /// the ZIP 233 NSM delta is not positive, that the legacy and post-quantum input lists
-    /// each have at most [`v7::MAX_V7_INPUT_COUNT`] entries, that the script of each
-    /// post-quantum input of an authorized transaction is at most
+    /// each have at most [`v7::MAX_V7_INPUT_COUNT`] entries, that, for [`Authorized`] only,
+    /// each post-quantum input script is at most
     /// [`MAX_INPUT_SCRIPT_BYTES`](zcash_script::pq::MAX_INPUT_SCRIPT_BYTES) bytes long,
     /// that no transparent input has a null previous output, that no previous output appears twice among the legacy
     /// and post-quantum inputs, that the legacy and post-quantum transparent outputs are
