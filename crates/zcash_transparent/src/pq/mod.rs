@@ -3,9 +3,9 @@
 //! Bonsai is a SPHINCS+-style hash-based signature with 160-bit hash values, proposed in the
 //! draft ZIP "Post-Quantum Transparent Signature Scheme". The exact byte layout this crate
 //! verifies is the pinned `zpq-blake2-160` specification,
-//! <https://github.com/valargroup/bonsai/blob/ee1a5e4cdfe1bf5ea086030b26a60e6fb11d2c7f/docs/spec.md>.
-//! Bonsai takes no signing context of its own, so this module binds one by signing the
-//! context's length as one byte, the context, then the message.
+//! <https://github.com/valargroup/bonsai/blob/58258f1a40850bf6ea13460efb8d23a585e2f358/docs/spec.md>.
+//! Bonsai binds the message to its signing context itself, as FIPS 205 pure SLH-DSA does: it
+//! hashes a zero byte, the context's length as one byte, the context, then the message.
 //! The message and context are supplied by the caller; no transaction digest, wallet
 //! derivation, authorization encoding, or address format is defined by these primitives.
 //! [`output`] defines the spend-side view of a PQ output, the parameter set its scheme selects
@@ -115,23 +115,9 @@ impl ParameterSet {
     }
 }
 
-/// The message a signature under `context` actually signs: the context's length as one
-/// byte, the context, then `message`.
-///
-/// Bonsai signs exact bytes and has no context input, so this is how the context binds. The
-/// length prefix keeps any two (context, message) pairs apart.
-fn context_message(message: &[u8], context: &[u8]) -> Result<alloc::vec::Vec<u8>, Error> {
-    let length = u8::try_from(context.len()).map_err(|_| Error)?;
-    let mut bytes = alloc::vec::Vec::with_capacity(1 + context.len() + message.len());
-    bytes.push(length);
-    bytes.extend_from_slice(context);
-    bytes.extend_from_slice(message);
-    Ok(bytes)
-}
-
 /// Bonsai (ZPQ-B2SB-160) with exact typed seeds and public keys.
 pub mod bonsai {
-    use super::{Error, context_message};
+    use super::Error;
     use alloc::vec::Vec;
 
     pub use zpq_blake2_160::{KeyMode, PUBLIC_KEY_BYTES, SIGNATURE_BYTES};
@@ -176,8 +162,10 @@ pub mod bonsai {
         /// counted across every copy and restore of the seed. Security falls quickly past
         /// that. This key keeps no count, so the caller enforces the limit.
         pub fn sign(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>, Error> {
-            let message = context_message(message, context)?;
-            Ok(self.0.sign(&message).to_vec())
+            self.0
+                .sign(message, context)
+                .map(|signature| signature.to_vec())
+                .map_err(|_| Error)
         }
     }
 
@@ -192,8 +180,7 @@ pub mod bonsai {
         if public_key.len() != PUBLIC_KEY_BYTES || signature.len() != SIGNATURE_BYTES {
             return Err(Error);
         }
-        let message = context_message(message, context)?;
-        if zpq_blake2_160::verify(public_key, &message, signature) {
+        if zpq_blake2_160::verify(public_key, message, context, signature) {
             Ok(())
         } else {
             Err(Error)

@@ -435,7 +435,7 @@ fn bonsai_spends_bind_the_signing_context_and_network() {
 }
 
 /// The signing contexts the draft ZIP lists for format 0 and scheme 1, with the length byte
-/// that precedes each in the signed message.
+/// Bonsai places before each when it binds the context to the message.
 #[test]
 fn signing_contexts_match_the_draft_zip_on_every_network() {
     for (network, expected) in [
