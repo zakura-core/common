@@ -95,16 +95,12 @@ mod tests {
     use super::*;
     use crate::pq::bonsai;
     use crate::pq::output;
+    use crate::pq::tests::bonsai_key;
     use zcash_address::unified::{
         Address, Container, Encoding, PQ_COMMITMENT_BYTES, PQ_FORMAT_0, PqReceiver, PqScheme,
         Receiver, Revision, Uitem,
     };
     use zcash_protocol::consensus::NetworkType;
-
-    /// The bundled reference vector's public key.
-    fn bonsai_key() -> [u8; bonsai::PUBLIC_KEY_BYTES] {
-        *include_bytes!("test_vectors/bonsai_ledger.pk")
-    }
 
     #[test]
     fn body_is_a_minimal_push_and_a_signature_check() {

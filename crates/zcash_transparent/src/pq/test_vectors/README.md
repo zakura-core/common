@@ -9,7 +9,7 @@ at the `zpq-blake2-160` 0.4.0-rc.2 release this crate depends on. That file's SH
 
 - `bonsai_ledger.seed` is 60 bytes: the case's 40-byte `secret` and 20-byte `pk_seed`, in that
   order. The key is a regular one.
-- `bonsai_ledger.pk` is the 40-byte public key, the same bytes as the repository's
+- `bonsai_ledger.pk.hex` is the lowercase hex encoding of the 40-byte public key in
   `vectors/pk.bin`.
 - `bonsai_ledger_130.msg` and `bonsai_ledger_130.sig` are the repository's `vectors/130.msg`
   and `vectors/130.sig`, a 36-byte message and its 7,812-byte signature with no context.
@@ -19,7 +19,7 @@ To check the files against that release, from this directory:
 ```sh
 git clone https://github.com/valargroup/bonsai.git /tmp/bonsai
 git -C /tmp/bonsai checkout 58258f1a40850bf6ea13460efb8d23a585e2f358
-cmp bonsai_ledger.pk /tmp/bonsai/vectors/pk.bin
+xxd -r -p bonsai_ledger.pk.hex | cmp - /tmp/bonsai/vectors/pk.bin
 cmp bonsai_ledger_130.msg /tmp/bonsai/vectors/130.msg
 cmp bonsai_ledger_130.sig /tmp/bonsai/vectors/130.sig
 python3 -c 'import json, sys; c = next(c for c in json.load(open("/tmp/bonsai/vectors/kat.json"))["cases"] if c["name"] == "fixture-key-message-130"); sys.exit(open("bonsai_ledger.seed", "rb").read() != bytes.fromhex(c["secret"] + c["pk_seed"]))'
