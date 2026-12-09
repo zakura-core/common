@@ -120,6 +120,9 @@ impl ParameterSet {
 ///
 /// Bonsai signs exact bytes and has no context input, so this is how the context binds. The
 /// length prefix keeps any two (context, message) pairs apart.
+///
+/// For a v7 PQ input the message is the 32-byte signature digest and the context is the
+/// ten-byte [`output::signing_context`], so the framed message is 43 bytes on every network.
 fn context_message(message: &[u8], context: &[u8]) -> Result<alloc::vec::Vec<u8>, Error> {
     let length = u8::try_from(context.len()).map_err(|_| Error)?;
     let mut bytes = alloc::vec::Vec::with_capacity(1 + context.len() + message.len());

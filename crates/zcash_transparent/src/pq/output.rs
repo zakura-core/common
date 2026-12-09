@@ -10,7 +10,7 @@
 //! personalized `BLAKE2b-256`, and scheme 1, Bonsai, is its only scheme. A later format can change what the
 //! commitment is without a new bundle type, and a later scheme can be added without a new
 //! format. Within format 0 the scheme selects the parameter set and the signing context,
-//! and each pair has its own [`signing_context`], which also names the network.
+//! and each pair has its own ten-byte [`signing_context`], which also names the network.
 //!
 //! A PQ output is never a legacy script, so the legacy rules cannot spend it, and no legacy
 //! script has a special meaning here.
@@ -71,17 +71,40 @@ pub fn commitment_to(body: &[u8]) -> [u8; COMMITMENT_BYTES] {
 /// Consensus branch identifiers are scoped to a network upgrade rather than to a network,
 /// so no transaction digest separates mainnet from testnet; this context does.
 ///
-/// The last two bytes are the format and the scheme within it. Scheme numbers restart in
-/// each format, so naming only the scheme would let a signature made under one format
-/// verify under another. Keying this on the parameter set relies on the one-to-one mapping
-/// [`ParameterSet::scheme`] describes.
+/// Each context is ten bytes: the tag `ZcashPQ`, a network byte (0 for mainnet, 1 for
+/// testnet, 2 for regtest), then the format and the scheme within it. The signature digest
+/// already commits to the format and scheme; naming them here as well is a second guard.
+/// Scheme numbers restart in each format, so naming only the scheme would let a signature
+/// made under one format verify under another. Keying this on the parameter set relies on
+/// the one-to-one mapping [`ParameterSet::scheme`] describes.
 pub const fn signing_context(network: NetworkType, parameters: ParameterSet) -> &'static [u8] {
     match (network, parameters) {
-        (NetworkType::Main, ParameterSet::Bonsai) => b"ZCASH/PQ/OUT/main\x00\x01",
-        (NetworkType::Test, ParameterSet::Bonsai) => b"ZCASH/PQ/OUT/test\x00\x01",
-        (NetworkType::Regtest, ParameterSet::Bonsai) => b"ZCASH/PQ/OUT/regtest\x00\x01",
+        (NetworkType::Main, ParameterSet::Bonsai) => b"ZcashPQ\x00\x00\x01",
+        (NetworkType::Test, ParameterSet::Bonsai) => b"ZcashPQ\x01\x00\x01",
+        (NetworkType::Regtest, ParameterSet::Bonsai) => b"ZcashPQ\x02\x00\x01",
     }
 }
+
+/// The longest signing context that keeps the signed message within 48 bytes.
+///
+/// Bonsai hashes a 20-byte label, a 20-byte randomizer, the 40-byte public key and then the
+/// message with BLAKE2b-512, and the signer repeats that hash for every randomizer it tries.
+/// BLAKE2b works through its input 128 bytes at a time, so a message of up to 48 bytes takes
+/// one compression and a longer one takes two. The signed message is the context's length
+/// byte, the context and the 32-byte signature digest, so a context may take at most 15 bytes.
+const MAX_SIGNING_CONTEXT_BYTES: usize = 48 - 1 - 32;
+
+// Every signing context must fit that bound, so signing never pays for a second compression.
+const _: () = {
+    let networks = [NetworkType::Main, NetworkType::Test, NetworkType::Regtest];
+    let mut i = 0;
+    while i < networks.len() {
+        assert!(
+            signing_context(networks[i], ParameterSet::Bonsai).len() <= MAX_SIGNING_CONTEXT_BYTES
+        );
+        i += 1;
+    }
+};
 
 /// A rejected body, commitment, or script evaluation.
 #[derive(Clone, Debug, PartialEq, Eq)]

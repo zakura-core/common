@@ -106,7 +106,7 @@ fn output_commits_the_exact_body() {
     assert_eq!(check(&[], &equivalent.0), Ok(true));
     assert_eq!(
         signing_context(NETWORK, PARAMETERS),
-        &b"ZCASH/PQ/OUT/main\x00\x01"[..]
+        &b"ZcashPQ\x00\x00\x01"[..]
     );
 }
 
@@ -434,28 +434,40 @@ fn bonsai_spends_bind_the_signing_context_and_network() {
     assert_eq!(spend_on(NETWORK, &body, &signature, &|_, _| None), failed);
 }
 
-/// The signing contexts the draft ZIP lists for format 0 and scheme 1, with the length byte
-/// that precedes each in the signed message.
+/// The signing contexts this crate defines for format 0 and scheme 1, with the length byte
+/// that precedes each in the signed message. The draft ZIP still lists the older, longer
+/// contexts and needs updating to match these.
 #[test]
-fn signing_contexts_match_the_draft_zip_on_every_network() {
+fn signing_contexts_on_every_network() {
     for (network, expected) in [
-        (
-            NetworkType::Main,
-            "135a434153482f50512f4f55542f6d61696e0001",
-        ),
-        (
-            NetworkType::Test,
-            "135a434153482f50512f4f55542f746573740001",
-        ),
-        (
-            NetworkType::Regtest,
-            "165a434153482f50512f4f55542f726567746573740001",
-        ),
+        (NetworkType::Main, "0a5a636173685051000001"),
+        (NetworkType::Test, "0a5a636173685051010001"),
+        (NetworkType::Regtest, "0a5a636173685051020001"),
     ] {
         let context = signing_context(network, PARAMETERS);
         let mut prefixed = vec![u8::try_from(context.len()).unwrap()];
         prefixed.extend_from_slice(context);
         assert_eq!(hex::encode(prefixed), expected, "{network:?}");
+    }
+}
+
+/// The framed message is 43 bytes on every network, within the 48 bytes Bonsai's message
+/// hash takes in one BLAKE2b block, and no two networks share a context.
+#[test]
+fn framed_messages_are_43_bytes_and_contexts_differ_by_network() {
+    let digest = [0x5a; 32];
+    let networks = [NetworkType::Main, NetworkType::Test, NetworkType::Regtest];
+    let mut framed = Vec::new();
+    for network in networks {
+        let message =
+            crate::pq::context_message(&digest, signing_context(network, PARAMETERS)).unwrap();
+        assert_eq!(message.len(), 43, "{network:?}");
+        framed.push(message);
+    }
+    for (i, a) in framed.iter().enumerate() {
+        for b in &framed[i + 1..] {
+            assert_ne!(a, b);
+        }
     }
 }
 

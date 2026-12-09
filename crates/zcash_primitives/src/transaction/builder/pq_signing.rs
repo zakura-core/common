@@ -71,7 +71,8 @@ impl fmt::Display for PqSigningRequestId {
 /// [`ParameterSet::signature_bytes`] bytes, which the builder pushes into the input script.
 ///
 /// Raw Bonsai takes no context, so a signer that calls it directly signs the context's
-/// length as one byte, the context, then the digest. `transparent::pq::bonsai::SigningKey`
+/// length as one byte, the context, then the digest: 43 bytes in all, which fits Bonsai's
+/// message hash in a single BLAKE2b block. `transparent::pq::bonsai::SigningKey`
 /// adds that framing itself. The request carries no recipients or fee, so a device that
 /// shows the user what they approve needs the transaction from elsewhere.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,6 +136,10 @@ impl PqSigningRequest {
     }
 
     /// The signing context, which binds the network and the output's format and scheme.
+    ///
+    /// It is ten bytes: the tag `ZcashPQ`, a network byte (0 for mainnet, 1 for testnet, 2
+    /// for regtest), the format and the scheme. With its length byte and the 32-byte digest,
+    /// the message the signer signs is 43 bytes.
     ///
     /// The signer frames the digest with this context, as [`PqSigningRequest`] describes. It
     /// is not the signature digest's own context, which [`Self::digest`] already commits to.
