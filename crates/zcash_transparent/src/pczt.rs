@@ -44,6 +44,8 @@ pub use tx_extractor::{TxExtractorError, Unbound};
 #[derive(Debug, Getters)]
 #[getset(get = "pub")]
 pub struct Bundle {
+    /// Encoding selected by the enclosing transaction version.
+    pub(crate) signature_encoding: crate::builder::EcdsaSignatureEncoding,
     /// The transparent inputs in this bundle.
     ///
     /// Entries are added by the Constructor, and modified by an Updater, IO Finalizer,
@@ -132,7 +134,8 @@ pub struct Input {
     ///
     /// - Each pubkey should appear in `script_pubkey` or `redeem_script`.
     /// - Each entry is set by a Signer, and should contain an ECDSA signature that is
-    ///   valid under the corresponding pubkey.
+    ///   valid under the corresponding pubkey, followed by its hash-type byte.
+    ///   The Spend Finalizer removes this byte for v7 sighash variant 0.
     /// - These are required by the Spend Finalizer to assemble `script_sig`.
     pub(crate) partial_signatures: BTreeMap<[u8; 33], Vec<u8>>,
 

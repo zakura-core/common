@@ -149,14 +149,33 @@ impl TransparentSigningSet {
     }
 }
 
-// Helper function within the transparent-inputs feature gate
+/// Encoding of ECDSA signature operands in a legacy transparent input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EcdsaSignatureEncoding {
+    /// Pre-v7 transactions append a hash-type byte after the DER signature.
+    WithHashType,
+    /// In v7 sighash variant 0 the entire operand is a DER signature.
+    V7Variant0,
+}
+
+#[cfg(feature = "transparent-inputs")]
+impl EcdsaSignatureEncoding {
+    fn encode_signature(self, signature: &secp256k1::ecdsa::Signature) -> Vec<u8> {
+        let mut bytes = signature.serialize_der().to_vec();
+        if self == Self::WithHashType {
+            bytes.push(SIGHASH_ALL);
+        }
+        bytes
+    }
+}
+
 #[cfg(feature = "transparent-inputs")]
 fn construct_script_sig(
     signature: &secp256k1::ecdsa::Signature,
     pubkey: &secp256k1::PublicKey,
+    encoding: EcdsaSignatureEncoding,
 ) -> script::Sig {
-    let mut sig_bytes: Vec<u8> = signature.serialize_der().to_vec();
-    sig_bytes.push(SIGHASH_ALL);
+    let sig_bytes = encoding.encode_signature(signature);
     script::Component(vec![
         pv::push_value(&sig_bytes).expect("short enough"),
         pv::push_value(&pubkey.serialize()).expect("short enough"),
@@ -297,6 +316,7 @@ pub fn p2sh_input_serialized_len(redeem_script: &script::FromChain) -> Option<us
 }
 
 pub struct TransparentBuilder {
+    signature_encoding: EcdsaSignatureEncoding,
     #[cfg(feature = "transparent-inputs")]
     inputs: Vec<TransparentInputInfo>,
     vout: Vec<TxOut>,
@@ -304,6 +324,8 @@ pub struct TransparentBuilder {
 
 #[derive(Debug, Clone)]
 pub struct Unauthorized {
+    #[cfg(feature = "transparent-inputs")]
+    signature_encoding: EcdsaSignatureEncoding,
     #[cfg(feature = "transparent-inputs")]
     inputs: Vec<TransparentInputInfo>,
 }
@@ -314,6 +336,7 @@ impl Authorization for Unauthorized {
 
 #[cfg(feature = "transparent-inputs")]
 pub struct TransparentSignatureContext {
+    signature_encoding: EcdsaSignatureEncoding,
     // Data from the original Bundle<Unauthorized>, needed to reconstruct Bundle<Authorized>
     original_vin_unauthorized: Vec<TxIn<Unauthorized>>,
     original_vout: Vec<TxOut>,
@@ -361,10 +384,17 @@ impl TransparentBuilder {
     /// Constructs a new TransparentBuilder
     pub fn empty() -> Self {
         TransparentBuilder {
+            signature_encoding: EcdsaSignatureEncoding::WithHashType,
             #[cfg(feature = "transparent-inputs")]
             inputs: vec![],
             vout: vec![],
         }
+    }
+
+    /// Selects the script signature encoding for the transaction being built.
+    pub fn with_signature_encoding(mut self, encoding: EcdsaSignatureEncoding) -> Self {
+        self.signature_encoding = encoding;
+        self
     }
 
     /// Returns the list of transparent inputs that will be consumed by the transaction being
@@ -460,6 +490,8 @@ impl TransparentBuilder {
                 vin,
                 vout: self.vout,
                 authorization: Unauthorized {
+                    #[cfg(feature = "transparent-inputs")]
+                    signature_encoding: self.signature_encoding,
                     #[cfg(feature = "transparent-inputs")]
                     inputs: self.inputs,
                 },
@@ -566,7 +598,11 @@ impl TransparentBuilder {
                 })
                 .collect();
 
-            Some(pczt::Bundle { inputs, outputs })
+            Some(pczt::Bundle {
+                inputs,
+                outputs,
+                signature_encoding: self.signature_encoding,
+            })
         }
     }
 
@@ -664,7 +700,11 @@ impl Bundle<Unauthorized> {
                         let msg = secp256k1::Message::from_digest(sighash);
                         let sig = secp256k1::ecdsa::sign(msg, sk);
 
-                        Ok(construct_script_sig(&sig, pubkey))
+                        Ok(construct_script_sig(
+                            &sig,
+                            pubkey,
+                            self.authorization.signature_encoding,
+                        ))
                     }
                     SpendInfo::P2sh { redeem_script } => {
                         let refined = redeem_script
@@ -701,8 +741,10 @@ impl Bundle<Unauthorized> {
                                         })
                                     {
                                         let sig = secp256k1::ecdsa::sign(msg, sk);
-                                        let mut sig_bytes: Vec<u8> = sig.serialize_der().to_vec();
-                                        sig_bytes.push(SIGHASH_ALL);
+                                        let sig_bytes = self
+                                            .authorization
+                                            .signature_encoding
+                                            .encode_signature(&sig);
                                         script_sig.push(
                                             pv::push_value(&sig_bytes).expect("short enough"),
                                         );
@@ -779,6 +821,7 @@ impl Bundle<Unauthorized> {
 
         let num_inputs = self.authorization.inputs.len();
         Ok(TransparentSignatureContext {
+            signature_encoding: self.authorization.signature_encoding,
             original_vin_unauthorized: self.vin,
             original_vout: self.vout,
             authorization_inputs: self.authorization.inputs,
@@ -854,7 +897,11 @@ impl TransparentSignatureContext {
             }
 
             // Apply the signature.
-            self.final_script_sigs[final_input_idx] = Some(construct_script_sig(signature, pubkey));
+            self.final_script_sigs[final_input_idx] = Some(construct_script_sig(
+                signature,
+                pubkey,
+                self.signature_encoding,
+            ));
 
             Ok(self)
         } else {
@@ -983,6 +1030,31 @@ mod tests {
         // Finalize the bundle. This should also succeed as all inputs are signed.
         let final_bundle_result = result.unwrap().finalize_signatures();
         assert!(final_bundle_result.is_ok(), "Finalizing bundle failed");
+    }
+
+    #[test]
+    fn external_v7_signature_push_contains_exact_der() {
+        let (sk, pk, coin, outpoint) = new_p2pkh_spend_with_key([1; 32]);
+        let mut builder = TransparentBuilder::empty()
+            .with_signature_encoding(super::EcdsaSignatureEncoding::V7Variant0);
+        builder.add_p2pkh_input(pk, outpoint, coin).unwrap();
+
+        let digest = [7; 32];
+        let signature = secp256k1::ecdsa::sign(Message::from_digest(digest), &sk);
+        let bundle = builder
+            .build()
+            .unwrap()
+            .prepare_transparent_signatures(|_| digest)
+            .unwrap()
+            .append_external_signatures(&[signature])
+            .unwrap()
+            .finalize_signatures()
+            .unwrap();
+        let script = &bundle.vin[0].script_sig().0.0;
+        assert_eq!(
+            &script[1..=usize::from(script[0])],
+            &signature.serialize_der()[..]
+        );
     }
 
     #[test]

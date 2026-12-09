@@ -237,16 +237,16 @@ fn transparent_v7_transaction_balances_and_signs() {
         .unwrap();
         let script_sig = &txin.script_sig().0.0;
         let sig_len = usize::from(script_sig[0]);
-        let (der, hash_type) = script_sig[1..=sig_len].split_at(sig_len - 1);
-        assert_eq!(hash_type, [SighashType::ALL.encode()]);
+        let der = &script_sig[1..=sig_len];
         let signature = secp256k1::ecdsa::Signature::from_der(der).unwrap();
         let message = secp256k1::Message::from_digest(*sighash.as_ref());
         signature.verify(message, &pubkey).unwrap();
 
         // The input passes the script interpreter under the v7 rules, which require
-        // SIGHASH_ALL, with the v7 digest of whatever hash type a signature states.
+        // strict DER operands and supply SIGHASH_ALL to the digest callback.
         let checker = zcash_script::interpreter::CallbackTransactionSignatureChecker {
             sighash: &|script_code, hash_type| {
+                assert_eq!(hash_type.raw_bits(), 1);
                 let script_code = ::transparent::address::Script(script_code.clone());
                 let hash_type = u8::try_from(hash_type.raw_bits()).ok()?;
                 let input = TransparentSignableInput::from_parts(
@@ -280,14 +280,17 @@ fn transparent_v7_transaction_balances_and_signs() {
         };
         assert_eq!(spend(script_sig.clone()), Ok(true));
 
-        // The same signature with another hash type byte fails the SIGHASH_ALL rule.
+        // Appending the previously required SIGHASH_ALL byte invalidates the encoding.
         let mut other_hash_type = script_sig.clone();
-        other_hash_type[sig_len] = SighashType::ALL_ANYONECANPAY.encode();
+        other_hash_type[0] += 1;
+        other_hash_type.insert(sig_len + 1, SighashType::ALL.encode());
         assert_matches!(
             spend(other_hash_type),
             Err(zcash_script::script::Error::Interpreter(
                 _,
-                zcash_script::interpreter::Error::SigHashNotAll
+                zcash_script::interpreter::Error::SignatureEncoding(
+                    zcash_script::signature::Error::SigDER(_)
+                )
             ))
         );
     }

@@ -2221,7 +2221,10 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             ((!parts.is_empty()).then_some(parts), inputs)
         };
 
-        let transparent_bundle = build_transparent(self.transparent_builder)?;
+        let transparent_bundle = build_transparent(
+            self.transparent_builder
+                .with_signature_encoding(version.legacy_signature_encoding()),
+        )?;
 
         let (sapling_bundle, sapling_meta) = match self
             .sapling_builder
@@ -2633,7 +2636,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             .then(|| self.v7_fields(Some(fee)))
             .transpose()?;
 
-        let transparent_bundle = self.transparent_builder.build_for_pczt();
+        let transparent_bundle = self
+            .transparent_builder
+            .with_signature_encoding(version.legacy_signature_encoding())
+            .build_for_pczt();
         let pq_bundle = self.pq_builder.build_for_pczt();
 
         // A v7 PCZT leaves out a shielded pool with nothing to build, as v7 encodes an

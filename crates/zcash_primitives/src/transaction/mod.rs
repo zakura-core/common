@@ -86,6 +86,15 @@ pub enum TxVersion {
 }
 
 impl TxVersion {
+    /// Selects the legacy ECDSA script encoding for builders and PCZT finalizers.
+    pub fn legacy_signature_encoding(self) -> ::transparent::builder::EcdsaSignatureEncoding {
+        use ::transparent::builder::EcdsaSignatureEncoding;
+        match self {
+            TxVersion::V7 => EcdsaSignatureEncoding::V7Variant0,
+            _ => EcdsaSignatureEncoding::WithHashType,
+        }
+    }
+
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
         let header = reader.read_u32_le()?;
         let overwintered = (header >> 31) == 1;

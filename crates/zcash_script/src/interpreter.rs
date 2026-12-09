@@ -139,9 +139,7 @@ pub enum Error {
     #[error("discouraged upgradable NOP encountered")]
     DiscourageUpgradableNOPs,
 
-    /// A nonempty signature without the `SIGHASH_ALL` hash type, where only that hash
-    /// type is allowed: under [`Flags::SigHashAllOnly`] in this evaluator, or in a
-    /// post-quantum spend, which allows `SIGHASH_ALL` alone and takes no flags.
+    /// The signature hash type is unsupported by the spending rules.
     #[error("signature hash type is not SIGHASH_ALL")]
     SigHashNotAll,
 
@@ -245,12 +243,8 @@ bitflags::bitflags! {
         /// See [BIP65](https://github.com/bitcoin/bips/blob/master/bip-0065.mediawiki) for details.
         const CHECKLOCKTIMEVERIFY = 1 << 9;
 
-        /// Require the `SIGHASH_ALL` hash type for every nonempty signature passed to a
-        /// checksig operation, whether or not the operation goes on to check it.
-        ///
-        /// This is the consensus rule for transparent inputs of a v7 transaction signed with
-        /// sighash variant 0 ([ZIP 248](https://zips.z.cash/zip-0248)): the variant 0 digest
-        /// does not depend on the hash type, so any other hash type would be malleable.
+        /// Use the v7 variant 0 legacy signature encoding. Each nonempty signature
+        /// operand is strict DER and the signature checker receives implicit SIGHASH_ALL.
         const SigHashAllOnly = 1 << 10;
     }
 }
@@ -672,12 +666,14 @@ mod sighash_all_only_tests {
 
     /// A push of a well-formed DER signature with `hash_type`, which the null checker
     /// rejects.
-    fn sig(hash_type: u8) -> Vec<u8> {
+    fn sig(hash_type: Option<u8>) -> Vec<u8> {
         let mut der = const_hex::decode(
             "304502207fa7a6d1e0ee81132a269ad84e68d695483745cde8b541e3bf630749894e342a022100c1f7ab20e13e22fb95281a870f3dcf38d782e53023ee313d741ad0cfbc0c5090",
         )
         .unwrap();
-        der.push(hash_type);
+        // A valid DER integer can itself end in 0x01.
+        *der.last_mut().unwrap() = 1;
+        der.extend(hash_type);
         let mut push = alloc::vec![u8::try_from(der.len()).unwrap()];
         push.extend_from_slice(&der);
         push
@@ -689,10 +685,13 @@ mod sighash_all_only_tests {
             .map_err(|(_, e)| e)
     }
 
-    fn is_not_all(result: Result<bool, script::Error>) -> bool {
+    fn is_bad_der(result: Result<bool, script::Error>) -> bool {
         matches!(
             result,
-            Err(script::Error::Interpreter(_, Error::SigHashNotAll))
+            Err(script::Error::Interpreter(
+                _,
+                Error::SignatureEncoding(crate::signature::Error::SigDER(_))
+            ))
         )
     }
 
@@ -708,21 +707,21 @@ mod sighash_all_only_tests {
     /// `<sig> <bad pubkey> CHECKSIG NOT` succeeds because the check fails; the hash type
     /// rule applies anyway, since the signature was supplied to `CHECKSIG`.
     #[test]
-    fn checksig_rejects_other_hash_types_even_when_unchecked() {
+    fn checksig_rejects_any_trailing_hash_type_in_v7() {
         let pub_key = alloc::vec![1, 0x00, OP_CHECKSIG, OP_NOT];
-        for hash_type in [0x02, 0x03, 0x81, 0x00] {
+        for hash_type in [0x01, 0x02, 0x03, 0x81, 0x00] {
             assert_eq!(
-                eval(sig(hash_type), pub_key.clone(), Flags::empty()),
+                eval(sig(Some(hash_type)), pub_key.clone(), Flags::empty()),
                 Ok(true)
             );
-            assert!(is_not_all(eval(
-                sig(hash_type),
+            assert!(is_bad_der(eval(
+                sig(Some(hash_type)),
                 pub_key.clone(),
                 Flags::SigHashAllOnly
             )));
         }
         assert_eq!(
-            eval(sig(0x01), pub_key.clone(), Flags::SigHashAllOnly),
+            eval(sig(None), pub_key.clone(), Flags::SigHashAllOnly),
             Ok(true)
         );
         // An empty signature carries no hash type.
@@ -737,54 +736,54 @@ mod sighash_all_only_tests {
     #[test]
     fn checkmultisig_checks_every_supplied_signature() {
         let pub_key = alloc::vec![OP_2, 1, 0x00, 1, 0x00, OP_2, OP_CHECKMULTISIG, OP_NOT];
-        let sigs = |second: u8| [alloc::vec![OP_0], sig(0x01), sig(second)].concat();
-        assert_eq!(eval(sigs(0x81), pub_key.clone(), Flags::empty()), Ok(true));
-        assert!(is_not_all(eval(
-            sigs(0x81),
+        let sigs = |second| [alloc::vec![OP_0], sig(second), sig(None)].concat();
+
+        assert!(is_bad_der(eval(
+            sigs(Some(0x81)),
             pub_key.clone(),
             Flags::SigHashAllOnly
         )));
-        assert_eq!(eval(sigs(0x01), pub_key, Flags::SigHashAllOnly), Ok(true));
+        assert_eq!(eval(sigs(None), pub_key, Flags::SigHashAllOnly), Ok(true));
     }
 
-    /// `CHECKSIGVERIFY` applies the rule before it verifies, so a signature with another
-    /// hash type fails with `SigHashNotAll` rather than with the failed verification.
+    /// `CHECKSIGVERIFY` applies the rule before it verifies, so a signature with a
+    /// trailing byte fails the encoding check before verification.
     #[test]
-    fn checksigverify_rejects_other_hash_types() {
+    fn checksigverify_rejects_a_trailing_byte() {
         let pub_key = alloc::vec![1, 0x00, OP_CHECKSIGVERIFY, OP_1];
         assert!(is_verify_failure(eval(
-            sig(0x81),
+            sig(Some(0x81)),
             pub_key.clone(),
             Flags::empty()
         )));
-        assert!(is_not_all(eval(
-            sig(0x81),
+        assert!(is_bad_der(eval(
+            sig(Some(0x81)),
             pub_key.clone(),
             Flags::SigHashAllOnly
         )));
         assert!(is_verify_failure(eval(
-            sig(0x01),
+            sig(None),
             pub_key,
             Flags::SigHashAllOnly
         )));
     }
 
     #[test]
-    fn checkmultisigverify_rejects_other_hash_types() {
+    fn checkmultisigverify_rejects_a_trailing_byte() {
         let pub_key = alloc::vec![OP_1, 1, 0x00, OP_1, OP_CHECKMULTISIGVERIFY, OP_1];
-        let sigs = |hash_type: u8| [alloc::vec![OP_0], sig(hash_type)].concat();
+        let sigs = |hash_type| [alloc::vec![OP_0], sig(hash_type)].concat();
         assert!(is_verify_failure(eval(
-            sigs(0x82),
+            sigs(Some(0x82)),
             pub_key.clone(),
             Flags::empty()
         )));
-        assert!(is_not_all(eval(
-            sigs(0x82),
+        assert!(is_bad_der(eval(
+            sigs(Some(0x82)),
             pub_key.clone(),
             Flags::SigHashAllOnly
         )));
         assert!(is_verify_failure(eval(
-            sigs(0x01),
+            sigs(None),
             pub_key,
             Flags::SigHashAllOnly
         )));
@@ -795,7 +794,7 @@ mod sighash_all_only_tests {
     #[test]
     fn checkmultisig_does_not_check_the_dummy_element() {
         let pub_key = alloc::vec![OP_1, 1, 0x00, OP_1, OP_CHECKMULTISIG, OP_NOT];
-        let sigs = [sig(0x81), alloc::vec![OP_0]].concat();
+        let sigs = [sig(Some(0x81)), alloc::vec![OP_0]].concat();
         assert_eq!(eval(sigs, pub_key, Flags::SigHashAllOnly), Ok(true));
     }
 
@@ -807,7 +806,7 @@ mod sighash_all_only_tests {
         use sha2::Sha256;
 
         let redeem = alloc::vec![1, 0x00, OP_CHECKSIG, OP_NOT];
-        let script_sig = [sig(0x81), push(&redeem)].concat();
+        let script_sig = [sig(Some(0x81)), push(&redeem)].concat();
         let pub_key = [
             &[OP_HASH160][..],
             &push(&Ripemd160::digest(Sha256::digest(&redeem))),
@@ -822,7 +821,7 @@ mod sighash_all_only_tests {
             eval(script_sig.clone(), pub_key.clone(), Flags::SigHashAllOnly),
             Ok(true)
         );
-        assert!(is_not_all(eval(
+        assert!(is_bad_der(eval(
             script_sig,
             pub_key,
             Flags::P2SH | Flags::SigHashAllOnly
@@ -836,11 +835,11 @@ mod sighash_all_only_tests {
         let branch =
             |condition: u8| alloc::vec![condition, OP_IF, 1, 0x00, OP_CHECKSIG, OP_NOT, OP_ENDIF];
         assert_eq!(
-            eval(sig(0x81), branch(OP_0), Flags::SigHashAllOnly),
+            eval(sig(Some(0x81)), branch(OP_0), Flags::SigHashAllOnly),
             Ok(true)
         );
-        assert!(is_not_all(eval(
-            sig(0x81),
+        assert!(is_bad_der(eval(
+            sig(Some(0x81)),
             branch(OP_1),
             Flags::SigHashAllOnly
         )));

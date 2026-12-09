@@ -16,6 +16,25 @@ impl super::Bundle {
         // into the PCZT input. If `script_sig` is empty for an input, the field should
         // remain unset rather than assigned an empty array.
         for input in &mut self.inputs {
+            // PCZT partial signatures include the signer's hash type. Only the final
+            // script operand uses the transaction's wire encoding.
+            let signature_push = |partial: &[u8]| {
+                let bytes = match self.signature_encoding {
+                    crate::builder::EcdsaSignatureEncoding::WithHashType => partial,
+                    crate::builder::EcdsaSignatureEncoding::V7Variant0 => {
+                        let Some((&crate::sighash::SIGHASH_ALL, der)) = partial.split_last() else {
+                            return Err(SpendFinalizerError::InvalidSignature);
+                        };
+                        if input.sighash_type != crate::sighash::SighashType::ALL {
+                            return Err(SpendFinalizerError::InvalidSignature);
+                        }
+                        zcash_script::signature::Decoded::is_valid_encoding(der)
+                            .map_err(|_| SpendFinalizerError::InvalidSignature)?;
+                        der
+                    }
+                };
+                pv::push_value(bytes).ok_or(SpendFinalizerError::InvalidSignature)
+            };
             TransparentAddress::from_script_from_chain(&input.script_pubkey)
                 .ok_or(SpendFinalizerError::UnsupportedScriptPubkey)
                 .and_then(|address| match address {
@@ -33,8 +52,7 @@ impl super::Bundle {
                             } else {
                                 // P2PKH scriptSig
                                 input.script_sig = Some(script::Component(vec![
-                                    pv::push_value(sig_bytes)
-                                        .ok_or(SpendFinalizerError::InvalidSignature)?,
+                                    signature_push(sig_bytes)?,
                                     // `pubkey` is a fixed 33-byte compressed key, so its push always fits.
                                     pv::push_value(pubkey).expect("33-byte pubkey fits"),
                                 ]));
@@ -83,10 +101,7 @@ impl super::Bundle {
                                     // If we have a signature from this pubkey, use it.
                                     if let Some(sig) = input.partial_signatures.get(&pubkey) {
                                         // Valid signatures always fit into `PushData`s.
-                                        script_sig.push(
-                                            pv::push_value(sig)
-                                                .ok_or(SpendFinalizerError::InvalidSignature)?,
-                                        );
+                                        script_sig.push(signature_push(sig)?);
                                         signatures_found += 1;
                                     }
                                 }
@@ -168,6 +183,7 @@ mod tests {
     };
 
     use super::SpendFinalizerError;
+    use crate::builder::EcdsaSignatureEncoding;
     use crate::{
         address::TransparentAddress,
         builder::TransparentBuilder,
@@ -176,7 +192,10 @@ mod tests {
 
     /// Finalizes a 2-of-3 multisig spend whose first key is uncompressed, signed by the
     /// keys at `signers` (indices into the three keys).
-    fn finalize(signers: &[usize]) -> Result<bool, SpendFinalizerError> {
+    fn finalize(
+        signers: &[usize],
+        encoding: EcdsaSignatureEncoding,
+    ) -> Result<bool, SpendFinalizerError> {
         let sks = [1u8, 2, 3].map(|i| SecretKey::from_secret_bytes([i; 32]).unwrap());
         let pk = |i: usize| secp256k1::PublicKey::from_secret_key(&sks[i]);
         let uncompressed = pk(0).serialize_uncompressed();
@@ -194,7 +213,7 @@ mod tests {
             TransparentAddress::ScriptHash(crate::util::hash160::hash(&redeem_script.to_bytes()));
         let coin = TxOut::new(Zatoshis::from_u64(10000).unwrap(), taddr.script().into());
 
-        let mut builder = TransparentBuilder::empty();
+        let mut builder = TransparentBuilder::empty().with_signature_encoding(encoding);
         builder
             .add_p2sh_input(redeem_script, OutPoint::new([0u8; 32], 0), coin.clone())
             .unwrap();
@@ -203,6 +222,12 @@ mod tests {
             // PCZT signs only with compressed keys, so key 0 cannot add a signature.
             let _ = bundle.inputs_mut()[0].sign(0, |_| [0u8; 32], &sks[i]);
         }
+        let mut bundle = super::super::Bundle::parse_with_signature_encoding(
+            bundle.inputs,
+            bundle.outputs,
+            encoding,
+        )
+        .unwrap();
         bundle.finalize_spends()?;
 
         let checker = CallbackTransactionSignatureChecker {
@@ -213,7 +238,15 @@ mod tests {
         let script_sig = bundle.inputs[0].script_sig.as_ref().unwrap().to_bytes();
         Ok(
             Raw::from_raw_parts(script_sig, coin.script_pubkey().0.0.clone())
-                .eval(Flags::P2SH | Flags::CHECKLOCKTIMEVERIFY, &checker)
+                .eval(
+                    Flags::P2SH
+                        | Flags::CHECKLOCKTIMEVERIFY
+                        | match encoding {
+                            EcdsaSignatureEncoding::V7Variant0 => Flags::SigHashAllOnly,
+                            EcdsaSignatureEncoding::WithHashType => Flags::empty(),
+                        },
+                    &checker,
+                )
                 .unwrap(),
         )
     }
@@ -222,9 +255,14 @@ mod tests {
     /// uncompressed key.
     #[test]
     fn multisig_finalizes_around_an_uncompressed_key() {
-        assert!(matches!(finalize(&[1, 2]), Ok(true)));
+        for encoding in [
+            EcdsaSignatureEncoding::WithHashType,
+            EcdsaSignatureEncoding::V7Variant0,
+        ] {
+            assert!(matches!(finalize(&[1, 2], encoding), Ok(true)));
+        }
         assert!(matches!(
-            finalize(&[0, 1]),
+            finalize(&[0, 1], EcdsaSignatureEncoding::WithHashType),
             Err(SpendFinalizerError::UncompressedPubkeyInScript)
         ));
     }

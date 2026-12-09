@@ -586,11 +586,17 @@ impl Operation {
     ) -> Result<bool, interpreter::Error> {
         // Note how this makes the exact order of pubkey/signature evaluation distinguishable by
         // CHECKMULTISIG NOT if the STRICTENC flag is set. See the script_(in)valid tests for details.
-        match signature::Decoded::from_bytes(
-            vch_sig,
-            flags.contains(interpreter::Flags::LowS),
-            flags.contains(interpreter::Flags::StrictEnc),
-        ) {
+        let require_low_s = flags.contains(interpreter::Flags::LowS);
+        let decoded = if flags.contains(interpreter::Flags::SigHashAllOnly) {
+            signature::Decoded::from_v7_bytes(vch_sig, require_low_s)
+        } else {
+            signature::Decoded::from_bytes(
+                vch_sig,
+                require_low_s,
+                flags.contains(interpreter::Flags::StrictEnc),
+            )
+        };
+        match decoded {
             signature::Validity::InvalidAbort(e) => Err(interpreter::Error::from(e)),
             signature::Validity::InvalidContinue => {
                 // We still need to check the pubkey here, because it can cause an abort.
@@ -615,23 +621,13 @@ impl Operation {
         Ok(false)
     }
 
-    /// Under [`interpreter::Flags::SigHashAllOnly`], rejects a nonempty signature whose
-    /// hash type byte is not `SIGHASH_ALL`. An empty signature is a deliberate failure and
-    /// carries no hash type.
-    fn check_sighash_all_only(
-        vch_sig: &[u8],
-        flags: interpreter::Flags,
-    ) -> Result<(), interpreter::Error> {
-        const SIGHASH_ALL: u8 = 0x01;
-        match vch_sig.last() {
-            Some(&hash_type)
-                if flags.contains(interpreter::Flags::SigHashAllOnly)
-                    && hash_type != SIGHASH_ALL =>
-            {
-                Err(interpreter::Error::SigHashNotAll)
-            }
-            _ => Ok(()),
+    /// Variant 0 requires strict DER even for signatures skipped during multisig matching.
+    fn check_v7_encoding(sig: &[u8], flags: interpreter::Flags) -> Result<(), interpreter::Error> {
+        if flags.contains(interpreter::Flags::SigHashAllOnly) && !sig.is_empty() {
+            crate::signature::Decoded::is_valid_encoding(sig)
+                .map_err(|error| crate::signature::Error::SigDER(Some(error)))?;
         }
+        Ok(())
     }
 
     fn cast_from_bool(b: bool) -> Vec<u8> {
@@ -976,7 +972,8 @@ impl Operation {
             Self::OP_CHECKSIG | Self::OP_CHECKSIGVERIFY => {
                 let vch_pub_key = state.stack.pop()?;
                 let vch_sig = state.stack.pop()?;
-                Self::check_sighash_all_only(&vch_sig, flags)?;
+                #[cfg(not(feature = "signature-validation"))]
+                Self::check_v7_encoding(&vch_sig, flags)?;
 
                 Self::is_sig_valid(&vch_sig, &vch_pub_key, flags, script, checker).and_then(
                     |success| {
@@ -1028,7 +1025,7 @@ impl Operation {
                 // Every supplied signature counts, including those the loop below stops
                 // before reaching.
                 for sig in isig..i {
-                    Self::check_sighash_all_only(state.stack.rget(usize::from(sig))?, flags)?;
+                    Self::check_v7_encoding(state.stack.rget(usize::from(sig))?, flags)?;
                 }
 
                 let mut success = true;

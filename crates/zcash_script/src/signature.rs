@@ -234,7 +234,6 @@ pub struct Decoded {
 #[derive(Clone)]
 pub struct Decoded {}
 
-#[cfg(feature = "signature-validation")]
 impl Decoded {
     /// Checks the properties of individual integers in a DER signature.
     fn is_valid_integer(int_bytes: &[u8]) -> Result<(), InvalidDerInteger> {
@@ -272,7 +271,7 @@ impl Decoded {
     ///
     /// __NB__: This doesn’t rely on [ecdsa::Signature::from_der] because it is consensus critical,
     ///         so we need to ensure that these exact checks happen.
-    fn is_valid_encoding(sig: &[u8]) -> Result<(), InvalidDerEncoding> {
+    pub fn is_valid_encoding(sig: &[u8]) -> Result<(), InvalidDerEncoding> {
         // Format: 0x30 [total-length] 0x02 [R-length] [R] 0x02 [S-length] [S]
         // * total-length: 1-byte length descriptor of everything that follows.
         // * R-length: 1-byte length descriptor of the R value that follows.
@@ -362,38 +361,49 @@ impl Decoded {
             [..] => Err(InvalidDerEncoding::WrongType),
         }
     }
+}
 
-    /// This decodes an ECDSA signature and Zcash hash type from bytes. It ensures that the encoding
-    /// was valid.
-    ///
-    /// __NB__: An empty signature is not strictly DER encoded, but will result in `Ok(None)` as a
-    ///         compact way to provide an invalid signature for use with CHECK(MULTI)SIG.
-    pub fn from_bytes(vch_sig_in: &[u8], require_low_s: bool, is_strict: bool) -> Validity {
-        match vch_sig_in.split_last() {
-            None => Validity::InvalidContinue,
-            Some((hash_type, vch_sig)) => {
-                let validated = Self::is_valid_encoding(vch_sig)
-                    .map_err(|e| Error::SigDER(Some(e)))
-                    .and_then(|()| {
-                        HashType::from_bits((*hash_type).into(), is_strict)
-                            .map_err(|e| Error::SigHashType(Some(e)))
-                    });
-                match validated {
-                    Err(e) => Validity::InvalidAbort(e),
-                    Ok(hash_type) => match ecdsa::Signature::from_der(vch_sig) {
-                        // Failures of `ecdsa::Signature::from_der that aren’t covered by
-                        // `is_valid_encoding` shouldn’t abort execution.`
-                        Err(_) => Validity::InvalidContinue,
-                        Ok(sig) => {
-                            if require_low_s && !PubKey::check_low_s(&sig) {
-                                Validity::InvalidAbort(Error::SigHighS)
-                            } else {
-                                Validity::Valid(Decoded { sig, hash_type })
-                            }
-                        }
-                    },
-                }
+/// Signature decoding for the legacy transparent script opcodes.
+#[cfg(feature = "signature-validation")]
+impl Decoded {
+    /// Decodes the pre-v7 encoding, including its trailing hash-type byte.
+    pub fn from_bytes(bytes: &[u8], require_low_s: bool, is_strict: bool) -> Validity {
+        let Some((&hash_type, der)) = bytes.split_last() else {
+            return Validity::InvalidContinue;
+        };
+        Self::decode(
+            der,
+            HashType::from_bits(hash_type.into(), is_strict),
+            require_low_s,
+        )
+    }
+
+    /// Decodes the complete v7 variant 0 operand with implicit SIGHASH_ALL.
+    pub(crate) fn from_v7_bytes(der: &[u8], require_low_s: bool) -> Validity {
+        if der.is_empty() {
+            return Validity::InvalidContinue;
+        }
+        Self::decode(der, HashType::from_bits(1, true), require_low_s)
+    }
+
+    fn decode(
+        der: &[u8],
+        hash_type: Result<HashType, InvalidHashType>,
+        require_low_s: bool,
+    ) -> Validity {
+        if let Err(e) = Self::is_valid_encoding(der) {
+            return Validity::InvalidAbort(Error::SigDER(Some(e)));
+        }
+        let hash_type = match hash_type {
+            Ok(hash_type) => hash_type,
+            Err(e) => return Validity::InvalidAbort(Error::SigHashType(Some(e))),
+        };
+        match ecdsa::Signature::from_der(der) {
+            Err(_) => Validity::InvalidContinue,
+            Ok(sig) if require_low_s && !PubKey::check_low_s(&sig) => {
+                Validity::InvalidAbort(Error::SigHighS)
             }
+            Ok(sig) => Validity::Valid(Decoded { sig, hash_type }),
         }
     }
 

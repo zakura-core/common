@@ -16,9 +16,26 @@ use super::{Bip32Derivation, Bundle, Input, Output};
 const MAX_SCRIPT_PUSH_VALUE_LEN: usize = 520;
 
 impl Bundle {
-    /// Parses a PCZT bundle from its component parts.
+    /// Parses a pre-v7 PCZT bundle from its component parts.
     pub fn parse(inputs: Vec<Input>, outputs: Vec<Output>) -> Result<Self, ParseError> {
-        Ok(Self { inputs, outputs })
+        Self::parse_with_signature_encoding(
+            inputs,
+            outputs,
+            crate::builder::EcdsaSignatureEncoding::WithHashType,
+        )
+    }
+
+    /// Parses a PCZT using the encoding selected by its global transaction version.
+    pub fn parse_with_signature_encoding(
+        inputs: Vec<Input>,
+        outputs: Vec<Output>,
+        signature_encoding: crate::builder::EcdsaSignatureEncoding,
+    ) -> Result<Self, ParseError> {
+        Ok(Self {
+            inputs,
+            outputs,
+            signature_encoding,
+        })
     }
 }
 
