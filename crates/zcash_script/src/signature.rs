@@ -407,6 +407,12 @@ impl Decoded {
         }
     }
 
+    /// Verifies this signature against the supplied transaction digest and public key
+    /// using the script interpreter's ECDSA verification rules.
+    pub fn verify(&self, digest: &[u8; 32], public_key: &[u8]) -> bool {
+        PubKey(public_key).verify(digest, &self.sig)
+    }
+
     /// The ECDSA signature.
     pub fn sig(&self) -> &ecdsa::Signature {
         &self.sig

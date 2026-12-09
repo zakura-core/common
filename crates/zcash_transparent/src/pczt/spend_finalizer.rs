@@ -3,39 +3,47 @@ use zcash_script::{pattern::push_script, pv, script, solver};
 use crate::address::TransparentAddress;
 
 impl super::Bundle {
-    /// Finalizes the spends for this bundle.
+    /// Finalizes P2PKH and P2SH multisig spends using the signature digests of the
+    /// enclosing transaction. The callback must use the supplied input and hash type,
+    /// returning `None` if its digest cannot be computed.
     ///
-    /// Returns an error if any spend uses an unsupported script format. The supported
-    /// script formats are:
-    /// - P2PKH
-    /// - P2SH with one of these redeem script formats:
-    ///   - P2MS
-    pub fn finalize_spends(&mut self) -> Result<(), SpendFinalizerError> {
-        // For each input, the Spend Finalizer determines if the input has enough data to
-        // pass validation. If it does, it must construct the `script_sig` and place it
-        // into the PCZT input. If `script_sig` is empty for an input, the field should
-        // remain unset rather than assigned an empty array.
-        for input in &mut self.inputs {
-            // PCZT partial signatures include the signer's hash type. Only the final
-            // script operand uses the transaction's wire encoding.
-            let signature_push = |partial: &[u8]| {
-                let bytes = match self.signature_encoding {
-                    crate::builder::EcdsaSignatureEncoding::WithHashType => partial,
-                    crate::builder::EcdsaSignatureEncoding::V7Variant0 => {
-                        let Some((&crate::sighash::SIGHASH_ALL, der)) = partial.split_last() else {
-                            return Err(SpendFinalizerError::InvalidSignature);
-                        };
-                        if input.sighash_type != crate::sighash::SighashType::ALL {
-                            return Err(SpendFinalizerError::InvalidSignature);
-                        }
-                        zcash_script::signature::Decoded::is_valid_encoding(der)
-                            .map_err(|_| SpendFinalizerError::InvalidSignature)?;
-                        der
-                    }
+    /// Every partial must declare the input's hash type. Only signatures that verify
+    /// count toward a multisig threshold. An error leaves the bundle untouched.
+    pub fn finalize_spends(
+        &mut self,
+        mut sighash: impl FnMut(crate::sighash::SignableInput<'_>) -> Option<[u8; 32]>,
+    ) -> Result<(), SpendFinalizerError> {
+        let mut scripts = alloc::vec::Vec::with_capacity(self.inputs.len());
+        for (index, input) in self.inputs.iter().enumerate() {
+            let raw_der =
+                self.signature_encoding == crate::builder::EcdsaSignatureEncoding::V7Variant0;
+            if (raw_der && input.sighash_type != crate::sighash::SighashType::ALL)
+                || input
+                    .partial_signatures
+                    .values()
+                    .any(|sig| sig.last() != Some(&input.sighash_type.encode()))
+            {
+                return Err(SpendFinalizerError::InvalidSignature);
+            }
+            let digest = input
+                .with_signable_input(index, &mut sighash)
+                .ok_or(SpendFinalizerError::MissingSignatureDigest)?;
+            let signature_push = |pubkey: &[u8; 33], partial: &[u8]| {
+                use zcash_script::signature::{Decoded, Validity};
+                let Validity::Valid(signature) = Decoded::from_bytes(partial, false, false) else {
+                    return None;
                 };
-                pv::push_value(bytes).ok_or(SpendFinalizerError::InvalidSignature)
+                if !signature.verify(&digest, pubkey) {
+                    return None;
+                }
+                let bytes = if raw_der {
+                    partial.split_last()?.1
+                } else {
+                    partial
+                };
+                pv::push_value(bytes)
             };
-            TransparentAddress::from_script_from_chain(&input.script_pubkey)
+            let script = TransparentAddress::from_script_from_chain(&input.script_pubkey)
                 .ok_or(SpendFinalizerError::UnsupportedScriptPubkey)
                 .and_then(|address| match address {
                     TransparentAddress::PublicKeyHash(hash) => {
@@ -51,12 +59,12 @@ impl super::Bundle {
                                 Err(SpendFinalizerError::UnexpectedSignatures)
                             } else {
                                 // P2PKH scriptSig
-                                input.script_sig = Some(script::Component(vec![
-                                    signature_push(sig_bytes)?,
+                                Ok(script::Component(vec![
+                                    signature_push(pubkey, sig_bytes)
+                                        .ok_or(SpendFinalizerError::InvalidSignature)?,
                                     // `pubkey` is a fixed 33-byte compressed key, so its push always fits.
                                     pv::push_value(pubkey).expect("33-byte pubkey fits"),
-                                ]));
-                                Ok(())
+                                ]))
                             }
                         })
                     }
@@ -99,9 +107,13 @@ impl super::Bundle {
                                     };
 
                                     // If we have a signature from this pubkey, use it.
-                                    if let Some(sig) = input.partial_signatures.get(&pubkey) {
+                                    if let Some(sig) = input
+                                        .partial_signatures
+                                        .get(&pubkey)
+                                        .and_then(|s| signature_push(&pubkey, s))
+                                    {
                                         // Valid signatures always fit into `PushData`s.
-                                        script_sig.push(signature_push(sig)?);
+                                        script_sig.push(sig);
                                         signatures_found += 1;
                                     }
                                 }
@@ -120,20 +132,20 @@ impl super::Bundle {
                                 );
 
                                 // P2SH scriptSig
-                                input.script_sig = Some(script::Component(script_sig));
-
-                                Ok(())
+                                Ok(script::Component(script_sig))
                             }
                             _ => Err(SpendFinalizerError::UnsupportedScriptPubkey),
                         }
                     }
-                })?
+                })?;
+            scripts.push(script);
         }
 
         // All other data except the UTXO and proprietary fields in the input should be
         // cleared from the PSBT. The UTXO should be kept to allow Transaction Extractors
         // to verify the final network serialized transaction.
-        for input in &mut self.inputs {
+        for (input, script) in self.inputs.iter_mut().zip(scripts) {
+            input.script_sig = Some(script);
             input.required_time_lock_time = None;
             input.required_height_lock_time = None;
             input.redeem_script = None;
@@ -158,6 +170,8 @@ pub enum SpendFinalizerError {
     RedeemScriptTooLong,
     /// `partial_signatures` contained too few signatures.
     MissingSignature,
+    /// The transaction digest for an input could not be computed.
+    MissingSignatureDigest,
     /// `partial_signatures` contained an invalid signature.
     InvalidSignature,
     /// `redeem_script` contained an uncompressed pubkey, which PCZT cannot carry a
@@ -174,6 +188,7 @@ pub enum SpendFinalizerError {
 
 #[cfg(all(test, feature = "std", feature = "transparent-inputs"))]
 mod tests {
+    use alloc::vec::Vec;
     use secp256k1::SecretKey;
     use zcash_protocol::value::Zatoshis;
     use zcash_script::{
@@ -228,7 +243,7 @@ mod tests {
             encoding,
         )
         .unwrap();
-        bundle.finalize_spends()?;
+        bundle.finalize_spends(|_| Some([0; 32]))?;
 
         let checker = CallbackTransactionSignatureChecker {
             sighash: &|_, _| Some([0u8; 32]),
@@ -249,6 +264,149 @@ mod tests {
                 )
                 .unwrap(),
         )
+    }
+
+    fn signed_multisig(
+        encoding: EcdsaSignatureEncoding,
+        hash_type: crate::sighash::SighashType,
+        digests: [u8; 3],
+    ) -> (super::super::Bundle, TxOut) {
+        let keys = [1, 2, 3].map(|i| SecretKey::from_secret_bytes([i; 32]).unwrap());
+        let public = keys.each_ref().map(|key| key.public_key().serialize());
+        let redeem: FromChain =
+            Component(check_multisig(2, &public.each_ref().map(|p| p.as_slice()), false).unwrap())
+                .weaken();
+        let address =
+            TransparentAddress::ScriptHash(crate::util::hash160::hash(&redeem.to_bytes()));
+        let coin = TxOut::new(Zatoshis::from_u64(10_000).unwrap(), address.script().into());
+        let mut builder = TransparentBuilder::empty().with_signature_encoding(encoding);
+        builder
+            .add_p2sh_input(redeem, OutPoint::new([0; 32], 0), coin.clone())
+            .unwrap();
+        let mut bundle = builder.build_for_pczt().unwrap();
+        let input = &mut bundle.inputs[0];
+        input.sighash_type = hash_type;
+        for (key, digest) in keys.iter().zip(digests) {
+            input.sign(0, |_| [digest; 32], key).unwrap();
+        }
+        (bundle, coin)
+    }
+
+    #[test]
+    fn finalizes_with_the_two_signatures_that_verify() {
+        use crate::sighash::SighashType;
+        for (encoding, hash_type, flags) in [
+            (
+                EcdsaSignatureEncoding::WithHashType,
+                SighashType::NONE,
+                Flags::empty(),
+            ),
+            (
+                EcdsaSignatureEncoding::V7Variant0,
+                SighashType::ALL,
+                Flags::SigHashAllOnly,
+            ),
+        ] {
+            let (mut bundle, coin) = signed_multisig(encoding, hash_type, [1, 0, 0]);
+            bundle
+                .finalize_spends(|input| {
+                    assert_eq!(*input.hash_type(), hash_type);
+                    Some([0; 32])
+                })
+                .unwrap();
+            let checker = CallbackTransactionSignatureChecker {
+                sighash: &|_, ty| {
+                    (ty.raw_bits() == i32::from(hash_type.encode())).then_some([0; 32])
+                },
+                lock_time: 0,
+                is_final: true,
+            };
+            let script = bundle.inputs[0].script_sig.as_ref().unwrap().to_bytes();
+            assert_eq!(
+                Raw::from_raw_parts(script, coin.script_pubkey().0.0.clone())
+                    .eval(Flags::P2SH | flags, &checker),
+                Ok(true)
+            );
+        }
+    }
+
+    #[test]
+    fn p2pkh_requires_the_correct_digest_and_can_retry() {
+        let sk = SecretKey::from_secret_bytes([1; 32]).unwrap();
+        let address = TransparentAddress::from_pubkey_bytes(&sk.public_key().serialize());
+        let coin = TxOut::new(Zatoshis::from_u64(10_000).unwrap(), address.script().into());
+        let mut builder =
+            TransparentBuilder::empty().with_signature_encoding(EcdsaSignatureEncoding::V7Variant0);
+        builder
+            .add_p2pkh_input(sk.public_key(), OutPoint::new([0; 32], 0), coin)
+            .unwrap();
+        let mut bundle = builder.build_for_pczt().unwrap();
+        bundle.inputs[0].sign(0, |_| [7; 32], &sk).unwrap();
+        assert!(matches!(
+            bundle.finalize_spends(|_| None),
+            Err(SpendFinalizerError::MissingSignatureDigest)
+        ));
+        assert!(matches!(
+            bundle.finalize_spends(|_| Some([8; 32])),
+            Err(SpendFinalizerError::InvalidSignature)
+        ));
+        bundle.finalize_spends(|_| Some([7; 32])).unwrap();
+        assert!(bundle.inputs[0].script_sig.is_some());
+    }
+
+    #[test]
+    fn insufficient_valid_signatures_leave_all_inputs_retryable() {
+        let setup = |digests| {
+            signed_multisig(
+                EcdsaSignatureEncoding::V7Variant0,
+                crate::sighash::SighashType::ALL,
+                digests,
+            )
+            .0
+        };
+        let mut bundle = setup([0, 0, 0]);
+        bundle.inputs.extend(setup([1, 0, 1]).inputs);
+        let partials: Vec<_> = bundle
+            .inputs
+            .iter()
+            .map(|i| i.partial_signatures.clone())
+            .collect();
+        assert!(matches!(
+            bundle.finalize_spends(|_| Some([0; 32])),
+            Err(SpendFinalizerError::MissingSignature)
+        ));
+        for (input, original) in bundle.inputs.iter().zip(partials) {
+            assert_eq!(input.partial_signatures, original);
+            assert!(input.script_sig.is_none());
+            assert!(input.redeem_script.is_some());
+        }
+    }
+
+    #[test]
+    fn rejects_hash_type_mismatch_even_after_the_threshold_is_met() {
+        use crate::sighash::SighashType;
+        let (mut bundle, _) = signed_multisig(
+            EcdsaSignatureEncoding::WithHashType,
+            SighashType::NONE,
+            [0; 3],
+        );
+        let input = &mut bundle.inputs[0];
+        input.sighash_type = SighashType::ALL;
+        // Replace only the first two partials with ALL signatures. The third remains NONE.
+        for i in [1, 2] {
+            input
+                .sign(
+                    0,
+                    |_| [0; 32],
+                    &SecretKey::from_secret_bytes([i; 32]).unwrap(),
+                )
+                .unwrap();
+        }
+        assert!(matches!(
+            bundle.finalize_spends(|_| Some([0; 32])),
+            Err(SpendFinalizerError::InvalidSignature)
+        ));
+        assert!(bundle.inputs[0].script_sig.is_none());
     }
 
     /// The compressed keys can still meet the threshold when the script also has an

@@ -58,7 +58,7 @@ std = [
 bip32 = ["dep:bip32", "wallet"]
 # Partially created transparent bundles (`pczt` module and
 # `builder::TransparentBuilder::build_for_pczt`), whose key derivation paths are BIP 32 paths.
-pczt = ["bip32"]
+pczt = ["bip32", "zcash_script/signature-validation"]
 # Spending transparent inputs: HD key derivation, signing, and ZIP 48 multisig
 # descriptors. Also enables `pczt`, which carries the PCZT Signer role.
 transparent-inputs = [

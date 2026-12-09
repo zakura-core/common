@@ -8,26 +8,6 @@ use crate::{
 };
 
 impl super::Input {
-    /// Helper to prepare a [`SignableInput`] for this input.
-    ///
-    /// This can be used to calculate the sighash for this input within its transaction,
-    /// to produce a signature externally suitable for passing to [`Self::append_signature`].
-    pub fn with_signable_input<T, F>(&self, index: usize, f: F) -> T
-    where
-        F: FnOnce(SignableInput) -> T,
-    {
-        // For P2PKH, `script_code` is always the same as `script_pubkey`.
-        let script_code = self.redeem_script.as_ref().unwrap_or(&self.script_pubkey);
-
-        f(SignableInput {
-            hash_type: self.sighash_type,
-            index,
-            script_code: &Script::from(script_code),
-            script_pubkey: &Script::from(&self.script_pubkey),
-            value: self.value,
-        })
-    }
-
     /// Signs the transparent spend with the given spend authorizing key.
     ///
     /// It is the caller's responsibility to perform any semantic validity checks on the

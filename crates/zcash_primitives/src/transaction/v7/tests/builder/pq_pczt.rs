@@ -234,7 +234,14 @@ fn sign_transparent(parts: &mut PcztParts<LocalNetwork>) {
                 )
                 .unwrap();
         }
-        bundle.finalize_spends().unwrap();
+        bundle
+            .finalize_spends(|input| {
+                sighashes
+                    .signature_hash(&SignableInput::Transparent(input))
+                    .ok()
+                    .map(|hash| *hash.as_ref())
+            })
+            .unwrap();
     }
 }
 

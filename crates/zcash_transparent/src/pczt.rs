@@ -325,3 +325,23 @@ impl Bip32Derivation {
         }
     }
 }
+
+impl Input {
+    /// Supplies the input index, spent coin, signing script, and hash type used
+    /// to compute the digest for signing or spend finalization.
+    pub fn with_signable_input<T, F>(&self, index: usize, f: F) -> T
+    where
+        F: FnOnce(crate::sighash::SignableInput) -> T,
+    {
+        // For P2PKH, `script_code` is always the same as `script_pubkey`.
+        let script_code = self.redeem_script.as_ref().unwrap_or(&self.script_pubkey);
+
+        f(crate::sighash::SignableInput {
+            hash_type: self.sighash_type,
+            index,
+            script_code: &crate::address::Script::from(script_code),
+            script_pubkey: &crate::address::Script::from(&self.script_pubkey),
+            value: self.value,
+        })
+    }
+}
