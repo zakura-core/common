@@ -28,6 +28,7 @@ use zcash_protocol::{
 use super::{LockboxId, fields::value_pool_deltas, registry::BundleType, transparent};
 use crate::transaction::{
     Authorization, TransactionData, components::orchard::bundle_version_for_branch,
+    sealed::Token as SealedToken,
 };
 
 /// A violation of a ZIP 248 bundle-local rule or a bundle that the version cannot encode.
@@ -241,6 +242,12 @@ pub enum TransactionRuleError {
     /// does not fit the two bytes of its signature digest. Decoding rejects such a
     /// transaction; this covers transaction data built in code.
     TooManyInputs,
+    /// The script of the post-quantum input at this position in the post-quantum input
+    /// list is longer than
+    /// [`MAX_INPUT_SCRIPT_BYTES`](zcash_script::pq::MAX_INPUT_SCRIPT_BYTES), counting its
+    /// push encodings but not its length prefix (ZIP 273). Verifying the spend rejects it
+    /// too; this rejects it without the spent coins.
+    PqInputScriptTooLarge(usize),
     /// A transparent input has a null previous output. Only the coinbase transactions of
     /// earlier versions have one; a v7 coinbase transaction has no transparent inputs.
     NullPrevout,
@@ -277,6 +284,13 @@ impl fmt::Display for TransactionRuleError {
             }
             Self::UnassignedLockbox(id) => {
                 return write!(f, "lockbox identifier {} is not assigned", id.id());
+            }
+            Self::PqInputScriptTooLarge(index) => {
+                return write!(
+                    f,
+                    "the script of post-quantum input {index} is longer than {} bytes",
+                    zcash_script::pq::MAX_INPUT_SCRIPT_BYTES
+                );
             }
             Self::CoinbaseOrchardActions => "a coinbase transaction has Orchard actions",
             Self::CoinbaseSaplingOutputs => "a coinbase transaction has Sapling outputs",
@@ -328,6 +342,9 @@ impl core::error::Error for TransactionRuleError {}
 /// - the ZIP 233 NSM delta is not positive;
 /// - the legacy and the post-quantum input lists each have at most
 ///   [`MAX_V7_INPUT_COUNT`](super::MAX_V7_INPUT_COUNT) entries;
+/// - in an authorization state whose post-quantum inputs carry their scripts, such as
+///   [`Authorized`](crate::transaction::Authorized), each of those scripts is at most
+///   [`MAX_INPUT_SCRIPT_BYTES`](zcash_script::pq::MAX_INPUT_SCRIPT_BYTES) bytes long;
 /// - no transparent or post-quantum input has a null previous output;
 /// - no previous output appears twice among the legacy and post-quantum inputs;
 /// - the legacy and post-quantum transparent outputs are worth at most `MAX_MONEY` in
@@ -457,6 +474,18 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
         || pq_inputs.len() > super::MAX_V7_INPUT_COUNT
     {
         return Err(TransactionRuleError::TooManyInputs);
+    }
+    // > The encoded script, including all push encodings and excluding its `compactSize`
+    // > length prefix, MUST be at most MaxInputScriptBytes bytes.
+    //
+    // Verifying the spend checks this as well. Checking it here rejects an oversize
+    // script without the spent coins, so a caller can refuse it before looking them up.
+    // Only authorization states that carry the scripts report their lengths.
+    if let Some(index) = pq_inputs.iter().position(|input| {
+        A::pq_input_script_len(SealedToken, input.script_sig())
+            .is_some_and(|len| len > zcash_script::pq::MAX_INPUT_SCRIPT_BYTES)
+    }) {
+        return Err(TransactionRuleError::PqInputScriptTooLarge(index));
     }
     // > A transparent input in a non-coinbase transaction MUST NOT have a null prevout.
     //
