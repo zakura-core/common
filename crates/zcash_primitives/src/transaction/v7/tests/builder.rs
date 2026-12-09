@@ -464,7 +464,11 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
     let prepared = tx
         .prepare_pq_inputs(&[transparent_coin], &pq_coins)
         .unwrap();
+    let estimated = crate::transaction::pq::single_key_script_sig_len(ParameterSet::Bonsai, 42);
+    assert_eq!(estimated, 7_858);
     for index in 0..2 {
+        let input = &tx.pq_parts().unwrap().inputs()[index];
+        assert_eq!(input.script_sig().0.0.len(), estimated);
         assert_eq!(
             prepared.verify(network_type, index),
             Ok(()),
