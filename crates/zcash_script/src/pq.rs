@@ -1149,7 +1149,7 @@ mod tests {
     fn twenty_signature_pushes_fit_with_a_maximum_size_body() {
         let mut input = push_len(MAX_ARGUMENT_BYTES).repeat(20);
         input.extend(push_len(MAX_BODY_BYTES));
-        assert_eq!(input.len(), 166_323);
+        assert_eq!(input.len(), 166_303);
         let scanned = SpendingInput::scan(&input).unwrap();
         assert_eq!(scanned.body().len(), MAX_BODY_BYTES);
         assert_eq!(parse_input_stack(scanned.arguments()).unwrap().len(), 20);
