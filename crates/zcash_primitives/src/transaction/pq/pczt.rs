@@ -10,8 +10,9 @@
 //! - the Constructor (`Builder::build_for_pczt`) adds each input with the PQ coin it
 //!   spends and the script that coin commits to, and each output;
 //! - an Updater adds the [`KeyOrigin`] that lets a signer find its key;
-//! - a Signer ([`Bundle::sign`]) computes each input's PQ signature digest from the
-//!   transaction's effects and asks a signer callback for a signature;
+//! - a Signer computes each input's PQ signature digest from the transaction's effects
+//!   and asks a signer callback for a signature. [`Bundle::prepare_signing`] lets a
+//!   wallet review the validated section before signing;
 //! - the Combiner ([`Bundle::merge`]) merges the signatures of several signers;
 //! - the Spend Finalizer ([`Bundle::finalize_spends`]) writes each input's `scriptSig`;
 //! - the Transaction Extractor ([`Bundle::extract`]) gives the authorized PQ parts.
@@ -46,7 +47,7 @@ mod spend_finalizer;
 mod tx_extractor;
 
 pub use parse::ParseError;
-pub use signer::SignerError;
+pub use signer::{PreparedSigner, SignerError};
 pub use spend_finalizer::SpendFinalizerError;
 pub use tx_extractor::TxExtractorError;
 
@@ -143,8 +144,8 @@ pub struct Input {
     /// Where the signing key comes from.
     ///
     /// - The Constructor or an Updater sets this.
-    /// - A Signer may use it to derive its key. It must still check the key against
-    ///   [`Self::body`].
+    /// - A Signer derives its key from it. The origin is the host's claim, so the Signer
+    ///   MUST check that [`Self::body`] is the single-key script of the derived key.
     pub(crate) key_origin: Option<KeyOrigin>,
 
     /// The bare signature for this input: exactly the parameter set's signature length,
@@ -225,7 +226,7 @@ impl Input {
 
     /// The public key that [`Self::body`] names, if it is the single-key script of a key
     /// under the coin's parameter set.
-    pub(crate) fn single_key_public_key(&self) -> Option<&[u8]> {
+    pub fn single_key_public_key(&self) -> Option<&[u8]> {
         let public_key = self.body.get(1..self.body.len().checked_sub(1)?)?;
         let body = transparent::pq::single_key::body(self.coin.parameters(), public_key).ok()?;
         (body.0 == self.body).then_some(public_key)
@@ -275,7 +276,10 @@ pub struct Output {
     /// Where the key of a wallet-controlled output comes from, such as change.
     ///
     /// - The Constructor or an Updater sets this.
-    /// - A Signer may use it to check that change returns to the wallet.
+    /// - The origin is the host's claim. A Signer MUST recompute the output's commitment
+    ///   from the key that it derives at this origin before it treats the output as its
+    ///   own ([`Output::is_single_key_output_of`]). A host can keep the label and replace
+    ///   the commitment with its own.
     pub(crate) key_origin: Option<KeyOrigin>,
 
     /// Proprietary fields related to the PQ coin being created.
@@ -296,6 +300,16 @@ impl Output {
     /// Proprietary fields related to the PQ coin being created.
     pub fn proprietary(&self) -> &BTreeMap<String, Vec<u8>> {
         &self.proprietary
+    }
+
+    /// Returns `true` if the output commits to the single-key script of `public_key`
+    /// under the output's parameter set.
+    ///
+    /// A Signer calls this with the key that it derives at [`Self::key_origin`] before it
+    /// treats the output as its change.
+    pub fn is_single_key_output_of(&self, public_key: &[u8]) -> bool {
+        transparent::pq::single_key::commitment(self.txout.parameters(), public_key)
+            .is_ok_and(|commitment| commitment == *self.txout.commitment())
     }
 
     /// Records where the output's key comes from. This is an Updater operation.

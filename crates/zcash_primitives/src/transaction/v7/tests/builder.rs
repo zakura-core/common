@@ -2040,6 +2040,43 @@ mod pq_external_signing {
             );
         }
     }
+
+    /// A PQ input cannot spend the null outpoint, or an outpoint that a legacy or PQ
+    /// input added before it spends. Either would make every signature of the
+    /// transaction useless.
+    #[test]
+    fn a_pq_input_must_spend_a_new_outpoint() {
+        let (builder_with_inputs, _, spent) = builder([true, false]);
+        let (key, _) = pq_key(SEEDS[0]);
+        let coin = spent.pq[0];
+        for (mut builder, prevout) in [
+            (builder_with_inputs, OutPoint::new([1; 32], 0)),
+            (builder([true, false]).0, OutPoint::new([2; 32], 0)),
+            (builder([true, false]).0, OutPoint::new([2; 32], 1)),
+        ] {
+            assert_matches!(
+                builder.add_transparent_pq_input_external::<Infallible>(
+                    &key.public_key(),
+                    prevout.clone(),
+                    coin
+                ),
+                Err(Error::PqInputDuplicatePrevout(p)) if p == prevout
+            );
+        }
+        let mut builder = Builder::new(network(), NU8.into(), standard(None));
+        assert_matches!(
+            builder.add_transparent_pq_input_external::<Infallible>(
+                &key.public_key(),
+                OutPoint::NULL,
+                coin
+            ),
+            Err(Error::PqInputNullPrevout)
+        );
+        assert_matches!(
+            builder.add_transparent_pq_input::<Infallible>(key, OutPoint::NULL, coin),
+            Err(Error::PqInputNullPrevout)
+        );
+    }
 }
 
 /// The PCZT section of the post-quantum transparent inputs and outputs.

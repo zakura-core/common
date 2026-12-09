@@ -217,6 +217,11 @@ pub enum Error<FE> {
     /// A post-quantum input's signing key does not hold the output it spends: the output
     /// does not commit to the single-key script of that key under its parameter set.
     PqInputKeyMismatch,
+    /// A post-quantum input spends the null outpoint, which only a coinbase input names.
+    PqInputNullPrevout,
+    /// A post-quantum input spends an outpoint that a legacy or post-quantum input of the
+    /// transaction already spends.
+    PqInputDuplicatePrevout(transparent::bundle::OutPoint),
     /// A post-quantum input could not be signed.
     PqSigning,
     /// A post-quantum input's external signature is missing or was refused. `Builder::build`
@@ -313,6 +318,13 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             Error::PqInputKeyMismatch => {
                 write!(f, "The post-quantum input's key does not hold its output")
             }
+            Error::PqInputNullPrevout => {
+                write!(f, "A post-quantum input cannot spend the null outpoint")
+            }
+            Error::PqInputDuplicatePrevout(prevout) => write!(
+                f,
+                "Another input of the transaction already spends outpoint {prevout:?}"
+            ),
             Error::PqSigning => write!(f, "A post-quantum input could not be signed"),
             Error::PqSignature(err) => err.fmt(f),
             Error::V7Coinbase(err) => write!(f, "Invalid v7 coinbase bundle: {err}"),
@@ -1711,13 +1723,16 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// Only a v7 transaction can carry one, as for [`Self::add_transparent_pq_output`], and
     /// a coinbase transaction cannot. Returns [`Error::PqInputKeyMismatch`] if the coin
-    /// does not commit to the key's single-key script under its parameter set.
+    /// does not commit to the key's single-key script under its parameter set,
+    /// [`Error::PqInputNullPrevout`] if `utxo` is the null outpoint, and
+    /// [`Error::PqInputDuplicatePrevout`] if an input added before spends `utxo`.
     pub fn add_transparent_pq_input<FE>(
         &mut self,
         signing_key: transparent::pq::bonsai::SigningKey,
         utxo: transparent::bundle::OutPoint,
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
+        self.check_pq_prevout(&utxo)?;
         let public_key = signing_key.public_key();
         self.pq_builder
             .add_input(&public_key, Some(signing_key), utxo, coin)
@@ -1732,14 +1747,47 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// input, and the caller applies the signature to the `PqUnsignedTransaction` it
     /// returns. Returns [`Error::PqInputKeyMismatch`] if
     /// the coin does not commit to the key's single-key script under its parameter set, or
-    /// if `public_key` is not that parameter set's public-key length.
+    /// if `public_key` is not that parameter set's public-key length. Returns
+    /// [`Error::PqInputNullPrevout`] and [`Error::PqInputDuplicatePrevout`] as
+    /// [`Self::add_transparent_pq_input`] does.
     pub fn add_transparent_pq_input_external<FE>(
         &mut self,
         public_key: &[u8],
         utxo: transparent::bundle::OutPoint,
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
+        self.check_pq_prevout(&utxo)?;
         self.pq_builder.add_input(public_key, None, utxo, coin)
+    }
+
+    /// Checks that a post-quantum input may spend `prevout`: it is not the null outpoint,
+    /// and no legacy or post-quantum input added before spends it.
+    ///
+    /// A transaction that spends one outpoint twice is invalid, so each signature made for
+    /// it would spend part of a key's signing budget for nothing. A legacy input added
+    /// after this one is outside this check.
+    fn check_pq_prevout<FE>(
+        &self,
+        prevout: &transparent::bundle::OutPoint,
+    ) -> Result<(), Error<FE>> {
+        if *prevout == transparent::bundle::OutPoint::NULL {
+            return Err(Error::PqInputNullPrevout);
+        }
+        #[cfg(feature = "transparent-inputs")]
+        let legacy = self
+            .transparent_builder
+            .inputs()
+            .iter()
+            .map(|input| input.outpoint());
+        #[cfg(not(feature = "transparent-inputs"))]
+        let legacy = core::iter::empty();
+        if legacy
+            .chain(self.pq_builder.inputs.iter().map(|input| &input.prevout))
+            .any(|spent| spent == prevout)
+        {
+            return Err(Error::PqInputDuplicatePrevout(prevout.clone()));
+        }
+        Ok(())
     }
 
     /// Adds a transparent "null data" (OP_RETURN) output with the given data payload.
