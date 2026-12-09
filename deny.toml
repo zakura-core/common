@@ -58,4 +58,5 @@ skip = [
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+# zpq-blake2-160 0.4.0-rc.2 is pinned to its release tag until it is published to crates.io.
+allow-git = ["https://github.com/valargroup/bonsai"]

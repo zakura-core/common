@@ -70,9 +70,9 @@ impl fmt::Display for PqSigningRequestId {
 /// [`Self::parameters`]. It returns the bare signature: exactly
 /// [`ParameterSet::signature_bytes`] bytes, which the builder pushes into the input script.
 ///
-/// Raw Bonsai takes no context, so a signer that calls it directly signs the context's
-/// length as one byte, the context, then the digest. `transparent::pq::bonsai::SigningKey`
-/// adds that framing itself. The request carries no recipients or fee, so a device that
+/// A signer passes the digest and the signing context to Bonsai separately, as
+/// `sign(message, context)`, and Bonsai binds the two itself. The request carries no
+/// recipients or fee, so a device that
 /// shows the user what they approve needs the transaction from elsewhere.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PqSigningRequest {
@@ -136,7 +136,7 @@ impl PqSigningRequest {
 
     /// The signing context, which binds the network and the output's format and scheme.
     ///
-    /// The signer frames the digest with this context, as [`PqSigningRequest`] describes. It
+    /// The signer passes it to Bonsai beside the digest, as [`PqSigningRequest`] describes. It
     /// is not the signature digest's own context, which [`Self::digest`] already commits to.
     pub fn signing_context(&self) -> &'static [u8] {
         self.signing_context

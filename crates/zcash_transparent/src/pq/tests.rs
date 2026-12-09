@@ -25,17 +25,17 @@ fn the_published_signature_verifies_under_the_public_key() {
     assert!(zpq_blake2_160::verify(
         PUBLIC_KEY,
         FIXTURE_MESSAGE,
+        b"",
         FIXTURE_SIGNATURE
     ));
 }
 
 #[test]
-fn a_context_binds_as_a_length_prefix() {
+fn signatures_use_the_reference_signing_context_api() {
     let signature = key().sign(&MESSAGE, CONTEXT).unwrap();
-    let mut framed = vec![u8::try_from(CONTEXT.len()).unwrap()];
-    framed.extend_from_slice(CONTEXT);
-    framed.extend_from_slice(&MESSAGE);
-    assert!(zpq_blake2_160::verify(PUBLIC_KEY, &framed, &signature));
+    assert!(zpq_blake2_160::verify(
+        PUBLIC_KEY, &MESSAGE, CONTEXT, &signature
+    ));
     assert!(verify(PUBLIC_KEY, &MESSAGE, CONTEXT, &signature).is_ok());
 }
 
