@@ -234,8 +234,7 @@ pub enum Error<FE> {
     /// context can address.
     Sighash(SighashError),
     /// Partially created transactions (PCZTs) do not support this transaction at its
-    /// version. A v7 PCZT cannot represent a coinbase transaction or a removal from
-    /// circulation (ZIP 233).
+    /// version. A v7 PCZT cannot represent a coinbase transaction.
     PcztUnsupported(TxVersion),
 }
 
@@ -898,6 +897,7 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
                 orchard: orchard_bundle,
                 ironwood: ironwood_bundle,
                 pq_transparent: None,
+                zip233_amount: Zatoshis::ZERO,
             },
             sapling_meta: SaplingMetadata::empty(),
             orchard_meta,
@@ -972,6 +972,9 @@ pub struct PcztParts<P: consensus::Parameters> {
     /// The post-quantum inputs and outputs of the transparent bundle, which only a v7
     /// transaction carries.
     pub pq_transparent: Option<crate::transaction::pq::pczt::Bundle>,
+    /// The value the transaction removes from circulation under ZIP 233. Only a v7
+    /// transaction can remove value, so this is zero at every other version.
+    pub zip233_amount: Zatoshis,
 }
 
 /// Generates a [`Transaction`] from its inputs and outputs.
@@ -1696,7 +1699,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// Only a v7 transaction can remove value, so a nonzero amount makes the builder
     /// select v7 by default and refuse another proposed version with
-    /// [`Error::Zip233RequiresV7`]. A v7 PCZT can't carry a removal.
+    /// [`Error::Zip233RequiresV7`]. A v7 PCZT states the removal in its parts'
+    /// `zip233_amount`.
     pub fn set_zip233_amount(&mut self, amount: Zatoshis) {
         self.zip233_amount = amount;
     }
@@ -2527,14 +2531,14 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// build process.
     ///
     /// A v7 PCZT may carry legacy and post-quantum transparent inputs and outputs beside
-    /// Sapling, Orchard and Ironwood bundles, but must not be a coinbase transaction or
-    /// remove value from circulation (ZIP 233). Such
-    /// a PCZT needs no global field that a v6 PCZT lacks: its transparent value pool delta
-    /// follows from the values of its legacy and post-quantum inputs and outputs, each
-    /// shielded bundle carries its own delta as its value balance, and the fee delta is
-    /// the negated sum of those. A v7 coinbase transaction or removal returns
-    /// [`Error::PcztUnsupported`], and one that breaks a v7 transaction rule, such as one
-    /// without outputs, returns [`Error::V7Transaction`].
+    /// Sapling, Orchard and Ironwood bundles, and may remove value from circulation
+    /// (ZIP 233), but must not be a coinbase transaction. Its transparent value pool delta
+    /// follows from the values of its legacy and post-quantum inputs and outputs, and each
+    /// shielded bundle carries its own delta as its value balance. A removal is the one
+    /// delta no bundle carries, so [`PcztParts::zip233_amount`] states it: the NSM delta is
+    /// its negation, and the fee delta is the negated sum of all the others. A v7 coinbase
+    /// transaction returns [`Error::PcztUnsupported`], and one that breaks a v7 transaction
+    /// rule, such as one without outputs, returns [`Error::V7Transaction`].
     ///
     /// Each shielded signature of a v7 transaction signs its own digest ([ZIP 248]),
     /// which [`V7SignatureHashes::shielded_sighashes`] computes from the transaction's
@@ -2553,12 +2557,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         fee_rule: &FR,
     ) -> Result<PcztResult<P>, Error<FR::Error>> {
         let version = self.transaction_version()?;
-        // A v7 coinbase transaction has a coinbase bundle, and a ZIP 233 removal has an NSM
-        // value pool delta. PCZTs represent neither.
-        if version == TxVersion::V7
-            && (!matches!(self.build_config, BuildConfig::Standard { .. })
-                || !self.zip233_amount.is_zero())
-        {
+        // A v7 coinbase transaction has a coinbase bundle, which PCZTs do not represent.
+        if version == TxVersion::V7 && !matches!(self.build_config, BuildConfig::Standard { .. }) {
             return Err(Error::PcztUnsupported(version));
         }
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
@@ -2681,6 +2681,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 orchard: orchard_bundle,
                 ironwood: ironwood_bundle,
                 pq_transparent: pq_bundle,
+                zip233_amount: self.zip233_amount,
             },
             sapling_meta,
             orchard_meta,
