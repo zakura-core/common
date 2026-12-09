@@ -11,8 +11,8 @@
 //! post-quantum rules, which allow `SIGHASH_ALL` alone, for a post-quantum output.
 //!
 //! Most other consensus rules are not bundle-local: a transaction that breaks one is
-//! well-formed, and still decodes. The exceptions are bundles that typed data cannot
-//! hold, an unregistered pair or the ZIP 233 bundle, which decoding rejects.
+//! well-formed, and still decodes. The exception is an unregistered pair, which typed
+//! data cannot hold, so decoding rejects it.
 //! [`TransactionData::check_v7_transaction_rules`] checks the rules it lists, each of
 //! which one transaction decides by itself. Full validators call it before the checks
 //! that need the block or the spent outputs.
