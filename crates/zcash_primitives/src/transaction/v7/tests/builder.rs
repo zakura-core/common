@@ -442,9 +442,7 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
         bundle::{OutPoint, TxOut},
         pq::ParameterSet,
     };
-    use zcash_protocol::consensus::Parameters;
 
-    let network_type = network().network_type();
     let mut signing_set = TransparentSigningSet::new();
     let pubkey = signing_set.add_key(secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap());
     let transparent_coin = TxOut::new(
@@ -525,11 +523,7 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
     for index in 0..2 {
         let input = &tx.pq_parts().unwrap().inputs()[index];
         assert_eq!(input.script_sig().0.0.len(), estimated);
-        assert_eq!(
-            prepared.verify(network_type, index),
-            Ok(()),
-            "PQ input {index}"
-        );
+        assert_eq!(prepared.verify(index), Ok(()), "PQ input {index}");
     }
 }
 
@@ -1614,9 +1608,9 @@ mod pq_external_signing {
         address::TransparentAddress,
         builder::TransparentSigningSet,
         bundle::{OutPoint, TxOut},
-        pq::{ParameterSet, bonsai, output::signing_context},
+        pq::{ParameterSet, bonsai, output::SIGNING_CONTEXT},
     };
-    use zcash_protocol::{consensus::Parameters, value::Zatoshis};
+    use zcash_protocol::value::Zatoshis;
 
     use super::{NU8, network, pq_key, round_trip, standard};
     use crate::transaction::{
@@ -1760,14 +1754,9 @@ mod pq_external_signing {
     /// Every PQ input of `tx`, which spends the legacy coins `transparent` and the PQ
     /// coins `pq`, passes the consensus check.
     pub(super) fn assert_verifies(tx: &Transaction, transparent: &[TxOut], pq: &[PqTxOut]) {
-        let network_type = network().network_type();
         let prepared = tx.prepare_pq_inputs(transparent, pq).unwrap();
         for index in 0..pq.len() {
-            assert_eq!(
-                prepared.verify(network_type, index),
-                Ok(()),
-                "PQ input {index}"
-            );
+            assert_eq!(prepared.verify(index), Ok(()), "PQ input {index}");
         }
     }
 
@@ -1796,10 +1785,7 @@ mod pq_external_signing {
                 request.public_key(),
                 &pq_key(SEEDS[index]).0.public_key()[..]
             );
-            assert_eq!(
-                request.signing_context(),
-                signing_context(network().network_type(), ParameterSet::Bonsai)
-            );
+            assert_eq!(request.signing_context(), SIGNING_CONTEXT);
             // The request's digest is the one consensus checks the input against: the
             // input's digest in the transparent bundle, at its index among the PQ inputs.
             assert_eq!(Some(*request.digest()), prepared.input_digest(index));

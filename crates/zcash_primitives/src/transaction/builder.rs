@@ -2205,7 +2205,6 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .transpose()?;
 
         // The signers of the post-quantum inputs, and the unsigned PQ inputs and outputs.
-        let network = self.params.network_type();
         let (pq, pq_signers) = {
             let PqBuilder { inputs, outputs } = self.pq_builder;
             let unsigned = inputs
@@ -2356,7 +2355,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .map_err(Error::TransparentBuild)?;
 
         // Every post-quantum digest is fixed now. Each input gets a signing request for its
-        // single key, under the signing context of the network and its parameter set.
+        // single key.
         let (pq_inputs, pq_outputs, pq_keys) = match unauthed_tx.pq.as_ref() {
             None => (Vec::new(), Vec::new(), Vec::new()),
             Some(parts) => {
@@ -2381,7 +2380,6 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                             parameters,
                             signer.public_key,
                             *digest.as_ref(),
-                            transparent::pq::output::signing_context(network, parameters),
                         ),
                         external,
                     });

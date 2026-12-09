@@ -49,9 +49,10 @@ impl ParameterSet {
     /// The scheme number, within format 0, that selects this parameter set.
     ///
     /// Within format 0, schemes and parameter sets are one to one, so a parameter set stands
-    /// for its (format, scheme) pair, and [`output::signing_context`] is keyed on it. A later
-    /// format that reused a parameter set would end that: the format would then have to be
-    /// carried in [`output::PqOutput`] and the signing context keyed on both.
+    /// for its (format, scheme) pair. A later format that reused a parameter set would end
+    /// that, and the format would then have to be carried in [`output::PqOutput`]. Signatures
+    /// would still be kept apart by the v7 signature digest, which commits to the spent
+    /// coin's format and scheme; the [`output::SIGNING_CONTEXT`] names neither.
     pub const fn scheme(self) -> u8 {
         match self {
             Self::Bonsai => PQ_SCHEME_BONSAI,
