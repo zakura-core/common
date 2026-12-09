@@ -73,7 +73,7 @@ impl ParameterSet {
             Self::Bonsai => bonsai::PUBLIC_KEY_BYTES,
         }
     }
-    /// Exact signature length, excluding the transaction hash type byte.
+    /// Exact signature length.
     pub const fn signature_bytes(self) -> usize {
         match self {
             Self::Bonsai => bonsai::SIGNATURE_BYTES,
@@ -202,10 +202,10 @@ pub mod bonsai {
 }
 
 // The evaluator's per-argument bound is the largest argument a defined scheme needs: one
-// signature and its hash type byte. `zcash_script` cannot see the parameter sets, so the
+// signature. `zcash_script` cannot see the parameter sets, so the
 // two are tied here. A parameter set added later with a larger signature must raise the
 // bound and this check with it, or every spend under it is refused as an oversized push.
-const _: () = assert!(zcash_script::pq::MAX_ARGUMENT_BYTES == bonsai::SIGNATURE_BYTES + 1);
+const _: () = assert!(zcash_script::pq::MAX_ARGUMENT_BYTES == bonsai::SIGNATURE_BYTES);
 
 /// Verifies using an explicitly selected parameter set; there is no cross-set fallback.
 pub fn verify(

@@ -380,5 +380,5 @@ pub(crate) fn single_key_script_sig_len(
             3
         }
     };
-    push_len(parameters.signature_bytes() + 1) + push_len(body_len)
+    push_len(parameters.signature_bytes()) + push_len(body_len)
 }

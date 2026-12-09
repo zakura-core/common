@@ -506,7 +506,7 @@ fn the_signer_refuses_a_bad_signature() {
         }),
         Err(SignerError::Signature(PqSignatureError::Invalid(_)))
     );
-    // With the hash-type byte that the Spend Finalizer appends.
+    // An extra hash-type byte exceeds the scheme length.
     assert_matches!(
         bundle.sign(&tx, network().network_type(), |r| {
             let mut signature = bonsai_sign(SEEDS[0], r);
@@ -619,9 +619,7 @@ fn the_signer_verifies_an_existing_signature_or_script_sig() {
 
 /// The `scriptSig` that the Spend Finalizer writes for `input` from `signature`.
 fn script_sig_of(input: &Input, signature: &[u8]) -> Script {
-    let mut signature = signature.to_vec();
-    signature.push(::transparent::sighash::SIGHASH_ALL);
-    crate::transaction::pq::single_key_script_sig(&signature, input.body())
+    crate::transaction::pq::single_key_script_sig(signature, input.body())
 }
 
 #[test]

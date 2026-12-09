@@ -433,9 +433,9 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
     #[allow(deprecated)]
     let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
     // ZIP 317 counts the P2PKH input as 150 bytes and each single-key Bonsai input as its
-    // 7,904 serialized bytes: the outpoint and sequence (40), `sighashInfo` (2), and a
-    // 7,859-byte `scriptSig` with its 3-byte length. That makes
-    // ceil((150 + 2 * 7,904) / 150) = 107 logical actions, at 5,000 zatoshis each.
+    // 7,903 serialized bytes: the outpoint and sequence (40), `sighashInfo` (2), and a
+    // 7,858-byte `scriptSig` with its 3-byte length. That makes
+    // ceil((150 + 2 * 7,903) / 150) = 107 logical actions, at 5,000 zatoshis each.
     assert_eq!(fee, Zatoshis::const_from_u64(107 * 5_000));
     let total = 50_000 + 1_000_000 + 2_000_000;
     let (_, commitment_c) = pq_key(5);
@@ -1798,7 +1798,7 @@ mod pq_external_signing {
         let (id, signature) = signatures(&unsigned).remove(0);
         let expected = bonsai::SIGNATURE_BYTES;
 
-        // The caller returns a bare signature; the builder appends the hash type.
+        // The builder requires an exact-length Bonsai signature.
         let mut with_hash_type = signature.clone();
         with_hash_type.push(::transparent::sighash::SIGHASH_ALL);
         assert_eq!(

@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use zcash_protocol::consensus::NetworkType;
-use zcash_script::interpreter::Error as InterpreterError;
+use zcash_script::{interpreter::Error as InterpreterError, script};
 
 use super::*;
 use crate::pq::bonsai as crypto;
@@ -172,8 +172,7 @@ fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
     ]); // CHECKPQSIG DROP; push key
     body.extend_from_slice(&[0; crypto::PUBLIC_KEY_BYTES]);
     body.push(pq::OP_CHECKPQSIG);
-    let mut signature = vec![0; crypto::SIGNATURE_BYTES];
-    signature.push(1);
+    let signature = vec![0; crypto::SIGNATURE_BYTES];
     let serialized = input(&push(&signature), &body);
     let previous_output = output(&body);
     let calls = core::cell::Cell::new(0);
@@ -214,16 +213,14 @@ fn signing_key(id: u8) -> crypto::SigningKey {
 
 const DIGEST: [u8; 32] = [42; 32];
 
-/// A signature by `key` over [`DIGEST`] in this network's context, with its hash type byte.
+/// A signature by `key` over [`DIGEST`] in this network's context.
 fn signature_by(key: &crypto::SigningKey) -> Vec<u8> {
-    let mut signature = key
-        .sign(&DIGEST, signing_context(NETWORK, PARAMETERS))
-        .unwrap();
-    signature.push(1); // SIGHASH_ALL
-    signature
+    key.sign(&DIGEST, signing_context(NETWORK, PARAMETERS))
+        .unwrap()
 }
 
-fn fixed_digest(_: &Code, _: &zcash_script::signature::HashType) -> Option<[u8; 32]> {
+fn fixed_digest(_: &Code, mode: &zcash_script::signature::HashType) -> Option<[u8; 32]> {
+    assert_eq!(mode.raw_bits(), 1);
     Some(DIGEST)
 }
 
@@ -247,7 +244,7 @@ fn spend(arguments: &[u8], body: &[u8]) -> (Result<bool, Error>, u32) {
     )
 }
 
-/// A single-key body and a valid signature for it over [`DIGEST`], hash type byte last.
+/// A single-key body and a valid signature for it over [`DIGEST`], under variant 0.
 fn single_key_spend() -> (Vec<u8>, Vec<u8>) {
     let key = signing_key(3);
     let mut body = push(&key.public_key());
@@ -255,35 +252,16 @@ fn single_key_spend() -> (Vec<u8>, Vec<u8>) {
     (body, signature_by(&key))
 }
 
-/// `signature` with its hash type byte replaced.
-fn naming(signature: &[u8], hash_type: u8) -> Vec<u8> {
-    let mut renamed = signature.to_vec();
-    *renamed.last_mut().unwrap() = hash_type;
-    renamed
-}
-
-/// The evaluator requires `SIGHASH_ALL` itself, and does not leave it to the digest
-/// callback. [`fixed_digest`] is the careless callback: it returns one digest whatever hash
-/// type it is asked for, as the v7 digest does not depend on the hash type.
 #[test]
-fn the_all_only_rule_does_not_depend_on_the_digest_callback() {
+fn a_raw_signature_uses_the_all_digest() {
     let (body, signature) = single_key_spend();
     assert_eq!(spend(&push(&signature), &body).0, Ok(true));
-    assert_eq!(
-        spend(&push(&naming(&signature, 0x81)), &body).0,
-        Err(script_error(
-            pq_opcode(pq::OP_CHECKPQSIG),
-            InterpreterError::SigHashNotAll
-        ))
-    );
-    // An empty signature is a key declining to sign. It names no hash type.
     assert_eq!(spend(&push(&[]), &body).0, Ok(false));
 }
 
 #[test]
 fn a_signature_of_another_length_fails_the_spend() {
     let (body, signature) = single_key_spend();
-    // One byte short, with the hash type byte kept, so the check reaches the signer.
     let short = push(&signature[1..]);
     assert_eq!(
         spend(&short, &body).0,
@@ -336,16 +314,16 @@ fn a_two_of_three_checkpqsigadd_spend_runs_two_checks() {
     ] {
         assert_eq!(spend(&slots(signers), &body), (Ok(true), 2), "{signers:?}");
     }
-    // The draft ZIP's sizes: a 128-byte body, spent with two signatures by a 15,763-byte
+    // The draft ZIP's sizes: a 128-byte body, spent with two signatures by a 15,761-byte
     // input script that pays for two checks. ZIP 317 counts the input as its outpoint and
-    // sequence (40), `sighashInfo` (2), the 3-byte length and the script: 15,808 bytes, or
+    // sequence (40), `sighashInfo` (2), the 3-byte length and the script: 15,806 bytes, or
     // 106 logical actions of 150 bytes.
     assert_eq!(body.len(), 128);
     let input_script = input(&slots([true, true, false]), &body);
-    assert_eq!(input_script.len(), 15_763);
+    assert_eq!(input_script.len(), 15_761);
     assert_eq!(input_script.len() / crypto::SIGNATURE_BYTES, 2);
     let fee_bytes = 36 + 4 + 2 + 3 + input_script.len();
-    assert_eq!(fee_bytes, 15_808);
+    assert_eq!(fee_bytes, 15_806);
     assert_eq!(fee_bytes.div_ceil(150), 106);
     // One signature is not enough, and costs one check.
     assert_eq!(spend(&slots([false, false, true]), &body), (Ok(false), 1));
@@ -433,10 +411,9 @@ fn bonsai_spends_bind_the_signing_context_and_network() {
         Ok(true)
     );
     // The right key over the right digest, in another context.
-    let mut wrong_context = signing_key(3)
+    let wrong_context = signing_key(3)
         .sign(&DIGEST, b"wrong-protocol-context")
         .unwrap();
-    wrong_context.push(1); // SIGHASH_ALL
     assert_eq!(
         spend_on(NETWORK, &body, &wrong_context, &fixed_digest),
         failed

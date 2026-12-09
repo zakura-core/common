@@ -18,7 +18,6 @@ use transparent::{
         bonsai::{self as crypto, SigningKey},
         output,
     },
-    sighash,
 };
 use zcash_protocol::{
     consensus::{BranchId, NetworkType},
@@ -221,8 +220,7 @@ fn signed_input_at(
     context: &[u8],
 ) -> Vec<u8> {
     let digest = pq_digest(tx, index);
-    let mut signature = key.sign(&digest, context).unwrap();
-    signature.push(sighash::SIGHASH_ALL);
+    let signature = key.sign(&digest, context).unwrap();
     let mut input = pushed(&signature);
     input.extend_from_slice(&pushed(&body.0));
     input
@@ -419,31 +417,18 @@ fn serialized_threshold_authenticates_each_signer_in_its_own_slot() {
     assert_eq!(check(&tx), spend_null_fail());
 }
 
-/// The serialized input with its one signature's hash type byte replaced. The
-/// signature is the last byte before the pushed body.
-fn with_hash_type(input: &[u8], body: &Code, selector: u8) -> Vec<u8> {
-    let mut changed = input.to_vec();
-    let position = input.len() - pushed(&body.0).len() - 1;
-    changed[position] = selector;
-    changed
-}
-
-/// A PQ signature must name `SIGHASH_ALL`. A valid signature naming another hash type
-/// that ZIP 244 defines is refused for the hash type alone, before any digest is looked
-/// for.
 #[test]
-fn a_pq_signature_must_name_sighash_all() {
+fn a_pq_spend_rejects_the_old_suffixed_signature() {
     let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
     let body = program(&key.public_key());
     let mut tx = transaction(&body);
-    let input = signed_input(&key, &tx, &body, CONTEXT);
-    install_input(&mut tx, &input);
-    assert_eq!(check(&tx), Ok(true));
-    install_input(
-        &mut tx,
-        &with_hash_type(&input, &body, sighash::SIGHASH_NONE),
+    let mut signature = key.sign(&pq_digest(&tx, 0), CONTEXT).unwrap();
+    signature.push(1);
+    install_input(&mut tx, &[pushed(&signature), pushed(&body.0)].concat());
+    assert_eq!(
+        check(&tx),
+        Err(output::Error::Pq(zcash_script::pq::Error::PushSize))
     );
-    assert_eq!(check(&tx), checksig_error(InterpreterError::SigHashNotAll));
 }
 
 #[test]
@@ -680,8 +665,7 @@ fn a_pq_signature_commits_to_every_coin_spent() {
     let pq = tx.spent.clone();
 
     let signed = |digest: [u8; 32]| {
-        let mut signature = key.sign(&digest, CONTEXT).unwrap();
-        signature.push(sighash::SIGHASH_ALL);
+        let signature = key.sign(&digest, CONTEXT).unwrap();
         [pushed(&signature), pushed(&body.0)].concat()
     };
     for index in 0..2 {
