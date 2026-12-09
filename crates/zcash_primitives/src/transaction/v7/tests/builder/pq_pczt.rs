@@ -20,7 +20,6 @@ use ::transparent::{
     pq::{ParameterSet, bonsai},
 };
 use zcash_protocol::{
-    consensus::{NetworkType, Parameters},
     local_consensus::LocalNetwork,
     value::{ZatBalance, Zatoshis},
 };
@@ -259,7 +258,7 @@ fn sign_pq(parts: &mut PcztParts<LocalNetwork>, holds: &[usize]) {
         .pq_transparent
         .as_mut()
         .unwrap()
-        .sign(&tx, network().network_type(), signer(holds))
+        .sign(&tx, signer(holds))
         .unwrap();
 }
 
@@ -485,8 +484,8 @@ fn the_combiner_refuses_another_sequence_number() {
     }
 }
 
-/// The signer refuses a signature made under another network's context, or with a
-/// trailing hash-type byte, and stores neither.
+/// The signer refuses a signature made under another signing context, or with a trailing
+/// hash-type byte, and stores neither.
 #[test]
 fn the_signer_refuses_a_bad_signature() {
     let (mut parts, _) = pczt(1, false);
@@ -494,21 +493,23 @@ fn the_signer_refuses_a_bad_signature() {
     let bundle = parts.pq_transparent.as_mut().unwrap();
     let mut request = None;
     bundle
-        .sign(&tx, network().network_type(), |r| {
+        .sign(&tx, |r| {
             request = Some(r.clone());
             Ok::<_, Infallible>(None)
         })
         .unwrap();
     let request = request.unwrap();
+    let other_context = pq_key(SEEDS[0])
+        .0
+        .sign(request.digest(), b"another context")
+        .unwrap();
     assert_matches!(
-        bundle.sign(&tx, NetworkType::Main, |_| {
-            Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[0], &request)))
-        }),
+        bundle.sign(&tx, |_| Ok::<_, Infallible>(Some(other_context.clone()))),
         Err(SignerError::Signature(PqSignatureError::Invalid(_)))
     );
     // An extra hash-type byte exceeds the scheme length.
     assert_matches!(
-        bundle.sign(&tx, network().network_type(), |r| {
+        bundle.sign(&tx, |r| {
             let mut signature = bonsai_sign(SEEDS[0], r);
             signature.push(::transparent::sighash::SIGHASH_ALL);
             Ok::<_, Infallible>(Some(signature))
@@ -529,7 +530,7 @@ fn the_signer_refuses_a_transaction_with_other_effects() {
             .pq_transparent
             .as_mut()
             .unwrap()
-            .sign(&tx, network().network_type(), signer(&[0, 1])),
+            .sign(&tx, signer(&[0, 1])),
         Err(SignerError::EffectsMismatch)
     );
 }
@@ -553,7 +554,7 @@ fn the_signer_checks_every_input_before_it_signs_one() {
     let mut calls = 0;
     let bundle = parts.pq_transparent.as_mut().unwrap();
     assert_matches!(
-        bundle.sign(&tx, network().network_type(), |request| {
+        bundle.sign(&tx, |request| {
             calls += 1;
             Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[request.pq_input()], request)))
         }),
@@ -586,7 +587,7 @@ fn the_signer_verifies_an_existing_signature_or_script_sig() {
         let mut poisoned = reparse(&poisoned);
         let mut calls = 0;
         assert_matches!(
-            poisoned.sign(&tx, network().network_type(), |request| {
+            poisoned.sign(&tx, |request| {
                 calls += 1;
                 Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[request.pq_input()], request)))
             }),
@@ -605,7 +606,7 @@ fn the_signer_verifies_an_existing_signature_or_script_sig() {
         let mut bundle = reparse(&bundle);
         let mut asked = Vec::new();
         bundle
-            .sign(&tx, network().network_type(), |request| {
+            .sign(&tx, |request| {
                 asked.push(request.pq_input());
                 Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[request.pq_input()], request)))
             })
@@ -946,9 +947,7 @@ fn invalid_fee_deltas_fail_before_signing() {
             .pq_transparent
             .as_mut()
             .unwrap()
-            .sign::<_, Infallible>(&tx, network().network_type(), |_| {
-                panic!("signing invalid transaction")
-            });
+            .sign::<_, Infallible>(&tx, |_| panic!("signing invalid transaction"));
         assert_matches!(result, Err(SignerError::TransactionRule(err)) if err == expected);
     }
 }
@@ -974,9 +973,7 @@ fn the_signer_checks_claimed_coin_values_before_signing() {
         coin.parameters(),
         *coin.commitment(),
     );
-    let result = bundle.sign::<_, Infallible>(&tx, network().network_type(), |_| {
-        panic!("signing invalid transaction")
-    });
+    let result = bundle.sign::<_, Infallible>(&tx, |_| panic!("signing invalid transaction"));
     assert_matches!(result, Err(SignerError::TransparentDeltaMismatch));
 }
 
@@ -992,9 +989,7 @@ fn the_signer_checks_for_repeated_legacy_and_pq_outpoints() {
         .pq_transparent
         .as_mut()
         .unwrap()
-        .sign::<_, Infallible>(&tx, network().network_type(), |_| {
-            panic!("signing invalid transaction")
-        });
+        .sign::<_, Infallible>(&tx, |_| panic!("signing invalid transaction"));
     // The v7 transaction rules see the repeated outpoint before the Signer's own pass.
     assert_matches!(
         result,

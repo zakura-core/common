@@ -13,7 +13,7 @@ use transparent::{
     pq::output,
     sighash::TransparentAuthorizingContext,
 };
-use zcash_protocol::{consensus::NetworkType, value::Zatoshis};
+use zcash_protocol::value::Zatoshis;
 use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 
 #[cfg(test)]
@@ -229,12 +229,11 @@ impl PreparedPqInputs {
     /// A different transaction cannot supply the input for a cached signature digest.
     /// ```compile_fail,E0061
     /// use zcash_primitives::transaction::{Transaction, pq::PreparedPqInputs};
-    /// use zcash_protocol::consensus::NetworkType;
     /// fn substitute(prepared: &PreparedPqInputs, other: &Transaction) {
-    ///     let _ = prepared.verify(other, NetworkType::Main, 0);
+    ///     let _ = prepared.verify(other, 0);
     /// }
     /// ```
-    pub fn verify(&self, network: NetworkType, index: usize) -> Result<(), PqInputError> {
+    pub fn verify(&self, index: usize) -> Result<(), PqInputError> {
         let (input, previous) = self.inputs.get(index).ok_or(PqInputError::MissingInput)?;
         // Every PQ signature check in this input uses the same variant 0 digest.
         let digest = core::cell::OnceCell::new();
@@ -244,7 +243,6 @@ impl PreparedPqInputs {
         let valid = previous
             .pq_output()
             .verify_spend(
-                network,
                 &input.script_sig().0.0,
                 &CallbackTransactionSignatureChecker {
                     sighash: &sighash,

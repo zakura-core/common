@@ -325,8 +325,7 @@ impl Output {
 /// Where a PQ key comes from: enough for a signer that holds the wallet's seed to derive
 /// the key, without trusting the host to name it.
 ///
-/// The network is not part of the origin. A signer knows its own network, and the
-/// signing context binds it.
+/// The network is not part of the origin. A signer knows its own network.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyOrigin {
     seed_fingerprint: [u8; 32],

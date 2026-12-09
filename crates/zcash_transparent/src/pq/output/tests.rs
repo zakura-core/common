@@ -1,13 +1,11 @@
 use alloc::vec::Vec;
 
-use zcash_protocol::consensus::NetworkType;
 use zcash_script::{interpreter::Error as InterpreterError, script};
 
 use super::*;
 use crate::pq::bonsai as crypto;
 
 const PARAMETERS: ParameterSet = ParameterSet::Bonsai;
-const NETWORK: NetworkType = NetworkType::Main;
 
 /// The shortest encoding of this payload, which PQ inputs are required to use.
 fn push(value: &[u8]) -> Vec<u8> {
@@ -55,7 +53,7 @@ fn checker() -> CallbackTransactionSignatureChecker<'static> {
 
 /// Verifies this input against a previous output.
 fn check_output(previous_output: &PqOutput, input: &[u8]) -> Result<bool, Error> {
-    previous_output.verify_spend(NETWORK, input, &checker())
+    previous_output.verify_spend(input, &checker())
 }
 
 /// Verifies a spend of the output committing to this body.
@@ -104,10 +102,6 @@ fn output_commits_the_exact_body() {
     );
     // Committing to those bytes in the output authenticates them instead.
     assert_eq!(check(&[], &equivalent.0), Ok(true));
-    assert_eq!(
-        signing_context(NETWORK, PARAMETERS),
-        &b"ZCASH/PQ/OUT/main\x00\x01"[..]
-    );
 }
 
 #[test]
@@ -188,7 +182,7 @@ fn callback_receives_the_committed_body_and_a_failed_check_ends_the_spend() {
     };
     // A non-empty signature that fails ends the spend at its first check.
     assert_eq!(
-        previous_output.verify_spend(NETWORK, &serialized, &checker),
+        previous_output.verify_spend(&serialized, &checker),
         Err(null_fail(pq_opcode(pq::OP_CHECKPQSIG)))
     );
     assert_eq!(calls.get(), 1);
@@ -213,10 +207,9 @@ fn signing_key(id: u8) -> crypto::SigningKey {
 
 const DIGEST: [u8; 32] = [42; 32];
 
-/// A signature by `key` over [`DIGEST`] in this network's context.
+/// A signature by `key` over [`DIGEST`] in the PQ signing context.
 fn signature_by(key: &crypto::SigningKey) -> Vec<u8> {
-    key.sign(&DIGEST, signing_context(NETWORK, PARAMETERS))
-        .unwrap()
+    key.sign(&DIGEST, SIGNING_CONTEXT).unwrap()
 }
 
 fn fixed_digest(_: &Code, mode: &zcash_script::signature::HashType) -> Option<[u8; 32]> {
@@ -238,10 +231,7 @@ fn spend(arguments: &[u8], body: &[u8]) -> (Result<bool, Error>, u32) {
         .authenticate_spend(&serialized)
         .unwrap()
         .sig_op_count();
-    (
-        previous_output.verify_spend(NETWORK, &serialized, &checker),
-        count,
-    )
+    (previous_output.verify_spend(&serialized, &checker), count)
 }
 
 /// A single-key body and a valid signature for it over [`DIGEST`], under variant 0.
@@ -387,9 +377,8 @@ fn padding_that_pays_for_more_checks_than_the_script_has_counts_only_its_checks(
 }
 
 /// Verifies a spend of the output committing to `body`, with `signature` as the only
-/// argument, on `network`.
-fn spend_on(
-    network: NetworkType,
+/// argument.
+fn spend_with(
     body: &[u8],
     signature: &[u8],
     sighash: zcash_script::interpreter::SighashCalculator<'_>,
@@ -399,64 +388,26 @@ fn spend_on(
         lock_time: 0,
         is_final: false,
     };
-    output(body).verify_spend(network, &input(&push(signature), body), &checker)
+    output(body).verify_spend(&input(&push(signature), body), &checker)
 }
 
 #[test]
-fn bonsai_spends_bind_the_signing_context_and_network() {
+fn bonsai_spends_bind_the_signing_context() {
     let (body, signature) = single_key_spend();
     let failed = Err(null_fail(pq_opcode(pq::OP_CHECKPQSIG)));
-    assert_eq!(
-        spend_on(NETWORK, &body, &signature, &fixed_digest),
-        Ok(true)
-    );
+    assert_eq!(spend_with(&body, &signature, &fixed_digest), Ok(true));
     // The right key over the right digest, in another context.
     let wrong_context = signing_key(3)
         .sign(&DIGEST, b"wrong-protocol-context")
         .unwrap();
-    assert_eq!(
-        spend_on(NETWORK, &body, &wrong_context, &fixed_digest),
-        failed
-    );
-    // The context binds the network, which no transaction digest separates.
-    for network in [NetworkType::Test, NetworkType::Regtest] {
-        assert_ne!(
-            signing_context(network, PARAMETERS),
-            signing_context(NETWORK, PARAMETERS)
-        );
-        assert_eq!(
-            spend_on(network, &body, &signature, &fixed_digest),
-            failed,
-            "{network:?}"
-        );
-    }
+    assert_eq!(spend_with(&body, &wrong_context, &fixed_digest), failed);
     // A non-empty signature with no digest to check fails the spend.
-    assert_eq!(spend_on(NETWORK, &body, &signature, &|_, _| None), failed);
+    assert_eq!(spend_with(&body, &signature, &|_, _| None), failed);
 }
 
-/// The signing contexts the draft ZIP lists for format 0 and scheme 1, with the length byte
-/// Bonsai places before each when it binds the context to the message.
 #[test]
-fn signing_contexts_match_the_draft_zip_on_every_network() {
-    for (network, expected) in [
-        (
-            NetworkType::Main,
-            "135a434153482f50512f4f55542f6d61696e0001",
-        ),
-        (
-            NetworkType::Test,
-            "135a434153482f50512f4f55542f746573740001",
-        ),
-        (
-            NetworkType::Regtest,
-            "165a434153482f50512f4f55542f726567746573740001",
-        ),
-    ] {
-        let context = signing_context(network, PARAMETERS);
-        let mut prefixed = vec![u8::try_from(context.len()).unwrap()];
-        prefixed.extend_from_slice(context);
-        assert_eq!(hex::encode(prefixed), expected, "{network:?}");
-    }
+fn the_signing_context_is_zcash_t() {
+    assert_eq!(SIGNING_CONTEXT, b"ZcashT");
 }
 
 /// The signature-operation count is the smaller of the body's checking opcodes and the
@@ -490,7 +441,7 @@ fn a_key_of_another_length_fails_even_an_empty_signature() {
     let mut body = push(&[2; 33]);
     body.push(pq::OP_CHECKPQSIG);
     assert_eq!(
-        spend_on(NETWORK, &body, &[], &no_digest),
+        spend_with(&body, &[], &no_digest),
         Err(script_error(
             pq_opcode(pq::OP_CHECKPQSIG),
             InterpreterError::PubKeyType
