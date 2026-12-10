@@ -1362,7 +1362,7 @@ mod threshold {
                 .contains_key(&public_key(COSIGNERS[0]))
         );
         // Each cosigner's wallet checks that change goes back to the address being spent.
-        assert!(first_bundle.output_returns_to_a_spent_coin(0));
+        assert!(first_bundle.output_is_change_to(0, &two_of_three()));
 
         // One signature is not enough to finalize.
         let mut alone = first_bundle.clone();
@@ -1489,10 +1489,73 @@ mod threshold {
     /// Change to an address the transaction does not spend is not change by the initial
     /// threshold rule.
     #[test]
-    fn change_to_another_address_does_not_return_to_a_spent_coin() {
+    fn change_to_another_address_is_not_change() {
         let (parts, _) = pczt(2, false);
         let bundle = parts.pq_transparent.unwrap();
-        assert!(!bundle.output_returns_to_a_spent_coin(0));
-        assert!(!bundle.output_returns_to_a_spent_coin(1));
+        assert!(!bundle.output_is_change_to(0, &two_of_three()));
+        assert!(!bundle.output_is_change_to(1, &two_of_three()));
+    }
+
+    /// A host that adds a coin of its own address to the spend, and pays everything back
+    /// to that address, does not make the payment change: the output must pay the
+    /// threshold the cosigner's own policy names, not merely some coin being spent.
+    #[test]
+    fn change_to_a_coin_the_host_added_is_not_change() {
+        // A 1-of-2 over one cosigner's key and the host's own: the host alone can spend
+        // it, yet its body names a key the cosigner holds.
+        let host = Threshold::sorted(
+            ParameterSet::Bonsai,
+            1,
+            [public_key(COSIGNERS[0]), public_key(SEEDS[0])]
+                .iter()
+                .map(Vec::as_slice),
+        )
+        .unwrap();
+        let host_coin = PqTxOut::new(
+            Zatoshis::const_from_u64(10_000),
+            ParameterSet::Bonsai,
+            host.commitment(),
+        );
+        let mut builder = Builder::new(network(), NU8.into(), standard(None));
+        for (index, (threshold, coin)) in [(two_of_three(), coin()), (host.clone(), host_coin)]
+            .iter()
+            .enumerate()
+        {
+            builder
+                .add_transparent_pq_threshold_input::<Infallible>(
+                    threshold,
+                    OutPoint::new([4; 32], index as u32),
+                    *coin,
+                )
+                .unwrap();
+        }
+        #[allow(deprecated)]
+        let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+        builder
+            .add_transparent_pq_output::<Infallible>(
+                ParameterSet::Bonsai,
+                &host.commitment(),
+                Zatoshis::from_u64(VALUE + 10_000 - fee.into_u64()).unwrap(),
+            )
+            .unwrap();
+        let (parts, _) = pczt_of((
+            builder,
+            TransparentSigningSet::new(),
+            Spent {
+                transparent: Vec::new(),
+                pq: alloc::vec![coin(), host_coin],
+            },
+        ));
+        let bundle = parts.pq_transparent.unwrap();
+
+        // The output does pay a coin that the transaction spends.
+        assert_eq!(
+            bundle.outputs()[0].txout().commitment(),
+            bundle.inputs()[1].coin().commitment()
+        );
+        // It is change only to the threshold the host chose, never to the cosigner's own.
+        assert!(!bundle.output_is_change_to(0, &two_of_three()));
+        assert!(bundle.output_is_change_to(0, &host));
+        assert!(!bundle.output_is_change_to(1, &host));
     }
 }

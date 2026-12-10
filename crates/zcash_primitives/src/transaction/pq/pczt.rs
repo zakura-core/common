@@ -107,22 +107,29 @@ impl Bundle {
         self.inputs.iter().map(|input| input.coin).collect()
     }
 
-    /// Returns `true` if the output at `index` pays the same parameter set and commitment
-    /// as a coin that one of the inputs spends.
+    /// Returns `true` if the output at `index` is change to `threshold`: it pays
+    /// `threshold`'s parameter set and commitment, and one of the inputs spends a coin of
+    /// that same address.
     ///
     /// A threshold wallet's cosigners cannot each derive a fresh address for change, since
     /// every address needs a key from each of them. Until they agree on change addresses in
     /// advance, change goes back to an address being spent, and each cosigner's wallet
-    /// checks this for every output it does not recognize as a payment before it signs.
-    /// The commitment comes from the input's body, which parsing has matched to the coin,
-    /// so a host cannot claim an address the inputs do not spend.
-    pub fn output_returns_to_a_spent_coin(&self, index: usize) -> bool {
-        self.outputs.get(index).is_some_and(|output| {
-            self.inputs.iter().any(|input| {
-                input.coin.parameters() == output.txout.parameters()
-                    && input.coin.commitment() == output.txout.commitment()
-            })
-        })
+    /// checks this for every output it treats as change before it signs, and shows every
+    /// other output as a payment.
+    ///
+    /// `threshold` MUST be one the wallet computed from its own policy, at an index whose
+    /// key it has checked is its own. It must not come from this section: the host chooses
+    /// the inputs, so it can add a coin of an address it alone controls, such as a 1-of-2
+    /// over one of the cosigner's keys and its own, and pay the "change" back to it.
+    pub fn output_is_change_to(&self, index: usize, threshold: &Threshold) -> bool {
+        let parameters = threshold.parameters();
+        let commitment = threshold.commitment();
+        let pays =
+            |coin: &PqTxOut| coin.parameters() == parameters && *coin.commitment() == commitment;
+        self.outputs
+            .get(index)
+            .is_some_and(|output| pays(&output.txout))
+            && self.inputs.iter().any(|input| pays(&input.coin))
     }
 }
 
