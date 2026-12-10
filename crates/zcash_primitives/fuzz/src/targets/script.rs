@@ -45,9 +45,14 @@ pub fn run(data: &[u8]) {
         build::spend(&mut input)
     };
     if input.one_in(8) {
-        // An input script at, just under or just over its size limit.
-        let target = rs::MAX_INPUT_SCRIPT_BYTES + input.below(3) - 1;
-        build::fit_to_length(&mut spend, target);
+        // An input script, an argument or an operation count at, just under or just over its
+        // limit.
+        let delta = input.below(3);
+        match input.u8() % 3 {
+            0 => build::fit_to_length(&mut spend, rs::MAX_INPUT_SCRIPT_BYTES + delta - 1),
+            1 => build::add_argument(&mut spend, rs::MAX_ARGUMENT_BYTES + delta - 1),
+            _ => build::fit_operations(&mut spend, rs::MAX_OPS + delta - 1),
+        }
     }
     let lock_time = match input.u8() % 4 {
         0 => 0,

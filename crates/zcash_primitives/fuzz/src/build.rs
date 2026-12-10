@@ -506,6 +506,35 @@ pub fn valid_spend(input: &mut Input<'_>) -> Spend {
     }
 }
 
+/// Pads `spend`'s body with `OP_NOP`s so that it counts exactly `target` operations, if it
+/// counts fewer and parses.
+pub fn fit_operations(spend: &mut Spend, target: usize) {
+    let mut rest = spend.body.as_slice();
+    let mut count = 0;
+    while !rest.is_empty() {
+        let Some((op, next)) = script::read_op(rest) else {
+            return;
+        };
+        if let script::Op::Other(b) = op
+            && b > 0x60
+        {
+            count += 1;
+        }
+        rest = next;
+    }
+    let pad = target.saturating_sub(count);
+    spend.body.splice(0..0, std::iter::repeat_n(0x61, pad));
+}
+
+/// Adds an argument of `len` bytes that `spend`'s body first moves to the alternate stack.
+pub fn add_argument(spend: &mut Spend, len: usize) {
+    spend
+        .input
+        .args
+        .push((Arg::Bytes(vec![0x44; len]), PushEncoding::Shortest));
+    spend.body.insert(0, 0x6b);
+}
+
 /// The length of the input script `render` writes for `spend`, before its raw edits.
 fn rendered_len(spend: &Spend) -> usize {
     let data_len = |arg: &Arg| match arg {
