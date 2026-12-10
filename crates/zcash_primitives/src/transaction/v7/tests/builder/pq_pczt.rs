@@ -554,7 +554,7 @@ fn a_refused_batch_leaves_every_input_unchanged() {
     // The second input gets a signature that does not verify, a signature with a
     // trailing byte, or a failing callback.
     for failure in 0..3 {
-        let result = bundle.sign(&tx, network().network_type(), |request| {
+        let result = bundle.sign(&tx, |request| {
             let mut signature = bonsai_sign(SEEDS[request.pq_input()], request);
             match (request.pq_input(), failure) {
                 (0, _) => Ok(Some(signature)),
