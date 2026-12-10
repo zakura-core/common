@@ -4,6 +4,8 @@
 
 use alloc::vec::Vec;
 
+// The property tests keep their slow fixtures in `std` statics.
+#[cfg(feature = "std")]
 mod properties;
 
 use crate::transaction::{

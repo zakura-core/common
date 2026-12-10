@@ -56,6 +56,7 @@ fn transparent_key() -> secp256k1::SecretKey {
 /// The public key and single-key commitment of `seed`'s PQ key. Each is made once per
 /// test run: making a key takes about a second in an unoptimized test build, and only the
 /// signers need the key itself.
+#[cfg(feature = "std")]
 fn pq_public(seed: u8) -> ([u8; bonsai::PUBLIC_KEY_BYTES], [u8; 32]) {
     use std::sync::{Mutex, OnceLock};
 
@@ -69,6 +70,13 @@ fn pq_public(seed: u8) -> ([u8; bonsai::PUBLIC_KEY_BYTES], [u8; 32]) {
     let public = (key.public_key(), commitment);
     cache.lock().unwrap().insert(seed, public);
     public
+}
+
+/// Without `std` there is nowhere to keep the keys, so each call makes the key again.
+#[cfg(not(feature = "std"))]
+fn pq_public(seed: u8) -> ([u8; bonsai::PUBLIC_KEY_BYTES], [u8; 32]) {
+    let (key, commitment) = pq_key(seed);
+    (key.public_key(), commitment)
 }
 
 /// What a transaction spends: its transparent coins and its PQ coins, in input order.
@@ -1018,7 +1026,8 @@ fn the_signer_checks_for_repeated_legacy_and_pq_outpoints() {
 }
 
 /// Property tests: the order in which a transaction's PQ signatures arrive does not change
-/// the transaction.
+/// the transaction. They keep their slow fixtures in `std` statics.
+#[cfg(feature = "std")]
 mod order {
     use std::sync::OnceLock;
 
