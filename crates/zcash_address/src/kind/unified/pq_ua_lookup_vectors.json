@@ -367,9 +367,9 @@
       "name": "unknown_receiver_only",
       "network": "main",
       "address": "tu1hnyvmqa37u44xad2evkrx2saj477atmurftmws888vcq8cuadn32wlzj278s4dxg4m3ttjv4xmv343umswraxf",
-      "ua_valid": false,
+      "ua_valid": true,
       "lookup_eligible": false,
-      "note": "Typecode 0x05 is not a PQ receiver here, even though it is the next code up. With no transparent receiver, the address is also invalid under its `tu` prefix."
+      "note": "Typecode 0x05 is not a PQ receiver here, even though it is the next code up."
     },
     {
       "name": "orchard_and_pq_revision_0",

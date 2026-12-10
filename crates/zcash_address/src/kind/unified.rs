@@ -22,7 +22,7 @@ pub(crate) mod ivk;
 pub mod pq_lookup;
 mod revision;
 
-pub use address::{Address, Receiver};
+pub use address::{Address, R2AddressPrefix, Receiver};
 pub use fvk::{Fvk, Ufvk};
 pub use ivk::{Ivk, Uivk};
 pub use revision::Revision;
@@ -573,9 +573,7 @@ pub enum ParseError {
     /// A transparent receiver was found in a Revision 2 Unified Address encoded with the
     /// shielded-only (`zu`) prefix.
     TransparentReceiverInR2Address,
-    /// A Revision 2 Unified Address encoded with the transparent-including (`tu`) prefix
-    /// contains no transparent receiver. Such an address must be encoded with the `zu`
-    /// prefix, so that each address has exactly one valid encoding.
+    /// A transparent-including Revision 2 address contains only known shielded receivers.
     NoTransparentReceiverInR2TuAddress,
     /// The unified container has no data items.
     NoDataItems,
@@ -639,7 +637,7 @@ impl fmt::Display for ParseError {
             ParseError::NoTransparentReceiverInR2TuAddress => {
                 write!(
                     f,
-                    "Revision 2 `tu` Unified Addresses must contain a transparent receiver"
+                    "Revision 2 `tu` Unified Addresses cannot contain only known shielded receivers"
                 )
             }
             ParseError::NoDataItems => {
@@ -767,6 +765,15 @@ pub(crate) mod private {
         /// of the container type; the caller is guaranteed to check the
         /// general invariants that apply to all unified containers.
         fn from_inner(revision: Revision, items: Vec<Uitem<Self::Item>>) -> Self;
+
+        // Viewing keys have one prefix per revision and network.
+        fn with_decoded_hrp(self, _hrp: &str) -> Result<Self, ParseError> {
+            Ok(self)
+        }
+
+        fn encoding_hrp(&self, network: &NetworkType) -> &'static str {
+            Self::network_hrp(network, self.revision(), false)
+        }
 
         fn network_hrp(
             network: &NetworkType,
@@ -1111,37 +1118,8 @@ pub(crate) mod private {
             buf: T,
             revision: Revision,
         ) -> Result<Self, ParseError> {
-            let result = Self::parse_items(hrp, buf, revision)
-                .and_then(|items| Self::try_from_items_internal(revision, items))?;
-
-            // Enforce HRP-content consistency for R2 addresses.
-            if revision == Revision::R2 && Self::IS_ADDRESS {
-                let is_ti_hrp = hrp == Self::MAINNET_R2_TI
-                    || hrp == Self::TESTNET_R2_TI
-                    || hrp == Self::REGTEST_R2_TI;
-
-                let has_transparent = result
-                    .items_as_parsed()
-                    .iter()
-                    .any(|item| matches!(item, Uitem::Data(d) if d.typecode().is_transparent()));
-
-                // The prefix must match the contents: a `zu` address must not contain
-                // any transparent receiver, and a `tu` address must contain at least one.
-                // Together these give each address exactly one valid encoding, the one
-                // `encode` produces. A receiver counts as transparent when
-                // `DataTypecode::is_transparent` says so (P2PKH, P2SH, or post-quantum
-                // transparent); an item of an unrecognised type does not. ZIP 316
-                // imposes no further constraint on a `zu` address: one whose only data
-                // item is of an unrecognised type is well-formed.
-                if !is_ti_hrp && has_transparent {
-                    return Err(ParseError::TransparentReceiverInR2Address);
-                }
-                if is_ti_hrp && !has_transparent {
-                    return Err(ParseError::NoTransparentReceiverInR2TuAddress);
-                }
-            }
-
-            Ok(result)
+            let items = Self::parse_items(hrp, buf, revision)?;
+            Self::try_from_items_internal(revision, items)?.with_decoded_hrp(hrp)
         }
     }
 
@@ -1334,6 +1312,9 @@ pub trait Encoding: private::SealedContainer {
     /// Constructs a value of a unified container type from a vector of items,
     /// sorted according to typecode as specified in ZIP 316.
     ///
+    /// A newly constructed Revision 2 address uses the transparent-including prefix
+    /// if any receiver is transparent or has an unknown typecode.
+    ///
     /// Callers may supply opaque address receivers or post-quantum viewing-key items.
     /// The constructor parses recognized receivers by their wire typecode.
     /// This function will return an error if ZIP 316 invariants are violated.
@@ -1343,7 +1324,8 @@ pub trait Encoding: private::SealedContainer {
     /// or incoming viewing key is Orchard (`0x03`). Any other data item yields
     /// [`ParseError::InvalidPqCompanion`], including an unrecognised typecode.
     /// To preserve unrecognised items when rebuilding a decoded container, use
-    /// [`Self::try_from_decoded_items`].
+    /// [`Self::try_from_decoded_items`]. To retain a decoded Revision 2 address prefix,
+    /// use [`Address::from_decoded_r2_items`].
     fn try_from_items(
         revision: Revision,
         items: Vec<Uitem<Self::Item>>,
@@ -1373,6 +1355,8 @@ pub trait Encoding: private::SealedContainer {
     /// Constructs a value of a unified container type from items that a Consumer
     /// accepts, sorted according to typecode as specified in ZIP 316.
     ///
+    /// This function chooses a prefix from the items. Use [`Address::from_decoded_r2_items`]
+    /// when a Revision 2 address with unknown receivers must retain its original prefix.
     /// This function applies the rules that [`Self::decode`] applies, so it rebuilds a
     /// container from the items of a decoded one, for example to re-encode it. Unlike
     /// [`Self::try_from_items`], it accepts a receiver whose typecode this crate does not
@@ -1453,13 +1437,9 @@ pub trait Encoding: private::SealedContainer {
     /// using the correct constants for the specified network, preserving the
     /// ordering of the contained items such that it correctly obeys round-trip
     /// serialization invariants.
+    /// A decoded Revision 2 address keeps its prefix family on every network.
     fn encode(&self, network: &NetworkType) -> String {
-        let has_transparent = Self::IS_ADDRESS
-            && self
-                .items_as_parsed()
-                .iter()
-                .any(|item| matches!(item, Uitem::Data(d) if d.typecode().is_transparent()));
-        let hrp = Self::network_hrp(network, self.revision(), has_transparent);
+        let hrp = self.encoding_hrp(network);
         bech32::encode::<Bech32mZip316>(Hrp::parse_unchecked(hrp), &self.to_jumbled_bytes(hrp))
             .expect("`CODE_LENGTH` holds every padded encoding that `try_from_items` accepts")
     }

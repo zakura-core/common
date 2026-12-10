@@ -134,11 +134,52 @@ impl SealedItem for Receiver {
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Address {
-    pub(crate) revision: Revision,
+    pub(crate) r2_prefix: Option<R2AddressPrefix>,
     pub(crate) items: Vec<Uitem<Receiver>>,
 }
 
+/// The prefix family of a Revision 2 Unified Address, independent of network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum R2AddressPrefix {
+    /// The shielded-only prefix (mainnet `zu`).
+    ShieldedOnly,
+    /// The transparent-including prefix (mainnet `tu`).
+    TransparentIncluding,
+}
+
 impl Address {
+    /// Returns the prefix family of this address, or `None` for Revision 0.
+    pub fn r2_prefix(&self) -> Option<R2AddressPrefix> {
+        self.r2_prefix
+    }
+
+    /// Reconstructs a decoded Revision 2 address with its original prefix and items.
+    /// Rejects invalid items and prefixes inconsistent with the known receivers.
+    pub fn from_decoded_r2_items(
+        prefix: R2AddressPrefix,
+        items: Vec<Uitem<Receiver>>,
+    ) -> Result<Self, ParseError> {
+        use super::Encoding;
+        Self::try_from_decoded_items(Revision::R2, items)?.with_r2_prefix(prefix)
+    }
+
+    fn with_r2_prefix(mut self, prefix: R2AddressPrefix) -> Result<Self, ParseError> {
+        if prefix == R2AddressPrefix::ShieldedOnly
+            && self.has_receiver_of_type(PoolType::TRANSPARENT)
+        {
+            return Err(ParseError::TransparentReceiverInR2Address);
+        }
+        // On entry the prefix was chosen from the items. Only a fully known
+        // shielded receiver list gets the shielded-only prefix on construction.
+        if prefix == R2AddressPrefix::TransparentIncluding
+            && self.r2_prefix == Some(R2AddressPrefix::ShieldedOnly)
+        {
+            return Err(ParseError::NoTransparentReceiverInR2TuAddress);
+        }
+        self.r2_prefix = Some(prefix);
+        Ok(self)
+    }
+
     /// Returns whether this address has the ability to receive transfers of the given pool type.
     pub fn has_receiver_of_type(&self, pool_type: PoolType) -> bool {
         self.items.iter().any(|item| match item {
@@ -187,7 +228,48 @@ impl super::private::SealedContainer for Address {
     const IS_ADDRESS: bool = true;
 
     fn from_inner(revision: Revision, items: Vec<Uitem<Receiver>>) -> Self {
-        Self { revision, items }
+        let r2_prefix = (revision == Revision::R2).then(|| {
+            let use_tu = items.iter().any(|item| match item {
+                Uitem::Data(receiver) => {
+                    let typecode = receiver.typecode();
+                    typecode.is_transparent() || matches!(typecode, DataTypecode::Unknown(_))
+                }
+                Uitem::Metadata(_) => false,
+            });
+            if use_tu {
+                R2AddressPrefix::TransparentIncluding
+            } else {
+                R2AddressPrefix::ShieldedOnly
+            }
+        });
+        Self { r2_prefix, items }
+    }
+
+    fn encoding_hrp(&self, network: &zcash_protocol::consensus::NetworkType) -> &'static str {
+        use super::Container;
+        Self::network_hrp(
+            network,
+            self.revision(),
+            self.r2_prefix == Some(R2AddressPrefix::TransparentIncluding),
+        )
+    }
+
+    fn with_decoded_hrp(self, hrp: &str) -> Result<Self, ParseError> {
+        if self.r2_prefix.is_none() {
+            return Ok(self);
+        }
+        let prefix = if [
+            Self::MAINNET_R2_TI,
+            Self::TESTNET_R2_TI,
+            Self::REGTEST_R2_TI,
+        ]
+        .contains(&hrp)
+        {
+            R2AddressPrefix::TransparentIncluding
+        } else {
+            R2AddressPrefix::ShieldedOnly
+        };
+        self.with_r2_prefix(prefix)
     }
 }
 
@@ -196,7 +278,11 @@ impl super::Container for Address {
     type Item = Receiver;
 
     fn revision(&self) -> Revision {
-        self.revision
+        if self.r2_prefix.is_some() {
+            Revision::R2
+        } else {
+            Revision::R0
+        }
     }
 
     fn items_as_parsed(&self) -> &[Uitem<Receiver>] {
@@ -209,7 +295,6 @@ pub mod testing {
     use alloc::collections::BTreeSet;
     use alloc::vec::Vec;
 
-    use crate::unified::Revision;
     use proptest::{
         array::{uniform11, uniform20, uniform32},
         collection::vec,
@@ -309,7 +394,7 @@ pub mod testing {
         arb_typecodes()
             .prop_flat_map(arb_unified_address_for_typecodes)
             .prop_map(|items| Address {
-                revision: Revision::R0,
+                r2_prefix: None,
                 items,
             })
     }
@@ -345,7 +430,7 @@ pub mod testing {
                 arb_unified_address_for_typecodes(shielded_tcs).prop_map(move |mut items| {
                     items.extend(metadata.clone());
                     Address {
-                        revision: Revision::R2,
+                        r2_prefix: Some(super::R2AddressPrefix::ShieldedOnly),
                         items,
                     }
                 })
@@ -376,7 +461,7 @@ pub mod testing {
                 arb_unified_address_for_typecodes(typecodes).prop_map(move |mut items| {
                     items.extend(metadata.clone());
                     Address {
-                        revision: Revision::R2,
+                        r2_prefix: Some(super::R2AddressPrefix::TransparentIncluding),
                         items,
                     }
                 })
@@ -399,7 +484,7 @@ pub mod testing {
                 arb_unified_address_for_typecodes(typecodes).prop_map(move |mut items| {
                     items.extend(metadata.clone());
                     Address {
-                        revision: Revision::R2,
+                        r2_prefix: Some(super::R2AddressPrefix::TransparentIncluding),
                         items,
                     }
                 })
@@ -510,7 +595,7 @@ mod tests {
     fn padding() {
         // The test cases below use `Address { revision: R0, items: vec![Uitem::Data(Receiver::Orchard([1; 43]))] }` as base.
         let _ua = Address {
-            revision: Revision::R0,
+            r2_prefix: None,
             items: vec![Uitem::Data(Receiver::Orchard([1; 43]))],
         };
 
@@ -584,7 +669,7 @@ mod tests {
     #[test]
     fn duplicate_typecode() {
         let ua = Address {
-            revision: Revision::R0,
+            r2_prefix: None,
             items: vec![
                 Uitem::Data(Receiver::Sapling([1; 43])),
                 Uitem::Data(Receiver::Sapling([2; 43])),
@@ -602,7 +687,7 @@ mod tests {
     #[test]
     fn p2pkh_and_p2sh() {
         let ua = Address {
-            revision: Revision::R0,
+            r2_prefix: None,
             items: vec![
                 Uitem::Data(Receiver::P2pkh([0; 20])),
                 Uitem::Data(Receiver::P2sh([0; 20])),
@@ -618,7 +703,7 @@ mod tests {
     #[test]
     fn addresses_out_of_order() {
         let ua = Address {
-            revision: Revision::R0,
+            r2_prefix: None,
             items: vec![
                 Uitem::Data(Receiver::Sapling([0; 43])),
                 Uitem::Data(Receiver::P2pkh([0; 20])),
@@ -688,7 +773,7 @@ mod tests {
 
             // Bypass `try_from_items` to write the Revision 0 string.
             let encoded = Address {
-                revision: Revision::R0,
+                r2_prefix: None,
                 items: data_items(&receivers),
             }
             .encode(&NetworkType::Main);
@@ -868,7 +953,7 @@ mod tests {
             let mut sorted = items;
             sorted.sort_unstable_by(Uitem::encoding_order);
             let encoded = Address {
-                revision: Revision::R2,
+                r2_prefix: Some(super::R2AddressPrefix::TransparentIncluding),
                 items: sorted,
             }
             .encode(&NetworkType::Main);
@@ -938,7 +1023,7 @@ mod tests {
                 // Bypass `try_from_items` to write the string that another Producer could
                 // send. The receivers are already in encoding order.
                 let encoded = Address {
-                    revision: Revision::R2,
+                    r2_prefix: Some(super::R2AddressPrefix::TransparentIncluding),
                     items: items.clone(),
                 }
                 .encode(&NetworkType::Main);
@@ -1089,7 +1174,7 @@ mod tests {
     #[test]
     fn receivers_are_sorted() {
         let ua = Address {
-            revision: Revision::R0,
+            r2_prefix: None,
             items: vec![
                 Uitem::Data(Receiver::P2pkh([0; 20])),
                 Uitem::Data(Receiver::Orchard([0; 43])),
@@ -1121,7 +1206,7 @@ mod tests {
 
         // A UA with all receiver types
         let ua = Address {
-            revision: Revision::R0,
+            r2_prefix: None,
             items: vec![
                 Uitem::Data(Receiver::Orchard([0; 43])),
                 Uitem::Data(Receiver::Sapling([1; 43])),
@@ -1143,7 +1228,7 @@ mod tests {
 
         // Transparent-only address cannot receive memos
         let transparent_only = Address {
-            revision: Revision::R0,
+            r2_prefix: None,
             items: vec![Uitem::Data(Receiver::P2pkh([0; 20]))],
         };
         assert!(!transparent_only.can_receive_memo());
@@ -1153,7 +1238,7 @@ mod tests {
 
         // Unknown receiver does not count for any pool type
         let with_unknown = Address {
-            revision: Revision::R0,
+            r2_prefix: None,
             items: vec![
                 Uitem::Data(Receiver::Orchard([0; 43])),
                 Uitem::Data(Receiver::Unknown {
@@ -1230,7 +1315,7 @@ mod tests {
         use crate::kind::unified::private::SealedContainer;
 
         let ua = Address {
-            revision: Revision::R2,
+            r2_prefix: Some(super::R2AddressPrefix::TransparentIncluding),
             items: vec![
                 Uitem::Data(Receiver::P2pkh([0; 20])),
                 Uitem::Data(Receiver::Orchard([0; 43])),
@@ -1293,30 +1378,32 @@ mod tests {
     }
 
     #[test]
-    fn zu_address_allows_unrecognised_only_receiver() {
-        // ZIP 316 requires only that a `zu` address contain no transparent receiver;
-        // one whose sole data item is of an unrecognised type is well-formed, and must
-        // round-trip through the `zu` encoding the encoder selects for it.
-        // A data typecode from the range ZIP 316 reserves for experiments
-        // (`0xFFFA..=0xFFFF`), which no revision assigns a meaning to.
-        const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
-
-        let items = vec![Uitem::Data(Receiver::Unknown {
-            typecode: EXPERIMENTAL_TYPECODE,
+    fn unknown_receivers_preserve_either_prefix_and_new_addresses_use_tu() {
+        use crate::constants::{hrp_unified_address_r2, hrp_unified_address_r2_ti};
+        let unknown = Uitem::Data(Receiver::Unknown {
+            typecode: 0xfffa,
             data: vec![0; 32],
-        })];
-        let ua = Address::try_from_items(Revision::R2, items).unwrap();
-
-        let encoded = ua.encode(&NetworkType::Main);
-        assert!(
-            encoded.starts_with("zu1"),
-            "expected a zu address: {encoded}"
-        );
-
-        let (net, rev, decoded) = Address::decode(&encoded).unwrap();
-        assert_eq!(net, NetworkType::Main);
-        assert_eq!(rev, Revision::R2);
-        assert_eq!(decoded, ua);
+        });
+        for items in [
+            vec![unknown.clone()],
+            vec![Uitem::Data(Receiver::Orchard([1; 43])), unknown],
+        ] {
+            let created = Address::try_from_items(Revision::R2, items.clone()).unwrap();
+            for network in NETWORKS {
+                let tu = hrp_unified_address_r2_ti(network);
+                assert_eq!(created.encode(&network), encode_with_hrp(&created, tu));
+                for prefix in [tu, hrp_unified_address_r2(network)] {
+                    let encoded = encode_with_hrp(&created, prefix);
+                    let (_, _, decoded) = Address::decode(&encoded).unwrap();
+                    assert_eq!(decoded.items_as_parsed(), &items);
+                    assert_eq!(decoded.encode(&network), encoded);
+                    assert_eq!(
+                        decoded.has_receiver_of_type(PoolType::ORCHARD),
+                        items.len() == 2
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1343,7 +1430,7 @@ mod tests {
         use crate::kind::unified::private::SealedContainer;
 
         let ua = Address {
-            revision: Revision::R0,
+            r2_prefix: None,
             items: vec![
                 Uitem::Data(Receiver::Orchard([1; 43])),
                 Uitem::Metadata(MetadataItem::ExpiryHeight(100)),
@@ -1363,7 +1450,7 @@ mod tests {
         use crate::kind::unified::private::SealedContainer;
 
         let ua = Address {
-            revision: Revision::R2,
+            r2_prefix: Some(super::R2AddressPrefix::ShieldedOnly),
             items: vec![
                 Uitem::Data(Receiver::Orchard([1; 43])),
                 Uitem::Metadata(MetadataItem::Unknown {
@@ -1478,8 +1565,7 @@ mod tests {
         );
     }
 
-    /// Writes `ua` as a Bech32m string under `hrp`, whichever prefix its contents call
-    /// for, so that tests can build strings the encoder never produces.
+    /// Encodes the same items under a chosen prefix, including prefixes a producer would reject.
     fn encode_with_hrp(ua: &Address, hrp: &str) -> alloc::string::String {
         bech32::encode::<crate::kind::unified::Bech32mZip316>(
             bech32::Hrp::parse_unchecked(hrp),
@@ -1491,12 +1577,8 @@ mod tests {
     const NETWORKS: [NetworkType; 3] = [NetworkType::Main, NetworkType::Test, NetworkType::Regtest];
 
     #[test]
-    fn tu_address_requires_a_transparent_receiver() {
+    fn known_receivers_must_match_the_r2_prefix() {
         use crate::constants::{hrp_unified_address_r2, hrp_unified_address_r2_ti};
-
-        // A data typecode from the range ZIP 316 reserves for experiments, which no
-        // revision assigns a meaning to: it does not count as transparent.
-        const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
 
         let without_transparent: Vec<Vec<Uitem<Receiver>>> = vec![
             vec![Uitem::Data(Receiver::Orchard([1; 43]))],
@@ -1505,10 +1587,6 @@ mod tests {
                 Uitem::Data(Receiver::Orchard([1; 43])),
                 Uitem::Metadata(MetadataItem::ExpiryHeight(1_000_000)),
             ],
-            vec![Uitem::Data(Receiver::Unknown {
-                typecode: EXPERIMENTAL_TYPECODE,
-                data: vec![0; 32],
-            })],
         ];
         let with_transparent: Vec<Vec<Uitem<Receiver>>> = vec![
             vec![Uitem::Data(Receiver::P2pkh([3; 20]))],
@@ -1560,38 +1638,12 @@ mod tests {
         }
     }
 
-    /// Any Revision 2 address: shielded-only, with a transparent receiver, with a PQ
-    /// receiver, or holding only receivers of unrecognised types.
-    fn arb_r2_address() -> impl Strategy<Value = Address> {
-        use crate::unified::address::testing::arb_unified_address_for_typecodes;
-        use alloc::collections::BTreeSet;
-
-        let unknown_only = prop::collection::btree_set(
-            ((PQ_FORMAT_0_TYPECODE + 1)..0xC0u32).prop_map(DataTypecode::Unknown),
-            1..3,
-        )
-        .prop_flat_map(|typecodes: BTreeSet<DataTypecode>| {
-            arb_unified_address_for_typecodes(typecodes).prop_map(|items| Address {
-                revision: Revision::R2,
-                items,
-            })
-        });
-        prop_oneof![
-            arb_r2_shielded_address(),
-            arb_r2_transparent_including_address(),
-            arb_r2_pq_address(),
-            unknown_only,
-        ]
-    }
-
     proptest! {
-        /// Every Revision 2 address has exactly one valid encoding per network: the
-        /// decoder accepts the string under the prefix its contents call for, which is
-        /// the string the encoder writes, and rejects it under the other prefix.
+        /// When the receivers determine the prefix, only that prefix round-trips.
         #[test]
-        fn r2_address_has_exactly_one_encoding(
+        fn r2_address_with_determinate_prefix_rejects_the_other_prefix(
             network in select(NETWORKS.to_vec()),
-            ua in arb_r2_address(),
+            ua in prop_oneof![arb_r2_shielded_address(), arb_r2_transparent_including_address(), arb_r2_pq_address()],
         ) {
             use crate::constants::{hrp_unified_address_r2, hrp_unified_address_r2_ti};
 
