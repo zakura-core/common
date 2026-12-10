@@ -9,6 +9,7 @@ use corez::io::Write;
 
 use ::transparent::{
     address::Script,
+    bundle::OutPoint,
     sighash::{SighashType, TransparentAuthorizingContext},
 };
 use zcash_protocol::{consensus::BranchId, encoding::Array, value::Zatoshis};
@@ -163,8 +164,9 @@ pub(crate) fn v7_signature_hash<
 
 /// Prepared variant-0 signature hashes for one v7 transaction. Preparation reads the
 /// outputs that the legacy transparent inputs spend from the transaction's transparent
-/// authorizing context once, and takes the PQ coins that the PQ inputs spend. The caller
-/// must supply the actual spent outputs of both kinds, in input order.
+/// authorizing context once, and takes the PQ coins that the PQ inputs spend, each with
+/// the outpoint the caller found it at. The caller must supply the actual spent outputs
+/// of both kinds, in input order.
 pub struct V7SignatureHashes<'a, A: Authorization> {
     tx: &'a TransactionData<A>,
     spent: SpentOutputs,
@@ -179,17 +181,18 @@ where
     /// S.4b) once.
     ///
     /// `pq_spent_outputs` are the PQ coins that the transaction's PQ inputs spend, one per
-    /// PQ input in input order; empty for a transaction without PQ inputs. Every digest
-    /// commits to them, the digests of legacy transparent and shielded signatures
-    /// included.
+    /// PQ input in input order, each paired with the outpoint the caller found it at;
+    /// empty for a transaction without PQ inputs. Every digest commits to the coins, the
+    /// digests of legacy transparent and shielded signatures included.
     ///
     /// Returns [`SighashError::SignerVersionMismatch`] if the transaction is not v7, and
     /// [`SighashError::SpentOutputMismatch`] if the transparent authorizing context does
-    /// not describe one spent output per legacy input or `pq_spent_outputs` does not have
-    /// one coin per PQ input.
+    /// not describe one spent output per legacy input, or `pq_spent_outputs` does not
+    /// have one coin per PQ input at that input's previous output. This refuses coins
+    /// supplied out of order instead of committing to each in another input's place.
     pub fn new(
         tx: &'a TransactionData<A>,
-        pq_spent_outputs: &[PqTxOut],
+        pq_spent_outputs: &[(OutPoint, PqTxOut)],
     ) -> Result<Self, SighashError> {
         if tx.version() != super::TxVersion::V7 {
             return Err(SighashError::SignerVersionMismatch);
@@ -200,7 +203,7 @@ where
     fn from_parts(
         tx: &'a TransactionData<A>,
         txid_parts: &TxDigests<Blake2bHash>,
-        pq_spent_outputs: &[PqTxOut],
+        pq_spent_outputs: &[(OutPoint, PqTxOut)],
     ) -> Result<Self, SighashError> {
         let spent = SpentOutputs::of(tx, pq_spent_outputs)?;
         Self::with_spent_outputs(tx, txid_parts, spent)
@@ -346,18 +349,29 @@ pub(crate) struct SpentOutputs {
 
 impl SpentOutputs {
     /// Reads the outputs that the legacy inputs spend from the transaction's authorizing
-    /// context, and takes `pq` as the coins that its PQ inputs spend. The context must
-    /// describe one output per legacy input, and `pq` hold one coin per PQ input.
+    /// context, and takes the coins in `pq` as the ones its PQ inputs spend. The context
+    /// must describe one output per legacy input, and `pq` must hold one coin per PQ
+    /// input, paired with that input's previous output.
     pub(crate) fn of<TA: TransparentAuthorizingContext, A: Authorization<TransparentAuth = TA>>(
         tx: &TransactionData<A>,
-        pq: &[PqTxOut],
+        pq: &[(OutPoint, PqTxOut)],
     ) -> Result<Self, SighashError> {
-        let pq_inputs = tx.pq.as_ref().map_or(0, |parts| parts.inputs().len());
+        let pq_inputs = tx.pq.as_ref().map_or(&[][..], |parts| parts.inputs());
+        if pq.len() != pq_inputs.len()
+            || pq_inputs
+                .iter()
+                .zip(pq)
+                .any(|(input, (outpoint, _))| input.prevout() != outpoint)
+        {
+            return Err(SighashError::SpentOutputMismatch);
+        }
+        let pq: Vec<PqTxOut> = pq.iter().map(|(_, coin)| *coin).collect();
+        let pq_inputs = pq_inputs.len();
         match &tx.transparent_bundle {
             Some(bundle) => {
-                Self::from_context(bundle.vin.len(), &bundle.authorization, pq_inputs, pq)
+                Self::from_context(bundle.vin.len(), &bundle.authorization, pq_inputs, &pq)
             }
-            None => Self::checked(Vec::new(), Vec::new(), 0, pq_inputs, pq),
+            None => Self::checked(Vec::new(), Vec::new(), 0, pq_inputs, &pq),
         }
     }
 

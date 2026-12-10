@@ -600,9 +600,14 @@ fn signed_models() -> &'static [Model] {
 
 /// Verifies the selected PQ input as a validator does.
 fn verify_input(model: &Model, index: usize) -> Result<(), PqInputError> {
+    let pq: Vec<_> = model
+        .pq_inputs
+        .iter()
+        .map(|i| (i.prevout.clone(), i.coin))
+        .collect();
     model
         .build()
-        .prepare_pq_inputs(&model.legacy_coins(), &model.pq_coins())?
+        .prepare_pq_inputs(&model.legacy_coins(), &pq)?
         .verify(index)
 }
 

@@ -351,7 +351,14 @@ fn key_origin(index: u32) -> KeyOrigin {
 fn the_builder_fills_the_pq_section() {
     let (parts, spent) = pczt(2, true);
     let bundle = parts.pq_transparent.as_ref().unwrap();
-    assert_eq!(bundle.coins(), spent.pq);
+    let coins = bundle.coins();
+    assert_eq!(
+        coins.iter().map(|(_, coin)| *coin).collect::<Vec<_>>(),
+        spent.pq
+    );
+    for ((outpoint, _), input) in coins.iter().zip(bundle.inputs()) {
+        assert_eq!(*outpoint, input.outpoint());
+    }
     for (index, input) in bundle.inputs().iter().enumerate() {
         assert_eq!(input.outpoint(), OutPoint::new([2; 32], index as u32));
         assert_eq!(input.sequence(), None);
