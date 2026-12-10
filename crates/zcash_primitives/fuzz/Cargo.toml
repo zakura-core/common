@@ -39,6 +39,7 @@ zcash_keys = { package = "zakura-keys", path = "../../zcash_keys", default-featu
 [dev-dependencies]
 # Reads the shared lookup-string vectors that check the address reference.
 serde_json = "1"
+tempfile = "3"
 
 [[bin]]
 name = "pq_script"

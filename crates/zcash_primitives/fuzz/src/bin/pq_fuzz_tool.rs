@@ -13,23 +13,14 @@ use std::time::Instant;
 
 use zakura_primitives_fuzz::targets;
 
-fn print_stats(name: &str) {
-    let stats = match name {
-        "pq_script" => &targets::script::STATS,
-        "pq_spend" => &targets::spend::STATS,
-        "pq_address" => &targets::address::STATS,
-        "pq_wallet" => &targets::wallet::STATS,
-        _ => return,
-    };
-    println!("{:?}", stats.snapshot());
-}
+type RunCase = fn(&[u8]);
 
-fn target(name: &str) -> fn(&[u8]) {
+fn target(name: &str) -> (RunCase, &'static zakura_primitives_fuzz::soak::Stats) {
     match name {
-        "pq_script" => targets::script::run,
-        "pq_spend" => targets::spend::run,
-        "pq_address" => targets::address::run,
-        "pq_wallet" => targets::wallet::run,
+        "pq_script" => (targets::script::run, &targets::script::STATS),
+        "pq_spend" => (targets::spend::run, &targets::spend::STATS),
+        "pq_address" => (targets::address::run, &targets::address::STATS),
+        "pq_wallet" => (targets::wallet::run, &targets::wallet::STATS),
         _ => {
             eprintln!("unknown target {name}");
             std::process::exit(2)
@@ -63,7 +54,8 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("replay") if args.len() >= 4 => {
-            let run = target(&args[2]);
+            let (run, stats) = target(&args[2]);
+            stats.start(false);
             let mut count = 0;
             let start = Instant::now();
             for path in args[3..].iter().flat_map(|p| files(Path::new(p))) {
@@ -71,10 +63,11 @@ fn main() {
                 count += 1;
             }
             println!("{count} inputs passed in {:.1?}", start.elapsed());
-            print_stats(&args[2]);
+            println!("{:?}", stats.snapshot());
         }
         Some("random") if args.len() >= 4 => {
-            let run = target(&args[2]);
+            let (run, stats) = target(&args[2]);
+            stats.start(false);
             let cases: u64 = args[3].parse().expect("a number of cases");
             let mut state: u64 = args.get(4).map_or(1, |s| s.parse().expect("a seed"));
             let start = Instant::now();
@@ -88,7 +81,7 @@ fn main() {
                 "{cases} cases passed in {secs:.1} s ({:.0}/s)",
                 cases as f64 / secs
             );
-            print_stats(&args[2]);
+            println!("{:?}", stats.snapshot());
         }
         Some("corpus") if args.len() == 3 => {
             let dir = Path::new(&args[2]);

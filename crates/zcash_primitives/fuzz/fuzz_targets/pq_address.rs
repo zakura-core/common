@@ -1,6 +1,8 @@
 #![no_main]
 //! Unified Addresses with a PQ receiver, and lookup strings; see `src/targets/address.rs`.
 
-libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    zakura_primitives_fuzz::targets::address::run(data);
+use zakura_primitives_fuzz::targets::address;
+
+libfuzzer_sys::fuzz_target!(init: address::STATS.start(true), |data: &[u8]| {
+    address::run(data);
 });

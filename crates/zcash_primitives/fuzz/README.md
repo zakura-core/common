@@ -28,15 +28,16 @@ cargo +nightly fuzz build -O
 cargo +nightly fuzz run -O pq_script fuzz/corpus/pq_script fuzz/seeds/pq_script -- -fork=4
 ```
 
-`corpus/` (ignored by Git) collects new inputs; `seeds/` is the committed seed corpus, which
-`cargo run --release --bin pq_fuzz_tool -- corpus seeds` regenerates from `src/corpus.rs`.
+`fuzz/corpus/` collects new inputs. The committed examples live in `fuzz/seeds/`.
 Run `pq_spend` and `pq_wallet` with `-max_len=512`: their inputs are edit scripts, and a
 case signs with full-size Bonsai keys, so they run at about 150 and 25 cases a second.
 
-The tool also runs cases without libFuzzer:
+From `crates/zcash_primitives`, enter the helper's workspace to regenerate or replay the examples.
 
 ```sh
-cargo run --release --bin pq_fuzz_tool -- replay pq_spend artifacts/pq_spend/crash-...
+cd fuzz
+cargo run --release --bin pq_fuzz_tool -- corpus seeds
+cargo run --release --bin pq_fuzz_tool -- replay pq_wallet seeds/pq_wallet
 cargo run --release --bin pq_fuzz_tool -- random pq_address 100000 7
 ```
 
@@ -48,5 +49,6 @@ cargo run --release --bin pq_fuzz_tool -- random pq_address 100000 7
   it. The names are in `src/planted.rs`.
 - `BONSAI_SOAK_DIR`: when set, each target appends one `fuzz` row a minute to
   `$BONSAI_SOAK_DIR/ledger/common_pq.jsonl`, in the signature soak lab's row format, with
-  totals across every worker process of a `-fork` or `-jobs` run, and one more row when a
-  case fails. `BONSAI_SOAK_HOST` names the host in those rows.
+  totals across the workers of one invocation and one more row when a case fails.
+  Each invocation starts fresh counters even when it reuses the directory.
+  `BONSAI_SOAK_HOST` names the host in those rows.

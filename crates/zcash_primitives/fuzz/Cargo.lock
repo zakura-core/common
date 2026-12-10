@@ -1371,6 +1371,7 @@ dependencies = [
  "rand 0.10.2",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "zakura-address",
  "zakura-keys",
  "zakura-orchard",

@@ -5,15 +5,15 @@
 //!
 //! libFuzzer's `-fork` and `-jobs` modes run a target in many short-lived processes, so the
 //! totals a row reports live in a small state file beside the ledger
-//! (`ledger/.common_pq.<target>.state`). Each process adds its counts to it every few
+//! (`ledger/.common_pq.<run>.<target>.state`). Each process adds its counts to it every few
 //! seconds and when a case panics, under a lock file, and whichever process finds a minute
 //! has passed since the last row writes the next one. `workers` counts the processes that
 //! reported in the last minute.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The checkpoints a spend case can reach, in the order the soak row lists them.
@@ -37,7 +37,39 @@ pub struct Stats {
     /// The counts already added to the shared totals.
     flushed: Mutex<[u64; 7]>,
     last_flush: Mutex<Option<Instant>>,
-    hook: std::sync::Once,
+    run: OnceLock<Run>,
+}
+
+/// The initial process gives all child workers the same ID before libFuzzer launches them.
+const RUN_ENV: &str = "_ZAKURA_COMMON_PQ_SOAK_RUN";
+
+struct Run {
+    ledger: PathBuf,
+    id: u128,
+    control: Option<&'static str>,
+}
+
+fn new_run_id() -> u128 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    (nanos << 32) | u128::from(std::process::id())
+}
+
+/// Re-exec once with the ID in the child environment so workers inherit it, including
+/// workers started through a shell. This avoids mutating the current process environment.
+fn inherit_run_id(id: u128) -> ! {
+    let mut cmd = std::process::Command::new(std::env::current_exe().expect("current executable"));
+    cmd.args(std::env::args_os().skip(1))
+        .env(RUN_ENV, id.to_string());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        panic!("cannot start soak run: {}", cmd.exec());
+    }
+    #[cfg(not(unix))]
+    std::process::exit(cmd.status().expect("start soak run").code().unwrap_or(1))
 }
 
 /// The totals of one target across every process, as the state file holds them.
@@ -155,7 +187,7 @@ impl Stats {
             counters: [const { AtomicU64::new(0) }; 7],
             flushed: Mutex::new([0; 7]),
             last_flush: Mutex::new(None),
-            hook: std::sync::Once::new(),
+            run: OnceLock::new(),
         }
     }
 
@@ -172,21 +204,41 @@ impl Stats {
         self.counters[milestone].fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Ends one case: adds this process's counts to the shared totals every few seconds,
-    /// and writes a row when a minute has passed since the last one.
-    pub fn case_done(&'static self) {
-        self.bump(0);
-        let Ok(dir) = std::env::var("BONSAI_SOAK_DIR") else {
+    /// Enables reporting before the first case. Call from libFuzzer's init callback so
+    /// fork and jobs workers share one run. The standalone helper has no child workers.
+    pub fn start(&'static self, spawns_workers: bool) {
+        let Some(dir) = std::env::var_os("BONSAI_SOAK_DIR") else {
             return;
         };
-        self.hook.call_once(|| {
-            // A failed case aborts the process: count the crash on the way out.
+        self.run.get_or_init(|| {
+            let id = if spawns_workers {
+                std::env::var(RUN_ENV).map_or_else(
+                    |_| inherit_run_id(new_run_id()),
+                    |value| value.parse().expect("numeric soak run ID"),
+                )
+            } else {
+                new_run_id()
+            };
+            let run = Run {
+                ledger: PathBuf::from(dir).join("ledger"),
+                id,
+                control: crate::planted::name(),
+            };
             let previous = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
-                self.flush(Path::new(&dir), true);
+                if let Some(run) = self.run.get() {
+                    self.flush(run, true);
+                }
                 previous(info);
             }));
+            run
         });
+    }
+
+    /// Counts a completed case and periodically adds the worker's counts to the run.
+    pub fn case_done(&'static self) {
+        self.bump(0);
+        let Some(run) = self.run.get() else { return };
         let now = Instant::now();
         {
             let mut last = self.last_flush.lock().unwrap();
@@ -197,20 +249,19 @@ impl Stats {
                 _ => *last = Some(now),
             }
         }
-        if let Ok(dir) = std::env::var("BONSAI_SOAK_DIR") {
-            self.flush(Path::new(&dir), false);
-        }
+        self.flush(run, false);
     }
 
     /// Adds this process's unreported counts, and a crash if `crashed`, to the shared totals,
     /// and writes a row if a minute has passed since the last one.
-    fn flush(&self, dir: &Path, crashed: bool) {
-        let dir = dir.join("ledger");
-        if std::fs::create_dir_all(&dir).is_err() {
+    fn flush(&self, run: &Run, crashed: bool) {
+        let dir = &run.ledger;
+        if std::fs::create_dir_all(dir).is_err() {
             return;
         }
-        let state = dir.join(format!(".common_pq.{}.state", self.target));
-        let Some(_lock) = Lock::take(dir.join(format!(".common_pq.{}.lock", self.target))) else {
+        let prefix = format!(".common_pq.{}.{}", run.id, self.target);
+        let state = dir.join(format!("{prefix}.state"));
+        let Some(_lock) = Lock::take(dir.join(format!("{prefix}.lock"))) else {
             return;
         };
         let now = now_secs();
@@ -243,7 +294,7 @@ impl Stats {
                 (execs - totals.execs_at_last_row) as f64 / (now - totals.last_row).max(1e-3);
             let host = std::env::var("BONSAI_SOAK_HOST").unwrap_or_else(|_| "a".into());
             let seed = crate::keys::seed();
-            let control = crate::planted::name().map_or("null".into(), |n| format!("\"{n}\""));
+            let control = run.control.map_or("null".into(), |n| format!("\"{n}\""));
             let milestones: Vec<String> = totals.counters.iter().map(u64::to_string).collect();
             let row = format!(
                 "{{\"v\":1,\"t\":{now:.3},\"host\":\"{host}\",\"producer\":\"common_pq\",\"kind\":\"fuzz\",\
@@ -265,9 +316,45 @@ impl Stats {
             totals.last_row = now;
             totals.execs_at_last_row = execs;
         }
-        let tmp = dir.join(format!(".common_pq.{}.state.{pid}", self.target));
+        let tmp = dir.join(format!("{prefix}.state.{pid}"));
         if std::fs::write(&tmp, totals.render()).is_ok() {
             let _ = std::fs::rename(&tmp, &state);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Run the hook in a child so the test process keeps its own panic hook and environment.
+    #[test]
+    fn first_failure_writes_a_crash_row() {
+        const TEST: &str = "soak::tests::first_failure_writes_a_crash_row";
+        const CHILD: &str = "COMMON_PQ_TEST_SOAK_WORKER";
+        if std::env::var_os(CHILD).is_some() {
+            static STATS: Stats = Stats::new("test", SPEND_MILESTONES);
+            STATS.start(false);
+            assert!(std::panic::catch_unwind(|| panic!("first case failed")).is_err());
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST])
+            .env(CHILD, "1")
+            .env_remove("PQ_FUZZ_PLANT")
+            .env("BONSAI_SOAK_DIR", dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        let ledger = std::fs::read_to_string(dir.path().join("ledger/common_pq.jsonl")).unwrap();
+        let row: serde_json::Value = serde_json::from_str(&ledger).unwrap();
+        assert_eq!(row["execs"], 0);
+        assert_eq!(row["crashes"], 1);
     }
 }
