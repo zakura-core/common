@@ -7,8 +7,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-/// The checkpoints a case can reach, in the order the soak row lists them.
-pub const MILESTONES: &[&str] = &[
+/// The checkpoints a spend case can reach, in the order the soak row lists them.
+pub const SPEND_MILESTONES: [&str; 7] = [
     "cases",
     "both_accept",
     "both_reject",
@@ -20,15 +20,18 @@ pub const MILESTONES: &[&str] = &[
 
 pub struct Stats {
     target: &'static str,
+    milestones: [&'static str; 7],
     counters: [AtomicU64; 7],
     last: Mutex<Option<Instant>>,
     start: Mutex<Option<(Instant, f64)>>,
 }
 
 impl Stats {
-    pub const fn new(target: &'static str) -> Self {
+    /// Counters for `target`, named by `milestones`; the first counts cases.
+    pub const fn new(target: &'static str, milestones: [&'static str; 7]) -> Self {
         Self {
             target,
+            milestones,
             counters: [const { AtomicU64::new(0) }; 7],
             last: Mutex::new(None),
             start: Mutex::new(None),
@@ -37,7 +40,7 @@ impl Stats {
 
     /// The counters, by milestone name.
     pub fn snapshot(&self) -> Vec<(&'static str, u64)> {
-        MILESTONES
+        self.milestones
             .iter()
             .zip(&self.counters)
             .map(|(name, c)| (*name, c.load(Ordering::Relaxed)))

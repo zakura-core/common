@@ -471,6 +471,146 @@ impl TxVerdict {
     }
 }
 
+/// A reader over bytes that refuses to read past the end.
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        let (head, rest) = (self.0.get(..n)?, self.0.get(n..)?);
+        self.0 = rest;
+        Some(head)
+    }
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+    fn i64(&mut self) -> Option<i64> {
+        Some(i64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+    fn compact(&mut self) -> Option<u64> {
+        let first = *self.take(1)?.first()?;
+        let (n, min) = match first {
+            0xfd => (
+                u64::from(u16::from_le_bytes(self.take(2)?.try_into().ok()?)),
+                0xfd,
+            ),
+            0xfe => (u64::from(self.u32()?), 0x1_0000),
+            0xff => (
+                u64::from_le_bytes(self.take(8)?.try_into().ok()?),
+                0x1_0000_0000,
+            ),
+            b => return Some(u64::from(b)),
+        };
+        (n >= min).then_some(n)
+    }
+    fn with_len(&mut self) -> Option<Vec<u8>> {
+        let n = usize::try_from(self.compact()?).ok()?;
+        Some(self.take(n)?.to_vec())
+    }
+}
+
+impl Tx {
+    /// Reads a v7 transaction whose only bundle is the transparent one, with the coins its
+    /// inputs spend (legacy as value and script, then PQ), in input order. Returns `None` for
+    /// anything else, including bytes left over.
+    pub fn decode(bytes: &[u8], legacy_coins: &[(i64, Vec<u8>)], pq_coins: &[Coin]) -> Option<Tx> {
+        let mut r = Reader(bytes);
+        let mut tx = Tx {
+            header: r.u32()?,
+            version_group_id: r.u32()?,
+            branch_id: r.u32()?,
+            expiry_height: r.u32()?,
+            value_pool_deltas: vec![],
+            legacy_inputs: vec![],
+            legacy_outputs: vec![],
+            pq_inputs: vec![],
+            pq_outputs: vec![],
+            lock_time: 0,
+        };
+        for _ in 0..r.compact()? {
+            tx.value_pool_deltas
+                .push((r.compact()?, r.compact()?, r.i64()?));
+        }
+        let effects = match r.compact()? {
+            0 => None,
+            1 => {
+                (r.compact()? == 0 && r.compact()? == 0).then_some(())?;
+                Some(r.with_len()?)
+            }
+            _ => return None,
+        };
+        let auth = match r.compact()? {
+            0 => None,
+            1 => {
+                (r.compact()? == 0 && r.compact()? == 0).then_some(())?;
+                Some(r.with_len()?)
+            }
+            _ => return None,
+        };
+        if !r.0.is_empty() {
+            return None;
+        }
+        if let Some(effects) = effects {
+            let mut e = Reader(&effects);
+            for i in 0..e.compact()? {
+                let (coin_value, coin_script) = legacy_coins.get(i as usize)?.clone();
+                tx.legacy_inputs.push(LegacyInput {
+                    prevout: e.take(36)?.try_into().ok()?,
+                    sequence: e.u32()?,
+                    sighash_info: vec![],
+                    script_sig: vec![],
+                    coin_value,
+                    coin_script,
+                });
+            }
+            for _ in 0..e.compact()? {
+                tx.legacy_outputs.push(LegacyOutput {
+                    value: e.i64()?,
+                    script: e.with_len()?,
+                });
+            }
+            for i in 0..e.compact()? {
+                tx.pq_inputs.push(PqInput {
+                    prevout: e.take(36)?.try_into().ok()?,
+                    sequence: e.u32()?,
+                    sighash_info: vec![],
+                    script: vec![],
+                    coin: pq_coins.get(i as usize)?.clone(),
+                    id: i as u16,
+                });
+            }
+            for _ in 0..e.compact()? {
+                tx.pq_outputs.push(PqOutput {
+                    value: e.i64()?,
+                    format: *e.take(1)?.first()?,
+                    scheme: *e.take(1)?.first()?,
+                    commitment: e.take(32)?.try_into().ok()?,
+                });
+            }
+            if tx.has_inputs() {
+                tx.lock_time = e.u32()?;
+            }
+            if !e.0.is_empty() {
+                return None;
+            }
+        }
+        if let Some(auth) = auth {
+            let mut a = Reader(&auth);
+            for i in &mut tx.legacy_inputs {
+                i.sighash_info = a.with_len()?;
+                i.script_sig = a.with_len()?;
+            }
+            for i in &mut tx.pq_inputs {
+                i.sighash_info = a.with_len()?;
+                i.script = a.with_len()?;
+            }
+            if !a.0.is_empty() {
+                return None;
+            }
+        }
+        Some(tx)
+    }
+}
+
 /// The consensus branch of the chain this model validates for: NU8, the upgrade that
 /// activates v7 transactions and PQ inputs in this deployment. NU7 is the one before it.
 pub const NU7_BRANCH_ID: u32 = 0x77190ad9;

@@ -25,7 +25,7 @@ use crate::reference::tx::{
 };
 use crate::soak::Stats;
 
-pub static STATS: Stats = Stats::new("pq_spend");
+pub static STATS: Stats = Stats::new("pq_spend", crate::soak::SPEND_MILESTONES);
 
 fn prevout(input: &mut Input<'_>) -> [u8; 36] {
     let mut p = [0; 36];

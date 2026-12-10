@@ -33,9 +33,21 @@ pub fn seeds() -> Vec<(&'static str, Vec<(String, Vec<u8>)>)> {
             address.push((format!("k{kind}-f{fill:02x}"), bytes));
         }
     }
+    // Both signing paths, with one to three inputs, good and broken answers.
+    let mut wallet = Vec::new();
+    for path in 0u8..2 {
+        for inputs in 0u8..3 {
+            for answers in [0x00u8, 0x0f, 0x31, 0x52, 0x73, 0x94] {
+                let mut bytes = vec![path, 5, inputs];
+                bytes.extend(std::iter::repeat_n(answers, 40));
+                wallet.push((format!("p{path}-i{inputs}-a{answers:02x}"), bytes));
+            }
+        }
+    }
     vec![
         ("pq_script", script),
         ("pq_spend", spend),
         ("pq_address", address),
+        ("pq_wallet", wallet),
     ]
 }

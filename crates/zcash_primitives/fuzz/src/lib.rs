@@ -12,6 +12,7 @@ pub mod production;
 pub mod soak;
 
 pub mod reference {
+    pub mod address;
     pub mod script;
     pub mod tx;
 }
@@ -20,4 +21,5 @@ pub mod targets {
     pub mod address;
     pub mod script;
     pub mod spend;
+    pub mod wallet;
 }

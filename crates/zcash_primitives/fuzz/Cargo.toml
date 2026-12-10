@@ -22,10 +22,23 @@ sha2 = { version = "0.10", default-features = false }
 zpq-blake2-160 = { version = "=0.4.0-rc.2", default-features = false, features = ["std"] }
 
 # The code under test.
-zcash_primitives = { package = "zakura-primitives", path = "..", default-features = false, features = ["std", "backend-halo2"] }
-zcash_protocol = { package = "zakura-protocol", path = "../../zcash_protocol" }
+# `circuits` and `pczt` for the wallet's builder paths, and `test-dependencies` for the
+# Sapling mock provers that a transparent-only build takes but never calls.
+zcash_primitives = { package = "zakura-primitives", path = "..", default-features = false, features = ["std", "backend-halo2", "circuits", "pczt", "test-dependencies"] }
+sapling = { package = "zakura-sapling-crypto", path = "../../sapling-crypto", default-features = false, features = ["test-dependencies"] }
+orchard = { package = "zakura-orchard", path = "../../orchard", default-features = false }
+rand = { version = "0.10", default-features = false, features = ["std_rng"] }
+zcash_protocol = { package = "zakura-protocol", path = "../../zcash_protocol", features = ["local-consensus"] }
 zcash_script = { package = "zakura-zcash-script", path = "../../zcash_script" }
 transparent = { package = "zakura-transparent", path = "../../zcash_transparent" }
+zcash_address = { package = "zakura-address", path = "../../zcash_address" }
+# Without the Orchard and Sapling features, so a receiver of those types is kept as an
+# unknown item rather than checked as a curve point the harness does not generate.
+zcash_keys = { package = "zakura-keys", path = "../../zcash_keys", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+# Reads the shared lookup-string vectors that check the address reference.
+serde_json = "1"
 
 [[bin]]
 name = "pq_script"
@@ -37,6 +50,20 @@ bench = false
 [[bin]]
 name = "pq_spend"
 path = "fuzz_targets/pq_spend.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pq_address"
+path = "fuzz_targets/pq_address.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pq_wallet"
+path = "fuzz_targets/pq_wallet.rs"
 test = false
 doc = false
 bench = false

@@ -6,7 +6,7 @@
 //! pq_fuzz_tool corpus <directory>                       write the seed corpus
 //! ```
 //!
-//! `<target>` is `pq_script`, `pq_spend` or `pq_address`.
+//! `<target>` is `pq_script`, `pq_spend`, `pq_address` or `pq_wallet`.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -17,6 +17,8 @@ fn print_stats(name: &str) {
     let stats = match name {
         "pq_script" => &targets::script::STATS,
         "pq_spend" => &targets::spend::STATS,
+        "pq_address" => &targets::address::STATS,
+        "pq_wallet" => &targets::wallet::STATS,
         _ => return,
     };
     println!("{:?}", stats.snapshot());
@@ -27,6 +29,7 @@ fn target(name: &str) -> fn(&[u8]) {
         "pq_script" => targets::script::run,
         "pq_spend" => targets::spend::run,
         "pq_address" => targets::address::run,
+        "pq_wallet" => targets::wallet::run,
         _ => {
             eprintln!("unknown target {name}");
             std::process::exit(2)

@@ -15,7 +15,7 @@ use crate::production as prod;
 use crate::reference::script::{self as rs, Coin, SpendContext};
 use crate::soak::Stats;
 
-pub static STATS: Stats = Stats::new("pq_script");
+pub static STATS: Stats = Stats::new("pq_script", crate::soak::SPEND_MILESTONES);
 
 pub fn digest() -> [u8; 32] {
     keys::derive(b"script digest")[..32].try_into().unwrap()
