@@ -362,8 +362,13 @@ fn push(script: &mut Vec<u8>, value: &[u8]) {
 }
 
 /// The size of the `scriptSig` that spends a single-key output under `parameters`, whose
-/// committed script is `body_len` bytes long.
-pub(crate) fn single_key_script_sig_len(
+/// committed script is `body_len` bytes long: a push of the signature, then a push of the
+/// script.
+///
+/// `body_len` is the length of
+/// [`single_key::body`](transparent::pq::single_key::body) for the output's key, 42 bytes
+/// for a Bonsai key, which gives a 7,858-byte `scriptSig`.
+pub fn single_key_script_sig_len(
     parameters: transparent::pq::ParameterSet,
     body_len: usize,
 ) -> usize {
@@ -377,4 +382,93 @@ pub(crate) fn single_key_script_sig_len(
         }
     };
     push_len(parameters.signature_bytes()) + push_len(body_len)
+}
+
+/// The serialized size of one post-quantum input whose `scriptSig` is `script_sig_len`
+/// bytes long, as ZIP 317 counts it with the transparent inputs and as it adds to the
+/// transaction: its 36-byte previous output, its 4-byte sequence number, its
+/// `sighashInfo`, and the `scriptSig` with its CompactSize length.
+///
+/// A Bonsai single-key input, whose `scriptSig` is
+/// [`single_key_script_sig_len`]`(ParameterSet::Bonsai, 42)` = 7,858 bytes, is 7,903 bytes.
+///
+/// # Relay limits
+///
+/// The node, not consensus, sets how large a relayed transaction may be. As of this
+/// writing the Zakura node (`zakura-core/zakura`) relays a post-quantum input whose
+/// `scriptSig` is at most 166,912 bytes (`MAX_STANDARD_PQ_SCRIPTSIG_SIZE` in
+/// `crates/zakura-script/src/standard.rs`), so a single-key input is far inside it. Its
+/// mempool accepts a transaction of at most `max_transaction_bytes` serialized bytes, a
+/// setting of each node that defaults to 250,000 (`DEFAULT_MAX_TRANSACTION_BYTES` in
+/// `crates/zakurad/src/components/mempool/config.rs`), and at most 4,000 signature
+/// operations (`MAX_STANDARD_TX_SIGOPS` in `crates/zakura-script/src/standard.rs`), where a
+/// single-key input counts one. A block holds at most 2,000,000 bytes and 20,000 signature
+/// operations. Those figures can change, and the size limit differs between nodes, so this
+/// crate does not copy them: a caller passes the limit it relays under to
+/// [`max_pq_inputs`].
+pub fn pq_input_size(script_sig_len: usize) -> usize {
+    36 + 4
+        + super::v7::SIGHASH_INFO_V0.len()
+        + zcash_protocol::encoding::CompactSize::serialized_size(script_sig_len)
+        + script_sig_len
+}
+
+/// The most post-quantum inputs, each with a `scriptSig` of `script_sig_len` bytes, that
+/// fit a transaction of at most `max_tx_bytes` serialized bytes.
+///
+/// `other_bytes` is the serialized size of the transaction without its post-quantum
+/// inputs: with every other part, and a post-quantum input count of zero, which takes one
+/// byte. The count grows to three bytes at 253 inputs, and this accounts for that.
+/// Returns 0 if not even one input fits.
+///
+/// Pass the size limit of the nodes the transaction must relay through as `max_tx_bytes`;
+/// see [`pq_input_size`] for the Zakura node's. A sweep must also pay its fee
+/// ([`zip317_pq_inputs_fee`]), which grows with each input.
+pub fn max_pq_inputs(script_sig_len: usize, other_bytes: usize, max_tx_bytes: usize) -> usize {
+    let input_size = pq_input_size(script_sig_len);
+    let fits = |count: usize| {
+        // The empty transaction already counts one byte for the input count.
+        let count_growth = zcash_protocol::encoding::CompactSize::serialized_size(count) - 1;
+        count
+            .checked_mul(input_size)
+            .and_then(|inputs| inputs.checked_add(other_bytes + count_growth))
+            .is_some_and(|total| total <= max_tx_bytes)
+    };
+    let mut count = max_tx_bytes.saturating_sub(other_bytes) / input_size;
+    // A larger count prefix costs at most a few bytes, so this steps back at most once.
+    while count > 0 && !fits(count) {
+        count -= 1;
+    }
+    count
+}
+
+/// The ZIP 317 fee of a transaction that spends `count` post-quantum inputs, each with a
+/// `scriptSig` of `script_sig_len` bytes, and creates legacy transparent outputs of the
+/// serialized sizes `transparent_output_sizes` and `pq_outputs` post-quantum outputs, with
+/// no other inputs and no shielded parts.
+///
+/// This is the fee the builder computes for the same transaction. ZIP 317 counts a
+/// post-quantum input or output as a transparent one of its size, so each Bonsai
+/// single-key input is 53 logical actions.
+pub fn zip317_pq_inputs_fee(
+    fee_rule: &super::fees::zip317::FeeRule,
+    count: usize,
+    script_sig_len: usize,
+    transparent_output_sizes: impl IntoIterator<Item = usize>,
+    pq_outputs: usize,
+) -> Result<Zatoshis, super::fees::zip317::FeeError> {
+    use super::fees::{FeeRule as _, transparent::InputSize};
+    // The ZIP 317 rule depends on neither the network nor the height.
+    fee_rule.fee_required(
+        &zcash_protocol::consensus::MAIN_NETWORK,
+        zcash_protocol::consensus::BlockHeight::from_u32(0),
+        core::iter::repeat_n(InputSize::Known(pq_input_size(script_sig_len)), count),
+        transparent_output_sizes
+            .into_iter()
+            .chain(core::iter::repeat_n(PqTxOut::SERIALIZED_SIZE, pq_outputs)),
+        0,
+        0,
+        0,
+        0,
+    )
 }

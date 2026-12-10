@@ -1122,10 +1122,7 @@ impl PqBuilder {
                 input.body.len(),
             );
             crate::transaction::fees::transparent::InputSize::Known(
-                36 + 4
-                    + v7::SIGHASH_INFO_V0.len()
-                    + zcash_protocol::encoding::CompactSize::serialized_size(script_len)
-                    + script_len,
+                crate::transaction::pq::pq_input_size(script_len),
             )
         })
     }
