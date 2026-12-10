@@ -843,6 +843,70 @@ def cases() -> list[dict]:
             "the bytes are not jumbled; a parser rejects the length first.",
         ),
     ]
+
+    out += integrator_cases()
+    return out
+
+
+def integrator_cases() -> list[dict]:
+    """Cases for an integrator who starts from a public key rather than a commitment.
+
+    Each `bonsai_key` case pays the published Bonsai known-answer public key, so an
+    integrator can check its whole path, public key to commitment to address, on every
+    network. The cases that hold the key carry `public_key_hex` beside `commitment_hex`.
+    """
+    public_key = bonsai_public_key()
+    commitment = single_key_commitment(public_key)
+    mode_note = (
+        " The key's mode (regular or custody) does not appear in the address: the same "
+        "seed gives a different key, and so a different address, in each mode, and a wallet "
+        "keeps the mode with the seed."
+    )
+    out = []
+    for net in NETWORKS:
+        tu = HRP_TU[net]
+        case = eligible(
+            "bonsai_key",
+            net,
+            encode_ua(tu, [pq_item(commitment)]),
+            commitment,
+            "The lookup string of the published Bonsai known-answer public key: the "
+            "single-key body PUSH40(key) OP_CHECKPQSIG, its BLAKE2b-256 commitment "
+            "personalized ZcashIP273Script, then the receiver (scheme 1, commitment)."
+            + mode_note,
+        )
+        case["public_key_hex"] = public_key.hex()
+        out.append(case)
+    for net in NETWORKS:
+        case = rejected(
+            "bonsai_key_and_orchard",
+            net,
+            encode_ua(
+                HRP_TU[net], [item(ORCHARD, ORCHARD_RECEIVER), pq_item(commitment)]
+            ),
+            True,
+            "A payment address for the same key beside an Orchard receiver. It is a valid "
+            "address, and a sender may pay either receiver, but a lookup takes the PQ "
+            "receiver alone." + mode_note,
+        )
+        case["format"] = PQ_FORMAT
+        case["scheme"] = PQ_SCHEME
+        case["commitment_hex"] = commitment.hex()
+        case["public_key_hex"] = public_key.hex()
+        out.append(case)
+    for net, scheme in (("test", 7), ("regtest", 7), ("main", 0), ("main", 0xFF)):
+        out.append(
+            eligible(
+                "pq_unknown_scheme" if scheme == 7 else f"pq_unknown_scheme_{scheme}",
+                net,
+                encode_ua(HRP_TU[net], [pq_item(COMMITMENT, scheme)]),
+                COMMITMENT,
+                f"Scheme {scheme} names no parameter set yet. The receiver still parses, with "
+                "its scheme byte kept, and a sender refuses to pay it rather than the parser "
+                "refusing the address.",
+                scheme=scheme,
+            )
+        )
     return out
 
 
