@@ -1046,8 +1046,8 @@ pub(crate) mod private {
             // typecodes are compared by value, because a consumer built without support
             // for a pool carries that pool's item as an opaque item, and a UIVK carries its
             // post-quantum item as one. Metadata is checked independently. This is the
-            // Consumer rule. For an address, `Encoding::try_from_items` also applies the
-            // stricter Producer rule.
+            // Consumer rule. For addresses and incoming viewing keys, `Encoding::try_from_items`
+            // applies the stricter Producer rule.
             let has_pq = items.iter().any(|item| {
                 matches!(
                     item,
@@ -1319,12 +1319,10 @@ pub trait Encoding: private::SealedContainer {
     /// This function will return an error if ZIP 316 invariants are violated.
     ///
     /// This function builds a new container, so it applies the rules for a Producer. The
-    /// post-quantum transparent ZIP lets a Producer pair a post-quantum receiver (typecode
-    /// `0x04`) only with one Orchard receiver (`0x03`). This function returns
-    /// [`ParseError::InvalidPqCompanion`] for any other data item beside a post-quantum
-    /// receiver, including a receiver whose typecode this crate does not recognise.
-    /// [`Self::decode`] ignores such a receiver, as ZIP 316 requires of a Consumer. To
-    /// rebuild a container from the items of a decoded one, use
+    /// only data item a Producer may pair with a post-quantum item (`0x04`) in an address
+    /// or incoming viewing key is Orchard (`0x03`). Any other data item yields
+    /// [`ParseError::InvalidPqCompanion`], including an unrecognised typecode.
+    /// To preserve unrecognised items when rebuilding a decoded container, use
     /// [`Self::try_from_decoded_items`].
     fn try_from_items(
         revision: Revision,
@@ -1332,27 +1330,21 @@ pub trait Encoding: private::SealedContainer {
     ) -> Result<Self, ParseError> {
         let container = Self::try_from_decoded_items(revision, items)?;
 
-        // A Producer must not add any receiver beside an address's post-quantum receiver
-        // (0x04) except one Orchard receiver (0x03), until a later ZIP permits another
-        // combination. The typecodes are compared by value, so an opaque Orchard item
-        // counts as the Orchard receiver. The protocol ZIP sets a matching rule for a
-        // UIVK, which this check does not cover.
-        if Self::IS_ADDRESS {
-            let data_typecodes = || {
-                container
-                    .items_as_parsed()
-                    .iter()
-                    .filter_map(|item| match item {
-                        Uitem::Data(d) => Some(d.typecode()),
-                        Uitem::Metadata(_) => None,
-                    })
-            };
-            let allowed = [PQ_FORMAT_0_TYPECODE, u32::from(DataTypecode::Orchard)];
-            if data_typecodes().any(|dt| dt == DataTypecode::PqTransparent)
-                && let Some(dt) = data_typecodes().find(|dt| !allowed.contains(&u32::from(*dt)))
-            {
-                return Err(ParseError::InvalidPqCompanion(dt));
-            }
+        // Incoming viewing keys carry the PQ item as opaque data, so compare wire typecodes.
+        let mut data_typecodes = container
+            .items_as_parsed()
+            .iter()
+            .filter_map(|item| match item {
+                Uitem::Data(d) => Some(d.typecode()),
+                Uitem::Metadata(_) => None,
+            });
+        let allowed = [PQ_FORMAT_0_TYPECODE, u32::from(DataTypecode::Orchard)];
+        if data_typecodes
+            .clone()
+            .any(|dt| u32::from(dt) == PQ_FORMAT_0_TYPECODE)
+            && let Some(dt) = data_typecodes.find(|dt| !allowed.contains(&u32::from(*dt)))
+        {
+            return Err(ParseError::InvalidPqCompanion(dt));
         }
 
         Ok(container)

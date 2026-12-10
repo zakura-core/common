@@ -712,6 +712,11 @@ mod tests {
                     "{typecode:?}, with Orchard: {with_orchard}"
                 );
                 assert_eq!(
+                    Uivk::try_from_decoded_items(Revision::R2, items.clone()).map(|_| ()),
+                    expected,
+                    "{typecode:?}, with Orchard: {with_orchard}"
+                );
+                assert_eq!(
                     Uivk::try_from_items(Revision::R2, items).map(|_| ()),
                     expected,
                     "{typecode:?}, with Orchard: {with_orchard}"
@@ -721,8 +726,8 @@ mod tests {
     }
 
     /// A well-formed post-quantum item decodes and re-encodes to the same string on every
-    /// network: alone, beside an Orchard item, beside metadata, and beside an item whose
-    /// typecode this crate does not recognise. An unassigned scheme byte is accepted.
+    /// network: alone, beside an Orchard item, and with metadata. An unassigned scheme
+    /// byte is accepted.
     #[test]
     fn pq_item_with_allowed_companions_round_trips() {
         use crate::kind::unified::MetadataItem;
@@ -735,10 +740,6 @@ mod tests {
                 vec![
                     Uitem::Data(Ivk::Orchard([4; 64])),
                     pq(),
-                    Uitem::Data(Ivk::Unknown {
-                        typecode: 0x05,
-                        data: vec![5; 20],
-                    }),
                     Uitem::Metadata(MetadataItem::ExpiryHeight(1_000_000)),
                 ],
             ];
@@ -755,5 +756,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn unknown_pq_companion_is_accepted_only_when_importing() {
+        let items = vec![
+            pq_item(pq_receivers(1)),
+            Uitem::Data(Ivk::Unknown {
+                typecode: 0x05,
+                data: vec![5; 20],
+            }),
+        ];
+        assert_eq!(
+            Uivk::try_from_items(Revision::R2, items.clone()),
+            Err(ParseError::InvalidPqCompanion(DataTypecode::Unknown(0x05)))
+        );
+        let encoded = encode_unchecked(NetworkType::Main, items.clone());
+        let rebuilt = Uivk::try_from_decoded_items(Revision::R2, items).unwrap();
+        assert_eq!(rebuilt.encode(&NetworkType::Main), encoded);
+        assert_eq!(
+            Uivk::decode(&encoded),
+            Ok((NetworkType::Main, Revision::R2, rebuilt))
+        );
     }
 }
