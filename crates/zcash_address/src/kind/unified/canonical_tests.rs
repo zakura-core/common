@@ -5,8 +5,8 @@
 //! can spell what an encoder never writes: items out of typecode order, repeated
 //! typecodes, item data of the wrong length, CompactSize values in a wider form than they
 //! need, and MUST-understand metadata that this crate does not know. ZIP 316 requires a
-//! consumer to reject each of these. A string the decoder accepts anyway would decode to
-//! a container whose encoding is another string, and the property catches that.
+//! consumer to reject each of these. The tests check this rejection directly,
+//! and also check the encoding of every accepted string.
 
 use alloc::string::String;
 use alloc::vec;
@@ -142,11 +142,7 @@ fn arb_items(kind: Kind) -> impl Strategy<Value = Vec<RawItem>> {
         })
 }
 
-/// Whether `items` is a viewing key that ZIP 316 Revision 2 and ZIP 273 have a consumer
-/// accept, judged conservatively: every item minimally encoded and of its typecode's
-/// length, strictly ascending typecodes, at least one data item, no MUST-understand
-/// metadata but the expiry items, not both P2PKH and P2SH, and the PQ item only in a UIVK
-/// and without a P2PKH or Sapling item beside it.
+/// The ZIP 316 Revision 2 and ZIP 273 acceptance rules for the items generated here.
 fn well_formed(kind: Kind, items: &[RawItem]) -> bool {
     let has = |typecode: u32| items.iter().any(|item| item.typecode == typecode);
     let pq_allowed = match kind {
@@ -194,6 +190,11 @@ fn check<C: Encoding + PartialEq + core::fmt::Debug>(
     };
     match C::decode(&s) {
         Ok((found, revision, container)) => {
+            prop_assert!(
+                well_formed(kind, items),
+                "accepted malformed key: {:?}",
+                items
+            );
             prop_assert_eq!(found, network);
             prop_assert_eq!(revision, Revision::R2);
             prop_assert_eq!(container.encode(&network), s.clone(), "{:?}", items);
@@ -211,6 +212,36 @@ fn check<C: Encoding + PartialEq + core::fmt::Debug>(
         ),
     }
     Ok(())
+}
+
+#[test]
+fn incoming_key_requires_whole_pq_receivers_and_unique_typecodes() {
+    let item = |typecode, length| RawItem {
+        typecode,
+        data: vec![0; length],
+        wide_typecode: false,
+        wide_length: false,
+    };
+    let network = NetworkType::Main;
+    // The Orchard item keeps even the empty PQ case long enough to encode.
+    for length in [0, 32, 33, 34, 65, 66, 67] {
+        let items = [item(ORCHARD, 64), item(PQ_FORMAT_0_TYPECODE, length)];
+        let key = spell::<Uivk>(network, &items).unwrap();
+        assert_eq!(
+            Uivk::decode(&key).is_ok(),
+            matches!(length, 33 | 66),
+            "length {length}"
+        );
+    }
+    let duplicate = [
+        item(PQ_FORMAT_0_TYPECODE, 33),
+        item(PQ_FORMAT_0_TYPECODE, 33),
+    ];
+    let key = spell::<Uivk>(network, &duplicate).unwrap();
+    assert!(matches!(
+        Uivk::decode(&key),
+        Err(super::ParseError::DuplicateTypecode(_))
+    ));
 }
 
 fn arb_network() -> impl Strategy<Value = NetworkType> {
