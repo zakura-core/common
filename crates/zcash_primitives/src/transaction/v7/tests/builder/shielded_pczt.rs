@@ -700,7 +700,8 @@ fn payment_summary(shape: &Shape) -> (PaymentSummary, Zatoshis) {
 }
 
 /// A shielded pool appears in the payment summary only as the net value the transaction
-/// moves into it, and value it takes out of a pool counts toward the input total.
+/// moves into it, and value it takes out of a pool counts toward the input total, but
+/// every pool the transaction spends from or pays into shows as active.
 #[test]
 fn the_payment_summary_shows_net_shielded_values() {
     // PQ coins into an Ironwood note: the pool is an output.
@@ -714,6 +715,7 @@ fn the_payment_summary_shows_net_shielded_values() {
         &PaymentOutputKind::Shielded(ShieldedPool::Ironwood)
     );
     assert_eq!(summary.outputs()[0].value(), (spent - fee).unwrap());
+    assert_eq!(summary.shielded_activity(), &[ShieldedPool::Ironwood]);
 
     // A PQ coin and an Ironwood note into an Ironwood payment and a PQ coin: the
     // Ironwood pool loses value overall, so it adds to the input total and is no output.
@@ -730,6 +732,9 @@ fn the_payment_summary_shows_net_shielded_values() {
         }
     );
     assert_eq!(summary.outputs()[0].value(), (spent - fee).unwrap());
+    // The Ironwood payment is no output, but the pool still shows as active, so a policy
+    // can tell that the transaction makes a shielded payment the outputs do not show.
+    assert_eq!(summary.shielded_activity(), &[ShieldedPool::Ironwood]);
 }
 
 /// The digests of one shielded bundle convert only for that bundle, and the IO

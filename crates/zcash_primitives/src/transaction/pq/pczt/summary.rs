@@ -26,7 +26,9 @@ use crate::transaction::{Authorization, TransactionData, v7::PqTxOut};
 /// - each recipient and amount in [`Self::outputs`], with the wallet's own change
 ///   recognized by [`PaymentOutput::pays_single_key`] or the legacy script it expects;
 /// - the [`Self::fee`], against the fee the wallet expects;
-/// - [`Self::input_total`], against the coins the wallet means to spend.
+/// - [`Self::input_total`], against the coins the wallet means to spend;
+/// - [`Self::shielded_activity`], the shielded pools the transaction spends from or pays
+///   into, which the rest of the summary cannot show in full.
 ///
 /// The input total, the outputs, the fee and [`Self::removed_from_circulation`] always
 /// balance: the input total is the sum of the other three.
@@ -36,15 +38,21 @@ use crate::transaction::{Authorization, TransactionData, v7::PqTxOut};
 /// that same `PreparedSigner`. A summary that arrives beside a signing request batch from
 /// a host the policy layer does not trust says nothing about the digests in that batch.
 ///
-/// Shielded recipients are encrypted, so a shielded pool appears only as the net value the
-/// transaction moves into it, and a pool the transaction takes value out of adds that value
-/// to the input total instead.
+/// Shielded recipients and amounts are encrypted, so shielded values appear only as each
+/// pool's net balance: a pool appears in [`Self::outputs`] only with the net value the
+/// transaction moves into it, and a pool the transaction takes value out of adds that net
+/// value to the input total instead. A pool whose spends and payments cancel out, or that
+/// pays out more than it takes in, makes shielded payments that no output shows, and the
+/// netting also hides how much the transaction spends from that pool. A policy that must
+/// review every recipient should therefore refuse a transaction whose
+/// [`Self::shielded_activity`] is not empty, since it cannot review those payments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaymentSummary {
     outputs: Vec<PaymentOutput>,
     input_total: Zatoshis,
     fee: Zatoshis,
     removed_from_circulation: Zatoshis,
+    shielded_activity: Vec<ShieldedPool>,
 }
 
 /// One destination of a transaction's value.
@@ -116,6 +124,28 @@ impl PaymentSummary {
                     .map(|coin| i128::from(coin.value().into_u64())),
             )
             .sum::<i128>();
+        let shielded_activity = [
+            (
+                ShieldedPool::Sapling,
+                tx.sapling_bundle().is_some_and(|bundle| {
+                    !bundle.shielded_spends().is_empty() || !bundle.shielded_outputs().is_empty()
+                }),
+            ),
+            (
+                ShieldedPool::Orchard,
+                tx.orchard_bundle()
+                    .is_some_and(|bundle| !bundle.actions().is_empty()),
+            ),
+            (
+                ShieldedPool::Ironwood,
+                tx.ironwood_bundle()
+                    .is_some_and(|bundle| !bundle.actions().is_empty()),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(pool, active)| active.then_some(pool))
+        .collect();
+
         let shielded = tx.shielded_balances();
         for (pool, balance) in [
             (ShieldedPool::Sapling, shielded.sapling),
@@ -140,6 +170,7 @@ impl PaymentSummary {
             input_total: zatoshis(input_total)?,
             fee: negated(deltas.fee)?,
             removed_from_circulation: negated(deltas.nsm)?,
+            shielded_activity,
         })
     }
 
@@ -168,6 +199,16 @@ impl PaymentSummary {
     /// The value the transaction removes from circulation (ZIP 233). Usually zero.
     pub fn removed_from_circulation(&self) -> Zatoshis {
         self.removed_from_circulation
+    }
+
+    /// Each shielded pool the transaction spends from or pays into, whatever its net
+    /// balance, Sapling before Orchard before Ironwood.
+    ///
+    /// The summary shows a pool's value only as its net balance, so a pool listed here
+    /// may make payments that [`Self::outputs`] does not show. A policy that must review
+    /// every recipient should refuse a transaction for which this is not empty.
+    pub fn shielded_activity(&self) -> &[ShieldedPool] {
+        &self.shielded_activity
     }
 }
 
