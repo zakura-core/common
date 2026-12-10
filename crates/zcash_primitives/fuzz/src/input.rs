@@ -54,7 +54,7 @@ impl<'a> Input<'a> {
 
     /// `true` about once in `n` reads.
     pub fn one_in(&mut self, n: u8) -> bool {
-        n != 0 && self.u8() % n == 0
+        n != 0 && self.u8().is_multiple_of(n)
     }
 
     pub fn bytes(&mut self, n: usize) -> Vec<u8> {

@@ -126,11 +126,12 @@ fn base(input: &mut Input<'_>) -> (Tx, Vec<Spend>) {
 fn rebalance(tx: &mut Tx) {
     let delta = tx.expected_transparent_delta();
     tx.value_pool_deltas.clear();
-    if let Ok(d) = i64::try_from(delta) {
-        if d != 0 && (-MAX_MONEY..=MAX_MONEY).contains(&d) {
-            tx.value_pool_deltas.push((0, 0, d));
-            tx.value_pool_deltas.push((5, 0, -d));
-        }
+    if let Ok(d) = i64::try_from(delta)
+        && d != 0
+        && (-MAX_MONEY..=MAX_MONEY).contains(&d)
+    {
+        tx.value_pool_deltas.push((0, 0, d));
+        tx.value_pool_deltas.push((5, 0, -d));
     }
 }
 
@@ -381,7 +382,7 @@ fn hex(bytes: &[u8]) -> String {
 pub fn run(data: &[u8]) {
     let mut input = Input::new(data);
     let base_seed = keys::derive(&[b'b', input.u8()]);
-    let before = input.u8() % 4 == 0;
+    let before = input.u8().is_multiple_of(4);
     let mut base_bytes = base_seed.to_vec();
     base_bytes.extend_from_slice(&keys::derive(&base_seed));
     let (mut tx, mut spends) = base(&mut Input::new(&base_bytes));

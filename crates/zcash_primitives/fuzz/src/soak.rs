@@ -88,14 +88,13 @@ impl Stats {
             milestones.join(","),
         );
         let dir = std::path::Path::new(&dir).join("ledger");
-        if std::fs::create_dir_all(&dir).is_ok() {
-            if let Ok(mut f) = std::fs::OpenOptions::new()
+        if std::fs::create_dir_all(&dir).is_ok()
+            && let Ok(mut f) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(dir.join("common_pq.jsonl"))
-            {
-                let _ = f.write_all(row.as_bytes());
-            }
+        {
+            let _ = f.write_all(row.as_bytes());
         }
     }
 }

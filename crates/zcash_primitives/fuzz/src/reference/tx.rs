@@ -574,7 +574,7 @@ impl Tx {
                     sequence: e.u32()?,
                     sighash_info: vec![],
                     script: vec![],
-                    coin: pq_coins.get(i as usize)?.clone(),
+                    coin: *pq_coins.get(i as usize)?,
                     id: i as u16,
                 });
             }

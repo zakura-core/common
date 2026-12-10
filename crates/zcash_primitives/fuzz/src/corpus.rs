@@ -1,7 +1,11 @@
 //! The seed corpus: a few inputs per target that reach each template and edit, so a fresh
 //! run starts from valid spends rather than from empty inputs.
 
-pub fn seeds() -> Vec<(&'static str, Vec<(String, Vec<u8>)>)> {
+/// Named seed inputs.
+pub type Seeds = Vec<(String, Vec<u8>)>;
+
+/// The seeds of every target, by target name.
+pub fn seeds() -> Vec<(&'static str, Seeds)> {
     let mut script = Vec::new();
     for template in 0u8..8 {
         for fill in [0x07u8, 0x17, 0x05, 0x02, 0x48] {

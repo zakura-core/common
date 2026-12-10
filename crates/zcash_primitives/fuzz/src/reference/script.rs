@@ -299,20 +299,21 @@ fn read_num(item: &[u8], max_len: usize) -> Option<i64> {
     if item.len() > max_len {
         return None;
     }
-    if let Some(&last) = item.last() {
-        if last & 0x7f == 0 && (item.len() == 1 || item[item.len() - 2] & 0x80 == 0) {
-            return None;
-        }
+    if let Some(&last) = item.last()
+        && last & 0x7f == 0
+        && (item.len() == 1 || item[item.len() - 2] & 0x80 == 0)
+    {
+        return None;
     }
     let mut value: i64 = 0;
     for (i, &b) in item.iter().enumerate() {
         value |= i64::from(b) << (8 * i);
     }
-    if let Some(&last) = item.last() {
-        if last & 0x80 != 0 {
-            let magnitude = value & !(0x80_i64 << (8 * (item.len() - 1)));
-            return Some(-magnitude);
-        }
+    if let Some(&last) = item.last()
+        && last & 0x80 != 0
+    {
+        let magnitude = value & !(0x80_i64 << (8 * (item.len() - 1)));
+        return Some(-magnitude);
     }
     Some(value)
 }

@@ -148,18 +148,17 @@ pub fn run(data: &[u8]) {
     }
     // The count matters only for a spend that can be valid, so only a body that passes the
     // static checks is compared: the specification does not count a body that cannot run.
-    if let (Some(count), Some((_, body))) = (authenticated, &reference_split) {
-        if let (Ok(_), Some(expected)) = (
+    if let (Some(count), Some((_, body))) = (authenticated, &reference_split)
+        && let (Ok(_), Some(expected)) = (
             rs::check_body_static(body),
             rs::sig_op_count(script.len(), body),
-        ) {
-            if count as usize != expected {
-                panic!(
-                    "sig_op_count: production {count}, reference {expected}\n{}",
-                    dump()
-                );
-            }
-        }
+        )
+        && count as usize != expected
+    {
+        panic!(
+            "sig_op_count: production {count}, reference {expected}\n{}",
+            dump()
+        );
     }
 
     // The wallet's body check: a body it accepts is one some spend could run.
@@ -231,10 +230,10 @@ fn split_for_authentication(script: &[u8]) -> Option<Vec<u8>> {
 fn fails_every_run(body: &[u8]) -> bool {
     let mut rest = body;
     while let Some((op, after)) = rs::read_op(rest) {
-        if let rs::Op::Other(b) = op {
-            if rs::is_disabled(b) {
-                return true;
-            }
+        if let rs::Op::Other(b) = op
+            && rs::is_disabled(b)
+        {
+            return true;
         }
         rest = after;
     }
