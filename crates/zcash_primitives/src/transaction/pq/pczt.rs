@@ -287,7 +287,7 @@ impl Input {
     /// Returns `false`, and changes nothing, if the body does not name `public_key`, or if
     /// `key_origin` is not in the tree of the body's kind: a single-key body's key comes
     /// from ZIP 333 ([`KeyTree::SingleKey`]), and each key of a threshold body from ZIP 48
-    /// ([`KeyTree::Threshold`]).
+    /// with the script type [`PQ_THRESHOLD_SCRIPT_TYPE`] ([`KeyTree::THRESHOLD`]).
     #[must_use]
     pub fn set_key_origin(&mut self, public_key: &[u8], key_origin: KeyOrigin) -> bool {
         if !self.names_key(public_key) || !self.uses_tree_of(&key_origin) {
@@ -303,16 +303,19 @@ impl Input {
     }
 
     /// Returns `true` if the body's kind derives its keys in the tree of `key_origin`: a
-    /// single-key body in ZIP 333, a threshold body in ZIP 48.
+    /// single-key body in ZIP 333, a threshold body in ZIP 48 under the script type
+    /// [`PQ_THRESHOLD_SCRIPT_TYPE`].
     ///
     /// A signer derives at the origin and compares the key with the body's, so an origin in
     /// the other tree can never give a key of this input. Refusing it here says so before
-    /// any signer derives.
+    /// any signer derives. ZIP 48 also forbids deriving a threshold key under any other
+    /// script type, so no signer is handed such an origin.
     pub(crate) fn uses_tree_of(&self, key_origin: &KeyOrigin) -> bool {
         match key_origin.tree() {
             KeyTree::SingleKey { .. } => self.single_key_public_key().is_some(),
-            KeyTree::Threshold { .. } => {
-                self.single_key_public_key().is_none()
+            KeyTree::Threshold { script_type } => {
+                script_type == PQ_THRESHOLD_SCRIPT_TYPE
+                    && self.single_key_public_key().is_none()
                     && Threshold::from_body(self.coin.parameters(), &self.body).is_some()
             }
         }
@@ -371,6 +374,10 @@ pub struct Output {
     /// Where the key of a wallet-controlled output comes from, such as change.
     ///
     /// - The Constructor or an Updater sets this.
+    /// - It is always a ZIP 333 key ([`KeyTree::SingleKey`]); parsing and
+    ///   [`Self::set_key_origin`] refuse a ZIP 48 one. One cosigner's key does not give a
+    ///   threshold output's commitment, which needs every key of the body. Threshold change
+    ///   is recognized from the wallet's own policy instead ([`Bundle::output_is_change_to`]).
     /// - The origin is the host's claim. A Signer MUST recompute the output's commitment
     ///   from the key that it derives at this origin before it treats the output as its
     ///   own ([`Output::is_single_key_output_of`]). A host can keep the label and replace
@@ -408,8 +415,18 @@ impl Output {
     }
 
     /// Records where the output's key comes from. This is an Updater operation.
-    pub fn set_key_origin(&mut self, key_origin: KeyOrigin) {
+    ///
+    /// Returns `false`, and changes nothing, if `key_origin` is not a ZIP 333 key
+    /// ([`KeyTree::SingleKey`]). A ZIP 48 cosigner key is never the key of a single-key
+    /// output, so a signer that derived at such an origin and found the output pays it
+    /// would be accepting a payment to one cosigner's threshold key as change.
+    #[must_use]
+    pub fn set_key_origin(&mut self, key_origin: KeyOrigin) -> bool {
+        if !matches!(key_origin.tree(), KeyTree::SingleKey { .. }) {
+            return false;
+        }
         self.key_origin = Some(key_origin);
+        true
     }
 
     /// Stores a proprietary value. This is an Updater operation.

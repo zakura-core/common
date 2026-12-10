@@ -148,8 +148,8 @@ impl Output {
     ///
     /// The output is `value`, `format`, `scheme` and `commitment`. Parsing checks that
     /// the format and scheme pair is defined, and that a key origin, if present, names a
-    /// ZIP 32 account and key index below 2^31 and, in ZIP 48, the script type
-    /// [`PQ_THRESHOLD_SCRIPT_TYPE`].
+    /// ZIP 32 account and key index below 2^31 and is a ZIP 333 key: an output's key
+    /// origin is never a ZIP 48 one ([`Output::set_key_origin`]).
     pub fn parse(
         value: u64,
         format: u8,
@@ -159,6 +159,12 @@ impl Output {
         proprietary: BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, ParseError> {
         check_key_origin(key_origin.as_ref())?;
+        if key_origin
+            .as_ref()
+            .is_some_and(|origin| !matches!(origin.tree(), KeyTree::SingleKey { .. }))
+        {
+            return Err(ParseError::KeyTreeMismatch);
+        }
         Ok(Self {
             txout: parse_txout(value, format, scheme, commitment)?,
             key_origin,
@@ -244,8 +250,8 @@ pub enum ParseError {
     /// A signature or key origin is keyed by a public key that the input's body does not
     /// name.
     UnknownKey,
-    /// A key origin is not in the key tree of the input's body: ZIP 333 for a single-key
-    /// body, ZIP 48 for a threshold body.
+    /// A key origin is not in the key tree of the input's body (ZIP 333 for a single-key
+    /// body, ZIP 48 for a threshold body), or an output's key origin is not a ZIP 333 key.
     KeyTreeMismatch,
 }
 
@@ -294,7 +300,7 @@ impl fmt::Display for ParseError {
                 "a PQ signature or key origin is for a key the input's body does not name",
             ),
             Self::KeyTreeMismatch => f.write_str(
-                "a PQ key origin is not in the key tree of the input's body: ZIP 333 for a single key, ZIP 48 for a threshold",
+                "a PQ key origin is not in the key tree of its input's body (ZIP 333 for a single key, ZIP 48 for a threshold) or, for an output, not a ZIP 333 key",
             ),
         }
     }

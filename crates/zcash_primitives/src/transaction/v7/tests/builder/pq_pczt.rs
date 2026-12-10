@@ -988,14 +988,14 @@ fn the_section_round_trips_through_the_parsers() {
             input.set_proprietary("wallet:note".into(), alloc::vec![index as u8]);
         }
         // The scope is carried as written, whatever its value.
-        bundle.outputs_mut()[0].set_key_origin(KeyOrigin::new(
+        assert!(bundle.outputs_mut()[0].set_key_origin(KeyOrigin::new(
             [0xf0; 32],
             0,
             KeyTree::SingleKey { scope: 1 },
             99,
             0,
             1,
-        ));
+        )));
         let reparsed = reparse(bundle);
         assert_eq!(
             reparsed.inputs()[1]
@@ -1245,7 +1245,7 @@ mod order {
             }
         }
         if holds(output_origin) {
-            bundle.outputs[0].set_key_origin(key_origin(99));
+            assert!(bundle.outputs[0].set_key_origin(key_origin(99)));
         }
         bundle
     }
@@ -1655,6 +1655,11 @@ mod threshold {
             0,
             1,
         );
+        assert!(
+            !input
+                .clone()
+                .set_key_origin(&key, other_script_type.clone())
+        );
         assert_eq!(
             parse_with_origins(input, BTreeMap::from([(key.clone(), other_script_type)])),
             Err(ParseError::InvalidKeyOrigin)
@@ -1711,6 +1716,45 @@ mod threshold {
             Err(SignerError::Signature(PqSignatureError::Invalid(_)))
         );
         assert!(bundle.inputs()[0].partial_signatures().is_empty());
+    }
+
+    /// An output's key origin is a ZIP 333 key, which a signer re-derives to recognize its
+    /// change. A ZIP 48 cosigner key never is: the Updater and the parser refuse one, so a
+    /// host cannot label a payment to the single-key address of a cosigner's threshold key
+    /// as that cosigner's change.
+    #[test]
+    fn an_output_key_origin_is_never_a_zip48_key() {
+        let mut parts = threshold_pczt();
+        let output = &mut parts.pq_transparent.as_mut().unwrap().outputs_mut()[0];
+        let zip48 = threshold_origin(COSIGNERS[0], ADDRESS_INDEX);
+        assert!(!output.set_key_origin(zip48.clone()));
+        assert_eq!(output.key_origin(), None);
+
+        let txout = *output.txout();
+        let parse = |key_origin| {
+            Output::parse(
+                txout.value().into_u64(),
+                txout.format(),
+                txout.scheme(),
+                *txout.commitment(),
+                Some(key_origin),
+                BTreeMap::new(),
+            )
+            .map(|_| ())
+        };
+        assert_eq!(parse(zip48), Err(ParseError::KeyTreeMismatch));
+
+        let zip333 = KeyOrigin::new(
+            fingerprint(COSIGNERS[0]),
+            0,
+            KeyTree::SingleKey { scope: 1 },
+            ADDRESS_INDEX,
+            0,
+            1,
+        );
+        assert_eq!(parse(zip333.clone()), Ok(()));
+        assert!(output.set_key_origin(zip333.clone()));
+        assert_eq!(output.key_origin(), Some(&zip333));
     }
 
     /// Only the PCZT can bring the cosigners' signatures together, so the builds that sign
