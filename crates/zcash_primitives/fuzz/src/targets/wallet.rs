@@ -91,7 +91,7 @@ fn network() -> LocalNetwork {
 }
 
 /// How the harness answers one signing request.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
     Good,
     OtherMessage,
@@ -166,7 +166,9 @@ fn case(input: &mut Input<'_>) -> Option<Case> {
             ironwood_padding: BundlePadding::DEFAULT,
         },
     );
-    builder.propose_version::<Infallible>(TxVersion::V7).ok()?;
+    builder
+        .propose_version::<Infallible>(TxVersion::V7)
+        .expect("v7 is active at the generated height");
     let mut keys_used = Vec::new();
     let mut coins = Vec::new();
     let mut total = 0u64;
@@ -187,9 +189,9 @@ fn case(input: &mut Input<'_>) -> Option<Case> {
             .add_transparent_pq_input_external::<Infallible>(
                 &keys::public_key(key),
                 OutPoint::new(txid, u32::from(input.u8() % 3)),
-                prod::pq_coin(&coin)?,
+                prod::pq_coin(&coin).expect("generated Bonsai coin with a bounded value"),
             )
-            .ok()?;
+            .expect("builder must accept a matching key and coin at a distinct outpoint");
         keys_used.push(key);
         coins.push(coin);
         total += value;
@@ -200,22 +202,24 @@ fn case(input: &mut Input<'_>) -> Option<Case> {
         builder
             .add_transparent_output(
                 &TransparentAddress::PublicKeyHash(input.array()),
-                Zatoshis::from_u64(value).ok()?,
+                Zatoshis::from_u64(value).expect("generated payment is within the money range"),
             )
-            .ok()?;
+            .expect("builder must accept the generated transparent payment");
         paid += value;
     }
     #[allow(deprecated)]
-    let fee = builder.get_fee(&zip317::FeeRule::standard()).ok()?;
+    let fee = builder
+        .get_fee(&zip317::FeeRule::standard())
+        .expect("the standard fee is defined for these transparent inputs and outputs");
     let change = total.checked_sub(paid + fee.into_u64())?;
     let change_key = input.below(keys::KEY_COUNT);
     builder
         .add_transparent_pq_output::<Infallible>(
             ParameterSet::Bonsai,
             &rs::commitment(&rs::single_key_body(&keys::public_key(change_key)).expect("40 bytes")),
-            Zatoshis::from_u64(change).ok()?,
+            Zatoshis::from_u64(change).expect("change is bounded by the generated input total"),
         )
-        .ok()?;
+        .expect("builder must accept the generated Bonsai change output");
     Some(Case {
         builder,
         keys: keys_used,
@@ -533,4 +537,57 @@ pub fn run(data: &[u8]) {
         external(case, &mut input);
     }
     STATS.case_done();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_a_wallet_case_that_cannot_pay_the_fee() {
+        // An all-zero case supplies one minimum-value input and requests a payment.
+        assert!(case(&mut Input::new(&[])).is_none());
+    }
+
+    #[test]
+    fn wallet_seeds_reach_the_named_first_pass_answers() {
+        let wallet = crate::corpus::seeds()
+            .into_iter()
+            .find(|(target, _)| *target == "pq_wallet")
+            .unwrap()
+            .1;
+        for path in 0..2 {
+            for count in 1..=3 {
+                for (code, expected) in [
+                    (0x00, Answer::OtherMessage),
+                    (0x0f, Answer::Good),
+                    (0x31, Answer::OtherKey),
+                    (0x52, Answer::Flipped(7)),
+                    (0x73, Answer::Short),
+                    (0x94, Answer::Long),
+                    (0x05, Answer::Skip),
+                ] {
+                    let name = format!("p{path}-i{}-a{code:02x}", count - 1);
+                    let (_, generated) = wallet.iter().find(|(n, _)| n == &name).unwrap();
+                    let committed = std::fs::read(
+                        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .join("seeds/pq_wallet")
+                            .join(&name),
+                    )
+                    .unwrap();
+                    assert_eq!(generated, &committed, "{name}");
+                    let mut input = Input::new(&committed);
+                    assert_eq!(input.bool(), path == 1);
+                    let built = case(&mut input).expect("seed pays the fee");
+                    assert_eq!(built.coins.len(), count);
+                    for _ in 0..count {
+                        assert!(!input.is_empty(), "missing signing answer in {name}");
+                        assert_eq!(answer(&mut input), expected, "{name}");
+                    }
+                    assert_eq!(input.u8(), 2, "submit in order for {name}");
+                    assert!(input.is_empty());
+                }
+            }
+        }
+    }
 }

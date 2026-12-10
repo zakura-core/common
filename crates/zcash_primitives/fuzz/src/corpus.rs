@@ -41,9 +41,23 @@ pub fn seeds() -> Vec<(&'static str, Seeds)> {
     let mut wallet = Vec::new();
     for path in 0u8..2 {
         for inputs in 0u8..3 {
-            for answers in [0x00u8, 0x0f, 0x31, 0x52, 0x73, 0x94] {
+            for answers in [0x00u8, 0x0f, 0x31, 0x52, 0x73, 0x94, 0x05] {
                 let mut bytes = vec![path, 5, inputs];
-                bytes.extend(std::iter::repeat_n(answers, 40));
+                for index in 0..=inputs {
+                    bytes.push(index); // signing key
+                    bytes.extend_from_slice(&5_000_000u32.to_le_bytes());
+                    bytes.extend_from_slice(&[index; 32]); // previous transaction
+                    bytes.push(0); // output index
+                }
+                bytes.extend_from_slice(&[1, 0]); // no legacy payment, change key zero
+                bytes.extend_from_slice(&0u32.to_le_bytes()); // lock-time shift selector
+                for _ in 0..=inputs {
+                    bytes.push(answers);
+                    if answers == 0x52 {
+                        bytes.extend_from_slice(&7u16.to_le_bytes()); // bit to flip
+                    }
+                }
+                bytes.push(2); // submit the answers in order
                 wallet.push((format!("p{path}-i{inputs}-a{answers:02x}"), bytes));
             }
         }
