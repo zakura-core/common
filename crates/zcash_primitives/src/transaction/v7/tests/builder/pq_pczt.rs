@@ -1589,7 +1589,15 @@ mod threshold {
 
         let mut outsider = threshold_pczt();
         set_threshold_origins(&mut outsider, ADDRESS_INDEX);
-        assert_eq!(sign_by_origin_as(&mut outsider, SEEDS[0]), 0);
+        let tx = effects(&outsider);
+        outsider
+            .pq_transparent
+            .as_mut()
+            .unwrap()
+            .sign_by_origin::<_, Infallible>(&tx, &fingerprint(SEEDS[0]), |_, _| {
+                panic!("called a signer whose seed fingerprint matches no key origin")
+            })
+            .unwrap();
         assert!(
             outsider.pq_transparent.as_ref().unwrap().inputs()[0]
                 .partial_signatures()

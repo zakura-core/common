@@ -225,7 +225,8 @@ impl PreparedSigner<'_> {
     /// [`KeyOrigin::tree`] names, and return `None` unless the derived public key is
     /// [`PqSigningRequest::public_key`], which is a key that the input's body names. A
     /// signature by any other key does not verify against the request, so this returns
-    /// [`SignerError::Signature`] for it and adds nothing.
+    /// [`SignerError::Signature`] without storing that signature. Signatures accepted
+    /// earlier in the call stay in the section.
     ///
     /// Parsing and the Updater keep each origin in the tree of its body's kind, so a
     /// threshold input's origins are all ZIP 48 cosigner keys and a single-key input's
