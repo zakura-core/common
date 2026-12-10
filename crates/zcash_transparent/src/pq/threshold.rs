@@ -341,7 +341,11 @@ mod tests {
     use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 
     use super::*;
-    use crate::pq::{bonsai, output::PqOutput, output::SIGNING_CONTEXT, single_key};
+    use crate::pq::{
+        bonsai,
+        output::{self, PqOutput, SIGNING_CONTEXT},
+        single_key,
+    };
 
     const PARAMETERS: ParameterSet = ParameterSet::Bonsai;
     const DIGEST: [u8; 32] = [42; 32];
@@ -354,16 +358,19 @@ mod tests {
         Some(DIGEST)
     }
 
-    /// Verifies `script_sig` against the output committing to `threshold`.
-    fn spends(threshold: &Threshold, script_sig: &Code) -> bool {
+    /// Runs `script_sig` against the output committing to `threshold`.
+    fn verify(threshold: &Threshold, script_sig: &Code) -> Result<bool, output::Error> {
         let checker = CallbackTransactionSignatureChecker {
             sighash: &fixed_digest,
             lock_time: 0,
             is_final: false,
         };
-        PqOutput::new(PARAMETERS, threshold.commitment())
-            .verify_spend(&script_sig.0, &checker)
-            .expect("the spend is well formed")
+        PqOutput::new(PARAMETERS, threshold.commitment()).verify_spend(&script_sig.0, &checker)
+    }
+
+    /// Verifies `script_sig` against the output committing to `threshold`.
+    fn spends(threshold: &Threshold, script_sig: &Code) -> bool {
+        verify(threshold, script_sig).expect("the spend is well formed")
     }
 
     /// Signatures keyed by the public key that made each.
@@ -540,6 +547,45 @@ mod tests {
                 found: 1
             })
         );
+    }
+
+    /// Consensus holds the spend to the threshold exactly: one signature too many leaves
+    /// the count above it, and a signature in another key's slot does not verify.
+    #[test]
+    fn a_signature_too_many_or_in_the_wrong_slot_fails() {
+        let (keys, signatures) = signers(3);
+        let threshold = threshold(2, &keys);
+        let signature = |index: usize| Some(signatures[&threshold.keys[index]].as_slice());
+        // One argument per key, given in key order and pushed in reverse.
+        let script_sig = |arguments: [Option<&[u8]>; 3]| {
+            let mut bytes = Vec::new();
+            for argument in arguments.iter().rev() {
+                match argument {
+                    Some(signature) => push(&mut bytes, signature),
+                    None => bytes.push(OP_0),
+                }
+            }
+            push(&mut bytes, &threshold.body().0);
+            Code(bytes)
+        };
+
+        let exact = script_sig([signature(0), None, signature(2)]);
+        assert_eq!(
+            exact.0,
+            threshold
+                .script_sig(|key| (key != threshold.keys[1]).then(|| signatures[key].as_slice()))
+                .unwrap()
+                .0
+        );
+        assert_eq!(verify(&threshold, &exact), Ok(true));
+        assert_eq!(
+            verify(
+                &threshold,
+                &script_sig([signature(0), signature(1), signature(2)])
+            ),
+            Ok(false)
+        );
+        assert!(verify(&threshold, &script_sig([signature(2), None, signature(0)])).is_err());
     }
 
     #[test]

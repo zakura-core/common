@@ -1412,6 +1412,22 @@ mod threshold {
         assert_eq!(sign_as(&mut parts, &[COSIGNERS[2]]), 0);
     }
 
+    /// Two copies that hold different signatures for one key do not combine, whichever
+    /// the Combiner sees first: it cannot tell which one verifies.
+    #[test]
+    fn copies_with_different_signatures_for_one_key_do_not_combine() {
+        let mut signed = threshold_pczt();
+        sign_as(&mut signed, &[COSIGNERS[0]]);
+        let signed = signed.pq_transparent.unwrap();
+        let mut other = signed.clone();
+        let key = public_key(COSIGNERS[0]);
+        other.inputs[0]
+            .partial_signatures
+            .insert(key, alloc::vec![0xaa; bonsai::SIGNATURE_BYTES]);
+        assert_eq!(signed.clone().merge(other.clone()), None);
+        assert_eq!(other.merge(signed), None);
+    }
+
     /// A signature or key origin for a key the body does not name is refused, by the
     /// parser and by the Updater.
     #[test]
