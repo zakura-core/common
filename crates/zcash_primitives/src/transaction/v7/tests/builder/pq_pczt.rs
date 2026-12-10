@@ -216,6 +216,13 @@ fn v7_fields(parts: &PcztParts<LocalNetwork>) -> V7Fields {
 
 /// The transaction's effects, derived from the PCZT parts alone.
 fn effects(parts: &PcztParts<LocalNetwork>) -> TransactionData<PcztEffects> {
+    effects_with_fields(parts, v7_fields(parts))
+}
+
+fn effects_with_fields(
+    parts: &PcztParts<LocalNetwork>,
+    fields: V7Fields,
+) -> TransactionData<PcztEffects> {
     TransactionData::from_parts_v7_with_pq(
         parts.consensus_branch_id,
         parts.lock_time,
@@ -227,7 +234,7 @@ fn effects(parts: &PcztParts<LocalNetwork>) -> TransactionData<PcztEffects> {
         None,
         None,
         None,
-        v7_fields(parts),
+        fields,
         parts
             .pq_transparent
             .as_ref()
@@ -1084,6 +1091,77 @@ fn the_payment_summary_shows_value_removed_from_circulation() {
         .sum::<Option<Zatoshis>>()
         .unwrap();
     assert_eq!(summary.input_total(), (outputs + full_fee).unwrap());
+}
+
+#[test]
+fn the_payment_summary_refuses_coinbase() {
+    let reward = super::miner_reward(0, 0);
+    let coinbase =
+        super::build_coinbase(super::coinbase_builder(super::v7_coinbase(0), reward)).unwrap();
+    let (mut parts, _) = pczt(1, false);
+    parts.expiry_height = coinbase.expiry_height();
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    bundle.inputs.clear();
+    let output = &mut bundle.outputs[0].txout;
+    *output = PqTxOut::new(
+        Zatoshis::const_from_u64(reward),
+        output.parameters(),
+        *output.commitment(),
+    );
+    let tx = effects_with_fields(&parts, coinbase.v7_fields().unwrap().clone());
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    assert_matches!(
+        bundle.prepare_signing::<_, Infallible>(&tx),
+        Err(SignerError::Unsummarizable)
+    );
+}
+
+#[test]
+fn the_payment_summary_checks_the_combined_input_limit() {
+    use zcash_protocol::value::MAX_MONEY;
+
+    // The output and first input cancel. The second coin pays the one-zatoshi fee.
+    for first in [MAX_MONEY - 1, MAX_MONEY] {
+        let (mut parts, _) = pczt(2, false);
+        let bundle = parts.pq_transparent.as_mut().unwrap();
+        for (input, value) in bundle.inputs.iter_mut().zip([first, 1]) {
+            let coin = &mut input.coin;
+            *coin = PqTxOut::new(
+                Zatoshis::const_from_u64(value),
+                coin.parameters(),
+                *coin.commitment(),
+            );
+        }
+        let output = &mut bundle.outputs[0].txout;
+        *output = PqTxOut::new(
+            Zatoshis::const_from_u64(first),
+            output.parameters(),
+            *output.commitment(),
+        );
+        let delta = ZatBalance::const_from_i64(1);
+        let fields = V7Fields {
+            value_deltas: ValueDeltas {
+                transparent: delta,
+                fee: -delta,
+                ..ValueDeltas::default()
+            },
+            ..V7Fields::default()
+        };
+        let tx = effects_with_fields(&parts, fields);
+        let prepared = parts
+            .pq_transparent
+            .as_mut()
+            .unwrap()
+            .prepare_signing::<_, Infallible>(&tx);
+        if first == MAX_MONEY {
+            assert_matches!(prepared, Err(SignerError::Unsummarizable));
+        } else {
+            assert_eq!(
+                prepared.unwrap().payment_summary().input_total().into_u64(),
+                MAX_MONEY
+            );
+        }
+    }
 }
 
 /// A PCZT whose transaction does not match its PQ section, or whose claimed coin values
