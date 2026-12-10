@@ -2052,6 +2052,204 @@ mod pq_external_signing {
     }
 }
 
+/// The input size and fee figures a sweep of many post-quantum coins is planned with.
+#[cfg(feature = "transparent-inputs")]
+mod pq_sweep_sizing {
+    use alloc::vec::Vec;
+    use core::convert::Infallible;
+
+    use rand::{SeedableRng, rngs::StdRng};
+
+    use ::transparent::{
+        builder::TransparentSigningSet,
+        bundle::OutPoint,
+        pq::{ParameterSet, bonsai, single_key},
+    };
+    use zcash_protocol::value::Zatoshis;
+
+    use super::{NU8, network, pq_key, round_trip, standard};
+    use crate::transaction::{
+        Transaction,
+        builder::Builder,
+        fees::zip317,
+        pq::{max_pq_inputs, pq_input_size, single_key_script_sig_len, zip317_pq_inputs_fee},
+        v7::PqTxOut,
+    };
+
+    /// A Bonsai single-key input's `scriptSig`: a 7,812-byte signature behind a 3-byte
+    /// push, then the 42-byte script behind a 1-byte push.
+    const BONSAI_SCRIPT_SIG: usize = 7_858;
+
+    /// A builder that sweeps `count` Bonsai coins of 1,000,000 zatoshis each into one PQ
+    /// output, less the fee the builder computes, which it returns.
+    fn sweep(
+        count: u8,
+    ) -> (
+        Builder<zcash_protocol::local_consensus::LocalNetwork, ()>,
+        Zatoshis,
+    ) {
+        let mut builder = Builder::new(network(), NU8.into(), standard(None));
+        for index in 0..count {
+            let (key, commitment) = pq_key(10 + index);
+            let coin = PqTxOut::new(
+                Zatoshis::const_from_u64(1_000_000),
+                ParameterSet::Bonsai,
+                commitment,
+            );
+            builder
+                .add_transparent_pq_input::<Infallible>(
+                    key,
+                    OutPoint::new([2; 32], u32::from(index)),
+                    coin,
+                )
+                .unwrap();
+        }
+        #[allow(deprecated)]
+        let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+        let (_, destination) = pq_key(9);
+        builder
+            .add_transparent_pq_output::<Infallible>(
+                ParameterSet::Bonsai,
+                &destination,
+                Zatoshis::from_u64(1_000_000 * u64::from(count) - fee.into_u64()).unwrap(),
+            )
+            .unwrap();
+        (builder, fee)
+    }
+
+    fn swept(count: u8) -> Transaction {
+        let (builder, _) = sweep(count);
+        round_trip(
+            builder
+                .mock_build(
+                    &TransparentSigningSet::new(),
+                    &[],
+                    &[],
+                    StdRng::seed_from_u64(1),
+                )
+                .unwrap()
+                .transaction(),
+        )
+    }
+
+    fn size(tx: &Transaction) -> usize {
+        let mut bytes = Vec::new();
+        tx.write(&mut bytes).unwrap();
+        bytes.len()
+    }
+
+    #[test]
+    fn a_bonsai_single_key_input_is_7903_bytes_and_53_actions() {
+        let body = single_key::body(ParameterSet::Bonsai, &pq_key(10).0.public_key()).unwrap();
+        assert_eq!(body.0.len(), 42);
+        assert_eq!(bonsai::SIGNATURE_BYTES, 7_812);
+        assert_eq!(
+            single_key_script_sig_len(ParameterSet::Bonsai, body.0.len()),
+            BONSAI_SCRIPT_SIG
+        );
+        assert_eq!(pq_input_size(BONSAI_SCRIPT_SIG), 7_903);
+        assert_eq!(7_903usize.div_ceil(zip317::P2PKH_STANDARD_INPUT_SIZE), 53);
+
+        // A built transaction grows by exactly that much with each input, and each
+        // input's script is that long.
+        let (one, two) = (swept(1), swept(2));
+        assert_eq!(size(&two) - size(&one), 7_903);
+        for input in two.pq_parts().unwrap().inputs() {
+            assert_eq!(input.script_sig().0.0.len(), BONSAI_SCRIPT_SIG);
+        }
+
+        // One input pays for its 53 logical actions; its output alone would pay for one.
+        assert_eq!(
+            zip317_pq_inputs_fee(&zip317::FeeRule::standard(), 1, BONSAI_SCRIPT_SIG, [], 1),
+            Ok(Zatoshis::const_from_u64(53 * 5_000))
+        );
+    }
+
+    #[test]
+    fn the_fee_helper_gives_the_builders_fee() {
+        let rule = zip317::FeeRule::standard();
+        let helper = |count: u8, transparent_outputs: &[usize], pq_outputs| {
+            zip317_pq_inputs_fee(
+                &rule,
+                usize::from(count),
+                BONSAI_SCRIPT_SIG,
+                transparent_outputs.iter().copied(),
+                pq_outputs,
+            )
+            .unwrap()
+        };
+        for count in [1, 2, 3, 6] {
+            // The builder's fee before it had an output, then with the PQ output.
+            let (mut builder, inputs_only) = sweep(count);
+            assert_eq!(helper(count, &[], 0), inputs_only, "{count} inputs");
+            #[allow(deprecated)]
+            let fee = builder.get_fee(&rule).unwrap();
+            assert_eq!(helper(count, &[], 1), fee, "{count} inputs, a PQ output");
+
+            // And with a 34-byte P2PKH output beside it.
+            builder
+                .add_transparent_output(
+                    &::transparent::address::TransparentAddress::PublicKeyHash([1; 20]),
+                    Zatoshis::const_from_u64(10_000),
+                )
+                .unwrap();
+            #[allow(deprecated)]
+            let fee = builder.get_fee(&rule).unwrap();
+            assert_eq!(
+                helper(count, &[34], 1),
+                fee,
+                "{count} inputs, a PQ and a P2PKH output"
+            );
+        }
+    }
+
+    #[test]
+    fn max_pq_inputs_counts_what_fits() {
+        let input = pq_input_size(BONSAI_SCRIPT_SIG);
+        let other = 120;
+        // Exactly three inputs fit, and one byte less fits two.
+        assert_eq!(
+            max_pq_inputs(BONSAI_SCRIPT_SIG, other, other + 3 * input),
+            3
+        );
+        assert_eq!(
+            max_pq_inputs(BONSAI_SCRIPT_SIG, other, other + 3 * input - 1),
+            2
+        );
+        assert_eq!(
+            max_pq_inputs(BONSAI_SCRIPT_SIG, other, other + 3 * input + input - 1),
+            3
+        );
+        // Not even one, and a limit below the rest of the transaction.
+        assert_eq!(
+            max_pq_inputs(BONSAI_SCRIPT_SIG, other, other + input - 1),
+            0
+        );
+        assert_eq!(max_pq_inputs(BONSAI_SCRIPT_SIG, other, other - 1), 0);
+        assert_eq!(
+            max_pq_inputs(BONSAI_SCRIPT_SIG, other, usize::MAX),
+            usize::MAX / input
+        );
+
+        // The input count takes two more bytes from 253 inputs on.
+        let small = pq_input_size(10);
+        assert_eq!(max_pq_inputs(10, other, other + 252 * small), 252);
+        assert_eq!(max_pq_inputs(10, other, other + 253 * small), 252);
+        assert_eq!(max_pq_inputs(10, other, other + 253 * small + 2), 253);
+
+        // The default relay limit of the Zakura node, 250,000 bytes, holds 31 Bonsai
+        // single-key inputs beside a small transaction.
+        assert_eq!(max_pq_inputs(BONSAI_SCRIPT_SIG, 200, 250_000), 31);
+
+        // Measured on built transactions: the rest of a two-input sweep and two inputs
+        // fill its own size exactly.
+        let tx = swept(2);
+        let other = size(&tx) - 2 * input;
+        assert_eq!(max_pq_inputs(BONSAI_SCRIPT_SIG, other, size(&tx)), 2);
+        assert_eq!(max_pq_inputs(BONSAI_SCRIPT_SIG, other, size(&tx) - 1), 1);
+    }
+}
+
 /// The PCZT section of the post-quantum transparent inputs and outputs.
 #[cfg(feature = "transparent-inputs")]
 mod pq_pczt;
