@@ -10,14 +10,16 @@ impl Bundle {
     /// them, so a section cannot gain an input or output once any input is signed.
     /// An omitted sequence number is the final one, so it matches an explicit
     /// `0xffffffff` and no other value.
-    /// Each optional field is taken from whichever section sets it, such as the signature
-    /// of an input that only one signer could sign.
+    /// Each optional field is taken from whichever section sets it, and the signatures and
+    /// key origins of an input are the union of both sections', keyed by public key. This
+    /// is how the signatures of the cosigners of a threshold input come together.
     ///
     /// Returns `None` if the sections differ in their inputs or outputs, or if both set a
-    /// field to different values. Two valid signatures with different bytes conflict:
-    /// Bonsai signing is deterministic, but a signer may pick another valid randomizer.
-    /// For the same reason, a merged input's `scriptSig` conflicts with its signature
-    /// unless the Spend Finalizer would write that `scriptSig` from that signature.
+    /// field, or a signature or key origin for one key, to different values. Two valid
+    /// signatures with different bytes conflict: Bonsai signing is deterministic, but a
+    /// signer may pick another valid randomizer. For the same reason, a merged input's
+    /// `scriptSig` conflicts with its signatures unless the Spend Finalizer would write
+    /// that `scriptSig` from those signatures.
     pub fn merge(mut self, other: Self) -> Option<Self> {
         // Destructure `other` to ensure we handle everything.
         let Self { inputs, outputs } = other;
@@ -40,8 +42,8 @@ impl Bundle {
                 sequence,
                 coin,
                 body,
-                key_origin,
-                signature,
+                key_origins,
+                partial_signatures,
                 script_sig,
                 proprietary,
             } = rhs;
@@ -55,11 +57,11 @@ impl Bundle {
             }
 
             if !(merge_optional(&mut lhs.sequence, sequence)
-                && merge_optional(&mut lhs.key_origin, key_origin)
-                && merge_optional(&mut lhs.signature, signature)
+                && merge_map(&mut lhs.key_origins, key_origins)
+                && merge_map(&mut lhs.partial_signatures, partial_signatures)
                 && merge_optional(&mut lhs.script_sig, script_sig)
                 && merge_map(&mut lhs.proprietary, proprietary)
-                && lhs.script_sig_agrees_with_signature())
+                && lhs.script_sig_agrees_with_signatures())
             {
                 return None;
             }

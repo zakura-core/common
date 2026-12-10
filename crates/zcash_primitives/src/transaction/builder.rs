@@ -1071,8 +1071,8 @@ impl PqBuilder {
                 sequence: None,
                 coin: input.coin,
                 body: input.body,
-                key_origin: None,
-                signature: None,
+                key_origins: Default::default(),
+                partial_signatures: Default::default(),
                 script_sig: None,
                 proprietary: Default::default(),
             })

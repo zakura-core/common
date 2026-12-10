@@ -41,13 +41,15 @@ impl Input {
     ///
     /// The coin is `value`, `format`, `scheme` and `commitment`. Parsing checks that the
     /// outpoint is not the null one, that the format and scheme pair is defined, that
-    /// `body` fits [`pq::MAX_BODY_BYTES`] and hashes to the commitment, that a signature,
-    /// if present, has the parameter set's signature length, and that a `scriptSig`, if
-    /// present, fits [`pq::MAX_INPUT_SCRIPT_BYTES`],
-    /// pushes `body` last and, with a signature, is the one the Spend Finalizer writes
-    /// from that signature. The PQ rules refuse a spend past either limit.
+    /// `body` fits [`pq::MAX_BODY_BYTES`] and hashes to the commitment, that every signature
+    /// has the parameter set's signature length, and that a `scriptSig`, if present, fits
+    /// [`pq::MAX_INPUT_SCRIPT_BYTES`], pushes `body` last and, with signatures, is the one
+    /// the Spend Finalizer writes from those signatures. The PQ rules refuse a spend past
+    /// either limit.
     ///
-    /// A key origin, if present, must name a ZIP 32 account and key index below 2^31.
+    /// Every signature and key origin must be keyed by a public key that `body` names
+    /// ([`Input::signing_keys`]), and every key origin must name a ZIP 32 account and key
+    /// index below 2^31.
     ///
     /// Parsing does not verify a signature or a `scriptSig`: that needs the transaction's
     /// effects. [`Bundle::sign`] verifies both.
@@ -61,8 +63,8 @@ impl Input {
         scheme: u8,
         commitment: [u8; 32],
         body: Vec<u8>,
-        key_origin: Option<KeyOrigin>,
-        signature: Option<Vec<u8>>,
+        key_origins: BTreeMap<Vec<u8>, KeyOrigin>,
+        partial_signatures: BTreeMap<Vec<u8>, Vec<u8>>,
         script_sig: Option<Vec<u8>>,
         proprietary: BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, ParseError> {
@@ -72,7 +74,9 @@ impl Input {
             return Err(ParseError::NullPrevout);
         }
         let coin = parse_txout(value, format, scheme, commitment)?;
-        check_key_origin(key_origin.as_ref())?;
+        for key_origin in key_origins.values() {
+            check_key_origin(Some(key_origin))?;
+        }
         if body.len() > pq::MAX_BODY_BYTES {
             return Err(ParseError::BodyTooLarge);
         }
@@ -92,7 +96,7 @@ impl Input {
         }) {
             return Err(ParseError::InvalidScriptSig);
         }
-        if let Some(signature) = &signature {
+        for signature in partial_signatures.values() {
             let expected = coin.parameters().signature_bytes();
             if signature.len() != expected {
                 return Err(ParseError::SignatureLength {
@@ -107,12 +111,22 @@ impl Input {
             sequence,
             coin,
             body,
-            key_origin,
-            signature,
+            key_origins,
+            partial_signatures,
             script_sig: script_sig.map(|bytes| Script(zcash_script::script::Code(bytes))),
             proprietary,
         };
-        if !input.script_sig_agrees_with_signature() {
+        // A signature or origin under a key the body does not name could never be used,
+        // and a Signer could be steered into deriving a key the spend does not need.
+        if input
+            .key_origins
+            .keys()
+            .chain(input.partial_signatures.keys())
+            .any(|key| !input.names_key(key))
+        {
+            return Err(ParseError::UnknownKey);
+        }
+        if !input.script_sig_agrees_with_signatures() {
             return Err(ParseError::ScriptSigMismatch);
         }
         Ok(input)
@@ -205,9 +219,12 @@ pub enum ParseError {
     /// The input's `scriptSig` is not a push-only script whose final push is the input's
     /// body.
     InvalidScriptSig,
-    /// The input has both a signature and a `scriptSig`, and the `scriptSig` is not the
-    /// one that the Spend Finalizer writes from that signature.
+    /// The input has both signatures and a `scriptSig`, and the `scriptSig` is not the
+    /// one that the Spend Finalizer writes from those signatures.
     ScriptSigMismatch,
+    /// A signature or key origin is keyed by a public key that the input's body does not
+    /// name.
+    UnknownKey,
 }
 
 impl fmt::Display for ParseError {
@@ -249,8 +266,11 @@ impl fmt::Display for ParseError {
                 f.write_str("the PQ input's scriptSig does not push its body last")
             }
             Self::ScriptSigMismatch => {
-                f.write_str("the PQ input's scriptSig does not spend its signature")
+                f.write_str("the PQ input's scriptSig does not spend its signatures")
             }
+            Self::UnknownKey => f.write_str(
+                "a PQ signature or key origin is for a key the input's body does not name",
+            ),
         }
     }
 }

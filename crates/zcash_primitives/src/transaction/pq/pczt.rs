@@ -35,7 +35,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use transparent::{address::Script, bundle::OutPoint};
+use transparent::{address::Script, bundle::OutPoint, pq::threshold::Threshold};
 use zcash_protocol::TxId;
 
 use crate::transaction::v7::PqTxOut;
@@ -106,6 +106,24 @@ impl Bundle {
     pub fn coins(&self) -> Vec<PqTxOut> {
         self.inputs.iter().map(|input| input.coin).collect()
     }
+
+    /// Returns `true` if the output at `index` pays the same parameter set and commitment
+    /// as a coin that one of the inputs spends.
+    ///
+    /// A threshold wallet's cosigners cannot each derive a fresh address for change, since
+    /// every address needs a key from each of them. Until they agree on change addresses in
+    /// advance, change goes back to an address being spent, and each cosigner's wallet
+    /// checks this for every output it does not recognize as a payment before it signs.
+    /// The commitment comes from the input's body, which parsing has matched to the coin,
+    /// so a host cannot claim an address the inputs do not spend.
+    pub fn output_returns_to_a_spent_coin(&self, index: usize) -> bool {
+        self.outputs.get(index).is_some_and(|output| {
+            self.inputs.iter().any(|input| {
+                input.coin.parameters() == output.txout.parameters()
+                    && input.coin.commitment() == output.txout.commitment()
+            })
+        })
+    }
 }
 
 /// A PQ input of a partially created transaction.
@@ -140,22 +158,28 @@ pub struct Input {
     ///   commitment; parsing checks this.
     /// - For a single-key coin this is `push(public key) ‖ OP_CHECKPQSIG`, so it names
     ///   the key that must sign.
+    /// - For a threshold coin this is the template of
+    ///   [`transparent::pq::threshold`], which names every key that may sign and how
+    ///   many must.
     pub(crate) body: Vec<u8>,
 
-    /// Where the signing key comes from.
+    /// Where each signing key comes from, keyed by the public key that [`Self::body`]
+    /// names.
     ///
-    /// - The Constructor or an Updater sets this.
-    /// - A Signer derives its key from it. The origin is the host's claim, so the Signer
-    ///   MUST check that [`Self::body`] is the single-key script of the derived key.
-    pub(crate) key_origin: Option<KeyOrigin>,
+    /// - The Constructor or an Updater sets these.
+    /// - A Signer derives its key from one. The origin is the host's claim, so the Signer
+    ///   MUST check that the derived key is the one the entry is keyed by.
+    /// - Parsing checks that every key is one the body names.
+    pub(crate) key_origins: BTreeMap<Vec<u8>, KeyOrigin>,
 
-    /// The bare signature for this input: exactly the parameter set's signature length,
-    /// without a hash-type byte.
+    /// The bare signatures for this input, keyed by the public key that made each:
+    /// exactly the parameter set's signature length, without a hash-type byte.
     ///
-    /// - A Signer sets this.
-    /// - The Spend Finalizer writes the `scriptSig` and clears
-    ///   this.
-    pub(crate) signature: Option<Vec<u8>>,
+    /// - A Signer adds one for each key it holds.
+    /// - The Combiner merges the signatures of several Signers.
+    /// - The Spend Finalizer writes the `scriptSig` from as many as the body requires, and
+    ///   clears these.
+    pub(crate) partial_signatures: BTreeMap<Vec<u8>, Vec<u8>>,
 
     /// The input's `scriptSig`: the spend's arguments followed by the committed script.
     ///
@@ -204,15 +228,30 @@ impl Input {
         &self.body
     }
 
-    /// Where the signing key comes from, if an Updater recorded it.
-    pub fn key_origin(&self) -> Option<&KeyOrigin> {
-        self.key_origin.as_ref()
+    /// Where each signing key comes from, keyed by public key, as an Updater recorded them.
+    pub fn key_origins(&self) -> &BTreeMap<Vec<u8>, KeyOrigin> {
+        &self.key_origins
     }
 
-    /// The bare signature, if a Signer added one and the Spend Finalizer has not yet
-    /// used it.
-    pub fn signature(&self) -> Option<&[u8]> {
-        self.signature.as_deref()
+    /// The bare signatures keyed by public key, that Signers added and the Spend Finalizer
+    /// has not yet used.
+    pub fn partial_signatures(&self) -> &BTreeMap<Vec<u8>, Vec<u8>> {
+        &self.partial_signatures
+    }
+
+    /// The keys that may sign this input, in the order the body names them, and how many
+    /// of them must: one of one for a single-key body, k of n for a threshold body.
+    ///
+    /// Returns `None` for any other body, which no Signer or Spend Finalizer here handles.
+    pub fn signing_keys(&self) -> Option<(usize, Vec<Vec<u8>>)> {
+        if let Some(public_key) = self.single_key_public_key() {
+            return Some((1, alloc::vec![public_key.to_vec()]));
+        }
+        let threshold = Threshold::from_body(self.coin.parameters(), &self.body)?;
+        Some((
+            threshold.required(),
+            threshold.keys().map(<[u8]>::to_vec).collect(),
+        ))
     }
 
     /// The input's `scriptSig`, if the Spend Finalizer wrote it.
@@ -233,9 +272,17 @@ impl Input {
         (body.0 == self.body).then_some(public_key)
     }
 
-    /// Records where the signing key comes from. This is an Updater operation.
-    pub fn set_key_origin(&mut self, key_origin: KeyOrigin) {
-        self.key_origin = Some(key_origin);
+    /// Records where the signing key `public_key` comes from. This is an Updater
+    /// operation.
+    ///
+    /// Returns `false`, and changes nothing, if the body does not name `public_key`.
+    #[must_use]
+    pub fn set_key_origin(&mut self, public_key: &[u8], key_origin: KeyOrigin) -> bool {
+        if !self.names_key(public_key) {
+            return false;
+        }
+        self.key_origins.insert(public_key.to_vec(), key_origin);
+        true
     }
 
     /// Stores a proprietary value. This is an Updater operation.
@@ -243,24 +290,45 @@ impl Input {
         self.proprietary.insert(key, value);
     }
 
-    /// The `scriptSig` that the Spend Finalizer writes from `signature`: the signature
-    /// followed by the committed script.
-    fn single_key_script_sig(&self, signature: &[u8]) -> Script {
-        super::single_key_script_sig(signature, &self.body)
+    /// Returns `true` if `public_key` is one of the keys that may sign this input.
+    pub(crate) fn names_key(&self, public_key: &[u8]) -> bool {
+        self.signing_keys()
+            .is_some_and(|(_, keys)| keys.iter().any(|key| key == public_key))
     }
 
-    /// Returns `false` if the input has both a signature and a `scriptSig`, and the
-    /// `scriptSig` is not the one that the Spend Finalizer writes from that signature.
+    /// The `scriptSig` that the Spend Finalizer writes from `signatures`, or `None` if the
+    /// body is neither single-key nor a threshold, or too few of its keys have a signature.
     ///
-    /// The Spend Finalizer keeps an existing `scriptSig` and drops the signature, so
+    /// For a single-key body this is the signature followed by the committed script. For a
+    /// threshold body it is the threshold's input script, with exactly as many signatures
+    /// as it requires.
+    pub(crate) fn script_sig_from(
+        &self,
+        signatures: &BTreeMap<Vec<u8>, Vec<u8>>,
+    ) -> Option<Script> {
+        if let Some(public_key) = self.single_key_public_key() {
+            let signature = signatures.get(public_key)?;
+            return Some(super::single_key_script_sig(signature, &self.body));
+        }
+        let threshold = Threshold::from_body(self.coin.parameters(), &self.body)?;
+        threshold
+            .script_sig(|key| signatures.get(key).map(Vec::as_slice))
+            .ok()
+            .map(Script)
+    }
+
+    /// Returns `false` if the input has both signatures and a `scriptSig`, and the
+    /// `scriptSig` is not the one that the Spend Finalizer writes from those signatures.
+    ///
+    /// The Spend Finalizer keeps an existing `scriptSig` and drops the signatures, so
     /// parsing and merging keep the two in agreement. Otherwise an unrelated `scriptSig`
-    /// would replace a valid signature.
-    pub(crate) fn script_sig_agrees_with_signature(&self) -> bool {
-        match (&self.signature, &self.script_sig) {
-            (Some(signature), Some(script_sig)) => {
-                self.single_key_public_key().is_some()
-                    && *script_sig == self.single_key_script_sig(signature)
-            }
+    /// would replace valid signatures. A threshold section is therefore combined before
+    /// any copy of it is finalized.
+    pub(crate) fn script_sig_agrees_with_signatures(&self) -> bool {
+        match &self.script_sig {
+            Some(script_sig) if !self.partial_signatures.is_empty() => self
+                .script_sig_from(&self.partial_signatures)
+                .is_some_and(|written| written.0.0 == script_sig.0.0),
             _ => true,
         }
     }

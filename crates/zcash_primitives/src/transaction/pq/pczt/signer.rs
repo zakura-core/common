@@ -15,16 +15,18 @@ impl super::Bundle {
     /// Signs the section's inputs through `sign`. This is the Signer role.
     ///
     /// `tx` is the transaction's effects, extracted from the same PCZT; its PQ parts
-    /// come from [`Self::extract_effects`]. For each input without a signature or
-    /// `scriptSig`, this
-    /// computes the input's PQ signature digest from `tx` and [`Self::coins`], and passes
-    /// `sign` a [`PqSigningRequest`] for the key that [`super::Input::body`] names. `sign`
-    /// returns the bare signature, or `None` to leave the input to another signer.
+    /// come from [`Self::extract_effects`]. For each input without a `scriptSig` and with
+    /// fewer signatures than its body requires, this computes the input's PQ signature
+    /// digest from `tx` and [`Self::coins`], and passes `sign` a [`PqSigningRequest`] for
+    /// each key that [`super::Input::body`] names and that has no signature yet. `sign`
+    /// returns the bare signature, or `None` for a key it does not hold, which leaves that
+    /// key to another signer. Once an input has as many signatures as its body requires,
+    /// `sign` is not asked for more, so no key spends a signature the spend cannot use.
     ///
-    /// An input that already has a signature or a `scriptSig` must spend its coin under
-    /// that digest, or this returns [`SignerError::InvalidExistingSignature`]. Another
-    /// Signer or a Spend Finalizer may have written it, and the transaction would
-    /// otherwise fail only at a validator.
+    /// Every signature and `scriptSig` an input already has must be valid under that
+    /// digest, or this returns [`SignerError::InvalidExistingSignature`]. Another Signer
+    /// or a Spend Finalizer may have written it, and the transaction would otherwise fail
+    /// only at a validator.
     ///
     /// This checks `tx` against the section, verifies every existing signature and
     /// `scriptSig`, and computes the digest and request of every other input, before it
@@ -125,17 +127,23 @@ impl super::Bundle {
                 }
                 continue;
             }
-            let public_key = input
-                .single_key_public_key()
-                .ok_or(SignerError::UnsupportedBody(index))?
-                .to_vec();
+            let (required, keys) = input
+                .signing_keys()
+                .ok_or(SignerError::UnsupportedBody(index))?;
             let parameters = input.coin.parameters();
-            let request = PqSigningRequest::new(index, parameters, public_key, digest);
-            match &input.signature {
-                Some(signature) => request
-                    .check(signature)
-                    .map_err(|_| SignerError::InvalidExistingSignature(index))?,
-                None => requests.push(request),
+            let mut unsigned = Vec::new();
+            for public_key in keys {
+                let signature = input.partial_signatures.get(&public_key);
+                let request = PqSigningRequest::new(index, parameters, public_key, digest);
+                match signature {
+                    Some(signature) => request
+                        .check(signature)
+                        .map_err(|_| SignerError::InvalidExistingSignature(index))?,
+                    None => unsigned.push(request),
+                }
+            }
+            if input.partial_signatures.len() < required {
+                requests.extend(unsigned);
             }
         }
         Ok(requests)
@@ -178,9 +186,16 @@ impl PreparedSigner<'_> {
         mut sign: impl FnMut(&PqSigningRequest) -> Result<Option<Vec<u8>>, E>,
     ) -> Result<(), SignerError<E>> {
         for request in self.requests {
+            let input = &mut self.bundle.inputs[request.pq_input()];
+            let required = input.signing_keys().map_or(0, |(required, _)| required);
+            if input.partial_signatures.len() >= required {
+                continue;
+            }
             if let Some(signature) = sign(&request).map_err(SignerError::Signer)? {
                 request.check(&signature).map_err(SignerError::Signature)?;
-                self.bundle.inputs[request.pq_input()].signature = Some(signature);
+                input
+                    .partial_signatures
+                    .insert(request.public_key().to_vec(), signature);
             }
         }
         Ok(())
@@ -197,7 +212,8 @@ pub enum SignerError<E> {
     /// A signature digest could not be computed. The transaction is not v7, or its
     /// transparent previous outputs do not match its inputs.
     Sighash(SighashError),
-    /// The input at this index does not spend a single-key coin, so no one key signs it.
+    /// The input at this index spends a coin that is neither single-key nor a threshold,
+    /// so this Signer cannot tell which keys sign it.
     UnsupportedBody(usize),
     /// The input at this index already has a signature or a `scriptSig` that does not
     /// spend its coin under the transaction's digest.
@@ -221,9 +237,10 @@ impl<E: fmt::Display> fmt::Display for SignerError<E> {
             }
             Self::TransactionRule(e) => e.fmt(f),
             Self::Sighash(e) => write!(f, "cannot compute a PQ signature digest: {e}"),
-            Self::UnsupportedBody(index) => {
-                write!(f, "PQ input {index} does not spend a single-key coin")
-            }
+            Self::UnsupportedBody(index) => write!(
+                f,
+                "PQ input {index} spends a coin that is neither single-key nor a threshold"
+            ),
             Self::InvalidExistingSignature(index) => write!(
                 f,
                 "PQ input {index} has a signature or scriptSig that does not spend its coin"

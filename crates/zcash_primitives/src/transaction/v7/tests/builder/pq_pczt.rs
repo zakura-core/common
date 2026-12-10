@@ -347,6 +347,34 @@ fn key_origin(index: u32) -> KeyOrigin {
     KeyOrigin::new([0xf0; 32], 0, 0, index, 0, 1)
 }
 
+/// The signature of a single-key input, if a Signer added one.
+fn single_signature(input: &Input) -> Option<&[u8]> {
+    input
+        .partial_signatures()
+        .get(input.single_key_public_key()?)
+        .map(Vec::as_slice)
+}
+
+/// The signatures of a single-key input that holds `signature`, or none.
+fn single_key_signatures(input: &Input, signature: Option<Vec<u8>>) -> BTreeMap<Vec<u8>, Vec<u8>> {
+    let public_key = input.single_key_public_key().unwrap().to_vec();
+    signature
+        .map(|signature| (public_key, signature))
+        .into_iter()
+        .collect()
+}
+
+/// Replaces the signatures of a single-key input with `signature`, or none.
+fn set_single_signature(input: &mut Input, signature: Option<Vec<u8>>) {
+    input.partial_signatures = single_key_signatures(input, signature);
+}
+
+/// Records where the key of a single-key input comes from.
+fn set_single_key_origin(input: &mut Input, key_origin: KeyOrigin) {
+    let public_key = input.single_key_public_key().unwrap().to_vec();
+    assert!(input.set_key_origin(&public_key, key_origin));
+}
+
 #[test]
 fn the_builder_fills_the_pq_section() {
     let (parts, spent) = pczt(2, true);
@@ -357,7 +385,7 @@ fn the_builder_fills_the_pq_section() {
         assert_eq!(input.sequence(), None);
         let public_key = pq_key(SEEDS[index]).0.public_key();
         assert_eq!(input.single_key_public_key(), Some(&public_key[..]));
-        assert_eq!(input.signature(), None);
+        assert_eq!(single_signature(input), None);
         assert_eq!(input.script_sig(), None);
     }
     assert_eq!(bundle.outputs().len(), 1);
@@ -381,14 +409,15 @@ fn the_pczt_extracts_the_externally_signed_transaction() {
             bundle
                 .inputs()
                 .iter()
-                .all(|input| input.signature().map(<[u8]>::len) == Some(bonsai::SIGNATURE_BYTES))
+                .all(|input| single_signature(input).map(<[u8]>::len)
+                    == Some(bonsai::SIGNATURE_BYTES))
         );
         bundle.finalize_spends().unwrap();
         assert!(
             bundle
                 .inputs()
                 .iter()
-                .all(|input| input.signature().is_none())
+                .all(|input| single_signature(input).is_none())
         );
         let tx = round_trip(&extract(&parts));
         assert_verifies(&tx, &spent.transparent, &spent.pq);
@@ -405,14 +434,16 @@ fn the_combiner_merges_two_partial_signers() {
     sign_pq(&mut second, &[1]);
     let first_bundle = first.pq_transparent.take().unwrap();
     let second_bundle = second.pq_transparent.take().unwrap();
-    assert!(first_bundle.inputs()[1].signature().is_none());
-    assert!(second_bundle.inputs()[0].signature().is_none());
+    assert!(single_signature(&first_bundle.inputs()[1]).is_none());
+    assert!(single_signature(&second_bundle.inputs()[0]).is_none());
 
     // A signer that signed the same input with other bytes conflicts.
     let mut conflicting = second_bundle.clone();
-    let mut other = first_bundle.inputs()[0].signature().unwrap().to_vec();
+    let mut other = single_signature(&first_bundle.inputs()[0])
+        .unwrap()
+        .to_vec();
     other[0] ^= 1;
-    conflicting.inputs[0].signature = Some(other);
+    set_single_signature(&mut conflicting.inputs[0], Some(other));
     assert_eq!(first_bundle.clone().merge(conflicting), None);
 
     // A section with other effects does not merge.
@@ -542,7 +573,7 @@ fn the_signer_refuses_a_bad_signature() {
         Err(SignerError::Signature(PqSignatureError::Length { expected, .. }))
             if expected == bonsai::SIGNATURE_BYTES
     );
-    assert_eq!(bundle.inputs()[0].signature(), None);
+    assert_eq!(single_signature(&bundle.inputs()[0]), None);
 }
 
 #[test]
@@ -590,7 +621,7 @@ fn the_signer_checks_every_input_before_it_signs_one() {
         bundle
             .inputs()
             .iter()
-            .all(|input| input.signature().is_none())
+            .all(|input| single_signature(input).is_none())
     );
 }
 
@@ -606,7 +637,7 @@ fn the_signer_verifies_an_existing_signature_or_script_sig() {
     let garbage_script_sig = script_sig_of(&unsigned.inputs()[1], &garbage);
     for (signature, script_sig) in [(Some(garbage), None), (None, Some(garbage_script_sig))] {
         let mut poisoned = unsigned.clone();
-        poisoned.inputs[1].signature = signature;
+        set_single_signature(&mut poisoned.inputs[1], signature);
         poisoned.inputs[1].script_sig = script_sig;
         // Parsing cannot verify either without the transaction's effects.
         let mut poisoned = reparse(&poisoned);
@@ -619,13 +650,14 @@ fn the_signer_verifies_an_existing_signature_or_script_sig() {
             Err(SignerError::InvalidExistingSignature(1))
         );
         assert_eq!(calls, 0);
-        assert_eq!(poisoned.inputs()[0].signature(), None);
+        assert_eq!(single_signature(&poisoned.inputs()[0]), None);
     }
 
     // Another signer's valid signature, and then its finalized `scriptSig`, pass.
     sign_pq(&mut parts, &[1]);
     let mut finalized = parts.pq_transparent.clone().unwrap();
-    let signature = finalized.inputs[1].signature.take().unwrap();
+    let signature = single_signature(&finalized.inputs[1]).unwrap().to_vec();
+    set_single_signature(&mut finalized.inputs[1], None);
     finalized.inputs[1].script_sig = Some(script_sig_of(&finalized.inputs()[1], &signature));
     for bundle in [parts.pq_transparent.clone().unwrap(), finalized] {
         let mut bundle = reparse(&bundle);
@@ -677,8 +709,8 @@ fn parsing_checks_the_body_and_the_lengths() {
                 scheme,
                 *input.coin().commitment(),
                 body,
-                None,
-                signature,
+                BTreeMap::new(),
+                single_key_signatures(input, signature),
                 script_sig,
                 BTreeMap::new(),
             )
@@ -749,8 +781,8 @@ fn parsing_checks_that_the_script_sig_spends_the_signature() {
             input.coin().scheme(),
             *input.coin().commitment(),
             input.body().to_vec(),
-            None,
-            input.signature().map(<[u8]>::to_vec),
+            BTreeMap::new(),
+            input.partial_signatures().clone(),
             script_sig.map(|script_sig| script_sig.0.0.clone()),
             BTreeMap::new(),
         )
@@ -784,8 +816,8 @@ fn parsing_refuses_a_repeated_or_null_outpoint() {
             input.coin().scheme(),
             *input.coin().commitment(),
             input.body().to_vec(),
-            None,
-            None,
+            BTreeMap::new(),
+            BTreeMap::new(),
             None,
             BTreeMap::new(),
         )
@@ -814,8 +846,11 @@ fn parsing_checks_the_key_origin_ranges() {
             input.coin().scheme(),
             *input.coin().commitment(),
             input.body().to_vec(),
-            Some(key_origin.clone()),
-            None,
+            BTreeMap::from([(
+                input.single_key_public_key().unwrap().to_vec(),
+                key_origin.clone(),
+            )]),
+            BTreeMap::new(),
             None,
             BTreeMap::new(),
         )
@@ -864,8 +899,8 @@ fn parsing_checks_that_a_script_sig_pushes_the_body_last() {
             input.coin().scheme(),
             *input.coin().commitment(),
             input.body().to_vec(),
-            None,
-            None,
+            BTreeMap::new(),
+            BTreeMap::new(),
             Some(script_sig),
             BTreeMap::new(),
         )
@@ -902,8 +937,8 @@ fn reparse(bundle: &Bundle) -> Bundle {
                 input.coin().scheme(),
                 *input.coin().commitment(),
                 input.body().to_vec(),
-                input.key_origin().cloned(),
-                input.signature().map(<[u8]>::to_vec),
+                input.key_origins().clone(),
+                input.partial_signatures().clone(),
                 input.script_sig().map(|s| s.0.0.clone()),
                 input.proprietary().clone(),
             )
@@ -935,13 +970,21 @@ fn the_section_round_trips_through_the_parsers() {
     {
         let bundle = parts.pq_transparent.as_mut().unwrap();
         for (index, input) in bundle.inputs_mut().iter_mut().enumerate() {
-            input.set_key_origin(key_origin(index as u32));
+            set_single_key_origin(input, key_origin(index as u32));
             input.set_proprietary("wallet:note".into(), alloc::vec![index as u8]);
         }
         // The scope is carried as written, whatever its value.
         bundle.outputs_mut()[0].set_key_origin(KeyOrigin::new([0xf0; 32], 0, 1, 99, 0, 1));
         let reparsed = reparse(bundle);
-        assert_eq!(reparsed.inputs()[1].key_origin().unwrap().scope(), 0);
+        assert_eq!(
+            reparsed.inputs()[1]
+                .key_origins()
+                .values()
+                .next()
+                .unwrap()
+                .scope(),
+            0
+        );
         let output = reparsed.outputs()[0].key_origin().unwrap();
         assert_eq!((output.scope(), output.key_index()), (1, 99));
         states.push(bundle.clone());
@@ -1165,13 +1208,13 @@ mod order {
         let mut bundle = sections.unsigned.clone();
         for (index, (input, holders)) in bundle.inputs.iter_mut().zip(holders).enumerate() {
             if holds(holders.signature) {
-                input.signature = Some(sections.signatures[index].clone());
+                set_single_signature(input, Some(sections.signatures[index].clone()));
             }
             if holds(holders.script_sig) {
                 input.script_sig = Some(sections.script_sigs[index].clone());
             }
             if holds(holders.key_origin) {
-                input.set_key_origin(key_origin(index as u32));
+                set_single_key_origin(input, key_origin(index as u32));
             }
             if holds(holders.note) {
                 input.set_proprietary("wallet:note".into(), alloc::vec![index as u8]);
