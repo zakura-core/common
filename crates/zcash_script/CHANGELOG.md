@@ -10,6 +10,72 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.6] - 2026-12-10
+
+### Added
+
+- Added `interpreter::Error::Pq160BitHash`, which a post-quantum script
+  returns when it contains `OP_RIPEMD160`, `OP_SHA1` or `OP_HASH160`
+  ([#854](https://github.com/zakura-core/common/pull/854)).
+- Added `interpreter::Error::PqCopyOpcode`, which a post-quantum script
+  returns when it contains `OP_2DUP`, `OP_3DUP`, `OP_OVER`, `OP_2OVER`,
+  `OP_PICK` or `OP_TUCK`
+  ([#855](https://github.com/zakura-core/common/pull/855)).
+- Added `pq::check_body`, which refuses a post-quantum body that every
+  spend would reject before running it: one past the size bound, one that
+  does not parse, and one containing an opcode that is invalid anywhere in a
+  post-quantum script
+  ([#855](https://github.com/zakura-core/common/pull/855)).
+- Added `interpreter::Error::PqDupSize`, which a post-quantum script returns
+  when an executed `OP_DUP` or `OP_IFDUP` finds an item longer than 520 bytes
+  ([#856](https://github.com/zakura-core/common/pull/856)).
+- Added `interpreter::Error::PqOperandSize`, which a post-quantum script
+  returns when an executed `OP_SHA256`, `OP_HASH256`, `OP_EQUAL`,
+  `OP_EQUALVERIFY` or `OP_VERIFY` reads an item longer than 520 bytes
+  ([#857](https://github.com/zakura-core/common/pull/857)).
+
+### Changed
+
+- A post-quantum script that contains `OP_RIPEMD160`, `OP_SHA1` or
+  `OP_HASH160` as an opcode is invalid, whether or not the opcode executes.
+  Legacy scripts keep all three opcodes, and post-quantum scripts keep
+  `OP_SHA256` and `OP_HASH256`. This is a consensus change
+  ([#854](https://github.com/zakura-core/common/pull/854)).
+- A post-quantum script that contains `OP_2DUP`, `OP_3DUP`, `OP_OVER`,
+  `OP_2OVER`, `OP_PICK` or `OP_TUCK` as an opcode is invalid, whether or
+  not the opcode executes. `OP_DUP` and `OP_IFDUP` remain the only opcodes
+  that copy a stack item in a post-quantum script. Legacy scripts keep all
+  eight opcodes. This is a consensus change, made in place because
+  post-quantum outputs are not yet active on any network
+  ([#855](https://github.com/zakura-core/common/pull/855)).
+- In a post-quantum script, an executed `OP_DUP` or `OP_IFDUP` fails when
+  the item on top of the stack is longer than 520 bytes, the legacy
+  stack-element limit; `OP_IFDUP` fails on such an item even when it is
+  false. A script can still push and consume a signature-sized argument
+  directly. Legacy scripts are unchanged. This is a consensus change, made
+  in place because post-quantum outputs are not yet active on any network
+  ([#856](https://github.com/zakura-core/common/pull/856)).
+- In a post-quantum script, an executed `OP_SHA256`, `OP_HASH256`,
+  `OP_EQUAL`, `OP_EQUALVERIFY` or `OP_VERIFY` fails when an item it reads is
+  longer than 520 bytes, the legacy stack-element limit. `OP_SIZE` is
+  unchanged. Legacy scripts are unchanged. This is a consensus change
+  ([#857](https://github.com/zakura-core/common/pull/857)).
+- In a post-quantum script, an executed `OP_SWAP`, `OP_ROT`, `OP_2SWAP` or
+  `OP_2ROT` fails when any item whose position it changes is longer than
+  520 bytes, the legacy stack-element limit, with
+  `interpreter::Error::PqOperandSize`. Legacy scripts are unchanged. This is
+  a consensus change
+  ([#858](https://github.com/zakura-core/common/pull/858)).
+- The message of `interpreter::Error::PqOperandSize` no longer lists opcode
+  names; the error already carries the opcode that failed
+  ([#858](https://github.com/zakura-core/common/pull/858)).
+- In a post-quantum script, an executed `OP_ROLL n` fails when any of the
+  `n + 1` items it moves is longer than 520 bytes, the legacy stack-element
+  limit, with `interpreter::Error::PqOperandSize`. `OP_0 OP_ROLL` moves
+  nothing and is not checked. Legacy scripts are unchanged. This is a consensus change
+  ([#859](https://github.com/zakura-core/common/pull/859)).
+- PQ signature opcodes pass the complete signature argument to the checker. The largest argument is 7,812 bytes ([#865](https://github.com/zakura-core/common/pull/865)).
+
 ## [0.0.4-alpha.3] - 2026-12-06
 
 ### Changed

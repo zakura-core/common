@@ -2,22 +2,24 @@
 //!
 //! An exchange signs its post-quantum inputs in a hardware security module, often behind an
 //! approval pipeline that is not written in Rust. This module gives the requests that
-//! [`PqUnsignedTransaction::pq_signing_requests`] lists, and the signatures that
-//! [`PqUnsignedTransaction::apply_pq_signatures`] takes, a fixed byte layout that such a
+//! `PqUnsignedTransaction::pq_signing_requests` lists, and the signatures that
+//! `PqUnsignedTransaction::apply_pq_signatures` takes, a fixed byte layout that such a
 //! pipeline can carry and parse without this crate. The layout is specified here and does
 //! not depend on serde or any other serialization framework.
 //!
 //! The flow is:
 //!
-//! 1. The wallet calls [`PqUnsignedTransaction::encode_signing_requests`] and sends the bytes
+//! 1. The wallet calls `PqUnsignedTransaction::encode_signing_requests` and sends the bytes
 //!    to the signer.
-//! 2. The signer calls [`decode_signing_requests`] (or parses the layout below itself), signs
-//!    each request's digest under its context, and calls [`encode_signatures`].
-//! 3. The wallet calls [`decode_signatures`] and passes the result to
-//!    [`PqUnsignedTransaction::apply_pq_signatures`], which verifies each signature.
-//!
-//! Decoding checks only the encoding. It does not verify signatures, and it does not check
-//! that a request belongs to any transaction: `apply_pq_signatures` does both.
+//! 2. The signer calls [`decode_signing_requests`] (or parses the layout below itself).
+//!    Decoding checks the layout only. Before using its key, the signer must establish that
+//!    the public key, digest and signing context match the transaction it is authorized to
+//!    sign. A signer that checks recipients and fees needs the transaction and spent coins
+//!    from a trusted source to compute the expected digest.
+//! 3. The signer signs each approved digest under its context and calls [`encode_signatures`].
+//! 4. The wallet calls [`decode_signatures`] and passes the result to
+//!    `PqUnsignedTransaction::apply_pq_signatures`, which verifies each returned signature
+//!    against the wallet's original request for that input.
 //!
 //! # Layout
 //!
@@ -82,10 +84,6 @@
 //!
 //! A later version of this layout takes a new version byte. A decoder of this version
 //! refuses it rather than guessing.
-//!
-//! [`PqUnsignedTransaction::pq_signing_requests`]: super::PqUnsignedTransaction::pq_signing_requests
-//! [`PqUnsignedTransaction::apply_pq_signatures`]: super::PqUnsignedTransaction::apply_pq_signatures
-//! [`PqUnsignedTransaction::encode_signing_requests`]: super::PqUnsignedTransaction::encode_signing_requests
 
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
@@ -163,14 +161,12 @@ impl core::error::Error for PqEncodingError {}
 
 /// Encodes signing requests as a request batch.
 ///
-/// [`PqUnsignedTransaction::encode_signing_requests`] encodes the requests of a transaction.
+/// `PqUnsignedTransaction::encode_signing_requests` encodes the requests of a transaction.
 /// This function encodes any list, such as the requests a signer received, in the order
 /// given.
 ///
 /// Returns [`PqEncodingError::Duplicate`] if two requests carry the same identifier, and
 /// [`PqEncodingError::TooManyEntries`] past `u32::MAX` requests.
-///
-/// [`PqUnsignedTransaction::encode_signing_requests`]: super::PqUnsignedTransaction::encode_signing_requests
 pub fn encode_signing_requests(requests: &[PqSigningRequest]) -> Result<Vec<u8>, PqEncodingError> {
     let mut out = header(REQUESTS_MAGIC, requests.len())?;
     let mut seen = BTreeSet::new();
@@ -251,11 +247,9 @@ pub fn encode_signatures<'a>(
 
 /// Decodes a signature batch, refusing it whole if any part breaks the layout.
 ///
-/// The result is what [`PqUnsignedTransaction::apply_pq_signatures`] takes. That call, not
+/// The result is what `PqUnsignedTransaction::apply_pq_signatures` takes. That call, not
 /// this one, checks that each identifier names a request of the transaction, that the
 /// scheme's signature length is the request's, and that each signature verifies.
-///
-/// [`PqUnsignedTransaction::apply_pq_signatures`]: super::PqUnsignedTransaction::apply_pq_signatures
 pub fn decode_signatures(
     bytes: &[u8],
 ) -> Result<Vec<(PqSigningRequestId, Vec<u8>)>, PqEncodingError> {
