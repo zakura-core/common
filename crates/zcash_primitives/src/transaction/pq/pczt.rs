@@ -176,7 +176,9 @@ pub struct Input {
     /// - The Constructor or an Updater sets these.
     /// - A Signer derives its key from one. The origin is the host's claim, so the Signer
     ///   MUST check that the derived key is the one the entry is keyed by.
-    /// - Parsing checks that every key is one the body names.
+    /// - Parsing checks that every key is one the body names, and that its origin is in
+    ///   the tree of the body's kind: ZIP 333 for a single-key body, ZIP 48 for a threshold
+    ///   body ([`KeyTree`]).
     pub(crate) key_origins: BTreeMap<Vec<u8>, KeyOrigin>,
 
     /// The bare signatures for this input, keyed by the public key that made each:
@@ -282,10 +284,13 @@ impl Input {
     /// Records where the signing key `public_key` comes from. This is an Updater
     /// operation.
     ///
-    /// Returns `false`, and changes nothing, if the body does not name `public_key`.
+    /// Returns `false`, and changes nothing, if the body does not name `public_key`, or if
+    /// `key_origin` is not in the tree of the body's kind: a single-key body's key comes
+    /// from ZIP 333 ([`KeyTree::SingleKey`]), and each key of a threshold body from ZIP 48
+    /// ([`KeyTree::Threshold`]).
     #[must_use]
     pub fn set_key_origin(&mut self, public_key: &[u8], key_origin: KeyOrigin) -> bool {
-        if !self.names_key(public_key) {
+        if !self.names_key(public_key) || !self.uses_tree_of(&key_origin) {
             return false;
         }
         self.key_origins.insert(public_key.to_vec(), key_origin);
@@ -295,6 +300,22 @@ impl Input {
     /// Stores a proprietary value. This is an Updater operation.
     pub fn set_proprietary(&mut self, key: String, value: Vec<u8>) {
         self.proprietary.insert(key, value);
+    }
+
+    /// Returns `true` if the body's kind derives its keys in the tree of `key_origin`: a
+    /// single-key body in ZIP 333, a threshold body in ZIP 48.
+    ///
+    /// A signer derives at the origin and compares the key with the body's, so an origin in
+    /// the other tree can never give a key of this input. Refusing it here says so before
+    /// any signer derives.
+    pub(crate) fn uses_tree_of(&self, key_origin: &KeyOrigin) -> bool {
+        match key_origin.tree() {
+            KeyTree::SingleKey { .. } => self.single_key_public_key().is_some(),
+            KeyTree::Threshold { .. } => {
+                self.single_key_public_key().is_none()
+                    && Threshold::from_body(self.coin.parameters(), &self.body).is_some()
+            }
+        }
     }
 
     /// Returns `true` if `public_key` is one of the keys that may sign this input.
@@ -397,15 +418,67 @@ impl Output {
     }
 }
 
+/// The ZIP 48 Revision 1 script type of a post-quantum threshold key: the hardened level
+/// after the account in `m_pq / 48' / coin_type' / account' / script_type' / (index', tag)`.
+///
+/// The value is provisional in the draft that defines it, and may change before the draft
+/// is adopted.
+pub const PQ_THRESHOLD_SCRIPT_TYPE: u32 = 133_273;
+
+/// The key tree a PQ key is derived in, with the level of the path between the account and
+/// the key index.
+///
+/// A single-key coin spends a key of ZIP 333. Each key of a threshold coin is a cosigner's
+/// key of ZIP 48 Revision 1. The two trees use different ZIP numbers, so one seed never
+/// gives the same key in both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyTree {
+    /// A ZIP 333 key, at `m_pq / 333' / coin_type' / account' / scope' / (index', tag)`.
+    SingleKey {
+        /// The key's scope code: the hardened level of the derivation path between the
+        /// account and the key index. 0 is the external scope, whose receivers a wallet
+        /// gives out, and the only scope defined so far. The level exists so that a later
+        /// scope gets a sequence of keys of its own without changing any external key.
+        scope: u8,
+    },
+    /// A ZIP 48 Revision 1 threshold cosigner key, at
+    /// `m_pq / 48' / coin_type' / account' / script_type' / (index', tag)`.
+    Threshold {
+        /// The script type. Parsing accepts only [`PQ_THRESHOLD_SCRIPT_TYPE`].
+        script_type: u32,
+    },
+}
+
+impl KeyTree {
+    /// The tree of a ZIP 48 threshold cosigner key, with the script type that ZIP 48
+    /// Revision 1 defines.
+    pub const THRESHOLD: Self = Self::Threshold {
+        script_type: PQ_THRESHOLD_SCRIPT_TYPE,
+    };
+
+    /// The number of the ZIP that defines the tree: the first level of the key's path.
+    pub fn zip_number(&self) -> u32 {
+        match self {
+            Self::SingleKey { .. } => 333,
+            Self::Threshold { .. } => 48,
+        }
+    }
+}
+
 /// Where a PQ key comes from: enough for a signer that holds the wallet's seed to derive
 /// the key, without trusting the host to name it.
 ///
-/// The network is not part of the origin. A signer knows its own network.
+/// The key's path is `m_pq / zip' / coin_type' / account' / level' / (index', tag)`, where
+/// [`Self::tree`] gives the ZIP number and the level, and the tag is the scheme and
+/// [`Self::profile`].
+///
+/// The network is not part of the origin. A signer knows its own network, and with it the
+/// coin type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyOrigin {
     seed_fingerprint: [u8; 32],
     account: u32,
-    scope: u8,
+    tree: KeyTree,
     key_index: u32,
     profile: u8,
     derivation_version: u8,
@@ -416,7 +489,7 @@ impl KeyOrigin {
     pub fn new(
         seed_fingerprint: [u8; 32],
         account: u32,
-        scope: u8,
+        tree: KeyTree,
         key_index: u32,
         profile: u8,
         derivation_version: u8,
@@ -424,7 +497,7 @@ impl KeyOrigin {
         Self {
             seed_fingerprint,
             account,
-            scope,
+            tree,
             key_index,
             profile,
             derivation_version,
@@ -442,15 +515,13 @@ impl KeyOrigin {
         self.account
     }
 
-    /// The key's scope code: the hardened level of the derivation path between the account
-    /// and the key index. 0 is the external scope, whose receivers a wallet gives out, and
-    /// the only scope defined so far. The level exists so that a later scope gets a
-    /// sequence of keys of its own without changing any external key.
-    pub fn scope(&self) -> u8 {
-        self.scope
+    /// The key tree, and the level of the path between the account and the key index: the
+    /// scope of a single key, or the script type of a threshold cosigner key.
+    pub fn tree(&self) -> KeyTree {
+        self.tree
     }
 
-    /// The key's index within the account and scope.
+    /// The key's index within the account and the level that [`Self::tree`] gives.
     pub fn key_index(&self) -> u32 {
         self.key_index
     }

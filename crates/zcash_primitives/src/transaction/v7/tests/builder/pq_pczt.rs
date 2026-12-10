@@ -34,8 +34,8 @@ use crate::transaction::{
     builder::{Builder, PcztEffects, PcztParts, PqSignatureError, PqSigningRequest},
     fees::zip317,
     pq::pczt::{
-        Bundle, Input, KeyOrigin, Output, ParseError, SignerError, SpendFinalizerError,
-        TxExtractorError,
+        Bundle, Input, KeyOrigin, KeyTree, Output, PQ_THRESHOLD_SCRIPT_TYPE, ParseError,
+        SignerError, SpendFinalizerError, TxExtractorError,
     },
     sighash::{SignableInput, V7SignatureHashes},
     v7::{PqTxOut, V7Fields, ValueDeltas},
@@ -344,7 +344,7 @@ fn externally_signed(pq_inputs: usize, with_transparent: bool) -> Transaction {
 }
 
 fn key_origin(index: u32) -> KeyOrigin {
-    KeyOrigin::new([0xf0; 32], 0, 0, index, 0, 1)
+    KeyOrigin::new([0xf0; 32], 0, KeyTree::SingleKey { scope: 0 }, index, 0, 1)
 }
 
 /// The signature of a single-key input, if a Signer added one.
@@ -870,13 +870,27 @@ fn parsing_checks_the_key_origin_ranges() {
     const LAST: u32 = (1 << 31) - 1;
     for (account, key_index) in [(0, 0), (LAST, LAST)] {
         assert_eq!(
-            parse(KeyOrigin::new([0xf0; 32], account, 0, key_index, 0, 1)),
+            parse(KeyOrigin::new(
+                [0xf0; 32],
+                account,
+                KeyTree::SingleKey { scope: 0 },
+                key_index,
+                0,
+                1
+            )),
             Ok(())
         );
     }
     for (account, key_index) in [(LAST + 1, 0), (0, LAST + 1), (u32::MAX, u32::MAX)] {
         assert_eq!(
-            parse(KeyOrigin::new([0xf0; 32], account, 0, key_index, 0, 1)),
+            parse(KeyOrigin::new(
+                [0xf0; 32],
+                account,
+                KeyTree::SingleKey { scope: 0 },
+                key_index,
+                0,
+                1
+            )),
             Err(ParseError::InvalidKeyOrigin)
         );
     }
@@ -974,7 +988,14 @@ fn the_section_round_trips_through_the_parsers() {
             input.set_proprietary("wallet:note".into(), alloc::vec![index as u8]);
         }
         // The scope is carried as written, whatever its value.
-        bundle.outputs_mut()[0].set_key_origin(KeyOrigin::new([0xf0; 32], 0, 1, 99, 0, 1));
+        bundle.outputs_mut()[0].set_key_origin(KeyOrigin::new(
+            [0xf0; 32],
+            0,
+            KeyTree::SingleKey { scope: 1 },
+            99,
+            0,
+            1,
+        ));
         let reparsed = reparse(bundle);
         assert_eq!(
             reparsed.inputs()[1]
@@ -982,11 +1003,14 @@ fn the_section_round_trips_through_the_parsers() {
                 .values()
                 .next()
                 .unwrap()
-                .scope(),
-            0
+                .tree(),
+            KeyTree::SingleKey { scope: 0 }
         );
         let output = reparsed.outputs()[0].key_origin().unwrap();
-        assert_eq!((output.scope(), output.key_index()), (1, 99));
+        assert_eq!(
+            (output.tree(), output.key_index()),
+            (KeyTree::SingleKey { scope: 1 }, 99)
+        );
         states.push(bundle.clone());
     }
     sign_pq(&mut parts, &[1]);
@@ -1436,7 +1460,7 @@ mod threshold {
         sign_as(&mut parts, &[COSIGNERS[0]]);
         let bundle = parts.pq_transparent.as_mut().unwrap();
         let outsider = public_key(SEEDS[0]);
-        let origin = KeyOrigin::new([0xf0; 32], 0, 0, 0, 0, 1);
+        let origin = KeyOrigin::new([0xf0; 32], 0, KeyTree::THRESHOLD, 0, 0, 1);
         assert!(!bundle.inputs_mut()[0].set_key_origin(&outsider, origin.clone()));
         assert!(bundle.inputs_mut()[0].set_key_origin(&public_key(COSIGNERS[1]), origin));
 
@@ -1464,6 +1488,229 @@ mod threshold {
         let mut foreign = input.partial_signatures().clone();
         foreign.insert(outsider, alloc::vec![0xaa; bonsai::SIGNATURE_BYTES]);
         assert_eq!(parse(foreign), Err(ParseError::UnknownKey));
+    }
+
+    /// The index of the threshold address the coin pays, in every cosigner's ZIP 48 tree.
+    const ADDRESS_INDEX: u32 = 0;
+
+    /// The seed fingerprint of the cosigner holding the key of `seed`.
+    fn fingerprint(seed: u8) -> [u8; 32] {
+        [seed; 32]
+    }
+
+    /// Where the key of the cosigner holding `seed` comes from: its ZIP 48 key at `index`.
+    fn threshold_origin(seed: u8, index: u32) -> KeyOrigin {
+        KeyOrigin::new(fingerprint(seed), 0, KeyTree::THRESHOLD, index, 0, 1)
+    }
+
+    /// The seed of the key that the cosigner holding `seed` derives at `origin`.
+    ///
+    /// This stands in for ZIP 48 and ZIP 333 derivation: the cosigner's ZIP 48 key at the
+    /// address index is its key in the threshold, and every other origin gives another key,
+    /// as a real derivation does.
+    fn derive(seed: u8, origin: &KeyOrigin) -> u8 {
+        match origin.tree() {
+            KeyTree::Threshold { .. } if origin.key_index() == ADDRESS_INDEX => seed,
+            _ => seed + 100,
+        }
+    }
+
+    /// Records each cosigner's key origin for its key, as an Updater does.
+    fn set_threshold_origins(parts: &mut PcztParts<LocalNetwork>, index: u32) {
+        let input = &mut parts.pq_transparent.as_mut().unwrap().inputs_mut()[0];
+        for seed in COSIGNERS {
+            assert!(input.set_key_origin(&public_key(seed), threshold_origin(seed, index)));
+        }
+    }
+
+    /// Signs `parts` as the cosigner holding `seed` does when it finds its keys by their
+    /// origins alone: it derives at each origin with its seed fingerprint, and signs only
+    /// if the derived key is the one the request names. Returns how many it signed.
+    fn sign_by_origin_as(parts: &mut PcztParts<LocalNetwork>, seed: u8) -> usize {
+        let tx = effects(parts);
+        let mut signed = 0;
+        parts
+            .pq_transparent
+            .as_mut()
+            .unwrap()
+            .sign_by_origin(&tx, &fingerprint(seed), |request, origin| {
+                let derived = derive(seed, origin);
+                if public_key(derived) != request.public_key() {
+                    return Ok::<_, Infallible>(None);
+                }
+                signed += 1;
+                Ok(Some(bonsai_sign(derived, request)))
+            })
+            .unwrap();
+        signed
+    }
+
+    /// Parses a copy of `input` with `key_origins` in place of its own.
+    fn parse_with_origins(
+        input: &Input,
+        key_origins: BTreeMap<Vec<u8>, KeyOrigin>,
+    ) -> Result<Input, ParseError> {
+        Input::parse(
+            *input.prevout_txid().as_ref(),
+            input.prevout_index(),
+            input.sequence(),
+            input.coin().value().into_u64(),
+            input.coin().format(),
+            input.coin().scheme(),
+            *input.coin().commitment(),
+            input.body().to_vec(),
+            key_origins,
+            input.partial_signatures().clone(),
+            input.script_sig().map(|script_sig| script_sig.0.0.clone()),
+            BTreeMap::new(),
+        )
+    }
+
+    /// Cosigners that hold only their seeds find their keys through the ZIP 48 key origins
+    /// in the PCZT, and the combined spend verifies. A signer whose seed has no origin in
+    /// the section is asked for nothing.
+    #[test]
+    fn cosigners_sign_by_their_zip48_key_origins_alone() {
+        let mut proposed = threshold_pczt();
+        set_threshold_origins(&mut proposed, ADDRESS_INDEX);
+        let origins = proposed.pq_transparent.as_ref().unwrap().inputs()[0]
+            .key_origins()
+            .clone();
+        assert_eq!(origins.len(), 3);
+        for origin in origins.values() {
+            assert_eq!(origin.tree().zip_number(), 48);
+            assert_eq!(
+                origin.tree(),
+                KeyTree::Threshold {
+                    script_type: PQ_THRESHOLD_SCRIPT_TYPE
+                }
+            );
+        }
+
+        let mut outsider = threshold_pczt();
+        set_threshold_origins(&mut outsider, ADDRESS_INDEX);
+        assert_eq!(sign_by_origin_as(&mut outsider, SEEDS[0]), 0);
+        assert!(
+            outsider.pq_transparent.as_ref().unwrap().inputs()[0]
+                .partial_signatures()
+                .is_empty()
+        );
+
+        // Each cosigner signs its own copy of the proposal.
+        let mut first = proposed;
+        let mut third = threshold_pczt();
+        set_threshold_origins(&mut third, ADDRESS_INDEX);
+        assert_eq!(sign_by_origin_as(&mut first, COSIGNERS[0]), 1);
+        assert_eq!(sign_by_origin_as(&mut third, COSIGNERS[2]), 1);
+
+        let first_bundle = first.pq_transparent.take().unwrap();
+        let merged = first_bundle
+            .merge(third.pq_transparent.take().unwrap())
+            .unwrap();
+        assert_eq!(merged.inputs()[0].key_origins(), &origins);
+        assert_eq!(merged.inputs()[0].partial_signatures().len(), 2);
+        assert_eq!(reparse(&merged), merged);
+
+        let mut finalized = merged;
+        finalized.finalize_spends().unwrap();
+        first.pq_transparent = Some(finalized);
+        let tx = round_trip(&extract(&first));
+        assert_verifies(&tx, &[], &[coin()]);
+    }
+
+    /// A key origin that cannot give the key it is recorded for is refused: one in the
+    /// ZIP 333 tree or under another script type by the Updater or the parser, and one at
+    /// the wrong index or of another cosigner's key by the signer, which derives a key the
+    /// request does not name. A signer that signs with such a key anyway gets an error and
+    /// adds nothing.
+    #[test]
+    fn a_mismatched_key_origin_is_refused() {
+        let parts = threshold_pczt();
+        let input = &parts.pq_transparent.as_ref().unwrap().inputs()[0];
+        let key = public_key(COSIGNERS[0]);
+
+        // A ZIP 333 origin names a single key, never a threshold cosigner's.
+        let single_key = KeyOrigin::new(
+            fingerprint(COSIGNERS[0]),
+            0,
+            KeyTree::SingleKey { scope: 0 },
+            ADDRESS_INDEX,
+            0,
+            1,
+        );
+        assert!(!input.clone().set_key_origin(&key, single_key.clone()));
+        assert_eq!(
+            parse_with_origins(input, BTreeMap::from([(key.clone(), single_key)])),
+            Err(ParseError::KeyTreeMismatch)
+        );
+
+        // ZIP 48 defines one script type for PQ threshold keys.
+        let other_script_type = KeyOrigin::new(
+            fingerprint(COSIGNERS[0]),
+            0,
+            KeyTree::Threshold {
+                script_type: PQ_THRESHOLD_SCRIPT_TYPE + 1,
+            },
+            ADDRESS_INDEX,
+            0,
+            1,
+        );
+        assert_eq!(
+            parse_with_origins(input, BTreeMap::from([(key.clone(), other_script_type)])),
+            Err(ParseError::InvalidKeyOrigin)
+        );
+        let good = threshold_origin(COSIGNERS[0], ADDRESS_INDEX);
+        assert_eq!(
+            parse_with_origins(input, BTreeMap::from([(key.clone(), good)])).map(|_| ()),
+            Ok(())
+        );
+
+        // A single-key input refuses a ZIP 48 origin.
+        let (single, _) = pczt(1, false);
+        let single = &single.pq_transparent.as_ref().unwrap().inputs()[0];
+        let single_public_key = single.single_key_public_key().unwrap().to_vec();
+        assert!(
+            !single
+                .clone()
+                .set_key_origin(&single_public_key, threshold_origin(SEEDS[0], 0))
+        );
+        assert_eq!(
+            parse_with_origins(
+                single,
+                BTreeMap::from([(single_public_key, threshold_origin(SEEDS[0], 0))])
+            ),
+            Err(ParseError::KeyTreeMismatch)
+        );
+
+        // At the wrong index each cosigner derives a key the body does not name.
+        let mut wrong_index = threshold_pczt();
+        set_threshold_origins(&mut wrong_index, ADDRESS_INDEX + 1);
+        for seed in COSIGNERS {
+            assert_eq!(sign_by_origin_as(&mut wrong_index, seed), 0);
+        }
+
+        // An origin of the first cosigner's seed recorded for the second cosigner's key
+        // gives the first cosigner's own key, which is not the one the request names.
+        let mut swapped = threshold_pczt();
+        assert!(
+            swapped.pq_transparent.as_mut().unwrap().inputs_mut()[0].set_key_origin(
+                &public_key(COSIGNERS[1]),
+                threshold_origin(COSIGNERS[0], ADDRESS_INDEX)
+            )
+        );
+        assert_eq!(sign_by_origin_as(&mut swapped, COSIGNERS[0]), 0);
+
+        // A signer that skips the comparison signs with a key the request does not name.
+        let tx = effects(&wrong_index);
+        let bundle = wrong_index.pq_transparent.as_mut().unwrap();
+        let seed = COSIGNERS[0];
+        assert_matches!(
+            bundle.sign_by_origin(&tx, &fingerprint(seed), |request, origin| {
+                Ok::<_, Infallible>(Some(bonsai_sign(derive(seed, origin), request)))
+            }),
+            Err(SignerError::Signature(PqSignatureError::Invalid(_)))
+        );
+        assert!(bundle.inputs()[0].partial_signatures().is_empty());
     }
 
     /// Only the PCZT can bring the cosigners' signatures together, so the builds that sign
