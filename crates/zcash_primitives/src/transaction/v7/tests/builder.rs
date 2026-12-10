@@ -367,6 +367,62 @@ fn v7_builder_creates_a_post_quantum_output() {
     assert_eq!(outputs[0].commitment(), &commitment);
 }
 
+/// A removal from circulation (ZIP 233) is paid like an output, and the NSM delta is its
+/// negation. Only a v7 transaction can carry one, so the builder selects v7.
+#[cfg(feature = "transparent-inputs")]
+#[test]
+fn v7_builder_removes_value_from_circulation() {
+    use ::transparent::{
+        builder::TransparentSigningSet,
+        bundle::{OutPoint, TxOut},
+        keys::{AccountPrivKey, NonHardenedChildIndex},
+    };
+    use zip32::AccountId;
+
+    let mut builder = Builder::new(network(), NU8.into(), standard(None));
+    let mut signing_set = TransparentSigningSet::new();
+    let tsk = AccountPrivKey::from_seed(&network(), &[0u8; 32], AccountId::ZERO).unwrap();
+    let pubkey = signing_set.add_key(
+        tsk.derive_external_secret_key(NonHardenedChildIndex::ZERO)
+            .unwrap(),
+    );
+    let prev_coin = TxOut::new(
+        Zatoshis::const_from_u64(50_000),
+        TransparentAddress::from_pubkey(&pubkey).script().into(),
+    );
+    builder
+        .add_transparent_p2pkh_input(pubkey, OutPoint::new([1; 32], 0), prev_coin)
+        .unwrap();
+    builder.set_zip233_amount(Zatoshis::const_from_u64(40_000));
+    for version in [TxVersion::V5, TxVersion::V6] {
+        assert_matches!(
+            builder.propose_version::<Infallible>(version),
+            Err(Error::Zip233RequiresV7(v)) if v == version
+        );
+    }
+
+    // The removal is the only output, and the input pays it and the 10,000 zatoshi fee.
+    let tx = builder
+        .mock_build(&signing_set, &[], &[], thread_rng())
+        .unwrap()
+        .transaction()
+        .clone();
+    let tx = round_trip(&tx);
+    assert_eq!(tx.version(), TxVersion::V7);
+    assert!(tx.transparent_bundle().unwrap().vout.is_empty());
+    assert_eq!(
+        tx.v7_fields().unwrap().value_deltas,
+        ValueDeltas {
+            transparent: ZatBalance::const_from_i64(50_000),
+            fee: ZatBalance::const_from_i64(-10_000),
+            nsm: ZatBalance::const_from_i64(-40_000),
+            ..ValueDeltas::default()
+        }
+    );
+    assert_eq!(delta_sum(&tx), 0);
+    assert_eq!(tx.check_v7_transaction_rules(), Ok(()));
+}
+
 /// A single Bonsai key, and the commitment of the PQ output that pays it.
 fn pq_key(seed: u8) -> (::transparent::pq::bonsai::SigningKey, [u8; 32]) {
     use ::transparent::pq::{ParameterSet, bonsai, single_key};
@@ -386,9 +442,7 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
         bundle::{OutPoint, TxOut},
         pq::ParameterSet,
     };
-    use zcash_protocol::consensus::Parameters;
 
-    let network_type = network().network_type();
     let mut signing_set = TransparentSigningSet::new();
     let pubkey = signing_set.add_key(secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap());
     let transparent_coin = TxOut::new(
@@ -433,9 +487,9 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
     #[allow(deprecated)]
     let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
     // ZIP 317 counts the P2PKH input as 150 bytes and each single-key Bonsai input as its
-    // 7,904 serialized bytes: the outpoint and sequence (40), `sighashInfo` (2), and a
-    // 7,859-byte `scriptSig` with its 3-byte length. That makes
-    // ceil((150 + 2 * 7,904) / 150) = 107 logical actions, at 5,000 zatoshis each.
+    // 7,903 serialized bytes: the outpoint and sequence (40), `sighashInfo` (2), and a
+    // 7,858-byte `scriptSig` with its 3-byte length. That makes
+    // ceil((150 + 2 * 7,903) / 150) = 107 logical actions, at 5,000 zatoshis each.
     assert_eq!(fee, Zatoshis::const_from_u64(107 * 5_000));
     let total = 50_000 + 1_000_000 + 2_000_000;
     let (_, commitment_c) = pq_key(5);
@@ -464,12 +518,12 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
     let prepared = tx
         .prepare_pq_inputs(&[transparent_coin], &pq_coins)
         .unwrap();
+    let estimated = crate::transaction::pq::single_key_script_sig_len(ParameterSet::Bonsai, 42);
+    assert_eq!(estimated, 7_858);
     for index in 0..2 {
-        assert_eq!(
-            prepared.verify(network_type, index),
-            Ok(()),
-            "PQ input {index}"
-        );
+        let input = &tx.pq_parts().unwrap().inputs()[index];
+        assert_eq!(input.script_sig().0.0.len(), estimated);
+        assert_eq!(prepared.verify(index), Ok(()), "PQ input {index}");
     }
 }
 
@@ -776,6 +830,7 @@ fn v7_coinbase_states_its_block_and_balances() {
             transparent: -ZatBalance::const_from_i64(miner_reward(fees, nsm) as i64),
             coinbase: ZatBalance::const_from_i64(312_500_000 - 37_500_000 - 6_000),
             fee: ZatBalance::const_from_i64(10_000),
+            nsm: ZatBalance::zero(),
         }
     );
     assert_eq!(delta_sum(&tx), 0);
@@ -785,6 +840,22 @@ fn v7_coinbase_states_its_block_and_balances() {
         }),
         Ok(Some(Zatoshis::ZERO))
     );
+}
+
+/// A v7 coinbase transaction may remove value from circulation (ZIP 233). Its outputs
+/// then pay that much less.
+#[test]
+fn v7_coinbase_may_remove_value_from_circulation() {
+    let (fees, nsm) = (10_000, 6_000);
+    let mut builder = coinbase_builder(v7_coinbase(fees), miner_reward(fees, nsm) - 1_000_000);
+    builder.set_zip233_amount(Zatoshis::const_from_u64(1_000_000));
+    let tx = round_trip(&build_coinbase(builder).unwrap());
+    assert_eq!(
+        tx.v7_fields().unwrap().value_deltas.nsm,
+        ZatBalance::const_from_i64(-1_000_000)
+    );
+    assert_eq!(delta_sum(&tx), 0);
+    assert_eq!(tx.check_v7_transaction_rules(), Ok(()));
 }
 
 #[test]
@@ -1325,6 +1396,22 @@ fn pczt_supports_v7_with_unused_shielded_pools() {
     assert!(parts.pq_transparent.is_some());
 }
 
+/// A v7 PCZT can't carry a removal from circulation (ZIP 233).
+#[cfg(feature = "pczt")]
+#[test]
+fn pczt_does_not_support_a_v7_removal_from_circulation() {
+    let mut builder = pczt_v7_builder(BundlePadding::DEFAULT, BundlePadding::DEFAULT);
+    builder.set_zip233_amount(Zatoshis::const_from_u64(1_000));
+    pay_pq_change(&mut builder);
+    assert_matches!(
+        builder.build_for_pczt(
+            thread_rng(),
+            &crate::transaction::fees::zip317::FeeRule::standard(),
+        ),
+        Err(Error::PcztUnsupported(TxVersion::V7))
+    );
+}
+
 /// A v7 PCZT meets the rules that `build` checks, such as having an output, which a
 /// transaction that pays its whole input to the fee lacks.
 #[cfg(all(feature = "pczt", feature = "non-standard-fees"))]
@@ -1521,9 +1608,9 @@ mod pq_external_signing {
         address::TransparentAddress,
         builder::TransparentSigningSet,
         bundle::{OutPoint, TxOut},
-        pq::{ParameterSet, bonsai, output::signing_context},
+        pq::{ParameterSet, bonsai, output::SIGNING_CONTEXT},
     };
-    use zcash_protocol::{consensus::Parameters, value::Zatoshis};
+    use zcash_protocol::value::Zatoshis;
 
     use super::{NU8, network, pq_key, round_trip, standard};
     use crate::transaction::{
@@ -1667,14 +1754,9 @@ mod pq_external_signing {
     /// Every PQ input of `tx`, which spends the legacy coins `transparent` and the PQ
     /// coins `pq`, passes the consensus check.
     pub(super) fn assert_verifies(tx: &Transaction, transparent: &[TxOut], pq: &[PqTxOut]) {
-        let network_type = network().network_type();
         let prepared = tx.prepare_pq_inputs(transparent, pq).unwrap();
         for index in 0..pq.len() {
-            assert_eq!(
-                prepared.verify(network_type, index),
-                Ok(()),
-                "PQ input {index}"
-            );
+            assert_eq!(prepared.verify(index), Ok(()), "PQ input {index}");
         }
     }
 
@@ -1703,10 +1785,7 @@ mod pq_external_signing {
                 request.public_key(),
                 &pq_key(SEEDS[index]).0.public_key()[..]
             );
-            assert_eq!(
-                request.signing_context(),
-                signing_context(network().network_type(), ParameterSet::Bonsai)
-            );
+            assert_eq!(request.signing_context(), SIGNING_CONTEXT);
             // The request's digest is the one consensus checks the input against: the
             // input's digest in the transparent bundle, at its index among the PQ inputs.
             assert_eq!(Some(*request.digest()), prepared.input_digest(index));
@@ -1798,7 +1877,7 @@ mod pq_external_signing {
         let (id, signature) = signatures(&unsigned).remove(0);
         let expected = bonsai::SIGNATURE_BYTES;
 
-        // The caller returns a bare signature; the builder appends the hash type.
+        // The builder requires an exact-length Bonsai signature.
         let mut with_hash_type = signature.clone();
         with_hash_type.push(::transparent::sighash::SIGHASH_ALL);
         assert_eq!(

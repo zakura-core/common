@@ -211,6 +211,9 @@ pub enum Error<FE> {
     /// The transaction pays or spends a post-quantum output, which only a v7 transaction
     /// can do, and the proposed version is another one.
     PqRequiresV7(TxVersion),
+    /// The transaction removes value from circulation (ZIP 233), which only a v7
+    /// transaction can do, and the proposed version is another one.
+    Zip233RequiresV7(TxVersion),
     /// A post-quantum input's signing key does not hold the output it spends: the output
     /// does not commit to the single-key script of that key under its parameter set.
     PqInputKeyMismatch,
@@ -236,7 +239,8 @@ pub enum Error<FE> {
     /// context can address.
     Sighash(SighashError),
     /// Partially created transactions (PCZTs) do not support this transaction at its
-    /// version. A v7 PCZT cannot represent a coinbase transaction.
+    /// version. A v7 PCZT cannot represent a coinbase transaction or a removal from
+    /// circulation (ZIP 233).
     PcztUnsupported(TxVersion),
 }
 
@@ -307,6 +311,10 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             Error::PqRequiresV7(version) => write!(
                 f,
                 "A post-quantum input or output needs a v7 transaction, not {version:?}"
+            ),
+            Error::Zip233RequiresV7(version) => write!(
+                f,
+                "Removing value from circulation needs a v7 transaction, not {version:?}"
             ),
             Error::PqInputKeyMismatch => {
                 write!(f, "The post-quantum input's key does not hold its output")
@@ -991,6 +999,7 @@ pub struct Builder<P, U> {
     orchard_builder: Option<orchard::builder::Builder>,
     ironwood_builder: Option<orchard::builder::Builder>,
     pq_builder: PqBuilder,
+    zip233_amount: Zatoshis,
     _progress_notifier: U,
 }
 
@@ -1032,7 +1041,7 @@ impl PqBuilder {
     ) -> Result<(), Error<FE>> {
         let body = ::transparent::pq::single_key::body(coin.parameters(), public_key)
             .map_err(|_| Error::PqInputKeyMismatch)?;
-        if ::transparent::util::sha256::hash(&body.0) != *coin.commitment() {
+        if ::transparent::pq::output::commitment_to(&body.0) != *coin.commitment() {
             return Err(Error::PqInputKeyMismatch);
         }
         self.inputs.push(PqInputInfo {
@@ -1183,13 +1192,13 @@ impl<P, U> Builder<P, U> {
             .map_or_else(|| &[][..], |b| b.outputs())
     }
 
-    /// At NU8 a wallet can send v5 unless the transaction needs Ironwood or has a
-    /// post-quantum input or output, which needs v7.
+    /// At NU8 a wallet can send v5 unless the transaction needs Ironwood, or has a
+    /// post-quantum input or output or a ZIP 233 removal, which need v7.
     #[cfg(any(feature = "circuits", feature = "pczt"))]
     fn transaction_version<FE>(&self) -> Result<TxVersion, Error<FE>> {
         if let Some(version) = self.proposed_version {
             Ok(version)
-        } else if self.has_pq_parts() {
+        } else if self.has_pq_parts() || !self.zip233_amount.is_zero() {
             Ok(TxVersion::V7)
         } else if self.consensus_branch_id == BranchId::Nu8
             && !self.build_config.is_coinbase()
@@ -1231,6 +1240,9 @@ impl<P, U> Builder<P, U> {
         }
         if version != TxVersion::V7 && self.has_pq_parts() {
             return Err(Error::PqRequiresV7(version));
+        }
+        if version != TxVersion::V7 && !self.zip233_amount.is_zero() {
+            return Err(Error::Zip233RequiresV7(version));
         }
         if version == TxVersion::V7
             && !self.build_config.is_coinbase()
@@ -1294,8 +1306,9 @@ impl<P, U> Builder<P, U> {
     /// the inputs and outputs already added to the builder. Returns
     /// [`Error::TargetIncompatible`] if validation fails,
     /// [`Error::CoinbaseVersionMismatch`] if the coinbase configuration fixes another
-    /// version, or [`Error::PqRequiresV7`] if the transaction has a post-quantum input
-    /// or output and the version is not v7.
+    /// version, [`Error::PqRequiresV7`] if the transaction has a post-quantum input
+    /// or output and the version is not v7, or [`Error::Zip233RequiresV7`] if it
+    /// removes value from circulation and the version is not v7.
     ///
     /// The same validation is performed at build time to catch inputs/outputs
     /// added after this call.
@@ -1380,6 +1393,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             orchard_builder,
             ironwood_builder,
             pq_builder: PqBuilder::default(),
+            zip233_amount: Zatoshis::ZERO,
             _progress_notifier: (),
         }
     }
@@ -1407,6 +1421,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             orchard_builder: self.orchard_builder,
             ironwood_builder: self.ironwood_builder,
             pq_builder: self.pq_builder,
+            zip233_amount: self.zip233_amount,
             _progress_notifier,
         }
     }
@@ -1718,6 +1733,17 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         Ok(())
     }
 
+    /// Sets the value the transaction removes from circulation under ZIP 233, replacing
+    /// any value set before. The transaction's inputs pay for it as they pay for an
+    /// output.
+    ///
+    /// Only a v7 transaction can remove value, so a nonzero amount makes the builder
+    /// select v7 by default and refuse another proposed version with
+    /// [`Error::Zip233RequiresV7`]. A v7 PCZT can't carry a removal.
+    pub fn set_zip233_amount(&mut self, amount: Zatoshis) {
+        self.zip233_amount = amount;
+    }
+
     /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, to the
     /// post-quantum input list of the transaction's transparent bundle. The builder signs it with
     /// `signing_key`, whose single-key script the coin must commit to.
@@ -1885,6 +1911,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 value_deltas: v7::ValueDeltas {
                     transparent,
                     fee: -ZatBalance::from(fee.expect("a standard transaction pays a fee")),
+                    nsm: -ZatBalance::from(self.zip233_amount),
                     ..v7::ValueDeltas::default()
                 },
                 coinbase_bundle: None,
@@ -1918,6 +1945,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                         transparent,
                         coinbase,
                         fee,
+                        nsm: -ZatBalance::from(self.zip233_amount),
                         ..v7::ValueDeltas::default()
                     },
                     coinbase_bundle: Some(coinbase_bundle),
@@ -1928,10 +1956,11 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     }
 
     /// Returns the sum of the transparent, post-quantum, Sapling, Orchard, and Ironwood
-    /// value balances.
+    /// value balances, less the value the transaction removes from circulation.
     #[cfg(any(feature = "circuits", feature = "pczt"))]
     fn value_balance<FE>(&self) -> Result<ZatBalance, Error<FE>> {
         let value_balances = [
+            -ZatBalance::from(self.zip233_amount),
             self.transparent_builder.value_balance()?,
             self.pq_builder.value_balance()?,
             ZatBalance::from_i64(
@@ -2236,7 +2265,6 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .transpose()?;
 
         // The signers of the post-quantum inputs, and the unsigned PQ inputs and outputs.
-        let network = self.params.network_type();
         let (pq, pq_signers) = {
             let PqBuilder { inputs, outputs } = self.pq_builder;
             let unsigned = inputs
@@ -2387,7 +2415,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .map_err(Error::TransparentBuild)?;
 
         // Every post-quantum digest is fixed now. Each input gets a signing request for its
-        // single key, under the signing context of the network and its parameter set.
+        // single key.
         let (pq_inputs, pq_outputs, pq_keys) = match unauthed_tx.pq.as_ref() {
             None => (Vec::new(), Vec::new(), Vec::new()),
             Some(parts) => {
@@ -2412,7 +2440,6 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                             parameters,
                             signer.public_key,
                             *digest.as_ref(),
-                            transparent::pq::output::signing_context(network, parameters),
                         ),
                         external,
                     });
@@ -2606,11 +2633,12 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// build process.
     ///
     /// A v7 PCZT may carry legacy and post-quantum transparent inputs and outputs beside
-    /// Sapling, Orchard and Ironwood bundles, but must not be a coinbase transaction. Such
+    /// Sapling, Orchard and Ironwood bundles, but must not be a coinbase transaction or
+    /// remove value from circulation (ZIP 233). Such
     /// a PCZT needs no global field that a v6 PCZT lacks: its transparent value pool delta
     /// follows from the values of its legacy and post-quantum inputs and outputs, each
     /// shielded bundle carries its own delta as its value balance, and the fee delta is
-    /// the negated sum of those. A v7 coinbase transaction returns
+    /// the negated sum of those. A v7 coinbase transaction or removal returns
     /// [`Error::PcztUnsupported`], and one that breaks a v7 transaction rule, such as one
     /// without outputs, returns [`Error::V7Transaction`].
     ///
@@ -2631,8 +2659,12 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         fee_rule: &FR,
     ) -> Result<PcztResult<P>, Error<FR::Error>> {
         let version = self.transaction_version()?;
-        // A v7 coinbase transaction has a coinbase bundle, which PCZTs do not represent.
-        if version == TxVersion::V7 && !matches!(self.build_config, BuildConfig::Standard { .. }) {
+        // A v7 coinbase transaction has a coinbase bundle, and a ZIP 233 removal has an NSM
+        // value pool delta. PCZTs represent neither.
+        if version == TxVersion::V7
+            && (!matches!(self.build_config, BuildConfig::Standard { .. })
+                || !self.zip233_amount.is_zero())
+        {
             return Err(Error::PcztUnsupported(version));
         }
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
@@ -4051,6 +4083,7 @@ mod tests {
             orchard_builder: None,
             ironwood_builder: None,
             pq_builder: Default::default(),
+            zip233_amount: Zatoshis::ZERO,
             _progress_notifier: (),
         };
 

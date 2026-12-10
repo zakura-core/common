@@ -33,7 +33,7 @@
 //! The 160-bit hash opcodes `RIPEMD160`, `SHA1` and `HASH160` are invalid wherever they
 //! appear in a PQ script too. Generic attacks on a 160-bit hash find a collision in about
 //! 2^80 evaluations, and Grover's algorithm finds a preimage in about 2^80 quantum
-//! evaluations; for SHA-256, which the commitment uses, both are about 2^128. Practical
+//! evaluations; for the 32-byte commitment and for SHA-256, both are about 2^128. Practical
 //! collisions are known for SHA-1. SHA extensions accelerate SHA-1 and SHA-256 but not
 //! RIPEMD-160, which on such CPUs makes it the costliest hash per byte of an argument of up
 //! to [`MAX_ARGUMENT_BYTES`]. `SHA256` and `HASH256` remain. A hash lock that pairs with a
@@ -102,8 +102,7 @@
 //!    (`reject_legacy_signature_checks`, `reject_160_bit_hashes`, `reject_copy_opcodes`),
 //!    and every other opcode keeps its legacy meaning.
 //! 3. The shared evaluation loop runs those instructions. A PQ check goes to
-//!    `BudgetedChecker`, which charges it to the spend's [`CheckBudget`] and requires
-//!    `SIGHASH_ALL` before the caller's [`SignatureChecker`] does the cryptography. An
+//!    `BudgetedChecker`, which charges it to the spend's [`CheckBudget`] before the caller's [`SignatureChecker`] does the cryptography. An
 //!    executed `IF` or `NOTIF` must take an empty item or `0x01`
 //!    (`reject_non_minimal_if_argument`).
 //! 4. The spend is valid only if exactly one item is left, and it is true.
@@ -138,15 +137,15 @@ pub const OP_CHECKPQSIGVERIFY: u8 = 0xbb;
 /// Only PQ scripts define it; legacy scripts decode it as an unknown opcode.
 pub const OP_CHECKPQSIGADD: u8 = 0xbc;
 
-/// The only hash type a non-empty PQ signature may name, in its last byte.
+/// The implicit signing mode for PQ sighash variant 0.
 pub const SIGHASH_ALL: u8 = 0x01;
 
 /// The largest input script, including all arguments and the final pushed body.
 /// It fits twenty Bonsai signature pushes and a maximum-size body, or twenty-two
 /// pushes with a smaller body. [`MAX_INPUT_CHECKS`] still limits checks to twenty.
 pub const MAX_INPUT_SCRIPT_BYTES: usize = 170 * 1024;
-/// One Bonsai signature and its hash type byte, the largest argument an input script may push.
-pub const MAX_ARGUMENT_BYTES: usize = 7_813;
+/// One Bonsai signature, the largest argument an input script may push.
+pub const MAX_ARGUMENT_BYTES: usize = 7_812;
 /// Combined primary and alternate stack payload bytes, checked after every opcode.
 pub const MAX_STACK_BYTES: usize = 1024 * 1024;
 /// The longest item an executed `DUP` or `IFDUP` may take: the legacy limit on a stack
@@ -197,10 +196,7 @@ pub enum Error {
 pub trait SignatureChecker {
     /// Checks `signature` against `public_key` for a spend of `script_code`.
     ///
-    /// A non-empty `signature` ends with its hash type byte. The evaluator has already
-    /// decoded that byte strictly and required it to be [`SIGHASH_ALL`], so an implementer
-    /// cannot forget the rule: the digest a PQ spend signs does not depend on the hash type,
-    /// and any other byte would let a third party edit the signature without invalidating it.
+    /// Variant 0 signs with implicit `SIGHASH_ALL`. The checker receives the raw signature.
     ///
     /// An empty `signature` is how a key declines to sign: return `Ok(false)` for it, without
     /// cryptography, once the key is known to be well formed. Any `Err` aborts the spend.
@@ -274,7 +270,7 @@ impl CheckBudget {
 
 /// The caller's [`SignatureChecker`], wrapped with the rules every PQ check opcode
 /// shares: a non-empty signature is charged to the spend's budget before any cryptography
-/// runs, must name `SIGHASH_ALL`, and must then be valid.
+/// runs and must then be valid.
 struct BudgetedChecker<'a> {
     /// The checker the caller supplied, which does the cryptography and the locktime.
     caller_checker: &'a dyn SignatureChecker,
@@ -286,7 +282,7 @@ impl BudgetedChecker<'_> {
     /// Checks one signature for a PQ check opcode, returning whether the key signed.
     ///
     /// An empty `signature` is the key declining to sign: it is free and returns false.
-    /// A non-empty one is charged to the budget, must name `SIGHASH_ALL`, and aborts the
+    /// A non-empty one is charged to the budget and aborts the
     /// spend if it does not verify, so for a non-empty signature the only result is `true`.
     fn charge_and_check(
         &self,
@@ -294,14 +290,14 @@ impl BudgetedChecker<'_> {
         public_key: &[u8],
         script_code: &script::Code,
     ) -> Result<bool, interpreter::Error> {
-        let Some(&hash_type_byte) = signature.last() else {
+        if signature.is_empty() {
             // The caller's checker still sees the declined signature, so a malformed key
             // aborts whether or not it signed.
             return self
                 .caller_checker
                 .check_signature(signature, public_key, script_code)
                 .map(|_| false);
-        };
+        }
         // Charge first, so a check over budget never reaches the cryptography.
         let checks_left = self
             .checks_left
@@ -309,14 +305,6 @@ impl BudgetedChecker<'_> {
             .checked_sub(1)
             .ok_or(interpreter::Error::PqCheckBudget)?;
         self.checks_left.set(checks_left);
-        // After the charge, so a check over budget reports the budget whatever its hash type,
-        // and before the caller's checker, so every implementer gets the rule. Decoded
-        // strictly first, so a byte that is no hash type at all is reported as that.
-        let hash_type = signature::HashType::from_bits(i32::from(hash_type_byte), true)
-            .map_err(|e| interpreter::Error::from(signature::Error::from(e)))?;
-        if hash_type.raw_bits() != i32::from(SIGHASH_ALL) {
-            return Err(interpreter::Error::SigHashNotAll);
-        }
         if self
             .caller_checker
             .check_signature(signature, public_key, script_code)?
@@ -504,7 +492,7 @@ fn reject_legacy_signature_checks(op: PossiblyBad) -> Result<PossiblyBad, script
 /// anywhere in a PQ script, executed or not, and returns every other opcode unchanged.
 ///
 /// A 160-bit hash gives a lock about 2^80 resistance to collisions and to a quantum preimage
-/// search, against about 2^128 for the SHA-256 commitment. `SHA256` and `HASH256` remain.
+/// search, against about 2^128 for the 32-byte commitment. `SHA256` and `HASH256` remain.
 fn reject_160_bit_hashes(op: PossiblyBad) -> Result<PossiblyBad, script::Error> {
     match op {
         PossiblyBad::Good(Opcode::Operation(
@@ -942,6 +930,9 @@ pub fn eval_script(
 mod check_tests;
 
 #[cfg(test)]
+mod limit_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::interpreter::NullSignatureChecker;
@@ -1161,7 +1152,7 @@ mod tests {
     fn twenty_signature_pushes_fit_with_a_maximum_size_body() {
         let mut input = push_len(MAX_ARGUMENT_BYTES).repeat(20);
         input.extend(push_len(MAX_BODY_BYTES));
-        assert_eq!(input.len(), 166_323);
+        assert_eq!(input.len(), 166_303);
         let scanned = SpendingInput::scan(&input).unwrap();
         assert_eq!(scanned.body().len(), MAX_BODY_BYTES);
         assert_eq!(parse_input_stack(scanned.arguments()).unwrap().len(), 20);
@@ -1522,16 +1513,16 @@ mod tests {
         // At most 66 x 520 bytes hashed, as a legacy script could.
         assert_eq!(check(MAX_DUP_BYTES), Ok(true));
         // A signature-size argument would be hashed 66 times over (about 515 KB) for one
-        // 7,813-byte push; the first DUP refuses it before any hashing.
+        // 7,812-byte push; the first DUP refuses it before any hashing.
         assert!(failed_with_dup_size(check(MAX_ARGUMENT_BYTES)));
     }
 
     #[test]
     fn a_copied_signature_buys_no_second_check_even_without_the_dup_limit() {
         // <signature> | DUP <key> CHECKPQSIGVERIFY <key> CHECKPQSIG at real sizes: one
-        // argument of a signature and its hash type, and a 40-byte key. The DUP limit stops
+        // argument of a signature, and a 40-byte key. The DUP limit stops
         // the copy, but the budget would refuse its check anyway: the input pays for one.
-        let signature_bytes = MAX_ARGUMENT_BYTES - 1;
+        let signature_bytes = MAX_ARGUMENT_BYTES;
         let key = check_tests::push(&[0x11; 40]);
         let mut body = vec![0x76];
         body.extend(&key);

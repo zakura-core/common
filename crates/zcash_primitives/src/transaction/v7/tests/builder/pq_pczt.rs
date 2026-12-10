@@ -20,7 +20,6 @@ use ::transparent::{
     pq::{ParameterSet, bonsai},
 };
 use zcash_protocol::{
-    consensus::{NetworkType, Parameters},
     local_consensus::LocalNetwork,
     value::{ZatBalance, Zatoshis},
 };
@@ -52,6 +51,31 @@ const CHANGE_SEED: u8 = 5;
 /// The secret key of the transparent input.
 fn transparent_key() -> secp256k1::SecretKey {
     secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap()
+}
+
+/// Returns the public key and single-key commitment for `seed`. Later calls reuse the
+/// cached pair. Concurrent calls for an uncached seed may derive the same pair independently.
+#[cfg(feature = "std")]
+fn pq_public(seed: u8) -> ([u8; bonsai::PUBLIC_KEY_BYTES], [u8; 32]) {
+    use std::sync::{Mutex, OnceLock};
+
+    type Cache = BTreeMap<u8, ([u8; bonsai::PUBLIC_KEY_BYTES], [u8; 32])>;
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(public) = cache.lock().unwrap().get(&seed) {
+        return *public;
+    }
+    let (key, commitment) = pq_key(seed);
+    let public = (key.public_key(), commitment);
+    cache.lock().unwrap().insert(seed, public);
+    public
+}
+
+/// Without `std` there is nowhere to keep the keys, so each call makes the key again.
+#[cfg(not(feature = "std"))]
+fn pq_public(seed: u8) -> ([u8; bonsai::PUBLIC_KEY_BYTES], [u8; 32]) {
+    let (key, commitment) = pq_key(seed);
+    (key.public_key(), commitment)
 }
 
 /// What a transaction spends: its transparent coins and its PQ coins, in input order.
@@ -93,7 +117,7 @@ fn builder_paying(
     }
     let mut pq_coins = Vec::new();
     for (index, seed) in SEEDS.into_iter().take(pq_inputs).enumerate() {
-        let (key, commitment) = pq_key(seed);
+        let (public_key, commitment) = pq_public(seed);
         let coin = PqTxOut::new(
             Zatoshis::const_from_u64(1_000_000 * (index as u64 + 1)),
             ParameterSet::Bonsai,
@@ -101,7 +125,7 @@ fn builder_paying(
         );
         builder
             .add_transparent_pq_input_external::<Infallible>(
-                &key.public_key(),
+                &public_key,
                 OutPoint::new([2; 32], index as u32),
                 coin,
             )
@@ -123,7 +147,7 @@ fn builder_paying(
         .chain(pq_coins.iter().map(PqTxOut::value))
         .map(Zatoshis::into_u64)
         .sum::<u64>();
-    let (_, change) = pq_key(CHANGE_SEED);
+    let (_, change) = pq_public(CHANGE_SEED);
     builder
         .add_transparent_pq_output::<Infallible>(
             ParameterSet::Bonsai,
@@ -259,7 +283,7 @@ fn sign_pq(parts: &mut PcztParts<LocalNetwork>, holds: &[usize]) {
         .pq_transparent
         .as_mut()
         .unwrap()
-        .sign(&tx, network().network_type(), signer(holds))
+        .sign(&tx, signer(holds))
         .unwrap();
 }
 
@@ -485,8 +509,8 @@ fn the_combiner_refuses_another_sequence_number() {
     }
 }
 
-/// The signer refuses a signature made under another network's context, or with a
-/// trailing hash-type byte, and stores neither.
+/// The signer refuses a signature made under another signing context, or with a trailing
+/// hash-type byte, and stores neither.
 #[test]
 fn the_signer_refuses_a_bad_signature() {
     let (mut parts, _) = pczt(1, false);
@@ -494,21 +518,23 @@ fn the_signer_refuses_a_bad_signature() {
     let bundle = parts.pq_transparent.as_mut().unwrap();
     let mut request = None;
     bundle
-        .sign(&tx, network().network_type(), |r| {
+        .sign(&tx, |r| {
             request = Some(r.clone());
             Ok::<_, Infallible>(None)
         })
         .unwrap();
     let request = request.unwrap();
+    let other_context = pq_key(SEEDS[0])
+        .0
+        .sign(request.digest(), b"another context")
+        .unwrap();
     assert_matches!(
-        bundle.sign(&tx, NetworkType::Main, |_| {
-            Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[0], &request)))
-        }),
+        bundle.sign(&tx, |_| Ok::<_, Infallible>(Some(other_context.clone()))),
         Err(SignerError::Signature(PqSignatureError::Invalid(_)))
     );
-    // With the hash-type byte that the Spend Finalizer appends.
+    // An extra hash-type byte exceeds the scheme length.
     assert_matches!(
-        bundle.sign(&tx, network().network_type(), |r| {
+        bundle.sign(&tx, |r| {
             let mut signature = bonsai_sign(SEEDS[0], r);
             signature.push(::transparent::sighash::SIGHASH_ALL);
             Ok::<_, Infallible>(Some(signature))
@@ -572,7 +598,7 @@ fn the_signer_refuses_a_transaction_with_other_effects() {
             .pq_transparent
             .as_mut()
             .unwrap()
-            .sign(&tx, network().network_type(), signer(&[0, 1])),
+            .sign(&tx, signer(&[0, 1])),
         Err(SignerError::EffectsMismatch)
     );
 }
@@ -589,14 +615,14 @@ fn the_signer_checks_every_input_before_it_signs_one() {
         input.coin = PqTxOut::new(
             input.coin.value(),
             ParameterSet::Bonsai,
-            ::transparent::util::sha256::hash(&input.body),
+            ::transparent::pq::output::commitment_to(&input.body),
         );
     }
     let tx = effects(&parts);
     let mut calls = 0;
     let bundle = parts.pq_transparent.as_mut().unwrap();
     assert_matches!(
-        bundle.sign(&tx, network().network_type(), |request| {
+        bundle.sign(&tx, |request| {
             calls += 1;
             Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[request.pq_input()], request)))
         }),
@@ -629,7 +655,7 @@ fn the_signer_verifies_an_existing_signature_or_script_sig() {
         let mut poisoned = reparse(&poisoned);
         let mut calls = 0;
         assert_matches!(
-            poisoned.sign(&tx, network().network_type(), |request| {
+            poisoned.sign(&tx, |request| {
                 calls += 1;
                 Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[request.pq_input()], request)))
             }),
@@ -648,7 +674,7 @@ fn the_signer_verifies_an_existing_signature_or_script_sig() {
         let mut bundle = reparse(&bundle);
         let mut asked = Vec::new();
         bundle
-            .sign(&tx, network().network_type(), |request| {
+            .sign(&tx, |request| {
                 asked.push(request.pq_input());
                 Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[request.pq_input()], request)))
             })
@@ -662,9 +688,7 @@ fn the_signer_verifies_an_existing_signature_or_script_sig() {
 
 /// The `scriptSig` that the Spend Finalizer writes for `input` from `signature`.
 fn script_sig_of(input: &Input, signature: &[u8]) -> Script {
-    let mut signature = signature.to_vec();
-    signature.push(::transparent::sighash::SIGHASH_ALL);
-    crate::transaction::pq::single_key_script_sig(&signature, input.body())
+    crate::transaction::pq::single_key_script_sig(signature, input.body())
 }
 
 #[test]
@@ -993,9 +1017,7 @@ fn invalid_fee_deltas_fail_before_signing() {
             .pq_transparent
             .as_mut()
             .unwrap()
-            .sign::<_, Infallible>(&tx, network().network_type(), |_| {
-                panic!("signing invalid transaction")
-            });
+            .sign::<_, Infallible>(&tx, |_| panic!("signing invalid transaction"));
         assert_matches!(result, Err(SignerError::TransactionRule(err)) if err == expected);
     }
 }
@@ -1021,9 +1043,7 @@ fn the_signer_checks_claimed_coin_values_before_signing() {
         coin.parameters(),
         *coin.commitment(),
     );
-    let result = bundle.sign::<_, Infallible>(&tx, network().network_type(), |_| {
-        panic!("signing invalid transaction")
-    });
+    let result = bundle.sign::<_, Infallible>(&tx, |_| panic!("signing invalid transaction"));
     assert_matches!(result, Err(SignerError::TransparentDeltaMismatch));
 }
 
@@ -1039,9 +1059,7 @@ fn the_signer_checks_for_repeated_legacy_and_pq_outpoints() {
         .pq_transparent
         .as_mut()
         .unwrap()
-        .sign::<_, Infallible>(&tx, network().network_type(), |_| {
-            panic!("signing invalid transaction")
-        });
+        .sign::<_, Infallible>(&tx, |_| panic!("signing invalid transaction"));
     // The v7 transaction rules see the repeated outpoint before the Signer's own pass.
     assert_matches!(
         result,
@@ -1075,5 +1093,195 @@ fn key_origin_updates_preserve_the_previous_value_on_error() {
         );
         assert_eq!(bundle.inputs()[0].key_origin(), Some(&valid));
         assert_eq!(bundle.outputs()[0].key_origin(), Some(&valid));
+    }
+}
+
+/// Property tests: the order in which a transaction's PQ signatures arrive does not change
+/// the transaction. They keep their slow fixtures in `std` statics.
+#[cfg(feature = "std")]
+mod order {
+    use std::sync::OnceLock;
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// The number of PQ inputs of the transaction below, each signed by its own key.
+    const INPUTS: usize = SEEDS.len();
+
+    /// The signature of each PQ input of `builder(INPUTS, true)`'s transaction, in input
+    /// order, and that transaction's bytes once the external signing path applies them.
+    /// They are made once: a Bonsai signature takes most of a second in an unoptimized
+    /// test build.
+    fn signed() -> &'static (Vec<Vec<u8>>, Vec<u8>) {
+        static SIGNED: OnceLock<(Vec<Vec<u8>>, Vec<u8>)> = OnceLock::new();
+        SIGNED.get_or_init(|| {
+            let (builder, signing_set, _) = builder(INPUTS, true);
+            let mut unsigned = build_for_signing(builder, &signing_set);
+            let requests = unsigned.pq_signing_requests().to_vec();
+            assert!(
+                requests
+                    .iter()
+                    .enumerate()
+                    .all(|(index, request)| request.pq_input() == index)
+            );
+            let signatures: Vec<_> = requests
+                .iter()
+                .map(|request| bonsai_sign(SEEDS[request.pq_input()], request))
+                .collect();
+            unsigned
+                .apply_pq_signatures(requests.iter().map(|r| r.id()).zip(signatures.clone()))
+                .unwrap();
+            (signatures, bytes(unsigned.finish().unwrap().transaction()))
+        })
+    }
+
+    /// An order of the PQ inputs, and after each input whether the signatures gathered so
+    /// far are applied in one call.
+    fn arb_batches() -> impl Strategy<Value = (Vec<usize>, Vec<bool>)> {
+        (
+            Just((0..INPUTS).collect::<Vec<_>>()).prop_shuffle(),
+            proptest::collection::vec(any::<bool>(), INPUTS),
+        )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(16))]
+
+        /// External signatures applied in any order, in one call or over several, give the
+        /// same transaction.
+        #[test]
+        fn external_signatures_give_one_transaction_in_any_order(
+            (order, apply_after) in arb_batches(),
+        ) {
+            let (signatures, expected) = signed();
+            let (builder, signing_set, _) = builder(INPUTS, true);
+            let mut unsigned = build_for_signing(builder, &signing_set);
+            let ids: Vec<_> = unsigned.pq_signing_requests().iter().map(|r| r.id()).collect();
+            let mut batch = Vec::new();
+            for (position, &input) in order.iter().enumerate() {
+                batch.push((ids[input], signatures[input].clone()));
+                if apply_after[position] || position + 1 == order.len() {
+                    unsigned.apply_pq_signatures(batch.drain(..)).unwrap();
+                }
+            }
+            prop_assert_eq!(&bytes(unsigned.finish().unwrap().transaction()), expected);
+        }
+    }
+
+    /// The unsigned PQ section of `pczt(INPUTS, true)`, and each input's signature and the
+    /// `scriptSig` the Spend Finalizer writes from it.
+    struct Sections {
+        unsigned: Bundle,
+        signatures: Vec<Vec<u8>>,
+        script_sigs: Vec<Script>,
+    }
+
+    fn sections() -> &'static Sections {
+        static SECTIONS: OnceLock<Sections> = OnceLock::new();
+        SECTIONS.get_or_init(|| {
+            let (mut parts, _) = pczt(INPUTS, true);
+            let unsigned = parts.pq_transparent.clone().unwrap();
+            // The PCZT Signer checks each signature against its own digest, so this also
+            // checks that the builder and the PCZT sign the same digests.
+            let tx = effects(&parts);
+            let (signatures, _) = signed();
+            let signed = parts.pq_transparent.as_mut().unwrap();
+            signed
+                .sign::<_, Infallible>(&tx, |request| {
+                    Ok(Some(signatures[request.pq_input()].clone()))
+                })
+                .unwrap();
+            signed.finalize_spends().unwrap();
+            Sections {
+                unsigned,
+                signatures: signatures.clone(),
+                script_sigs: signed
+                    .inputs()
+                    .iter()
+                    .map(|input| input.script_sig().unwrap().clone())
+                    .collect(),
+            }
+        })
+    }
+
+    /// The number of partial sections the Combiner merges.
+    const PARTIALS: usize = 3;
+
+    /// Which partial sections hold each optional field of one input: bit `j` of each mask
+    /// is partial section `j`. A field that no section holds stays unset.
+    #[derive(Clone, Debug)]
+    struct Holders {
+        signature: u8,
+        script_sig: u8,
+        key_origin: u8,
+        note: u8,
+    }
+
+    fn arb_holders() -> impl Strategy<Value = Holders> {
+        let mask = || 0u8..(1 << PARTIALS);
+        (mask(), mask(), mask(), mask()).prop_map(|(signature, script_sig, key_origin, note)| {
+            Holders {
+                signature,
+                script_sig,
+                key_origin,
+                note,
+            }
+        })
+    }
+
+    /// The section holding the fields that `holds(mask)` selects, for every input, and
+    /// a key origin on the change output if `holds(output_origin)`.
+    fn section(holders: &[Holders], output_origin: u8, holds: impl Fn(u8) -> bool) -> Bundle {
+        let sections = sections();
+        let mut bundle = sections.unsigned.clone();
+        for (index, (input, holders)) in bundle.inputs.iter_mut().zip(holders).enumerate() {
+            if holds(holders.signature) {
+                input.signature = Some(sections.signatures[index].clone());
+            }
+            if holds(holders.script_sig) {
+                input.script_sig = Some(sections.script_sigs[index].clone());
+            }
+            if holds(holders.key_origin) {
+                input.set_key_origin(key_origin(index as u32)).unwrap();
+            }
+            if holds(holders.note) {
+                input.set_proprietary("wallet:note".into(), alloc::vec![index as u8]);
+            }
+        }
+        if holds(output_origin) {
+            bundle.outputs[0].set_key_origin(key_origin(99)).unwrap();
+        }
+        bundle
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// Partial sections that each hold some of the signatures, `scriptSig`s, key
+        /// origins and proprietary fields merge, in any order, into the section that holds
+        /// all of them. Every section, partial or merged, reads back through the parsers
+        /// as itself.
+        #[test]
+        fn partial_sections_merge_in_any_order(
+            holders in proptest::collection::vec(arb_holders(), INPUTS),
+            output_origin in 0u8..(1 << PARTIALS),
+            order in Just((0..PARTIALS).collect::<Vec<_>>()).prop_shuffle(),
+        ) {
+            let partials: Vec<_> = (0..PARTIALS)
+                .map(|j| section(&holders, output_origin, |mask| mask >> j & 1 == 1))
+                .collect();
+            let all = section(&holders, output_origin, |mask| mask != 0);
+
+            let mut merged = Some(partials[order[0]].clone());
+            for &j in &order[1..] {
+                merged = merged.and_then(|m| m.merge(partials[j].clone()));
+            }
+            prop_assert_eq!(merged.as_ref(), Some(&all));
+
+            for section in partials.iter().chain([&all]) {
+                prop_assert_eq!(&reparse(section), section);
+            }
+        }
     }
 }

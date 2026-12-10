@@ -3,7 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use transparent::{address::Script, bundle::OutPoint, util::sha256};
+use transparent::{address::Script, bundle::OutPoint, pq::output::commitment_to};
 use zcash_protocol::{TxId, value::Zatoshis};
 use zcash_script::pq;
 
@@ -82,7 +82,7 @@ impl Input {
         {
             return Err(ParseError::ScriptSigTooLarge);
         }
-        if sha256::hash(&body) != commitment {
+        if commitment_to(&body) != commitment {
             return Err(ParseError::BodyMismatch);
         }
         // A spend reveals the committed script as its final push. A `scriptSig` that

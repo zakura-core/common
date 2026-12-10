@@ -57,7 +57,7 @@ fn hasher(personal: &[u8; 16]) -> StateWrite {
 /// hashes no coins into `amounts_sig_digest` and `scriptpubkeys_sig_digest` (its S.2c and
 /// S.2d), but variant 0 admits only `SIGHASH_ALL`:
 /// [`V7SignatureHashes::signature_hash`] refuses any other hash type for a legacy input,
-/// the PQ script rules refuse any other hash type for a PQ signature, and a shielded
+/// PQ signatures use this mode implicitly, and a shielded
 /// signature has none. So every digest commits to the coins of every input, through S.3,
 /// S.4 and S.4b.
 ///

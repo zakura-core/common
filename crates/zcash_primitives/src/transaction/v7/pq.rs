@@ -68,8 +68,8 @@ use super::{
 };
 use crate::encoding::{ReadBytesExt, WriteBytesExt};
 
-/// The only output format defined so far, in which the commitment is the SHA-256 hash of
-/// the committed script.
+/// The only output format defined so far, in which the commitment is the personalized
+/// BLAKE2b-256 hash of the committed script.
 pub const PQ_FORMAT_0: u8 = 0;
 
 /// Returns the parameter set that an output's format and scheme bytes select, or `None`

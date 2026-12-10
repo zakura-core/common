@@ -1,10 +1,7 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use transparent::{
-    bundle::TxOut, pq::output::signing_context, sighash::TransparentAuthorizingContext,
-};
-use zcash_protocol::consensus::NetworkType;
+use transparent::{bundle::TxOut, sighash::TransparentAuthorizingContext};
 use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 
 use crate::transaction::{
@@ -21,9 +18,8 @@ impl super::Bundle {
     /// come from [`Self::extract_effects`]. For each input without a signature or
     /// `scriptSig`, this
     /// computes the input's PQ signature digest from `tx` and [`Self::coins`], and passes
-    /// `sign` a [`PqSigningRequest`] for the key that [`super::Input::body`] names, under
-    /// the signing context of `network`. `sign` returns the bare signature, or `None` to
-    /// leave the input to another signer.
+    /// `sign` a [`PqSigningRequest`] for the key that [`super::Input::body`] names. `sign`
+    /// returns the bare signature, or `None` to leave the input to another signer.
     ///
     /// An input that already has a signature or a `scriptSig` must spend its coin under
     /// that digest, or this returns [`SignerError::InvalidExistingSignature`]. Another
@@ -42,14 +38,13 @@ impl super::Bundle {
     pub fn sign<A, E>(
         &mut self,
         tx: &TransactionData<A>,
-        network: NetworkType,
         sign: impl FnMut(&PqSigningRequest) -> Result<Option<Vec<u8>>, E>,
     ) -> Result<(), SignerError<E>>
     where
         A: Authorization,
         A::TransparentAuth: TransparentAuthorizingContext,
     {
-        self.prepare_signing(tx, network)?.sign(sign)
+        self.prepare_signing(tx)?.sign(sign)
     }
 
     /// Checks v7 transaction rules, outpoints, claimed coin values, and existing
@@ -58,7 +53,6 @@ impl super::Bundle {
     pub fn prepare_signing<A, E>(
         &mut self,
         tx: &TransactionData<A>,
-        network: NetworkType,
     ) -> Result<PreparedSigner<'_>, SignerError<E>>
     where
         A: Authorization,
@@ -83,7 +77,7 @@ impl super::Bundle {
         });
         tx.check_transparent_delta(&legacy_coins, &self.coins())
             .map_err(|_| SignerError::TransparentDeltaMismatch)?;
-        let requests = self.signing_requests(tx, network)?;
+        let requests = self.signing_requests(tx)?;
 
         Ok(PreparedSigner {
             bundle: self,
@@ -99,7 +93,6 @@ impl super::Bundle {
     fn signing_requests<A, E>(
         &self,
         tx: &TransactionData<A>,
-        network: NetworkType,
     ) -> Result<Vec<PqSigningRequest>, SignerError<E>>
     where
         A: Authorization,
@@ -122,11 +115,10 @@ impl super::Bundle {
                     lock_time: i64::from(tx.lock_time()),
                     is_final: input.effective_sequence() == u32::MAX,
                 };
-                let spends =
-                    input
-                        .coin
-                        .pq_output()
-                        .verify_spend(network, &script_sig.0.0, &checker);
+                let spends = input
+                    .coin
+                    .pq_output()
+                    .verify_spend(&script_sig.0.0, &checker);
                 if !matches!(spends, Ok(true)) {
                     return Err(SignerError::InvalidExistingSignature(index));
                 }
@@ -137,13 +129,7 @@ impl super::Bundle {
                 .ok_or(SignerError::UnsupportedBody(index))?
                 .to_vec();
             let parameters = input.coin.parameters();
-            let request = PqSigningRequest::new(
-                index,
-                parameters,
-                public_key,
-                digest,
-                signing_context(network, parameters),
-            );
+            let request = PqSigningRequest::new(index, parameters, public_key, digest);
             match &input.signature {
                 Some(signature) => request
                     .check(signature)
@@ -217,7 +203,7 @@ pub enum SignerError<E> {
     /// The input at this index does not spend a single-key coin, so no one key signs it.
     UnsupportedBody(usize),
     /// The input at this index already has a signature or a `scriptSig` that does not
-    /// spend its coin under the transaction's digest and the network's signing context.
+    /// spend its coin under the transaction's digest.
     InvalidExistingSignature(usize),
     /// The claimed values of the coins that the legacy and PQ inputs spend, less the values
     /// of the legacy and PQ outputs, are not the transparent value pool delta that the

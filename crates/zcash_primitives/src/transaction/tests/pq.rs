@@ -4,6 +4,10 @@
 
 use alloc::vec::Vec;
 
+// The property tests keep their slow fixtures in `std` statics.
+#[cfg(feature = "std")]
+mod properties;
+
 use crate::transaction::{
     TransactionData,
     pq::{PqInputError, pq_sighash, transparent_sighash},
@@ -18,10 +22,9 @@ use transparent::{
         bonsai::{self as crypto, SigningKey},
         output,
     },
-    sighash,
 };
 use zcash_protocol::{
-    consensus::{BranchId, NetworkType},
+    consensus::BranchId,
     value::{ZatBalance, Zatoshis},
 };
 use zcash_script::{
@@ -32,9 +35,8 @@ use zcash_script::{
 
 /// The parameter set of every PQ output these tests spend.
 const PARAMETERS: ParameterSet = ParameterSet::Bonsai;
-/// The network the tests spend on, and the context its signatures sign under.
-const NETWORK: NetworkType = NetworkType::Main;
-const CONTEXT: &[u8] = output::signing_context(NETWORK, PARAMETERS);
+/// The context every PQ signature signs under.
+const CONTEXT: &[u8] = output::SIGNING_CONTEXT;
 
 fn program(key: &[u8]) -> Code {
     let mut bytes = vec![u8::try_from(key.len()).unwrap()];
@@ -221,8 +223,7 @@ fn signed_input_at(
     context: &[u8],
 ) -> Vec<u8> {
     let digest = pq_digest(tx, index);
-    let mut signature = key.sign(&digest, context).unwrap();
-    signature.push(sighash::SIGHASH_ALL);
+    let signature = key.sign(&digest, context).unwrap();
     let mut input = pushed(&signature);
     input.extend_from_slice(&pushed(&body.0));
     input
@@ -250,22 +251,21 @@ fn check(tx: &Fixture) -> Result<bool, output::Error> {
 }
 
 fn check_at(tx: &Fixture, index: usize) -> Result<bool, output::Error> {
-    verify_on(tx, &[], &tx.spent, index, NETWORK)
+    verify_on(tx, &[], &tx.spent, index)
 }
 
 /// Prepares `tx` with the outputs its legacy and PQ inputs spend, `legacy` and `pq`, and
-/// verifies its PQ input at `index` on `network`. `Ok(false)` is a script that ended false.
+/// verifies its PQ input at `index`. `Ok(false)` is a script that ended false.
 fn verify_on(
     tx: &TransactionData<TestUnauthorized>,
     legacy: &[TxOut],
     pq: &[PqTxOut],
     index: usize,
-    network: NetworkType,
 ) -> Result<bool, output::Error> {
     let prepared = tx
         .prepare_pq_inputs(legacy, pq)
         .expect("the previous outputs match the transparent delta");
-    match prepared.verify(network, index) {
+    match prepared.verify(index) {
         Ok(()) => Ok(true),
         Err(PqInputError::ScriptFalse) => Ok(false),
         Err(PqInputError::Output(error)) => Err(error),
@@ -279,11 +279,8 @@ fn transaction_verifier_checks_the_input_and_its_previous_outputs() {
     let tx = transaction(&body);
     let spent = pq_previous_outputs(&tx);
     let prepared = tx.prepare_pq_inputs(&[], &spent).unwrap();
-    assert_eq!(prepared.verify(NETWORK, 1), Err(PqInputError::MissingInput));
-    assert_eq!(
-        prepared.verify(NETWORK, usize::MAX),
-        Err(PqInputError::MissingInput)
-    );
+    assert_eq!(prepared.verify(1), Err(PqInputError::MissingInput));
+    assert_eq!(prepared.verify(usize::MAX), Err(PqInputError::MissingInput));
     assert_eq!(
         tx.prepare_pq_inputs(&[], &[]).err(),
         Some(PqInputError::PreviousOutputCount)
@@ -344,10 +341,10 @@ fn prepared_inputs_match_the_per_input_digests_and_verdicts() {
             "PQ input {index}"
         );
     }
-    assert_eq!(prepared.verify(NETWORK, 0), Ok(()));
+    assert_eq!(prepared.verify(0), Ok(()));
     assert_eq!(check_at(&tx, 1), spend_null_fail());
-    assert_eq!(prepared.verify(NETWORK, 2), Ok(()));
-    assert_eq!(prepared.verify(NETWORK, 3), Err(PqInputError::MissingInput));
+    assert_eq!(prepared.verify(2), Ok(()));
+    assert_eq!(prepared.verify(3), Err(PqInputError::MissingInput));
 
     // The node caches the prepared value beside an owned transaction and verifies
     // the inputs on several threads.
@@ -370,14 +367,14 @@ fn prepared_verification_is_bound_to_the_original_payment() {
     let redirected = tx.prepare_pq_inputs(&[], &tx.spent).unwrap();
     assert_ne!(original.input_digest(0), redirected.input_digest(0));
     assert_eq!(
-        redirected.verify(NETWORK, 0),
+        redirected.verify(0),
         Err(PqInputError::Output(spend_null_fail().unwrap_err()))
     );
 
     // A later script change cannot replace the authorization already prepared either.
     install_input(&mut tx, &[]);
     drop(tx);
-    assert_eq!(original.verify(NETWORK, 0), Ok(()));
+    assert_eq!(original.verify(0), Ok(()));
 }
 
 /// A 2-of-3 `CHECKPQSIGADD` body accepts each pair of signers, each in its own slot.
@@ -419,31 +416,18 @@ fn serialized_threshold_authenticates_each_signer_in_its_own_slot() {
     assert_eq!(check(&tx), spend_null_fail());
 }
 
-/// The serialized input with its one signature's hash type byte replaced. The
-/// signature is the last byte before the pushed body.
-fn with_hash_type(input: &[u8], body: &Code, selector: u8) -> Vec<u8> {
-    let mut changed = input.to_vec();
-    let position = input.len() - pushed(&body.0).len() - 1;
-    changed[position] = selector;
-    changed
-}
-
-/// A PQ signature must name `SIGHASH_ALL`. A valid signature naming another hash type
-/// that ZIP 244 defines is refused for the hash type alone, before any digest is looked
-/// for.
 #[test]
-fn a_pq_signature_must_name_sighash_all() {
+fn a_pq_spend_rejects_the_old_suffixed_signature() {
     let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
     let body = program(&key.public_key());
     let mut tx = transaction(&body);
-    let input = signed_input(&key, &tx, &body, CONTEXT);
-    install_input(&mut tx, &input);
-    assert_eq!(check(&tx), Ok(true));
-    install_input(
-        &mut tx,
-        &with_hash_type(&input, &body, sighash::SIGHASH_NONE),
+    let mut signature = key.sign(&pq_digest(&tx, 0), CONTEXT).unwrap();
+    signature.push(1);
+    install_input(&mut tx, &[pushed(&signature), pushed(&body.0)].concat());
+    assert_eq!(
+        check(&tx),
+        Err(output::Error::Pq(zcash_script::pq::Error::PushSize))
     );
-    assert_eq!(check(&tx), checksig_error(InterpreterError::SigHashNotAll));
 }
 
 #[test]
@@ -548,7 +532,7 @@ fn a_pq_only_spend_keeps_its_lock_time_on_the_wire() {
         parsed
             .prepare_pq_inputs(&[], &pq_previous_outputs(&tx))
             .unwrap()
-            .verify(NETWORK, 0),
+            .verify(0),
         Ok(())
     );
 }
@@ -639,12 +623,6 @@ fn serialized_spend_authenticates_the_committed_script_and_transaction() {
     let mut changed_tx = v7_transaction(&changed_body, 1);
     install_input(&mut changed_tx, &substituted);
     assert_eq!(check(&changed_tx), spend_null_fail());
-
-    // Another network signs under another context.
-    assert_eq!(
-        verify_on(&tx, &[], &tx.spent, 0, NetworkType::Test),
-        spend_null_fail()
-    );
 }
 
 /// Each PQ signature commits to every coin the transaction spends, legacy and PQ, and its
@@ -680,8 +658,7 @@ fn a_pq_signature_commits_to_every_coin_spent() {
     let pq = tx.spent.clone();
 
     let signed = |digest: [u8; 32]| {
-        let mut signature = key.sign(&digest, CONTEXT).unwrap();
-        signature.push(sighash::SIGHASH_ALL);
+        let signature = key.sign(&digest, CONTEXT).unwrap();
         [pushed(&signature), pushed(&body.0)].concat()
     };
     for index in 0..2 {
@@ -689,7 +666,7 @@ fn a_pq_signature_commits_to_every_coin_spent() {
         install_input_at(&mut tx, index, &input);
     }
     for index in 0..2 {
-        assert_eq!(verify_on(&tx, &legacy, &pq, index, NETWORK), Ok(true));
+        assert_eq!(verify_on(&tx, &legacy, &pq, index), Ok(true));
     }
 
     // Another value for the other PQ coin changes input 0's digest. Preparation refuses
@@ -712,17 +689,11 @@ fn a_pq_signature_commits_to_every_coin_spent() {
     // commits to its own coin's value.
     let swapped = [pq[1], pq[0]];
     for index in 0..2 {
-        assert_eq!(
-            verify_on(&tx, &legacy, &swapped, index, NETWORK),
-            spend_null_fail()
-        );
+        assert_eq!(verify_on(&tx, &legacy, &swapped, index), spend_null_fail());
     }
     // Another script for the legacy coin leaves the delta alone and changes every digest.
     let other_script = [TxOut::new(legacy[0].value(), Script(Code(vec![0x52])))];
-    assert_eq!(
-        verify_on(&tx, &other_script, &pq, 0, NETWORK),
-        spend_null_fail()
-    );
+    assert_eq!(verify_on(&tx, &other_script, &pq, 0), spend_null_fail());
 
     // The legacy and PQ digests of input 0 are in the same bundle, (0, 0), and the PQ
     // context tag keeps them apart: the PQ key's signature over the legacy digest does
@@ -730,7 +701,7 @@ fn a_pq_signature_commits_to_every_coin_spent() {
     let legacy_digest = transparent_sighash(&tx, 0, &legacy, &pq).unwrap();
     assert_ne!(Some(legacy_digest), pq_sighash(&tx, 0, &legacy, &pq));
     install_input_at(&mut tx, 0, &signed(legacy_digest));
-    assert_eq!(verify_on(&tx, &legacy, &pq, 0, NETWORK), spend_null_fail());
+    assert_eq!(verify_on(&tx, &legacy, &pq, 0), spend_null_fail());
 }
 
 #[test]

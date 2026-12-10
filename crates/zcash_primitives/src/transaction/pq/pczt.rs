@@ -136,7 +136,8 @@ pub struct Input {
     /// The script that the coin commits to, which the spend reveals.
     ///
     /// - The Constructor sets this.
-    /// - Its SHA-256 hash is the coin's commitment; parsing checks this.
+    /// - Its format 0 commitment ([`transparent::pq::output::commitment_to`]) is the coin's
+    ///   commitment; parsing checks this.
     /// - For a single-key coin this is `push(public key) ‖ OP_CHECKPQSIG`, so it names
     ///   the key that must sign.
     pub(crate) body: Vec<u8>,
@@ -152,7 +153,7 @@ pub struct Input {
     /// without a hash-type byte.
     ///
     /// - A Signer sets this.
-    /// - The Spend Finalizer appends `SIGHASH_ALL`, writes the `scriptSig` and clears
+    /// - The Spend Finalizer writes the `scriptSig` and clears
     ///   this.
     pub(crate) signature: Option<Vec<u8>>,
 
@@ -249,11 +250,9 @@ impl Input {
     }
 
     /// The `scriptSig` that the Spend Finalizer writes from `signature`: the signature
-    /// with `SIGHASH_ALL` appended, then the committed script.
+    /// followed by the committed script.
     fn single_key_script_sig(&self, signature: &[u8]) -> Script {
-        let mut signature = signature.to_vec();
-        signature.push(transparent::sighash::SIGHASH_ALL);
-        super::single_key_script_sig(&signature, &self.body)
+        super::single_key_script_sig(signature, &self.body)
     }
 
     /// Returns `false` if the input has both a signature and a `scriptSig`, and the
@@ -338,8 +337,7 @@ impl Output {
 /// Where a PQ key comes from: enough for a signer that holds the wallet's seed to derive
 /// the key, without trusting the host to name it.
 ///
-/// The network is not part of the origin. A signer knows its own network, and the
-/// signing context binds it.
+/// The network is not part of the origin. A signer knows its own network.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyOrigin {
     seed_fingerprint: [u8; 32],
