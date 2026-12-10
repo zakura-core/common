@@ -3,13 +3,13 @@
 These files contain public test material, never wallet secrets.
 
 They are the `fixture-key-message-130` case of the Bonsai repository's
-[`vectors/kat.json`](https://github.com/valargroup/bonsai/blob/ee1a5e4cdfe1bf5ea086030b26a60e6fb11d2c7f/vectors/kat.json),
-at the `zpq-blake2-160` 0.4.0-rc.1 release this crate depends on. That file's SHA-256 is
-`b7479bcbacd740514a9fc71056b2b2904b3de0e71f02ad20819040c0cffc12c4`.
+[`vectors/kat.json`](https://github.com/valargroup/bonsai/blob/58258f1a40850bf6ea13460efb8d23a585e2f358/vectors/kat.json),
+at the `zpq-blake2-160` 0.4.0-rc.2 release this crate depends on. That file's SHA-256 is
+`bb02e4dad232f9777e3392e10943673b91093786bf6fb3a495fcaf233eff5b1c`.
 
 - `bonsai_ledger.seed` is 60 bytes: the case's 40-byte `secret` and 20-byte `pk_seed`, in that
   order. The key is a regular one.
-- `bonsai_ledger.pk` is the 40-byte public key, the same bytes as the repository's
+- `bonsai_ledger.pk.hex` is the lowercase hex encoding of the 40-byte public key in
   `vectors/pk.bin`.
 - `bonsai_ledger_130.msg` and `bonsai_ledger_130.sig` are the repository's `vectors/130.msg`
   and `vectors/130.sig`, a 36-byte message and its 7,812-byte signature with no context.
@@ -18,8 +18,8 @@ To check the files against that release, from this directory:
 
 ```sh
 git clone https://github.com/valargroup/bonsai.git /tmp/bonsai
-git -C /tmp/bonsai checkout ee1a5e4cdfe1bf5ea086030b26a60e6fb11d2c7f
-cmp bonsai_ledger.pk /tmp/bonsai/vectors/pk.bin
+git -C /tmp/bonsai checkout 58258f1a40850bf6ea13460efb8d23a585e2f358
+xxd -r -p bonsai_ledger.pk.hex | cmp - /tmp/bonsai/vectors/pk.bin
 cmp bonsai_ledger_130.msg /tmp/bonsai/vectors/130.msg
 cmp bonsai_ledger_130.sig /tmp/bonsai/vectors/130.sig
 python3 -c 'import json, sys; c = next(c for c in json.load(open("/tmp/bonsai/vectors/kat.json"))["cases"] if c["name"] == "fixture-key-message-130"); sys.exit(open("bonsai_ledger.seed", "rb").read() != bytes.fromhex(c["secret"] + c["pk_seed"]))'

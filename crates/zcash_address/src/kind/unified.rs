@@ -22,7 +22,7 @@ pub(crate) mod ivk;
 pub mod pq_lookup;
 mod revision;
 
-pub use address::{Address, Receiver};
+pub use address::{Address, R2AddressPrefix, Receiver};
 pub use fvk::{Fvk, Ufvk};
 pub use ivk::{Ivk, Uivk};
 pub use revision::Revision;
@@ -60,7 +60,8 @@ pub const PQ_FORMAT_0_TYPECODE: u32 = 0x04;
 /// The output format byte a payment to a [`PQ_FORMAT_0_TYPECODE`] receiver carries.
 pub const PQ_FORMAT_0: u8 = 0;
 
-/// The length of a format 0 commitment: a SHA-256 hash of the spending script.
+/// The length of a format 0 commitment: a personalized BLAKE2b-256 hash of the spending
+/// script.
 pub const PQ_COMMITMENT_BYTES: usize = 32;
 
 /// The length of a post-quantum receiver's data: the scheme byte, then the commitment.
@@ -548,6 +549,10 @@ pub enum ParseError {
     /// A Unified Full Viewing Key contains a post-quantum item (`0x04`), which no full
     /// viewing key may carry.
     PqItemInFullViewingKey,
+    /// The post-quantum item (`0x04`) of a Unified Incoming Viewing Key has data of this
+    /// length in bytes. Its data must be one or more post-quantum receivers of
+    /// [`PQ_RECEIVER_BYTES`] bytes each, so the length must be a non-zero multiple of 33.
+    InvalidPqItemLength(usize),
     /// The unified container contains a duplicated typecode.
     DuplicateTypecode(Typecode),
     /// The parsed typecode exceeds the maximum allowed CompactSize value.
@@ -565,8 +570,11 @@ pub enum ParseError {
     /// A MUST-understand metadata typecode was encountered that this implementation
     /// does not recognize.
     NotUnderstood(u32),
-    /// A transparent receiver was found in a Revision 2 Unified Address.
+    /// A transparent receiver was found in a Revision 2 Unified Address encoded with the
+    /// shielded-only (`zu`) prefix.
     TransparentReceiverInR2Address,
+    /// A transparent-including Revision 2 address contains only known shielded receivers.
+    NoTransparentReceiverInR2TuAddress,
     /// The unified container has no data items.
     NoDataItems,
     /// A metadata item has an invalid length.
@@ -600,6 +608,11 @@ impl fmt::Display for ParseError {
                 f,
                 "a unified full viewing key cannot contain a post-quantum item"
             ),
+            ParseError::InvalidPqItemLength(length) => write!(
+                f,
+                "post-quantum incoming viewing key item has {length} bytes of data, \
+                 which is not a non-zero multiple of {PQ_RECEIVER_BYTES}"
+            ),
             ParseError::DuplicateTypecode(c) => write!(f, "Duplicate typecode {}", u32::from(*c)),
             ParseError::InvalidTypecodeValue(v) => write!(f, "Typecode value out of range {v}"),
             ParseError::InvalidEncoding(msg) => write!(f, "Invalid encoding: {msg}"),
@@ -618,7 +631,13 @@ impl fmt::Display for ParseError {
             ParseError::TransparentReceiverInR2Address => {
                 write!(
                     f,
-                    "Transparent receivers are not permitted in Revision 2 Unified Addresses"
+                    "Transparent receivers are not permitted in Revision 2 `zu` Unified Addresses"
+                )
+            }
+            ParseError::NoTransparentReceiverInR2TuAddress => {
+                write!(
+                    f,
+                    "Revision 2 `tu` Unified Addresses cannot contain only known shielded receivers"
                 )
             }
             ParseError::NoDataItems => {
@@ -746,6 +765,15 @@ pub(crate) mod private {
         /// of the container type; the caller is guaranteed to check the
         /// general invariants that apply to all unified containers.
         fn from_inner(revision: Revision, items: Vec<Uitem<Self::Item>>) -> Self;
+
+        // Viewing keys have one prefix per revision and network.
+        fn with_decoded_hrp(self, _hrp: &str) -> Result<Self, ParseError> {
+            Ok(self)
+        }
+
+        fn encoding_hrp(&self, network: &NetworkType) -> &'static str {
+            Self::network_hrp(network, self.revision(), false)
+        }
 
         fn network_hrp(
             network: &NetworkType,
@@ -1034,13 +1062,14 @@ pub(crate) mod private {
             // typecode this crate does not recognise is ignored, as ZIP 316 requires, so
             // a container that pairs 0x04 with an item defined later still parses. The
             // typecodes are compared by value, because a consumer built without support
-            // for a pool carries that pool's item as an opaque item. Metadata is checked
-            // independently. This is the Consumer rule. `Encoding::try_from_items` also
+            // for a pool carries that pool's item as an opaque item, and a UIVK carries its
+            // post-quantum item as one. Metadata is checked independently. This is the
+            // Consumer rule. For addresses and incoming viewing keys, `Encoding::try_from_items`
             // applies the stricter Producer rule.
             let has_pq = items.iter().any(|item| {
                 matches!(
                     item,
-                    Uitem::Data(d) if d.typecode() == super::DataTypecode::PqTransparent
+                    Uitem::Data(d) if u32::from(d.typecode()) == super::PQ_FORMAT_0_TYPECODE
                 )
             });
             if has_pq {
@@ -1089,31 +1118,8 @@ pub(crate) mod private {
             buf: T,
             revision: Revision,
         ) -> Result<Self, ParseError> {
-            let result = Self::parse_items(hrp, buf, revision)
-                .and_then(|items| Self::try_from_items_internal(revision, items))?;
-
-            // Enforce HRP-content consistency for R2 addresses.
-            if revision == Revision::R2 && Self::IS_ADDRESS {
-                let is_ti_hrp = hrp == Self::MAINNET_R2_TI
-                    || hrp == Self::TESTNET_R2_TI
-                    || hrp == Self::REGTEST_R2_TI;
-
-                let has_transparent = result
-                    .items_as_parsed()
-                    .iter()
-                    .any(|item| matches!(item, Uitem::Data(d) if d.typecode().is_transparent()));
-
-                // A `zu` address must not contain any transparent receiver. ZIP 316
-                // imposes no further constraint on its contents: a `zu` address whose
-                // only data item is of an unrecognised type is well-formed. A `tu`
-                // address has no additional constraints beyond those enforced by
-                // `try_from_items_internal`.
-                if !is_ti_hrp && has_transparent {
-                    return Err(ParseError::TransparentReceiverInR2Address);
-                }
-            }
-
-            Ok(result)
+            let items = Self::parse_items(hrp, buf, revision)?;
+            Self::try_from_items_internal(revision, items)?.with_decoded_hrp(hrp)
         }
     }
 
@@ -1296,6 +1302,9 @@ impl Checksum for Bech32mZip316 {
 }
 
 #[cfg(test)]
+mod canonical_tests;
+
+#[cfg(test)]
 mod encodable_length_tests;
 
 /// Trait providing common encoding and decoding logic for Unified containers.
@@ -1303,45 +1312,41 @@ pub trait Encoding: private::SealedContainer {
     /// Constructs a value of a unified container type from a vector of items,
     /// sorted according to typecode as specified in ZIP 316.
     ///
+    /// A newly constructed Revision 2 address uses the transparent-including prefix
+    /// if any receiver is transparent or has an unknown typecode.
+    ///
     /// Callers may supply opaque address receivers or post-quantum viewing-key items.
     /// The constructor parses recognized receivers by their wire typecode.
     /// This function will return an error if ZIP 316 invariants are violated.
     ///
     /// This function builds a new container, so it applies the rules for a Producer. The
-    /// post-quantum transparent ZIP lets a Producer pair a post-quantum receiver (typecode
-    /// `0x04`) only with one Orchard receiver (`0x03`). This function returns
-    /// [`ParseError::InvalidPqCompanion`] for any other data item beside a post-quantum
-    /// receiver, including a receiver whose typecode this crate does not recognise.
-    /// [`Self::decode`] ignores such a receiver, as ZIP 316 requires of a Consumer. To
-    /// rebuild a container from the items of a decoded one, use
-    /// [`Self::try_from_decoded_items`].
+    /// only data item a Producer may pair with a post-quantum item (`0x04`) in an address
+    /// or incoming viewing key is Orchard (`0x03`). Any other data item yields
+    /// [`ParseError::InvalidPqCompanion`], including an unrecognised typecode.
+    /// To preserve unrecognised items when rebuilding a decoded container, use
+    /// [`Self::try_from_decoded_items`]. To retain a decoded Revision 2 address prefix,
+    /// use [`Address::from_decoded_r2_items`].
     fn try_from_items(
         revision: Revision,
         items: Vec<Uitem<Self::Item>>,
     ) -> Result<Self, ParseError> {
         let container = Self::try_from_decoded_items(revision, items)?;
 
-        // A Producer must not add any receiver beside an address's post-quantum receiver
-        // (0x04) except one Orchard receiver (0x03), until a later ZIP permits another
-        // combination. The typecodes are compared by value, so an opaque Orchard item
-        // counts as the Orchard receiver. The protocol ZIP sets a matching rule for a
-        // UIVK, which this check does not cover.
-        if Self::IS_ADDRESS {
-            let data_typecodes = || {
-                container
-                    .items_as_parsed()
-                    .iter()
-                    .filter_map(|item| match item {
-                        Uitem::Data(d) => Some(d.typecode()),
-                        Uitem::Metadata(_) => None,
-                    })
-            };
-            let allowed = [PQ_FORMAT_0_TYPECODE, u32::from(DataTypecode::Orchard)];
-            if data_typecodes().any(|dt| dt == DataTypecode::PqTransparent)
-                && let Some(dt) = data_typecodes().find(|dt| !allowed.contains(&u32::from(*dt)))
-            {
-                return Err(ParseError::InvalidPqCompanion(dt));
-            }
+        // Incoming viewing keys carry the PQ item as opaque data, so compare wire typecodes.
+        let mut data_typecodes = container
+            .items_as_parsed()
+            .iter()
+            .filter_map(|item| match item {
+                Uitem::Data(d) => Some(d.typecode()),
+                Uitem::Metadata(_) => None,
+            });
+        let allowed = [PQ_FORMAT_0_TYPECODE, u32::from(DataTypecode::Orchard)];
+        if data_typecodes
+            .clone()
+            .any(|dt| u32::from(dt) == PQ_FORMAT_0_TYPECODE)
+            && let Some(dt) = data_typecodes.find(|dt| !allowed.contains(&u32::from(*dt)))
+        {
+            return Err(ParseError::InvalidPqCompanion(dt));
         }
 
         Ok(container)
@@ -1350,6 +1355,8 @@ pub trait Encoding: private::SealedContainer {
     /// Constructs a value of a unified container type from items that a Consumer
     /// accepts, sorted according to typecode as specified in ZIP 316.
     ///
+    /// This function chooses a prefix from the items. Use [`Address::from_decoded_r2_items`]
+    /// when a Revision 2 address with unknown receivers must retain its original prefix.
     /// This function applies the rules that [`Self::decode`] applies, so it rebuilds a
     /// container from the items of a decoded one, for example to re-encode it. Unlike
     /// [`Self::try_from_items`], it accepts a receiver whose typecode this crate does not
@@ -1430,13 +1437,9 @@ pub trait Encoding: private::SealedContainer {
     /// using the correct constants for the specified network, preserving the
     /// ordering of the contained items such that it correctly obeys round-trip
     /// serialization invariants.
+    /// A decoded Revision 2 address keeps its prefix family on every network.
     fn encode(&self, network: &NetworkType) -> String {
-        let has_transparent = Self::IS_ADDRESS
-            && self
-                .items_as_parsed()
-                .iter()
-                .any(|item| matches!(item, Uitem::Data(d) if d.typecode().is_transparent()));
-        let hrp = Self::network_hrp(network, self.revision(), has_transparent);
+        let hrp = self.encoding_hrp(network);
         bech32::encode::<Bech32mZip316>(Hrp::parse_unchecked(hrp), &self.to_jumbled_bytes(hrp))
             .expect("`CODE_LENGTH` holds every padded encoding that `try_from_items` accepts")
     }

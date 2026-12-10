@@ -235,9 +235,7 @@ prop_compose! {
 
 /// The shape of a vector: which bundles it has, how large they are, and the values they
 /// move. Every vector is shaped like a transaction consensus could accept: its deltas
-/// balance, a coinbase transaction spends nothing, and it uses no NSM delta. ZIP 248 only
-/// says that registration does not activate a bundle; that NU8 does not activate the
-/// NSM bundle is an assumption of this implementation.
+/// balance, and a coinbase transaction spends nothing.
 pub(super) struct Shape {
     lock_time: u32,
     expiry_height: u32,
@@ -255,6 +253,8 @@ pub(super) struct Shape {
     /// The coinbase bundle and its delta.
     coinbase: Option<(CoinbaseBundle, i64)>,
     fee: i64,
+    /// The ZIP 233 NSM delta: the negated value the transaction removes from circulation.
+    nsm: i64,
 }
 
 /// A spend from every pool, with two of everything.
@@ -269,6 +269,7 @@ pub(super) fn standard_shape() -> Shape {
         ironwood: Some((-1_730_000, true)),
         coinbase: None,
         fee: -20_000,
+        nsm: 0,
     }
 }
 
@@ -284,6 +285,7 @@ fn shielding_shape() -> Shape {
         ironwood: Some((-575_000, false)),
         coinbase: None,
         fee: -25_000,
+        nsm: 0,
     }
 }
 
@@ -299,6 +301,24 @@ fn deshielding_shape() -> Shape {
         ironwood: None,
         coinbase: None,
         fee: -20_000,
+        nsm: 0,
+    }
+}
+
+/// Two transparent inputs paying one transparent output and removing value from
+/// circulation (ZIP 233).
+fn nsm_removal_shape() -> Shape {
+    Shape {
+        lock_time: 0,
+        expiry_height: 3_000_040,
+        spent: &[1_500_000, 700_000],
+        outputs: &[1_180_000],
+        sapling: None,
+        orchard: None,
+        ironwood: None,
+        coinbase: None,
+        fee: -20_000,
+        nsm: -1_000_000,
     }
 }
 
@@ -360,6 +380,7 @@ fn rich_coinbase_shape() -> Shape {
         ironwood: Some((-30_000_000, true)),
         coinbase: Some((coinbase, i64::try_from(coinbase_delta).unwrap())),
         fee: i64::try_from(fees).unwrap(),
+        nsm: 0,
     }
 }
 
@@ -385,6 +406,7 @@ fn minimal_coinbase_shape() -> Shape {
         ironwood: None,
         coinbase: Some((coinbase, i64::try_from(SUBSIDY).unwrap())),
         fee: 0,
+        nsm: 0,
     }
 }
 
@@ -465,7 +487,7 @@ pub(super) fn shaped_tx(parts: &VectorParts, shape: Shape) -> (Transaction, Spen
             transparent: balance(transparent_delta),
             coinbase: balance(coinbase_delta),
             fee: balance(shape.fee),
-            ..ValueDeltas::default()
+            nsm: balance(shape.nsm),
         },
         coinbase_bundle,
     };
@@ -519,6 +541,7 @@ fn dump_vectors_for_oracle() {
         deshielding_shape(),
         rich_coinbase_shape(),
         minimal_coinbase_shape(),
+        nsm_removal_shape(),
     ] {
         let parts = arb_vector_parts().new_tree(&mut runner).unwrap().current();
         let (tx, spent) = shaped_tx(&parts, shape);
@@ -612,6 +635,8 @@ const RICH_COINBASE: usize = 3;
 /// The coinbase vector with no lockbox deposits and only a transparent output, and so no
 /// authorizing data.
 const MINIMAL_COINBASE: usize = 4;
+/// The vector that removes value from circulation (ZIP 233).
+const NSM_REMOVAL: usize = 5;
 
 /// Re-encodes the vector at `index` after `edit` changes its envelope, and decodes it as a
 /// typed transaction.
@@ -1306,6 +1331,7 @@ fn hand_written_bundle_lists_follow_the_registry() {
         transparent: one,
         coinbase: one,
         fee: one,
+        nsm: one,
     };
     let shielded = ShieldedBalances {
         sapling: one,
@@ -1317,12 +1343,7 @@ fn hand_written_bundle_lists_follow_the_registry() {
             .iter()
             .map(|d| d.bundle)
             .collect::<Vec<_>>(),
-        // The ZIP 233 bundle is registered but not active, so typed data has no delta
-        // for it.
         registered(|r| r.value_pool_delta)
-            .into_iter()
-            .filter(|id| *id != BundleId::NSM)
-            .collect::<Vec<_>>()
     );
 
     // The standard vector has every effecting bundle but the coinbase bundle.
@@ -1880,6 +1901,19 @@ fn transaction_local_rules_reject_each_violation() {
                 deltas.fee = (deltas.fee - one).unwrap();
             }),
         ),
+        // A ZIP 233 delta can only remove value from circulation.
+        (
+            STANDARD,
+            E::NsmDeltaPositive,
+            Box::new(move |tx| value_deltas(tx).nsm = one),
+        ),
+        // Removing value from circulation unbalances the transaction unless its inputs
+        // pay for it.
+        (
+            STANDARD,
+            E::Unbalanced,
+            Box::new(move |tx| value_deltas(tx).nsm = -one),
+        ),
     ];
     for (index, expected, edit) in cases {
         let mut tx = vector_data(index);
@@ -1944,6 +1978,19 @@ fn transaction_local_rules_reject_each_violation() {
     spends_only.sapling_bundle = None;
     spends_only.ironwood_bundle = None;
     assert_eq!(spends_only.check_v7_transaction_rules(), Err(E::NoOutputs));
+
+    // Removing value from circulation counts as an output: the removal vector still
+    // passes when the removal also takes what its one transparent output paid, and has
+    // no output without it.
+    let mut removal = vector_data(NSM_REMOVAL);
+    removal.transparent_bundle.as_mut().unwrap().vout.clear();
+    let paid = ZatBalance::const_from_i64(1_180_000);
+    let deltas = value_deltas(&mut removal);
+    deltas.transparent = (deltas.transparent + paid).unwrap();
+    deltas.nsm = (deltas.nsm - paid).unwrap();
+    assert_eq!(removal.check_v7_transaction_rules(), Ok(()));
+    value_deltas(&mut removal).nsm = ZatBalance::zero();
+    assert_eq!(removal.check_v7_transaction_rules(), Err(E::NoOutputs));
 }
 
 /// A null previous output marks the coinbase input of earlier transaction versions. No
@@ -2115,29 +2162,30 @@ fn transaction_local_rules_accept_earlier_versions() {
     assert_eq!(v5.check_v7_transaction_rules(), Ok(()));
 }
 
-/// The ZIP 233 bundle is registered for v7 but not active, so a typed transaction cannot
-/// have its delta, whatever its sign. The envelope still parses and identifies it.
+/// A ZIP 233 delta of either sign decodes into the typed NSM delta, and the typed
+/// transaction encodes it back. Only the rules refuse a positive one.
 #[test]
-fn typed_decoding_rejects_a_zip_233_delta() {
+fn typed_decoding_reads_a_zip_233_delta() {
     for value in [-1, 1] {
-        let add_delta = |deltas: &mut Vec<ValuePoolDelta>| {
+        let tx = decode_edited(STANDARD, |deltas, _, _| {
             deltas.push(ValuePoolDelta {
                 bundle: BundleId::NSM,
                 value: core::num::NonZeroI64::new(value).unwrap(),
             })
-        };
-        let error = decode_edited(STANDARD, |deltas, _, _| add_delta(deltas))
-            .expect_err("the ZIP 233 bundle is not active");
-        assert!(
-            alloc::format!("{error}").contains("bundle type 6 is not active"),
-            "{error}"
-        );
+        })
+        .expect("a ZIP 233 delta is well-formed");
+        let fields = tx.v7_fields().unwrap();
+        assert_eq!(fields.value_deltas.nsm, ZatBalance::const_from_i64(value));
 
-        let bytes = hex::decode(super::vectors::TEST_VECTORS[STANDARD].tx.as_bytes()).unwrap();
-        let (header, mut deltas, effects, auths) = Envelope::read(&bytes[..]).unwrap().into_parts();
-        add_delta(&mut deltas);
-        let envelope = Envelope::new(header, deltas, effects, auths).unwrap();
-        envelope.txid(|_| None).unwrap();
+        let tx = tx.freeze().unwrap();
+        let mut bytes = Vec::new();
+        tx.write(&mut bytes).unwrap();
+        let (_, deltas, _, _) = Envelope::read(&bytes[..]).unwrap().into_parts();
+        assert!(
+            deltas
+                .iter()
+                .any(|d| d.bundle == BundleId::NSM && d.value.get() == value)
+        );
     }
 }
 

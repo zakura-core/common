@@ -3,9 +3,7 @@
 //! The caller authenticates the spending script, selects this path explicitly, and
 //! supplies the real transaction digest callback. The context is also caller-supplied:
 //! this module deliberately does not freeze a protocol context or address.
-//! The hash type byte of every non-empty signature that reaches an executed check is
-//! decoded strictly and must be `SIGHASH_ALL`, under all three checking opcodes of a PQ
-//! script: `OP_CHECKPQSIG`, `OP_CHECKPQSIGVERIFY` and `OP_CHECKPQSIGADD`.
+//! All three PQ signature opcodes use the variant 0 signing mode, `SIGHASH_ALL`.
 //! Supplying the digest the spending transaction defines remains the digest callback's
 //! responsibility.
 //! Use [`super::output::PqOutput::verify_spend`] to authenticate a script against the
@@ -15,7 +13,7 @@ use zcash_script::{
     interpreter::{CallbackTransactionSignatureChecker, Error},
     pq,
     script::Code,
-    signature::{self, HashType},
+    signature::HashType,
 };
 
 use super::ParameterSet;
@@ -47,25 +45,15 @@ impl pq::SignatureChecker for Checker<'_, '_> {
         if argument.is_empty() {
             return Ok(false);
         }
-        if argument.len() != self.parameters.signature_bytes() + 1 {
+        if argument.len() != self.parameters.signature_bytes() {
             return Err(Error::PqSignatureSize);
         }
-        // The evaluator has already required this byte to be `SIGHASH_ALL`, so the
-        // callback is asked for that digest only.
-        let hash_type =
-            HashType::from_bits(i32::from(argument[self.parameters.signature_bytes()]), true)
-                .map_err(|e| Error::from(signature::Error::from(e)))?;
+        let hash_type = HashType::from_bits(i32::from(pq::SIGHASH_ALL), true)
+            .expect("SIGHASH_ALL is a valid hash type");
         let Some(digest) = (self.transaction.sighash)(program, &hash_type) else {
             return Ok(false);
         };
-        Ok(super::verify(
-            self.parameters,
-            public_key,
-            &digest,
-            self.context,
-            &argument[..self.parameters.signature_bytes()],
-        )
-        .is_ok())
+        Ok(super::verify(self.parameters, public_key, &digest, self.context, argument).is_ok())
     }
 
     fn check_lock_time(&self, lock_time: i64) -> bool {
@@ -84,15 +72,11 @@ impl pq::SignatureChecker for Checker<'_, '_> {
 /// [`MAX_INPUT_CHECKS`](zcash_script::pq::MAX_INPUT_CHECKS). That bounds the checks a block
 /// can demand by its size, about one ordinary block's worth whatever the scripts do.
 ///
-/// Malformed signatures, keys, and hash type bytes abort, and so does a non-empty signature
+/// Malformed signatures and keys abort, and so does a non-empty signature
 /// that is cryptographically incorrect or has no digest. Only an empty signature with a
 /// valid-length key is false.
 ///
-/// A non-empty signature naming a defined hash type other than `SIGHASH_ALL` aborts with
-/// [`SigHashNotAll`](zcash_script::interpreter::Error::SigHashNotAll), before any digest
-/// is requested and after the check has been charged to the budget, so a spend that is
-/// also over budget reports the budget. `transaction` must supply the v7 digest for the
-/// input; nothing here can check that it does.
+/// The callback supplies the v7 digest for this input.
 pub(super) fn verify_script(
     parameters: ParameterSet,
     arguments: &[u8],

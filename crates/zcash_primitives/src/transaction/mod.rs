@@ -250,6 +250,28 @@ pub trait Authorization {
     type TransparentAuth: transparent::Authorization;
     type SaplingAuth: sapling::bundle::Authorization;
     type OrchardAuth: orchard::bundle::Authorization;
+
+    /// Returns the encoded length of a post-quantum input script for [`Authorized`].
+    /// All other authorization states return `None`.
+    ///
+    /// [`TransactionData::check_v7_transaction_rules`] uses it to check each script's
+    /// length without the spent coins. Its first argument can only be made in this
+    /// crate, so other crates can neither call nor override it.
+    #[doc(hidden)]
+    fn pq_input_script_len(
+        _: sealed::Token,
+        _script_sig: &<Self::TransparentAuth as transparent::Authorization>::ScriptSig,
+    ) -> Option<usize>
+    where
+        Self: Sized,
+    {
+        None
+    }
+}
+
+mod sealed {
+    /// Keeps [`super::Authorization::pq_input_script_len`] inside this crate.
+    pub struct Token;
 }
 
 /// [`Authorization`] marker type for fully-authorized transactions.
@@ -260,6 +282,13 @@ impl Authorization for Authorized {
     type TransparentAuth = transparent::Authorized;
     type SaplingAuth = sapling::bundle::Authorized;
     type OrchardAuth = orchard::bundle::Authorized;
+
+    fn pq_input_script_len(
+        _: sealed::Token,
+        script_sig: &::transparent::address::Script,
+    ) -> Option<usize> {
+        Some(script_sig.0.0.len())
+    }
 }
 
 /// [`Authorization`] marker type for non-coinbase transactions without authorization data.
@@ -559,15 +588,17 @@ impl<A: Authorization> TransactionData<A> {
     /// the sign of the fee, that the value pool deltas sum to zero, that the transaction
     /// has an input and an output, that an Orchard or Ironwood bundle has spends or
     /// outputs enabled, that the Orchard and Sapling pool balances are not negative, that
-    /// the legacy and post-quantum input lists each have at most
-    /// [`v7::MAX_V7_INPUT_COUNT`] entries, that no transparent input has a null previous
-    /// output, that no previous output appears twice among the legacy and post-quantum
-    /// inputs, that the legacy and post-quantum transparent outputs are worth at most
-    /// `MAX_MONEY` in total, that the transparent delta is consistent with the transparent
-    /// outputs, and that a coinbase transaction has no Orchard actions or Sapling outputs,
-    /// expires at its block height, deposits only into assigned lockboxes, and has a
-    /// coinbase delta equal to the block subsidy less the lockbox deposits and the ZIP 235
-    /// fee contribution.
+    /// the ZIP 233 NSM delta is not positive, that the legacy and post-quantum input lists
+    /// each have at most [`v7::MAX_V7_INPUT_COUNT`] entries, that, for [`Authorized`] only,
+    /// each post-quantum input script is at most
+    /// [`MAX_INPUT_SCRIPT_BYTES`](zcash_script::pq::MAX_INPUT_SCRIPT_BYTES) bytes long,
+    /// that no transparent input has a null previous output, that no previous output appears twice among the legacy
+    /// and post-quantum inputs, that the legacy and post-quantum transparent outputs are
+    /// worth at most `MAX_MONEY` in total, that the transparent delta is consistent with
+    /// the transparent outputs, and that a coinbase transaction has no Orchard actions or
+    /// Sapling outputs, expires at its block height, deposits only into assigned
+    /// lockboxes, and has a coinbase delta equal to the block subsidy less the lockbox
+    /// deposits and the ZIP 235 fee contribution.
     ///
     /// It does not verify proofs or signatures, or any rule on the contents of a shielded
     /// bundle, and it does not check the limit of 65,535 Sapling spends, Sapling outputs,

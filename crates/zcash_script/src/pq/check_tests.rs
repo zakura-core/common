@@ -1,17 +1,23 @@
 //! Tests of the PQ check opcodes: what they cost, the limits on how many run, the rules
-//! on signatures and keys, and that legacy scripts keep their meaning.
+//! on signatures and keys, the legacy opcodes a PQ script may not contain (signature checks,
+//! 160-bit hashes and every copy opcode but `DUP`), and that legacy scripts keep their
+//! meaning.
 //!
-//! A stand-in signer keeps these exact and fast: a signature is valid when every byte but its
-//! last, the hash type, equals the first byte of its four-byte key, and every check with a
+//! A stand-in signer keeps these exact and fast: a signature is valid when every byte
+//! equals the first byte of its four-byte key, and every check with a
 //! non-empty signature that reaches the signer is counted, so each test can assert both the
 //! outcome and how much cryptography ran.
 
 use alloc::{vec, vec::Vec};
 use core::{cell::Cell, num::NonZeroUsize};
 
+use ripemd::{Digest, Ripemd160};
+use sha1::Sha1;
+use sha2::Sha256;
+
 use super::{
     CheckBudget, Error, MAX_INPUT_CHECKS, OP_CHECKPQSIG, OP_CHECKPQSIGADD, OP_CHECKPQSIGVERIFY,
-    SIGHASH_ALL, SignatureChecker, eval_script, signature_check_count,
+    SignatureChecker, eval_script, signature_check_count,
 };
 use crate::{
     interpreter::{self, Flags},
@@ -36,11 +42,26 @@ const NOT: u8 = 0x91;
 const DUP: u8 = 0x76;
 const DROP: u8 = 0x75;
 const SWAP: u8 = 0x7c;
-const OVER: u8 = 0x78;
+const ROT: u8 = 0x7b;
 const NIP: u8 = 0x77;
+// The copy opcodes other than DUP, which a PQ script may not contain.
 const TWO_DUP: u8 = 0x6e;
+const THREE_DUP: u8 = 0x6f;
+const TWO_OVER: u8 = 0x70;
+const IFDUP: u8 = 0x73;
+const OVER: u8 = 0x78;
+const PICK: u8 = 0x79;
+const TUCK: u8 = 0x7d;
+const REFUSED_COPIES: [u8; 6] = [TWO_DUP, THREE_DUP, OVER, TWO_OVER, PICK, TUCK];
 const IF: u8 = 0x63;
 const ENDIF: u8 = 0x68;
+const EQUALVERIFY: u8 = 0x88;
+// The 160-bit hashes, which a PQ script may not contain, and the hashes it keeps.
+const RIPEMD160: u8 = 0xa6;
+const SHA1: u8 = 0xa7;
+const SHA256: u8 = 0xa8;
+const HASH160: u8 = 0xa9;
+const HASH256: u8 = 0xaa;
 
 struct Signer {
     checks: Cell<usize>,
@@ -68,10 +89,7 @@ impl SignatureChecker for Signer {
             return Ok(false);
         }
         self.checks.set(self.checks.get() + 1);
-        Ok(signature.len() == SIG
-            && signature[..SIG - 1]
-                .iter()
-                .all(|byte| *byte == public_key[0]))
+        Ok(signature.len() == SIG && signature.iter().all(|byte| *byte == public_key[0]))
     }
 
     fn check_lock_time(&self, _: i64) -> bool {
@@ -83,11 +101,9 @@ fn key(id: u8) -> Vec<u8> {
     vec![id; KEY]
 }
 
-/// A valid signature by `key(id)`, naming `SIGHASH_ALL`.
+/// A valid signature by `key(id)`.
 fn sig(id: u8) -> Vec<u8> {
-    let mut signature = vec![id; SIG - 1];
-    signature.push(SIGHASH_ALL);
-    signature
+    vec![id; SIG]
 }
 
 /// The shortest push of `data`, as both the input and a script body must use.
@@ -252,7 +268,9 @@ fn every_k_of_n_with_k_signers_passes() {
 
 #[test]
 fn checking_a_copied_signature_is_over_budget() {
-    // DUP <A> CHECKSIGVERIFY <A> CHECKSIG: one signature, checked twice.
+    // DUP <A> CHECKSIGVERIFY <A> CHECKSIG: one signature, checked twice. The stand-in
+    // signature is under the 520 bytes DUP may copy, so the budget, not the DUP limit,
+    // refuses the copy's check.
     let mut body = vec![DUP];
     body.extend(push(&key(1)));
     body.push(CHECKSIGVERIFY);
@@ -272,26 +290,30 @@ fn checking_a_copied_signature_is_over_budget() {
 
 #[test]
 fn checks_of_a_copied_signature_stop_at_the_budget() {
-    // <A> then (2DUP CHECKSIGVERIFY) x 99 then CHECKSIG: 199 operations, 100 checks of one
+    // (DUP <A> CHECKSIGVERIFY) x 99 then <A> CHECKSIG: 199 operations, 100 checks of one
     // signature.
-    let mut verify_copies = push(&key(1));
+    let mut verify_copies = Vec::new();
     for _ in 0..99 {
-        verify_copies.extend([TWO_DUP, CHECKSIGVERIFY]);
+        verify_copies.push(DUP);
+        verify_copies.extend(push(&key(1)));
+        verify_copies.push(CHECKSIGVERIFY);
     }
+    verify_copies.extend(push(&key(1)));
     verify_copies.push(CHECKSIG);
 
-    // The CHECKSIGADD form: 0, then (OVER SWAP <A> CHECKSIGADD) x 60, NIP, then count = 60.
+    // The CHECKSIGADD form: 0, then (SWAP DUP ROT <A> CHECKSIGADD) x 45, NIP, then
+    // count = 45. Each round copies the signature from under the count.
     let mut add_copies = vec![0x00];
-    for _ in 0..60 {
-        add_copies.extend([OVER, SWAP]);
+    for _ in 0..45 {
+        add_copies.extend([SWAP, DUP, ROT]);
         add_copies.extend(push(&key(1)));
         add_copies.push(CHECKSIGADD);
     }
     add_copies.push(NIP);
-    add_copies.extend(push(&[60]));
+    add_copies.extend(push(&[45]));
     add_copies.push(NUMEQUAL);
 
-    for (body, intended) in [(verify_copies, 100u32), (add_copies, 60)] {
+    for (body, intended) in [(verify_copies, 100u32), (add_copies, 45)] {
         assert_eq!(signature_check_count(&script::Code(body.clone())), intended);
         // Every byte of the input pays, the revealed script's included, so the long script
         // buys a few checks of its own here; with real signature sizes a script (at most
@@ -504,6 +526,119 @@ fn multisig_is_invalid_anywhere_in_a_pq_script() {
     }
 }
 
+/// `<hash> <digest> EQUALVERIFY <K1> CHECKSIG`: a hash lock that key 1 also signs for,
+/// spent with key 1's signature and the preimage.
+fn hash_lock(hash: u8, digest: &[u8]) -> Vec<u8> {
+    let mut body = vec![hash];
+    body.extend(push(digest));
+    body.push(EQUALVERIFY);
+    body.extend(push(&key(1)));
+    body.push(CHECKSIG);
+    body
+}
+
+#[test]
+fn a_hash_lock_takes_sha256_or_hash256_but_no_160_bit_hash() {
+    let preimage = [7; 32];
+    let sha256 = |data: &[u8]| Sha256::digest(data).to_vec();
+    let arguments = [sig(1), preimage.to_vec()];
+
+    for (hash, digest) in [
+        (SHA256, sha256(&preimage)),
+        (HASH256, sha256(&sha256(&preimage))),
+    ] {
+        assert_eq!(
+            run(&arguments, &hash_lock(hash, &digest)),
+            (Ok(true), 1),
+            "{hash:#x}"
+        );
+    }
+
+    // The same lock with the right preimage and signature fails before any check runs.
+    for (hash, digest) in [
+        (RIPEMD160, Ripemd160::digest(preimage).to_vec()),
+        (SHA1, Sha1::digest(preimage).to_vec()),
+        (HASH160, Ripemd160::digest(sha256(&preimage)).to_vec()),
+    ] {
+        let (result, checks) = run(&arguments, &hash_lock(hash, &digest));
+        assert!(
+            failed_with(&result, interpreter::Error::Pq160BitHash),
+            "{hash:#x}"
+        );
+        assert_eq!(checks, 0, "{hash:#x}");
+    }
+}
+
+#[test]
+fn the_160_bit_hashes_are_invalid_anywhere_in_a_pq_script() {
+    for hash in [RIPEMD160, SHA1, HASH160] {
+        // Skipped, at the end of an otherwise passing script.
+        let skipped = vec![number(1), 0x00, IF, hash, ENDIF];
+        assert!(
+            failed_with(&run(&[], &skipped).0, interpreter::Error::Pq160BitHash),
+            "{hash:#x}"
+        );
+        // As pushed data, in the script or in an argument, the byte is not an opcode.
+        let mut pushed = push(&[hash]);
+        pushed.extend([DROP, number(1)]);
+        assert_eq!(run(&[], &pushed), (Ok(true), 0), "{hash:#x}");
+        assert_eq!(
+            run(&[vec![hash]], &[DROP, number(1)]),
+            (Ok(true), 0),
+            "{hash:#x}"
+        );
+    }
+}
+
+#[test]
+fn the_copy_opcodes_other_than_dup_and_ifdup_are_invalid_anywhere_in_a_pq_script() {
+    for copy in REFUSED_COPIES {
+        // Executed, on enough items for any of them, before a check that would pass.
+        let mut executed = vec![number(1), number(1), number(1), number(1), copy];
+        executed.extend(push(&key(1)));
+        executed.push(CHECKSIG);
+        let (result, checks) = run(&[sig(1)], &executed);
+        assert!(
+            failed_with(&result, interpreter::Error::PqCopyOpcode),
+            "{copy:#x}"
+        );
+        assert_eq!(checks, 0, "{copy:#x}");
+        // Skipped, at the end of an otherwise passing script.
+        let skipped = vec![number(1), 0x00, IF, copy, ENDIF];
+        assert!(
+            failed_with(&run(&[], &skipped).0, interpreter::Error::PqCopyOpcode),
+            "{copy:#x}"
+        );
+        // As pushed data, in the script or in an argument, the byte is not an opcode.
+        let mut pushed = push(&[copy]);
+        pushed.extend([DROP, number(1)]);
+        assert_eq!(run(&[], &pushed), (Ok(true), 0), "{copy:#x}");
+        assert_eq!(
+            run(&[vec![copy]], &[DROP, number(1)]),
+            (Ok(true), 0),
+            "{copy:#x}"
+        );
+    }
+}
+
+#[test]
+fn dup_still_copies_a_key_in_a_pq_script() {
+    // <sig> <key> | DUP SHA256 <digest> EQUALVERIFY CHECKSIG: the key-hash shape.
+    let digest = Sha256::digest(key(1)).to_vec();
+    let mut body = vec![DUP, SHA256];
+    body.extend(push(&digest));
+    body.extend([EQUALVERIFY, CHECKSIG]);
+    assert_eq!(run(&[sig(1), key(1)], &body), (Ok(true), 1));
+}
+
+#[test]
+fn ifdup_still_copies_only_a_true_item_in_a_pq_script() {
+    // A true item is copied, so dropping the copy leaves the original.
+    assert_eq!(run(&[], &[number(1), IFDUP, DROP]), (Ok(true), 0));
+    // A false item is not copied, so the script ends on that one item.
+    assert_eq!(run(&[], &[0x00, IFDUP, NOT]), (Ok(true), 0));
+}
+
 #[test]
 fn legacy_scripts_keep_their_meaning_for_every_opcode() {
     let legacy = |pub_key: Vec<u8>| {
@@ -532,6 +667,22 @@ fn legacy_scripts_keep_their_meaning_for_every_opcode() {
     // And a legacy zero-of-zero multisig and a declined legacy CHECKSIG still run.
     assert_eq!(legacy(vec![0x00, 0x00, 0x00, CHECKMULTISIG]), Ok(true));
     assert_eq!(legacy(vec![0x00, 0x00, LEGACY_CHECKSIG, NOT]), Ok(true));
+    // Every copy opcode still runs in a legacy script.
+    for copy in REFUSED_COPIES {
+        assert_eq!(
+            legacy(vec![number(1), number(1), number(1), number(1), copy]),
+            Ok(true),
+            "{copy:#x}"
+        );
+    }
+    // The 160-bit hashes still run in a legacy script, as P2PKH and P2SH need.
+    for hash in [RIPEMD160, SHA1, HASH160] {
+        assert_eq!(
+            legacy(vec![number(1), hash, DROP, number(1)]),
+            Ok(true),
+            "{hash:#x}"
+        );
+    }
 }
 
 #[test]
@@ -568,46 +719,23 @@ fn each_check(signature: &[u8]) -> Vec<(u8, Result<bool, Error>, usize)> {
 }
 
 #[test]
-fn every_checking_opcode_requires_sighash_all_before_the_signer_runs() {
+fn every_checking_opcode_passes_the_full_signature_to_the_checker() {
     for (opcode, result, checks) in each_check(&sig(1)) {
         assert_eq!((result, checks), (Ok(true), 1), "{opcode:#x}");
     }
-    // NONE, SINGLE and the ANYONECANPAY forms of all three, though the signer would accept
-    // every one of these signatures: the evaluator refuses them, not the signer.
-    for hash_type in [0x02, 0x03, 0x81, 0x82, 0x83] {
-        let mut renamed = sig(1);
-        *renamed.last_mut().unwrap() = hash_type;
-        for (opcode, result, checks) in each_check(&renamed) {
-            assert!(
-                failed_with(&result, interpreter::Error::SigHashNotAll),
-                "{opcode:#x} with hash type {hash_type:#04x}: {result:?}"
-            );
-            assert_eq!(checks, 0, "{opcode:#x}");
-        }
-    }
-    // A byte that is no hash type at all is reported as that.
-    let mut undefined = sig(1);
-    *undefined.last_mut().unwrap() = 0x04;
-    for (opcode, result, checks) in each_check(&undefined) {
+    let mut invalid = sig(1);
+    *invalid.last_mut().unwrap() = 0x81;
+    for (opcode, result, checks) in each_check(&invalid) {
         assert!(
-            matches!(
-                result,
-                Err(Error::Script(script::Error::Interpreter(
-                    _,
-                    interpreter::Error::SignatureEncoding(_)
-                )))
-            ),
-            "{opcode:#x}: {result:?}"
+            failed_with(&result, interpreter::Error::PqNullFail),
+            "{opcode:#x}"
         );
-        assert_eq!(checks, 0, "{opcode:#x}");
+        assert_eq!(checks, 1);
     }
 }
 
-/// A check is charged to the input's byte budget before its signature is examined, and the
-/// hash type is part of the signature. So a refused hash type in an input that cannot pay for
-/// the check is reported as over budget, and as a refused hash type only once it is paid for.
 #[test]
-fn a_refused_hash_type_is_reported_after_the_budget_charge() {
+fn an_invalid_signature_is_checked_after_the_budget_charge() {
     let mut body = push(&key(1));
     body.push(CHECKSIG);
     let mut renamed = sig(1);
@@ -627,8 +755,8 @@ fn a_refused_hash_type_is_reported_after_the_budget_charge() {
     assert!(failed_with(&result, interpreter::Error::PqCheckBudget));
     assert_eq!(checks, 0);
     let (result, checks) = run_with(SIG);
-    assert!(failed_with(&result, interpreter::Error::SigHashNotAll));
-    assert_eq!(checks, 0);
+    assert!(failed_with(&result, interpreter::Error::PqNullFail));
+    assert_eq!(checks, 1);
 }
 
 #[test]

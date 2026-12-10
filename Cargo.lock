@@ -3739,6 +3739,7 @@ name = "zakura-transparent"
 version = "7.0.0-alpha.5"
 dependencies = [
  "bip32",
+ "blake2b_simd",
  "bs58",
  "corez",
  "getset",
@@ -3780,6 +3781,7 @@ dependencies = [
  "bounded-vec",
  "const-hex",
  "lazy_static",
+ "proptest",
  "ripemd 0.1.3",
  "secp256k1",
  "sha1",
@@ -3869,9 +3871,9 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zpq-blake2-160"
-version = "0.4.0-rc.1"
+version = "0.4.0-rc.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54c07746ffda57faf72012abf7e3ae75c1f9d5ea5a0fa82a71cac192b3d8ceac"
+checksum = "144e6f956bcce15400f7347934868c3a1e9818408a19c442856a10b0e8ed6b18"
 dependencies = [
  "blake2",
  "zeroize",

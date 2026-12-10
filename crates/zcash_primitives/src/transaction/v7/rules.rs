@@ -11,8 +11,8 @@
 //! post-quantum rules, which allow `SIGHASH_ALL` alone, for a post-quantum output.
 //!
 //! Most other consensus rules are not bundle-local: a transaction that breaks one is
-//! well-formed, and still decodes. The exceptions are bundles that typed data cannot
-//! hold, an unregistered pair or the ZIP 233 bundle, which decoding rejects.
+//! well-formed, and still decodes. The exception is an unregistered pair, which typed
+//! data cannot hold, so decoding rejects it.
 //! [`TransactionData::check_v7_transaction_rules`] checks the rules it lists, each of
 //! which one transaction decides by itself. Full validators call it before the checks
 //! that need the block or the spent outputs.
@@ -28,6 +28,7 @@ use zcash_protocol::{
 use super::{LockboxId, fields::value_pool_deltas, registry::BundleType, transparent};
 use crate::transaction::{
     Authorization, TransactionData, components::orchard::bundle_version_for_branch,
+    sealed::Token as SealedToken,
 };
 
 /// A violation of a ZIP 248 bundle-local rule or a bundle that the version cannot encode.
@@ -47,12 +48,6 @@ pub enum BundleRuleError {
     MixedSaplingAnchors,
     /// A value pool delta has no effecting bundle of its type.
     DeltaWithoutBundle(BundleType),
-    /// A bundle is registered for v7 but not active in the transaction's consensus
-    /// branch, so typed data has no place for it. This library assumes that NU8 does
-    /// not activate the ZIP 233 bundle. Only decoding returns this error. It is a
-    /// bundle availability rule, which ZIP 248 leaves out of parsing:
-    /// [`Envelope`](super::Envelope) still reads such a transaction.
-    InactiveBundle(BundleType),
     /// A coinbase transaction spends from the pool of this bundle type: it has
     /// transparent inputs, Sapling spends, or an Orchard or Ironwood bundle with spends
     /// enabled.
@@ -78,9 +73,6 @@ impl fmt::Display for BundleRuleError {
                     f,
                     "the value pool delta of bundle type {t} has no effecting bundle"
                 )
-            }
-            Self::InactiveBundle(t) => {
-                write!(f, "bundle type {t} is not active in this consensus branch")
             }
             Self::CoinbaseSpends(t) => {
                 write!(f, "a coinbase transaction spends from bundle type {t}")
@@ -242,11 +234,20 @@ pub enum TransactionRuleError {
     /// The Sapling pool balance is negative: the transaction moves value into the Sapling
     /// pool, which is closed to deposits from NU8 (ZIP 219).
     SaplingBalanceNegative,
+    /// The ZIP 233 NSM delta is positive. It is the negated amount the transaction
+    /// removes from circulation, so it can only take value out of the transaction.
+    NsmDeltaPositive,
     /// The legacy or the post-quantum input list has more than
     /// [`MAX_V7_INPUT_COUNT`](super::MAX_V7_INPUT_COUNT) entries, so an input's position
     /// does not fit the two bytes of its signature digest. Decoding rejects such a
     /// transaction; this covers transaction data built in code.
     TooManyInputs,
+    /// The script of the post-quantum input at this position in the post-quantum input
+    /// list is longer than
+    /// [`MAX_INPUT_SCRIPT_BYTES`](zcash_script::pq::MAX_INPUT_SCRIPT_BYTES), counting its
+    /// push encodings but not its length prefix (ZIP 273). Verifying the spend rejects it
+    /// too; this rejects it without the spent coins.
+    PqInputScriptTooLarge(usize),
     /// A transparent input has a null previous output. Only the coinbase transactions of
     /// earlier versions have one; a v7 coinbase transaction has no transparent inputs.
     NullPrevout,
@@ -264,8 +265,8 @@ pub enum TransactionRuleError {
     /// The transaction has no input: no coinbase bundle, transparent input, or Sapling
     /// spend, and no Orchard or Ironwood bundle with spends enabled.
     NoInputs,
-    /// The transaction has no output: no transparent or Sapling output, and no Orchard or
-    /// Ironwood bundle with outputs enabled.
+    /// The transaction has no output: no transparent or Sapling output, no Orchard or
+    /// Ironwood bundle with outputs enabled, and no ZIP 233 removal from circulation.
     NoOutputs,
     /// The value pool deltas do not sum to zero, so the transaction would create or
     /// destroy value.
@@ -284,6 +285,13 @@ impl fmt::Display for TransactionRuleError {
             Self::UnassignedLockbox(id) => {
                 return write!(f, "lockbox identifier {} is not assigned", id.id());
             }
+            Self::PqInputScriptTooLarge(index) => {
+                return write!(
+                    f,
+                    "the script of post-quantum input {index} is longer than {} bytes",
+                    zcash_script::pq::MAX_INPUT_SCRIPT_BYTES
+                );
+            }
             Self::CoinbaseOrchardActions => "a coinbase transaction has Orchard actions",
             Self::CoinbaseSaplingOutputs => "a coinbase transaction has Sapling outputs",
             Self::TooManyInputs => "a transparent input list has more than 65,536 entries",
@@ -299,6 +307,7 @@ impl fmt::Display for TransactionRuleError {
             }
             Self::OrchardBalanceNegative => "the Orchard pool balance is negative",
             Self::SaplingBalanceNegative => "the Sapling pool balance is negative",
+            Self::NsmDeltaPositive => "the ZIP 233 NSM delta is positive",
             Self::TransparentOutputTotalTooLarge => {
                 "the transparent outputs are worth more than MAX_MONEY in total"
             }
@@ -330,8 +339,12 @@ impl core::error::Error for TransactionRuleError {}
 /// - a coinbase transaction has no Orchard actions or Sapling outputs;
 /// - an Orchard or Ironwood bundle has spends or outputs enabled;
 /// - the Orchard and Sapling pool balances are not negative;
+/// - the ZIP 233 NSM delta is not positive;
 /// - the legacy and the post-quantum input lists each have at most
 ///   [`MAX_V7_INPUT_COUNT`](super::MAX_V7_INPUT_COUNT) entries;
+/// - for [`Authorized`](crate::transaction::Authorized) only, each post-quantum input
+///   script is at most
+///   [`MAX_INPUT_SCRIPT_BYTES`](zcash_script::pq::MAX_INPUT_SCRIPT_BYTES) bytes long;
 /// - no transparent or post-quantum input has a null previous output;
 /// - no previous output appears twice among the legacy and post-quantum inputs;
 /// - the legacy and post-quantum transparent outputs are worth at most `MAX_MONEY` in
@@ -339,7 +352,8 @@ impl core::error::Error for TransactionRuleError {}
 /// - the transparent delta is at least the negated total of the legacy and
 ///   post-quantum transparent outputs, and equal to it without legacy or post-quantum
 ///   inputs;
-/// - the transaction has an input and an output;
+/// - the transaction has an input and an output, where removing value from circulation
+///   (ZIP 233) counts as an output;
 /// - the value pool deltas sum to zero.
 ///
 /// It does not verify proofs or signatures, or any rule on the contents of a shielded
@@ -438,6 +452,10 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
     if zat(shielded.sapling) < 0 {
         return Err(TransactionRuleError::SaplingBalanceNegative);
     }
+    // > The value of mValuePoolDeltas[NSMBundleId], if present, MUST be nonpositive.
+    if zat(deltas.nsm) > 0 {
+        return Err(TransactionRuleError::NsmDeltaPositive);
+    }
 
     let (transparent_inputs, transparent_outputs) = tx
         .transparent_bundle
@@ -456,6 +474,18 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
         || pq_inputs.len() > super::MAX_V7_INPUT_COUNT
     {
         return Err(TransactionRuleError::TooManyInputs);
+    }
+    // > The encoded script, including all push encodings and excluding its `compactSize`
+    // > length prefix, MUST be at most MaxInputScriptBytes bytes.
+    //
+    // Verifying the spend checks this as well. Checking it here rejects an oversize
+    // script without the spent coins, so a caller can refuse it before looking them up.
+    // Only the built-in Authorized state reports script lengths.
+    if let Some(index) = pq_inputs.iter().position(|input| {
+        A::pq_input_script_len(SealedToken, input.script_sig())
+            .is_some_and(|len| len > zcash_script::pq::MAX_INPUT_SCRIPT_BYTES)
+    }) {
+        return Err(TransactionRuleError::PqInputScriptTooLarge(index));
     }
     // > A transparent input in a non-coinbase transaction MUST NOT have a null prevout.
     //
@@ -519,7 +549,9 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
             .as_ref()
             .is_some_and(|b| !b.shielded_outputs().is_empty())
         || orchard_outputs(&tx.orchard_bundle)
-        || orchard_outputs(&tx.ironwood_bundle);
+        || orchard_outputs(&tx.ironwood_bundle)
+        // > zip233_amount > 0, as defined in ZIP 233.
+        || zat(deltas.nsm) < 0;
     if !has_outputs {
         return Err(TransactionRuleError::NoOutputs);
     }

@@ -68,12 +68,10 @@ impl fmt::Display for PqSigningRequestId {
 /// The signer signs [`Self::digest`] under [`Self::signing_context`] with the key that
 /// [`Self::public_key`] names, as `transparent::pq::verify` checks it under
 /// [`Self::parameters`]. It returns the bare signature: exactly
-/// [`ParameterSet::signature_bytes`] bytes, without a hash-type byte. The builder appends
-/// `SIGHASH_ALL` and writes the input script.
+/// [`ParameterSet::signature_bytes`] bytes, which the builder pushes into the input script.
 ///
-/// Raw Bonsai takes no context, so a signer that calls it directly signs the context's
-/// length as one byte, the context, then the digest. `transparent::pq::bonsai::SigningKey`
-/// adds that framing itself. The request carries no recipients or fee, so a device that
+/// Pass the digest and signing context separately to Bonsai. Bonsai frames them internally.
+/// The request carries no recipients or fee, so a device that
 /// shows the user what they approve needs the transaction from elsewhere.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PqSigningRequest {
@@ -81,7 +79,6 @@ pub struct PqSigningRequest {
     parameters: ParameterSet,
     public_key: Vec<u8>,
     digest: [u8; 32],
-    signing_context: &'static [u8],
 }
 
 impl PqSigningRequest {
@@ -91,14 +88,12 @@ impl PqSigningRequest {
         parameters: ParameterSet,
         public_key: Vec<u8>,
         digest: [u8; 32],
-        signing_context: &'static [u8],
     ) -> Self {
         Self {
             id: PqSigningRequestId::for_pq_input(pq_input),
             parameters,
             public_key,
             digest,
-            signing_context,
         }
     }
 
@@ -135,12 +130,11 @@ impl PqSigningRequest {
         &self.digest
     }
 
-    /// The signing context, which binds the network and the output's format and scheme.
-    ///
-    /// The signer frames the digest with this context, as [`PqSigningRequest`] describes. It
-    /// is not the signature digest's own context, which [`Self::digest`] already commits to.
+    /// The signing context: the six bytes `ZcashT`, the same for every request on every
+    /// network. Pass it alongside the digest when calling Bonsai.
+    /// The digest itself also commits to the v7 transaction signature context.
     pub fn signing_context(&self) -> &'static [u8] {
-        self.signing_context
+        ::transparent::pq::output::SIGNING_CONTEXT
     }
 
     /// Checks that `signature` is a bare signature for this request.
@@ -158,7 +152,7 @@ impl PqSigningRequest {
             self.parameters,
             &self.public_key,
             &self.digest,
-            self.signing_context,
+            ::transparent::pq::output::SIGNING_CONTEXT,
             signature,
         )
         .map_err(|_| PqSignatureError::Invalid(self.id))
@@ -334,8 +328,7 @@ impl PqUnsignedTransaction {
             .into_iter()
             .zip(self.signatures)
             .map(|(input, signature)| {
-                let mut signature = signature.ok_or(PqSignatureError::Missing(input.request.id))?;
-                signature.push(::transparent::sighash::SIGHASH_ALL);
+                let signature = signature.ok_or(PqSignatureError::Missing(input.request.id))?;
                 Ok(v7::PqTxIn::from_parts(
                     input.prevout,
                     crate::transaction::pq::single_key_script_sig(&signature, &input.body),

@@ -71,8 +71,9 @@ pub const PRE_NU7_DEFAULT_TX_EXPIRY_DELTA: u32 = 40;
 pub const NU7_DEFAULT_TX_EXPIRY_DELTA: u32 =
     consensus::NU7_POW_TARGET_SPACING_RATIO * PRE_NU7_DEFAULT_TX_EXPIRY_DELTA;
 
-/// ZIP 223's default expiry delta at 20 seconds per block (about 50 minutes).
-pub const NU8_DEFAULT_TX_EXPIRY_DELTA: u32 = 150;
+/// The default expiry delta from NU8: NU7's delta, because NU8 keeps NU7's 25-second
+/// spacing.
+pub const NU8_DEFAULT_TX_EXPIRY_DELTA: u32 = NU7_DEFAULT_TX_EXPIRY_DELTA;
 
 /// Returns the ordinary transaction expiry delta at the candidate inclusion height.
 /// Explicit expiry overrides and coinbase expiry are independent of this default.
@@ -80,9 +81,7 @@ pub fn default_tx_expiry_delta<P: consensus::Parameters>(
     params: &P,
     target_height: BlockHeight,
 ) -> u32 {
-    if params.is_nu_active(consensus::NetworkUpgrade::Nu8, target_height) {
-        NU8_DEFAULT_TX_EXPIRY_DELTA
-    } else if consensus::nu7_activation_height(params).is_some_and(|h| h <= target_height) {
+    if consensus::nu7_activation_height(params).is_some_and(|h| h <= target_height) {
         NU7_DEFAULT_TX_EXPIRY_DELTA
     } else {
         PRE_NU7_DEFAULT_TX_EXPIRY_DELTA
@@ -100,36 +99,24 @@ pub fn check_shielded_budget<P: consensus::Parameters>(
     orchard_actions: usize,
     ironwood_actions: usize,
 ) -> Result<(), &'static str> {
-    let (sapling_limit, orchard_limit, combined_limit) =
-        if params.is_nu_active(consensus::NetworkUpgrade::Nu8, target_height) {
-            // ZIP 223 scales each ZIP 218 limit by 4/5 at 20-second spacing.
-            (
-                consensus::NU8_SAPLING_BLOCK_IO_LIMIT,
-                consensus::NU8_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT,
-                consensus::NU8_GLOBAL_SHIELDED_BUDGET,
-            )
-        } else if consensus::nu7_activation_height(params).is_some_and(|h| h <= target_height) {
-            (
-                consensus::NU7_SAPLING_BLOCK_IO_LIMIT,
-                consensus::NU7_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT,
-                consensus::NU7_GLOBAL_SHIELDED_BUDGET,
-            )
-        } else {
-            return Ok(());
-        };
+    if consensus::nu7_activation_height(params).is_none_or(|h| target_height < h) {
+        return Ok(());
+    }
     let sapling = sapling_spends
         .checked_add(sapling_outputs)
         .ok_or("Sapling count overflow")?;
-    if sapling > sapling_limit {
+    if sapling > consensus::NU7_SAPLING_BLOCK_IO_LIMIT {
         return Err("NU7 Sapling spends plus outputs exceed the per-pool limit");
     }
-    if orchard_actions > orchard_limit || ironwood_actions > orchard_limit {
+    if orchard_actions > consensus::NU7_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT
+        || ironwood_actions > consensus::NU7_ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT
+    {
         return Err("NU7 Orchard or Ironwood actions exceed the per-pool limit");
     }
     if sapling
         .checked_add(orchard_actions)
         .and_then(|n| n.checked_add(ironwood_actions))
-        .is_none_or(|n| n > combined_limit)
+        .is_none_or(|n| n > consensus::NU7_GLOBAL_SHIELDED_BUDGET)
     {
         return Err("NU7 combined shielded budget exceeds the block limit");
     }
@@ -224,9 +211,17 @@ pub enum Error<FE> {
     /// The transaction pays or spends a post-quantum output, which only a v7 transaction
     /// can do, and the proposed version is another one.
     PqRequiresV7(TxVersion),
+    /// The transaction removes value from circulation (ZIP 233), which only a v7
+    /// transaction can do, and the proposed version is another one.
+    Zip233RequiresV7(TxVersion),
     /// A post-quantum input's signing key does not hold the output it spends: the output
     /// does not commit to the single-key script of that key under its parameter set.
     PqInputKeyMismatch,
+    /// A post-quantum input spends the null outpoint, which only a coinbase input names.
+    PqInputNullPrevout,
+    /// A post-quantum input spends an outpoint that a legacy or post-quantum input of the
+    /// transaction already spends.
+    PqInputDuplicatePrevout(transparent::bundle::OutPoint),
     /// A post-quantum input could not be signed.
     PqSigning,
     /// A post-quantum input's external signature is missing or was refused. `Builder::build`
@@ -244,7 +239,8 @@ pub enum Error<FE> {
     /// context can address.
     Sighash(SighashError),
     /// Partially created transactions (PCZTs) do not support this transaction at its
-    /// version. A v7 PCZT cannot represent a coinbase transaction.
+    /// version. A v7 PCZT cannot represent a coinbase transaction or a removal from
+    /// circulation (ZIP 233).
     PcztUnsupported(TxVersion),
 }
 
@@ -316,9 +312,20 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
                 f,
                 "A post-quantum input or output needs a v7 transaction, not {version:?}"
             ),
+            Error::Zip233RequiresV7(version) => write!(
+                f,
+                "Removing value from circulation needs a v7 transaction, not {version:?}"
+            ),
             Error::PqInputKeyMismatch => {
                 write!(f, "The post-quantum input's key does not hold its output")
             }
+            Error::PqInputNullPrevout => {
+                write!(f, "A post-quantum input cannot spend the null outpoint")
+            }
+            Error::PqInputDuplicatePrevout(prevout) => write!(
+                f,
+                "Another input of the transaction already spends outpoint {prevout:?}"
+            ),
             Error::PqSigning => write!(f, "A post-quantum input could not be signed"),
             Error::PqSignature(err) => err.fmt(f),
             Error::V7Coinbase(err) => write!(f, "Invalid v7 coinbase bundle: {err}"),
@@ -992,6 +999,7 @@ pub struct Builder<P, U> {
     orchard_builder: Option<orchard::builder::Builder>,
     ironwood_builder: Option<orchard::builder::Builder>,
     pq_builder: PqBuilder,
+    zip233_amount: Zatoshis,
     _progress_notifier: U,
 }
 
@@ -1033,7 +1041,7 @@ impl PqBuilder {
     ) -> Result<(), Error<FE>> {
         let body = ::transparent::pq::single_key::body(coin.parameters(), public_key)
             .map_err(|_| Error::PqInputKeyMismatch)?;
-        if ::transparent::util::sha256::hash(&body.0) != *coin.commitment() {
+        if ::transparent::pq::output::commitment_to(&body.0) != *coin.commitment() {
             return Err(Error::PqInputKeyMismatch);
         }
         self.inputs.push(PqInputInfo {
@@ -1184,13 +1192,13 @@ impl<P, U> Builder<P, U> {
             .map_or_else(|| &[][..], |b| b.outputs())
     }
 
-    /// At NU8 a wallet can send v5 unless the transaction needs Ironwood or has a
-    /// post-quantum input or output, which needs v7.
+    /// At NU8 a wallet can send v5 unless the transaction needs Ironwood, or has a
+    /// post-quantum input or output or a ZIP 233 removal, which need v7.
     #[cfg(any(feature = "circuits", feature = "pczt"))]
     fn transaction_version<FE>(&self) -> Result<TxVersion, Error<FE>> {
         if let Some(version) = self.proposed_version {
             Ok(version)
-        } else if self.has_pq_parts() {
+        } else if self.has_pq_parts() || !self.zip233_amount.is_zero() {
             Ok(TxVersion::V7)
         } else if self.consensus_branch_id == BranchId::Nu8
             && !self.build_config.is_coinbase()
@@ -1232,6 +1240,9 @@ impl<P, U> Builder<P, U> {
         }
         if version != TxVersion::V7 && self.has_pq_parts() {
             return Err(Error::PqRequiresV7(version));
+        }
+        if version != TxVersion::V7 && !self.zip233_amount.is_zero() {
+            return Err(Error::Zip233RequiresV7(version));
         }
         if version == TxVersion::V7
             && !self.build_config.is_coinbase()
@@ -1295,8 +1306,9 @@ impl<P, U> Builder<P, U> {
     /// the inputs and outputs already added to the builder. Returns
     /// [`Error::TargetIncompatible`] if validation fails,
     /// [`Error::CoinbaseVersionMismatch`] if the coinbase configuration fixes another
-    /// version, or [`Error::PqRequiresV7`] if the transaction has a post-quantum input
-    /// or output and the version is not v7.
+    /// version, [`Error::PqRequiresV7`] if the transaction has a post-quantum input
+    /// or output and the version is not v7, or [`Error::Zip233RequiresV7`] if it
+    /// removes value from circulation and the version is not v7.
     ///
     /// The same validation is performed at build time to catch inputs/outputs
     /// added after this call.
@@ -1314,7 +1326,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
     /// # Default values
     ///
     /// The expiry height will be set to the given height plus the default transaction
-    /// expiry delta (40 blocks before NU7, 120 at NU7, and 150 at NU8).
+    /// expiry delta (40 blocks before NU7 and 120 from NU7).
     pub fn new(params: P, target_height: BlockHeight, build_config: BuildConfig) -> Self {
         let consensus_branch_id = BranchId::for_height(&params, target_height);
         // Historical bundle versions remain available to readers; construction
@@ -1381,6 +1393,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             orchard_builder,
             ironwood_builder,
             pq_builder: PqBuilder::default(),
+            zip233_amount: Zatoshis::ZERO,
             _progress_notifier: (),
         }
     }
@@ -1408,6 +1421,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             orchard_builder: self.orchard_builder,
             ironwood_builder: self.ironwood_builder,
             pq_builder: self.pq_builder,
+            zip233_amount: self.zip233_amount,
             _progress_notifier,
         }
     }
@@ -1688,19 +1702,33 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         Ok(())
     }
 
+    /// Sets the value the transaction removes from circulation under ZIP 233, replacing
+    /// any value set before. The transaction's inputs pay for it as they pay for an
+    /// output.
+    ///
+    /// Only a v7 transaction can remove value, so a nonzero amount makes the builder
+    /// select v7 by default and refuse another proposed version with
+    /// [`Error::Zip233RequiresV7`]. A v7 PCZT can't carry a removal.
+    pub fn set_zip233_amount(&mut self, amount: Zatoshis) {
+        self.zip233_amount = amount;
+    }
+
     /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, to the
     /// post-quantum input list of the transaction's transparent bundle. The builder signs it with
     /// `signing_key`, whose single-key script the coin must commit to.
     ///
     /// Only a v7 transaction can carry one, as for [`Self::add_transparent_pq_output`], and
     /// a coinbase transaction cannot. Returns [`Error::PqInputKeyMismatch`] if the coin
-    /// does not commit to the key's single-key script under its parameter set.
+    /// does not commit to the key's single-key script under its parameter set,
+    /// [`Error::PqInputNullPrevout`] if `utxo` is the null outpoint, and
+    /// [`Error::PqInputDuplicatePrevout`] if an input added before spends `utxo`.
     pub fn add_transparent_pq_input<FE>(
         &mut self,
         signing_key: transparent::pq::bonsai::SigningKey,
         utxo: transparent::bundle::OutPoint,
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
+        self.check_pq_prevout(&utxo)?;
         let public_key = signing_key.public_key();
         self.pq_builder
             .add_input(&public_key, Some(signing_key), utxo, coin)
@@ -1715,14 +1743,47 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// input, and the caller applies the signature to the `PqUnsignedTransaction` it
     /// returns. Returns [`Error::PqInputKeyMismatch`] if
     /// the coin does not commit to the key's single-key script under its parameter set, or
-    /// if `public_key` is not that parameter set's public-key length.
+    /// if `public_key` is not that parameter set's public-key length. Returns
+    /// [`Error::PqInputNullPrevout`] and [`Error::PqInputDuplicatePrevout`] as
+    /// [`Self::add_transparent_pq_input`] does.
     pub fn add_transparent_pq_input_external<FE>(
         &mut self,
         public_key: &[u8],
         utxo: transparent::bundle::OutPoint,
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
+        self.check_pq_prevout(&utxo)?;
         self.pq_builder.add_input(public_key, None, utxo, coin)
+    }
+
+    /// Checks that a post-quantum input may spend `prevout`: it is not the null outpoint,
+    /// and no legacy or post-quantum input added before spends it.
+    ///
+    /// A transaction that spends one outpoint twice is invalid, so each signature made for
+    /// it would spend part of a key's signing budget for nothing. A legacy input added
+    /// after this one is outside this check.
+    fn check_pq_prevout<FE>(
+        &self,
+        prevout: &transparent::bundle::OutPoint,
+    ) -> Result<(), Error<FE>> {
+        if *prevout == transparent::bundle::OutPoint::NULL {
+            return Err(Error::PqInputNullPrevout);
+        }
+        #[cfg(feature = "transparent-inputs")]
+        let legacy = self
+            .transparent_builder
+            .inputs()
+            .iter()
+            .map(|input| input.outpoint());
+        #[cfg(not(feature = "transparent-inputs"))]
+        let legacy = core::iter::empty();
+        if legacy
+            .chain(self.pq_builder.inputs.iter().map(|input| &input.prevout))
+            .any(|spent| spent == prevout)
+        {
+            return Err(Error::PqInputDuplicatePrevout(prevout.clone()));
+        }
+        Ok(())
     }
 
     /// Adds a transparent "null data" (OP_RETURN) output with the given data payload.
@@ -1791,6 +1852,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 value_deltas: v7::ValueDeltas {
                     transparent,
                     fee: -ZatBalance::from(fee.expect("a standard transaction pays a fee")),
+                    nsm: -ZatBalance::from(self.zip233_amount),
                     ..v7::ValueDeltas::default()
                 },
                 coinbase_bundle: None,
@@ -1824,6 +1886,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                         transparent,
                         coinbase,
                         fee,
+                        nsm: -ZatBalance::from(self.zip233_amount),
                         ..v7::ValueDeltas::default()
                     },
                     coinbase_bundle: Some(coinbase_bundle),
@@ -1834,10 +1897,11 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     }
 
     /// Returns the sum of the transparent, post-quantum, Sapling, Orchard, and Ironwood
-    /// value balances.
+    /// value balances, less the value the transaction removes from circulation.
     #[cfg(any(feature = "circuits", feature = "pczt"))]
     fn value_balance<FE>(&self) -> Result<ZatBalance, Error<FE>> {
         let value_balances = [
+            -ZatBalance::from(self.zip233_amount),
             self.transparent_builder.value_balance()?,
             self.pq_builder.value_balance()?,
             ZatBalance::from_i64(
@@ -2141,7 +2205,6 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .transpose()?;
 
         // The signers of the post-quantum inputs, and the unsigned PQ inputs and outputs.
-        let network = self.params.network_type();
         let (pq, pq_signers) = {
             let PqBuilder { inputs, outputs } = self.pq_builder;
             let unsigned = inputs
@@ -2292,7 +2355,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .map_err(Error::TransparentBuild)?;
 
         // Every post-quantum digest is fixed now. Each input gets a signing request for its
-        // single key, under the signing context of the network and its parameter set.
+        // single key.
         let (pq_inputs, pq_outputs, pq_keys) = match unauthed_tx.pq.as_ref() {
             None => (Vec::new(), Vec::new(), Vec::new()),
             Some(parts) => {
@@ -2317,7 +2380,6 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                             parameters,
                             signer.public_key,
                             *digest.as_ref(),
-                            transparent::pq::output::signing_context(network, parameters),
                         ),
                         external,
                     });
@@ -2511,11 +2573,12 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// build process.
     ///
     /// A v7 PCZT may carry legacy and post-quantum transparent inputs and outputs beside
-    /// Sapling, Orchard and Ironwood bundles, but must not be a coinbase transaction. Such
+    /// Sapling, Orchard and Ironwood bundles, but must not be a coinbase transaction or
+    /// remove value from circulation (ZIP 233). Such
     /// a PCZT needs no global field that a v6 PCZT lacks: its transparent value pool delta
     /// follows from the values of its legacy and post-quantum inputs and outputs, each
     /// shielded bundle carries its own delta as its value balance, and the fee delta is
-    /// the negated sum of those. A v7 coinbase transaction returns
+    /// the negated sum of those. A v7 coinbase transaction or removal returns
     /// [`Error::PcztUnsupported`], and one that breaks a v7 transaction rule, such as one
     /// without outputs, returns [`Error::V7Transaction`].
     ///
@@ -2536,8 +2599,12 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         fee_rule: &FR,
     ) -> Result<PcztResult<P>, Error<FR::Error>> {
         let version = self.transaction_version()?;
-        // A v7 coinbase transaction has a coinbase bundle, which PCZTs do not represent.
-        if version == TxVersion::V7 && !matches!(self.build_config, BuildConfig::Standard { .. }) {
+        // A v7 coinbase transaction has a coinbase bundle, and a ZIP 233 removal has an NSM
+        // value pool delta. PCZTs represent neither.
+        if version == TxVersion::V7
+            && (!matches!(self.build_config, BuildConfig::Standard { .. })
+                || !self.zip233_amount.is_zero())
+        {
             return Err(Error::PcztUnsupported(version));
         }
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
@@ -2809,23 +2876,14 @@ mod tests {
 
     #[test]
     #[cfg(feature = "circuits")]
-    fn wallet_policy_follows_the_active_spacing_even_when_local_upgrades_coincide() {
+    fn nu8_keeps_nu7_wallet_policy_even_when_local_upgrades_coincide() {
         use zcash_protocol::zip318::BlockSpacing;
-        for (nu7, nu8, middle_expiry, middle_seconds) in [
-            (None, 12, 150, 20),
-            (Some(12), 12, 150, 20),
-            (Some(13), 12, 150, 20),
-            (Some(12), 13, 120, 25),
-        ] {
+        for (nu7, nu8) in [(None, 12), (Some(12), 12), (Some(13), 12), (Some(12), 13)] {
             let mut network = nu7_test_network();
             network.nu7 = nu7.map(Into::into);
             network.nu8 = Some(nu8.into());
             let spacing = BlockSpacing::for_network(&network);
-            for (height, expiry, seconds) in [
-                (11, 40, 75),
-                (12, middle_expiry, middle_seconds),
-                (13, 150, 20),
-            ] {
+            for (height, expiry, seconds) in [(11, 40, 75), (12, 120, 25), (13, 120, 25)] {
                 let height = height.into();
                 assert_eq!(super::default_tx_expiry_delta(&network, height), expiry);
                 assert_eq!(spacing.target_spacing_seconds(height), seconds);
@@ -2833,28 +2891,25 @@ mod tests {
                     super::check_shielded_budget(&network, height, 0, 0, 331, 0).is_ok(),
                     seconds == 75
                 );
-                assert_eq!(
-                    super::check_shielded_budget(&network, height, 0, 0, 300, 0).is_ok(),
-                    seconds != 20
-                );
+                assert!(super::check_shielded_budget(&network, height, 0, 0, 330, 0).is_ok());
             }
         }
     }
 
     #[test]
     #[cfg(feature = "circuits")]
-    fn twenty_second_shielded_limits_apply_at_candidate_height() {
+    fn nu8_keeps_nu7_shielded_limits() {
         let mut network = nu7_test_network();
         network.nu8 = Some(20u32.into());
         for (spends, outputs, orchard, ironwood, allowed) in [
-            (239, 1, 24, 0, true),
-            (240, 1, 0, 0, false),
-            (0, 0, 264, 0, true),
-            (0, 0, 265, 0, false),
-            (0, 0, 0, 264, true),
-            (0, 0, 0, 265, false),
-            (0, 0, 132, 132, true),
-            (0, 0, 132, 133, false),
+            (299, 1, 30, 0, true),
+            (300, 1, 0, 0, false),
+            (0, 0, 330, 0, true),
+            (0, 0, 331, 0, false),
+            (0, 0, 0, 330, true),
+            (0, 0, 0, 331, false),
+            (0, 0, 165, 165, true),
+            (0, 0, 165, 166, false),
         ] {
             for height in [19u32, 20, 21] {
                 let result = super::check_shielded_budget(
@@ -2865,7 +2920,7 @@ mod tests {
                     orchard,
                     ironwood,
                 );
-                assert_eq!(result.is_ok(), height < 20 || allowed);
+                assert_eq!(result.is_ok(), allowed);
             }
         }
     }
@@ -3074,14 +3129,14 @@ mod tests {
     fn ordinary_and_deferred_expiry_use_the_target_height() {
         let mut params = nu7_test_network();
         let activation = params.activation_height(NetworkUpgrade::Nu7).unwrap();
-        let twenty_seconds = activation + 10;
-        params.nu8 = Some(twenty_seconds);
+        let nu8 = activation + 10;
+        params.nu8 = Some(nu8);
         for (target, delta) in [
             (activation - 1, 40),
             (activation, 120),
-            (twenty_seconds - 1, 120),
-            (twenty_seconds, 150),
-            (twenty_seconds + 1, 150),
+            (nu8 - 1, 120),
+            (nu8, 120),
+            (nu8 + 1, 120),
         ] {
             let builder = Builder::new(
                 params,
@@ -3967,6 +4022,7 @@ mod tests {
             orchard_builder: None,
             ironwood_builder: None,
             pq_builder: Default::default(),
+            zip233_amount: Zatoshis::ZERO,
             _progress_notifier: (),
         };
 
