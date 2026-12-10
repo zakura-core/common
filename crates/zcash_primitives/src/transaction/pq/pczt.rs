@@ -234,8 +234,14 @@ impl Input {
     }
 
     /// Records where the signing key comes from. This is an Updater operation.
-    pub fn set_key_origin(&mut self, key_origin: KeyOrigin) {
+    ///
+    /// Returns [`ParseError::InvalidKeyOrigin`], and keeps the current origin, if the
+    /// origin's account or key index is 2^31 or more. [`Self::parse`] refuses such an
+    /// origin too.
+    pub fn set_key_origin(&mut self, key_origin: KeyOrigin) -> Result<(), ParseError> {
+        parse::check_key_origin(Some(&key_origin))?;
         self.key_origin = Some(key_origin);
+        Ok(())
     }
 
     /// Stores a proprietary value. This is an Updater operation.
@@ -312,8 +318,14 @@ impl Output {
     }
 
     /// Records where the output's key comes from. This is an Updater operation.
-    pub fn set_key_origin(&mut self, key_origin: KeyOrigin) {
+    ///
+    /// Returns [`ParseError::InvalidKeyOrigin`], and keeps the current origin, if the
+    /// origin's account or key index is 2^31 or more. [`Self::parse`] refuses such an
+    /// origin too.
+    pub fn set_key_origin(&mut self, key_origin: KeyOrigin) -> Result<(), ParseError> {
+        parse::check_key_origin(Some(&key_origin))?;
         self.key_origin = Some(key_origin);
+        Ok(())
     }
 
     /// Stores a proprietary value. This is an Updater operation.
@@ -338,6 +350,10 @@ pub struct KeyOrigin {
 
 impl KeyOrigin {
     /// Constructs a key origin.
+    ///
+    /// A section holds only a key origin whose account and key index are below 2^31:
+    /// [`Input::set_key_origin`], [`Output::set_key_origin`] and the parsers refuse any
+    /// other.
     pub fn new(
         seed_fingerprint: [u8; 32],
         account: u32,
