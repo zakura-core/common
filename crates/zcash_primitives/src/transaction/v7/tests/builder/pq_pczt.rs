@@ -53,9 +53,8 @@ fn transparent_key() -> secp256k1::SecretKey {
     secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap()
 }
 
-/// The public key and single-key commitment of `seed`'s PQ key. Each is made once per
-/// test run: making a key takes about a second in an unoptimized test build, and only the
-/// signers need the key itself.
+/// Returns the public key and single-key commitment for `seed`. Later calls reuse the
+/// cached pair. Concurrent calls for an uncached seed may derive the same pair independently.
 #[cfg(feature = "std")]
 fn pq_public(seed: u8) -> ([u8; bonsai::PUBLIC_KEY_BYTES], [u8; 32]) {
     use std::sync::{Mutex, OnceLock};

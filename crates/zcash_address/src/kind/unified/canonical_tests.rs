@@ -1,5 +1,5 @@
-//! Property tests: a Revision 2 Unified Full or Incoming Viewing Key string that decodes
-//! has exactly one spelling, so it re-encodes to itself.
+//! A Revision 2 Unified Full or Incoming Viewing Key has one canonical lowercase encoding.
+//! Its all-uppercase spelling decodes to the same key.
 //!
 //! The strings are written from raw item encodings, below the container types, so they
 //! can spell what an encoder never writes: items out of typecode order, repeated
@@ -255,8 +255,7 @@ fn arb_network() -> impl Strategy<Value = NetworkType> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
-    /// Every Revision 2 UFVK string that decodes re-encodes to itself, and every
-    /// well-formed one decodes.
+    /// A well-formed Revision 2 UFVK decodes in either case and encodes canonically in lowercase.
     #[test]
     fn a_ufvk_string_that_decodes_is_canonical(
         network in arb_network(),
@@ -265,8 +264,7 @@ proptest! {
         check::<Ufvk>(Kind::Full, network, &items)?;
     }
 
-    /// Every Revision 2 UIVK string that decodes re-encodes to itself, and every
-    /// well-formed one decodes.
+    /// A well-formed Revision 2 UIVK decodes in either case and encodes canonically in lowercase.
     #[test]
     fn a_uivk_string_that_decodes_is_canonical(
         network in arb_network(),
