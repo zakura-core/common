@@ -476,12 +476,24 @@ pub fn valid_spend(input: &mut Input<'_>) -> Spend {
             }
         }
         _ => {
-            pk_push(&mut body, 0);
-            body.push(OP_CHECKPQSIGVERIFY);
-            pk_push(&mut body, 1);
-            body.push(OP_CHECKPQSIG);
-            args.push(good(1));
-            args.push(good(0));
+            // A CHECKPQSIGVERIFY chain, sometimes as long as the check budget allows, or one
+            // check longer: a script can hold 21 signatures, but no input more than 20 checks.
+            let n = if input.one_in(4) {
+                input.length_near(&[script::MAX_INPUT_CHECKS]).clamp(2, 22)
+            } else {
+                2
+            };
+            for i in 0..n {
+                pk_push(&mut body, i % keys::KEY_COUNT);
+                body.push(if i + 1 == n {
+                    OP_CHECKPQSIG
+                } else {
+                    OP_CHECKPQSIGVERIFY
+                });
+            }
+            for i in (0..n).rev() {
+                args.push(good(i % keys::KEY_COUNT));
+            }
         }
     }
     Spend {
@@ -491,6 +503,52 @@ pub fn valid_spend(input: &mut Input<'_>) -> Spend {
             body_encoding: PushEncoding::Shortest,
             edits: vec![],
         },
+    }
+}
+
+/// The length of the input script `render` writes for `spend`, before its raw edits.
+fn rendered_len(spend: &Spend) -> usize {
+    let data_len = |arg: &Arg| match arg {
+        Arg::Bytes(b) => b.len(),
+        Arg::Sig { kind, .. } => match kind {
+            SigKind::Empty => 0,
+            SigKind::Short => SIGNATURE_BYTES - 1,
+            SigKind::Long => SIGNATURE_BYTES + 1,
+            _ => SIGNATURE_BYTES,
+        },
+    };
+    let push_len = |n: usize, encoding: PushEncoding| push(&vec![0x44; n], encoding).len();
+    spend
+        .input
+        .args
+        .iter()
+        .map(|(arg, encoding)| push_len(data_len(arg), *encoding))
+        .sum::<usize>()
+        + push_len(spend.body.len(), spend.input.body_encoding)
+}
+
+/// Grows `spend` to an input script of exactly `target` bytes, if it can, with arguments
+/// that its body first moves to the alternate stack. Drops its raw edits.
+pub fn fit_to_length(spend: &mut Spend, target: usize) {
+    spend.input.edits.clear();
+    let filler = |spend: &mut Spend, n: usize| {
+        spend
+            .input
+            .args
+            .push((Arg::Bytes(vec![0x44; n]), PushEncoding::Shortest));
+        spend.body.insert(0, 0x6b);
+    };
+    while rendered_len(spend) + MAX_ARGUMENT_BYTES + 8 < target {
+        filler(spend, MAX_ARGUMENT_BYTES);
+    }
+    let gap = target.saturating_sub(rendered_len(spend));
+    for n in (0..=gap.min(MAX_ARGUMENT_BYTES)).rev().take(8) {
+        let mut candidate = spend.clone();
+        filler(&mut candidate, n);
+        if rendered_len(&candidate) == target {
+            *spend = candidate;
+            return;
+        }
     }
 }
 

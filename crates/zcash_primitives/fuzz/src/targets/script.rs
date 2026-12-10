@@ -39,7 +39,16 @@ fn hex(bytes: &[u8]) -> String {
 
 pub fn run(data: &[u8]) {
     let mut input = Input::new(data);
-    let spend = build::spend(&mut input);
+    let mut spend = if input.one_in(3) {
+        build::valid_spend(&mut input)
+    } else {
+        build::spend(&mut input)
+    };
+    if input.one_in(8) {
+        // An input script at, just under or just over its size limit.
+        let target = rs::MAX_INPUT_SCRIPT_BYTES + input.below(3) - 1;
+        build::fit_to_length(&mut spend, target);
+    }
     let lock_time = match input.u8() % 4 {
         0 => 0,
         1 => input.u32() % 500_000_000,
