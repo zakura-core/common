@@ -1817,6 +1817,43 @@ mod pq_external_signing {
         }
     }
 
+    /// A signer that sees only bytes: the request batch out, the signature batch back.
+    #[test]
+    fn requests_and_signatures_cross_as_bytes() {
+        use crate::transaction::builder::pq_signing_encoding::{
+            decode_signatures, decode_signing_requests, encode_signatures,
+        };
+
+        let (software, spent) = software_built();
+        let (mut unsigned, _) = build_unsigned([true, true]);
+
+        // The wallet's side.
+        let request_batch = unsigned.encode_signing_requests();
+
+        // The signer's side, with nothing but the batch.
+        let requests = decode_signing_requests(&request_batch).unwrap();
+        assert_eq!(requests, unsigned.pq_signing_requests());
+        let signed: Vec<_> = requests
+            .iter()
+            .map(|request| sign(SEEDS[request.pq_input()], request))
+            .collect();
+        let signature_batch = encode_signatures(
+            requests
+                .iter()
+                .zip(&signed)
+                .map(|(request, signature)| (request, signature.as_slice())),
+        )
+        .unwrap();
+
+        // The wallet's side again.
+        unsigned
+            .apply_pq_signatures(decode_signatures(&signature_batch).unwrap())
+            .unwrap();
+        let tx = round_trip(unsigned.finish().unwrap().transaction());
+        assert_eq!(bytes(&tx), bytes(&software));
+        assert_verifies(&tx, &spent.transparent, &spent.pq);
+    }
+
     #[test]
     fn a_missing_signature_is_refused() {
         let (unsigned, _) = build_unsigned([true, true]);
