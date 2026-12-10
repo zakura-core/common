@@ -417,9 +417,13 @@ pub fn pq_input_size(script_sig_len: usize) -> usize {
 /// fit a transaction of at most `max_tx_bytes` serialized bytes.
 ///
 /// `other_bytes` is the serialized size of the transaction without its post-quantum
-/// inputs: with every other part, and a post-quantum input count of zero, which takes one
-/// byte. The count grows to three bytes at 253 inputs, and this accounts for that.
-/// Returns 0 if not even one input fits.
+/// inputs: with every other part, including the 4-byte lock time that a transaction with
+/// any input carries, and a post-quantum input count of zero, which takes one byte. The
+/// count grows to three bytes at 253 inputs, and this accounts for that. Returns 0 if not
+/// even one input fits, and never more than the [`MAX_V7_INPUT_COUNT`] inputs that
+/// consensus allows in one list.
+///
+/// [`MAX_V7_INPUT_COUNT`]: super::v7::MAX_V7_INPUT_COUNT
 ///
 /// Pass the size limit of the nodes the transaction must relay through as `max_tx_bytes`;
 /// see [`pq_input_size`] for the Zakura node's. A sweep must also pay its fee
@@ -434,7 +438,8 @@ pub fn max_pq_inputs(script_sig_len: usize, other_bytes: usize, max_tx_bytes: us
             .and_then(|inputs| inputs.checked_add(other_bytes + count_growth))
             .is_some_and(|total| total <= max_tx_bytes)
     };
-    let mut count = max_tx_bytes.saturating_sub(other_bytes) / input_size;
+    let mut count =
+        (max_tx_bytes.saturating_sub(other_bytes) / input_size).min(super::v7::MAX_V7_INPUT_COUNT);
     // A larger count prefix costs at most a few bytes, so this steps back at most once.
     while count > 0 && !fits(count) {
         count -= 1;
@@ -448,8 +453,9 @@ pub fn max_pq_inputs(script_sig_len: usize, other_bytes: usize, max_tx_bytes: us
 /// no other inputs and no shielded parts.
 ///
 /// This is the fee the builder computes for the same transaction. ZIP 317 counts a
-/// post-quantum input or output as a transparent one of its size, so each Bonsai
-/// single-key input is 53 logical actions.
+/// post-quantum input or output as a transparent one of its size, and rounds the inputs'
+/// total size up to whole 150-byte actions. One Bonsai single-key input is 53 logical
+/// actions, and `n` of them are `ceil(7,903 n / 150)`: six are 317, not 318.
 pub fn zip317_pq_inputs_fee(
     fee_rule: &super::fees::zip317::FeeRule,
     count: usize,

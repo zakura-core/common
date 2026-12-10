@@ -2073,7 +2073,7 @@ mod pq_sweep_sizing {
         builder::Builder,
         fees::zip317,
         pq::{max_pq_inputs, pq_input_size, single_key_script_sig_len, zip317_pq_inputs_fee},
-        v7::PqTxOut,
+        v7::{MAX_V7_INPUT_COUNT, PqTxOut},
     };
 
     /// A Bonsai single-key input's `scriptSig`: a 7,812-byte signature behind a 3-byte
@@ -2163,6 +2163,12 @@ mod pq_sweep_sizing {
             zip317_pq_inputs_fee(&zip317::FeeRule::standard(), 1, BONSAI_SCRIPT_SIG, [], 1),
             Ok(Zatoshis::const_from_u64(53 * 5_000))
         );
+        // ZIP 317 rounds the inputs' total size, not each input's: six inputs are 317
+        // logical actions, one fewer than six times 53.
+        assert_eq!(
+            zip317_pq_inputs_fee(&zip317::FeeRule::standard(), 6, BONSAI_SCRIPT_SIG, [], 1),
+            Ok(Zatoshis::const_from_u64(317 * 5_000))
+        );
     }
 
     #[test]
@@ -2226,10 +2232,12 @@ mod pq_sweep_sizing {
             0
         );
         assert_eq!(max_pq_inputs(BONSAI_SCRIPT_SIG, other, other - 1), 0);
+        // No limit allows more inputs than consensus does.
         assert_eq!(
             max_pq_inputs(BONSAI_SCRIPT_SIG, other, usize::MAX),
-            usize::MAX / input
+            MAX_V7_INPUT_COUNT
         );
+        assert_eq!(max_pq_inputs(10, 0, usize::MAX), MAX_V7_INPUT_COUNT);
 
         // The input count takes two more bytes from 253 inputs on.
         let small = pq_input_size(10);
