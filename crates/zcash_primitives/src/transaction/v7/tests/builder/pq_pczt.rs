@@ -34,8 +34,8 @@ use crate::transaction::{
     builder::{Builder, PcztEffects, PcztParts, PqSignatureError, PqSigningRequest},
     fees::zip317,
     pq::pczt::{
-        Bundle, Input, KeyOrigin, Output, ParseError, SignerError, SpendFinalizerError,
-        TxExtractorError,
+        Bundle, Input, KeyOrigin, Output, ParseError, PaymentOutputKind, SignerError,
+        SpendFinalizerError, TxExtractorError,
     },
     sighash::{SignableInput, V7SignatureHashes},
     v7::{PqTxOut, V7Fields, ValueDeltas},
@@ -985,6 +985,136 @@ fn an_output_is_single_key_output_of_its_key_only() {
     assert!(output.is_single_key_output_of(&change));
     assert!(!output.is_single_key_output_of(&pq_key(66).0.public_key()));
     assert!(!output.is_single_key_output_of(&change[..32]));
+}
+
+/// The payment summary lists what the transaction pays, as the builder was told to pay
+/// it, and the fee the builder computed.
+#[test]
+fn the_payment_summary_shows_the_outputs_and_the_fee() {
+    let recipient = TransparentAddress::PublicKeyHash([9; 20]);
+    let paid = Zatoshis::const_from_u64(400_000);
+    let (builder, signing_set, spent) = builder_paying(2, true, Some((recipient, paid)));
+    #[allow(deprecated)]
+    let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+    let (mut parts, _) = pczt_of((builder, signing_set, spent));
+    let tx = effects(&parts);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    let prepared = bundle.prepare_signing::<_, Infallible>(&tx).unwrap();
+    let summary = prepared.payment_summary();
+
+    // One transparent coin of 50,000 and PQ coins of 1,000,000 and 2,000,000.
+    let input_total = Zatoshis::const_from_u64(3_050_000);
+    let change = (input_total - paid - fee).unwrap();
+    let (change_key, change_commitment) = pq_public(CHANGE_SEED);
+    assert_eq!(summary.input_total(), input_total);
+    assert_eq!(summary.fee(), fee);
+    assert_eq!(summary.removed_from_circulation(), Zatoshis::ZERO);
+    let outputs = summary.outputs();
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(
+        outputs[0].kind(),
+        &PaymentOutputKind::Transparent(recipient.script().into())
+    );
+    assert_eq!(outputs[0].value(), paid);
+    assert_eq!(
+        outputs[1].kind(),
+        &PaymentOutputKind::Pq {
+            parameters: ParameterSet::Bonsai,
+            commitment: change_commitment,
+        }
+    );
+    assert_eq!(outputs[1].value(), change);
+
+    // The change output pays the change key and no other; a legacy output pays no key.
+    assert!(outputs[1].pays_single_key(&change_key));
+    assert!(!outputs[1].pays_single_key(&pq_public(SEEDS[0]).0));
+    assert!(!outputs[1].pays_single_key(&change_key[..32]));
+    assert!(!outputs[0].pays_single_key(&change_key));
+
+    // Signing goes on from the reviewed signer.
+    prepared.sign(signer(&[0, 1])).unwrap();
+    assert!(
+        bundle
+            .inputs()
+            .iter()
+            .all(|input| input.signature().is_some())
+    );
+}
+
+/// Value the transaction removes from circulation is neither an output nor fee, and the
+/// summary still balances.
+#[test]
+fn the_payment_summary_shows_value_removed_from_circulation() {
+    let (mut parts, _) = pczt(1, false);
+    let mut fields = v7_fields(&parts);
+    let removed = ZatBalance::const_from_i64(1_000);
+    fields.value_deltas.fee = (fields.value_deltas.fee + removed).unwrap();
+    fields.value_deltas.nsm = -removed;
+    let full_fee = Zatoshis::try_from(-v7_fields(&parts).value_deltas.fee).unwrap();
+    let tx = TransactionData::<PcztEffects>::from_parts_v7_with_pq(
+        parts.consensus_branch_id,
+        parts.lock_time,
+        parts.expiry_height,
+        None,
+        None,
+        None,
+        None,
+        fields,
+        parts
+            .pq_transparent
+            .as_ref()
+            .and_then(Bundle::extract_effects),
+    )
+    .unwrap();
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    let prepared = bundle.prepare_signing::<_, Infallible>(&tx).unwrap();
+    let summary = prepared.payment_summary();
+    assert_eq!(
+        summary.removed_from_circulation(),
+        Zatoshis::const_from_u64(1_000)
+    );
+    assert_eq!(
+        (summary.fee() + summary.removed_from_circulation()).unwrap(),
+        full_fee
+    );
+    let outputs = summary
+        .outputs()
+        .iter()
+        .map(|output| output.value())
+        .sum::<Option<Zatoshis>>()
+        .unwrap();
+    assert_eq!(summary.input_total(), (outputs + full_fee).unwrap());
+}
+
+/// A PCZT whose transaction does not match its PQ section, or whose claimed coin values
+/// do not match the value pool delta, never gets as far as a summary.
+#[test]
+fn a_mismatched_pczt_has_no_payment_summary() {
+    let (mut parts, _) = pczt(2, false);
+    let (other, _) = pczt(1, false);
+    let tx = effects(&other);
+    assert_matches!(
+        parts
+            .pq_transparent
+            .as_mut()
+            .unwrap()
+            .prepare_signing::<_, Infallible>(&tx),
+        Err(SignerError::EffectsMismatch)
+    );
+
+    let (mut parts, _) = pczt(1, true);
+    let tx = effects(&parts);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    let coin = &mut bundle.inputs[0].coin;
+    *coin = PqTxOut::new(
+        (coin.value() + Zatoshis::const_from_u64(1)).unwrap(),
+        coin.parameters(),
+        *coin.commitment(),
+    );
+    assert_matches!(
+        bundle.prepare_signing::<_, Infallible>(&tx),
+        Err(SignerError::TransparentDeltaMismatch)
+    );
 }
 
 #[test]
