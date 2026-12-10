@@ -58,8 +58,7 @@ impl std::error::Error for PruneError {}
 /// A Unified Address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnifiedAddress {
-    /// Prefix supplied by the sender when an unknown receiver prevents us from
-    /// determining the Revision 2 prefix from the receiver list.
+    /// The sender's prefix when an ambiguous address would otherwise encode differently.
     decoded_r2_prefix: Option<unified::R2AddressPrefix>,
     #[cfg(feature = "orchard")]
     orchard: Option<orchard::Address>,
@@ -168,9 +167,15 @@ impl UnifiedAddress {
             }
         }
 
-        let decoded_r2_prefix = ua.r2_prefix().filter(|_| {
+        let decoded_r2_prefix = ua.r2_prefix().filter(|prefix| {
+            // Expiry already requires Revision 2, and an unknown receiver defaults to
+            // `tu` in that revision. Recording `tu` in this case would make a freshly
+            // pruned address compare unequal to the same address decoded from its string.
+            let needs_override = *prefix == unified::R2AddressPrefix::ShieldedOnly
+                || (expiry_height.is_none() && expiry_time.is_none());
             transparent.is_none()
                 && pq_transparent.is_none()
+                && needs_override
                 && ua
                     .items_as_parsed()
                     .iter()
@@ -1691,6 +1696,43 @@ mod tests {
             Some(&TransparentAddress::PublicKeyHash(P2PKH_HASH))
         );
         assert!(pruned.unknown().is_empty());
+    }
+
+    #[test]
+    fn pruned_expiring_address_compares_equal_after_reloading() {
+        use unified::R2AddressPrefix::ShieldedOnly;
+
+        for expiry in [
+            MetadataItem::ExpiryHeight(EXPIRY_HEIGHT),
+            MetadataItem::ExpiryTime(1_700_000_000),
+        ] {
+            let keep = [unassigned_data_typecode(), expiry.typecode().into()];
+            let remaining = vec![
+                Uitem::Data(unified::Receiver::Unknown {
+                    typecode: UNASSIGNED_DATA_TYPECODE,
+                    data: UNKNOWN_RECEIVER_DATA.to_vec(),
+                }),
+                Uitem::Metadata(expiry),
+            ];
+            let mut items = remaining.clone();
+            items.push(Uitem::Data(unified::Receiver::P2pkh(P2PKH_HASH)));
+            let original = unified::Address::try_from_items(Revision::R2, items).unwrap();
+            let wallet = UnifiedAddress::try_from(original).unwrap();
+            let pruned = wallet.prune_retaining(&keep).unwrap().unwrap();
+            let encoded = pruned.encode(&MAIN_NETWORK);
+            assert!(encoded.starts_with("tu1"));
+            assert_eq!(
+                UnifiedAddress::decode(&MAIN_NETWORK, &encoded).unwrap(),
+                pruned
+            );
+
+            let shielded =
+                unified::Address::from_decoded_r2_items(ShieldedOnly, remaining).unwrap();
+            let zu = shielded.encode(&NetworkType::Main);
+            let wallet = UnifiedAddress::decode(&MAIN_NETWORK, &zu).unwrap();
+            assert_eq!(wallet.encode(&MAIN_NETWORK), zu);
+            assert_ne!(wallet, pruned);
+        }
     }
 
     #[test]
