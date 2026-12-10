@@ -59,6 +59,7 @@ use super::components::sapling::zip212_enforcement;
 mod pq_signing;
 #[cfg(feature = "circuits")]
 pub use pq_signing::PqUnsignedTransaction;
+pub use pq_signing::encoding as pq_signing_encoding;
 pub use pq_signing::{PqSignatureError, PqSigningRequest, PqSigningRequestId};
 
 /// The default transaction expiry delta before NU7.
