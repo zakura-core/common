@@ -549,6 +549,10 @@ pub enum ParseError {
     /// A Unified Full Viewing Key contains a post-quantum item (`0x04`), which no full
     /// viewing key may carry.
     PqItemInFullViewingKey,
+    /// The post-quantum item (`0x04`) of a Unified Incoming Viewing Key has data of this
+    /// length in bytes. Its data must be one or more post-quantum receivers of
+    /// [`PQ_RECEIVER_BYTES`] bytes each, so the length must be a non-zero multiple of 33.
+    InvalidPqItemLength(usize),
     /// The unified container contains a duplicated typecode.
     DuplicateTypecode(Typecode),
     /// The parsed typecode exceeds the maximum allowed CompactSize value.
@@ -600,6 +604,11 @@ impl fmt::Display for ParseError {
             ParseError::PqItemInFullViewingKey => write!(
                 f,
                 "a unified full viewing key cannot contain a post-quantum item"
+            ),
+            ParseError::InvalidPqItemLength(length) => write!(
+                f,
+                "post-quantum incoming viewing key item has {length} bytes of data, \
+                 which is not a non-zero multiple of {PQ_RECEIVER_BYTES}"
             ),
             ParseError::DuplicateTypecode(c) => write!(f, "Duplicate typecode {}", u32::from(*c)),
             ParseError::InvalidTypecodeValue(v) => write!(f, "Typecode value out of range {v}"),
@@ -1035,13 +1044,14 @@ pub(crate) mod private {
             // typecode this crate does not recognise is ignored, as ZIP 316 requires, so
             // a container that pairs 0x04 with an item defined later still parses. The
             // typecodes are compared by value, because a consumer built without support
-            // for a pool carries that pool's item as an opaque item. Metadata is checked
-            // independently. This is the Consumer rule. `Encoding::try_from_items` also
-            // applies the stricter Producer rule.
+            // for a pool carries that pool's item as an opaque item, and a UIVK carries its
+            // post-quantum item as one. Metadata is checked independently. This is the
+            // Consumer rule. For an address, `Encoding::try_from_items` also applies the
+            // stricter Producer rule.
             let has_pq = items.iter().any(|item| {
                 matches!(
                     item,
-                    Uitem::Data(d) if d.typecode() == super::DataTypecode::PqTransparent
+                    Uitem::Data(d) if u32::from(d.typecode()) == super::PQ_FORMAT_0_TYPECODE
                 )
             });
             if has_pq {

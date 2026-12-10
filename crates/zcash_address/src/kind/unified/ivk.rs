@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use core::{convert::TryInto, fmt};
 
 use super::{
-    Container, DataTypecode, Encoding, P2shItemKind, ParseError, Uitem,
+    Container, DataTypecode, Encoding, P2shItemKind, PQ_RECEIVER_BYTES, ParseError, Uitem,
     private::{SealedContainer, SealedItem, validate_p2sh_item},
 };
 use crate::{constants, unified::Revision};
@@ -84,12 +84,23 @@ impl SealedItem for Ivk {
         match typecode {
             DataTypecode::P2pkh => data.try_into().map(Ivk::P2pkh),
             DataTypecode::P2sh => unreachable!("handled above"),
-            // No incoming viewing key item is defined for a PQ typecode, so ZIP 316's rule for
-            // an unrecognised typecode applies.
-            DataTypecode::PqTransparent => Ok(Ivk::Unknown {
-                typecode: u32::from(typecode),
-                data,
-            }),
+            // ZIP 273 defines the post-quantum item of a Revision 2 UIVK: one or more
+            // post-quantum receivers, each a scheme byte and a 32-byte commitment, with no
+            // count. Its length is checked here, so a decoded key and a constructed one are
+            // held to the same rule. The scheme is not checked: a consumer must not reject a
+            // receiver because it does not know its scheme. This crate does not interpret
+            // the receivers, so the item is kept as an opaque item. The container checks
+            // that it is not paired with a P2PKH, P2SH or Sapling item, and that the
+            // revision defines it.
+            DataTypecode::PqTransparent => {
+                if data.is_empty() || data.len() % PQ_RECEIVER_BYTES != 0 {
+                    return Err(ParseError::InvalidPqItemLength(data.len()));
+                }
+                Ok(Ivk::Unknown {
+                    typecode: u32::from(typecode),
+                    data,
+                })
+            }
             DataTypecode::Sapling => data.try_into().map(Ivk::Sapling),
             DataTypecode::Orchard => data.try_into().map(Ivk::Orchard),
             DataTypecode::Unknown(tc) => Ok(Ivk::Unknown { typecode: tc, data }),
@@ -610,6 +621,139 @@ mod tests {
                     .iter()
                     .any(|ivk| matches!(ivk, Ivk::P2sh(_)))
             );
+        }
+    }
+
+    /// A Revision 2 UIVK's post-quantum item, as a decoder that does not check it would
+    /// hold it.
+    fn pq_item(data: Vec<u8>) -> Uitem<Ivk> {
+        Uitem::Data(Ivk::Unknown {
+            typecode: crate::kind::unified::PQ_FORMAT_0_TYPECODE,
+            data,
+        })
+    }
+
+    /// Encodes `items` as a Revision 2 UIVK without the checks that the constructors
+    /// apply, as another implementation might write it.
+    fn encode_unchecked(network: NetworkType, items: Vec<Uitem<Ivk>>) -> alloc::string::String {
+        Uivk {
+            revision: Revision::R2,
+            items,
+        }
+        .encode(&network)
+    }
+
+    /// `n` post-quantum receivers, the first with an unassigned scheme byte.
+    fn pq_receivers(n: usize) -> Vec<u8> {
+        let mut data: Vec<u8> = (0..n)
+            .flat_map(|i| {
+                let mut entry = vec![0u8; 33];
+                entry[1..].fill(i as u8 + 1);
+                entry
+            })
+            .collect();
+        if n > 0 {
+            data[0] = 0xff;
+        }
+        data
+    }
+
+    /// The post-quantum item's data is one or more 33-byte receivers. Any other length,
+    /// empty included, is rejected by the decoder and by both constructors.
+    #[test]
+    fn pq_item_length_must_be_a_nonzero_multiple_of_33() {
+        for length in [0, 1, 32, 34, 65, 67, 98, 100] {
+            let items = vec![Uitem::Data(Ivk::Orchard([4; 64])), pq_item(vec![7; length])];
+            let expected = Err(ParseError::InvalidPqItemLength(length));
+            assert_eq!(
+                Uivk::decode(&encode_unchecked(NetworkType::Main, items.clone())).map(|_| ()),
+                expected,
+                "length {length}"
+            );
+            assert_eq!(
+                Uivk::try_from_items(Revision::R2, items.clone()).map(|_| ()),
+                expected,
+                "length {length}"
+            );
+            assert_eq!(
+                Uivk::try_from_decoded_items(Revision::R2, items).map(|_| ()),
+                expected,
+                "length {length}"
+            );
+        }
+    }
+
+    /// A UIVK with the post-quantum item must not also hold a P2PKH, P2SH or Sapling item,
+    /// with or without an Orchard item beside them.
+    #[test]
+    fn pq_item_rejects_forbidden_companions() {
+        const KEY_INFO_LEN: usize = 65;
+        let mut p2sh = vec![];
+        let template = "sh(sortedmulti(2,@0/*,@1/*,@2/*))";
+        zcash_protocol::encoding::CompactSize::write(&mut p2sh, template.len()).unwrap();
+        p2sh.extend_from_slice(template.as_bytes());
+        zcash_protocol::encoding::CompactSize::write(&mut p2sh, 3).unwrap();
+        p2sh.extend_from_slice(&[0u8; 3 * KEY_INFO_LEN]);
+
+        for (companion, typecode) in [
+            (Ivk::P2pkh([2; 65]), DataTypecode::P2pkh),
+            (Ivk::P2sh(p2sh), DataTypecode::P2sh),
+            (Ivk::Sapling([3; 64]), DataTypecode::Sapling),
+        ] {
+            for with_orchard in [false, true] {
+                let mut items = vec![Uitem::Data(companion.clone()), pq_item(pq_receivers(1))];
+                if with_orchard {
+                    items.insert(1, Uitem::Data(Ivk::Orchard([4; 64])));
+                }
+                let expected = Err(ParseError::InvalidPqCompanion(typecode));
+                assert_eq!(
+                    Uivk::decode(&encode_unchecked(NetworkType::Main, items.clone())).map(|_| ()),
+                    expected,
+                    "{typecode:?}, with Orchard: {with_orchard}"
+                );
+                assert_eq!(
+                    Uivk::try_from_items(Revision::R2, items).map(|_| ()),
+                    expected,
+                    "{typecode:?}, with Orchard: {with_orchard}"
+                );
+            }
+        }
+    }
+
+    /// A well-formed post-quantum item decodes and re-encodes to the same string on every
+    /// network: alone, beside an Orchard item, beside metadata, and beside an item whose
+    /// typecode this crate does not recognise. An unassigned scheme byte is accepted.
+    #[test]
+    fn pq_item_with_allowed_companions_round_trips() {
+        use crate::kind::unified::MetadataItem;
+
+        for n in [1, 2, 3] {
+            let pq = || pq_item(pq_receivers(n));
+            let containers = [
+                vec![pq()],
+                vec![Uitem::Data(Ivk::Orchard([4; 64])), pq()],
+                vec![
+                    Uitem::Data(Ivk::Orchard([4; 64])),
+                    pq(),
+                    Uitem::Data(Ivk::Unknown {
+                        typecode: 0x05,
+                        data: vec![5; 20],
+                    }),
+                    Uitem::Metadata(MetadataItem::ExpiryHeight(1_000_000)),
+                ],
+            ];
+            for items in containers {
+                for network in [NetworkType::Main, NetworkType::Test, NetworkType::Regtest] {
+                    let uivk = Uivk::try_from_items(Revision::R2, items.clone()).unwrap();
+                    let encoded = uivk.encode(&network);
+                    assert_eq!(encoded, encode_unchecked(network, items.clone()));
+                    assert_eq!(
+                        Uivk::decode(&encoded),
+                        Ok((network, Revision::R2, uivk)),
+                        "{n} receivers, {items:?}"
+                    );
+                }
+            }
         }
     }
 }
