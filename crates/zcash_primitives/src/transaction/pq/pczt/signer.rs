@@ -4,6 +4,7 @@ use core::fmt;
 use transparent::{bundle::TxOut, sighash::TransparentAuthorizingContext};
 use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 
+use super::KeyOrigin;
 use crate::transaction::{
     Authorization, TransactionData,
     builder::{PqSignatureError, PqSigningRequest},
@@ -50,6 +51,28 @@ impl super::Bundle {
         A::TransparentAuth: TransparentAuthorizingContext,
     {
         self.prepare_signing(tx)?.sign(sign)
+    }
+
+    /// Signs the section's inputs with the keys that a signer derives from their key
+    /// origins. This is the Signer role for a signer that holds a seed, such as a threshold
+    /// cosigner, which finds its keys by their origins instead of by their public keys.
+    ///
+    /// This is [`Self::sign`], except that `sign` is asked only for the keys whose origin
+    /// ([`super::Input::key_origins`]) has the seed fingerprint `seed_fingerprint`, and is
+    /// passed that origin with the request. See [`PreparedSigner::sign_by_origin`] for what
+    /// `sign` must check.
+    pub fn sign_by_origin<A, E>(
+        &mut self,
+        tx: &TransactionData<A>,
+        seed_fingerprint: &[u8; 32],
+        sign: impl FnMut(&PqSigningRequest, &KeyOrigin) -> Result<Option<Vec<u8>>, E>,
+    ) -> Result<(), SignerError<E>>
+    where
+        A: Authorization,
+        A::TransparentAuth: TransparentAuthorizingContext,
+    {
+        self.prepare_signing(tx)?
+            .sign_by_origin(seed_fingerprint, sign)
     }
 
     /// Checks v7 transaction rules, outpoints, claimed coin values, and existing
@@ -189,13 +212,52 @@ impl PreparedSigner<'_> {
         self,
         mut sign: impl FnMut(&PqSigningRequest) -> Result<Option<Vec<u8>>, E>,
     ) -> Result<(), SignerError<E>> {
+        self.sign_requests(|request, _| sign(request))
+    }
+
+    /// Verifies and stores each signature that the caller makes with a key it derives from
+    /// the key's origin.
+    ///
+    /// `sign` is asked only for a key whose origin has the seed fingerprint
+    /// `seed_fingerprint`, and is passed that origin. A key without an origin, or with
+    /// another seed's, is left to another signer. The origin is the host's claim: before it
+    /// signs, `sign` MUST derive the key at the origin, in the tree that
+    /// [`KeyOrigin::tree`] names, and return `None` unless the derived public key is
+    /// [`PqSigningRequest::public_key`], which is a key that the input's body names. A
+    /// signature by any other key does not verify against the request, so this returns
+    /// [`SignerError::Signature`] without storing that signature. Signatures accepted
+    /// earlier in the call stay in the section.
+    ///
+    /// Parsing and the Updater keep each origin in the tree of its body's kind, so a
+    /// threshold input's origins are all ZIP 48 cosigner keys and a single-key input's
+    /// origin is a ZIP 333 key.
+    pub fn sign_by_origin<E>(
+        self,
+        seed_fingerprint: &[u8; 32],
+        mut sign: impl FnMut(&PqSigningRequest, &KeyOrigin) -> Result<Option<Vec<u8>>, E>,
+    ) -> Result<(), SignerError<E>> {
+        self.sign_requests(|request, key_origin| match key_origin {
+            Some(key_origin) if key_origin.seed_fingerprint() == seed_fingerprint => {
+                sign(request, key_origin)
+            }
+            _ => Ok(None),
+        })
+    }
+
+    /// Asks `sign` for each request's signature, passing the origin of the request's key if
+    /// the section has one, and verifies and stores each signature it returns.
+    fn sign_requests<E>(
+        self,
+        mut sign: impl FnMut(&PqSigningRequest, Option<&KeyOrigin>) -> Result<Option<Vec<u8>>, E>,
+    ) -> Result<(), SignerError<E>> {
         for request in self.requests {
             let input = &mut self.bundle.inputs[request.pq_input()];
             let required = input.signing_keys().map_or(0, |(required, _)| required);
             if input.partial_signatures.len() >= required {
                 continue;
             }
-            if let Some(signature) = sign(&request).map_err(SignerError::Signer)? {
+            let key_origin = input.key_origins.get(request.public_key());
+            if let Some(signature) = sign(&request, key_origin).map_err(SignerError::Signer)? {
                 request.check(&signature).map_err(SignerError::Signature)?;
                 input
                     .partial_signatures

@@ -12,10 +12,13 @@ impl Bundle {
     /// `0xffffffff` and no other value.
     /// Each optional field is taken from whichever section sets it, and the signatures and
     /// key origins of an input are the union of both sections', keyed by public key. This
-    /// is how the signatures of the cosigners of a threshold input come together.
+    /// is how the signatures and ZIP 48 key origins of the cosigners of a threshold input
+    /// come together. Every origin of both sections is in the tree of the body's kind, and
+    /// the bodies are equal, so the union is too.
     ///
     /// Returns `None` if the sections differ in their inputs or outputs, or if both set a
-    /// field, or a signature or key origin for one key, to different values. Two valid
+    /// field, or a signature or key origin for one key, to different values. Two origins
+    /// for one key that differ in any field, the tree included, conflict. Two valid
     /// signatures with different bytes conflict: Bonsai signing is deterministic, but a
     /// signer may pick another valid randomizer. For the same reason, a merged input's
     /// `scriptSig` conflicts with its signatures unless the Spend Finalizer would write
