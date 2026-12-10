@@ -34,6 +34,7 @@ use ::sapling::{
 use ::transparent::{bundle::OutPoint, pq::ParameterSet};
 use incrementalmerkletree::{frontier::CommitmentTree, witness::IncrementalWitness};
 use zcash_protocol::{
+    ShieldedPool,
     consensus::BranchId,
     local_consensus::LocalNetwork,
     memo::MemoBytes,
@@ -53,6 +54,7 @@ use crate::transaction::{
     },
     components::orchard::bundle_version_for_branch,
     fees::zip317,
+    pq::pczt::{PaymentOutputKind, PaymentSummary},
     sighash::{SighashError, V7ShieldedSighashes, V7SignatureHashes},
     v7::{PqTxOut, ShieldedBundleType, V7Fields, ValueDeltas},
 };
@@ -678,6 +680,56 @@ fn a_pczt_spends_and_pays_both_pq_and_ironwood() {
     assert_eq!(tx.pq_parts().unwrap().inputs().len(), 1);
     assert_eq!(tx.pq_parts().unwrap().outputs().len(), 1);
     assert!(tx.ironwood_bundle().unwrap().actions().len() >= 2);
+}
+
+/// The payment summary that the PQ signer of a transaction of `shape` gives, with the
+/// transaction's fee.
+fn payment_summary(shape: &Shape) -> (PaymentSummary, Zatoshis) {
+    let mut parts = pczt(shape);
+    let tx = effects(&parts);
+    let fee = Zatoshis::try_from(-v7_fields(&parts).value_deltas.fee).unwrap();
+    let summary = parts
+        .pq_transparent
+        .as_mut()
+        .unwrap()
+        .prepare_signing::<_, Infallible>(&tx)
+        .unwrap()
+        .payment_summary()
+        .clone();
+    (summary, fee)
+}
+
+/// A shielded pool appears in the payment summary only as the net value the transaction
+/// moves into it, and value it takes out of a pool counts toward the input total.
+#[test]
+fn the_payment_summary_shows_net_shielded_values() {
+    // PQ coins into an Ironwood note: the pool is an output.
+    let (summary, fee) = payment_summary(&SHIELDING);
+    let spent = Zatoshis::const_from_u64(2 * PQ_COIN);
+    assert_eq!(summary.input_total(), spent);
+    assert_eq!(summary.fee(), fee);
+    assert_eq!(summary.outputs().len(), 1);
+    assert_eq!(
+        summary.outputs()[0].kind(),
+        &PaymentOutputKind::Shielded(ShieldedPool::Ironwood)
+    );
+    assert_eq!(summary.outputs()[0].value(), (spent - fee).unwrap());
+
+    // A PQ coin and an Ironwood note into an Ironwood payment and a PQ coin: the
+    // Ironwood pool loses value overall, so it adds to the input total and is no output.
+    let (summary, fee) = payment_summary(&MIXED);
+    let spent = Zatoshis::const_from_u64(PQ_COIN + IRONWOOD_NOTE - IRONWOOD_PAYMENT);
+    assert_eq!(summary.input_total(), spent);
+    assert_eq!(summary.fee(), fee);
+    assert_eq!(summary.outputs().len(), 1);
+    assert_matches!(
+        summary.outputs()[0].kind(),
+        PaymentOutputKind::Pq {
+            parameters: ParameterSet::Bonsai,
+            ..
+        }
+    );
+    assert_eq!(summary.outputs()[0].value(), (spent - fee).unwrap());
 }
 
 /// The digests of one shielded bundle convert only for that bundle, and the IO
