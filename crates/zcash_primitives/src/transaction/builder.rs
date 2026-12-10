@@ -219,6 +219,9 @@ pub enum Error<FE> {
     PqInputKeyMismatch,
     /// A post-quantum input spends the null outpoint, which only a coinbase input names.
     PqInputNullPrevout,
+    /// A post-quantum threshold input's cosigners sign it in a PCZT, so only
+    /// `Builder::build_for_pczt` can build a transaction with one.
+    PqThresholdInputNeedsPczt,
     /// A post-quantum input spends an outpoint that a legacy or post-quantum input of the
     /// transaction already spends.
     PqInputDuplicatePrevout(transparent::bundle::OutPoint),
@@ -322,6 +325,10 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             Error::PqInputNullPrevout => {
                 write!(f, "A post-quantum input cannot spend the null outpoint")
             }
+            Error::PqThresholdInputNeedsPczt => write!(
+                f,
+                "A post-quantum threshold input is signed by its cosigners in a PCZT"
+            ),
             Error::PqInputDuplicatePrevout(prevout) => write!(
                 f,
                 "Another input of the transaction already spends outpoint {prevout:?}"
@@ -1010,18 +1017,27 @@ struct PqBuilder {
     outputs: Vec<v7::PqTxOut>,
 }
 
-/// A post-quantum input to be signed by a single Bonsai key.
+/// A post-quantum input to be signed by a single Bonsai key, or by the cosigners of a
+/// threshold in a PCZT.
 // Only a `circuits` build signs, which reads `public_key` and `key`. A `pczt` build
 // also reads `prevout`.
 #[cfg_attr(not(feature = "circuits"), allow(dead_code))]
 struct PqInputInfo {
     prevout: ::transparent::bundle::OutPoint,
     coin: v7::PqTxOut,
+    /// The single signing key, or empty for a threshold input.
     public_key: Vec<u8>,
-    /// The key the builder signs with, or `None` if the caller signs the input.
+    /// The key the builder signs with, or `None` if the caller or the cosigners sign the
+    /// input.
     key: Option<::transparent::pq::bonsai::SigningKey>,
     /// The script the coin commits to, which the spend reveals.
     body: Vec<u8>,
+    /// The length of the `scriptSig` that spends the coin, which the fee pays for.
+    script_sig_len: usize,
+    /// Whether the coin commits to a threshold, which only a PCZT can sign. Only the
+    /// builds that sign, which need `wallet`, refuse one.
+    #[cfg_attr(not(feature = "wallet"), allow(dead_code))]
+    threshold: bool,
 }
 
 impl PqBuilder {
@@ -1044,14 +1060,49 @@ impl PqBuilder {
         if ::transparent::pq::output::commitment_to(&body.0) != *coin.commitment() {
             return Err(Error::PqInputKeyMismatch);
         }
+        let script_sig_len =
+            crate::transaction::pq::single_key_script_sig_len(coin.parameters(), body.0.len());
         self.inputs.push(PqInputInfo {
             prevout,
             coin,
             public_key: public_key.to_vec(),
             key,
             body: body.0,
+            script_sig_len,
+            threshold: false,
         });
         Ok(())
+    }
+
+    /// Adds an input spending `coin`, which must commit to `threshold`'s body under the
+    /// coin's parameter set, and leaves the builder unchanged if it does not.
+    fn add_threshold_input<FE>(
+        &mut self,
+        threshold: &::transparent::pq::threshold::Threshold,
+        prevout: ::transparent::bundle::OutPoint,
+        coin: v7::PqTxOut,
+    ) -> Result<(), Error<FE>> {
+        if threshold.parameters() != coin.parameters()
+            || threshold.commitment() != *coin.commitment()
+        {
+            return Err(Error::PqInputKeyMismatch);
+        }
+        self.inputs.push(PqInputInfo {
+            prevout,
+            coin,
+            public_key: Vec::new(),
+            key: None,
+            body: threshold.body().0,
+            script_sig_len: threshold.script_sig_len(),
+            threshold: true,
+        });
+        Ok(())
+    }
+
+    /// Returns `true` if an input commits to a threshold, which only a PCZT can sign.
+    #[cfg(all(feature = "circuits", feature = "wallet"))]
+    fn has_threshold_input(&self) -> bool {
+        self.inputs.iter().any(|input| input.threshold)
     }
 
     /// Builds the PCZT section of the bundle, or `None` if it has neither inputs nor
@@ -1116,10 +1167,7 @@ impl PqBuilder {
         &self,
     ) -> impl Iterator<Item = crate::transaction::fees::transparent::InputSize> + '_ {
         self.inputs.iter().map(|input| {
-            let script_len = crate::transaction::pq::single_key_script_sig_len(
-                input.coin.parameters(),
-                input.body.len(),
-            );
+            let script_len = input.script_sig_len;
             crate::transaction::fees::transparent::InputSize::Known(
                 36 + 4
                     + v7::SIGHASH_INFO_V0.len()
@@ -1756,6 +1804,28 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         self.pq_builder.add_input(public_key, None, utxo, coin)
     }
 
+    /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, which must
+    /// commit to `threshold`'s body under its parameter set.
+    ///
+    /// The cosigners of the threshold each sign a copy of the PCZT, and the Combiner and
+    /// Spend Finalizer put their signatures together, so only `Self::build_for_pczt` can
+    /// build a transaction with such an input: `Self::build` and
+    /// `Self::build_for_pq_signing` return [`Error::PqThresholdInputNeedsPczt`]. The fee
+    /// pays for an input script with as many signatures as the threshold requires.
+    ///
+    /// Returns [`Error::PqInputKeyMismatch`] if the coin does not commit to the
+    /// threshold's body under its parameter set, and [`Error::PqInputNullPrevout`] and
+    /// [`Error::PqInputDuplicatePrevout`] as [`Self::add_transparent_pq_input`] does.
+    pub fn add_transparent_pq_threshold_input<FE>(
+        &mut self,
+        threshold: &transparent::pq::threshold::Threshold,
+        utxo: transparent::bundle::OutPoint,
+        coin: v7::PqTxOut,
+    ) -> Result<(), Error<FE>> {
+        self.check_pq_prevout(&utxo)?;
+        self.pq_builder.add_threshold_input(threshold, utxo, coin)
+    }
+
     /// Checks that a post-quantum input may spend `prevout`: it is not the null outpoint,
     /// and no legacy or post-quantum input added before spends it.
     ///
@@ -2014,6 +2084,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         output_prover: &OP,
         fee_rule: &FR,
     ) -> Result<BuildResult, Error<FR::Error>> {
+        if self.pq_builder.has_threshold_input() {
+            return Err(Error::PqThresholdInputNeedsPczt);
+        }
         if let Some(index) = self.pq_builder.first_external_input() {
             return Err(Error::PqSignature(PqSignatureError::Missing(
                 PqSigningRequestId::for_pq_input(index),
@@ -2056,6 +2129,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         output_prover: &OP,
         fee_rule: &FR,
     ) -> Result<PqUnsignedTransaction, Error<FR::Error>> {
+        if self.pq_builder.has_threshold_input() {
+            return Err(Error::PqThresholdInputNeedsPczt);
+        }
         match &self.build_config {
             BuildConfig::Coinbase { .. } | BuildConfig::V7Coinbase(_) => {
                 self.build_coinbase_internal(rng, spend_prover, output_prover)

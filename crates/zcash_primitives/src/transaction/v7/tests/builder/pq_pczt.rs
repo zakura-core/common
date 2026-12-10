@@ -1256,3 +1256,243 @@ mod order {
         }
     }
 }
+
+/// Spending a coin that a 2-of-3 threshold of cosigners controls, through the PCZT
+/// workflow of ZIP 48: one cosigner builds the PCZT, each signs a copy of it, and the
+/// copies are combined, finalized and extracted.
+mod threshold {
+    use super::*;
+    use ::transparent::pq::threshold::Threshold;
+
+    /// The seeds of the three cosigners' keys for this address.
+    const COSIGNERS: [u8; 3] = [11, 12, 13];
+
+    /// The value of the threshold coin.
+    const VALUE: u64 = 2_000_000;
+
+    fn public_key(seed: u8) -> Vec<u8> {
+        pq_public(seed).0.to_vec()
+    }
+
+    fn two_of_three() -> Threshold {
+        let keys = COSIGNERS.map(public_key);
+        Threshold::sorted(ParameterSet::Bonsai, 2, keys.iter().map(Vec::as_slice)).unwrap()
+    }
+
+    /// The coin the threshold controls.
+    fn coin() -> PqTxOut {
+        PqTxOut::new(
+            Zatoshis::const_from_u64(VALUE),
+            ParameterSet::Bonsai,
+            two_of_three().commitment(),
+        )
+    }
+
+    /// A builder spending the threshold coin, with its change back to the same address.
+    fn threshold_builder() -> Builder<LocalNetwork, ()> {
+        let mut builder = Builder::new(network(), NU8.into(), standard(None));
+        builder
+            .add_transparent_pq_threshold_input::<Infallible>(
+                &two_of_three(),
+                OutPoint::new([4; 32], 0),
+                coin(),
+            )
+            .unwrap();
+        #[allow(deprecated)]
+        let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+        builder
+            .add_transparent_pq_output::<Infallible>(
+                ParameterSet::Bonsai,
+                &two_of_three().commitment(),
+                Zatoshis::from_u64(VALUE - fee.into_u64()).unwrap(),
+            )
+            .unwrap();
+        builder
+    }
+
+    /// The PCZT that the proposing cosigner builds and sends to the others.
+    fn threshold_pczt() -> PcztParts<LocalNetwork> {
+        pczt_of((
+            threshold_builder(),
+            TransparentSigningSet::new(),
+            Spent {
+                transparent: Vec::new(),
+                pq: alloc::vec![coin()],
+            },
+        ))
+        .0
+    }
+
+    /// Signs `parts` as the cosigners holding the keys of `seeds` do, and returns how many
+    /// signatures they were asked for.
+    fn sign_as(parts: &mut PcztParts<LocalNetwork>, seeds: &[u8]) -> usize {
+        let tx = effects(parts);
+        let mut asked = 0;
+        parts
+            .pq_transparent
+            .as_mut()
+            .unwrap()
+            .sign(&tx, |request| {
+                let seed = seeds
+                    .iter()
+                    .find(|seed| public_key(**seed) == request.public_key());
+                asked += usize::from(seed.is_some());
+                Ok::<_, Infallible>(seed.map(|seed| bonsai_sign(*seed, request)))
+            })
+            .unwrap();
+        asked
+    }
+
+    #[test]
+    fn two_cosigners_sign_their_own_copies_and_the_combined_spend_verifies() {
+        let mut first = threshold_pczt();
+        let mut third = threshold_pczt();
+        sign_as(&mut first, &[COSIGNERS[0]]);
+        sign_as(&mut third, &[COSIGNERS[2]]);
+
+        let mut first = first;
+        let first_bundle = first.pq_transparent.take().unwrap();
+        let third_bundle = third.pq_transparent.take().unwrap();
+        let input = &first_bundle.inputs()[0];
+        assert_eq!(input.signing_keys().unwrap().0, 2);
+        assert_eq!(input.partial_signatures().len(), 1);
+        assert!(
+            input
+                .partial_signatures()
+                .contains_key(&public_key(COSIGNERS[0]))
+        );
+        // Each cosigner's wallet checks that change goes back to the address being spent.
+        assert!(first_bundle.output_returns_to_a_spent_coin(0));
+
+        // One signature is not enough to finalize.
+        let mut alone = first_bundle.clone();
+        assert_eq!(
+            alone.finalize_spends(),
+            Err(SpendFinalizerError::MissingSignature(0))
+        );
+        assert_eq!(alone, first_bundle);
+
+        // The copies combine, in either order, into one holding both signatures, which
+        // reads back through the parsers as itself.
+        let merged = first_bundle.clone().merge(third_bundle.clone()).unwrap();
+        assert_eq!(third_bundle.merge(first_bundle).unwrap(), merged);
+        assert_eq!(merged.inputs()[0].partial_signatures().len(), 2);
+        assert_eq!(reparse(&merged), merged);
+
+        let mut finalized = merged;
+        finalized.finalize_spends().unwrap();
+        let input = &finalized.inputs()[0];
+        assert!(input.partial_signatures().is_empty());
+        assert_eq!(
+            input.script_sig().unwrap().0.0.len(),
+            two_of_three().script_sig_len()
+        );
+        assert_eq!(reparse(&finalized), finalized);
+
+        first.pq_transparent = Some(finalized);
+        let tx = round_trip(&extract(&first));
+        assert_verifies(&tx, &[], &[coin()]);
+    }
+
+    /// A signer that holds more keys than the threshold needs is asked for only as many
+    /// signatures as it requires: a third would be wasted, and would break the count.
+    #[test]
+    fn a_signer_is_not_asked_past_the_threshold() {
+        let mut parts = threshold_pczt();
+        assert_eq!(sign_as(&mut parts, &COSIGNERS), 2);
+        let bundle = parts.pq_transparent.as_mut().unwrap();
+        assert_eq!(bundle.inputs()[0].partial_signatures().len(), 2);
+        bundle.finalize_spends().unwrap();
+        let tx = round_trip(&extract(&parts));
+        assert_verifies(&tx, &[], &[coin()]);
+
+        // A cosigner that comes later is not asked at all.
+        let mut parts = threshold_pczt();
+        sign_as(&mut parts, &COSIGNERS[..2]);
+        assert_eq!(sign_as(&mut parts, &[COSIGNERS[2]]), 0);
+    }
+
+    /// A signature or key origin for a key the body does not name is refused, by the
+    /// parser and by the Updater.
+    #[test]
+    fn keys_outside_the_threshold_are_refused() {
+        let mut parts = threshold_pczt();
+        sign_as(&mut parts, &[COSIGNERS[0]]);
+        let bundle = parts.pq_transparent.as_mut().unwrap();
+        let outsider = public_key(SEEDS[0]);
+        let origin = KeyOrigin::new([0xf0; 32], 0, 0, 0, 0, 1);
+        assert!(!bundle.inputs_mut()[0].set_key_origin(&outsider, origin.clone()));
+        assert!(bundle.inputs_mut()[0].set_key_origin(&public_key(COSIGNERS[1]), origin));
+
+        let input = &bundle.inputs()[0];
+        let parse = |signatures: BTreeMap<Vec<u8>, Vec<u8>>| {
+            Input::parse(
+                *input.prevout_txid().as_ref(),
+                input.prevout_index(),
+                input.sequence(),
+                input.coin().value().into_u64(),
+                input.coin().format(),
+                input.coin().scheme(),
+                *input.coin().commitment(),
+                input.body().to_vec(),
+                input.key_origins().clone(),
+                signatures,
+                None,
+                BTreeMap::new(),
+            )
+        };
+        assert_eq!(
+            parse(input.partial_signatures().clone()).as_ref(),
+            Ok(input)
+        );
+        let mut foreign = input.partial_signatures().clone();
+        foreign.insert(outsider, alloc::vec![0xaa; bonsai::SIGNATURE_BYTES]);
+        assert_eq!(parse(foreign), Err(ParseError::UnknownKey));
+    }
+
+    /// Only the PCZT can bring the cosigners' signatures together, so the builds that sign
+    /// refuse a threshold input instead of leaving it unsigned.
+    #[test]
+    fn the_signing_builds_refuse_a_threshold_input() {
+        let result = threshold_builder().build_for_pq_signing(
+            &TransparentSigningSet::new(),
+            &[],
+            &[],
+            StdRng::seed_from_u64(1),
+            &::sapling::prover::mock::MockSpendProver,
+            &::sapling::prover::mock::MockOutputProver,
+            #[allow(deprecated)]
+            &zip317::FeeRule::standard(),
+        );
+        assert!(matches!(
+            result,
+            Err(crate::transaction::builder::Error::PqThresholdInputNeedsPczt)
+        ));
+
+        // A coin that commits to another body is not this threshold's.
+        let mut builder = Builder::new(network(), NU8.into(), standard(None));
+        let other = PqTxOut::new(
+            Zatoshis::const_from_u64(VALUE),
+            ParameterSet::Bonsai,
+            pq_public(SEEDS[0]).1,
+        );
+        assert_matches!(
+            builder.add_transparent_pq_threshold_input::<Infallible>(
+                &two_of_three(),
+                OutPoint::new([4; 32], 0),
+                other,
+            ),
+            Err(crate::transaction::builder::Error::PqInputKeyMismatch)
+        );
+    }
+
+    /// Change to an address the transaction does not spend is not change by the initial
+    /// threshold rule.
+    #[test]
+    fn change_to_another_address_does_not_return_to_a_spent_coin() {
+        let (parts, _) = pczt(2, false);
+        let bundle = parts.pq_transparent.unwrap();
+        assert!(!bundle.output_returns_to_a_spent_coin(0));
+        assert!(!bundle.output_returns_to_a_spent_coin(1));
+    }
+}
