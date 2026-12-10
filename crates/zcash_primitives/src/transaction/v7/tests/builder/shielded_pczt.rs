@@ -98,7 +98,7 @@ struct Shape {
     pq_inputs: usize,
     sapling_spend: bool,
     orchard_spend: bool,
-    ironwood_spend: bool,
+    ironwood_input: Option<u64>,
     ironwood_output: bool,
     pq_output: bool,
 }
@@ -108,7 +108,7 @@ const SHIELDING: Shape = Shape {
     pq_inputs: 2,
     sapling_spend: false,
     orchard_spend: false,
-    ironwood_spend: false,
+    ironwood_input: None,
     ironwood_output: true,
     pq_output: false,
 };
@@ -118,7 +118,7 @@ const UNSHIELDING: Shape = Shape {
     pq_inputs: 0,
     sapling_spend: true,
     orchard_spend: true,
-    ironwood_spend: true,
+    ironwood_input: Some(IRONWOOD_NOTE),
     ironwood_output: false,
     pq_output: true,
 };
@@ -128,7 +128,7 @@ const MIXED: Shape = Shape {
     pq_inputs: 1,
     sapling_spend: false,
     orchard_spend: false,
-    ironwood_spend: true,
+    ironwood_input: Some(IRONWOOD_NOTE),
     ironwood_output: true,
     pq_output: true,
 };
@@ -195,10 +195,10 @@ fn pq_coins(shape: &Shape) -> Vec<PqTxOut> {
 /// The value that the inputs of a transaction of `shape` hold.
 fn spent_value(shape: &Shape) -> u64 {
     PQ_COIN * shape.pq_inputs as u64
+        + shape.ironwood_input.unwrap_or(0)
         + [
             (shape.sapling_spend, SAPLING_TOTAL),
             (shape.orchard_spend, ORCHARD_NOTE),
-            (shape.ironwood_spend, IRONWOOD_NOTE),
         ]
         .into_iter()
         .filter_map(|(spent, value)| spent.then_some(value))
@@ -227,8 +227,12 @@ fn builder(shape: &Shape, rest: Zatoshis) -> Builder<LocalNetwork, ()> {
 
     let (orchard_note, orchard_path) =
         orchard_family_note(&keys.orchard, NoteVersion::V2, ORCHARD_NOTE, 1);
-    let (ironwood_note, ironwood_path) =
-        orchard_family_note(&keys.ironwood, NoteVersion::V3, IRONWOOD_NOTE, 2);
+    let (ironwood_note, ironwood_path) = orchard_family_note(
+        &keys.ironwood,
+        NoteVersion::V3,
+        shape.ironwood_input.unwrap_or(0),
+        2,
+    );
 
     let mut builder = Builder::new(
         network(),
@@ -238,7 +242,7 @@ fn builder(shape: &Shape, rest: Zatoshis) -> Builder<LocalNetwork, ()> {
             orchard_anchor: shape
                 .orchard_spend
                 .then(|| orchard_path.root(orchard_note.commitment().into())),
-            ironwood_anchor: Some(if shape.ironwood_spend {
+            ironwood_anchor: Some(if shape.ironwood_input.is_some() {
                 ironwood_path.root(ironwood_note.commitment().into())
             } else {
                 ::orchard::Anchor::empty_tree()
@@ -276,7 +280,7 @@ fn builder(shape: &Shape, rest: Zatoshis) -> Builder<LocalNetwork, ()> {
             )
             .unwrap();
     }
-    if shape.ironwood_spend {
+    if shape.ironwood_input.is_some() {
         builder
             .add_ironwood_spend::<Infallible>(
                 FullViewingKey::from(&keys.ironwood),
@@ -735,6 +739,21 @@ fn the_payment_summary_shows_net_shielded_values() {
     // The Ironwood payment is no output, but the pool still shows as active, so a policy
     // can tell that the transaction makes a shielded payment the outputs do not show.
     assert_eq!(summary.shielded_activity(), &[ShieldedPool::Ironwood]);
+}
+
+#[test]
+fn the_payment_summary_reports_shielded_activity_at_zero_net_value() {
+    let (summary, fee) = payment_summary(&Shape {
+        ironwood_input: Some(IRONWOOD_PAYMENT),
+        ..MIXED
+    });
+    assert_eq!(summary.shielded_activity(), &[ShieldedPool::Ironwood]);
+    assert_eq!(summary.input_total(), Zatoshis::const_from_u64(PQ_COIN));
+    let [output] = summary.outputs() else {
+        panic!("expected just the post-quantum output");
+    };
+    assert_matches!(output.kind(), PaymentOutputKind::Pq { .. });
+    assert_eq!(output.value(), (summary.input_total() - fee).unwrap());
 }
 
 /// The digests of one shielded bundle convert only for that bundle, and the IO

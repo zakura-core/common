@@ -2072,7 +2072,10 @@ mod pq_sweep_sizing {
         Transaction,
         builder::Builder,
         fees::zip317,
-        pq::{max_pq_inputs, pq_input_size, single_key_script_sig_len, zip317_pq_inputs_fee},
+        pq::{
+            PqSweepOverhead, max_pq_inputs, pq_input_size, single_key_script_sig_len,
+            zip317_pq_inputs_fee,
+        },
         v7::{MAX_V7_INPUT_COUNT, PqTxOut},
     };
 
@@ -2212,52 +2215,75 @@ mod pq_sweep_sizing {
     #[test]
     fn max_pq_inputs_counts_what_fits() {
         let input = pq_input_size(BONSAI_SCRIPT_SIG);
-        let other = 120;
-        // Exactly three inputs fit, and one byte less fits two.
-        assert_eq!(
-            max_pq_inputs(BONSAI_SCRIPT_SIG, other, other + 3 * input),
-            3
-        );
-        assert_eq!(
-            max_pq_inputs(BONSAI_SCRIPT_SIG, other, other + 3 * input - 1),
-            2
-        );
-        assert_eq!(
-            max_pq_inputs(BONSAI_SCRIPT_SIG, other, other + 3 * input + input - 1),
-            3
-        );
-        // Not even one, and a limit below the rest of the transaction.
-        assert_eq!(
-            max_pq_inputs(BONSAI_SCRIPT_SIG, other, other + input - 1),
-            0
-        );
-        assert_eq!(max_pq_inputs(BONSAI_SCRIPT_SIG, other, other - 1), 0);
-        // No limit allows more inputs than consensus does.
-        assert_eq!(
-            max_pq_inputs(BONSAI_SCRIPT_SIG, other, usize::MAX),
-            MAX_V7_INPUT_COUNT
-        );
-        assert_eq!(max_pq_inputs(10, 0, usize::MAX), MAX_V7_INPUT_COUNT);
+        let overhead = PqSweepOverhead {
+            outside_payloads: 70,
+            effects: 49,
+            auth: 0,
+        };
+        let capacity = |limit| max_pq_inputs(BONSAI_SCRIPT_SIG, overhead, limit);
+        // Below six inputs the three prefixes occupy 1 + 1 + 3 bytes.
+        let fixed = 70 + 49 + 5;
+        assert_eq!(capacity(fixed + 3 * input), 3);
+        assert_eq!(capacity(fixed + 3 * input - 1), 2);
+        assert_eq!(capacity(fixed + input - 1), 0);
+        assert_eq!(capacity(0), 0);
+        assert_eq!(capacity(320_000), 40);
+        assert_eq!(capacity(usize::MAX), MAX_V7_INPUT_COUNT);
+        assert_eq!(max_pq_inputs(usize::MAX, overhead, usize::MAX), 0);
 
-        // The input count takes two more bytes from 253 inputs on.
+        // At 253 small inputs the payload lengths still take three bytes each.
+        // Only the PQ input count widens, from one to three bytes.
         let small = pq_input_size(10);
-        assert_eq!(max_pq_inputs(10, other, other + 252 * small), 252);
-        assert_eq!(max_pq_inputs(10, other, other + 253 * small), 252);
-        assert_eq!(max_pq_inputs(10, other, other + 253 * small + 2), 253);
+        let capacity = |limit| max_pq_inputs(10, overhead, limit);
+        let fixed = 70 + 49 + 6;
+        assert_eq!(capacity(fixed + 1 + 252 * small), 252);
+        assert_eq!(capacity(fixed + 3 + 253 * small - 1), 252);
+        assert_eq!(capacity(fixed + 3 + 253 * small), 253);
+    }
 
-        // The Zakura node's default transaction size limit, ZIP 273's 320,000 bytes,
-        // holds 40 Bonsai single-key inputs beside 200 other bytes: 40 inputs of 7,903
-        // bytes are 316,120, and with the 200 other bytes (which already count the
-        // one-byte input count, still one byte below 253 inputs) that is 316,320, while
-        // a 41st input would bring it to 324,223.
-        assert_eq!(max_pq_inputs(BONSAI_SCRIPT_SIG, 200, 320_000), 40);
+    #[test]
+    fn sweep_capacity_matches_serialized_payload_boundaries() {
+        use crate::transaction::v7::{BundleType, Envelope};
+        use zcash_protocol::encoding::CompactSize;
 
-        // Measured on built transactions: the rest of a two-input sweep and two inputs
-        // fill its own size exactly.
-        let tx = swept(2);
-        let other = size(&tx) - 2 * input;
-        assert_eq!(max_pq_inputs(BONSAI_SCRIPT_SIG, other, size(&tx)), 2);
-        assert_eq!(max_pq_inputs(BONSAI_SCRIPT_SIG, other, size(&tx) - 1), 1);
+        // Measure the fixed bytes once from a one-input sweep. All candidates keep
+        // these outputs and envelope fields; only the PQ input list and prefixes grow.
+        let mut bytes = Vec::new();
+        swept(1).write(&mut bytes).unwrap();
+        let envelope = Envelope::read(&bytes[..]).unwrap();
+        let effects = envelope
+            .effect_bundle(BundleType::TRANSPARENT)
+            .unwrap()
+            .data
+            .len();
+        let auth = envelope
+            .auth_bundle(BundleType::TRANSPARENT)
+            .unwrap()
+            .data
+            .len();
+        let overhead = PqSweepOverhead {
+            outside_payloads: bytes.len()
+                - effects
+                - auth
+                - CompactSize::serialized_size(effects)
+                - CompactSize::serialized_size(auth),
+            effects: effects - 1 - 40, // One-byte count, previous output, sequence.
+            auth: 0,
+        };
+        for count in [5, 6, 8, 9] {
+            let actual = size(&swept(count));
+            let capacity = |limit| max_pq_inputs(BONSAI_SCRIPT_SIG, overhead, limit);
+            assert_eq!(
+                capacity(actual),
+                usize::from(count),
+                "exact fit for {count}"
+            );
+            assert_eq!(
+                capacity(actual - 1),
+                usize::from(count - 1),
+                "one byte under for {count}"
+            );
+        }
     }
 }
 

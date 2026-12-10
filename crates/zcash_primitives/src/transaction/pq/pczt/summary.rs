@@ -26,7 +26,8 @@ use crate::transaction::{Authorization, TransactionData, v7::PqTxOut};
 /// - each recipient and amount in [`Self::outputs`], with the wallet's own change
 ///   recognized by [`PaymentOutput::pays_single_key`] or the legacy script it expects;
 /// - the [`Self::fee`], against the fee the wallet expects;
-/// - [`Self::input_total`], against the coins the wallet means to spend;
+/// - [`Self::input_total`], against the total value the wallet expects to spend. To approve specific
+///   coins, also check the transaction's input outpoints against the wallet's records;
 /// - [`Self::shielded_activity`], the shielded pools the transaction spends from or pays
 ///   into, which the rest of the summary cannot show in full.
 ///
