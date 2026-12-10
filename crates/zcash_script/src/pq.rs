@@ -930,6 +930,9 @@ pub fn eval_script(
 mod check_tests;
 
 #[cfg(test)]
+mod limit_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::interpreter::NullSignatureChecker;

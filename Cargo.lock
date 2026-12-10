@@ -3781,6 +3781,7 @@ dependencies = [
  "bounded-vec",
  "const-hex",
  "lazy_static",
+ "proptest",
  "ripemd 0.1.3",
  "secp256k1",
  "sha1",

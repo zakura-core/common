@@ -4,6 +4,8 @@
 
 use alloc::vec::Vec;
 
+mod properties;
+
 use crate::transaction::{
     TransactionData,
     pq::{PqInputError, pq_sighash, transparent_sighash},
