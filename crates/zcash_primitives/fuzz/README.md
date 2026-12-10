@@ -47,5 +47,6 @@ cargo run --release --bin pq_fuzz_tool -- random pq_address 100000 7
 - `PQ_FUZZ_PLANT`: plants one bug in the reference, so that a run shows the targets catch
   it. The names are in `src/planted.rs`.
 - `BONSAI_SOAK_DIR`: when set, each target appends one `fuzz` row a minute to
-  `$BONSAI_SOAK_DIR/ledger/common_pq.jsonl`, in the signature soak lab's row format.
-  `BONSAI_SOAK_HOST` names the host in those rows.
+  `$BONSAI_SOAK_DIR/ledger/common_pq.jsonl`, in the signature soak lab's row format, with
+  totals across every worker process of a `-fork` or `-jobs` run, and one more row when a
+  case fails. `BONSAI_SOAK_HOST` names the host in those rows.
