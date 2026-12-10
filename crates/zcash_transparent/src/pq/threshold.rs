@@ -42,7 +42,7 @@ pub const MIN_KEYS: usize = 2;
 /// to show every key.
 pub const MAX_KEYS: usize = 20;
 
-const _: () = assert!(MAX_KEYS <= MAX_INPUT_CHECKS as usize);
+const _: () = assert!(MAX_KEYS <= MAX_INPUT_CHECKS);
 
 /// `OP_NUMEQUAL`.
 const OP_NUMEQUAL: u8 = 0x9c;
@@ -366,8 +366,11 @@ mod tests {
             .expect("the spend is well formed")
     }
 
+    /// Signatures keyed by the public key that made each.
+    type Signatures = BTreeMap<Vec<u8>, Vec<u8>>;
+
     /// `count` keys and a signature over [`DIGEST`] by each, keyed by public key.
-    fn signers(count: u8) -> (Vec<Vec<u8>>, BTreeMap<Vec<u8>, Vec<u8>>) {
+    fn signers(count: u8) -> (Vec<Vec<u8>>, Signatures) {
         let keys: Vec<_> = (1..=count).map(signing_key).collect();
         let public: Vec<Vec<u8>> = keys.iter().map(|key| key.public_key().to_vec()).collect();
         let signatures = keys
