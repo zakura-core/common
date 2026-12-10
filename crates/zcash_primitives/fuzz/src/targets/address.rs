@@ -85,13 +85,9 @@ fn item_len(typecode: u64) -> usize {
 }
 
 /// The reference's canonical spelling of a Revision 2 address: lowercase, zero padding
-/// bits, and the prefix its items imply.
+/// bits, and the same prefix, which the reference has already checked matches the items.
 fn canonical_spelling(s: &str) -> Option<String> {
-    let (network, _, items) = ra::decode_r2(s).ok()?;
-    let transparent = items
-        .iter()
-        .any(|i| matches!(i.0, 0x00 | 0x01 | PQ_TYPECODE));
-    let kind = if transparent { Kind::Tu } else { Kind::Zu };
+    let (network, kind, items) = ra::decode_r2(s).ok()?;
     ra::encode_raw(ra::hrp(network, kind), &ra::raw_items(&items), 0, false)
 }
 
@@ -296,9 +292,8 @@ pub fn run(data: &[u8]) {
         }
     }
     if let Ok((pn, unified::Revision::R2, addr)) = &production {
-        // One spelling per address: re-encoding gives back the input, up to case and up to
-        // the Revision 2 prefix. ZIP 316 names `tu` for an address with a transparent item
-        // and `zu` for one without, so the expected string uses the prefix the items imply.
+        // One spelling per address: re-encoding gives back the input, up to case. Both
+        // decoders accept only the prefix the items call for, so the prefix is kept.
         STATS.bump(4);
         let again = addr.encode(pn);
         let expected = canonical_spelling(&s);
