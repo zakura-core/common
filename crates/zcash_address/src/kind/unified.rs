@@ -1307,6 +1307,9 @@ impl Checksum for Bech32mZip316 {
 }
 
 #[cfg(test)]
+mod canonical_tests;
+
+#[cfg(test)]
 mod encodable_length_tests;
 
 /// Trait providing common encoding and decoding logic for Unified containers.
