@@ -84,9 +84,9 @@ impl super::Bundle {
         let coins = self.coins();
         tx.check_transparent_delta(&legacy_coins, &coins)
             .map_err(|_| SignerError::TransparentDeltaMismatch)?;
+        let requests = self.signing_requests(tx)?;
         let summary =
             PaymentSummary::new(tx, &legacy_coins, &coins).ok_or(SignerError::Unsummarizable)?;
-        let requests = self.signing_requests(tx)?;
 
         Ok(PreparedSigner {
             bundle: self,
