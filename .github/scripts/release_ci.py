@@ -28,7 +28,7 @@ def require_ci(repository, commit):
     latest = max(runs, key=lambda run: (run["run_number"], run["run_attempt"]))
     if latest["status"] != "completed" or latest["conclusion"] != "success":
         raise ValueError("CI must finish successfully for this commit: " + latest["html_url"])
-    pages = gh_pages(f"repos/{repository}/actions/runs/{latest['id']}/attempts/{latest['run_attempt']}/jobs?per_page=100")
+    pages = gh_pages(f"repos/{repository}/actions/runs/{latest['id']}/attempts/{latest['run_attempt']}/jobs?per_page=10")
     gates = [job for page in pages for job in page["jobs"] if job["name"] == "test success"]
     if len(gates) != 1 or gates[0]["status"] != "completed" or gates[0]["conclusion"] != "success":
         raise ValueError("CI's test success job must pass in the successful run attempt.")
