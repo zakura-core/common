@@ -10,6 +10,46 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.6] - 2026-12-10
+
+### Added
+
+- `pq::output::commitment_to` and `pq::output::COMMITMENT_PERSONALIZATION`,
+  the format 0 commitment to a PQ spending script
+  ([#862](https://github.com/zakura-core/common/pull/862)).
+
+### Changed
+
+- `PqOutput::committing_to` now refuses a body that every spend would
+  reject, using `pq::check_body`, so a wallet cannot lock coins to a script
+  that holds a refused opcode. It previously checked only the body's size
+  ([#855](https://github.com/zakura-core/common/pull/855)).
+- A format 0 PQ output now commits to its spending script with BLAKE2b-256
+  personalized with `ZcashIP273Script`, instead of SHA-256. Every PQ output
+  commitment and PQ address changes: `pq::output::PqOutput::committing_to`,
+  `pq::output::PqOutput::authenticate_spend` and `pq::single_key::commitment`
+  all use the new hash
+  ([#862](https://github.com/zakura-core/common/pull/862)).
+- The Bonsai checker verifies raw signatures with implicit SIGHASH_ALL for v7 PQ inputs ([#865](https://github.com/zakura-core/common/pull/865)).
+- Replaced `pq::output::signing_context(network, parameters)` with
+  `pq::output::SIGNING_CONTEXT`. All networks use the same six bytes,
+  `ZcashT`. The v7 signature digest commits to the spent output's format
+  and scheme. PQ signatures made with the previous network-specific
+  contexts fail verification under the new context
+  ([#871](https://github.com/zakura-core/common/pull/871)).
+- Removed the network argument from `pq::output::PqOutput::verify_spend`
+  ([#871](https://github.com/zakura-core/common/pull/871)).
+- Updated `zpq-blake2-160` to the published 0.4.0-rc.2 release. Bonsai now takes the signing context itself and binds it to
+  the message as FIPS 205 pure SLH-DSA does: a zero byte, the context length,
+  the context, then the message. `pq::bonsai::SigningKey::sign` and
+  `pq::bonsai::verify` keep their signatures and pass the context through
+  instead of prefixing it, so every PQ signature changes. The release also
+  derives different keys from the same seeds, so PQ public keys change, and
+  with them the output commitments and addresses made from them. Keep the
+  previous implementation to restore earlier keys and verify their
+  signatures, and give new keys a fresh public seed
+  ([#872](https://github.com/zakura-core/common/pull/872)).
+
 ## [7.0.0-alpha.5] - 2026-12-07
 
 ### Changed
