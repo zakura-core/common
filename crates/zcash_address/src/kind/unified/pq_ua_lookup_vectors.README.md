@@ -54,7 +54,7 @@ public key held in a hardware security module:
   commitment), and the address.
 - `bonsai_key_and_orchard`, on each network, pays the same key beside an Orchard receiver:
   a valid payment address, but not a lookup string. It also carries `public_key_hex`,
-  `scheme` and `commitment_hex`.
+  `format`, `scheme` and `commitment_hex`.
 - `pq_unknown_scheme` on each network, and `pq_unknown_scheme_0` and
   `pq_unknown_scheme_255` on Mainnet, carry a scheme no parameter set defines yet. The
   address still parses and keeps the scheme byte; it is the sender that must refuse to pay
