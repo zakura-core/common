@@ -31,6 +31,11 @@ use crate::transaction::{Authorization, TransactionData, v7::PqTxOut};
 /// The input total, the outputs, the fee and [`Self::removed_from_circulation`] always
 /// balance: the input total is the sum of the other three.
 ///
+/// The summary binds to the digests only inside the process that computed both. Run
+/// `prepare_signing` within the policy boundary, from the PCZT, and sign the requests of
+/// that same `PreparedSigner`. A summary that arrives beside a signing request batch from
+/// a host the policy layer does not trust says nothing about the digests in that batch.
+///
 /// Shielded recipients are encrypted, so a shielded pool appears only as the net value the
 /// transaction moves into it, and a pool the transaction takes value out of adds that value
 /// to the input total instead.
