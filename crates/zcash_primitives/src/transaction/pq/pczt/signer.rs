@@ -23,10 +23,12 @@ impl super::Bundle {
     /// key to another signer. Once an input has as many signatures as its body requires,
     /// `sign` is not asked for more, so no key spends a signature the spend cannot use.
     ///
-    /// Every signature and `scriptSig` an input already has must be valid under that
-    /// digest, or this returns [`SignerError::InvalidExistingSignature`]. Another Signer
-    /// or a Spend Finalizer may have written it, and the transaction would otherwise fail
-    /// only at a validator.
+    /// Every `scriptSig` an input already has, and every signature of an input without
+    /// one, must be valid under that digest, or this returns
+    /// [`SignerError::InvalidExistingSignature`]. Another Signer or a Spend Finalizer may
+    /// have written it, and the transaction would otherwise fail only at a validator. A
+    /// threshold input's `scriptSig` may leave out signatures that the input still lists;
+    /// those are not used, and the Spend Finalizer drops them unchecked.
     ///
     /// This checks `tx` against the section, verifies every existing signature and
     /// `scriptSig`, and computes the digest and request of every other input, before it
@@ -88,8 +90,9 @@ impl super::Bundle {
         })
     }
 
-    /// Checks `tx` against the section and returns the signing request of every input
-    /// that has neither a signature nor a `scriptSig`, in input order.
+    /// Checks `tx` against the section and returns a signing request for every unsigned
+    /// key of every input that has no `scriptSig` and fewer signatures than its body
+    /// requires, in input order and then in the order the body names the keys.
     ///
     /// The Signer calls no signer callback until this succeeds for every input, so that a
     /// refused section releases no signature.
@@ -111,8 +114,9 @@ impl super::Bundle {
                 .map_err(SignerError::Sighash)?
                 .as_ref();
             if let Some(script_sig) = &input.script_sig {
-                // Parsing and merging keep any signature in agreement with the
-                // `scriptSig`, so verifying the `scriptSig` covers both.
+                // Parsing and merging keep the signatures in agreement with the
+                // `scriptSig`, so verifying the `scriptSig` covers every signature it
+                // uses. A threshold input may list more, which nothing will use.
                 let checker = CallbackTransactionSignatureChecker {
                     sighash: &|_, _| Some(digest),
                     lock_time: i64::from(tx.lock_time()),
