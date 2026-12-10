@@ -23,6 +23,8 @@
 //! [`Builder::add_transparent_pq_input_external`]: super::Builder::add_transparent_pq_input_external
 //! [`Builder::build_for_pq_signing`]: super::Builder::build_for_pq_signing
 
+pub mod encoding;
+
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -280,6 +282,13 @@ impl PqUnsignedTransaction {
         Ok(())
     }
 
+    /// Encodes [`Self::pq_signing_requests`] as a request batch, for a signer that does not
+    /// link this crate. [`encoding`] specifies the layout.
+    pub fn encode_signing_requests(&self) -> Vec<u8> {
+        encoding::encode_signing_requests(&self.requests)
+            .expect("a transaction's requests have distinct identifiers and fit a u32 count")
+    }
+
     /// The signatures that the caller must supply, in input order.
     ///
     /// The list excludes the inputs whose keys the builder holds, and does not shrink as
@@ -296,6 +305,9 @@ impl PqUnsignedTransaction {
     /// Identifiers are transaction-local post-quantum input indices, so the signature
     /// check, not the identifier check, refuses a signature made for another transaction.
     /// The caller may apply signatures over several calls, and retry after a refusal.
+    ///
+    /// [`encoding::decode_signatures`] turns a signer's signature batch into this call's
+    /// argument.
     pub fn apply_pq_signatures(
         &mut self,
         signatures: impl IntoIterator<Item = (PqSigningRequestId, Vec<u8>)>,
