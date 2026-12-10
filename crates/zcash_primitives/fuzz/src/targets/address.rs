@@ -293,7 +293,8 @@ pub fn run(data: &[u8]) {
     }
     if let Ok((pn, unified::Revision::R2, addr)) = &production {
         // One spelling per address: re-encoding gives back the input, up to case. Both
-        // decoders accept only the prefix the items call for, so the prefix is kept.
+        // decoders accept only the prefix the items call for, or, when an unrecognised
+        // item leaves the prefix open, keep the prefix the address arrived with.
         STATS.bump(4);
         let again = addr.encode(pn);
         let expected = canonical_spelling(&s);

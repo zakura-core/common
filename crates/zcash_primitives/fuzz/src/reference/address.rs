@@ -345,13 +345,20 @@ fn check_items(kind: Kind, items: &[Item]) -> Result<(), Reject> {
     // ZIP 316 ties the prefix to the items: `zu` holds no transparent item and `tu` holds
     // at least one (the `tu` half is the rule proposed in zcash/zips#1541). ZIP 273: the
     // PQ receiver is a transparent item, and it may not stand beside P2PKH, P2SH or
-    // Sapling.
+    // Sapling. A consumer cannot tell whether a data item of a typecode it does not
+    // recognise is transparent, so it rejects a `tu` address only when it recognises
+    // every data item and none is transparent; with such an item either prefix stands.
     let transparent = has(0x00) || has(0x01) || has(PQ_TYPECODE);
+    let all_data_recognised = typecodes
+        .iter()
+        .all(|t| is_metadata(*t) || (0x00..=0x04).contains(t));
     if kind == Kind::Zu && transparent {
         return Err(Reject::Items("transparent item in a zu address"));
     }
-    if kind == Kind::Tu && !transparent {
-        return Err(Reject::Items("no transparent item in a tu address"));
+    if kind == Kind::Tu && !transparent && all_data_recognised {
+        return Err(Reject::Items(
+            "only recognised shielded items in a tu address",
+        ));
     }
     if has(PQ_TYPECODE) && (has(0x00) || has(0x01) || has(0x02)) {
         return Err(Reject::Items("PQ receiver beside P2PKH, P2SH or Sapling"));
