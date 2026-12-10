@@ -353,10 +353,17 @@ fn other_array(old: &[u8; 32], mut new: [u8; 32]) -> [u8; 32] {
     new
 }
 
-/// Applies a change of `part` to `model`. Returns `None` if the model has nothing to
-/// change, such as a legacy input when it has none.
-fn change(model: &Model, part: Part, index: Index, word: u64, bytes: [u8; 32]) -> Option<Model> {
+/// Applies a change and returns the new position of each original PQ input alongside the
+/// changed model. Returns `None` if the model has nothing of the selected kind to change.
+fn change(
+    model: &Model,
+    part: Part,
+    index: Index,
+    word: u64,
+    bytes: [u8; 32],
+) -> Option<(Model, Vec<usize>)> {
     let mut m = model.clone();
+    let mut positions: Vec<_> = (0..m.pq_inputs.len()).collect();
     let pick = |len: usize| (len > 0).then(|| index.index(len));
     match part {
         Part::LockTime => {
@@ -451,6 +458,9 @@ fn change(model: &Model, part: Part, index: Index, word: u64, bytes: [u8; 32]) -
         }
         Part::PqInputAdded => {
             let at = index.index(m.pq_inputs.len() + 1);
+            for position in &mut positions[at..] {
+                *position += 1;
+            }
             m.pq_inputs.insert(
                 at,
                 PqInput {
@@ -472,6 +482,7 @@ fn change(model: &Model, part: Part, index: Index, word: u64, bytes: [u8; 32]) -
             }
             let a = index.index(len);
             let b = (a + 1 + word as usize % (len - 1)) % len;
+            positions.swap(a, b);
             m.pq_inputs.swap(a, b);
         }
         Part::LegacyCoinValue => {
@@ -516,7 +527,7 @@ fn change(model: &Model, part: Part, index: Index, word: u64, bytes: [u8; 32]) -
             input.script_sig = other_bytes(&input.script_sig, &bytes[..word as usize % 32]);
         }
     }
-    Some(m)
+    Some((m, positions))
 }
 
 proptest! {
@@ -535,15 +546,20 @@ proptest! {
     ) {
         let before = model.pq_digests();
 
-        if let Some(changed) = change(&model, committed, index, word, bytes) {
+        if let Some((changed, positions)) = change(&model, committed, index, word, bytes) {
             let after = changed.pq_digests();
-            // Adding an input adds a digest; the inputs present before are compared.
-            for (i, (b, a)) in before.iter().zip(&after).enumerate() {
-                prop_assert_ne!(b, a, "{:?} left the digest of PQ input {} unchanged", committed, i);
+            for (i, new_index) in positions.into_iter().enumerate() {
+                if matches!(committed, Part::PqInputAdded | Part::PqInputsSwapped) {
+                    prop_assert_eq!(&model.pq_inputs[i].prevout, &changed.pq_inputs[new_index].prevout);
+                }
+                prop_assert_ne!(
+                    before[i], after[new_index],
+                    "{:?} left the digest of PQ input {} unchanged", committed, i
+                );
             }
         }
 
-        if let Some(changed) = change(&model, uncommitted, index, word, bytes) {
+        if let Some((changed, _)) = change(&model, uncommitted, index, word, bytes) {
             prop_assert_eq!(&before, &changed.pq_digests(), "{:?} changed a digest", uncommitted);
         }
     }
@@ -582,12 +598,12 @@ fn signed_models() -> &'static [Model] {
     })
 }
 
-/// Verifies PQ input 0 of `model`, as a validator does.
-fn verify_first(model: &Model) -> Result<(), PqInputError> {
+/// Verifies the selected PQ input as a validator does.
+fn verify_input(model: &Model, index: usize) -> Result<(), PqInputError> {
     model
         .build()
         .prepare_pq_inputs(&model.legacy_coins(), &model.pq_coins())?
-        .verify(0)
+        .verify(index)
 }
 
 proptest! {
@@ -605,7 +621,7 @@ proptest! {
         bytes in any::<[u8; 32]>(),
     ) {
         let model = &signed_models()[which];
-        prop_assert_eq!(verify_first(model), Ok(()));
+        prop_assert_eq!(verify_input(model, 0), Ok(()));
 
         // Another PQ input's script is authorizing data, which the signature does not
         // cover.
@@ -613,10 +629,10 @@ proptest! {
             let mut other = model.clone();
             let at = 1 + index.index(model.pq_inputs.len() - 1);
             other.pq_inputs[at].script_sig = other_bytes(&other.pq_inputs[at].script_sig, &bytes);
-            prop_assert_eq!(verify_first(&other), Ok(()));
+            prop_assert_eq!(verify_input(&other, 0), Ok(()));
         }
 
-        let Some(changed) = change(model, committed, index, word, bytes) else {
+        let Some((changed, positions)) = change(model, committed, index, word, bytes) else {
             return Ok(());
         };
         // Keep the transparent delta equal to the coins spent less the outputs created, so
@@ -626,11 +642,9 @@ proptest! {
         if committed == Part::FeeDelta {
             changed.fee_delta = fee_delta;
         }
-        // If the signed input moved, or another input took its place, put the signed
-        // script back at input 0.
-        changed.pq_inputs[0].script_sig = model.pq_inputs[0].script_sig.clone();
-        let result = verify_first(&changed);
-        if changed.pq_inputs[0].coin.commitment() == model.pq_inputs[0].coin.commitment() {
+        let signed_input = positions[0];
+        let result = verify_input(&changed, signed_input);
+        if changed.pq_inputs[signed_input].coin.commitment() == model.pq_inputs[0].coin.commitment() {
             // The body still matches the coin, so the signature itself is refused.
             prop_assert_eq!(
                 result,

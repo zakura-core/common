@@ -19,11 +19,16 @@ use core::num::NonZeroUsize;
 use proptest::prelude::*;
 
 use super::{
-    CheckBudget, Error, MAX_ARGUMENT_BYTES, MAX_BODY_BYTES, MAX_INPUT_CHECKS,
-    MAX_INPUT_SCRIPT_BYTES, OP_CHECKPQSIG, OP_CHECKPQSIGVERIFY, SignatureChecker, SpendingInput,
+    CheckBudget, Error, OP_CHECKPQSIG, OP_CHECKPQSIGVERIFY, SignatureChecker, SpendingInput,
     check_tests::push, eval_script,
 };
 use crate::{interpreter, script};
+
+// ZIP 273's numeric boundaries, independent of the interpreter's constants.
+const MAX_ARGUMENT_BYTES: usize = 7_812;
+const MAX_BODY_BYTES: usize = 10_000;
+const MAX_INPUT_SCRIPT_BYTES: usize = 174_080;
+const MAX_INPUT_CHECKS: usize = 20;
 
 /// The size of a Bonsai signature, which sets the check budget.
 const SIGNATURE_BYTES: usize = 7_812;
@@ -227,6 +232,15 @@ fn arb_payload() -> impl Strategy<Value = Vec<u8>> {
         proptest::collection::vec(any::<u8>(), 76..=255),
         proptest::collection::vec(any::<u8>(), 256..=MAX_LITERAL_BYTES),
     ]
+}
+
+#[test]
+fn body_accepts_ten_thousand_bytes_and_rejects_one_more() {
+    assert_eq!(spend(&push(&body_of_length(10_000))), Ok(true));
+    assert_eq!(
+        spend(&push(&body_of_length(10_001))),
+        Err(Error::Script(script::Error::ScriptSize(Some(10_001))))
+    );
 }
 
 proptest! {
