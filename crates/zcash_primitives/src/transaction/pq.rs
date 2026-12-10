@@ -398,8 +398,9 @@ pub fn single_key_script_sig_len(
 /// writing the Zakura node (`zakura-core/zakura`) relays a post-quantum input whose
 /// `scriptSig` is at most 166,912 bytes (`MAX_STANDARD_PQ_SCRIPTSIG_SIZE` in
 /// `crates/zakura-script/src/standard.rs`), so a single-key input is far inside it. Its
-/// mempool accepts a transaction of at most `max_transaction_bytes` serialized bytes, a
-/// setting of each node that defaults to 250,000 (`DEFAULT_MAX_TRANSACTION_BYTES` in
+/// mempool accepts a transaction of at most `mempool.max_transaction_bytes` serialized
+/// bytes, a setting of each node that defaults to 320,000, ZIP 273's limit on the whole
+/// serialized transaction (`DEFAULT_MAX_TRANSACTION_BYTES` in
 /// `crates/zakurad/src/components/mempool/config.rs`), and at most 4,000 signature
 /// operations (`MAX_STANDARD_TX_SIGOPS` in `crates/zakura-script/src/standard.rs`), where a
 /// single-key input counts one. A block holds at most 2,000,000 bytes and 20,000 signature

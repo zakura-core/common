@@ -2245,9 +2245,12 @@ mod pq_sweep_sizing {
         assert_eq!(max_pq_inputs(10, other, other + 253 * small), 252);
         assert_eq!(max_pq_inputs(10, other, other + 253 * small + 2), 253);
 
-        // The default relay limit of the Zakura node, 250,000 bytes, holds 31 Bonsai
-        // single-key inputs beside a small transaction.
-        assert_eq!(max_pq_inputs(BONSAI_SCRIPT_SIG, 200, 250_000), 31);
+        // The Zakura node's default transaction size limit, ZIP 273's 320,000 bytes,
+        // holds 40 Bonsai single-key inputs beside 200 other bytes: 40 inputs of 7,903
+        // bytes are 316,120, and with the 200 other bytes (which already count the
+        // one-byte input count, still one byte below 253 inputs) that is 316,320, while
+        // a 41st input would bring it to 324,223.
+        assert_eq!(max_pq_inputs(BONSAI_SCRIPT_SIG, 200, 320_000), 40);
 
         // Measured on built transactions: the rest of a two-input sweep and two inputs
         // fill its own size exactly.
