@@ -570,8 +570,13 @@ pub enum ParseError {
     /// A MUST-understand metadata typecode was encountered that this implementation
     /// does not recognize.
     NotUnderstood(u32),
-    /// A transparent receiver was found in a Revision 2 Unified Address.
+    /// A transparent receiver was found in a Revision 2 Unified Address encoded with the
+    /// shielded-only (`zu`) prefix.
     TransparentReceiverInR2Address,
+    /// A Revision 2 Unified Address encoded with the transparent-including (`tu`) prefix
+    /// contains no transparent receiver. Such an address must be encoded with the `zu`
+    /// prefix, so that each address has exactly one valid encoding.
+    NoTransparentReceiverInR2TuAddress,
     /// The unified container has no data items.
     NoDataItems,
     /// A metadata item has an invalid length.
@@ -628,7 +633,13 @@ impl fmt::Display for ParseError {
             ParseError::TransparentReceiverInR2Address => {
                 write!(
                     f,
-                    "Transparent receivers are not permitted in Revision 2 Unified Addresses"
+                    "Transparent receivers are not permitted in Revision 2 `zu` Unified Addresses"
+                )
+            }
+            ParseError::NoTransparentReceiverInR2TuAddress => {
+                write!(
+                    f,
+                    "Revision 2 `tu` Unified Addresses must contain a transparent receiver"
                 )
             }
             ParseError::NoDataItems => {
@@ -1114,13 +1125,19 @@ pub(crate) mod private {
                     .iter()
                     .any(|item| matches!(item, Uitem::Data(d) if d.typecode().is_transparent()));
 
-                // A `zu` address must not contain any transparent receiver. ZIP 316
-                // imposes no further constraint on its contents: a `zu` address whose
-                // only data item is of an unrecognised type is well-formed. A `tu`
-                // address has no additional constraints beyond those enforced by
-                // `try_from_items_internal`.
+                // The prefix must match the contents: a `zu` address must not contain
+                // any transparent receiver, and a `tu` address must contain at least one.
+                // Together these give each address exactly one valid encoding, the one
+                // `encode` produces. A receiver counts as transparent when
+                // `DataTypecode::is_transparent` says so (P2PKH, P2SH, or post-quantum
+                // transparent); an item of an unrecognised type does not. ZIP 316
+                // imposes no further constraint on a `zu` address: one whose only data
+                // item is of an unrecognised type is well-formed.
                 if !is_ti_hrp && has_transparent {
                     return Err(ParseError::TransparentReceiverInR2Address);
+                }
+                if is_ti_hrp && !has_transparent {
+                    return Err(ParseError::NoTransparentReceiverInR2TuAddress);
                 }
             }
 

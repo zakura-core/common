@@ -1477,4 +1477,141 @@ mod tests {
             Ok((NetworkType::Main, Revision::R2, ua))
         );
     }
+
+    /// Writes `ua` as a Bech32m string under `hrp`, whichever prefix its contents call
+    /// for, so that tests can build strings the encoder never produces.
+    fn encode_with_hrp(ua: &Address, hrp: &str) -> alloc::string::String {
+        bech32::encode::<crate::kind::unified::Bech32mZip316>(
+            bech32::Hrp::parse_unchecked(hrp),
+            &ua.to_jumbled_bytes(hrp),
+        )
+        .unwrap()
+    }
+
+    const NETWORKS: [NetworkType; 3] = [NetworkType::Main, NetworkType::Test, NetworkType::Regtest];
+
+    #[test]
+    fn tu_address_requires_a_transparent_receiver() {
+        use crate::constants::{hrp_unified_address_r2, hrp_unified_address_r2_ti};
+
+        // A data typecode from the range ZIP 316 reserves for experiments, which no
+        // revision assigns a meaning to: it does not count as transparent.
+        const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
+
+        let without_transparent: Vec<Vec<Uitem<Receiver>>> = vec![
+            vec![Uitem::Data(Receiver::Orchard([1; 43]))],
+            vec![
+                Uitem::Data(Receiver::Sapling([2; 43])),
+                Uitem::Data(Receiver::Orchard([1; 43])),
+                Uitem::Metadata(MetadataItem::ExpiryHeight(1_000_000)),
+            ],
+            vec![Uitem::Data(Receiver::Unknown {
+                typecode: EXPERIMENTAL_TYPECODE,
+                data: vec![0; 32],
+            })],
+        ];
+        let with_transparent: Vec<Vec<Uitem<Receiver>>> = vec![
+            vec![Uitem::Data(Receiver::P2pkh([3; 20]))],
+            vec![
+                Uitem::Data(Receiver::P2sh([4; 20])),
+                Uitem::Data(Receiver::Orchard([1; 43])),
+            ],
+            vec![Uitem::Data(Receiver::PqTransparent(PqReceiver::new(
+                PqScheme::Bonsai,
+                [5; 32],
+            )))],
+        ];
+
+        for network in NETWORKS {
+            let zu = hrp_unified_address_r2(network);
+            let tu = hrp_unified_address_r2_ti(network);
+
+            for items in &without_transparent {
+                let ua = Address::try_from_items(Revision::R2, items.clone()).unwrap();
+                // The `tu` spelling is rejected; the `zu` one is accepted and is the
+                // one the encoder writes.
+                assert_eq!(
+                    Address::decode(&encode_with_hrp(&ua, tu)),
+                    Err(ParseError::NoTransparentReceiverInR2TuAddress),
+                    "{network:?} {items:?}"
+                );
+                let encoded = encode_with_hrp(&ua, zu);
+                assert_eq!(ua.encode(&network), encoded);
+                assert_eq!(
+                    Address::decode(&encoded),
+                    Ok((network, Revision::R2, ua.clone()))
+                );
+            }
+
+            for items in &with_transparent {
+                let ua = Address::try_from_items(Revision::R2, items.clone()).unwrap();
+                assert_eq!(
+                    Address::decode(&encode_with_hrp(&ua, zu)),
+                    Err(ParseError::TransparentReceiverInR2Address),
+                    "{network:?} {items:?}"
+                );
+                let encoded = encode_with_hrp(&ua, tu);
+                assert_eq!(ua.encode(&network), encoded);
+                assert_eq!(
+                    Address::decode(&encoded),
+                    Ok((network, Revision::R2, ua.clone()))
+                );
+            }
+        }
+    }
+
+    /// Any Revision 2 address: shielded-only, with a transparent receiver, with a PQ
+    /// receiver, or holding only receivers of unrecognised types.
+    fn arb_r2_address() -> impl Strategy<Value = Address> {
+        use crate::unified::address::testing::arb_unified_address_for_typecodes;
+        use alloc::collections::BTreeSet;
+
+        let unknown_only = prop::collection::btree_set(
+            ((PQ_FORMAT_0_TYPECODE + 1)..0xC0u32).prop_map(DataTypecode::Unknown),
+            1..3,
+        )
+        .prop_flat_map(|typecodes: BTreeSet<DataTypecode>| {
+            arb_unified_address_for_typecodes(typecodes).prop_map(|items| Address {
+                revision: Revision::R2,
+                items,
+            })
+        });
+        prop_oneof![
+            arb_r2_shielded_address(),
+            arb_r2_transparent_including_address(),
+            arb_r2_pq_address(),
+            unknown_only,
+        ]
+    }
+
+    proptest! {
+        /// Every Revision 2 address has exactly one valid encoding per network: the
+        /// decoder accepts the string under the prefix its contents call for, which is
+        /// the string the encoder writes, and rejects it under the other prefix.
+        #[test]
+        fn r2_address_has_exactly_one_encoding(
+            network in select(NETWORKS.to_vec()),
+            ua in arb_r2_address(),
+        ) {
+            use crate::constants::{hrp_unified_address_r2, hrp_unified_address_r2_ti};
+
+            let has_transparent = ua
+                .items_as_parsed()
+                .iter()
+                .any(|item| matches!(item, Uitem::Data(r) if r.typecode().is_transparent()));
+            let zu = encode_with_hrp(&ua, hrp_unified_address_r2(network));
+            let tu = encode_with_hrp(&ua, hrp_unified_address_r2_ti(network));
+            let (accepted, rejected, error) = if has_transparent {
+                (tu, zu, ParseError::TransparentReceiverInR2Address)
+            } else {
+                (zu, tu, ParseError::NoTransparentReceiverInR2TuAddress)
+            };
+
+            prop_assert_eq!(&ua.encode(&network), &accepted);
+            let decoded = Address::decode(&accepted);
+            prop_assert_eq!(&decoded, &Ok((network, Revision::R2, ua)));
+            prop_assert_eq!(decoded.unwrap().2.encode(&network), accepted);
+            prop_assert_eq!(Address::decode(&rejected), Err(error));
+        }
+    }
 }
