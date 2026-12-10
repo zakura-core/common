@@ -1470,6 +1470,21 @@ mod threshold {
     /// refuse a threshold input instead of leaving it unsigned.
     #[test]
     fn the_signing_builds_refuse_a_threshold_input() {
+        let result = threshold_builder().build(
+            &TransparentSigningSet::new(),
+            &[],
+            &[],
+            StdRng::seed_from_u64(1),
+            &::sapling::prover::mock::MockSpendProver,
+            &::sapling::prover::mock::MockOutputProver,
+            #[allow(deprecated)]
+            &zip317::FeeRule::standard(),
+        );
+        assert!(matches!(
+            result,
+            Err(crate::transaction::builder::Error::PqThresholdInputNeedsPczt)
+        ));
+
         let result = threshold_builder().build_for_pq_signing(
             &TransparentSigningSet::new(),
             &[],

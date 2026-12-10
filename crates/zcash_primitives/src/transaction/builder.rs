@@ -5,7 +5,11 @@ use core::fmt;
 
 use ::sapling::{Note, PaymentAddress, builder::SaplingMetadata};
 use ::transparent::{
-    address::TransparentAddress, builder::TransparentBuilder, bundle::TxOut, coinbase,
+    address::TransparentAddress,
+    builder::TransparentBuilder,
+    bundle::TxOut,
+    coinbase,
+    pq::{ParameterSet, bonsai, threshold::Threshold},
 };
 use zcash_protocol::{
     PoolType,
@@ -1019,25 +1023,47 @@ struct PqBuilder {
 
 /// A post-quantum input to be signed by a single Bonsai key, or by the cosigners of a
 /// threshold in a PCZT.
-// Only a `circuits` build signs, which reads `public_key` and `key`. A `pczt` build
-// also reads `prevout`.
-#[cfg_attr(not(feature = "circuits"), allow(dead_code))]
 struct PqInputInfo {
     prevout: ::transparent::bundle::OutPoint,
     coin: v7::PqTxOut,
-    /// The single signing key, or empty for a threshold input.
-    public_key: Vec<u8>,
-    /// The key the builder signs with, or `None` if the caller or the cosigners sign the
-    /// input.
-    key: Option<::transparent::pq::bonsai::SigningKey>,
-    /// The script the coin commits to, which the spend reveals.
+    spend: PqSpend,
+    /// The spending script checked against the coin's commitment at insertion.
     body: Vec<u8>,
-    /// The length of the `scriptSig` that spends the coin, which the fee pays for.
-    script_sig_len: usize,
-    /// Whether the coin commits to a threshold, which only a PCZT can sign. Only the
-    /// builds that sign, which need `wallet`, refuse one.
-    #[cfg_attr(not(feature = "wallet"), allow(dead_code))]
-    threshold: bool,
+}
+
+/// How the builder obtains authorization to spend a PQ coin.
+enum PqSpend {
+    Local(bonsai::SigningKey),
+    External([u8; bonsai::PUBLIC_KEY_BYTES]),
+    Threshold(Threshold),
+}
+
+impl PqSpend {
+    fn body<FE>(&self, parameters: ParameterSet) -> Result<Vec<u8>, Error<FE>> {
+        use ::transparent::pq::single_key;
+
+        let body = match self {
+            Self::Local(key) => single_key::body(parameters, &key.public_key()),
+            Self::External(public_key) => single_key::body(parameters, public_key),
+            Self::Threshold(threshold) => {
+                if threshold.parameters() != parameters {
+                    return Err(Error::PqInputKeyMismatch);
+                }
+                return Ok(threshold.body().0);
+            }
+        };
+        body.map(|body| body.0)
+            .map_err(|_| Error::PqInputKeyMismatch)
+    }
+
+    fn script_sig_len(&self, parameters: ParameterSet, body_len: usize) -> usize {
+        match self {
+            Self::Local(_) | Self::External(_) => {
+                crate::transaction::pq::single_key_script_sig_len(parameters, body_len)
+            }
+            Self::Threshold(threshold) => threshold.script_sig_len(),
+        }
+    }
 }
 
 impl PqBuilder {
@@ -1045,56 +1071,22 @@ impl PqBuilder {
         self.inputs.is_empty() && self.outputs.is_empty()
     }
 
-    /// Adds an input spending `coin`, which must commit to the single-key script of
-    /// `public_key` under the coin's parameter set, and leaves the builder unchanged if it
-    /// does not.
+    /// Records the input only after checking that its spend policy matches the coin.
     fn add_input<FE>(
         &mut self,
-        public_key: &[u8],
-        key: Option<::transparent::pq::bonsai::SigningKey>,
+        spend: PqSpend,
         prevout: ::transparent::bundle::OutPoint,
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
-        let body = ::transparent::pq::single_key::body(coin.parameters(), public_key)
-            .map_err(|_| Error::PqInputKeyMismatch)?;
-        if ::transparent::pq::output::commitment_to(&body.0) != *coin.commitment() {
-            return Err(Error::PqInputKeyMismatch);
-        }
-        let script_sig_len =
-            crate::transaction::pq::single_key_script_sig_len(coin.parameters(), body.0.len());
-        self.inputs.push(PqInputInfo {
-            prevout,
-            coin,
-            public_key: public_key.to_vec(),
-            key,
-            body: body.0,
-            script_sig_len,
-            threshold: false,
-        });
-        Ok(())
-    }
-
-    /// Adds an input spending `coin`, which must commit to `threshold`'s body under the
-    /// coin's parameter set, and leaves the builder unchanged if it does not.
-    fn add_threshold_input<FE>(
-        &mut self,
-        threshold: &::transparent::pq::threshold::Threshold,
-        prevout: ::transparent::bundle::OutPoint,
-        coin: v7::PqTxOut,
-    ) -> Result<(), Error<FE>> {
-        if threshold.parameters() != coin.parameters()
-            || threshold.commitment() != *coin.commitment()
-        {
+        let body = spend.body(coin.parameters())?;
+        if ::transparent::pq::output::commitment_to(&body) != *coin.commitment() {
             return Err(Error::PqInputKeyMismatch);
         }
         self.inputs.push(PqInputInfo {
             prevout,
             coin,
-            public_key: Vec::new(),
-            key: None,
-            body: threshold.body().0,
-            script_sig_len: threshold.script_sig_len(),
-            threshold: true,
+            spend,
+            body,
         });
         Ok(())
     }
@@ -1102,7 +1094,9 @@ impl PqBuilder {
     /// Returns `true` if an input commits to a threshold, which only a PCZT can sign.
     #[cfg(all(feature = "circuits", feature = "wallet"))]
     fn has_threshold_input(&self) -> bool {
-        self.inputs.iter().any(|input| input.threshold)
+        self.inputs
+            .iter()
+            .any(|input| matches!(input.spend, PqSpend::Threshold(_)))
     }
 
     /// Builds the PCZT section of the bundle, or `None` if it has neither inputs nor
@@ -1143,7 +1137,9 @@ impl PqBuilder {
     /// The position of the first input that the caller must sign, if any.
     #[cfg(all(feature = "circuits", feature = "wallet"))]
     fn first_external_input(&self) -> Option<usize> {
-        self.inputs.iter().position(|input| input.key.is_none())
+        self.inputs
+            .iter()
+            .position(|input| matches!(input.spend, PqSpend::External(_)))
     }
 
     /// The PQ inputs' and outputs' share of the transparent value balance: the value of
@@ -1167,7 +1163,9 @@ impl PqBuilder {
         &self,
     ) -> impl Iterator<Item = crate::transaction::fees::transparent::InputSize> + '_ {
         self.inputs.iter().map(|input| {
-            let script_len = input.script_sig_len;
+            let script_len = input
+                .spend
+                .script_sig_len(input.coin.parameters(), input.body.len());
             crate::transaction::fees::transparent::InputSize::Known(
                 36 + 4
                     + v7::SIGHASH_INFO_V0.len()
@@ -1777,9 +1775,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
         self.check_pq_prevout(&utxo)?;
-        let public_key = signing_key.public_key();
         self.pq_builder
-            .add_input(&public_key, Some(signing_key), utxo, coin)
+            .add_input(PqSpend::Local(signing_key), utxo, coin)
     }
 
     /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, that the caller
@@ -1801,7 +1798,11 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
         self.check_pq_prevout(&utxo)?;
-        self.pq_builder.add_input(public_key, None, utxo, coin)
+        let public_key = public_key
+            .try_into()
+            .map_err(|_| Error::PqInputKeyMismatch)?;
+        self.pq_builder
+            .add_input(PqSpend::External(public_key), utxo, coin)
     }
 
     /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, which must
@@ -1823,7 +1824,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
         self.check_pq_prevout(&utxo)?;
-        self.pq_builder.add_threshold_input(threshold, utxo, coin)
+        self.pq_builder
+            .add_input(PqSpend::Threshold(threshold.clone()), utxo, coin)
     }
 
     /// Checks that a post-quantum input may spend `prevout`: it is not the null outpoint,
@@ -2443,10 +2445,15 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 for (index, (input, signer)) in parts.inputs().iter().zip(pq_signers).enumerate() {
                     let digest = prepared.pq_signature_hash(index).map_err(Error::Sighash)?;
                     let parameters = signer.coin.parameters();
-                    let external = signer.key.is_none();
-                    if let Some(key) = signer.key {
-                        keys.push((index, key));
-                    }
+                    let (public_key, external) = match signer.spend {
+                        PqSpend::Local(key) => {
+                            let public_key = key.public_key().to_vec();
+                            keys.push((index, key));
+                            (public_key, false)
+                        }
+                        PqSpend::External(public_key) => (public_key.to_vec(), true),
+                        PqSpend::Threshold(_) => return Err(Error::PqThresholdInputNeedsPczt),
+                    };
                     inputs.push(pq_signing::PendingPqInput {
                         prevout: input.prevout().clone(),
                         sequence: input.sequence(),
@@ -2454,7 +2461,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                         request: PqSigningRequest::new(
                             index,
                             parameters,
-                            signer.public_key,
+                            public_key,
                             *digest.as_ref(),
                         ),
                         external,
