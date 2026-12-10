@@ -87,6 +87,7 @@
 //! [`PqUnsignedTransaction::apply_pq_signatures`]: super::PqUnsignedTransaction::apply_pq_signatures
 //! [`PqUnsignedTransaction::encode_signing_requests`]: super::PqUnsignedTransaction::encode_signing_requests
 
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -172,7 +173,7 @@ impl core::error::Error for PqEncodingError {}
 /// [`PqUnsignedTransaction::encode_signing_requests`]: super::PqUnsignedTransaction::encode_signing_requests
 pub fn encode_signing_requests(requests: &[PqSigningRequest]) -> Result<Vec<u8>, PqEncodingError> {
     let mut out = header(REQUESTS_MAGIC, requests.len())?;
-    let mut seen = Vec::with_capacity(requests.len());
+    let mut seen = BTreeSet::new();
     for request in requests {
         note_unique(&mut seen, request.id)?;
         out.extend_from_slice(&request.id.0.to_le_bytes());
@@ -194,7 +195,7 @@ pub fn encode_signing_requests(requests: &[PqSigningRequest]) -> Result<Vec<u8>,
 pub fn decode_signing_requests(bytes: &[u8]) -> Result<Vec<PqSigningRequest>, PqEncodingError> {
     let (count, mut reader) = read_header(bytes, REQUESTS_MAGIC)?;
     let mut requests = Vec::new();
-    let mut seen = Vec::new();
+    let mut seen = BTreeSet::new();
     for _ in 0..count {
         let id = PqSigningRequestId(reader.u32()?);
         let parameters = reader.scheme()?;
@@ -230,7 +231,7 @@ pub fn encode_signatures<'a>(
 ) -> Result<Vec<u8>, PqEncodingError> {
     let signatures: Vec<_> = signatures.into_iter().collect();
     let mut out = header(SIGNATURES_MAGIC, signatures.len())?;
-    let mut seen = Vec::with_capacity(signatures.len());
+    let mut seen = BTreeSet::new();
     for (request, signature) in signatures {
         let expected = request.parameters.signature_bytes();
         if signature.len() != expected {
@@ -260,7 +261,7 @@ pub fn decode_signatures(
 ) -> Result<Vec<(PqSigningRequestId, Vec<u8>)>, PqEncodingError> {
     let (count, mut reader) = read_header(bytes, SIGNATURES_MAGIC)?;
     let mut signatures = Vec::new();
-    let mut seen = Vec::new();
+    let mut seen = BTreeSet::new();
     for _ in 0..count {
         let id = PqSigningRequestId(reader.u32()?);
         let parameters = reader.scheme()?;
@@ -298,15 +299,13 @@ fn read_header(bytes: &[u8], magic: [u8; 4]) -> Result<(u32, Reader<'_>), PqEnco
 
 /// Records `id`, or refuses it if the batch already carried it.
 fn note_unique(
-    seen: &mut Vec<PqSigningRequestId>,
+    seen: &mut BTreeSet<PqSigningRequestId>,
     id: PqSigningRequestId,
 ) -> Result<(), PqEncodingError> {
-    match seen.binary_search(&id) {
-        Ok(_) => Err(PqEncodingError::Duplicate(id)),
-        Err(at) => {
-            seen.insert(at, id);
-            Ok(())
-        }
+    if seen.insert(id) {
+        Ok(())
+    } else {
+        Err(PqEncodingError::Duplicate(id))
     }
 }
 
