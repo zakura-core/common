@@ -889,3 +889,67 @@ fn a_shared_digest_does_not_bind_a_v7_bundle() {
         Err(BindingError::InvalidSpendAuthSig { .. })
     );
 }
+
+/// Replacing the Ironwood output bundle with fresh randomness preserves shielded value
+/// balances but changes the effecting digest, invalidating earlier PQ signatures on both
+/// inputs.
+// Properties: PP-135, PP-136, PP-140
+#[test]
+fn each_bonsai_input_binds_the_ironwood_output_randomness() {
+    use crate::transaction::{builder::PqSignatureError, pq::pczt::SignerError};
+
+    let mut parts = pczt(&SHIELDING);
+    let net = network().network_type();
+    let original_effects = effects(&parts);
+    let mut originals = Vec::new();
+    parts
+        .pq_transparent
+        .as_mut()
+        .unwrap()
+        .sign(&original_effects, net, |r| {
+            assert_eq!(r.pq_input(), originals.len());
+            originals.push((*r.digest(), bonsai_sign(SEEDS[r.pq_input()], r)));
+            Ok::<_, Infallible>(None)
+        })
+        .unwrap();
+    assert_eq!(originals.len(), 2);
+
+    let fee_rule = zip317::FeeRule::standard();
+    let fee = builder(&SHIELDING, Zatoshis::const_from_u64(1))
+        .get_fee(&fee_rule)
+        .unwrap();
+    let rest = Zatoshis::from_u64(spent_value(&SHIELDING) - fee.into_u64()).unwrap();
+    let replacement = builder(&SHIELDING, rest)
+        .build_for_pczt(StdRng::seed_from_u64(11), &fee_rule)
+        .unwrap()
+        .pczt_parts;
+    assert_eq!(shielded_balances(&parts), shielded_balances(&replacement));
+    parts.ironwood = replacement.ironwood;
+    let new_effects = effects(&parts);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    for (slot, (old_digest, old_sig)) in originals.iter().enumerate() {
+        let verdict = bundle.sign(&new_effects, net, |r| {
+            if r.pq_input() != slot {
+                return Ok::<_, Infallible>(None);
+            }
+            assert_ne!(r.digest(), old_digest);
+            Ok(Some(old_sig.clone()))
+        });
+        assert_matches!(
+            verdict,
+            Err(SignerError::Signature(PqSignatureError::Invalid(_)))
+        );
+        assert!(
+            bundle
+                .inputs()
+                .iter()
+                .all(|input| input.signature().is_none())
+        );
+    }
+    let mut rng = StdRng::seed_from_u64(12);
+    finalize_and_prove(&mut parts, &mut rng);
+    sign_shielded(&mut parts, &mut rng);
+    sign_pq(&mut parts);
+    let tx = round_trip(&extract(&parts, &mut rng));
+    assert_all_verify(&tx, &SHIELDING);
+}
