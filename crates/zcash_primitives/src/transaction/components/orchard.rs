@@ -379,15 +379,20 @@ fn check_v6_bundle_version(bundle_version: BundleVersion) -> io::Result<()> {
 /// slot to read: the Orchard slot ([`ValuePool::Orchard`]) or the Ironwood slot
 /// ([`ValuePool::Ironwood`], whose flag-byte encoding permits the cross-address bit,
 /// unlike the Orchard v6 pool). The slot's [`BundleVersion`] is derived from
-/// `consensus_branch_id` (see [`bundle_version_for_branch`]); a non-empty bundle in a
-/// slot whose value pool is not supported under the transaction's consensus branch is
-/// rejected as invalid data.
+/// `consensus_branch_id` (see [`bundle_version_for_branch`]). A non-empty bundle is
+/// rejected as invalid data if the slot's value pool is not supported under the
+/// transaction's consensus branch, or if the branch predates NU6.3, whose bundle versions
+/// [`write_v6_bundle`] refuses.
 pub fn read_v6_bundle<R: Read>(
     reader: R,
     consensus_branch_id: BranchId,
     pool: ValuePool,
 ) -> io::Result<Option<orchard::Bundle<Authorized, ZatBalance>>> {
-    read_bundle(reader, bundle_version_for_branch(consensus_branch_id, pool))
+    read_bundle(
+        reader,
+        bundle_version_for_branch(consensus_branch_id, pool)
+            .filter(|version| check_v6_bundle_version(*version).is_ok()),
+    )
 }
 
 pub fn read_value_commitment<R: Read>(mut reader: R) -> io::Result<ValueCommitment> {

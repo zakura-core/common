@@ -865,6 +865,122 @@ fn v6_orchard_non_anchor_bundle_data_still_changes_txid_and_sighash() {
     assert_ne!(tx_a.auth_commitment(), tx_b.auth_commitment());
 }
 
+/// The v6 format writes an Orchard or Ironwood bundle only under its NU6.3 bundle version.
+/// Decoding refuses a non-empty bundle under a consensus branch before NU6.3, so every v6
+/// transaction that decodes also encodes.
+///
+/// The test patches the consensus branch of each transaction to every branch. A v6
+/// transaction without an Orchard-protocol bundle decodes under every branch, a v5
+/// transaction with an Orchard bundle under every branch from NU5, and a v7 transaction
+/// with Orchard and Ironwood bundles under NU8 alone. Each transaction that decodes
+/// encodes to the bytes it was decoded from.
+#[cfg(test)]
+#[test]
+fn v6_shielded_bundle_under_a_branch_before_nu6_3_is_refused_at_decode() {
+    use zcash_protocol::consensus::OrchardProtocolRevision;
+
+    let mut runner = proptest::test_runner::TestRunner::default();
+    let orchard = disable_cross_address(test_orchard_bundle(&mut runner));
+    let ironwood = test_ironwood_bundle(&mut runner);
+    let v6 = |orchard, ironwood| {
+        TransactionData::<crate::transaction::Authorized>::from_parts_v6(
+            BranchId::Nu6_3,
+            0,
+            1u32.into(),
+            None,
+            None,
+            orchard,
+            ironwood,
+        )
+        .freeze()
+        .unwrap()
+    };
+    let v7 = TransactionData::<crate::transaction::Authorized>::from_parts_v7(
+        BranchId::Nu8,
+        0,
+        1u32.into(),
+        None,
+        None,
+        Some(orchard.clone()),
+        Some(ironwood.clone()),
+        Default::default(),
+    )
+    .unwrap()
+    .freeze()
+    .unwrap();
+    // The branches under which each transaction decodes.
+    fn from_nu5(branch: BranchId) -> bool {
+        branch.orchard_protocol_revision().is_some()
+    }
+    fn from_nu6_3(branch: BranchId) -> bool {
+        branch.orchard_protocol_revision() == Some(OrchardProtocolRevision::V3)
+    }
+    fn always(_: BranchId) -> bool {
+        true
+    }
+    fn nu8(branch: BranchId) -> bool {
+        branch == BranchId::Nu8
+    }
+    let cases = [
+        (
+            "v6 Orchard",
+            v6(Some(orchard.clone()), None),
+            from_nu6_3 as fn(BranchId) -> bool,
+        ),
+        ("v6 Ironwood", v6(None, Some(ironwood.clone())), from_nu6_3),
+        (
+            "v6 Orchard and Ironwood",
+            v6(Some(orchard.clone()), Some(ironwood)),
+            from_nu6_3,
+        ),
+        ("v6 without either", v6(None, None), always),
+        ("v5 Orchard", v5_tx_with_orchard_bundle(orchard), from_nu5),
+        ("v7 Orchard and Ironwood", v7, nu8),
+    ];
+    for (name, tx, decodes) in cases {
+        let bytes = tx_bytes(&tx);
+        // The consensus branch ID follows the 4-byte header and the version group ID.
+        for branch in [
+            BranchId::Sprout,
+            BranchId::Overwinter,
+            BranchId::Sapling,
+            BranchId::Blossom,
+            BranchId::Heartwood,
+            BranchId::Canopy,
+            BranchId::Nu5,
+            BranchId::Nu6,
+            BranchId::Nu6_1,
+            BranchId::Nu6_2,
+            BranchId::Nu6_3,
+            BranchId::Nu7,
+            BranchId::Nu8,
+        ] {
+            let mut patched = bytes.clone();
+            patched[8..12].copy_from_slice(&u32::from(branch).to_le_bytes());
+            match Transaction::read(&patched[..], branch) {
+                Ok(decoded) => {
+                    let mut encoded = Vec::new();
+                    let written = decoded.write(&mut encoded);
+                    assert!(
+                        decodes(branch),
+                        "decoded a {name} transaction under {branch:?}, and encoding it gives \
+                         {written:?}"
+                    );
+                    written.unwrap();
+                    assert_eq!(encoded, patched, "{name} under {branch:?}");
+                }
+                Err(e) => {
+                    assert!(
+                        !decodes(branch),
+                        "refused a {name} transaction under {branch:?}: {e}"
+                    );
+                    assert_eq!(e.kind(), corez::io::ErrorKind::InvalidData);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 fn check_roundtrip(tx: Transaction) -> Result<(), TestCaseError> {
     let mut txn_bytes = vec![];
