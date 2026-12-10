@@ -182,7 +182,7 @@ fn pczt_of(
 /// The v7 fields of a standard transaction with only a transparent bundle, whose legacy
 /// and PQ inputs and outputs share one value pool delta. The delta follows from their
 /// values, and the fee balances it.
-fn v7_fields(parts: &PcztParts<LocalNetwork>) -> V7Fields {
+fn v7_fields(parts: &PcztParts<LocalNetwork>, pq: Option<&Bundle>) -> V7Fields {
     let sum = |values: Vec<Zatoshis>| {
         values
             .into_iter()
@@ -195,14 +195,11 @@ fn v7_fields(parts: &PcztParts<LocalNetwork>) -> V7Fields {
             - sum(b.outputs().iter().map(|o| *o.value()).collect()))
         .unwrap()
     });
-    let pq = parts
-        .pq_transparent
-        .as_ref()
-        .map_or(ZatBalance::zero(), |b| {
-            (sum(b.inputs().iter().map(|i| i.coin().value()).collect())
-                - sum(b.outputs().iter().map(|o| o.txout().value()).collect()))
-            .unwrap()
-        });
+    let pq = pq.map_or(ZatBalance::zero(), |b| {
+        (sum(b.inputs().iter().map(|i| i.coin().value()).collect())
+            - sum(b.outputs().iter().map(|o| o.txout().value()).collect()))
+        .unwrap()
+    });
     let transparent = (legacy + pq).unwrap();
     V7Fields {
         value_deltas: ValueDeltas {
@@ -216,6 +213,14 @@ fn v7_fields(parts: &PcztParts<LocalNetwork>) -> V7Fields {
 
 /// The transaction's effects, derived from the PCZT parts alone.
 fn effects(parts: &PcztParts<LocalNetwork>) -> TransactionData<PcztEffects> {
+    effects_with(parts, parts.pq_transparent.as_ref())
+}
+
+/// The transaction's effects, derived from the PCZT parts with `pq` as their PQ section.
+fn effects_with(
+    parts: &PcztParts<LocalNetwork>,
+    pq: Option<&Bundle>,
+) -> TransactionData<PcztEffects> {
     TransactionData::from_parts_v7_with_pq(
         parts.consensus_branch_id,
         parts.lock_time,
@@ -227,13 +232,20 @@ fn effects(parts: &PcztParts<LocalNetwork>) -> TransactionData<PcztEffects> {
         None,
         None,
         None,
-        v7_fields(parts),
-        parts
-            .pq_transparent
-            .as_ref()
-            .and_then(Bundle::extract_effects),
+        v7_fields(parts, pq),
+        pq.and_then(Bundle::extract_effects),
     )
     .unwrap()
+}
+
+/// Finalizes `bundle`, the PQ section of a copy of `parts`, as a PCZT Spend Finalizer
+/// does.
+fn finalize_pq(
+    parts: &PcztParts<LocalNetwork>,
+    bundle: &mut Bundle,
+) -> Result<(), SpendFinalizerError> {
+    let tx = effects_with(parts, Some(bundle));
+    bundle.finalize_spends(&tx)
 }
 
 /// Signs and finalizes the transparent inputs, as a PCZT Signer and Spend Finalizer do.
@@ -313,7 +325,7 @@ fn extract(parts: &PcztParts<LocalNetwork>) -> Transaction {
         None,
         None,
         None,
-        v7_fields(parts),
+        v7_fields(parts, parts.pq_transparent.as_ref()),
         parts
             .pq_transparent
             .as_ref()
@@ -404,6 +416,7 @@ fn the_pczt_extracts_the_externally_signed_transaction() {
         let (mut parts, spent) = pczt(pq_inputs, with_transparent);
         sign_transparent(&mut parts);
         sign_pq(&mut parts, &(0..pq_inputs).collect::<Vec<_>>());
+        let tx = effects(&parts);
         let bundle = parts.pq_transparent.as_mut().unwrap();
         assert!(
             bundle
@@ -412,7 +425,7 @@ fn the_pczt_extracts_the_externally_signed_transaction() {
                 .all(|input| single_signature(input).map(<[u8]>::len)
                     == Some(bonsai::SIGNATURE_BYTES))
         );
-        bundle.finalize_spends().unwrap();
+        bundle.finalize_spends(&tx).unwrap();
         assert!(
             bundle
                 .inputs()
@@ -454,7 +467,7 @@ fn the_combiner_merges_two_partial_signers() {
     );
 
     let mut merged = first_bundle.merge(second_bundle).unwrap();
-    merged.finalize_spends().unwrap();
+    finalize_pq(&first, &mut merged).unwrap();
     first.pq_transparent = Some(merged);
     sign_transparent(&mut first);
     let tx = round_trip(&extract(&first));
@@ -471,7 +484,7 @@ fn the_combiner_refuses_a_script_sig_that_does_not_spend_the_signature() {
     sign_pq(&mut parts, &[0]);
     let signed = parts.pq_transparent.take().unwrap();
     let mut finalized = signed.clone();
-    finalized.finalize_spends().unwrap();
+    finalize_pq(&parts, &mut finalized).unwrap();
 
     // A scriptSig that pushes another signature.
     let mut unrelated = unsigned;
@@ -486,7 +499,7 @@ fn the_combiner_refuses_a_script_sig_that_does_not_spend_the_signature() {
         finalized.merge(signed),
     ] {
         let mut merged = merged.unwrap();
-        merged.finalize_spends().unwrap();
+        finalize_pq(&parts, &mut merged).unwrap();
         parts.pq_transparent = Some(merged);
         assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
     }
@@ -508,7 +521,7 @@ fn the_combiner_refuses_another_sequence_number() {
     sign_pq(&mut parts, &[0]);
     let signed = parts.pq_transparent.take().unwrap();
     let mut finalized = signed.clone();
-    finalized.finalize_spends().unwrap();
+    finalize_pq(&parts, &mut finalized).unwrap();
 
     for (name, done) in [("signed", signed), ("finalized", finalized)] {
         for (sequence, merges) in [(0, false), (u32::MAX - 1, false), (u32::MAX, true)] {
@@ -531,7 +544,7 @@ fn the_combiner_refuses_another_sequence_number() {
                 let mut merged = merged.expect(&context);
                 assert_eq!(merged.inputs()[0].effective_sequence(), u32::MAX);
                 if merged.inputs()[0].script_sig().is_none() {
-                    merged.finalize_spends().unwrap();
+                    finalize_pq(&parts, &mut merged).unwrap();
                 }
                 parts.pq_transparent = Some(merged);
                 assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
@@ -669,7 +682,7 @@ fn the_signer_verifies_an_existing_signature_or_script_sig() {
             })
             .unwrap();
         assert_eq!(asked, [0]);
-        bundle.finalize_spends().unwrap();
+        bundle.finalize_spends(&tx).unwrap();
         parts.pq_transparent = Some(bundle);
         assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
     }
@@ -684,10 +697,11 @@ fn script_sig_of(input: &Input, signature: &[u8]) -> Script {
 fn the_spend_finalizer_needs_every_signature() {
     let (mut parts, _) = pczt(2, false);
     sign_pq(&mut parts, &[0]);
+    let tx = effects(&parts);
     let bundle = parts.pq_transparent.as_mut().unwrap();
     let before = bundle.clone();
     assert_eq!(
-        bundle.finalize_spends(),
+        bundle.finalize_spends(&tx),
         Err(SpendFinalizerError::MissingSignature(1))
     );
     assert_eq!(*bundle, before);
@@ -768,7 +782,7 @@ fn parsing_checks_that_the_script_sig_spends_the_signature() {
     sign_pq(&mut parts, &[0]);
     let signed = parts.pq_transparent.take().unwrap();
     let mut finalized = signed.clone();
-    finalized.finalize_spends().unwrap();
+    finalize_pq(&parts, &mut finalized).unwrap();
     let input = &signed.inputs()[0];
     let script_sig = finalized.inputs()[0].script_sig().unwrap();
     let parse = |script_sig: Option<&Script>| {
@@ -992,8 +1006,9 @@ fn the_section_round_trips_through_the_parsers() {
     sign_pq(&mut parts, &[1]);
     states.push(parts.pq_transparent.clone().unwrap());
     sign_pq(&mut parts, &[0]);
+    let tx = effects(&parts);
     let bundle = parts.pq_transparent.as_mut().unwrap();
-    bundle.finalize_spends().unwrap();
+    bundle.finalize_spends(&tx).unwrap();
     states.push(bundle.clone());
     for state in states {
         assert_eq!(reparse(&state), state);
@@ -1163,7 +1178,7 @@ mod order {
                     Ok(Some(signatures[request.pq_input()].clone()))
                 })
                 .unwrap();
-            signed.finalize_spends().unwrap();
+            signed.finalize_spends(&tx).unwrap();
             Sections {
                 unsigned,
                 signatures: signatures.clone(),
@@ -1367,7 +1382,7 @@ mod threshold {
         // One signature is not enough to finalize.
         let mut alone = first_bundle.clone();
         assert_eq!(
-            alone.finalize_spends(),
+            finalize_pq(&first, &mut alone),
             Err(SpendFinalizerError::MissingSignature(0))
         );
         assert_eq!(alone, first_bundle);
@@ -1380,7 +1395,7 @@ mod threshold {
         assert_eq!(reparse(&merged), merged);
 
         let mut finalized = merged;
-        finalized.finalize_spends().unwrap();
+        finalize_pq(&first, &mut finalized).unwrap();
         let input = &finalized.inputs()[0];
         assert!(input.partial_signatures().is_empty());
         assert_eq!(
@@ -1400,9 +1415,10 @@ mod threshold {
     fn a_signer_is_not_asked_past_the_threshold() {
         let mut parts = threshold_pczt();
         assert_eq!(sign_as(&mut parts, &COSIGNERS), 2);
+        let tx = effects(&parts);
         let bundle = parts.pq_transparent.as_mut().unwrap();
         assert_eq!(bundle.inputs()[0].partial_signatures().len(), 2);
-        bundle.finalize_spends().unwrap();
+        bundle.finalize_spends(&tx).unwrap();
         let tx = round_trip(&extract(&parts));
         assert_verifies(&tx, &[], &[coin()]);
 
@@ -1410,6 +1426,64 @@ mod threshold {
         let mut parts = threshold_pczt();
         sign_as(&mut parts, &COSIGNERS[..2]);
         assert_eq!(sign_as(&mut parts, &[COSIGNERS[2]]), 0);
+    }
+
+    /// A copy holding a forged signature under the first key, with the right length, and
+    /// a copy holding valid signatures under the other two keys, as `signers` names them.
+    /// Parsing and combining cannot tell the forged one from a valid one.
+    fn forged_and_signed(signers: &[usize]) -> (PcztParts<LocalNetwork>, Bundle, Bundle) {
+        let keys: Vec<Vec<u8>> = two_of_three().keys().map(<[u8]>::to_vec).collect();
+        let seed_of = |key: &[u8]| {
+            *COSIGNERS
+                .iter()
+                .find(|seed| public_key(**seed) == key)
+                .unwrap()
+        };
+        let mut parts = threshold_pczt();
+        let mut forged = parts.pq_transparent.clone().unwrap();
+        forged.inputs[0]
+            .partial_signatures
+            .insert(keys[0].clone(), alloc::vec![0xaa; bonsai::SIGNATURE_BYTES]);
+        let forged = reparse(&forged);
+        let seeds: Vec<u8> = signers.iter().map(|&index| seed_of(&keys[index])).collect();
+        sign_as(&mut parts, &seeds);
+        let signed = parts.pq_transparent.take().unwrap();
+        (parts, forged, signed)
+    }
+
+    /// The Spend Finalizer uses only the signatures that verify, so a forged signature under
+    /// the first key does not take the place of a valid one, and the spend verifies.
+    #[test]
+    fn a_forged_signature_does_not_displace_a_valid_one() {
+        let (mut parts, forged, signed) = forged_and_signed(&[1, 2]);
+        let mut merged = forged.merge(signed).unwrap();
+        assert_eq!(merged.inputs()[0].partial_signatures().len(), 3);
+
+        finalize_pq(&parts, &mut merged).unwrap();
+        let input = &merged.inputs()[0];
+        assert!(input.partial_signatures().is_empty());
+        assert_eq!(
+            input.script_sig().unwrap().0.0.len(),
+            two_of_three().script_sig_len()
+        );
+        parts.pq_transparent = Some(merged);
+        let tx = round_trip(&extract(&parts));
+        assert_verifies(&tx, &[], &[coin()]);
+    }
+
+    /// With a forged signature and fewer valid ones than the threshold requires, the Spend
+    /// Finalizer refuses the input and changes nothing.
+    #[test]
+    fn a_forged_signature_does_not_count_toward_the_threshold() {
+        let (parts, forged, signed) = forged_and_signed(&[1]);
+        let mut merged = forged.merge(signed).unwrap();
+        assert_eq!(merged.inputs()[0].partial_signatures().len(), 2);
+        let before = merged.clone();
+        assert_eq!(
+            finalize_pq(&parts, &mut merged),
+            Err(SpendFinalizerError::MissingSignature(0))
+        );
+        assert_eq!(merged, before);
     }
 
     /// Two copies that hold different signatures for one key do not combine, whichever

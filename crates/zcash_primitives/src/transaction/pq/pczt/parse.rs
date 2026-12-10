@@ -52,7 +52,8 @@ impl Input {
     /// index below 2^31.
     ///
     /// Parsing does not verify a signature or a `scriptSig`: that needs the transaction's
-    /// effects. [`Bundle::sign`] verifies both.
+    /// effects. [`Bundle::sign`] verifies both, and [`Bundle::finalize_spends`] uses only
+    /// the signatures that verify.
     #[allow(clippy::too_many_arguments)]
     pub fn parse(
         prevout_txid: [u8; 32],
