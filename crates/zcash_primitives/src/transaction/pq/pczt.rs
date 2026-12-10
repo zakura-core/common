@@ -186,8 +186,8 @@ pub struct Input {
     ///
     /// - A Signer adds one for each key it holds.
     /// - The Combiner merges the signatures of several Signers.
-    /// - The Spend Finalizer writes the `scriptSig` from as many as the body requires, and
-    ///   clears these.
+    /// - The Spend Finalizer writes the `scriptSig` from as many valid ones as the body
+    ///   requires, and clears these.
     pub(crate) partial_signatures: BTreeMap<Vec<u8>, Vec<u8>>,
 
     /// The input's `scriptSig`: the spend's arguments followed by the committed script.

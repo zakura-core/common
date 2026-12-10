@@ -29,7 +29,7 @@ impl super::Bundle {
     /// [`SignerError::InvalidExistingSignature`]. Another Signer or a Spend Finalizer may
     /// have written it, and the transaction would otherwise fail only at a validator. A
     /// threshold input's `scriptSig` may leave out signatures that the input still lists;
-    /// those are not used, and the Spend Finalizer drops them unchecked.
+    /// those are not used, and the Spend Finalizer drops them.
     ///
     /// This checks `tx` against the section, verifies every existing signature and
     /// `scriptSig`, and computes the digest and request of every other input, before it
@@ -178,7 +178,7 @@ impl super::Bundle {
 
     /// Returns `true` if the PQ inputs and outputs of `tx` have exactly this section's
     /// effects: the same inputs, with the same sequence numbers, and the same outputs.
-    fn has_effects_of<A: Authorization>(&self, tx: &TransactionData<A>) -> bool {
+    pub(super) fn has_effects_of<A: Authorization>(&self, tx: &TransactionData<A>) -> bool {
         let (inputs, outputs) = tx.pq_parts().map_or((&[][..], &[][..]), |parts| {
             (parts.inputs(), parts.outputs())
         });
