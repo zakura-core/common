@@ -34,7 +34,7 @@ use ::sapling::{
 use ::transparent::{bundle::OutPoint, pq::ParameterSet};
 use incrementalmerkletree::{frontier::CommitmentTree, witness::IncrementalWitness};
 use zcash_protocol::{
-    consensus::{BranchId, Parameters},
+    consensus::BranchId,
     local_consensus::LocalNetwork,
     memo::MemoBytes,
     value::{ZatBalance, Zatoshis},
@@ -526,7 +526,7 @@ fn sign_pq(parts: &mut PcztParts<LocalNetwork>) {
     let tx = effects(parts);
     if let Some(bundle) = parts.pq_transparent.as_mut() {
         bundle
-            .sign(&tx, network().network_type(), |request| {
+            .sign(&tx, |request| {
                 Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[request.pq_input()], request)))
             })
             .unwrap();

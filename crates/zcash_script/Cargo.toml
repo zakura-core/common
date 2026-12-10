@@ -1,7 +1,7 @@
 [package]
 name = "zakura-zcash-script"
 description = "Zcash transparent script parsing, building, and interpretation"
-version = "0.0.4-alpha.5"
+version = "0.0.4-alpha.6"
 authors = [
     "Electric Coin Company <info@electriccoin.co>",
     "Greg Pfeil <greg@technomadic.org>",
@@ -39,6 +39,7 @@ thiserror = { version = "2", default-features = false }
 
 [dev-dependencies]
 lazy_static = "1.5"
+proptest = ">=1,<1.7"
 
 [features]
 default = ["std", "signature-validation"]

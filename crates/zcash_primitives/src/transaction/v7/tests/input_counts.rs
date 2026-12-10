@@ -12,10 +12,7 @@ use ::transparent::{
     bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
     pq::{ParameterSet, output::PqOutput},
 };
-use zcash_protocol::{
-    consensus::{BranchId, NetworkType},
-    value::Zatoshis,
-};
+use zcash_protocol::{consensus::BranchId, value::Zatoshis};
 use zcash_script::script::Code;
 
 use crate::transaction::{
@@ -168,10 +165,6 @@ fn every_position_of_a_full_list_has_a_digest() {
         .prepare_pq_inputs(&legacy_spent, &tx.paired_with_prevouts(&coins))
         .unwrap();
     for index in [0, MAX - 1] {
-        assert_eq!(
-            prepared.verify(NetworkType::Main, index),
-            Ok(()),
-            "position {index}"
-        );
+        assert_eq!(prepared.verify(index), Ok(()), "position {index}");
     }
 }

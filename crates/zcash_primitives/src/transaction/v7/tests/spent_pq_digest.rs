@@ -373,7 +373,7 @@ fn a_digest_needs_one_coin_per_pq_input() {
 /// No hash type gives a digest that leaves the PQ coins out, as `SIGHASH_ANYONECANPAY`
 /// leaves the other inputs' coins out of ZIP 244's digests. A legacy input of a
 /// transaction with PQ inputs has a digest for `SIGHASH_ALL` alone, and it commits to
-/// S.4b. (A PQ signature must name `SIGHASH_ALL`, and a shielded signature has no hash
+/// S.4b. (A PQ signature implicitly uses `SIGHASH_ALL`, and a shielded signature has no hash
 /// type.)
 #[test]
 fn only_sighash_all_has_a_digest_with_pq_inputs() {

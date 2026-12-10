@@ -14,8 +14,9 @@
 //! Restoring the seed in the other mode gives a different key, and so a different address.
 //!
 //! The body is `PUSH<n>(public key) OP_CHECKPQSIG`, forty-two bytes for Bonsai. It carries no
-//! format or scheme of its own: the output names both and binds them into the signing context, so the same body under a different scheme is a different output
-//! that a signature for one cannot authorize.
+//! format or scheme of its own: the output names both and the signature digest commits to
+//! them, so the same body under a different scheme is a different output that a signature
+//! for one cannot authorize.
 //!
 //! Nothing here restricts what a body may be. Multiple signers, timelocks and recovery branches
 //! remain ordinary bodies, indistinguishable from this one in an output or an address, and the
@@ -95,16 +96,12 @@ mod tests {
     use super::*;
     use crate::pq::bonsai;
     use crate::pq::output;
+    use crate::pq::tests::bonsai_key;
     use zcash_address::unified::{
         Address, Container, Encoding, PQ_COMMITMENT_BYTES, PQ_FORMAT_0, PqReceiver, PqScheme,
         Receiver, Revision, Uitem,
     };
     use zcash_protocol::consensus::NetworkType;
-
-    /// The bundled reference vector's public key.
-    fn bonsai_key() -> [u8; bonsai::PUBLIC_KEY_BYTES] {
-        *include_bytes!("test_vectors/bonsai_ledger.pk")
-    }
 
     #[test]
     fn body_is_a_minimal_push_and_a_signature_check() {

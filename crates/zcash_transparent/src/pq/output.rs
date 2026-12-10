@@ -9,17 +9,16 @@
 //! Format 0 is the only format defined so far: its commitment is always a thirty-two-byte
 //! personalized `BLAKE2b-256`, and scheme 1, Bonsai, is its only scheme. A later format can change what the
 //! commitment is without a new bundle type, and a later scheme can be added without a new
-//! format. Within format 0 the scheme selects the parameter set and the signing context,
-//! and each pair has its own [`signing_context`], which also names the network.
+//! format. Within format 0 the scheme selects the parameter set. Every spend signs under
+//! the same [`SIGNING_CONTEXT`], whatever its format, scheme or network.
 //!
 //! A PQ output is never a legacy script, so the legacy rules cannot spend it, and no legacy
 //! script has a special meaning here.
 //!
 //! Because the commitment covers the body alone, the same thirty-two bytes could appear in
 //! outputs of two schemes once a second is defined. Those would be separate outputs,
-//! separately funded, and the output alone decides which rules spend it, while the signing
-//! context and the transaction's v7 signature digest both bind the pair a signature was
-//! made for.
+//! separately funded, and the output alone decides which rules spend it, while the
+//! transaction's v7 signature digest binds the pair a signature was made for.
 //!
 //! The caller must supply a trusted previous output and a transaction checker bound to
 //! that same output, amount and transaction, and must invoke these rules only where they
@@ -31,9 +30,7 @@
 //! and to the input's own position. It does not commit to the input scripts of other
 //! inputs, and nothing here can check that the callback supplies it.
 //!
-//! The variant 0 digest does not depend on the hash type, so these checks themselves
-//! require every non-empty signature to name `SIGHASH_ALL`, before a digest is requested.
-//! That holds for `OP_CHECKPQSIG`, `OP_CHECKPQSIGVERIFY` and `OP_CHECKPQSIGADD` alike.
+//! All three PQ signature opcodes request the variant 0 digest with implicit `SIGHASH_ALL`.
 //!
 //! No output rule can check the committed body, which is hidden until the spend:
 //! committing to an unsatisfiable or anyone-can-spend body remains possible, and remains
@@ -41,12 +38,7 @@
 
 use core::fmt;
 
-use zcash_protocol::consensus::NetworkType;
-use zcash_script::{
-    interpreter::CallbackTransactionSignatureChecker,
-    pq,
-    script::{self, Code},
-};
+use zcash_script::{interpreter::CallbackTransactionSignatureChecker, pq, script::Code};
 
 use super::ParameterSet;
 
@@ -72,22 +64,20 @@ pub fn commitment_to(body: &[u8]) -> [u8; COMMITMENT_BYTES] {
         .expect("the hash length is COMMITMENT_BYTES")
 }
 
-/// Fixed signing context, bound to the output format, its scheme, and the network.
+/// The signing context of every PQ spend: the six bytes `ZcashT`, for a Zcash transparent
+/// spend.
 ///
-/// Consensus branch identifiers are scoped to a network upgrade rather than to a network,
-/// so no transaction digest separates mainnet from testnet; this context does.
-///
-/// The last two bytes are the format and the scheme within it. Scheme numbers restart in
-/// each format, so naming only the scheme would let a signature made under one format
-/// verify under another. Keying this on the parameter set relies on the one-to-one mapping
-/// [`ParameterSet::scheme`] describes.
-pub const fn signing_context(network: NetworkType, parameters: ParameterSet) -> &'static [u8] {
-    match (network, parameters) {
-        (NetworkType::Main, ParameterSet::Bonsai) => b"ZCASH/PQ/OUT/main\x00\x01",
-        (NetworkType::Test, ParameterSet::Bonsai) => b"ZCASH/PQ/OUT/test\x00\x01",
-        (NetworkType::Regtest, ParameterSet::Bonsai) => b"ZCASH/PQ/OUT/regtest\x00\x01",
-    }
-}
+/// It names what the signature authorizes, so these signatures stay apart from anything
+/// else the same key might sign. It is the same on every network and for every format and
+/// scheme. Like transparent, Sapling and Orchard signatures before it, a PQ signature signs
+/// the transaction's signature digest and does not name the network. The v7 PQ signature
+/// digest already commits to the spent coin, its value, format, scheme and commitment, and
+/// Bonsai's own hashes already identify the scheme, so the context repeats neither.
+pub const SIGNING_CONTEXT: &[u8] = b"ZcashT";
+
+// The first digest stage fits one 128-byte BLAKE2b block: a 20-byte randomizer,
+// 40-byte public key, two framing bytes, context and 32-byte transaction digest.
+const _: () = assert!(20 + 40 + 2 + SIGNING_CONTEXT.len() + 32 <= 128);
 
 /// A rejected body, commitment, or script evaluation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,16 +186,12 @@ impl PqOutput {
     /// output commits to. The v7 digest also commits to the previous output, hence directly
     /// to its format, scheme and commitment, and through the commitment to the body.
     ///
-    /// A non-empty signature naming a hash type other than `SIGHASH_ALL` fails the spend,
-    /// and no digest is requested for it. Supplying the v7 digest remains the callback's
-    /// duty; it returns `None` where there is none, and a non-empty signature with no digest
-    /// fails the spend.
+    /// If the callback returns `None`, verification of a non-empty signature fails.
     ///
     /// Only `Ok(true)` authorizes the spend. `Ok(false)` is a script that ended false, such
     /// as a threshold short of signatures, and the caller rejects it like an error.
     pub fn verify_spend(
         &self,
-        network: NetworkType,
         input: &[u8],
         transaction: &CallbackTransactionSignatureChecker<'_>,
     ) -> Result<bool, Error> {
@@ -217,7 +203,7 @@ impl PqOutput {
             parameters,
             selected.input.arguments(),
             &body,
-            signing_context(network, parameters),
+            SIGNING_CONTEXT,
             transaction,
             selected.input.input_bytes(),
         )
