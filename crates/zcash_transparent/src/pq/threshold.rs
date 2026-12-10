@@ -60,6 +60,13 @@ pub enum Error {
         /// The length supplied.
         actual: usize,
     },
+    /// A supplied signature is not the length its parameter set defines.
+    SignatureLength {
+        /// The length this parameter set's signatures have.
+        expected: usize,
+        /// The length supplied.
+        actual: usize,
+    },
     /// The number of keys is outside [`MIN_KEYS`]..=[`MAX_KEYS`].
     KeyCount(usize),
     /// The required number of signatures is zero or larger than the number of keys.
@@ -86,6 +93,10 @@ impl fmt::Display for Error {
             Error::PublicKeyLength { expected, actual } => write!(
                 f,
                 "public key is {actual} bytes, but keys for this parameter set are {expected} bytes"
+            ),
+            Error::SignatureLength { expected, actual } => write!(
+                f,
+                "signature is {actual} bytes, but signatures for this parameter set are {expected} bytes"
             ),
             Error::KeyCount(keys) => write!(
                 f,
@@ -236,29 +247,34 @@ impl Threshold {
     /// `signature_of` returns a key's signature, if the spender has one. Exactly
     /// [`Self::required`] of them are used, taken in key order, and every other key gets an
     /// empty item: one signature too many would make the count exceed the threshold and fail
-    /// the spend. Signatures are used as given and are not verified here.
+    /// the spend. Each key is queried at most once. A selected signature with the wrong
+    /// length returns [`Error::SignatureLength`]. Its cryptographic validity is the
+    /// caller's responsibility.
     pub fn script_sig<'s>(
         &self,
         mut signature_of: impl FnMut(&[u8]) -> Option<&'s [u8]>,
     ) -> Result<Code, Error> {
         let mut chosen = Vec::with_capacity(self.keys.len());
         let mut found = 0;
+        let expected = self.parameters.signature_bytes();
         for key in &self.keys {
             let signature = if found < self.required {
                 signature_of(key)
             } else {
                 None
             };
-            found += usize::from(signature.is_some());
+            if let Some(bytes) = signature {
+                if bytes.len() != expected {
+                    return Err(Error::SignatureLength {
+                        expected,
+                        actual: bytes.len(),
+                    });
+                }
+                found += 1;
+            }
             chosen.push(signature);
         }
         if found < self.required {
-            // Count every key that has one, for an error that says how many are missing.
-            let found = self
-                .keys
-                .iter()
-                .filter(|key| signature_of(key).is_some())
-                .count();
             return Err(Error::NotEnoughSignatures {
                 required: self.required,
                 found,
@@ -514,6 +530,50 @@ mod tests {
             .collect();
         assert_eq!(sorted(1, &many), Err(Error::KeyCount(MAX_KEYS + 1)));
         assert!(sorted(1, &many[..MAX_KEYS]).is_ok());
+    }
+
+    #[test]
+    fn script_sig_rejects_malformed_signature_lengths() {
+        let keys = [
+            vec![1; PARAMETERS.public_key_bytes()],
+            vec![2; PARAMETERS.public_key_bytes()],
+        ];
+        let threshold = threshold(1, &keys);
+        let expected = PARAMETERS.signature_bytes();
+        for actual in [0, 1, expected - 1, expected + 1, usize::from(u16::MAX) + 1] {
+            let signature = vec![0; actual];
+            assert_eq!(
+                threshold.script_sig(|_| Some(&signature)).unwrap_err(),
+                Error::SignatureLength { expected, actual }
+            );
+        }
+    }
+
+    #[test]
+    fn script_sig_queries_each_key_once_when_signatures_are_missing() {
+        let keys = [
+            vec![1; PARAMETERS.public_key_bytes()],
+            vec![2; PARAMETERS.public_key_bytes()],
+        ];
+        let threshold = threshold(2, &keys);
+        let signature = vec![0; PARAMETERS.signature_bytes()];
+        let mut available = Some(signature.as_slice());
+        let mut queried = Vec::new();
+        let error = threshold
+            .script_sig(|key| {
+                queried.push(key.to_vec());
+                available.take()
+            })
+            .unwrap_err();
+
+        assert_eq!(queried, keys);
+        assert_eq!(
+            error,
+            Error::NotEnoughSignatures {
+                required: 2,
+                found: 1
+            }
+        );
     }
 
     #[test]
