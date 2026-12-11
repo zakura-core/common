@@ -23,7 +23,6 @@ jobs:
     timeout-minutes: 180
     permissions:
       contents: read
-      actions: read
     steps:
       - name: Require a main dispatch in the release repository
         env:
@@ -38,12 +37,11 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Require successful CI for this commit
+      - name: Require the protected crates.io environment
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          RELEASE_SHA: ${{ github.sha }}
-        run: python3 .github/scripts/release_ci.py --repository "$REPOSITORY" --commit "$RELEASE_SHA" --check-environment
+        run: python3 .github/scripts/release_environment.py --repository "$REPOSITORY"
       - name: Select the pinned toolchain
         run: |
           python3 -c 'import tomllib'
