@@ -1956,7 +1956,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 self.target_height,
                 transparent_inputs
                     .iter()
-                    .map(|i| i.serialized_size())
+                    .map(|i| {
+                        i.serialized_size()
+                            .for_legacy_spend_at(&self.params, self.target_height)
+                    })
                     // ZIP 317 counts PQ inputs and outputs as transparent ones.
                     .chain(self.pq_builder.input_sizes()),
                 self.transparent_builder

@@ -58,7 +58,7 @@ pub const MINIMUM_FEE: Zatoshis = Zatoshis::const_from_u64(10_000);
 pub struct FeeRule {
     marginal_fee: Zatoshis,
     grace_actions: usize,
-    p2pkh_standard_input_size: usize,
+    custom_input_size: Option<usize>,
     p2pkh_standard_output_size: usize,
 }
 
@@ -70,7 +70,7 @@ impl FeeRule {
         Self {
             marginal_fee: MARGINAL_FEE,
             grace_actions: GRACE_ACTIONS,
-            p2pkh_standard_input_size: TRANSPARENT_INPUT_BYTES_PER_ACTION,
+            custom_input_size: None,
             p2pkh_standard_output_size: P2PKH_STANDARD_OUTPUT_SIZE,
         }
     }
@@ -100,7 +100,7 @@ impl FeeRule {
             Some(Self {
                 marginal_fee,
                 grace_actions,
-                p2pkh_standard_input_size,
+                custom_input_size: Some(p2pkh_standard_input_size),
                 p2pkh_standard_output_size,
             })
         }
@@ -114,9 +114,9 @@ impl FeeRule {
     pub fn grace_actions(&self) -> usize {
         self.grace_actions
     }
-    /// Returns the ZIP 317 standard P2PKH input size
+    /// Returns the configured input divisor before NU8.
     pub fn p2pkh_standard_input_size(&self) -> usize {
-        self.p2pkh_standard_input_size
+        self.custom_input_size.unwrap_or(P2PKH_STANDARD_INPUT_SIZE)
     }
     /// Returns the ZIP 317 standard P2PKH output size
     pub fn p2pkh_standard_output_size(&self) -> usize {
@@ -159,8 +159,8 @@ impl super::FeeRule for FeeRule {
 
     fn fee_required<P: consensus::Parameters>(
         &self,
-        _params: &P,
-        _target_height: BlockHeight,
+        params: &P,
+        target_height: BlockHeight,
         transparent_input_sizes: impl IntoIterator<Item = transparent::InputSize>,
         transparent_output_sizes: impl IntoIterator<Item = usize>,
         sapling_input_count: usize,
@@ -168,6 +168,35 @@ impl super::FeeRule for FeeRule {
         orchard_action_count: usize,
         ironwood_action_count: usize,
     ) -> Result<Zatoshis, Self::Error> {
+        self.fee_for_upgrade(
+            params.is_nu_active(consensus::NetworkUpgrade::Nu8, target_height),
+            transparent_input_sizes,
+            transparent_output_sizes,
+            sapling_input_count,
+            sapling_output_count,
+            orchard_action_count,
+            ironwood_action_count,
+        )
+    }
+}
+
+impl FeeRule {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fee_for_upgrade(
+        &self,
+        nu8_active: bool,
+        transparent_input_sizes: impl IntoIterator<Item = transparent::InputSize>,
+        transparent_output_sizes: impl IntoIterator<Item = usize>,
+        sapling_input_count: usize,
+        sapling_output_count: usize,
+        orchard_action_count: usize,
+        ironwood_action_count: usize,
+    ) -> Result<Zatoshis, FeeError> {
+        let input_size = self.custom_input_size.unwrap_or(if nu8_active {
+            TRANSPARENT_INPUT_BYTES_PER_ACTION
+        } else {
+            P2PKH_STANDARD_INPUT_SIZE
+        });
         let mut t_in_total_size: usize = 0;
         let mut unknown_p2sh_outpoints = vec![];
         for sz in transparent_input_sizes.into_iter() {
@@ -190,7 +219,7 @@ impl super::FeeRule for FeeRule {
         let ceildiv = |num: usize, den: usize| num.div_ceil(den);
 
         let logical_actions = max(
-            ceildiv(t_in_total_size, self.p2pkh_standard_input_size),
+            ceildiv(t_in_total_size, input_size),
             ceildiv(t_out_total_size, self.p2pkh_standard_output_size),
         ) + max(sapling_input_count, sapling_output_count)
             + orchard_action_count
@@ -223,6 +252,28 @@ mod tests {
                 ironwood_action_count,
             )
             .unwrap()
+    }
+
+    #[test]
+    fn transparent_input_divisor_changes_at_nu8() {
+        use zcash_protocol::consensus::{NetworkUpgrade, Parameters, TEST_NETWORK};
+        let activation = TEST_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let fee = |height| {
+            FeeRule::standard()
+                .fee_required(
+                    &TEST_NETWORK,
+                    height,
+                    [InputSize::Known(320)],
+                    [],
+                    0,
+                    0,
+                    0,
+                    0,
+                )
+                .unwrap()
+        };
+        assert_eq!(fee(activation - 1), (MARGINAL_FEE * 3usize).unwrap());
+        assert_eq!(fee(activation), (MARGINAL_FEE * 2usize).unwrap());
     }
 
     #[test]
