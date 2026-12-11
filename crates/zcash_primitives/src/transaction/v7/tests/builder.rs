@@ -486,11 +486,11 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
         .unwrap();
     #[allow(deprecated)]
     let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
-    // ZIP 317 counts the P2PKH input as 150 bytes and each single-key Bonsai input as its
+    // ZIP 317 counts the P2PKH input as 151 bytes and each single-key Bonsai input as its
     // 7,903 serialized bytes: the outpoint and sequence (40), `sighashInfo` (2), and a
     // 7,858-byte `scriptSig` with its 3-byte length. That makes
-    // ceil((150 + 2 * 7,903) / 150) = 107 logical actions, at 5,000 zatoshis each.
-    assert_eq!(fee, Zatoshis::const_from_u64(107 * 5_000));
+    // ceil((151 + 2 * 7,903) / 160) = 100 logical actions, at 5,000 zatoshis each.
+    assert_eq!(fee, Zatoshis::const_from_u64(100 * 5_000));
     let total = 50_000 + 1_000_000 + 2_000_000;
     let (_, commitment_c) = pq_key(5);
     builder
@@ -1976,9 +1976,9 @@ mod pq_external_signing {
             .add_transparent_pq_input_external::<Infallible>(
                 &key.public_key(),
                 OutPoint::new([2; 32], 2),
-                // The input pays its own ZIP 317 fee: 53 logical actions.
+                // The input pays its own ZIP 317 fee: 50 logical actions.
                 PqTxOut::new(
-                    Zatoshis::const_from_u64(53 * 5_000),
+                    Zatoshis::const_from_u64(50 * 5_000),
                     ParameterSet::Bonsai,
                     commitment,
                 ),
@@ -2313,7 +2313,7 @@ mod pq_sweep_sizing {
     }
 
     #[test]
-    fn a_bonsai_single_key_input_is_7903_bytes_and_53_actions() {
+    fn a_bonsai_single_key_input_is_7903_bytes_and_50_actions() {
         let body = single_key::body(ParameterSet::Bonsai, &pq_key(10).0.public_key()).unwrap();
         assert_eq!(body.0.len(), 42);
         assert_eq!(bonsai::SIGNATURE_BYTES, 7_812);
@@ -2322,7 +2322,10 @@ mod pq_sweep_sizing {
             BONSAI_SCRIPT_SIG
         );
         assert_eq!(pq_input_size(BONSAI_SCRIPT_SIG), 7_903);
-        assert_eq!(7_903usize.div_ceil(zip317::P2PKH_STANDARD_INPUT_SIZE), 53);
+        assert_eq!(
+            7_903usize.div_ceil(zip317::TRANSPARENT_INPUT_BYTES_PER_ACTION),
+            50
+        );
 
         // A built transaction grows by exactly that much with each input, and each
         // input's script is that long.
@@ -2332,16 +2335,16 @@ mod pq_sweep_sizing {
             assert_eq!(input.script_sig().0.0.len(), BONSAI_SCRIPT_SIG);
         }
 
-        // One input pays for its 53 logical actions; its output alone would pay for one.
+        // One input pays for its 50 logical actions; its 42-byte output counts as two.
         assert_eq!(
             zip317_pq_inputs_fee(&zip317::FeeRule::standard(), 1, BONSAI_SCRIPT_SIG, [], 1),
-            Ok(Zatoshis::const_from_u64(53 * 5_000))
+            Ok(Zatoshis::const_from_u64(50 * 5_000))
         );
-        // ZIP 317 rounds the inputs' total size, not each input's: six inputs are 317
-        // logical actions, one fewer than six times 53.
+        // ZIP 317 rounds the inputs' total size, not each input's: six inputs are 297
+        // logical actions, three fewer than six times 50.
         assert_eq!(
             zip317_pq_inputs_fee(&zip317::FeeRule::standard(), 6, BONSAI_SCRIPT_SIG, [], 1),
-            Ok(Zatoshis::const_from_u64(317 * 5_000))
+            Ok(Zatoshis::const_from_u64(297 * 5_000))
         );
     }
 

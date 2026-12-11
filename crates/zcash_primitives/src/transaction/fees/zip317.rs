@@ -28,6 +28,9 @@ pub const GRACE_ACTIONS: usize = 2;
 /// [ZIP 317]: https//zips.z.cash/zip-0317
 pub const P2PKH_STANDARD_INPUT_SIZE: usize = 150;
 
+/// Number of aggregate transparent input bytes covered by one standard fee action.
+pub const TRANSPARENT_INPUT_BYTES_PER_ACTION: usize = 160;
+
 /// The standard size of a P2PKH output, in bytes, according to [ZIP 317].
 ///
 /// [ZIP 317]: https//zips.z.cash/zip-0317
@@ -67,7 +70,7 @@ impl FeeRule {
         Self {
             marginal_fee: MARGINAL_FEE,
             grace_actions: GRACE_ACTIONS,
-            p2pkh_standard_input_size: P2PKH_STANDARD_INPUT_SIZE,
+            p2pkh_standard_input_size: TRANSPARENT_INPUT_BYTES_PER_ACTION,
             p2pkh_standard_output_size: P2PKH_STANDARD_OUTPUT_SIZE,
         }
     }
@@ -77,7 +80,7 @@ impl FeeRule {
     /// Using this fee rule with
     /// ```compile_fail
     /// marginal_fee < 5000 || grace_actions < 2
-    ///     || p2pkh_standard_input_size > P2PKH_STANDARD_INPUT_SIZE
+    ///     || p2pkh_standard_input_size > TRANSPARENT_INPUT_BYTES_PER_ACTION
     ///     || p2pkh_standard_output_size > P2PKH_STANDARD_OUTPUT_SIZE
     /// ```
     /// violates ZIP 317, and might cause transactions built with it to fail.
