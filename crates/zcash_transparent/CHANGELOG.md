@@ -10,6 +10,15 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.7] - 2026-12-10
+
+### Added
+
+- `builder::Error::DuplicatePrevout` reports an input whose outpoint another
+  input of the transaction already spends. `builder::Error` is not
+  `#[non_exhaustive]`, so an exhaustive match on it must handle the new variant
+  ([#890](https://github.com/zakura-core/common/pull/890)).
+
 ## [7.0.0-alpha.6] - 2026-12-10
 
 ### Added

@@ -10,6 +10,75 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.7] - 2026-12-10
+
+### Added
+
+- Added `transaction::builder::pq_signing_encoding`, a versioned byte format
+  for post-quantum signing requests and their signatures that a signer outside
+  Rust can parse: `PqUnsignedTransaction::encode_signing_requests`,
+  `encode_signing_requests`, `decode_signing_requests`, `encode_signatures`
+  and `decode_signatures`, whose output `apply_pq_signatures` takes, with the
+  `PqEncodingError` they return and the layout's `REQUESTS_MAGIC`,
+  `SIGNATURES_MAGIC` and `VERSION`. Decoding refuses a wrong magic or version,
+  truncated input, trailing bytes, an unknown scheme, a foreign signing
+  context and a repeated request identifier
+  ([#882](https://github.com/zakura-core/common/pull/882)).
+- Added `transaction::pq::pczt::PaymentSummary`, `PaymentOutput` and
+  `PaymentOutputKind`, and `PreparedSigner::payment_summary`, which lists
+  what a PQ PCZT's transaction pays (each legacy, post-quantum and net
+  shielded output with its value, the input total, the fee and any value
+  removed from circulation) once the signer has checked the transaction
+  against the section, for an HSM policy layer to review before signing.
+  `PaymentOutput::pays_single_key` tells whether a post-quantum output pays a
+  given single-key public key, and `PaymentSummary::shielded_activity` lists
+  each shielded pool the transaction spends from or pays into whatever its net
+  balance, so a policy can refuse shielded payments it cannot review
+  ([#883](https://github.com/zakura-core/common/pull/883)).
+- Added `transaction::pq::pq_input_size`, the serialized size of a
+  post-quantum input as ZIP 317 counts it, `max_pq_inputs`, the most such
+  inputs that fit a caller-given transaction size limit using the fixed byte
+  counts in `PqSweepOverhead` to account for both v7 payload length prefixes, and
+  `zip317_pq_inputs_fee`, the ZIP 317 fee of a number of identical
+  post-quantum inputs with given outputs, for planning sweeps. The builder's
+  own fee computation uses the same input size
+  ([#884](https://github.com/zakura-core/common/pull/884)).
+- Made `transaction::pq::single_key_script_sig_len`, the size of the
+  `scriptSig` that spends a single-key output, public
+  ([#884](https://github.com/zakura-core/common/pull/884)).
+
+### Changed
+
+- **Breaking:** `transaction::pq::pczt::SignerError` gains `Unsummarizable`,
+  which `Bundle::prepare_signing` and `Bundle::sign` return for a coinbase
+  transaction or one whose value totals are out of range
+  ([#883](https://github.com/zakura-core/common/pull/883)).
+- `pq::pczt::Input::set_key_origin` and `pq::pczt::Output::set_key_origin` return
+  `Result<(), pq::pczt::ParseError>`. They refuse a key origin whose account or key
+  index is 2^31 or more with `ParseError::InvalidKeyOrigin`, as the parsers do, and
+  keep the current origin. Previously the updater stored origins that the parser rejects
+  ([#890](https://github.com/zakura-core/common/pull/890)).
+- Use a v7-specific BLAKE2b personalization for transparent authorization. This changes the authorizing commitment of v7 transactions that spend a legacy or post-quantum transparent input ([#892](https://github.com/zakura-core/common/pull/892)).
+
+### Fixed
+
+- `pq::pczt::PreparedSigner::sign` and `pq::pczt::Bundle::sign` now store
+  signatures only after the entire batch succeeds. If the callback or signature
+  check fails, the caller can retry with the original bundle
+  ([#889](https://github.com/zakura-core/common/pull/889)).
+- `Builder::add_transparent_p2pkh_input` and `Builder::add_transparent_p2sh_input`
+  refuse an outpoint that a PQ input added before already spends, with
+  `transparent::builder::Error::DuplicatePrevout`. `Builder::build` and
+  `Builder::build_for_pczt` refuse a transaction in which a PQ input and another
+  input spend one outpoint, with `Error::PqInputDuplicatePrevout`, before they
+  sign anything. The builder signed such a transaction, which no block can
+  include, when the legacy input came after the PQ input
+  ([#890](https://github.com/zakura-core/common/pull/890)).
+- `Transaction::read` refuses a v6 transaction that has an Orchard bundle and whose
+  consensus branch predates NU6.3. `Transaction::write` already refused such a
+  transaction, so every v6 transaction that decodes now encodes again
+  ([#891](https://github.com/zakura-core/common/pull/891)).
+
 ## [7.0.0-alpha.6] - 2026-12-10
 
 ### Added
