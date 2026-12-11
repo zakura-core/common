@@ -1478,6 +1478,40 @@ fn the_signer_checks_for_repeated_legacy_and_pq_outpoints() {
 }
 
 #[test]
+fn both_finalizers_reject_an_outpoint_shared_by_legacy_and_pq() {
+    let (mut parts, _) = pczt(1, true);
+    let input = &mut parts.pq_transparent.as_mut().unwrap().inputs[0];
+    let legacy = OutPoint::new([1; 32], 0);
+    input.prevout_txid = zcash_protocol::TxId::from_bytes(*legacy.hash());
+    input.prevout_index = legacy.n();
+    // A custom body that succeeds without signatures isolates the transaction-level failure.
+    let body = alloc::vec![0x51];
+    input.coin = PqTxOut::new(
+        input.coin.value(),
+        ParameterSet::Bonsai,
+        ::transparent::pq::output::commitment_to(&body),
+    );
+    input.body = Some(body);
+    let script = Script(zcash_script::script::Code(alloc::vec![1, 0x51]));
+    let tx = effects(&parts);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    let before = bundle.clone();
+    let error = SpendFinalizerError::TransactionRule(
+        crate::transaction::v7::TransactionRuleError::DuplicatePrevout,
+    );
+    assert_eq!(
+        bundle.finalize_input_with_script(&tx, 0, script.clone()),
+        Err(error.clone())
+    );
+    assert_eq!(*bundle, before);
+
+    bundle.inputs[0].input_script = Some(script);
+    let before = bundle.clone();
+    assert_eq!(bundle.finalize_spends(&tx), Err(error));
+    assert_eq!(*bundle, before);
+}
+
+#[test]
 fn key_origin_updates_preserve_the_previous_value_on_error() {
     let (mut parts, _) = pczt(1, false);
     let bundle = parts.pq_transparent.as_mut().unwrap();

@@ -9,9 +9,21 @@ use crate::transaction::{
     Authorization, TransactionData,
     builder::PqSigningRequest,
     sighash::{SighashError, V7SignatureHashes},
+    v7::TransactionRuleError,
 };
 
 impl super::Bundle {
+    fn check_finalization_effects<A: Authorization>(
+        &self,
+        tx: &TransactionData<A>,
+    ) -> Result<(), SpendFinalizerError> {
+        if !self.has_effects_of(tx) {
+            return Err(SpendFinalizerError::EffectsMismatch);
+        }
+        tx.check_v7_transaction_rules()
+            .map_err(SpendFinalizerError::TransactionRule)
+    }
+
     /// Writes the `input_script` of each input. This is the Spend Finalizer role ([ZIP 374]).
     ///
     /// `tx` is the transaction's effects, extracted from the same PCZT, as for the Signer
@@ -36,7 +48,7 @@ impl super::Bundle {
     /// so an invalid merged script cannot discard valid partial signatures.
     ///
     /// Returns an error, and changes nothing, if `tx` does not have this section's effects,
-    /// a digest cannot be computed, or an input lacks its `body`, spends a coin that is
+    /// it violates a transaction-local v7 rule, a digest cannot be computed, or an input lacks its `body`, spends a coin that is
     /// neither single-key nor a threshold, has too few valid signatures, or has an existing
     /// or assembled `input_script` that fails ZIP 273 spend verification.
     ///
@@ -49,9 +61,7 @@ impl super::Bundle {
         A: Authorization,
         A::TransparentAuth: TransparentAuthorizingContext,
     {
-        if !self.has_effects_of(tx) {
-            return Err(SpendFinalizerError::EffectsMismatch);
-        }
+        self.check_finalization_effects(tx)?;
         let coins = self.coins();
         let sighashes = V7SignatureHashes::new(tx, &coins).map_err(SpendFinalizerError::Sighash)?;
         let mut input_scripts = Vec::with_capacity(self.inputs.len());
@@ -125,7 +135,7 @@ impl super::Bundle {
     /// Finalizes the PQ input at `index` with a caller-assembled `input_script` (for
     /// example, for a custom body that is neither single-key nor threshold; [ZIP 374]).
     ///
-    /// Verifies that `tx` has this section's effects and that `input_script` satisfies
+    /// Verifies that `tx` has this section's effects, passes the transaction-local v7 rules, and that `input_script` satisfies
     /// every rule of ZIP 273 ("Spending a PQ output") against the input's coin and v7
     /// signature digest before setting `input_script` and clearing `body`,
     /// `partial_signatures`, and `key_origins`. Returns an error and changes nothing
@@ -142,9 +152,7 @@ impl super::Bundle {
         A: Authorization,
         A::TransparentAuth: TransparentAuthorizingContext,
     {
-        if !self.has_effects_of(tx) {
-            return Err(SpendFinalizerError::EffectsMismatch);
-        }
+        self.check_finalization_effects(tx)?;
         let input = self
             .inputs
             .get(index)
@@ -183,6 +191,8 @@ impl super::Bundle {
 pub enum SpendFinalizerError {
     /// The transaction's PQ inputs and outputs do not have this PCZT section's effects.
     EffectsMismatch,
+    /// The transaction violates a transaction-local v7 rule.
+    TransactionRule(TransactionRuleError),
     /// A signature digest could not be computed. The transaction is not v7, or its
     /// transparent previous outputs do not match its inputs.
     Sighash(SighashError),
@@ -205,6 +215,7 @@ impl fmt::Display for SpendFinalizerError {
             Self::EffectsMismatch => {
                 f.write_str("the transaction's PQ inputs and outputs do not match the PCZT's")
             }
+            Self::TransactionRule(e) => e.fmt(f),
             Self::Sighash(e) => write!(f, "cannot compute a PQ signature digest: {e}"),
             Self::InvalidIndex(index) => write!(f, "no PQ input at index {index}"),
             Self::MissingBody(index) => {
