@@ -520,7 +520,7 @@ pub(crate) const TEST_VECTORS: &[TestVector] = &[
             "a9143b3c3d3e3f404142434445464748494a4b4c4d4e87",
         ],
         txid: "25ee0e74580b4ed2137976abceec4499b05f603d17c3669894f40f477565cc05",
-        auth_digest: "146531d2e47cc76875b143f820045da2c14a4d59c18647b383bce462798fcf29",
+        auth_digest: "68c31a4d61fdbbbb23acef12ac3c6eb95fd49de9ff628d4333084bda73fe7e30",
         sighashes: &[
             (
                 "t 0",
@@ -804,7 +804,7 @@ pub(crate) const TEST_VECTORS: &[TestVector] = &[
             "76a9145a5b5c5d5e5f606162636465666768696a6b6c6d88ac",
         ],
         txid: "637ddaf4b7d5ad788187cf0c057d8bf8f41ee629c925941c97deb35f266d4892",
-        auth_digest: "a878a89966ce093ac7f4f758ea5c1c40d531cb6f2132351de46e739e46541462",
+        auth_digest: "0f968d61ff4c9d5931e9cfdac5e841aafbd17f5350e38c21f83939ed44440c4d",
         sighashes: &[
             (
                 "t 0",
@@ -1145,7 +1145,7 @@ pub(crate) const TEST_VECTORS: &[TestVector] = &[
             "a9143b3c3d3e3f404142434445464748494a4b4c4d4e87",
         ],
         txid: "a091ed255c2a01b03fa467e4e9fe9cb87bf4668721a810beddeeea1e98e53406",
-        auth_digest: "f4b8e69b524496331989029d30e9a416d9b932fead189507dda8686217b941b1",
+        auth_digest: "43be9eac16d13fdc1fe60eb0128a95a46329c0226357df14bbff93dd6849b4b1",
         sighashes: &[
             (
                 "t 0",

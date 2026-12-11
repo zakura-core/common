@@ -3,7 +3,8 @@
 `oracle.py` is an independent implementation of the ZIP 248 v7 transaction
 identifier, authorizing data commitment, and variant 0 signature digests,
 written from the ZIP text, plus the post-quantum input and output lists this
-implementation adds to the transparent bundle. It checks the frozen vectors in
+implementation adds to the transparent bundle. For the transparent authorization
+digest it uses the proposed v7 personalization `ZTxAuthTransH_v7`. It checks the frozen vectors in
 `crates/zcash_primitives/src/transaction/v7/tests/vectors.rs`, which
 `scripts/tests/test_zip248_vectors.py` runs with the other script tests:
 

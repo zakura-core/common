@@ -269,7 +269,7 @@ def transparent_auth_digest(payload, counts, variant0_only):
 
     legacy, pq = inputs(counts[0]), inputs(counts[1])
     r.done()
-    return H(b"ZTxAuthTransHash", legacy + H(b"ZTxAuthPqTrnHash", pq))
+    return H(b"ZTxAuthTransH_v7", legacy + H(b"ZTxAuthPqTrnHash", pq))
 
 
 def sapling_auth_digest(payload, n_spends, n_outputs, variant0_only):
