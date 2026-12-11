@@ -394,7 +394,7 @@ impl Input {
     ///   is single-key or threshold) `body` does not name `public_key`
     ///   ([`ParseError::UnknownKey`]).
     ///
-    /// [`Self::parse`] refuses such an origin too.
+    /// Parsing preserves origin values supplied by other parties.
     pub fn set_key_origin(
         &mut self,
         public_key: &[u8],
@@ -618,7 +618,7 @@ pub enum KeyTree {
     /// A ZIP 48 Revision 1 threshold cosigner key, at
     /// `m_pq / 48' / coin_type' / account' / script_type' / (index', tag)`.
     Threshold {
-        /// The script type. Parsing accepts only [`PQ_THRESHOLD_SCRIPT_TYPE`].
+        /// The script type. Signing by origin supports only [`PQ_THRESHOLD_SCRIPT_TYPE`].
         script_type: u32,
     },
     /// A derivation registered under a different ZIP.
@@ -689,12 +689,11 @@ pub struct KeyOrigin {
 impl KeyOrigin {
     /// Constructs a key origin.
     ///
-    /// A section holds only a key origin whose `coin_type`, `account`, and `index` are below 2^31, whose
+    /// Updaters accept a key origin whose `coin_type`, `account`, and `index` are below 2^31, whose
     /// `tree` has `scope` in `{0, 1}` (ZIP 333) or `script_type == PQ_THRESHOLD_SCRIPT_TYPE`
     /// (ZIP 48), or an unhardened branch under another ZIP. The `scheme` must be
     /// `1` (Bonsai) and `mode` must be in `{0, 1}`.
-    /// [`Input::set_key_origin`], [`Output::set_key_origin`], and the parsers refuse any
-    /// other.
+    /// Parsers preserve other values so a signer can skip unusable origins.
     pub fn new(
         seed_fingerprint: [u8; 32],
         coin_type: u32,

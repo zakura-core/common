@@ -59,8 +59,7 @@ impl Input {
     /// - `input_script`, if present, fits [`pq::MAX_INPUT_SCRIPT_BYTES`] and is a push-only
     ///   PQ script whose final push is `body` (when present) and hashes to `commitment`;
     /// - every key in `partial_signatures` and `key_origins` has the parameter set's
-    ///   public-key length, every signature has the parameter set's signature length, and
-    ///   every key origin satisfies the ZIP 374 / ZIP 48 field constraints;
+    ///   public-key length, and every signature has the parameter set's signature length;
     /// - when `body` is present and is a single-key or threshold body, every key in
     ///   `partial_signatures` and `key_origins` is named by `body`.
     ///
@@ -128,11 +127,8 @@ impl Input {
                 });
             }
         }
-        for (public_key, key_origin) in &key_origins {
-            if public_key.len() != expected_pk {
-                return Err(ParseError::UnknownKey);
-            }
-            check_key_origin(key_origin, coin.scheme())?;
+        if key_origins.keys().any(|key| key.len() != expected_pk) {
+            return Err(ParseError::UnknownKey);
         }
         check_body_keys(
             coin.parameters(),
@@ -165,8 +161,7 @@ impl Output {
     /// The output is `value`, `format`, `scheme` and `commitment`. Parsing checks that:
     /// - the format and scheme pair is defined and `value` is within `MAX_MONEY`;
     /// - `body`, if present, fits [`pq::MAX_BODY_BYTES`] and hashes to `commitment`;
-    /// - every entry in `key_origins` has a public key of the parameter set's length and a
-    ///   valid [`KeyOrigin`] for `scheme`;
+    /// - every entry in `key_origins` has a public key of the parameter set's length;
     /// - when `body` is present and is a single-key or threshold body, every key in
     ///   `key_origins` is named by `body`.
     ///
@@ -185,11 +180,8 @@ impl Output {
         let txout = parse_txout(value, format, scheme, commitment)?;
         let expected_pk = txout.parameters().public_key_bytes();
         check_body(body.as_deref(), &commitment)?;
-        for (public_key, key_origin) in &key_origins {
-            if public_key.len() != expected_pk {
-                return Err(ParseError::UnknownKey);
-            }
-            check_key_origin(key_origin, txout.scheme())?;
+        if key_origins.keys().any(|key| key.len() != expected_pk) {
+            return Err(ParseError::UnknownKey);
         }
         check_body_keys(
             txout.parameters(),

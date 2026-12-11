@@ -213,17 +213,50 @@ impl super::Bundle {
         let (inputs, outputs) = tx.pq_parts().map_or((&[][..], &[][..]), |parts| {
             (parts.inputs(), parts.outputs())
         });
+        let has_legacy_inputs = tx.transparent_bundle().is_some_and(|b| !b.vin.is_empty());
         inputs.len() == self.inputs.len()
+            && self.matches_lock_time(tx.lock_time(), has_legacy_inputs)
             && outputs.len() == self.outputs.len()
             && inputs.iter().zip(&self.inputs).all(|(txin, input)| {
-                *txin.prevout() == input.outpoint()
-                    && txin.sequence() == input.effective_sequence()
-                    && input.satisfies_lock_time(tx.lock_time())
+                *txin.prevout() == input.outpoint() && txin.sequence() == input.effective_sequence()
             })
             && outputs
                 .iter()
                 .zip(&self.outputs)
                 .all(|(txout, output)| *txout == output.txout)
+    }
+
+    fn matches_lock_time(&self, lock_time: u32, has_legacy_inputs: bool) -> bool {
+        if has_legacy_inputs {
+            // Only the outer PCZT has the legacy inputs' requirements.
+            return self
+                .inputs
+                .iter()
+                .all(|input| input.satisfies_lock_time(lock_time));
+        }
+
+        let constrained = self.inputs.iter().filter(|input| {
+            input.required_height_lock_time.is_some() || input.required_time_lock_time.is_some()
+        });
+        // Each constrained input must support the selected type. Height wins a tie.
+        if constrained
+            .clone()
+            .all(|input| input.required_height_lock_time.is_some())
+        {
+            // With no requirements the outer PCZT supplies the fallback.
+            constrained
+                .filter_map(|input| input.required_height_lock_time)
+                .max()
+                .is_none_or(|height| lock_time == height)
+        } else {
+            constrained
+                .clone()
+                .all(|input| input.required_time_lock_time.is_some())
+                && constrained
+                    .filter_map(|input| input.required_time_lock_time)
+                    .max()
+                    == Some(lock_time)
+        }
     }
 }
 
@@ -265,7 +298,7 @@ impl PreparedSigner<'_> {
     ///
     /// `sign` is asked only for a key whose origin has `seed_fingerprint` and `coin_type`
     /// equal to `Global.coin_type` ([ZIP 374]), and is passed that origin. A key without an
-    /// origin, with another seed's fingerprint, an unsupported ZIP, or a mismatched coin type is left
+    /// origin, with another seed's fingerprint, an unusable derivation path, an unsupported ZIP, or a mismatched coin type is left
     /// unsigned. The origin is the host's claim: before it signs, `sign` MUST derive the
     /// key at the origin, in the tree that [`KeyOrigin::tree`] names, refuse any disallowed
     /// scope (such as ZIP 333's `scope == 1` while initial restrictions apply), and return
@@ -284,6 +317,11 @@ impl PreparedSigner<'_> {
             Some(key_origin)
                 if key_origin.seed_fingerprint() == seed_fingerprint
                     && key_origin.coin_type() == coin_type
+                    && super::parse::check_key_origin(
+                        key_origin,
+                        request.parameters().scheme(),
+                    )
+                    .is_ok()
                     && !matches!(key_origin.tree(), super::KeyTree::Other { .. }) =>
             {
                 sign(request, key_origin)
