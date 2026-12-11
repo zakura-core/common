@@ -10,6 +10,28 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.7] - 2026-12-10
+
+### Added
+
+- Added integrator cases to `unified::pq_lookup::TEST_VECTORS_JSON`
+  (`test-dependencies`): the lookup string of the published Bonsai
+  known-answer public key on each network, the same key beside an Orchard
+  receiver, and receivers with undefined scheme bytes. The public-key cases
+  carry `public_key_hex`
+  ([#885](https://github.com/zakura-core/common/pull/885)).
+
+### Fixed
+
+- `unified::Encoding::try_from_items` parses an opaque item with a recognized
+  typecode in a Unified Full or Incoming Viewing Key, as it already did in a
+  Unified Address, and refuses one with a metadata typecode. It accepted a
+  malformed opaque item of a known typecode, so it built a viewing key whose
+  encoding does not decode, and it kept a well-formed one opaque, so the
+  encoding decoded to another value. A Revision 0 viewing key still keeps an
+  opaque item with typecode 0x01, which has no meaning there
+  ([#891](https://github.com/zakura-core/common/pull/891)).
+
 ## [7.0.0-alpha.6] - 2026-12-10
 
 ### Added
