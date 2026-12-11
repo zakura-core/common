@@ -12,8 +12,8 @@ impl Bundle {
     /// them, so a section cannot gain an input or output once any input is signed.
     /// An omitted sequence number is the final one, so it matches an explicit
     /// `0xffffffff` and no other value.
-    /// Each optional field (`required_time_lock_time`, `required_height_lock_time`,
-    /// `input_script`, `body`, `user_address`) is taken from whichever section sets it, and
+    /// Both required lock-time fields must match, including their presence.
+    /// Each optional field (`input_script`, `body`, `user_address`) is taken from whichever section sets it, and
     /// map fields (`partial_signatures`, `key_origins`, `proprietary`) merge by key union.
     ///
     /// Returns `None` if the sections differ in their inputs or outputs, if both set a
@@ -54,16 +54,13 @@ impl Bundle {
             if lhs.prevout_txid != prevout_txid
                 || lhs.prevout_index != prevout_index
                 || lhs.coin != coin
+                || lhs.required_time_lock_time != required_time_lock_time
+                || lhs.required_height_lock_time != required_height_lock_time
             {
                 return None;
             }
 
             if !(merge_optional(&mut lhs.sequence, sequence)
-                && merge_optional(&mut lhs.required_time_lock_time, required_time_lock_time)
-                && merge_optional(
-                    &mut lhs.required_height_lock_time,
-                    required_height_lock_time,
-                )
                 && merge_optional(&mut lhs.input_script, input_script)
                 && merge_optional(&mut lhs.body, body)
                 && merge_map(&mut lhs.partial_signatures, partial_signatures)

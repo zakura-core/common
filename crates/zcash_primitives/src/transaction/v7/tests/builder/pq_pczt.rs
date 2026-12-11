@@ -2504,18 +2504,21 @@ fn pq_input_lock_times_validate_merge_and_survive_finalization() {
     input.set_required_height_lock_time(499_999_999).unwrap();
     assert_eq!(reparse(bundle), *bundle);
 
-    // Combiner merges absent with present and rejects conflicting lock times.
+    // Adding either requirement can change the lock time covered by an existing signature.
     let (base_parts, _) = pczt(1, false);
     let base = base_parts.pq_transparent.unwrap();
-    let merged = base.clone().merge(bundle.clone()).unwrap();
-    assert_eq!(
-        merged.inputs()[0].required_time_lock_time(),
-        Some(500_000_000)
-    );
-    assert_eq!(
-        merged.inputs()[0].required_height_lock_time(),
-        Some(499_999_999)
-    );
+    for time_based in [false, true] {
+        let mut constrained = base.clone();
+        let input = &mut constrained.inputs_mut()[0];
+        if time_based {
+            input.set_required_time_lock_time(500_000_000).unwrap();
+        } else {
+            input.set_required_height_lock_time(100).unwrap();
+        }
+        assert_eq!(base.clone().merge(constrained.clone()), None);
+        assert_eq!(constrained.merge(base.clone()), None);
+    }
+    assert_eq!(bundle.clone().merge(bundle.clone()).as_ref(), Some(&*bundle));
 
     let mut conflict_time = bundle.clone();
     conflict_time.inputs_mut()[0]
