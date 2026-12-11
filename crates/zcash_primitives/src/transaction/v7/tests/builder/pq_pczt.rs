@@ -1743,6 +1743,40 @@ mod threshold {
         Threshold::sorted(ParameterSet::Bonsai, 2, keys.iter().map(Vec::as_slice)).unwrap()
     }
 
+    #[test]
+    fn unsorted_threshold_requires_custom_finalization() {
+        let mut parts = threshold_pczt();
+        let mut body = two_of_three().body().0;
+        // Each key push is followed by its checking opcode. Swap only the key bytes.
+        let key_len = bonsai::PUBLIC_KEY_BYTES;
+        let (first, second) = body.split_at_mut(key_len + 2);
+        first[1..=key_len].swap_with_slice(&mut second[1..=key_len]);
+        let input = &mut parts.pq_transparent.as_mut().unwrap().inputs[0];
+        input.coin = PqTxOut::new(
+            input.coin.value(),
+            ParameterSet::Bonsai,
+            ::transparent::pq::output::commitment_to(&body),
+        );
+        let coin = input.coin;
+        let threshold = Threshold::from_body(ParameterSet::Bonsai, &body).unwrap();
+        input.body = Some(body);
+        assert_eq!(sign_as(&mut parts, &COSIGNERS[..2]), 2);
+        let tx = effects(&parts);
+        let bundle = parts.pq_transparent.as_mut().unwrap();
+        assert_eq!(
+            bundle.finalize_spends(&tx),
+            Err(SpendFinalizerError::UnsupportedBody(0))
+        );
+        let signatures = bundle.inputs()[0].partial_signatures();
+        let script = threshold
+            .script_sig(|key| signatures.get(key).map(Vec::as_slice))
+            .unwrap();
+        bundle
+            .finalize_input_with_script(&tx, 0, Script(script))
+            .unwrap();
+        assert_verifies(&round_trip(&extract(&parts)), &[], &[coin]);
+    }
+
     /// The coin the threshold controls.
     fn coin() -> PqTxOut {
         PqTxOut::new(
@@ -2518,7 +2552,10 @@ fn pq_input_lock_times_validate_merge_and_survive_finalization() {
         assert_eq!(base.clone().merge(constrained.clone()), None);
         assert_eq!(constrained.merge(base.clone()), None);
     }
-    assert_eq!(bundle.clone().merge(bundle.clone()).as_ref(), Some(&*bundle));
+    assert_eq!(
+        bundle.clone().merge(bundle.clone()).as_ref(),
+        Some(&*bundle)
+    );
 
     let mut conflict_time = bundle.clone();
     conflict_time.inputs_mut()[0]

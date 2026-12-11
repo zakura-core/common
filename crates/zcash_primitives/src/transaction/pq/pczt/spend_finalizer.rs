@@ -75,10 +75,13 @@ impl super::Bundle {
                 input_scripts.push(None);
                 continue;
             }
-            if input.body.is_none() {
-                return Err(SpendFinalizerError::MissingBody(index));
-            }
-            if input.signing_keys().is_none() {
+            let body = input
+                .body
+                .as_deref()
+                .ok_or(SpendFinalizerError::MissingBody(index))?;
+            if input.single_key_public_key().is_none()
+                && super::standard_threshold(input.coin.parameters(), body).is_none()
+            {
                 return Err(SpendFinalizerError::UnsupportedBody(index));
             }
             let parameters = input.coin.parameters();

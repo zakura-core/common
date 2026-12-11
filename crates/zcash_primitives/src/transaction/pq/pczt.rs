@@ -451,7 +451,7 @@ impl Input {
             let signature = signatures.get(public_key)?;
             return Some(super::single_key_script_sig(signature, body));
         }
-        let threshold = Threshold::from_body(self.coin.parameters(), body)?;
+        let threshold = standard_threshold(self.coin.parameters(), body)?;
         threshold
             .script_sig(|key| signatures.get(key).map(Vec::as_slice))
             .ok()
@@ -746,6 +746,12 @@ pub(crate) fn single_key_public_key_of(parameters: ParameterSet, body: &[u8]) ->
     let public_key = body.get(1..body.len().checked_sub(1)?)?;
     let expected = transparent::pq::single_key::body(parameters, public_key).ok()?;
     (expected.0 == body).then_some(public_key)
+}
+
+/// ZIP 374 defines automatic threshold assembly only for keys in ascending byte order.
+fn standard_threshold(parameters: ParameterSet, body: &[u8]) -> Option<Threshold> {
+    let threshold = Threshold::from_body(parameters, body)?;
+    threshold.keys().is_sorted().then_some(threshold)
 }
 
 /// The keys named by `body` and the required signature count, if `body` is a single-key or
