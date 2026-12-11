@@ -12,7 +12,8 @@
 //! - an Updater adds the [`KeyOrigin`] that lets a signer find its key;
 //! - a Signer computes each input's PQ signature digest from the transaction's effects
 //!   and asks a signer callback for a signature. [`Bundle::prepare_signing`] lets a
-//!   wallet review the validated section before signing;
+//!   wallet review the validated section, and the [`PaymentSummary`] of what the
+//!   transaction pays, before signing;
 //! - the Combiner ([`Bundle::merge`]) merges the signatures of several signers;
 //! - the Spend Finalizer ([`Bundle::finalize_spends`]) writes each input's `scriptSig`;
 //! - the Transaction Extractor ([`Bundle::extract`]) gives the authorized PQ parts.
@@ -44,11 +45,13 @@ mod combiner;
 mod parse;
 mod signer;
 mod spend_finalizer;
+mod summary;
 mod tx_extractor;
 
 pub use parse::ParseError;
 pub use signer::{PreparedSigner, SignerError};
 pub use spend_finalizer::SpendFinalizerError;
+pub use summary::{PaymentOutput, PaymentOutputKind, PaymentSummary};
 pub use tx_extractor::TxExtractorError;
 
 /// The PCZT section of a transaction's post-quantum transparent inputs and outputs.
