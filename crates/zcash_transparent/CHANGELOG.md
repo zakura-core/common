@@ -10,6 +10,17 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.8] - 2026-12-11
+
+### Added
+
+- Added `pq::threshold::Threshold`, the k-of-n post-quantum body from
+  ZIP 273 over up to 20 sorted keys. It builds the body and its
+  commitment, reads a body back, and writes the spending script from the
+  cosigners' signatures. It checks each selected signature's length and
+  queries each key at most once
+  ([#880](https://github.com/zakura-core/common/pull/880)).
+
 ## [7.0.0-alpha.7] - 2026-12-10
 
 ### Added
