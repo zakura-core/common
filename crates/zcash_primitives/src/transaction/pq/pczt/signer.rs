@@ -1,9 +1,11 @@
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::fmt;
 
 use transparent::{bundle::TxOut, sighash::TransparentAuthorizingContext};
 use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 
+use super::KeyOrigin;
 use super::summary::PaymentSummary;
 use crate::transaction::{
     Authorization, TransactionData,
@@ -16,16 +18,20 @@ impl super::Bundle {
     /// Signs the section's inputs through `sign`. This is the Signer role.
     ///
     /// `tx` is the transaction's effects, extracted from the same PCZT; its PQ parts
-    /// come from [`Self::extract_effects`]. For each input without a signature or
-    /// `scriptSig`, this
-    /// computes the input's PQ signature digest from `tx` and [`Self::coins`], and passes
-    /// `sign` a [`PqSigningRequest`] for the key that [`super::Input::body`] names. `sign`
-    /// returns the bare signature, or `None` to leave the input to another signer.
+    /// come from [`Self::extract_effects`]. For each input without a `scriptSig` and with
+    /// fewer signatures than its body requires, this computes the input's PQ signature
+    /// digest from `tx` and [`Self::coins`], and passes `sign` a [`PqSigningRequest`] for
+    /// each key that [`super::Input::body`] names and that has no signature yet. `sign`
+    /// returns the bare signature, or `None` for a key it does not hold, which leaves that
+    /// key to another signer. Once an input has as many signatures as its body requires,
+    /// `sign` is not asked for more, so no key spends a signature the spend cannot use.
     ///
-    /// An input that already has a signature or a `scriptSig` must spend its coin under
-    /// that digest, or this returns [`SignerError::InvalidExistingSignature`]. Another
-    /// Signer or a Spend Finalizer may have written it, and the transaction would
-    /// otherwise fail only at a validator.
+    /// Every `scriptSig` an input already has, and every signature of an input without
+    /// one, must be valid under that digest, or this returns
+    /// [`SignerError::InvalidExistingSignature`]. Another Signer or a Spend Finalizer may
+    /// have written it, and the transaction would otherwise fail only at a validator. A
+    /// threshold input's `scriptSig` may leave out signatures that the input still lists;
+    /// those are not used, and the Spend Finalizer drops them.
     ///
     /// This checks `tx` against the section, verifies every existing signature and
     /// `scriptSig`, and computes the digest and request of every other input, before it
@@ -46,6 +52,28 @@ impl super::Bundle {
         A::TransparentAuth: TransparentAuthorizingContext,
     {
         self.prepare_signing(tx)?.sign(sign)
+    }
+
+    /// Signs the section's inputs with the keys that a signer derives from their key
+    /// origins. This is the Signer role for a signer that holds a seed, such as a threshold
+    /// cosigner, which finds its keys by their origins instead of by their public keys.
+    ///
+    /// This is [`Self::sign`], except that `sign` is asked only for the keys whose origin
+    /// ([`super::Input::key_origins`]) has the seed fingerprint `seed_fingerprint`, and is
+    /// passed that origin with the request. See [`PreparedSigner::sign_by_origin`] for what
+    /// `sign` must check.
+    pub fn sign_by_origin<A, E>(
+        &mut self,
+        tx: &TransactionData<A>,
+        seed_fingerprint: &[u8; 32],
+        sign: impl FnMut(&PqSigningRequest, &KeyOrigin) -> Result<Option<Vec<u8>>, E>,
+    ) -> Result<(), SignerError<E>>
+    where
+        A: Authorization,
+        A::TransparentAuth: TransparentAuthorizingContext,
+    {
+        self.prepare_signing(tx)?
+            .sign_by_origin(seed_fingerprint, sign)
     }
 
     /// Checks v7 transaction rules, outpoints, claimed coin values, and existing
@@ -94,8 +122,9 @@ impl super::Bundle {
         })
     }
 
-    /// Checks `tx` against the section and returns the signing request of every input
-    /// that has neither a signature nor a `scriptSig`, in input order.
+    /// Checks `tx` against the section and returns a signing request for every unsigned
+    /// key of every input that has no `scriptSig` and fewer signatures than its body
+    /// requires, in input order and then in the order the body names the keys.
     ///
     /// The Signer calls no signer callback until this succeeds for every input, so that a
     /// refused section releases no signature.
@@ -117,8 +146,9 @@ impl super::Bundle {
                 .map_err(SignerError::Sighash)?
                 .as_ref();
             if let Some(script_sig) = &input.script_sig {
-                // Parsing and merging keep any signature in agreement with the
-                // `scriptSig`, so verifying the `scriptSig` covers both.
+                // Parsing and merging keep the signatures in agreement with the
+                // `scriptSig`, so verifying the `scriptSig` covers every signature it
+                // uses. A threshold input may list more, which nothing will use.
                 let checker = CallbackTransactionSignatureChecker {
                     sighash: &|_, _| Some(digest),
                     lock_time: i64::from(tx.lock_time()),
@@ -133,17 +163,23 @@ impl super::Bundle {
                 }
                 continue;
             }
-            let public_key = input
-                .single_key_public_key()
-                .ok_or(SignerError::UnsupportedBody(index))?
-                .to_vec();
+            let (required, keys) = input
+                .signing_keys()
+                .ok_or(SignerError::UnsupportedBody(index))?;
             let parameters = input.coin.parameters();
-            let request = PqSigningRequest::new(index, parameters, public_key, digest);
-            match &input.signature {
-                Some(signature) => request
-                    .check(signature)
-                    .map_err(|_| SignerError::InvalidExistingSignature(index))?,
-                None => requests.push(request),
+            let mut unsigned = Vec::new();
+            for public_key in keys {
+                let signature = input.partial_signatures.get(&public_key);
+                let request = PqSigningRequest::new(index, parameters, public_key, digest);
+                match signature {
+                    Some(signature) => request
+                        .check(signature)
+                        .map_err(|_| SignerError::InvalidExistingSignature(index))?,
+                    None => unsigned.push(request),
+                }
+            }
+            if input.partial_signatures.len() < required {
+                requests.extend(unsigned);
             }
         }
         Ok(requests)
@@ -151,7 +187,7 @@ impl super::Bundle {
 
     /// Returns `true` if the PQ inputs and outputs of `tx` have exactly this section's
     /// effects: the same inputs, with the same sequence numbers, and the same outputs.
-    fn has_effects_of<A: Authorization>(&self, tx: &TransactionData<A>) -> bool {
+    pub(super) fn has_effects_of<A: Authorization>(&self, tx: &TransactionData<A>) -> bool {
         let (inputs, outputs) = tx.pq_parts().map_or((&[][..], &[][..]), |parts| {
             (parts.inputs(), parts.outputs())
         });
@@ -197,15 +233,64 @@ impl PreparedSigner<'_> {
         self,
         mut sign: impl FnMut(&PqSigningRequest) -> Result<Option<Vec<u8>>, E>,
     ) -> Result<(), SignerError<E>> {
+        self.sign_requests(|request, _| sign(request))
+    }
+
+    /// Verifies and stores each signature that the caller makes with a key it derives from
+    /// the key's origin.
+    ///
+    /// `sign` is asked only for a key whose origin has the seed fingerprint
+    /// `seed_fingerprint`, and is passed that origin. A key without an origin, or with
+    /// another seed's, is left to another signer. The origin is the host's claim: before it
+    /// signs, `sign` MUST derive the key at the origin, in the tree that
+    /// [`KeyOrigin::tree`] names, and return `None` unless the derived public key is
+    /// [`PqSigningRequest::public_key`], which is a key that the input's body names. A
+    /// signature by any other key does not verify against the request, so this returns
+    /// [`SignerError::Signature`] and stores none of the call's signatures.
+    ///
+    /// Parsing and the Updater keep each origin in the tree of its body's kind, so a
+    /// threshold input's origins are all ZIP 48 cosigner keys and a single-key input's
+    /// origin is a ZIP 333 key.
+    pub fn sign_by_origin<E>(
+        self,
+        seed_fingerprint: &[u8; 32],
+        mut sign: impl FnMut(&PqSigningRequest, &KeyOrigin) -> Result<Option<Vec<u8>>, E>,
+    ) -> Result<(), SignerError<E>> {
+        self.sign_requests(|request, key_origin| match key_origin {
+            Some(key_origin) if key_origin.seed_fingerprint() == seed_fingerprint => {
+                sign(request, key_origin)
+            }
+            _ => Ok(None),
+        })
+    }
+
+    /// Asks `sign` for each request's signature, passing the origin of the request's key if
+    /// the section has one, and verifies each signature it returns. Stores them only once
+    /// every one has verified.
+    fn sign_requests<E>(
+        self,
+        mut sign: impl FnMut(&PqSigningRequest, Option<&KeyOrigin>) -> Result<Option<Vec<u8>>, E>,
+    ) -> Result<(), SignerError<E>> {
         let mut signatures = Vec::with_capacity(self.requests.len());
+        let mut staged = BTreeMap::<usize, usize>::new();
         for request in self.requests {
-            if let Some(signature) = sign(&request).map_err(SignerError::Signer)? {
+            let input = &self.bundle.inputs[request.pq_input()];
+            let required = input.signing_keys().map_or(0, |(required, _)| required);
+            let staged_here = staged.get(&request.pq_input()).copied().unwrap_or(0);
+            if input.partial_signatures.len() + staged_here >= required {
+                continue;
+            }
+            let key_origin = input.key_origins.get(request.public_key());
+            if let Some(signature) = sign(&request, key_origin).map_err(SignerError::Signer)? {
                 request.check(&signature).map_err(SignerError::Signature)?;
-                signatures.push((request.pq_input(), signature));
+                *staged.entry(request.pq_input()).or_default() += 1;
+                signatures.push((request.pq_input(), request.public_key().to_vec(), signature));
             }
         }
-        for (index, signature) in signatures {
-            self.bundle.inputs[index].signature = Some(signature);
+        for (index, public_key, signature) in signatures {
+            self.bundle.inputs[index]
+                .partial_signatures
+                .insert(public_key, signature);
         }
         Ok(())
     }
@@ -221,7 +306,8 @@ pub enum SignerError<E> {
     /// A signature digest could not be computed. The transaction is not v7, or its
     /// transparent previous outputs do not match its inputs.
     Sighash(SighashError),
-    /// The input at this index does not spend a single-key coin, so no one key signs it.
+    /// The input at this index spends a coin that is neither single-key nor a threshold,
+    /// so this Signer cannot tell which keys sign it.
     UnsupportedBody(usize),
     /// The input at this index already has a signature or a `scriptSig` that does not
     /// spend its coin under the transaction's digest.
@@ -248,9 +334,10 @@ impl<E: fmt::Display> fmt::Display for SignerError<E> {
             }
             Self::TransactionRule(e) => e.fmt(f),
             Self::Sighash(e) => write!(f, "cannot compute a PQ signature digest: {e}"),
-            Self::UnsupportedBody(index) => {
-                write!(f, "PQ input {index} does not spend a single-key coin")
-            }
+            Self::UnsupportedBody(index) => write!(
+                f,
+                "PQ input {index} spends a coin that is neither single-key nor a threshold"
+            ),
             Self::InvalidExistingSignature(index) => write!(
                 f,
                 "PQ input {index} has a signature or scriptSig that does not spend its coin"

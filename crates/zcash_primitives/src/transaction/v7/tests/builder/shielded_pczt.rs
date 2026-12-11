@@ -536,7 +536,7 @@ fn sign_pq(parts: &mut PcztParts<LocalNetwork>) {
                 Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[request.pq_input()], request)))
             })
             .unwrap();
-        bundle.finalize_spends().unwrap();
+        bundle.finalize_spends(&tx).unwrap();
     }
 }
 

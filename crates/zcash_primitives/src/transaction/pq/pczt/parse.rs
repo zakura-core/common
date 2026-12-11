@@ -7,7 +7,7 @@ use transparent::{address::Script, bundle::OutPoint, pq::output::commitment_to};
 use zcash_protocol::{TxId, value::Zatoshis};
 use zcash_script::pq;
 
-use super::{Bundle, Input, KeyOrigin, Output};
+use super::{Bundle, Input, KeyOrigin, KeyTree, Output, PQ_THRESHOLD_SCRIPT_TYPE};
 use crate::transaction::v7::{PqTxOut, pq_parameters};
 
 impl Bundle {
@@ -41,16 +41,20 @@ impl Input {
     ///
     /// The coin is `value`, `format`, `scheme` and `commitment`. Parsing checks that the
     /// outpoint is not the null one, that the format and scheme pair is defined, that
-    /// `body` fits [`pq::MAX_BODY_BYTES`] and hashes to the commitment, that a signature,
-    /// if present, has the parameter set's signature length, and that a `scriptSig`, if
-    /// present, fits [`pq::MAX_INPUT_SCRIPT_BYTES`],
-    /// pushes `body` last and, with a signature, is the one the Spend Finalizer writes
-    /// from that signature. The PQ rules refuse a spend past either limit.
+    /// `body` fits [`pq::MAX_BODY_BYTES`] and hashes to the commitment, that every signature
+    /// has the parameter set's signature length, and that a `scriptSig`, if present, fits
+    /// [`pq::MAX_INPUT_SCRIPT_BYTES`], pushes `body` last and, with signatures, is the one
+    /// the Spend Finalizer writes from those signatures. The PQ rules refuse a spend past
+    /// either limit.
     ///
-    /// A key origin, if present, must name a ZIP 32 account and key index below 2^31.
+    /// Every signature and key origin must be keyed by a public key that `body` names
+    /// ([`Input::signing_keys`]). Every key origin must name a ZIP 32 account and key index
+    /// below 2^31, and be in the tree of the body's kind: ZIP 333 for a single-key body,
+    /// ZIP 48 with the script type [`PQ_THRESHOLD_SCRIPT_TYPE`] for a threshold body.
     ///
     /// Parsing does not verify a signature or a `scriptSig`: that needs the transaction's
-    /// effects. [`Bundle::sign`] verifies both.
+    /// effects. [`Bundle::sign`] verifies both, and [`Bundle::finalize_spends`] uses only
+    /// the signatures that verify.
     #[allow(clippy::too_many_arguments)]
     pub fn parse(
         prevout_txid: [u8; 32],
@@ -61,8 +65,8 @@ impl Input {
         scheme: u8,
         commitment: [u8; 32],
         body: Vec<u8>,
-        key_origin: Option<KeyOrigin>,
-        signature: Option<Vec<u8>>,
+        key_origins: BTreeMap<Vec<u8>, KeyOrigin>,
+        partial_signatures: BTreeMap<Vec<u8>, Vec<u8>>,
         script_sig: Option<Vec<u8>>,
         proprietary: BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, ParseError> {
@@ -72,7 +76,9 @@ impl Input {
             return Err(ParseError::NullPrevout);
         }
         let coin = parse_txout(value, format, scheme, commitment)?;
-        check_key_origin(key_origin.as_ref())?;
+        for key_origin in key_origins.values() {
+            check_key_origin(Some(key_origin))?;
+        }
         if body.len() > pq::MAX_BODY_BYTES {
             return Err(ParseError::BodyTooLarge);
         }
@@ -92,7 +98,7 @@ impl Input {
         }) {
             return Err(ParseError::InvalidScriptSig);
         }
-        if let Some(signature) = &signature {
+        for signature in partial_signatures.values() {
             let expected = coin.parameters().signature_bytes();
             if signature.len() != expected {
                 return Err(ParseError::SignatureLength {
@@ -107,12 +113,31 @@ impl Input {
             sequence,
             coin,
             body,
-            key_origin,
-            signature,
+            key_origins,
+            partial_signatures,
             script_sig: script_sig.map(|bytes| Script(zcash_script::script::Code(bytes))),
             proprietary,
         };
-        if !input.script_sig_agrees_with_signature() {
+        // A signature or origin under a key the body does not name could never be used,
+        // and a Signer could be steered into deriving a key the spend does not need.
+        if input
+            .key_origins
+            .keys()
+            .chain(input.partial_signatures.keys())
+            .any(|key| !input.names_key(key))
+        {
+            return Err(ParseError::UnknownKey);
+        }
+        // A signer derives at the origin and compares the key with the body's, so an origin
+        // in the other tree could never give one of the body's keys.
+        if !input
+            .key_origins
+            .values()
+            .all(|key_origin| input.uses_tree_of(key_origin))
+        {
+            return Err(ParseError::KeyTreeMismatch);
+        }
+        if !input.script_sig_agrees_with_signatures() {
             return Err(ParseError::ScriptSigMismatch);
         }
         Ok(input)
@@ -124,7 +149,8 @@ impl Output {
     ///
     /// The output is `value`, `format`, `scheme` and `commitment`. Parsing checks that
     /// the format and scheme pair is defined, and that a key origin, if present, names a
-    /// ZIP 32 account and key index below 2^31.
+    /// ZIP 32 account and key index below 2^31 and is a ZIP 333 key: an output's key
+    /// origin is never a ZIP 48 one ([`Output::set_key_origin`]).
     pub fn parse(
         value: u64,
         format: u8,
@@ -134,6 +160,12 @@ impl Output {
         proprietary: BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, ParseError> {
         check_key_origin(key_origin.as_ref())?;
+        if key_origin
+            .as_ref()
+            .is_some_and(|origin| !matches!(origin.tree(), KeyTree::SingleKey { .. }))
+        {
+            return Err(ParseError::KeyTreeMismatch);
+        }
         Ok(Self {
             txout: parse_txout(value, format, scheme, commitment)?,
             key_origin,
@@ -142,19 +174,26 @@ impl Output {
     }
 }
 
-/// Checks that a key origin names a ZIP 32 account and key index below 2^31.
+/// Checks that a key origin names a ZIP 32 account and key index below 2^31 and, in ZIP 48,
+/// the script type [`PQ_THRESHOLD_SCRIPT_TYPE`].
 ///
-/// The key derivation uses both as hardened child indices: it adds 2^31 to each and
-/// refuses a value that does not fit. Parsing and the Updater refuse such an origin first,
-/// so no Signer derives from one.
+/// The key derivation uses the account and index as hardened child indices: it adds 2^31
+/// to each and refuses a value that does not fit. ZIP 48 Revision 1 defines one script type
+/// for PQ threshold keys, and a signer refuses to derive under any other. Parsing and the
+/// Updater refuse such an origin first, so no Signer derives from one.
 pub(super) fn check_key_origin(key_origin: Option<&KeyOrigin>) -> Result<(), ParseError> {
     const HARDENED: u32 = 1 << 31;
-    match key_origin {
-        Some(origin) if origin.account() >= HARDENED || origin.key_index() >= HARDENED => {
-            Err(ParseError::InvalidKeyOrigin)
-        }
-        _ => Ok(()),
+    let Some(origin) = key_origin else {
+        return Ok(());
+    };
+    let script_type_ok = match origin.tree() {
+        KeyTree::SingleKey { .. } => true,
+        KeyTree::Threshold { script_type } => script_type == PQ_THRESHOLD_SCRIPT_TYPE,
+    };
+    if origin.account() >= HARDENED || origin.key_index() >= HARDENED || !script_type_ok {
+        return Err(ParseError::InvalidKeyOrigin);
     }
+    Ok(())
 }
 
 fn parse_txout(
@@ -178,7 +217,8 @@ pub enum ParseError {
     DuplicatePrevout(usize),
     /// The input spends the null outpoint.
     NullPrevout,
-    /// The key origin's account or key index is 2^31 or more.
+    /// The key origin's account or key index is 2^31 or more, or it is a ZIP 48 origin
+    /// whose script type is not [`PQ_THRESHOLD_SCRIPT_TYPE`].
     InvalidKeyOrigin,
     /// A value is above `MAX_MONEY`.
     InvalidValue,
@@ -205,9 +245,15 @@ pub enum ParseError {
     /// The input's `scriptSig` is not a push-only script whose final push is the input's
     /// body.
     InvalidScriptSig,
-    /// The input has both a signature and a `scriptSig`, and the `scriptSig` is not the
-    /// one that the Spend Finalizer writes from that signature.
+    /// The input has both signatures and a `scriptSig`, and the `scriptSig` is not the
+    /// one that the Spend Finalizer writes from those signatures.
     ScriptSigMismatch,
+    /// A signature or key origin is keyed by a public key that the input's body does not
+    /// name.
+    UnknownKey,
+    /// A key origin is not in the key tree of the input's body (ZIP 333 for a single-key
+    /// body, ZIP 48 for a threshold body), or an output's key origin is not a ZIP 333 key.
+    KeyTreeMismatch,
 }
 
 impl fmt::Display for ParseError {
@@ -221,9 +267,9 @@ impl fmt::Display for ParseError {
                 )
             }
             Self::NullPrevout => f.write_str("a PQ input cannot spend the null outpoint"),
-            Self::InvalidKeyOrigin => {
-                f.write_str("a PQ key origin's account and key index must be below 2^31")
-            }
+            Self::InvalidKeyOrigin => f.write_str(
+                "a PQ key origin's account and key index must be below 2^31, and a threshold key origin's script type must be the ZIP 48 one",
+            ),
             Self::InvalidValue => f.write_str("a PQ value is above MAX_MONEY"),
             Self::UnknownFormat { format, scheme } => {
                 write!(f, "PQ format {format} and scheme {scheme} are not defined")
@@ -249,8 +295,14 @@ impl fmt::Display for ParseError {
                 f.write_str("the PQ input's scriptSig does not push its body last")
             }
             Self::ScriptSigMismatch => {
-                f.write_str("the PQ input's scriptSig does not spend its signature")
+                f.write_str("the PQ input's scriptSig does not spend its signatures")
             }
+            Self::UnknownKey => f.write_str(
+                "a PQ signature or key origin is for a key the input's body does not name",
+            ),
+            Self::KeyTreeMismatch => f.write_str(
+                "a PQ key origin is not in the key tree of its input's body (ZIP 333 for a single key, ZIP 48 for a threshold) or, for an output, not a ZIP 333 key",
+            ),
         }
     }
 }

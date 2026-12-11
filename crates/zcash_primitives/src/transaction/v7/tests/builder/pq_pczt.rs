@@ -34,8 +34,8 @@ use crate::transaction::{
     builder::{Builder, PcztEffects, PcztParts, PqSignatureError, PqSigningRequest},
     fees::zip317,
     pq::pczt::{
-        Bundle, Input, KeyOrigin, Output, ParseError, PaymentOutputKind, SignerError,
-        SpendFinalizerError, TxExtractorError,
+        Bundle, Input, KeyOrigin, KeyTree, Output, PQ_THRESHOLD_SCRIPT_TYPE, ParseError,
+        PaymentOutputKind, SignerError, SpendFinalizerError, TxExtractorError,
     },
     sighash::{SignableInput, V7SignatureHashes},
     v7::{PqTxOut, V7Fields, ValueDeltas},
@@ -182,7 +182,7 @@ fn pczt_of(
 /// The v7 fields of a standard transaction with only a transparent bundle, whose legacy
 /// and PQ inputs and outputs share one value pool delta. The delta follows from their
 /// values, and the fee balances it.
-fn v7_fields(parts: &PcztParts<LocalNetwork>) -> V7Fields {
+fn v7_fields(parts: &PcztParts<LocalNetwork>, pq: Option<&Bundle>) -> V7Fields {
     let sum = |values: Vec<Zatoshis>| {
         values
             .into_iter()
@@ -195,14 +195,11 @@ fn v7_fields(parts: &PcztParts<LocalNetwork>) -> V7Fields {
             - sum(b.outputs().iter().map(|o| *o.value()).collect()))
         .unwrap()
     });
-    let pq = parts
-        .pq_transparent
-        .as_ref()
-        .map_or(ZatBalance::zero(), |b| {
-            (sum(b.inputs().iter().map(|i| i.coin().value()).collect())
-                - sum(b.outputs().iter().map(|o| o.txout().value()).collect()))
-            .unwrap()
-        });
+    let pq = pq.map_or(ZatBalance::zero(), |b| {
+        (sum(b.inputs().iter().map(|i| i.coin().value()).collect())
+            - sum(b.outputs().iter().map(|o| o.txout().value()).collect()))
+        .unwrap()
+    });
     let transparent = (legacy + pq).unwrap();
     V7Fields {
         value_deltas: ValueDeltas {
@@ -216,12 +213,29 @@ fn v7_fields(parts: &PcztParts<LocalNetwork>) -> V7Fields {
 
 /// The transaction's effects, derived from the PCZT parts alone.
 fn effects(parts: &PcztParts<LocalNetwork>) -> TransactionData<PcztEffects> {
-    effects_with_fields(parts, v7_fields(parts))
+    effects_with(parts, parts.pq_transparent.as_ref())
 }
 
+/// The transaction's effects, derived from the PCZT parts with `pq` as their PQ section.
+fn effects_with(
+    parts: &PcztParts<LocalNetwork>,
+    pq: Option<&Bundle>,
+) -> TransactionData<PcztEffects> {
+    effects_from(parts, v7_fields(parts, pq), pq)
+}
+
+/// The transaction's effects, derived from the PCZT parts with `fields` as their v7 fields.
 fn effects_with_fields(
     parts: &PcztParts<LocalNetwork>,
     fields: V7Fields,
+) -> TransactionData<PcztEffects> {
+    effects_from(parts, fields, parts.pq_transparent.as_ref())
+}
+
+fn effects_from(
+    parts: &PcztParts<LocalNetwork>,
+    fields: V7Fields,
+    pq: Option<&Bundle>,
 ) -> TransactionData<PcztEffects> {
     TransactionData::from_parts_v7_with_pq(
         parts.consensus_branch_id,
@@ -235,12 +249,19 @@ fn effects_with_fields(
         None,
         None,
         fields,
-        parts
-            .pq_transparent
-            .as_ref()
-            .and_then(Bundle::extract_effects),
+        pq.and_then(Bundle::extract_effects),
     )
     .unwrap()
+}
+
+/// Finalizes `bundle`, the PQ section of a copy of `parts`, as a PCZT Spend Finalizer
+/// does.
+fn finalize_pq(
+    parts: &PcztParts<LocalNetwork>,
+    bundle: &mut Bundle,
+) -> Result<(), SpendFinalizerError> {
+    let tx = effects_with(parts, Some(bundle));
+    bundle.finalize_spends(&tx)
 }
 
 /// Signs and finalizes the transparent inputs, as a PCZT Signer and Spend Finalizer do.
@@ -320,7 +341,7 @@ fn extract(parts: &PcztParts<LocalNetwork>) -> Transaction {
         None,
         None,
         None,
-        v7_fields(parts),
+        v7_fields(parts, parts.pq_transparent.as_ref()),
         parts
             .pq_transparent
             .as_ref()
@@ -351,7 +372,35 @@ fn externally_signed(pq_inputs: usize, with_transparent: bool) -> Transaction {
 }
 
 fn key_origin(index: u32) -> KeyOrigin {
-    KeyOrigin::new([0xf0; 32], 0, 0, index, 0, 1)
+    KeyOrigin::new([0xf0; 32], 0, KeyTree::SingleKey { scope: 0 }, index, 0, 1)
+}
+
+/// The signature of a single-key input, if a Signer added one.
+fn single_signature(input: &Input) -> Option<&[u8]> {
+    input
+        .partial_signatures()
+        .get(input.single_key_public_key()?)
+        .map(Vec::as_slice)
+}
+
+/// The signatures of a single-key input that holds `signature`, or none.
+fn single_key_signatures(input: &Input, signature: Option<Vec<u8>>) -> BTreeMap<Vec<u8>, Vec<u8>> {
+    let public_key = input.single_key_public_key().unwrap().to_vec();
+    signature
+        .map(|signature| (public_key, signature))
+        .into_iter()
+        .collect()
+}
+
+/// Replaces the signatures of a single-key input with `signature`, or none.
+fn set_single_signature(input: &mut Input, signature: Option<Vec<u8>>) {
+    input.partial_signatures = single_key_signatures(input, signature);
+}
+
+/// Records where the key of a single-key input comes from.
+fn set_single_key_origin(input: &mut Input, key_origin: KeyOrigin) {
+    let public_key = input.single_key_public_key().unwrap().to_vec();
+    input.set_key_origin(&public_key, key_origin).unwrap();
 }
 
 #[test]
@@ -364,7 +413,7 @@ fn the_builder_fills_the_pq_section() {
         assert_eq!(input.sequence(), None);
         let public_key = pq_key(SEEDS[index]).0.public_key();
         assert_eq!(input.single_key_public_key(), Some(&public_key[..]));
-        assert_eq!(input.signature(), None);
+        assert_eq!(single_signature(input), None);
         assert_eq!(input.script_sig(), None);
     }
     assert_eq!(bundle.outputs().len(), 1);
@@ -383,19 +432,21 @@ fn the_pczt_extracts_the_externally_signed_transaction() {
         let (mut parts, spent) = pczt(pq_inputs, with_transparent);
         sign_transparent(&mut parts);
         sign_pq(&mut parts, &(0..pq_inputs).collect::<Vec<_>>());
+        let tx = effects(&parts);
         let bundle = parts.pq_transparent.as_mut().unwrap();
         assert!(
             bundle
                 .inputs()
                 .iter()
-                .all(|input| input.signature().map(<[u8]>::len) == Some(bonsai::SIGNATURE_BYTES))
+                .all(|input| single_signature(input).map(<[u8]>::len)
+                    == Some(bonsai::SIGNATURE_BYTES))
         );
-        bundle.finalize_spends().unwrap();
+        bundle.finalize_spends(&tx).unwrap();
         assert!(
             bundle
                 .inputs()
                 .iter()
-                .all(|input| input.signature().is_none())
+                .all(|input| single_signature(input).is_none())
         );
         let tx = round_trip(&extract(&parts));
         assert_verifies(&tx, &spent.transparent, &spent.pq);
@@ -412,14 +463,16 @@ fn the_combiner_merges_two_partial_signers() {
     sign_pq(&mut second, &[1]);
     let first_bundle = first.pq_transparent.take().unwrap();
     let second_bundle = second.pq_transparent.take().unwrap();
-    assert!(first_bundle.inputs()[1].signature().is_none());
-    assert!(second_bundle.inputs()[0].signature().is_none());
+    assert!(single_signature(&first_bundle.inputs()[1]).is_none());
+    assert!(single_signature(&second_bundle.inputs()[0]).is_none());
 
     // A signer that signed the same input with other bytes conflicts.
     let mut conflicting = second_bundle.clone();
-    let mut other = first_bundle.inputs()[0].signature().unwrap().to_vec();
+    let mut other = single_signature(&first_bundle.inputs()[0])
+        .unwrap()
+        .to_vec();
     other[0] ^= 1;
-    conflicting.inputs[0].signature = Some(other);
+    set_single_signature(&mut conflicting.inputs[0], Some(other));
     assert_eq!(first_bundle.clone().merge(conflicting), None);
 
     // A section with other effects does not merge.
@@ -430,7 +483,7 @@ fn the_combiner_merges_two_partial_signers() {
     );
 
     let mut merged = first_bundle.merge(second_bundle).unwrap();
-    merged.finalize_spends().unwrap();
+    finalize_pq(&first, &mut merged).unwrap();
     first.pq_transparent = Some(merged);
     sign_transparent(&mut first);
     let tx = round_trip(&extract(&first));
@@ -447,7 +500,7 @@ fn the_combiner_refuses_a_script_sig_that_does_not_spend_the_signature() {
     sign_pq(&mut parts, &[0]);
     let signed = parts.pq_transparent.take().unwrap();
     let mut finalized = signed.clone();
-    finalized.finalize_spends().unwrap();
+    finalize_pq(&parts, &mut finalized).unwrap();
 
     // A scriptSig that pushes another signature.
     let mut unrelated = unsigned;
@@ -462,7 +515,7 @@ fn the_combiner_refuses_a_script_sig_that_does_not_spend_the_signature() {
         finalized.merge(signed),
     ] {
         let mut merged = merged.unwrap();
-        merged.finalize_spends().unwrap();
+        finalize_pq(&parts, &mut merged).unwrap();
         parts.pq_transparent = Some(merged);
         assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
     }
@@ -484,7 +537,7 @@ fn the_combiner_refuses_another_sequence_number() {
     sign_pq(&mut parts, &[0]);
     let signed = parts.pq_transparent.take().unwrap();
     let mut finalized = signed.clone();
-    finalized.finalize_spends().unwrap();
+    finalize_pq(&parts, &mut finalized).unwrap();
 
     for (name, done) in [("signed", signed), ("finalized", finalized)] {
         for (sequence, merges) in [(0, false), (u32::MAX - 1, false), (u32::MAX, true)] {
@@ -507,7 +560,7 @@ fn the_combiner_refuses_another_sequence_number() {
                 let mut merged = merged.expect(&context);
                 assert_eq!(merged.inputs()[0].effective_sequence(), u32::MAX);
                 if merged.inputs()[0].script_sig().is_none() {
-                    merged.finalize_spends().unwrap();
+                    finalize_pq(&parts, &mut merged).unwrap();
                 }
                 parts.pq_transparent = Some(merged);
                 assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
@@ -549,7 +602,7 @@ fn the_signer_refuses_a_bad_signature() {
         Err(SignerError::Signature(PqSignatureError::Length { expected, .. }))
             if expected == bonsai::SIGNATURE_BYTES
     );
-    assert_eq!(bundle.inputs()[0].signature(), None);
+    assert_eq!(single_signature(&bundle.inputs()[0]), None);
 }
 
 #[test]
@@ -588,7 +641,7 @@ fn a_refused_batch_leaves_every_input_unchanged() {
             _ => assert_matches!(result, Err(SignerError::Signer(_))),
         }
         assert!(
-            bundle.inputs()[0].signature().is_none(),
+            bundle.inputs()[0].partial_signatures().is_empty(),
             "failure {failure} left input 0 signed"
         );
         assert_eq!(*bundle, before);
@@ -640,7 +693,7 @@ fn the_signer_checks_every_input_before_it_signs_one() {
         bundle
             .inputs()
             .iter()
-            .all(|input| input.signature().is_none())
+            .all(|input| single_signature(input).is_none())
     );
 }
 
@@ -656,7 +709,7 @@ fn the_signer_verifies_an_existing_signature_or_script_sig() {
     let garbage_script_sig = script_sig_of(&unsigned.inputs()[1], &garbage);
     for (signature, script_sig) in [(Some(garbage), None), (None, Some(garbage_script_sig))] {
         let mut poisoned = unsigned.clone();
-        poisoned.inputs[1].signature = signature;
+        set_single_signature(&mut poisoned.inputs[1], signature);
         poisoned.inputs[1].script_sig = script_sig;
         // Parsing cannot verify either without the transaction's effects.
         let mut poisoned = reparse(&poisoned);
@@ -669,13 +722,14 @@ fn the_signer_verifies_an_existing_signature_or_script_sig() {
             Err(SignerError::InvalidExistingSignature(1))
         );
         assert_eq!(calls, 0);
-        assert_eq!(poisoned.inputs()[0].signature(), None);
+        assert_eq!(single_signature(&poisoned.inputs()[0]), None);
     }
 
     // Another signer's valid signature, and then its finalized `scriptSig`, pass.
     sign_pq(&mut parts, &[1]);
     let mut finalized = parts.pq_transparent.clone().unwrap();
-    let signature = finalized.inputs[1].signature.take().unwrap();
+    let signature = single_signature(&finalized.inputs[1]).unwrap().to_vec();
+    set_single_signature(&mut finalized.inputs[1], None);
     finalized.inputs[1].script_sig = Some(script_sig_of(&finalized.inputs()[1], &signature));
     for bundle in [parts.pq_transparent.clone().unwrap(), finalized] {
         let mut bundle = reparse(&bundle);
@@ -687,7 +741,7 @@ fn the_signer_verifies_an_existing_signature_or_script_sig() {
             })
             .unwrap();
         assert_eq!(asked, [0]);
-        bundle.finalize_spends().unwrap();
+        bundle.finalize_spends(&tx).unwrap();
         parts.pq_transparent = Some(bundle);
         assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
     }
@@ -702,10 +756,11 @@ fn script_sig_of(input: &Input, signature: &[u8]) -> Script {
 fn the_spend_finalizer_needs_every_signature() {
     let (mut parts, _) = pczt(2, false);
     sign_pq(&mut parts, &[0]);
+    let tx = effects(&parts);
     let bundle = parts.pq_transparent.as_mut().unwrap();
     let before = bundle.clone();
     assert_eq!(
-        bundle.finalize_spends(),
+        bundle.finalize_spends(&tx),
         Err(SpendFinalizerError::MissingSignature(1))
     );
     assert_eq!(*bundle, before);
@@ -727,8 +782,8 @@ fn parsing_checks_the_body_and_the_lengths() {
                 scheme,
                 *input.coin().commitment(),
                 body,
-                None,
-                signature,
+                BTreeMap::new(),
+                single_key_signatures(input, signature),
                 script_sig,
                 BTreeMap::new(),
             )
@@ -786,7 +841,7 @@ fn parsing_checks_that_the_script_sig_spends_the_signature() {
     sign_pq(&mut parts, &[0]);
     let signed = parts.pq_transparent.take().unwrap();
     let mut finalized = signed.clone();
-    finalized.finalize_spends().unwrap();
+    finalize_pq(&parts, &mut finalized).unwrap();
     let input = &signed.inputs()[0];
     let script_sig = finalized.inputs()[0].script_sig().unwrap();
     let parse = |script_sig: Option<&Script>| {
@@ -799,8 +854,8 @@ fn parsing_checks_that_the_script_sig_spends_the_signature() {
             input.coin().scheme(),
             *input.coin().commitment(),
             input.body().to_vec(),
-            None,
-            input.signature().map(<[u8]>::to_vec),
+            BTreeMap::new(),
+            input.partial_signatures().clone(),
             script_sig.map(|script_sig| script_sig.0.0.clone()),
             BTreeMap::new(),
         )
@@ -834,8 +889,8 @@ fn parsing_refuses_a_repeated_or_null_outpoint() {
             input.coin().scheme(),
             *input.coin().commitment(),
             input.body().to_vec(),
-            None,
-            None,
+            BTreeMap::new(),
+            BTreeMap::new(),
             None,
             BTreeMap::new(),
         )
@@ -864,8 +919,11 @@ fn parsing_checks_the_key_origin_ranges() {
             input.coin().scheme(),
             *input.coin().commitment(),
             input.body().to_vec(),
-            Some(key_origin.clone()),
-            None,
+            BTreeMap::from([(
+                input.single_key_public_key().unwrap().to_vec(),
+                key_origin.clone(),
+            )]),
+            BTreeMap::new(),
             None,
             BTreeMap::new(),
         )
@@ -885,13 +943,27 @@ fn parsing_checks_the_key_origin_ranges() {
     const LAST: u32 = (1 << 31) - 1;
     for (account, key_index) in [(0, 0), (LAST, LAST)] {
         assert_eq!(
-            parse(KeyOrigin::new([0xf0; 32], account, 0, key_index, 0, 1)),
+            parse(KeyOrigin::new(
+                [0xf0; 32],
+                account,
+                KeyTree::SingleKey { scope: 0 },
+                key_index,
+                0,
+                1
+            )),
             Ok(())
         );
     }
     for (account, key_index) in [(LAST + 1, 0), (0, LAST + 1), (u32::MAX, u32::MAX)] {
         assert_eq!(
-            parse(KeyOrigin::new([0xf0; 32], account, 0, key_index, 0, 1)),
+            parse(KeyOrigin::new(
+                [0xf0; 32],
+                account,
+                KeyTree::SingleKey { scope: 0 },
+                key_index,
+                0,
+                1
+            )),
             Err(ParseError::InvalidKeyOrigin)
         );
     }
@@ -914,8 +986,8 @@ fn parsing_checks_that_a_script_sig_pushes_the_body_last() {
             input.coin().scheme(),
             *input.coin().commitment(),
             input.body().to_vec(),
-            None,
-            None,
+            BTreeMap::new(),
+            BTreeMap::new(),
             Some(script_sig),
             BTreeMap::new(),
         )
@@ -952,8 +1024,8 @@ fn reparse(bundle: &Bundle) -> Bundle {
                 input.coin().scheme(),
                 *input.coin().commitment(),
                 input.body().to_vec(),
-                input.key_origin().cloned(),
-                input.signature().map(<[u8]>::to_vec),
+                input.key_origins().clone(),
+                input.partial_signatures().clone(),
                 input.script_sig().map(|s| s.0.0.clone()),
                 input.proprietary().clone(),
             )
@@ -985,24 +1057,43 @@ fn the_section_round_trips_through_the_parsers() {
     {
         let bundle = parts.pq_transparent.as_mut().unwrap();
         for (index, input) in bundle.inputs_mut().iter_mut().enumerate() {
-            input.set_key_origin(key_origin(index as u32)).unwrap();
+            set_single_key_origin(input, key_origin(index as u32));
             input.set_proprietary("wallet:note".into(), alloc::vec![index as u8]);
         }
         // The scope is carried as written, whatever its value.
         bundle.outputs_mut()[0]
-            .set_key_origin(KeyOrigin::new([0xf0; 32], 0, 1, 99, 0, 1))
+            .set_key_origin(KeyOrigin::new(
+                [0xf0; 32],
+                0,
+                KeyTree::SingleKey { scope: 1 },
+                99,
+                0,
+                1,
+            ))
             .unwrap();
         let reparsed = reparse(bundle);
-        assert_eq!(reparsed.inputs()[1].key_origin().unwrap().scope(), 0);
+        assert_eq!(
+            reparsed.inputs()[1]
+                .key_origins()
+                .values()
+                .next()
+                .unwrap()
+                .tree(),
+            KeyTree::SingleKey { scope: 0 }
+        );
         let output = reparsed.outputs()[0].key_origin().unwrap();
-        assert_eq!((output.scope(), output.key_index()), (1, 99));
+        assert_eq!(
+            (output.tree(), output.key_index()),
+            (KeyTree::SingleKey { scope: 1 }, 99)
+        );
         states.push(bundle.clone());
     }
     sign_pq(&mut parts, &[1]);
     states.push(parts.pq_transparent.clone().unwrap());
     sign_pq(&mut parts, &[0]);
+    let tx = effects(&parts);
     let bundle = parts.pq_transparent.as_mut().unwrap();
-    bundle.finalize_spends().unwrap();
+    bundle.finalize_spends(&tx).unwrap();
     states.push(bundle.clone());
     for state in states {
         assert_eq!(reparse(&state), state);
@@ -1089,7 +1180,7 @@ fn the_payment_summary_shows_the_outputs_and_the_fee() {
         bundle
             .inputs()
             .iter()
-            .all(|input| input.signature().is_some())
+            .all(|input| !input.partial_signatures().is_empty())
     );
 }
 
@@ -1098,11 +1189,16 @@ fn the_payment_summary_shows_the_outputs_and_the_fee() {
 #[test]
 fn the_payment_summary_shows_value_removed_from_circulation() {
     let (mut parts, _) = pczt(1, false);
-    let mut fields = v7_fields(&parts);
+    let mut fields = v7_fields(&parts, parts.pq_transparent.as_ref());
     let removed = ZatBalance::const_from_i64(1_000);
     fields.value_deltas.fee = (fields.value_deltas.fee + removed).unwrap();
     fields.value_deltas.nsm = -removed;
-    let full_fee = Zatoshis::try_from(-v7_fields(&parts).value_deltas.fee).unwrap();
+    let full_fee = Zatoshis::try_from(
+        -v7_fields(&parts, parts.pq_transparent.as_ref())
+            .value_deltas
+            .fee,
+    )
+    .unwrap();
     let tx = TransactionData::<PcztEffects>::from_parts_v7_with_pq(
         parts.consensus_branch_id,
         parts.lock_time,
@@ -1281,25 +1377,36 @@ fn the_signer_checks_for_repeated_legacy_and_pq_outpoints() {
 fn key_origin_updates_preserve_the_previous_value_on_error() {
     let (mut parts, _) = pczt(1, false);
     let bundle = parts.pq_transparent.as_mut().unwrap();
+    let public_key = bundle.inputs()[0].single_key_public_key().unwrap().to_vec();
     let last = (1 << 31) - 1;
-    let valid = KeyOrigin::new([0; 32], last, 1, last, 0, 1);
+    let valid = KeyOrigin::new([0; 32], last, KeyTree::SingleKey { scope: 1 }, last, 0, 1);
     bundle.inputs_mut()[0]
-        .set_key_origin(valid.clone())
+        .set_key_origin(&public_key, valid.clone())
         .unwrap();
     bundle.outputs_mut()[0]
         .set_key_origin(valid.clone())
         .unwrap();
     for (account, index) in [(last + 1, 0), (0, last + 1)] {
-        let invalid = KeyOrigin::new([0; 32], account, 0, index, 0, 1);
+        let invalid = KeyOrigin::new(
+            [0; 32],
+            account,
+            KeyTree::SingleKey { scope: 0 },
+            index,
+            0,
+            1,
+        );
         assert_eq!(
-            bundle.inputs_mut()[0].set_key_origin(invalid.clone()),
+            bundle.inputs_mut()[0].set_key_origin(&public_key, invalid.clone()),
             Err(ParseError::InvalidKeyOrigin)
         );
         assert_eq!(
             bundle.outputs_mut()[0].set_key_origin(invalid),
             Err(ParseError::InvalidKeyOrigin)
         );
-        assert_eq!(bundle.inputs()[0].key_origin(), Some(&valid));
+        assert_eq!(
+            bundle.inputs()[0].key_origins().get(&public_key),
+            Some(&valid)
+        );
         assert_eq!(bundle.outputs()[0].key_origin(), Some(&valid));
     }
 }
@@ -1400,7 +1507,7 @@ mod order {
                     Ok(Some(signatures[request.pq_input()].clone()))
                 })
                 .unwrap();
-            signed.finalize_spends().unwrap();
+            signed.finalize_spends(&tx).unwrap();
             Sections {
                 unsigned,
                 signatures: signatures.clone(),
@@ -1445,13 +1552,13 @@ mod order {
         let mut bundle = sections.unsigned.clone();
         for (index, (input, holders)) in bundle.inputs.iter_mut().zip(holders).enumerate() {
             if holds(holders.signature) {
-                input.signature = Some(sections.signatures[index].clone());
+                set_single_signature(input, Some(sections.signatures[index].clone()));
             }
             if holds(holders.script_sig) {
                 input.script_sig = Some(sections.script_sigs[index].clone());
             }
             if holds(holders.key_origin) {
-                input.set_key_origin(key_origin(index as u32)).unwrap();
+                set_single_key_origin(input, key_origin(index as u32));
             }
             if holds(holders.note) {
                 input.set_proprietary("wallet:note".into(), alloc::vec![index as u8]);
@@ -1491,5 +1598,688 @@ mod order {
                 prop_assert_eq!(&reparse(section), section);
             }
         }
+    }
+}
+
+/// Spending a coin that a 2-of-3 threshold of cosigners controls, through the PCZT
+/// workflow of ZIP 48: one cosigner builds the PCZT, each signs a copy of it, and the
+/// copies are combined, finalized and extracted.
+mod threshold {
+    use super::*;
+    use ::transparent::pq::threshold::Threshold;
+
+    /// The seeds of the three cosigners' keys for this address.
+    const COSIGNERS: [u8; 3] = [11, 12, 13];
+
+    /// The value of the threshold coin.
+    const VALUE: u64 = 2_000_000;
+
+    fn public_key(seed: u8) -> Vec<u8> {
+        pq_public(seed).0.to_vec()
+    }
+
+    fn two_of_three() -> Threshold {
+        let keys = COSIGNERS.map(public_key);
+        Threshold::sorted(ParameterSet::Bonsai, 2, keys.iter().map(Vec::as_slice)).unwrap()
+    }
+
+    /// The coin the threshold controls.
+    fn coin() -> PqTxOut {
+        PqTxOut::new(
+            Zatoshis::const_from_u64(VALUE),
+            ParameterSet::Bonsai,
+            two_of_three().commitment(),
+        )
+    }
+
+    /// A builder spending the threshold coin, with its change back to the same address.
+    fn threshold_builder() -> Builder<LocalNetwork, ()> {
+        let mut builder = Builder::new(network(), NU8.into(), standard(None));
+        builder
+            .add_transparent_pq_threshold_input::<Infallible>(
+                &two_of_three(),
+                OutPoint::new([4; 32], 0),
+                coin(),
+            )
+            .unwrap();
+        #[allow(deprecated)]
+        let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+        builder
+            .add_transparent_pq_output::<Infallible>(
+                ParameterSet::Bonsai,
+                &two_of_three().commitment(),
+                Zatoshis::from_u64(VALUE - fee.into_u64()).unwrap(),
+            )
+            .unwrap();
+        builder
+    }
+
+    /// The PCZT that the proposing cosigner builds and sends to the others.
+    fn threshold_pczt() -> PcztParts<LocalNetwork> {
+        pczt_of((
+            threshold_builder(),
+            TransparentSigningSet::new(),
+            Spent {
+                transparent: Vec::new(),
+                pq: alloc::vec![coin()],
+            },
+        ))
+        .0
+    }
+
+    /// Signs `parts` as the cosigners holding the keys of `seeds` do, and returns how many
+    /// signatures they were asked for.
+    fn sign_as(parts: &mut PcztParts<LocalNetwork>, seeds: &[u8]) -> usize {
+        let tx = effects(parts);
+        let mut asked = 0;
+        parts
+            .pq_transparent
+            .as_mut()
+            .unwrap()
+            .sign(&tx, |request| {
+                let seed = seeds
+                    .iter()
+                    .find(|seed| public_key(**seed) == request.public_key());
+                asked += usize::from(seed.is_some());
+                Ok::<_, Infallible>(seed.map(|seed| bonsai_sign(*seed, request)))
+            })
+            .unwrap();
+        asked
+    }
+
+    #[test]
+    fn two_cosigners_sign_their_own_copies_and_the_combined_spend_verifies() {
+        let mut first = threshold_pczt();
+        let mut third = threshold_pczt();
+        sign_as(&mut first, &[COSIGNERS[0]]);
+        sign_as(&mut third, &[COSIGNERS[2]]);
+
+        let mut first = first;
+        let first_bundle = first.pq_transparent.take().unwrap();
+        let third_bundle = third.pq_transparent.take().unwrap();
+        let input = &first_bundle.inputs()[0];
+        assert_eq!(input.signing_keys().unwrap().0, 2);
+        assert_eq!(input.partial_signatures().len(), 1);
+        assert!(
+            input
+                .partial_signatures()
+                .contains_key(&public_key(COSIGNERS[0]))
+        );
+        // Each cosigner's wallet checks that change goes back to the address being spent.
+        assert!(first_bundle.output_is_change_to(0, &two_of_three()));
+
+        // One signature is not enough to finalize.
+        let mut alone = first_bundle.clone();
+        assert_eq!(
+            finalize_pq(&first, &mut alone),
+            Err(SpendFinalizerError::MissingSignature(0))
+        );
+        assert_eq!(alone, first_bundle);
+
+        // The copies combine, in either order, into one holding both signatures, which
+        // reads back through the parsers as itself.
+        let merged = first_bundle.clone().merge(third_bundle.clone()).unwrap();
+        assert_eq!(third_bundle.merge(first_bundle).unwrap(), merged);
+        assert_eq!(merged.inputs()[0].partial_signatures().len(), 2);
+        assert_eq!(reparse(&merged), merged);
+
+        let mut finalized = merged;
+        finalize_pq(&first, &mut finalized).unwrap();
+        let input = &finalized.inputs()[0];
+        assert!(input.partial_signatures().is_empty());
+        assert_eq!(
+            input.script_sig().unwrap().0.0.len(),
+            two_of_three().script_sig_len()
+        );
+        assert_eq!(reparse(&finalized), finalized);
+
+        first.pq_transparent = Some(finalized);
+        let tx = round_trip(&extract(&first));
+        assert_verifies(&tx, &[], &[coin()]);
+    }
+
+    /// A signer that holds more keys than the threshold needs is asked for only as many
+    /// signatures as it requires: a third would be wasted, and would break the count.
+    #[test]
+    fn a_signer_is_not_asked_past_the_threshold() {
+        let mut parts = threshold_pczt();
+        assert_eq!(sign_as(&mut parts, &COSIGNERS), 2);
+        let tx = effects(&parts);
+        let bundle = parts.pq_transparent.as_mut().unwrap();
+        assert_eq!(bundle.inputs()[0].partial_signatures().len(), 2);
+        bundle.finalize_spends(&tx).unwrap();
+        let tx = round_trip(&extract(&parts));
+        assert_verifies(&tx, &[], &[coin()]);
+
+        // A cosigner that comes later is not asked at all.
+        let mut parts = threshold_pczt();
+        sign_as(&mut parts, &COSIGNERS[..2]);
+        assert_eq!(sign_as(&mut parts, &[COSIGNERS[2]]), 0);
+    }
+
+    /// A copy holding a forged signature under the first key, with the right length, and
+    /// a copy holding valid signatures under the other two keys, as `signers` names them.
+    /// Parsing and combining cannot tell the forged one from a valid one.
+    fn forged_and_signed(signers: &[usize]) -> (PcztParts<LocalNetwork>, Bundle, Bundle) {
+        let keys: Vec<Vec<u8>> = two_of_three().keys().map(<[u8]>::to_vec).collect();
+        let seed_of = |key: &[u8]| {
+            *COSIGNERS
+                .iter()
+                .find(|seed| public_key(**seed) == key)
+                .unwrap()
+        };
+        let mut parts = threshold_pczt();
+        let mut forged = parts.pq_transparent.clone().unwrap();
+        forged.inputs[0]
+            .partial_signatures
+            .insert(keys[0].clone(), alloc::vec![0xaa; bonsai::SIGNATURE_BYTES]);
+        let forged = reparse(&forged);
+        let seeds: Vec<u8> = signers.iter().map(|&index| seed_of(&keys[index])).collect();
+        sign_as(&mut parts, &seeds);
+        let signed = parts.pq_transparent.take().unwrap();
+        (parts, forged, signed)
+    }
+
+    /// The Spend Finalizer uses only the signatures that verify, so a forged signature under
+    /// the first key does not take the place of a valid one, and the spend verifies.
+    #[test]
+    fn a_forged_signature_does_not_displace_a_valid_one() {
+        let (mut parts, forged, signed) = forged_and_signed(&[1, 2]);
+        let mut merged = forged.merge(signed).unwrap();
+        assert_eq!(merged.inputs()[0].partial_signatures().len(), 3);
+
+        finalize_pq(&parts, &mut merged).unwrap();
+        let input = &merged.inputs()[0];
+        assert!(input.partial_signatures().is_empty());
+        assert_eq!(
+            input.script_sig().unwrap().0.0.len(),
+            two_of_three().script_sig_len()
+        );
+        parts.pq_transparent = Some(merged);
+        let tx = round_trip(&extract(&parts));
+        assert_verifies(&tx, &[], &[coin()]);
+    }
+
+    /// With a forged signature and fewer valid ones than the threshold requires, the Spend
+    /// Finalizer refuses the input and changes nothing.
+    #[test]
+    fn a_forged_signature_does_not_count_toward_the_threshold() {
+        let (parts, forged, signed) = forged_and_signed(&[1]);
+        let mut merged = forged.merge(signed).unwrap();
+        assert_eq!(merged.inputs()[0].partial_signatures().len(), 2);
+        let before = merged.clone();
+        assert_eq!(
+            finalize_pq(&parts, &mut merged),
+            Err(SpendFinalizerError::MissingSignature(0))
+        );
+        assert_eq!(merged, before);
+    }
+
+    /// Two copies that hold different signatures for one key do not combine, whichever
+    /// the Combiner sees first: it cannot tell which one verifies.
+    #[test]
+    fn copies_with_different_signatures_for_one_key_do_not_combine() {
+        let mut signed = threshold_pczt();
+        sign_as(&mut signed, &[COSIGNERS[0]]);
+        let signed = signed.pq_transparent.unwrap();
+        let mut other = signed.clone();
+        let key = public_key(COSIGNERS[0]);
+        other.inputs[0]
+            .partial_signatures
+            .insert(key, alloc::vec![0xaa; bonsai::SIGNATURE_BYTES]);
+        assert_eq!(signed.clone().merge(other.clone()), None);
+        assert_eq!(other.merge(signed), None);
+    }
+
+    /// A signature or key origin for a key the body does not name is refused, by the
+    /// parser and by the Updater.
+    #[test]
+    fn keys_outside_the_threshold_are_refused() {
+        let mut parts = threshold_pczt();
+        sign_as(&mut parts, &[COSIGNERS[0]]);
+        let bundle = parts.pq_transparent.as_mut().unwrap();
+        let outsider = public_key(SEEDS[0]);
+        let origin = KeyOrigin::new([0xf0; 32], 0, KeyTree::THRESHOLD, 0, 0, 1);
+        assert_eq!(
+            bundle.inputs_mut()[0].set_key_origin(&outsider, origin.clone()),
+            Err(ParseError::UnknownKey)
+        );
+        bundle.inputs_mut()[0]
+            .set_key_origin(&public_key(COSIGNERS[1]), origin)
+            .unwrap();
+
+        let input = &bundle.inputs()[0];
+        let parse = |signatures: BTreeMap<Vec<u8>, Vec<u8>>| {
+            Input::parse(
+                *input.prevout_txid().as_ref(),
+                input.prevout_index(),
+                input.sequence(),
+                input.coin().value().into_u64(),
+                input.coin().format(),
+                input.coin().scheme(),
+                *input.coin().commitment(),
+                input.body().to_vec(),
+                input.key_origins().clone(),
+                signatures,
+                None,
+                BTreeMap::new(),
+            )
+        };
+        assert_eq!(
+            parse(input.partial_signatures().clone()).as_ref(),
+            Ok(input)
+        );
+        let mut foreign = input.partial_signatures().clone();
+        foreign.insert(outsider, alloc::vec![0xaa; bonsai::SIGNATURE_BYTES]);
+        assert_eq!(parse(foreign), Err(ParseError::UnknownKey));
+    }
+
+    /// The index of the threshold address the coin pays, in every cosigner's ZIP 48 tree.
+    const ADDRESS_INDEX: u32 = 0;
+
+    /// The seed fingerprint of the cosigner holding the key of `seed`.
+    fn fingerprint(seed: u8) -> [u8; 32] {
+        [seed; 32]
+    }
+
+    /// Where the key of the cosigner holding `seed` comes from: its ZIP 48 key at `index`.
+    fn threshold_origin(seed: u8, index: u32) -> KeyOrigin {
+        KeyOrigin::new(fingerprint(seed), 0, KeyTree::THRESHOLD, index, 0, 1)
+    }
+
+    /// The seed of the key that the cosigner holding `seed` derives at `origin`.
+    ///
+    /// This stands in for ZIP 48 and ZIP 333 derivation: the cosigner's ZIP 48 key at the
+    /// address index is its key in the threshold, and every other origin gives another key,
+    /// as a real derivation does.
+    fn derive(seed: u8, origin: &KeyOrigin) -> u8 {
+        match origin.tree() {
+            KeyTree::Threshold { .. } if origin.key_index() == ADDRESS_INDEX => seed,
+            _ => seed + 100,
+        }
+    }
+
+    /// Records each cosigner's key origin for its key, as an Updater does.
+    fn set_threshold_origins(parts: &mut PcztParts<LocalNetwork>, index: u32) {
+        let input = &mut parts.pq_transparent.as_mut().unwrap().inputs_mut()[0];
+        for seed in COSIGNERS {
+            input
+                .set_key_origin(&public_key(seed), threshold_origin(seed, index))
+                .unwrap();
+        }
+    }
+
+    /// Signs `parts` as the cosigner holding `seed` does when it finds its keys by their
+    /// origins alone: it derives at each origin with its seed fingerprint, and signs only
+    /// if the derived key is the one the request names. Returns how many it signed.
+    fn sign_by_origin_as(parts: &mut PcztParts<LocalNetwork>, seed: u8) -> usize {
+        let tx = effects(parts);
+        let mut signed = 0;
+        parts
+            .pq_transparent
+            .as_mut()
+            .unwrap()
+            .sign_by_origin(&tx, &fingerprint(seed), |request, origin| {
+                let derived = derive(seed, origin);
+                if public_key(derived) != request.public_key() {
+                    return Ok::<_, Infallible>(None);
+                }
+                signed += 1;
+                Ok(Some(bonsai_sign(derived, request)))
+            })
+            .unwrap();
+        signed
+    }
+
+    /// Parses a copy of `input` with `key_origins` in place of its own.
+    fn parse_with_origins(
+        input: &Input,
+        key_origins: BTreeMap<Vec<u8>, KeyOrigin>,
+    ) -> Result<Input, ParseError> {
+        Input::parse(
+            *input.prevout_txid().as_ref(),
+            input.prevout_index(),
+            input.sequence(),
+            input.coin().value().into_u64(),
+            input.coin().format(),
+            input.coin().scheme(),
+            *input.coin().commitment(),
+            input.body().to_vec(),
+            key_origins,
+            input.partial_signatures().clone(),
+            input.script_sig().map(|script_sig| script_sig.0.0.clone()),
+            BTreeMap::new(),
+        )
+    }
+
+    /// Cosigners that hold only their seeds find their keys through the ZIP 48 key origins
+    /// in the PCZT, and the combined spend verifies. A signer whose seed has no origin in
+    /// the section is asked for nothing.
+    #[test]
+    fn cosigners_sign_by_their_zip48_key_origins_alone() {
+        let mut proposed = threshold_pczt();
+        set_threshold_origins(&mut proposed, ADDRESS_INDEX);
+        let origins = proposed.pq_transparent.as_ref().unwrap().inputs()[0]
+            .key_origins()
+            .clone();
+        assert_eq!(origins.len(), 3);
+        for origin in origins.values() {
+            assert_eq!(origin.tree().zip_number(), 48);
+            assert_eq!(
+                origin.tree(),
+                KeyTree::Threshold {
+                    script_type: PQ_THRESHOLD_SCRIPT_TYPE
+                }
+            );
+        }
+
+        let mut outsider = threshold_pczt();
+        set_threshold_origins(&mut outsider, ADDRESS_INDEX);
+        let tx = effects(&outsider);
+        outsider
+            .pq_transparent
+            .as_mut()
+            .unwrap()
+            .sign_by_origin::<_, Infallible>(&tx, &fingerprint(SEEDS[0]), |_, _| {
+                panic!("called a signer whose seed fingerprint matches no key origin")
+            })
+            .unwrap();
+        assert!(
+            outsider.pq_transparent.as_ref().unwrap().inputs()[0]
+                .partial_signatures()
+                .is_empty()
+        );
+
+        // Each cosigner signs its own copy of the proposal.
+        let mut first = proposed;
+        let mut third = threshold_pczt();
+        set_threshold_origins(&mut third, ADDRESS_INDEX);
+        assert_eq!(sign_by_origin_as(&mut first, COSIGNERS[0]), 1);
+        assert_eq!(sign_by_origin_as(&mut third, COSIGNERS[2]), 1);
+
+        let first_bundle = first.pq_transparent.take().unwrap();
+        let merged = first_bundle
+            .merge(third.pq_transparent.take().unwrap())
+            .unwrap();
+        assert_eq!(merged.inputs()[0].key_origins(), &origins);
+        assert_eq!(merged.inputs()[0].partial_signatures().len(), 2);
+        assert_eq!(reparse(&merged), merged);
+
+        let mut finalized = merged;
+        finalize_pq(&first, &mut finalized).unwrap();
+        first.pq_transparent = Some(finalized);
+        let tx = round_trip(&extract(&first));
+        assert_verifies(&tx, &[], &[coin()]);
+    }
+
+    /// A key origin that cannot give the key it is recorded for is refused: one in the
+    /// ZIP 333 tree or under another script type by the Updater or the parser, and one at
+    /// the wrong index or of another cosigner's key by the signer, which derives a key the
+    /// request does not name. A signer that signs with such a key anyway gets an error and
+    /// adds nothing.
+    #[test]
+    fn a_mismatched_key_origin_is_refused() {
+        let parts = threshold_pczt();
+        let input = &parts.pq_transparent.as_ref().unwrap().inputs()[0];
+        let key = public_key(COSIGNERS[0]);
+
+        // A ZIP 333 origin names a single key, never a threshold cosigner's.
+        let single_key = KeyOrigin::new(
+            fingerprint(COSIGNERS[0]),
+            0,
+            KeyTree::SingleKey { scope: 0 },
+            ADDRESS_INDEX,
+            0,
+            1,
+        );
+        assert_eq!(
+            input.clone().set_key_origin(&key, single_key.clone()),
+            Err(ParseError::KeyTreeMismatch)
+        );
+        assert_eq!(
+            parse_with_origins(input, BTreeMap::from([(key.clone(), single_key)])),
+            Err(ParseError::KeyTreeMismatch)
+        );
+
+        // ZIP 48 defines one script type for PQ threshold keys.
+        let other_script_type = KeyOrigin::new(
+            fingerprint(COSIGNERS[0]),
+            0,
+            KeyTree::Threshold {
+                script_type: PQ_THRESHOLD_SCRIPT_TYPE + 1,
+            },
+            ADDRESS_INDEX,
+            0,
+            1,
+        );
+        assert_eq!(
+            input
+                .clone()
+                .set_key_origin(&key, other_script_type.clone()),
+            Err(ParseError::InvalidKeyOrigin)
+        );
+        assert_eq!(
+            parse_with_origins(input, BTreeMap::from([(key.clone(), other_script_type)])),
+            Err(ParseError::InvalidKeyOrigin)
+        );
+        let good = threshold_origin(COSIGNERS[0], ADDRESS_INDEX);
+        assert_eq!(
+            parse_with_origins(input, BTreeMap::from([(key.clone(), good)])).map(|_| ()),
+            Ok(())
+        );
+
+        // A single-key input refuses a ZIP 48 origin.
+        let (single, _) = pczt(1, false);
+        let single = &single.pq_transparent.as_ref().unwrap().inputs()[0];
+        let single_public_key = single.single_key_public_key().unwrap().to_vec();
+        assert_eq!(
+            single
+                .clone()
+                .set_key_origin(&single_public_key, threshold_origin(SEEDS[0], 0)),
+            Err(ParseError::KeyTreeMismatch)
+        );
+        assert_eq!(
+            parse_with_origins(
+                single,
+                BTreeMap::from([(single_public_key, threshold_origin(SEEDS[0], 0))])
+            ),
+            Err(ParseError::KeyTreeMismatch)
+        );
+
+        // At the wrong index each cosigner derives a key the body does not name.
+        let mut wrong_index = threshold_pczt();
+        set_threshold_origins(&mut wrong_index, ADDRESS_INDEX + 1);
+        for seed in COSIGNERS {
+            assert_eq!(sign_by_origin_as(&mut wrong_index, seed), 0);
+        }
+
+        // An origin of the first cosigner's seed recorded for the second cosigner's key
+        // gives the first cosigner's own key, which is not the one the request names.
+        let mut swapped = threshold_pczt();
+        swapped.pq_transparent.as_mut().unwrap().inputs_mut()[0]
+            .set_key_origin(
+                &public_key(COSIGNERS[1]),
+                threshold_origin(COSIGNERS[0], ADDRESS_INDEX),
+            )
+            .unwrap();
+        assert_eq!(sign_by_origin_as(&mut swapped, COSIGNERS[0]), 0);
+
+        // A signer that skips the comparison signs with a key the request does not name.
+        let tx = effects(&wrong_index);
+        let bundle = wrong_index.pq_transparent.as_mut().unwrap();
+        let seed = COSIGNERS[0];
+        assert_matches!(
+            bundle.sign_by_origin(&tx, &fingerprint(seed), |request, origin| {
+                Ok::<_, Infallible>(Some(bonsai_sign(derive(seed, origin), request)))
+            }),
+            Err(SignerError::Signature(PqSignatureError::Invalid(_)))
+        );
+        assert!(bundle.inputs()[0].partial_signatures().is_empty());
+    }
+
+    /// An output's key origin is a ZIP 333 key, which a signer re-derives to recognize its
+    /// change. A ZIP 48 cosigner key never is: the Updater and the parser refuse one, so a
+    /// host cannot label a payment to the single-key address of a cosigner's threshold key
+    /// as that cosigner's change.
+    #[test]
+    fn an_output_key_origin_is_never_a_zip48_key() {
+        let mut parts = threshold_pczt();
+        let output = &mut parts.pq_transparent.as_mut().unwrap().outputs_mut()[0];
+        let zip48 = threshold_origin(COSIGNERS[0], ADDRESS_INDEX);
+        assert_eq!(
+            output.set_key_origin(zip48.clone()),
+            Err(ParseError::KeyTreeMismatch)
+        );
+        assert_eq!(output.key_origin(), None);
+
+        let txout = *output.txout();
+        let parse = |key_origin| {
+            Output::parse(
+                txout.value().into_u64(),
+                txout.format(),
+                txout.scheme(),
+                *txout.commitment(),
+                Some(key_origin),
+                BTreeMap::new(),
+            )
+            .map(|_| ())
+        };
+        assert_eq!(parse(zip48), Err(ParseError::KeyTreeMismatch));
+
+        let zip333 = KeyOrigin::new(
+            fingerprint(COSIGNERS[0]),
+            0,
+            KeyTree::SingleKey { scope: 1 },
+            ADDRESS_INDEX,
+            0,
+            1,
+        );
+        assert_eq!(parse(zip333.clone()), Ok(()));
+        output.set_key_origin(zip333.clone()).unwrap();
+        assert_eq!(output.key_origin(), Some(&zip333));
+    }
+
+    /// Only the PCZT can bring the cosigners' signatures together, so the builds that sign
+    /// refuse a threshold input instead of leaving it unsigned.
+    #[test]
+    fn the_signing_builds_refuse_a_threshold_input() {
+        let result = threshold_builder().build(
+            &TransparentSigningSet::new(),
+            &[],
+            &[],
+            StdRng::seed_from_u64(1),
+            &::sapling::prover::mock::MockSpendProver,
+            &::sapling::prover::mock::MockOutputProver,
+            #[allow(deprecated)]
+            &zip317::FeeRule::standard(),
+        );
+        assert!(matches!(
+            result,
+            Err(crate::transaction::builder::Error::PqThresholdInputNeedsPczt)
+        ));
+
+        let result = threshold_builder().build_for_pq_signing(
+            &TransparentSigningSet::new(),
+            &[],
+            &[],
+            StdRng::seed_from_u64(1),
+            &::sapling::prover::mock::MockSpendProver,
+            &::sapling::prover::mock::MockOutputProver,
+            #[allow(deprecated)]
+            &zip317::FeeRule::standard(),
+        );
+        assert!(matches!(
+            result,
+            Err(crate::transaction::builder::Error::PqThresholdInputNeedsPczt)
+        ));
+
+        // A coin that commits to another body is not this threshold's.
+        let mut builder = Builder::new(network(), NU8.into(), standard(None));
+        let other = PqTxOut::new(
+            Zatoshis::const_from_u64(VALUE),
+            ParameterSet::Bonsai,
+            pq_public(SEEDS[0]).1,
+        );
+        assert_matches!(
+            builder.add_transparent_pq_threshold_input::<Infallible>(
+                &two_of_three(),
+                OutPoint::new([4; 32], 0),
+                other,
+            ),
+            Err(crate::transaction::builder::Error::PqInputKeyMismatch)
+        );
+    }
+
+    /// Change to an address the transaction does not spend is not change by the initial
+    /// threshold rule.
+    #[test]
+    fn change_to_another_address_is_not_change() {
+        let (parts, _) = pczt(2, false);
+        let bundle = parts.pq_transparent.unwrap();
+        assert!(!bundle.output_is_change_to(0, &two_of_three()));
+        assert!(!bundle.output_is_change_to(1, &two_of_three()));
+    }
+
+    /// A host that adds a coin of its own address to the spend, and pays everything back
+    /// to that address, does not make the payment change: the output must pay the
+    /// threshold the cosigner's own policy names, not merely some coin being spent.
+    #[test]
+    fn change_to_a_coin_the_host_added_is_not_change() {
+        // A 1-of-2 over one cosigner's key and the host's own: the host alone can spend
+        // it, yet its body names a key the cosigner holds.
+        let host = Threshold::sorted(
+            ParameterSet::Bonsai,
+            1,
+            [public_key(COSIGNERS[0]), public_key(SEEDS[0])]
+                .iter()
+                .map(Vec::as_slice),
+        )
+        .unwrap();
+        let host_coin = PqTxOut::new(
+            Zatoshis::const_from_u64(10_000),
+            ParameterSet::Bonsai,
+            host.commitment(),
+        );
+        let mut builder = Builder::new(network(), NU8.into(), standard(None));
+        for (index, (threshold, coin)) in [(two_of_three(), coin()), (host.clone(), host_coin)]
+            .iter()
+            .enumerate()
+        {
+            builder
+                .add_transparent_pq_threshold_input::<Infallible>(
+                    threshold,
+                    OutPoint::new([4; 32], index as u32),
+                    *coin,
+                )
+                .unwrap();
+        }
+        #[allow(deprecated)]
+        let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+        builder
+            .add_transparent_pq_output::<Infallible>(
+                ParameterSet::Bonsai,
+                &host.commitment(),
+                Zatoshis::from_u64(VALUE + 10_000 - fee.into_u64()).unwrap(),
+            )
+            .unwrap();
+        let (parts, _) = pczt_of((
+            builder,
+            TransparentSigningSet::new(),
+            Spent {
+                transparent: Vec::new(),
+                pq: alloc::vec![coin(), host_coin],
+            },
+        ));
+        let bundle = parts.pq_transparent.unwrap();
+
+        // The output does pay a coin that the transaction spends.
+        assert_eq!(
+            bundle.outputs()[0].txout().commitment(),
+            bundle.inputs()[1].coin().commitment()
+        );
+        // It is change only to the threshold the host chose, never to the cosigner's own.
+        assert!(!bundle.output_is_change_to(0, &two_of_three()));
+        assert!(bundle.output_is_change_to(0, &host));
+        assert!(!bundle.output_is_change_to(1, &host));
     }
 }
