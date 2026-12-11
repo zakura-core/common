@@ -230,4 +230,64 @@ mod tests {
             );
         }
     }
+
+    /// The shared lookup vectors that start from a public key: the published Bonsai key's
+    /// commitment is the one this crate computes, and the address carries it as a Bonsai
+    /// receiver on its network, alone or beside Orchard.
+    #[test]
+    fn the_public_key_vectors_match_the_commitment() {
+        use zcash_address::unified::pq_lookup::{self, TEST_VECTORS_JSON};
+
+        let vectors: serde_json::Value =
+            serde_json::from_str(TEST_VECTORS_JSON).expect("the vector file is valid JSON");
+        let mut checked = 0;
+        for case in vectors["cases"].as_array().expect("cases is an array") {
+            let Some(public_key) = case["public_key_hex"].as_str() else {
+                continue;
+            };
+            let name = case["name"].as_str().unwrap();
+            let net = match case["network"].as_str().unwrap() {
+                "main" => NetworkType::Main,
+                "test" => NetworkType::Test,
+                "regtest" => NetworkType::Regtest,
+                other => panic!("unknown network {other}"),
+            };
+            let public_key = hex::decode(public_key).unwrap();
+            // The vectors use the published known-answer key.
+            assert_eq!(public_key, bonsai_key(), "{name}");
+            let parameters = ParameterSet::from_scheme(case["scheme"].as_u64().unwrap() as u8)
+                .expect("a public-key case names a defined scheme");
+            let expected = commitment(parameters, &public_key).expect("key length matches");
+            assert_eq!(
+                case["commitment_hex"].as_str().unwrap(),
+                hex::encode(expected),
+                "{name} ({net:?})"
+            );
+
+            let (found, address) = Address::decode(case["address"].as_str().unwrap())
+                .map(|(found, _, address)| (found, address))
+                .expect("a public-key case is a valid address");
+            assert_eq!(found, net, "{name}");
+            assert!(
+                address
+                    .items()
+                    .contains(&Receiver::PqTransparent(PqReceiver::new(
+                        parameters.address_scheme(),
+                        expected
+                    ))),
+                "{name} ({net:?}) does not carry the key's receiver"
+            );
+            if case["lookup_eligible"].as_bool().unwrap() {
+                let lookup = pq_lookup::parse(case["address"].as_str().unwrap(), net).unwrap();
+                assert_eq!(lookup.commitment(), &expected, "{name}");
+                assert_eq!(
+                    ParameterSet::from_address_scheme(lookup.scheme()),
+                    Some(parameters)
+                );
+            }
+            checked += 1;
+        }
+        // The lookup string and the Orchard pair, on each of three networks.
+        assert_eq!(checked, 6);
+    }
 }

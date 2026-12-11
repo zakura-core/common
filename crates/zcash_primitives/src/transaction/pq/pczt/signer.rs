@@ -6,6 +6,7 @@ use transparent::{bundle::TxOut, sighash::TransparentAuthorizingContext};
 use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 
 use super::KeyOrigin;
+use super::summary::PaymentSummary;
 use crate::transaction::{
     Authorization, TransactionData,
     builder::{PqSignatureError, PqSigningRequest},
@@ -77,7 +78,11 @@ impl super::Bundle {
 
     /// Checks v7 transaction rules, outpoints, claimed coin values, and existing
     /// signatures before preparing the unsigned inputs. The returned signer borrows
-    /// the bundle so a wallet can review it before releasing any signatures.
+    /// the bundle so a wallet can review it before releasing any signatures, and gives the
+    /// [`PaymentSummary`] of the transaction for that review.
+    ///
+    /// Returns [`SignerError::Unsummarizable`] for a coinbase transaction, which pays no
+    /// fee, or one whose totals are out of the range of amounts.
     pub fn prepare_signing<A, E>(
         &mut self,
         tx: &TransactionData<A>,
@@ -103,13 +108,17 @@ impl super::Bundle {
                 .map(|(value, script_pubkey)| TxOut::new(value, script_pubkey))
                 .collect()
         });
-        tx.check_transparent_delta(&legacy_coins, &self.coins())
+        let coins = self.coins();
+        tx.check_transparent_delta(&legacy_coins, &coins)
             .map_err(|_| SignerError::TransparentDeltaMismatch)?;
         let requests = self.signing_requests(tx)?;
+        let summary =
+            PaymentSummary::new(tx, &legacy_coins, &coins).ok_or(SignerError::Unsummarizable)?;
 
         Ok(PreparedSigner {
             bundle: self,
             requests,
+            summary,
         })
     }
 
@@ -199,12 +208,24 @@ impl super::Bundle {
 pub struct PreparedSigner<'a> {
     bundle: &'a mut super::Bundle,
     requests: Vec<PqSigningRequest>,
+    summary: PaymentSummary,
 }
 
 impl PreparedSigner<'_> {
     /// The section whose inputs and outputs the wallet can now review.
     pub fn bundle(&self) -> &super::Bundle {
         self.bundle
+    }
+
+    /// What the transaction pays: each output and its value, the value it spends, and its
+    /// fee. A hardware signer's policy layer shows and checks this before it signs; see
+    /// [`PaymentSummary`].
+    ///
+    /// It exists only once [`super::Bundle::prepare_signing`] has checked the transaction's
+    /// effects against the section and the claimed coin values against the value pool
+    /// delta, so it describes the transaction that the signatures commit to.
+    pub fn payment_summary(&self) -> &PaymentSummary {
+        &self.summary
     }
 
     /// Verifies the entire batch before storing any signature.
@@ -295,6 +316,9 @@ pub enum SignerError<E> {
     /// of the legacy and PQ outputs, are not the transparent value pool delta that the
     /// transaction commits to.
     TransparentDeltaMismatch,
+    /// The transaction has no [`PaymentSummary`]: it is a coinbase transaction, which pays
+    /// no fee, or a total of its values is outside the range of amounts.
+    Unsummarizable,
     /// A signer callback failed.
     Signer(E),
     /// The signer callback returned a signature that is the wrong length or does not
@@ -321,6 +345,9 @@ impl<E: fmt::Display> fmt::Display for SignerError<E> {
             Self::TransparentDeltaMismatch => f.write_str(
                 "the claimed values of the spent coins do not match the transparent value pool delta",
             ),
+            Self::Unsummarizable => {
+                f.write_str("the transaction's payments cannot be summarized for review")
+            }
             Self::Signer(e) => write!(f, "the PQ signer failed: {e}"),
             Self::Signature(e) => e.fmt(f),
         }

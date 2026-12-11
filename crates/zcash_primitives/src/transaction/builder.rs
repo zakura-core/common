@@ -63,6 +63,7 @@ use super::components::sapling::zip212_enforcement;
 mod pq_signing;
 #[cfg(feature = "circuits")]
 pub use pq_signing::PqUnsignedTransaction;
+pub use pq_signing::encoding as pq_signing_encoding;
 pub use pq_signing::{PqSignatureError, PqSigningRequest, PqSigningRequestId};
 
 /// The default transaction expiry delta before NU7.
@@ -1167,10 +1168,7 @@ impl PqBuilder {
                 .spend
                 .script_sig_len(input.coin.parameters(), input.body.len());
             crate::transaction::fees::transparent::InputSize::Known(
-                36 + 4
-                    + v7::SIGHASH_INFO_V0.len()
-                    + zcash_protocol::encoding::CompactSize::serialized_size(script_len)
-                    + script_len,
+                crate::transaction::pq::pq_input_size(script_len),
             )
         })
     }
