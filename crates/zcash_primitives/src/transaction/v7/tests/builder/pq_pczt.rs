@@ -2153,6 +2153,42 @@ mod threshold {
         )
     }
 
+    /// The fixed external level in ZIP 48 is implicit. The origin still carries the
+    /// script type and the address index independently.
+    #[test]
+    fn zip48_origin_preserves_script_type_and_nonzero_address_index() {
+        use zip32::{
+            ChildIndex,
+            registered::{PathElement, cryptovalue_from_subpath},
+        };
+
+        let origin = threshold_origin(COSIGNERS[0], 9);
+        let tag = [origin.scheme(), origin.mode()];
+        let path = [
+            PathElement::new(ChildIndex::hardened(origin.coin_type()), &[]),
+            PathElement::new(ChildIndex::hardened(origin.account()), &[]),
+            PathElement::new(ChildIndex::hardened(origin.tree().branch()), &[]),
+            PathElement::new(ChildIndex::hardened(0), &[]),
+            PathElement::new(ChildIndex::hardened(origin.index()), &tag),
+        ];
+        let seed: Vec<u8> = (0..32).collect();
+        let material = cryptovalue_from_subpath(
+            b"Zcash PQ transparent keys",
+            &seed,
+            origin.tree().zip_number().try_into().unwrap(),
+            &path,
+        )
+        .unwrap();
+        // Same independent Testnet vector as wallet-libraries' ZIP 48 derivation test.
+        let digest = blake2b_simd::Params::new()
+            .hash_length(32)
+            .hash(&material[..60]);
+        assert_eq!(
+            digest.to_hex().as_str(),
+            "ad11148ef12938510bfa5eda7211c627d5e05cb6040b5e976283c3ae5989f902"
+        );
+    }
+
     /// The seed of the key that the cosigner holding `seed` derives at `origin`.
     ///
     /// This stands in for ZIP 48 and ZIP 333 derivation: the cosigner's ZIP 48 key at the

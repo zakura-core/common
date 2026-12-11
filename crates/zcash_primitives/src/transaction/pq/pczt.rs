@@ -598,14 +598,13 @@ impl Output {
 }
 
 /// The ZIP 48 Revision 1 script type of a post-quantum threshold key: the hardened level
-/// after the account in `m_pq / 48' / coin_type' / account' / script_type' / (index', tag)`.
+/// after the account in `m_pq / 48' / coin_type' / account' / script_type' / 0' / (index', tag)`.
 ///
-/// The value is provisional in the draft that defines it, and may change before the draft
-/// is adopted.
+/// Revision 1 fixes the change level at hardened zero. Signers insert it after the
+/// script type when deriving the key. The PCZT carries only the script type in `branch`.
 pub const PQ_THRESHOLD_SCRIPT_TYPE: u32 = 133_273;
 
-/// The key tree a PQ key is derived in, with the level of the path between the account and
-/// the key index.
+/// The key tree and the first path component after the account.
 ///
 /// A script may contain keys from several derivation ZIPs. Each map entry names its own tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -616,7 +615,7 @@ pub enum KeyTree {
         scope: u32,
     },
     /// A ZIP 48 Revision 1 threshold cosigner key, at
-    /// `m_pq / 48' / coin_type' / account' / script_type' / (index', tag)`.
+    /// `m_pq / 48' / coin_type' / account' / script_type' / 0' / (index', tag)`.
     Threshold {
         /// The script type. Signing by origin supports only [`PQ_THRESHOLD_SCRIPT_TYPE`].
         script_type: u32,
@@ -642,7 +641,8 @@ impl KeyTree {
         }
     }
 
-    /// The unhardened path element between the account and index.
+    /// The first child number after the account, without the hardened bit. For ZIP 48
+    /// this is the script type, followed by an implicit hardened zero.
     pub fn branch(&self) -> u32 {
         match *self {
             Self::SingleKey { scope } => scope,
@@ -731,7 +731,7 @@ impl KeyOrigin {
         self.account
     }
 
-    /// The key tree, and the level of the path between the account and the key index: the
+    /// The key tree and the first level after the account: the
     /// scope of a single key, or the script type of a threshold cosigner key.
     pub fn tree(&self) -> KeyTree {
         self.tree
