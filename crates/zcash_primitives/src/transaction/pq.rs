@@ -492,11 +492,10 @@ pub fn zip317_pq_inputs_fee(
     transparent_output_sizes: impl IntoIterator<Item = usize>,
     pq_outputs: usize,
 ) -> Result<Zatoshis, super::fees::zip317::FeeError> {
-    use super::fees::{FeeRule as _, transparent::InputSize};
-    // The ZIP 317 rule depends on neither the network nor the height.
-    fee_rule.fee_required(
-        &zcash_protocol::consensus::MAIN_NETWORK,
-        zcash_protocol::consensus::BlockHeight::from_u32(0),
+    use super::fees::transparent::InputSize;
+    // PQ spends are only valid from NU8 onward.
+    fee_rule.fee_for_upgrade(
+        true,
         core::iter::repeat_n(InputSize::Known(pq_input_size(script_sig_len)), count),
         transparent_output_sizes
             .into_iter()
