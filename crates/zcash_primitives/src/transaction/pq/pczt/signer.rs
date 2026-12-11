@@ -1,3 +1,4 @@
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -37,8 +38,7 @@ impl super::Bundle {
     /// from any key.
     ///
     /// Each signature must have the parameter set's length and verify against the
-    /// request, or this returns an error. Signatures accepted before the error stay in
-    /// the section.
+    /// request, or this returns an error. An error leaves the section unchanged.
     ///
     /// The wallet verifies ownership and approves payments before signing.
     pub fn sign<A, E>(
@@ -207,7 +207,7 @@ impl PreparedSigner<'_> {
         self.bundle
     }
 
-    /// Verifies and stores each signature supplied by the caller.
+    /// Verifies the entire batch before storing any signature.
     pub fn sign<E>(
         self,
         mut sign: impl FnMut(&PqSigningRequest) -> Result<Option<Vec<u8>>, E>,
@@ -225,8 +225,7 @@ impl PreparedSigner<'_> {
     /// [`KeyOrigin::tree`] names, and return `None` unless the derived public key is
     /// [`PqSigningRequest::public_key`], which is a key that the input's body names. A
     /// signature by any other key does not verify against the request, so this returns
-    /// [`SignerError::Signature`] without storing that signature. Signatures accepted
-    /// earlier in the call stay in the section.
+    /// [`SignerError::Signature`] and stores none of the call's signatures.
     ///
     /// Parsing and the Updater keep each origin in the tree of its body's kind, so a
     /// threshold input's origins are all ZIP 48 cosigner keys and a single-key input's
@@ -245,24 +244,32 @@ impl PreparedSigner<'_> {
     }
 
     /// Asks `sign` for each request's signature, passing the origin of the request's key if
-    /// the section has one, and verifies and stores each signature it returns.
+    /// the section has one, and verifies each signature it returns. Stores them only once
+    /// every one has verified.
     fn sign_requests<E>(
         self,
         mut sign: impl FnMut(&PqSigningRequest, Option<&KeyOrigin>) -> Result<Option<Vec<u8>>, E>,
     ) -> Result<(), SignerError<E>> {
+        let mut signatures = Vec::with_capacity(self.requests.len());
+        let mut staged = BTreeMap::<usize, usize>::new();
         for request in self.requests {
-            let input = &mut self.bundle.inputs[request.pq_input()];
+            let input = &self.bundle.inputs[request.pq_input()];
             let required = input.signing_keys().map_or(0, |(required, _)| required);
-            if input.partial_signatures.len() >= required {
+            let staged_here = staged.get(&request.pq_input()).copied().unwrap_or(0);
+            if input.partial_signatures.len() + staged_here >= required {
                 continue;
             }
             let key_origin = input.key_origins.get(request.public_key());
             if let Some(signature) = sign(&request, key_origin).map_err(SignerError::Signer)? {
                 request.check(&signature).map_err(SignerError::Signature)?;
-                input
-                    .partial_signatures
-                    .insert(request.public_key().to_vec(), signature);
+                *staged.entry(request.pq_input()).or_default() += 1;
+                signatures.push((request.pq_input(), request.public_key().to_vec(), signature));
             }
+        }
+        for (index, public_key, signature) in signatures {
+            self.bundle.inputs[index]
+                .partial_signatures
+                .insert(public_key, signature);
         }
         Ok(())
     }

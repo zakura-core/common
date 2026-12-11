@@ -284,17 +284,29 @@ impl Input {
     /// Records where the signing key `public_key` comes from. This is an Updater
     /// operation.
     ///
-    /// Returns `false`, and changes nothing, if the body does not name `public_key`, or if
-    /// `key_origin` is not in the tree of the body's kind: a single-key body's key comes
-    /// from ZIP 333 ([`KeyTree::SingleKey`]), and each key of a threshold body from ZIP 48
-    /// with the script type [`PQ_THRESHOLD_SCRIPT_TYPE`] ([`KeyTree::THRESHOLD`]).
-    #[must_use]
-    pub fn set_key_origin(&mut self, public_key: &[u8], key_origin: KeyOrigin) -> bool {
-        if !self.names_key(public_key) || !self.uses_tree_of(&key_origin) {
-            return false;
+    /// Changes nothing and returns an error if:
+    /// - the origin's account or key index is 2^31 or more ([`ParseError::InvalidKeyOrigin`]);
+    /// - the body does not name `public_key` ([`ParseError::UnknownKey`]);
+    /// - `key_origin` is not in the tree of the body's kind ([`ParseError::KeyTreeMismatch`]):
+    ///   a single-key body's key comes from ZIP 333 ([`KeyTree::SingleKey`]), and each key of
+    ///   a threshold body from ZIP 48 with the script type [`PQ_THRESHOLD_SCRIPT_TYPE`]
+    ///   ([`KeyTree::THRESHOLD`]).
+    ///
+    /// [`Self::parse`] refuses such an origin too.
+    pub fn set_key_origin(
+        &mut self,
+        public_key: &[u8],
+        key_origin: KeyOrigin,
+    ) -> Result<(), ParseError> {
+        parse::check_key_origin(Some(&key_origin))?;
+        if !self.names_key(public_key) {
+            return Err(ParseError::UnknownKey);
+        }
+        if !self.uses_tree_of(&key_origin) {
+            return Err(ParseError::KeyTreeMismatch);
         }
         self.key_origins.insert(public_key.to_vec(), key_origin);
-        true
+        Ok(())
     }
 
     /// Stores a proprietary value. This is an Updater operation.
@@ -416,17 +428,19 @@ impl Output {
 
     /// Records where the output's key comes from. This is an Updater operation.
     ///
-    /// Returns `false`, and changes nothing, if `key_origin` is not a ZIP 333 key
-    /// ([`KeyTree::SingleKey`]). A ZIP 48 cosigner key is never the key of a single-key
-    /// output, so a signer that derived at such an origin and found the output pays it
-    /// would be accepting a payment to one cosigner's threshold key as change.
-    #[must_use]
-    pub fn set_key_origin(&mut self, key_origin: KeyOrigin) -> bool {
+    /// Changes nothing and returns an error if the origin's account or key index is 2^31 or
+    /// more ([`ParseError::InvalidKeyOrigin`]), or if `key_origin` is not a ZIP 333 key
+    /// ([`KeyTree::SingleKey`], else [`ParseError::KeyTreeMismatch`]). A ZIP 48 cosigner key
+    /// is never the key of a single-key output, so a signer that derived at such an origin
+    /// and found the output pays it would be accepting a payment to one cosigner's threshold
+    /// key as change. [`Self::parse`] refuses such an origin too.
+    pub fn set_key_origin(&mut self, key_origin: KeyOrigin) -> Result<(), ParseError> {
+        parse::check_key_origin(Some(&key_origin))?;
         if !matches!(key_origin.tree(), KeyTree::SingleKey { .. }) {
-            return false;
+            return Err(ParseError::KeyTreeMismatch);
         }
         self.key_origin = Some(key_origin);
-        true
+        Ok(())
     }
 
     /// Stores a proprietary value. This is an Updater operation.
@@ -503,6 +517,10 @@ pub struct KeyOrigin {
 
 impl KeyOrigin {
     /// Constructs a key origin.
+    ///
+    /// A section holds only a key origin whose account and key index are below 2^31:
+    /// [`Input::set_key_origin`], [`Output::set_key_origin`] and the parsers refuse any
+    /// other.
     pub fn new(
         seed_fingerprint: [u8; 32],
         account: u32,

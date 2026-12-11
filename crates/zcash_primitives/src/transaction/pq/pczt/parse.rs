@@ -179,9 +179,9 @@ impl Output {
 ///
 /// The key derivation uses the account and index as hardened child indices: it adds 2^31
 /// to each and refuses a value that does not fit. ZIP 48 Revision 1 defines one script type
-/// for PQ threshold keys, and a signer refuses to derive under any other. Parsing refuses
-/// such an origin first, so no Signer derives from one.
-fn check_key_origin(key_origin: Option<&KeyOrigin>) -> Result<(), ParseError> {
+/// for PQ threshold keys, and a signer refuses to derive under any other. Parsing and the
+/// Updater refuse such an origin first, so no Signer derives from one.
+pub(super) fn check_key_origin(key_origin: Option<&KeyOrigin>) -> Result<(), ParseError> {
     const HARDENED: u32 = 1 << 31;
     let Some(origin) = key_origin else {
         return Ok(());
@@ -208,7 +208,7 @@ fn parse_txout(
     Ok(PqTxOut::new(value, parameters, commitment))
 }
 
-/// Errors that can occur while parsing a PQ PCZT section.
+/// Errors that can occur while parsing or updating a PQ PCZT section.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParseError {
     /// The section has more than 65,536 inputs.

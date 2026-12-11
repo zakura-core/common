@@ -384,7 +384,7 @@ fn set_single_signature(input: &mut Input, signature: Option<Vec<u8>>) {
 /// Records where the key of a single-key input comes from.
 fn set_single_key_origin(input: &mut Input, key_origin: KeyOrigin) {
     let public_key = input.single_key_public_key().unwrap().to_vec();
-    assert!(input.set_key_origin(&public_key, key_origin));
+    input.set_key_origin(&public_key, key_origin).unwrap();
 }
 
 #[test]
@@ -587,6 +587,49 @@ fn the_signer_refuses_a_bad_signature() {
             if expected == bonsai::SIGNATURE_BYTES
     );
     assert_eq!(single_signature(&bundle.inputs()[0]), None);
+}
+
+#[test]
+fn a_refused_batch_leaves_every_input_unchanged() {
+    let (mut parts, _) = pczt(2, false);
+    let tx = effects(&parts);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    let before = bundle.clone();
+    // The second input gets a signature that does not verify, a signature with a
+    // trailing byte, or a failing callback.
+    for failure in 0..3 {
+        let result = bundle.sign(&tx, |request| {
+            let mut signature = bonsai_sign(SEEDS[request.pq_input()], request);
+            match (request.pq_input(), failure) {
+                (0, _) => Ok(Some(signature)),
+                (_, 0) => {
+                    signature[0] ^= 1;
+                    Ok(Some(signature))
+                }
+                (_, 1) => {
+                    signature.push(0);
+                    Ok(Some(signature))
+                }
+                _ => Err("the device was unplugged"),
+            }
+        });
+        match failure {
+            0 => assert_matches!(
+                result,
+                Err(SignerError::Signature(PqSignatureError::Invalid(_)))
+            ),
+            1 => assert_matches!(
+                result,
+                Err(SignerError::Signature(PqSignatureError::Length { .. }))
+            ),
+            _ => assert_matches!(result, Err(SignerError::Signer(_))),
+        }
+        assert!(
+            bundle.inputs()[0].partial_signatures().is_empty(),
+            "failure {failure} left input 0 signed"
+        );
+        assert_eq!(*bundle, before);
+    }
 }
 
 #[test]
@@ -1002,14 +1045,16 @@ fn the_section_round_trips_through_the_parsers() {
             input.set_proprietary("wallet:note".into(), alloc::vec![index as u8]);
         }
         // The scope is carried as written, whatever its value.
-        assert!(bundle.outputs_mut()[0].set_key_origin(KeyOrigin::new(
-            [0xf0; 32],
-            0,
-            KeyTree::SingleKey { scope: 1 },
-            99,
-            0,
-            1,
-        )));
+        bundle.outputs_mut()[0]
+            .set_key_origin(KeyOrigin::new(
+                [0xf0; 32],
+                0,
+                KeyTree::SingleKey { scope: 1 },
+                99,
+                0,
+                1,
+            ))
+            .unwrap();
         let reparsed = reparse(bundle);
         assert_eq!(
             reparsed.inputs()[1]
@@ -1104,6 +1149,44 @@ fn the_signer_checks_for_repeated_legacy_and_pq_outpoints() {
             crate::transaction::v7::TransactionRuleError::DuplicatePrevout
         ))
     );
+}
+
+#[test]
+fn key_origin_updates_preserve_the_previous_value_on_error() {
+    let (mut parts, _) = pczt(1, false);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    let public_key = bundle.inputs()[0].single_key_public_key().unwrap().to_vec();
+    let last = (1 << 31) - 1;
+    let valid = KeyOrigin::new([0; 32], last, KeyTree::SingleKey { scope: 1 }, last, 0, 1);
+    bundle.inputs_mut()[0]
+        .set_key_origin(&public_key, valid.clone())
+        .unwrap();
+    bundle.outputs_mut()[0]
+        .set_key_origin(valid.clone())
+        .unwrap();
+    for (account, index) in [(last + 1, 0), (0, last + 1)] {
+        let invalid = KeyOrigin::new(
+            [0; 32],
+            account,
+            KeyTree::SingleKey { scope: 0 },
+            index,
+            0,
+            1,
+        );
+        assert_eq!(
+            bundle.inputs_mut()[0].set_key_origin(&public_key, invalid.clone()),
+            Err(ParseError::InvalidKeyOrigin)
+        );
+        assert_eq!(
+            bundle.outputs_mut()[0].set_key_origin(invalid),
+            Err(ParseError::InvalidKeyOrigin)
+        );
+        assert_eq!(
+            bundle.inputs()[0].key_origins().get(&public_key),
+            Some(&valid)
+        );
+        assert_eq!(bundle.outputs()[0].key_origin(), Some(&valid));
+    }
 }
 
 /// Property tests: the order in which a transaction's PQ signatures arrive does not change
@@ -1260,7 +1343,7 @@ mod order {
             }
         }
         if holds(output_origin) {
-            assert!(bundle.outputs[0].set_key_origin(key_origin(99)));
+            bundle.outputs[0].set_key_origin(key_origin(99)).unwrap();
         }
         bundle
     }
@@ -1535,8 +1618,13 @@ mod threshold {
         let bundle = parts.pq_transparent.as_mut().unwrap();
         let outsider = public_key(SEEDS[0]);
         let origin = KeyOrigin::new([0xf0; 32], 0, KeyTree::THRESHOLD, 0, 0, 1);
-        assert!(!bundle.inputs_mut()[0].set_key_origin(&outsider, origin.clone()));
-        assert!(bundle.inputs_mut()[0].set_key_origin(&public_key(COSIGNERS[1]), origin));
+        assert_eq!(
+            bundle.inputs_mut()[0].set_key_origin(&outsider, origin.clone()),
+            Err(ParseError::UnknownKey)
+        );
+        bundle.inputs_mut()[0]
+            .set_key_origin(&public_key(COSIGNERS[1]), origin)
+            .unwrap();
 
         let input = &bundle.inputs()[0];
         let parse = |signatures: BTreeMap<Vec<u8>, Vec<u8>>| {
@@ -1593,7 +1681,9 @@ mod threshold {
     fn set_threshold_origins(parts: &mut PcztParts<LocalNetwork>, index: u32) {
         let input = &mut parts.pq_transparent.as_mut().unwrap().inputs_mut()[0];
         for seed in COSIGNERS {
-            assert!(input.set_key_origin(&public_key(seed), threshold_origin(seed, index)));
+            input
+                .set_key_origin(&public_key(seed), threshold_origin(seed, index))
+                .unwrap();
         }
     }
 
@@ -1720,7 +1810,10 @@ mod threshold {
             0,
             1,
         );
-        assert!(!input.clone().set_key_origin(&key, single_key.clone()));
+        assert_eq!(
+            input.clone().set_key_origin(&key, single_key.clone()),
+            Err(ParseError::KeyTreeMismatch)
+        );
         assert_eq!(
             parse_with_origins(input, BTreeMap::from([(key.clone(), single_key)])),
             Err(ParseError::KeyTreeMismatch)
@@ -1737,10 +1830,11 @@ mod threshold {
             0,
             1,
         );
-        assert!(
-            !input
+        assert_eq!(
+            input
                 .clone()
-                .set_key_origin(&key, other_script_type.clone())
+                .set_key_origin(&key, other_script_type.clone()),
+            Err(ParseError::InvalidKeyOrigin)
         );
         assert_eq!(
             parse_with_origins(input, BTreeMap::from([(key.clone(), other_script_type)])),
@@ -1756,10 +1850,11 @@ mod threshold {
         let (single, _) = pczt(1, false);
         let single = &single.pq_transparent.as_ref().unwrap().inputs()[0];
         let single_public_key = single.single_key_public_key().unwrap().to_vec();
-        assert!(
-            !single
+        assert_eq!(
+            single
                 .clone()
-                .set_key_origin(&single_public_key, threshold_origin(SEEDS[0], 0))
+                .set_key_origin(&single_public_key, threshold_origin(SEEDS[0], 0)),
+            Err(ParseError::KeyTreeMismatch)
         );
         assert_eq!(
             parse_with_origins(
@@ -1779,12 +1874,12 @@ mod threshold {
         // An origin of the first cosigner's seed recorded for the second cosigner's key
         // gives the first cosigner's own key, which is not the one the request names.
         let mut swapped = threshold_pczt();
-        assert!(
-            swapped.pq_transparent.as_mut().unwrap().inputs_mut()[0].set_key_origin(
+        swapped.pq_transparent.as_mut().unwrap().inputs_mut()[0]
+            .set_key_origin(
                 &public_key(COSIGNERS[1]),
-                threshold_origin(COSIGNERS[0], ADDRESS_INDEX)
+                threshold_origin(COSIGNERS[0], ADDRESS_INDEX),
             )
-        );
+            .unwrap();
         assert_eq!(sign_by_origin_as(&mut swapped, COSIGNERS[0]), 0);
 
         // A signer that skips the comparison signs with a key the request does not name.
@@ -1809,7 +1904,10 @@ mod threshold {
         let mut parts = threshold_pczt();
         let output = &mut parts.pq_transparent.as_mut().unwrap().outputs_mut()[0];
         let zip48 = threshold_origin(COSIGNERS[0], ADDRESS_INDEX);
-        assert!(!output.set_key_origin(zip48.clone()));
+        assert_eq!(
+            output.set_key_origin(zip48.clone()),
+            Err(ParseError::KeyTreeMismatch)
+        );
         assert_eq!(output.key_origin(), None);
 
         let txout = *output.txout();
@@ -1835,7 +1933,7 @@ mod threshold {
             1,
         );
         assert_eq!(parse(zip333.clone()), Ok(()));
-        assert!(output.set_key_origin(zip333.clone()));
+        output.set_key_origin(zip333.clone()).unwrap();
         assert_eq!(output.key_origin(), Some(&zip333));
     }
 
