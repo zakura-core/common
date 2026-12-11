@@ -483,8 +483,8 @@ pub fn max_pq_inputs(
 ///
 /// This is the fee the builder computes for the same transaction. ZIP 317 counts a
 /// post-quantum input or output as a transparent one of its size, and rounds the inputs'
-/// total size up to whole 150-byte actions. One Bonsai single-key input is 53 logical
-/// actions, and `n` of them are `ceil(7,903 n / 150)`: six are 317, not 318.
+/// total size up to whole 160-byte actions. One Bonsai single-key input is 50 logical
+/// actions, and `n` of them are `ceil(7,903 n / 160)`: six are 297.
 pub fn zip317_pq_inputs_fee(
     fee_rule: &super::fees::zip317::FeeRule,
     count: usize,
@@ -492,11 +492,10 @@ pub fn zip317_pq_inputs_fee(
     transparent_output_sizes: impl IntoIterator<Item = usize>,
     pq_outputs: usize,
 ) -> Result<Zatoshis, super::fees::zip317::FeeError> {
-    use super::fees::{FeeRule as _, transparent::InputSize};
-    // The ZIP 317 rule depends on neither the network nor the height.
-    fee_rule.fee_required(
-        &zcash_protocol::consensus::MAIN_NETWORK,
-        zcash_protocol::consensus::BlockHeight::from_u32(0),
+    use super::fees::transparent::InputSize;
+    // PQ spends are only valid from NU8 onward.
+    fee_rule.fee_for_upgrade(
+        true,
         core::iter::repeat_n(InputSize::Known(pq_input_size(script_sig_len)), count),
         transparent_output_sizes
             .into_iter()
