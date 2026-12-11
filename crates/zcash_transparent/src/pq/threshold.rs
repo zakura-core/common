@@ -34,15 +34,25 @@ use super::{ParameterSet, output::commitment_to};
 /// The fewest keys a threshold body has. One key is the single-key body instead.
 pub const MIN_KEYS: usize = 2;
 
-/// The most keys a threshold body has.
+/// The most keys a threshold body created by [`Threshold::sorted`] has.
 ///
-/// Consensus would admit up to 200 candidate keys in this template, since each costs one
-/// operation, but a spend may run at most [`MAX_INPUT_CHECKS`] checks. Twenty keys matches the
-/// key limit of a legacy `sortedmulti` descriptor and keeps the body short enough for a signer
-/// to show every key.
+/// Consensus and [ZIP 374] admit up to [`MAX_BODY_KEYS`] candidate keys in this template
+/// (each costs one operation), while a spend may run at most [`MAX_INPUT_CHECKS`] checks.
+/// Twenty keys matches the key limit of a legacy `sortedmulti` descriptor and ZIP 48
+/// Revision 1, and keeps newly constructed bodies short enough for a signer to show every
+/// key.
+///
+/// [ZIP 374]: https://zips.z.cash/zip-0374
 pub const MAX_KEYS: usize = 20;
 
+/// The most candidate keys a [ZIP 374] threshold body recognized by [`Threshold::from_body`]
+/// may contain.
+///
+/// [ZIP 374]: https://zips.z.cash/zip-0374
+pub const MAX_BODY_KEYS: usize = 200;
+
 const _: () = assert!(MAX_KEYS <= MAX_INPUT_CHECKS);
+const _: () = assert!(MAX_KEYS <= MAX_BODY_KEYS);
 
 /// `OP_NUMEQUAL`.
 const OP_NUMEQUAL: u8 = 0x9c;
@@ -136,10 +146,16 @@ impl Threshold {
     ) -> Result<Self, Error> {
         let mut keys: Vec<Vec<u8>> = keys.into_iter().map(<[u8]>::to_vec).collect();
         keys.sort();
-        Self::new(parameters, required, keys)
+        Self::new(parameters, required, keys, MIN_KEYS, MAX_KEYS)
     }
 
-    fn new(parameters: ParameterSet, required: usize, keys: Vec<Vec<u8>>) -> Result<Self, Error> {
+    fn new(
+        parameters: ParameterSet,
+        required: usize,
+        keys: Vec<Vec<u8>>,
+        min_keys: usize,
+        max_keys: usize,
+    ) -> Result<Self, Error> {
         let expected = parameters.public_key_bytes();
         if let Some(key) = keys.iter().find(|key| key.len() != expected) {
             return Err(Error::PublicKeyLength {
@@ -147,10 +163,11 @@ impl Threshold {
                 actual: key.len(),
             });
         }
-        if !(MIN_KEYS..=MAX_KEYS).contains(&keys.len()) {
+        if !(min_keys..=max_keys).contains(&keys.len()) {
             return Err(Error::KeyCount(keys.len()));
         }
-        if required == 0 || required > keys.len() {
+        let max_required = keys.len().min(MAX_INPUT_CHECKS);
+        if required == 0 || required > max_required {
             return Err(Error::Required {
                 required,
                 keys: keys.len(),
@@ -168,8 +185,11 @@ impl Threshold {
         })
     }
 
-    /// The threshold that `body` writes, if it is this module's template over distinct keys
-    /// of `parameters`, in any key order.
+    /// The threshold that `body` writes, if it is this module's template over 1 to
+    /// [`MAX_BODY_KEYS`] distinct keys of `parameters` with `1 <= k <= min(n, MAX_INPUT_CHECKS)`,
+    /// in any key order ([ZIP 374]).
+    ///
+    /// [ZIP 374]: https://zips.z.cash/zip-0374
     pub fn from_body(parameters: ParameterSet, body: &[u8]) -> Option<Self> {
         let key_bytes = parameters.public_key_bytes();
         let mut rest = body;
@@ -192,7 +212,8 @@ impl Threshold {
             keys.push(key.to_vec());
             rest = after;
         }
-        let threshold = Self::new(parameters, decode_required(rest)?, keys).ok()?;
+        let threshold =
+            Self::new(parameters, decode_required(rest)?, keys, 1, MAX_BODY_KEYS).ok()?;
         // Comparing with the encoding rules out every non-minimal spelling of the template.
         (threshold.body().0 == body).then_some(threshold)
     }
@@ -302,9 +323,9 @@ impl Threshold {
 }
 
 /// The minimal encoding of the threshold number: `OP_1` to `OP_16`, or a one-byte push
-/// for 17 to [`MAX_KEYS`].
+/// for 17 to [`MAX_INPUT_CHECKS`].
 fn encode_required(bytes: &mut Vec<u8>, required: usize) {
-    debug_assert!((1..=MAX_KEYS).contains(&required));
+    debug_assert!((1..=MAX_INPUT_CHECKS).contains(&required));
     if required <= 16 {
         bytes.push(0x50 + required as u8);
     } else {
@@ -664,5 +685,74 @@ mod tests {
             .unwrap();
         assert!(spends(&threshold, &script_sig));
         assert_eq!(script_sig.0.len(), threshold.script_sig_len());
+    }
+
+    #[test]
+    fn from_body_accepts_full_zip374_key_and_threshold_range() {
+        let key_with_id = |id: u16| {
+            let mut key = vec![0u8; bonsai::PUBLIC_KEY_BYTES];
+            key[..2].copy_from_slice(&id.to_le_bytes());
+            key
+        };
+        let build_body = |keys: &[Vec<u8>], required: usize| {
+            let mut body = Vec::new();
+            for (index, key) in keys.iter().enumerate() {
+                body.push(bonsai::PUBLIC_KEY_BYTES as u8);
+                body.extend_from_slice(key);
+                body.push(if index == 0 {
+                    OP_CHECKPQSIG
+                } else {
+                    OP_CHECKPQSIGADD
+                });
+            }
+            if required <= 16 {
+                body.push(0x50 + required as u8);
+            } else {
+                body.extend_from_slice(&[0x01, required as u8]);
+            }
+            body.push(OP_NUMEQUAL);
+            body
+        };
+
+        // 1-of-1 threshold body (`<pk> OP_CHECKPQSIG OP_1 OP_NUMEQUAL`), distinct from
+        // the 42-byte single-key body.
+        let (real_keys, real_sigs) = signers(2);
+        let one_of_one = build_body(&real_keys[..1], 1);
+        let parsed = Threshold::from_body(PARAMETERS, &one_of_one).unwrap();
+        assert_eq!(parsed.required(), 1);
+        assert_eq!(parsed.keys().len(), 1);
+        let script = parsed
+            .script_sig(|key| Some(real_sigs[key].as_slice()))
+            .unwrap();
+        assert!(spends(&parsed, &script));
+
+        // 2-of-25 threshold body (above ZIP 48's 20-key policy cap, within ZIP 374's 200).
+        let mut keys_25: Vec<Vec<u8>> = (2..25).map(key_with_id).collect();
+        keys_25.push(real_keys[0].clone());
+        keys_25.push(real_keys[1].clone());
+        let body_25 = build_body(&keys_25, 2);
+        let parsed_25 = Threshold::from_body(PARAMETERS, &body_25).unwrap();
+        assert_eq!(parsed_25.required(), 2);
+        assert_eq!(parsed_25.keys().len(), 25);
+        let script_25 = parsed_25
+            .script_sig(|key| real_sigs.get(key).map(Vec::as_slice))
+            .unwrap();
+        assert!(spends(&parsed_25, &script_25));
+
+        // 20-of-200 is the ZIP 374 upper bound; 21-of-200 and 1-of-201 are refused.
+        let keys_200: Vec<Vec<u8>> = (0..MAX_BODY_KEYS as u16).map(key_with_id).collect();
+        let parsed_200 = Threshold::from_body(PARAMETERS, &build_body(&keys_200, 20)).unwrap();
+        assert_eq!(parsed_200.required(), 20);
+        assert_eq!(parsed_200.keys().len(), MAX_BODY_KEYS);
+        assert_eq!(
+            Threshold::from_body(PARAMETERS, &build_body(&keys_200, 21)),
+            None
+        );
+
+        let keys_201: Vec<Vec<u8>> = (0..=(MAX_BODY_KEYS as u16)).map(key_with_id).collect();
+        assert_eq!(
+            Threshold::from_body(PARAMETERS, &build_body(&keys_201, 1)),
+            None
+        );
     }
 }

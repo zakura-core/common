@@ -917,6 +917,8 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
                 consensus_branch_id: self.consensus_branch_id,
                 lock_time: 0,
                 expiry_height: self.expiry_height,
+                fee,
+                zip233_amount: Zatoshis::ZERO,
                 transparent: None,
                 sapling: None,
                 orchard: orchard_bundle,
@@ -989,6 +991,20 @@ pub struct PcztParts<P: consensus::Parameters> {
     pub consensus_branch_id: BranchId,
     pub lock_time: u32,
     pub expiry_height: BlockHeight,
+    /// The explicit transaction fee in zatoshis.
+    ///
+    /// A v7 PCZT encodes this in `Global.fee` and carries its negation as the fee
+    /// bundle's entry in `mValuePoolDeltas` ([ZIP 2002], [ZIP 374]).
+    ///
+    /// [ZIP 2002]: https://zips.z.cash/zip-2002
+    /// [ZIP 374]: https://zips.z.cash/zip-0374
+    pub fee: Zatoshis,
+    /// The amount in zatoshis that the transaction removes from circulation under
+    /// [ZIP 233]. Always zero before v7; a v7 PCZT encodes this in `Global.zip233_amount`
+    /// and carries its negation as the NSM entry in `mValuePoolDeltas`.
+    ///
+    /// [ZIP 233]: https://zips.z.cash/zip-0233
+    pub zip233_amount: Zatoshis,
     pub transparent: Option<transparent::pczt::Bundle>,
     pub sapling: Option<sapling::pczt::Bundle>,
     pub orchard: Option<orchard::pczt::Bundle>,
@@ -1115,11 +1131,13 @@ impl PqBuilder {
                 prevout_txid: zcash_protocol::TxId::from_bytes(*input.prevout.hash()),
                 prevout_index: input.prevout.n(),
                 sequence: None,
+                required_time_lock_time: None,
+                required_height_lock_time: None,
+                input_script: None,
                 coin: input.coin,
-                body: input.body,
-                key_origins: Default::default(),
+                body: Some(input.body),
                 partial_signatures: Default::default(),
-                script_sig: None,
+                key_origins: Default::default(),
                 proprietary: Default::default(),
             })
             .collect();
@@ -1128,7 +1146,9 @@ impl PqBuilder {
             .into_iter()
             .map(|txout| Output {
                 txout,
-                key_origin: None,
+                body: None,
+                key_origins: Default::default(),
+                user_address: None,
                 proprietary: Default::default(),
             })
             .collect();
@@ -2714,14 +2734,11 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// build process.
     ///
     /// A v7 PCZT may carry legacy and post-quantum transparent inputs and outputs beside
-    /// Sapling, Orchard and Ironwood bundles, but must not be a coinbase transaction or
-    /// remove value from circulation (ZIP 233). Such
-    /// a PCZT needs no global field that a v6 PCZT lacks: its transparent value pool delta
-    /// follows from the values of its legacy and post-quantum inputs and outputs, each
-    /// shielded bundle carries its own delta as its value balance, and the fee delta is
-    /// the negated sum of those. A v7 coinbase transaction or removal returns
-    /// [`Error::PcztUnsupported`], and one that breaks a v7 transaction rule, such as one
-    /// without outputs, returns [`Error::V7Transaction`].
+    /// Sapling, Orchard and Ironwood bundles, together with the explicit `fee` (ZIP 2002)
+    /// and any `zip233_amount` removal from circulation (ZIP 233), but must not be a
+    /// coinbase transaction. A v7 coinbase transaction returns [`Error::PcztUnsupported`],
+    /// and a transaction that breaks a v7 transaction rule, such as one without outputs,
+    /// returns [`Error::V7Transaction`].
     ///
     /// Each shielded signature of a v7 transaction signs its own digest ([ZIP 248]),
     /// which [`V7SignatureHashes::shielded_sighashes`] computes from the transaction's
@@ -2740,12 +2757,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         fee_rule: &FR,
     ) -> Result<PcztResult<P>, Error<FR::Error>> {
         let version = self.transaction_version()?;
-        // A v7 coinbase transaction has a coinbase bundle, and a ZIP 233 removal has an NSM
-        // value pool delta. PCZTs represent neither.
-        if version == TxVersion::V7
-            && (!matches!(self.build_config, BuildConfig::Standard { .. })
-                || !self.zip233_amount.is_zero())
-        {
+        // A v7 coinbase transaction has a coinbase bundle, which PCZTs do not represent.
+        if version == TxVersion::V7 && !matches!(self.build_config, BuildConfig::Standard { .. }) {
             return Err(Error::PcztUnsupported(version));
         }
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
@@ -2864,6 +2877,12 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 consensus_branch_id: self.consensus_branch_id,
                 lock_time: 0,
                 expiry_height: self.expiry_height,
+                fee,
+                zip233_amount: if v7 {
+                    self.zip233_amount
+                } else {
+                    Zatoshis::ZERO
+                },
                 transparent: transparent_bundle,
                 sapling: sapling_bundle,
                 orchard: orchard_bundle,

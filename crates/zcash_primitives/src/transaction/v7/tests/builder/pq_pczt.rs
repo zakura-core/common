@@ -204,7 +204,8 @@ fn v7_fields(parts: &PcztParts<LocalNetwork>, pq: Option<&Bundle>) -> V7Fields {
     V7Fields {
         value_deltas: ValueDeltas {
             transparent,
-            fee: -transparent,
+            fee: -ZatBalance::from(parts.fee),
+            nsm: -ZatBalance::from(parts.zip233_amount),
             ..ValueDeltas::default()
         },
         coinbase_bundle: None,
@@ -371,8 +372,19 @@ fn externally_signed(pq_inputs: usize, with_transparent: bool) -> Transaction {
     unsigned.finish().unwrap().transaction().clone()
 }
 
+const TEST_COIN_TYPE: u32 = 1;
+const BONSAI_SCHEME: u8 = 1;
+
 fn key_origin(index: u32) -> KeyOrigin {
-    KeyOrigin::new([0xf0; 32], 0, KeyTree::SingleKey { scope: 0 }, index, 0, 1)
+    KeyOrigin::new(
+        [0xf0; 32],
+        TEST_COIN_TYPE,
+        0,
+        KeyTree::SingleKey { scope: 0 },
+        index,
+        BONSAI_SCHEME,
+        0,
+    )
 }
 
 /// The signature of a single-key input, if a Signer added one.
@@ -414,13 +426,18 @@ fn the_builder_fills_the_pq_section() {
         let public_key = pq_key(SEEDS[index]).0.public_key();
         assert_eq!(input.single_key_public_key(), Some(&public_key[..]));
         assert_eq!(single_signature(input), None);
-        assert_eq!(input.script_sig(), None);
+        assert_eq!(input.input_script(), None);
+        assert_eq!(input.required_time_lock_time(), None);
+        assert_eq!(input.required_height_lock_time(), None);
     }
     assert_eq!(bundle.outputs().len(), 1);
     assert_eq!(
         bundle.outputs()[0].txout().commitment(),
         &pq_key(CHANGE_SEED).1
     );
+    assert_eq!(bundle.outputs()[0].body(), None);
+    assert!(bundle.outputs()[0].key_origins().is_empty());
+    assert_eq!(bundle.outputs()[0].user_address(), None);
 }
 
 /// Signing, finalizing and extracting through the PCZT gives spends that verify, and
@@ -442,12 +459,12 @@ fn the_pczt_extracts_the_externally_signed_transaction() {
                     == Some(bonsai::SIGNATURE_BYTES))
         );
         bundle.finalize_spends(&tx).unwrap();
-        assert!(
-            bundle
-                .inputs()
-                .iter()
-                .all(|input| single_signature(input).is_none())
-        );
+        assert!(bundle.inputs().iter().all(|input| {
+            input.body().is_none()
+                && input.partial_signatures().is_empty()
+                && input.key_origins().is_empty()
+                && input.input_script().is_some()
+        }));
         let tx = round_trip(&extract(&parts));
         assert_verifies(&tx, &spent.transparent, &spent.pq);
         let expected = externally_signed(pq_inputs, with_transparent);
@@ -490,40 +507,42 @@ fn the_combiner_merges_two_partial_signers() {
     assert_verifies(&tx, &spent.transparent, &spent.pq);
 }
 
-/// A section whose `scriptSig` does not spend an input's signature does not merge with
-/// the section that holds the signature, in either order. Otherwise the Spend Finalizer
-/// would keep that `scriptSig` and drop the valid signature.
+/// Combining a finalized copy (whose `body` and `partial_signatures` were cleared by the
+/// Spend Finalizer) with a signed copy merges their optional fields cleanly in either
+/// order, and combining two copies with different `input_script`s fails.
 #[test]
-fn the_combiner_refuses_a_script_sig_that_does_not_spend_the_signature() {
+fn the_combiner_merges_finalized_and_signed_copies() {
     let (mut parts, spent) = pczt(1, false);
-    let unsigned = parts.pq_transparent.clone().unwrap();
     sign_pq(&mut parts, &[0]);
     let signed = parts.pq_transparent.take().unwrap();
     let mut finalized = signed.clone();
     finalize_pq(&parts, &mut finalized).unwrap();
+    assert!(finalized.inputs()[0].body().is_none());
 
-    // A scriptSig that pushes another signature.
-    let mut unrelated = unsigned;
-    unrelated.inputs[0].script_sig = Some(other_script_sig(&finalized.inputs()[0]));
-    assert_eq!(signed.clone().merge(unrelated.clone()), None);
-    assert_eq!(unrelated.merge(signed.clone()), None);
+    // Two copies with conflicting `input_script`s do not combine.
+    let mut conflicting = finalized.clone();
+    conflicting.inputs[0].input_script = Some(other_input_script(&finalized.inputs()[0]));
+    assert_eq!(finalized.clone().merge(conflicting.clone()), None);
+    assert_eq!(conflicting.merge(finalized.clone()), None);
 
-    // The scriptSig that the Spend Finalizer writes from the same signature merges, and
-    // the merged input verifies.
+    // Combining a signed copy (with `body` and `partial_signatures`) with the finalized
+    // copy (with `input_script` and cleared `body`) succeeds in either order.
     for merged in [
         signed.clone().merge(finalized.clone()),
         finalized.merge(signed),
     ] {
         let mut merged = merged.unwrap();
+        assert!(merged.inputs()[0].body().is_some());
+        assert!(merged.inputs()[0].input_script().is_some());
         finalize_pq(&parts, &mut merged).unwrap();
         parts.pq_transparent = Some(merged);
         assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
     }
 }
 
-/// The finalized `scriptSig` of `input` with one byte of its signature changed.
-fn other_script_sig(input: &Input) -> Script {
-    let mut bytes = input.script_sig().unwrap().0.0.clone();
+/// The finalized `input_script` of `input` with one byte of its signature changed.
+fn other_input_script(input: &Input) -> Script {
+    let mut bytes = input.input_script().unwrap().0.0.clone();
     bytes[8] ^= 1;
     Script(zcash_script::script::Code(bytes))
 }
@@ -559,7 +578,7 @@ fn the_combiner_refuses_another_sequence_number() {
                 // still verifies.
                 let mut merged = merged.expect(&context);
                 assert_eq!(merged.inputs()[0].effective_sequence(), u32::MAX);
-                if merged.inputs()[0].script_sig().is_none() {
+                if merged.inputs()[0].input_script().is_none() {
                     finalize_pq(&parts, &mut merged).unwrap();
                 }
                 parts.pq_transparent = Some(merged);
@@ -671,12 +690,13 @@ fn the_signer_checks_every_input_before_it_signs_one() {
     {
         // Input 1 spends a coin that commits to `OP_1`, which no key signs.
         let input = &mut parts.pq_transparent.as_mut().unwrap().inputs[1];
-        input.body = alloc::vec![0x51];
+        let custom_body = alloc::vec![0x51];
         input.coin = PqTxOut::new(
             input.coin.value(),
             ParameterSet::Bonsai,
-            ::transparent::pq::output::commitment_to(&input.body),
+            ::transparent::pq::output::commitment_to(&custom_body),
         );
+        input.body = Some(custom_body);
     }
     let tx = effects(&parts);
     let mut calls = 0;
@@ -707,10 +727,10 @@ fn the_signer_verifies_an_existing_signature_or_script_sig() {
     let unsigned = parts.pq_transparent.clone().unwrap();
     let garbage = alloc::vec![0xaa; bonsai::SIGNATURE_BYTES];
     let garbage_script_sig = script_sig_of(&unsigned.inputs()[1], &garbage);
-    for (signature, script_sig) in [(Some(garbage), None), (None, Some(garbage_script_sig))] {
+    for (signature, input_script) in [(Some(garbage), None), (None, Some(garbage_script_sig))] {
         let mut poisoned = unsigned.clone();
         set_single_signature(&mut poisoned.inputs[1], signature);
-        poisoned.inputs[1].script_sig = script_sig;
+        poisoned.inputs[1].input_script = input_script;
         // Parsing cannot verify either without the transaction's effects.
         let mut poisoned = reparse(&poisoned);
         let mut calls = 0;
@@ -725,12 +745,13 @@ fn the_signer_verifies_an_existing_signature_or_script_sig() {
         assert_eq!(single_signature(&poisoned.inputs()[0]), None);
     }
 
-    // Another signer's valid signature, and then its finalized `scriptSig`, pass.
+    // Another signer's valid signature, and then its finalized `input_script`, pass.
     sign_pq(&mut parts, &[1]);
     let mut finalized = parts.pq_transparent.clone().unwrap();
     let signature = single_signature(&finalized.inputs[1]).unwrap().to_vec();
     set_single_signature(&mut finalized.inputs[1], None);
-    finalized.inputs[1].script_sig = Some(script_sig_of(&finalized.inputs()[1], &signature));
+    finalized.inputs[1].input_script = Some(script_sig_of(&finalized.inputs()[1], &signature));
+    finalized.inputs[1].body = None;
     for bundle in [parts.pq_transparent.clone().unwrap(), finalized] {
         let mut bundle = reparse(&bundle);
         let mut asked = Vec::new();
@@ -747,9 +768,9 @@ fn the_signer_verifies_an_existing_signature_or_script_sig() {
     }
 }
 
-/// The `scriptSig` that the Spend Finalizer writes for `input` from `signature`.
+/// The `input_script` that the Spend Finalizer writes for `input` from `signature`.
 fn script_sig_of(input: &Input, signature: &[u8]) -> Script {
-    crate::transaction::pq::single_key_script_sig(signature, input.body())
+    crate::transaction::pq::single_key_script_sig(signature, input.body().unwrap())
 }
 
 #[test]
@@ -764,41 +785,50 @@ fn the_spend_finalizer_needs_every_signature() {
         Err(SpendFinalizerError::MissingSignature(1))
     );
     assert_eq!(*bundle, before);
-    assert_eq!(bundle.extract(), Err(TxExtractorError::MissingScriptSig(0)));
+    assert_eq!(
+        bundle.extract(),
+        Err(TxExtractorError::MissingInputScript(0))
+    );
 }
 
 #[test]
 fn parsing_checks_the_body_and_the_lengths() {
     let (parts, _) = pczt(1, false);
     let input = &parts.pq_transparent.as_ref().unwrap().inputs()[0];
-    let parse =
-        |body: Vec<u8>, scheme: u8, signature: Option<Vec<u8>>, script_sig: Option<Vec<u8>>| {
-            Input::parse(
-                *input.prevout_txid().as_ref(),
-                input.prevout_index(),
-                input.sequence(),
-                input.coin().value().into_u64(),
-                input.coin().format(),
-                scheme,
-                *input.coin().commitment(),
-                body,
-                BTreeMap::new(),
-                single_key_signatures(input, signature),
-                script_sig,
-                BTreeMap::new(),
-            )
-        };
-    let body = input.body().to_vec();
-    assert_eq!(parse(body.clone(), 1, None, None).as_ref(), Ok(input));
+    let parse = |body: Option<Vec<u8>>,
+                 scheme: u8,
+                 signature: Option<Vec<u8>>,
+                 input_script: Option<Vec<u8>>| {
+        Input::parse(
+            *input.prevout_txid().as_ref(),
+            input.prevout_index(),
+            input.sequence(),
+            input.required_time_lock_time(),
+            input.required_height_lock_time(),
+            input_script,
+            input.coin().value().into_u64(),
+            input.coin().format(),
+            scheme,
+            *input.coin().commitment(),
+            body,
+            single_key_signatures(input, signature),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+    };
+    let body = input.body().unwrap().to_vec();
+    assert_eq!(parse(Some(body.clone()), 1, None, None).as_ref(), Ok(input));
+    // Absent body (e.g. redacted) parses cleanly.
+    assert!(parse(None, 1, None, None).is_ok());
     let mut other_body = body.clone();
     other_body[1] ^= 1;
     assert_eq!(
-        parse(other_body, 1, None, None),
+        parse(Some(other_body), 1, None, None),
         Err(ParseError::BodyMismatch)
     );
     assert_eq!(
         parse(
-            alloc::vec![0; zcash_script::pq::MAX_BODY_BYTES + 1],
+            Some(alloc::vec![0; zcash_script::pq::MAX_BODY_BYTES + 1]),
             1,
             None,
             None
@@ -807,15 +837,15 @@ fn parsing_checks_the_body_and_the_lengths() {
     );
     assert_eq!(
         parse(
-            body.clone(),
+            Some(body.clone()),
             1,
             None,
             Some(alloc::vec![0; zcash_script::pq::MAX_INPUT_SCRIPT_BYTES + 1])
         ),
-        Err(ParseError::ScriptSigTooLarge)
+        Err(ParseError::InputScriptTooLarge)
     );
     assert_eq!(
-        parse(body.clone(), 2, None, None),
+        parse(Some(body.clone()), 2, None, None),
         Err(ParseError::UnknownFormat {
             format: 0,
             scheme: 2
@@ -823,7 +853,7 @@ fn parsing_checks_the_body_and_the_lengths() {
     );
     assert_eq!(
         parse(
-            body,
+            Some(body),
             1,
             Some(alloc::vec![0; bonsai::SIGNATURE_BYTES + 1]),
             None
@@ -833,36 +863,6 @@ fn parsing_checks_the_body_and_the_lengths() {
             actual: bonsai::SIGNATURE_BYTES + 1
         })
     );
-}
-
-#[test]
-fn parsing_checks_that_the_script_sig_spends_the_signature() {
-    let (mut parts, _) = pczt(1, false);
-    sign_pq(&mut parts, &[0]);
-    let signed = parts.pq_transparent.take().unwrap();
-    let mut finalized = signed.clone();
-    finalize_pq(&parts, &mut finalized).unwrap();
-    let input = &signed.inputs()[0];
-    let script_sig = finalized.inputs()[0].script_sig().unwrap();
-    let parse = |script_sig: Option<&Script>| {
-        Input::parse(
-            *input.prevout_txid().as_ref(),
-            input.prevout_index(),
-            input.sequence(),
-            input.coin().value().into_u64(),
-            input.coin().format(),
-            input.coin().scheme(),
-            *input.coin().commitment(),
-            input.body().to_vec(),
-            BTreeMap::new(),
-            input.partial_signatures().clone(),
-            script_sig.map(|script_sig| script_sig.0.0.clone()),
-            BTreeMap::new(),
-        )
-    };
-    assert!(parse(Some(script_sig)).is_ok());
-    let other = other_script_sig(&finalized.inputs()[0]);
-    assert_eq!(parse(Some(&other)), Err(ParseError::ScriptSigMismatch));
 }
 
 /// A section cannot spend one outpoint twice, or the null outpoint: the transaction would
@@ -884,14 +884,16 @@ fn parsing_refuses_a_repeated_or_null_outpoint() {
             prevout_txid,
             prevout_index,
             input.sequence(),
+            input.required_time_lock_time(),
+            input.required_height_lock_time(),
+            None,
             input.coin().value().into_u64(),
             input.coin().format(),
             input.coin().scheme(),
             *input.coin().commitment(),
-            input.body().to_vec(),
+            input.body().map(<[u8]>::to_vec),
             BTreeMap::new(),
             BTreeMap::new(),
-            None,
             BTreeMap::new(),
         )
     };
@@ -901,30 +903,31 @@ fn parsing_refuses_a_repeated_or_null_outpoint() {
     assert!(parse([2; 32], u32::MAX).is_ok());
 }
 
-/// A key origin names a ZIP 32 account and key index below 2^31, which the key derivation
-/// uses as hardened child indices.
+/// A key origin must satisfy ZIP 374 / ZIP 48 field bounds: account and index below 2^31,
+/// ZIP 333 scope in `{0, 1}`, matching Bonsai scheme (`1`), and mode in `{0, 1}`.
 #[test]
 fn parsing_checks_the_key_origin_ranges() {
     let (parts, _) = pczt(1, false);
     let bundle = parts.pq_transparent.unwrap();
     let input = &bundle.inputs()[0];
     let output = &bundle.outputs()[0];
+    let input_pk = input.single_key_public_key().unwrap().to_vec();
+    let output_pk = pq_key(CHANGE_SEED).0.public_key().to_vec();
     let parse = |key_origin: KeyOrigin| {
         let input = Input::parse(
             *input.prevout_txid().as_ref(),
             input.prevout_index(),
             input.sequence(),
+            input.required_time_lock_time(),
+            input.required_height_lock_time(),
+            None,
             input.coin().value().into_u64(),
             input.coin().format(),
             input.coin().scheme(),
             *input.coin().commitment(),
-            input.body().to_vec(),
-            BTreeMap::from([(
-                input.single_key_public_key().unwrap().to_vec(),
-                key_origin.clone(),
-            )]),
+            input.body().map(<[u8]>::to_vec),
             BTreeMap::new(),
-            None,
+            BTreeMap::from([(input_pk.clone(), key_origin.clone())]),
             BTreeMap::new(),
         )
         .map(|_| ());
@@ -933,7 +936,9 @@ fn parsing_checks_the_key_origin_ranges() {
             output.txout().format(),
             output.txout().scheme(),
             *output.txout().commitment(),
-            Some(key_origin),
+            None,
+            BTreeMap::from([(output_pk.clone(), key_origin)]),
+            None,
             BTreeMap::new(),
         )
         .map(|_| ());
@@ -941,70 +946,133 @@ fn parsing_checks_the_key_origin_ranges() {
         input
     };
     const LAST: u32 = (1 << 31) - 1;
-    for (account, key_index) in [(0, 0), (LAST, LAST)] {
+    for (account, index, scope, mode) in [(0, 0, 0, 0), (LAST, LAST, 1, 1)] {
         assert_eq!(
             parse(KeyOrigin::new(
                 [0xf0; 32],
+                TEST_COIN_TYPE,
                 account,
-                KeyTree::SingleKey { scope: 0 },
-                key_index,
-                0,
-                1
+                KeyTree::SingleKey { scope },
+                index,
+                BONSAI_SCHEME,
+                mode,
             )),
             Ok(())
         );
     }
-    for (account, key_index) in [(LAST + 1, 0), (0, LAST + 1), (u32::MAX, u32::MAX)] {
-        assert_eq!(
-            parse(KeyOrigin::new(
-                [0xf0; 32],
-                account,
-                KeyTree::SingleKey { scope: 0 },
-                key_index,
-                0,
-                1
-            )),
-            Err(ParseError::InvalidKeyOrigin)
-        );
+    for bad in [
+        KeyOrigin::new(
+            [0xf0; 32],
+            TEST_COIN_TYPE,
+            LAST + 1,
+            KeyTree::SingleKey { scope: 0 },
+            0,
+            BONSAI_SCHEME,
+            0,
+        ),
+        KeyOrigin::new(
+            [0xf0; 32],
+            TEST_COIN_TYPE,
+            0,
+            KeyTree::SingleKey { scope: 0 },
+            LAST + 1,
+            BONSAI_SCHEME,
+            0,
+        ),
+        KeyOrigin::new(
+            [0xf0; 32],
+            TEST_COIN_TYPE,
+            u32::MAX,
+            KeyTree::SingleKey { scope: 0 },
+            u32::MAX,
+            BONSAI_SCHEME,
+            0,
+        ),
+        KeyOrigin::new(
+            [0xf0; 32],
+            TEST_COIN_TYPE,
+            0,
+            KeyTree::SingleKey { scope: 2 },
+            0,
+            BONSAI_SCHEME,
+            0,
+        ),
+        KeyOrigin::new(
+            [0xf0; 32],
+            TEST_COIN_TYPE,
+            0,
+            KeyTree::SingleKey { scope: 0 },
+            0,
+            0,
+            0,
+        ),
+        KeyOrigin::new(
+            [0xf0; 32],
+            TEST_COIN_TYPE,
+            0,
+            KeyTree::SingleKey { scope: 0 },
+            0,
+            2,
+            0,
+        ),
+        KeyOrigin::new(
+            [0xf0; 32],
+            TEST_COIN_TYPE,
+            0,
+            KeyTree::SingleKey { scope: 0 },
+            0,
+            BONSAI_SCHEME,
+            2,
+        ),
+    ] {
+        assert_eq!(parse(bad), Err(ParseError::InvalidKeyOrigin));
     }
 }
 
-/// A `scriptSig` must push the input's body last, minimally, as every spend of the coin
-/// does.
+/// An `input_script` must push the input's committed body last, minimally, whether `body`
+/// is present or cleared.
 #[test]
 fn parsing_checks_that_a_script_sig_pushes_the_body_last() {
     let (parts, _) = pczt(2, false);
     let bundle = parts.pq_transparent.as_ref().unwrap();
     let input = &bundle.inputs()[0];
-    let parse = |script_sig: Vec<u8>| {
+    let parse = |body: Option<Vec<u8>>, input_script: Vec<u8>| {
         Input::parse(
             *input.prevout_txid().as_ref(),
             input.prevout_index(),
             input.sequence(),
+            input.required_time_lock_time(),
+            input.required_height_lock_time(),
+            Some(input_script),
             input.coin().value().into_u64(),
             input.coin().format(),
             input.coin().scheme(),
             *input.coin().commitment(),
-            input.body().to_vec(),
+            body,
             BTreeMap::new(),
             BTreeMap::new(),
-            Some(script_sig),
             BTreeMap::new(),
         )
     };
     let signature = alloc::vec![0xaa; bonsai::SIGNATURE_BYTES];
-    let script_sig = script_sig_of(input, &signature).0.0;
-    assert!(parse(script_sig.clone()).is_ok());
+    let input_script = script_sig_of(input, &signature).0.0;
+    let body = input.body().unwrap().to_vec();
+    assert!(parse(Some(body.clone()), input_script.clone()).is_ok());
+    assert!(parse(None, input_script.clone()).is_ok());
     // `OP_1`, a script that pushes another input's body last, and a script that is not
     // push-only.
-    let mut not_push_only = script_sig.clone();
+    let mut not_push_only = input_script.clone();
     not_push_only.push(0xac);
-    for script_sig in [
+    for bad in [
         alloc::vec![0x51],
         script_sig_of(&bundle.inputs()[1], &signature).0.0,
         not_push_only,
     ] {
-        assert_eq!(parse(script_sig), Err(ParseError::InvalidScriptSig));
+        assert_eq!(
+            parse(Some(body.clone()), bad.clone()),
+            Err(ParseError::InvalidInputScript)
+        );
+        assert_eq!(parse(None, bad), Err(ParseError::InvalidInputScript));
     }
 }
 
@@ -1019,14 +1087,16 @@ fn reparse(bundle: &Bundle) -> Bundle {
                 *input.prevout_txid().as_ref(),
                 input.prevout_index(),
                 input.sequence(),
+                input.required_time_lock_time(),
+                input.required_height_lock_time(),
+                input.input_script().map(|s| s.0.0.clone()),
                 input.coin().value().into_u64(),
                 input.coin().format(),
                 input.coin().scheme(),
                 *input.coin().commitment(),
-                input.body().to_vec(),
-                input.key_origins().clone(),
+                input.body().map(<[u8]>::to_vec),
                 input.partial_signatures().clone(),
-                input.script_sig().map(|s| s.0.0.clone()),
+                input.key_origins().clone(),
                 input.proprietary().clone(),
             )
         })
@@ -1041,7 +1111,9 @@ fn reparse(bundle: &Bundle) -> Bundle {
                 output.txout().format(),
                 output.txout().scheme(),
                 *output.txout().commitment(),
-                output.key_origin().cloned(),
+                output.body().map(<[u8]>::to_vec),
+                output.key_origins().clone(),
+                output.user_address().map(alloc::string::String::from),
                 output.proprietary().clone(),
             )
         })
@@ -1054,23 +1126,37 @@ fn reparse(bundle: &Bundle) -> Bundle {
 fn the_section_round_trips_through_the_parsers() {
     let (mut parts, _) = pczt(2, false);
     let mut states = Vec::new();
+    let change_pk = pq_key(CHANGE_SEED).0.public_key().to_vec();
+    let change_body = ::transparent::pq::single_key::body(ParameterSet::Bonsai, &change_pk)
+        .unwrap()
+        .0;
     {
         let bundle = parts.pq_transparent.as_mut().unwrap();
         for (index, input) in bundle.inputs_mut().iter_mut().enumerate() {
             set_single_key_origin(input, key_origin(index as u32));
+            input
+                .set_required_height_lock_time(100 + index as u32)
+                .unwrap();
             input.set_proprietary("wallet:note".into(), alloc::vec![index as u8]);
         }
-        // The scope is carried as written, whatever its value.
-        bundle.outputs_mut()[0]
-            .set_key_origin(KeyOrigin::new(
-                [0xf0; 32],
-                0,
-                KeyTree::SingleKey { scope: 1 },
-                99,
-                0,
-                1,
-            ))
+        // Scope 1 (internal/change) is valid in `KeyOrigin` per ZIP 374.
+        let output = &mut bundle.outputs_mut()[0];
+        output.set_body(change_body.clone()).unwrap();
+        output
+            .set_key_origin(
+                &change_pk,
+                KeyOrigin::new(
+                    [0xf0; 32],
+                    TEST_COIN_TYPE,
+                    0,
+                    KeyTree::SingleKey { scope: 1 },
+                    99,
+                    BONSAI_SCHEME,
+                    0,
+                ),
+            )
             .unwrap();
+        output.set_user_address("utest1example".into());
         let reparsed = reparse(bundle);
         assert_eq!(
             reparsed.inputs()[1]
@@ -1081,11 +1167,25 @@ fn the_section_round_trips_through_the_parsers() {
                 .tree(),
             KeyTree::SingleKey { scope: 0 }
         );
-        let output = reparsed.outputs()[0].key_origin().unwrap();
+        let output_origin = reparsed.outputs()[0].key_origins().get(&change_pk).unwrap();
         assert_eq!(
-            (output.tree(), output.key_index()),
-            (KeyTree::SingleKey { scope: 1 }, 99)
+            (
+                output_origin.coin_type(),
+                output_origin.tree(),
+                output_origin.index(),
+                output_origin.scheme(),
+                output_origin.mode(),
+            ),
+            (
+                TEST_COIN_TYPE,
+                KeyTree::SingleKey { scope: 1 },
+                99,
+                BONSAI_SCHEME,
+                0,
+            )
         );
+        assert_eq!(reparsed.outputs()[0].body(), Some(change_body.as_slice()));
+        assert_eq!(reparsed.outputs()[0].user_address(), Some("utest1example"));
         states.push(bundle.clone());
     }
     sign_pq(&mut parts, &[1]);
@@ -1094,6 +1194,9 @@ fn the_section_round_trips_through_the_parsers() {
     let tx = effects(&parts);
     let bundle = parts.pq_transparent.as_mut().unwrap();
     bundle.finalize_spends(&tx).unwrap();
+    assert_eq!(bundle.inputs()[0].required_height_lock_time(), Some(100));
+    assert_eq!(bundle.inputs()[1].required_height_lock_time(), Some(101));
+    assert!(bundle.inputs()[0].body().is_none());
     states.push(bundle.clone());
     for state in states {
         assert_eq!(reparse(&state), state);
@@ -1378,36 +1481,49 @@ fn key_origin_updates_preserve_the_previous_value_on_error() {
     let (mut parts, _) = pczt(1, false);
     let bundle = parts.pq_transparent.as_mut().unwrap();
     let public_key = bundle.inputs()[0].single_key_public_key().unwrap().to_vec();
+    let output_pk = pq_key(CHANGE_SEED).0.public_key().to_vec();
     let last = (1 << 31) - 1;
-    let valid = KeyOrigin::new([0; 32], last, KeyTree::SingleKey { scope: 1 }, last, 0, 1);
+    let valid = KeyOrigin::new(
+        [0; 32],
+        TEST_COIN_TYPE,
+        last,
+        KeyTree::SingleKey { scope: 1 },
+        last,
+        BONSAI_SCHEME,
+        0,
+    );
     bundle.inputs_mut()[0]
         .set_key_origin(&public_key, valid.clone())
         .unwrap();
     bundle.outputs_mut()[0]
-        .set_key_origin(valid.clone())
+        .set_key_origin(&output_pk, valid.clone())
         .unwrap();
     for (account, index) in [(last + 1, 0), (0, last + 1)] {
         let invalid = KeyOrigin::new(
             [0; 32],
+            TEST_COIN_TYPE,
             account,
             KeyTree::SingleKey { scope: 0 },
             index,
+            BONSAI_SCHEME,
             0,
-            1,
         );
         assert_eq!(
             bundle.inputs_mut()[0].set_key_origin(&public_key, invalid.clone()),
             Err(ParseError::InvalidKeyOrigin)
         );
         assert_eq!(
-            bundle.outputs_mut()[0].set_key_origin(invalid),
+            bundle.outputs_mut()[0].set_key_origin(&output_pk, invalid),
             Err(ParseError::InvalidKeyOrigin)
         );
         assert_eq!(
             bundle.inputs()[0].key_origins().get(&public_key),
             Some(&valid)
         );
-        assert_eq!(bundle.outputs()[0].key_origin(), Some(&valid));
+        assert_eq!(
+            bundle.outputs()[0].key_origins().get(&output_pk),
+            Some(&valid)
+        );
     }
 }
 
@@ -1514,7 +1630,7 @@ mod order {
                 script_sigs: signed
                     .inputs()
                     .iter()
-                    .map(|input| input.script_sig().unwrap().clone())
+                    .map(|input| input.input_script().unwrap().clone())
                     .collect(),
             }
         })
@@ -1555,7 +1671,7 @@ mod order {
                 set_single_signature(input, Some(sections.signatures[index].clone()));
             }
             if holds(holders.script_sig) {
-                input.script_sig = Some(sections.script_sigs[index].clone());
+                input.input_script = Some(sections.script_sigs[index].clone());
             }
             if holds(holders.key_origin) {
                 set_single_key_origin(input, key_origin(index as u32));
@@ -1565,7 +1681,10 @@ mod order {
             }
         }
         if holds(output_origin) {
-            bundle.outputs[0].set_key_origin(key_origin(99)).unwrap();
+            let output_pk = pq_public(CHANGE_SEED).0.to_vec();
+            bundle.outputs[0]
+                .set_key_origin(&output_pk, key_origin(99))
+                .unwrap();
         }
         bundle
     }
@@ -1726,9 +1845,10 @@ mod threshold {
         let mut finalized = merged;
         finalize_pq(&first, &mut finalized).unwrap();
         let input = &finalized.inputs()[0];
+        assert!(input.body().is_none());
         assert!(input.partial_signatures().is_empty());
         assert_eq!(
-            input.script_sig().unwrap().0.0.len(),
+            input.input_script().unwrap().0.0.len(),
             two_of_three().script_sig_len()
         );
         assert_eq!(reparse(&finalized), finalized);
@@ -1790,9 +1910,10 @@ mod threshold {
 
         finalize_pq(&parts, &mut merged).unwrap();
         let input = &merged.inputs()[0];
+        assert!(input.body().is_none());
         assert!(input.partial_signatures().is_empty());
         assert_eq!(
-            input.script_sig().unwrap().0.0.len(),
+            input.input_script().unwrap().0.0.len(),
             two_of_three().script_sig_len()
         );
         parts.pq_transparent = Some(merged);
@@ -1839,7 +1960,15 @@ mod threshold {
         sign_as(&mut parts, &[COSIGNERS[0]]);
         let bundle = parts.pq_transparent.as_mut().unwrap();
         let outsider = public_key(SEEDS[0]);
-        let origin = KeyOrigin::new([0xf0; 32], 0, KeyTree::THRESHOLD, 0, 0, 1);
+        let origin = KeyOrigin::new(
+            [0xf0; 32],
+            TEST_COIN_TYPE,
+            0,
+            KeyTree::THRESHOLD,
+            0,
+            BONSAI_SCHEME,
+            0,
+        );
         assert_eq!(
             bundle.inputs_mut()[0].set_key_origin(&outsider, origin.clone()),
             Err(ParseError::UnknownKey)
@@ -1854,14 +1983,16 @@ mod threshold {
                 *input.prevout_txid().as_ref(),
                 input.prevout_index(),
                 input.sequence(),
+                input.required_time_lock_time(),
+                input.required_height_lock_time(),
+                None,
                 input.coin().value().into_u64(),
                 input.coin().format(),
                 input.coin().scheme(),
                 *input.coin().commitment(),
-                input.body().to_vec(),
-                input.key_origins().clone(),
+                input.body().map(<[u8]>::to_vec),
                 signatures,
-                None,
+                input.key_origins().clone(),
                 BTreeMap::new(),
             )
         };
@@ -1884,7 +2015,15 @@ mod threshold {
 
     /// Where the key of the cosigner holding `seed` comes from: its ZIP 48 key at `index`.
     fn threshold_origin(seed: u8, index: u32) -> KeyOrigin {
-        KeyOrigin::new(fingerprint(seed), 0, KeyTree::THRESHOLD, index, 0, 1)
+        KeyOrigin::new(
+            fingerprint(seed),
+            TEST_COIN_TYPE,
+            0,
+            KeyTree::THRESHOLD,
+            index,
+            BONSAI_SCHEME,
+            0,
+        )
     }
 
     /// The seed of the key that the cosigner holding `seed` derives at `origin`.
@@ -1894,7 +2033,7 @@ mod threshold {
     /// as a real derivation does.
     fn derive(seed: u8, origin: &KeyOrigin) -> u8 {
         match origin.tree() {
-            KeyTree::Threshold { .. } if origin.key_index() == ADDRESS_INDEX => seed,
+            KeyTree::Threshold { .. } if origin.index() == ADDRESS_INDEX => seed,
             _ => seed + 100,
         }
     }
@@ -1919,14 +2058,19 @@ mod threshold {
             .pq_transparent
             .as_mut()
             .unwrap()
-            .sign_by_origin(&tx, &fingerprint(seed), |request, origin| {
-                let derived = derive(seed, origin);
-                if public_key(derived) != request.public_key() {
-                    return Ok::<_, Infallible>(None);
-                }
-                signed += 1;
-                Ok(Some(bonsai_sign(derived, request)))
-            })
+            .sign_by_origin(
+                &tx,
+                &fingerprint(seed),
+                TEST_COIN_TYPE,
+                |request, origin| {
+                    let derived = derive(seed, origin);
+                    if public_key(derived) != request.public_key() {
+                        return Ok::<_, Infallible>(None);
+                    }
+                    signed += 1;
+                    Ok(Some(bonsai_sign(derived, request)))
+                },
+            )
             .unwrap();
         signed
     }
@@ -1940,14 +2084,16 @@ mod threshold {
             *input.prevout_txid().as_ref(),
             input.prevout_index(),
             input.sequence(),
+            input.required_time_lock_time(),
+            input.required_height_lock_time(),
+            input.input_script().map(|script| script.0.0.clone()),
             input.coin().value().into_u64(),
             input.coin().format(),
             input.coin().scheme(),
             *input.coin().commitment(),
-            input.body().to_vec(),
-            key_origins,
+            input.body().map(<[u8]>::to_vec),
             input.partial_signatures().clone(),
-            input.script_sig().map(|script_sig| script_sig.0.0.clone()),
+            key_origins,
             BTreeMap::new(),
         )
     }
@@ -1980,8 +2126,18 @@ mod threshold {
             .pq_transparent
             .as_mut()
             .unwrap()
-            .sign_by_origin::<_, Infallible>(&tx, &fingerprint(SEEDS[0]), |_, _| {
+            .sign_by_origin::<_, Infallible>(&tx, &fingerprint(SEEDS[0]), TEST_COIN_TYPE, |_, _| {
                 panic!("called a signer whose seed fingerprint matches no key origin")
+            })
+            .unwrap();
+        // A matching seed fingerprint with a mismatched coin_type is also never called
+        // (ZIP 374: PqKeyOrigin.coin_type must equal Global.coin_type).
+        outsider
+            .pq_transparent
+            .as_mut()
+            .unwrap()
+            .sign_by_origin::<_, Infallible>(&tx, &fingerprint(COSIGNERS[0]), 133, |_, _| {
+                panic!("called a signer whose coin_type differs from origin")
             })
             .unwrap();
         assert!(
@@ -2026,11 +2182,12 @@ mod threshold {
         // A ZIP 333 origin names a single key, never a threshold cosigner's.
         let single_key = KeyOrigin::new(
             fingerprint(COSIGNERS[0]),
+            TEST_COIN_TYPE,
             0,
             KeyTree::SingleKey { scope: 0 },
             ADDRESS_INDEX,
+            BONSAI_SCHEME,
             0,
-            1,
         );
         assert_eq!(
             input.clone().set_key_origin(&key, single_key.clone()),
@@ -2044,13 +2201,14 @@ mod threshold {
         // ZIP 48 defines one script type for PQ threshold keys.
         let other_script_type = KeyOrigin::new(
             fingerprint(COSIGNERS[0]),
+            TEST_COIN_TYPE,
             0,
             KeyTree::Threshold {
                 script_type: PQ_THRESHOLD_SCRIPT_TYPE + 1,
             },
             ADDRESS_INDEX,
+            BONSAI_SCHEME,
             0,
-            1,
         );
         assert_eq!(
             input
@@ -2109,54 +2267,88 @@ mod threshold {
         let bundle = wrong_index.pq_transparent.as_mut().unwrap();
         let seed = COSIGNERS[0];
         assert_matches!(
-            bundle.sign_by_origin(&tx, &fingerprint(seed), |request, origin| {
-                Ok::<_, Infallible>(Some(bonsai_sign(derive(seed, origin), request)))
-            }),
+            bundle.sign_by_origin(
+                &tx,
+                &fingerprint(seed),
+                TEST_COIN_TYPE,
+                |request, origin| {
+                    Ok::<_, Infallible>(Some(bonsai_sign(derive(seed, origin), request)))
+                },
+            ),
             Err(SignerError::Signature(PqSignatureError::Invalid(_)))
         );
         assert!(bundle.inputs()[0].partial_signatures().is_empty());
     }
 
-    /// An output's key origin is a ZIP 333 key, which a signer re-derives to recognize its
-    /// change. A ZIP 48 cosigner key never is: the Updater and the parser refuse one, so a
-    /// host cannot label a payment to the single-key address of a cosigner's threshold key
-    /// as that cosigner's change.
+    /// When an output carries its `body`, its `key_origins` entries must name keys in
+    /// `body` and use the tree of `body`'s kind (ZIP 48 for a threshold output, ZIP 333
+    /// for a single-key output).
     #[test]
-    fn an_output_key_origin_is_never_a_zip48_key() {
+    fn output_key_origins_follow_the_output_body_tree() {
         let mut parts = threshold_pczt();
         let output = &mut parts.pq_transparent.as_mut().unwrap().outputs_mut()[0];
+        let body = two_of_three().body().0;
+        let cosigner_pk = public_key(COSIGNERS[0]);
+        let outsider_pk = public_key(SEEDS[0]);
         let zip48 = threshold_origin(COSIGNERS[0], ADDRESS_INDEX);
+        let zip333 = KeyOrigin::new(
+            fingerprint(COSIGNERS[0]),
+            TEST_COIN_TYPE,
+            0,
+            KeyTree::SingleKey { scope: 1 },
+            ADDRESS_INDEX,
+            BONSAI_SCHEME,
+            0,
+        );
+
+        output.set_body(body.clone()).unwrap();
         assert_eq!(
-            output.set_key_origin(zip48.clone()),
+            output.set_key_origin(&cosigner_pk, zip333.clone()),
             Err(ParseError::KeyTreeMismatch)
         );
-        assert_eq!(output.key_origin(), None);
+        assert_eq!(
+            output.set_key_origin(&outsider_pk, zip48.clone()),
+            Err(ParseError::UnknownKey)
+        );
+        assert!(output.key_origins().is_empty());
 
         let txout = *output.txout();
-        let parse = |key_origin| {
+        let parse = |origins| {
             Output::parse(
                 txout.value().into_u64(),
                 txout.format(),
                 txout.scheme(),
                 *txout.commitment(),
-                Some(key_origin),
+                Some(body.clone()),
+                origins,
+                None,
                 BTreeMap::new(),
             )
             .map(|_| ())
         };
-        assert_eq!(parse(zip48), Err(ParseError::KeyTreeMismatch));
-
-        let zip333 = KeyOrigin::new(
-            fingerprint(COSIGNERS[0]),
-            0,
-            KeyTree::SingleKey { scope: 1 },
-            ADDRESS_INDEX,
-            0,
-            1,
+        assert_eq!(
+            parse(BTreeMap::from([(cosigner_pk.clone(), zip333)])),
+            Err(ParseError::KeyTreeMismatch)
         );
-        assert_eq!(parse(zip333.clone()), Ok(()));
-        output.set_key_origin(zip333.clone()).unwrap();
-        assert_eq!(output.key_origin(), Some(&zip333));
+        assert_eq!(
+            parse(BTreeMap::from([(cosigner_pk.clone(), zip48.clone())])),
+            Ok(())
+        );
+        output.set_key_origin(&cosigner_pk, zip48.clone()).unwrap();
+        assert_eq!(output.key_origins().get(&cosigner_pk), Some(&zip48));
+
+        // On a single-key output carrying its body, a ZIP 48 origin is refused.
+        let (mut single_parts, _) = pczt(1, false);
+        let single_out = &mut single_parts.pq_transparent.as_mut().unwrap().outputs_mut()[0];
+        let change_pk = pq_key(CHANGE_SEED).0.public_key().to_vec();
+        let change_body = ::transparent::pq::single_key::body(ParameterSet::Bonsai, &change_pk)
+            .unwrap()
+            .0;
+        single_out.set_body(change_body).unwrap();
+        assert_eq!(
+            single_out.set_key_origin(&change_pk, zip48),
+            Err(ParseError::KeyTreeMismatch)
+        );
     }
 
     /// Only the PCZT can bring the cosigners' signatures together, so the builds that sign
@@ -2282,4 +2474,233 @@ mod threshold {
         assert!(bundle.output_is_change_to(0, &host));
         assert!(!bundle.output_is_change_to(1, &host));
     }
+}
+
+/// Lock-time fields on PQ inputs enforce ZIP 374 bounds, merge as optional fields, and
+/// survive Spend Finalizer execution.
+#[test]
+fn pq_input_lock_times_validate_merge_and_survive_finalization() {
+    let (mut parts, _) = pczt(1, false);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    let input = &mut bundle.inputs_mut()[0];
+
+    assert_eq!(
+        input.set_required_time_lock_time(499_999_999),
+        Err(ParseError::InvalidRequiredTimeLockTime)
+    );
+    assert_eq!(
+        input.set_required_height_lock_time(0),
+        Err(ParseError::InvalidRequiredHeightLockTime)
+    );
+    assert_eq!(
+        input.set_required_height_lock_time(500_000_000),
+        Err(ParseError::InvalidRequiredHeightLockTime)
+    );
+    assert_eq!(input.required_time_lock_time(), None);
+    assert_eq!(input.required_height_lock_time(), None);
+
+    input.set_required_time_lock_time(500_000_000).unwrap();
+    input.set_required_height_lock_time(499_999_999).unwrap();
+    assert_eq!(reparse(bundle), *bundle);
+
+    // Combiner merges absent with present and rejects conflicting lock times.
+    let (base_parts, _) = pczt(1, false);
+    let base = base_parts.pq_transparent.unwrap();
+    let merged = base.clone().merge(bundle.clone()).unwrap();
+    assert_eq!(
+        merged.inputs()[0].required_time_lock_time(),
+        Some(500_000_000)
+    );
+    assert_eq!(
+        merged.inputs()[0].required_height_lock_time(),
+        Some(499_999_999)
+    );
+
+    let mut conflict_time = bundle.clone();
+    conflict_time.inputs_mut()[0]
+        .set_required_time_lock_time(500_000_001)
+        .unwrap();
+    assert_eq!(bundle.clone().merge(conflict_time), None);
+
+    let mut conflict_height = bundle.clone();
+    conflict_height.inputs_mut()[0]
+        .set_required_height_lock_time(1)
+        .unwrap();
+    assert_eq!(bundle.clone().merge(conflict_height), None);
+
+    // Finalizing preserves sequence and required lock times while clearing body/sigs/origins.
+    sign_pq(&mut parts, &[0]);
+    let tx = effects(&parts);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    bundle.finalize_spends(&tx).unwrap();
+    let finalized = &bundle.inputs()[0];
+    assert_eq!(finalized.required_time_lock_time(), Some(500_000_000));
+    assert_eq!(finalized.required_height_lock_time(), Some(499_999_999));
+    assert!(finalized.body().is_none());
+    assert!(finalized.partial_signatures().is_empty());
+    assert!(finalized.key_origins().is_empty());
+    assert!(finalized.input_script().is_some());
+}
+
+/// Redacting `body` on an input another signer owns lets this signer sign its own input
+/// without error, while finalizing without `body` fails with `MissingBody` until `body` is
+/// restored (either via `set_body` or the Combiner).
+#[test]
+fn redacted_input_body_round_trips_signs_other_inputs_and_merges() {
+    let (mut parts, spent) = pczt(2, false);
+    let orig_body_1 = parts.pq_transparent.as_ref().unwrap().inputs()[1]
+        .body()
+        .unwrap()
+        .to_vec();
+
+    // Redact input 1's body; input 0 can still be signed while input 1 is skipped.
+    let mut redacted_parts = pczt(2, false).0;
+    redacted_parts.pq_transparent.as_mut().unwrap().inputs_mut()[1].clear_body();
+    assert_eq!(
+        reparse(redacted_parts.pq_transparent.as_ref().unwrap()),
+        *redacted_parts.pq_transparent.as_ref().unwrap()
+    );
+    let tx = effects(&redacted_parts);
+    let mut asked = Vec::new();
+    redacted_parts
+        .pq_transparent
+        .as_mut()
+        .unwrap()
+        .sign(&tx, |request| {
+            asked.push(request.pq_input());
+            Ok::<_, Infallible>(Some(bonsai_sign(SEEDS[request.pq_input()], request)))
+        })
+        .unwrap();
+    assert_eq!(asked, [0]);
+
+    // Finalizing without input 1's body fails cleanly with `MissingBody(1)`.
+    assert_eq!(
+        redacted_parts
+            .pq_transparent
+            .as_mut()
+            .unwrap()
+            .finalize_spends(&tx),
+        Err(SpendFinalizerError::MissingBody(1))
+    );
+
+    // Restoring a mismatched body fails without mutating the input; restoring the real
+    // body succeeds.
+    assert_eq!(
+        redacted_parts.pq_transparent.as_mut().unwrap().inputs_mut()[1].set_body(alloc::vec![0x51]),
+        Err(ParseError::BodyMismatch)
+    );
+    assert!(
+        redacted_parts.pq_transparent.as_ref().unwrap().inputs()[1]
+            .body()
+            .is_none()
+    );
+
+    // Combine with a second signer who signed input 1 and still carries its body.
+    sign_pq(&mut parts, &[1]);
+    let merged = redacted_parts
+        .pq_transparent
+        .take()
+        .unwrap()
+        .merge(parts.pq_transparent.take().unwrap())
+        .unwrap();
+    assert_eq!(merged.inputs()[1].body(), Some(orig_body_1.as_slice()));
+    let mut merged = merged;
+    finalize_pq(&parts, &mut merged).unwrap();
+    parts.pq_transparent = Some(merged);
+    assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
+}
+
+/// Output `body`, `key_origins`, and `user_address` validate, redact, and merge cleanly.
+#[test]
+fn output_optional_fields_validate_redact_and_merge() {
+    let (mut first, _) = pczt(1, false);
+    let (mut second, _) = pczt(1, false);
+    let change_pk = pq_key(CHANGE_SEED).0.public_key().to_vec();
+    let change_body = ::transparent::pq::single_key::body(ParameterSet::Bonsai, &change_pk)
+        .unwrap()
+        .0;
+
+    let out1 = &mut first.pq_transparent.as_mut().unwrap().outputs_mut()[0];
+    assert_eq!(
+        out1.set_body(alloc::vec![0x51]),
+        Err(ParseError::BodyMismatch)
+    );
+    out1.set_body(change_body.clone()).unwrap();
+    out1.set_user_address("utest1first".into());
+
+    let out2 = &mut second.pq_transparent.as_mut().unwrap().outputs_mut()[0];
+    out2.set_key_origin(&change_pk, key_origin(7)).unwrap();
+
+    let mut merged = first
+        .pq_transparent
+        .clone()
+        .unwrap()
+        .merge(second.pq_transparent.clone().unwrap())
+        .unwrap();
+    assert_eq!(merged.outputs()[0].body(), Some(change_body.as_slice()));
+    assert_eq!(
+        merged.outputs()[0].key_origins().get(&change_pk),
+        Some(&key_origin(7))
+    );
+    assert_eq!(merged.outputs()[0].user_address(), Some("utest1first"));
+    assert_eq!(reparse(&merged), merged);
+
+    // Conflicting `user_address` refuses merge.
+    let mut conflict = second.pq_transparent.unwrap();
+    conflict.outputs_mut()[0].set_user_address("utest1other".into());
+    assert_eq!(first.pq_transparent.unwrap().merge(conflict), None);
+
+    // Redacting clears each optional output field cleanly.
+    let out = &mut merged.outputs_mut()[0];
+    out.clear_body();
+    out.remove_key_origin(&change_pk);
+    out.clear_user_address();
+    assert_eq!(out.body(), None);
+    assert!(out.key_origins().is_empty());
+    assert_eq!(out.user_address(), None);
+}
+
+/// A Spend Finalizer holding arguments for a custom (non-single-key, non-threshold) body
+/// can finalize that input via `finalize_input_with_script`, which verifies ZIP 273 spend
+/// rules before setting `input_script` and clearing `body`, `partial_signatures`, and
+/// `key_origins`.
+#[test]
+fn custom_body_finalizes_through_finalize_input_with_script() {
+    let (mut parts, mut spent) = pczt(1, false);
+    let custom_body = alloc::vec![0x51]; // OP_1
+    let commitment = ::transparent::pq::output::commitment_to(&custom_body);
+    let coin = PqTxOut::new(spent.pq[0].value(), ParameterSet::Bonsai, commitment);
+    spent.pq[0] = coin;
+    {
+        let input = &mut parts.pq_transparent.as_mut().unwrap().inputs[0];
+        input.coin = coin;
+        input.body = Some(custom_body.clone());
+    }
+    let tx = effects(&parts);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+
+    // Standard `finalize_spends` does not know how to construct arguments for `OP_1`.
+    assert_eq!(
+        bundle.finalize_spends(&tx),
+        Err(SpendFinalizerError::UnsupportedBody(0))
+    );
+    // An invalid `input_script` (e.g. pushing `OP_0` as body) is rejected without mutation.
+    let bad_script = Script(zcash_script::script::Code(alloc::vec![0x01, 0x00]));
+    assert_eq!(
+        bundle.finalize_input_with_script(&tx, 0, bad_script),
+        Err(SpendFinalizerError::InvalidInputScript(0))
+    );
+    assert!(bundle.inputs()[0].input_script().is_none());
+
+    // Valid input script pushing the 1-byte body `OP_1` passes ZIP 273 verification.
+    let good_script = Script(zcash_script::script::Code(alloc::vec![0x01, 0x51]));
+    bundle
+        .finalize_input_with_script(&tx, 0, good_script.clone())
+        .unwrap();
+    assert_eq!(bundle.inputs()[0].input_script(), Some(&good_script));
+    assert!(bundle.inputs()[0].body().is_none());
+
+    // Calling `finalize_spends` afterward skips already-finalized inputs cleanly.
+    bundle.finalize_spends(&tx).unwrap();
+    assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
 }

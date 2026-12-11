@@ -1,28 +1,26 @@
 use alloc::collections::BTreeMap;
 
-use super::{Bundle, Input, Output};
+use zcash_script::pq;
+
+use super::{Bundle, Input, Output, parse};
 
 impl Bundle {
     /// Merges another PCZT's PQ section into this one. This is used by the Combiner role.
     ///
-    /// Both sections must have the same inputs and outputs: the same coins, bodies and
+    /// Both sections must have the same inputs and outputs: the same coins and effective
     /// sequence numbers, in the same order. Every PQ signature digest commits to all of
     /// them, so a section cannot gain an input or output once any input is signed.
     /// An omitted sequence number is the final one, so it matches an explicit
     /// `0xffffffff` and no other value.
-    /// Each optional field is taken from whichever section sets it, and the signatures and
-    /// key origins of an input are the union of both sections', keyed by public key. This
-    /// is how the signatures and ZIP 48 key origins of the cosigners of a threshold input
-    /// come together. Every origin of both sections is in the tree of the body's kind, and
-    /// the bodies are equal, so the union is too.
+    /// Each optional field (`required_time_lock_time`, `required_height_lock_time`,
+    /// `input_script`, `body`, `user_address`) is taken from whichever section sets it, and
+    /// map fields (`partial_signatures`, `key_origins`, `proprietary`) merge by key union.
     ///
-    /// Returns `None` if the sections differ in their inputs or outputs, or if both set a
-    /// field, or a signature or key origin for one key, to different values. Two origins
-    /// for one key that differ in any field, the tree included, conflict. Two valid
+    /// Returns `None` if the sections differ in their inputs or outputs, if both set a
+    /// field or map entry to different values, or if merging an absent `body` with a
+    /// present one reveals a key, key-tree, or `input_script` conflict. Two valid
     /// signatures with different bytes conflict: Bonsai signing is deterministic, but a
-    /// signer may pick another valid randomizer. For the same reason, a merged input's
-    /// `scriptSig` conflicts with its signatures unless the Spend Finalizer would write
-    /// that `scriptSig` from those signatures.
+    /// signer may pick another valid randomizer.
     pub fn merge(mut self, other: Self) -> Option<Self> {
         // Destructure `other` to ensure we handle everything.
         let Self { inputs, outputs } = other;
@@ -43,30 +41,58 @@ impl Bundle {
                 prevout_txid,
                 prevout_index,
                 sequence,
+                required_time_lock_time,
+                required_height_lock_time,
+                input_script,
                 coin,
                 body,
-                key_origins,
                 partial_signatures,
-                script_sig,
+                key_origins,
                 proprietary,
             } = rhs;
 
             if lhs.prevout_txid != prevout_txid
                 || lhs.prevout_index != prevout_index
                 || lhs.coin != coin
-                || lhs.body != body
             {
                 return None;
             }
 
             if !(merge_optional(&mut lhs.sequence, sequence)
-                && merge_map(&mut lhs.key_origins, key_origins)
+                && merge_optional(&mut lhs.required_time_lock_time, required_time_lock_time)
+                && merge_optional(
+                    &mut lhs.required_height_lock_time,
+                    required_height_lock_time,
+                )
+                && merge_optional(&mut lhs.input_script, input_script)
+                && merge_optional(&mut lhs.body, body)
                 && merge_map(&mut lhs.partial_signatures, partial_signatures)
-                && merge_optional(&mut lhs.script_sig, script_sig)
-                && merge_map(&mut lhs.proprietary, proprietary)
-                && lhs.script_sig_agrees_with_signatures())
+                && merge_map(&mut lhs.key_origins, key_origins)
+                && merge_map(&mut lhs.proprietary, proprietary))
             {
                 return None;
+            }
+
+            // If one side supplied `body` while the other had redacted it, ensure the
+            // merged `input_script`, `key_origins`, and `partial_signatures` still agree
+            // with `body`.
+            if let Some(body) = lhs.body.as_deref() {
+                if lhs.input_script.as_ref().is_some_and(|script| {
+                    !pq::SpendingInput::scan(&script.0.0)
+                        .is_ok_and(|scanned| scanned.body() == body)
+                }) {
+                    return None;
+                }
+                if parse::check_keys_against_body(
+                    lhs.coin.parameters(),
+                    Some(body),
+                    &lhs.key_origins,
+                    Some(&lhs.partial_signatures),
+                )
+                .is_err()
+                {
+                    return None;
+                }
             }
         }
 
@@ -74,7 +100,9 @@ impl Bundle {
             // Destructure `rhs` to ensure we handle everything.
             let Output {
                 txout,
-                key_origin,
+                body,
+                key_origins,
+                user_address,
                 proprietary,
             } = rhs;
 
@@ -82,8 +110,21 @@ impl Bundle {
                 return None;
             }
 
-            if !(merge_optional(&mut lhs.key_origin, key_origin)
+            if !(merge_optional(&mut lhs.body, body)
+                && merge_map(&mut lhs.key_origins, key_origins)
+                && merge_optional(&mut lhs.user_address, user_address)
                 && merge_map(&mut lhs.proprietary, proprietary))
+            {
+                return None;
+            }
+
+            if parse::check_keys_against_body(
+                lhs.txout.parameters(),
+                lhs.body.as_deref(),
+                &lhs.key_origins,
+                None,
+            )
+            .is_err()
             {
                 return None;
             }
