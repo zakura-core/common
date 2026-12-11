@@ -33,8 +33,7 @@ impl super::Bundle {
     /// from any key.
     ///
     /// Each signature must have the parameter set's length and verify against the
-    /// request, or this returns an error. Signatures accepted before the error stay in
-    /// the section.
+    /// request, or this returns an error. An error leaves the section unchanged.
     ///
     /// The wallet verifies ownership and approves payments before signing.
     pub fn sign<A, E>(
@@ -193,16 +192,20 @@ impl PreparedSigner<'_> {
         &self.summary
     }
 
-    /// Verifies and stores each signature supplied by the caller.
+    /// Verifies the entire batch before storing any signature.
     pub fn sign<E>(
         self,
         mut sign: impl FnMut(&PqSigningRequest) -> Result<Option<Vec<u8>>, E>,
     ) -> Result<(), SignerError<E>> {
+        let mut signatures = Vec::with_capacity(self.requests.len());
         for request in self.requests {
             if let Some(signature) = sign(&request).map_err(SignerError::Signer)? {
                 request.check(&signature).map_err(SignerError::Signature)?;
-                self.bundle.inputs[request.pq_input()].signature = Some(signature);
+                signatures.push((request.pq_input(), signature));
             }
+        }
+        for (index, signature) in signatures {
+            self.bundle.inputs[index].signature = Some(signature);
         }
         Ok(())
     }

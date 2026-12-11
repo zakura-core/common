@@ -2050,6 +2050,177 @@ mod pq_external_signing {
             Err(Error::PqInputNullPrevout)
         );
     }
+
+    /// A legacy input cannot spend the outpoint of a PQ input added before it. The P2PKH
+    /// and P2SH adders refuse it. `Builder::add_transparent_input` cannot refuse an input,
+    /// so the builder refuses such a transaction before it signs or builds anything.
+    #[test]
+    fn a_legacy_input_must_spend_a_new_outpoint() {
+        use ::transparent::{
+            builder::{Error as TransparentError, SpendInfo, TransparentInputInfo},
+            util::hash160,
+        };
+        use zcash_script::{
+            pattern::check_multisig,
+            script::{Component, Evaluable, FromChain},
+        };
+
+        let secret = secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap();
+        let pubkey = secp256k1::PublicKey::from_secret_key(&secret);
+        let value = Zatoshis::const_from_u64(50_000);
+        let p2pkh_coin = TxOut::new(
+            value,
+            TransparentAddress::from_pubkey(&pubkey).script().into(),
+        );
+        let redeem_script: FromChain =
+            Component(check_multisig(1, &[&pubkey.serialize()], false).unwrap()).weaken();
+        let p2sh_coin = TxOut::new(
+            value,
+            TransparentAddress::ScriptHash(hash160::hash(&redeem_script.to_bytes()))
+                .script()
+                .into(),
+        );
+        // PQ input 0 has its signing key and PQ input 1 is added by public key. A refused
+        // input leaves the builder unchanged.
+        let (mut builder, _, _) = builder([false, true]);
+        for prevout in [OutPoint::new([2; 32], 0), OutPoint::new([2; 32], 1)] {
+            assert_matches!(
+                builder.add_transparent_p2pkh_input(pubkey, prevout.clone(), p2pkh_coin.clone()),
+                Err(TransparentError::DuplicatePrevout(p)) if p == prevout
+            );
+            assert_matches!(
+                builder.add_transparent_p2sh_input(
+                    redeem_script.clone(),
+                    prevout.clone(),
+                    p2sh_coin.clone()
+                ),
+                Err(TransparentError::DuplicatePrevout(p)) if p == prevout
+            );
+        }
+        // The builder still builds its balanced transaction, with its one legacy input.
+        let parts = builder
+            .build_for_pczt(StdRng::seed_from_u64(1), &zip317::FeeRule::standard())
+            .unwrap()
+            .pczt_parts;
+        assert_eq!(parts.transparent.unwrap().inputs().len(), 1);
+
+        // A balanced transaction whose PQ input spends `shared` and whose legacy input
+        // spends `legacy`. The builder signs the PQ input if it has `key`, and a device
+        // signs it otherwise.
+        let shared = OutPoint::new([2; 32], 0);
+        let (key, commitment) = pq_key(SEEDS[0]);
+        let public_key = key.public_key();
+        let (_, change) = pq_key(5);
+        let pq_coin = PqTxOut::new(
+            Zatoshis::const_from_u64(1_000_000),
+            ParameterSet::Bonsai,
+            commitment,
+        );
+        let spending = |key: Option<bonsai::SigningKey>, legacy: &OutPoint| {
+            let mut builder = Builder::new(network(), NU8.into(), standard(None));
+            match key {
+                Some(key) => builder
+                    .add_transparent_pq_input::<Infallible>(key, shared.clone(), pq_coin)
+                    .unwrap(),
+                None => builder
+                    .add_transparent_pq_input_external::<Infallible>(
+                        &public_key,
+                        shared.clone(),
+                        pq_coin,
+                    )
+                    .unwrap(),
+            }
+            builder.add_transparent_input(
+                TransparentInputInfo::from_parts(
+                    legacy.clone(),
+                    p2pkh_coin.clone(),
+                    SpendInfo::P2pkh { pubkey },
+                )
+                .unwrap(),
+            );
+            #[allow(deprecated)]
+            let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+            builder
+                .add_transparent_pq_output::<Infallible>(
+                    ParameterSet::Bonsai,
+                    &change,
+                    Zatoshis::const_from_u64(1_050_000 - fee.into_u64()),
+                )
+                .unwrap();
+            builder
+        };
+        let mut signing_set = TransparentSigningSet::new();
+        signing_set.add_key(secret);
+        match spending(Some(key), &shared).mock_build(
+            &signing_set,
+            &[],
+            &[],
+            StdRng::seed_from_u64(1),
+        ) {
+            Err(Error::PqInputDuplicatePrevout(p)) => assert_eq!(p, shared),
+            other => panic!(
+                "the builder built {:?}",
+                other.map(|built| built.transaction().txid())
+            ),
+        }
+        // No signing request reaches a device.
+        match spending(None, &shared).build_for_pq_signing(
+            &signing_set,
+            &[],
+            &[],
+            StdRng::seed_from_u64(1),
+            &::sapling::prover::mock::MockSpendProver,
+            &::sapling::prover::mock::MockOutputProver,
+            #[allow(deprecated)]
+            &zip317::FeeRule::standard(),
+        ) {
+            Err(Error::PqInputDuplicatePrevout(p)) => assert_eq!(p, shared),
+            other => panic!(
+                "the builder issued signing requests: {:?}",
+                other.map(|unsigned| unsigned.pq_signing_requests().len())
+            ),
+        }
+        match spending(None, &shared)
+            .build_for_pczt(StdRng::seed_from_u64(1), &zip317::FeeRule::standard())
+        {
+            Err(Error::PqInputDuplicatePrevout(p)) => assert_eq!(p, shared),
+            other => panic!(
+                "the builder built a PCZT: {:?}",
+                other.map(|built| built.pczt_parts.version)
+            ),
+        }
+
+        // An outpoint is the pair of a transaction ID and an index. A legacy input at
+        // another index of the PQ input's transaction, or at the PQ input's index of
+        // another transaction, spends a new coin.
+        let other_index = OutPoint::new([2; 32], 1);
+        let other_txid = OutPoint::new([3; 32], 0);
+        let parts = spending(None, &other_index)
+            .build_for_pczt(StdRng::seed_from_u64(1), &zip317::FeeRule::standard())
+            .unwrap()
+            .pczt_parts;
+        assert_eq!(parts.transparent.unwrap().inputs().len(), 1);
+        assert_eq!(parts.pq_transparent.unwrap().inputs().len(), 1);
+        let with_pq_input = || {
+            let mut builder = Builder::new(network(), NU8.into(), standard(None));
+            builder
+                .add_transparent_pq_input_external::<Infallible>(
+                    &public_key,
+                    shared.clone(),
+                    pq_coin,
+                )
+                .unwrap();
+            builder
+        };
+        for prevout in [other_index, other_txid] {
+            with_pq_input()
+                .add_transparent_p2pkh_input(pubkey, prevout.clone(), p2pkh_coin.clone())
+                .unwrap();
+            with_pq_input()
+                .add_transparent_p2sh_input(redeem_script.clone(), prevout, p2sh_coin.clone())
+                .unwrap();
+        }
+    }
 }
 
 /// The PCZT section of the post-quantum transparent inputs and outputs.
