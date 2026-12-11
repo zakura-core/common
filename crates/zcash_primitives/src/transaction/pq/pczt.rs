@@ -5,17 +5,23 @@
 //! ([`PqParts`](crate::transaction::v7::PqParts)). This is the PCZT section for those
 //! lists, alongside the transparent, Sapling, Orchard and Ironwood sections of the PCZT format. The
 //! transparent section, in `zakura-transparent`, cannot hold them, because their coins
-//! ([`PqTxOut`]) are defined here. The section holds what each PCZT role needs:
+//! ([`PqTxOut`]) are defined here. The section holds what each PCZT role needs ([ZIP 374]):
 //!
 //! - the Constructor (`Builder::build_for_pczt`) adds each input with the PQ coin it
 //!   spends and the script that coin commits to, and each output;
-//! - an Updater adds the [`KeyOrigin`] that lets a signer find its key;
+//! - an Updater adds optional bodies, [`KeyOrigin`]s, lock-time requirements, and user
+//!   addresses;
+//! - a Redactor can remove bodies and [`KeyOrigin`]s from inputs and outputs for parties
+//!   that do not need them;
 //! - a Signer computes each input's PQ signature digest from the transaction's effects
 //!   and asks a signer callback for a signature. [`Bundle::prepare_signing`] lets a
 //!   wallet review the validated section, and the [`PaymentSummary`] of what the
 //!   transaction pays, before signing;
-//! - the Combiner ([`Bundle::merge`]) merges the signatures of several signers;
-//! - the Spend Finalizer ([`Bundle::finalize_spends`]) writes each input's `scriptSig`;
+//! - the Combiner ([`Bundle::merge`]) merges the signatures and metadata of several
+//!   participants;
+//! - the Spend Finalizer ([`Bundle::finalize_spends`], [`Bundle::finalize_input_with_script`])
+//!   verifies candidate signatures, writes each input's `input_script`, and clears its
+//!   body, partial signatures, and key origins;
 //! - the Transaction Extractor ([`Bundle::extract`]) gives the authorized PQ parts.
 //!
 //! A PQ signature digest is a digest in the transparent bundle. Its context begins with a
@@ -31,13 +37,19 @@
 //!
 //! [`V7SignatureHashes::new`]: crate::transaction::sighash::V7SignatureHashes::new
 //! [`V7SignatureHashes::pq_signature_hash`]: crate::transaction::sighash::V7SignatureHashes::pq_signature_hash
+//! [ZIP 374]: https://zips.z.cash/zip-0374
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use transparent::{address::Script, bundle::OutPoint, pq::threshold::Threshold};
+use transparent::{
+    address::Script,
+    bundle::OutPoint,
+    pq::{ParameterSet, output::commitment_to, threshold::Threshold},
+};
 use zcash_protocol::TxId;
+use zcash_script::pq;
 
 use crate::transaction::v7::PqTxOut;
 
@@ -64,13 +76,13 @@ pub struct Bundle {
     /// The PQ inputs, in the order of the transaction's PQ input list. An input's index
     /// here is its index among the PQ inputs, which its signature digest commits to.
     ///
-    /// The Constructor adds them. An Updater, Signer, Combiner or Spend Finalizer
-    /// changes them.
+    /// The Constructor adds them. An Updater, Redactor, Signer, Combiner or Spend
+    /// Finalizer changes them.
     pub(crate) inputs: Vec<Input>,
 
     /// The PQ outputs, in the order of the transaction's PQ output list.
     ///
-    /// The Constructor adds them. An Updater or Combiner changes them.
+    /// The Constructor adds them. An Updater, Redactor or Combiner changes them.
     pub(crate) outputs: Vec<Output>,
 }
 
@@ -80,7 +92,7 @@ impl Bundle {
         &self.inputs
     }
 
-    /// The PQ inputs, for an Updater to change.
+    /// The PQ inputs, for an Updater or Redactor to change.
     pub fn inputs_mut(&mut self) -> &mut [Input] {
         &mut self.inputs
     }
@@ -90,7 +102,7 @@ impl Bundle {
         &self.outputs
     }
 
-    /// The PQ outputs, for an Updater to change.
+    /// The PQ outputs, for an Updater or Redactor to change.
     pub fn outputs_mut(&mut self) -> &mut [Output] {
         &mut self.outputs
     }
@@ -136,9 +148,11 @@ impl Bundle {
     }
 }
 
-/// A PQ input of a partially created transaction.
+/// A PQ input of a partially created transaction (`PqTransparentInput` in [ZIP 374]).
 ///
 /// A fully created transaction has a [`PqTxIn`](crate::transaction::v7::PqTxIn) instead.
+///
+/// [ZIP 374]: https://zips.z.cash/zip-0374
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Input {
     /// The ID of the transaction that created the PQ coin this input spends.
@@ -154,6 +168,20 @@ pub struct Input {
     /// - If it is omitted, the sequence number is the final one (`0xffffffff`).
     pub(crate) sequence: Option<u32>,
 
+    /// The minimum Unix timestamp that this input requires to be set as the transaction's
+    /// lock time. Must be at least 500,000,000 when present.
+    pub(crate) required_time_lock_time: Option<u32>,
+
+    /// The minimum block height that this input requires to be set as the transaction's
+    /// lock time. Must be in `1..=499_999_999` when present.
+    pub(crate) required_height_lock_time: Option<u32>,
+
+    /// The input's `input_script`: the spend's arguments followed by the committed script.
+    ///
+    /// - The Spend Finalizer sets this.
+    /// - The Transaction Extractor requires it.
+    pub(crate) input_script: Option<Script>,
+
     /// The PQ coin this input spends: its value, format, scheme and commitment.
     ///
     /// - The Constructor sets this.
@@ -163,41 +191,36 @@ pub struct Input {
 
     /// The script that the coin commits to, which the spend reveals.
     ///
-    /// - The Constructor sets this.
-    /// - Its format 0 commitment ([`transparent::pq::output::commitment_to`]) is the coin's
-    ///   commitment; parsing checks this.
+    /// - The Constructor or an Updater sets this.
+    /// - A Redactor or the Spend Finalizer may remove it.
+    /// - When present, its format 0 commitment ([`commitment_to`]) is the coin's
+    ///   commitment; parsing and the Updater check this.
     /// - For a single-key coin this is `push(public key) ‖ OP_CHECKPQSIG`, so it names
     ///   the key that must sign.
     /// - For a threshold coin this is the template of
     ///   [`transparent::pq::threshold`], which names every key that may sign and how
     ///   many must.
-    pub(crate) body: Vec<u8>,
-
-    /// Where each signing key comes from, keyed by the public key that [`Self::body`]
-    /// names.
-    ///
-    /// - The Constructor or an Updater sets these.
-    /// - A Signer derives its key from one. The origin is the host's claim, so the Signer
-    ///   MUST check that the derived key is the one the entry is keyed by.
-    /// - Parsing checks that every key is one the body names, and that its origin is in
-    ///   the tree of the body's kind: ZIP 333 for a single-key body, ZIP 48 for a threshold
-    ///   body ([`KeyTree`]).
-    pub(crate) key_origins: BTreeMap<Vec<u8>, KeyOrigin>,
+    pub(crate) body: Option<Vec<u8>>,
 
     /// The bare signatures for this input, keyed by the public key that made each:
     /// exactly the parameter set's signature length, without a hash-type byte.
     ///
     /// - A Signer adds one for each key it holds.
     /// - The Combiner merges the signatures of several Signers.
-    /// - The Spend Finalizer writes the `scriptSig` from as many valid ones as the body
-    ///   requires, and clears these.
+    /// - The Spend Finalizer verifies each signature, writes `input_script` from as many
+    ///   valid ones as the body requires, and clears these.
     pub(crate) partial_signatures: BTreeMap<Vec<u8>, Vec<u8>>,
 
-    /// The input's `scriptSig`: the spend's arguments followed by the committed script.
+    /// Where each signing key comes from, keyed by the public key that [`Self::body`]
+    /// names.
     ///
-    /// - The Spend Finalizer sets this.
-    /// - The Transaction Extractor requires it.
-    pub(crate) script_sig: Option<Script>,
+    /// - An Updater sets these; a Redactor or Spend Finalizer may remove them.
+    /// - A Signer derives its key from one. The origin is the host's claim, so the Signer
+    ///   MUST check that the derived key is the one the entry is keyed by and that
+    ///   `coin_type` equals `Global.coin_type`.
+    /// - When [`Self::body`] is present and recognized as single-key or threshold,
+    ///   parsing and the Updater check that every key is named by `body`.
+    pub(crate) key_origins: BTreeMap<Vec<u8>, KeyOrigin>,
 
     /// Proprietary fields related to the PQ coin being spent.
     pub(crate) proprietary: BTreeMap<String, Vec<u8>>,
@@ -230,19 +253,53 @@ impl Input {
         self.sequence.unwrap_or(u32::MAX)
     }
 
+    /// The minimum Unix timestamp that this input requires to be set as the transaction's
+    /// lock time, if any.
+    pub fn required_time_lock_time(&self) -> Option<u32> {
+        self.required_time_lock_time
+    }
+
+    /// The minimum block height that this input requires to be set as the transaction's
+    /// lock time, if any.
+    pub fn required_height_lock_time(&self) -> Option<u32> {
+        self.required_height_lock_time
+    }
+
+    /// Returns `true` if `lock_time` satisfies this input's `required_time_lock_time` and
+    /// `required_height_lock_time` constraints ([ZIP 374]).
+    ///
+    /// - Neither set: any `lock_time` satisfies it.
+    /// - Only time set: `lock_time` must be a Unix timestamp `>= required_time_lock_time`.
+    /// - Only height set: `lock_time` must be a block height in
+    ///   `required_height_lock_time..500_000_000`.
+    /// - Both set: `lock_time` must satisfy at least one of the two.
+    ///
+    /// [ZIP 374]: https://zips.z.cash/zip-0374
+    pub(crate) fn satisfies_lock_time(&self, lock_time: u32) -> bool {
+        let time_ok = |required: u32| lock_time >= required;
+        let height_ok =
+            |required: u32| lock_time >= required && lock_time < parse::LOCK_TIME_THRESHOLD;
+        match (self.required_time_lock_time, self.required_height_lock_time) {
+            (None, None) => true,
+            (Some(t), None) => time_ok(t),
+            (None, Some(h)) => height_ok(h),
+            (Some(t), Some(h)) => height_ok(h) || time_ok(t),
+        }
+    }
+
+    /// The input's `input_script`, if the Spend Finalizer wrote it.
+    pub fn input_script(&self) -> Option<&Script> {
+        self.input_script.as_ref()
+    }
+
     /// The PQ coin this input spends.
     pub fn coin(&self) -> &PqTxOut {
         &self.coin
     }
 
-    /// The script that the coin commits to.
-    pub fn body(&self) -> &[u8] {
-        &self.body
-    }
-
-    /// Where each signing key comes from, keyed by public key, as an Updater recorded them.
-    pub fn key_origins(&self) -> &BTreeMap<Vec<u8>, KeyOrigin> {
-        &self.key_origins
+    /// The script that the coin commits to, if present.
+    pub fn body(&self) -> Option<&[u8]> {
+        self.body.as_deref()
     }
 
     /// The bare signatures keyed by public key, that Signers added and the Spend Finalizer
@@ -251,24 +308,9 @@ impl Input {
         &self.partial_signatures
     }
 
-    /// The keys that may sign this input, in the order the body names them, and how many
-    /// of them must: one of one for a single-key body, k of n for a threshold body.
-    ///
-    /// Returns `None` for any other body, which no Signer or Spend Finalizer here handles.
-    pub fn signing_keys(&self) -> Option<(usize, Vec<Vec<u8>>)> {
-        if let Some(public_key) = self.single_key_public_key() {
-            return Some((1, alloc::vec![public_key.to_vec()]));
-        }
-        let threshold = Threshold::from_body(self.coin.parameters(), &self.body)?;
-        Some((
-            threshold.required(),
-            threshold.keys().map(<[u8]>::to_vec).collect(),
-        ))
-    }
-
-    /// The input's `scriptSig`, if the Spend Finalizer wrote it.
-    pub fn script_sig(&self) -> Option<&Script> {
-        self.script_sig.as_ref()
+    /// Where each signing key comes from, keyed by public key, as an Updater recorded them.
+    pub fn key_origins(&self) -> &BTreeMap<Vec<u8>, KeyOrigin> {
+        &self.key_origins
     }
 
     /// Proprietary fields related to the PQ coin being spent.
@@ -276,40 +318,109 @@ impl Input {
         &self.proprietary
     }
 
-    /// The public key that [`Self::body`] names, if it is the single-key script of a key
-    /// under the coin's parameter set.
+    /// The public key that [`Self::body`] names, if `body` is present and is the
+    /// single-key script of a key under the coin's parameter set.
     pub fn single_key_public_key(&self) -> Option<&[u8]> {
-        let public_key = self.body.get(1..self.body.len().checked_sub(1)?)?;
-        let body = transparent::pq::single_key::body(self.coin.parameters(), public_key).ok()?;
-        (body.0 == self.body).then_some(public_key)
+        single_key_public_key_of(self.coin.parameters(), self.body.as_deref()?)
+    }
+
+    /// The keys that may sign this input, in the order [`Self::body`] names them, and how
+    /// many of them must: one of one for a single-key body, k of n for a threshold body.
+    ///
+    /// Returns `None` if `body` is absent or has another form, which no Signer or standard
+    /// Spend Finalizer here handles.
+    pub fn signing_keys(&self) -> Option<(usize, Vec<Vec<u8>>)> {
+        signing_keys_of(self.coin.parameters(), self.body.as_deref()?)
+    }
+
+    /// Sets the minimum Unix timestamp lock time required by this input.
+    ///
+    /// Returns [`ParseError::InvalidRequiredTimeLockTime`] and leaves the input unchanged
+    /// if `lock_time < 500_000_000`.
+    pub fn set_required_time_lock_time(&mut self, lock_time: u32) -> Result<(), ParseError> {
+        parse::check_required_time_lock_time(Some(lock_time))?;
+        self.required_time_lock_time = Some(lock_time);
+        Ok(())
+    }
+
+    /// Sets the minimum block height lock time required by this input.
+    ///
+    /// Returns [`ParseError::InvalidRequiredHeightLockTime`] and leaves the input
+    /// unchanged if `lock_time` is 0 or at least 500,000,000.
+    pub fn set_required_height_lock_time(&mut self, lock_time: u32) -> Result<(), ParseError> {
+        parse::check_required_height_lock_time(Some(lock_time))?;
+        self.required_height_lock_time = Some(lock_time);
+        Ok(())
+    }
+
+    /// Sets the body that the spent coin commits to. This is an Updater operation.
+    ///
+    /// Changes nothing and returns an error if `body` is longer than [`pq::MAX_BODY_BYTES`],
+    /// does not hash to the spent coin's commitment, disagrees with an existing
+    /// `input_script`, or conflicts with keys already recorded in
+    /// `partial_signatures` or `key_origins`.
+    pub fn set_body(&mut self, body: Vec<u8>) -> Result<(), ParseError> {
+        parse::check_body(Some(&body), self.coin.commitment())?;
+        if self.input_script.as_ref().is_some_and(|script| {
+            !pq::SpendingInput::scan(&script.0.0)
+                .is_ok_and(|scanned| scanned.body() == body.as_slice())
+        }) {
+            return Err(ParseError::InvalidInputScript);
+        }
+        parse::check_body_keys(
+            self.coin.parameters(),
+            Some(&body),
+            self.key_origins
+                .keys()
+                .chain(self.partial_signatures.keys())
+                .map(Vec::as_slice),
+        )?;
+        self.body = Some(body);
+        Ok(())
+    }
+
+    /// Removes the body from this input. This is a Redactor operation.
+    pub fn clear_body(&mut self) {
+        self.body = None;
     }
 
     /// Records where the signing key `public_key` comes from. This is an Updater
     /// operation.
     ///
     /// Changes nothing and returns an error if:
-    /// - the origin's account or key index is 2^31 or more ([`ParseError::InvalidKeyOrigin`]);
-    /// - the body does not name `public_key` ([`ParseError::UnknownKey`]);
-    /// - `key_origin` is not in the tree of the body's kind ([`ParseError::KeyTreeMismatch`]):
-    ///   a single-key body's key comes from ZIP 333 ([`KeyTree::SingleKey`]), and each key of
-    ///   a threshold body from ZIP 48 with the script type [`PQ_THRESHOLD_SCRIPT_TYPE`]
-    ///   ([`KeyTree::THRESHOLD`]).
+    /// - `key_origin` violates field constraints ([`ParseError::InvalidKeyOrigin`]) or
+    ///   names a different scheme from the coin;
+    /// - `public_key` is not the coin's public-key length, or (when `body` is present and
+    ///   is single-key or threshold) `body` does not name `public_key`
+    ///   ([`ParseError::UnknownKey`]).
     ///
-    /// [`Self::parse`] refuses such an origin too.
+    /// Parsing preserves origin values supplied by other parties.
     pub fn set_key_origin(
         &mut self,
         public_key: &[u8],
         key_origin: KeyOrigin,
     ) -> Result<(), ParseError> {
-        parse::check_key_origin(Some(&key_origin))?;
-        if !self.names_key(public_key) {
+        parse::check_key_origin(&key_origin, self.coin.scheme())?;
+        if public_key.len() != self.coin.parameters().public_key_bytes() {
             return Err(ParseError::UnknownKey);
         }
-        if !self.uses_tree_of(&key_origin) {
-            return Err(ParseError::KeyTreeMismatch);
-        }
+        parse::check_body_keys(
+            self.coin.parameters(),
+            self.body.as_deref(),
+            core::iter::once(public_key),
+        )?;
         self.key_origins.insert(public_key.to_vec(), key_origin);
         Ok(())
+    }
+
+    /// Removes the key origin for `public_key`, if present. This is a Redactor operation.
+    pub fn remove_key_origin(&mut self, public_key: &[u8]) {
+        self.key_origins.remove(public_key);
+    }
+
+    /// Removes every key origin from this input. This is a Redactor operation.
+    pub fn clear_key_origins(&mut self) {
+        self.key_origins.clear();
     }
 
     /// Stores a proprietary value. This is an Updater operation.
@@ -317,87 +428,60 @@ impl Input {
         self.proprietary.insert(key, value);
     }
 
-    /// Returns `true` if the body's kind derives its keys in the tree of `key_origin`: a
-    /// single-key body in ZIP 333, a threshold body in ZIP 48 under the script type
-    /// [`PQ_THRESHOLD_SCRIPT_TYPE`].
-    ///
-    /// A signer derives at the origin and compares the key with the body's, so an origin in
-    /// the other tree can never give a key of this input. Refusing it here says so before
-    /// any signer derives. ZIP 48 also forbids deriving a threshold key under any other
-    /// script type, so no signer is handed such an origin.
-    pub(crate) fn uses_tree_of(&self, key_origin: &KeyOrigin) -> bool {
-        match key_origin.tree() {
-            KeyTree::SingleKey { .. } => self.single_key_public_key().is_some(),
-            KeyTree::Threshold { script_type } => {
-                script_type == PQ_THRESHOLD_SCRIPT_TYPE
-                    && self.single_key_public_key().is_none()
-                    && Threshold::from_body(self.coin.parameters(), &self.body).is_some()
-            }
-        }
-    }
-
-    /// Returns `true` if `public_key` is one of the keys that may sign this input.
-    pub(crate) fn names_key(&self, public_key: &[u8]) -> bool {
-        self.signing_keys()
-            .is_some_and(|(_, keys)| keys.iter().any(|key| key == public_key))
-    }
-
-    /// The `scriptSig` that the Spend Finalizer writes from `signatures`, or `None` if the
-    /// body is neither single-key nor a threshold, or too few of its keys have a signature.
+    /// The `input_script` that the Spend Finalizer writes from `signatures`, or `None` if
+    /// `body` is absent or neither single-key nor a threshold, or too few of its keys have
+    /// a signature.
     ///
     /// For a single-key body this is the signature followed by the committed script. For a
     /// threshold body it is the threshold's input script, with exactly as many signatures
     /// as it requires.
-    pub(crate) fn script_sig_from(
+    pub(crate) fn input_script_from(
         &self,
         signatures: &BTreeMap<Vec<u8>, Vec<u8>>,
     ) -> Option<Script> {
-        if let Some(public_key) = self.single_key_public_key() {
+        let body = self.body.as_deref()?;
+        if let Some(public_key) = single_key_public_key_of(self.coin.parameters(), body) {
             let signature = signatures.get(public_key)?;
-            return Some(super::single_key_script_sig(signature, &self.body));
+            return Some(super::single_key_script_sig(signature, body));
         }
-        let threshold = Threshold::from_body(self.coin.parameters(), &self.body)?;
+        let threshold = standard_threshold(self.coin.parameters(), body)?;
         threshold
             .script_sig(|key| signatures.get(key).map(Vec::as_slice))
             .ok()
             .map(Script)
     }
-
-    /// Returns `false` if the input has both signatures and a `scriptSig`, and the
-    /// `scriptSig` is not the one that the Spend Finalizer writes from those signatures.
-    ///
-    /// The Spend Finalizer keeps an existing `scriptSig` and drops the signatures, so
-    /// parsing and merging keep the two in agreement. Otherwise an unrelated `scriptSig`
-    /// would replace valid signatures. A threshold section is therefore combined before
-    /// any copy of it is finalized.
-    pub(crate) fn script_sig_agrees_with_signatures(&self) -> bool {
-        match &self.script_sig {
-            Some(script_sig) if !self.partial_signatures.is_empty() => self
-                .script_sig_from(&self.partial_signatures)
-                .is_some_and(|written| written.0.0 == script_sig.0.0),
-            _ => true,
-        }
-    }
 }
 
-/// A PQ output of a partially created transaction.
+/// A PQ output of a partially created transaction (`PqTransparentOutput` in [ZIP 374]).
+///
+/// [ZIP 374]: https://zips.z.cash/zip-0374
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Output {
     /// The output: its value, format, scheme and commitment.
     pub(crate) txout: PqTxOut,
 
-    /// Where the key of a wallet-controlled output comes from, such as change.
+    /// The script that `txout`'s commitment commits to, if the Updater knows it (for
+    /// example, for a change output).
     ///
-    /// - The Constructor or an Updater sets this.
-    /// - It is always a ZIP 333 key ([`KeyTree::SingleKey`]); parsing and
-    ///   [`Self::set_key_origin`] refuse a ZIP 48 one. One cosigner's key does not give a
-    ///   threshold output's commitment, which needs every key of the body. Threshold change
-    ///   is recognized from the wallet's own policy instead ([`Bundle::output_is_change_to`]).
-    /// - The origin is the host's claim. A Signer MUST recompute the output's commitment
-    ///   from the key that it derives at this origin before it treats the output as its
-    ///   own ([`Output::is_single_key_output_of`]). A host can keep the label and replace
-    ///   the commitment with its own.
-    pub(crate) key_origin: Option<KeyOrigin>,
+    /// - An Updater sets this; a Redactor may remove it.
+    /// - When present, its format 0 commitment ([`commitment_to`]) MUST equal `txout`'s
+    ///   commitment.
+    pub(crate) body: Option<Vec<u8>>,
+
+    /// Where the keys of a wallet-controlled output come from, keyed by public key.
+    ///
+    /// - An Updater sets these; a Redactor may remove them.
+    /// - Each origin is the host's claim. A Signer MUST recompute the output's commitment
+    ///   from the key that it derives at the origin before treating the output as its own
+    ///   ([`Output::is_single_key_output_of`]).
+    pub(crate) key_origins: BTreeMap<Vec<u8>, KeyOrigin>,
+
+    /// The user-facing address to which this output is being sent, if any.
+    ///
+    /// - An Updater sets this.
+    /// - Signers MUST parse this address (if present) and confirm that it contains a PQ
+    ///   receiver whose scheme and commitment match `txout`.
+    pub(crate) user_address: Option<String>,
 
     /// Proprietary fields related to the PQ coin being created.
     pub(crate) proprietary: BTreeMap<String, Vec<u8>>,
@@ -409,9 +493,19 @@ impl Output {
         &self.txout
     }
 
-    /// Where the key of a wallet-controlled output comes from, if an Updater recorded it.
-    pub fn key_origin(&self) -> Option<&KeyOrigin> {
-        self.key_origin.as_ref()
+    /// The body that the output's commitment commits to, if an Updater recorded it.
+    pub fn body(&self) -> Option<&[u8]> {
+        self.body.as_deref()
+    }
+
+    /// Where the keys of a wallet-controlled output come from, keyed by public key.
+    pub fn key_origins(&self) -> &BTreeMap<Vec<u8>, KeyOrigin> {
+        &self.key_origins
+    }
+
+    /// The user-facing address to which this output is being sent, if any.
+    pub fn user_address(&self) -> Option<&str> {
+        self.user_address.as_deref()
     }
 
     /// Proprietary fields related to the PQ coin being created.
@@ -422,28 +516,79 @@ impl Output {
     /// Returns `true` if the output commits to the single-key script of `public_key`
     /// under the output's parameter set.
     ///
-    /// A Signer calls this with the key that it derives at [`Self::key_origin`] before it
-    /// treats the output as its change.
+    /// A Signer calls this with the key that it derives from an entry in
+    /// [`Self::key_origins`] before it treats the output as its change.
     pub fn is_single_key_output_of(&self, public_key: &[u8]) -> bool {
         transparent::pq::single_key::commitment(self.txout.parameters(), public_key)
             .is_ok_and(|commitment| commitment == *self.txout.commitment())
     }
 
-    /// Records where the output's key comes from. This is an Updater operation.
+    /// Sets the body that the output's commitment commits to. This is an Updater
+    /// operation.
     ///
-    /// Changes nothing and returns an error if the origin's account or key index is 2^31 or
-    /// more ([`ParseError::InvalidKeyOrigin`]), or if `key_origin` is not a ZIP 333 key
-    /// ([`KeyTree::SingleKey`], else [`ParseError::KeyTreeMismatch`]). A ZIP 48 cosigner key
-    /// is never the key of a single-key output, so a signer that derived at such an origin
-    /// and found the output pays it would be accepting a payment to one cosigner's threshold
-    /// key as change. [`Self::parse`] refuses such an origin too.
-    pub fn set_key_origin(&mut self, key_origin: KeyOrigin) -> Result<(), ParseError> {
-        parse::check_key_origin(Some(&key_origin))?;
-        if !matches!(key_origin.tree(), KeyTree::SingleKey { .. }) {
-            return Err(ParseError::KeyTreeMismatch);
-        }
-        self.key_origin = Some(key_origin);
+    /// Changes nothing and returns an error if `body` is longer than [`pq::MAX_BODY_BYTES`],
+    /// does not hash to the output's commitment, or conflicts with keys
+    /// already recorded in `key_origins`.
+    pub fn set_body(&mut self, body: Vec<u8>) -> Result<(), ParseError> {
+        parse::check_body(Some(&body), self.txout.commitment())?;
+        parse::check_body_keys(
+            self.txout.parameters(),
+            Some(&body),
+            self.key_origins.keys().map(Vec::as_slice),
+        )?;
+        self.body = Some(body);
         Ok(())
+    }
+
+    /// Removes the body from this output. This is a Redactor operation.
+    pub fn clear_body(&mut self) {
+        self.body = None;
+    }
+
+    /// Records where `public_key` in this output comes from. This is an Updater operation.
+    ///
+    /// Changes nothing and returns an error if `key_origin` violates field constraints
+    /// ([`ParseError::InvalidKeyOrigin`]) or names a different scheme from the output, if
+    /// `public_key` is not the output's public-key length, or (when `body` is present and
+    /// is single-key or threshold) if `body` does not name `public_key`
+    /// ([`ParseError::UnknownKey`]).
+    pub fn set_key_origin(
+        &mut self,
+        public_key: &[u8],
+        key_origin: KeyOrigin,
+    ) -> Result<(), ParseError> {
+        parse::check_key_origin(&key_origin, self.txout.scheme())?;
+        if public_key.len() != self.txout.parameters().public_key_bytes() {
+            return Err(ParseError::UnknownKey);
+        }
+        parse::check_body_keys(
+            self.txout.parameters(),
+            self.body.as_deref(),
+            core::iter::once(public_key),
+        )?;
+        self.key_origins.insert(public_key.to_vec(), key_origin);
+        Ok(())
+    }
+
+    /// Removes the key origin for `public_key`, if present. This is a Redactor operation.
+    pub fn remove_key_origin(&mut self, public_key: &[u8]) {
+        self.key_origins.remove(public_key);
+    }
+
+    /// Removes every key origin from this output. This is a Redactor operation.
+    pub fn clear_key_origins(&mut self) {
+        self.key_origins.clear();
+    }
+
+    /// Records the user-facing address to which this output is sent. This is an Updater
+    /// operation.
+    pub fn set_user_address(&mut self, user_address: String) {
+        self.user_address = Some(user_address);
+    }
+
+    /// Removes the user-facing address from this output. This is a Redactor operation.
+    pub fn clear_user_address(&mut self) {
+        self.user_address = None;
     }
 
     /// Stores a proprietary value. This is an Updater operation.
@@ -462,28 +607,50 @@ pub const PQ_THRESHOLD_SCRIPT_TYPE: u32 = 133_273;
 /// The key tree a PQ key is derived in, with the level of the path between the account and
 /// the key index.
 ///
-/// A single-key coin spends a key of ZIP 333. Each key of a threshold coin is a cosigner's
-/// key of ZIP 48 Revision 1. The two trees use different ZIP numbers, so one seed never
-/// gives the same key in both.
+/// A script may contain keys from several derivation ZIPs. Each map entry names its own tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyTree {
     /// A ZIP 333 key, at `m_pq / 333' / coin_type' / account' / scope' / (index', tag)`.
     SingleKey {
-        /// The key's scope code: the hardened level of the derivation path between the
-        /// account and the key index. 0 is the external scope, whose receivers a wallet
-        /// gives out, and the only scope defined so far. The level exists so that a later
-        /// scope gets a sequence of keys of its own without changing any external key.
-        scope: u8,
+        /// The key's scope code: 0 for external, or 1 for internal (change).
+        scope: u32,
     },
     /// A ZIP 48 Revision 1 threshold cosigner key, at
     /// `m_pq / 48' / coin_type' / account' / script_type' / (index', tag)`.
     Threshold {
-        /// The script type. Parsing accepts only [`PQ_THRESHOLD_SCRIPT_TYPE`].
+        /// The script type. Signing by origin supports only [`PQ_THRESHOLD_SCRIPT_TYPE`].
         script_type: u32,
+    },
+    /// A derivation registered under a different ZIP.
+    Other {
+        /// The registered derivation ZIP number.
+        zip_number: u32,
+        /// The unhardened path element between the account and index.
+        branch: u32,
     },
 }
 
 impl KeyTree {
+    /// Decodes the ZIP and branch fields of a PCZT key origin.
+    pub fn from_parts(zip_number: u32, branch: u32) -> Self {
+        match zip_number {
+            333 => Self::SingleKey { scope: branch },
+            48 => Self::Threshold {
+                script_type: branch,
+            },
+            _ => Self::Other { zip_number, branch },
+        }
+    }
+
+    /// The unhardened path element between the account and index.
+    pub fn branch(&self) -> u32 {
+        match *self {
+            Self::SingleKey { scope } => scope,
+            Self::Threshold { script_type } => script_type,
+            Self::Other { branch, .. } => branch,
+        }
+    }
+
     /// The tree of a ZIP 48 threshold cosigner key, with the script type that ZIP 48
     /// Revision 1 defines.
     pub const THRESHOLD: Self = Self::Threshold {
@@ -495,50 +662,55 @@ impl KeyTree {
         match self {
             Self::SingleKey { .. } => 333,
             Self::Threshold { .. } => 48,
+            Self::Other { zip_number, .. } => *zip_number,
         }
     }
 }
 
-/// Where a PQ key comes from: enough for a signer that holds the wallet's seed to derive
-/// the key, without trusting the host to name it.
+/// Where a PQ key comes from (`PqKeyOrigin` in [ZIP 374], generalized with [`KeyTree`] for
+/// ZIP 48 Revision 1 threshold keys): enough for a signer that holds the wallet's seed to
+/// derive the key without trusting the host to name it.
 ///
-/// The key's path is `m_pq / zip' / coin_type' / account' / level' / (index', tag)`, where
-/// [`Self::tree`] gives the ZIP number and the level, and the tag is the scheme and
-/// [`Self::profile`].
+/// The key's path is `m_pq / zip' / coin_type' / account' / level' / (index', [scheme, mode])`,
+/// where [`Self::tree`] gives the ZIP number and the level.
 ///
-/// The network is not part of the origin. A signer knows its own network, and with it the
-/// coin type.
+/// [ZIP 374]: https://zips.z.cash/zip-0374
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyOrigin {
     seed_fingerprint: [u8; 32],
+    coin_type: u32,
     account: u32,
     tree: KeyTree,
-    key_index: u32,
-    profile: u8,
-    derivation_version: u8,
+    index: u32,
+    scheme: u8,
+    mode: u8,
 }
 
 impl KeyOrigin {
     /// Constructs a key origin.
     ///
-    /// A section holds only a key origin whose account and key index are below 2^31:
-    /// [`Input::set_key_origin`], [`Output::set_key_origin`] and the parsers refuse any
-    /// other.
+    /// Updaters accept a key origin whose `coin_type`, `account`, and `index` are below 2^31, whose
+    /// `tree` has `scope` in `{0, 1}` (ZIP 333) or `script_type == PQ_THRESHOLD_SCRIPT_TYPE`
+    /// (ZIP 48), or an unhardened branch under another ZIP. The `scheme` must be
+    /// `1` (Bonsai) and `mode` must be in `{0, 1}`.
+    /// Parsers preserve other values so a signer can skip unusable origins.
     pub fn new(
         seed_fingerprint: [u8; 32],
+        coin_type: u32,
         account: u32,
         tree: KeyTree,
-        key_index: u32,
-        profile: u8,
-        derivation_version: u8,
+        index: u32,
+        scheme: u8,
+        mode: u8,
     ) -> Self {
         Self {
             seed_fingerprint,
+            coin_type,
             account,
-            tree,
-            key_index,
-            profile,
-            derivation_version,
+            tree: KeyTree::from_parts(tree.zip_number(), tree.branch()),
+            index,
+            scheme,
+            mode,
         }
     }
 
@@ -548,7 +720,13 @@ impl KeyOrigin {
         &self.seed_fingerprint
     }
 
-    /// The ZIP 32 account index.
+    /// The SLIP 44 coin type of the key origin's network (133 on Mainnet, 1 on Testnet
+    /// and Regtest). A Signer MUST verify that this equals `Global.coin_type`.
+    pub fn coin_type(&self) -> u32 {
+        self.coin_type
+    }
+
+    /// The ZIP 32 account index (unhardened value, below 2^31).
     pub fn account(&self) -> u32 {
         self.account
     }
@@ -559,19 +737,54 @@ impl KeyOrigin {
         self.tree
     }
 
-    /// The key's index within the account and the level that [`Self::tree`] gives.
-    pub fn key_index(&self) -> u32 {
-        self.key_index
+    /// The key's index within the account and the level that [`Self::tree`] gives
+    /// (unhardened value, below 2^31).
+    pub fn index(&self) -> u32 {
+        self.index
     }
 
-    /// The key's profile code. For Bonsai this is the key mode byte: 0 for
-    /// `KeyMode::Regular`, 1 for `KeyMode::Custody`. One seed gives a different key in each mode.
-    pub fn profile(&self) -> u8 {
-        self.profile
+    /// The signature scheme byte (1 for Bonsai).
+    pub fn scheme(&self) -> u8 {
+        self.scheme
     }
 
-    /// The version of the derivation that produced the key.
-    pub fn derivation_version(&self) -> u8 {
-        self.derivation_version
+    /// The Bonsai key mode byte: 0 for regular, or 1 for high-volume.
+    pub fn mode(&self) -> u8 {
+        self.mode
     }
+}
+
+/// The public key named by `body`, if `body` is the canonical single-key script under
+/// `parameters`.
+pub(crate) fn single_key_public_key_of(parameters: ParameterSet, body: &[u8]) -> Option<&[u8]> {
+    let public_key = body.get(1..body.len().checked_sub(1)?)?;
+    let expected = transparent::pq::single_key::body(parameters, public_key).ok()?;
+    (expected.0 == body).then_some(public_key)
+}
+
+/// ZIP 374 defines automatic threshold assembly only for keys in ascending byte order.
+fn standard_threshold(parameters: ParameterSet, body: &[u8]) -> Option<Threshold> {
+    let threshold = Threshold::from_body(parameters, body)?;
+    threshold.keys().is_sorted().then_some(threshold)
+}
+
+/// The keys named by `body` and the required signature count, if `body` is a single-key or
+/// threshold body under `parameters`.
+pub(crate) fn signing_keys_of(
+    parameters: ParameterSet,
+    body: &[u8],
+) -> Option<(usize, Vec<Vec<u8>>)> {
+    if let Some(public_key) = single_key_public_key_of(parameters, body) {
+        return Some((1, alloc::vec![public_key.to_vec()]));
+    }
+    let threshold = Threshold::from_body(parameters, body)?;
+    Some((
+        threshold.required(),
+        threshold.keys().map(<[u8]>::to_vec).collect(),
+    ))
+}
+
+/// Checks that `body` has format 0 commitment equal to `commitment`.
+pub(crate) fn body_matches_commitment(body: &[u8], commitment: &[u8; 32]) -> bool {
+    commitment_to(body) == *commitment
 }

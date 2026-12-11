@@ -6,7 +6,7 @@ use transparent::bundle::{Authorization, Authorized};
 use crate::transaction::v7::{PqParts, PqTxIn};
 
 impl super::Bundle {
-    /// Extracts the effects of this PCZT section as [`PqParts`] without `scriptSig`s.
+    /// Extracts the effects of this PCZT section as [`PqParts`] without `input_script`s.
     ///
     /// A Signer uses this to build the transaction whose digests it signs. `A` is the
     /// authorization of the transaction's transparent bundle, such as
@@ -16,14 +16,14 @@ impl super::Bundle {
     /// transaction then has no PQ parts.
     pub fn extract_effects<A: Authorization<ScriptSig = ()>>(&self) -> Option<PqParts<A>> {
         self.to_tx_data(|_| Ok::<_, TxExtractorError>(()))
-            .expect("effects need no scriptSig")
+            .expect("effects need no input_script")
     }
 
     /// Extracts the authorized [`PqParts`] from this PCZT section. This is used by the
     /// Transaction Extractor role.
     ///
     /// Returns `None` if the section has neither inputs nor outputs, and an error if an
-    /// input has no `scriptSig`.
+    /// input has no `input_script`.
     ///
     /// This does not verify the spends. A section received from elsewhere only claims
     /// its coins and signatures, so verify the extracted transaction with
@@ -33,15 +33,15 @@ impl super::Bundle {
     pub fn extract(&self) -> Result<Option<PqParts<Authorized>>, TxExtractorError> {
         self.to_tx_data(|(index, input)| {
             input
-                .script_sig
+                .input_script
                 .clone()
-                .ok_or(TxExtractorError::MissingScriptSig(index))
+                .ok_or(TxExtractorError::MissingInputScript(index))
         })
     }
 
     fn to_tx_data<A: Authorization, E>(
         &self,
-        script_sig: impl Fn((usize, &super::Input)) -> Result<A::ScriptSig, E>,
+        input_script: impl Fn((usize, &super::Input)) -> Result<A::ScriptSig, E>,
     ) -> Result<Option<PqParts<A>>, E> {
         let inputs = self
             .inputs
@@ -50,7 +50,7 @@ impl super::Bundle {
             .map(|(index, input)| {
                 Ok(PqTxIn::from_parts(
                     input.outpoint(),
-                    script_sig((index, input))?,
+                    input_script((index, input))?,
                     input.effective_sequence(),
                 ))
             })
@@ -68,14 +68,16 @@ impl super::Bundle {
 /// Errors that can occur while extracting [`PqParts`] from a PCZT section.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TxExtractorError {
-    /// The input at this index has no `scriptSig`. Run the Spend Finalizer first.
-    MissingScriptSig(usize),
+    /// The input at this index has no `input_script`. Run the Spend Finalizer first.
+    MissingInputScript(usize),
 }
 
 impl fmt::Display for TxExtractorError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MissingScriptSig(index) => write!(f, "PQ input {index} has no scriptSig"),
+            Self::MissingInputScript(index) => {
+                write!(f, "PQ input {index} has no input_script")
+            }
         }
     }
 }
