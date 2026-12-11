@@ -546,6 +546,49 @@ fn the_signer_refuses_a_bad_signature() {
 }
 
 #[test]
+fn a_refused_batch_leaves_every_input_unchanged() {
+    let (mut parts, _) = pczt(2, false);
+    let tx = effects(&parts);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    let before = bundle.clone();
+    // The second input gets a signature that does not verify, a signature with a
+    // trailing byte, or a failing callback.
+    for failure in 0..3 {
+        let result = bundle.sign(&tx, |request| {
+            let mut signature = bonsai_sign(SEEDS[request.pq_input()], request);
+            match (request.pq_input(), failure) {
+                (0, _) => Ok(Some(signature)),
+                (_, 0) => {
+                    signature[0] ^= 1;
+                    Ok(Some(signature))
+                }
+                (_, 1) => {
+                    signature.push(0);
+                    Ok(Some(signature))
+                }
+                _ => Err("the device was unplugged"),
+            }
+        });
+        match failure {
+            0 => assert_matches!(
+                result,
+                Err(SignerError::Signature(PqSignatureError::Invalid(_)))
+            ),
+            1 => assert_matches!(
+                result,
+                Err(SignerError::Signature(PqSignatureError::Length { .. }))
+            ),
+            _ => assert_matches!(result, Err(SignerError::Signer(_))),
+        }
+        assert!(
+            bundle.inputs()[0].signature().is_none(),
+            "failure {failure} left input 0 signed"
+        );
+        assert_eq!(*bundle, before);
+    }
+}
+
+#[test]
 fn the_signer_refuses_a_transaction_with_other_effects() {
     let (mut parts, _) = pczt(2, false);
     let (other, _) = pczt(1, false);
