@@ -322,7 +322,7 @@ jobs:
         with:
           key: checks-${{ matrix.group }}
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev
       # One package per invocation: a grouped invocation lets Cargo unify
       # features across the group, masking a package that cannot build
       # against its own manifest alone.
@@ -616,7 +616,7 @@ jobs:
       - name: Install build dependencies
         # --all-features enables plotters' TTF text rendering, which links the
         # system fontconfig (same as the rust-checks all-feature check).
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev
       - name: Build API documentation
         # Use supported default backend features and --cfg docsrs, which
         # several crates use for doc_cfg feature badges, so that a
@@ -1630,7 +1630,7 @@ jobs:
     name: librustzcash subset / Build ${{ matrix.target }}
     needs: changes
     if: needs.changes.outputs.librustzcash == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false

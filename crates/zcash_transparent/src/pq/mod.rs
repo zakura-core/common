@@ -18,6 +18,7 @@
 pub mod output;
 mod script;
 pub mod single_key;
+pub mod threshold;
 
 use zcash_address::unified::PqScheme;
 

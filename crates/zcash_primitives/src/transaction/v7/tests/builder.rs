@@ -486,11 +486,11 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
         .unwrap();
     #[allow(deprecated)]
     let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
-    // ZIP 317 counts the P2PKH input as 150 bytes and each single-key Bonsai input as its
+    // ZIP 317 counts the P2PKH input conservatively as 152 bytes and each single-key Bonsai input as its
     // 7,903 serialized bytes: the outpoint and sequence (40), `sighashInfo` (2), and a
     // 7,858-byte `scriptSig` with its 3-byte length. That makes
-    // ceil((150 + 2 * 7,903) / 150) = 107 logical actions, at 5,000 zatoshis each.
-    assert_eq!(fee, Zatoshis::const_from_u64(107 * 5_000));
+    // ceil((152 + 2 * 7,903) / 160) = 100 logical actions, at 5,000 zatoshis each.
+    assert_eq!(fee, Zatoshis::const_from_u64(100 * 5_000));
     let total = 50_000 + 1_000_000 + 2_000_000;
     let (_, commitment_c) = pq_key(5);
     builder
@@ -1396,20 +1396,47 @@ fn pczt_supports_v7_with_unused_shielded_pools() {
     assert!(parts.pq_transparent.is_some());
 }
 
-/// A v7 PCZT can't carry a removal from circulation (ZIP 233).
+/// A v7 PCZT carries both its explicit fee (ZIP 2002) and any removal from circulation
+/// (ZIP 233), including a transaction whose only output is the removal itself.
 #[cfg(feature = "pczt")]
 #[test]
-fn pczt_does_not_support_a_v7_removal_from_circulation() {
+fn pczt_carries_a_v7_removal_from_circulation() {
+    let fee_rule = crate::transaction::fees::zip317::FeeRule::standard();
+
+    // Standard v7 PCZT with a removal alongside a PQ change output.
     let mut builder = pczt_v7_builder(BundlePadding::DEFAULT, BundlePadding::DEFAULT);
-    builder.set_zip233_amount(Zatoshis::const_from_u64(1_000));
-    pay_pq_change(&mut builder);
-    assert_matches!(
-        builder.build_for_pczt(
-            thread_rng(),
-            &crate::transaction::fees::zip317::FeeRule::standard(),
-        ),
-        Err(Error::PcztUnsupported(TxVersion::V7))
-    );
+    let removal = Zatoshis::const_from_u64(1_000);
+    builder.set_zip233_amount(removal);
+    let (_, change) = pq_key(5);
+    let expected_fee = builder.get_fee(&fee_rule).unwrap();
+    let change_value =
+        ((Zatoshis::const_from_u64(1_000_000) - expected_fee).unwrap() - removal).unwrap();
+    builder
+        .add_transparent_pq_output::<Infallible>(
+            ::transparent::pq::ParameterSet::Bonsai,
+            &change,
+            change_value,
+        )
+        .unwrap();
+    let parts = builder
+        .build_for_pczt(thread_rng(), &fee_rule)
+        .unwrap()
+        .pczt_parts;
+    assert_eq!(parts.version, TxVersion::V7);
+    assert_eq!(parts.fee, expected_fee);
+    assert_eq!(parts.zip233_amount, removal);
+
+    // A removal is an output for v7's non-empty-outputs rule even with no other outputs.
+    let mut removal_only = pczt_v7_builder(BundlePadding::DEFAULT, BundlePadding::DEFAULT);
+    let fee = removal_only.get_fee(&fee_rule).unwrap();
+    let removal = (Zatoshis::const_from_u64(1_000_000) - fee).unwrap();
+    removal_only.set_zip233_amount(removal);
+    let parts = removal_only
+        .build_for_pczt(thread_rng(), &fee_rule)
+        .unwrap()
+        .pczt_parts;
+    assert_eq!(parts.fee, fee);
+    assert_eq!(parts.zip233_amount, removal);
 }
 
 /// A v7 PCZT meets the rules that `build` checks, such as having an output, which a
@@ -1817,6 +1844,43 @@ mod pq_external_signing {
         }
     }
 
+    /// A signer that sees only bytes: the request batch out, the signature batch back.
+    #[test]
+    fn requests_and_signatures_cross_as_bytes() {
+        use crate::transaction::builder::pq_signing_encoding::{
+            decode_signatures, decode_signing_requests, encode_signatures,
+        };
+
+        let (software, spent) = software_built();
+        let (mut unsigned, _) = build_unsigned([true, true]);
+
+        // The wallet's side.
+        let request_batch = unsigned.encode_signing_requests();
+
+        // The signer's side, with nothing but the batch.
+        let requests = decode_signing_requests(&request_batch).unwrap();
+        assert_eq!(requests, unsigned.pq_signing_requests());
+        let signed: Vec<_> = requests
+            .iter()
+            .map(|request| sign(SEEDS[request.pq_input()], request))
+            .collect();
+        let signature_batch = encode_signatures(
+            requests
+                .iter()
+                .zip(&signed)
+                .map(|(request, signature)| (request, signature.as_slice())),
+        )
+        .unwrap();
+
+        // The wallet's side again.
+        unsigned
+            .apply_pq_signatures(decode_signatures(&signature_batch).unwrap())
+            .unwrap();
+        let tx = round_trip(unsigned.finish().unwrap().transaction());
+        assert_eq!(bytes(&tx), bytes(&software));
+        assert_verifies(&tx, &spent.transparent, &spent.pq);
+    }
+
     #[test]
     fn a_missing_signature_is_refused() {
         let (unsigned, _) = build_unsigned([true, true]);
@@ -1939,9 +2003,9 @@ mod pq_external_signing {
             .add_transparent_pq_input_external::<Infallible>(
                 &key.public_key(),
                 OutPoint::new([2; 32], 2),
-                // The input pays its own ZIP 317 fee: 53 logical actions.
+                // The input pays its own ZIP 317 fee: 50 logical actions.
                 PqTxOut::new(
-                    Zatoshis::const_from_u64(53 * 5_000),
+                    Zatoshis::const_from_u64(50 * 5_000),
                     ParameterSet::Bonsai,
                     commitment,
                 ),
@@ -2012,6 +2076,415 @@ mod pq_external_signing {
             builder.add_transparent_pq_input::<Infallible>(key, OutPoint::NULL, coin),
             Err(Error::PqInputNullPrevout)
         );
+    }
+
+    /// A legacy input cannot spend the outpoint of a PQ input added before it. The P2PKH
+    /// and P2SH adders refuse it. `Builder::add_transparent_input` cannot refuse an input,
+    /// so the builder refuses such a transaction before it signs or builds anything.
+    #[test]
+    fn a_legacy_input_must_spend_a_new_outpoint() {
+        use ::transparent::{
+            builder::{Error as TransparentError, SpendInfo, TransparentInputInfo},
+            util::hash160,
+        };
+        use zcash_script::{
+            pattern::check_multisig,
+            script::{Component, Evaluable, FromChain},
+        };
+
+        let secret = secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap();
+        let pubkey = secp256k1::PublicKey::from_secret_key(&secret);
+        let value = Zatoshis::const_from_u64(50_000);
+        let p2pkh_coin = TxOut::new(
+            value,
+            TransparentAddress::from_pubkey(&pubkey).script().into(),
+        );
+        let redeem_script: FromChain =
+            Component(check_multisig(1, &[&pubkey.serialize()], false).unwrap()).weaken();
+        let p2sh_coin = TxOut::new(
+            value,
+            TransparentAddress::ScriptHash(hash160::hash(&redeem_script.to_bytes()))
+                .script()
+                .into(),
+        );
+        // PQ input 0 has its signing key and PQ input 1 is added by public key. A refused
+        // input leaves the builder unchanged.
+        let (mut builder, _, _) = builder([false, true]);
+        for prevout in [OutPoint::new([2; 32], 0), OutPoint::new([2; 32], 1)] {
+            assert_matches!(
+                builder.add_transparent_p2pkh_input(pubkey, prevout.clone(), p2pkh_coin.clone()),
+                Err(TransparentError::DuplicatePrevout(p)) if p == prevout
+            );
+            assert_matches!(
+                builder.add_transparent_p2sh_input(
+                    redeem_script.clone(),
+                    prevout.clone(),
+                    p2sh_coin.clone()
+                ),
+                Err(TransparentError::DuplicatePrevout(p)) if p == prevout
+            );
+        }
+        // The builder still builds its balanced transaction, with its one legacy input.
+        let parts = builder
+            .build_for_pczt(StdRng::seed_from_u64(1), &zip317::FeeRule::standard())
+            .unwrap()
+            .pczt_parts;
+        assert_eq!(parts.transparent.unwrap().inputs().len(), 1);
+
+        // A balanced transaction whose PQ input spends `shared` and whose legacy input
+        // spends `legacy`. The builder signs the PQ input if it has `key`, and a device
+        // signs it otherwise.
+        let shared = OutPoint::new([2; 32], 0);
+        let (key, commitment) = pq_key(SEEDS[0]);
+        let public_key = key.public_key();
+        let (_, change) = pq_key(5);
+        let pq_coin = PqTxOut::new(
+            Zatoshis::const_from_u64(1_000_000),
+            ParameterSet::Bonsai,
+            commitment,
+        );
+        let spending = |key: Option<bonsai::SigningKey>, legacy: &OutPoint| {
+            let mut builder = Builder::new(network(), NU8.into(), standard(None));
+            match key {
+                Some(key) => builder
+                    .add_transparent_pq_input::<Infallible>(key, shared.clone(), pq_coin)
+                    .unwrap(),
+                None => builder
+                    .add_transparent_pq_input_external::<Infallible>(
+                        &public_key,
+                        shared.clone(),
+                        pq_coin,
+                    )
+                    .unwrap(),
+            }
+            builder.add_transparent_input(
+                TransparentInputInfo::from_parts(
+                    legacy.clone(),
+                    p2pkh_coin.clone(),
+                    SpendInfo::P2pkh { pubkey },
+                )
+                .unwrap(),
+            );
+            #[allow(deprecated)]
+            let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+            builder
+                .add_transparent_pq_output::<Infallible>(
+                    ParameterSet::Bonsai,
+                    &change,
+                    Zatoshis::const_from_u64(1_050_000 - fee.into_u64()),
+                )
+                .unwrap();
+            builder
+        };
+        let mut signing_set = TransparentSigningSet::new();
+        signing_set.add_key(secret);
+        match spending(Some(key), &shared).mock_build(
+            &signing_set,
+            &[],
+            &[],
+            StdRng::seed_from_u64(1),
+        ) {
+            Err(Error::PqInputDuplicatePrevout(p)) => assert_eq!(p, shared),
+            other => panic!(
+                "the builder built {:?}",
+                other.map(|built| built.transaction().txid())
+            ),
+        }
+        // No signing request reaches a device.
+        match spending(None, &shared).build_for_pq_signing(
+            &signing_set,
+            &[],
+            &[],
+            StdRng::seed_from_u64(1),
+            &::sapling::prover::mock::MockSpendProver,
+            &::sapling::prover::mock::MockOutputProver,
+            #[allow(deprecated)]
+            &zip317::FeeRule::standard(),
+        ) {
+            Err(Error::PqInputDuplicatePrevout(p)) => assert_eq!(p, shared),
+            other => panic!(
+                "the builder issued signing requests: {:?}",
+                other.map(|unsigned| unsigned.pq_signing_requests().len())
+            ),
+        }
+        match spending(None, &shared)
+            .build_for_pczt(StdRng::seed_from_u64(1), &zip317::FeeRule::standard())
+        {
+            Err(Error::PqInputDuplicatePrevout(p)) => assert_eq!(p, shared),
+            other => panic!(
+                "the builder built a PCZT: {:?}",
+                other.map(|built| built.pczt_parts.version)
+            ),
+        }
+
+        // An outpoint is the pair of a transaction ID and an index. A legacy input at
+        // another index of the PQ input's transaction, or at the PQ input's index of
+        // another transaction, spends a new coin.
+        let other_index = OutPoint::new([2; 32], 1);
+        let other_txid = OutPoint::new([3; 32], 0);
+        let parts = spending(None, &other_index)
+            .build_for_pczt(StdRng::seed_from_u64(1), &zip317::FeeRule::standard())
+            .unwrap()
+            .pczt_parts;
+        assert_eq!(parts.transparent.unwrap().inputs().len(), 1);
+        assert_eq!(parts.pq_transparent.unwrap().inputs().len(), 1);
+        let with_pq_input = || {
+            let mut builder = Builder::new(network(), NU8.into(), standard(None));
+            builder
+                .add_transparent_pq_input_external::<Infallible>(
+                    &public_key,
+                    shared.clone(),
+                    pq_coin,
+                )
+                .unwrap();
+            builder
+        };
+        for prevout in [other_index, other_txid] {
+            with_pq_input()
+                .add_transparent_p2pkh_input(pubkey, prevout.clone(), p2pkh_coin.clone())
+                .unwrap();
+            with_pq_input()
+                .add_transparent_p2sh_input(redeem_script.clone(), prevout, p2sh_coin.clone())
+                .unwrap();
+        }
+    }
+}
+
+/// The input size and fee figures a sweep of many post-quantum coins is planned with.
+#[cfg(feature = "transparent-inputs")]
+mod pq_sweep_sizing {
+    use alloc::vec::Vec;
+    use core::convert::Infallible;
+
+    use rand::{SeedableRng, rngs::StdRng};
+
+    use ::transparent::{
+        builder::TransparentSigningSet,
+        bundle::OutPoint,
+        pq::{ParameterSet, bonsai, single_key},
+    };
+    use zcash_protocol::value::Zatoshis;
+
+    use super::{NU8, network, pq_key, round_trip, standard};
+    use crate::transaction::{
+        Transaction,
+        builder::Builder,
+        fees::zip317,
+        pq::{
+            PqSweepOverhead, max_pq_inputs, pq_input_size, single_key_script_sig_len,
+            zip317_pq_inputs_fee,
+        },
+        v7::{MAX_V7_INPUT_COUNT, PqTxOut},
+    };
+
+    /// A Bonsai single-key input's `scriptSig`: a 7,812-byte signature behind a 3-byte
+    /// push, then the 42-byte script behind a 1-byte push.
+    const BONSAI_SCRIPT_SIG: usize = 7_858;
+
+    /// A builder that sweeps `count` Bonsai coins of 1,000,000 zatoshis each into one PQ
+    /// output, less the fee the builder computes, which it returns.
+    fn sweep(
+        count: u8,
+    ) -> (
+        Builder<zcash_protocol::local_consensus::LocalNetwork, ()>,
+        Zatoshis,
+    ) {
+        let mut builder = Builder::new(network(), NU8.into(), standard(None));
+        for index in 0..count {
+            let (key, commitment) = pq_key(10 + index);
+            let coin = PqTxOut::new(
+                Zatoshis::const_from_u64(1_000_000),
+                ParameterSet::Bonsai,
+                commitment,
+            );
+            builder
+                .add_transparent_pq_input::<Infallible>(
+                    key,
+                    OutPoint::new([2; 32], u32::from(index)),
+                    coin,
+                )
+                .unwrap();
+        }
+        #[allow(deprecated)]
+        let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+        let (_, destination) = pq_key(9);
+        builder
+            .add_transparent_pq_output::<Infallible>(
+                ParameterSet::Bonsai,
+                &destination,
+                Zatoshis::from_u64(1_000_000 * u64::from(count) - fee.into_u64()).unwrap(),
+            )
+            .unwrap();
+        (builder, fee)
+    }
+
+    fn swept(count: u8) -> Transaction {
+        let (builder, _) = sweep(count);
+        round_trip(
+            builder
+                .mock_build(
+                    &TransparentSigningSet::new(),
+                    &[],
+                    &[],
+                    StdRng::seed_from_u64(1),
+                )
+                .unwrap()
+                .transaction(),
+        )
+    }
+
+    fn size(tx: &Transaction) -> usize {
+        let mut bytes = Vec::new();
+        tx.write(&mut bytes).unwrap();
+        bytes.len()
+    }
+
+    #[test]
+    fn a_bonsai_single_key_input_is_7903_bytes_and_50_actions() {
+        let body = single_key::body(ParameterSet::Bonsai, &pq_key(10).0.public_key()).unwrap();
+        assert_eq!(body.0.len(), 42);
+        assert_eq!(bonsai::SIGNATURE_BYTES, 7_812);
+        assert_eq!(
+            single_key_script_sig_len(ParameterSet::Bonsai, body.0.len()),
+            BONSAI_SCRIPT_SIG
+        );
+        assert_eq!(pq_input_size(BONSAI_SCRIPT_SIG), 7_903);
+        assert_eq!(
+            7_903usize.div_ceil(zip317::TRANSPARENT_INPUT_BYTES_PER_ACTION),
+            50
+        );
+
+        // A built transaction grows by exactly that much with each input, and each
+        // input's script is that long.
+        let (one, two) = (swept(1), swept(2));
+        assert_eq!(size(&two) - size(&one), 7_903);
+        for input in two.pq_parts().unwrap().inputs() {
+            assert_eq!(input.script_sig().0.0.len(), BONSAI_SCRIPT_SIG);
+        }
+
+        // One input pays for its 50 logical actions; its 42-byte output counts as two.
+        assert_eq!(
+            zip317_pq_inputs_fee(&zip317::FeeRule::standard(), 1, BONSAI_SCRIPT_SIG, [], 1),
+            Ok(Zatoshis::const_from_u64(50 * 5_000))
+        );
+        // ZIP 317 rounds the inputs' total size, not each input's: six inputs are 297
+        // logical actions, three fewer than six times 50.
+        assert_eq!(
+            zip317_pq_inputs_fee(&zip317::FeeRule::standard(), 6, BONSAI_SCRIPT_SIG, [], 1),
+            Ok(Zatoshis::const_from_u64(297 * 5_000))
+        );
+    }
+
+    #[test]
+    fn the_fee_helper_gives_the_builders_fee() {
+        let rule = zip317::FeeRule::standard();
+        let helper = |count: u8, transparent_outputs: &[usize], pq_outputs| {
+            zip317_pq_inputs_fee(
+                &rule,
+                usize::from(count),
+                BONSAI_SCRIPT_SIG,
+                transparent_outputs.iter().copied(),
+                pq_outputs,
+            )
+            .unwrap()
+        };
+        for count in [1, 2, 3, 6] {
+            // The builder's fee before it had an output, then with the PQ output.
+            let (mut builder, inputs_only) = sweep(count);
+            assert_eq!(helper(count, &[], 0), inputs_only, "{count} inputs");
+            #[allow(deprecated)]
+            let fee = builder.get_fee(&rule).unwrap();
+            assert_eq!(helper(count, &[], 1), fee, "{count} inputs, a PQ output");
+
+            // And with a 34-byte P2PKH output beside it.
+            builder
+                .add_transparent_output(
+                    &::transparent::address::TransparentAddress::PublicKeyHash([1; 20]),
+                    Zatoshis::const_from_u64(10_000),
+                )
+                .unwrap();
+            #[allow(deprecated)]
+            let fee = builder.get_fee(&rule).unwrap();
+            assert_eq!(
+                helper(count, &[34], 1),
+                fee,
+                "{count} inputs, a PQ and a P2PKH output"
+            );
+        }
+    }
+
+    #[test]
+    fn max_pq_inputs_counts_what_fits() {
+        let input = pq_input_size(BONSAI_SCRIPT_SIG);
+        let overhead = PqSweepOverhead {
+            outside_payloads: 70,
+            effects: 49,
+            auth: 0,
+        };
+        let capacity = |limit| max_pq_inputs(BONSAI_SCRIPT_SIG, overhead, limit);
+        // Below six inputs the three prefixes occupy 1 + 1 + 3 bytes.
+        let fixed = 70 + 49 + 5;
+        assert_eq!(capacity(fixed + 3 * input), 3);
+        assert_eq!(capacity(fixed + 3 * input - 1), 2);
+        assert_eq!(capacity(fixed + input - 1), 0);
+        assert_eq!(capacity(0), 0);
+        assert_eq!(capacity(320_000), 40);
+        assert_eq!(capacity(usize::MAX), MAX_V7_INPUT_COUNT);
+        assert_eq!(max_pq_inputs(usize::MAX, overhead, usize::MAX), 0);
+
+        // At 253 small inputs the payload lengths still take three bytes each.
+        // Only the PQ input count widens, from one to three bytes.
+        let small = pq_input_size(10);
+        let capacity = |limit| max_pq_inputs(10, overhead, limit);
+        let fixed = 70 + 49 + 6;
+        assert_eq!(capacity(fixed + 1 + 252 * small), 252);
+        assert_eq!(capacity(fixed + 3 + 253 * small - 1), 252);
+        assert_eq!(capacity(fixed + 3 + 253 * small), 253);
+    }
+
+    #[test]
+    fn sweep_capacity_matches_serialized_payload_boundaries() {
+        use crate::transaction::v7::{BundleType, Envelope};
+        use zcash_protocol::encoding::CompactSize;
+
+        // Measure the fixed bytes once from a one-input sweep. All candidates keep
+        // these outputs and envelope fields; only the PQ input list and prefixes grow.
+        let mut bytes = Vec::new();
+        swept(1).write(&mut bytes).unwrap();
+        let envelope = Envelope::read(&bytes[..]).unwrap();
+        let effects = envelope
+            .effect_bundle(BundleType::TRANSPARENT)
+            .unwrap()
+            .data
+            .len();
+        let auth = envelope
+            .auth_bundle(BundleType::TRANSPARENT)
+            .unwrap()
+            .data
+            .len();
+        let overhead = PqSweepOverhead {
+            outside_payloads: bytes.len()
+                - effects
+                - auth
+                - CompactSize::serialized_size(effects)
+                - CompactSize::serialized_size(auth),
+            effects: effects - 1 - 40, // One-byte count, previous output, sequence.
+            auth: 0,
+        };
+        for count in [5, 6, 8, 9] {
+            let actual = size(&swept(count));
+            let capacity = |limit| max_pq_inputs(BONSAI_SCRIPT_SIG, overhead, limit);
+            assert_eq!(
+                capacity(actual),
+                usize::from(count),
+                "exact fit for {count}"
+            );
+            assert_eq!(
+                capacity(actual - 1),
+                usize::from(count - 1),
+                "one byte under for {count}"
+            );
+        }
     }
 }
 

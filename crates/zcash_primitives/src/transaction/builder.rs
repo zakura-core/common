@@ -5,7 +5,11 @@ use core::fmt;
 
 use ::sapling::{Note, PaymentAddress, builder::SaplingMetadata};
 use ::transparent::{
-    address::TransparentAddress, builder::TransparentBuilder, bundle::TxOut, coinbase,
+    address::TransparentAddress,
+    builder::TransparentBuilder,
+    bundle::TxOut,
+    coinbase,
+    pq::{ParameterSet, bonsai, threshold::Threshold},
 };
 use zcash_protocol::{
     PoolType,
@@ -59,6 +63,7 @@ use super::components::sapling::zip212_enforcement;
 mod pq_signing;
 #[cfg(feature = "circuits")]
 pub use pq_signing::PqUnsignedTransaction;
+pub use pq_signing::encoding as pq_signing_encoding;
 pub use pq_signing::{PqSignatureError, PqSigningRequest, PqSigningRequestId};
 
 /// The default transaction expiry delta before NU7.
@@ -219,6 +224,9 @@ pub enum Error<FE> {
     PqInputKeyMismatch,
     /// A post-quantum input spends the null outpoint, which only a coinbase input names.
     PqInputNullPrevout,
+    /// A post-quantum threshold input's cosigners sign it in a PCZT, so only
+    /// `Builder::build_for_pczt` can build a transaction with one.
+    PqThresholdInputNeedsPczt,
     /// A post-quantum input spends an outpoint that a legacy or post-quantum input of the
     /// transaction already spends.
     PqInputDuplicatePrevout(transparent::bundle::OutPoint),
@@ -322,6 +330,10 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             Error::PqInputNullPrevout => {
                 write!(f, "A post-quantum input cannot spend the null outpoint")
             }
+            Error::PqThresholdInputNeedsPczt => write!(
+                f,
+                "A post-quantum threshold input is signed by its cosigners in a PCZT"
+            ),
             Error::PqInputDuplicatePrevout(prevout) => write!(
                 f,
                 "Another input of the transaction already spends outpoint {prevout:?}"
@@ -905,6 +917,8 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
                 consensus_branch_id: self.consensus_branch_id,
                 lock_time: 0,
                 expiry_height: self.expiry_height,
+                fee,
+                zip233_amount: Zatoshis::ZERO,
                 transparent: None,
                 sapling: None,
                 orchard: orchard_bundle,
@@ -977,6 +991,20 @@ pub struct PcztParts<P: consensus::Parameters> {
     pub consensus_branch_id: BranchId,
     pub lock_time: u32,
     pub expiry_height: BlockHeight,
+    /// The explicit transaction fee in zatoshis.
+    ///
+    /// A v7 PCZT encodes this in `Global.fee` and carries its negation as the fee
+    /// bundle's entry in `mValuePoolDeltas` ([ZIP 2002], [ZIP 374]).
+    ///
+    /// [ZIP 2002]: https://zips.z.cash/zip-2002
+    /// [ZIP 374]: https://zips.z.cash/zip-0374
+    pub fee: Zatoshis,
+    /// The amount in zatoshis that the transaction removes from circulation under
+    /// [ZIP 233]. Always zero before v7; a v7 PCZT encodes this in `Global.zip233_amount`
+    /// and carries its negation as the NSM entry in `mValuePoolDeltas`.
+    ///
+    /// [ZIP 233]: https://zips.z.cash/zip-0233
+    pub zip233_amount: Zatoshis,
     pub transparent: Option<transparent::pczt::Bundle>,
     pub sapling: Option<sapling::pczt::Bundle>,
     pub orchard: Option<orchard::pczt::Bundle>,
@@ -1010,18 +1038,49 @@ struct PqBuilder {
     outputs: Vec<v7::PqTxOut>,
 }
 
-/// A post-quantum input to be signed by a single Bonsai key.
-// Only a `circuits` build signs, which reads `public_key` and `key`. A `pczt` build
-// also reads `prevout`.
-#[cfg_attr(not(feature = "circuits"), allow(dead_code))]
+/// A post-quantum input to be signed by a single Bonsai key, or by the cosigners of a
+/// threshold in a PCZT.
 struct PqInputInfo {
     prevout: ::transparent::bundle::OutPoint,
     coin: v7::PqTxOut,
-    public_key: Vec<u8>,
-    /// The key the builder signs with, or `None` if the caller signs the input.
-    key: Option<::transparent::pq::bonsai::SigningKey>,
-    /// The script the coin commits to, which the spend reveals.
+    spend: PqSpend,
+    /// The spending script checked against the coin's commitment at insertion.
     body: Vec<u8>,
+}
+
+/// How the builder obtains authorization to spend a PQ coin.
+enum PqSpend {
+    Local(bonsai::SigningKey),
+    External([u8; bonsai::PUBLIC_KEY_BYTES]),
+    Threshold(Threshold),
+}
+
+impl PqSpend {
+    fn body<FE>(&self, parameters: ParameterSet) -> Result<Vec<u8>, Error<FE>> {
+        use ::transparent::pq::single_key;
+
+        let body = match self {
+            Self::Local(key) => single_key::body(parameters, &key.public_key()),
+            Self::External(public_key) => single_key::body(parameters, public_key),
+            Self::Threshold(threshold) => {
+                if threshold.parameters() != parameters {
+                    return Err(Error::PqInputKeyMismatch);
+                }
+                return Ok(threshold.body().0);
+            }
+        };
+        body.map(|body| body.0)
+            .map_err(|_| Error::PqInputKeyMismatch)
+    }
+
+    fn script_sig_len(&self, parameters: ParameterSet, body_len: usize) -> usize {
+        match self {
+            Self::Local(_) | Self::External(_) => {
+                crate::transaction::pq::single_key_script_sig_len(parameters, body_len)
+            }
+            Self::Threshold(threshold) => threshold.script_sig_len(),
+        }
+    }
 }
 
 impl PqBuilder {
@@ -1029,29 +1088,32 @@ impl PqBuilder {
         self.inputs.is_empty() && self.outputs.is_empty()
     }
 
-    /// Adds an input spending `coin`, which must commit to the single-key script of
-    /// `public_key` under the coin's parameter set, and leaves the builder unchanged if it
-    /// does not.
+    /// Records the input only after checking that its spend policy matches the coin.
     fn add_input<FE>(
         &mut self,
-        public_key: &[u8],
-        key: Option<::transparent::pq::bonsai::SigningKey>,
+        spend: PqSpend,
         prevout: ::transparent::bundle::OutPoint,
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
-        let body = ::transparent::pq::single_key::body(coin.parameters(), public_key)
-            .map_err(|_| Error::PqInputKeyMismatch)?;
-        if ::transparent::pq::output::commitment_to(&body.0) != *coin.commitment() {
+        let body = spend.body(coin.parameters())?;
+        if ::transparent::pq::output::commitment_to(&body) != *coin.commitment() {
             return Err(Error::PqInputKeyMismatch);
         }
         self.inputs.push(PqInputInfo {
             prevout,
             coin,
-            public_key: public_key.to_vec(),
-            key,
-            body: body.0,
+            spend,
+            body,
         });
         Ok(())
+    }
+
+    /// Returns `true` if an input commits to a threshold, which only a PCZT can sign.
+    #[cfg(all(feature = "circuits", feature = "wallet"))]
+    fn has_threshold_input(&self) -> bool {
+        self.inputs
+            .iter()
+            .any(|input| matches!(input.spend, PqSpend::Threshold(_)))
     }
 
     /// Builds the PCZT section of the bundle, or `None` if it has neither inputs nor
@@ -1069,11 +1131,13 @@ impl PqBuilder {
                 prevout_txid: zcash_protocol::TxId::from_bytes(*input.prevout.hash()),
                 prevout_index: input.prevout.n(),
                 sequence: None,
+                required_time_lock_time: None,
+                required_height_lock_time: None,
+                input_script: None,
                 coin: input.coin,
-                body: input.body,
-                key_origin: None,
-                signature: None,
-                script_sig: None,
+                body: Some(input.body),
+                partial_signatures: Default::default(),
+                key_origins: Default::default(),
                 proprietary: Default::default(),
             })
             .collect();
@@ -1082,7 +1146,9 @@ impl PqBuilder {
             .into_iter()
             .map(|txout| Output {
                 txout,
-                key_origin: None,
+                body: None,
+                key_origins: Default::default(),
+                user_address: None,
                 proprietary: Default::default(),
             })
             .collect();
@@ -1092,7 +1158,9 @@ impl PqBuilder {
     /// The position of the first input that the caller must sign, if any.
     #[cfg(all(feature = "circuits", feature = "wallet"))]
     fn first_external_input(&self) -> Option<usize> {
-        self.inputs.iter().position(|input| input.key.is_none())
+        self.inputs
+            .iter()
+            .position(|input| matches!(input.spend, PqSpend::External(_)))
     }
 
     /// The PQ inputs' and outputs' share of the transparent value balance: the value of
@@ -1116,15 +1184,11 @@ impl PqBuilder {
         &self,
     ) -> impl Iterator<Item = crate::transaction::fees::transparent::InputSize> + '_ {
         self.inputs.iter().map(|input| {
-            let script_len = crate::transaction::pq::single_key_script_sig_len(
-                input.coin.parameters(),
-                input.body.len(),
-            );
+            let script_len = input
+                .spend
+                .script_sig_len(input.coin.parameters(), input.body.len());
             crate::transaction::fees::transparent::InputSize::Known(
-                36 + 4
-                    + v7::SIGHASH_INFO_V0.len()
-                    + zcash_protocol::encoding::CompactSize::serialized_size(script_len)
-                    + script_len,
+                crate::transaction::pq::pq_input_size(script_len),
             )
         })
     }
@@ -1647,12 +1711,18 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     }
 
     /// Adds a transparent coin to be spent in this transaction.
+    ///
+    /// This cannot refuse an input. If a post-quantum input spends the same outpoint, the
+    /// build returns [`Error::PqInputDuplicatePrevout`].
     #[cfg(feature = "transparent-inputs")]
     pub fn add_transparent_input(&mut self, input: TransparentInputInfo) {
         self.transparent_builder.add_input(input)
     }
 
     /// Adds a transparent P2PKH coin to be spent in this transaction.
+    ///
+    /// Returns [`transparent::builder::Error::DuplicatePrevout`] if a post-quantum input
+    /// added before spends `utxo`.
     #[cfg(feature = "transparent-inputs")]
     pub fn add_transparent_p2pkh_input(
         &mut self,
@@ -1660,10 +1730,14 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         utxo: transparent::bundle::OutPoint,
         coin: TxOut,
     ) -> Result<(), transparent::builder::Error> {
+        self.check_legacy_prevout(&utxo)?;
         self.transparent_builder.add_p2pkh_input(pubkey, utxo, coin)
     }
 
     /// Adds a transparent P2SH coin to be spent in this transaction.
+    ///
+    /// Returns [`transparent::builder::Error::DuplicatePrevout`] if a post-quantum input
+    /// added before spends `utxo`.
     #[cfg(feature = "transparent-inputs")]
     pub fn add_transparent_p2sh_input(
         &mut self,
@@ -1671,8 +1745,29 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         utxo: transparent::bundle::OutPoint,
         coin: TxOut,
     ) -> Result<(), transparent::builder::Error> {
+        self.check_legacy_prevout(&utxo)?;
         self.transparent_builder
             .add_p2sh_input(redeem_script, utxo, coin)
+    }
+
+    /// Checks that no post-quantum input added before spends `prevout`, the outpoint of a
+    /// new transparent input. [`Self::check_pq_prevout`] covers the other order.
+    #[cfg(feature = "transparent-inputs")]
+    fn check_legacy_prevout(
+        &self,
+        prevout: &transparent::bundle::OutPoint,
+    ) -> Result<(), transparent::builder::Error> {
+        if self
+            .pq_builder
+            .inputs
+            .iter()
+            .any(|input| input.prevout == *prevout)
+        {
+            return Err(transparent::builder::Error::DuplicatePrevout(
+                prevout.clone(),
+            ));
+        }
+        Ok(())
     }
 
     /// Adds a transparent address to send funds to.
@@ -1729,9 +1824,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
         self.check_pq_prevout(&utxo)?;
-        let public_key = signing_key.public_key();
         self.pq_builder
-            .add_input(&public_key, Some(signing_key), utxo, coin)
+            .add_input(PqSpend::Local(signing_key), utxo, coin)
     }
 
     /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, that the caller
@@ -1753,7 +1847,34 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         coin: v7::PqTxOut,
     ) -> Result<(), Error<FE>> {
         self.check_pq_prevout(&utxo)?;
-        self.pq_builder.add_input(public_key, None, utxo, coin)
+        let public_key = public_key
+            .try_into()
+            .map_err(|_| Error::PqInputKeyMismatch)?;
+        self.pq_builder
+            .add_input(PqSpend::External(public_key), utxo, coin)
+    }
+
+    /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, which must
+    /// commit to `threshold`'s body under its parameter set.
+    ///
+    /// The cosigners of the threshold each sign a copy of the PCZT, and the Combiner and
+    /// Spend Finalizer put their signatures together, so only `Self::build_for_pczt` can
+    /// build a transaction with such an input: `Self::build` and
+    /// `Self::build_for_pq_signing` return [`Error::PqThresholdInputNeedsPczt`]. The fee
+    /// pays for an input script with as many signatures as the threshold requires.
+    ///
+    /// Returns [`Error::PqInputKeyMismatch`] if the coin does not commit to the
+    /// threshold's body under its parameter set, and [`Error::PqInputNullPrevout`] and
+    /// [`Error::PqInputDuplicatePrevout`] as [`Self::add_transparent_pq_input`] does.
+    pub fn add_transparent_pq_threshold_input<FE>(
+        &mut self,
+        threshold: &transparent::pq::threshold::Threshold,
+        utxo: transparent::bundle::OutPoint,
+        coin: v7::PqTxOut,
+    ) -> Result<(), Error<FE>> {
+        self.check_pq_prevout(&utxo)?;
+        self.pq_builder
+            .add_input(PqSpend::Threshold(threshold.clone()), utxo, coin)
     }
 
     /// Checks that a post-quantum input may spend `prevout`: it is not the null outpoint,
@@ -1761,7 +1882,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// A transaction that spends one outpoint twice is invalid, so each signature made for
     /// it would spend part of a key's signing budget for nothing. A legacy input added
-    /// after this one is outside this check.
+    /// after this one is outside this check: [`Self::check_legacy_prevout`] and
+    /// [`Self::check_pq_prevouts`] cover it.
     fn check_pq_prevout<FE>(
         &self,
         prevout: &transparent::bundle::OutPoint,
@@ -1784,6 +1906,33 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             return Err(Error::PqInputDuplicatePrevout(prevout.clone()));
         }
         Ok(())
+    }
+
+    /// Checks, before the build signs anything, that no two inputs of which one is
+    /// post-quantum spend one outpoint. `Self::add_transparent_input` cannot refuse a
+    /// legacy input at the outpoint of a post-quantum input added before it.
+    #[cfg(any(feature = "circuits", feature = "pczt"))]
+    fn check_pq_prevouts<FE>(&self) -> Result<(), Error<FE>> {
+        if self.pq_builder.inputs.is_empty() {
+            return Ok(());
+        }
+        let mut spent = alloc::collections::BTreeSet::new();
+        #[cfg(feature = "transparent-inputs")]
+        spent.extend(
+            self.transparent_builder
+                .inputs()
+                .iter()
+                .map(|input| input.outpoint()),
+        );
+        match self
+            .pq_builder
+            .inputs
+            .iter()
+            .find(|input| !spent.insert(&input.prevout))
+        {
+            Some(input) => Err(Error::PqInputDuplicatePrevout(input.prevout.clone())),
+            None => Ok(()),
+        }
     }
 
     /// Adds a transparent "null data" (OP_RETURN) output with the given data payload.
@@ -1956,7 +2105,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 self.target_height,
                 transparent_inputs
                     .iter()
-                    .map(|i| i.serialized_size())
+                    .map(|i| {
+                        i.serialized_size()
+                            .for_legacy_spend_at(&self.params, self.target_height)
+                    })
                     // ZIP 317 counts PQ inputs and outputs as transparent ones.
                     .chain(self.pq_builder.input_sizes()),
                 self.transparent_builder
@@ -2014,6 +2166,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         output_prover: &OP,
         fee_rule: &FR,
     ) -> Result<BuildResult, Error<FR::Error>> {
+        if self.pq_builder.has_threshold_input() {
+            return Err(Error::PqThresholdInputNeedsPczt);
+        }
         if let Some(index) = self.pq_builder.first_external_input() {
             return Err(Error::PqSignature(PqSignatureError::Missing(
                 PqSigningRequestId::for_pq_input(index),
@@ -2056,6 +2211,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         output_prover: &OP,
         fee_rule: &FR,
     ) -> Result<PqUnsignedTransaction, Error<FR::Error>> {
+        if self.pq_builder.has_threshold_input() {
+            return Err(Error::PqThresholdInputNeedsPczt);
+        }
         match &self.build_config {
             BuildConfig::Coinbase { .. } | BuildConfig::V7Coinbase(_) => {
                 self.build_coinbase_internal(rng, spend_prover, output_prover)
@@ -2176,6 +2334,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         self.check_version_compatibility::<FE>(version)?;
         self.check_coinbase_expiry_height::<FE>()?;
         self.check_sapling_deposits::<FE>()?;
+        self.check_pq_prevouts::<FE>()?;
         self.check_shielded_budget()
             .map_err(|e| Error::Fee(FeeError::Bundle(e)))?;
 
@@ -2367,10 +2526,15 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 for (index, (input, signer)) in parts.inputs().iter().zip(pq_signers).enumerate() {
                     let digest = prepared.pq_signature_hash(index).map_err(Error::Sighash)?;
                     let parameters = signer.coin.parameters();
-                    let external = signer.key.is_none();
-                    if let Some(key) = signer.key {
-                        keys.push((index, key));
-                    }
+                    let (public_key, external) = match signer.spend {
+                        PqSpend::Local(key) => {
+                            let public_key = key.public_key().to_vec();
+                            keys.push((index, key));
+                            (public_key, false)
+                        }
+                        PqSpend::External(public_key) => (public_key.to_vec(), true),
+                        PqSpend::Threshold(_) => return Err(Error::PqThresholdInputNeedsPczt),
+                    };
                     inputs.push(pq_signing::PendingPqInput {
                         prevout: input.prevout().clone(),
                         sequence: input.sequence(),
@@ -2378,7 +2542,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                         request: PqSigningRequest::new(
                             index,
                             parameters,
-                            signer.public_key,
+                            public_key,
                             *digest.as_ref(),
                         ),
                         external,
@@ -2573,14 +2737,11 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// build process.
     ///
     /// A v7 PCZT may carry legacy and post-quantum transparent inputs and outputs beside
-    /// Sapling, Orchard and Ironwood bundles, but must not be a coinbase transaction or
-    /// remove value from circulation (ZIP 233). Such
-    /// a PCZT needs no global field that a v6 PCZT lacks: its transparent value pool delta
-    /// follows from the values of its legacy and post-quantum inputs and outputs, each
-    /// shielded bundle carries its own delta as its value balance, and the fee delta is
-    /// the negated sum of those. A v7 coinbase transaction or removal returns
-    /// [`Error::PcztUnsupported`], and one that breaks a v7 transaction rule, such as one
-    /// without outputs, returns [`Error::V7Transaction`].
+    /// Sapling, Orchard and Ironwood bundles, together with the explicit `fee` (ZIP 2002)
+    /// and any `zip233_amount` removal from circulation (ZIP 233), but must not be a
+    /// coinbase transaction. A v7 coinbase transaction returns [`Error::PcztUnsupported`],
+    /// and a transaction that breaks a v7 transaction rule, such as one without outputs,
+    /// returns [`Error::V7Transaction`].
     ///
     /// Each shielded signature of a v7 transaction signs its own digest ([ZIP 248]),
     /// which [`V7SignatureHashes::shielded_sighashes`] computes from the transaction's
@@ -2599,18 +2760,15 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         fee_rule: &FR,
     ) -> Result<PcztResult<P>, Error<FR::Error>> {
         let version = self.transaction_version()?;
-        // A v7 coinbase transaction has a coinbase bundle, and a ZIP 233 removal has an NSM
-        // value pool delta. PCZTs represent neither.
-        if version == TxVersion::V7
-            && (!matches!(self.build_config, BuildConfig::Standard { .. })
-                || !self.zip233_amount.is_zero())
-        {
+        // A v7 coinbase transaction has a coinbase bundle, which PCZTs do not represent.
+        if version == TxVersion::V7 && !matches!(self.build_config, BuildConfig::Standard { .. }) {
             return Err(Error::PcztUnsupported(version));
         }
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
         self.check_version_compatibility::<FR::Error>(version)?;
         self.check_coinbase_expiry_height::<FR::Error>()?;
         self.check_sapling_deposits::<FR::Error>()?;
+        self.check_pq_prevouts::<FR::Error>()?;
 
         //
         // Consistency checks
@@ -2722,6 +2880,12 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 consensus_branch_id: self.consensus_branch_id,
                 lock_time: 0,
                 expiry_height: self.expiry_height,
+                fee,
+                zip233_amount: if v7 {
+                    self.zip233_amount
+                } else {
+                    Zatoshis::ZERO
+                },
                 transparent: transparent_bundle,
                 sapling: sapling_bundle,
                 orchard: orchard_bundle,

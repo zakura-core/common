@@ -10,6 +10,256 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.8] - 2026-12-11
+
+### Added
+
+- Added `Builder::add_transparent_pq_threshold_input`, which spends a
+  coin locked to a threshold body. Such inputs are signed by their
+  cosigners in a PCZT; `build` and `build_for_pq_signing` refuse them
+  with `Error::PqThresholdInputNeedsPczt`
+  ([#880](https://github.com/zakura-core/common/pull/880)).
+- Added `transaction::pq::pczt::Bundle::output_is_change_to`, which tells
+  a cosigner whether an output returns funds to an address of its own
+  threshold policy that the transaction spends from
+  ([#880](https://github.com/zakura-core/common/pull/880)).
+- Added `transaction::pq::pczt::KeyTree`, the key tree of a PQ PCZT key
+  origin: a ZIP 333 single key with its scope, or a ZIP 48 threshold
+  cosigner key with its script type, whose provisional value is
+  `PQ_THRESHOLD_SCRIPT_TYPE`
+  ([#881](https://github.com/zakura-core/common/pull/881)).
+- Added `Bundle::sign_by_origin` and `PreparedSigner::sign_by_origin`,
+  which ask a seed-holding signer only for keys whose origin carries its
+  seed fingerprint, so a threshold cosigner can find and derive its own
+  key ([#881](https://github.com/zakura-core/common/pull/881)).
+
+### Changed
+
+- PQ PCZT inputs hold one signature and one key origin per public key
+  (`Input::partial_signatures`, `Input::key_origins`) in place of a single
+  `signature` and `key_origin`. `Input::set_key_origin` now takes the
+  public key and refuses a key the input's body does not name. The
+  Signer, Combiner and Spend Finalizer handle threshold inputs, and
+  parsing rejects signatures or origins for keys the body does not name
+  ([#880](https://github.com/zakura-core/common/pull/880)).
+- The PQ PCZT Spend Finalizer, `transaction::pq::pczt::Bundle::finalize_spends`,
+  now takes the transaction's effects, as the Signer does. It writes each
+  `scriptSig` only from signatures that verify against the input's digest,
+  so a forged signature merged in by a Combiner cannot take the place of a
+  valid one. It returns the new `SpendFinalizerError::EffectsMismatch` and
+  `SpendFinalizerError::Sighash` errors, and `MissingSignature` when fewer
+  valid signatures remain than the input requires
+  ([#880](https://github.com/zakura-core/common/pull/880)).
+- The PQ PCZT `KeyOrigin` now names its key tree (`KeyOrigin::tree`) in
+  place of a bare scope, and `KeyOrigin::new` takes the tree in place of
+  the scope. Parsing and `Input::set_key_origin` refuse an input origin
+  in the other tree from the input's body, or a ZIP 48 origin with
+  another script type. Parsing and `Output::set_key_origin` refuse an
+  output origin that is not a ZIP 333 key. Parsing reports a wrong tree
+  as the new `ParseError::KeyTreeMismatch`, and a wrong script type as
+  `ParseError::InvalidKeyOrigin`. `Input::set_key_origin` returns
+  `ParseError::UnknownKey` for a key the body does not name, and both
+  `set_key_origin` methods return `ParseError::KeyTreeMismatch` for a
+  wrong tree
+  ([#881](https://github.com/zakura-core/common/pull/881)).
+- From the NU8 activation height, standard wallet fees cover 160 aggregate transparent input bytes per action in every transaction version. Legacy input estimates include room for the v7 sighash record
+  ([#898](https://github.com/zakura-core/common/pull/898)).
+
+### Removed
+
+- Removed `KeyOrigin::scope`; read the scope from `KeyOrigin::tree`
+  ([#881](https://github.com/zakura-core/common/pull/881)).
+
+## [7.0.0-alpha.7] - 2026-12-10
+
+### Added
+
+- Added `transaction::builder::pq_signing_encoding`, a versioned byte format
+  for post-quantum signing requests and their signatures that a signer outside
+  Rust can parse: `PqUnsignedTransaction::encode_signing_requests`,
+  `encode_signing_requests`, `decode_signing_requests`, `encode_signatures`
+  and `decode_signatures`, whose output `apply_pq_signatures` takes, with the
+  `PqEncodingError` they return and the layout's `REQUESTS_MAGIC`,
+  `SIGNATURES_MAGIC` and `VERSION`. Decoding refuses a wrong magic or version,
+  truncated input, trailing bytes, an unknown scheme, a foreign signing
+  context and a repeated request identifier
+  ([#882](https://github.com/zakura-core/common/pull/882)).
+- Added `transaction::pq::pczt::PaymentSummary`, `PaymentOutput` and
+  `PaymentOutputKind`, and `PreparedSigner::payment_summary`, which lists
+  what a PQ PCZT's transaction pays (each legacy, post-quantum and net
+  shielded output with its value, the input total, the fee and any value
+  removed from circulation) once the signer has checked the transaction
+  against the section, for an HSM policy layer to review before signing.
+  `PaymentOutput::pays_single_key` tells whether a post-quantum output pays a
+  given single-key public key, and `PaymentSummary::shielded_activity` lists
+  each shielded pool the transaction spends from or pays into whatever its net
+  balance, so a policy can refuse shielded payments it cannot review
+  ([#883](https://github.com/zakura-core/common/pull/883)).
+- Added `transaction::pq::pq_input_size`, the serialized size of a
+  post-quantum input as ZIP 317 counts it, `max_pq_inputs`, the most such
+  inputs that fit a caller-given transaction size limit using the fixed byte
+  counts in `PqSweepOverhead` to account for both v7 payload length prefixes, and
+  `zip317_pq_inputs_fee`, the ZIP 317 fee of a number of identical
+  post-quantum inputs with given outputs, for planning sweeps. The builder's
+  own fee computation uses the same input size
+  ([#884](https://github.com/zakura-core/common/pull/884)).
+- Made `transaction::pq::single_key_script_sig_len`, the size of the
+  `scriptSig` that spends a single-key output, public
+  ([#884](https://github.com/zakura-core/common/pull/884)).
+
+### Changed
+
+- **Breaking:** `transaction::pq::pczt::SignerError` gains `Unsummarizable`,
+  which `Bundle::prepare_signing` and `Bundle::sign` return for a coinbase
+  transaction or one whose value totals are out of range
+  ([#883](https://github.com/zakura-core/common/pull/883)).
+- `pq::pczt::Input::set_key_origin` and `pq::pczt::Output::set_key_origin` return
+  `Result<(), pq::pczt::ParseError>`. They refuse a key origin whose account or key
+  index is 2^31 or more with `ParseError::InvalidKeyOrigin`, as the parsers do, and
+  keep the current origin. Previously the updater stored origins that the parser rejects
+  ([#890](https://github.com/zakura-core/common/pull/890)).
+- Use a v7-specific BLAKE2b personalization for transparent authorization. This changes the authorizing commitment of v7 transactions that spend a legacy or post-quantum transparent input ([#892](https://github.com/zakura-core/common/pull/892)).
+
+### Fixed
+
+- `pq::pczt::PreparedSigner::sign` and `pq::pczt::Bundle::sign` now store
+  signatures only after the entire batch succeeds. If the callback or signature
+  check fails, the caller can retry with the original bundle
+  ([#889](https://github.com/zakura-core/common/pull/889)).
+- `Builder::add_transparent_p2pkh_input` and `Builder::add_transparent_p2sh_input`
+  refuse an outpoint that a PQ input added before already spends, with
+  `transparent::builder::Error::DuplicatePrevout`. `Builder::build` and
+  `Builder::build_for_pczt` refuse a transaction in which a PQ input and another
+  input spend one outpoint, with `Error::PqInputDuplicatePrevout`, before they
+  sign anything. The builder signed such a transaction, which no block can
+  include, when the legacy input came after the PQ input
+  ([#890](https://github.com/zakura-core/common/pull/890)).
+- `Transaction::read` refuses a v6 transaction that has an Orchard bundle and whose
+  consensus branch predates NU6.3. `Transaction::write` already refused such a
+  transaction, so every v6 transaction that decodes now encodes again
+  ([#891](https://github.com/zakura-core/common/pull/891)).
+
+## [7.0.0-alpha.6] - 2026-12-10
+
+### Added
+
+- Added `v7::ValueDeltas::nsm`, the ZIP 233 NSM bundle's value pool delta: the
+  negated value a v7 transaction removes from circulation. Decoding a v7
+  transaction now reads an NSM delta instead of rejecting it
+  ([#811](https://github.com/zakura-core/common/pull/811)).
+- Added `v7::TransactionRuleError::NsmDeltaPositive`, which
+  `TransactionData::check_v7_transaction_rules` returns for a positive NSM
+  delta. The rules also count a removal from circulation as an output
+  ([#811](https://github.com/zakura-core/common/pull/811)).
+- Added `Builder::set_zip233_amount`, which sets the value a v7 transaction
+  removes from circulation. The builder selects v7 for a removal, and
+  `Builder::build_for_pczt` refuses one with `Error::PcztUnsupported`
+  ([#811](https://github.com/zakura-core/common/pull/811)).
+- Added `v7::MAX_V7_INPUT_COUNT` and `v7::TransactionRuleError::TooManyInputs`,
+  which `TransactionData::check_v7_transaction_rules` returns when the legacy
+  or the post-quantum input list of a v7 transaction has more than 65,536
+  entries, so that every input's position fits the two bytes of its signature
+  digest ([#824](https://github.com/zakura-core/common/pull/824)).
+- Added `v7::TransactionRuleError::TransparentOutputTotalTooLarge`, which
+  `TransactionData::check_v7_transaction_rules` returns when the legacy and
+  post-quantum transparent outputs of a v7 transaction are worth more than
+  `MAX_MONEY` together. The rules sum the values with checked arithmetic, so
+  no number of outputs can wrap the total. This is a consensus change
+  ([#825](https://github.com/zakura-core/common/pull/825)).
+- Added `v7::TransactionRuleError::DuplicatePrevout`, which
+  `TransactionData::check_v7_transaction_rules` returns when one previous
+  output appears twice among the legacy and post-quantum inputs of a v7
+  transaction, within either list or across the two. This is a consensus
+  change ([#827](https://github.com/zakura-core/common/pull/827)).
+- `pq::pczt::Bundle::prepare_signing` validates the transaction before a wallet
+  reviews it. Both this method and `Bundle::sign` check v7 transaction rules,
+  repeated outpoints, transparent coin values, and existing signatures before
+  the first signing callback.
+- `pq::pczt::Output::is_single_key_output_of` recomputes an output's commitment
+  from a public key ([#828](https://github.com/zakura-core/common/pull/828)).
+- Added `TransactionRuleError::PqInputScriptTooLarge`. `TransactionData::check_v7_transaction_rules` returns it for an authorized v7 transaction with a post-quantum input script longer than 174,080 bytes, which until now was rejected only when the spend was verified ([#870](https://github.com/zakura-core/common/pull/870)).
+
+### Changed
+
+- **Breaking:** `builder::Error` gains `Zip233RequiresV7`, which the builder
+  returns when a transaction removes value from circulation and the proposed
+  version is not v7 ([#811](https://github.com/zakura-core/common/pull/811)).
+- `Transaction::read`, `Envelope::txid` and `Envelope::auth_digest` reject a v7
+  transaction whose legacy or post-quantum input list has more than 65,536
+  entries. This is a consensus change
+  ([#824](https://github.com/zakura-core/common/pull/824)).
+- `Builder::build`, `Builder::build_for_pq_signing` and
+  `Builder::build_for_pczt` return `Error::V7Transaction` with
+  `TransactionRuleError::DuplicatePrevout`, before making any signature, for
+  a v7 transaction that spends one outpoint twice
+  ([#827](https://github.com/zakura-core/common/pull/827)).
+- `pq::pczt::Bundle::sign` checks every input and computes every digest before
+  it calls the signer callback, so a refused section releases no signature. It
+  verifies an input's existing signature or `scriptSig` instead of skipping the
+  input, and returns the new `SignerError::InvalidExistingSignature`
+  ([#828](https://github.com/zakura-core/common/pull/828)).
+- `pq::pczt::Input::parse` refuses the null outpoint, a `scriptSig` that does not
+  push the input's body last, and a key origin whose account or key index is
+  2^31 or more. `pq::pczt::Output::parse` refuses such a key origin, and
+  `pq::pczt::Bundle::parse` refuses two inputs that spend one outpoint.
+  `ParseError` gains `NullPrevout`, `InvalidScriptSig`, `InvalidKeyOrigin` and
+  `DuplicatePrevout` ([#828](https://github.com/zakura-core/common/pull/828)).
+- `Builder::add_transparent_pq_input` and
+  `Builder::add_transparent_pq_input_external` refuse the null outpoint and an
+  outpoint that a legacy or PQ input added before already spends, with the new
+  `builder::Error::PqInputNullPrevout` and
+  `builder::Error::PqInputDuplicatePrevout`
+  ([#828](https://github.com/zakura-core/common/pull/828)).
+- **Breaking:** every v7 signature digest commits to the post-quantum (PQ)
+  coins that the transaction's PQ inputs spend, through a new
+  `pq_spent_outputs_digest` (S.4b) after `scriptpubkeys_sig_digest` (S.4).
+  Legacy transparent, PQ, Sapling, Orchard and Ironwood signatures all commit
+  to it. The PQ signature context no longer carries that digest, so it enters
+  a PQ signature digest once. Every v7 signature digest changes;
+  transaction identifiers and authorizing data commitments do not
+  ([#829](https://github.com/zakura-core/common/pull/829)).
+- **Breaking:** `sighash::V7SignatureHashes::new` takes the PQ coins that the
+  transaction's PQ inputs spend, one per PQ input in input order (empty
+  without PQ inputs), and returns `SighashError::SpentOutputMismatch` for any
+  other number. `V7SignatureHashes::pq_signature_hash` takes only the input
+  index and uses those coins
+  ([#829](https://github.com/zakura-core/common/pull/829)).
+- `sighash::signature_hash` returns `SighashError::SpentOutputMismatch` for a
+  v7 transaction with PQ inputs, since it has no PQ coins to commit to. Use
+  `V7SignatureHashes::new` for those transactions
+  ([#829](https://github.com/zakura-core/common/pull/829)).
+- A PQ transparent signing request's key origin now carries the key's scope,
+  the hardened path level between the account and the key index (0, the
+  external scope, is the only one defined so far):
+  `transaction::pq::pczt::KeyOrigin::new` takes the scope after the account,
+  and `KeyOrigin::scope` reads it back
+  ([#850](https://github.com/zakura-core/common/pull/850)).
+- Wallet builders keep NU7's 120-block default expiry and NU7's shielded action
+  limits from NU8, in place of ZIP 223's 150 blocks and lower limits.
+  `NU8_DEFAULT_TX_EXPIRY_DELTA` is now 120
+  ([#853](https://github.com/zakura-core/common/pull/853)).
+- The transaction builder checks a PQ input's key against the spent coin's
+  BLAKE2b-256 commitment instead of a SHA-256 one
+  ([#862](https://github.com/zakura-core/common/pull/862)).
+- The builder and PCZT finalizer push raw PQ signatures. The fee estimator counts one fewer byte per signature ([#865](https://github.com/zakura-core/common/pull/865)).
+- `PqSigningRequest::signing_context` now returns `ZcashT` for every
+  request. External signers pass it to Bonsai alongside the input digest
+  ([#871](https://github.com/zakura-core/common/pull/871)).
+- Removed the network argument from `transaction::pq::PreparedPqInputs::verify`
+  and the PCZT methods `transaction::pq::pczt::Bundle::sign` and
+  `Bundle::prepare_signing`
+  ([#871](https://github.com/zakura-core/common/pull/871)).
+- External PQ signers pass `PqSigningRequest::digest` and
+  `PqSigningRequest::signing_context` to Bonsai's `sign(message, context)`
+  separately instead of prefixing the context to the digest
+  ([#872](https://github.com/zakura-core/common/pull/872)).
+
+### Removed
+
+- **Breaking:** Removed `v7::BundleRuleError::InactiveBundle`. The ZIP 233 NSM
+  bundle was its only use
+  ([#811](https://github.com/zakura-core/common/pull/811)).
+
 ## [7.0.0-alpha.3] - 2026-12-06
 
 ### Added
