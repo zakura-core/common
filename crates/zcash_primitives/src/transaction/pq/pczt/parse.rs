@@ -62,8 +62,7 @@ impl Input {
     ///   public-key length, every signature has the parameter set's signature length, and
     ///   every key origin satisfies the ZIP 374 / ZIP 48 field constraints;
     /// - when `body` is present and is a single-key or threshold body, every key in
-    ///   `partial_signatures` and `key_origins` is named by `body` and every origin is in
-    ///   the tree of `body`'s kind.
+    ///   `partial_signatures` and `key_origins` is named by `body`.
     ///
     /// Parsing does not verify a signature or an `input_script`: that needs the
     /// transaction's effects. [`Bundle::sign`] verifies existing ones, and
@@ -133,13 +132,15 @@ impl Input {
             if public_key.len() != expected_pk {
                 return Err(ParseError::UnknownKey);
             }
-            check_key_origin(Some(key_origin), coin.scheme())?;
+            check_key_origin(key_origin, coin.scheme())?;
         }
-        check_keys_against_body(
+        check_body_keys(
             coin.parameters(),
             body.as_deref(),
-            &key_origins,
-            Some(&partial_signatures),
+            key_origins
+                .keys()
+                .chain(partial_signatures.keys())
+                .map(Vec::as_slice),
         )?;
 
         Ok(Self {
@@ -167,7 +168,7 @@ impl Output {
     /// - every entry in `key_origins` has a public key of the parameter set's length and a
     ///   valid [`KeyOrigin`] for `scheme`;
     /// - when `body` is present and is a single-key or threshold body, every key in
-    ///   `key_origins` is named by `body` and every origin is in the tree of `body`'s kind.
+    ///   `key_origins` is named by `body`.
     ///
     /// [ZIP 374]: https://zips.z.cash/zip-0374
     #[allow(clippy::too_many_arguments)]
@@ -188,9 +189,13 @@ impl Output {
             if public_key.len() != expected_pk {
                 return Err(ParseError::UnknownKey);
             }
-            check_key_origin(Some(key_origin), txout.scheme())?;
+            check_key_origin(key_origin, txout.scheme())?;
         }
-        check_keys_against_body(txout.parameters(), body.as_deref(), &key_origins, None)?;
+        check_body_keys(
+            txout.parameters(),
+            body.as_deref(),
+            key_origins.keys().map(Vec::as_slice),
+        )?;
         Ok(Self {
             txout,
             body,
@@ -230,17 +235,12 @@ pub(super) fn check_body(body: Option<&[u8]>, commitment: &[u8; 32]) -> Result<(
 
 /// Checks that `key_origin` satisfies ZIP 374 / ZIP 48 field constraints and matches the
 /// coin's signature scheme.
-pub(super) fn check_key_origin(
-    key_origin: Option<&KeyOrigin>,
-    expected_scheme: u8,
-) -> Result<(), ParseError> {
+pub(super) fn check_key_origin(origin: &KeyOrigin, expected_scheme: u8) -> Result<(), ParseError> {
     const HARDENED: u32 = 1 << 31;
-    let Some(origin) = key_origin else {
-        return Ok(());
-    };
     let tree_ok = match origin.tree() {
         KeyTree::SingleKey { scope } => scope <= 1,
         KeyTree::Threshold { script_type } => script_type == PQ_THRESHOLD_SCRIPT_TYPE,
+        KeyTree::Other { branch, .. } => branch < HARDENED,
     };
     if origin.account() >= HARDENED
         || origin.index() >= HARDENED
@@ -270,92 +270,28 @@ fn classify_body(parameters: ParameterSet, body: &[u8]) -> BodyKind<'_> {
     BodyKind::Other
 }
 
-/// Checks that `public_key` and `key_origin` are consistent with `body`, when `body` is a
-/// recognized single-key or threshold body.
-pub(super) fn check_key_origin_for_body(
-    parameters: ParameterSet,
-    body: &[u8],
-    public_key: &[u8],
-    key_origin: &KeyOrigin,
-) -> Result<(), ParseError> {
-    match classify_body(parameters, body) {
-        BodyKind::Other => Ok(()),
-        BodyKind::SingleKey(expected_key) => {
-            if public_key != expected_key {
-                return Err(ParseError::UnknownKey);
-            }
-            if !matches!(key_origin.tree(), KeyTree::SingleKey { .. }) {
-                return Err(ParseError::KeyTreeMismatch);
-            }
-            Ok(())
-        }
-        BodyKind::Threshold(keys) => {
-            if !keys.contains(public_key) {
-                return Err(ParseError::UnknownKey);
-            }
-            if !matches!(
-                key_origin.tree(),
-                KeyTree::Threshold {
-                    script_type: PQ_THRESHOLD_SCRIPT_TYPE
-                }
-            ) {
-                return Err(ParseError::KeyTreeMismatch);
-            }
-            Ok(())
-        }
-    }
-}
-
-/// Checks that every key in `key_origins` (and optionally `partial_signatures`) is
-/// consistent with `body`, when `body` is present and recognized as single-key or
-/// threshold. Parses `body` at most once.
-pub(super) fn check_keys_against_body(
+/// Checks key membership independently of the ZIP used to derive each key.
+pub(super) fn check_body_keys<'a>(
     parameters: ParameterSet,
     body: Option<&[u8]>,
-    key_origins: &BTreeMap<Vec<u8>, KeyOrigin>,
-    partial_signatures: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
+    keys: impl Iterator<Item = &'a [u8]>,
 ) -> Result<(), ParseError> {
     let Some(body) = body else {
         return Ok(());
     };
-    if key_origins.is_empty() && partial_signatures.is_none_or(BTreeMap::is_empty) {
+    let mut keys = keys.peekable();
+    if keys.peek().is_none() {
         return Ok(());
     }
-    match classify_body(parameters, body) {
-        BodyKind::Other => Ok(()),
-        BodyKind::SingleKey(expected_key) => {
-            if key_origins.keys().any(|key| key.as_slice() != expected_key)
-                || partial_signatures
-                    .is_some_and(|sigs| sigs.keys().any(|key| key.as_slice() != expected_key))
-            {
-                return Err(ParseError::UnknownKey);
-            }
-            if !key_origins
-                .values()
-                .all(|origin| matches!(origin.tree(), KeyTree::SingleKey { .. }))
-            {
-                return Err(ParseError::KeyTreeMismatch);
-            }
-            Ok(())
-        }
-        BodyKind::Threshold(keys) => {
-            if key_origins.keys().any(|key| !keys.contains(key))
-                || partial_signatures.is_some_and(|sigs| sigs.keys().any(|key| !keys.contains(key)))
-            {
-                return Err(ParseError::UnknownKey);
-            }
-            if !key_origins.values().all(|origin| {
-                matches!(
-                    origin.tree(),
-                    KeyTree::Threshold {
-                        script_type: PQ_THRESHOLD_SCRIPT_TYPE
-                    }
-                )
-            }) {
-                return Err(ParseError::KeyTreeMismatch);
-            }
-            Ok(())
-        }
+    let unknown = match classify_body(parameters, body) {
+        BodyKind::Other => false,
+        BodyKind::SingleKey(expected) => keys.any(|key| key != expected),
+        BodyKind::Threshold(members) => keys.any(|key| !members.contains(key)),
+    };
+    if unknown {
+        Err(ParseError::UnknownKey)
+    } else {
+        Ok(())
     }
 }
 
@@ -415,9 +351,6 @@ pub enum ParseError {
     /// A signature or key origin is keyed by a public key with the wrong length or a key
     /// that the body does not name.
     UnknownKey,
-    /// A key origin is not in the key tree of its body (ZIP 333 for a single-key body,
-    /// ZIP 48 for a threshold body).
-    KeyTreeMismatch,
 }
 
 impl fmt::Display for ParseError {
@@ -466,9 +399,6 @@ impl fmt::Display for ParseError {
             ),
             Self::UnknownKey => f.write_str(
                 "a PQ signature or key origin is for a malformed key or a key the body does not name",
-            ),
-            Self::KeyTreeMismatch => f.write_str(
-                "a PQ key origin is not in the key tree of its body (ZIP 333 for a single key, ZIP 48 for a threshold)",
             ),
         }
     }

@@ -2203,35 +2203,88 @@ mod threshold {
         assert_verifies(&tx, &[], &[coin()]);
     }
 
-    /// A key origin that cannot give the key it is recorded for is refused: one in the
-    /// ZIP 333 tree or under another script type by the Updater or the parser, and one at
-    /// the wrong index or of another cosigner's key by the signer, which derives a key the
-    /// request does not name. A signer that signs with such a key anyway gets an error and
-    /// adds nothing.
+    /// Cosigners using different ZIPs can exchange origins and sign independently.
+    #[test]
+    fn mixed_origins_survive_combining_and_sign_only_supported_keys() {
+        let [alice, bob, carol] = COSIGNERS;
+        let mut parts = threshold_pczt();
+        let mut first = parts.pq_transparent.take().unwrap();
+        let mut second = first.clone();
+        let alice_origin = threshold_origin(alice, ADDRESS_INDEX);
+        let bob_origin = KeyOrigin::new(
+            fingerprint(bob),
+            TEST_COIN_TYPE,
+            0,
+            KeyTree::from_parts(333, 0),
+            ADDRESS_INDEX,
+            BONSAI_SCHEME,
+            0,
+        );
+        // Use Alice's fingerprint so only the unsupported ZIP prevents a signing request.
+        let foreign = KeyOrigin::new(
+            fingerprint(alice),
+            TEST_COIN_TYPE,
+            0,
+            KeyTree::from_parts(12345, 17),
+            ADDRESS_INDEX,
+            BONSAI_SCHEME,
+            0,
+        );
+        let expected = BTreeMap::from([
+            (public_key(alice), alice_origin.clone()),
+            (public_key(bob), bob_origin.clone()),
+            (public_key(carol), foreign.clone()),
+        ]);
+        for (bundle, seed, origin) in [
+            (&mut first, alice, alice_origin),
+            (&mut second, bob, bob_origin),
+        ] {
+            bundle.inputs_mut()[0]
+                .set_key_origin(&public_key(seed), origin)
+                .unwrap();
+        }
+        second.inputs_mut()[0]
+            .set_key_origin(&public_key(carol), foreign)
+            .unwrap();
+        let combined = first.merge(second).unwrap();
+        parts.pq_transparent = Some(reparse(&combined));
+        let tx = effects(&parts);
+        let bundle = parts.pq_transparent.as_mut().unwrap();
+        assert_eq!(bundle.inputs()[0].key_origins(), &expected);
+        let foreign_tree = expected[&public_key(carol)].tree();
+        assert_eq!(
+            (foreign_tree.zip_number(), foreign_tree.branch()),
+            (12345, 17)
+        );
+        for (seed, zip) in [(alice, 48), (bob, 333)] {
+            let mut calls = 0;
+            bundle
+                .sign_by_origin(
+                    &tx,
+                    &fingerprint(seed),
+                    TEST_COIN_TYPE,
+                    |request, origin| {
+                        assert_eq!(origin.tree().zip_number(), zip);
+                        assert_eq!(request.public_key(), public_key(seed));
+                        calls += 1;
+                        Ok::<_, Infallible>(Some(bonsai_sign(seed, request)))
+                    },
+                )
+                .unwrap();
+            assert_eq!(calls, 1);
+        }
+        assert_eq!(bundle.inputs()[0].key_origins(), &expected);
+        assert_eq!(bundle.inputs()[0].partial_signatures().len(), 2);
+        bundle.finalize_spends(&tx).unwrap();
+        assert_verifies(&round_trip(&extract(&parts)), &[], &[coin()]);
+    }
+
+    /// Invalid origin fields and signatures made by a different key are refused.
     #[test]
     fn a_mismatched_key_origin_is_refused() {
         let parts = threshold_pczt();
         let input = &parts.pq_transparent.as_ref().unwrap().inputs()[0];
         let key = public_key(COSIGNERS[0]);
-
-        // A ZIP 333 origin names a single key, never a threshold cosigner's.
-        let single_key = KeyOrigin::new(
-            fingerprint(COSIGNERS[0]),
-            TEST_COIN_TYPE,
-            0,
-            KeyTree::SingleKey { scope: 0 },
-            ADDRESS_INDEX,
-            BONSAI_SCHEME,
-            0,
-        );
-        assert_eq!(
-            input.clone().set_key_origin(&key, single_key.clone()),
-            Err(ParseError::KeyTreeMismatch)
-        );
-        assert_eq!(
-            parse_with_origins(input, BTreeMap::from([(key.clone(), single_key)])),
-            Err(ParseError::KeyTreeMismatch)
-        );
 
         // ZIP 48 defines one script type for PQ threshold keys.
         let other_script_type = KeyOrigin::new(
@@ -2261,22 +2314,18 @@ mod threshold {
             Ok(())
         );
 
-        // A single-key input refuses a ZIP 48 origin.
-        let (single, _) = pczt(1, false);
-        let single = &single.pq_transparent.as_ref().unwrap().inputs()[0];
-        let single_public_key = single.single_key_public_key().unwrap().to_vec();
-        assert_eq!(
-            single
-                .clone()
-                .set_key_origin(&single_public_key, threshold_origin(SEEDS[0], 0)),
-            Err(ParseError::KeyTreeMismatch)
+        let invalid_branch = KeyOrigin::new(
+            fingerprint(COSIGNERS[0]),
+            TEST_COIN_TYPE,
+            0,
+            KeyTree::from_parts(12345, 1 << 31),
+            0,
+            BONSAI_SCHEME,
+            0,
         );
         assert_eq!(
-            parse_with_origins(
-                single,
-                BTreeMap::from([(single_public_key, threshold_origin(SEEDS[0], 0))])
-            ),
-            Err(ParseError::KeyTreeMismatch)
+            parse_with_origins(input, BTreeMap::from([(key, invalid_branch)])),
+            Err(ParseError::InvalidKeyOrigin)
         );
 
         // At the wrong index each cosigner derives a key the body does not name.
@@ -2316,10 +2365,9 @@ mod threshold {
     }
 
     /// When an output carries its `body`, its `key_origins` entries must name keys in
-    /// `body` and use the tree of `body`'s kind (ZIP 48 for a threshold output, ZIP 333
-    /// for a single-key output).
+    /// `body`. Their derivations are independent of the output's script.
     #[test]
-    fn output_key_origins_follow_the_output_body_tree() {
+    fn output_key_origins_must_name_members_of_the_body() {
         let mut parts = threshold_pczt();
         let output = &mut parts.pq_transparent.as_mut().unwrap().outputs_mut()[0];
         let body = two_of_three().body().0;
@@ -2337,15 +2385,12 @@ mod threshold {
         );
 
         output.set_body(body.clone()).unwrap();
-        assert_eq!(
-            output.set_key_origin(&cosigner_pk, zip333.clone()),
-            Err(ParseError::KeyTreeMismatch)
-        );
+        assert_eq!(output.set_key_origin(&cosigner_pk, zip333.clone()), Ok(()));
         assert_eq!(
             output.set_key_origin(&outsider_pk, zip48.clone()),
             Err(ParseError::UnknownKey)
         );
-        assert!(output.key_origins().is_empty());
+        assert_eq!(output.key_origins().get(&cosigner_pk), Some(&zip333));
 
         let txout = *output.txout();
         let parse = |origins| {
@@ -2363,7 +2408,7 @@ mod threshold {
         };
         assert_eq!(
             parse(BTreeMap::from([(cosigner_pk.clone(), zip333)])),
-            Err(ParseError::KeyTreeMismatch)
+            Ok(())
         );
         assert_eq!(
             parse(BTreeMap::from([(cosigner_pk.clone(), zip48.clone())])),
@@ -2372,7 +2417,7 @@ mod threshold {
         output.set_key_origin(&cosigner_pk, zip48.clone()).unwrap();
         assert_eq!(output.key_origins().get(&cosigner_pk), Some(&zip48));
 
-        // On a single-key output carrying its body, a ZIP 48 origin is refused.
+        // A single-key output can also carry a ZIP 48 origin.
         let (mut single_parts, _) = pczt(1, false);
         let single_out = &mut single_parts.pq_transparent.as_mut().unwrap().outputs_mut()[0];
         let change_pk = pq_key(CHANGE_SEED).0.public_key().to_vec();
@@ -2380,10 +2425,7 @@ mod threshold {
             .unwrap()
             .0;
         single_out.set_body(change_body).unwrap();
-        assert_eq!(
-            single_out.set_key_origin(&change_pk, zip48),
-            Err(ParseError::KeyTreeMismatch)
-        );
+        assert_eq!(single_out.set_key_origin(&change_pk, zip48), Ok(()));
     }
 
     /// Only the PCZT can bring the cosigners' signatures together, so the builds that sign
@@ -2889,7 +2931,7 @@ fn finalize_spends_verifies_existing_input_script_and_preserves_state() {
 }
 
 /// A maximum-size 20-of-200 ZIP 374 threshold body with 200 key origins parses in a
-/// single body classification pass, and rejects unknown keys or mismatched key trees.
+/// single body classification pass, and rejects keys outside the body.
 #[test]
 fn threshold_200_key_body_parses_with_200_key_origins() {
     let key_with_id = |id: u16| -> Vec<u8> {
@@ -2968,8 +3010,8 @@ fn threshold_200_key_body_parses_with_200_key_origins() {
     );
     assert_eq!(parse(with_outsider), Err(ParseError::UnknownKey));
 
-    let mut with_wrong_tree = origins;
-    with_wrong_tree.insert(
+    let mut with_mixed_origins = origins;
+    with_mixed_origins.insert(
         keys[0].clone(),
         KeyOrigin::new(
             [0x11; 32],
@@ -2981,5 +3023,8 @@ fn threshold_200_key_body_parses_with_200_key_origins() {
             0,
         ),
     );
-    assert_eq!(parse(with_wrong_tree), Err(ParseError::KeyTreeMismatch));
+    assert_eq!(
+        parse(with_mixed_origins.clone()).unwrap().key_origins(),
+        &with_mixed_origins
+    );
 }

@@ -1,4 +1,4 @@
-use alloc::collections::BTreeMap;
+use alloc::{collections::BTreeMap, vec::Vec};
 
 use zcash_script::pq;
 
@@ -18,7 +18,7 @@ impl Bundle {
     ///
     /// Returns `None` if the sections differ in their inputs or outputs, if both set a
     /// field or map entry to different values, or if merging an absent `body` with a
-    /// present one reveals a key, key-tree, or `input_script` conflict. Two valid
+    /// present one reveals a key or `input_script` conflict. Two valid
     /// signatures with different bytes conflict: Bonsai signing is deterministic, but a
     /// signer may pick another valid randomizer.
     pub fn merge(mut self, other: Self) -> Option<Self> {
@@ -80,11 +80,13 @@ impl Bundle {
                 }) {
                     return None;
                 }
-                if parse::check_keys_against_body(
+                if parse::check_body_keys(
                     lhs.coin.parameters(),
                     Some(body),
-                    &lhs.key_origins,
-                    Some(&lhs.partial_signatures),
+                    lhs.key_origins
+                        .keys()
+                        .chain(lhs.partial_signatures.keys())
+                        .map(Vec::as_slice),
                 )
                 .is_err()
                 {
@@ -115,11 +117,10 @@ impl Bundle {
                 return None;
             }
 
-            if parse::check_keys_against_body(
+            if parse::check_body_keys(
                 lhs.txout.parameters(),
                 lhs.body.as_deref(),
-                &lhs.key_origins,
-                None,
+                lhs.key_origins.keys().map(Vec::as_slice),
             )
             .is_err()
             {

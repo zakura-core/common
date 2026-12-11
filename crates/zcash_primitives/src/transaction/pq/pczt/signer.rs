@@ -265,7 +265,7 @@ impl PreparedSigner<'_> {
     ///
     /// `sign` is asked only for a key whose origin has `seed_fingerprint` and `coin_type`
     /// equal to `Global.coin_type` ([ZIP 374]), and is passed that origin. A key without an
-    /// origin, with another seed's fingerprint, or with a mismatched coin type is left
+    /// origin, with another seed's fingerprint, an unsupported ZIP, or a mismatched coin type is left
     /// unsigned. The origin is the host's claim: before it signs, `sign` MUST derive the
     /// key at the origin, in the tree that [`KeyOrigin::tree`] names, refuse any disallowed
     /// scope (such as ZIP 333's `scope == 1` while initial restrictions apply), and return
@@ -283,7 +283,8 @@ impl PreparedSigner<'_> {
         self.sign_requests(|request, key_origin| match key_origin {
             Some(key_origin)
                 if key_origin.seed_fingerprint() == seed_fingerprint
-                    && key_origin.coin_type() == coin_type =>
+                    && key_origin.coin_type() == coin_type
+                    && !matches!(key_origin.tree(), super::KeyTree::Other { .. }) =>
             {
                 sign(request, key_origin)
             }

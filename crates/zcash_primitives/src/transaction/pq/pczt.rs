@@ -219,9 +219,7 @@ pub struct Input {
     ///   MUST check that the derived key is the one the entry is keyed by and that
     ///   `coin_type` equals `Global.coin_type`.
     /// - When [`Self::body`] is present and recognized as single-key or threshold,
-    ///   parsing and the Updater check that every key is named by `body` and that its
-    ///   origin is in the tree of the body's kind: ZIP 333 for a single-key body, ZIP 48
-    ///   for a threshold body ([`KeyTree`]).
+    ///   parsing and the Updater check that every key is named by `body`.
     pub(crate) key_origins: BTreeMap<Vec<u8>, KeyOrigin>,
 
     /// Proprietary fields related to the PQ coin being spent.
@@ -359,7 +357,7 @@ impl Input {
     ///
     /// Changes nothing and returns an error if `body` is longer than [`pq::MAX_BODY_BYTES`],
     /// does not hash to the spent coin's commitment, disagrees with an existing
-    /// `input_script`, or conflicts with keys or key trees already recorded in
+    /// `input_script`, or conflicts with keys already recorded in
     /// `partial_signatures` or `key_origins`.
     pub fn set_body(&mut self, body: Vec<u8>) -> Result<(), ParseError> {
         parse::check_body(Some(&body), self.coin.commitment())?;
@@ -369,11 +367,13 @@ impl Input {
         }) {
             return Err(ParseError::InvalidInputScript);
         }
-        parse::check_keys_against_body(
+        parse::check_body_keys(
             self.coin.parameters(),
             Some(&body),
-            &self.key_origins,
-            Some(&self.partial_signatures),
+            self.key_origins
+                .keys()
+                .chain(self.partial_signatures.keys())
+                .map(Vec::as_slice),
         )?;
         self.body = Some(body);
         Ok(())
@@ -392,11 +392,7 @@ impl Input {
     ///   names a different scheme from the coin;
     /// - `public_key` is not the coin's public-key length, or (when `body` is present and
     ///   is single-key or threshold) `body` does not name `public_key`
-    ///   ([`ParseError::UnknownKey`]);
-    /// - when `body` is present and is single-key or threshold, `key_origin` is not in the
-    ///   tree of the body's kind ([`ParseError::KeyTreeMismatch`]): a single-key body's key
-    ///   comes from ZIP 333 ([`KeyTree::SingleKey`]), and each key of a threshold body from
-    ///   ZIP 48 with [`PQ_THRESHOLD_SCRIPT_TYPE`] ([`KeyTree::THRESHOLD`]).
+    ///   ([`ParseError::UnknownKey`]).
     ///
     /// [`Self::parse`] refuses such an origin too.
     pub fn set_key_origin(
@@ -404,18 +400,15 @@ impl Input {
         public_key: &[u8],
         key_origin: KeyOrigin,
     ) -> Result<(), ParseError> {
-        parse::check_key_origin(Some(&key_origin), self.coin.scheme())?;
+        parse::check_key_origin(&key_origin, self.coin.scheme())?;
         if public_key.len() != self.coin.parameters().public_key_bytes() {
             return Err(ParseError::UnknownKey);
         }
-        if let Some(body) = self.body.as_deref() {
-            parse::check_key_origin_for_body(
-                self.coin.parameters(),
-                body,
-                public_key,
-                &key_origin,
-            )?;
-        }
+        parse::check_body_keys(
+            self.coin.parameters(),
+            self.body.as_deref(),
+            core::iter::once(public_key),
+        )?;
         self.key_origins.insert(public_key.to_vec(), key_origin);
         Ok(())
     }
@@ -534,15 +527,14 @@ impl Output {
     /// operation.
     ///
     /// Changes nothing and returns an error if `body` is longer than [`pq::MAX_BODY_BYTES`],
-    /// does not hash to the output's commitment, or conflicts with keys or key trees
+    /// does not hash to the output's commitment, or conflicts with keys
     /// already recorded in `key_origins`.
     pub fn set_body(&mut self, body: Vec<u8>) -> Result<(), ParseError> {
         parse::check_body(Some(&body), self.txout.commitment())?;
-        parse::check_keys_against_body(
+        parse::check_body_keys(
             self.txout.parameters(),
             Some(&body),
-            &self.key_origins,
-            None,
+            self.key_origins.keys().map(Vec::as_slice),
         )?;
         self.body = Some(body);
         Ok(())
@@ -559,25 +551,21 @@ impl Output {
     /// ([`ParseError::InvalidKeyOrigin`]) or names a different scheme from the output, if
     /// `public_key` is not the output's public-key length, or (when `body` is present and
     /// is single-key or threshold) if `body` does not name `public_key`
-    /// ([`ParseError::UnknownKey`]) or `key_origin` is not in the tree of `body`'s kind
-    /// ([`ParseError::KeyTreeMismatch`]).
+    /// ([`ParseError::UnknownKey`]).
     pub fn set_key_origin(
         &mut self,
         public_key: &[u8],
         key_origin: KeyOrigin,
     ) -> Result<(), ParseError> {
-        parse::check_key_origin(Some(&key_origin), self.txout.scheme())?;
+        parse::check_key_origin(&key_origin, self.txout.scheme())?;
         if public_key.len() != self.txout.parameters().public_key_bytes() {
             return Err(ParseError::UnknownKey);
         }
-        if let Some(body) = self.body.as_deref() {
-            parse::check_key_origin_for_body(
-                self.txout.parameters(),
-                body,
-                public_key,
-                &key_origin,
-            )?;
-        }
+        parse::check_body_keys(
+            self.txout.parameters(),
+            self.body.as_deref(),
+            core::iter::once(public_key),
+        )?;
         self.key_origins.insert(public_key.to_vec(), key_origin);
         Ok(())
     }
@@ -619,9 +607,7 @@ pub const PQ_THRESHOLD_SCRIPT_TYPE: u32 = 133_273;
 /// The key tree a PQ key is derived in, with the level of the path between the account and
 /// the key index.
 ///
-/// A single-key coin spends a key of ZIP 333. Each key of a threshold coin is a cosigner's
-/// key of ZIP 48 Revision 1. The two trees use different ZIP numbers, so one seed never
-/// gives the same key in both.
+/// A script may contain keys from several derivation ZIPs. Each map entry names its own tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyTree {
     /// A ZIP 333 key, at `m_pq / 333' / coin_type' / account' / scope' / (index', tag)`.
@@ -635,9 +621,36 @@ pub enum KeyTree {
         /// The script type. Parsing accepts only [`PQ_THRESHOLD_SCRIPT_TYPE`].
         script_type: u32,
     },
+    /// A derivation registered under a different ZIP.
+    Other {
+        /// The registered derivation ZIP number.
+        zip_number: u32,
+        /// The unhardened path element between the account and index.
+        branch: u32,
+    },
 }
 
 impl KeyTree {
+    /// Decodes the ZIP and branch fields of a PCZT key origin.
+    pub fn from_parts(zip_number: u32, branch: u32) -> Self {
+        match zip_number {
+            333 => Self::SingleKey { scope: branch },
+            48 => Self::Threshold {
+                script_type: branch,
+            },
+            _ => Self::Other { zip_number, branch },
+        }
+    }
+
+    /// The unhardened path element between the account and index.
+    pub fn branch(&self) -> u32 {
+        match *self {
+            Self::SingleKey { scope } => scope,
+            Self::Threshold { script_type } => script_type,
+            Self::Other { branch, .. } => branch,
+        }
+    }
+
     /// The tree of a ZIP 48 threshold cosigner key, with the script type that ZIP 48
     /// Revision 1 defines.
     pub const THRESHOLD: Self = Self::Threshold {
@@ -649,6 +662,7 @@ impl KeyTree {
         match self {
             Self::SingleKey { .. } => 333,
             Self::Threshold { .. } => 48,
+            Self::Other { zip_number, .. } => *zip_number,
         }
     }
 }
@@ -677,7 +691,8 @@ impl KeyOrigin {
     ///
     /// A section holds only a key origin whose `account` and `index` are below 2^31, whose
     /// `tree` has `scope` in `{0, 1}` (ZIP 333) or `script_type == PQ_THRESHOLD_SCRIPT_TYPE`
-    /// (ZIP 48), whose `scheme` is `1` (Bonsai), and whose `mode` is in `{0, 1}`:
+    /// (ZIP 48), or an unhardened branch under another ZIP. The `scheme` must be
+    /// `1` (Bonsai) and `mode` must be in `{0, 1}`.
     /// [`Input::set_key_origin`], [`Output::set_key_origin`], and the parsers refuse any
     /// other.
     pub fn new(
@@ -693,7 +708,7 @@ impl KeyOrigin {
             seed_fingerprint,
             coin_type,
             account,
-            tree,
+            tree: KeyTree::from_parts(tree.zip_number(), tree.branch()),
             index,
             scheme,
             mode,
