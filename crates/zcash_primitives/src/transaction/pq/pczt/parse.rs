@@ -13,13 +13,13 @@ use zcash_script::pq;
 
 use super::{
     Bundle, Input, KeyOrigin, KeyTree, Output, PQ_THRESHOLD_SCRIPT_TYPE, body_matches_commitment,
-    signing_keys_of, single_key_public_key_of,
+    single_key_public_key_of,
 };
 use crate::transaction::v7::{PqTxOut, pq_parameters};
 
 /// The lock-time boundary separating block-height lock times (`< 500_000_000`) from Unix
 /// timestamp lock times (`>= 500_000_000`).
-const LOCK_TIME_THRESHOLD: u32 = 500_000_000;
+pub(super) const LOCK_TIME_THRESHOLD: u32 = 500_000_000;
 
 impl Bundle {
     /// Parses a PCZT section from its component parts.
@@ -253,6 +253,23 @@ pub(super) fn check_key_origin(
     Ok(())
 }
 
+/// Classification of a PQ body for key-origin and signature membership validation.
+enum BodyKind<'a> {
+    SingleKey(&'a [u8]),
+    Threshold(BTreeSet<Vec<u8>>),
+    Other,
+}
+
+fn classify_body(parameters: ParameterSet, body: &[u8]) -> BodyKind<'_> {
+    if let Some(public_key) = single_key_public_key_of(parameters, body) {
+        return BodyKind::SingleKey(public_key);
+    }
+    if let Some(threshold) = Threshold::from_body(parameters, body) {
+        return BodyKind::Threshold(threshold.keys().map(<[u8]>::to_vec).collect());
+    }
+    BodyKind::Other
+}
+
 /// Checks that `public_key` and `key_origin` are consistent with `body`, when `body` is a
 /// recognized single-key or threshold body.
 pub(super) fn check_key_origin_for_body(
@@ -261,21 +278,37 @@ pub(super) fn check_key_origin_for_body(
     public_key: &[u8],
     key_origin: &KeyOrigin,
 ) -> Result<(), ParseError> {
-    let Some((_, keys)) = signing_keys_of(parameters, body) else {
-        return Ok(());
-    };
-    if !keys.iter().any(|key| key.as_slice() == public_key) {
-        return Err(ParseError::UnknownKey);
+    match classify_body(parameters, body) {
+        BodyKind::Other => Ok(()),
+        BodyKind::SingleKey(expected_key) => {
+            if public_key != expected_key {
+                return Err(ParseError::UnknownKey);
+            }
+            if !matches!(key_origin.tree(), KeyTree::SingleKey { .. }) {
+                return Err(ParseError::KeyTreeMismatch);
+            }
+            Ok(())
+        }
+        BodyKind::Threshold(keys) => {
+            if !keys.contains(public_key) {
+                return Err(ParseError::UnknownKey);
+            }
+            if !matches!(
+                key_origin.tree(),
+                KeyTree::Threshold {
+                    script_type: PQ_THRESHOLD_SCRIPT_TYPE
+                }
+            ) {
+                return Err(ParseError::KeyTreeMismatch);
+            }
+            Ok(())
+        }
     }
-    if !body_uses_tree_of(parameters, body, key_origin) {
-        return Err(ParseError::KeyTreeMismatch);
-    }
-    Ok(())
 }
 
 /// Checks that every key in `key_origins` (and optionally `partial_signatures`) is
 /// consistent with `body`, when `body` is present and recognized as single-key or
-/// threshold.
+/// threshold. Parses `body` at most once.
 pub(super) fn check_keys_against_body(
     parameters: ParameterSet,
     body: Option<&[u8]>,
@@ -285,31 +318,43 @@ pub(super) fn check_keys_against_body(
     let Some(body) = body else {
         return Ok(());
     };
-    let Some((_, keys)) = signing_keys_of(parameters, body) else {
+    if key_origins.is_empty() && partial_signatures.is_none_or(BTreeMap::is_empty) {
         return Ok(());
-    };
-    let names_key = |candidate: &[u8]| keys.iter().any(|key| key.as_slice() == candidate);
-    if key_origins.keys().any(|key| !names_key(key))
-        || partial_signatures.is_some_and(|sigs| sigs.keys().any(|key| !names_key(key)))
-    {
-        return Err(ParseError::UnknownKey);
     }
-    if !key_origins
-        .values()
-        .all(|origin| body_uses_tree_of(parameters, body, origin))
-    {
-        return Err(ParseError::KeyTreeMismatch);
-    }
-    Ok(())
-}
-
-fn body_uses_tree_of(parameters: ParameterSet, body: &[u8], key_origin: &KeyOrigin) -> bool {
-    match key_origin.tree() {
-        KeyTree::SingleKey { .. } => single_key_public_key_of(parameters, body).is_some(),
-        KeyTree::Threshold { script_type } => {
-            script_type == PQ_THRESHOLD_SCRIPT_TYPE
-                && single_key_public_key_of(parameters, body).is_none()
-                && Threshold::from_body(parameters, body).is_some()
+    match classify_body(parameters, body) {
+        BodyKind::Other => Ok(()),
+        BodyKind::SingleKey(expected_key) => {
+            if key_origins.keys().any(|key| key.as_slice() != expected_key)
+                || partial_signatures
+                    .is_some_and(|sigs| sigs.keys().any(|key| key.as_slice() != expected_key))
+            {
+                return Err(ParseError::UnknownKey);
+            }
+            if !key_origins
+                .values()
+                .all(|origin| matches!(origin.tree(), KeyTree::SingleKey { .. }))
+            {
+                return Err(ParseError::KeyTreeMismatch);
+            }
+            Ok(())
+        }
+        BodyKind::Threshold(keys) => {
+            if key_origins.keys().any(|key| !keys.contains(key))
+                || partial_signatures.is_some_and(|sigs| sigs.keys().any(|key| !keys.contains(key)))
+            {
+                return Err(ParseError::UnknownKey);
+            }
+            if !key_origins.values().all(|origin| {
+                matches!(
+                    origin.tree(),
+                    KeyTree::Threshold {
+                        script_type: PQ_THRESHOLD_SCRIPT_TYPE
+                    }
+                )
+            }) {
+                return Err(ParseError::KeyTreeMismatch);
+            }
+            Ok(())
         }
     }
 }

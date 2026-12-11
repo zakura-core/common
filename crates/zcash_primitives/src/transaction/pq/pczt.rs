@@ -267,6 +267,28 @@ impl Input {
         self.required_height_lock_time
     }
 
+    /// Returns `true` if `lock_time` satisfies this input's `required_time_lock_time` and
+    /// `required_height_lock_time` constraints ([ZIP 374]).
+    ///
+    /// - Neither set: any `lock_time` satisfies it.
+    /// - Only time set: `lock_time` must be a Unix timestamp `>= required_time_lock_time`.
+    /// - Only height set: `lock_time` must be a block height in
+    ///   `required_height_lock_time..500_000_000`.
+    /// - Both set: `lock_time` must satisfy at least one of the two.
+    ///
+    /// [ZIP 374]: https://zips.z.cash/zip-0374
+    pub(crate) fn satisfies_lock_time(&self, lock_time: u32) -> bool {
+        let time_ok = |required: u32| lock_time >= required;
+        let height_ok =
+            |required: u32| lock_time >= required && lock_time < parse::LOCK_TIME_THRESHOLD;
+        match (self.required_time_lock_time, self.required_height_lock_time) {
+            (None, None) => true,
+            (Some(t), None) => time_ok(t),
+            (None, Some(h)) => height_ok(h),
+            (Some(t), Some(h)) => height_ok(h) || time_ok(t),
+        }
+    }
+
     /// The input's `input_script`, if the Spend Finalizer wrote it.
     pub fn input_script(&self) -> Option<&Script> {
         self.input_script.as_ref()

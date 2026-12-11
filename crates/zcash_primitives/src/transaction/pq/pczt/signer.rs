@@ -207,7 +207,8 @@ impl super::Bundle {
     }
 
     /// Returns `true` if the PQ inputs and outputs of `tx` have exactly this section's
-    /// effects: the same inputs, with the same sequence numbers, and the same outputs.
+    /// effects: the same inputs with the same sequence numbers, `tx.lock_time()`
+    /// satisfying every PQ input's required lock-time constraints, and the same outputs.
     pub(super) fn has_effects_of<A: Authorization>(&self, tx: &TransactionData<A>) -> bool {
         let (inputs, outputs) = tx.pq_parts().map_or((&[][..], &[][..]), |parts| {
             (parts.inputs(), parts.outputs())
@@ -215,7 +216,9 @@ impl super::Bundle {
         inputs.len() == self.inputs.len()
             && outputs.len() == self.outputs.len()
             && inputs.iter().zip(&self.inputs).all(|(txin, input)| {
-                *txin.prevout() == input.outpoint() && txin.sequence() == input.effective_sequence()
+                *txin.prevout() == input.outpoint()
+                    && txin.sequence() == input.effective_sequence()
+                    && input.satisfies_lock_time(tx.lock_time())
             })
             && outputs
                 .iter()

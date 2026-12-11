@@ -21,6 +21,7 @@
 //! that commits to one keeps every cosigner's key for each address, and without them the
 //! output cannot be spent.
 
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -173,10 +174,9 @@ impl Threshold {
                 keys: keys.len(),
             });
         }
-        for (index, key) in keys.iter().enumerate() {
-            if keys[index + 1..].contains(key) {
-                return Err(Error::DuplicateKey);
-            }
+        let mut seen = BTreeSet::new();
+        if keys.iter().any(|key| !seen.insert(key.as_slice())) {
+            return Err(Error::DuplicateKey);
         }
         Ok(Self {
             parameters,

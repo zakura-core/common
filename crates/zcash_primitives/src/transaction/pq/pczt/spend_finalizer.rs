@@ -32,12 +32,13 @@ impl super::Bundle {
     /// This then clears `body`, `partial_signatures`, and `key_origins`, which the
     /// `input_script` no longer needs, while keeping `sequence`, `required_time_lock_time`,
     /// `required_height_lock_time`, `coin`, and `proprietary` intact. An existing
-    /// `input_script` is kept as it is.
+    /// `input_script` is verified against ZIP 273 before keeping it and clearing metadata,
+    /// so an invalid merged script cannot discard valid partial signatures.
     ///
     /// Returns an error, and changes nothing, if `tx` does not have this section's effects,
     /// a digest cannot be computed, or an input lacks its `body`, spends a coin that is
-    /// neither single-key nor a threshold, has too few valid signatures, or fails ZIP 273
-    /// spend verification.
+    /// neither single-key nor a threshold, has too few valid signatures, or has an existing
+    /// or assembled `input_script` that fails ZIP 273 spend verification.
     ///
     /// To finalize an input whose body has a custom form (neither single-key nor
     /// threshold), call [`Self::finalize_input_with_script`] before calling this method.
@@ -55,7 +56,22 @@ impl super::Bundle {
         let sighashes = V7SignatureHashes::new(tx, &coins).map_err(SpendFinalizerError::Sighash)?;
         let mut input_scripts = Vec::with_capacity(self.inputs.len());
         for (index, input) in self.inputs.iter().enumerate() {
-            if input.input_script.is_some() {
+            let digest = *sighashes
+                .pq_signature_hash(index)
+                .map_err(SpendFinalizerError::Sighash)?
+                .as_ref();
+            let checker = CallbackTransactionSignatureChecker {
+                sighash: &|_, _| Some(digest),
+                lock_time: i64::from(tx.lock_time()),
+                is_final: input.effective_sequence() == u32::MAX,
+            };
+            if let Some(existing) = &input.input_script {
+                if !matches!(
+                    input.coin.pq_output().verify_spend(&existing.0.0, &checker),
+                    Ok(true)
+                ) {
+                    return Err(SpendFinalizerError::InvalidInputScript(index));
+                }
                 input_scripts.push(None);
                 continue;
             }
@@ -65,10 +81,6 @@ impl super::Bundle {
             if input.signing_keys().is_none() {
                 return Err(SpendFinalizerError::UnsupportedBody(index));
             }
-            let digest = *sighashes
-                .pq_signature_hash(index)
-                .map_err(SpendFinalizerError::Sighash)?
-                .as_ref();
             let parameters = input.coin.parameters();
             let valid: BTreeMap<Vec<u8>, Vec<u8>> = input
                 .partial_signatures
@@ -85,11 +97,6 @@ impl super::Bundle {
                 .ok_or(SpendFinalizerError::MissingSignature(index))?;
             // ZIP 374: a Spend Finalizer MUST NOT set `input_script` unless the input
             // satisfies every rule of ZIP 273, "Spending a PQ output".
-            let checker = CallbackTransactionSignatureChecker {
-                sighash: &|_, _| Some(digest),
-                lock_time: i64::from(tx.lock_time()),
-                is_final: input.effective_sequence() == u32::MAX,
-            };
             if !matches!(
                 input
                     .coin
@@ -185,7 +192,7 @@ pub enum SpendFinalizerError {
     MissingSignature(usize),
     /// The input at this index spends a coin that is neither single-key nor a threshold.
     UnsupportedBody(usize),
-    /// The assembled or supplied `input_script` for this input does not satisfy ZIP 273.
+    /// The existing, assembled, or supplied `input_script` for this input does not satisfy ZIP 273.
     InvalidInputScript(usize),
 }
 

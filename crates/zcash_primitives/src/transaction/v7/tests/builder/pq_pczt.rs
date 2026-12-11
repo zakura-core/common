@@ -1188,6 +1188,7 @@ fn the_section_round_trips_through_the_parsers() {
         assert_eq!(reparsed.outputs()[0].user_address(), Some("utest1example"));
         states.push(bundle.clone());
     }
+    parts.lock_time = 101;
     sign_pq(&mut parts, &[1]);
     states.push(parts.pq_transparent.clone().unwrap());
     sign_pq(&mut parts, &[0]);
@@ -2528,7 +2529,118 @@ fn pq_input_lock_times_validate_merge_and_survive_finalization() {
         .unwrap();
     assert_eq!(bundle.clone().merge(conflict_height), None);
 
-    // Finalizing preserves sequence and required lock times while clearing body/sigs/origins.
+    // Signer and Spend Finalizer reject transactions whose `lock_time` fails an input's
+    // required lock-time constraints (height-only, time-only, or combined).
+    {
+        // Height-only (`>= 100` and `< 500_000_000`).
+        let (mut height_parts, _) = pczt(1, false);
+        height_parts.pq_transparent.as_mut().unwrap().inputs_mut()[0]
+            .set_required_height_lock_time(100)
+            .unwrap();
+        for bad_lock_time in [0, 99, 500_000_000] {
+            height_parts.lock_time = bad_lock_time;
+            let tx = effects(&height_parts);
+            let b = height_parts.pq_transparent.as_mut().unwrap();
+            assert_matches!(
+                b.sign::<_, Infallible>(&tx, |_| panic!("should fail before signing")),
+                Err(SignerError::EffectsMismatch)
+            );
+            assert_eq!(
+                b.finalize_spends(&tx),
+                Err(SpendFinalizerError::EffectsMismatch)
+            );
+        }
+        for good_lock_time in [100, 499_999_999] {
+            height_parts.lock_time = good_lock_time;
+            let tx = effects(&height_parts);
+            assert!(
+                height_parts
+                    .pq_transparent
+                    .as_mut()
+                    .unwrap()
+                    .prepare_signing::<_, Infallible>(&tx)
+                    .is_ok()
+            );
+        }
+
+        // Time-only (`>= 500_000_100`).
+        let (mut time_parts, _) = pczt(1, false);
+        time_parts.pq_transparent.as_mut().unwrap().inputs_mut()[0]
+            .set_required_time_lock_time(500_000_100)
+            .unwrap();
+        for bad_lock_time in [0, 499_999_999, 500_000_099] {
+            time_parts.lock_time = bad_lock_time;
+            let tx = effects(&time_parts);
+            let b = time_parts.pq_transparent.as_mut().unwrap();
+            assert_matches!(
+                b.sign::<_, Infallible>(&tx, |_| panic!("should fail before signing")),
+                Err(SignerError::EffectsMismatch)
+            );
+            assert_eq!(
+                b.finalize_spends(&tx),
+                Err(SpendFinalizerError::EffectsMismatch)
+            );
+        }
+        time_parts.lock_time = 500_000_100;
+        let tx = effects(&time_parts);
+        assert!(
+            time_parts
+                .pq_transparent
+                .as_mut()
+                .unwrap()
+                .prepare_signing::<_, Infallible>(&tx)
+                .is_ok()
+        );
+
+        // Both set: `lock_time` must satisfy at least one (`100..500_000_000` or `>= 500_000_100`).
+        let (mut both_parts, _) = pczt(1, false);
+        let both_in = &mut both_parts.pq_transparent.as_mut().unwrap().inputs_mut()[0];
+        both_in.set_required_height_lock_time(100).unwrap();
+        both_in.set_required_time_lock_time(500_000_100).unwrap();
+        for bad_lock_time in [0, 99, 500_000_099] {
+            both_parts.lock_time = bad_lock_time;
+            let tx = effects(&both_parts);
+            let b = both_parts.pq_transparent.as_mut().unwrap();
+            assert_matches!(
+                b.sign::<_, Infallible>(&tx, |_| panic!("should fail before signing")),
+                Err(SignerError::EffectsMismatch)
+            );
+            assert_eq!(
+                b.finalize_spends(&tx),
+                Err(SpendFinalizerError::EffectsMismatch)
+            );
+        }
+        for good_lock_time in [100, 500_000_100] {
+            both_parts.lock_time = good_lock_time;
+            let tx = effects(&both_parts);
+            assert!(
+                both_parts
+                    .pq_transparent
+                    .as_mut()
+                    .unwrap()
+                    .prepare_signing::<_, Infallible>(&tx)
+                    .is_ok()
+            );
+        }
+    }
+
+    // With `lock_time = 0`, both signing and finalizing refuse the bundle.
+    {
+        let tx = effects(&parts);
+        let bundle = parts.pq_transparent.as_mut().unwrap();
+        assert_matches!(
+            bundle.sign::<_, Infallible>(&tx, |_| panic!("should fail before signing")),
+            Err(SignerError::EffectsMismatch)
+        );
+        assert_eq!(
+            bundle.finalize_spends(&tx),
+            Err(SpendFinalizerError::EffectsMismatch)
+        );
+    }
+
+    // Setting a satisfying `lock_time` allows signing and finalization, which preserves
+    // sequence and required lock times while clearing body/sigs/origins.
+    parts.lock_time = 500_000_000;
     sign_pq(&mut parts, &[0]);
     let tx = effects(&parts);
     let bundle = parts.pq_transparent.as_mut().unwrap();
@@ -2703,4 +2815,131 @@ fn custom_body_finalizes_through_finalize_input_with_script() {
     // Calling `finalize_spends` afterward skips already-finalized inputs cleanly.
     bundle.finalize_spends(&tx).unwrap();
     assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
+}
+
+/// If a merged PCZT carries a syntactically valid (`body`-pushing) but cryptographically
+/// invalid `input_script` alongside valid `partial_signatures` and `body`,
+/// `finalize_spends` rejects it with `InvalidInputScript` and leaves the section intact.
+#[test]
+fn finalize_spends_verifies_existing_input_script_and_preserves_state() {
+    let (mut parts, _) = pczt(1, false);
+    sign_pq(&mut parts, &[0]);
+    let signed = parts.pq_transparent.clone().unwrap();
+
+    // A peer supplies a syntactically valid `input_script` (pushes the committed `body`
+    // last) with garbage signature bytes and no partial signatures.
+    let mut forged = pczt(1, false).0.pq_transparent.unwrap();
+    let garbage = alloc::vec![0xaa; bonsai::SIGNATURE_BYTES];
+    forged.inputs[0].input_script = Some(script_sig_of(&forged.inputs[0], &garbage));
+    forged.inputs[0].body = None;
+    let forged = reparse(&forged);
+
+    // Combiner merges the two copies because only one holds `input_script`.
+    let mut merged = signed.merge(forged).unwrap();
+    let before = merged.clone();
+    assert!(merged.inputs()[0].body().is_some());
+    assert!(!merged.inputs()[0].partial_signatures().is_empty());
+    assert!(merged.inputs()[0].input_script().is_some());
+
+    assert_eq!(
+        finalize_pq(&parts, &mut merged),
+        Err(SpendFinalizerError::InvalidInputScript(0))
+    );
+    assert_eq!(merged, before);
+}
+
+/// A maximum-size 20-of-200 ZIP 374 threshold body with 200 key origins parses in a
+/// single body classification pass, and rejects unknown keys or mismatched key trees.
+#[test]
+fn threshold_200_key_body_parses_with_200_key_origins() {
+    let key_with_id = |id: u16| -> Vec<u8> {
+        let mut key = [0u8; bonsai::PUBLIC_KEY_BYTES];
+        key[..2].copy_from_slice(&id.to_le_bytes());
+        key.to_vec()
+    };
+    let n = ::transparent::pq::threshold::MAX_BODY_KEYS;
+    let keys: Vec<Vec<u8>> = (0..n as u16).map(key_with_id).collect();
+    let mut body = Vec::with_capacity(n * (bonsai::PUBLIC_KEY_BYTES + 2) + 3);
+    for (index, key) in keys.iter().enumerate() {
+        body.push(bonsai::PUBLIC_KEY_BYTES as u8);
+        body.extend_from_slice(key);
+        body.push(if index == 0 {
+            zcash_script::pq::OP_CHECKPQSIG
+        } else {
+            zcash_script::pq::OP_CHECKPQSIGADD
+        });
+    }
+    body.extend_from_slice(&[0x01, 20, 0x9c]); // push 20, OP_NUMEQUAL
+
+    let commitment = ::transparent::pq::output::commitment_to(&body);
+    let origins: BTreeMap<Vec<u8>, KeyOrigin> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, key)| {
+            (
+                key.clone(),
+                KeyOrigin::new(
+                    [0x11; 32],
+                    TEST_COIN_TYPE,
+                    0,
+                    KeyTree::THRESHOLD,
+                    i as u32,
+                    BONSAI_SCHEME,
+                    0,
+                ),
+            )
+        })
+        .collect();
+
+    let parse = |origins: BTreeMap<Vec<u8>, KeyOrigin>| {
+        Input::parse(
+            [7; 32],
+            0,
+            None,
+            None,
+            None,
+            None,
+            1_000_000,
+            0,
+            BONSAI_SCHEME,
+            commitment,
+            Some(body.clone()),
+            BTreeMap::new(),
+            origins,
+            BTreeMap::new(),
+        )
+    };
+
+    let parsed = parse(origins.clone()).unwrap();
+    assert_eq!(parsed.key_origins().len(), n);
+
+    let mut with_outsider = origins.clone();
+    with_outsider.insert(
+        key_with_id(n as u16),
+        KeyOrigin::new(
+            [0x11; 32],
+            TEST_COIN_TYPE,
+            0,
+            KeyTree::THRESHOLD,
+            n as u32,
+            BONSAI_SCHEME,
+            0,
+        ),
+    );
+    assert_eq!(parse(with_outsider), Err(ParseError::UnknownKey));
+
+    let mut with_wrong_tree = origins;
+    with_wrong_tree.insert(
+        keys[0].clone(),
+        KeyOrigin::new(
+            [0x11; 32],
+            TEST_COIN_TYPE,
+            0,
+            KeyTree::SingleKey { scope: 0 },
+            0,
+            BONSAI_SCHEME,
+            0,
+        ),
+    );
+    assert_eq!(parse(with_wrong_tree), Err(ParseError::KeyTreeMismatch));
 }
