@@ -689,7 +689,7 @@ pub struct KeyOrigin {
 impl KeyOrigin {
     /// Constructs a key origin.
     ///
-    /// A section holds only a key origin whose `account` and `index` are below 2^31, whose
+    /// A section holds only a key origin whose `coin_type`, `account`, and `index` are below 2^31, whose
     /// `tree` has `scope` in `{0, 1}` (ZIP 333) or `script_type == PQ_THRESHOLD_SCRIPT_TYPE`
     /// (ZIP 48), or an unhardened branch under another ZIP. The `scheme` must be
     /// `1` (Bonsai) and `mode` must be in `{0, 1}`.

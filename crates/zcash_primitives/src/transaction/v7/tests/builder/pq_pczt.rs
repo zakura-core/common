@@ -903,7 +903,7 @@ fn parsing_refuses_a_repeated_or_null_outpoint() {
     assert!(parse([2; 32], u32::MAX).is_ok());
 }
 
-/// A key origin must satisfy ZIP 374 / ZIP 48 field bounds: account and index below 2^31,
+/// A key origin must satisfy ZIP 374 / ZIP 48 field bounds: coin type, account, and index below 2^31,
 /// ZIP 333 scope in `{0, 1}`, matching Bonsai scheme (`1`), and mode in `{0, 1}`.
 #[test]
 fn parsing_checks_the_key_origin_ranges() {
@@ -946,11 +946,11 @@ fn parsing_checks_the_key_origin_ranges() {
         input
     };
     const LAST: u32 = (1 << 31) - 1;
-    for (account, index, scope, mode) in [(0, 0, 0, 0), (LAST, LAST, 1, 1)] {
+    for (coin_type, account, index, scope, mode) in [(0, 0, 0, 0, 0), (LAST, LAST, LAST, 1, 1)] {
         assert_eq!(
             parse(KeyOrigin::new(
                 [0xf0; 32],
-                TEST_COIN_TYPE,
+                coin_type,
                 account,
                 KeyTree::SingleKey { scope },
                 index,
@@ -961,6 +961,15 @@ fn parsing_checks_the_key_origin_ranges() {
         );
     }
     for bad in [
+        KeyOrigin::new(
+            [0xf0; 32],
+            LAST + 1,
+            0,
+            KeyTree::SingleKey { scope: 0 },
+            0,
+            BONSAI_SCHEME,
+            0,
+        ),
         KeyOrigin::new(
             [0xf0; 32],
             TEST_COIN_TYPE,
@@ -1520,7 +1529,7 @@ fn key_origin_updates_preserve_the_previous_value_on_error() {
     let last = (1 << 31) - 1;
     let valid = KeyOrigin::new(
         [0; 32],
-        TEST_COIN_TYPE,
+        last,
         last,
         KeyTree::SingleKey { scope: 1 },
         last,
@@ -1533,10 +1542,15 @@ fn key_origin_updates_preserve_the_previous_value_on_error() {
     bundle.outputs_mut()[0]
         .set_key_origin(&output_pk, valid.clone())
         .unwrap();
-    for (account, index) in [(last + 1, 0), (0, last + 1)] {
+    for (coin_type, account, index) in [
+        (last + 1, 0, 0),
+        (u32::MAX, 0, 0),
+        (0, last + 1, 0),
+        (0, 0, last + 1),
+    ] {
         let invalid = KeyOrigin::new(
             [0; 32],
-            TEST_COIN_TYPE,
+            coin_type,
             account,
             KeyTree::SingleKey { scope: 0 },
             index,

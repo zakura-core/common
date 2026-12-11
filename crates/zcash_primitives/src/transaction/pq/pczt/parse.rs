@@ -242,7 +242,8 @@ pub(super) fn check_key_origin(origin: &KeyOrigin, expected_scheme: u8) -> Resul
         KeyTree::Threshold { script_type } => script_type == PQ_THRESHOLD_SCRIPT_TYPE,
         KeyTree::Other { branch, .. } => branch < HARDENED,
     };
-    if origin.account() >= HARDENED
+    if origin.coin_type() >= HARDENED
+        || origin.account() >= HARDENED
         || origin.index() >= HARDENED
         || origin.scheme() != expected_scheme
         || origin.mode() > 1
@@ -320,7 +321,7 @@ pub enum ParseError {
     InvalidRequiredTimeLockTime,
     /// `required_height_lock_time` is 0 or at least 500,000,000.
     InvalidRequiredHeightLockTime,
-    /// A key origin violates ZIP 374 / ZIP 48 field constraints (`account` or `index` >= 2^31,
+    /// A key origin violates ZIP 374 / ZIP 48 field constraints (`coin_type`, `account`, `branch`, or `index` >= 2^31,
     /// `scope` > 1, unknown ZIP 48 script type, mismatched `scheme`, or `mode` > 1).
     InvalidKeyOrigin,
     /// A value is above `MAX_MONEY`.
@@ -371,7 +372,7 @@ impl fmt::Display for ParseError {
                 "PQ input required_height_lock_time must be greater than 0 and less than 500000000",
             ),
             Self::InvalidKeyOrigin => f.write_str(
-                "a PQ key origin has out-of-range account, index, scope, scheme, mode, or script type",
+                "a PQ key origin has out-of-range coin type, account, branch, index, scope, scheme, mode, or script type",
             ),
             Self::InvalidValue => f.write_str("a PQ value is above MAX_MONEY"),
             Self::UnknownFormat { format, scheme } => {
