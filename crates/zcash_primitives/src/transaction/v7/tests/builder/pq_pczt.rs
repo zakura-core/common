@@ -1927,6 +1927,54 @@ mod threshold {
         assert_verifies(&tx, &[], &[coin()]);
     }
 
+    #[test]
+    fn standard_threshold_uses_the_first_signed_positions() {
+        let mut parts = threshold_pczt();
+        let mut other = threshold_pczt();
+        sign_as(&mut parts, &COSIGNERS[..2]);
+        sign_as(&mut other, &COSIGNERS[2..]);
+        let merged = parts
+            .pq_transparent
+            .take()
+            .unwrap()
+            .merge(other.pq_transparent.take().unwrap())
+            .unwrap();
+        parts.pq_transparent = Some(merged);
+        let tx = effects(&parts);
+        let bundle = parts.pq_transparent.as_mut().unwrap();
+        let threshold = two_of_three();
+        let keys: Vec<_> = threshold.keys().collect();
+        let sigs = bundle.inputs()[0].partial_signatures();
+        assert_eq!(sigs.len(), 3);
+        let script_omitting = |omitted: &[u8]| {
+            Script(
+                threshold
+                    .script_sig(|key| {
+                        if key == omitted {
+                            None
+                        } else {
+                            sigs.get(key).map(Vec::as_slice)
+                        }
+                    })
+                    .unwrap(),
+            )
+        };
+        let first_two = script_omitting(keys[2]);
+        let last_two = script_omitting(keys[0]);
+
+        let mut redacted = bundle.clone();
+        redacted.inputs_mut()[0].clear_body();
+        let before = redacted.clone();
+        assert_eq!(
+            redacted.finalize_input_with_script(&tx, 0, last_two),
+            Err(SpendFinalizerError::StandardBody(0))
+        );
+        assert_eq!(redacted, before);
+        bundle.finalize_spends(&tx).unwrap();
+        assert_eq!(bundle.inputs()[0].input_script(), Some(&first_two));
+        assert_verifies(&round_trip(&extract(&parts)), &[], &[coin()]);
+    }
+
     /// A signer that holds more keys than the threshold needs is asked for only as many
     /// signatures as it requires: a third would be wasted, and would break the count.
     #[test]
@@ -2886,6 +2934,24 @@ fn output_optional_fields_validate_redact_and_merge() {
     assert_eq!(out.body(), None);
     assert!(out.key_origins().is_empty());
     assert_eq!(out.user_address(), None);
+}
+
+#[test]
+fn supplied_single_key_script_requires_standard_assembly() {
+    let (mut parts, _) = pczt(1, false);
+    sign_pq(&mut parts, &[0]);
+    let tx = effects(&parts);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    let mut finalized = bundle.clone();
+    finalized.finalize_spends(&tx).unwrap();
+    let script = finalized.inputs()[0].input_script().unwrap().clone();
+    bundle.inputs[0].partial_signatures.clear();
+    let before = bundle.clone();
+    assert_eq!(
+        bundle.finalize_input_with_script(&tx, 0, script),
+        Err(SpendFinalizerError::StandardBody(0))
+    );
+    assert_eq!(*bundle, before);
 }
 
 /// A Spend Finalizer holding arguments for a custom (non-single-key, non-threshold) body

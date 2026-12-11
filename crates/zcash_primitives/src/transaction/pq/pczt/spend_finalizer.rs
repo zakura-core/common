@@ -132,8 +132,9 @@ impl super::Bundle {
         Ok(())
     }
 
-    /// Finalizes the PQ input at `index` with a caller-assembled `input_script` (for
-    /// example, for a custom body that is neither single-key nor threshold; [ZIP 374]).
+    /// Finalizes a custom PQ input with a caller-assembled script ([ZIP 374]).
+    /// For a single-key or standard sorted threshold body, use [`Self::finalize_spends`]
+    /// to assemble the script from the input’s verified partial signatures.
     ///
     /// Verifies that `tx` has this section's effects, passes the transaction-local v7 rules, and that `input_script` satisfies
     /// every rule of ZIP 273 ("Spending a PQ output") against the input's coin and v7
@@ -177,6 +178,15 @@ impl super::Bundle {
         ) {
             return Err(SpendFinalizerError::InvalidInputScript(index));
         }
+        // The script reveals the committed body even when the separate PCZT field was redacted.
+        let spend = zcash_script::pq::SpendingInput::scan(&input_script.0.0)
+            .map_err(|_| SpendFinalizerError::InvalidInputScript(index))?;
+        let parameters = input.coin.parameters();
+        if super::single_key_public_key_of(parameters, spend.body()).is_some()
+            || super::standard_threshold(parameters, spend.body()).is_some()
+        {
+            return Err(SpendFinalizerError::StandardBody(index));
+        }
         let input = &mut self.inputs[index];
         input.input_script = Some(input_script);
         input.body = None;
@@ -205,6 +215,8 @@ pub enum SpendFinalizerError {
     MissingSignature(usize),
     /// The input at this index spends a coin that is neither single-key nor a threshold.
     UnsupportedBody(usize),
+    /// The caller supplied a script for a body that requires standard assembly.
+    StandardBody(usize),
     /// The existing, assembled, or supplied `input_script` for this input does not satisfy ZIP 273.
     InvalidInputScript(usize),
 }
@@ -231,6 +243,9 @@ impl fmt::Display for SpendFinalizerError {
                 f,
                 "PQ input {index} spends a coin that is neither single-key nor a threshold"
             ),
+            Self::StandardBody(index) => {
+                write!(f, "PQ input {index} requires standard script assembly")
+            }
             Self::InvalidInputScript(index) => write!(
                 f,
                 "the input_script for PQ input {index} does not satisfy ZIP 273"
