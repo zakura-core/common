@@ -58,7 +58,7 @@ pub const MINIMUM_FEE: Zatoshis = Zatoshis::const_from_u64(10_000);
 pub struct FeeRule {
     marginal_fee: Zatoshis,
     grace_actions: usize,
-    custom_input_size: Option<usize>,
+    input_bytes_per_action_override: Option<usize>,
     p2pkh_standard_output_size: usize,
 }
 
@@ -70,7 +70,7 @@ impl FeeRule {
         Self {
             marginal_fee: MARGINAL_FEE,
             grace_actions: GRACE_ACTIONS,
-            custom_input_size: None,
+            input_bytes_per_action_override: None,
             p2pkh_standard_output_size: P2PKH_STANDARD_OUTPUT_SIZE,
         }
     }
@@ -100,7 +100,7 @@ impl FeeRule {
             Some(Self {
                 marginal_fee,
                 grace_actions,
-                custom_input_size: Some(p2pkh_standard_input_size),
+                input_bytes_per_action_override: Some(p2pkh_standard_input_size),
                 p2pkh_standard_output_size,
             })
         }
@@ -116,7 +116,8 @@ impl FeeRule {
     }
     /// Returns the configured input divisor before NU8.
     pub fn p2pkh_standard_input_size(&self) -> usize {
-        self.custom_input_size.unwrap_or(P2PKH_STANDARD_INPUT_SIZE)
+        self.input_bytes_per_action_override
+            .unwrap_or(P2PKH_STANDARD_INPUT_SIZE)
     }
     /// Returns the ZIP 317 standard P2PKH output size
     pub fn p2pkh_standard_output_size(&self) -> usize {
@@ -192,11 +193,13 @@ impl FeeRule {
         orchard_action_count: usize,
         ironwood_action_count: usize,
     ) -> Result<Zatoshis, FeeError> {
-        let input_size = self.custom_input_size.unwrap_or(if nu8_active {
-            TRANSPARENT_INPUT_BYTES_PER_ACTION
-        } else {
-            P2PKH_STANDARD_INPUT_SIZE
-        });
+        let input_size = self
+            .input_bytes_per_action_override
+            .unwrap_or(if nu8_active {
+                TRANSPARENT_INPUT_BYTES_PER_ACTION
+            } else {
+                P2PKH_STANDARD_INPUT_SIZE
+            });
         let mut t_in_total_size: usize = 0;
         let mut unknown_p2sh_outpoints = vec![];
         for sz in transparent_input_sizes.into_iter() {
