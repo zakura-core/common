@@ -10,6 +10,66 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-alpha.8] - 2026-12-11
+
+### Added
+
+- Added `Builder::add_transparent_pq_threshold_input`, which spends a
+  coin locked to a threshold body. Such inputs are signed by their
+  cosigners in a PCZT; `build` and `build_for_pq_signing` refuse them
+  with `Error::PqThresholdInputNeedsPczt`
+  ([#880](https://github.com/zakura-core/common/pull/880)).
+- Added `transaction::pq::pczt::Bundle::output_is_change_to`, which tells
+  a cosigner whether an output returns funds to an address of its own
+  threshold policy that the transaction spends from
+  ([#880](https://github.com/zakura-core/common/pull/880)).
+- Added `transaction::pq::pczt::KeyTree`, the key tree of a PQ PCZT key
+  origin: a ZIP 333 single key with its scope, or a ZIP 48 threshold
+  cosigner key with its script type, whose provisional value is
+  `PQ_THRESHOLD_SCRIPT_TYPE`
+  ([#881](https://github.com/zakura-core/common/pull/881)).
+- Added `Bundle::sign_by_origin` and `PreparedSigner::sign_by_origin`,
+  which ask a seed-holding signer only for keys whose origin carries its
+  seed fingerprint, so a threshold cosigner can find and derive its own
+  key ([#881](https://github.com/zakura-core/common/pull/881)).
+
+### Changed
+
+- PQ PCZT inputs hold one signature and one key origin per public key
+  (`Input::partial_signatures`, `Input::key_origins`) in place of a single
+  `signature` and `key_origin`. `Input::set_key_origin` now takes the
+  public key and refuses a key the input's body does not name. The
+  Signer, Combiner and Spend Finalizer handle threshold inputs, and
+  parsing rejects signatures or origins for keys the body does not name
+  ([#880](https://github.com/zakura-core/common/pull/880)).
+- The PQ PCZT Spend Finalizer, `transaction::pq::pczt::Bundle::finalize_spends`,
+  now takes the transaction's effects, as the Signer does. It writes each
+  `scriptSig` only from signatures that verify against the input's digest,
+  so a forged signature merged in by a Combiner cannot take the place of a
+  valid one. It returns the new `SpendFinalizerError::EffectsMismatch` and
+  `SpendFinalizerError::Sighash` errors, and `MissingSignature` when fewer
+  valid signatures remain than the input requires
+  ([#880](https://github.com/zakura-core/common/pull/880)).
+- The PQ PCZT `KeyOrigin` now names its key tree (`KeyOrigin::tree`) in
+  place of a bare scope, and `KeyOrigin::new` takes the tree in place of
+  the scope. Parsing and `Input::set_key_origin` refuse an input origin
+  in the other tree from the input's body, or a ZIP 48 origin with
+  another script type. Parsing and `Output::set_key_origin` refuse an
+  output origin that is not a ZIP 333 key. Parsing reports a wrong tree
+  as the new `ParseError::KeyTreeMismatch`, and a wrong script type as
+  `ParseError::InvalidKeyOrigin`. `Input::set_key_origin` returns
+  `ParseError::UnknownKey` for a key the body does not name, and both
+  `set_key_origin` methods return `ParseError::KeyTreeMismatch` for a
+  wrong tree
+  ([#881](https://github.com/zakura-core/common/pull/881)).
+- From the NU8 activation height, standard wallet fees cover 160 aggregate transparent input bytes per action in every transaction version. Legacy input estimates include room for the v7 sighash record
+  ([#898](https://github.com/zakura-core/common/pull/898)).
+
+### Removed
+
+- Removed `KeyOrigin::scope`; read the scope from `KeyOrigin::tree`
+  ([#881](https://github.com/zakura-core/common/pull/881)).
+
 ## [7.0.0-alpha.7] - 2026-12-10
 
 ### Added
