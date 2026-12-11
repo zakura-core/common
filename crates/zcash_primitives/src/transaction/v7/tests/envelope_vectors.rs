@@ -317,7 +317,7 @@ pub(crate) const ENVELOPE_VECTORS: &[EnvelopeVector] = &[
             "caab09968bacb57b5d2f733baf5c06",
         ),
         txid: "637ddaf4b7d5ad788187cf0c057d8bf8f41ee629c925941c97deb35f266d4892",
-        auth_digest: "b1b5b6ac7628c2cc7bb8fa54383e1f5b24d6d51906bc326ae12a121f635efcf3",
+        auth_digest: "98fe48334d7fda91bb688c63a8c6a5e2786b92ae0284e72b35606f0d64b47831",
     },
     EnvelopeVector {
         scenario: "Ironwood action with sighash variant 2",
@@ -550,7 +550,7 @@ pub(crate) const ENVELOPE_VECTORS: &[EnvelopeVector] = &[
             "caab09968bacb57b5d2f733baf5c06",
         ),
         txid: "637ddaf4b7d5ad788187cf0c057d8bf8f41ee629c925941c97deb35f266d4892",
-        auth_digest: "9d5da78060ab51eba515978238ad34761bf8eca6240fdc1e4a01a95481ded566",
+        auth_digest: "e5a93b91cd927b30a1a0c9d05aa6f7494179b30e7b4070ab964e3660e244aed3",
     },
     EnvelopeVector {
         scenario: "Sapling binding signature with associated data",

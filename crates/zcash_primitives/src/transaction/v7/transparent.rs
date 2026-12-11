@@ -23,7 +23,7 @@
 //! `ZTxIdTranspaH_v7`, of the legacy `prevouts_digest`, `sequence_digest` and
 //! `outputs_digest`, the PQ effects digest, and then `lock_time` when it is present, in
 //! encoding order. `transparent_auth_digest` is the
-//! BLAKE2b-256 hash, personalized with `ZTxAuthTransHash`, of the legacy inputs'
+//! BLAKE2b-256 hash, personalized with `ZTxAuthTransH_v7`, of the legacy inputs'
 //! authorizing fields followed by the PQ auth digest. The PQ effects digest is the
 //! BLAKE2b-256 hash, personalized with `ZTxIdPqTrnspHash`, of the PQ lists' effecting
 //! encoding (from the PQ input count to the last PQ output), and the PQ auth digest the
@@ -51,10 +51,13 @@ use crate::{
     encoding::{ReadBytesExt, StateWrite, WriteBytesExt},
     transaction::{
         Authorization, Authorized, TransactionData, TransparentDigests,
-        txid::{self, ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION},
+        txid,
     },
 };
 
+/// A.1.0 `transparent_auth_digest`. It differs from ZIP 244's because it commits to each
+/// legacy input's sighashInfo and to the PQ auth digest.
+const TRANSPARENT_AUTH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthTransH_v7";
 /// The PQ effects digest, over the PQ lists of the effecting data.
 pub(crate) const PQ_EFFECTS_PERSONALIZATION: &[u8; 16] = b"ZTxIdPqTrnspHash";
 /// The PQ auth digest, over the PQ inputs' authorizing data.
@@ -311,7 +314,7 @@ pub(crate) fn typed_effects_digest(
 pub(crate) fn legacy_auth_state<'a>(
     inputs: impl IntoIterator<Item = (&'a [u8], &'a Script)>,
 ) -> State {
-    let mut h = hasher(ZCASH_TRANSPARENT_SCRIPTS_HASH_PERSONALIZATION);
+    let mut h = hasher(TRANSPARENT_AUTH_PERSONALIZATION);
     for (sighash_info, script_sig) in inputs {
         h.write_all(sighash_info).unwrap();
         script_sig.write(&mut h).unwrap();
