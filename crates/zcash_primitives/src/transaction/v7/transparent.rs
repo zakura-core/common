@@ -49,10 +49,7 @@ use super::{
 };
 use crate::{
     encoding::{ReadBytesExt, StateWrite, WriteBytesExt},
-    transaction::{
-        Authorization, Authorized, TransactionData, TransparentDigests,
-        txid,
-    },
+    transaction::{Authorization, Authorized, TransactionData, TransparentDigests, txid},
 };
 
 /// A.1.0 `transparent_auth_digest`. It differs from ZIP 244's because it commits to each
