@@ -307,14 +307,14 @@ fn a_two_of_three_checkpqsigadd_spend_runs_two_checks() {
     // The draft ZIP's sizes: a 128-byte body, spent with two signatures by a 15,761-byte
     // input script that pays for two checks. ZIP 317 counts the input as its outpoint and
     // sequence (40), `sighashInfo` (2), the 3-byte length and the script: 15,806 bytes, or
-    // 106 logical actions of 150 bytes.
+    // 99 logical actions of 160 bytes.
     assert_eq!(body.len(), 128);
     let input_script = input(&slots([true, true, false]), &body);
     assert_eq!(input_script.len(), 15_761);
     assert_eq!(input_script.len() / crypto::SIGNATURE_BYTES, 2);
     let fee_bytes = 36 + 4 + 2 + 3 + input_script.len();
     assert_eq!(fee_bytes, 15_806);
-    assert_eq!(fee_bytes.div_ceil(150), 106);
+    assert_eq!(fee_bytes.div_ceil(160), 99);
     // One signature is not enough, and costs one check.
     assert_eq!(spend(&slots([false, false, true]), &body), (Ok(false), 1));
     // A signature in another key's slot is a failed signature, which ends the spend.

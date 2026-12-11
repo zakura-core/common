@@ -3,7 +3,6 @@
 
 use core::convert::Infallible;
 
-use crate::transaction::fees::zip317::P2PKH_STANDARD_INPUT_SIZE;
 use transparent::{
     address::Script,
     bundle::{OutPoint, TxOut},
@@ -12,7 +11,7 @@ use zcash_protocol::value::Zatoshis;
 use zcash_script::{script, solver};
 
 #[cfg(feature = "transparent-inputs")]
-use transparent::builder::{SpendInfo, TransparentInputInfo};
+use transparent::builder::{SpendInfo, TransparentInputInfo, p2sh_input_serialized_len};
 
 /// The size of a transparent input, or the outpoint corresponding to the input
 /// if the size of the script required to spend that input is unknown.
@@ -27,7 +26,16 @@ pub enum InputSize {
 
 impl InputSize {
     /// An `InputSize` corresponding to the upper bound on the size of a P2PKH input used by ZIP 317.
-    pub const STANDARD_P2PKH: InputSize = InputSize::Known(P2PKH_STANDARD_INPUT_SIZE);
+    pub const STANDARD_P2PKH: InputSize =
+        InputSize::Known(149 + crate::transaction::v7::SIGHASH_INFO_V0.len());
+}
+
+/// Upper bound used by wallet proposals and builders for a known P2SH redeem script.
+/// The transaction version may still be undecided, so include the v7 sighash record.
+#[cfg(feature = "transparent-inputs")]
+pub fn p2sh_input_fee_size(redeem_script: &script::FromChain) -> Option<usize> {
+    p2sh_input_serialized_len(redeem_script)
+        .map(|size| size + crate::transaction::v7::SIGHASH_INFO_V0.len())
 }
 
 /// This trait provides a minimized view of a transparent input suitable for use in
@@ -65,14 +73,11 @@ impl InputView for TransparentInputInfo {
     }
 
     fn serialized_size(&self) -> InputSize {
-        // For P2PKH inputs, return the ZIP 317 standard size (150 bytes) rather than the
-        // exact serialized size (which is one byte smaller). The proposal layer accounts
-        // for fees using the standard size; the builder must agree, otherwise a
-        // shielding transaction with enough P2PKH inputs to cross a
-        // `ceildiv(t_in_total_size, 150)` boundary will fail with `ChangeRequired`.
+        // Proposals and builders use the same upper bound for an unsigned P2PKH
+        // input, including the v7 sighash record even before the version is known.
         match self.spend_info() {
             SpendInfo::P2pkh { .. } => InputSize::STANDARD_P2PKH,
-            SpendInfo::P2sh { .. } => self.serialized_len().map_or(
+            SpendInfo::P2sh { redeem_script } => p2sh_input_fee_size(redeem_script).map_or(
                 InputSize::Unknown(self.outpoint().clone()),
                 InputSize::Known,
             ),

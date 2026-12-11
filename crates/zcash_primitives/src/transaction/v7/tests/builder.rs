@@ -486,11 +486,11 @@ fn v7_builder_signs_a_post_quantum_spend_beside_a_transparent_one() {
         .unwrap();
     #[allow(deprecated)]
     let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
-    // ZIP 317 counts the P2PKH input as 150 bytes and each single-key Bonsai input as its
+    // ZIP 317 counts the P2PKH input as 151 bytes and each single-key Bonsai input as its
     // 7,903 serialized bytes: the outpoint and sequence (40), `sighashInfo` (2), and a
     // 7,858-byte `scriptSig` with its 3-byte length. That makes
-    // ceil((150 + 2 * 7,903) / 150) = 107 logical actions, at 5,000 zatoshis each.
-    assert_eq!(fee, Zatoshis::const_from_u64(107 * 5_000));
+    // ceil((151 + 2 * 7,903) / 160) = 100 logical actions, at 5,000 zatoshis each.
+    assert_eq!(fee, Zatoshis::const_from_u64(100 * 5_000));
     let total = 50_000 + 1_000_000 + 2_000_000;
     let (_, commitment_c) = pq_key(5);
     builder
@@ -1939,9 +1939,9 @@ mod pq_external_signing {
             .add_transparent_pq_input_external::<Infallible>(
                 &key.public_key(),
                 OutPoint::new([2; 32], 2),
-                // The input pays its own ZIP 317 fee: 53 logical actions.
+                // The input pays its own ZIP 317 fee: 50 logical actions.
                 PqTxOut::new(
-                    Zatoshis::const_from_u64(53 * 5_000),
+                    Zatoshis::const_from_u64(50 * 5_000),
                     ParameterSet::Bonsai,
                     commitment,
                 ),
