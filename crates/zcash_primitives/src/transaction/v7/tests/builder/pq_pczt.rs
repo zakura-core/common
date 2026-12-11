@@ -978,11 +978,13 @@ fn the_section_round_trips_through_the_parsers() {
     {
         let bundle = parts.pq_transparent.as_mut().unwrap();
         for (index, input) in bundle.inputs_mut().iter_mut().enumerate() {
-            input.set_key_origin(key_origin(index as u32));
+            input.set_key_origin(key_origin(index as u32)).unwrap();
             input.set_proprietary("wallet:note".into(), alloc::vec![index as u8]);
         }
         // The scope is carried as written, whatever its value.
-        bundle.outputs_mut()[0].set_key_origin(KeyOrigin::new([0xf0; 32], 0, 1, 99, 0, 1));
+        bundle.outputs_mut()[0]
+            .set_key_origin(KeyOrigin::new([0xf0; 32], 0, 1, 99, 0, 1))
+            .unwrap();
         let reparsed = reparse(bundle);
         assert_eq!(reparsed.inputs()[1].key_origin().unwrap().scope(), 0);
         let output = reparsed.outputs()[0].key_origin().unwrap();
@@ -1065,6 +1067,33 @@ fn the_signer_checks_for_repeated_legacy_and_pq_outpoints() {
             crate::transaction::v7::TransactionRuleError::DuplicatePrevout
         ))
     );
+}
+
+#[test]
+fn key_origin_updates_preserve_the_previous_value_on_error() {
+    let (mut parts, _) = pczt(1, false);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    let last = (1 << 31) - 1;
+    let valid = KeyOrigin::new([0; 32], last, 1, last, 0, 1);
+    bundle.inputs_mut()[0]
+        .set_key_origin(valid.clone())
+        .unwrap();
+    bundle.outputs_mut()[0]
+        .set_key_origin(valid.clone())
+        .unwrap();
+    for (account, index) in [(last + 1, 0), (0, last + 1)] {
+        let invalid = KeyOrigin::new([0; 32], account, 0, index, 0, 1);
+        assert_eq!(
+            bundle.inputs_mut()[0].set_key_origin(invalid.clone()),
+            Err(ParseError::InvalidKeyOrigin)
+        );
+        assert_eq!(
+            bundle.outputs_mut()[0].set_key_origin(invalid),
+            Err(ParseError::InvalidKeyOrigin)
+        );
+        assert_eq!(bundle.inputs()[0].key_origin(), Some(&valid));
+        assert_eq!(bundle.outputs()[0].key_origin(), Some(&valid));
+    }
 }
 
 /// Property tests: the order in which a transaction's PQ signatures arrive does not change
@@ -1214,14 +1243,14 @@ mod order {
                 input.script_sig = Some(sections.script_sigs[index].clone());
             }
             if holds(holders.key_origin) {
-                input.set_key_origin(key_origin(index as u32));
+                input.set_key_origin(key_origin(index as u32)).unwrap();
             }
             if holds(holders.note) {
                 input.set_proprietary("wallet:note".into(), alloc::vec![index as u8]);
             }
         }
         if holds(output_origin) {
-            bundle.outputs[0].set_key_origin(key_origin(99));
+            bundle.outputs[0].set_key_origin(key_origin(99)).unwrap();
         }
         bundle
     }
