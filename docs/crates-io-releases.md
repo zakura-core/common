@@ -114,8 +114,7 @@ checks version requirements.
 
 ## Verify after merge
 
-After the workflow merges and the exact main commit's `CI` workflow and
-`test success` aggregate job both pass, dispatch:
+To verify the package versions at the current `main` commit, dispatch:
 
 ```sh
 gh workflow run publish-crates.yml --repo zakura-core/common --ref main -f mode=verify

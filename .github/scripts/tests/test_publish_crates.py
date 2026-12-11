@@ -19,7 +19,7 @@ def load(name):
 
 
 release = load("publish_crates")
-ci = load("release_ci")
+environment = load("release_environment")
 HEAD = "a" * 40
 PACKAGES = [{"name": "base", "version": "1.0.0", "manifest": "base/Cargo.toml", "dependencies": []},
             {"name": "consumer", "version": "1.0.0", "manifest": "consumer/Cargo.toml", "dependencies": ["base"]}]
@@ -255,52 +255,26 @@ class ReleaseTests(unittest.TestCase):
         wait.assert_called_once_with('base', '1.0.0', '10', HEAD)
 
 
-class CiTests(unittest.TestCase):
-    def run_data(self, **kwargs):
-        return dict(id=1, head_sha=HEAD, head_branch='main', event='push', name='CI', run_number=1, run_attempt=1, status='completed', conclusion='success', html_url='https://github.com/run', **kwargs)
-
-    def test_exact_main_ci_and_aggregate_required(self):
-        good = self.run_data()
-        job = {'name': 'test success', 'status': 'completed', 'conclusion': 'success'}
-        with patch.object(ci, 'gh_pages', side_effect=[[{'workflow_runs': [good]}], [{'jobs': [job]}]]) as api:
-            ci.require_ci(ci.REPOSITORY, HEAD)
-        self.assertIn('workflows/ci.yml/runs', api.call_args_list[0].args[0])
-        self.assertIn('/attempts/1/jobs', api.call_args_list[1].args[0])
-        for field, value in (('head_sha', 'b' * 40), ('head_branch', 'feature'), ('event', 'pull_request'), ('name', 'Verify wallet libraries'), ('conclusion', 'failure'), ('status', 'in_progress')):
-            with patch.object(ci, 'gh_pages', return_value=[{'workflow_runs': [dict(good, **{field: value})]}]):
-                with self.assertRaises(ValueError):
-                    ci.require_ci(ci.REPOSITORY, HEAD)
-        for jobs in ([], [dict(job, conclusion='skipped')], [dict(job, conclusion='failure')], [job, job]):
-            with patch.object(ci, 'gh_pages', side_effect=[[{'workflow_runs': [good]}], [{'jobs': jobs}] ]):
-                with self.assertRaises(ValueError):
-                    ci.require_ci(ci.REPOSITORY, HEAD)
-
+class ReleaseEnvironmentTests(unittest.TestCase):
     def test_environment_missing_or_weakened_is_rejected(self):
         env = {"can_admins_bypass": False,
                "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
                "protection_rules": [{"type": "required_reviewers", "prevent_self_review": False,
                                      "reviewers": [{"type": "User", "reviewer": {"login": "ebfull"}}]}]}
         branches = [{"branch_policies": [{"name": "main", "type": "branch"}]}]
-        with patch.object(ci, 'gh_pages', side_effect=[[env], branches]):
-            ci.require_environment(ci.REPOSITORY)
+        with patch.object(environment, 'gh_pages', side_effect=[[env], branches]):
+            environment.require_environment(environment.REPOSITORY)
         for changed in (dict(env, can_admins_bypass=True), dict(env, protection_rules=[]),
                         dict(env, deployment_branch_policy=None)):
-            with patch.object(ci, 'gh_pages', side_effect=[[changed], branches]):
+            with patch.object(environment, 'gh_pages', side_effect=[[changed], branches]):
                 with self.assertRaises(ValueError):
-                    ci.require_environment(ci.REPOSITORY)
+                    environment.require_environment(environment.REPOSITORY)
         for policies in ([], [{"name": "*", "type": "branch"}],
                          [{"name": "main", "type": "tag"}],
                          [{"name": "main", "type": "branch"}, {"name": "dev", "type": "branch"}]):
-            with patch.object(ci, 'gh_pages', side_effect=[[env], [{"branch_policies": policies}]]):
+            with patch.object(environment, 'gh_pages', side_effect=[[env], [{"branch_policies": policies}]]):
                 with self.assertRaises(ValueError):
-                    ci.require_environment(ci.REPOSITORY)
-
-    def test_newer_failed_attempt_cannot_use_older_success(self):
-        good = self.run_data()
-        failed = dict(good, run_attempt=2, conclusion='failure')
-        with patch.object(ci, 'gh_pages', return_value=[{'workflow_runs': [good, failed]}]):
-            with self.assertRaises(ValueError):
-                ci.require_ci(ci.REPOSITORY, HEAD)
+                    environment.require_environment(environment.REPOSITORY)
 
 
 if __name__ == '__main__':

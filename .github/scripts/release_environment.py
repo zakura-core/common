@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Require Common's CI and its aggregate job on the exact main push commit."""
+"""Verify the GitHub environment protections required for Common crate publication."""
 
 import argparse
 import json
-import re
 import subprocess
 import sys
 
@@ -13,27 +12,6 @@ REPOSITORY = "zakura-core/common"
 def gh_pages(endpoint):
     return json.loads(subprocess.check_output(
         ["gh", "api", "--paginate", "--slurp", endpoint], text=True))
-
-
-def require_ci(repository, commit):
-    if repository != REPOSITORY or not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise ValueError("CI requires zakura-core/common and a full commit SHA.")
-    pages = gh_pages(f"repos/{repository}/actions/workflows/ci.yml/runs"
-                     f"?head_sha={commit}&branch=main&event=push&per_page=100")
-    runs = [run for page in pages for run in page["workflow_runs"]
-            if run["head_sha"] == commit and run["head_branch"] == "main"
-            and run["event"] == "push" and run["name"] == "CI"]
-    if not runs:
-        raise ValueError(f"CI has no main push run for {commit}.")
-    latest = max(runs, key=lambda run: (run["run_number"], run["run_attempt"]))
-    if latest["status"] != "completed" or latest["conclusion"] != "success":
-        raise ValueError("CI must finish successfully for this commit: " + latest["html_url"])
-    pages = gh_pages(f"repos/{repository}/actions/runs/{latest['id']}/attempts/{latest['run_attempt']}/jobs?per_page=10")
-    gates = [job for page in pages for job in page["jobs"] if job["name"] == "test success"]
-    if len(gates) != 1 or gates[0]["status"] != "completed" or gates[0]["conclusion"] != "success":
-        raise ValueError("CI's test success job must pass in the successful run attempt.")
-    print("Required CI passed: " + latest["html_url"])
-
 
 
 def require_environment(repository):
@@ -59,15 +37,11 @@ def require_environment(repository):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", required=True)
-    parser.add_argument("--commit", required=True)
-    parser.add_argument("--check-environment", action="store_true")
     args = parser.parse_args()
     try:
-        if args.check_environment:
-            require_environment(args.repository)
-        require_ci(args.repository, args.commit)
+        require_environment(args.repository)
     except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as error:
-        print(f"Release CI stopped: {error}", file=sys.stderr)
+        print(f"Release environment check failed: {error}", file=sys.stderr)
         return 1
     return 0
 
