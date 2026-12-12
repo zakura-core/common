@@ -3156,3 +3156,58 @@ fn threshold_200_key_body_parses_with_200_key_origins() {
         &with_mixed_origins
     );
 }
+
+// Generated with Bonsai RC3's second-counter-in-layer-0 test procedure for
+// builder(1, false), regular seed [3; 60], and the request's digest and ZcashT context.
+#[test]
+fn wallets_refuse_a_valid_signature_that_skips_the_first_counter() {
+    let signature = include_bytes!("second-counter.sig");
+    let (builder, signing_set, _) = builder(1, false);
+    let mut unsigned = build_for_signing(builder, &signing_set);
+    let request = &unsigned.pq_signing_requests()[0];
+    let id = request.id();
+    bonsai::verify(
+        request.public_key(),
+        request.digest(),
+        request.signing_context(),
+        signature,
+    )
+    .unwrap();
+    let honest = bonsai_sign(SEEDS[0], request);
+
+    let (mut parts, _) = pczt(1, false);
+    let tx = effects(&parts);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    let result = bundle.sign(&tx, |r| {
+        assert_eq!(r, request);
+        Ok::<_, Infallible>(Some(signature.to_vec()))
+    });
+    let applied = unsigned.apply_pq_signatures([(id, signature.to_vec())]);
+    assert_eq!(applied, Err(PqSignatureError::NonCanonical(id)));
+    assert_matches!(result, Err(SignerError::Signature(PqSignatureError::NonCanonical(got))) if got == id);
+    assert!(bundle.inputs()[0].partial_signatures().is_empty());
+
+    // A partial signature imported from another PCZT must not bypass the check.
+    let mut imported = bundle.clone();
+    set_single_signature(&mut imported.inputs[0], Some(signature.to_vec()));
+    assert_matches!(
+        imported.prepare_signing::<_, Infallible>(&tx),
+        Err(SignerError::InvalidExistingSignature(0))
+    );
+    assert_matches!(
+        imported.finalize_spends(&tx),
+        Err(SpendFinalizerError::MissingSignature(0))
+    );
+    assert!(imported.inputs()[0].input_script().is_none());
+
+    unsigned
+        .apply_pq_signatures([(id, honest.clone())])
+        .unwrap();
+    bundle
+        .sign(&tx, |_| Ok::<_, Infallible>(Some(honest.clone())))
+        .unwrap();
+    assert_eq!(
+        single_signature(&bundle.inputs()[0]),
+        Some(honest.as_slice())
+    );
+}

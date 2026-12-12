@@ -142,7 +142,12 @@ fn signature(answer: Answer, key: usize, request: &PqSigningRequest) -> Vec<u8> 
 /// The reference's Bonsai check of a signature for `request` by key `key`.
 fn reference_accepts(key: usize, request: &PqSigningRequest, sig: &[u8]) -> bool {
     sig.len() == rs::SIGNATURE_BYTES
-        && zpq_blake2_160::verify(&keys::public_key(key), request.digest(), rs::context(), sig)
+        && zpq_blake2_160::is_canonical(
+            &keys::public_key(key),
+            request.digest(),
+            rs::context(),
+            sig,
+        )
 }
 
 struct Case {

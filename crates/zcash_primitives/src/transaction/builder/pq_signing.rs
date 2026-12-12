@@ -71,6 +71,8 @@ impl fmt::Display for PqSigningRequestId {
 /// [`Self::public_key`] names, as `transparent::pq::verify` checks it under
 /// [`Self::parameters`]. It returns the bare signature: exactly
 /// [`ParameterSet::signature_bytes`] bytes, which the builder pushes into the input script.
+/// A Bonsai signer must use the smallest qualifying counter at every layer. Wallets
+/// check this before accepting a signature. Consensus accepts any qualifying counter.
 ///
 /// Pass the digest and signing context separately to Bonsai. Bonsai frames them internally.
 /// The request carries no recipients or fee, so a device that
@@ -150,14 +152,28 @@ impl PqSigningRequest {
                 actual: signature.len(),
             });
         }
+        // The canonicality check includes verification. Only repeat verification on
+        // failure to distinguish a skipped counter from an invalid signature.
+        let canonical = match self.parameters {
+            ParameterSet::Bonsai => ::transparent::pq::bonsai::is_canonical(
+                &self.public_key,
+                &self.digest,
+                self.signing_context(),
+                signature,
+            ),
+        };
+        if canonical {
+            return Ok(());
+        }
         ::transparent::pq::verify(
             self.parameters,
             &self.public_key,
             &self.digest,
-            ::transparent::pq::output::SIGNING_CONTEXT,
+            self.signing_context(),
             signature,
         )
-        .map_err(|_| PqSignatureError::Invalid(self.id))
+        .map_err(|_| PqSignatureError::Invalid(self.id))?;
+        Err(PqSignatureError::NonCanonical(self.id))
     }
 }
 
@@ -187,6 +203,9 @@ pub enum PqSignatureError {
     /// The signature does not verify against the request's public key, digest and context.
     /// A signature made for another transaction's request fails here.
     Invalid(PqSigningRequestId),
+    /// The signature verifies but skips a qualifying one-time signature counter.
+    /// Reusing a one-time key with different counters exposes additional chain values.
+    NonCanonical(PqSigningRequestId),
 }
 
 impl fmt::Display for PqSignatureError {
@@ -204,6 +223,9 @@ impl fmt::Display for PqSignatureError {
                 "the signature for {id} is {actual} bytes, but signatures under its parameter set are {expected} bytes"
             ),
             Self::Invalid(id) => write!(f, "the signature for {id} does not verify"),
+            Self::NonCanonical(id) => {
+                write!(f, "the signature for {id} skips a qualifying counter")
+            }
         }
     }
 }
@@ -301,7 +323,7 @@ impl PqUnsignedTransaction {
     ///
     /// The call applies either every signature or none. It refuses a signature for a
     /// request that is not in [`Self::pq_signing_requests`], a second signature for one
-    /// request, a signature of the wrong length, and a signature that does not verify.
+    /// request, a signature of the wrong length, or an invalid or noncanonical signature.
     /// Identifiers are transaction-local post-quantum input indices, so the signature
     /// check, not the identifier check, refuses a signature made for another transaction.
     /// The caller may apply signatures over several calls, and retry after a refusal.
