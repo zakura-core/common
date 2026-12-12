@@ -299,7 +299,7 @@ impl PreparedSigner<'_> {
     /// equal to `Global.coin_type` ([ZIP 374]), and is passed that origin. A key without an
     /// origin, with another seed's fingerprint, an unusable derivation path, an unsupported ZIP, or a mismatched coin type is left
     /// unsigned. The origin is the host's claim: before it signs, `sign` MUST derive the
-    /// key at the origin, in the tree that [`KeyOrigin::tree`] names, refuse any disallowed
+    /// key at the origin, using [`KeyOrigin::zip_number`] and [`KeyOrigin::path`], refuse any disallowed
     /// scope (such as ZIP 333's `scope == 1` while initial restrictions apply), and return
     /// `None` unless the derived public key is [`PqSigningRequest::public_key`]. A
     /// signature by any other key does not verify against the request, so this returns
@@ -315,13 +315,13 @@ impl PreparedSigner<'_> {
         self.sign_requests(|request, key_origin| match key_origin {
             Some(key_origin)
                 if key_origin.seed_fingerprint() == seed_fingerprint
-                    && key_origin.coin_type() == coin_type
+                    && key_origin.path().first() == Some(&coin_type)
                     && super::parse::check_key_origin(
                         key_origin,
                         request.parameters().scheme(),
                     )
                     .is_ok()
-                    && !matches!(key_origin.tree(), super::KeyTree::Other { .. }) =>
+                    && matches!(key_origin.zip_number(), 333 | 48) =>
             {
                 sign(request, key_origin)
             }
