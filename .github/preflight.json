@@ -1,6 +1,7 @@
 {
   "steps": [{"name": "format", "argv": ["cargo", "fmt", "--all", "--check"]}],
   "focused": [
+    {"name": "pq-pczt", "paths": ["crates/zcash_primitives/src/transaction/pq/pczt.rs", "crates/zcash_primitives/src/transaction/pq/pczt/**", "crates/zcash_primitives/src/transaction/v7/tests/builder/pq_pczt.rs"], "argv": ["cargo", "test", "-p", "zakura-primitives", "--locked", "--features", "transparent-inputs", "--lib", "pq_pczt"]},
     {"name": "zcash-script", "paths": ["crates/zcash_script/**"], "argv": ["cargo", "test", "-p", "zakura-zcash-script"]}
   ]
 }
