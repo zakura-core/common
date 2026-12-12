@@ -1264,8 +1264,10 @@ impl<P, U> Builder<P, U> {
             Ok(version)
         } else if self.has_pq_parts() || !self.zip233_amount.is_zero() {
             Ok(TxVersion::V7)
-        } else if self.consensus_branch_id == BranchId::Nu8
-            && !self.build_config.is_coinbase()
+        } else if matches!(
+            self.consensus_branch_id,
+            BranchId::Nu8 | BranchId::Compatible(_)
+        ) && !self.build_config.is_coinbase()
             && orchard_action_count(self.ironwood_builder.as_ref())
                 .map_err(|e| Error::Fee(FeeError::Bundle(e)))?
                 == 0

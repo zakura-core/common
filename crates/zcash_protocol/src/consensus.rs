@@ -438,6 +438,12 @@ pub trait Parameters: Clone {
     /// if an activation height has been set.
     fn activation_height(&self, nu: NetworkUpgrade) -> Option<BlockHeight>;
 
+    /// Wallet-only override scoped to a locally authenticated payment height.
+    /// Consensus parameter sets leave this unset.
+    fn signing_context(&self, _height: BlockHeight) -> Option<SigningContext> {
+        None
+    }
+
     /// Determines whether the specified network upgrade is active as of the
     /// provided block height on the network to which this Parameters value applies.
     fn is_nu_active(&self, nu: NetworkUpgrade, height: BlockHeight) -> bool {
@@ -446,6 +452,10 @@ pub trait Parameters: Clone {
 }
 
 impl<P: Parameters> Parameters for &P {
+    fn signing_context(&self, height: BlockHeight) -> Option<SigningContext> {
+        (**self).signing_context(height)
+    }
+
     fn network_type(&self) -> NetworkType {
         (*self).network_type()
     }
@@ -777,6 +787,25 @@ pub enum BranchId {
     Nu7,
     /// The consensus rules to be deployed by [`NetworkUpgrade::Nu8`].
     Nu8,
+    /// Explicitly opted-in wallet context. Strict integer decoding never produces this.
+    Compatible(SigningContext),
+}
+
+/// An unfamiliar replay domain using only the transaction rules implemented for NU8.
+/// The wallet must authenticate the ID independently before authorizing a payment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SigningContext(u32);
+
+impl SigningContext {
+    /// Select NU8 semantics for an independently verified, previously unknown ID.
+    pub fn compatible_nu8(raw: u32) -> Option<Self> {
+        BranchId::try_from(raw).is_err().then_some(Self(raw))
+    }
+
+    /// The branch used for serialization and every signature and transaction digest.
+    pub fn branch_id(self) -> BranchId {
+        BranchId::Compatible(self)
+    }
 }
 
 const NU7_BRANCH_ID: u32 = 0x7719_0ad9;
@@ -823,11 +852,22 @@ impl From<BranchId> for u32 {
             BranchId::Nu6_3 => 0x37a5_165b,
             BranchId::Nu7 => NU7_BRANCH_ID,
             BranchId::Nu8 => NU8_BRANCH_ID,
+            BranchId::Compatible(context) => context.0,
         }
     }
 }
 
 impl BranchId {
+    /// Match an unfamiliar transaction ID only to its exact, explicit wallet context.
+    /// Known transaction headers remain self-describing.
+    pub fn decode_for(self, raw: u32) -> Result<Self, &'static str> {
+        if matches!(self, Self::Compatible(_)) && u32::from(self) == raw {
+            Ok(self)
+        } else {
+            Self::try_from(raw)
+        }
+    }
+
     /// Returns the branch ID corresponding to the consensus rule set that is active at
     /// the given height.
     ///
@@ -835,6 +875,11 @@ impl BranchId {
     pub fn for_height<P: Parameters>(parameters: &P, height: BlockHeight) -> Self {
         for nu in UPGRADES_IN_ORDER.iter().rev() {
             if parameters.is_nu_active(*nu, height) {
+                if *nu == NetworkUpgrade::Nu8 {
+                    if let Some(context) = parameters.signing_context(height) {
+                        return context.branch_id();
+                    }
+                }
                 return nu.branch_id();
             }
         }
@@ -861,7 +906,7 @@ impl BranchId {
             BranchId::Nu6_2 => NetworkUpgrade::Nu6_2,
             BranchId::Nu6_3 => NetworkUpgrade::Nu6_3,
             BranchId::Nu7 => NetworkUpgrade::Nu7,
-            BranchId::Nu8 => NetworkUpgrade::Nu8,
+            BranchId::Nu8 | BranchId::Compatible(_) => NetworkUpgrade::Nu8,
         })
     }
 
@@ -917,7 +962,7 @@ impl BranchId {
             Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1
             | Nu6_2 => true,
             BranchId::Nu6_3 => true,
-            BranchId::Nu7 | BranchId::Nu8 => false,
+            BranchId::Nu7 | BranchId::Nu8 | BranchId::Compatible(_) => false,
         }
     }
 
@@ -928,7 +973,7 @@ impl BranchId {
             Sprout | Overwinter => false,
             Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
             BranchId::Nu6_3 => true,
-            BranchId::Nu7 | BranchId::Nu8 => true,
+            BranchId::Nu7 | BranchId::Nu8 | BranchId::Compatible(_) => true,
         }
     }
 
@@ -939,7 +984,7 @@ impl BranchId {
             Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy => false,
             Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
             BranchId::Nu6_3 => true,
-            BranchId::Nu7 | BranchId::Nu8 => true,
+            BranchId::Nu7 | BranchId::Nu8 | BranchId::Compatible(_) => true,
         }
     }
 
@@ -953,7 +998,7 @@ impl BranchId {
             Nu5 | Nu6 | Nu6_1 => Some(OrchardProtocolRevision::InsecureV1),
             Nu6_2 => Some(OrchardProtocolRevision::V2),
             Nu6_3 => Some(OrchardProtocolRevision::V3),
-            Nu7 | Nu8 => Some(OrchardProtocolRevision::V3),
+            Nu7 | Nu8 | Compatible(_) => Some(OrchardProtocolRevision::V3),
         }
     }
 }
