@@ -875,10 +875,10 @@ impl BranchId {
     pub fn for_height<P: Parameters>(parameters: &P, height: BlockHeight) -> Self {
         for nu in UPGRADES_IN_ORDER.iter().rev() {
             if parameters.is_nu_active(*nu, height) {
-                if *nu == NetworkUpgrade::Nu8 {
-                    if let Some(context) = parameters.signing_context(height) {
-                        return context.branch_id();
-                    }
+                if *nu == NetworkUpgrade::Nu8
+                    && let Some(context) = parameters.signing_context(height)
+                {
+                    return context.branch_id();
                 }
                 return nu.branch_id();
             }
