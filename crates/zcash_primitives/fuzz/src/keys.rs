@@ -44,11 +44,12 @@ fn keys() -> &'static Keys {
     KEYS.get_or_init(|| {
         let signing: Vec<_> = (0..KEY_COUNT)
             .map(|i| {
-                let bytes = derive(&[b'k', i as u8]);
+                let mut bytes = derive(&[b'k', i as u8]);
+                let (secret, rest) = bytes.split_at_mut(40);
                 SigningKey::from_seed(
                     KeyMode::Regular,
-                    bytes[..40].try_into().unwrap(),
-                    bytes[40..60].try_into().unwrap(),
+                    secret.try_into().unwrap(),
+                    rest[..20].try_into().unwrap(),
                 )
             })
             .collect();

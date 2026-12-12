@@ -3,9 +3,9 @@
 These files contain public test material, never wallet secrets.
 
 They are the `fixture-key-message-130` case of the Bonsai repository's
-[`vectors/kat.json`](https://github.com/valargroup/bonsai/blob/58258f1a40850bf6ea13460efb8d23a585e2f358/vectors/kat.json),
-at the `zpq-blake2-160` 0.4.0-rc.2 release this crate depends on. That file's SHA-256 is
-`bb02e4dad232f9777e3392e10943673b91093786bf6fb3a495fcaf233eff5b1c`.
+[`vectors/kat.json`](https://github.com/valargroup/bonsai/blob/e0878f97e41119da7b04e2f9074dc2242fa29c50/vectors/kat.json),
+at the `zpq-blake2-160` 0.4.0-rc.3 release this crate depends on. That file's SHA-256 is
+`fa06fb28292d49c3011a534a690dcce866311c1bcc60281a1870cebc550a0dbb`.
 
 - `bonsai_ledger.seed` is 60 bytes: the case's 40-byte `secret` and 20-byte `pk_seed`, in that
   order. The key is a regular one.
@@ -18,7 +18,7 @@ To check the files against that release, from this directory:
 
 ```sh
 git clone https://github.com/valargroup/bonsai.git /tmp/bonsai
-git -C /tmp/bonsai checkout 58258f1a40850bf6ea13460efb8d23a585e2f358
+git -C /tmp/bonsai checkout e0878f97e41119da7b04e2f9074dc2242fa29c50
 xxd -r -p bonsai_ledger.pk.hex | cmp - /tmp/bonsai/vectors/pk.bin
 cmp bonsai_ledger_130.msg /tmp/bonsai/vectors/130.msg
 cmp bonsai_ledger_130.sig /tmp/bonsai/vectors/130.sig

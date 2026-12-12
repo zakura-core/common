@@ -499,14 +499,18 @@ fn pczt(case: Case, input: &mut Input<'_>) {
         }
         STATS.bump(if expected { 2 } else { 3 });
         let bundle = parts.pq_transparent.as_ref().unwrap();
-        if bundle.inputs().iter().all(|i| i.signature().is_some()) {
+        if bundle
+            .inputs()
+            .iter()
+            .all(|i| !i.partial_signatures().is_empty())
+        {
             break;
         }
     }
     digests.sort();
     digests.dedup();
     let bundle = parts.pq_transparent.as_mut().unwrap();
-    if let Err(e) = bundle.finalize_spends() {
+    if let Err(e) = bundle.finalize_spends(&tx) {
         panic!("the Spend Finalizer refused a fully signed section: {e:?}");
     }
     let finished = extract(&parts, lock_time);
