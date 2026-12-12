@@ -17,7 +17,7 @@ use sha2::Sha256;
 
 use super::{
     CheckBudget, Error, MAX_INPUT_CHECKS, OP_CHECKPQSIG, OP_CHECKPQSIGADD, OP_CHECKPQSIGVERIFY,
-    SignatureChecker, eval_script, signature_check_count,
+    SignatureChecker, check_body, eval_script, signature_check_count,
 };
 use crate::{
     interpreter::{self, Flags},
@@ -808,4 +808,140 @@ fn the_neighbours_of_the_pq_opcodes_are_not_defined() {
     }
     // An unknown byte in a branch that never runs is harmless, as in legacy scripts.
     assert_eq!(run(&[], &[0x00, IF, 0xbd, ENDIF, number(1)]), (Ok(true), 0));
+}
+
+const NOP: u8 = 0x61;
+const VERIF: u8 = 0x65;
+const VERNOTIF: u8 = 0x66;
+const ELSE: u8 = 0x67;
+const RETURN: u8 = 0x6a;
+const TOALTSTACK: u8 = 0x6b;
+
+/// The error `check_body` gives `body`, if it refuses it, at the level a spend reports it.
+fn body_error(body: &[u8]) -> Option<interpreter::Error> {
+    match check_body(&script::Code(body.to_vec())) {
+        Ok(()) => None,
+        Err(Error::Script(script::Error::Interpreter(_, error))) => Some(error),
+        Err(Error::Script(script::Error::UnclosedConditional(_))) => {
+            Some(interpreter::Error::UnbalancedConditional)
+        }
+        Err(other) => panic!("unexpected {other:?}"),
+    }
+}
+
+/// A body that no argument can rescue fails `check_body` with the error each spend gives it.
+#[test]
+fn check_body_refuses_what_fails_every_spend() {
+    let mut too_many_operations = vec![NOP; 202];
+    too_many_operations.push(number(1));
+    let mut enough_operations = vec![NOP; 201];
+    enough_operations.push(number(1));
+    for (body, expected) in [
+        (
+            vec![0x00, IF, VERIF, ENDIF, number(1)],
+            Some(interpreter::Error::BadOpcode),
+        ),
+        (
+            vec![0x00, IF, VERNOTIF, ENDIF, number(1)],
+            Some(interpreter::Error::BadOpcode),
+        ),
+        (too_many_operations, Some(interpreter::Error::OpCount)),
+        (enough_operations, None),
+        (
+            vec![number(1), ENDIF],
+            Some(interpreter::Error::UnbalancedConditional),
+        ),
+        (
+            vec![number(1), ELSE],
+            Some(interpreter::Error::UnbalancedConditional),
+        ),
+        (
+            vec![number(1), IF, number(1)],
+            Some(interpreter::Error::UnbalancedConditional),
+        ),
+        (vec![0x00, IF, ELSE, ENDIF, number(1)], None),
+        (vec![0x00, IF, CHECKSIG, ENDIF, number(1)], None),
+        // `VER` and `RESERVED` fail only where they run.
+        (vec![0x00, IF, 0x62, 0x50, ENDIF, number(1)], None),
+    ] {
+        assert_eq!(body_error(&body), expected, "{body:x?}");
+        if expected.is_some() {
+            for arguments in [vec![], vec![vec![]], vec![vec![1]]] {
+                assert!(run(&arguments, &body).0.is_err(), "{body:x?}");
+            }
+        }
+    }
+}
+
+/// Over every body of up to two bytes, and every three-byte body from opcodes of each kind,
+/// a body `check_body` refuses fails each spend tried with it.
+#[test]
+fn every_body_check_body_refuses_fails_a_spend() {
+    let argument_sets: [Vec<Vec<u8>>; 4] =
+        [vec![], vec![vec![]], vec![vec![1]], vec![vec![1], vec![1]]];
+    let check = |body: &[u8]| {
+        if check_body(&script::Code(body.to_vec())).is_err() {
+            for arguments in &argument_sets {
+                assert!(
+                    run(arguments, body).0.is_err(),
+                    "{body:x?} on {arguments:x?}"
+                );
+            }
+        }
+    };
+    for first in 0..=u8::MAX {
+        check(&[first]);
+        for second in 0..=u8::MAX {
+            check(&[first, second]);
+        }
+    }
+    let kinds = [
+        0x00,
+        0x01,
+        0x4c,
+        0x4f,
+        0x50,
+        0x51,
+        0x52,
+        NOP,
+        0x62,
+        IF,
+        0x64,
+        VERIF,
+        VERNOTIF,
+        ELSE,
+        ENDIF,
+        0x69,
+        RETURN,
+        TOALTSTACK,
+        0x6c,
+        IFDUP,
+        DROP,
+        DUP,
+        0x7a,
+        SWAP,
+        0x7e,
+        0x82,
+        0x87,
+        EQUALVERIFY,
+        NUMEQUAL,
+        RIPEMD160,
+        SHA256,
+        LEGACY_CHECKSIG,
+        CHECKMULTISIG,
+        0xb1,
+        0xb2,
+        CHECKSIG,
+        CHECKSIGVERIFY,
+        CHECKSIGADD,
+        0xbd,
+        0xff,
+    ];
+    for a in kinds {
+        for b in kinds {
+            for c in kinds {
+                check(&[a, b, c]);
+            }
+        }
+    }
 }

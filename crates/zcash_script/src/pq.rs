@@ -161,6 +161,12 @@ pub const MAX_BODY_BYTES: usize = script::Code::MAX_SIZE;
 /// The most checks with a non-empty signature one input may run, whatever its size.
 pub const MAX_INPUT_CHECKS: usize = 20;
 
+/// The legacy flags a PQ script runs under, the same for every spend. Locktimes have to mean
+/// what they say, and numbers and the script's own pushes have one encoding each. Every other
+/// legacy flag is either specific to ECDSA or multisig, relay policy, or a rule this
+/// evaluator already applies unconditionally.
+const PQ_FLAGS: Flags = Flags::CHECKLOCKTIMEVERIFY.union(Flags::MinimalData);
+
 /// Failure before or during PQ script execution.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -447,22 +453,91 @@ fn reject_refused_opcodes(op: PossiblyBad) -> Result<PossiblyBad, script::Error>
         .and_then(reject_copy_opcodes)
 }
 
-/// Refuses a body that no spend could execute, whatever its arguments: one longer than
-/// [`MAX_BODY_BYTES`], one the shared parser cannot read or that holds a disabled opcode,
-/// and one holding an opcode refused anywhere in a PQ script (a legacy signature check, a
-/// 160-bit hash, or a copy opcode other than `DUP` and `IFDUP`).
+/// Refuses a body that no spend could execute, whatever its arguments:
 ///
-/// Every spend of such a body fails before it runs anything, so a wallet should check a body
-/// with this before committing an output to it. A body this accepts may still be
-/// unsatisfiable; this checks only what fails a spend in every branch.
+/// - one longer than [`MAX_BODY_BYTES`];
+/// - one the shared parser cannot read, or that holds a disabled opcode;
+/// - one holding an opcode refused anywhere in a PQ script: a legacy signature check, a
+///   160-bit hash, or a copy opcode other than `DUP` and `IFDUP`;
+/// - one holding `VERIF` or `VERNOTIF`, which fail even in a branch that does not run;
+/// - one with more than 201 operations, which count whether or not they run;
+/// - one whose `IF`, `NOTIF`, `ELSE` and `ENDIF` do not balance.
+///
+/// It runs the body with every opcode in a branch that does not execute, so it applies the
+/// rules a spend applies there and nothing that depends on the arguments. Every spend of a
+/// body it refuses fails, so a wallet should check a body with this before committing an
+/// output to it. A body this accepts may still be unsatisfiable.
 pub fn check_body(program: &script::Code) -> Result<(), Error> {
     if program.0.len() > MAX_BODY_BYTES {
-        return Err(script::Error::ScriptSize(Some(program.0.len())).into());
+        Err(script::Error::ScriptSize(Some(program.0.len())).into())
+    } else {
+        run_unexecuted(program).map_err(Error::from)
     }
-    for parsed in program.parse() {
-        reject_refused_opcodes(parsed.map_err(script::Error::Opcode)?)?;
+}
+
+/// A [`SignatureChecker`] for [`check_body`], which runs nothing that could reach one.
+struct NeverAsked;
+
+impl SignatureChecker for NeverAsked {
+    fn check_signature(
+        &self,
+        _: &[u8],
+        _: &[u8],
+        _: &script::Code,
+    ) -> Result<bool, interpreter::Error> {
+        Ok(false)
     }
-    Ok(())
+
+    fn check_lock_time(&self, _: i64) -> bool {
+        false
+    }
+}
+
+/// Runs `program` as the body of a spend would run, but inside a branch that does not
+/// execute: under an outer false condition that no opcode of the body may close.
+///
+/// So each opcode meets exactly the rules it meets in a skipped branch of a real spend, and
+/// none that depends on the stack. An `ELSE` or `ENDIF` that would reach the outer condition
+/// is unbalanced in the body itself, and is reported as a spend reports it.
+fn run_unexecuted(program: &script::Code) -> Result<(), script::Error> {
+    let checker = BudgetedChecker {
+        caller_checker: &NeverAsked,
+        checks_left: Cell::new(0),
+    };
+    let mut skipping = interpreter::State::initial(Stack::new());
+    skipping.vexec.push(false);
+    program
+        .parse()
+        .try_fold(skipping, |state, parsed| {
+            parsed
+                .map_err(script::Error::Opcode)
+                .and_then(|op| PqInstruction::from_parsed_opcode(op, &checker))
+                .and_then(|instruction| {
+                    let closes_the_outer_condition = state.vexec.len() == 1
+                        && matches!(
+                            instruction,
+                            PqInstruction::SharedOpcode(PossiblyBad::Good(Opcode::Control(
+                                Control::OP_ELSE | Control::OP_ENDIF
+                            )))
+                        );
+                    if closes_the_outer_condition {
+                        Err(interpreter::Error::UnbalancedConditional)
+                    } else {
+                        script::iter::Instruction::eval(
+                            &instruction,
+                            PQ_FLAGS,
+                            program,
+                            &checker,
+                            state,
+                        )
+                    }
+                    .map_err(|e| script::Error::Interpreter(Some(instruction.into()), e))
+                })
+        })
+        .and_then(|state| match state.vexec.len() {
+            1 => Ok(()),
+            n => Err(script::Error::UnclosedConditional(n - 1)),
+        })
 }
 
 /// Refuses the legacy signature-checking opcodes, which are invalid anywhere in a PQ
@@ -905,10 +980,7 @@ pub fn eval_script(
     });
     let stack = script::iter::eval(
         pq_instructions,
-        // Locktimes have to mean what they say, and numbers and the script's own pushes
-        // have one encoding each. Every other legacy flag is either specific to ECDSA or
-        // multisig, relay policy, or a rule this evaluator already applies unconditionally.
-        Flags::CHECKLOCKTIMEVERIFY | Flags::MinimalData,
+        PQ_FLAGS,
         program,
         parse_input_stack(input)?,
         &budgeted_checker,
