@@ -737,3 +737,38 @@ fn output_spends_retain_absolute_locktime() {
         )))
     ));
 }
+
+#[test]
+fn pq_signatures_commit_to_the_wallet_replay_domain() {
+    use crate::transaction::Transaction;
+    use zcash_protocol::consensus::SigningContext;
+    let raw = 0x01020304;
+    let future = SigningContext::compatible_nu8(raw).unwrap().branch_id();
+    assert!(BranchId::try_from(raw).is_err());
+    assert!(SigningContext::compatible_nu8(BranchId::Nu8.into()).is_none());
+    let key = SigningKey::from_seed(crypto::KeyMode::Regular, &[3; crypto::SEED_BYTES]);
+    let body = program(&key.public_key());
+    let mut tx = transaction(&body);
+    tx.consensus_branch_id = future;
+    let input = signed_input(&key, &tx, &body, CONTEXT);
+    install_input(&mut tx, &input);
+    let mut wire = Vec::new();
+    authorized(&tx).write(&mut wire).unwrap();
+    assert!(Transaction::read(&wire[..], BranchId::Nu8).is_err());
+    let parsed = Transaction::read(&wire[..], future).unwrap();
+    assert_eq!(parsed.consensus_branch_id(), future);
+    let previous = pq_previous_outputs(&tx);
+    assert_eq!(
+        parsed.prepare_pq_inputs(&[], &previous).unwrap().verify(0),
+        Ok(())
+    );
+    tx.consensus_branch_id = BranchId::Nu8;
+    let old = authorized(&tx);
+    assert_ne!(parsed.txid(), old.txid());
+    assert!(
+        old.prepare_pq_inputs(&[], &previous)
+            .unwrap()
+            .verify(0)
+            .is_err()
+    );
+}

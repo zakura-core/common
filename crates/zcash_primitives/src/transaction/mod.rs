@@ -205,7 +205,7 @@ impl TxVersion {
             BranchId::Nu6_1 => TxVersion::V5,
             BranchId::Nu6_2 => TxVersion::V5,
             BranchId::Nu6_3 => TxVersion::V6,
-            BranchId::Nu7 | BranchId::Nu8 => TxVersion::V6,
+            BranchId::Nu7 | BranchId::Nu8 | BranchId::Compatible(_) => TxVersion::V6,
         }
     }
 
@@ -222,24 +222,24 @@ impl TxVersion {
                 Sprout | Overwinter => false,
                 Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
                 Nu6_3 => true,
-                Nu7 | Nu8 => false, // ZIP 2003
+                Nu7 | Nu8 | Compatible(_) => false, // ZIP 2003
             },
             TxVersion::V5 => match consensus_branch_id {
                 Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy => false,
                 Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
                 Nu6_3 => true,
-                Nu7 | Nu8 => true,
+                Nu7 | Nu8 | Compatible(_) => true,
             },
             TxVersion::V6 => match consensus_branch_id {
                 Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6
                 | Nu6_1 | Nu6_2 => false,
-                Nu6_3 => true,     // Ironwood / NU6.3
-                Nu7 | Nu8 => true, // later upgrades keep v6
+                Nu6_3 => true,                     // Ironwood / NU6.3
+                Nu7 | Nu8 | Compatible(_) => true, // later upgrades keep v6
             },
             TxVersion::V7 => match consensus_branch_id {
                 Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6
                 | Nu6_1 | Nu6_2 | Nu6_3 | Nu7 => false,
-                Nu8 => true, // ZIP 248
+                Nu8 | Compatible(_) => true, // ZIP 248
             },
         }
     }
@@ -935,9 +935,9 @@ impl TransactionData<Authorized> {
             TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
                 Transaction::read_v4_data(reader, version, consensus_branch_id)
             }
-            TxVersion::V5 => Transaction::read_v5_data(reader, version),
-            TxVersion::V6 => Transaction::read_v6_data(reader, version),
-            TxVersion::V7 => v7::transaction::read(reader),
+            TxVersion::V5 => Transaction::read_v5_data(reader, version, consensus_branch_id),
+            TxVersion::V6 => Transaction::read_v6_data(reader, version, consensus_branch_id),
+            TxVersion::V7 => v7::transaction::read(reader, consensus_branch_id),
         }
     }
 }
@@ -1007,13 +1007,16 @@ impl Transaction {
             TxVersion::V5 => Ok(Self::from_data_v5(Self::read_v5_data(
                 reader.into_base_reader(),
                 version,
+                consensus_branch_id,
             )?)),
             TxVersion::V6 => Ok(Self::from_data_v5(Self::read_v6_data(
                 reader.into_base_reader(),
                 version,
+                consensus_branch_id,
             )?)),
             TxVersion::V7 => Ok(Self::from_data_v5(v7::transaction::read(
                 reader.into_base_reader(),
+                consensus_branch_id,
             )?)),
         }
     }
@@ -1115,9 +1118,10 @@ impl Transaction {
     fn read_v5_data<R: Read>(
         mut reader: R,
         version: TxVersion,
+        expected: BranchId,
     ) -> io::Result<TransactionData<Authorized>> {
         let (consensus_branch_id, lock_time, expiry_height) =
-            Self::read_header_fragment(&mut reader)?;
+            Self::read_header_fragment(&mut reader, expected)?;
 
         let transparent_bundle = Self::read_transparent(&mut reader)?;
         let sapling_bundle = sapling_serialization::read_v5_bundle(&mut reader)?;
@@ -1144,8 +1148,9 @@ impl Transaction {
     fn read_v6_data<R: Read>(
         mut reader: R,
         version: TxVersion,
+        expected: BranchId,
     ) -> io::Result<TransactionData<Authorized>> {
-        let header_fragment = Self::read_v6_header_fragment(&mut reader)?;
+        let header_fragment = Self::read_v6_header_fragment(&mut reader, expected)?;
 
         let transparent_bundle = Self::read_transparent(&mut reader)?;
         let sapling_bundle = sapling_serialization::read_v5_bundle(&mut reader)?;
@@ -1178,9 +1183,12 @@ impl Transaction {
     }
 
     /// Utility function for reading header data common to v5 and v6 transactions.
-    fn read_header_fragment<R: Read>(mut reader: R) -> io::Result<(BranchId, u32, BlockHeight)> {
+    fn read_header_fragment<R: Read>(
+        mut reader: R,
+        expected: BranchId,
+    ) -> io::Result<(BranchId, u32, BlockHeight)> {
         let consensus_branch_id = reader.read_u32_le().and_then(|value| {
-            BranchId::try_from(value).map_err(|_e| {
+            expected.decode_for(value).map_err(|_e| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
                     #[cfg(not(feature = "std"))]
@@ -1198,9 +1206,12 @@ impl Transaction {
         Ok((consensus_branch_id, lock_time, expiry_height))
     }
 
-    fn read_v6_header_fragment<R: Read>(mut reader: R) -> io::Result<V6HeaderFragment> {
+    fn read_v6_header_fragment<R: Read>(
+        mut reader: R,
+        expected: BranchId,
+    ) -> io::Result<V6HeaderFragment> {
         let (consensus_branch_id, lock_time, expiry_height) =
-            Self::read_header_fragment(&mut reader)?;
+            Self::read_header_fragment(&mut reader, expected)?;
 
         Ok(V6HeaderFragment {
             consensus_branch_id,
@@ -1523,7 +1534,9 @@ pub mod testing {
             BranchId::Nu6_2 => Just(TxVersion::V5).boxed(),
             BranchId::Nu6_3 => Just(TxVersion::V6).boxed(),
             BranchId::Nu7 => Just(TxVersion::V6).boxed(),
-            BranchId::Nu8 => prop_oneof![Just(TxVersion::V6), Just(TxVersion::V7)].boxed(),
+            BranchId::Nu8 | BranchId::Compatible(_) => {
+                prop_oneof![Just(TxVersion::V6), Just(TxVersion::V7)].boxed()
+            }
         }
     }
 
