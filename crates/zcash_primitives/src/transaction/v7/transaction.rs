@@ -40,8 +40,11 @@ use crate::transaction::{
 
 /// Reads a v7 transaction whose `header` and `nVersionGroupId` fields have already been
 /// read.
-pub(crate) fn read<R: Read>(reader: R) -> io::Result<TransactionData<Authorized>> {
-    from_envelope(Envelope::read_after_version(reader)?)
+pub(crate) fn read<R: Read>(
+    reader: R,
+    expected: BranchId,
+) -> io::Result<TransactionData<Authorized>> {
+    from_envelope(Envelope::read_after_version(reader)?, expected)
 }
 
 /// Writes a v7 transaction.
@@ -49,9 +52,13 @@ pub(crate) fn write<W: Write>(tx: &TransactionData<Authorized>, writer: W) -> io
     to_envelope(tx)?.write(writer)
 }
 
-fn from_envelope(envelope: Envelope) -> io::Result<TransactionData<Authorized>> {
+fn from_envelope(
+    envelope: Envelope,
+    expected: BranchId,
+) -> io::Result<TransactionData<Authorized>> {
     let header = *envelope.header();
-    let consensus_branch_id = BranchId::try_from(header.consensus_branch_id)
+    let consensus_branch_id = expected
+        .decode_for(header.consensus_branch_id)
         .map_err(|_| invalid("unknown consensus branch ID"))?;
     if !TxVersion::V7.valid_in_branch(consensus_branch_id) {
         return Err(invalid(
