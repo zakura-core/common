@@ -878,9 +878,10 @@ impl Operation {
             Self::OP_TUCK => state.stack.rinsert(1, state.stack.rget(0)?.clone()),
 
             // (in -- in size)
-            Self::OP_SIZE => state.stack.rget(0).cloned().map(|v| {
+            // Reads only the length, so a PQ argument longer than 520 bytes is not copied.
+            Self::OP_SIZE => state.stack.rget(0).map(Vec::len).map(|len| {
                 state.stack.push(num::serialize(
-                    i64::try_from(v.len()).expect("stack element size <= PushValue::MAX_SIZE"),
+                    i64::try_from(len).expect("a stack item's length fits in an `i64`"),
                 ))
             }),
 
@@ -1580,5 +1581,49 @@ mod tests {
         ] {
             assert_eq!(Disabled::decode(op.encode()), Some(op));
         }
+    }
+
+    #[test]
+    fn op_size_pushes_length_without_removing_item() {
+        use crate::{interpreter, num, script};
+
+        let empty_code = script::Code(Vec::new());
+        let checker = interpreter::NullSignatureChecker();
+
+        for len in [
+            0usize,
+            5,
+            LargeValue::MAX_SIZE,
+            crate::pq::MAX_ARGUMENT_BYTES,
+        ] {
+            let item = vec![0x42; len];
+            let mut stack = interpreter::Stack::new();
+            stack.push(item.clone());
+            let state = Operation::OP_SIZE
+                .eval(
+                    interpreter::Flags::MinimalData,
+                    &empty_code,
+                    &checker,
+                    interpreter::State::initial(stack),
+                )
+                .unwrap();
+            assert_eq!(state.stack.len(), 2);
+            assert_eq!(state.stack.rget(1).unwrap(), &item);
+            assert_eq!(
+                state.stack.rget(0).unwrap(),
+                &num::serialize(i64::try_from(len).unwrap())
+            );
+        }
+
+        // Empty stack underflow error is unchanged.
+        let err = Operation::OP_SIZE
+            .eval(
+                interpreter::Flags::MinimalData,
+                &empty_code,
+                &checker,
+                interpreter::State::initial(interpreter::Stack::new()),
+            )
+            .unwrap_err();
+        assert_eq!(err, interpreter::Error::InvalidStackOperation(Some((0, 0))));
     }
 }
