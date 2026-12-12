@@ -3211,3 +3211,25 @@ fn wallets_refuse_a_valid_signature_that_skips_the_first_counter() {
         Some(honest.as_slice())
     );
 }
+
+#[test]
+fn an_existing_script_can_spend_with_a_later_qualifying_counter() {
+    let (mut parts, spent) = pczt(1, false);
+    let tx = effects(&parts);
+    let bundle = parts.pq_transparent.as_mut().unwrap();
+    let input = &mut bundle.inputs[0];
+    let script = script_sig_of(input, include_bytes!("second-counter.sig"));
+    input.input_script = Some(script.clone());
+    input.body = None;
+
+    // A peer already assembled the script. Only the spend rules apply.
+    *bundle = reparse(bundle);
+    bundle
+        .sign(&tx, |_| -> Result<_, Infallible> {
+            panic!("a finalized input needs no signature")
+        })
+        .unwrap();
+    bundle.finalize_spends(&tx).unwrap();
+    assert_eq!(bundle.inputs()[0].input_script(), Some(&script));
+    assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
+}
