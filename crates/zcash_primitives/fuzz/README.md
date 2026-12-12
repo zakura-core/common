@@ -4,7 +4,9 @@ These cargo-fuzz targets compare Common's post-quantum (Bonsai) transparent code
 independent reference written from the specifications: ZIP 248 (the v7 transaction format
 and its digests), ZIP 273 (PQ inputs, scripts and the Unified Address receiver), and ZIP 316
 (Unified Address encoding). The reference lives in `src/reference/` and shares only the
-Bonsai check itself (`zpq_blake2_160::verify`) with production.
+Bonsai spend check (`zpq_blake2_160::verify`) with production. For wallet responses the
+harness predicts acceptance from the answer it generated. The builder tests use a fixed
+signature for a specific transaction to cover a valid but noncanonical response.
 
 | Target | Production code it compares with the reference |
 |--------|-----------------------------------------------|

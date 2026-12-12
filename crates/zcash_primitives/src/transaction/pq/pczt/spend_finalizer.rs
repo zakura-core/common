@@ -28,9 +28,9 @@ impl super::Bundle {
     ///
     /// `tx` is the transaction's effects, extracted from the same PCZT, as for the Signer
     /// ([`Self::sign`]). The Spend Finalizer computes each input's PQ signature digest from
-    /// it and verifies every candidate entry in `partial_signatures` with Bonsai before
-    /// writing it into an `input_script`: under ZIP 273, one non-empty invalid signature
-    /// makes the whole spend invalid.
+    /// it. Only partial signatures that verify and use the smallest qualifying Bonsai
+    /// counters count toward the threshold. Existing scripts use ZIP 273 verification
+    /// alone, which accepts any qualifying counter.
     ///
     /// Each input that has no `input_script` yet must carry its `body`, spend a single-key
     /// or threshold coin (`1 <= n <= 200`, `1 <= k <= min(n, 20)`), and have a valid

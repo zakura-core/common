@@ -122,7 +122,7 @@ pub mod bonsai {
     use super::Error;
     use alloc::vec::Vec;
 
-    pub use zpq_blake2_160::{KeyMode, PUBLIC_KEY_BYTES, SIGNATURE_BYTES};
+    pub use zpq_blake2_160::{KeyMode, PUBLIC_KEY_BYTES, SIGNATURE_BYTES, is_canonical};
 
     /// Bytes in each seed, and in each half of a public key.
     const N: usize = zpq_blake2_160::params::N;

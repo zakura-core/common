@@ -16,8 +16,8 @@
 //!
 //! - every signing request's digest is the reference's digest of that input in the
 //!   finished transaction, its key the input's key, its context the reference's;
-//! - a set of signatures is accepted exactly when the reference's Bonsai check accepts
-//!   every one of them (and no request is unknown or repeated);
+//! - a set of responses is accepted exactly when every returned signature is an unmodified
+//!   signature for the requested key and message and no request is repeated;
 //! - the finished transaction reads back, under the reference's decoder, as the same bytes,
 //!   and both the production verifier and the reference accept every PQ input;
 //! - a PCZT Signer given the finished section again verifies the existing `scriptSig`s
@@ -137,12 +137,6 @@ fn signature(answer: Answer, key: usize, request: &PqSigningRequest) -> Vec<u8> 
             sig
         }
     }
-}
-
-/// The reference's Bonsai check of a signature for `request` by key `key`.
-fn reference_accepts(key: usize, request: &PqSigningRequest, sig: &[u8]) -> bool {
-    sig.len() == rs::SIGNATURE_BYTES
-        && zpq_blake2_160::verify(&keys::public_key(key), request.digest(), rs::context(), sig)
 }
 
 struct Case {
@@ -313,7 +307,7 @@ fn external(case: Case, input: &mut Input<'_>) {
             a => a,
         };
         let sig = signature(a, case.keys[index], request);
-        expected &= reference_accepts(case.keys[index], request, &sig);
+        expected &= a == Answer::Good;
         answers.push((request.id(), sig));
     }
     match input.below(16) {
@@ -463,7 +457,7 @@ fn pczt(case: Case, input: &mut Input<'_>) {
     let mut digests = Vec::new();
 
     // Signer passes until every input is signed: the first with fuzzed answers, the next
-    // with good ones. A refused pass may leave signatures accepted before the error.
+    // with good ones. A refused pass leaves the section unchanged.
     for pass in 0..3 {
         let mut expected = true;
         let mut seen = Vec::new();
@@ -485,10 +479,7 @@ fn pczt(case: Case, input: &mut Input<'_>) {
                 return Ok::<_, Infallible>(None);
             }
             let sig = signature(a, key, request);
-            // The signer stops at the first refused signature.
-            if expected {
-                expected = reference_accepts(key, request, &sig);
-            }
+            expected &= a == Answer::Good;
             Ok(Some(sig))
         });
         digests.extend(seen);
