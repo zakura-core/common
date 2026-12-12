@@ -1413,10 +1413,27 @@ mod tests {
 
     #[test]
     fn size_still_reads_the_length_of_a_signature_size_argument() {
-        // <argument> | SIZE DROP: reads only the length, so no bound applies.
+        // <argument> | SIZE <expected_len> NUMEQUALVERIFY DROP 1: reads only the length, so
+        // no bound applies and the pushed length matches for empty, small, 520B, and 7,812B items.
+        for length in [0, 5, MAX_OPERAND_BYTES, MAX_ARGUMENT_BYTES] {
+            let mut program = vec![0x82]; // OP_SIZE
+            program.extend(check_tests::push(&num::serialize(
+                i64::try_from(length).unwrap(),
+            )));
+            program.extend([0x9d, 0x75, 0x51]); // OP_NUMEQUALVERIFY OP_DROP OP_1
+            assert_eq!(
+                run_program(&push_len(length), &program),
+                Ok(true),
+                "OP_SIZE on {length}-byte item"
+            );
+        }
+        // Empty stack still underflows with InvalidStackOperation at OP_SIZE.
         assert_eq!(
-            run_program(&push_len(MAX_ARGUMENT_BYTES), &[0x82, 0x75]),
-            Ok(true)
+            run_program(&[], &[0x82]),
+            Err(Error::Script(script::Error::Interpreter(
+                Some(PossiblyBad::Good(Opcode::Operation(Operation::OP_SIZE))),
+                interpreter::Error::InvalidStackOperation(Some((0, 0)))
+            )))
         );
     }
 
