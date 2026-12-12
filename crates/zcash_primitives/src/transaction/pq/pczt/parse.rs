@@ -12,7 +12,7 @@ use zcash_protocol::{TxId, value::Zatoshis};
 use zcash_script::pq;
 
 use super::{
-    Bundle, Input, KeyOrigin, KeyTree, Output, PQ_THRESHOLD_SCRIPT_TYPE, body_matches_commitment,
+    Bundle, Input, KeyOrigin, Output, PQ_THRESHOLD_SCRIPT_TYPE, body_matches_commitment,
     single_key_public_key_of,
 };
 use crate::transaction::v7::{PqTxOut, pq_parameters};
@@ -229,17 +229,16 @@ pub(super) fn check_body(body: Option<&[u8]>, commitment: &[u8; 32]) -> Result<(
 /// coin's signature scheme.
 pub(super) fn check_key_origin(origin: &KeyOrigin, expected_scheme: u8) -> Result<(), ParseError> {
     const HARDENED: u32 = 1 << 31;
-    let tree_ok = match origin.tree() {
-        KeyTree::SingleKey { scope } => scope <= 1,
-        KeyTree::Threshold { script_type } => script_type == PQ_THRESHOLD_SCRIPT_TYPE,
-        KeyTree::Other { branch, .. } => branch < HARDENED,
+    let path = origin.path();
+    let shape_ok = match origin.zip_number() {
+        333 => matches!(path, [_, _, 0 | 1, _]),
+        48 => matches!(path, [_, _, PQ_THRESHOLD_SCRIPT_TYPE, 0, _]),
+        _ => (2..=8).contains(&path.len()),
     };
-    if origin.coin_type() >= HARDENED
-        || origin.account() >= HARDENED
-        || origin.index() >= HARDENED
+    if !shape_ok
+        || path.iter().any(|&element| element >= HARDENED)
         || origin.scheme() != expected_scheme
         || origin.mode() > 1
-        || !tree_ok
     {
         return Err(ParseError::InvalidKeyOrigin);
     }
@@ -313,8 +312,7 @@ pub enum ParseError {
     InvalidRequiredTimeLockTime,
     /// `required_height_lock_time` is 0 or at least 500,000,000.
     InvalidRequiredHeightLockTime,
-    /// A key origin violates ZIP 374 / ZIP 48 field constraints (`coin_type`, `account`, `branch`, or `index` >= 2^31,
-    /// `scope` > 1, unknown ZIP 48 script type, mismatched `scheme`, or `mode` > 1).
+    /// A PQ key origin has an invalid path, scheme, or mode.
     InvalidKeyOrigin,
     /// A value is above `MAX_MONEY`.
     InvalidValue,
@@ -364,7 +362,7 @@ impl fmt::Display for ParseError {
                 "PQ input required_height_lock_time must be greater than 0 and less than 500000000",
             ),
             Self::InvalidKeyOrigin => f.write_str(
-                "a PQ key origin has out-of-range coin type, account, branch, index, scope, scheme, mode, or script type",
+                "a PQ key origin has an invalid path, scheme, or mode",
             ),
             Self::InvalidValue => f.write_str("a PQ value is above MAX_MONEY"),
             Self::UnknownFormat { format, scheme } => {

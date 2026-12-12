@@ -600,147 +600,56 @@ impl Output {
 /// The ZIP 48 Revision 1 script type of a post-quantum threshold key: the hardened level
 /// after the account in `m_pq / 48' / coin_type' / account' / script_type' / 0' / (index', tag)`.
 ///
-/// Revision 1 fixes the change level at hardened zero. Signers insert it after the
-/// script type when deriving the key. The PCZT carries only the script type in `branch`.
+/// Revision 1 requires the next path element (change) to be zero.
 pub const PQ_THRESHOLD_SCRIPT_TYPE: u32 = 133_273;
 
-/// The key tree and the first path component after the account.
-///
-/// A script may contain keys from several derivation ZIPs. Each map entry names its own tree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeyTree {
-    /// A ZIP 333 key, at `m_pq / 333' / coin_type' / account' / scope' / (index', tag)`.
-    SingleKey {
-        /// The key's scope code: 0 for external, or 1 for internal (change).
-        scope: u32,
-    },
-    /// A ZIP 48 Revision 1 threshold cosigner key, at
-    /// `m_pq / 48' / coin_type' / account' / script_type' / 0' / (index', tag)`.
-    Threshold {
-        /// The script type. Signing by origin supports only [`PQ_THRESHOLD_SCRIPT_TYPE`].
-        script_type: u32,
-    },
-    /// A derivation registered under a different ZIP.
-    Other {
-        /// The registered derivation ZIP number.
-        zip_number: u32,
-        /// The unhardened path element between the account and index.
-        branch: u32,
-    },
-}
-
-impl KeyTree {
-    /// Decodes the ZIP and branch fields of a PCZT key origin.
-    pub fn from_parts(zip_number: u32, branch: u32) -> Self {
-        match zip_number {
-            333 => Self::SingleKey { scope: branch },
-            48 => Self::Threshold {
-                script_type: branch,
-            },
-            _ => Self::Other { zip_number, branch },
-        }
-    }
-
-    /// The first child number after the account, without the hardened bit. For ZIP 48
-    /// this is the script type, followed by an implicit hardened zero.
-    pub fn branch(&self) -> u32 {
-        match *self {
-            Self::SingleKey { scope } => scope,
-            Self::Threshold { script_type } => script_type,
-            Self::Other { branch, .. } => branch,
-        }
-    }
-
-    /// The tree of a ZIP 48 threshold cosigner key, with the script type that ZIP 48
-    /// Revision 1 defines.
-    pub const THRESHOLD: Self = Self::Threshold {
-        script_type: PQ_THRESHOLD_SCRIPT_TYPE,
-    };
-
-    /// The number of the ZIP that defines the tree: the first level of the key's path.
-    pub fn zip_number(&self) -> u32 {
-        match self {
-            Self::SingleKey { .. } => 333,
-            Self::Threshold { .. } => 48,
-            Self::Other { zip_number, .. } => *zip_number,
-        }
-    }
-}
-
-/// Where a PQ key comes from (`PqKeyOrigin` in [ZIP 374], generalized with [`KeyTree`] for
-/// ZIP 48 Revision 1 threshold keys): enough for a signer that holds the wallet's seed to
-/// derive the key without trusting the host to name it.
-///
-/// The key's path is `m_pq / zip' / coin_type' / account' / level' / (index', [scheme, mode])`,
-/// where [`Self::tree`] gives the ZIP number and the level.
-///
-/// [ZIP 374]: https://zips.z.cash/zip-0374
+/// A ZIP 374 PQ key origin. The path follows the registered ZIP number and
+/// includes the coin type and final key index. The scheme and mode tag the index.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyOrigin {
     seed_fingerprint: [u8; 32],
-    coin_type: u32,
-    account: u32,
-    tree: KeyTree,
-    index: u32,
+    zip_number: u32,
+    path: Vec<u32>,
     scheme: u8,
     mode: u8,
 }
 
 impl KeyOrigin {
-    /// Constructs a key origin.
-    ///
-    /// Updaters accept a key origin whose `coin_type`, `account`, and `index` are below 2^31, whose
-    /// `tree` has `scope` in `{0, 1}` (ZIP 333) or `script_type == PQ_THRESHOLD_SCRIPT_TYPE`
-    /// (ZIP 48), or an unhardened branch under another ZIP. The `scheme` must be
-    /// `1` (Bonsai) and `mode` must be in `{0, 1}`.
-    /// Parsers preserve other values so a signer can skip unusable origins.
+    /// Retains the supplied origin verbatim, including other participants' paths.
+    /// Updaters validate origins before adding them. Signers skip unsupported
+    /// or invalid origins without discarding the other entries in the map.
     pub fn new(
         seed_fingerprint: [u8; 32],
-        coin_type: u32,
-        account: u32,
-        tree: KeyTree,
-        index: u32,
+        zip_number: u32,
+        path: Vec<u32>,
         scheme: u8,
         mode: u8,
     ) -> Self {
         Self {
             seed_fingerprint,
-            coin_type,
-            account,
-            tree: KeyTree::from_parts(tree.zip_number(), tree.branch()),
-            index,
+            zip_number,
+            path,
             scheme,
             mode,
         }
     }
 
-    /// The [ZIP 32 seed fingerprint](https://zips.z.cash/zip-0032#seed-fingerprints) of
-    /// the seed the key derives from.
+    /// The ZIP 32 seed fingerprint.
     pub fn seed_fingerprint(&self) -> &[u8; 32] {
         &self.seed_fingerprint
     }
 
-    /// The SLIP 44 coin type of the key origin's network (133 on Mainnet, 1 on Testnet
-    /// and Regtest). A Signer MUST verify that this equals `Global.coin_type`.
-    pub fn coin_type(&self) -> u32 {
-        self.coin_type
+    /// The ZIP number that selects the registered key derivation.
+    pub fn zip_number(&self) -> u32 {
+        self.zip_number
     }
 
-    /// The ZIP 32 account index (unhardened value, below 2^31).
-    pub fn account(&self) -> u32 {
-        self.account
-    }
-
-    /// The key tree and the first level after the account: the
-    /// scope of a single key, or the script type of a threshold cosigner key.
-    pub fn tree(&self) -> KeyTree {
-        self.tree
-    }
-
-    /// The key's index within the account and the level that [`Self::tree`] gives
-    /// (unhardened value, below 2^31).
-    pub fn index(&self) -> u32 {
-        self.index
+    /// The path elements before hardening, excluding the ZIP number.
+    /// ZIP 333 uses `[coin_type, account, scope, index]` and ZIP 48 Revision 1
+    /// uses `[coin_type, account, 133273, 0, index]`. Parsed origins can have
+    /// other shapes, so match the path before accessing its elements.
+    pub fn path(&self) -> &[u32] {
+        &self.path
     }
 
     /// The signature scheme byte (1 for Bonsai).
