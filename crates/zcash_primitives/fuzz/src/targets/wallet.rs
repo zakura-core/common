@@ -499,11 +499,11 @@ fn pczt(case: Case, input: &mut Input<'_>) {
         }
         STATS.bump(if expected { 2 } else { 3 });
         let bundle = parts.pq_transparent.as_ref().unwrap();
-        if bundle
-            .inputs()
-            .iter()
-            .all(|i| !i.partial_signatures().is_empty())
-        {
+        if bundle.inputs().iter().all(|input| {
+            input
+                .single_key_public_key()
+                .is_some_and(|key| input.partial_signatures().contains_key(key))
+        }) {
             break;
         }
     }

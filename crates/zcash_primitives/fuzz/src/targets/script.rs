@@ -166,8 +166,7 @@ pub fn run(data: &[u8]) {
         );
     }
 
-    // The wallet's body check: a body it accepts is one some spend could run.
-    let body_ok = rs::check_body_static(&spend.body).is_ok() && !fails_every_run(&spend.body);
+    let body_ok = rs::check_body_static(&spend.body).is_ok_and(|ops| valid_in_skipped_branch(&ops));
     if prod::check_body(&spend.body) != body_ok {
         panic!(
             "check_body: production {}, reference {body_ok}\n{}",
@@ -229,18 +228,46 @@ fn split_for_authentication(script: &[u8]) -> Option<Vec<u8>> {
     last.filter(|body| body.len() <= rs::MAX_BODY_BYTES)
 }
 
-/// Whether a body that passes the static checks holds a disabled opcode, which fails every
-/// run. `check_body` documents these checks and no others: a body over the operation limit,
-/// say, also fails every run, but `check_body` does not promise to refuse it.
-fn fails_every_run(body: &[u8]) -> bool {
-    let mut rest = body;
-    while let Some((op, after)) = rs::read_op(rest) {
-        if let rs::Op::Other(b) = op
-            && rs::is_disabled(b)
-        {
-            return true;
+/// The wallet also checks rules that apply even when execution skips the entire body.
+fn valid_in_skipped_branch(ops: &[rs::Op]) -> bool {
+    let mut depth = 0;
+    let mut count = 0;
+    for op in ops {
+        let rs::Op::Other(byte) = *op else {
+            continue;
+        };
+        if byte > 0x60 {
+            count += 1;
         }
-        rest = after;
+        if count > rs::MAX_OPS || rs::is_disabled(byte) {
+            return false;
+        }
+        match byte {
+            0x63 | 0x64 => depth += 1,                 // IF, NOTIF
+            0x65 | 0x66 => return false,               // VERIF, VERNOTIF
+            0x67 | 0x68 if depth == 0 => return false, // unmatched ELSE or ENDIF
+            0x68 => depth -= 1,
+            _ => {}
+        }
     }
-    false
+    depth == 0
+}
+
+#[test]
+fn wallet_checks_skipped_branches_and_counts_only_operations() {
+    for (body, expected) in [
+        (vec![0x00, 0x63, 0x65, 0x68], false),
+        (vec![0x00, 0x63, 0x66, 0x68], false),
+        (vec![0x64, 0x67], false),
+        (vec![0x67], false),
+        (vec![0x68], false),
+        (vec![0x61; rs::MAX_OPS + 1], false),
+        // The push contains VERIF as data and adds no operation.
+        ([vec![0x61; rs::MAX_OPS], vec![0x01, 0x65]].concat(), true),
+        (vec![0x00, 0x63, 0x67, 0x68], true),
+    ] {
+        let ops = rs::check_body_static(&body).unwrap();
+        assert_eq!(valid_in_skipped_branch(&ops), expected, "{body:x?}");
+        assert_eq!(prod::check_body(&body), expected, "{body:x?}");
+    }
 }
