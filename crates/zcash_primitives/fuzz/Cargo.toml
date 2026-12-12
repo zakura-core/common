@@ -19,7 +19,7 @@ sha2 = { version = "0.10", default-features = false }
 # Signing and the Bonsai check itself, both already covered by Bonsai's own audit and
 # differential fuzzing. The reference calls `verify` directly; production goes through
 # its own wrapper.
-zpq-blake2-160 = { version = "=0.4.0-rc.2", default-features = false, features = ["std"] }
+zpq-blake2-160 = { version = "=0.4.0-rc.3", git = "https://github.com/valargroup/bonsai", rev = "e0878f97e41119da7b04e2f9074dc2242fa29c50", default-features = false, features = ["std"] }
 
 # The code under test.
 # `circuits` and `pczt` for the wallet's builder paths, and `test-dependencies` for the

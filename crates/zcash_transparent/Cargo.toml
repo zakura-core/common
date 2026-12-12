@@ -40,7 +40,7 @@ sha2 = { version = "0.10", default-features = false }
 bs58 = { version = "0.5", features = ["alloc", "check"], default-features = false }
 hex = { version = "0.4", features = ["alloc"], default-features = false }
 ripemd = { version = "0.1", default-features = false }
-zpq-blake2-160 = { version = "=0.4.0-rc.2", default-features = false, features = ["sign"] }
+zpq-blake2-160 = { version = "=0.4.0-rc.3", git = "https://github.com/valargroup/bonsai", rev = "e0878f97e41119da7b04e2f9074dc2242fa29c50", default-features = false, features = ["sign"] }
 
 [dev-dependencies]
 proptest = ">=1,<1.7"

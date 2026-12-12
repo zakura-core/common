@@ -3,7 +3,7 @@
 //! Bonsai is a SPHINCS+-style hash-based signature with 160-bit hash values, proposed in the
 //! draft ZIP "Post-Quantum Transparent Signature Scheme". The exact byte layout this crate
 //! verifies is the pinned `zpq-blake2-160` specification,
-//! <https://github.com/valargroup/bonsai/blob/58258f1a40850bf6ea13460efb8d23a585e2f358/docs/spec.md>.
+//! <https://github.com/valargroup/bonsai/blob/e0878f97e41119da7b04e2f9074dc2242fa29c50/docs/spec.md>.
 //! Bonsai binds the message to its signing context itself, as FIPS 205 pure SLH-DSA does: it
 //! hashes a zero byte, the context's length as one byte, the context, then the message.
 //! The message and context are supplied by the caller; no transaction digest, wallet
@@ -149,7 +149,7 @@ pub mod bonsai {
             let (secret, public_seed) = seed.split_at(2 * N);
             Self(zpq_blake2_160::SigningKey::from_seed(
                 mode,
-                secret.try_into().expect("the first 2 * N bytes"),
+                &mut secret.try_into().expect("the first 2 * N bytes"),
                 public_seed.try_into().expect("the remaining N bytes"),
             ))
         }
