@@ -25,7 +25,13 @@ pub use crate::Proof;
 pub(crate) use selected::Circuit;
 #[cfg(feature = "prover")]
 pub use selected::ProvingKey;
+#[cfg(feature = "recovery-circuit")]
+#[doc(hidden)]
+pub use selected::RecoveryAkitaBenchmarkFixture;
 pub use selected::VerifyingKey;
+/// A checked fixture for benchmarking the experimental Ironwood recovery prover.
+#[cfg(feature = "recovery-circuit")]
+pub use selected::{RecoveryBenchmarkFixture, RecoveryFp64BenchmarkFixture};
 
 /// Selects which version of the Orchard Action circuit to build.
 ///
