@@ -8,6 +8,7 @@ use halo2_proofs::{
 
 use std::{any::Any, marker::PhantomData, ops::Range};
 
+pub mod blake3;
 pub mod cond_swap;
 pub mod decompose_running_sum;
 pub mod lookup_range_check;
