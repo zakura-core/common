@@ -116,6 +116,7 @@ mod keys;
 mod note;
 mod payment;
 mod prf_expand;
+mod proof;
 mod tree;
 
 type Cell = AssignedCell<Fp, Fp>;
