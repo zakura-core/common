@@ -1180,16 +1180,12 @@ impl PqBuilder {
 
     /// The serialized size of each input, as ZIP 317 counts it with the transparent
     /// inputs: its previous output, sequence number, `sighashInfo` and `scriptSig`.
-    fn input_sizes(
-        &self,
-    ) -> impl Iterator<Item = crate::transaction::fees::transparent::InputSize> + '_ {
+    fn input_sizes(&self) -> impl Iterator<Item = usize> + '_ {
         self.inputs.iter().map(|input| {
             let script_len = input
                 .spend
                 .script_sig_len(input.coin.parameters(), input.body.len());
-            crate::transaction::fees::transparent::InputSize::Known(
-                crate::transaction::pq::pq_input_size(script_len),
-            )
+            crate::transaction::pq::pq_input_size(script_len)
         })
     }
 }
@@ -2100,17 +2096,14 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             .map_or(0, |builder| builder.inputs().len());
 
         fee_rule
-            .fee_required(
+            .fee_required_with_pq(
                 &self.params,
                 self.target_height,
-                transparent_inputs
-                    .iter()
-                    .map(|i| {
-                        i.serialized_size()
-                            .for_legacy_spend_at(&self.params, self.target_height)
-                    })
-                    // ZIP 317 counts PQ inputs and outputs as transparent ones.
-                    .chain(self.pq_builder.input_sizes()),
+                transparent_inputs.iter().map(|i| {
+                    i.serialized_size()
+                        .for_legacy_spend_at(&self.params, self.target_height)
+                }),
+                self.pq_builder.input_sizes(),
                 self.transparent_builder
                     .outputs()
                     .iter()

@@ -6,7 +6,7 @@ use zcash_protocol::{
     value::Zatoshis,
 };
 
-#[cfg(feature = "non-standard-fees")]
+#[cfg(any(test, feature = "non-standard-fees"))]
 pub mod fixed;
 pub mod transparent;
 pub mod zip317;
@@ -33,4 +33,33 @@ pub trait FeeRule {
         orchard_action_count: usize,
         ironwood_action_count: usize,
     ) -> Result<Zatoshis, Self::Error>;
+
+    /// Compute a fee with the encoded sizes of PQ inputs separate from legacy inputs.
+    /// By default, count both at full size, as before ZIP 317 revision 3.
+    #[allow(clippy::too_many_arguments)]
+    fn fee_required_with_pq<P: consensus::Parameters>(
+        &self,
+        params: &P,
+        target_height: BlockHeight,
+        transparent_input_sizes: impl IntoIterator<Item = InputSize>,
+        pq_input_sizes: impl IntoIterator<Item = usize>,
+        transparent_output_sizes: impl IntoIterator<Item = usize>,
+        sapling_input_count: usize,
+        sapling_output_count: usize,
+        orchard_action_count: usize,
+        ironwood_action_count: usize,
+    ) -> Result<Zatoshis, Self::Error> {
+        self.fee_required(
+            params,
+            target_height,
+            transparent_input_sizes
+                .into_iter()
+                .chain(pq_input_sizes.into_iter().map(InputSize::Known)),
+            transparent_output_sizes,
+            sapling_input_count,
+            sapling_output_count,
+            orchard_action_count,
+            ironwood_action_count,
+        )
+    }
 }
