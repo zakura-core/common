@@ -9,7 +9,7 @@ use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use crate::backend::halo2_gadgets::blake2b::binary::{CapturedHash, CapturedHashes};
 use crate::backend::halo2_proofs::plonk::{
     ConstraintSystem,
-    bitz::{CellAddress, CircuitLayout},
+    hinoki::{CellAddress, CircuitLayout},
 };
 
 use super::super::{

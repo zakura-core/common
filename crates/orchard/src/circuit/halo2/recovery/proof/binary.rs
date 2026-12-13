@@ -12,7 +12,7 @@ use crate::backend::halo2_gadgets::{
     blake2b::binary::{CapturedHash, message_bits},
     utilities::blake3::binary::derive_key_block,
 };
-use crate::backend::halo2_proofs::plonk::bitz::{
+use crate::backend::halo2_proofs::plonk::hinoki::{
     BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress,
 };
 
