@@ -899,12 +899,15 @@ jobs:
         # backend also has to build and pass without `multicore`.
         threads: [multicore, single]
         include:
+          # `halo2_gadgets` depends on `halo2_proofs` without default features.
           - threads: multicore
             name_suffix: ""
             features: batch,multicore,unstable-hinoki
+            gadget_features: unstable-hinoki,halo2_proofs/multicore
           - threads: single
             name_suffix: " without multicore"
             features: batch,unstable-hinoki
+            gadget_features: unstable-hinoki
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -925,6 +928,16 @@ jobs:
             --features "$FEATURES" \
             --lib \
             -- plonk::hinoki plonk::keygen plonk::prover::witness
+      - name: Run the Hinoki gadget tests
+        shell: bash
+        env:
+          GADGET_FEATURES: ${{ matrix.gadget_features }}
+        run: |
+          cargo +stable test --verbose --release \
+            -p zakura-halo2-gadgets \
+            --features "$GADGET_FEATURES" \
+            --lib \
+            -- blake2b blake3
 
   sinsemilla-weighted-test:
     name: sinsemilla / Test weighted Merkle evaluator on Linux
