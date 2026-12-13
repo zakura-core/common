@@ -3480,6 +3480,7 @@ version = "8.0.0-alpha.3"
 dependencies = [
  "aes",
  "blake2b_simd",
+ "blake3",
  "corez",
  "criterion 0.5.1",
  "fpe",
