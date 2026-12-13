@@ -11,6 +11,7 @@ mod pcs;
 mod proof;
 mod transcript;
 
+pub use circuit::binary::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire};
 pub use circuit::layout::CellAddress;
 pub use circuit::synthesis::{CircuitLayout, advice_column_index};
 pub use instance::{InstanceShape, InstanceValue};
