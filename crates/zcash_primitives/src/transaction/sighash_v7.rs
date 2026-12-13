@@ -11,7 +11,7 @@ use ::transparent::{
     address::Script,
     sighash::{SighashType, TransparentAuthorizingContext},
 };
-use zcash_protocol::{consensus::BranchId, encoding::Array, value::Zatoshis};
+use zcash_protocol::{encoding::Array, value::Zatoshis};
 
 use crate::{
     encoding::StateWrite,
@@ -78,7 +78,7 @@ std::thread_local! {
 
 impl SighashPrefix {
     pub(crate) fn new(
-        consensus_branch_id: BranchId,
+        consensus_branch_id: super::TransactionBranch,
         txid_parts: &TxDigests<Blake2bHash>,
         spent: &SpentOutputs,
     ) -> Result<Self, SighashError> {
@@ -216,7 +216,7 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
         txid_parts: &TxDigests<Blake2bHash>,
         spent: SpentOutputs,
     ) -> Result<Self, SighashError> {
-        let prefix = SighashPrefix::new(tx.consensus_branch_id, txid_parts, &spent)?;
+        let prefix = SighashPrefix::new(tx.branch, txid_parts, &spent)?;
         Ok(Self { tx, spent, prefix })
     }
 

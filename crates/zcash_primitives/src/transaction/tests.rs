@@ -985,7 +985,7 @@ fn v6_shielded_bundle_under_a_branch_before_nu6_3_is_refused_at_decode() {
 fn check_roundtrip(tx: Transaction) -> Result<(), TestCaseError> {
     let mut txn_bytes = vec![];
     tx.write(&mut txn_bytes).unwrap();
-    let txo = Transaction::read(&txn_bytes[..], tx.consensus_branch_id).unwrap();
+    let txo = Transaction::read(&txn_bytes[..], tx.consensus_branch_id()).unwrap();
 
     prop_assert_eq!(tx.v7_fields(), txo.v7_fields());
     // The v5 generator may give spends different anchors even though the wire format
@@ -1502,5 +1502,41 @@ fn invalid_sapling_value_commitments_parse_and_fail_verification() {
         assert!(!batch_ok);
         assert!(!outputs_ok[0]);
         assert!(!sum_ok);
+    }
+}
+
+#[test]
+fn wallet_branches_preserve_the_wire_id_without_relaxing_normal_reads() {
+    use super::TransactionBranch;
+
+    for version in [TxVersion::V5, TxVersion::V6] {
+        let tx = TransactionData::from_parts(
+            version,
+            BranchId::Nu8,
+            0,
+            25.into(),
+            None,
+            None,
+            None,
+            None,
+        )
+        .freeze()
+        .unwrap();
+        let mut wire = Vec::new();
+        tx.write(&mut wire).unwrap();
+        let known = Transaction::read_for_branch(&wire[..], BranchId::Nu8.into()).unwrap();
+        assert_eq!(known.txid(), tx.txid());
+        assert_eq!(known.auth_commitment(), tx.auth_commitment());
+        let future = TransactionBranch::compatible_nu8(0x12345678).unwrap();
+        assert!(Transaction::read_for_branch(&wire[..], future).is_err());
+        wire[8..12].copy_from_slice(&future.raw().to_le_bytes());
+        assert!(Transaction::read(&wire[..], BranchId::Nu8).is_err());
+        let parsed = Transaction::read_for_branch(&wire[..], future).unwrap();
+        assert_eq!(parsed.transaction_branch(), future);
+        assert_ne!(parsed.txid(), tx.txid());
+        assert_ne!(parsed.auth_commitment(), tx.auth_commitment());
+        let mut encoded = Vec::new();
+        parsed.write(&mut encoded).unwrap();
+        assert_eq!(encoded, wire);
     }
 }

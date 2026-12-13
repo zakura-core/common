@@ -42,7 +42,7 @@ use crate::transaction::{
 /// read.
 pub(crate) fn read<R: Read>(
     reader: R,
-    expected: BranchId,
+    expected: Option<crate::transaction::TransactionBranch>,
 ) -> io::Result<TransactionData<Authorized>> {
     from_envelope(Envelope::read_after_version(reader)?, expected)
 }
@@ -54,13 +54,13 @@ pub(crate) fn write<W: Write>(tx: &TransactionData<Authorized>, writer: W) -> io
 
 fn from_envelope(
     envelope: Envelope,
-    expected: BranchId,
+    expected: Option<crate::transaction::TransactionBranch>,
 ) -> io::Result<TransactionData<Authorized>> {
     let header = *envelope.header();
-    let consensus_branch_id = expected
-        .decode_for(header.consensus_branch_id)
-        .map_err(|_| invalid("unknown consensus branch ID"))?;
-    if !TxVersion::V7.valid_in_branch(consensus_branch_id) {
+    let branch =
+        crate::transaction::TransactionBranch::decode(header.consensus_branch_id, expected)
+            .map_err(|_| invalid("unknown consensus branch ID"))?;
+    if !TxVersion::V7.valid_in_branch(branch.rules()) {
         return Err(invalid(
             "v7 transactions are not valid in this consensus branch",
         ));
@@ -143,21 +143,21 @@ fn from_envelope(
     )?;
     let orchard_bundle = orchard_protocol_bundle(
         BundleType::ORCHARD,
-        consensus_branch_id,
+        branch.rules(),
         effect(BundleType::ORCHARD),
         auth(BundleType::ORCHARD),
         shielded.orchard,
     )?;
     let ironwood_bundle = orchard_protocol_bundle(
         BundleType::IRONWOOD,
-        consensus_branch_id,
+        branch.rules(),
         effect(BundleType::IRONWOOD),
         auth(BundleType::IRONWOOD),
         shielded.ironwood,
     )?;
 
     TransactionData::from_parts_v7_with_pq(
-        consensus_branch_id,
+        branch,
         lock_time,
         BlockHeight::from_u32(header.expiry_height),
         transparent_bundle,
@@ -277,7 +277,7 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
 
     Envelope::new(
         Header {
-            consensus_branch_id: tx.consensus_branch_id.into(),
+            consensus_branch_id: tx.branch.raw(),
             expiry_height: tx.expiry_height.into(),
         },
         value_pool_deltas(&fields.value_deltas, &shielded),

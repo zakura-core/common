@@ -1018,7 +1018,7 @@ pub struct PcztParts<P: consensus::Parameters> {
 pub struct Builder<P, U> {
     params: P,
     proposed_version: Option<TxVersion>,
-    consensus_branch_id: BranchId,
+    branch: super::TransactionBranch,
     build_config: BuildConfig,
     target_height: BlockHeight,
     expiry_height: BlockHeight,
@@ -1260,17 +1260,15 @@ impl<P, U> Builder<P, U> {
             Ok(version)
         } else if self.has_pq_parts() || !self.zip233_amount.is_zero() {
             Ok(TxVersion::V7)
-        } else if matches!(
-            self.consensus_branch_id,
-            BranchId::Nu8 | BranchId::Compatible(_)
-        ) && !self.build_config.is_coinbase()
+        } else if self.branch.rules() == BranchId::Nu8
+            && !self.build_config.is_coinbase()
             && orchard_action_count(self.ironwood_builder.as_ref())
                 .map_err(|e| Error::Fee(FeeError::Bundle(e)))?
                 == 0
         {
             Ok(TxVersion::V5)
         } else {
-            Ok(TxVersion::suggested_for_branch(self.consensus_branch_id))
+            Ok(TxVersion::suggested_for_branch(self.branch.rules()))
         }
     }
 
@@ -1293,9 +1291,9 @@ impl<P, U> Builder<P, U> {
         if coinbase_version_mismatch {
             return Err(Error::CoinbaseVersionMismatch(version));
         }
-        if !version.valid_in_branch(self.consensus_branch_id) {
+        if !version.valid_in_branch(self.branch.rules()) {
             return Err(Error::TargetIncompatible(
-                self.consensus_branch_id,
+                self.branch.rules(),
                 version,
                 None,
             ));
@@ -1315,25 +1313,25 @@ impl<P, U> Builder<P, U> {
             });
         }
 
-        let sapling_available = version.has_sapling() && self.consensus_branch_id.has_sapling();
+        let sapling_available = version.has_sapling() && self.branch.rules().has_sapling();
         if !sapling_available
             && (!self.sapling_inputs().is_empty() || !self.sapling_outputs().is_empty())
         {
             return Err(Error::TargetIncompatible(
-                self.consensus_branch_id,
+                self.branch.rules(),
                 version,
                 Some(PoolType::SAPLING),
             ));
         }
 
-        let orchard_available = version.has_orchard() && self.consensus_branch_id.has_orchard();
+        let orchard_available = version.has_orchard() && self.branch.rules().has_orchard();
         if !orchard_available
             && orchard_action_count(self.orchard_builder.as_ref())
                 .map_err(|e| Error::Fee(FeeError::Bundle(e)))?
                 > 0
         {
             return Err(Error::TargetIncompatible(
-                self.consensus_branch_id,
+                self.branch.rules(),
                 version,
                 Some(PoolType::ORCHARD),
             ));
@@ -1343,7 +1341,7 @@ impl<P, U> Builder<P, U> {
             // Ironwood is available only when the target version carries an Ironwood bundle
             // and the consensus branch is one in which Ironwood is active.
             let ironwood_branch =
-                bundle_version_for_branch(self.consensus_branch_id, orchard::ValuePool::Ironwood)
+                bundle_version_for_branch(self.branch.rules(), orchard::ValuePool::Ironwood)
                     .is_some();
             let ironwood_available = version.has_ironwood() && ironwood_branch;
             if !ironwood_available
@@ -1352,7 +1350,7 @@ impl<P, U> Builder<P, U> {
                     > 0
             {
                 return Err(Error::TargetIncompatible(
-                    self.consensus_branch_id,
+                    self.branch.rules(),
                     version,
                     None,
                 ));
@@ -1446,7 +1444,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             params,
             proposed_version: matches!(build_config, BuildConfig::V7Coinbase(_))
                 .then_some(TxVersion::V7),
-            consensus_branch_id,
+            branch: consensus_branch_id.into(),
             build_config,
             target_height,
             expiry_height,
@@ -1474,7 +1472,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
         Builder {
             params: self.params,
             proposed_version: self.proposed_version,
-            consensus_branch_id: self.consensus_branch_id,
+            branch: self.branch,
             build_config: self.build_config,
             target_height: self.target_height,
             expiry_height: self.expiry_height,
@@ -2181,6 +2179,42 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         .and_then(finish_build)
     }
 
+    /// Sign a wallet payment for a selected branch under the target height's
+    /// installed rules. Only standard payments can opt into an unfamiliar ID.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg(all(feature = "circuits", feature = "wallet"))]
+    pub fn build_on_branch<R: Rng + CryptoRng, SP: SpendProver, OP: OutputProver, FR: FeeRule>(
+        mut self,
+        branch: super::TransactionBranch,
+        transparent_signing_set: &TransparentSigningSet,
+        sapling_extsks: &[sapling::zip32::ExtendedSpendingKey],
+        orchard_saks: &[orchard::keys::SpendAuthorizingKey],
+        rng: R,
+        spend_prover: &SP,
+        output_prover: &OP,
+        fee_rule: &FR,
+    ) -> Result<BuildResult, Error<FR::Error>> {
+        if branch.rules() != self.branch.rules()
+            || (self.build_config.is_coinbase() && branch != self.branch)
+        {
+            return Err(Error::TargetIncompatible(
+                branch.rules(),
+                self.transaction_version()?,
+                None,
+            ));
+        }
+        self.branch = branch;
+        self.build(
+            transparent_signing_set,
+            sapling_extsks,
+            orchard_saks,
+            rng,
+            spend_prover,
+            output_prover,
+            fee_rule,
+        )
+    }
+
     /// Builds a transaction from the configured spends and outputs, up to the signatures of
     /// the post-quantum inputs added with [`Self::add_transparent_pq_input_external`].
     ///
@@ -2437,7 +2471,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
 
         let unauthed_tx: TransactionData<A> = match v7_fields {
             Some(fields) => TransactionData::from_parts_v7_with_pq(
-                self.consensus_branch_id,
+                self.branch,
                 0,
                 self.expiry_height,
                 transparent_bundle,
@@ -2450,7 +2484,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .map_err(Error::V7Bundle)?,
             None => TransactionData {
                 version,
-                consensus_branch_id: self.consensus_branch_id,
+                branch: self.branch,
                 lock_time: 0,
                 expiry_height: self.expiry_height,
                 transparent_bundle,
@@ -2606,12 +2640,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             let build_proving_key =
                 unauthed_tx.orchard_bundle.is_some() || unauthed_tx.ironwood_bundle.is_some();
             build_proving_key.then(|| {
-                bundle_version_for_branch(
-                    unauthed_tx.consensus_branch_id,
-                    orchard::ValuePool::Orchard,
-                )
-                .expect("an Orchard or Ironwood bundle implies an NU5+ consensus branch")
-                .circuit_version()
+                bundle_version_for_branch(unauthed_tx.branch.rules(), orchard::ValuePool::Orchard)
+                    .expect("an Orchard or Ironwood bundle implies an NU5+ consensus branch")
+                    .circuit_version()
             })
         };
 
@@ -2672,7 +2703,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
 
         let authorized_tx = TransactionData {
             version: unauthed_tx.version,
-            consensus_branch_id: unauthed_tx.consensus_branch_id,
+            branch: unauthed_tx.branch,
             lock_time: unauthed_tx.lock_time,
             expiry_height: unauthed_tx.expiry_height,
             transparent_bundle,
@@ -2845,7 +2876,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         // A v7 PCZT must meet the rules that `build` checks, such as having an output.
         if let Some(fields) = v7_fields {
             TransactionData::<PcztEffects>::from_parts_v7_with_pq(
-                self.consensus_branch_id,
+                self.branch,
                 0,
                 self.expiry_height,
                 transparent_bundle
@@ -2872,7 +2903,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             pczt_parts: PcztParts {
                 params: self.params,
                 version,
-                consensus_branch_id: self.consensus_branch_id,
+                consensus_branch_id: self.branch.rules(),
                 lock_time: 0,
                 expiry_height: self.expiry_height,
                 fee,
