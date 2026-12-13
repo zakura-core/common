@@ -121,6 +121,8 @@ mod testing;
 mod tree;
 
 pub use testing::{RecoveryBenchmarkFixture, RecoveryFp64BenchmarkFixture};
+#[cfg(test)]
+mod tests;
 
 type Cell = AssignedCell<Fp, Fp>;
 
