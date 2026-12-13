@@ -4197,7 +4197,7 @@ mod tests {
         let mut builder = builder::Builder {
             params: TEST_NETWORK,
             proposed_version: None,
-            consensus_branch_id,
+            branch: consensus_branch_id.into(),
             build_config: BuildConfig::Standard {
                 sapling_anchor: Some(sapling::Anchor::empty_tree()),
                 orchard_anchor: Some(orchard::Anchor::empty_tree()),
