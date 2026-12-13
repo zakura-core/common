@@ -101,6 +101,20 @@ fn builder_paying(
     with_transparent: bool,
     legacy: Option<(TransparentAddress, Zatoshis)>,
 ) -> (Builder<LocalNetwork, ()>, TransparentSigningSet, Spent) {
+    builder_with_fee(
+        pq_inputs,
+        with_transparent,
+        legacy,
+        &zip317::FeeRule::standard(),
+    )
+}
+
+fn builder_with_fee(
+    pq_inputs: usize,
+    with_transparent: bool,
+    legacy: Option<(TransparentAddress, Zatoshis)>,
+    rule: &impl crate::transaction::fees::FeeRule<Error: core::fmt::Debug>,
+) -> (Builder<LocalNetwork, ()>, TransparentSigningSet, Spent) {
     let mut signing_set = TransparentSigningSet::new();
     let mut builder = Builder::new(network(), NU8.into(), standard(None));
     let mut transparent_coins = Vec::new();
@@ -140,7 +154,7 @@ fn builder_paying(
         None => 0,
     };
     #[allow(deprecated)]
-    let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+    let fee = builder.get_fee(rule).unwrap();
     let spent_value = transparent_coins
         .iter()
         .map(TxOut::value)
@@ -3140,13 +3154,40 @@ fn threshold_200_key_body_parses_with_200_key_origins() {
     );
 }
 
+// The stored signature commits to the original 250,000-zatoshi fee and change.
+// Keep that transaction independent of changes in fee policy.
+fn counter_fixture_fee() -> crate::transaction::fees::fixed::FeeRule {
+    crate::transaction::fees::fixed::FeeRule::non_standard(Zatoshis::const_from_u64(250_000))
+}
+
+fn counter_fixture_pczt() -> (PcztParts<LocalNetwork>, Spent) {
+    let rule = counter_fixture_fee();
+    let (builder, _, spent) = builder_with_fee(1, false, None, &rule);
+    let parts = builder
+        .build_for_pczt(StdRng::seed_from_u64(1), &rule)
+        .unwrap()
+        .pczt_parts;
+    (parts, spent)
+}
+
 // Generated with Bonsai RC3's second-counter-in-layer-0 test procedure for
 // builder(1, false), regular seed [3; 60], and the request's digest and ZcashT context.
 #[test]
 fn wallets_refuse_a_valid_signature_that_skips_the_first_counter() {
     let signature = include_bytes!("second-counter.sig");
-    let (builder, signing_set, _) = builder(1, false);
-    let mut unsigned = build_for_signing(builder, &signing_set);
+    let rule = counter_fixture_fee();
+    let (builder, signing_set, _) = builder_with_fee(1, false, None, &rule);
+    let mut unsigned = builder
+        .build_for_pq_signing(
+            &signing_set,
+            &[],
+            &[],
+            StdRng::seed_from_u64(1),
+            &::sapling::prover::mock::MockSpendProver,
+            &::sapling::prover::mock::MockOutputProver,
+            &rule,
+        )
+        .unwrap();
     let request = &unsigned.pq_signing_requests()[0];
     let id = request.id();
     bonsai::verify(
@@ -3158,7 +3199,7 @@ fn wallets_refuse_a_valid_signature_that_skips_the_first_counter() {
     .unwrap();
     let honest = bonsai_sign(SEEDS[0], request);
 
-    let (mut parts, _) = pczt(1, false);
+    let (mut parts, _) = counter_fixture_pczt();
     let tx = effects(&parts);
     let bundle = parts.pq_transparent.as_mut().unwrap();
     let result = bundle.sign(&tx, |r| {
@@ -3197,7 +3238,7 @@ fn wallets_refuse_a_valid_signature_that_skips_the_first_counter() {
 
 #[test]
 fn an_existing_script_can_spend_with_a_later_qualifying_counter() {
-    let (mut parts, spent) = pczt(1, false);
+    let (mut parts, spent) = counter_fixture_pczt();
     let tx = effects(&parts);
     let bundle = parts.pq_transparent.as_mut().unwrap();
     let input = &mut bundle.inputs[0];

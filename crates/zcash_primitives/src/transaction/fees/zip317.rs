@@ -28,8 +28,11 @@ pub const GRACE_ACTIONS: usize = 2;
 /// [ZIP 317]: https//zips.z.cash/zip-0317
 pub const P2PKH_STANDARD_INPUT_SIZE: usize = 150;
 
-/// Number of aggregate transparent input bytes covered by one standard fee action.
+/// Number of legacy transparent input bytes covered by one standard fee action.
 pub const TRANSPARENT_INPUT_BYTES_PER_ACTION: usize = 160;
+
+/// ZIP 317 revision 3 weights a legacy byte like five PQ bytes.
+pub const PQ_INPUT_BYTES_PER_ACTION: usize = 800;
 
 /// The standard size of a P2PKH output, in bytes, according to [ZIP 317].
 ///
@@ -72,6 +75,15 @@ impl FeeRule {
             grace_actions: GRACE_ACTIONS,
             input_bytes_per_action_override: None,
             p2pkh_standard_output_size: P2PKH_STANDARD_OUTPUT_SIZE,
+        }
+    }
+
+    /// Override the marginal fee while retaining the target height's ZIP 317 sizes.
+    #[cfg(feature = "non-standard-fees")]
+    pub fn with_marginal_fee(self, marginal_fee: Zatoshis) -> Self {
+        Self {
+            marginal_fee,
+            ..self
         }
     }
 
@@ -169,9 +181,36 @@ impl super::FeeRule for FeeRule {
         orchard_action_count: usize,
         ironwood_action_count: usize,
     ) -> Result<Zatoshis, Self::Error> {
+        self.fee_required_with_pq(
+            params,
+            target_height,
+            transparent_input_sizes,
+            [],
+            transparent_output_sizes,
+            sapling_input_count,
+            sapling_output_count,
+            orchard_action_count,
+            ironwood_action_count,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fee_required_with_pq<P: consensus::Parameters>(
+        &self,
+        params: &P,
+        target_height: BlockHeight,
+        transparent_input_sizes: impl IntoIterator<Item = transparent::InputSize>,
+        pq_input_sizes: impl IntoIterator<Item = usize>,
+        transparent_output_sizes: impl IntoIterator<Item = usize>,
+        sapling_input_count: usize,
+        sapling_output_count: usize,
+        orchard_action_count: usize,
+        ironwood_action_count: usize,
+    ) -> Result<Zatoshis, Self::Error> {
         self.fee_for_upgrade(
             params.is_nu_active(consensus::NetworkUpgrade::Nu8, target_height),
             transparent_input_sizes,
+            pq_input_sizes,
             transparent_output_sizes,
             sapling_input_count,
             sapling_output_count,
@@ -187,6 +226,7 @@ impl FeeRule {
         &self,
         nu8_active: bool,
         transparent_input_sizes: impl IntoIterator<Item = transparent::InputSize>,
+        pq_input_sizes: impl IntoIterator<Item = usize>,
         transparent_output_sizes: impl IntoIterator<Item = usize>,
         sapling_input_count: usize,
         sapling_output_count: usize,
@@ -200,12 +240,18 @@ impl FeeRule {
             } else {
                 P2PKH_STANDARD_INPUT_SIZE
             });
-        let mut t_in_total_size: usize = 0;
+        // Aggregate in PQ-byte units so mixed inputs share the final partial action.
+        let weight = if nu8_active {
+            PQ_INPUT_BYTES_PER_ACTION / TRANSPARENT_INPUT_BYTES_PER_ACTION
+        } else {
+            1
+        };
+        let mut t_in_total_size = 0u128;
         let mut unknown_p2sh_outpoints = vec![];
         for sz in transparent_input_sizes.into_iter() {
             match sz {
                 transparent::InputSize::Known(s) => {
-                    t_in_total_size += s;
+                    t_in_total_size += s as u128 * weight as u128;
                 }
                 transparent::InputSize::Unknown(outpoint) => {
                     unknown_p2sh_outpoints.push(outpoint.clone());
@@ -217,12 +263,16 @@ impl FeeRule {
             return Err(FeeError::UnknownP2shInputs(unknown_p2sh_outpoints));
         }
 
+        t_in_total_size += pq_input_sizes.into_iter().map(|s| s as u128).sum::<u128>();
+        let input_actions =
+            usize::try_from(t_in_total_size.div_ceil(input_size as u128 * weight as u128))
+                .map_err(|_| BalanceError::Overflow)?;
         let t_out_total_size = transparent_output_sizes.into_iter().sum();
 
         let ceildiv = |num: usize, den: usize| num.div_ceil(den);
 
         let logical_actions = max(
-            ceildiv(t_in_total_size, input_size),
+            input_actions,
             ceildiv(t_out_total_size, self.p2pkh_standard_output_size),
         ) + max(sapling_input_count, sapling_output_count)
             + orchard_action_count
@@ -277,6 +327,35 @@ mod tests {
         };
         assert_eq!(fee(activation - 1), (MARGINAL_FEE * 3usize).unwrap());
         assert_eq!(fee(activation), (MARGINAL_FEE * 2usize).unwrap());
+    }
+
+    #[test]
+    fn mixed_inputs_share_partial_actions_at_nu8() {
+        use zcash_protocol::consensus::{NetworkUpgrade, Parameters, TEST_NETWORK};
+        let activation = TEST_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let actions = |legacy, pq, ironwood| {
+            FeeRule::standard()
+                .fee_required_with_pq(
+                    &TEST_NETWORK,
+                    activation,
+                    [InputSize::Known(legacy)],
+                    [pq],
+                    [42],
+                    0,
+                    0,
+                    0,
+                    ironwood,
+                )
+                .unwrap()
+                .into_u64()
+                / MARGINAL_FEE.into_u64()
+        };
+        // 300 legacy bytes plus 900 PQ bytes exactly fill three actions.
+        assert_eq!(actions(300, 900, 0), 3);
+        assert_eq!(actions(300, 901, 0), 4);
+        assert_eq!(actions(301, 900, 0), 4);
+        assert_eq!(actions(0, 7903, 2), 12);
+        assert_eq!(actions(0, 1, 0), 2);
     }
 
     #[test]
