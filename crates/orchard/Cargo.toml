@@ -64,6 +64,7 @@ shardtree = "0.6"
 zcash_note_encryption = { workspace = true, features = ["alloc", "pre-zip-212"] }
 
 [target."cfg(unix)".dev-dependencies]
+libc = "0.2"
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [features]
@@ -124,6 +125,11 @@ required-features = ["test-dependencies", "zip32-addresses"]
 name = "merkle"
 harness = false
 required-features = ["test-dependencies"]
+
+[[bench]]
+name = "recovery"
+harness = false
+required-features = ["recovery-circuit"]
 
 [[bench]]
 name = "ironwood_k11_prover"

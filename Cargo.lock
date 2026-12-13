@@ -3485,6 +3485,7 @@ dependencies = [
  "getset",
  "hex",
  "incrementalmerkletree",
+ "libc",
  "maybe-rayon",
  "nonempty",
  "once_cell",
