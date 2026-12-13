@@ -22,6 +22,7 @@ use super::{
     },
 };
 
+mod fixtures;
 mod roots;
 
 #[test]
