@@ -108,7 +108,7 @@ use crate::{
     constants::{L_ORCHARD_BASE, OrchardCommitDomains, fixed_bases::OrchardBaseFieldBases},
     keys::{Scope, SpendingKey},
     note::{ExtractedNoteCommitment, Note, Nullifier, PRF_EXPAND_PERSONALIZATION, RandomSeed, Rho},
-    value::{NoteValue, ValueSum},
+    value::{NoteValue, Sign, ValueSum},
 };
 
 use self::{
@@ -726,12 +726,12 @@ impl Instance {
     }
 }
 
-/// Encode the signed public balance as a Pallas field element.
+/// Encode the full `ValueSum` without narrowing it. The public input shape
+/// and the balance gate both enforce the signed `i64` range.
 fn encode_balance(balance: ValueSum) -> Fp {
-    let balance = i64::try_from(balance).expect("recovery balance must fit in i64");
-    if balance < 0 {
-        -Fp::from(balance.unsigned_abs())
-    } else {
-        Fp::from(balance as u64)
+    let (magnitude, sign) = balance.magnitude_sign();
+    match sign {
+        Sign::Positive => Fp::from(magnitude),
+        Sign::Negative => -Fp::from(magnitude),
     }
 }
