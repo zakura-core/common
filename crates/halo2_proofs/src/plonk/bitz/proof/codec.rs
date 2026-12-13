@@ -4,7 +4,7 @@ use ff::PrimeField;
 use pasta_curves::pallas::Base as Fp;
 
 use super::{
-    Key, ProductProof, Proof,
+    Key, ProductProof, Proof, lookup,
     sumcheck::{Round, SumcheckField, arity},
 };
 use crate::plonk::bitz::pcs::{PairedProof, Root};
@@ -24,6 +24,9 @@ impl Proof {
                 }
             }
             ProductProof::Factored(proof) => proof.write(&mut bytes),
+        }
+        for proof in &self.lookups {
+            proof.write(&mut bytes);
         }
         bytes.extend_from_slice(&self.combine_nonce.to_le_bytes());
         write_rounds(&mut bytes, &self.bits);
@@ -59,6 +62,12 @@ impl Proof {
                 values: [Fp::decode(&mut bytes)?, Fp::decode(&mut bytes)?],
             }
         };
+        let lookups = key
+            .relation
+            .lookups
+            .iter()
+            .map(|lookup| lookup::Proof::read(lookup, &mut bytes))
+            .collect::<Option<_>>()?;
         let combine_nonce = u64::from_le_bytes(take(&mut bytes)?);
         let bits = read_rounds(&mut bytes, key.shape.log_bits())?;
         let evaluation = Fp::decode(&mut bytes)?;
@@ -72,6 +81,7 @@ impl Proof {
             batch_nonce,
             linear,
             products,
+            lookups,
             combine_nonce,
             bits,
             evaluation,
