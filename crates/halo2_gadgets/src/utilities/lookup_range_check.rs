@@ -64,6 +64,9 @@ pub struct LookupRangeCheckConfig<F: PrimeField, const K: usize> {
     q_bitshift: Selector,
     running_sum: Column<Advice>,
     table_idx: TableColumn,
+    // Tests can choose the digits and recompute the actual running sums.
+    #[cfg(test)]
+    pub(crate) word_override: Option<F>,
     _marker: PhantomData<F>,
 }
 
@@ -200,6 +203,12 @@ pub trait LookupRangeCheck<F: PrimeField, const K: usize>: Eq + Copy + Debug {
                     let word = std::array::from_fn(|bit| le_bit(repr.as_ref(), idx * K + bit));
                     F::from(lebs2ip::<K>(&word))
                 });
+                #[cfg(test)]
+                let word = self
+                    .config()
+                    .word_override
+                    .map(Value::known)
+                    .unwrap_or(word);
                 let z_val = z
                     .value()
                     .zip(word)
@@ -311,6 +320,8 @@ impl<F: PrimeField, const K: usize> LookupRangeCheck<F, K> for LookupRangeCheckC
             q_bitshift,
             running_sum,
             table_idx,
+            #[cfg(test)]
+            word_override: None,
             _marker: PhantomData,
         };
 
@@ -527,6 +538,8 @@ impl<F: PrimeField, const K: usize> LookupRangeCheck4_5BConfig<F, K> {
                 q_bitshift,
                 running_sum,
                 table_idx,
+                #[cfg(test)]
+                word_override: None,
                 _marker: PhantomData,
             },
             q_range_check_4,
