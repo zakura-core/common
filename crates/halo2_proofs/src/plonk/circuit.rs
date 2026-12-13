@@ -1145,6 +1145,15 @@ pub struct ConstraintSystem<F: Field> {
     pub(crate) constants: Vec<Column<Fixed>>,
 
     pub(crate) minimum_degree: Option<usize>,
+
+    // Advice columns whose assigned or actively queried cells need binary bindings.
+    #[cfg(feature = "unstable-hinoki")]
+    pub(crate) binary_bound_advice: Vec<Column<Advice>>,
+
+    // Configuration is infallible. Remember an invalid binding request until
+    // Hinoki key generation can return an error.
+    #[cfg(feature = "unstable-hinoki")]
+    invalid_query: bool,
 }
 
 /// Represents the minimal parameters that determine a `ConstraintSystem`.
@@ -1192,6 +1201,10 @@ impl<F: Field> Default for ConstraintSystem<F> {
             lookups: Vec::new(),
             constants: vec![],
             minimum_degree: None,
+            #[cfg(feature = "unstable-hinoki")]
+            binary_bound_advice: Vec::new(),
+            #[cfg(feature = "unstable-hinoki")]
+            invalid_query: false,
         }
     }
 }
@@ -1234,6 +1247,29 @@ impl<F: Field> ConstraintSystem<F> {
         let column = column.into();
         self.query_any_index(column, Rotation::cur());
         self.permutation.add_column(column);
+    }
+
+    /// Require a binary circuit to bind every assigned or actively used cell of `column`.
+    ///
+    /// Use this for a column whose cells only a binary circuit constrains, such as
+    /// the digest of a hash that a gadget delegates to Hinoki. Such a circuit
+    /// describes only part of its relation, so [`keygen_vk`], [`keygen_pk`] and
+    /// Hinoki key generation without a binary circuit reject it. With a binary
+    /// circuit, Hinoki checks assignments, copy constraints and reads that remain
+    /// in gates and lookup inputs after specialization, including rotated reads of
+    /// unassigned cells. [`MockProver`] checks only the Halo 2 relation and does
+    /// not report a missing binding.
+    ///
+    /// [`keygen_vk`]: crate::plonk::keygen_vk
+    /// [`keygen_pk`]: crate::plonk::keygen_pk
+    /// [`MockProver`]: crate::dev::MockProver
+    #[cfg(feature = "unstable-hinoki")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-hinoki")))]
+    pub fn require_binary_binding(&mut self, column: Column<Advice>) {
+        self.invalid_query |= column.index >= self.num_advice_columns;
+        if !self.binary_bound_advice.contains(&column) {
+            self.binary_bound_advice.push(column);
+        }
     }
 
     /// Add a lookup argument for some input expressions and table columns.
@@ -1297,10 +1333,11 @@ impl<F: Field> ConstraintSystem<F> {
     /// selectors may remain.
     #[cfg(feature = "unstable-hinoki")]
     pub(crate) fn validate_queries(&self, num_selectors: usize) -> Result<(), Error> {
-        if self
-            .fixed_queries
-            .iter()
-            .any(|(c, _)| c.index >= self.num_fixed_columns)
+        if self.invalid_query
+            || self
+                .fixed_queries
+                .iter()
+                .any(|(c, _)| c.index >= self.num_fixed_columns)
             || self
                 .advice_queries
                 .iter()

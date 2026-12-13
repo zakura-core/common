@@ -429,7 +429,9 @@ pub fn record_error(error: &super::Error) {
             | Error::TableError(_)
             | Error::IllegalHashFromPrivatePoint => format!("{error:?}"),
             #[cfg(feature = "unstable-hinoki")]
-            Error::InvalidQuery | Error::FixedCellAlreadyAssigned { .. } => format!("{error:?}"),
+            Error::InvalidQuery
+            | Error::FixedCellAlreadyAssigned { .. }
+            | Error::BinaryBindingRequired => format!("{error:?}"),
         };
         emit(Tag::Error, payload.as_bytes(), true);
     }

@@ -58,6 +58,15 @@ pub enum Error {
         /// Absolute row of the cell.
         row: usize,
     },
+    /// The circuit requires a binary circuit to bind cells of a column, and this key
+    /// generation cannot check that binding.
+    ///
+    /// See [`ConstraintSystem::require_binary_binding`].
+    ///
+    /// [`ConstraintSystem::require_binary_binding`]: crate::plonk::ConstraintSystem::require_binary_binding
+    #[cfg(feature = "unstable-hinoki")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-hinoki")))]
+    BinaryBindingRequired,
 }
 
 impl From<io::Error> for Error {
@@ -116,6 +125,11 @@ impl fmt::Display for Error {
             Error::FixedCellAlreadyAssigned { column, row } => {
                 write!(f, "Fixed column {column} already has a value at row {row}")
             }
+            #[cfg(feature = "unstable-hinoki")]
+            Error::BinaryBindingRequired => write!(
+                f,
+                "The circuit requires a binary circuit to bind cells, which this key generation cannot check"
+            ),
         }
     }
 }

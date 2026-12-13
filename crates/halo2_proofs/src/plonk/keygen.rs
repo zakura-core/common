@@ -106,6 +106,17 @@ where
     (domain, cs, config)
 }
 
+/// This backend has no binary circuit, so it cannot check the bindings that a
+/// circuit requires.
+#[cfg(feature = "unstable-hinoki")]
+fn reject_binary_bindings<F: Field>(cs: &ConstraintSystem<F>) -> Result<(), Error> {
+    if cs.binary_bound_advice.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::BinaryBindingRequired)
+    }
+}
+
 /// Assembly to be used in circuit synthesis.
 #[derive(Debug)]
 pub(super) struct Assembly<F: Field> {
@@ -416,6 +427,8 @@ where
     ConcreteCircuit: Circuit<C::Scalar>,
 {
     let (domain, cs, config) = create_domain::<C, ConcreteCircuit>(params);
+    #[cfg(feature = "unstable-hinoki")]
+    reject_binary_bindings(&cs)?;
 
     if (params.n as usize) < cs.minimum_rows() {
         return Err(Error::not_enough_rows_available(params.k));
@@ -495,6 +508,8 @@ where
     };
 
     let cs = cs;
+    #[cfg(feature = "unstable-hinoki")]
+    reject_binary_bindings(&cs)?;
 
     if (params.n as usize) < cs.minimum_rows() {
         return Err(Error::not_enough_rows_available(params.k));
@@ -889,5 +904,70 @@ mod tests {
     fn compressed_selector_prefix_suffix_matches_independent_products() {
         check_compressed_selector_family::<pallas::Base>();
         check_compressed_selector_family::<vesta::Base>();
+    }
+}
+
+#[cfg(all(test, feature = "unstable-hinoki"))]
+mod binary_binding_tests {
+    use pasta_curves::{pallas, vesta};
+
+    use super::*;
+    use crate::{
+        circuit::{Layouter, SimpleFloorPlanner, Value},
+        plonk::{Advice, Column},
+    };
+
+    /// Assigns one cell of a column that, when `DELEGATED`, only a binary circuit
+    /// constrains.
+    struct Delegated<const DELEGATED: bool>;
+
+    impl<const DELEGATED: bool> Circuit<pallas::Base> for Delegated<DELEGATED> {
+        type Config = Column<Advice>;
+        type FloorPlanner = SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            Self
+        }
+
+        fn configure(meta: &mut ConstraintSystem<pallas::Base>) -> Self::Config {
+            let column = meta.advice_column();
+            if DELEGATED {
+                meta.require_binary_binding(column);
+            }
+            column
+        }
+
+        fn synthesize(
+            &self,
+            column: Self::Config,
+            mut layouter: impl Layouter<pallas::Base>,
+        ) -> Result<(), Error> {
+            layouter.assign_region(
+                || "delegated",
+                |mut region| {
+                    region.assign_advice(
+                        || "cell",
+                        column,
+                        0,
+                        || Value::known(pallas::Base::ONE),
+                    )?;
+                    Ok(())
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn native_keygen_rejects_cells_that_require_binary_bindings() {
+        let params = Params::<vesta::Affine>::new(4);
+        assert!(matches!(
+            keygen_vk(&params, &Delegated::<true>),
+            Err(Error::BinaryBindingRequired)
+        ));
+        let vk = keygen_vk(&params, &Delegated::<false>).unwrap();
+        assert!(matches!(
+            keygen_pk(&params, vk, &Delegated::<true>),
+            Err(Error::BinaryBindingRequired)
+        ));
     }
 }

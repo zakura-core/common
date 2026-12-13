@@ -30,6 +30,9 @@ pub(in crate::plonk) struct Assembly<F: Field> {
     pub(super) selectors: Vec<Vec<bool>>,
     // A range of available rows for assignment and copies.
     pub(super) usable_rows: Range<usize>,
+    // The advice columns that require binary bindings, and their assigned cells.
+    binary_bound: Vec<Column<Advice>>,
+    binary_bound_cells: Vec<(usize, usize)>,
 }
 
 pub(in crate::plonk) struct Assembled<F: Field> {
@@ -38,6 +41,9 @@ pub(in crate::plonk) struct Assembled<F: Field> {
     pub(in crate::plonk) permutation: permutation::keygen::Mapping,
     pub(in crate::plonk) usable_rows: Range<usize>,
     pub(in crate::plonk) rows: usize,
+    // The assigned cells, as distinct (column index, row) pairs in order, of the
+    // advice columns that require binary bindings.
+    pub(in crate::plonk) binary_bound_cells: Vec<(usize, usize)>,
 }
 
 pub(in crate::plonk) fn assemble<F, ConcreteCircuit>(
@@ -79,6 +85,8 @@ impl<F: Field> Assembly<F> {
             permutation: permutation::keygen::Assembly::new(rows, &cs.permutation),
             selectors: vec![vec![false; rows]; cs.num_selectors],
             usable_rows: 0..rows - (cs.blinding_factors() + 1),
+            binary_bound: cs.binary_bound_advice.clone(),
+            binary_bound_cells: Vec::new(),
         })
     }
 
@@ -137,6 +145,12 @@ impl<F: Field> Assembly<F> {
         let mut fixed = evaluate_columns(self.fixed);
         let (cs, selector_polys, _) = cs.compress_selectors(self.selectors);
         fixed.extend(selector_polys);
+        let binary_bound_cells = {
+            let mut cells = self.binary_bound_cells;
+            cells.sort_unstable();
+            cells.dedup();
+            cells
+        };
 
         Assembled {
             cs,
@@ -144,6 +158,7 @@ impl<F: Field> Assembly<F> {
             permutation: self.permutation.into_mapping(),
             usable_rows: self.usable_rows,
             rows,
+            binary_bound_cells,
         }
     }
 }
@@ -204,6 +219,10 @@ impl<F: Field> Assignment<F> for Assembly<F> {
         }
         if column.index() >= self.num_advice_columns {
             return Err(Error::InvalidQuery);
+        }
+        // Record delegated addresses without evaluating any advice.
+        if self.binary_bound.contains(&column) {
+            self.binary_bound_cells.push((column.index(), row));
         }
         Ok(())
     }
