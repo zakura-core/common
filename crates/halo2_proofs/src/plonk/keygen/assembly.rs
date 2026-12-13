@@ -26,7 +26,7 @@ pub struct Assembly<F: Field> {
     // A range of available rows for assignment and copies.
     pub(super) usable_rows: Range<usize>,
     // The advice columns that require binary bindings, and their assigned cells.
-    binary_bound: Vec<Column<Advice>>,
+    binary_bound: Vec<usize>,
     binary_bound_cells: Vec<(usize, usize)>,
 }
 
@@ -59,7 +59,12 @@ impl<F: Field> Assembled<F> {
 
     /// Returns the indices of the advice columns that require binary bindings.
     pub fn binary_bound_advice(&self) -> impl Iterator<Item = usize> {
-        self.cs.binary_bound_advice.iter().map(Column::index)
+        self.cs.binary_bound_advice.keys().copied()
+    }
+
+    /// Returns the configured context of a binary binding for the advice column.
+    pub fn binary_binding_context(&self, column: usize) -> Option<&[u8]> {
+        self.cs.binary_bound_advice.get(&column).map(AsRef::as_ref)
     }
 
     /// Returns the type and index of each column in the permutation argument.
@@ -115,6 +120,9 @@ where
 impl<F: Field> Assembly<F> {
     /// Creates an empty assembly over `2^k` rows for a configured circuit.
     pub fn new(k: u32, cs: &ConstraintSystem<F>) -> Result<Self, Error> {
+        if cs.invalid_query {
+            return Err(Error::Synthesis);
+        }
         let rows = 1usize.checked_shl(k).ok_or(Error::BoundsFailure)?;
         if rows < cs.minimum_rows() {
             return Err(Error::not_enough_rows_available(k));
@@ -126,7 +134,7 @@ impl<F: Field> Assembly<F> {
             permutation: permutation::keygen::Assembly::new(rows, &cs.permutation),
             selectors: vec![vec![false; rows]; cs.num_selectors],
             usable_rows: 0..rows - (cs.blinding_factors() + 1),
-            binary_bound: cs.binary_bound_advice.clone(),
+            binary_bound: cs.binary_bound_advice.keys().copied().collect(),
             binary_bound_cells: Vec::new(),
         })
     }
@@ -208,7 +216,7 @@ impl<F: Field> Assignment<F> for Assembly<F> {
         AR: Into<String>,
     {
         // Record delegated addresses without evaluating any advice.
-        if self.binary_bound.contains(&column) {
+        if self.binary_bound.contains(&column.index()) {
             self.binary_bound_cells.push((column.index(), row));
         }
         Ok(())

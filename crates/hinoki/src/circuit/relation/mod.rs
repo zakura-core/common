@@ -470,6 +470,10 @@ impl Relation {
             .bindings
             .iter()
             .map(|binding| {
+                let expected = data.binary_binding_context(binding.cell.0).unwrap_or_default();
+                if binding.context.as_ref() != expected {
+                    return Err("binary binding context differs from the configured advice column");
+                }
                 let atom = layout.resolve(&aliases, binding.cell)?;
                 layout.bound(atom, binding.bits)?;
                 Ok((binding.start, binding.bits, atom))
@@ -2161,6 +2165,33 @@ mod tests {
             Relation::compile_with_binary(&unassigned, shape, BinaryCircuit::default(), false)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn binary_binding_contexts_must_match_each_configured_cell() {
+        use halo2_proofs::circuit::Value;
+
+        let mut cs = ConstraintSystem::default();
+        let column = cs.advice_column();
+        cs.require_binary_binding_with_context(column, b"first");
+        let mut assembly = Assembly::new(4, &cs).unwrap();
+        for row in 0..2 {
+            assembly
+                .assign_advice(|| "delegated", column, row, Value::<Fp>::unknown)
+                .unwrap();
+        }
+        let data = assembly.finish(cs);
+        let compile = |context: &[u8]| {
+            let mut builder = BinaryCircuit::builder();
+            for (row, tag) in [b"first".as_slice(), context].into_iter().enumerate() {
+                let bit = builder.input().unwrap();
+                builder.bind_with_context((0, row), &[bit], tag).unwrap();
+            }
+            Relation::compile_with_binary(&data, InstanceShape::unbounded([]), builder.build(), false)
+        };
+        assert!(compile(b"first").is_ok());
+        assert!(compile(b"second").is_err());
+        assert!(compile(&[]).is_err());
     }
 
     #[test]
