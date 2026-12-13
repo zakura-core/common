@@ -22,6 +22,7 @@ bench = false
 [dependencies]
 backtrace = { version = "0.3", optional = true }
 blake2b_simd = "1"
+blake3 = { version = "1.8", optional = true }
 ff = { version = "0.14", default-features = false, features = ["std"] }
 group = "0.14"
 maybe-rayon = { version = "0.1.0", default-features = false }
@@ -77,8 +78,8 @@ unstable-prover-fingerprint = []
 # Capture-only circuit and key-generation layout exporters.
 unstable-circuit-fixtures = []
 
-# Circuit assembly and advice collection that do not prepare univariate polynomials.
-unstable-hinoki = []
+# Experimental sumcheck backend over Pallas with BitZ + BEEP openings.
+unstable-hinoki = ["dep:blake3"]
 
 [[example]]
 name = "circuit-layout"
