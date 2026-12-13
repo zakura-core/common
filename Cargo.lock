@@ -3368,9 +3368,11 @@ name = "zakura-halo2-gadgets"
 version = "8.0.0-alpha.2"
 dependencies = [
  "arrayvec",
+ "bitvec",
  "criterion 0.5.1",
  "ff",
  "group",
+ "num-bigint 0.4.8",
  "plotters",
  "pprof",
  "proptest",
