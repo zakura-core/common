@@ -7,7 +7,7 @@ use crate::plonk::bitz::{
     BinaryCircuit,
     binary_field::{F128 as Gf, ProductSum, equality_table as eq_table, interpolate},
     circuit::{
-        binary::{Affine, Wire},
+        binary_circuit::{Affine, Wire},
         relation::{BoundBits, SeparatedBinary},
     },
     pcs::{CircuitMasks, Exchange, MaskState, MaskedCircuit, Shape, SumClaimGf},
@@ -15,7 +15,7 @@ use crate::plonk::bitz::{
 };
 
 use super::{
-    codec::{read_rounds, take, write_rounds},
+    proof_encoding::{read_rounds, take, write_rounds},
     sumcheck::{
         Round, SumcheckField, absorb, arity, check_work, combine, dot_round, fold_dot_round, grind,
         prove_dot, replay,

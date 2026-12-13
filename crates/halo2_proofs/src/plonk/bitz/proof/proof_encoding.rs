@@ -5,8 +5,8 @@ use pasta_curves::pallas::Base as Fp;
 
 use super::{
     ClearPallasProof, Key, PallasProof, ProductProof, Proof,
-    binary::BinaryProof,
-    lookup,
+    binary_sumcheck::BinaryProof,
+    indexed_lookup,
     sumcheck::{Round, SumcheckField, arity},
 };
 use crate::plonk::bitz::pcs::{Binding, PairedProof, Root};
@@ -91,7 +91,7 @@ impl Proof {
                 .relation
                 .lookups
                 .iter()
-                .map(|lookup| lookup::Proof::read(lookup, &mut bytes))
+                .map(|lookup| indexed_lookup::Proof::read(lookup, &mut bytes))
                 .collect::<Option<_>>()?;
             let combine_nonce = u64::from_le_bytes(take(&mut bytes)?);
             PallasProof::Clear(ClearPallasProof {
