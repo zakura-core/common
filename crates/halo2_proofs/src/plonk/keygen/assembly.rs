@@ -31,7 +31,7 @@ pub(in crate::plonk) struct Assembly<F: Field> {
     // A range of available rows for assignment and copies.
     pub(super) usable_rows: Range<usize>,
     // The advice columns that require binary bindings, and their assigned cells.
-    binary_bound: Vec<Column<Advice>>,
+    binary_bound: Vec<usize>,
     binary_bound_cells: Vec<(usize, usize)>,
 }
 
@@ -85,7 +85,7 @@ impl<F: Field> Assembly<F> {
             permutation: permutation::keygen::Assembly::new(rows, &cs.permutation),
             selectors: vec![vec![false; rows]; cs.num_selectors],
             usable_rows: 0..rows - (cs.blinding_factors() + 1),
-            binary_bound: cs.binary_bound_advice.clone(),
+            binary_bound: cs.binary_bound_advice.keys().copied().collect(),
             binary_bound_cells: Vec::new(),
         })
     }
@@ -221,7 +221,7 @@ impl<F: Field> Assignment<F> for Assembly<F> {
             return Err(Error::InvalidQuery);
         }
         // Record delegated addresses without evaluating any advice.
-        if self.binary_bound.contains(&column) {
+        if self.binary_bound.contains(&column.index()) {
             self.binary_bound_cells.push((column.index(), row));
         }
         Ok(())
