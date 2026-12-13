@@ -924,7 +924,7 @@ jobs:
             --no-default-features \
             --features "$FEATURES" \
             --lib \
-            -- plonk::bitz plonk::keygen plonk::prover::witness
+            -- plonk::hinoki plonk::keygen plonk::prover::witness
 
   sinsemilla-weighted-test:
     name: sinsemilla / Test weighted Merkle evaluator on Linux
