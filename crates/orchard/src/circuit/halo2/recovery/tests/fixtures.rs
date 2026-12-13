@@ -4,7 +4,7 @@ use alloc::{vec, vec::Vec};
 use std::{fs, println, time::Instant};
 
 use crate::backend::ff::{Field, PrimeField};
-use crate::backend::halo2_proofs::{dev::MockProver, plonk::bitz::Proof};
+use crate::backend::halo2_proofs::{dev::MockProver, plonk::bitz::Fp64Proof};
 use crate::constants::L_VALUE;
 
 use super::super::{
@@ -16,11 +16,11 @@ use super::join_split_fixture;
 const DESCRIPTION_PATH: &str = "src/circuit_data/circuit_description_ironwood_recovery";
 const PROOF_PATH: &str = "src/circuit_data/circuit_proof_test_case_ironwood_recovery.bin";
 
-fn read_proof(key: &RecoveryKey, instances: &[Vec<Fp>], bytes: &[u8]) -> Option<Proof> {
+fn read_proof(key: &RecoveryKey, instances: &[Vec<Fp>], bytes: &[u8]) -> Option<Fp64Proof> {
     if !key.accepts_instance(instances) {
         return None;
     }
-    Proof::from_bytes(key.key(), bytes)
+    Fp64Proof::from_bytes(key.key(), bytes)
 }
 
 #[test]
