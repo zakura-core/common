@@ -93,7 +93,7 @@ use crate::backend::halo2_gadgets::{
     sinsemilla::{CommitDomains, HashDomains},
     utilities::{
         reduction::{CheckedWord, ReductionConfig},
-        rigidity,
+        rigidity::{self, Witness},
     },
 };
 use crate::backend::halo2_proofs::{
@@ -311,7 +311,7 @@ impl RootConfig {
                 root.iter()
                     .enumerate()
                     .map(|(limb, value)| {
-                        region.assign_advice(|| "computed root limb", self.root, limb, || *value)
+                        region.witness(|| "computed root limb", self.root, limb, || *value)
                     })
                     .collect::<Result<Vec<_>, _>>()
                     .map(|cells| cells.try_into().expect("both root limbs"))
