@@ -438,7 +438,7 @@ pub trait Parameters: Clone {
     /// if an activation height has been set.
     fn activation_height(&self, nu: NetworkUpgrade) -> Option<BlockHeight>;
 
-    /// Wallet-only override scoped to a locally authenticated payment height.
+    /// Wallet-only override for a payment at this height. The wallet selects its trusted source.
     /// Consensus parameter sets leave this unset.
     fn signing_context(&self, _height: BlockHeight) -> Option<SigningContext> {
         None
@@ -792,12 +792,13 @@ pub enum BranchId {
 }
 
 /// An unfamiliar replay domain using only the transaction rules implemented for NU8.
-/// The wallet must authenticate the ID independently before authorizing a payment.
+/// The caller chooses the source of the ID and must trust it for branch selection.
+/// Decoding a transaction with this context does not authorize signing it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SigningContext(u32);
 
 impl SigningContext {
-    /// Select NU8 semantics for an independently verified, previously unknown ID.
+    /// Select NU8 semantics for an unfamiliar ID. This only checks that the ID is unknown.
     pub fn compatible_nu8(raw: u32) -> Option<Self> {
         BranchId::try_from(raw).is_err().then_some(Self(raw))
     }
