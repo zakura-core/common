@@ -6,6 +6,7 @@
 
 mod binary_field;
 mod circuit;
+mod fp64;
 mod instance;
 mod pcs;
 mod proof;
@@ -15,4 +16,7 @@ pub use circuit::binary::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire};
 pub use circuit::layout::CellAddress;
 pub use circuit::synthesis::{CircuitLayout, advice_column_index};
 pub use instance::{InstanceShape, InstanceValue};
+pub use proof::fp64::{Fp64Key, Fp64Proof};
+#[doc(hidden)]
+pub use proof::fp64::{Fp64Key as AkitaKey, Fp64Proof as AkitaProof};
 pub use proof::{Key, OpeningProfile, Proof};
