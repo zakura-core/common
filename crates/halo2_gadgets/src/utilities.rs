@@ -11,6 +11,8 @@ use std::{any::Any, marker::PhantomData, ops::Range};
 pub mod cond_swap;
 pub mod decompose_running_sum;
 pub mod lookup_range_check;
+pub mod reduction;
+pub mod rigidity;
 
 fn inverse_power_of_two<F: PrimeField>(exponent: usize) -> F {
     let exponent = u64::try_from(exponent).expect("the exponent fits into u64");
