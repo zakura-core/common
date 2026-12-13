@@ -8,6 +8,8 @@ use halo2_proofs::{
 
 use std::{any::Any, marker::PhantomData, ops::Range};
 
+#[cfg(feature = "unstable-hinoki")]
+pub(crate) mod binary_arx;
 pub mod blake3;
 pub mod cond_swap;
 pub mod decompose_running_sum;
