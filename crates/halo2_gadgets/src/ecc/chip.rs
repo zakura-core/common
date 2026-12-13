@@ -20,6 +20,7 @@ use std::convert::TryInto;
 pub(super) mod add;
 pub(super) mod add_incomplete;
 mod complete_add;
+mod complete_curve;
 pub mod constants;
 #[cfg(test)]
 pub(crate) mod layout_dump;
@@ -29,6 +30,7 @@ pub(crate) mod projective;
 pub(super) mod witness_point;
 
 pub use complete_add::{CompleteAddChip, CompleteAddConfig};
+pub use complete_curve::CompleteCurveConfig;
 pub use constants::*;
 
 // Exposed for Sinsemilla.
