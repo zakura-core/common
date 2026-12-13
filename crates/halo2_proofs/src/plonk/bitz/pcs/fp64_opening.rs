@@ -10,23 +10,25 @@ use std::time::Instant;
 use ff::{Field, FromUniformBytes, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
-use super::private_folds::{Factor, padding_terms, project_factor};
+use super::masked_pallas_folds::{Factor, padding_terms, project_factor};
 use super::{
-    Exchange, F, FOLD_LANES, FOLD_LOG, Packed, Powers, Shape, SumClaimGf, beep, equality_table,
-    gkr, integer_folds_prefix, row_claim, row_images,
+    Exchange, F, FOLD_LANES, FOLD_LOG, Packed, Shape, SumClaimGf, beep, equality_table, gkr,
+    integer_folds::{Powers, integer_folds_prefix, row_claim, row_images},
 };
 use crate::plonk::bitz::{
-    fp64::{
-        COLUMNS, LIMB_BITS,
-        field::{Fq2, MODULUS},
-        fingerprint::{self, Canonical},
-    },
+    fp64_field::{Fq2, MODULUS},
     proof::masked_pallas,
 };
 
+use super::prime_fingerprints::{self, Canonical};
+
+pub(in crate::plonk::bitz) const LIMB_BITS: usize = 20;
+pub(in crate::plonk::bitz) const LIMBS: usize = 255_usize.div_ceil(LIMB_BITS);
+pub(in crate::plonk::bitz) const COLUMNS: usize = 2 * LIMBS - 1;
+
 const WORD_BITS: usize = 128;
 const COORDINATES: usize = 2;
-const CONGRUENCES: usize = fingerprint::COUNT + COORDINATES;
+const CONGRUENCES: usize = prime_fingerprints::COUNT + COORDINATES;
 /// Bounds the quotient and the number of summands in each congruence.
 /// Every exact integer check then has absolute residual below 2^90.
 const QUOTIENT_BITS: usize = 24;
@@ -331,7 +333,7 @@ fn fingerprint_bridge(
 ) -> Option<Vec<Vec<Factor>>> {
     let (terms, target) = pallas_bridge(layout, claim);
     let quotient = if let Some(w) = witness {
-        let mut sum = fingerprint::Sum::default();
+        let mut sum = prime_fingerprints::Sum::default();
         for &(bit, coefficient) in &terms {
             if w.bit(bit) {
                 sum.add(coefficient);
@@ -346,7 +348,7 @@ fn fingerprint_bridge(
     // the primes. A false equality has a single fixed integer residual.
     let announced = masked_quotient(exchange, pad, quotient)?;
     let modulus = Canonical::modulus();
-    fingerprint::sample(&mut exchange.transcript)
+    prime_fingerprints::sample(&mut exchange.transcript)
         .into_iter()
         .enumerate()
         .map(|(i, prime)| {
@@ -496,7 +498,7 @@ pub(super) fn reduce(
         .zip(equation.target.coordinates())
         .enumerate()
     {
-        let start = layout.quotient_start() + 64 * (1 + fingerprint::COUNT + i);
+        let start = layout.quotient_start() + 64 * (1 + prime_fingerprints::COUNT + i);
         checks.push(congruence(
             exchange,
             &powers,
@@ -549,7 +551,7 @@ pub(super) fn reduce(
             .collect();
         (p.data, trees)
     });
-    let mut masks = gkr::masking::State::new(Some((
+    let mut masks = gkr::transcript_masks::State::new(Some((
         layout.gkr_layout(),
         prover.as_ref().map(|p| p.masks),
     )));
@@ -560,7 +562,7 @@ pub(super) fn reduce(
         &images,
         aux,
         point,
-        gkr::masking::Affine::public(root),
+        gkr::transcript_masks::Affine::public(root),
         &mut masks,
         gkr::WitnessProducts::Reuse,
     )?;

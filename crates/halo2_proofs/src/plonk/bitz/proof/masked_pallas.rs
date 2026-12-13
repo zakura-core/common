@@ -6,9 +6,8 @@ use ff::{Field, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
 use super::{
-    Batch, Relation,
-    codec::take,
-    factored_sumcheck, lookup,
+    Batch, Relation, factored_sumcheck, indexed_lookup,
+    proof_encoding::take,
     sumcheck::{
         SumcheckField, absorb, arity, check_work, dot_round, eq_table, fold_dot_round, grind,
         sample,
@@ -31,7 +30,7 @@ impl Layout {
         let mut messages = 1 + gates.degree * gates.rounds + gates.terminals;
         let mut products = gates.terminal_products();
         for lookup in &relation.lookups {
-            let (fields, checks) = super::lookup::masked_counts(lookup);
+            let (fields, checks) = super::indexed_lookup::masked_counts(lookup);
             messages += fields;
             products += checks;
         }
@@ -391,14 +390,14 @@ fn reduce(
     let (point, factors) = gates.reduce_masked(relation, batch, values, initial, exchange)?;
     let mut lookups = Vec::with_capacity(relation.lookups.len());
     for lookup in &relation.lookups {
-        lookups.push(lookup::reduce_masked(lookup, values, exchange)?);
+        lookups.push(indexed_lookup::reduce_masked(lookup, values, exchange)?);
     }
     let eta = exchange.grind()?;
     let mut claim = linear;
     gates.project_factors(relation, &point, eta, batch, |i, weight| {
         claim.add_scaled(&factors[i], weight)
     });
-    lookup::project_masked(&relation.lookups, &lookups, exchange, batch, &mut claim)?;
+    indexed_lookup::project_masked(&relation.lookups, &lookups, exchange, batch, &mut claim)?;
     exchange.finish(claim)
 }
 

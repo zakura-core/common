@@ -7,7 +7,7 @@ use crate::multicore::TheBestReduce;
 
 use super::{
     super::binary_field::{ProductSum, dot, equality_table, interpolate},
-    BinaryMasks, BitLinearMap, Exchange, F, PACKING_LOG, Packed, Shape, SumClaimGf, trace,
+    BinaryMasks, BitLinearMap, Exchange, F, PACKING_LOG, Packed, Shape, SumClaimGf, trace_packing,
 };
 
 const LANES: usize = 1 << PACKING_LOG;
@@ -86,9 +86,9 @@ pub(super) fn reduce_masked(
         *weight *= tail;
     }
     mask_weights.extend(sumcheck_mask_weights(&terminal.point));
-    trace::reduce(
+    trace_packing::reduce(
         exchange,
-        trace::Claim {
+        trace_packing::Claim {
             target: terminal.target,
             word_weights: &packed_eq[..layout.witness_words],
             lane_weights: &lane_weights,

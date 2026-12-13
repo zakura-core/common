@@ -1,6 +1,6 @@
 use super::{
     Key, OpeningProfile, Proof,
-    fp64::{Fp64Key, Fp64Proof},
+    fp64_proof::{Fp64Key, Fp64Proof},
 };
 use crate::{
     circuit::{Layouter, SimpleFloorPlanner, Value},

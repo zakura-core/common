@@ -1,4 +1,4 @@
-use super::super::{BinaryCircuit, Key, OpeningProfile, Proof, Relation, assemble};
+use super::{BinaryCircuit, Key, OpeningProfile, Proof, Relation, assemble};
 use crate::{
     circuit::{Layouter, SimpleFloorPlanner, Value},
     plonk::{Advice, Circuit, Column, ConstraintSystem, Error, Expression, Selector, TableColumn},

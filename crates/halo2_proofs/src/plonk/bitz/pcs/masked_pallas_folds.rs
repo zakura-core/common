@@ -14,8 +14,8 @@ use super::super::proof::masked_pallas;
 
 use super::{
     ARITHMETIC_FOLDS, ArithmeticClaim, Exchange, F, FOLD_LANES, FOLD_LOG, OPENING_RADIX,
-    PACKING_LOG, Packed, Powers, Shape, SumClaimGf, Weights, beep, digits, dot, equality_table,
-    gkr, integer_folds, row_claim,
+    PACKING_LOG, Packed, Shape, SumClaimGf, Weights, beep, dot, equality_table, gkr,
+    integer_folds::{Powers, digits, integer_folds, row_claim, row_images},
 };
 
 const WORD_BITS: usize = 1 << PACKING_LOG;
@@ -317,11 +317,11 @@ pub(super) fn reduce(
         return None;
     }
 
-    let masks = gkr::masking::State::new(Some((
+    let masks = gkr::transcript_masks::State::new(Some((
         layout.gkr_layout(shape),
         prover.as_ref().map(|p| p.masks),
     )));
-    let images = super::row_images(&powers, arithmetic.rows);
+    let images = row_images(&powers, arithmetic.rows);
     let carry_factors = recomposition(layout, coefficients, carries, &powers)?;
     let selector_factors = selectors(layout, shape, &announced, &powers, join);
     let products = ProductTrees {
@@ -383,7 +383,7 @@ fn reduce_joined(
     products: ProductTrees<'_>,
     announced: &[u128],
     prover: Option<&Prover<'_>>,
-    mut masks: gkr::masking::State<'_>,
+    mut masks: gkr::transcript_masks::State<'_>,
     padding_weights: &mut [F],
 ) -> Option<ProductClaim> {
     let ProductTrees {
@@ -439,7 +439,7 @@ fn reduce_joined(
         images,
         prover.zip(trees).map(|(p, trees)| (p.data, trees)),
         point,
-        gkr::masking::Affine::public(root),
+        gkr::transcript_masks::Affine::public(root),
         &mut masks,
         gkr::WitnessProducts::Stream,
     )?;
@@ -485,7 +485,7 @@ fn reduce_separate(
     products: ProductTrees<'_>,
     clear: Option<&[[u128; ARITHMETIC_FOLDS]]>,
     prover: Option<&Prover<'_>>,
-    mut masks: gkr::masking::State<'_>,
+    mut masks: gkr::transcript_masks::State<'_>,
     padding_weights: &mut [F],
 ) -> Option<ProductClaim> {
     let ProductTrees {
@@ -537,7 +537,7 @@ fn reduce_separate(
         &mut masks,
         leaves(carries, prover),
         point,
-        gkr::masking::Affine::public(F::ONE),
+        gkr::transcript_masks::Affine::public(F::ONE),
         shape.log_rows() + PACKING_LOG,
         layout.aux_tree_log(),
     )?;
