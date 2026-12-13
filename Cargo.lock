@@ -3369,6 +3369,7 @@ version = "8.0.0-alpha.2"
 dependencies = [
  "arrayvec",
  "bitvec",
+ "blake2b_simd",
  "criterion 0.5.1",
  "ff",
  "group",
