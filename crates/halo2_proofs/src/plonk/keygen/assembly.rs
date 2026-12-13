@@ -1,5 +1,7 @@
-//! Static circuit assembly that does not prepare univariate polynomials: fixed
-//! columns, selectors and copy cycles. Native key generation keeps its own assembly.
+//! Static circuit assembly for Hinoki: fixed columns, selectors and copy cycles.
+//!
+//! Native key generation keeps its own assembly. This one also rejects a second
+//! assignment to a fixed cell, and records the cells that need binary bindings.
 
 use std::ops::Range;
 
@@ -21,6 +23,9 @@ use crate::circuit::Value;
 pub(in crate::plonk) struct Assembly<F: Field> {
     pub(super) k: u32,
     pub(super) fixed: Vec<Vec<Assigned<F>>>,
+    // An explicitly assigned zero occupies its cell just like any other value.
+    fixed_assigned: Vec<Vec<bool>>,
+    num_advice_columns: usize,
     pub(super) permutation: permutation::keygen::Assembly,
     pub(super) selectors: Vec<Vec<bool>>,
     // A range of available rows for assignment and copies.
@@ -60,6 +65,7 @@ where
 
 impl<F: Field> Assembly<F> {
     pub(in crate::plonk) fn new(k: u32, cs: &ConstraintSystem<F>) -> Result<Self, Error> {
+        cs.validate_queries(cs.num_selectors)?;
         let rows = 1usize.checked_shl(k).ok_or(Error::BoundsFailure)?;
         if rows < cs.minimum_rows() {
             return Err(Error::not_enough_rows_available(k));
@@ -68,10 +74,60 @@ impl<F: Field> Assembly<F> {
         Ok(Self {
             k,
             fixed: vec![vec![Assigned::Zero; rows]; cs.num_fixed_columns],
+            fixed_assigned: vec![vec![false; rows]; cs.num_fixed_columns],
+            num_advice_columns: cs.num_advice_columns,
             permutation: permutation::keygen::Assembly::new(rows, &cs.permutation),
             selectors: vec![vec![false; rows]; cs.num_selectors],
             usable_rows: 0..rows - (cs.blinding_factors() + 1),
         })
+    }
+
+    fn write_fixed(
+        &mut self,
+        column: Column<Fixed>,
+        row: usize,
+        to: impl FnOnce() -> Value<Assigned<F>>,
+    ) -> Result<(), Error> {
+        if !self.usable_rows.contains(&row) {
+            return Err(Error::not_enough_rows_available(self.k));
+        }
+        let column = column.index();
+        let assigned = self
+            .fixed_assigned
+            .get_mut(column)
+            .ok_or(Error::BoundsFailure)?;
+        if assigned[row] {
+            return Err(Error::FixedCellAlreadyAssigned { column, row });
+        }
+        self.fixed[column][row] = to().assign()?;
+        assigned[row] = true;
+        Ok(())
+    }
+
+    fn fill_fixed(
+        &mut self,
+        column: Column<Fixed>,
+        from_row: usize,
+        to: Value<Assigned<F>>,
+    ) -> Result<(), Error> {
+        if !self.usable_rows.contains(&from_row) {
+            return Err(Error::not_enough_rows_available(self.k));
+        }
+
+        let column = column.index();
+        let rows = from_row..self.usable_rows.end;
+        let assigned = self
+            .fixed_assigned
+            .get_mut(column)
+            .ok_or(Error::BoundsFailure)?;
+        if let Some(row) = rows.clone().find(|&row| assigned[row]) {
+            return Err(Error::FixedCellAlreadyAssigned { column, row });
+        }
+        let filler = to.assign()?;
+        self.fixed[column][rows.clone()].fill(filler);
+        assigned[rows].fill(true);
+
+        Ok(())
     }
 }
 
@@ -114,7 +170,9 @@ impl<F: Field> Assignment<F> for Assembly<F> {
             return Err(Error::not_enough_rows_available(self.k));
         }
 
-        self.selectors[selector.0][row] = true;
+        self.selectors
+            .get_mut(selector.0)
+            .ok_or(Error::InvalidQuery)?[row] = true;
 
         Ok(())
     }
@@ -131,8 +189,8 @@ impl<F: Field> Assignment<F> for Assembly<F> {
     fn assign_advice<V, VR, A, AR>(
         &mut self,
         _: A,
-        _: Column<Advice>,
-        _: usize,
+        column: Column<Advice>,
+        row: usize,
         _: V,
     ) -> Result<(), Error>
     where
@@ -141,7 +199,12 @@ impl<F: Field> Assignment<F> for Assembly<F> {
         A: FnOnce() -> AR,
         AR: Into<String>,
     {
-        // We only care about fixed columns here
+        if !self.usable_rows.contains(&row) {
+            return Err(Error::not_enough_rows_available(self.k));
+        }
+        if column.index() >= self.num_advice_columns {
+            return Err(Error::InvalidQuery);
+        }
         Ok(())
     }
 
@@ -158,17 +221,7 @@ impl<F: Field> Assignment<F> for Assembly<F> {
         A: FnOnce() -> AR,
         AR: Into<String>,
     {
-        if !self.usable_rows.contains(&row) {
-            return Err(Error::not_enough_rows_available(self.k));
-        }
-
-        *self
-            .fixed
-            .get_mut(column.index())
-            .and_then(|v| v.get_mut(row))
-            .ok_or(Error::BoundsFailure)? = to().into_field().assign()?;
-
-        Ok(())
+        self.write_fixed(column, row, || to().into_field())
     }
 
     fn copy(
@@ -192,21 +245,7 @@ impl<F: Field> Assignment<F> for Assembly<F> {
         from_row: usize,
         to: Value<Assigned<F>>,
     ) -> Result<(), Error> {
-        if !self.usable_rows.contains(&from_row) {
-            return Err(Error::not_enough_rows_available(self.k));
-        }
-
-        let col = self
-            .fixed
-            .get_mut(column.index())
-            .ok_or(Error::BoundsFailure)?;
-
-        let filler = to.assign()?;
-        for row in self.usable_rows.clone().skip(from_row) {
-            col[row] = filler;
-        }
-
-        Ok(())
+        self.fill_fixed(column, from_row, to)
     }
 
     fn push_namespace<NR, N>(&mut self, _: N)
@@ -226,6 +265,36 @@ impl<F: Field> Assignment<F> for Assembly<F> {
 mod tests {
     use super::*;
     use pasta_curves::Fp;
+
+    #[test]
+    fn fixed_assignments_and_padding_cannot_overwrite_each_other() {
+        let mut cs = ConstraintSystem::<Fp>::default();
+        let f = cs.fixed_column();
+        let mut assembly = Assembly::new(4, &cs).unwrap();
+        assembly
+            .assign_fixed(|| "", f, 2, || Value::known(Fp::ZERO))
+            .unwrap();
+        let fill = Value::known(Fp::ONE.into());
+        assert!(matches!(
+            assembly.fill_from_row(f, 1, fill),
+            Err(Error::FixedCellAlreadyAssigned { row: 2, .. })
+        ));
+        // No partial fill before the conflicting row.
+        assembly
+            .assign_fixed(|| "", f, 1, || Value::known(Fp::ZERO))
+            .unwrap();
+        assembly.fill_from_row(f, 3, fill).unwrap();
+        for row in [2, 3] {
+            assert!(matches!(
+                assembly.assign_fixed(|| "", f, row, || Value::known(Fp::from(2))),
+                Err(Error::FixedCellAlreadyAssigned { .. })
+            ));
+        }
+        assert_eq!(
+            &assembly.finish(cs).fixed[0][1..4],
+            &[Fp::ZERO, Fp::ZERO, Fp::ONE]
+        );
+    }
 
     #[test]
     fn batch_evaluation_preserves_order_and_zero_denominators() {
