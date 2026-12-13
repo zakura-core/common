@@ -32,6 +32,7 @@ plotters = { version = "0.3.0", optional = true, default-features = false }
 sinsemilla = { workspace = true }
 
 [dev-dependencies]
+blake2b_simd = "1"
 criterion = "0.5"
 halo2_proofs = { workspace = true, features = ["unstable-circuit-fixtures"] }
 halo2_poseidon = { workspace = true, features = ["test-dependencies"] }
