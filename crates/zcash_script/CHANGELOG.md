@@ -10,7 +10,7 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
-## [7.0.0-rc.1] - 2026-12-13
+## [0.0.4-rc.1] - 2026-12-13
 
 ### Changed
 
@@ -23,7 +23,7 @@ internal implementation details are not tracked here.
   201 counted operations, or `OP_VERIF` or `OP_VERNOTIF` in any branch
   ([#901](https://github.com/zakura-core/common/pull/901)).
 
-## [7.0.0-alpha.6] - 2026-12-10
+## [0.0.4-alpha.6] - 2026-12-10
 
 ### Added
 
