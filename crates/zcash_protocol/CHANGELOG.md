@@ -10,6 +10,15 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-rc.1] - 2026-12-13
+
+### Changed
+
+- Set the NU8 activation height for Mainnet to 3685000: `MAIN_NETWORK` now
+  returns `Some(3685000)` from `activation_height(NetworkUpgrade::Nu8)` and
+  selects `BranchId::Nu8` from that height onward
+  ([#911](https://github.com/zakura-core/common/pull/911)).
+
 ## [7.0.0-alpha.6] - 2026-12-10
 
 ### Changed

@@ -10,6 +10,47 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-rc.1] - 2026-12-13
+
+### Added
+
+- Added `pczt::Input::sign_p2pkh_external` and `pczt::ExternalSignerError`, which
+  sign a P2PKH input with a key held outside the process, such as on a hardware
+  wallet. They are available without the `transparent-inputs` feature
+  ([#836](https://github.com/zakura-core/common/pull/836)).
+- Added `pq::threshold::MAX_BODY_KEYS` (`200`), and extended
+  `pq::threshold::Threshold::from_body` to recognize the full ZIP 374
+  threshold body range (`1 <= n <= 200` candidate keys and
+  `1 <= k <= min(n, 20)` required signatures) while `Threshold::sorted`
+  keeps ZIP 48's `2..=20` policy bounds
+  ([#894](https://github.com/zakura-core/common/pull/894)).
+- Wallets can check Bonsai signatures for the smallest qualifying counters with
+  `pq::bonsai::is_canonical` ([#905](https://github.com/zakura-core/common/pull/905)).
+
+### Changed
+
+- The `bip32` requirement now admits `0.6.0-pre.1`, so a hardware wallet that
+  pins that pre-release can use the PCZT signer. Builds with
+  `transparent-inputs` still resolve `0.6.0`
+  ([#836](https://github.com/zakura-core/common/pull/836)).
+- Updated Bonsai to `zpq-blake2-160` 0.4.0-rc.3. The signer clears its temporary
+  40-byte secret after key generation. Callers still own and clear the original
+  60-byte seed. Existing RC2 keys and signatures remain compatible
+  ([#904](https://github.com/zakura-core/common/pull/904)).
+- Fetch Bonsai 0.4.0-rc.3 from crates.io. The signing and verification code is unchanged
+  ([#908](https://github.com/zakura-core/common/pull/908)).
+
+### Fixed
+
+- `pczt::Bundle::finalize_spends` no longer clears
+  `required_time_lock_time` or `required_height_lock_time` on finalized
+  legacy transparent inputs, matching ZIP 374 so the Transaction
+  Extractor computes the same `nLockTime` that signatures committed to
+  ([#894](https://github.com/zakura-core/common/pull/894)).
+- `PqOutput::committing_to` now checks conditional balance, operation counts,
+  and forbidden opcodes before a wallet commits funds to a script
+  ([#901](https://github.com/zakura-core/common/pull/901)).
+
 ## [7.0.0-alpha.8] - 2026-12-11
 
 ### Added

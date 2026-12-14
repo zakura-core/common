@@ -10,6 +10,91 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.0-rc.1] - 2026-12-13
+
+### Added
+
+- `builder::PcztParts` gains `fee` and `zip233_amount`, and
+  `Builder::build_for_pczt` now accepts v7 transactions with non-zero
+  ZIP 233 removals from circulation
+  ([#894](https://github.com/zakura-core/common/pull/894)).
+- `transaction::pq::pczt::Input` gains `required_time_lock_time`,
+  `required_height_lock_time`, Updater setters
+  (`set_required_time_lock_time`, `set_required_height_lock_time`,
+  `set_body`), and Redactor helpers (`clear_body`, `remove_key_origin`,
+  `clear_key_origins`)
+  ([#894](https://github.com/zakura-core/common/pull/894)).
+- `transaction::pq::pczt::Output` gains `body`, `user_address`, Updater
+  setters (`set_body`, `set_user_address`), and Redactor helpers
+  (`clear_body`, `remove_key_origin`, `clear_key_origins`,
+  `clear_user_address`)
+  ([#894](https://github.com/zakura-core/common/pull/894)).
+- Added `transaction::pq::pczt::Bundle::finalize_input_with_script`,
+  which verifies a caller-assembled `input_script` against ZIP 273
+  before storing it on a custom-body PQ input and clearing its signing
+  metadata ([#894](https://github.com/zakura-core/common/pull/894)).
+- Expose separate PQ input sizes to fee rules and allow changing the marginal fee without overriding network input sizes ([#910](https://github.com/zakura-core/common/pull/910)).
+
+### Changed
+
+- Aligned `transaction::pq::pczt` with ZIP 374 PCZT v3:
+  - Renamed `Input::script_sig` to `Input::input_script`,
+    `ParseError::{ScriptSigTooLarge, InvalidScriptSig}` to
+    `ParseError::{InputScriptTooLarge, InvalidInputScript}`, and
+    `TxExtractorError::MissingScriptSig` to
+    `TxExtractorError::MissingInputScript`; aligned `Input::parse` and
+    `Output::parse` parameter orders with ZIP 374.
+  - Automatic PQ threshold finalization requires ascending public-key order.
+    Signers can still contribute signatures for caller-assembled scripts that
+    use another key order. Caller-supplied scripts are reserved for custom bodies,
+    including when the separate body field was redacted.
+  - Both PQ finalizers check the transaction-local v7 rules, including duplicate
+    outpoints across legacy and PQ inputs, before updating the bundle.
+  - Combining PQ inputs requires equal lock-time requirements, including
+    whether each requirement is present.
+  - Made `Input::body` optional (`Option<&[u8]>`); the Signer and Spend
+    Finalizer enforce each PQ input's `required_time_lock_time` and
+    `required_height_lock_time` against `tx.lock_time()`, and the Spend
+    Finalizer verifies every existing or assembled `input_script`
+    against ZIP 273 before clearing `body`, `partial_signatures`, and
+    `key_origins` while preserving `sequence`,
+    `required_time_lock_time`, and `required_height_lock_time`.
+  - Changed `Output::key_origin` (`Option<KeyOrigin>`) to a per-key map
+    `Output::key_origins` (`BTreeMap<Vec<u8>, KeyOrigin>`), and updated
+    `Output::set_key_origin` to take the public key.
+  - Preserve each key’s derivation ZIP and branch independently of the spending
+    script. Parsing and combining retain unusable origins. Signing by origin skips them.
+  - For PQ-only inputs with lock-time requirements, signing and finalization
+    require the exact ZIP 374 lock time, preferring height when all inputs allow it.
+  - Updated `Bundle::sign_by_origin` / `PreparedSigner::sign_by_origin` to
+    take `coin_type` and skip origins whose coin type differs.
+  - Added `ParseError::{InvalidRequiredTimeLockTime, InvalidRequiredHeightLockTime}`
+    and `SpendFinalizerError::{TransactionRule, InvalidIndex, MissingBody,
+    StandardBody, InvalidInputScript}`
+    ([#894](https://github.com/zakura-core/common/pull/894)).
+- The external transaction builder and PCZT signer now refuse Bonsai signatures that
+  skip a qualifying counter. Handle the new `PqSignatureError::NonCanonical` variant
+  when matching errors. The PCZT finalizer ignores such partial signatures. Consensus
+  verification is unchanged ([#905](https://github.com/zakura-core/common/pull/905)).
+- `transaction::pq::pczt::KeyOrigin::new` now takes a ZIP number and the full
+  path after it. Read them with `zip_number()` and `path()` in place of
+  `KeyTree` and the individual path fields. ZIP 48 callers must include the
+  zero change element between the script type and the key index exactly once
+  ([#907](https://github.com/zakura-core/common/pull/907)).
+- Apply ZIP 317 revision 3 input weights to NU8 transaction and sweep fees ([#910](https://github.com/zakura-core/common/pull/910)).
+
+### Removed
+
+- Removed `ParseError::ScriptSigMismatch` and the single-key
+  signature-to-`input_script` equality check on parse/combine so
+  finalized copies combine cleanly with partially signed copies
+  ([#894](https://github.com/zakura-core/common/pull/894)).
+- Removed `KeyTree`, `ParseError::KeyTreeMismatch`, and the `KeyOrigin`
+  accessors `account`, `tree`, `key_index`, `profile`, and
+  `derivation_version`. Use `zip_number()`, `path()`, `scheme()`, and
+  `mode()` instead ([#894](https://github.com/zakura-core/common/pull/894),
+  [#907](https://github.com/zakura-core/common/pull/907)).
+
 ## [7.0.0-alpha.8] - 2026-12-11
 
 ### Added

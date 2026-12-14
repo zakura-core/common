@@ -10,7 +10,20 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
-## [7.0.0-alpha.6] - 2026-12-10
+## [0.0.4-rc.1] - 2026-12-13
+
+### Changed
+
+- `OP_SIZE` now reads the length of the top stack item without copying its bytes
+  ([#902](https://github.com/zakura-core/common/pull/902)).
+
+### Fixed
+
+- `pq::check_body` now rejects scripts with unbalanced conditionals, more than
+  201 counted operations, or `OP_VERIF` or `OP_VERNOTIF` in any branch
+  ([#901](https://github.com/zakura-core/common/pull/901)).
+
+## [0.0.4-alpha.6] - 2026-12-10
 
 ### Added
 
