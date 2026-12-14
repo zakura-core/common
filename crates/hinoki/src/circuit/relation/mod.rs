@@ -464,16 +464,36 @@ impl Relation {
         eliminate_linear_advice: bool,
         separate_at: Option<usize>,
     ) -> Result<Self, &'static str> {
-        let bound: BTreeSet<_> = binary.bindings.iter().map(|binding| binding.cell).collect();
+        // Check physical addresses before copy aliases can merge them. Layout
+        // compilation checks the other direction, including any missing cells.
+        let mut bound = BTreeSet::new();
+        for binding in &binary.bindings {
+            let first = bound.insert(binding.cell);
+            let context = data
+                .binary_binding_context(binding.cell.0)
+                .unwrap_or_default();
+            if binding.context.as_ref() != context {
+                return Err("binary binding context differs from the configured advice column");
+            }
+            if let Some(width) = data.binary_binding_exact_width(binding.cell.0) {
+                if binding.bits != width {
+                    return Err("binary binding width differs from the configured advice column");
+                }
+                if !first
+                    || data
+                        .binary_bound_cells
+                        .binary_search(&binding.cell)
+                        .is_err()
+                {
+                    return Err("unexpected binary binding for an advice column");
+                }
+            }
+        }
         let (mut layout, aliases) = Layout::compile(data, &instance_shape, &bound)?;
         let bindings = binary
             .bindings
             .iter()
             .map(|binding| {
-                let expected = data.binary_binding_context(binding.cell.0).unwrap_or_default();
-                if binding.context.as_ref() != expected {
-                    return Err("binary binding context differs from the configured advice column");
-                }
                 let atom = layout.resolve(&aliases, binding.cell)?;
                 layout.bound(atom, binding.bits)?;
                 Ok((binding.start, binding.bits, atom))
@@ -2168,6 +2188,28 @@ mod tests {
     }
 
     #[test]
+    fn exact_binary_bindings_check_addresses_multiplicity_and_width() {
+        use halo2_proofs::circuit::Value;
+
+        let mut cs = ConstraintSystem::default();
+        let column = cs.advice_column();
+        cs.require_exact_binary_bindings(column, 1, &[]);
+        let mut assembly = Assembly::new(4, &cs).unwrap();
+        assembly
+            .assign_advice(|| "delegated", column, 0, Value::<Fp>::unknown)
+            .unwrap();
+        let data = assembly.finish(cs);
+        let compile = |binary| {
+            Relation::compile_with_binary(&data, InstanceShape::unbounded([]), binary, false)
+        };
+        assert!(compile(bind_rows(&[0])).is_ok());
+        assert!(compile(bind_rows(&[])).is_err());
+        assert!(compile(bind_rows(&[0, 0])).is_err());
+        assert!(compile(bind_rows(&[0, 1])).is_err());
+        assert!(compile(bound_binary(2, (0, 0))).is_err());
+    }
+
+    #[test]
     fn binary_binding_contexts_must_match_each_configured_cell() {
         use halo2_proofs::circuit::Value;
 
@@ -2187,7 +2229,12 @@ mod tests {
                 let bit = builder.input().unwrap();
                 builder.bind_with_context((0, row), &[bit], tag).unwrap();
             }
-            Relation::compile_with_binary(&data, InstanceShape::unbounded([]), builder.build(), false)
+            Relation::compile_with_binary(
+                &data,
+                InstanceShape::unbounded([]),
+                builder.build(),
+                false,
+            )
         };
         assert!(compile(b"first").is_ok());
         assert!(compile(b"second").is_err());

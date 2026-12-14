@@ -64,7 +64,18 @@ impl<F: Field> Assembled<F> {
 
     /// Returns the configured context of a binary binding for the advice column.
     pub fn binary_binding_context(&self, column: usize) -> Option<&[u8]> {
-        self.cs.binary_bound_advice.get(&column).map(AsRef::as_ref)
+        self.cs
+            .binary_bound_advice
+            .get(&column)
+            .map(|requirement| requirement.context.as_ref())
+    }
+
+    /// Returns the required bit width if the column needs exact binary bindings.
+    pub fn binary_binding_exact_width(&self, column: usize) -> Option<usize> {
+        self.cs
+            .binary_bound_advice
+            .get(&column)
+            .and_then(|requirement| requirement.exact_width)
     }
 
     /// Returns the type and index of each column in the permutation argument.
