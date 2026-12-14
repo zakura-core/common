@@ -10,23 +10,25 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
-## [0.0.4-rc.1] - 2026-12-13
-
-### Changed
-
-- `OP_SIZE` now reads the length of the top stack item without copying its bytes
-  ([#902](https://github.com/zakura-core/common/pull/902)).
-
-### Fixed
-
-- `pq::check_body` now rejects scripts with unbalanced conditionals, more than
-  201 counted operations, or `OP_VERIF` or `OP_VERNOTIF` in any branch
-  ([#901](https://github.com/zakura-core/common/pull/901)).
-
-## [0.0.4-alpha.6] - 2026-12-10
+## [0.0.4] - 2026-12-14
 
 ### Added
 
+- Added the `pq` module, which evaluates the scripts that spend post-quantum
+  transparent outputs: `pq::eval_script`, `pq::SpendingInput`,
+  `pq::CheckBudget`, the `pq::SignatureChecker` trait, `pq::Error`,
+  `pq::signature_check_count`, the opcodes `pq::OP_CHECKBONSAISIG`,
+  `pq::OP_CHECKBONSAISIGVERIFY` and `pq::OP_CHECKBONSAISIGADD`, the hash type
+  `pq::SIGHASH_ALL`, and the size limits `pq::MAX_INPUT_BYTES`,
+  `pq::MAX_PUSH_BYTES`, `pq::MAX_STACK_BYTES` and `pq::MAX_SCRIPT_BYTES`
+  ([#789](https://github.com/zakura-core/common/pull/789)).
+- `interpreter::CallbackTransactionSignatureChecker` no longer needs the
+  `signature-validation` feature, and has an inherent `check_lock_time` that
+  checkers for other signature schemes can reuse
+  ([#790](https://github.com/zakura-core/common/pull/790)).
+- Added `pq::MAX_INPUT_CHECKS`, the most signature checks with a non-empty
+  signature one post-quantum input may run
+  ([#810](https://github.com/zakura-core/common/pull/810)).
 - Added `interpreter::Error::Pq160BitHash`, which a post-quantum script
   returns when it contains `OP_RIPEMD160`, `OP_SHA1` or `OP_HASH160`
   ([#854](https://github.com/zakura-core/common/pull/854)).
@@ -49,6 +51,33 @@ internal implementation details are not tracked here.
 
 ### Changed
 
+- `interpreter::Error` has the new variants `StackBytes`, `PqLegacyCheckSig`,
+  `PqMultisig`, `PqCheckBudget`, `PqNullFail` and
+  `PqMinimalIf` for post-quantum spends
+  ([#789](https://github.com/zakura-core/common/pull/789)).
+- `interpreter::Error` has the new variant `PqSignatureSize`, for Bonsai spends
+  ([#790](https://github.com/zakura-core/common/pull/790)).
+- `pq::CheckBudget::new` now caps a budget at `pq::MAX_INPUT_CHECKS` checks,
+  however large the input script, as the draft post-quantum transparent ZIP
+  requires. A spend that runs more is invalid
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+- Renamed the post-quantum opcodes `pq::OP_CHECKBONSAISIG`,
+  `pq::OP_CHECKBONSAISIGVERIFY` and `pq::OP_CHECKBONSAISIGADD` to
+  `pq::OP_CHECKPQSIG`, `pq::OP_CHECKPQSIGVERIFY` and `pq::OP_CHECKPQSIGADD`;
+  their byte values are unchanged
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+- Renamed the post-quantum size limits `pq::MAX_PUSH_BYTES`,
+  `pq::MAX_INPUT_BYTES` and `pq::MAX_SCRIPT_BYTES` to
+  `pq::MAX_ARGUMENT_BYTES`, `pq::MAX_INPUT_SCRIPT_BYTES` and
+  `pq::MAX_BODY_BYTES`; their values are unchanged
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+- Renamed `pq::SpendingInput::redeem_script` to `pq::SpendingInput::body`, and
+  `pq::Error::MissingScript` to `pq::Error::MissingBody`
+  ([#810](https://github.com/zakura-core/common/pull/810)).
+- Reduced the maximum serialized post-quantum input script from 512 KiB to
+  170 KiB (174,080 bytes), including all arguments and the pushed script body
+  ([#815](https://github.com/zakura-core/common/pull/815),
+  [#822](https://github.com/zakura-core/common/pull/822)).
 - A post-quantum script that contains `OP_RIPEMD160`, `OP_SHA1` or
   `OP_HASH160` as an opcode is invalid, whether or not the opcode executes.
   Legacy scripts keep all three opcodes, and post-quantum scripts keep
@@ -88,69 +117,14 @@ internal implementation details are not tracked here.
   nothing and is not checked. Legacy scripts are unchanged. This is a consensus change
   ([#859](https://github.com/zakura-core/common/pull/859)).
 - PQ signature opcodes pass the complete signature argument to the checker. The largest argument is 7,812 bytes ([#865](https://github.com/zakura-core/common/pull/865)).
+- `OP_SIZE` now reads the length of the top stack item without copying its bytes
+  ([#902](https://github.com/zakura-core/common/pull/902)).
 
-## [0.0.4-alpha.3] - 2026-12-06
+### Fixed
 
-### Changed
-
-- Reduced the maximum serialized post-quantum input script from 512 KiB to
-  170 KiB (174,080 bytes), including all arguments and the pushed script body
-  ([#815](https://github.com/zakura-core/common/pull/815),
-  [#822](https://github.com/zakura-core/common/pull/822)).
-
-## [0.0.4-alpha.2] - 2026-12-05
-
-### Added
-
-- Added `pq::MAX_INPUT_CHECKS`, the most signature checks with a non-empty
-  signature one post-quantum input may run
-  ([#810](https://github.com/zakura-core/common/pull/810)).
-
-### Changed
-
-- `pq::CheckBudget::new` now caps a budget at `pq::MAX_INPUT_CHECKS` checks,
-  however large the input script, as the draft post-quantum transparent ZIP
-  requires. A spend that runs more is invalid
-  ([#810](https://github.com/zakura-core/common/pull/810)).
-- Renamed the post-quantum opcodes `pq::OP_CHECKBONSAISIG`,
-  `pq::OP_CHECKBONSAISIGVERIFY` and `pq::OP_CHECKBONSAISIGADD` to
-  `pq::OP_CHECKPQSIG`, `pq::OP_CHECKPQSIGVERIFY` and `pq::OP_CHECKPQSIGADD`;
-  their byte values are unchanged
-  ([#810](https://github.com/zakura-core/common/pull/810)).
-- Renamed the post-quantum size limits `pq::MAX_PUSH_BYTES`,
-  `pq::MAX_INPUT_BYTES` and `pq::MAX_SCRIPT_BYTES` to
-  `pq::MAX_ARGUMENT_BYTES`, `pq::MAX_INPUT_SCRIPT_BYTES` and
-  `pq::MAX_BODY_BYTES`; their values are unchanged
-  ([#810](https://github.com/zakura-core/common/pull/810)).
-- Renamed `pq::SpendingInput::redeem_script` to `pq::SpendingInput::body`, and
-  `pq::Error::MissingScript` to `pq::Error::MissingBody`
-  ([#810](https://github.com/zakura-core/common/pull/810)).
-
-## [0.0.4-alpha.1] - 2026-12-05
-
-### Added
-
-- Added the `pq` module, which evaluates the scripts that spend post-quantum
-  transparent outputs: `pq::eval_script`, `pq::SpendingInput`,
-  `pq::CheckBudget`, the `pq::SignatureChecker` trait, `pq::Error`,
-  `pq::signature_check_count`, the opcodes `pq::OP_CHECKBONSAISIG`,
-  `pq::OP_CHECKBONSAISIGVERIFY` and `pq::OP_CHECKBONSAISIGADD`, the hash type
-  `pq::SIGHASH_ALL`, and the size limits `pq::MAX_INPUT_BYTES`,
-  `pq::MAX_PUSH_BYTES`, `pq::MAX_STACK_BYTES` and `pq::MAX_SCRIPT_BYTES`
-  ([#789](https://github.com/zakura-core/common/pull/789)).
-- `interpreter::CallbackTransactionSignatureChecker` no longer needs the
-  `signature-validation` feature, and has an inherent `check_lock_time` that
-  checkers for other signature schemes can reuse
-  ([#790](https://github.com/zakura-core/common/pull/790)).
-
-### Changed
-
-- `interpreter::Error` has the new variants `StackBytes`, `PqLegacyCheckSig`,
-  `PqMultisig`, `PqCheckBudget`, `PqNullFail` and
-  `PqMinimalIf` for post-quantum spends
-  ([#789](https://github.com/zakura-core/common/pull/789)).
-- `interpreter::Error` has the new variant `PqSignatureSize`, for Bonsai spends
-  ([#790](https://github.com/zakura-core/common/pull/790)).
+- `pq::check_body` now rejects scripts with unbalanced conditionals, more than
+  201 counted operations, or `OP_VERIF` or `OP_VERNOTIF` in any branch
+  ([#901](https://github.com/zakura-core/common/pull/901)).
 
 ## [0.0.3-rc.1] - 2026-11-29
 

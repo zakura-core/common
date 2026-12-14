@@ -10,7 +10,7 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
-## [7.0.0-alpha.3] - 2026-12-06
+## [7.0.0] - 2026-12-14
 
 ### Changed
 

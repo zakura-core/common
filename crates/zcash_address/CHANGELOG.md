@@ -10,32 +10,52 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
-## [7.0.0-alpha.7] - 2026-12-10
+## [7.0.0] - 2026-12-14
 
 ### Added
 
-- Added integrator cases to `unified::pq_lookup::TEST_VECTORS_JSON`
-  (`test-dependencies`): the lookup string of the published Bonsai
-  known-answer public key on each network, the same key beside an Orchard
-  receiver, and receivers with undefined scheme bytes. The public-key cases
-  carry `public_key_hex`
-  ([#885](https://github.com/zakura-core/common/pull/885)).
-
-### Fixed
-
-- `unified::Encoding::try_from_items` parses an opaque item with a recognized
-  typecode in a Unified Full or Incoming Viewing Key, as it already did in a
-  Unified Address, and refuses one with a metadata typecode. It accepted a
-  malformed opaque item of a known typecode, so it built a viewing key whose
-  encoding does not decode, and it kept a well-formed one opaque, so the
-  encoding decoded to another value. A Revision 0 viewing key still keeps an
-  opaque item with typecode 0x01, which has no meaning there
-  ([#891](https://github.com/zakura-core/common/pull/891)).
-
-## [7.0.0-alpha.6] - 2026-12-10
-
-### Added
-
+- Added [ZIP 316] Revision 2 support, ported from upstream `zcash_address`
+  0.14.0: the `zu` and `tu` Unified Address prefixes and their Testnet and
+  Regtest forms, the Revision 2 viewing key prefixes, metadata items
+  (`unified::Uitem`, `unified::MetadataItem`, `unified::MetadataTypecode`)
+  with the MUST-understand rule, Address Expiry Height and Address Expiry
+  Time, transparent-only Unified Addresses, P2SH viewing key items, the
+  `unified::Revision` type, and the `constants` module of address and
+  container encoding prefixes
+  ([#782](https://github.com/zakura-core/common/pull/782)).
+- Added a post-quantum transparent receiver to Unified Addresses:
+  `unified::PqScheme` (`Bonsai`), `unified::DataTypecode::PqTransparent`,
+  `unified::Receiver::PqTransparent`, and the provisional typecode
+  `unified::PQ_BONSAI_TYPECODE` (`0x04`). A receiver carries the bare 32-byte
+  commitment its output holds. It counts as a transparent receiver, so it may
+  not be the only receiver of a Revision 0 address, it may be the only receiver
+  of a Revision 2 `tu` address, and a `zu` address may not hold it. A
+  Bonsai-bearing address may hold only Bonsai and optionally one Orchard
+  receiver, and `unified::ParseError::InvalidBonsaiCompanion` rejects any other
+  data item. No viewing key item is defined for `0x04` yet, so a viewing key
+  keeps one as an unknown item. The typecode is provisional until the ZIP
+  process assigns one
+  ([#792](https://github.com/zakura-core/common/pull/792)).
+- Added `unified::PqScheme::format` and `scheme`, the format (`0x00`) and
+  scheme (`0x01`) bytes of the output that pays a scheme
+  ([#792](https://github.com/zakura-core/common/pull/792)).
+- Added `unified::pq_lookup`, which parses a lookup string: a ZIP 316 Revision 2
+  `tu` address whose only data item is one post-quantum receiver, the form that
+  names a post-quantum key to an indexer. `pq_lookup::parse` returns a
+  `PqLookup` with the scheme, the commitment and the canonical string
+  (lowercase, without metadata items), or a `PqLookupError`. It refuses strings
+  longer than `pq_lookup::MAX_LENGTH` (256) before decoding, ignores Address
+  Expiry items, and follows BIP 350 where the general decoder does not: it
+  accepts an all-uppercase string and rejects non-zero padding bits.
+  `pq_lookup::encode` writes the canonical string. With `test-dependencies`,
+  `pq_lookup::TEST_VECTORS_JSON` holds the shared lookup vectors
+  ([#793](https://github.com/zakura-core/common/pull/793)).
+- Added `unified::PqReceiver`, a post-quantum receiver as the draft
+  post-quantum transparent ZIP defines it: a scheme byte followed by the
+  32-byte commitment an output carries, and the constants
+  `unified::PQ_FORMAT_0`, `unified::PQ_COMMITMENT_BYTES` and
+  `unified::PQ_RECEIVER_BYTES`
+  ([#812](https://github.com/zakura-core/common/pull/812)).
 - Added `unified::ParseError::PqItemInFullViewingKey`, returned for a Unified
   Full Viewing Key that holds a post-quantum item (typecode `0x04`)
   ([#833](https://github.com/zakura-core/common/pull/833)).
@@ -46,9 +66,43 @@ internal implementation details are not tracked here.
   container under the rules that `unified::Encoding::decode` applies. Use it to
   rebuild a decoded container from its items
   ([#833](https://github.com/zakura-core/common/pull/833)).
+- Added integrator cases to `unified::pq_lookup::TEST_VECTORS_JSON`
+  (`test-dependencies`): the lookup string of the published Bonsai
+  known-answer public key on each network, the same key beside an Orchard
+  receiver, and receivers with undefined scheme bytes. The public-key cases
+  carry `public_key_hex`
+  ([#885](https://github.com/zakura-core/common/pull/885)).
 
 ### Changed
 
+- **Breaking:** `unified::Typecode` is now `Typecode::Data(DataTypecode)` or
+  `Typecode::Metadata(MetadataTypecode)`, and containers hold
+  `Uitem<Self::Item>` values, as in upstream `zcash_address` 0.14.0
+  ([#782](https://github.com/zakura-core/common/pull/782)).
+- **Breaking:** container items parse with `SealedItem::parse` in place of
+  `TryFrom<(u32, &[u8])>`
+  ([#782](https://github.com/zakura-core/common/pull/782)).
+- Decoding rejects a typecode above the CompactSize bound and a container that
+  can't be decoded ([#782](https://github.com/zakura-core/common/pull/782)).
+- F4Jumble accepts inputs of 38 bytes or more, down from 48, so a
+  transparent-only Revision 2 address with one P2PKH receiver encodes
+  ([#782](https://github.com/zakura-core/common/pull/782)).
+- A post-quantum receiver's data is now 33 bytes, the scheme byte then the
+  commitment, under typecode `0x04` for output format 0. Addresses and lookup
+  strings written with the previous 32-byte form no longer decode
+  ([#812](https://github.com/zakura-core/common/pull/812)).
+- Renamed `unified::PQ_BONSAI_TYPECODE` to `unified::PQ_FORMAT_0_TYPECODE`,
+  and `unified::ParseError::InvalidBonsaiCompanion` to
+  `unified::ParseError::InvalidPqCompanion`
+  ([#812](https://github.com/zakura-core/common/pull/812)).
+- `unified::PqScheme` gains `Unknown(u8)`, so a receiver whose scheme this
+  crate does not know still decodes, with `from_byte` and `byte` in place of
+  its typecode, format, scheme and length methods
+  ([#812](https://github.com/zakura-core/common/pull/812)).
+- `unified::Receiver::PqTransparent` now holds a `unified::PqReceiver`,
+  `unified::DataTypecode::PqTransparent` carries no scheme, and
+  `unified::pq_lookup::encode` takes a `unified::PqReceiver`
+  ([#812](https://github.com/zakura-core/common/pull/812)).
 - A Revision 0 unified container with a post-quantum item (typecode `0x04`)
   is now rejected with `ParseError::NotDefinedInRevision`, on construction and
   on decoding. A post-quantum-only Revision 0 address fails with that error
@@ -111,97 +165,14 @@ internal implementation details are not tracked here.
   any additional data item except Orchard. Importing and re-encoding a key
   preserves companions with unrecognised typecodes
   ([#878](https://github.com/zakura-core/common/pull/878)).
-
-## [7.0.0-alpha.3] - 2026-12-06
-
-### Added
-
-- Added `unified::PqReceiver`, a post-quantum receiver as the draft
-  post-quantum transparent ZIP defines it: a scheme byte followed by the
-  32-byte commitment an output carries, and the constants
-  `unified::PQ_FORMAT_0`, `unified::PQ_COMMITMENT_BYTES` and
-  `unified::PQ_RECEIVER_BYTES`
-  ([#812](https://github.com/zakura-core/common/pull/812)).
-
-### Changed
-
-- A post-quantum receiver's data is now 33 bytes, the scheme byte then the
-  commitment, under typecode `0x04` for output format 0. Addresses and lookup
-  strings written with the previous 32-byte form no longer decode
-  ([#812](https://github.com/zakura-core/common/pull/812)).
-- Renamed `unified::PQ_BONSAI_TYPECODE` to `unified::PQ_FORMAT_0_TYPECODE`,
-  and `unified::ParseError::InvalidBonsaiCompanion` to
-  `unified::ParseError::InvalidPqCompanion`
-  ([#812](https://github.com/zakura-core/common/pull/812)).
-- `unified::PqScheme` gains `Unknown(u8)`, so a receiver whose scheme this
-  crate does not know still decodes, with `from_byte` and `byte` in place of
-  its typecode, format, scheme and length methods
-  ([#812](https://github.com/zakura-core/common/pull/812)).
-- `unified::Receiver::PqTransparent` now holds a `unified::PqReceiver`,
-  `unified::DataTypecode::PqTransparent` carries no scheme, and
-  `unified::pq_lookup::encode` takes a `unified::PqReceiver`
-  ([#812](https://github.com/zakura-core/common/pull/812)).
-
-## [7.0.0-alpha.2] - 2026-12-05
-
-### Added
-
-- Added a post-quantum transparent receiver to Unified Addresses:
-  `unified::PqScheme` (`Bonsai`), `unified::DataTypecode::PqTransparent`,
-  `unified::Receiver::PqTransparent`, and the provisional typecode
-  `unified::PQ_BONSAI_TYPECODE` (`0x04`). A receiver carries the bare 32-byte
-  commitment its output holds. It counts as a transparent receiver, so it may
-  not be the only receiver of a Revision 0 address, it may be the only receiver
-  of a Revision 2 `tu` address, and a `zu` address may not hold it. A
-  Bonsai-bearing address may hold only Bonsai and optionally one Orchard
-  receiver, and `unified::ParseError::InvalidBonsaiCompanion` rejects any other
-  data item. No viewing key item is defined for `0x04` yet, so a viewing key
-  keeps one as an unknown item. The typecode is provisional until the ZIP
-  process assigns one
-  ([#792](https://github.com/zakura-core/common/pull/792)).
-- Added `unified::PqScheme::format` and `scheme`, the format (`0x00`) and
-  scheme (`0x01`) bytes of the output that pays a scheme
-  ([#792](https://github.com/zakura-core/common/pull/792)).
-- Added `unified::pq_lookup`, which parses a lookup string: a ZIP 316 Revision 2
-  `tu` address whose only data item is one post-quantum receiver, the form that
-  names a post-quantum key to an indexer. `pq_lookup::parse` returns a
-  `PqLookup` with the scheme, the commitment and the canonical string
-  (lowercase, without metadata items), or a `PqLookupError`. It refuses strings
-  longer than `pq_lookup::MAX_LENGTH` (256) before decoding, ignores Address
-  Expiry items, and follows BIP 350 where the general decoder does not: it
-  accepts an all-uppercase string and rejects non-zero padding bits.
-  `pq_lookup::encode` writes the canonical string. With `test-dependencies`,
-  `pq_lookup::TEST_VECTORS_JSON` holds the shared lookup vectors
-  ([#793](https://github.com/zakura-core/common/pull/793)).
-
-## [7.0.0-alpha.1] - 2026-12-05
-
-### Added
-
-- Added [ZIP 316] Revision 2 support, ported from upstream `zcash_address`
-  0.14.0: the `zu` and `tu` Unified Address prefixes and their Testnet and
-  Regtest forms, the Revision 2 viewing key prefixes, metadata items
-  (`unified::Uitem`, `unified::MetadataItem`, `unified::MetadataTypecode`)
-  with the MUST-understand rule, Address Expiry Height and Address Expiry
-  Time, transparent-only Unified Addresses, P2SH viewing key items, the
-  `unified::Revision` type, and the `constants` module of address and
-  container encoding prefixes
-  ([#782](https://github.com/zakura-core/common/pull/782)).
-
-### Changed
-
-- **Breaking:** `unified::Typecode` is now `Typecode::Data(DataTypecode)` or
-  `Typecode::Metadata(MetadataTypecode)`, and containers hold
-  `Uitem<Self::Item>` values, as in upstream `zcash_address` 0.14.0
-  ([#782](https://github.com/zakura-core/common/pull/782)).
-- **Breaking:** container items parse with `SealedItem::parse` in place of
-  `TryFrom<(u32, &[u8])>`
-  ([#782](https://github.com/zakura-core/common/pull/782)).
-- Decoding rejects a typecode above the CompactSize bound and a container that
-  can't be decoded ([#782](https://github.com/zakura-core/common/pull/782)).
-- F4Jumble accepts inputs of 38 bytes or more, down from 48, so a
-  transparent-only Revision 2 address with one P2PKH receiver encodes
-  ([#782](https://github.com/zakura-core/common/pull/782)).
+- `unified::Encoding::try_from_items` parses an opaque item with a recognized
+  typecode in a Unified Full or Incoming Viewing Key, as it already did in a
+  Unified Address, and refuses one with a metadata typecode. It accepted a
+  malformed opaque item of a known typecode, so it built a viewing key whose
+  encoding does not decode, and it kept a well-formed one opaque, so the
+  encoding decoded to another value. A Revision 0 viewing key still keeps an
+  opaque item with typecode 0x01, which has no meaning there
+  ([#891](https://github.com/zakura-core/common/pull/891)).
 
 ## [3.0.0] - 2026-10-13
 
