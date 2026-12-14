@@ -66,13 +66,11 @@ internal implementation details are not tracked here.
     script. Parsing and combining retain unusable origins. Signing by origin skips them.
   - For PQ-only inputs with lock-time requirements, signing and finalization
     require the exact ZIP 374 lock time, preferring height when all inputs allow it.
-  - Updated `KeyOrigin` to carry `coin_type`, `scheme`, `index`, and
-    `mode` (with `KeyTree::SingleKey { scope: u32 }` validated in
-    `0..=1`), removed `derivation_version`, and updated
-    `Bundle::sign_by_origin` / `PreparedSigner::sign_by_origin` to take
-    `coin_type` and skip origins whose `coin_type` differs.
+  - Updated `Bundle::sign_by_origin` / `PreparedSigner::sign_by_origin` to
+    take `coin_type` and skip origins whose coin type differs.
   - Added `ParseError::{InvalidRequiredTimeLockTime, InvalidRequiredHeightLockTime}`
-    and `SpendFinalizerError::{InvalidIndex, MissingBody, InvalidInputScript}`
+    and `SpendFinalizerError::{TransactionRule, InvalidIndex, MissingBody,
+    StandardBody, InvalidInputScript}`
     ([#894](https://github.com/zakura-core/common/pull/894)).
 - The external transaction builder and PCZT signer now refuse Bonsai signatures that
   skip a qualifying counter. Handle the new `PqSignatureError::NonCanonical` variant
@@ -91,17 +89,11 @@ internal implementation details are not tracked here.
   signature-to-`input_script` equality check on parse/combine so
   finalized copies combine cleanly with partially signed copies
   ([#894](https://github.com/zakura-core/common/pull/894)).
-- Removed `KeyOrigin::derivation_version`, `KeyOrigin::key_index` (now
-  `KeyOrigin::index`), and `KeyOrigin::profile` (now `KeyOrigin::mode`)
-  ([#894](https://github.com/zakura-core/common/pull/894)).
-
-### Fixed
-
-- Corrected the documented ZIP 48 derivation path for
-  `transaction::pq::pczt::KeyTree::Threshold`. Signers insert a hardened
-  zero between the script type and the address index when deriving a
-  cosigner key from a PCZT origin
-  ([#900](https://github.com/zakura-core/common/pull/900)).
+- Removed `KeyTree`, `ParseError::KeyTreeMismatch`, and the `KeyOrigin`
+  accessors `account`, `tree`, `key_index`, `profile`, and
+  `derivation_version`. Use `zip_number()`, `path()`, `scheme()`, and
+  `mode()` instead ([#894](https://github.com/zakura-core/common/pull/894),
+  [#907](https://github.com/zakura-core/common/pull/907)).
 
 ## [7.0.0-alpha.8] - 2026-12-11
 
