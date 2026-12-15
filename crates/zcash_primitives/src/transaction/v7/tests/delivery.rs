@@ -4,6 +4,7 @@
 // The tests use `std` even when the crate is built without it.
 extern crate std;
 
+use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -392,29 +393,62 @@ fn assert_malformed_delivery(bytes: &[u8], case: &str) {
     );
 }
 
+/// The first byte of a `compactSize` whose value follows as a little-endian `u16`.
+const COMPACT_SIZE_U16: u8 = 0xfd;
+/// The first byte of a `compactSize` whose value follows as a little-endian `u32`.
+const COMPACT_SIZE_U32: u8 = 0xfe;
+/// The first byte of a `compactSize` whose value follows as a little-endian `u64`.
+const COMPACT_SIZE_U64: u8 = 0xff;
+/// A byte that follows the last entry, where the payload must end.
+const TRAILING_BYTE: u8 = 0x07;
+/// The filler byte of an over-long entry.
+const OVER_LONG_FILLER: u8 = 0xab;
+
+/// `len` behind a `compactSize` prefix of `marker`, which is non-canonical (or too long)
+/// for every delivery length.
+fn wide_len_prefix(marker: u8, len: u64) -> Vec<u8> {
+    let mut prefix = vec![marker];
+    match marker {
+        COMPACT_SIZE_U16 => prefix.extend_from_slice(&u16::try_from(len).unwrap().to_le_bytes()),
+        COMPACT_SIZE_U32 => prefix.extend_from_slice(&u32::try_from(len).unwrap().to_le_bytes()),
+        COMPACT_SIZE_U64 => prefix.extend_from_slice(&len.to_le_bytes()),
+        _ => unreachable!("only the wide compactSize markers are used"),
+    }
+    prefix
+}
+
 #[test]
 fn malformed_delivery_payloads_are_rejected() {
+    const SHORT: usize = 32;
     let too_long = MAX_DELIVERY_LEN + 1;
-    let mut over = vec![0xfd];
-    over.extend_from_slice(&u16::try_from(too_long).unwrap().to_le_bytes());
-    over.extend(core::iter::repeat_n(0xab, too_long));
+    let mut over = wide_len_prefix(COMPACT_SIZE_U16, u64::try_from(too_long).unwrap());
+    over.extend(core::iter::repeat_n(OVER_LONG_FILLER, too_long));
     let mut mixed_tail = Vec::new();
     entry(253, 1).write(&mut mixed_tail).unwrap();
     mixed_tail.extend_from_slice(&over);
     assert_malformed_delivery(&with_delivery_tail(MIXED, &mixed_tail), "2049 bytes");
 
-    // 32 bytes behind a three-byte length prefix, then the second entry.
-    let mut non_canonical = vec![0xfd, 32, 0];
-    non_canonical.extend_from_slice(entry(32, 1).as_bytes());
-    entry(1600, 2).write(&mut non_canonical).unwrap();
+    // 32 bytes behind a wide length prefix, then the second entry.
+    for marker in [COMPACT_SIZE_U16, COMPACT_SIZE_U32, COMPACT_SIZE_U64] {
+        let mut non_canonical = wide_len_prefix(marker, u64::try_from(SHORT).unwrap());
+        non_canonical.extend_from_slice(entry(SHORT, 1).as_bytes());
+        entry(1600, 2).write(&mut non_canonical).unwrap();
+        assert_malformed_delivery(
+            &with_delivery_tail(SHIELDING, &non_canonical),
+            &format!("non-canonical length behind {marker:#x}"),
+        );
+        // An empty string with a wide length prefix, then the second, canonical, one.
+        let mut empty = wide_len_prefix(marker, 0);
+        empty.push(0);
+        assert_malformed_delivery(
+            &with_delivery_tail(EMPTY, &empty),
+            &format!("non-canonical empty length behind {marker:#x}"),
+        );
+    }
+    // A length that does not fit in any delivery entry, behind the widest prefix.
     assert_malformed_delivery(
-        &with_delivery_tail(SHIELDING, &non_canonical),
-        "non-canonical length",
-    );
-    // An empty string with a three-byte length prefix.
-    assert_malformed_delivery(
-        &with_delivery_tail(EMPTY, &[0xfd, 0, 0, 0]),
-        "non-canonical empty length",
+        &with_delivery_tail(EMPTY, &wide_len_prefix(COMPACT_SIZE_U64, u64::MAX)),
+        "u64 length",
     );
 
     let mut truncated = Vec::new();
@@ -427,7 +461,10 @@ fn malformed_delivery_payloads_are_rejected() {
     assert_malformed_delivery(&with_delivery_tail(EMPTY, &[0]), "missing entry");
     assert_malformed_delivery(&with_delivery_tail(EMPTY, &[]), "missing entries");
     assert_malformed_delivery(&with_delivery_tail(EMPTY, &[0, 0, 0]), "extra entry");
-    assert_malformed_delivery(&with_delivery_tail(EMPTY, &[0, 0, 0x07]), "trailing byte");
+    assert_malformed_delivery(
+        &with_delivery_tail(EMPTY, &[0, 0, TRAILING_BYTE]),
+        "trailing byte",
+    );
 }
 
 /// Sets the variant of every Ironwood entry in the maps chosen by `maps`, which lists the

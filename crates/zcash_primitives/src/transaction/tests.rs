@@ -1133,6 +1133,18 @@ proptest! {
     fn tx_serialization_roundtrip_nu9(tx in arb_tx(BranchId::Nu9)) {
         check_roundtrip(tx)?;
     }
+
+    /// Every case here has an Ironwood bundle with delivery data, so the delivery variant
+    /// is covered however rarely the general strategy produces it.
+    #[test]
+    fn tx_serialization_roundtrip_nu9_delivery(
+        tx in arb_tx(BranchId::Nu9).prop_filter(
+            "an Ironwood bundle with delivery data",
+            |tx| tx.ironwood_bundle().is_some_and(|b| b.delivery().is_some()),
+        )
+    ) {
+        check_roundtrip(tx)?;
+    }
 }
 
 #[cfg(test)]

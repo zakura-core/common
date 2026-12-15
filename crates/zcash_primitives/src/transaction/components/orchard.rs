@@ -732,6 +732,11 @@ pub mod testing {
         }
     }
 
+    /// How often [`arb_ironwood_bundle_for_branch`] gives an Ironwood bundle delivery data
+    /// where the branch allows it: mostly, so that the delivery variant dominates, while
+    /// variant 0 stays covered.
+    const DELIVERY_PROBABILITY: f64 = 0.75;
+
     /// Generates Ironwood bundles for a transaction of version `v` in the consensus branch
     /// `branch`: as [`arb_ironwood_bundle_for_version`], and, where the branch activates
     /// the Ironwood delivery variant of v7, with or without delivery data.
@@ -744,7 +749,7 @@ pub mod testing {
                 .prop_flat_map(|bundle| match bundle {
                     Some(bundle) => {
                         let n_actions = bundle.actions().len();
-                        prop::option::of(arb_delivery(n_actions))
+                        prop::option::weighted(DELIVERY_PROBABILITY, arb_delivery(n_actions))
                             .prop_map(move |delivery| {
                                 Some(match delivery {
                                     Some(delivery) => {
