@@ -395,6 +395,9 @@ impl Clone for Transaction {
 impl<A: Authorization> TransactionData<A> {
     /// Constructs a `TransactionData` from its constituent parts.
     ///
+    /// Pass a known [`BranchId`] or, when rebuilding a transaction, pass
+    /// [`Self::transaction_branch`] to preserve its exact wire ID.
+    ///
     /// # Panics
     ///
     /// Panics if `version` is v7, whose transactions have parts this constructor does not
@@ -402,7 +405,7 @@ impl<A: Authorization> TransactionData<A> {
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts(
         version: TxVersion,
-        consensus_branch_id: BranchId,
+        consensus_branch_id: impl Into<TransactionBranch>,
         lock_time: u32,
         expiry_height: BlockHeight,
         transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
@@ -441,9 +444,12 @@ impl<A: Authorization> TransactionData<A> {
     /// the wrong field is invalid and can be rejected by later serialization or
     /// commitment construction because the bundle flags and domains are protocol
     /// specific.
+    ///
+    /// Pass a known [`BranchId`] or, when rebuilding a transaction, pass
+    /// [`Self::transaction_branch`] to preserve its exact wire ID.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_v6(
-        consensus_branch_id: BranchId,
+        consensus_branch_id: impl Into<TransactionBranch>,
         lock_time: u32,
         expiry_height: BlockHeight,
         transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
@@ -524,9 +530,12 @@ impl<A: Authorization> TransactionData<A> {
     /// transaction.
     ///
     /// [ZIP 248]: https://zips.z.cash/zip-0248
+    ///
+    /// Pass a known [`BranchId`] or, when rebuilding a transaction, pass
+    /// [`Self::transaction_branch`] to preserve its exact wire ID.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_v7(
-        consensus_branch_id: BranchId,
+        consensus_branch_id: impl Into<TransactionBranch>,
         lock_time: u32,
         expiry_height: BlockHeight,
         transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
@@ -555,6 +564,9 @@ impl<A: Authorization> TransactionData<A> {
 
     /// The known branch whose rules apply. For wallet-selected branches use
     /// [`Self::transaction_branch`] to obtain the exact ID committed on the wire.
+    #[deprecated(
+        note = "use transaction_branch().rules() for installed rules, transaction_branch().raw() for the wire ID, or transaction_branch() to rebuild"
+    )]
     pub fn consensus_branch_id(&self) -> BranchId {
         self.branch.rules()
     }

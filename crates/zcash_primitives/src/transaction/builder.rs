@@ -975,8 +975,8 @@ impl BuildResult {
 /// were shuffled in creating the transaction's shielded bundles.
 #[cfg(feature = "pczt")]
 #[derive(Debug)]
-pub struct PcztResult<P: consensus::Parameters> {
-    pub pczt_parts: PcztParts<P>,
+pub struct PcztResult<P: consensus::Parameters, B = BranchId> {
+    pub pczt_parts: PcztParts<P, B>,
     pub sapling_meta: SaplingMetadata,
     pub orchard_meta: orchard::builder::BundleMetadata,
     pub ironwood_meta: orchard::builder::BundleMetadata,
@@ -985,10 +985,13 @@ pub struct PcztResult<P: consensus::Parameters> {
 /// The components of a PCZT.
 #[cfg(feature = "pczt")]
 #[derive(Debug)]
-pub struct PcztParts<P: consensus::Parameters> {
+pub struct PcztParts<P: consensus::Parameters, B = BranchId> {
     pub params: P,
     pub version: TxVersion,
-    pub consensus_branch_id: BranchId,
+    /// Ordinary builds carry a known [`BranchId`]. For parts returned by
+    /// [`Builder::build_for_pczt_on_branch`], serialize the selected branch's
+    /// [`raw()`](super::TransactionBranch::raw) ID in the PCZT global fields.
+    pub consensus_branch_id: B,
     pub lock_time: u32,
     pub expiry_height: BlockHeight,
     /// The explicit transaction fee in zatoshis.
@@ -1250,6 +1253,21 @@ impl<P, U> Builder<P, U> {
         self.sapling_builder
             .as_ref()
             .map_or_else(|| &[][..], |b| b.outputs())
+    }
+
+    #[cfg(any(feature = "pczt", all(feature = "circuits", feature = "wallet")))]
+    fn select_branch<FE>(&mut self, branch: super::TransactionBranch) -> Result<(), Error<FE>> {
+        if branch.rules() != self.branch.rules()
+            || (self.build_config.is_coinbase() && branch != self.branch)
+        {
+            return Err(Error::TargetIncompatible(
+                branch.rules(),
+                self.transaction_version()?,
+                None,
+            ));
+        }
+        self.branch = branch;
+        Ok(())
     }
 
     /// At NU8 a wallet can send v5 unless the transaction needs Ironwood, or has a
@@ -2194,16 +2212,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         output_prover: &OP,
         fee_rule: &FR,
     ) -> Result<BuildResult, Error<FR::Error>> {
-        if branch.rules() != self.branch.rules()
-            || (self.build_config.is_coinbase() && branch != self.branch)
-        {
-            return Err(Error::TargetIncompatible(
-                branch.rules(),
-                self.transaction_version()?,
-                None,
-            ));
-        }
-        self.branch = branch;
+        self.select_branch(branch)?;
         self.build(
             transparent_signing_set,
             sapling_extsks,
@@ -2782,9 +2791,40 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// builder holds for it: the Signer role signs every post-quantum input.
     pub fn build_for_pczt<R: Rng + CryptoRng, FR: FeeRule>(
         self,
-        mut rng: R,
+        rng: R,
         fee_rule: &FR,
     ) -> Result<PcztResult<P>, Error<FR::Error>> {
+        let branch = self.branch.rules();
+        self.build_pczt_parts(branch, rng, fee_rule)
+    }
+
+    /// Builds a PCZT for a wallet-selected branch. Pass the returned
+    /// `pczt_parts.consensus_branch_id` directly to the transaction constructor
+    /// and use its `raw()` value for the PCZT wire ID.
+    ///
+    /// In addition to [`Self::build_for_pczt`] errors, returns
+    /// [`Error::TargetIncompatible`] if the rules differ from those at the
+    /// target height or a coinbase would change branch.
+    pub fn build_for_pczt_on_branch<R: Rng + CryptoRng, FR: FeeRule>(
+        self,
+        branch: super::TransactionBranch,
+        rng: R,
+        fee_rule: &FR,
+    ) -> Result<PcztResult<P, super::TransactionBranch>, Error<FR::Error>> {
+        self.build_pczt_parts(branch, rng, fee_rule)
+    }
+
+    fn build_pczt_parts<
+        B: Copy + Into<super::TransactionBranch>,
+        R: Rng + CryptoRng,
+        FR: FeeRule,
+    >(
+        mut self,
+        branch: B,
+        mut rng: R,
+        fee_rule: &FR,
+    ) -> Result<PcztResult<P, B>, Error<FR::Error>> {
+        self.select_branch(branch.into())?;
         let version = self.transaction_version()?;
         // A v7 coinbase transaction has a coinbase bundle, which PCZTs do not represent.
         if version == TxVersion::V7 && !matches!(self.build_config, BuildConfig::Standard { .. }) {
@@ -2903,7 +2943,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             pczt_parts: PcztParts {
                 params: self.params,
                 version,
-                consensus_branch_id: self.branch.rules(),
+                consensus_branch_id: branch,
                 lock_time: 0,
                 expiry_height: self.expiry_height,
                 fee,
@@ -3610,7 +3650,7 @@ mod tests {
 
         let mut network = nu7_test_network();
         network.nu8 = Some(12u32.into());
-        for explicit_version in [None, Some(TxVersion::V6)] {
+        let payment = |explicit_version| {
             let mut builder = Builder::new(
                 network,
                 12u32.into(),
@@ -3654,11 +3694,13 @@ mod tests {
                 )
                 .unwrap();
 
-            let res = builder
-                .build_for_pczt(
-                    thread_rng(),
-                    &crate::transaction::fees::zip317::FeeRule::standard(),
-                )
+            builder
+        };
+        let fee = crate::transaction::fees::zip317::FeeRule::standard();
+        let branch = crate::transaction::TransactionBranch::compatible_nu8(0x12345678).unwrap();
+        for explicit_version in [None, Some(TxVersion::V6)] {
+            let res = payment(explicit_version)
+                .build_for_pczt(thread_rng(), &fee)
                 .unwrap();
             assert_eq!(
                 res.pczt_parts.version,
@@ -3668,7 +3710,31 @@ mod tests {
                 res.pczt_parts.consensus_branch_id,
                 zcash_protocol::consensus::BranchId::Nu8
             );
+
+            let selected = payment(explicit_version)
+                .build_for_pczt_on_branch(branch, thread_rng(), &fee)
+                .unwrap()
+                .pczt_parts;
+            assert_eq!(selected.version, res.pczt_parts.version);
+            assert_eq!(selected.consensus_branch_id, branch);
         }
+        assert!(matches!(
+            payment(None).build_for_pczt_on_branch(
+                zcash_protocol::consensus::BranchId::Nu7.into(),
+                thread_rng(),
+                &fee,
+            ),
+            Err(super::Error::TargetIncompatible(..))
+        ));
+        let coinbase = Builder::new(
+            network,
+            12u32.into(),
+            BuildConfig::Coinbase { miner_data: None },
+        );
+        assert!(matches!(
+            coinbase.build_for_pczt_on_branch(branch, thread_rng(), &fee),
+            Err(super::Error::TargetIncompatible(..))
+        ));
     }
 
     #[test]
@@ -4769,7 +4835,7 @@ mod tests {
             assert_eq!(parsed.version(), version);
             assert_eq!(parsed.transaction_branch(), future);
             assert_eq!(parsed.transaction_branch().raw(), raw);
-            assert_eq!(parsed.consensus_branch_id(), BranchId::Nu8);
+            assert_eq!(parsed.transaction_branch().rules(), BranchId::Nu8);
             assert_eq!(parsed.txid(), tx.txid());
             assert_eq!(parsed.auth_commitment(), tx.auth_commitment());
 

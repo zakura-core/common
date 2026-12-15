@@ -764,7 +764,7 @@ fn pq_signatures_commit_to_the_wallet_replay_domain() {
     );
     let parsed = Transaction::read_for_branch(&wire[..], future).unwrap();
     assert_eq!(parsed.transaction_branch(), future);
-    assert_eq!(parsed.consensus_branch_id(), BranchId::Nu8);
+    assert_eq!(parsed.transaction_branch().rules(), BranchId::Nu8);
     let previous = pq_previous_outputs(&tx);
     assert_eq!(
         parsed.prepare_pq_inputs(&[], &previous).unwrap().verify(0),

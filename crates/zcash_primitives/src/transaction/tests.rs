@@ -275,7 +275,7 @@ fn v6_branch_reconstruction_preserves_ironwood_bundle() {
 
     let legacy_rebuilt = TransactionData::from_parts(
         tx_data.version(),
-        tx_data.consensus_branch_id(),
+        tx_data.transaction_branch(),
         tx_data.lock_time(),
         tx_data.expiry_height(),
         tx_data.transparent_bundle().cloned(),
@@ -289,7 +289,7 @@ fn v6_branch_reconstruction_preserves_ironwood_bundle() {
     assert_ne!(legacy_rebuilt.txid(), original_txid);
 
     let rebuilt = TransactionData::from_parts_v6(
-        tx_data.consensus_branch_id(),
+        tx_data.transaction_branch(),
         tx_data.lock_time(),
         tx_data.expiry_height(),
         tx_data.transparent_bundle().cloned(),
@@ -985,7 +985,7 @@ fn v6_shielded_bundle_under_a_branch_before_nu6_3_is_refused_at_decode() {
 fn check_roundtrip(tx: Transaction) -> Result<(), TestCaseError> {
     let mut txn_bytes = vec![];
     tx.write(&mut txn_bytes).unwrap();
-    let txo = Transaction::read(&txn_bytes[..], tx.consensus_branch_id()).unwrap();
+    let txo = Transaction::read(&txn_bytes[..], tx.transaction_branch().rules()).unwrap();
 
     prop_assert_eq!(tx.v7_fields(), txo.v7_fields());
     // The v5 generator may give spends different anchors even though the wire format
@@ -1256,7 +1256,7 @@ fn zip_0244() {
 
         let tdata = TransactionData::from_parts(
             txdata.version(),
-            txdata.consensus_branch_id(),
+            txdata.transaction_branch(),
             txdata.lock_time(),
             txdata.expiry_height(),
             test_bundle,
@@ -1536,7 +1536,45 @@ fn wallet_branches_preserve_the_wire_id_without_relaxing_normal_reads() {
         assert_ne!(parsed.txid(), tx.txid());
         assert_ne!(parsed.auth_commitment(), tx.auth_commitment());
         let mut encoded = Vec::new();
-        parsed.write(&mut encoded).unwrap();
+        let branch = parsed.transaction_branch();
+        let rebuilt = match version {
+            TxVersion::V5 => {
+                TransactionData::from_parts(version, branch, 0, 25.into(), None, None, None, None)
+            }
+            TxVersion::V6 => {
+                TransactionData::from_parts_v6(branch, 0, 25.into(), None, None, None, None)
+            }
+            _ => unreachable!(),
+        }
+        .freeze()
+        .unwrap();
+        assert_eq!(rebuilt.txid(), parsed.txid());
+        assert_eq!(rebuilt.auth_commitment(), parsed.auth_commitment());
+        rebuilt.write(&mut encoded).unwrap();
         assert_eq!(encoded, wire);
     }
+}
+
+#[test]
+fn v7_parts_preserve_the_selected_branch() {
+    let branch = super::TransactionBranch::compatible_nu8(0x12345678).unwrap();
+    let tx = TransactionData::<super::Authorized>::from_parts_v7(
+        branch,
+        0,
+        25.into(),
+        None,
+        None,
+        None,
+        None,
+        super::v7::V7Fields::default(),
+    )
+    .unwrap()
+    .freeze()
+    .unwrap();
+    let mut wire = Vec::new();
+    tx.write(&mut wire).unwrap();
+    assert!(Transaction::read(&wire[..], BranchId::Nu8).is_err());
+    let parsed = Transaction::read_for_branch(&wire[..], branch).unwrap();
+    assert_eq!(parsed.transaction_branch(), branch);
+    assert_eq!(parsed.txid(), tx.txid());
 }
