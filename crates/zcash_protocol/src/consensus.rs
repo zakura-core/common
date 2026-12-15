@@ -533,6 +533,7 @@ impl Parameters for MainNetwork {
             NetworkUpgrade::Nu6_3 => Some(BlockHeight(3_428_143)),
             NetworkUpgrade::Nu7 => Some(BlockHeight(3_543_405)),
             NetworkUpgrade::Nu8 => Some(BlockHeight(3_685_000)),
+            NetworkUpgrade::Nu9 => None,
         }
     }
 }
@@ -563,6 +564,7 @@ impl Parameters for TestNetwork {
             NetworkUpgrade::Nu6_3 => Some(BlockHeight(4_134_000)),
             NetworkUpgrade::Nu7 => Some(BlockHeight(4_465_026)),
             NetworkUpgrade::Nu8 => Some(BlockHeight(4_726_000)),
+            NetworkUpgrade::Nu9 => None,
         }
     }
 }
@@ -648,6 +650,11 @@ pub enum NetworkUpgrade {
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     /// [ZIP 280]: https://zips.z.cash/zip-0280
     Nu8,
+    /// The NU9 network upgrade, a prototype that activates the Ironwood delivery bundle
+    /// variant of v7 transactions.
+    ///
+    /// It has no Testnet or Mainnet activation height; only local networks activate it.
+    Nu9,
 }
 
 impl fmt::Display for NetworkUpgrade {
@@ -665,6 +672,7 @@ impl fmt::Display for NetworkUpgrade {
             NetworkUpgrade::Nu6_3 => write!(f, "Nu6.3"),
             NetworkUpgrade::Nu7 => write!(f, "Nu7"),
             NetworkUpgrade::Nu8 => write!(f, "Nu8"),
+            NetworkUpgrade::Nu9 => write!(f, "Nu9"),
         }
     }
 }
@@ -687,6 +695,7 @@ impl NetworkUpgrade {
             NetworkUpgrade::Nu6_3 => BranchId::Nu6_3,
             NetworkUpgrade::Nu7 => BranchId::Nu7,
             NetworkUpgrade::Nu8 => BranchId::Nu8,
+            NetworkUpgrade::Nu9 => BranchId::Nu9,
         }
     }
 }
@@ -708,17 +717,32 @@ const UPGRADES_IN_ORDER: &[NetworkUpgrade] = &[
     NetworkUpgrade::Nu6_3,
     NetworkUpgrade::Nu7,
     NetworkUpgrade::Nu8,
+    NetworkUpgrade::Nu9,
 ];
 
 /// Returns the first height governed by NU7 or a later upgrade, or `None` if
 /// none are scheduled. Use this for rules inherited from NU7 on local networks
 /// that can activate a successor without scheduling NU7 separately.
 pub fn nu7_activation_height<P: Parameters>(params: &P) -> Option<BlockHeight> {
+    activation_height_of_upgrade_or_successor(params, NetworkUpgrade::Nu7)
+}
+
+/// Returns the first height governed by NU8 or a later upgrade, or `None` if
+/// none are scheduled. Use this for rules inherited from NU8 on local networks
+/// that can activate a successor, such as NU9, without scheduling NU8 separately.
+pub fn nu8_activation_height<P: Parameters>(params: &P) -> Option<BlockHeight> {
+    activation_height_of_upgrade_or_successor(params, NetworkUpgrade::Nu8)
+}
+
+fn activation_height_of_upgrade_or_successor<P: Parameters>(
+    params: &P,
+    upgrade: NetworkUpgrade,
+) -> Option<BlockHeight> {
     UPGRADES_IN_ORDER
         .iter()
         .copied()
-        .skip_while(|upgrade| *upgrade != NetworkUpgrade::Nu7)
-        .filter_map(|upgrade| params.activation_height(upgrade))
+        .skip_while(|later| *later != upgrade)
+        .filter_map(|later| params.activation_height(later))
         .min()
 }
 
@@ -777,12 +801,19 @@ pub enum BranchId {
     Nu7,
     /// The consensus rules to be deployed by [`NetworkUpgrade::Nu8`].
     Nu8,
+    /// The consensus rules to be deployed by [`NetworkUpgrade::Nu9`].
+    Nu9,
 }
 
 const NU7_BRANCH_ID: u32 = 0x7719_0ad9;
 
 /// The consensus branch ID of NU8.
 const NU8_BRANCH_ID: u32 = 0x42e1_3092;
+
+/// The consensus branch ID of NU9.
+///
+/// This is a prototype placeholder, pending the assignment of NU9's branch ID.
+const NU9_BRANCH_ID: u32 = 0x3d9f_4c21;
 
 impl TryFrom<u32> for BranchId {
     type Error = &'static str;
@@ -802,6 +833,7 @@ impl TryFrom<u32> for BranchId {
             0x37a5_165b => Ok(BranchId::Nu6_3),
             NU7_BRANCH_ID => Ok(BranchId::Nu7),
             NU8_BRANCH_ID => Ok(BranchId::Nu8),
+            NU9_BRANCH_ID => Ok(BranchId::Nu9),
             _ => Err("Unknown consensus branch ID"),
         }
     }
@@ -823,6 +855,7 @@ impl From<BranchId> for u32 {
             BranchId::Nu6_3 => 0x37a5_165b,
             BranchId::Nu7 => NU7_BRANCH_ID,
             BranchId::Nu8 => NU8_BRANCH_ID,
+            BranchId::Nu9 => NU9_BRANCH_ID,
         }
     }
 }
@@ -862,6 +895,7 @@ impl BranchId {
             BranchId::Nu6_3 => NetworkUpgrade::Nu6_3,
             BranchId::Nu7 => NetworkUpgrade::Nu7,
             BranchId::Nu8 => NetworkUpgrade::Nu8,
+            BranchId::Nu9 => NetworkUpgrade::Nu9,
         })
     }
 
@@ -917,7 +951,7 @@ impl BranchId {
             Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1
             | Nu6_2 => true,
             BranchId::Nu6_3 => true,
-            BranchId::Nu7 | BranchId::Nu8 => false,
+            BranchId::Nu7 | BranchId::Nu8 | BranchId::Nu9 => false,
         }
     }
 
@@ -928,7 +962,7 @@ impl BranchId {
             Sprout | Overwinter => false,
             Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
             BranchId::Nu6_3 => true,
-            BranchId::Nu7 | BranchId::Nu8 => true,
+            BranchId::Nu7 | BranchId::Nu8 | BranchId::Nu9 => true,
         }
     }
 
@@ -939,7 +973,7 @@ impl BranchId {
             Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy => false,
             Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
             BranchId::Nu6_3 => true,
-            BranchId::Nu7 | BranchId::Nu8 => true,
+            BranchId::Nu7 | BranchId::Nu8 | BranchId::Nu9 => true,
         }
     }
 
@@ -953,7 +987,7 @@ impl BranchId {
             Nu5 | Nu6 | Nu6_1 => Some(OrchardProtocolRevision::InsecureV1),
             Nu6_2 => Some(OrchardProtocolRevision::V2),
             Nu6_3 => Some(OrchardProtocolRevision::V3),
-            Nu7 | Nu8 => Some(OrchardProtocolRevision::V3),
+            Nu7 | Nu8 | Nu9 => Some(OrchardProtocolRevision::V3),
         }
     }
 }
@@ -1003,6 +1037,7 @@ pub mod testing {
             BranchId::Nu6_3,
             BranchId::Nu7,
             BranchId::Nu8,
+            BranchId::Nu9,
         ])
     }
 
@@ -1070,6 +1105,7 @@ mod tests {
                 nu6_3,
                 nu7: Some(BlockHeight(20)),
                 nu8: None,
+                nu9: None,
             };
             for branch in core::iter::once(BranchId::Sprout)
                 .chain(UPGRADES_IN_ORDER.iter().map(|upgrade| upgrade.branch_id()))
@@ -1152,6 +1188,56 @@ mod tests {
             );
             assert_eq!(BranchId::for_height(&network, activation), BranchId::Nu8);
         }
+    }
+
+    /// NU9 is a prototype: its branch ID is a placeholder, the public networks never
+    /// activate it, and it keeps NU8's Orchard protocol revision.
+    #[test]
+    fn nu9_is_a_local_only_prototype() {
+        assert_eq!(BranchId::try_from(0x3d9f_4c21), Ok(BranchId::Nu9));
+        assert_eq!(u32::from(BranchId::Nu9), 0x3d9f_4c21);
+        assert_eq!(BranchId::Nu9.network_upgrade(), Some(NetworkUpgrade::Nu9));
+        assert_eq!(NetworkUpgrade::Nu9.branch_id(), BranchId::Nu9);
+        assert_eq!(
+            BranchId::Nu9.orchard_protocol_revision(),
+            BranchId::Nu8.orchard_protocol_revision()
+        );
+        for network in [Network::MainNetwork, Network::TestNetwork] {
+            assert_eq!(network.activation_height(NetworkUpgrade::Nu9), None);
+            assert_eq!(BranchId::Nu9.height_bounds(&network), None);
+            assert_eq!(
+                BranchId::for_height(&network, BlockHeight(u32::MAX)),
+                BranchId::Nu8
+            );
+        }
+    }
+
+    /// A local network that schedules NU9 without NU8 is governed by NU8's rules from
+    /// NU9's activation.
+    #[test]
+    #[cfg(feature = "local-consensus")]
+    fn nu8_rules_start_at_nu9_without_nu8() {
+        use crate::local_consensus::LocalNetwork;
+
+        let nu9 = BlockHeight(30);
+        let network = LocalNetwork {
+            overwinter: Some(BlockHeight(1)),
+            sapling: Some(BlockHeight(1)),
+            blossom: Some(BlockHeight(1)),
+            heartwood: Some(BlockHeight(1)),
+            canopy: Some(BlockHeight(1)),
+            nu5: Some(BlockHeight(1)),
+            nu6: Some(BlockHeight(1)),
+            nu6_1: Some(BlockHeight(1)),
+            nu6_2: Some(BlockHeight(1)),
+            nu6_3: Some(BlockHeight(1)),
+            nu7: Some(BlockHeight(1)),
+            nu8: None,
+            nu9: Some(nu9),
+        };
+        assert_eq!(super::nu8_activation_height(&network), Some(nu9));
+        assert_eq!(BranchId::for_height(&network, nu9), BranchId::Nu9);
+        assert_eq!(BranchId::for_height(&network, nu9 - 1), BranchId::Nu7);
     }
 
     #[test]

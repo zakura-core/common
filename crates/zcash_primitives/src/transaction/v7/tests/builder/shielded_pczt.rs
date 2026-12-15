@@ -69,6 +69,7 @@ fn network() -> LocalNetwork {
     let at = |h: u32| Some(zcash_protocol::consensus::BlockHeight::from_u32(h));
     LocalNetwork {
         nu8: at(NU8),
+        nu9: None,
         ..super::network()
     }
 }

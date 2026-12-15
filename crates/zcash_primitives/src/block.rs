@@ -532,6 +532,7 @@ mod tests {
             nu6_3: at_genesis,
             nu7: at_genesis,
             nu8: at_genesis,
+            nu9: None,
         };
         let coinbase = TEST_VECTORS
             .iter()
