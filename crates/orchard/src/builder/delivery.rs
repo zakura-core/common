@@ -189,7 +189,10 @@ impl core::error::Error for DeliverySchemeError {}
 /// a [`Builder`](super::Builder) builds an Ironwood bundle of the delivery variant.
 ///
 /// See the [module documentation](self) for when it is called and how to use it safely.
-pub trait DeliveryScheme: fmt::Debug + Send {
+///
+/// A scheme is `Send + Sync`, so that a [`Builder`](super::Builder) holding one stays
+/// `Send + Sync`.
+pub trait DeliveryScheme: fmt::Debug + Send + Sync {
     /// Returns the delivery data for the output `ctx` describes, and any keys and
     /// plaintext that replace its native note encryption.
     ///

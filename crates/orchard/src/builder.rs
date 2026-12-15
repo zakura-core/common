@@ -982,6 +982,12 @@ impl BundleMetadata {
     }
 }
 
+// A builder stays `Send + Sync`, including one holding a delivery scheme.
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Builder>();
+};
+
 /// A builder that constructs a [`Bundle`] from a set of notes to be spent, and outputs
 /// to receive funds.
 #[derive(Debug)]

@@ -1057,6 +1057,12 @@ pub struct PcztParts<P: consensus::Parameters> {
     pub pq_transparent: Option<crate::transaction::pq::pczt::Bundle>,
 }
 
+// A builder stays `Send + Sync`, including one holding an Ironwood delivery scheme.
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Builder<consensus::Network, ()>>();
+};
+
 /// Generates a [`Transaction`] from its inputs and outputs.
 pub struct Builder<P, U> {
     params: P,
