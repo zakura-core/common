@@ -667,7 +667,7 @@ proptest! {
     fn pq_inputs_and_outputs_round_trip_through_the_wire(model in arb_model()) {
         let tx = model.build();
         let authorized = TransactionData::<AuthorizedTx>::from_parts_v7_with_pq(
-            tx.consensus_branch_id(),
+            tx.transaction_branch(),
             tx.lock_time(),
             tx.expiry_height(),
             tx.transparent_bundle().map(|b| Bundle {

@@ -93,7 +93,7 @@ pub(super) fn with_spent_outputs(
         authorization: spent,
     });
     TransactionData::from_parts_v7_with_pq(
-        tx.consensus_branch_id(),
+        tx.transaction_branch(),
         tx.lock_time(),
         tx.expiry_height(),
         transparent,
@@ -1012,7 +1012,7 @@ fn mixed_sapling_anchors_are_rejected_at_construction_and_freeze() {
     );
     assert_eq!(
         TransactionData::<Authorized>::from_parts_v7(
-            tx.consensus_branch_id(),
+            tx.transaction_branch(),
             tx.lock_time(),
             tx.expiry_height(),
             tx.transparent_bundle().cloned(),
@@ -1721,7 +1721,7 @@ fn pre_v7_signature_digests_reject_v7_signers() {
     );
     let txid_parts = tx.digest(TxIdDigester);
     let tx = TransactionData::<Verifying>::from_parts_v6(
-        tx.consensus_branch_id(),
+        tx.transaction_branch(),
         0,
         tx.expiry_height(),
         None,

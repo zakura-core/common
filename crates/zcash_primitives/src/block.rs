@@ -267,7 +267,7 @@ impl Block {
                 .expect("valid"),
             // All later tx versions directly commit to the consensus branch ID.
             _ => {
-                if coinbase.consensus_branch_id() != consensus_branch_id {
+                if coinbase.transaction_branch() != consensus_branch_id.into() {
                     return Err(corez::io::Error::new(
                         ErrorKind::Other,
                         "coinbase tx's claimed height doesn't match its consensus branch ID for given network parameters",
