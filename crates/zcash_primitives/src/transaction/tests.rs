@@ -210,6 +210,7 @@ fn v6_empty_auth_commitment_uses_v6_shielded_personalizations() {
 
     let tx =
         TransactionData::from_parts_v6(BranchId::Nu6_3, 0, 0u32.into(), None, None, None, None)
+            .unwrap()
             .freeze()
             .unwrap();
 
@@ -224,7 +225,8 @@ fn v6_empty_orchard_txid_uses_v6_orchard_personalization() {
     }
 
     let tx_data =
-        TransactionData::from_parts_v6(BranchId::Nu6_3, 0, 0u32.into(), None, None, None, None);
+        TransactionData::from_parts_v6(BranchId::Nu6_3, 0, 0u32.into(), None, None, None, None)
+            .unwrap();
     let txid_parts = tx_data.digest(TxIdDigester);
     let tx = tx_data.freeze().unwrap();
 
@@ -262,6 +264,7 @@ fn v6_branch_reconstruction_preserves_ironwood_bundle() {
         None,
         Some(ironwood_bundle),
     )
+    .unwrap()
     .freeze()
     .unwrap();
 
@@ -297,6 +300,7 @@ fn v6_branch_reconstruction_preserves_ironwood_bundle() {
         tx_data.orchard_bundle().cloned(),
         tx_data.ironwood_bundle().cloned(),
     )
+    .unwrap()
     .freeze()
     .unwrap();
 
@@ -545,6 +549,7 @@ fn v6_tx_with_orchard_bundle(
         Some(disable_cross_address(orchard_bundle)),
         None,
     )
+    .unwrap()
     .freeze()
     .unwrap()
 }
@@ -562,6 +567,7 @@ fn v6_tx_with_sapling_bundle(
         None,
         None,
     )
+    .unwrap()
     .freeze()
     .unwrap()
 }
@@ -579,6 +585,7 @@ fn v6_tx_data_with_sapling_bundle(
         None,
         None,
     )
+    .unwrap()
 }
 
 #[cfg(test)]
@@ -594,6 +601,7 @@ fn v6_tx_data_with_orchard_bundle(
         Some(disable_cross_address(orchard_bundle)),
         None,
     )
+    .unwrap()
 }
 
 #[cfg(test)]
@@ -609,6 +617,7 @@ fn v6_tx_with_ironwood_bundle(
         None,
         Some(ironwood_bundle),
     )
+    .unwrap()
     .freeze()
     .unwrap()
 }
@@ -626,6 +635,7 @@ fn v6_tx_data_with_ironwood_bundle(
         None,
         Some(ironwood_bundle),
     )
+    .unwrap()
 }
 
 #[cfg(test)]
@@ -892,6 +902,7 @@ fn v6_shielded_bundle_under_a_branch_before_nu6_3_is_refused_at_decode() {
             orchard,
             ironwood,
         )
+        .unwrap()
         .freeze()
         .unwrap()
     };

@@ -9,7 +9,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use assert_matches::assert_matches;
-use orchard::bundle::delivery::{DeliveryBytes, MAX_DELIVERY_LEN};
+use orchard::bundle::{
+    delivery::{DeliveryBytes, MAX_DELIVERY_LEN},
+    testing::with_delivery_unchecked,
+};
 use proptest::{
     strategy::{Strategy, ValueTree},
     test_runner::{Config, RngAlgorithm, TestRng, TestRunner},
@@ -90,7 +93,7 @@ fn rebuild(
     delivery: Option<Vec<DeliveryBytes>>,
 ) -> Result<TransactionData<Authorized>, BundleRuleError> {
     let ironwood = tx.ironwood_bundle().cloned().map(|bundle| match delivery {
-        Some(delivery) => bundle.with_delivery(delivery).unwrap(),
+        Some(delivery) => with_delivery_unchecked(bundle, delivery).unwrap(),
         None => bundle,
     });
     TransactionData::from_parts_v7_with_pq(
@@ -169,6 +172,24 @@ fn delivery_vectors_match() {
             assert_eq!(label, expected_label);
             assert_eq!(&hex::encode(digest), expected, "{label} in {}", tv.bundles);
         }
+    }
+}
+
+/// Changing a transaction's authorization state keeps its delivery data, and so its
+/// txid and authorizing digest.
+#[test]
+fn delivery_survives_map_authorization() {
+    for tv in TEST_VECTORS {
+        let (tx, _) = verifying_vector(tv);
+        let delivery = tx.ironwood_bundle().unwrap().delivery().unwrap().to_vec();
+        let mapped = tx.clone().into_data().map_authorization((), (), ());
+        assert_eq!(
+            mapped.ironwood_bundle().unwrap().delivery(),
+            Some(&delivery[..])
+        );
+        let frozen = mapped.freeze().unwrap();
+        assert_eq!(frozen.txid(), tx.txid());
+        assert_eq!(frozen.auth_commitment(), tx.auth_commitment());
     }
 }
 
@@ -529,18 +550,66 @@ fn delivery_variant_is_rejected_before_v7() {
     let (tx, _) = shaped_tx(&vector_parts(&mut runner()), shielding_shape());
     let ironwood = tx.ironwood_bundle().unwrap().clone();
     let delivery = entries(&vec![0; ironwood.actions().len()]);
-    let err = TransactionData::<Authorized>::from_parts_v6(
+    let with_delivery = with_delivery_unchecked(ironwood, delivery).unwrap();
+    let v6 = |orchard, ironwood| {
+        TransactionData::<Authorized>::from_parts_v6(
+            BranchId::Nu6_3,
+            0,
+            1u32.into(),
+            None,
+            None,
+            orchard,
+            ironwood,
+        )
+    };
+    // In either Orchard-family slot, the bundle is an Ironwood delivery bundle.
+    for (orchard, ironwood) in [
+        (None, Some(with_delivery.clone())),
+        (Some(with_delivery.clone()), None),
+    ] {
+        assert_eq!(
+            v6(orchard, ironwood).err(),
+            Some(BundleRuleError::BundleVariantBeforeV7(
+                BundleId::IRONWOOD_DELIVERY
+            ))
+        );
+    }
+
+    // The v5 and v6 bundle encodings refuse it too.
+    use crate::transaction::components::orchard::{write_v5_bundle, write_v6_bundle};
+    type WriteBundle = fn(
+        &orchard::Bundle<orchard::bundle::Authorized, zcash_protocol::value::ZatBalance>,
+        &mut Vec<u8>,
+    ) -> corez::io::Result<()>;
+    let writes: [WriteBundle; 2] = [
+        |bundle, bytes| write_v5_bundle(Some(bundle), bytes),
+        |bundle, bytes| write_v6_bundle(Some(bundle), bytes),
+    ];
+    for write in writes {
+        let mut bytes = Vec::new();
+        let err = write(&with_delivery, &mut bytes).unwrap_err();
+        assert_eq!(err.kind(), corez::io::ErrorKind::InvalidInput);
+        assert!(bytes.is_empty(), "nothing is written before the refusal");
+    }
+}
+
+/// The v5 constructor takes only the Orchard slot, which cannot hold delivery data.
+#[test]
+#[should_panic(expected = "only a v7 transaction can carry delivery data")]
+fn v5_constructor_refuses_delivery_data() {
+    let (tx, _) = shaped_tx(&vector_parts(&mut runner()), shielding_shape());
+    let ironwood = tx.ironwood_bundle().unwrap().clone();
+    let delivery = entries(&vec![0; ironwood.actions().len()]);
+    TransactionData::<Authorized>::from_parts(
+        TxVersion::V5,
         BranchId::Nu6_3,
         0,
         1u32.into(),
         None,
         None,
         None,
-        Some(ironwood.with_delivery(delivery).unwrap()),
-    )
-    .freeze()
-    .unwrap_err();
-    assert!(err.to_string().contains("only a v7 transaction"), "{err}");
+        Some(with_delivery_unchecked(ironwood, delivery).unwrap()),
+    );
 }
 
 /// Arbitrary NU9 Ironwood bundles round-trip with their delivery data.

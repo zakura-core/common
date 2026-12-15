@@ -159,6 +159,17 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
         if let Some(bundle @ BundleId::IRONWOOD_DELIVERY) = ironwood_bundle {
             return Err(BundleRuleError::BundleVariantBeforeV7(bundle));
         }
+        // Only an Ironwood bundle can carry delivery data, so one in the Orchard slot is
+        // an Ironwood delivery bundle too.
+        if tx
+            .orchard_bundle
+            .as_ref()
+            .is_some_and(|b| b.delivery().is_some())
+        {
+            return Err(BundleRuleError::BundleVariantBeforeV7(
+                BundleId::IRONWOOD_DELIVERY,
+            ));
+        }
         return Ok(());
     };
     if !tx.version.valid_in_branch(tx.consensus_branch_id) {

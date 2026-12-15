@@ -16,8 +16,8 @@ use crate::{
     Proof, ProtocolVersion, ValuePool,
     address::Address,
     bundle::{
-        Authorization, Authorized, Bundle, BundleVersion, DigestMismatch, Flags, SignatureDigests,
-        TxVersion,
+        Authorization, Authorized, Bundle, BundleError, BundleVersion, DigestMismatch, Flags,
+        SignatureDigests, TxVersion, delivery::DeliveryBytes,
     },
     keys::{
         Diversifier, FullViewingKey, OutgoingViewingKey, Scope, SpendAuthorizingKey,
@@ -1784,6 +1784,24 @@ impl MaybeSigned {
 }
 
 impl<P: fmt::Debug, V> Bundle<InProgress<P, Unauthorized>, V> {
+    /// Makes this unsigned bundle an Ironwood bundle of the v7 delivery variant, with
+    /// `delivery` as the delivery data of its actions, in action order. Any delivery data
+    /// it already had is replaced.
+    ///
+    /// The delivery data is not an input to the proof, so it may be attached before or
+    /// after proving. Every signature of a v7 transaction commits to it, so it must be
+    /// attached before the signature digests are computed; a signed bundle cannot take
+    /// delivery data.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BundleError::DeliveryNotSupported`] if this is not an Ironwood bundle,
+    /// or [`BundleError::DeliveryCountMismatch`] if `delivery` does not have one entry per
+    /// action.
+    pub fn with_delivery(self, delivery: Vec<DeliveryBytes>) -> Result<Self, BundleError> {
+        self.set_delivery(delivery)
+    }
+
     /// Loads the signature digests into this bundle, preparing it for signing.
     ///
     /// `sighashes` supplies the digest each signature signs: a `[u8; 32]` for a bundle

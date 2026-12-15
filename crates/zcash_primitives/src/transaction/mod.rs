@@ -396,7 +396,8 @@ impl<A: Authorization> TransactionData<A> {
     /// # Panics
     ///
     /// Panics if `version` is v7, whose transactions have parts this constructor does not
-    /// take: use [`TransactionData::from_parts_v7`].
+    /// take: use [`TransactionData::from_parts_v7`]. Panics if `orchard_bundle` carries
+    /// delivery data, which only a v7 Ironwood bundle can encode.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts(
         version: TxVersion,
@@ -411,6 +412,12 @@ impl<A: Authorization> TransactionData<A> {
         assert!(
             version != TxVersion::V7,
             "v7 transaction data is constructed with from_parts_v7"
+        );
+        assert!(
+            orchard_bundle
+                .as_ref()
+                .is_none_or(|b| b.delivery().is_none()),
+            "only a v7 transaction can carry delivery data"
         );
         TransactionData {
             version,
@@ -439,6 +446,11 @@ impl<A: Authorization> TransactionData<A> {
     /// the wrong field is invalid and can be rejected by later serialization or
     /// commitment construction because the bundle flags and domains are protocol
     /// specific.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`v7::BundleRuleError::BundleVariantBeforeV7`] if a bundle carries delivery
+    /// data ([`orchard::Bundle::delivery`]), which only a v7 transaction can encode.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_v6(
         consensus_branch_id: BranchId,
@@ -448,8 +460,8 @@ impl<A: Authorization> TransactionData<A> {
         sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
         ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
-    ) -> Self {
-        TransactionData {
+    ) -> Result<Self, v7::BundleRuleError> {
+        let tx = TransactionData {
             version: TxVersion::V6,
             consensus_branch_id,
             lock_time,
@@ -461,7 +473,9 @@ impl<A: Authorization> TransactionData<A> {
             ironwood_bundle,
             v7: None,
             pq: None,
-        }
+        };
+        v7::check_bundle_local_rules(&tx)?;
+        Ok(tx)
     }
 
     /// Constructs a v7 [`TransactionData`] whose transparent bundle has post-quantum

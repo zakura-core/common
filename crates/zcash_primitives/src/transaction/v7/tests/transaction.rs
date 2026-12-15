@@ -1729,7 +1729,8 @@ fn pre_v7_signature_digests_reject_v7_signers() {
         None,
         None,
         None,
-    );
+    )
+    .unwrap();
     let txid_parts = tx.digest(TxIdDigester);
     let tx = TransactionData::<Verifying>::from_parts_v6(
         tx.consensus_branch_id(),
@@ -1739,7 +1740,8 @@ fn pre_v7_signature_digests_reject_v7_signers() {
         None,
         None,
         None,
-    );
+    )
+    .unwrap();
     assert_eq!(
         signature_hash(
             &tx,

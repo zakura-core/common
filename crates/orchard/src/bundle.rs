@@ -621,16 +621,20 @@ impl<T: Authorization, V> Bundle<T, V> {
     /// as the delivery data of its actions, in action order. Any delivery data it already
     /// had is replaced.
     ///
-    /// The delivery data is committed to by [`Bundle::commitment`] in a v7 transaction,
-    /// and so by every signature of the transaction, but it is not an input to the proof:
-    /// it can be attached in any authorization state.
+    /// This is sound in any authorization state as far as the proof goes, but every
+    /// signature of the transaction commits to the delivery data, so the public entry
+    /// points allow it only before signing (`Bundle::with_delivery`) or while decoding
+    /// ([`Bundle::try_from_parts_with_delivery`]).
     ///
     /// # Errors
     ///
     /// Returns [`BundleError::DeliveryNotSupported`] if this is not an Ironwood bundle,
     /// or [`BundleError::DeliveryCountMismatch`] if `delivery` does not have one entry per
     /// action.
-    pub fn with_delivery(mut self, delivery: Vec<DeliveryBytes>) -> Result<Self, BundleError> {
+    pub(crate) fn set_delivery(
+        mut self,
+        delivery: Vec<DeliveryBytes>,
+    ) -> Result<Self, BundleError> {
         if self.bundle_version.value_pool() != ValuePool::Ironwood {
             return Err(BundleError::DeliveryNotSupported);
         }
@@ -1036,6 +1040,40 @@ impl<V> Bundle<Authorized, V> {
         ))
     }
 
+    /// Constructs an authorized Ironwood bundle of the v7 delivery variant from its
+    /// constituent parts, with `delivery` as the delivery data of its actions, in action
+    /// order.
+    ///
+    /// This is for decoding a bundle whose signatures already commit to its delivery data.
+    /// It checks what [`Bundle::try_from_parts`] checks, and that the bundle can carry
+    /// `delivery`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Bundle::try_from_parts`], and
+    /// [`BundleError::DeliveryNotSupported`] if `bundle_version` is not an Ironwood
+    /// version or [`BundleError::DeliveryCountMismatch`] if `delivery` does not have one
+    /// entry per action.
+    pub fn try_from_parts_with_delivery(
+        actions: NonEmpty<Action<<Authorized as Authorization>::SpendAuth>>,
+        flags: Flags,
+        value_balance: V,
+        anchor: Anchor,
+        authorization: Authorized,
+        bundle_version: BundleVersion,
+        delivery: Vec<DeliveryBytes>,
+    ) -> Result<Self, BundleError> {
+        Self::try_from_parts(
+            actions,
+            flags,
+            value_balance,
+            anchor,
+            authorization,
+            bundle_version,
+        )?
+        .set_delivery(delivery)
+    }
+
     /// Computes the authorizing-data commitment for this bundle.
     ///
     /// This together with `Bundle::commitment` binds the entire bundle. The bundle's own
@@ -1120,6 +1158,16 @@ pub mod testing {
 
     /// Marker type for a bundle that contains no authorizing data.
     pub type Unauthorized = super::EffectsOnly;
+
+    /// Attaches delivery data to a bundle in any authorization state, for tests that make
+    /// arbitrary bundles of the delivery variant. The bundle's signatures, if any, do not
+    /// cover the attached data.
+    pub fn with_delivery_unchecked<T: super::Authorization, V>(
+        bundle: Bundle<T, V>,
+        delivery: Vec<super::DeliveryBytes>,
+    ) -> Result<Bundle<T, V>, super::BundleError> {
+        bundle.set_delivery(delivery)
+    }
 
     /// Create an arbitrary [`BundleVersion`].
     pub fn arb_bundle_version() -> impl Strategy<Value = BundleVersion> {
@@ -1629,13 +1677,13 @@ pub(crate) mod tests {
             };
             prop_assert_eq!(
                 rebuild(BundleVersion::orchard_v3())
-                    .with_delivery(delivery.clone())
+                    .set_delivery(delivery.clone())
                     .err(),
                 Some(BundleError::DeliveryNotSupported)
             );
             prop_assert_eq!(
                 rebuild(BundleVersion::ironwood_v3())
-                    .with_delivery(delivery[1..].to_vec())
+                    .set_delivery(delivery[1..].to_vec())
                     .err(),
                 Some(BundleError::DeliveryCountMismatch {
                     actions: DELIVERY_TEST_ACTIONS,
@@ -1645,7 +1693,7 @@ pub(crate) mod tests {
 
             let ironwood = rebuild(BundleVersion::ironwood_v3());
             prop_assert!(ironwood.delivery().is_none());
-            let with_delivery = ironwood.with_delivery(delivery.clone()).unwrap();
+            let with_delivery = ironwood.set_delivery(delivery.clone()).unwrap();
             prop_assert_eq!(with_delivery.delivery(), Some(&delivery[..]));
             let mapped = with_delivery.map_authorization(
                 &mut (),
@@ -1653,6 +1701,14 @@ pub(crate) mod tests {
                 |_, auth| auth,
             );
             prop_assert_eq!(mapped.delivery(), Some(&delivery[..]));
+            let try_mapped = mapped
+                .try_map_authorization::<_, _, ()>(
+                    &mut (),
+                    |_, _, sig| Ok(sig),
+                    |_, auth| Ok(auth),
+                )
+                .unwrap();
+            prop_assert_eq!(try_mapped.delivery(), Some(&delivery[..]));
         }
 
         /// The v7 commitment of a bundle with delivery data is the Ironwood effects digest
@@ -1673,7 +1729,7 @@ pub(crate) mod tests {
                 BundleVersion::ironwood_v3(),
             );
             let plain: [u8; 32] = ironwood.commitment(TxVersion::V7).unwrap().into();
-            let with_delivery = ironwood.clone().with_delivery(delivery.clone()).unwrap();
+            let with_delivery = ironwood.clone().set_delivery(delivery.clone()).unwrap();
             let committed: [u8; 32] = with_delivery.commitment(TxVersion::V7).unwrap().into();
             prop_assert_ne!(committed, plain);
             prop_assert_eq!(
@@ -1707,7 +1763,7 @@ pub(crate) mod tests {
             }
             changed[0] = DeliveryBytes::from_bytes(bytes).unwrap();
             let changed: [u8; 32] = ironwood
-                .with_delivery(changed)
+                .set_delivery(changed)
                 .unwrap()
                 .commitment(TxVersion::V7)
                 .unwrap()

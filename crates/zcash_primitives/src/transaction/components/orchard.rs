@@ -278,22 +278,30 @@ impl V7Effects {
 
         // `try_from_parts` rejects a proof whose length is not the canonical size for the
         // number of Actions (GHSA-2x4w-pxqw-58v9).
-        let bundle = orchard::Bundle::try_from_parts(
-            actions,
-            flags,
-            value_balance,
-            auth.anchor,
-            orchard::bundle::Authorized::from_parts(
-                orchard::Proof::new(auth.proof),
-                binding_signature,
-            ),
-            bundle_version,
+        let authorization = orchard::bundle::Authorized::from_parts(
+            orchard::Proof::new(auth.proof),
+            binding_signature,
         );
         // Reading the delivery data took one entry per Action, and only an Ironwood
         // bundle has the delivery variant.
         match self.delivery {
-            Some(delivery) => bundle.and_then(|bundle| bundle.with_delivery(delivery)),
-            None => bundle,
+            Some(delivery) => orchard::Bundle::try_from_parts_with_delivery(
+                actions,
+                flags,
+                value_balance,
+                auth.anchor,
+                authorization,
+                bundle_version,
+                delivery,
+            ),
+            None => orchard::Bundle::try_from_parts(
+                actions,
+                flags,
+                value_balance,
+                auth.anchor,
+                authorization,
+                bundle_version,
+            ),
         }
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
@@ -739,10 +747,13 @@ pub mod testing {
                         prop::option::of(arb_delivery(n_actions))
                             .prop_map(move |delivery| {
                                 Some(match delivery {
-                                    Some(delivery) => bundle
-                                        .clone()
-                                        .with_delivery(delivery)
-                                        .expect("one entry per action of an Ironwood bundle"),
+                                    Some(delivery) => {
+                                        orchard::bundle::testing::with_delivery_unchecked(
+                                            bundle.clone(),
+                                            delivery,
+                                        )
+                                        .expect("one entry per action of an Ironwood bundle")
+                                    }
                                     None => bundle.clone(),
                                 })
                             })
