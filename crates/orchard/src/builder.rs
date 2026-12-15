@@ -2501,7 +2501,7 @@ pub mod testing {
         }
     }
 
-    fn shared_anchor_notes(
+    pub(crate) fn shared_anchor_notes(
         sk: SpendingKey,
         values: &[NoteValue],
         note_version: NoteVersion,

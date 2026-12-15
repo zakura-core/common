@@ -56,6 +56,16 @@ use crate::{
 };
 
 /// What an action's output is to the caller of the builder.
+///
+/// Every output the caller added is [`Requested`](Self::Requested), whether it was added
+/// with [`Builder::add_output`](super::Builder::add_output) or as change with
+/// [`Builder::add_change_output`](super::Builder::add_change_output), and whether or not
+/// the bundle disables cross-address transfers. In a bundle that disables them, a change
+/// output shares its action with a zero-valued spend the builder makes, and is still
+/// `Requested`. Every output the builder makes itself is
+/// [`NonPayment`](Self::NonPayment): the output of a padding action, and, in a bundle
+/// that disables cross-address transfers, the zero-valued output paired with each spend
+/// the caller added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputRole {
     /// The output the caller requested as its `index`-th output: plain outputs in the
@@ -92,8 +102,11 @@ pub struct DeliveryContext<'a> {
     /// The output note's recipient.
     pub recipient: &'a Address,
     /// Whether the builder publishes random bytes in place of `encCiphertext`, as it does
-    /// for the zero-valued output paired with an external-scope spend. A note key the
-    /// scheme returns for such an output is not used.
+    /// for the zero-valued [`NonPayment`](OutputRole::NonPayment) output paired with an
+    /// external-scope spend in a bundle that disables cross-address transfers. A note key
+    /// the scheme returns for such an output is ignored and `encCiphertext` stays random;
+    /// a returned [`OutgoingReplacement`] is still used. Such an output has no outgoing
+    /// viewing key, so [`ock`](Self::ock) is `None`.
     pub ciphertext_randomized: bool,
 }
 
@@ -266,12 +279,12 @@ impl DeliveryScheme for FixedEntries {
 
 #[cfg(all(test, feature = "prover", feature = "test-dependencies"))]
 mod tests {
-    use alloc::{boxed::Box, vec};
+    use alloc::{boxed::Box, vec, vec::Vec};
 
     use rand::{SeedableRng, rngs::StdRng};
     use zcash_note_encryption::{
         NOTE_CIPHER_KEY_SIZE, NoteCipherKey, OUT_PLAINTEXT_SIZE, OutPlaintextBytes,
-        OutgoingCipherKey,
+        OutgoingCipherKey, try_note_decryption,
     };
 
     use super::{
@@ -279,9 +292,11 @@ mod tests {
         OutputRole,
     };
     use crate::{
+        Address,
         builder::{BuildError, Builder, BundleMetadata, BundleType, UnauthorizedBundle},
         bundle::{BundleVersion, Flags, delivery::DeliveryBytes},
-        keys::{FullViewingKey, Scope, SpendingKey},
+        keys::{FullViewingKey, PreparedIncomingViewingKey, Scope, SpendingKey},
+        note_encryption::{IronwoodDomain, native_note_key, try_note_decryption_with_key},
         tree::Anchor,
         value::NoteValue,
     };
@@ -296,6 +311,11 @@ mod tests {
     const NOTE_KEY_DOMAIN: u8 = 0;
     /// The [`test_key`] domain of replacement outgoing cipher keys.
     const OUTGOING_KEY_DOMAIN: u8 = 1;
+    /// The value of each note the tests spend.
+    const SPENT_VALUE: u64 = 10_000;
+    /// The value of each output the tests request.
+    const PAID_VALUE: u64 = 5_000;
+
     /// Delivery data recording the role and ciphertext randomization the scheme saw.
     fn role_entry(ctx: &DeliveryContext<'_>) -> DeliveryBytes {
         let (tag, index) = match ctx.role {
@@ -308,6 +328,18 @@ mod tests {
             u8::from(ctx.ciphertext_randomized),
         ])
         .unwrap()
+    }
+
+    /// The role and ciphertext randomization a [`role_entry`] records.
+    fn seen(entry: &DeliveryBytes) -> (OutputRole, bool) {
+        let bytes = entry.as_bytes();
+        let role = match bytes[0] {
+            REQUESTED_TAG => OutputRole::Requested {
+                index: usize::from(bytes[1]),
+            },
+            _ => OutputRole::NonPayment,
+        };
+        (role, bytes[2] == 1)
     }
 
     /// `BLAKE2b(domain ‖ native key)`, unique per output for each domain.
@@ -444,5 +476,138 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    /// With more spends than requested outputs, the requested outputs, change included,
+    /// keep their numbers and every other action is non-payment.
+    #[test]
+    fn roles_with_more_spends_than_outputs_and_change() {
+        let version = BundleVersion::ironwood_v3();
+        let owner = fvk(1);
+        let (_, notes, anchor) = crate::builder::testing::shared_anchor_notes(
+            SpendingKey::from_bytes([1; 32]).unwrap(),
+            &[NoteValue::from_raw(SPENT_VALUE); 3],
+            version.note_version(),
+            [9; 32],
+        );
+        let mut builder = ironwood_builder(version.default_flags(), anchor);
+        for (note, path) in notes {
+            builder.add_spend(owner.clone(), note, path).unwrap();
+        }
+        builder
+            .add_output(
+                None,
+                fvk(2).address_at(0u32, Scope::External),
+                NoteValue::from_raw(PAID_VALUE),
+                [0; 512],
+            )
+            .unwrap();
+        builder
+            .add_change_output(
+                owner.clone(),
+                None,
+                owner.address_at(0u32, Scope::Internal),
+                NoteValue::from_raw(PAID_VALUE),
+                [0; 512],
+            )
+            .unwrap();
+        let (bundle, meta) = build_with(
+            builder,
+            KeyScheme {
+                note_key: no_key,
+                outgoing_key: no_key,
+            },
+        )
+        .unwrap();
+
+        let delivery = bundle.delivery().unwrap();
+        assert_eq!(delivery.len(), 3);
+        let mut roles = delivery.iter().map(seen).collect::<Vec<_>>();
+        for index in 0..2 {
+            let action = meta.output_action_index(index).unwrap();
+            assert_eq!(roles[action], (OutputRole::Requested { index }, false));
+            roles[action] = (OutputRole::NonPayment, false);
+        }
+        assert!(
+            roles
+                .iter()
+                .all(|role| *role == (OutputRole::NonPayment, false))
+        );
+    }
+
+    /// In a bundle that disables cross-address transfers, a change output is a requested
+    /// output and the zero-valued output paired with an external-scope spend is a
+    /// non-payment output with a randomized ciphertext, for which a returned note key is
+    /// not used.
+    #[test]
+    fn roles_when_spends_and_outputs_are_paired() {
+        let version = BundleVersion::ironwood_v3();
+        let owner = fvk(1);
+        let (_, notes, anchor) = crate::builder::testing::shared_anchor_notes(
+            SpendingKey::from_bytes([1; 32]).unwrap(),
+            &[NoteValue::from_raw(SPENT_VALUE)],
+            version.note_version(),
+            [9; 32],
+        );
+        let mut builder = ironwood_builder(Flags::CROSS_ADDRESS_DISABLED, anchor);
+        for (note, path) in notes {
+            builder.add_spend(owner.clone(), note, path).unwrap();
+        }
+        let change_address: Address = owner.address_at(0u32, Scope::Internal);
+        builder
+            .add_change_output(
+                owner.clone(),
+                None,
+                change_address,
+                NoteValue::from_raw(PAID_VALUE),
+                [0; 512],
+            )
+            .unwrap();
+        let (bundle, meta) = build_with(
+            builder,
+            KeyScheme {
+                note_key: unique_note_key,
+                outgoing_key: no_key,
+            },
+        )
+        .unwrap();
+        let delivery = bundle.delivery().unwrap();
+        assert_eq!(delivery.len(), 2);
+
+        let change = meta.output_action_index(0).unwrap();
+        assert_eq!(
+            seen(&delivery[change]),
+            (OutputRole::Requested { index: 0 }, false)
+        );
+        let paired = meta.spend_action_index(0).unwrap();
+        assert_ne!(paired, change);
+        assert_eq!(seen(&delivery[paired]), (OutputRole::NonPayment, true));
+
+        // The change output is encrypted under the scheme's key alone.
+        let internal = PreparedIncomingViewingKey::new(&owner.to_ivk(Scope::Internal));
+        let action = &bundle.actions()[change];
+        let key = NoteCipherKey(test_key(
+            NOTE_KEY_DOMAIN,
+            &native_note_key(&internal, action).unwrap(),
+        ));
+        let (note, address, _) = try_note_decryption_with_key(&internal, action, &key).unwrap();
+        assert_eq!(address, change_address);
+        assert_eq!(note.value(), NoteValue::from_raw(PAID_VALUE));
+        assert!(
+            try_note_decryption(&IronwoodDomain::for_action(action), &internal, action).is_none()
+        );
+
+        // The paired output's ciphertext is random: neither the scheme's key nor the
+        // native key decrypts it.
+        let external = PreparedIncomingViewingKey::new(&owner.to_ivk(Scope::External));
+        let action = &bundle.actions()[paired];
+        let key = NoteCipherKey(test_key(
+            NOTE_KEY_DOMAIN,
+            &native_note_key(&external, action).unwrap(),
+        ));
+        assert!(try_note_decryption_with_key(&external, action, &key).is_none());
+        assert!(
+            try_note_decryption(&IronwoodDomain::for_action(action), &external, action).is_none()
+        );
     }
 }
