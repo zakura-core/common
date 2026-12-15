@@ -918,8 +918,8 @@ fn v6_shielded_bundle_under_a_branch_before_nu6_3_is_refused_at_decode() {
     fn always(_: BranchId) -> bool {
         true
     }
-    fn nu8(branch: BranchId) -> bool {
-        branch == BranchId::Nu8
+    fn from_nu8(branch: BranchId) -> bool {
+        matches!(branch, BranchId::Nu8 | BranchId::Nu9)
     }
     let cases = [
         (
@@ -935,7 +935,7 @@ fn v6_shielded_bundle_under_a_branch_before_nu6_3_is_refused_at_decode() {
         ),
         ("v6 without either", v6(None, None), always),
         ("v5 Orchard", v5_tx_with_orchard_bundle(orchard), from_nu5),
-        ("v7 Orchard and Ironwood", v7, nu8),
+        ("v7 Orchard and Ironwood", v7, from_nu8),
     ];
     for (name, tx, decodes) in cases {
         let bytes = tx_bytes(&tx);
@@ -954,6 +954,7 @@ fn v6_shielded_bundle_under_a_branch_before_nu6_3_is_refused_at_decode() {
             BranchId::Nu6_3,
             BranchId::Nu7,
             BranchId::Nu8,
+            BranchId::Nu9,
         ] {
             let mut patched = bytes.clone();
             patched[8..12].copy_from_slice(&u32::from(branch).to_le_bytes());
@@ -988,6 +989,10 @@ fn check_roundtrip(tx: Transaction) -> Result<(), TestCaseError> {
     let txo = Transaction::read(&txn_bytes[..], tx.consensus_branch_id).unwrap();
 
     prop_assert_eq!(tx.v7_fields(), txo.v7_fields());
+    prop_assert_eq!(
+        tx.ironwood_bundle().and_then(|b| b.delivery()),
+        txo.ironwood_bundle().and_then(|b| b.delivery())
+    );
     // The v5 generator may give spends different anchors even though the wire format
     // encodes one shared anchor. From v6 onward the anchor is authorizing data.
     if matches!(tx.version, TxVersion::V6 | TxVersion::V7) {
@@ -1106,6 +1111,15 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(10))]
     #[test]
     fn tx_serialization_roundtrip_nu6_3(tx in arb_tx(BranchId::Nu6_3)) {
+        check_roundtrip(tx)?;
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(10))]
+    /// NU9 transactions include v7 Ironwood bundles with delivery data.
+    #[test]
+    fn tx_serialization_roundtrip_nu9(tx in arb_tx(BranchId::Nu9)) {
         check_roundtrip(tx)?;
     }
 }

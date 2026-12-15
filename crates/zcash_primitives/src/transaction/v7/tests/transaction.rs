@@ -274,7 +274,7 @@ pub(super) fn standard_shape() -> Shape {
 }
 
 /// Three transparent inputs shielded into Ironwood.
-fn shielding_shape() -> Shape {
+pub(super) fn shielding_shape() -> Shape {
     Shape {
         lock_time: 2_999_990,
         expiry_height: 3_000_040,
@@ -335,7 +335,7 @@ fn deposit(lockbox_id: LockboxId, value: u64) -> LockboxDeposit {
 /// A coinbase transaction with miner data and a poll response, paying transparent and
 /// Ironwood outputs, and collecting fees less the ZIP 235 contribution. Its block
 /// deposits into both assigned lockboxes.
-fn rich_coinbase_shape() -> Shape {
+pub(super) fn rich_coinbase_shape() -> Shape {
     const DEFERRED: u64 = 18_750_000;
     const FDLDF: u64 = 3_125_000;
     let height = 3_000_000;
@@ -545,44 +545,52 @@ fn dump_vectors_for_oracle() {
     ] {
         let parts = arb_vector_parts().new_tree(&mut runner).unwrap().current();
         let (tx, spent) = shaped_tx(&parts, shape);
-        let mut bytes = Vec::new();
-        tx.write(&mut bytes).unwrap();
-        writeln!(out, "TX {}", hex::encode(&bytes)).unwrap();
-        writeln!(
-            out,
-            "AMOUNTS {}",
-            spent
-                .amounts
-                .iter()
-                .map(|a| alloc::format!("{}", a.into_u64()))
-                .collect::<Vec<_>>()
-                .join(",")
-        )
-        .unwrap();
-        writeln!(
-            out,
-            "SCRIPTS {}",
-            spent
-                .script_pubkeys
-                .iter()
-                .map(|s| hex::encode(&s.0.0))
-                .collect::<Vec<_>>()
-                .join(",")
-        )
-        .unwrap();
-        writeln!(out, "TXID {}", hex::encode(tx.txid().as_ref())).unwrap();
-        writeln!(out, "AUTH {}", hex::encode(tx.auth_commitment().as_bytes())).unwrap();
-        let verifying = with_spent_outputs(&tx, spent);
-        let txid_parts = verifying.digest(TxIdDigester);
-        for (label, digest) in all_signature_digests(&verifying, &txid_parts, &[]) {
-            writeln!(out, "SIG {label} {}", hex::encode(digest)).unwrap();
-        }
-        writeln!(out, "END").unwrap();
+        write_vector_for_oracle(&mut out, &tx, spent);
     }
     std::fs::write(std::env::var("V7_VECTOR_DUMP").unwrap(), out).unwrap();
 }
 
-fn verifying_vector(tv: &super::vectors::TestVector) -> (Transaction, TransactionData<Verifying>) {
+/// Writes `tx`, the outputs its transparent inputs spend, and its digests in the format
+/// that `scripts/zip248/oracle.py` reads.
+pub(super) fn write_vector_for_oracle(out: &mut String, tx: &Transaction, spent: SpentOutputs) {
+    let mut bytes = Vec::new();
+    tx.write(&mut bytes).unwrap();
+    writeln!(out, "TX {}", hex::encode(&bytes)).unwrap();
+    writeln!(
+        out,
+        "AMOUNTS {}",
+        spent
+            .amounts
+            .iter()
+            .map(|a| alloc::format!("{}", a.into_u64()))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "SCRIPTS {}",
+        spent
+            .script_pubkeys
+            .iter()
+            .map(|s| hex::encode(&s.0.0))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+    .unwrap();
+    writeln!(out, "TXID {}", hex::encode(tx.txid().as_ref())).unwrap();
+    writeln!(out, "AUTH {}", hex::encode(tx.auth_commitment().as_bytes())).unwrap();
+    let verifying = with_spent_outputs(tx, spent);
+    let txid_parts = verifying.digest(TxIdDigester);
+    for (label, digest) in all_signature_digests(&verifying, &txid_parts, &[]) {
+        writeln!(out, "SIG {label} {}", hex::encode(digest)).unwrap();
+    }
+    writeln!(out, "END").unwrap();
+}
+
+pub(super) fn verifying_vector(
+    tv: &super::vectors::TestVector,
+) -> (Transaction, TransactionData<Verifying>) {
     let bytes = hex::decode(tv.tx.as_bytes()).unwrap();
     let tx = Transaction::read(&bytes[..], BranchId::Nu8).unwrap();
     let spent = SpentOutputs {
@@ -656,7 +664,7 @@ fn decode_edited(
     TransactionData::read(&edited[..], BranchId::Nu8)
 }
 
-fn position(map: &[BundleData], bundle_type: BundleType) -> usize {
+pub(super) fn position(map: &[BundleData], bundle_type: BundleType) -> usize {
     map.iter()
         .position(|b| b.bundle.bundle_type == bundle_type)
         .unwrap()
@@ -1256,6 +1264,7 @@ fn envelope_digests_take_supplied_digests_for_unregistered_bundles() {
         auth.digest_sapling(TxVersion::V7, tx.sapling_bundle()),
         auth.digest_orchard(TxVersion::V7, tx.orchard_bundle()),
         auth.digest_ironwood(TxVersion::V7, tx.ironwood_bundle()),
+        BundleId::IRONWOOD,
     );
     auth_digests.push((unknown, [0x88; 32]));
 
@@ -1337,6 +1346,7 @@ fn hand_written_bundle_lists_follow_the_registry() {
         sapling: one,
         orchard: one,
         ironwood: one,
+        ironwood_bundle: BundleId::IRONWOOD,
     };
     assert_eq!(
         value_pool_deltas(&deltas, &shielded)
@@ -1360,7 +1370,8 @@ fn hand_written_bundle_lists_follow_the_registry() {
             Some(digest),
             Some(digest),
             Some(digest),
-            Some(digest)
+            Some(digest),
+            BundleId::IRONWOOD,
         )),
         registered(|r| r.authorizing)
     );

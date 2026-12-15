@@ -1,5 +1,7 @@
 #[cfg(all(feature = "circuits", feature = "wallet"))]
 mod builder;
+mod delivery;
+pub(crate) mod delivery_vectors;
 mod envelope;
 mod envelope_vectors;
 mod input_counts;

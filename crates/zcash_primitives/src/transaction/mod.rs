@@ -515,9 +515,11 @@ impl<A: Authorization> TransactionData<A> {
     /// transaction that is not a coinbase transaction exceeds 499,999,999, or the parts
     /// violate a ZIP 248 bundle-local rule: a transparent or coinbase value pool delta
     /// without its bundle, a coinbase transaction that spends, Sapling spends with
-    /// different anchors, or an Orchard or Ironwood bundle with the wrong version for this
-    /// consensus branch. The rules that relate the values of the bundles to each other or to the
-    /// chain, such as the balance of the value pool deltas, are left to full validators;
+    /// different anchors, an Orchard or Ironwood bundle with the wrong version for this
+    /// consensus branch, an Ironwood bundle with delivery data before NU9, or one in a
+    /// coinbase transaction. The rules that relate the values of the bundles to each
+    /// other or to the chain, such as the balance of the value pool deltas, are left to
+    /// full validators;
     /// [`TransactionData::check_v7_transaction_rules`] checks those that need only the
     /// transaction.
     ///
@@ -662,6 +664,10 @@ impl<A: Authorization> TransactionData<A> {
             sapling: self.sapling_value_balance(),
             orchard: orchard_balance(&self.orchard_bundle),
             ironwood: orchard_balance(&self.ironwood_bundle),
+            ironwood_bundle: self
+                .ironwood_bundle
+                .as_ref()
+                .map_or(v7::BundleId::IRONWOOD, v7::BundleId::of_ironwood_bundle),
         }
     }
 
@@ -735,6 +741,9 @@ impl<A: Authorization> TransactionData<A> {
                 fields.coinbase_bundle.as_ref(),
                 v7::transparent::has_auth(self).then_some(self.lock_time),
                 self.pq.as_ref(),
+                self.ironwood_bundle
+                    .as_ref()
+                    .map(v7::BundleId::of_ironwood_bundle),
             )
         });
         digester.combine(
@@ -1407,6 +1416,9 @@ pub struct V7TxIdDigests<A> {
     /// The lock time that the transparent bundle's `transparent_effects_digest` ends
     /// with, present exactly when the bundle has a legacy or post-quantum input.
     pub transparent_lock_time: Option<u32>,
+    /// The identifier of the Ironwood bundle, which names its variant in the effecting
+    /// bundle map, present exactly when the transaction has one.
+    pub ironwood_bundle: Option<v7::BundleId>,
 }
 
 pub trait TransactionDigest<A: Authorization> {
@@ -1464,14 +1476,16 @@ pub trait TransactionDigest<A: Authorization> {
     /// Computes the digest of the parts only version 7 transactions have: the value pool
     /// delta map in encoding order, the coinbase bundle, the lock time the transparent
     /// bundle encodes, which is `Some` exactly when it has a legacy or post-quantum input,
-    /// and the transparent bundle's post-quantum inputs and outputs. It is called only for
-    /// version 7 transactions.
+    /// the transparent bundle's post-quantum inputs and outputs, and the identifier of
+    /// the Ironwood bundle, which is `Some` exactly when there is one and names its
+    /// variant. It is called only for version 7 transactions.
     fn digest_v7(
         &self,
         value_pool_deltas: &[v7::ValuePoolDelta],
         coinbase_bundle: Option<&v7::CoinbaseBundle>,
         transparent_lock_time: Option<u32>,
         pq: Option<&v7::PqParts<A::TransparentAuth>>,
+        ironwood_bundle: Option<v7::BundleId>,
     ) -> Self::V7Digest;
 
     /// Combines the digests. `v7_digests` is `Some` exactly for version 7 transactions.
@@ -1538,7 +1552,7 @@ pub mod testing {
             transparent_bundle in transparent::arb_bundle(),
             sapling_bundle in sapling::arb_bundle_for_version(version),
             orchard_bundle in orchard::arb_bundle_for_version(version),
-            ironwood_bundle in orchard::arb_ironwood_bundle_for_version(version),
+            ironwood_bundle in orchard::arb_ironwood_bundle_for_branch(version, consensus_branch_id),
             v7 in v7::testing::arb_v7_fields_for_version(version),
             version in Just(version),
         ) -> TransactionData<Authorized> {

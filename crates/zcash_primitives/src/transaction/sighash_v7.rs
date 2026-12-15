@@ -281,7 +281,7 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
             } => {
                 let count = shielded_signature_count(tx, *bundle_type)?;
                 (
-                    BundleId::new((*bundle_type).into(), BundleVariant::V0),
+                    shielded_bundle_id(tx, *bundle_type),
                     shielded_context(*signature, count)?,
                 )
             }
@@ -448,6 +448,19 @@ pub(crate) fn shielded_signature_count<A: Authorization>(
         ShieldedBundleType::Ironwood => tx.ironwood_bundle.as_ref().map(|b| b.actions().len()),
     }
     .ok_or(SighashError::MissingBundle(bundle_type))
+}
+
+/// The identifier that a signature of a v7 shielded bundle commits to: that of the
+/// bundle's own variant, which is variant 0 except for an Ironwood bundle with delivery
+/// data.
+fn shielded_bundle_id<A: Authorization>(
+    tx: &TransactionData<A>,
+    bundle_type: ShieldedBundleType,
+) -> BundleId {
+    match (bundle_type, tx.ironwood_bundle.as_ref()) {
+        (ShieldedBundleType::Ironwood, Some(bundle)) => BundleId::of_ironwood_bundle(bundle),
+        _ => BundleId::new(bundle_type.into(), BundleVariant::V0),
+    }
 }
 
 /// S.7 for a shielded signature: the spend's two-byte position, or nothing for the
