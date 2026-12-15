@@ -61,6 +61,7 @@ use rand::Rng;
 use zcash_note_encryption::{
     EphemeralKeyBytes, NoteCipherKey, OutPlaintextBytes, OutgoingCipherKey,
 };
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{
     Address,
@@ -149,6 +150,16 @@ impl fmt::Debug for OutgoingReplacement {
         f.write_str("OutgoingReplacement(..)")
     }
 }
+
+/// Clears the key and the plaintext, which typically holds key material, from memory.
+impl Drop for OutgoingReplacement {
+    fn drop(&mut self) {
+        self.ock.0.zeroize();
+        self.plaintext.0.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for OutgoingReplacement {}
 
 /// What a [`DeliveryScheme`] returns for one output.
 #[derive(Debug)]
@@ -471,6 +482,13 @@ mod tests {
     ) -> Result<(UnauthorizedBundle<i64>, BundleMetadata), BuildError> {
         builder.enable_delivery(Box::new(scheme)).unwrap();
         builder.build::<i64>(rng()).map(Option::unwrap)
+    }
+
+    /// An outgoing replacement clears its key and plaintext when dropped.
+    #[test]
+    fn outgoing_replacement_is_cleared_on_drop() {
+        fn assert_cleanup<T: zeroize::ZeroizeOnDrop>() {}
+        assert_cleanup::<OutgoingReplacement>();
     }
 
     /// A scheme may not return a key twice in a bundle, as a note key, as an outgoing
