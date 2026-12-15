@@ -1,5 +1,6 @@
 //! Structs for building transactions.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -250,6 +251,47 @@ pub enum Error<FE> {
     /// version. A v7 PCZT cannot represent a coinbase transaction or a removal from
     /// circulation (ZIP 233).
     PcztUnsupported(TxVersion),
+    /// The transaction cannot have an Ironwood bundle of the delivery variant
+    /// ([`Builder::enable_ironwood_delivery`]).
+    IronwoodDelivery(IronwoodDeliveryError),
+}
+
+/// Why a transaction cannot have an Ironwood bundle of the delivery variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IronwoodDeliveryError {
+    /// Only a v7 transaction can encode the delivery variant, and the proposed version is
+    /// another one.
+    RequiresV7(TxVersion),
+    /// The consensus branch does not activate the delivery variant.
+    Inactive(BranchId),
+    /// A coinbase transaction cannot have the delivery variant.
+    Coinbase,
+    /// Partially created transactions (PCZTs) cannot carry delivery data.
+    Pczt,
+}
+
+impl fmt::Display for IronwoodDeliveryError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::RequiresV7(version) => write!(
+                f,
+                "The Ironwood delivery variant needs a v7 transaction, not {version:?}"
+            ),
+            Self::Inactive(branch) => write!(
+                f,
+                "The Ironwood delivery variant is not active in consensus branch {branch:?}"
+            ),
+            Self::Coinbase => write!(
+                f,
+                "A coinbase transaction cannot have the Ironwood delivery variant"
+            ),
+            Self::Pczt => write!(
+                f,
+                "Partially created transactions cannot carry Ironwood delivery data"
+            ),
+        }
+    }
 }
 
 impl<FE: fmt::Display> fmt::Display for Error<FE> {
@@ -348,6 +390,7 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
                 f,
                 "Partially created transactions do not support this transaction at version {version:?}"
             ),
+            Error::IronwoodDelivery(err) => err.fmt(f),
             Error::TargetIncompatible(branch_id, version, pool_type) => match pool_type {
                 None => write!(
                     f,
@@ -1258,7 +1301,10 @@ impl<P, U> Builder<P, U> {
     fn transaction_version<FE>(&self) -> Result<TxVersion, Error<FE>> {
         if let Some(version) = self.proposed_version {
             Ok(version)
-        } else if self.has_pq_parts() || !self.zip233_amount.is_zero() {
+        } else if self.has_pq_parts()
+            || !self.zip233_amount.is_zero()
+            || self.has_ironwood_delivery()
+        {
             Ok(TxVersion::V7)
         } else if matches!(self.consensus_branch_id, BranchId::Nu8 | BranchId::Nu9)
             && !self.build_config.is_coinbase()
@@ -1276,6 +1322,35 @@ impl<P, U> Builder<P, U> {
     /// transaction can carry one.
     fn has_pq_parts(&self) -> bool {
         !self.pq_builder.is_empty()
+    }
+
+    /// Whether the Ironwood bundle is of the delivery variant
+    /// ([`Self::enable_ironwood_delivery`]). Only a v7 transaction can carry one.
+    fn has_ironwood_delivery(&self) -> bool {
+        self.ironwood_builder
+            .as_ref()
+            .is_some_and(orchard::builder::Builder::delivery_enabled)
+    }
+
+    /// Checks the rules for an Ironwood bundle of the delivery variant in a transaction of
+    /// `version`: v7, not a coinbase transaction, and in a consensus branch that
+    /// activates the variant.
+    fn check_ironwood_delivery(
+        &self,
+        version: Option<TxVersion>,
+    ) -> Result<(), IronwoodDeliveryError> {
+        if self.build_config.is_coinbase() {
+            return Err(IronwoodDeliveryError::Coinbase);
+        }
+        if !v7::BundleId::IRONWOOD_DELIVERY.is_active_in(self.consensus_branch_id) {
+            return Err(IronwoodDeliveryError::Inactive(self.consensus_branch_id));
+        }
+        match version {
+            Some(version) if version != TxVersion::V7 => {
+                Err(IronwoodDeliveryError::RequiresV7(version))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Checks that the given version supports all features required by the inputs and
@@ -1303,6 +1378,10 @@ impl<P, U> Builder<P, U> {
         }
         if version != TxVersion::V7 && !self.zip233_amount.is_zero() {
             return Err(Error::Zip233RequiresV7(version));
+        }
+        if self.has_ironwood_delivery() {
+            self.check_ironwood_delivery(Some(version))
+                .map_err(Error::IronwoodDelivery)?;
         }
         if version == TxVersion::V7
             && !self.build_config.is_coinbase()
@@ -1658,6 +1737,40 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 memo.into_bytes(),
             )
             .map_err(Error::IronwoodRecipient)
+    }
+
+    /// Makes the Ironwood bundle one of the v7 delivery variant ([ZIP 248] bundle
+    /// `(4, 2)`): each of its actions carries an opaque byte string, which `scheme`
+    /// makes as the builder encrypts that action's output note. The scheme makes an entry
+    /// for every action, the outputs the builder adds itself (padding and change) as well
+    /// as the requested ones; see [`orchard::builder::delivery`] for what it sees and must
+    /// do. [`orchard::builder::delivery::FixedEntries`] gives each requested output a
+    /// supplied entry and every other action a chosen filler.
+    ///
+    /// The transaction is then built as v7. Requested outputs are numbered as
+    /// [`orchard::builder::BundleMetadata::output_action_index`] numbers them, which maps
+    /// each to its action in the built bundle.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::IronwoodDelivery`] for a coinbase transaction, a consensus branch
+    /// that does not activate the variant, or a proposed version other than v7 (here or
+    /// at build time), and [`Error::IronwoodBuilderNotAvailable`] if the transaction can
+    /// have no Ironwood bundle. `Builder::build_for_pczt` refuses a transaction with
+    /// delivery data.
+    ///
+    /// [ZIP 248]: https://zips.z.cash/zip-0248
+    pub fn enable_ironwood_delivery<FE>(
+        &mut self,
+        scheme: Box<dyn orchard::builder::delivery::DeliveryScheme>,
+    ) -> Result<(), Error<FE>> {
+        self.check_ironwood_delivery(self.proposed_version)
+            .map_err(Error::IronwoodDelivery)?;
+        self.ironwood_builder
+            .as_mut()
+            .ok_or(Error::IronwoodBuilderNotAvailable)?
+            .enable_delivery(scheme)
+            .map_err(Error::IronwoodBuild)
     }
 
     /// Adds a Sapling note to be spent in this transaction.
@@ -2755,6 +2868,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         // A v7 coinbase transaction has a coinbase bundle, which PCZTs do not represent.
         if version == TxVersion::V7 && !matches!(self.build_config, BuildConfig::Standard { .. }) {
             return Err(Error::PcztUnsupported(version));
+        }
+        // PCZTs have no field for Ironwood delivery data.
+        if self.has_ironwood_delivery() {
+            return Err(Error::IronwoodDelivery(IronwoodDeliveryError::Pczt));
         }
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
         self.check_version_compatibility::<FR::Error>(version)?;
