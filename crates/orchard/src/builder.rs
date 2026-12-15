@@ -245,6 +245,11 @@ pub enum BuildError {
     DeliveryInPczt,
     /// The [`DeliveryScheme`] failed.
     DeliveryScheme(DeliverySchemeError),
+    /// The [`DeliveryScheme`] returned the same key twice in one bundle: a note key or a
+    /// replacement outgoing cipher key that it also returned for another action, or a note
+    /// key equal to a replacement outgoing cipher key. Note encryption uses a fixed nonce,
+    /// so each key may encrypt only one plaintext.
+    DeliveryKeyReused,
 }
 
 impl fmt::Display for BuildError {
@@ -310,6 +315,10 @@ impl fmt::Display for BuildError {
                 f.write_str("A bundle with delivery data cannot be built for a PCZT.")
             }
             DeliveryScheme(e) => write!(f, "The delivery scheme failed: {e}"),
+            DeliveryKeyReused => f.write_str(
+                "The delivery scheme returned a key it had already returned in this bundle; \
+                 each note or outgoing key may encrypt only one plaintext.",
+            ),
         }
     }
 }
@@ -632,7 +641,7 @@ impl OutputInfo {
             Note,
             ExtractedNoteCommitment,
             TransmittedNoteCiphertext,
-            Option<DeliveryBytes>,
+            Option<Delivered>,
         ),
         BuildError,
     > {
@@ -646,7 +655,7 @@ impl OutputInfo {
         let encryptor = OrchardNoteEncryption::new(self.ovk.clone(), note, self.memo);
         let ephemeral_key = encryptor.epk().to_bytes();
 
-        let (note_key, outgoing, entry) = match delivery {
+        let (note_key, outgoing, delivered) = match delivery {
             None => (None, None, None),
             Some((scheme, role)) => {
                 let native_key = NoteCipherKey(
@@ -667,7 +676,18 @@ impl OutputInfo {
                 let output = scheme
                     .deliver(&ctx, &mut rng)
                     .map_err(BuildError::DeliveryScheme)?;
-                (output.note_key, output.outgoing, Some(output.entry))
+                let key_fingerprints = output
+                    .note_key
+                    .iter()
+                    .map(|key| &key.0)
+                    .chain(output.outgoing.iter().map(|replacement| &replacement.ock.0))
+                    .map(key_fingerprint)
+                    .collect();
+                let delivered = Delivered {
+                    entry: output.entry,
+                    key_fingerprints,
+                };
+                (output.note_key, output.outgoing, Some(delivered))
             }
         };
 
@@ -702,7 +722,7 @@ impl OutputInfo {
             out_ciphertext,
         };
 
-        Ok((note, cmx, encrypted_note, entry))
+        Ok((note, cmx, encrypted_note, delivered))
     }
 
     #[cfg(feature = "wallet")]
@@ -731,6 +751,33 @@ impl OutputInfo {
             proprietary: BTreeMap::new(),
         }
     }
+}
+
+/// The personalization of [`key_fingerprint`].
+const KEY_FINGERPRINT_PERSONALIZATION: &[u8; 16] = b"OrchardDlvKeyFp_";
+
+/// The size of a [`key_fingerprint`].
+const KEY_FINGERPRINT_SIZE: usize = 32;
+
+/// A one-way digest of a key a [`DeliveryScheme`] returned. The builder compares these to
+/// find a key returned twice, so it neither keeps the keys nor compares them directly.
+fn key_fingerprint(key: &[u8; 32]) -> [u8; KEY_FINGERPRINT_SIZE] {
+    blake2b_simd::Params::new()
+        .hash_length(KEY_FINGERPRINT_SIZE)
+        .personal(KEY_FINGERPRINT_PERSONALIZATION)
+        .hash(key)
+        .as_bytes()
+        .try_into()
+        .expect("the hash length is the fingerprint size")
+}
+
+/// What a [`DeliveryScheme`] produced for one action.
+struct Delivered {
+    /// The action's delivery data.
+    entry: DeliveryBytes,
+    /// The [`key_fingerprint`]s of the note key and replacement outgoing cipher key the
+    /// scheme returned, if any.
+    key_fingerprints: Vec<[u8; KEY_FINGERPRINT_SIZE]>,
 }
 
 /// Information about a wallet-controlled change output.
@@ -820,12 +867,12 @@ impl ActionInfo {
         self,
         mut rng: impl Rng,
         delivery: Option<&mut dyn DeliveryScheme>,
-    ) -> Result<(Action<SigningMetadata>, Circuit, Option<DeliveryBytes>), BuildError> {
+    ) -> Result<(Action<SigningMetadata>, Circuit, Option<Delivered>), BuildError> {
         let v_net = self.value_sum();
         let cv_net = ValueCommitment::derive(v_net, self.rcv.clone());
 
         let (nf_old, ak, alpha, rk) = self.spend.build(&mut rng);
-        let (note, cmx, encrypted_note, entry) = self.output.build(
+        let (note, cmx, encrypted_note, delivered) = self.output.build(
             &cv_net,
             nf_old,
             &mut rng,
@@ -851,7 +898,7 @@ impl ActionInfo {
                  valid non-identity point by construction",
             ),
             Circuit::from_action_context_unchecked(self.spend, note, alpha, self.rcv),
-            entry,
+            delivered,
         ))
     }
 
@@ -1492,15 +1539,25 @@ fn finish_unauthorized_bundle<V: TryFrom<i64>, R: Rng>(
     let mut actions = Vec::with_capacity(pre_actions.len());
     let mut circuits = Vec::with_capacity(pre_actions.len());
     let mut entries = Vec::with_capacity(pre_actions.len());
+    let mut key_fingerprints = Vec::new();
     for pre_action in pre_actions {
         let scheme: Option<&mut dyn DeliveryScheme> = match delivery.as_mut() {
             Some(scheme) => Some(&mut **scheme),
             None => None,
         };
-        let (action, circuit, entry) = pre_action.build(&mut rng, scheme)?;
+        let (action, circuit, delivered) = pre_action.build(&mut rng, scheme)?;
         actions.push(action);
         circuits.push(circuit);
-        entries.extend(entry);
+        if let Some(delivered) = delivered {
+            entries.push(delivered.entry);
+            key_fingerprints.extend(delivered.key_fingerprints);
+        }
+    }
+    // Note encryption uses a fixed nonce, so no key the scheme returned may encrypt a
+    // second plaintext, as a note key or as an outgoing cipher key.
+    key_fingerprints.sort_unstable();
+    if key_fingerprints.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(BuildError::DeliveryKeyReused);
     }
 
     // Verify that bsk and bvk are consistent.

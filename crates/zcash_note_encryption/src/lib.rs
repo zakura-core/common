@@ -94,6 +94,14 @@ pub const NOTE_CIPHER_KEY_SIZE: usize = 32;
 /// caller's key derivation gives: a key that the recipient cannot derive loses the
 /// note, and a key that anyone else can derive discloses it. The key is cleared from
 /// memory when dropped.
+///
+/// Each key must encrypt exactly one plaintext, ever. Note encryption uses
+/// ChaCha20-Poly1305 with a fixed all-zero nonce, so two plaintexts encrypted under one
+/// key reveal the XOR of the two plaintexts, and let anyone who knows one plaintext forge
+/// further ciphertexts under that key. In particular, a key that replaces an output's
+/// note key must differ from any key that replaces its outgoing cipher key. The native
+/// note key is unique to its output's ephemeral key, so deriving each key from it (for
+/// example `key = H(native key, scheme secret, context)`) keeps keys unique.
 pub struct NoteCipherKey(pub [u8; NOTE_CIPHER_KEY_SIZE]);
 
 impl From<[u8; NOTE_CIPHER_KEY_SIZE]> for NoteCipherKey {

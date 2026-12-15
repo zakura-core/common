@@ -20,7 +20,22 @@
 //!
 //! This is a low-level interface. A scheme that returns a note key the recipient cannot
 //! derive loses the note; one that returns a key or outgoing plaintext that others can
-//! derive discloses it. The receiving side is in [`crate::note_encryption`]
+//! derive discloses it.
+//!
+//! Each key a scheme returns must encrypt exactly one plaintext, ever. Note encryption
+//! uses ChaCha20-Poly1305 with a fixed all-zero nonce, so two plaintexts under one key
+//! reveal their XOR and let anyone who knows one of them forge ciphertexts under that
+//! key. A replacement outgoing cipher key must therefore differ from the note key of
+//! the same output, and from every key of every other output. Bind
+//! [`DeliveryContext::native_key`], which is unique to the output's ephemeral key, into
+//! every key the scheme derives (for example `key = H(native key, scheme secret,
+//! context)`), and derive the outgoing key separately (with another personalization, or
+//! from [`DeliveryContext::ock`]). The builder refuses a bundle in which the scheme
+//! returned the same key twice
+//! ([`BuildError::DeliveryKeyReused`](super::BuildError::DeliveryKeyReused)), but cannot
+//! detect reuse across bundles.
+//!
+//! The receiving side is in [`crate::note_encryption`]
 //! ([`native_note_key`](crate::note_encryption::native_note_key),
 //! [`try_note_decryption_with_key`](crate::note_encryption::try_note_decryption_with_key)
 //! and [`try_output_recovery_with_key`](crate::note_encryption::try_output_recovery_with_key)).
@@ -114,9 +129,11 @@ impl fmt::Debug for OutgoingReplacement {
 pub struct DeliveryOutput {
     /// The action's delivery data.
     pub entry: DeliveryBytes,
-    /// A key to encrypt `encCiphertext` under in place of the native note key.
+    /// A key to encrypt `encCiphertext` under in place of the native note key. It must
+    /// encrypt nothing else, ever (see the [module documentation](self)).
     pub note_key: Option<NoteCipherKey>,
-    /// A replacement for `outCiphertext`.
+    /// A replacement for `outCiphertext`. Its key must encrypt nothing else, ever, and so
+    /// must differ from `note_key` (see the [module documentation](self)).
     pub outgoing: Option<OutgoingReplacement>,
 }
 
@@ -244,5 +261,188 @@ impl DeliveryScheme for FixedEntries {
             },
         };
         Ok(DeliveryOutput::entry_only(entry))
+    }
+}
+
+#[cfg(all(test, feature = "prover", feature = "test-dependencies"))]
+mod tests {
+    use alloc::{boxed::Box, vec};
+
+    use rand::{SeedableRng, rngs::StdRng};
+    use zcash_note_encryption::{
+        NOTE_CIPHER_KEY_SIZE, NoteCipherKey, OUT_PLAINTEXT_SIZE, OutPlaintextBytes,
+        OutgoingCipherKey,
+    };
+
+    use super::{
+        DeliveryContext, DeliveryOutput, DeliveryScheme, DeliverySchemeError, OutgoingReplacement,
+        OutputRole,
+    };
+    use crate::{
+        builder::{BuildError, Builder, BundleMetadata, BundleType, UnauthorizedBundle},
+        bundle::{BundleVersion, Flags, delivery::DeliveryBytes},
+        keys::{FullViewingKey, Scope, SpendingKey},
+        tree::Anchor,
+        value::NoteValue,
+    };
+
+    /// The first byte of a [`role_entry`] for a requested output.
+    const REQUESTED_TAG: u8 = 1;
+    /// The first byte of a [`role_entry`] for a non-payment action.
+    const NON_PAYMENT_TAG: u8 = 0;
+    /// The personalization of [`test_key`].
+    const TEST_KEY_PERSONALIZATION: &[u8; 16] = b"OrchardDlvTest__";
+    /// The [`test_key`] domain of note keys.
+    const NOTE_KEY_DOMAIN: u8 = 0;
+    /// The [`test_key`] domain of replacement outgoing cipher keys.
+    const OUTGOING_KEY_DOMAIN: u8 = 1;
+    /// Delivery data recording the role and ciphertext randomization the scheme saw.
+    fn role_entry(ctx: &DeliveryContext<'_>) -> DeliveryBytes {
+        let (tag, index) = match ctx.role {
+            OutputRole::Requested { index } => (REQUESTED_TAG, index),
+            OutputRole::NonPayment => (NON_PAYMENT_TAG, 0),
+        };
+        DeliveryBytes::from_bytes(vec![
+            tag,
+            u8::try_from(index).unwrap(),
+            u8::from(ctx.ciphertext_randomized),
+        ])
+        .unwrap()
+    }
+
+    /// `BLAKE2b(domain ‖ native key)`, unique per output for each domain.
+    fn test_key(domain: u8, native: &NoteCipherKey) -> [u8; NOTE_CIPHER_KEY_SIZE] {
+        blake2b_simd::Params::new()
+            .hash_length(NOTE_CIPHER_KEY_SIZE)
+            .personal(TEST_KEY_PERSONALIZATION)
+            .to_state()
+            .update(&[domain])
+            .update(native.as_ref())
+            .finalize()
+            .as_bytes()
+            .try_into()
+            .unwrap()
+    }
+
+    /// Makes the note key and replacement outgoing cipher key of an output.
+    type KeyFn = fn(&DeliveryContext<'_>) -> Option<[u8; NOTE_CIPHER_KEY_SIZE]>;
+
+    /// A scheme that records each action's role in its entry and returns the keys its
+    /// functions make.
+    #[derive(Debug)]
+    struct KeyScheme {
+        note_key: KeyFn,
+        outgoing_key: KeyFn,
+    }
+
+    impl DeliveryScheme for KeyScheme {
+        fn deliver(
+            &mut self,
+            ctx: &DeliveryContext<'_>,
+            _: &mut dyn rand::Rng,
+        ) -> Result<DeliveryOutput, DeliverySchemeError> {
+            Ok(DeliveryOutput {
+                entry: role_entry(ctx),
+                note_key: (self.note_key)(ctx).map(NoteCipherKey),
+                outgoing: (self.outgoing_key)(ctx).map(|key| OutgoingReplacement {
+                    ock: OutgoingCipherKey(key),
+                    plaintext: OutPlaintextBytes([0; OUT_PLAINTEXT_SIZE]),
+                }),
+            })
+        }
+    }
+
+    fn no_key(_: &DeliveryContext<'_>) -> Option<[u8; NOTE_CIPHER_KEY_SIZE]> {
+        None
+    }
+
+    fn unique_note_key(ctx: &DeliveryContext<'_>) -> Option<[u8; NOTE_CIPHER_KEY_SIZE]> {
+        Some(test_key(NOTE_KEY_DOMAIN, ctx.native_key))
+    }
+
+    fn unique_outgoing_key(ctx: &DeliveryContext<'_>) -> Option<[u8; NOTE_CIPHER_KEY_SIZE]> {
+        Some(test_key(OUTGOING_KEY_DOMAIN, ctx.native_key))
+    }
+
+    fn fixed_key(_: &DeliveryContext<'_>) -> Option<[u8; NOTE_CIPHER_KEY_SIZE]> {
+        Some([0x42; NOTE_CIPHER_KEY_SIZE])
+    }
+
+    fn rng() -> StdRng {
+        StdRng::from_seed([7; 32])
+    }
+
+    fn fvk(seed: u8) -> FullViewingKey {
+        FullViewingKey::from(&SpendingKey::from_bytes([seed; 32]).unwrap())
+    }
+
+    fn ironwood_builder(flags: Flags, anchor: Anchor) -> Builder {
+        Builder::new(
+            BundleType::DEFAULT,
+            BundleVersion::ironwood_v3(),
+            flags,
+            anchor,
+        )
+        .unwrap()
+    }
+
+    /// An Ironwood builder with two outputs and no spends.
+    fn two_outputs() -> Builder {
+        let version = BundleVersion::ironwood_v3();
+        let mut builder = ironwood_builder(version.default_flags(), Anchor::empty_tree());
+        let sender = fvk(1);
+        for seed in [2, 3] {
+            builder
+                .add_output(
+                    Some(sender.to_ovk(Scope::External)),
+                    fvk(seed).address_at(0u32, Scope::External),
+                    NoteValue::ZERO,
+                    [0; 512],
+                )
+                .unwrap();
+        }
+        builder
+    }
+
+    fn build_with(
+        mut builder: Builder,
+        scheme: KeyScheme,
+    ) -> Result<(UnauthorizedBundle<i64>, BundleMetadata), BuildError> {
+        builder.enable_delivery(Box::new(scheme)).unwrap();
+        builder.build::<i64>(rng()).map(Option::unwrap)
+    }
+
+    /// A scheme may not return a key twice in a bundle, as a note key, as an outgoing
+    /// cipher key, or as both.
+    #[test]
+    fn builder_refuses_reused_delivery_keys() {
+        let refused = |note_key, outgoing_key| {
+            matches!(
+                build_with(
+                    two_outputs(),
+                    KeyScheme {
+                        note_key,
+                        outgoing_key
+                    }
+                ),
+                Err(BuildError::DeliveryKeyReused)
+            )
+        };
+        // The same note key for two actions.
+        assert!(refused(fixed_key, no_key));
+        // The same outgoing cipher key for two actions.
+        assert!(refused(no_key, fixed_key));
+        // A note key that is also an outgoing cipher key.
+        assert!(refused(unique_note_key, unique_note_key));
+
+        // Keys that are all different build.
+        build_with(
+            two_outputs(),
+            KeyScheme {
+                note_key: unique_note_key,
+                outgoing_key: unique_outgoing_key,
+            },
+        )
+        .unwrap();
     }
 }
