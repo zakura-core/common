@@ -719,6 +719,13 @@ pub fn derive_note_key<D: Domain, Output: ShieldedOutput<D, ENC_CIPHERTEXT_SIZE>
 /// ephemeral key), but decrypts `encCiphertext` with `key` instead of the key derived
 /// from `ivk`.
 ///
+/// Before ZIP 212 (Sapling notes whose ephemeral secret key cannot be derived from the
+/// note), only the note commitment is checked: the published ephemeral key is not, so
+/// nothing but the caller's key derivation binds the note to this output's ephemeral
+/// key. Native decryption does not have this gap, because its key is derived from the
+/// ephemeral key. Orchard and Ironwood notes always have a derivable ephemeral secret
+/// key, so both checks apply to them.
+///
 /// This is low level and easy to misuse: see [`NoteCipherKey`].
 pub fn try_note_decryption_with_key<D: Domain, Output: ShieldedOutput<D, ENC_CIPHERTEXT_SIZE>>(
     domain: &D,
@@ -971,6 +978,13 @@ pub fn try_output_recovery_with_pkd_esk<
 /// performs: the note must re-derive the published note commitment and the published
 /// ephemeral key. Unlike [`try_output_recovery_with_pkd_esk`] there is no `esk` to
 /// compare; the ephemeral key check binds the note to the output instead.
+///
+/// Before ZIP 212 (Sapling notes whose ephemeral secret key cannot be derived from the
+/// note), only the note commitment is checked: the published ephemeral key is not, so
+/// nothing but the caller's key derivation binds the note to this output's ephemeral
+/// key. Native decryption does not have this gap, because its key is derived from the
+/// ephemeral key. Orchard and Ironwood notes always have a derivable ephemeral secret
+/// key, so both checks apply to them.
 ///
 /// This is low level and easy to misuse: see [`NoteCipherKey`]. A scheme layered on top
 /// of note encryption typically recovers `pk_d` and `key` from an `outCiphertext` it
