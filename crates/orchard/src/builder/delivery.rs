@@ -1,0 +1,248 @@
+//! Hooks for building Ironwood bundles of the v7 delivery variant.
+//!
+//! A bundle of the delivery variant carries one opaque byte string per action
+//! ([`DeliveryBytes`]). [`Builder::enable_delivery`](super::Builder::enable_delivery)
+//! makes the builder ask a [`DeliveryScheme`] for each action's entry while it encrypts
+//! that action's output note. The scheme sees what a hybrid encryption scheme needs to
+//! bind its own secrets into the note encryption (the native note key, the outgoing
+//! cipher key, the ephemeral key, the note commitment and the recipient), and may
+//! replace the keys and plaintexts that encrypt the note.
+//!
+//! The builder calls the scheme once for every action, in action order: for each output
+//! the caller requested ([`OutputRole::Requested`], numbered as
+//! [`BundleMetadata::output_action_index`](super::BundleMetadata::output_action_index)
+//! numbers them) and for each output the builder adds itself
+//! ([`OutputRole::NonPayment`]: padding, and the zero-valued outputs paired with spends).
+//! The scheme decides what every non-payment entry contains: consensus requires one entry
+//! per action, and an observer must not be able to tell payment entries from the others.
+//!
+//! # Misuse
+//!
+//! This is a low-level interface. A scheme that returns a note key the recipient cannot
+//! derive loses the note; one that returns a key or outgoing plaintext that others can
+//! derive discloses it. The receiving side is in [`crate::note_encryption`]
+//! ([`native_note_key`](crate::note_encryption::native_note_key),
+//! [`try_note_decryption_with_key`](crate::note_encryption::try_note_decryption_with_key)
+//! and [`try_output_recovery_with_key`](crate::note_encryption::try_output_recovery_with_key)).
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt;
+
+use rand::Rng;
+use zcash_note_encryption::{
+    EphemeralKeyBytes, NoteCipherKey, OutPlaintextBytes, OutgoingCipherKey,
+};
+
+use crate::{
+    Address,
+    bundle::delivery::{DeliveryBytes, DeliveryError, MAX_DELIVERY_LEN},
+    note::ExtractedNoteCommitment,
+};
+
+/// What an action's output is to the caller of the builder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputRole {
+    /// The output the caller requested as its `index`-th output: plain outputs in the
+    /// order they were added, then change outputs in the order they were added, as
+    /// [`BundleMetadata::output_action_index`](super::BundleMetadata::output_action_index)
+    /// numbers them.
+    Requested {
+        /// The output's number among the requested outputs.
+        index: usize,
+    },
+    /// An output the builder added: a padding action's output, or the zero-valued output
+    /// paired with a spend in a bundle that disables cross-address transfers.
+    NonPayment,
+}
+
+/// What a [`DeliveryScheme`] sees of the output it makes an entry for.
+///
+/// Its secrets are borrowed from the builder, which clears them when the output is built.
+#[non_exhaustive]
+pub struct DeliveryContext<'a> {
+    /// What the output is to the caller.
+    pub role: OutputRole,
+    /// The key normal note encryption encrypts `encCiphertext` under:
+    /// `KDF(KA.Agree(esk, pk_d), epk)`. The recipient derives it with
+    /// [`native_note_key`](crate::note_encryption::native_note_key).
+    pub native_key: &'a NoteCipherKey,
+    /// The outgoing cipher key `ock` that normal note encryption encrypts `outCiphertext`
+    /// under, if the output has an outgoing viewing key.
+    pub ock: Option<&'a OutgoingCipherKey>,
+    /// The output's ephemeral key, as published in the action.
+    pub ephemeral_key: &'a EphemeralKeyBytes,
+    /// The output's note commitment, as published in the action.
+    pub cmx: &'a ExtractedNoteCommitment,
+    /// The output note's recipient.
+    pub recipient: &'a Address,
+    /// Whether the builder publishes random bytes in place of `encCiphertext`, as it does
+    /// for the zero-valued output paired with an external-scope spend. A note key the
+    /// scheme returns for such an output is not used.
+    pub ciphertext_randomized: bool,
+}
+
+impl fmt::Debug for DeliveryContext<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeliveryContext")
+            .field("role", &self.role)
+            .field("ephemeral_key", self.ephemeral_key)
+            .field("cmx", self.cmx)
+            .field("recipient", self.recipient)
+            .field("ciphertext_randomized", &self.ciphertext_randomized)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A replacement for an output's `outCiphertext`: the plaintext and the key to encrypt it
+/// under, with the AEAD normal note encryption uses.
+pub struct OutgoingReplacement {
+    /// The key to encrypt `plaintext` under.
+    pub ock: OutgoingCipherKey,
+    /// The plaintext, which takes the place of `pk_d ‖ esk`.
+    pub plaintext: OutPlaintextBytes,
+}
+
+impl fmt::Debug for OutgoingReplacement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OutgoingReplacement(..)")
+    }
+}
+
+/// What a [`DeliveryScheme`] returns for one output.
+#[derive(Debug)]
+pub struct DeliveryOutput {
+    /// The action's delivery data.
+    pub entry: DeliveryBytes,
+    /// A key to encrypt `encCiphertext` under in place of the native note key.
+    pub note_key: Option<NoteCipherKey>,
+    /// A replacement for `outCiphertext`.
+    pub outgoing: Option<OutgoingReplacement>,
+}
+
+impl DeliveryOutput {
+    /// Delivery data alone, leaving the note encryption as it is.
+    pub fn entry_only(entry: DeliveryBytes) -> Self {
+        Self {
+            entry,
+            note_key: None,
+            outgoing: None,
+        }
+    }
+}
+
+/// A failure of a [`DeliveryScheme`], which stops the build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeliverySchemeError(String);
+
+impl DeliverySchemeError {
+    /// An error with a description of what failed.
+    pub fn new(description: impl Into<String>) -> Self {
+        Self(description.into())
+    }
+
+    /// The description of what failed.
+    pub fn description(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for DeliverySchemeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl core::error::Error for DeliverySchemeError {}
+
+/// Produces each action's delivery data, and optionally its note encryption keys, while
+/// a [`Builder`](super::Builder) builds an Ironwood bundle of the delivery variant.
+///
+/// See the [module documentation](self) for when it is called and how to use it safely.
+pub trait DeliveryScheme: fmt::Debug + Send {
+    /// Returns the delivery data for the output `ctx` describes, and any keys and
+    /// plaintext that replace its native note encryption.
+    ///
+    /// `rng` is the builder's random number generator.
+    fn deliver(
+        &mut self,
+        ctx: &DeliveryContext<'_>,
+        rng: &mut dyn Rng,
+    ) -> Result<DeliveryOutput, DeliverySchemeError>;
+}
+
+/// The delivery data [`FixedEntries`] gives each non-payment action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NonPaymentEntry {
+    /// No bytes.
+    Empty,
+    /// The same bytes for every non-payment action.
+    Fixed(DeliveryBytes),
+    /// Fresh random bytes of this length for each non-payment action.
+    Random {
+        /// The number of bytes, at most [`MAX_DELIVERY_LEN`].
+        len: usize,
+    },
+}
+
+/// A [`DeliveryScheme`] that gives each requested output a caller-supplied entry and each
+/// non-payment action the caller's chosen filler, leaving note encryption unchanged.
+#[derive(Clone, Debug)]
+pub struct FixedEntries {
+    requested: Vec<DeliveryBytes>,
+    non_payment: NonPaymentEntry,
+}
+
+impl FixedEntries {
+    /// Gives the `n`-th requested output `requested[n]`, and every non-payment action
+    /// `non_payment`.
+    ///
+    /// Returns [`DeliveryError::TooLong`] if `non_payment` asks for random entries longer
+    /// than [`MAX_DELIVERY_LEN`]. Building fails if an output is requested beyond the end
+    /// of `requested`.
+    pub fn new(
+        requested: Vec<DeliveryBytes>,
+        non_payment: NonPaymentEntry,
+    ) -> Result<Self, DeliveryError> {
+        if let NonPaymentEntry::Random { len } = non_payment
+            && len > MAX_DELIVERY_LEN
+        {
+            return Err(DeliveryError::TooLong {
+                len: u64::try_from(len).unwrap_or(u64::MAX),
+            });
+        }
+        Ok(Self {
+            requested,
+            non_payment,
+        })
+    }
+}
+
+impl DeliveryScheme for FixedEntries {
+    fn deliver(
+        &mut self,
+        ctx: &DeliveryContext<'_>,
+        rng: &mut dyn Rng,
+    ) -> Result<DeliveryOutput, DeliverySchemeError> {
+        let entry = match ctx.role {
+            OutputRole::Requested { index } => {
+                self.requested.get(index).cloned().ok_or_else(|| {
+                    DeliverySchemeError::new(alloc::format!(
+                        "no delivery data was supplied for requested output {index}"
+                    ))
+                })?
+            }
+            OutputRole::NonPayment => match &self.non_payment {
+                NonPaymentEntry::Empty => DeliveryBytes::empty(),
+                NonPaymentEntry::Fixed(bytes) => bytes.clone(),
+                NonPaymentEntry::Random { len } => {
+                    let mut bytes = alloc::vec![0; *len];
+                    rng.fill_bytes(&mut bytes);
+                    DeliveryBytes::from_bytes(bytes)
+                        .expect("the length was checked against MAX_DELIVERY_LEN")
+                }
+            },
+        };
+        Ok(DeliveryOutput::entry_only(entry))
+    }
+}

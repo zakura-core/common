@@ -8,8 +8,8 @@ use core::fmt;
 use blake2b_simd::{Hash, Params};
 use zcash_note_encryption::{
     BatchDomain, COMPACT_NOTE_SIZE, Domain, ENC_CIPHERTEXT_SIZE, EphemeralKeyBytes,
-    NOTE_PLAINTEXT_SIZE, NotePlaintextBytes, OUT_PLAINTEXT_SIZE, OutPlaintextBytes,
-    OutgoingCipherKey, ShieldedOutput,
+    NOTE_CIPHER_KEY_SIZE, NOTE_PLAINTEXT_SIZE, NoteCipherKey, NotePlaintextBytes,
+    OUT_PLAINTEXT_SIZE, OutPlaintextBytes, OutgoingCipherKey, ShieldedOutput,
 };
 
 use crate::{
@@ -451,6 +451,82 @@ pub type OrchardNoteEncryption = zcash_note_encryption::NoteEncryption<OrchardDo
 ///
 /// [`NoteEncryption`]: zcash_note_encryption::NoteEncryption
 pub type IronwoodNoteEncryption = zcash_note_encryption::NoteEncryption<IronwoodDomain>;
+
+// Low-level receiving hooks for schemes layered on the Ironwood delivery variant (see
+// `crate::builder::delivery`). They are easy to misuse: the keys they take and return
+// decrypt notes, and a scheme must derive them only from secrets the intended parties
+// hold.
+
+/// Returns the key that normal note encryption encrypts `action`'s `encCiphertext` under,
+/// as the holder of `ivk` derives it: `KDF(KA.Agree(ivk, epk), epk)`. This is the
+/// [`DeliveryContext::native_key`] the sender's delivery scheme saw.
+///
+/// Returns `None` if the action's ephemeral key does not parse. The key is a secret.
+///
+/// [`DeliveryContext::native_key`]: crate::builder::delivery::DeliveryContext::native_key
+pub fn native_note_key<T>(
+    ivk: &PreparedIncomingViewingKey,
+    action: &Action<T>,
+) -> Option<NoteCipherKey> {
+    let key = zcash_note_encryption::derive_note_key::<IronwoodDomain, _>(ivk, action)?;
+    Some(NoteCipherKey(
+        key.as_bytes()[..NOTE_CIPHER_KEY_SIZE]
+            .try_into()
+            .expect("the Orchard KDF output is a note cipher key"),
+    ))
+}
+
+/// Trial-decrypts `action`'s Ironwood note under `key` in place of the key derived from
+/// `ivk`, with the checks normal trial decryption performs: the note must parse for
+/// `ivk` and re-derive the action's note commitment and ephemeral key.
+///
+/// Returns the note, its recipient and its memo.
+pub fn try_note_decryption_with_key<T>(
+    ivk: &PreparedIncomingViewingKey,
+    action: &Action<T>,
+    key: &NoteCipherKey,
+) -> Option<(Note, Address, [u8; 512])> {
+    zcash_note_encryption::try_note_decryption_with_key(
+        &IronwoodDomain::for_action(action),
+        ivk,
+        action,
+        key,
+    )
+}
+
+/// Returns the outgoing cipher key `ock` that normal note encryption encrypts `action`'s
+/// `outCiphertext` under, as the holder of `ovk` derives it. This is the
+/// [`DeliveryContext::ock`] the sender's delivery scheme saw. The key is a secret.
+///
+/// [`DeliveryContext::ock`]: crate::builder::delivery::DeliveryContext::ock
+pub fn native_ock<T>(ovk: &OutgoingViewingKey, action: &Action<T>) -> OutgoingCipherKey {
+    prf_ock_orchard(
+        ovk,
+        action.cv_net(),
+        &action.cmx().to_bytes(),
+        &EphemeralKeyBytes(action.encrypted_note().epk_bytes),
+    )
+}
+
+/// Recovers `action`'s Ironwood note, sent to the transmission key `pk_d`, by decrypting
+/// its `encCiphertext` under `key`, with the checks normal trial decryption performs: the
+/// note must re-derive the action's note commitment and ephemeral key.
+///
+/// A sender's scheme typically recovers `pk_d` and `key` from an `outCiphertext` it
+/// replaced, opened with [`zcash_note_encryption::decrypt_outgoing_plaintext_with_key`]
+/// under a key derived from [`native_ock`]. Returns the note, its recipient and its memo.
+pub fn try_output_recovery_with_key<T>(
+    pk_d: &DiversifiedTransmissionKey,
+    action: &Action<T>,
+    key: &NoteCipherKey,
+) -> Option<(Note, Address, [u8; 512])> {
+    zcash_note_encryption::try_output_recovery_with_pkd_and_key(
+        &IronwoodDomain::for_action(action),
+        pk_d,
+        action,
+        key,
+    )
+}
 
 /// A compact Action for light clients.
 #[derive(Clone)]

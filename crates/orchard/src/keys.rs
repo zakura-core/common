@@ -851,13 +851,14 @@ impl DiversifiedTransmissionKey {
         DiversifiedTransmissionKey(ka_orchard_prepared(&ivk.0, &g_d))
     }
 
-    /// $abst_P(bytes)$
-    pub(crate) fn from_bytes(bytes: &[u8; 32]) -> CtOption<Self> {
+    /// Parses a diversified transmission key from its encoding, $abst_P(bytes)$, as it
+    /// appears in a raw payment address and in an outgoing plaintext.
+    pub fn from_bytes(bytes: &[u8; 32]) -> CtOption<Self> {
         NonIdentityPallasPoint::from_bytes(bytes).map(DiversifiedTransmissionKey)
     }
 
-    /// $repr_P(self)$
-    pub(crate) fn to_bytes(self) -> [u8; 32] {
+    /// Returns the encoding of this key, $repr_P(self)$.
+    pub fn to_bytes(self) -> [u8; 32] {
         self.0.to_bytes()
     }
 }

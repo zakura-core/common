@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use crate::backend::prelude::*;
+use alloc::boxed::Box;
 #[cfg(feature = "wallet")]
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -10,7 +11,10 @@ use core::iter;
 
 use crate::backend::pallas;
 use rand::{CryptoRng, Rng, prelude::SliceRandom};
-use zcash_note_encryption::ENC_CIPHERTEXT_SIZE;
+use zcash_note_encryption::{ENC_CIPHERTEXT_SIZE, NOTE_CIPHER_KEY_SIZE, NoteCipherKey};
+
+pub mod delivery;
+use delivery::{DeliveryContext, DeliveryScheme, DeliverySchemeError, OutputRole};
 
 use crate::{
     Proof, ProtocolVersion, ValuePool,
@@ -234,6 +238,13 @@ pub enum BuildError {
     /// digest — and hence every signature — excludes the bundle anchor (the V6 formats;
     /// [ZIP 374](https://zips.z.cash/zip-0374)).
     AnchorDeferralUnsupported,
+    /// Only an Ironwood bundle can carry delivery data
+    /// ([`Builder::enable_delivery`]).
+    DeliveryNotSupported,
+    /// A bundle with delivery data cannot be built for a PCZT, which has no field for it.
+    DeliveryInPczt,
+    /// The [`DeliveryScheme`] failed.
+    DeliveryScheme(DeliverySchemeError),
 }
 
 impl fmt::Display for BuildError {
@@ -294,6 +305,11 @@ impl fmt::Display for BuildError {
                 "Anchors can be deferred only for bundle formats whose txid digest \
                  excludes the anchor.",
             ),
+            DeliveryNotSupported => f.write_str("Only an Ironwood bundle can carry delivery data."),
+            DeliveryInPczt => {
+                f.write_str("A bundle with delivery data cannot be built for a PCZT.")
+            }
+            DeliveryScheme(e) => write!(f, "The delivery scheme failed: {e}"),
         }
     }
 }
@@ -602,12 +618,24 @@ impl OutputInfo {
     /// Defined in [Zcash Protocol Spec § 4.7.3: Sending Notes (Orchard)][orchardsend].
     ///
     /// [orchardsend]: https://zips.z.cash/protocol/nu5.pdf#orchardsend
+    ///
+    /// With `delivery`, the scheme makes the action's delivery data for an output of the
+    /// given role, and may replace the keys and plaintext that encrypt the note.
     fn build(
         &self,
         cv_net: &ValueCommitment,
         nf_old: Nullifier,
         mut rng: impl Rng,
-    ) -> (Note, ExtractedNoteCommitment, TransmittedNoteCiphertext) {
+        delivery: Option<(&mut dyn DeliveryScheme, OutputRole)>,
+    ) -> Result<
+        (
+            Note,
+            ExtractedNoteCommitment,
+            TransmittedNoteCiphertext,
+            Option<DeliveryBytes>,
+        ),
+        BuildError,
+    > {
         let rho = Rho::from_nf_old(nf_old);
         let note = Note::new(self.recipient, self.value, rho, self.note_version, &mut rng);
         let cm_new = note.commitment();
@@ -616,6 +644,32 @@ impl OutputInfo {
         // The Orchard and Ironwood encryptor aliases share encryption behavior;
         // `Note::version()` selects the note plaintext lead byte.
         let encryptor = OrchardNoteEncryption::new(self.ovk.clone(), note, self.memo);
+        let ephemeral_key = encryptor.epk().to_bytes();
+
+        let (note_key, outgoing, entry) = match delivery {
+            None => (None, None, None),
+            Some((scheme, role)) => {
+                let native_key = NoteCipherKey(
+                    encryptor.derive_note_key().as_bytes()[..NOTE_CIPHER_KEY_SIZE]
+                        .try_into()
+                        .expect("the Orchard KDF output is a note cipher key"),
+                );
+                let ock = encryptor.derive_ock(cv_net, &cmx);
+                let ctx = DeliveryContext {
+                    role,
+                    native_key: &native_key,
+                    ock: ock.as_ref(),
+                    ephemeral_key: &ephemeral_key,
+                    cmx: &cmx,
+                    recipient: &self.recipient,
+                    ciphertext_randomized: self.randomized_ciphertext,
+                };
+                let output = scheme
+                    .deliver(&ctx, &mut rng)
+                    .map_err(BuildError::DeliveryScheme)?;
+                (output.note_key, output.outgoing, Some(output.entry))
+            }
+        };
 
         // `encryptor` still supplies a valid non-identity `epk` and, because these outputs use
         // `ovk = None`, a random `out_ciphertext`. Only `enc_ciphertext` is replaced.
@@ -628,17 +682,27 @@ impl OutputInfo {
             let mut enc_ciphertext = [0u8; ENC_CIPHERTEXT_SIZE];
             rng.fill_bytes(&mut enc_ciphertext);
             enc_ciphertext
+        } else if let Some(key) = &note_key {
+            encryptor.encrypt_note_plaintext_with_key(key)
         } else {
             encryptor.encrypt_note_plaintext()
         };
 
-        let encrypted_note = TransmittedNoteCiphertext {
-            epk_bytes: encryptor.epk().to_bytes().0,
-            enc_ciphertext,
-            out_ciphertext: encryptor.encrypt_outgoing_plaintext(cv_net, &cmx, &mut rng),
+        let out_ciphertext = match &outgoing {
+            Some(replacement) => zcash_note_encryption::encrypt_outgoing_plaintext_with_key(
+                &replacement.ock,
+                &replacement.plaintext,
+            ),
+            None => encryptor.encrypt_outgoing_plaintext(cv_net, &cmx, &mut rng),
         };
 
-        (note, cmx, encrypted_note)
+        let encrypted_note = TransmittedNoteCiphertext {
+            epk_bytes: ephemeral_key.0,
+            enc_ciphertext,
+            out_ciphertext,
+        };
+
+        Ok((note, cmx, encrypted_note, entry))
     }
 
     #[cfg(feature = "wallet")]
@@ -648,7 +712,9 @@ impl OutputInfo {
         nf_old: Nullifier,
         rng: impl Rng,
     ) -> crate::pczt::Output {
-        let (note, cmx, encrypted_note) = self.build(cv_net, nf_old, rng);
+        let (note, cmx, encrypted_note, _) = self
+            .build(cv_net, nf_old, rng, None)
+            .expect("an output built without a delivery scheme cannot fail");
 
         crate::pczt::Output {
             cmx,
@@ -721,14 +787,17 @@ impl ChangeInfo {
 struct ActionInfo {
     spend: SpendInfo,
     output: OutputInfo,
+    /// What the output is to the caller, for a delivery scheme.
+    role: OutputRole,
     rcv: ValueCommitTrapdoor,
 }
 
 impl ActionInfo {
-    fn new(spend: SpendInfo, output: OutputInfo, rng: impl Rng) -> Self {
+    fn new(spend: SpendInfo, output: OutputInfo, role: OutputRole, rng: impl Rng) -> Self {
         ActionInfo {
             spend,
             output,
+            role,
             rcv: ValueCommitTrapdoor::random(rng),
         }
     }
@@ -746,14 +815,24 @@ impl ActionInfo {
     ///
     /// [orchardsend]: https://zips.z.cash/protocol/nu5.pdf#orchardsend
     #[cfg(feature = "prover")]
-    fn build(self, mut rng: impl Rng) -> (Action<SigningMetadata>, Circuit) {
+    #[allow(clippy::type_complexity)]
+    fn build(
+        self,
+        mut rng: impl Rng,
+        delivery: Option<&mut dyn DeliveryScheme>,
+    ) -> Result<(Action<SigningMetadata>, Circuit, Option<DeliveryBytes>), BuildError> {
         let v_net = self.value_sum();
         let cv_net = ValueCommitment::derive(v_net, self.rcv.clone());
 
         let (nf_old, ak, alpha, rk) = self.spend.build(&mut rng);
-        let (note, cmx, encrypted_note) = self.output.build(&cv_net, nf_old, &mut rng);
+        let (note, cmx, encrypted_note, entry) = self.output.build(
+            &cv_net,
+            nf_old,
+            &mut rng,
+            delivery.map(|scheme| (scheme, self.role)),
+        )?;
 
-        (
+        Ok((
             Action::from_parts(
                 nf_old,
                 rk.clone(),
@@ -772,7 +851,8 @@ impl ActionInfo {
                  valid non-identity point by construction",
             ),
             Circuit::from_action_context_unchecked(self.spend, note, alpha, self.rcv),
-        )
+            entry,
+        ))
     }
 
     #[cfg(feature = "wallet")]
@@ -866,6 +946,8 @@ pub struct Builder {
     outputs: Vec<OutputInfo>,
     changes: Vec<ChangeInfo>,
     anchor: BuilderAnchor,
+    /// Makes the bundle one of the delivery variant, with each action's delivery data.
+    delivery: Option<Box<dyn DeliveryScheme>>,
 }
 
 /// How a [`Builder`]'s bundle anchor is provided.
@@ -919,6 +1001,7 @@ impl Builder {
             outputs: vec![],
             changes: vec![],
             anchor: BuilderAnchor::Fixed(anchor),
+            delivery: None,
         })
     }
 
@@ -969,6 +1052,30 @@ impl Builder {
     /// Returns the bundle type this builder was constructed with.
     pub fn bundle_type(&self) -> BundleType {
         self.bundle_type
+    }
+
+    /// Makes the bundle an Ironwood bundle of the v7 delivery variant, whose delivery
+    /// data `scheme` makes, one entry per action, as [`Builder::build`] encrypts each
+    /// action's output. See [`delivery`] for what the scheme sees and must do.
+    ///
+    /// Whether the transaction may carry the delivery variant (a v7 transaction that is
+    /// not a coinbase transaction, in a consensus branch that activates it) is for the
+    /// transaction builder to check.
+    ///
+    /// Returns [`BuildError::DeliveryNotSupported`] if this builder does not build an
+    /// Ironwood bundle. [`Builder::build_for_pczt`] refuses a builder with delivery.
+    pub fn enable_delivery(&mut self, scheme: Box<dyn DeliveryScheme>) -> Result<(), BuildError> {
+        if self.bundle_version.value_pool() != ValuePool::Ironwood {
+            return Err(BuildError::DeliveryNotSupported);
+        }
+        self.delivery = Some(scheme);
+        Ok(())
+    }
+
+    /// Returns `true` if the bundle will be of the delivery variant
+    /// ([`Builder::enable_delivery`]).
+    pub fn delivery_enabled(&self) -> bool {
+        self.delivery.is_some()
     }
 
     /// Returns the padded number of actions for the spends, outputs, and change added so far.
@@ -1208,7 +1315,7 @@ impl Builder {
             BuilderAnchor::Fixed(anchor) => anchor,
             BuilderAnchor::Deferred => return Err(BuildError::AnchorRequired),
         };
-        bundle(
+        build_unauthorized(
             rng,
             self.bundle_type,
             self.bundle_version,
@@ -1217,6 +1324,7 @@ impl Builder {
             self.spends,
             self.outputs,
             self.changes,
+            self.delivery,
         )
     }
 
@@ -1227,6 +1335,9 @@ impl Builder {
         self,
         rng: impl Rng,
     ) -> Result<(crate::pczt::Bundle, BundleMetadata), BuildError> {
+        if self.delivery.is_some() {
+            return Err(BuildError::DeliveryInPczt);
+        }
         // The PCZT bundle's `anchor` field is required (public API), so a deferred-anchor
         // bundle carries the empty-tree root purely as a placeholder alongside the
         // deferral flag; a PCZT serializer emits the anchor as absent.
@@ -1296,6 +1407,36 @@ pub fn bundle<V: TryFrom<i64>>(
     outputs: Vec<OutputInfo>,
     changes: Vec<ChangeInfo>,
 ) -> Result<Option<(UnauthorizedBundle<V>, BundleMetadata)>, BuildError> {
+    build_unauthorized(
+        rng,
+        bundle_type,
+        bundle_version,
+        flags,
+        anchor,
+        spends,
+        outputs,
+        changes,
+        None,
+    )
+}
+
+/// [`bundle`], with each action's delivery data made by `delivery`, if given.
+#[allow(clippy::too_many_arguments)]
+#[cfg(feature = "prover")]
+fn build_unauthorized<V: TryFrom<i64>>(
+    rng: impl Rng,
+    bundle_type: BundleType,
+    bundle_version: BundleVersion,
+    flags: Flags,
+    anchor: Anchor,
+    spends: Vec<SpendInfo>,
+    outputs: Vec<OutputInfo>,
+    changes: Vec<ChangeInfo>,
+    delivery: Option<Box<dyn DeliveryScheme>>,
+) -> Result<Option<(UnauthorizedBundle<V>, BundleMetadata)>, BuildError> {
+    if delivery.is_some() && bundle_version.value_pool() != ValuePool::Ironwood {
+        return Err(BuildError::DeliveryNotSupported);
+    }
     build_bundle(
         rng,
         bundle_version,
@@ -1314,11 +1455,13 @@ pub fn bundle<V: TryFrom<i64>>(
                 rng,
                 anchor,
                 bundle_version,
+                delivery,
             )
         },
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 #[cfg(feature = "prover")]
 fn finish_unauthorized_bundle<V: TryFrom<i64>, R: Rng>(
     pre_actions: Vec<ActionInfo>,
@@ -1328,6 +1471,7 @@ fn finish_unauthorized_bundle<V: TryFrom<i64>, R: Rng>(
     mut rng: R,
     anchor: Anchor,
     bundle_version: BundleVersion,
+    mut delivery: Option<Box<dyn DeliveryScheme>>,
 ) -> Result<Option<(UnauthorizedBundle<V>, BundleMetadata)>, BuildError> {
     require_proving(bundle_version)?;
     let circuit_version = bundle_version.circuit_version();
@@ -1344,9 +1488,20 @@ fn finish_unauthorized_bundle<V: TryFrom<i64>, R: Rng>(
         .sum::<ValueCommitTrapdoor>()
         .into_bsk();
 
-    // Create the actions.
-    let (actions, circuits): (Vec<_>, Vec<_>) =
-        pre_actions.into_iter().map(|a| a.build(&mut rng)).unzip();
+    // Create the actions, and with them each action's delivery data, in action order.
+    let mut actions = Vec::with_capacity(pre_actions.len());
+    let mut circuits = Vec::with_capacity(pre_actions.len());
+    let mut entries = Vec::with_capacity(pre_actions.len());
+    for pre_action in pre_actions {
+        let scheme: Option<&mut dyn DeliveryScheme> = match delivery.as_mut() {
+            Some(scheme) => Some(&mut **scheme),
+            None => None,
+        };
+        let (action, circuit, entry) = pre_action.build(&mut rng, scheme)?;
+        actions.push(action);
+        circuits.push(circuit);
+        entries.extend(entry);
+    }
 
     // Verify that bsk and bvk are consistent.
     let bvk = (actions.iter().map(|a| a.cv_net()).sum::<ValueCommitment>()
@@ -1355,23 +1510,27 @@ fn finish_unauthorized_bundle<V: TryFrom<i64>, R: Rng>(
     assert_eq!(redpallas::VerificationKey::from(&bsk), bvk);
 
     Ok(NonEmpty::from_vec(actions).map(|actions| {
-        (
-            Bundle::from_parts_unchecked(
-                actions,
-                flags,
-                result_value_balance,
-                anchor,
-                InProgress {
-                    proof: Unproven {
-                        circuits,
-                        circuit_version,
-                    },
-                    sigs: Unauthorized { bsk },
+        let bundle = Bundle::from_parts_unchecked(
+            actions,
+            flags,
+            result_value_balance,
+            anchor,
+            InProgress {
+                proof: Unproven {
+                    circuits,
+                    circuit_version,
                 },
-                bundle_version,
-            ),
-            bundle_meta,
-        )
+                sigs: Unauthorized { bsk },
+            },
+            bundle_version,
+        );
+        let bundle = match delivery {
+            Some(_) => bundle
+                .set_delivery(entries)
+                .expect("an Ironwood bundle got one delivery entry per action"),
+            None => bundle,
+        };
+        (bundle, bundle_meta)
     }))
 }
 
@@ -1518,9 +1677,13 @@ fn build_bundle<B, R: Rng>(
                 }
 
                 // Record the post-randomization output location
-                if let Some(out_idx) = out_idx {
-                    bundle_meta.output_indices[out_idx] = action_idx;
-                }
+                let role = match out_idx {
+                    Some(out_idx) => {
+                        bundle_meta.output_indices[out_idx] = action_idx;
+                        OutputRole::Requested { index: out_idx }
+                    }
+                    None => OutputRole::NonPayment,
+                };
 
                 assert!(
                     spend
@@ -1531,7 +1694,7 @@ fn build_bundle<B, R: Rng>(
                      same expanded receiver by construction",
                 );
 
-                ActionInfo::new(spend, output, &mut rng)
+                ActionInfo::new(spend, output, role, &mut rng)
             })
             .collect::<Vec<_>>();
 
@@ -1579,11 +1742,14 @@ fn build_bundle<B, R: Rng>(
                 }
 
                 // Record the post-randomization output location
-                if out_idx < num_requested_outputs {
+                let role = if out_idx < num_requested_outputs {
                     bundle_meta.output_indices[out_idx] = action_idx;
-                }
+                    OutputRole::Requested { index: out_idx }
+                } else {
+                    OutputRole::NonPayment
+                };
 
-                ActionInfo::new(spend, output, &mut rng)
+                ActionInfo::new(spend, output, role, &mut rng)
             })
             .collect::<Vec<_>>();
 
@@ -2071,7 +2237,14 @@ pub mod testing {
         pairs.shuffle(rng);
         let pre_actions = pairs
             .into_iter()
-            .map(|(spend, output)| ActionInfo::new(spend, output, &mut *rng))
+            .map(|(spend, output)| {
+                ActionInfo::new(
+                    spend,
+                    output,
+                    super::delivery::OutputRole::NonPayment,
+                    &mut *rng,
+                )
+            })
             .collect();
         finish_unauthorized_bundle(
             pre_actions,
@@ -2081,6 +2254,7 @@ pub mod testing {
             rng,
             Anchor::empty_tree(),
             bundle_version,
+            None,
         )
         .expect("pinned zero-valued fixture inputs satisfy the bundle invariants")
         .expect("pinned fixtures contain at least one action")

@@ -44,7 +44,7 @@ impl Address {
     }
 
     /// Returns the diversified transmission key for this address.
-    pub(crate) fn pk_d(&self) -> &DiversifiedTransmissionKey {
+    pub fn pk_d(&self) -> &DiversifiedTransmissionKey {
         &self.pk_d
     }
 
