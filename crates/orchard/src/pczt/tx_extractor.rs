@@ -167,6 +167,12 @@ impl From<crate::bundle::BundleError> for TxExtractorError {
             crate::bundle::BundleError::UnrepresentableFlags => {
                 TxExtractorError::UnrepresentableFlags
             }
+            // PCZTs do not support the Ironwood delivery variant, so the extractor never
+            // attaches delivery data.
+            crate::bundle::BundleError::DeliveryNotSupported
+            | crate::bundle::BundleError::DeliveryCountMismatch { .. } => {
+                unreachable!("the transaction extractor attaches no delivery data")
+            }
         }
     }
 }

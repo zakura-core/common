@@ -5,6 +5,7 @@ use crate::backend::prelude::*;
 use alloc::vec::Vec;
 
 pub mod commitments;
+pub mod delivery;
 mod signature_digests;
 
 pub(crate) use signature_digests::DigestMismatch;
@@ -25,7 +26,10 @@ use crate::{
     Proof, ProtocolVersion, ValuePool,
     action::Action,
     address::Address,
-    bundle::commitments::{hash_bundle_auth_data, hash_bundle_txid_data},
+    bundle::{
+        commitments::{hash_bundle_auth_data, hash_bundle_txid_data},
+        delivery::DeliveryBytes,
+    },
     keys::{IncomingViewingKey, OutgoingViewingKey, PreparedIncomingViewingKey},
     note::{Note, NoteVersion},
     note_encryption::BundleDomain,
@@ -470,6 +474,9 @@ pub struct Bundle<T: Authorization, V> {
     /// (see [`Bundle::try_from_parts`] / [`Bundle::from_parts`]), so the bundle is safe to
     /// serialize and commit to without supplying — and possibly mismatching — a version.
     bundle_version: BundleVersion,
+    /// The delivery data of each action, present exactly for an Ironwood bundle of the
+    /// v7 delivery variant, in which case it has one entry per action, in action order.
+    delivery: Option<Vec<DeliveryBytes>>,
 }
 
 impl<T: Authorization, V: fmt::Debug> fmt::Debug for Bundle<T, V> {
@@ -489,6 +496,7 @@ impl<T: Authorization, V: fmt::Debug> fmt::Debug for Bundle<T, V> {
             .field("anchor", &self.anchor)
             .field("authorization", &self.authorization)
             .field("bundle_version", &self.bundle_version)
+            .field("delivery", &self.delivery)
             .finish()
     }
 }
@@ -548,6 +556,7 @@ impl<T: Authorization, V> Bundle<T, V> {
             anchor,
             authorization,
             bundle_version,
+            delivery: None,
         }
     }
 
@@ -600,6 +609,41 @@ impl<T: Authorization, V> Bundle<T, V> {
             .expect("flags are validated against the bundle version at construction")
     }
 
+    /// Returns the delivery data of each action, in action order, if this is an Ironwood
+    /// bundle of the v7 delivery variant, or `None` otherwise.
+    ///
+    /// When present, it has exactly one entry per action.
+    pub fn delivery(&self) -> Option<&[DeliveryBytes]> {
+        self.delivery.as_deref()
+    }
+
+    /// Makes this bundle an Ironwood bundle of the v7 delivery variant, with `delivery`
+    /// as the delivery data of its actions, in action order. Any delivery data it already
+    /// had is replaced.
+    ///
+    /// The delivery data is committed to by [`Bundle::commitment`] in a v7 transaction,
+    /// and so by every signature of the transaction, but it is not an input to the proof:
+    /// it can be attached in any authorization state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BundleError::DeliveryNotSupported`] if this is not an Ironwood bundle,
+    /// or [`BundleError::DeliveryCountMismatch`] if `delivery` does not have one entry per
+    /// action.
+    pub fn with_delivery(mut self, delivery: Vec<DeliveryBytes>) -> Result<Self, BundleError> {
+        if self.bundle_version.value_pool() != ValuePool::Ironwood {
+            return Err(BundleError::DeliveryNotSupported);
+        }
+        if delivery.len() != self.actions.len() {
+            return Err(BundleError::DeliveryCountMismatch {
+                actions: self.actions.len(),
+                entries: delivery.len(),
+            });
+        }
+        self.delivery = Some(delivery);
+        Ok(self)
+    }
+
     /// Construct a new bundle by applying a transformation that might fail
     /// to the value balance.
     pub fn try_map_value_balance<V0, E, F: FnOnce(V) -> Result<V0, E>>(
@@ -613,6 +657,7 @@ impl<T: Authorization, V> Bundle<T, V> {
             anchor: self.anchor,
             authorization: self.authorization,
             bundle_version: self.bundle_version,
+            delivery: self.delivery,
         })
     }
 
@@ -633,6 +678,7 @@ impl<T: Authorization, V> Bundle<T, V> {
             anchor: self.anchor,
             authorization: step(context, authorization),
             bundle_version: self.bundle_version,
+            delivery: self.delivery,
         }
     }
 
@@ -657,6 +703,7 @@ impl<T: Authorization, V> Bundle<T, V> {
             anchor: self.anchor,
             authorization: step(context, authorization)?,
             bundle_version: self.bundle_version,
+            delivery: self.delivery,
         })
     }
 
@@ -884,6 +931,16 @@ pub enum BundleError {
     /// * cross-address transfers are enabled but the version specifies a post-NU6.3 Orchard pool
     ///   (where cross-address transfers are forbidden).
     UnrepresentableFlags,
+    /// Delivery data was attached to a bundle that is not an Ironwood bundle. Only the
+    /// Ironwood bundle of a v7 transaction has a delivery variant.
+    DeliveryNotSupported,
+    /// The delivery data does not have exactly one entry per action.
+    DeliveryCountMismatch {
+        /// The number of actions in the bundle.
+        actions: usize,
+        /// The number of delivery data entries supplied.
+        entries: usize,
+    },
 }
 
 impl fmt::Display for BundleError {
@@ -896,6 +953,13 @@ impl fmt::Display for BundleError {
             BundleError::UnrepresentableFlags => write!(
                 f,
                 "bundle flags are not representable under the bundle's value pool and protocol version",
+            ),
+            BundleError::DeliveryNotSupported => {
+                write!(f, "only an Ironwood bundle can carry delivery data")
+            }
+            BundleError::DeliveryCountMismatch { actions, entries } => write!(
+                f,
+                "a bundle of {actions} actions has {entries} delivery data entries",
             ),
         }
     }
@@ -911,7 +975,8 @@ pub enum CommitmentError {
     ///
     /// Ironwood bundles exist only in v6 and v7 transactions, so an Ironwood bundle
     /// (`BundleVersion::ironwood_v3()`) cannot be committed with `TxVersion::V5`. A v7
-    /// transaction has no commitment to an absent bundle.
+    /// transaction has no commitment to an absent bundle. A bundle with delivery data
+    /// ([`Bundle::delivery`]) exists only in v7 transactions.
     InvalidTransactionVersion,
 }
 
@@ -920,7 +985,7 @@ impl fmt::Display for CommitmentError {
         match self {
             CommitmentError::InvalidTransactionVersion => write!(
                 f,
-                "Ironwood bundles can only be committed in a v6 transaction",
+                "the bundle cannot be committed in this transaction version",
             ),
         }
     }
@@ -1247,8 +1312,14 @@ pub(crate) mod tests {
     use super::testing::{arb_bundle, arb_flags, arb_flags_ironwood_post_nu6_3};
     use super::{
         Authorized, Bundle, BundleError, BundleVersion, CommitmentError, Flags, TxVersion,
+        commitments::hash_v7_ironwood_delivery_effects,
+        delivery::{DeliveryBytes, testing::arb_delivery},
     };
     use crate::Proof;
+
+    /// The number of actions of the bundles the delivery tests generate: more than one,
+    /// so that a missing entry leaves some.
+    const DELIVERY_TEST_ACTIONS: usize = 3;
 
     #[cfg(any(feature = "prover", feature = "verifier"))]
     pub(crate) fn with_cross_address_disabled(
@@ -1533,6 +1604,115 @@ pub(crate) mod tests {
 
             // The restricted flag set has no pre-NU6.3 encoding, so no such bundle can be built.
             prop_assert_eq!(disabled.to_byte(BundleVersion::orchard_v2()), None);
+        }
+
+        /// Delivery data attaches only to an Ironwood bundle, with one entry per action,
+        /// and survives authorization transitions.
+        #[test]
+        fn delivery_is_per_action_and_ironwood_only(
+            bundle in arb_bundle(DELIVERY_TEST_ACTIONS),
+            delivery in arb_delivery(DELIVERY_TEST_ACTIONS),
+        ) {
+            let rebuild = |bundle_version| {
+                Bundle::from_parts_unchecked(
+                    bundle.actions().clone(),
+                    Flags::from_parts(
+                        bundle.flags().spends_enabled(),
+                        bundle.flags().outputs_enabled(),
+                        false,
+                    ),
+                    0i64,
+                    *bundle.anchor(),
+                    bundle.authorization().clone(),
+                    bundle_version,
+                )
+            };
+            prop_assert_eq!(
+                rebuild(BundleVersion::orchard_v3())
+                    .with_delivery(delivery.clone())
+                    .err(),
+                Some(BundleError::DeliveryNotSupported)
+            );
+            prop_assert_eq!(
+                rebuild(BundleVersion::ironwood_v3())
+                    .with_delivery(delivery[1..].to_vec())
+                    .err(),
+                Some(BundleError::DeliveryCountMismatch {
+                    actions: DELIVERY_TEST_ACTIONS,
+                    entries: DELIVERY_TEST_ACTIONS - 1,
+                })
+            );
+
+            let ironwood = rebuild(BundleVersion::ironwood_v3());
+            prop_assert!(ironwood.delivery().is_none());
+            let with_delivery = ironwood.with_delivery(delivery.clone()).unwrap();
+            prop_assert_eq!(with_delivery.delivery(), Some(&delivery[..]));
+            let mapped = with_delivery.map_authorization(
+                &mut (),
+                |_, _, sig| sig,
+                |_, auth| auth,
+            );
+            prop_assert_eq!(mapped.delivery(), Some(&delivery[..]));
+        }
+
+        /// The v7 commitment of a bundle with delivery data is the Ironwood effects digest
+        /// with `ironwood_delivery_digest` appended, so it differs from the same bundle
+        /// without delivery data, moves with every delivery byte, and only v7 can commit to
+        /// it.
+        #[test]
+        fn delivery_commitment_is_v7_only_and_covers_each_byte(
+            bundle in arb_bundle(DELIVERY_TEST_ACTIONS),
+            delivery in arb_delivery(DELIVERY_TEST_ACTIONS),
+        ) {
+            let ironwood = Bundle::from_parts_unchecked(
+                bundle.actions().clone(),
+                *bundle.flags(),
+                0i64,
+                *bundle.anchor(),
+                bundle.authorization().clone(),
+                BundleVersion::ironwood_v3(),
+            );
+            let plain: [u8; 32] = ironwood.commitment(TxVersion::V7).unwrap().into();
+            let with_delivery = ironwood.clone().with_delivery(delivery.clone()).unwrap();
+            let committed: [u8; 32] = with_delivery.commitment(TxVersion::V7).unwrap().into();
+            prop_assert_ne!(committed, plain);
+            prop_assert_eq!(
+                committed,
+                <[u8; 32]>::try_from(
+                    hash_v7_ironwood_delivery_effects(
+                        ironwood.actions(),
+                        ironwood.flag_byte(),
+                        &delivery,
+                    )
+                    .as_bytes()
+                )
+                .unwrap()
+            );
+            prop_assert!(matches!(
+                with_delivery.commitment(TxVersion::V6),
+                Err(CommitmentError::InvalidTransactionVersion)
+            ));
+            // The authorizing data is the same as without delivery data.
+            prop_assert_eq!(
+                with_delivery.authorizing_commitment(TxVersion::V7).unwrap().0,
+                ironwood.authorizing_commitment(TxVersion::V7).unwrap().0
+            );
+
+            // Changing one byte of one entry, or appending one, changes the commitment.
+            let mut changed = delivery.clone();
+            let mut bytes = changed[0].as_bytes().to_vec();
+            match bytes.first_mut() {
+                Some(byte) => *byte ^= 1,
+                None => bytes.push(0),
+            }
+            changed[0] = DeliveryBytes::from_bytes(bytes).unwrap();
+            let changed: [u8; 32] = ironwood
+                .with_delivery(changed)
+                .unwrap()
+                .commitment(TxVersion::V7)
+                .unwrap()
+                .into();
+            prop_assert_ne!(changed, committed);
         }
 
         #[test]

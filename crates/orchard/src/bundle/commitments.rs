@@ -4,7 +4,9 @@ use blake2b_simd::{Hash as Blake2bHash, Params, State};
 
 use crate::{
     Action, Anchor, ValuePool,
-    bundle::{Authorization, Authorized, Bundle, CommitmentError, TxVersion},
+    bundle::{
+        Authorization, Authorized, Bundle, CommitmentError, TxVersion, delivery::DeliveryBytes,
+    },
 };
 
 const ZCASH_ORCHARD_V5_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdOrchardHash";
@@ -23,6 +25,9 @@ const ZCASH_ORCHARD_V7_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdOrchardH_v7";
 const ZCASH_ORCHARD_V7_SIGS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthOrchaH_v7";
 const ZCASH_IRONWOOD_V7_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdIronwd_Hash";
 const ZCASH_IRONWOOD_V7_SIGS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthIrnwdHash";
+/// The personalization of `ironwood_delivery_digest`, the digest of the delivery data of
+/// an Ironwood bundle of the v7 delivery variant.
+const ZCASH_IRONWOOD_DELIVERY_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdIrnDlvrHash";
 
 /// The field encoding of a v7 `sighashInfo` selecting sighash variant 0, which has no
 /// associated data: `sizeSighashInfo = 1` followed by `sighashVariant = 0`.
@@ -181,6 +186,14 @@ pub(crate) fn hash_bundle_txid_data<A: Authorization, V: Copy + Into<i64>>(
         .value_pool()
         .commitment_format(tx_version)?;
     let mut h = hash_actions_and_flags(format, bundle.actions(), bundle.flag_byte());
+    if let Some(delivery) = bundle.delivery() {
+        // Only the v7 Ironwood format has a delivery variant; constructing the bundle
+        // already ruled out the Orchard pool.
+        if format != BundleCommitmentFormat::IronwoodV7 {
+            return Err(CommitmentError::InvalidTransactionVersion);
+        }
+        h.update(hash_ironwood_delivery(delivery).as_bytes());
+    }
     if format.includes_value_balance_in_txid_digest() {
         h.update(&(*bundle.value_balance()).into().to_le_bytes());
     }
@@ -206,6 +219,54 @@ pub fn hash_v7_bundle_effects<'a, S: 'a>(
     flag_byte: u8,
 ) -> Blake2bHash {
     hash_actions_and_flags(v7_format(value_pool), actions, flag_byte).finalize()
+}
+
+/// The effects digest of a v7 Ironwood bundle of the delivery variant, from its
+/// Actions, its encoded `flagsOrchard` byte, and the delivery data of each Action in
+/// Action order.
+///
+/// This is T.3.4 `ironwood_effects_digest` with one more leaf after the flag byte:
+/// `ironwood_delivery_digest`, a BLAKE2b-256 digest personalized with
+/// `ZTxIdIrnDlvrHash` of each Action's delivery data in its encoding (its
+/// `compactSize` length, then its bytes). It is the digest that [`Bundle::commitment`]
+/// computes for a v7 bundle with [`Bundle::delivery`] data, and like
+/// [`hash_v7_bundle_effects`] it hashes `flag_byte` as given.
+pub fn hash_v7_ironwood_delivery_effects<'a, 'd, S: 'a>(
+    actions: impl IntoIterator<Item = &'a Action<S>>,
+    flag_byte: u8,
+    delivery: impl IntoIterator<Item = &'d DeliveryBytes>,
+) -> Blake2bHash {
+    let mut h = hash_actions_and_flags(BundleCommitmentFormat::IronwoodV7, actions, flag_byte);
+    h.update(hash_ironwood_delivery(delivery).as_bytes());
+    h.finalize()
+}
+
+/// `ironwood_delivery_digest`: the digest of the delivery data of each Action, each in
+/// its encoding.
+fn hash_ironwood_delivery<'d>(
+    delivery: impl IntoIterator<Item = &'d DeliveryBytes>,
+) -> Blake2bHash {
+    let mut h = hasher(ZCASH_IRONWOOD_DELIVERY_HASH_PERSONALIZATION);
+    for entry in delivery {
+        entry
+            .write(HashWriter(&mut h))
+            .expect("writing to a hash state cannot fail");
+    }
+    h.finalize()
+}
+
+/// Feeds what is written to it to a BLAKE2b state.
+struct HashWriter<'a>(&'a mut State);
+
+impl corez::io::Write for HashWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> corez::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> corez::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn v7_format(value_pool: ValuePool) -> BundleCommitmentFormat {
