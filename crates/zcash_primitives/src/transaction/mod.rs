@@ -562,11 +562,12 @@ impl<A: Authorization> TransactionData<A> {
         self.version
     }
 
-    /// The known branch whose rules apply. For wallet-selected branches use
-    /// [`Self::transaction_branch`] to obtain the exact ID committed on the wire.
-    #[deprecated(
-        note = "use transaction_branch().rules() for installed rules, transaction_branch().raw() for the wire ID, or transaction_branch() to rebuild"
-    )]
+    /// Returns the installed rules. This can differ from the wire ID.
+    ///
+    /// **Deprecated in documentation only** to avoid introducing warnings in
+    /// patch releases. Prefer [`Self::transaction_branch`] when rebuilding,
+    /// [`TransactionBranch::rules`] for installed rules, and
+    /// [`TransactionBranch::raw`] for the exact ID committed on the wire.
     pub fn consensus_branch_id(&self) -> BranchId {
         self.branch.rules()
     }
