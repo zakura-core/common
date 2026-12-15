@@ -35,6 +35,19 @@
 //! ([`BuildError::DeliveryKeyReused`](super::BuildError::DeliveryKeyReused)), but cannot
 //! detect reuse across bundles.
 //!
+//! # Finding notes
+//!
+//! Wallets should know what a replaced key costs them:
+//!
+//! - Compact (light-client) trial decryption cannot find a note encrypted under a
+//!   replaced note key. It decrypts the compact ciphertext under the native note key,
+//!   has no variant that takes another key, and compact blocks carry no delivery data
+//!   to derive one from. A light client finds such a note only from full transactions.
+//! - Recovery with the outgoing viewing key alone (such as
+//!   `zcash_note_encryption::try_output_recovery_with_ovk`) fails for such a note unless
+//!   the scheme also replaces the outgoing ciphertext with one its own recovery can open;
+//!   the native outgoing ciphertext holds `esk`, which re-derives only the native key.
+//!
 //! The receiving side is in [`crate::note_encryption`]
 //! ([`native_note_key`](crate::note_encryption::native_note_key),
 //! [`try_note_decryption_with_key`](crate::note_encryption::try_note_decryption_with_key)
@@ -205,11 +218,17 @@ pub trait DeliveryScheme: fmt::Debug + Send + Sync {
 }
 
 /// The delivery data [`FixedEntries`] gives each non-payment action.
+///
+/// Only [`Random`](Self::Random) entries can look like payment entries. With
+/// [`Empty`](Self::Empty) or [`Fixed`](Self::Fixed) filler, anyone who sees the bundle
+/// can tell which actions pay a requested output unless every requested output gets
+/// the same bytes as the filler.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NonPaymentEntry {
-    /// No bytes.
+    /// No bytes. Payment actions are distinguishable unless their entries are empty too.
     Empty,
-    /// The same bytes for every non-payment action.
+    /// The same bytes for every non-payment action. Payment actions are distinguishable
+    /// unless their entries are these bytes too.
     Fixed(DeliveryBytes),
     /// Fresh random bytes of this length for each non-payment action.
     Random {
@@ -220,6 +239,13 @@ pub enum NonPaymentEntry {
 
 /// A [`DeliveryScheme`] that gives each requested output a caller-supplied entry and each
 /// non-payment action the caller's chosen filler, leaving note encryption unchanged.
+///
+/// # Privacy
+///
+/// The entries are public. Filler that differs from the requested entries, in length or
+/// in content, tells anyone who sees the bundle which actions are payments. Choose
+/// [`NonPaymentEntry::Random`] filler of the length the requested entries have, and
+/// requested entries that look random, to keep them indistinguishable.
 #[derive(Clone, Debug)]
 pub struct FixedEntries {
     requested: Vec<DeliveryBytes>,
