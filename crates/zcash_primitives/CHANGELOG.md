@@ -10,6 +10,16 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.1-rc.1] - 2026-12-15
+
+### Added
+
+- Added `TransactionBranch` and explicit wallet APIs to read and sign compatible transactions with a new branch ID under the existing NU8 rules ([#906](https://github.com/zakura-core/common/pull/906)).
+
+### Changed
+
+- Custom `TransactionDigest` implementations receive the transaction branch in `digest_header`. Use its `raw()` value for commitments and `rules()` for transaction rules ([#906](https://github.com/zakura-core/common/pull/906)).
+
 ## [7.0.0] - 2026-12-14
 
 ### Added
