@@ -1252,7 +1252,7 @@ impl<P, U> Builder<P, U> {
             .map_or_else(|| &[][..], |b| b.outputs())
     }
 
-    /// At NU8 a wallet can send v5 unless the transaction needs Ironwood, or has a
+    /// From NU8 a wallet can send v5 unless the transaction needs Ironwood, or has a
     /// post-quantum input or output or a ZIP 233 removal, which need v7.
     #[cfg(any(feature = "circuits", feature = "pczt"))]
     fn transaction_version<FE>(&self) -> Result<TxVersion, Error<FE>> {
@@ -1260,7 +1260,7 @@ impl<P, U> Builder<P, U> {
             Ok(version)
         } else if self.has_pq_parts() || !self.zip233_amount.is_zero() {
             Ok(TxVersion::V7)
-        } else if self.consensus_branch_id == BranchId::Nu8
+        } else if matches!(self.consensus_branch_id, BranchId::Nu8 | BranchId::Nu9)
             && !self.build_config.is_coinbase()
             && orchard_action_count(self.ironwood_builder.as_ref())
                 .map_err(|e| Error::Fee(FeeError::Bundle(e)))?
@@ -1413,7 +1413,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
         // > [NU8 onward] A coinbase transaction MUST NOT contain any Sapling Output
         // > descriptions.
         let sapling_closed_to_coinbase = build_config.is_coinbase()
-            && params.is_nu_active(consensus::NetworkUpgrade::Nu8, target_height);
+            && consensus::nu8_activation_height(&params).is_some_and(|h| h <= target_height);
         let sapling_builder = build_config
             .sapling_builder_config()
             .filter(|_| !sapling_closed_to_coinbase)
@@ -1527,9 +1527,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             .as_ref()
             .map_or(Ok(0), |builder| builder.try_value_balance::<i64>())?;
         if sapling_balance < 0
-            && self
-                .params
-                .is_nu_active(consensus::NetworkUpgrade::Nu8, self.target_height)
+            && consensus::nu8_activation_height(&self.params)
+                .is_some_and(|h| h <= self.target_height)
         {
             Err(Error::SaplingDeposit)
         } else {
@@ -3375,6 +3374,7 @@ mod tests {
             nu6_3: Some(BlockHeight::from_u32(10)),
             nu7: None,
             nu8: None,
+            nu9: None,
         }
     }
 
@@ -3395,6 +3395,7 @@ mod tests {
             nu6_3: Some(BlockHeight::from_u32(10)),
             nu7: Some(BlockHeight::from_u32(11)),
             nu8: None,
+            nu9: None,
         }
     }
 

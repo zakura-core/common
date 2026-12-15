@@ -208,7 +208,7 @@ impl super::FeeRule for FeeRule {
         ironwood_action_count: usize,
     ) -> Result<Zatoshis, Self::Error> {
         self.fee_for_upgrade(
-            params.is_nu_active(consensus::NetworkUpgrade::Nu8, target_height),
+            consensus::nu8_activation_height(params).is_some_and(|h| h <= target_height),
             transparent_input_sizes,
             pq_input_sizes,
             transparent_output_sizes,
