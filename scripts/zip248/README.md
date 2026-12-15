@@ -35,3 +35,18 @@ python3 scripts/zip248/format_vectors.py /tmp/v7_vectors.txt \
     crates/zcash_primitives/src/transaction/v7/tests/vectors.rs
 cargo fmt --all
 ```
+
+The vectors of the prototype Ironwood delivery variant, `(4, 2)`, live in
+`delivery_vectors.rs` next to `vectors.rs`, in the prototype NU9 consensus branch.
+The oracle computes their delivery digests from the variant's specification (see the
+docstring of `oracle.py`). Regenerate them the same way; both the variant number and
+the NU9 branch ID are placeholders, so the vectors change when those are assigned:
+
+```sh
+V7_DELIVERY_VECTOR_DUMP=/tmp/v7_delivery_vectors.txt cargo test -p zakura-primitives --lib \
+    --features transparent-inputs,test-dependencies -- --ignored dump_delivery_vectors_for_oracle
+python3 scripts/zip248/oracle.py /tmp/v7_delivery_vectors.txt
+python3 scripts/zip248/format_vectors.py --delivery /tmp/v7_delivery_vectors.txt \
+    crates/zcash_primitives/src/transaction/v7/tests/delivery_vectors.rs
+cargo fmt --all
+```
