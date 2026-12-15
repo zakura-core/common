@@ -1018,7 +1018,7 @@ pub struct PcztParts<P: consensus::Parameters> {
 pub struct Builder<P, U> {
     params: P,
     proposed_version: Option<TxVersion>,
-    consensus_branch_id: BranchId,
+    branch: super::TransactionBranch,
     build_config: BuildConfig,
     target_height: BlockHeight,
     expiry_height: BlockHeight,
@@ -1260,7 +1260,7 @@ impl<P, U> Builder<P, U> {
             Ok(version)
         } else if self.has_pq_parts() || !self.zip233_amount.is_zero() {
             Ok(TxVersion::V7)
-        } else if self.consensus_branch_id == BranchId::Nu8
+        } else if self.branch.rules() == BranchId::Nu8
             && !self.build_config.is_coinbase()
             && orchard_action_count(self.ironwood_builder.as_ref())
                 .map_err(|e| Error::Fee(FeeError::Bundle(e)))?
@@ -1268,7 +1268,7 @@ impl<P, U> Builder<P, U> {
         {
             Ok(TxVersion::V5)
         } else {
-            Ok(TxVersion::suggested_for_branch(self.consensus_branch_id))
+            Ok(TxVersion::suggested_for_branch(self.branch.rules()))
         }
     }
 
@@ -1291,9 +1291,9 @@ impl<P, U> Builder<P, U> {
         if coinbase_version_mismatch {
             return Err(Error::CoinbaseVersionMismatch(version));
         }
-        if !version.valid_in_branch(self.consensus_branch_id) {
+        if !version.valid_in_branch(self.branch.rules()) {
             return Err(Error::TargetIncompatible(
-                self.consensus_branch_id,
+                self.branch.rules(),
                 version,
                 None,
             ));
@@ -1313,25 +1313,25 @@ impl<P, U> Builder<P, U> {
             });
         }
 
-        let sapling_available = version.has_sapling() && self.consensus_branch_id.has_sapling();
+        let sapling_available = version.has_sapling() && self.branch.rules().has_sapling();
         if !sapling_available
             && (!self.sapling_inputs().is_empty() || !self.sapling_outputs().is_empty())
         {
             return Err(Error::TargetIncompatible(
-                self.consensus_branch_id,
+                self.branch.rules(),
                 version,
                 Some(PoolType::SAPLING),
             ));
         }
 
-        let orchard_available = version.has_orchard() && self.consensus_branch_id.has_orchard();
+        let orchard_available = version.has_orchard() && self.branch.rules().has_orchard();
         if !orchard_available
             && orchard_action_count(self.orchard_builder.as_ref())
                 .map_err(|e| Error::Fee(FeeError::Bundle(e)))?
                 > 0
         {
             return Err(Error::TargetIncompatible(
-                self.consensus_branch_id,
+                self.branch.rules(),
                 version,
                 Some(PoolType::ORCHARD),
             ));
@@ -1341,7 +1341,7 @@ impl<P, U> Builder<P, U> {
             // Ironwood is available only when the target version carries an Ironwood bundle
             // and the consensus branch is one in which Ironwood is active.
             let ironwood_branch =
-                bundle_version_for_branch(self.consensus_branch_id, orchard::ValuePool::Ironwood)
+                bundle_version_for_branch(self.branch.rules(), orchard::ValuePool::Ironwood)
                     .is_some();
             let ironwood_available = version.has_ironwood() && ironwood_branch;
             if !ironwood_available
@@ -1350,7 +1350,7 @@ impl<P, U> Builder<P, U> {
                     > 0
             {
                 return Err(Error::TargetIncompatible(
-                    self.consensus_branch_id,
+                    self.branch.rules(),
                     version,
                     None,
                 ));
@@ -1444,7 +1444,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             params,
             proposed_version: matches!(build_config, BuildConfig::V7Coinbase(_))
                 .then_some(TxVersion::V7),
-            consensus_branch_id,
+            branch: consensus_branch_id.into(),
             build_config,
             target_height,
             expiry_height,
@@ -1472,7 +1472,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
         Builder {
             params: self.params,
             proposed_version: self.proposed_version,
-            consensus_branch_id: self.consensus_branch_id,
+            branch: self.branch,
             build_config: self.build_config,
             target_height: self.target_height,
             expiry_height: self.expiry_height,
@@ -2179,6 +2179,42 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         .and_then(finish_build)
     }
 
+    /// Sign a wallet payment for a selected branch under the target height's
+    /// installed rules. Only standard payments can opt into an unfamiliar ID.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg(all(feature = "circuits", feature = "wallet"))]
+    pub fn build_on_branch<R: Rng + CryptoRng, SP: SpendProver, OP: OutputProver, FR: FeeRule>(
+        mut self,
+        branch: super::TransactionBranch,
+        transparent_signing_set: &TransparentSigningSet,
+        sapling_extsks: &[sapling::zip32::ExtendedSpendingKey],
+        orchard_saks: &[orchard::keys::SpendAuthorizingKey],
+        rng: R,
+        spend_prover: &SP,
+        output_prover: &OP,
+        fee_rule: &FR,
+    ) -> Result<BuildResult, Error<FR::Error>> {
+        if branch.rules() != self.branch.rules()
+            || (self.build_config.is_coinbase() && branch != self.branch)
+        {
+            return Err(Error::TargetIncompatible(
+                branch.rules(),
+                self.transaction_version()?,
+                None,
+            ));
+        }
+        self.branch = branch;
+        self.build(
+            transparent_signing_set,
+            sapling_extsks,
+            orchard_saks,
+            rng,
+            spend_prover,
+            output_prover,
+            fee_rule,
+        )
+    }
+
     /// Builds a transaction from the configured spends and outputs, up to the signatures of
     /// the post-quantum inputs added with [`Self::add_transparent_pq_input_external`].
     ///
@@ -2435,7 +2471,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
 
         let unauthed_tx: TransactionData<A> = match v7_fields {
             Some(fields) => TransactionData::from_parts_v7_with_pq(
-                self.consensus_branch_id,
+                self.branch,
                 0,
                 self.expiry_height,
                 transparent_bundle,
@@ -2448,7 +2484,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .map_err(Error::V7Bundle)?,
             None => TransactionData {
                 version,
-                consensus_branch_id: self.consensus_branch_id,
+                branch: self.branch,
                 lock_time: 0,
                 expiry_height: self.expiry_height,
                 transparent_bundle,
@@ -2604,12 +2640,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             let build_proving_key =
                 unauthed_tx.orchard_bundle.is_some() || unauthed_tx.ironwood_bundle.is_some();
             build_proving_key.then(|| {
-                bundle_version_for_branch(
-                    unauthed_tx.consensus_branch_id,
-                    orchard::ValuePool::Orchard,
-                )
-                .expect("an Orchard or Ironwood bundle implies an NU5+ consensus branch")
-                .circuit_version()
+                bundle_version_for_branch(unauthed_tx.branch.rules(), orchard::ValuePool::Orchard)
+                    .expect("an Orchard or Ironwood bundle implies an NU5+ consensus branch")
+                    .circuit_version()
             })
         };
 
@@ -2670,7 +2703,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
 
         let authorized_tx = TransactionData {
             version: unauthed_tx.version,
-            consensus_branch_id: unauthed_tx.consensus_branch_id,
+            branch: unauthed_tx.branch,
             lock_time: unauthed_tx.lock_time,
             expiry_height: unauthed_tx.expiry_height,
             transparent_bundle,
@@ -2843,7 +2876,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         // A v7 PCZT must meet the rules that `build` checks, such as having an output.
         if let Some(fields) = v7_fields {
             TransactionData::<PcztEffects>::from_parts_v7_with_pq(
-                self.consensus_branch_id,
+                self.branch,
                 0,
                 self.expiry_height,
                 transparent_bundle
@@ -2870,7 +2903,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             pczt_parts: PcztParts {
                 params: self.params,
                 version,
-                consensus_branch_id: self.consensus_branch_id,
+                consensus_branch_id: self.branch.rules(),
                 lock_time: 0,
                 expiry_height: self.expiry_height,
                 fee,
@@ -4164,7 +4197,7 @@ mod tests {
         let mut builder = builder::Builder {
             params: TEST_NETWORK,
             proposed_version: None,
-            consensus_branch_id,
+            branch: consensus_branch_id.into(),
             build_config: BuildConfig::Standard {
                 sapling_anchor: Some(sapling::Anchor::empty_tree()),
                 orchard_anchor: Some(orchard::Anchor::empty_tree()),
@@ -4560,6 +4593,298 @@ mod tests {
                     .circuit_version(),
                 version
             );
+        }
+    }
+
+    /// `Builder::build_on_branch` signs Sapling, Orchard, and Ironwood spends and binding
+    /// signatures under an unfamiliar compatible NU8 branch ID (in both v6 and v7), and
+    /// rejects those signatures under the compiled `BranchId::Nu8` sighash.
+    #[test]
+    #[cfg(all(feature = "circuits", feature = "wallet"))]
+    fn build_on_branch_signs_and_verifies_sapling_orchard_and_ironwood() {
+        use alloc::{vec, vec::Vec};
+        use orchard::{
+            ValuePool,
+            bundle::{BatchValidator, SignatureDigests as OrchardDigests},
+            circuit::VerifyingKey,
+            keys::{FullViewingKey, Scope, SpendAuthorizingKey, SpendingKey},
+            note::{NoteVersion, RandomSeed, Rho},
+            tree::{MerkleHashOrchard, MerklePath},
+        };
+        use rand::{SeedableRng, rngs::StdRng};
+        use sapling::{
+            prover::mock::{MockOutputProver, MockSpendProver},
+            value::CommitmentSum,
+        };
+        use zcash_protocol::consensus::BranchId;
+
+        use crate::transaction::{
+            Authorization, Transaction, TransactionBranch, TransactionData,
+            components::orchard::bundle_version_for_branch,
+            fees::zip317,
+            sighash::{SignableInput, V7SignatureHashes, signature_hash},
+            txid::TxIdDigester,
+            v7::ShieldedBundleType,
+        };
+
+        struct Verifying;
+        impl Authorization for Verifying {
+            type TransparentAuth = ::transparent::builder::Unauthorized;
+            type SaplingAuth = ::sapling::bundle::Authorized;
+            type OrchardAuth = orchard::bundle::Authorized;
+        }
+
+        let orchard_note = |seed: [u8; 32], version: NoteVersion, rho_byte: u8| {
+            let sk = SpendingKey::from_bytes(seed).unwrap();
+            let fvk = FullViewingKey::from(&sk);
+            let rho = Rho::from_bytes(&[rho_byte; 32]).unwrap();
+            let rseed = (0u8..=255)
+                .find_map(|b| RandomSeed::from_bytes([b; 32], &rho).into_option())
+                .expect("at least one test rseed is valid");
+            let note = orchard::Note::from_parts(
+                fvk.address_at(0u32, Scope::External),
+                orchard::value::NoteValue::from_raw(50_000),
+                rho,
+                rseed,
+                version,
+            )
+            .unwrap();
+            let path =
+                MerklePath::from_parts(0, [MerkleHashOrchard::from_bytes(&[0; 32]).unwrap(); 32]);
+            let anchor = path.root(note.commitment().into());
+            (SpendAuthorizingKey::from(&sk), fvk, note, path, anchor)
+        };
+
+        let mut network = nu7_test_network();
+        network.nu8 = Some(12u32.into());
+        let raw = 0x1234_5678;
+        let future = TransactionBranch::compatible_nu8(raw).unwrap();
+        let compiled_nu8: TransactionBranch = BranchId::Nu8.into();
+
+        let sapling_extsk = ExtendedSpendingKey::master(&[1; 32]);
+        let sapling_dfvk = sapling_extsk.to_diversifiable_full_viewing_key();
+        let sapling_note = sapling_dfvk.default_address().1.create_note(
+            ::sapling::value::NoteValue::from_raw(50_000),
+            Rseed::AfterZip212([1; 32]),
+        );
+        let mut sapling_tree = CommitmentTree::<Node, 32>::empty();
+        sapling_tree
+            .append(Node::from_cmu(&sapling_note.cmu()))
+            .unwrap();
+        let sapling_witness = IncrementalWitness::from_tree(sapling_tree).unwrap();
+        let sapling_anchor = sapling_witness.root().into();
+        let sapling_path = sapling_witness.path().unwrap();
+
+        let (orchard_sak, orchard_fvk, orchard_note_v2, orchard_path, orchard_anchor) =
+            orchard_note([2; 32], NoteVersion::V2, 1);
+        let (ironwood_sak, ironwood_fvk, ironwood_note_v3, ironwood_path, ironwood_anchor) =
+            orchard_note([3; 32], NoteVersion::V3, 2);
+        let orchard_saks = [orchard_sak, ironwood_sak];
+        let ironwood_recipient = ironwood_fvk.address_at(0u32, Scope::External);
+
+        let vk = VerifyingKey::build(
+            bundle_version_for_branch(BranchId::Nu8, ValuePool::Orchard)
+                .unwrap()
+                .circuit_version(),
+        );
+        let fee_rule = zip317::FeeRule::standard();
+
+        for version in [TxVersion::V6, TxVersion::V7] {
+            let mut builder = Builder::new(
+                network,
+                12u32.into(),
+                BuildConfig::Standard {
+                    sapling_anchor: Some(sapling_anchor),
+                    orchard_anchor: Some(orchard_anchor),
+                    ironwood_anchor: Some(ironwood_anchor),
+                    orchard_padding: BundlePadding::UNPADDED,
+                    ironwood_padding: BundlePadding::UNPADDED,
+                },
+            );
+            if version == TxVersion::V7 {
+                builder
+                    .propose_version::<Infallible>(TxVersion::V7)
+                    .unwrap();
+            }
+            builder
+                .add_sapling_spend::<Infallible>(
+                    sapling_dfvk.fvk().clone(),
+                    sapling_note.clone(),
+                    sapling_path.clone(),
+                )
+                .unwrap();
+            builder
+                .add_orchard_spend::<Infallible>(
+                    orchard_fvk.clone(),
+                    orchard_note_v2,
+                    orchard_path.clone(),
+                )
+                .unwrap();
+            builder
+                .add_ironwood_spend::<Infallible>(
+                    ironwood_fvk.clone(),
+                    ironwood_note_v3,
+                    ironwood_path.clone(),
+                )
+                .unwrap();
+            let fee = builder.get_fee(&fee_rule).unwrap();
+            builder
+                .add_ironwood_output::<Infallible>(
+                    None,
+                    ironwood_recipient,
+                    (Zatoshis::const_from_u64(150_000) - fee).unwrap(),
+                    MemoBytes::empty(),
+                )
+                .unwrap();
+            assert_eq!(builder.get_fee(&fee_rule).unwrap(), fee);
+
+            let built = builder
+                .build_on_branch(
+                    future,
+                    &TransparentSigningSet::new(),
+                    core::slice::from_ref(&sapling_extsk),
+                    &orchard_saks,
+                    StdRng::from_seed([9; 32]),
+                    &MockSpendProver,
+                    &MockOutputProver,
+                    &fee_rule,
+                )
+                .unwrap();
+            let tx = built.transaction();
+            assert_eq!(tx.version(), version);
+            assert_eq!(tx.transaction_branch(), future);
+
+            // Round-trip over the wire: ordinary reads fail, explicit branch reads match.
+            let mut wire = Vec::new();
+            tx.write(&mut wire).unwrap();
+            assert!(Transaction::read(&wire[..], BranchId::Nu8).is_err());
+            assert!(
+                Transaction::read_for_branch(
+                    &wire[..],
+                    TransactionBranch::compatible_nu8(raw + 1).unwrap(),
+                )
+                .is_err()
+            );
+            let parsed = Transaction::read_for_branch(&wire[..], future).unwrap();
+            assert_eq!(parsed.version(), version);
+            assert_eq!(parsed.transaction_branch(), future);
+            assert_eq!(parsed.transaction_branch().raw(), raw);
+            assert_eq!(parsed.consensus_branch_id(), BranchId::Nu8);
+            assert_eq!(parsed.txid(), tx.txid());
+            assert_eq!(parsed.auth_commitment(), tx.auth_commitment());
+
+            let sapling = parsed.sapling_bundle().unwrap();
+            let orchard_bundle = parsed.orchard_bundle().unwrap();
+            let ironwood_bundle = parsed.ironwood_bundle().unwrap();
+            assert_eq!(sapling.shielded_spends().len(), 1);
+            assert_eq!(orchard_bundle.actions().len(), 1);
+            assert_eq!(ironwood_bundle.actions().len(), 1);
+
+            let verify_all = |branch: TransactionBranch, expected_ok: bool| {
+                let verifying = TransactionData::<Verifying> {
+                    version: parsed.version(),
+                    branch,
+                    lock_time: parsed.lock_time(),
+                    expiry_height: parsed.expiry_height(),
+                    transparent_bundle: None,
+                    sprout_bundle: None,
+                    sapling_bundle: Some(sapling.clone()),
+                    orchard_bundle: Some(orchard_bundle.clone()),
+                    ironwood_bundle: Some(ironwood_bundle.clone()),
+                    v7: parsed.v7_fields().cloned(),
+                    pq: None,
+                };
+
+                let shared_v6 = (version == TxVersion::V6).then(|| {
+                    let txid_parts = verifying.digest(TxIdDigester);
+                    *signature_hash(&verifying, &SignableInput::Shielded, &txid_parts)
+                        .unwrap()
+                        .as_ref()
+                });
+                let v7_hashes = (version == TxVersion::V7)
+                    .then(|| V7SignatureHashes::new(&verifying, &[]).unwrap());
+
+                // Sapling spend auth + binding signatures.
+                let (sapling_spends, sapling_binding) = match (shared_v6, &v7_hashes) {
+                    (Some(h), None) => (vec![h; sapling.shielded_spends().len()], h),
+                    (None, Some(prepared)) => {
+                        let d = prepared
+                            .shielded_sighashes(ShieldedBundleType::Sapling)
+                            .unwrap();
+                        (d.spend_auth().to_vec(), d.binding())
+                    }
+                    _ => unreachable!(),
+                };
+                for (spend, digest) in sapling.shielded_spends().iter().zip(&sapling_spends) {
+                    assert_eq!(
+                        spend.rk().verify(digest, spend.spend_auth_sig()).is_ok(),
+                        expected_ok,
+                        "{version:?} sapling spend auth on {branch:?}"
+                    );
+                }
+                let sapling_bvk =
+                    (CommitmentSum::try_sum(sapling.shielded_spends().iter().map(|s| s.cv()))
+                        .unwrap()
+                        - CommitmentSum::try_sum(
+                            sapling.shielded_outputs().iter().map(|o| o.cv()),
+                        )
+                        .unwrap())
+                    .into_bvk(*sapling.value_balance());
+                assert_eq!(
+                    sapling_bvk
+                        .verify(&sapling_binding, &sapling.authorization().binding_sig)
+                        .is_ok(),
+                    expected_ok,
+                    "{version:?} sapling binding on {branch:?}"
+                );
+
+                // Orchard and Ironwood spend auth + binding signatures + batch proof validation.
+                for (pool, bundle) in [
+                    (ValuePool::Orchard, orchard_bundle),
+                    (ValuePool::Ironwood, ironwood_bundle),
+                ] {
+                    let (spend_digests, binding_digest, batch_digests) =
+                        match (shared_v6, &v7_hashes) {
+                            (Some(h), None) => {
+                                (vec![h; bundle.actions().len()], h, OrchardDigests::from(h))
+                            }
+                            (None, Some(prepared)) => {
+                                let d = prepared.shielded_sighashes(pool.into()).unwrap();
+                                (
+                                    d.spend_auth().to_vec(),
+                                    d.binding(),
+                                    d.into_orchard_digests(pool).unwrap(),
+                                )
+                            }
+                            _ => unreachable!(),
+                        };
+                    for (action, digest) in bundle.actions().iter().zip(&spend_digests) {
+                        assert_eq!(
+                            action.rk().verify(digest, action.authorization()).is_ok(),
+                            expected_ok,
+                            "{version:?} {pool:?} spend auth on {branch:?}"
+                        );
+                    }
+                    assert_eq!(
+                        bundle
+                            .binding_validating_key()
+                            .verify(&binding_digest, bundle.authorization().binding_signature())
+                            .is_ok(),
+                        expected_ok,
+                        "{version:?} {pool:?} binding on {branch:?}"
+                    );
+                    let mut validator = BatchValidator::new(&vk);
+                    validator.add_bundle(bundle, batch_digests).unwrap();
+                    assert_eq!(
+                        validator.validate(StdRng::from_seed([10; 32])),
+                        expected_ok,
+                        "{version:?} {pool:?} batch validate on {branch:?}"
+                    );
+                }
+            };
+
+            verify_all(future, true);
+            verify_all(compiled_nu8, false);
         }
     }
 }

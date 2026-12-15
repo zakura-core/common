@@ -125,8 +125,8 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
         }
         return Ok(());
     };
-    if !tx.version.valid_in_branch(tx.consensus_branch_id) {
-        return Err(BundleRuleError::UnsupportedBranch(tx.consensus_branch_id));
+    if !tx.version.valid_in_branch(tx.branch.rules()) {
+        return Err(BundleRuleError::UnsupportedBranch(tx.branch.rules()));
     }
     if fields.coinbase_bundle.is_none()
         && u32::from(tx.expiry_height()) > super::MAX_V7_EXPIRY_HEIGHT
@@ -161,7 +161,7 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
         ),
     ] {
         if bundle.as_ref().is_some_and(|b| {
-            Some(b.bundle_version()) != bundle_version_for_branch(tx.consensus_branch_id, pool)
+            Some(b.bundle_version()) != bundle_version_for_branch(tx.branch.rules(), pool)
         }) {
             return Err(BundleRuleError::WrongBundleVersion(bundle_type));
         }
