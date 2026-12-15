@@ -2493,3 +2493,8 @@ mod pq_pczt;
 /// v7 PCZTs with Sapling, Orchard and Ironwood bundles beside the post-quantum parts.
 #[cfg(all(feature = "transparent-inputs", feature = "std"))]
 mod shielded_pczt;
+
+/// v7 transactions whose Ironwood bundle is of the delivery variant, built, proven,
+/// signed and checked as a full node checks them.
+#[cfg(all(feature = "transparent-inputs", feature = "std"))]
+mod delivery;
