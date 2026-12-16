@@ -126,11 +126,10 @@ impl Bundle {
     /// `threshold`'s parameter set and commitment, and one of the inputs spends a coin of
     /// that same address.
     ///
-    /// A threshold wallet's cosigners cannot each derive a fresh address for change, since
-    /// every address needs a key from each of them. Until they agree on change addresses in
-    /// advance, change goes back to an address being spent, and each cosigner's wallet
-    /// checks this for every output it treats as change before it signs, and shows every
-    /// other output as a payment.
+    /// This helper recognizes only change returned to a spent address. A wallet that
+    /// uses another address for change must verify the output's format, scheme and
+    /// commitment against its own policy. The branch in a key origin alone does not
+    /// establish that an output is change.
     ///
     /// `threshold` MUST be one the wallet computed from its own policy, at an index whose
     /// key it has checked is its own. It must not come from this section: the host chooses
@@ -598,9 +597,9 @@ impl Output {
 }
 
 /// The ZIP 48 Revision 1 script type of a post-quantum threshold key: the hardened level
-/// after the account in `m_pq / 48' / coin_type' / account' / script_type' / 0' / (index', tag)`.
+/// after the account in `m_pq / 48' / coin_type' / account' / script_type' / change' / (index', tag)`.
 ///
-/// Revision 1 requires the next path element (change) to be zero.
+/// The change level selects the external (0) or internal (1) branch.
 pub const PQ_THRESHOLD_SCRIPT_TYPE: u32 = 133_273;
 
 /// A ZIP 374 PQ key origin. The path follows the registered ZIP number and
@@ -646,7 +645,7 @@ impl KeyOrigin {
 
     /// The path elements before hardening, excluding the ZIP number.
     /// ZIP 333 uses `[coin_type, account, scope, index]` and ZIP 48 Revision 1
-    /// uses `[coin_type, account, 133273, 0, index]`. Parsed origins can have
+    /// uses `[coin_type, account, 133273, change, index]`. Parsed origins can have
     /// other shapes, so match the path before accessing its elements.
     pub fn path(&self) -> &[u32] {
         &self.path

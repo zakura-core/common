@@ -172,14 +172,14 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
         }
         return Ok(());
     };
-    if !tx.version.valid_in_branch(tx.consensus_branch_id) {
-        return Err(BundleRuleError::UnsupportedBranch(tx.consensus_branch_id));
+    if !tx.version.valid_in_branch(tx.branch.rules()) {
+        return Err(BundleRuleError::UnsupportedBranch(tx.branch.rules()));
     }
     if let Some(bundle) = ironwood_bundle {
-        if !bundle.is_active_in(tx.consensus_branch_id) {
+        if !bundle.is_active_in(tx.branch.rules()) {
             return Err(BundleRuleError::InactiveBundleVariant {
                 bundle,
-                branch: tx.consensus_branch_id,
+                branch: tx.branch.rules(),
             });
         }
         // A coinbase transaction may not have the Ironwood delivery variant.
@@ -220,7 +220,7 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
         ),
     ] {
         if bundle.as_ref().is_some_and(|b| {
-            Some(b.bundle_version()) != bundle_version_for_branch(tx.consensus_branch_id, pool)
+            Some(b.bundle_version()) != bundle_version_for_branch(tx.branch.rules(), pool)
         }) {
             return Err(BundleRuleError::WrongBundleVersion(bundle_type));
         }

@@ -10,6 +10,31 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.1-rc.3] - 2026-12-16
+
+### Added
+
+- Added `TransactionData::from_parts_on_branch` so wallets can preserve the exact
+  signing branch ID when assembling V5 and V6 transactions
+  ([#920](https://github.com/zakura-core/common/pull/920)).
+
+## [7.0.1-rc.2] - 2026-12-15
+
+### Changed
+
+- PCZT updaters and signers now accept ZIP 48 key origins on both the external
+  and internal branches ([#918](https://github.com/zakura-core/common/pull/918)).
+
+## [7.0.1-rc.1] - 2026-12-15
+
+### Added
+
+- Added `TransactionBranch` and explicit wallet APIs to read and sign compatible transactions with a new branch ID under the existing NU8 rules ([#906](https://github.com/zakura-core/common/pull/906)).
+
+### Changed
+
+- Custom `TransactionDigest` implementations receive the transaction branch in `digest_header`. Use its `raw()` value for commitments and `rules()` for transaction rules ([#906](https://github.com/zakura-core/common/pull/906)).
+
 ## [7.0.0] - 2026-12-14
 
 ### Added

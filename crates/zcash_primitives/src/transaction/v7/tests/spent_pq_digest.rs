@@ -82,7 +82,7 @@ fn outpoint_bytes(outpoint: &OutPoint) -> Vec<u8> {
 /// with `pq` as the coins its PQ inputs spend.
 fn reference_digests(tx: &TransactionData<Verifying>, pq: &[PqTxOut]) -> Vec<(String, [u8; 32])> {
     let txid = tx.digest(TxIdDigester);
-    let txid = crate::transaction::txid::to_hash_v7(tx.consensus_branch_id(), &txid).unwrap();
+    let txid = crate::transaction::txid::to_hash_v7(tx.transaction_branch(), &txid).unwrap();
     let (legacy_inputs, amounts, scripts) = match tx.transparent_bundle() {
         Some(bundle) => (
             bundle

@@ -1,4 +1,6 @@
 //! Structs and methods for handling Zcash transactions.
+mod branch;
+pub use branch::TransactionBranch;
 pub mod builder;
 pub mod components;
 pub mod fees;
@@ -344,7 +346,7 @@ impl PartialEq for Transaction {
 #[derive(Debug)]
 pub struct TransactionData<A: Authorization> {
     version: TxVersion,
-    consensus_branch_id: BranchId,
+    branch: TransactionBranch,
     lock_time: u32,
     expiry_height: BlockHeight,
     transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
@@ -364,7 +366,7 @@ impl Clone for TransactionData<Authorized> {
     fn clone(&self) -> Self {
         TransactionData {
             version: self.version,
-            consensus_branch_id: self.consensus_branch_id,
+            branch: self.branch,
             lock_time: self.lock_time,
             expiry_height: self.expiry_height,
             transparent_bundle: self.transparent_bundle.clone(),
@@ -421,7 +423,7 @@ impl<A: Authorization> TransactionData<A> {
         );
         TransactionData {
             version,
-            consensus_branch_id,
+            branch: consensus_branch_id.into(),
             lock_time,
             expiry_height,
             transparent_bundle,
@@ -432,6 +434,42 @@ impl<A: Authorization> TransactionData<A> {
             v7: None,
             pq: None,
         }
+    }
+
+    /// Assemble V5 or V6 wallet transaction data using the exact branch selected
+    /// before signing. The caller must independently establish branch activation.
+    /// Returns `None` if the version is incompatible or V5 carries Ironwood.
+    /// The bundle requirements of [`Self::from_parts_v6`] still apply to V6.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts_on_branch(
+        version: TxVersion,
+        branch: TransactionBranch,
+        lock_time: u32,
+        expiry_height: BlockHeight,
+        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
+        sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
+        orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
+        ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
+    ) -> Option<Self> {
+        if !matches!(version, TxVersion::V5 | TxVersion::V6)
+            || !version.valid_in_branch(branch.rules())
+            || (version == TxVersion::V5 && ironwood_bundle.is_some())
+        {
+            return None;
+        }
+        Some(Self {
+            version,
+            branch,
+            lock_time,
+            expiry_height,
+            transparent_bundle,
+            sprout_bundle: None,
+            sapling_bundle,
+            orchard_bundle,
+            ironwood_bundle,
+            v7: None,
+            pq: None,
+        })
     }
 
     /// Constructs a V6 [`TransactionData`] from its constituent parts,
@@ -463,7 +501,7 @@ impl<A: Authorization> TransactionData<A> {
     ) -> Result<Self, v7::BundleRuleError> {
         let tx = TransactionData {
             version: TxVersion::V6,
-            consensus_branch_id,
+            branch: consensus_branch_id.into(),
             lock_time,
             expiry_height,
             transparent_bundle,
@@ -490,7 +528,7 @@ impl<A: Authorization> TransactionData<A> {
     /// transaction has no PQ inputs.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_v7_with_pq(
-        consensus_branch_id: BranchId,
+        consensus_branch_id: impl Into<TransactionBranch>,
         lock_time: u32,
         expiry_height: BlockHeight,
         transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
@@ -502,7 +540,7 @@ impl<A: Authorization> TransactionData<A> {
     ) -> Result<Self, v7::BundleRuleError> {
         v7::conform(TransactionData {
             version: TxVersion::V7,
-            consensus_branch_id,
+            branch: consensus_branch_id.into(),
             lock_time,
             expiry_height,
             transparent_bundle,
@@ -567,9 +605,15 @@ impl<A: Authorization> TransactionData<A> {
         self.version
     }
 
-    /// Returns the Zcash epoch that this transaction can be mined in.
+    /// The known branch whose rules apply. For wallet-selected branches use
+    /// [`Self::transaction_branch`] to obtain the exact ID committed on the wire.
     pub fn consensus_branch_id(&self) -> BranchId {
-        self.consensus_branch_id
+        self.branch.rules()
+    }
+
+    /// The transaction rules and the exact branch ID used by every commitment.
+    pub fn transaction_branch(&self) -> TransactionBranch {
+        self.branch
     }
 
     pub fn lock_time(&self) -> u32 {
@@ -763,7 +807,7 @@ impl<A: Authorization> TransactionData<A> {
         digester.combine(
             digester.digest_header(
                 self.version,
-                self.consensus_branch_id,
+                self.branch,
                 self.lock_time,
                 self.expiry_height,
             ),
@@ -782,7 +826,7 @@ impl<A: Authorization> TransactionData<A> {
     pub(crate) fn fix_consensus_branch_id(mut self, consensus_branch_id: BranchId) -> Self {
         match self.version() {
             TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
-                self.consensus_branch_id = consensus_branch_id;
+                self.branch = consensus_branch_id.into();
             }
             // All later tx versions directly commit to the consensus branch ID, so what
             // we parse is what we trust.
@@ -822,7 +866,7 @@ impl<A: Authorization> TransactionData<A> {
     ) -> TransactionData<B> {
         TransactionData {
             version: self.version,
-            consensus_branch_id: self.consensus_branch_id,
+            branch: self.branch,
             lock_time: self.lock_time,
             expiry_height: self.expiry_height,
             transparent_bundle: f_transparent(self.transparent_bundle),
@@ -870,7 +914,7 @@ impl<A: Authorization> TransactionData<A> {
     ) -> Result<TransactionData<B>, E> {
         Ok(TransactionData {
             version: self.version,
-            consensus_branch_id: self.consensus_branch_id,
+            branch: self.branch,
             lock_time: self.lock_time,
             expiry_height: self.expiry_height,
             transparent_bundle: f_transparent(self.transparent_bundle)?,
@@ -895,7 +939,7 @@ impl<A: Authorization> TransactionData<A> {
             .map(|b| b.map_script_sigs(|s| f_transparent.map_script_sig(s)));
         TransactionData {
             version: self.version,
-            consensus_branch_id: self.consensus_branch_id,
+            branch: self.branch,
             lock_time: self.lock_time,
             expiry_height: self.expiry_height,
             transparent_bundle: self
@@ -958,15 +1002,15 @@ impl TransactionData<Authorized> {
             TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
                 Transaction::read_v4_data(reader, version, consensus_branch_id)
             }
-            TxVersion::V5 => Transaction::read_v5_data(reader, version),
-            TxVersion::V6 => Transaction::read_v6_data(reader, version),
-            TxVersion::V7 => v7::transaction::read(reader),
+            TxVersion::V5 => Transaction::read_v5_data(reader, version, None),
+            TxVersion::V6 => Transaction::read_v6_data(reader, version, None),
+            TxVersion::V7 => v7::transaction::read(reader, None),
         }
     }
 }
 
 struct V6HeaderFragment {
-    consensus_branch_id: BranchId,
+    branch: TransactionBranch,
     lock_time: u32,
     expiry_height: BlockHeight,
 }
@@ -996,11 +1040,7 @@ impl Transaction {
 
     /// Computes the identifier of a v5 or later transaction from its digest tree.
     fn from_data_v5(data: TransactionData<Authorized>) -> Self {
-        let txid = to_txid(
-            data.version,
-            data.consensus_branch_id,
-            &data.digest(TxIdDigester),
-        );
+        let txid = to_txid(data.version, data.branch, &data.digest(TxIdDigester));
 
         Transaction { txid, data }
     }
@@ -1014,9 +1054,29 @@ impl Transaction {
     }
 
     pub fn read<R: Read>(reader: R, consensus_branch_id: BranchId) -> io::Result<Self> {
+        Self::read_inner(reader, consensus_branch_id, None)
+    }
+
+    /// Read a wallet transaction only if its encoded branch matches the
+    /// selected branch. An unfamiliar ID requires a v5 or later header.
+    pub fn read_for_branch<R: Read>(reader: R, branch: TransactionBranch) -> io::Result<Self> {
+        Self::read_inner(reader, branch.rules(), Some(branch))
+    }
+
+    fn read_inner<R: Read>(
+        reader: R,
+        consensus_branch_id: BranchId,
+        expected: Option<TransactionBranch>,
+    ) -> io::Result<Self> {
         let mut reader = HashReader::new(reader);
 
         let version = TxVersion::read(&mut reader)?;
+        if expected.is_some_and(|b| !version.valid_in_branch(b.rules())) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "transaction version is not supported on the selected branch",
+            ));
+        }
         match version {
             TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => {
                 let data = Self::read_v4_data(&mut reader, version, consensus_branch_id)?;
@@ -1030,13 +1090,16 @@ impl Transaction {
             TxVersion::V5 => Ok(Self::from_data_v5(Self::read_v5_data(
                 reader.into_base_reader(),
                 version,
+                expected,
             )?)),
             TxVersion::V6 => Ok(Self::from_data_v5(Self::read_v6_data(
                 reader.into_base_reader(),
                 version,
+                expected,
             )?)),
             TxVersion::V7 => Ok(Self::from_data_v5(v7::transaction::read(
                 reader.into_base_reader(),
+                expected,
             )?)),
         }
     }
@@ -1092,7 +1155,7 @@ impl Transaction {
 
         Ok(TransactionData {
             version,
-            consensus_branch_id,
+            branch: consensus_branch_id.into(),
             lock_time,
             expiry_height,
             transparent_bundle,
@@ -1138,18 +1201,17 @@ impl Transaction {
     fn read_v5_data<R: Read>(
         mut reader: R,
         version: TxVersion,
+        expected: Option<TransactionBranch>,
     ) -> io::Result<TransactionData<Authorized>> {
-        let (consensus_branch_id, lock_time, expiry_height) =
-            Self::read_header_fragment(&mut reader)?;
+        let (branch, lock_time, expiry_height) = Self::read_header_fragment(&mut reader, expected)?;
 
         let transparent_bundle = Self::read_transparent(&mut reader)?;
         let sapling_bundle = sapling_serialization::read_v5_bundle(&mut reader)?;
-        let orchard_bundle =
-            orchard_serialization::read_v5_bundle(&mut reader, consensus_branch_id)?;
+        let orchard_bundle = orchard_serialization::read_v5_bundle(&mut reader, branch.rules())?;
 
         let data = TransactionData {
             version,
-            consensus_branch_id,
+            branch,
             lock_time,
             expiry_height,
             transparent_bundle,
@@ -1167,25 +1229,26 @@ impl Transaction {
     fn read_v6_data<R: Read>(
         mut reader: R,
         version: TxVersion,
+        expected: Option<TransactionBranch>,
     ) -> io::Result<TransactionData<Authorized>> {
-        let header_fragment = Self::read_v6_header_fragment(&mut reader)?;
+        let header_fragment = Self::read_v6_header_fragment(&mut reader, expected)?;
 
         let transparent_bundle = Self::read_transparent(&mut reader)?;
         let sapling_bundle = sapling_serialization::read_v5_bundle(&mut reader)?;
         let orchard_bundle = orchard_serialization::read_v6_bundle(
             &mut reader,
-            header_fragment.consensus_branch_id,
+            header_fragment.branch.rules(),
             orchard::ValuePool::Orchard,
         )?;
         let ironwood_bundle = orchard_serialization::read_v6_bundle(
             &mut reader,
-            header_fragment.consensus_branch_id,
+            header_fragment.branch.rules(),
             orchard::ValuePool::Ironwood,
         )?;
 
         let data = TransactionData {
             version,
-            consensus_branch_id: header_fragment.consensus_branch_id,
+            branch: header_fragment.branch,
             lock_time: header_fragment.lock_time,
             expiry_height: header_fragment.expiry_height,
             transparent_bundle,
@@ -1201,9 +1264,12 @@ impl Transaction {
     }
 
     /// Utility function for reading header data common to v5 and v6 transactions.
-    fn read_header_fragment<R: Read>(mut reader: R) -> io::Result<(BranchId, u32, BlockHeight)> {
+    fn read_header_fragment<R: Read>(
+        mut reader: R,
+        expected: Option<TransactionBranch>,
+    ) -> io::Result<(TransactionBranch, u32, BlockHeight)> {
         let consensus_branch_id = reader.read_u32_le().and_then(|value| {
-            BranchId::try_from(value).map_err(|_e| {
+            TransactionBranch::decode(value, expected).map_err(|_e| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
                     #[cfg(not(feature = "std"))]
@@ -1221,12 +1287,14 @@ impl Transaction {
         Ok((consensus_branch_id, lock_time, expiry_height))
     }
 
-    fn read_v6_header_fragment<R: Read>(mut reader: R) -> io::Result<V6HeaderFragment> {
-        let (consensus_branch_id, lock_time, expiry_height) =
-            Self::read_header_fragment(&mut reader)?;
+    fn read_v6_header_fragment<R: Read>(
+        mut reader: R,
+        expected: Option<TransactionBranch>,
+    ) -> io::Result<V6HeaderFragment> {
+        let (branch, lock_time, expiry_height) = Self::read_header_fragment(&mut reader, expected)?;
 
         Ok(V6HeaderFragment {
-            consensus_branch_id,
+            branch,
             lock_time,
             expiry_height,
         })
@@ -1352,7 +1420,7 @@ impl Transaction {
 
     pub fn write_v5_header<W: Write>(&self, mut writer: W) -> io::Result<()> {
         self.version.write(&mut writer)?;
-        writer.write_u32_le(u32::from(self.consensus_branch_id))?;
+        writer.write_u32_le(self.branch.raw())?;
         writer.write_u32_le(self.lock_time)?;
         writer.write_u32_le(u32::from(self.expiry_height))?;
         Ok(())
@@ -1360,7 +1428,7 @@ impl Transaction {
 
     pub fn write_v6_header<W: Write>(&self, mut writer: W) -> io::Result<()> {
         self.version.write(&mut writer)?;
-        writer.write_u32_le(u32::from(self.consensus_branch_id))?;
+        writer.write_u32_le(self.branch.raw())?;
         writer.write_u32_le(self.lock_time)?;
         writer.write_u32_le(u32::from(self.expiry_height))?;
 
@@ -1450,7 +1518,7 @@ pub trait TransactionDigest<A: Authorization> {
     fn digest_header(
         &self,
         version: TxVersion,
-        consensus_branch_id: BranchId,
+        branch: TransactionBranch,
         lock_time: u32,
         expiry_height: BlockHeight,
     ) -> Self::HeaderDigest;
@@ -1572,7 +1640,7 @@ pub mod testing {
         ) -> TransactionData<Authorized> {
             let mut tx = TransactionData {
                 version,
-                consensus_branch_id,
+                branch: consensus_branch_id.into(),
                 lock_time,
                 expiry_height: expiry_height.into(),
                 // A v7 transparent bundle without inputs or outputs is encoded by omitting

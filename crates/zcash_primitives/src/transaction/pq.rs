@@ -140,9 +140,7 @@ where
             parts.inputs().len(),
             pq_previous_outputs,
         )
-        .and_then(|spent| {
-            SighashPrefix::new(self.consensus_branch_id, &self.digest(TxIdDigester), &spent)
-        })
+        .and_then(|spent| SighashPrefix::new(self.branch, &self.digest(TxIdDigester), &spent))
         .ok();
         Ok(PreparedPqInputs {
             prefix,
