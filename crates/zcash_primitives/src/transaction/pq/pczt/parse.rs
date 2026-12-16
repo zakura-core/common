@@ -232,7 +232,7 @@ pub(super) fn check_key_origin(origin: &KeyOrigin, expected_scheme: u8) -> Resul
     let path = origin.path();
     let shape_ok = match origin.zip_number() {
         333 => matches!(path, [_, _, 0 | 1, _]),
-        48 => matches!(path, [_, _, PQ_THRESHOLD_SCRIPT_TYPE, 0, _]),
+        48 => matches!(path, [_, _, PQ_THRESHOLD_SCRIPT_TYPE, 0 | 1, _]),
         _ => (2..=8).contains(&path.len()),
     };
     if !shape_ok
