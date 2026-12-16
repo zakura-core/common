@@ -20,9 +20,7 @@ pub fn try_note_decryption<D: BatchDomain, Output: ShieldedOutput<D, ENC_CIPHERT
     ivks: &[D::IncomingViewingKey],
     outputs: &[(D, Output)],
 ) -> Vec<Option<((D::Note, D::Recipient, D::Memo), usize)>> {
-    batch_note_decryption(ivks, outputs, |domain, ivk, ephemeral_key, output, key| {
-        try_note_decryption_inner(domain, ivk, ephemeral_key, output, key.as_ref())
-    })
+    batch_note_decryption(ivks, outputs, try_note_decryption_inner)
 }
 
 /// Trial decryption of a batch of notes for light clients with a set of

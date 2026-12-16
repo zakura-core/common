@@ -714,15 +714,31 @@ impl OutputInfo {
             .as_ref()
             .and_then(|output| Some((output, output.contribution()?)))
         {
-            hybrid::encrypt(
-                &encryptor,
-                &self.recipient,
-                cv_net,
+            let binding = hybrid::Binding::new(output.entry().as_bytes(), context);
+            let (enc_ciphertext, key) = hybrid::encrypt_note(
+                &note,
+                &self.memo,
+                encryptor.esk(),
+                &ephemeral_key,
                 &cmx,
                 contribution,
-                &hybrid::Binding::new(output.entry().as_bytes(), context),
-                &mut rng,
-            )
+                &binding,
+            );
+            let out_ciphertext = match &self.ovk {
+                Some(ovk) => hybrid::encrypt_outgoing(
+                    ovk,
+                    cv_net,
+                    &cmx,
+                    &ephemeral_key,
+                    &self.recipient,
+                    &key,
+                    &binding,
+                ),
+                // Without an outgoing viewing key, normal note encryption makes a random
+                // `out_ciphertext`.
+                None => encryptor.encrypt_outgoing_plaintext(cv_net, &cmx, &mut rng),
+            };
+            (enc_ciphertext, out_ciphertext)
         } else {
             (
                 encryptor.encrypt_note_plaintext(),

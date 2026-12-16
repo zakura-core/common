@@ -340,8 +340,8 @@ mod tests {
         },
         keys::{FullViewingKey, PreparedIncomingViewingKey, Scope, SpendingKey},
         note_encryption::{
-            HybridContext, HybridContribution, IronwoodDomain, hybrid, native_note_key, native_ock,
-            try_hybrid_note_decryption, try_hybrid_output_recovery, try_note_decryption_with_key,
+            HybridContext, HybridContribution, IronwoodDomain, hybrid, try_hybrid_note_decryption,
+            try_hybrid_output_recovery,
         },
         tree::Anchor,
         value::NoteValue,
@@ -509,17 +509,24 @@ mod tests {
             let ivk = PreparedIncomingViewingKey::new(&recipient(index).to_ivk(Scope::External));
             let binding = hybrid::Binding::new(entry, &context());
 
+            let ephemeral_key = EphemeralKeyBytes(action.encrypted_note().epk_bytes);
             let note_key = hybrid::note_key(
-                &native_note_key(&ivk, action).unwrap(),
-                &EphemeralKeyBytes(action.encrypted_note().epk_bytes),
+                &hybrid::recipient_native_key(&ivk, &ephemeral_key).unwrap(),
+                &ephemeral_key,
                 &contribution(),
                 action.cmx(),
                 &binding,
             );
-            // The key the test derived is the key the builder encrypted under.
-            assert!(try_note_decryption_with_key(&ivk, action, &note_key).is_some());
-            let ock = hybrid::ock(&native_ock(&ovk, action), &binding);
-            keys.extend([note_key.0, ock.0]);
+            // The recipient opens the note under the key this derivation gives.
+            assert!(
+                try_hybrid_note_decryption(&ivk, action, entry, &contribution(), &context())
+                    .is_some()
+            );
+            let ock = hybrid::ock(
+                &hybrid::native_ock(&ovk, action.cv_net(), action.cmx(), &ephemeral_key),
+                &binding,
+            );
+            keys.extend([*note_key.as_bytes(), *ock.as_bytes()]);
         }
 
         assert_eq!(keys.len(), usize::from(REQUESTED_OUTPUTS) * 2);

@@ -3,11 +3,12 @@
 //! # Hybrid encryption
 //!
 //! An output of an Ironwood bundle of the v7 delivery variant may be encrypted under a
-//! key that binds, besides the key normal note encryption derives, a 32-byte secret a delivery scheme contributes
-//! ([`HybridContribution`], such as a shared secret it sends in the action's delivery
-//! entry), the action's delivery entry, and a public [`HybridContext`]. With
-//! `native_key = KDF(KA.Agree(esk, pk_d), epk)` and the outgoing cipher key `ock` of
-//! normal note encryption, and every hash BLAKE2b-256 with the personalization shown:
+//! key that binds, besides the key normal note encryption derives, a 32-byte secret that
+//! a delivery scheme contributes ([`HybridContribution`], such as a shared secret it
+//! sends in the action's delivery entry), the action's delivery entry, and a public
+//! [`HybridContext`]. With `native_key = KDF(KA.Agree(esk, pk_d), epk)` and the outgoing
+//! cipher key `ock` of normal note encryption, and every hash BLAKE2b-256 with the
+//! personalization shown:
 //!
 //! ```text
 //! context_hash = H("ZcashIwDlvHybCtx", context)
@@ -18,9 +19,12 @@
 //! ```
 //!
 //! `encCiphertext` is the note plaintext encrypted under `K`, and `outCiphertext` is
-//! `pk_d ‖ K` encrypted under `ock'` in place of `pk_d ‖ esk`. The recipient needs its
-//! incoming viewing key and the contribution ([`try_hybrid_note_decryption`]); the
-//! sender needs only its outgoing viewing key ([`try_hybrid_output_recovery`]).
+//! `pk_d ‖ K` encrypted under `ock'` in place of `pk_d ‖ esk`, both with the AEAD and
+//! the all-zero nonce of normal note encryption. The recipient needs its incoming
+//! viewing key and the contribution ([`try_hybrid_note_decryption`]); the sender needs
+//! only its outgoing viewing key ([`try_hybrid_output_recovery`]). After decryption both
+//! apply the checks of normal trial decryption: the note must be addressed to the key
+//! that opened it, and must re-derive the action's note commitment and ephemeral key.
 //!
 //! Every key is used once. The native key and `ock` are unique to the output (its
 //! ephemeral secret key is fresh), so `K` and `ock'` are too, even when a scheme
@@ -36,8 +40,8 @@ use core::fmt;
 use blake2b_simd::{Hash, Params};
 use zcash_note_encryption::{
     BatchDomain, COMPACT_NOTE_SIZE, Domain, ENC_CIPHERTEXT_SIZE, EphemeralKeyBytes,
-    NOTE_CIPHER_KEY_SIZE, NOTE_PLAINTEXT_SIZE, NoteCipherKey, NotePlaintextBytes,
-    OUT_PLAINTEXT_SIZE, OutPlaintextBytes, OutgoingCipherKey, ShieldedOutput,
+    NOTE_PLAINTEXT_SIZE, NotePlaintextBytes, OUT_PLAINTEXT_SIZE, OutPlaintextBytes,
+    OutgoingCipherKey, ShieldedOutput,
 };
 
 use crate::{
@@ -485,67 +489,6 @@ pub use hybrid::{
     HYBRID_CONTRIBUTION_SIZE, HybridContext, HybridContextTooLong, HybridContribution,
     MAX_HYBRID_CONTEXT_LEN, try_hybrid_note_decryption, try_hybrid_output_recovery,
 };
-
-// Key-level helpers for hybrid note encryption ([`hybrid`]). They take and return keys
-// that decrypt notes, so they stay inside this crate.
-
-/// Returns the key that normal note encryption encrypts `action`'s `encCiphertext` under,
-/// as the holder of `ivk` derives it: `KDF(KA.Agree(ivk, epk), epk)`, or `None` if the
-/// action's ephemeral key does not parse.
-pub(crate) fn native_note_key<T>(
-    ivk: &PreparedIncomingViewingKey,
-    action: &Action<T>,
-) -> Option<NoteCipherKey> {
-    let key = zcash_note_encryption::derive_note_key::<IronwoodDomain, _>(ivk, action)?;
-    Some(NoteCipherKey(
-        key.as_bytes()[..NOTE_CIPHER_KEY_SIZE]
-            .try_into()
-            .expect("the Orchard KDF output is a note cipher key"),
-    ))
-}
-
-/// Trial-decrypts `action`'s Ironwood note under `key` in place of the key derived from
-/// `ivk`, with the checks normal trial decryption performs: the note must parse for
-/// `ivk` and re-derive the action's note commitment and ephemeral key.
-pub(crate) fn try_note_decryption_with_key<T>(
-    ivk: &PreparedIncomingViewingKey,
-    action: &Action<T>,
-    key: &NoteCipherKey,
-) -> Option<(Note, Address, [u8; 512])> {
-    zcash_note_encryption::try_note_decryption_with_key(
-        &IronwoodDomain::for_action(action),
-        ivk,
-        action,
-        key,
-    )
-}
-
-/// Returns the outgoing cipher key `ock` that normal note encryption encrypts `action`'s
-/// `outCiphertext` under, as the holder of `ovk` derives it.
-pub(crate) fn native_ock<T>(ovk: &OutgoingViewingKey, action: &Action<T>) -> OutgoingCipherKey {
-    prf_ock_orchard(
-        ovk,
-        action.cv_net(),
-        &action.cmx().to_bytes(),
-        &EphemeralKeyBytes(action.encrypted_note().epk_bytes),
-    )
-}
-
-/// Recovers `action`'s Ironwood note, sent to the transmission key `pk_d`, by decrypting
-/// its `encCiphertext` under `key`, with the checks normal trial decryption performs: the
-/// note must re-derive the action's note commitment and ephemeral key.
-pub(crate) fn try_output_recovery_with_key<T>(
-    pk_d: &DiversifiedTransmissionKey,
-    action: &Action<T>,
-    key: &NoteCipherKey,
-) -> Option<(Note, Address, [u8; 512])> {
-    zcash_note_encryption::try_output_recovery_with_pkd_and_key(
-        &IronwoodDomain::for_action(action),
-        pk_d,
-        action,
-        key,
-    )
-}
 
 /// A compact Action for light clients.
 #[derive(Clone)]
@@ -1195,251 +1138,5 @@ mod tests {
         .map(|s| s.map(|s| s.to_bytes()))
         .collect();
         assert_eq!(batched, expected);
-    }
-}
-
-/// The key-level hooks for schemes layered on note encryption, checked against native
-/// note encryption and against outputs that must not decrypt.
-#[cfg(test)]
-mod key_hook_tests {
-    #[allow(unused_imports)]
-    use crate::backend::prelude::*;
-
-    use rand::{SeedableRng, rngs::StdRng};
-    use zcash_note_encryption::{
-        Domain, NOTE_CIPHER_KEY_SIZE, NoteCipherKey, decrypt_outgoing_plaintext_with_key,
-        encrypt_outgoing_plaintext_with_key,
-    };
-
-    use super::{
-        IronwoodDomain, IronwoodNoteEncryption, OrchardDomain, native_note_key, native_ock,
-        try_note_decryption_with_key, try_output_recovery_with_key,
-    };
-    use crate::{
-        Address, Note,
-        action::Action,
-        keys::{FullViewingKey, PreparedIncomingViewingKey, Scope, SpendingKey},
-        note::{ExtractedNoteCommitment, NoteVersion, Nullifier, Rho, TransmittedNoteCiphertext},
-        primitives::redpallas,
-        value::{NoteValue, ValueCommitTrapdoor, ValueCommitment, ValueSum},
-    };
-
-    /// The size of an encoded transmission key, the first part of an outgoing plaintext.
-    const PK_D_SIZE: usize = 32;
-    /// The value of every test note.
-    const VALUE: u64 = 5;
-    /// A caller-chosen note key.
-    const CALLER_KEY: [u8; NOTE_CIPHER_KEY_SIZE] = [5; NOTE_CIPHER_KEY_SIZE];
-
-    /// A recipient's keys and address.
-    struct Party {
-        ivk: PreparedIncomingViewingKey,
-        ovk: crate::keys::OutgoingViewingKey,
-        address: Address,
-    }
-
-    fn party(seed: u8) -> Party {
-        let fvk = FullViewingKey::from(&SpendingKey::from_bytes([seed; 32]).unwrap());
-        Party {
-            ivk: PreparedIncomingViewingKey::new(&fvk.to_ivk(Scope::External)),
-            ovk: fvk.to_ovk(Scope::External),
-            address: fvk.address_at(0u32, Scope::External),
-        }
-    }
-
-    /// A note of `version` to `to`, sent with the sender's outgoing viewing key, and its
-    /// encryptor.
-    struct Sent {
-        nf_old: Nullifier,
-        note: Note,
-        encryptor: IronwoodNoteEncryption,
-        cv_net: ValueCommitment,
-        cmx: ExtractedNoteCommitment,
-    }
-
-    fn send(to: &Party, sender: &Party, version: NoteVersion, seed: u8) -> Sent {
-        let mut rng = StdRng::from_seed([seed; 32]);
-        let nf_old = Nullifier::dummy(&mut rng);
-        let note = Note::new(
-            to.address,
-            NoteValue::from_raw(VALUE),
-            Rho::from_nf_old(nf_old),
-            version,
-            &mut rng,
-        );
-        Sent {
-            nf_old,
-            note,
-            encryptor: IronwoodNoteEncryption::new(Some(sender.ovk.clone()), note, [seed; 512]),
-            cv_net: ValueCommitment::derive(
-                ValueSum::from_raw(i64::try_from(VALUE).unwrap()),
-                ValueCommitTrapdoor::zero(),
-            ),
-            cmx: ExtractedNoteCommitment::from(note.commitment()),
-        }
-    }
-
-    /// An action publishing `sent` with `enc_ciphertext`, and `epk` and `cmx` in place of
-    /// its own when given.
-    fn action(
-        sent: &Sent,
-        enc_ciphertext: [u8; zcash_note_encryption::ENC_CIPHERTEXT_SIZE],
-        epk: Option<[u8; 32]>,
-        cmx: Option<ExtractedNoteCommitment>,
-    ) -> Action<()> {
-        let mut rng = StdRng::from_seed([0; 32]);
-        Action::from_parts(
-            sent.nf_old,
-            redpallas::VerificationKey::dummy(),
-            cmx.unwrap_or(sent.cmx),
-            TransmittedNoteCiphertext {
-                epk_bytes: epk.unwrap_or_else(|| IronwoodDomain::epk_bytes(sent.encryptor.epk()).0),
-                enc_ciphertext,
-                out_ciphertext: sent.encryptor.encrypt_outgoing_plaintext(
-                    &sent.cv_net,
-                    &sent.cmx,
-                    &mut rng,
-                ),
-            },
-            sent.cv_net.clone(),
-            (),
-        )
-        .unwrap()
-    }
-
-    fn native_key(sent: &Sent) -> NoteCipherKey {
-        NoteCipherKey(
-            sent.encryptor.derive_note_key().as_bytes()[..NOTE_CIPHER_KEY_SIZE]
-                .try_into()
-                .unwrap(),
-        )
-    }
-
-    /// Encrypting under the native note key is native note encryption, and the recipient
-    /// derives the same key as the sender.
-    #[test]
-    fn native_key_reproduces_note_encryption() {
-        let (to, from) = (party(1), party(2));
-        let sent = send(&to, &from, NoteVersion::V3, 1);
-        let key = native_key(&sent);
-        let native = sent.encryptor.encrypt_note_plaintext();
-        assert_eq!(sent.encryptor.encrypt_note_plaintext_with_key(&key), native);
-
-        let action = action(&sent, native, None, None);
-        assert_eq!(native_note_key(&to.ivk, &action).unwrap().0, key.0);
-        assert_eq!(
-            zcash_note_encryption::derive_note_key::<IronwoodDomain, _>(&to.ivk, &action)
-                .unwrap()
-                .as_bytes()[..NOTE_CIPHER_KEY_SIZE],
-            key.0
-        );
-    }
-
-    /// Encrypting `pk_d ‖ esk` under the native outgoing cipher key is native outgoing
-    /// encryption, and decrypting inverts it.
-    #[test]
-    fn native_ock_reproduces_outgoing_encryption() {
-        let (to, from) = (party(1), party(2));
-        let sent = send(&to, &from, NoteVersion::V3, 1);
-        let ock = sent.encryptor.derive_ock(&sent.cv_net, &sent.cmx).unwrap();
-        let plaintext = IronwoodDomain::outgoing_plaintext_bytes(&sent.note, sent.encryptor.esk());
-        assert_eq!(plaintext.0[..PK_D_SIZE], to.address.pk_d().to_bytes());
-
-        let ciphertext = encrypt_outgoing_plaintext_with_key(&ock, &plaintext);
-        let mut rng = StdRng::from_seed([0; 32]);
-        assert_eq!(
-            ciphertext,
-            sent.encryptor
-                .encrypt_outgoing_plaintext(&sent.cv_net, &sent.cmx, &mut rng)
-        );
-        assert_eq!(
-            decrypt_outgoing_plaintext_with_key(&ock, &ciphertext)
-                .unwrap()
-                .0,
-            plaintext.0
-        );
-
-        let action = action(&sent, sent.encryptor.encrypt_note_plaintext(), None, None);
-        assert_eq!(native_ock(&from.ovk, &action).0, ock.0);
-    }
-
-    /// Decryption and recovery under a caller-chosen key succeed only with that key, for
-    /// the note's recipient, when the action publishes the note's own ephemeral key and
-    /// commitment, and when the plaintext has the domain's lead byte.
-    #[test]
-    fn caller_key_decryption_checks_the_note() {
-        let (to, from, other) = (party(1), party(2), party(3));
-        let key = NoteCipherKey(CALLER_KEY);
-        let sent = send(&to, &from, NoteVersion::V3, 1);
-        let ciphertext = sent.encryptor.encrypt_note_plaintext_with_key(&key);
-        let pk_d = to.address.pk_d();
-        let decrypts = |action: &Action<()>, key: &NoteCipherKey| {
-            try_note_decryption_with_key(&to.ivk, action, key).is_some()
-        };
-        let recovers = |action: &Action<()>, key: &NoteCipherKey| {
-            try_output_recovery_with_key(pk_d, action, key).is_some()
-        };
-
-        // The right key, recipient, ephemeral key and commitment.
-        let valid = action(&sent, ciphertext, None, None);
-        let (note, address, memo) = try_note_decryption_with_key(&to.ivk, &valid, &key).unwrap();
-        assert_eq!(note, sent.note);
-        assert_eq!(address, to.address);
-        assert_eq!(memo, [1; 512]);
-        assert!(recovers(&valid, &key));
-
-        // A wrong key.
-        let mut wrong = CALLER_KEY;
-        wrong[0] ^= 1;
-        let wrong = NoteCipherKey(wrong);
-        assert!(!decrypts(&valid, &wrong));
-        assert!(!recovers(&valid, &wrong));
-
-        // A wrong recipient.
-        assert!(try_note_decryption_with_key(&other.ivk, &valid, &key).is_none());
-        assert!(try_output_recovery_with_key(other.address.pk_d(), &valid, &key).is_none());
-
-        // Another output's ephemeral key.
-        let elsewhere = send(&to, &from, NoteVersion::V3, 2);
-        let epk = IronwoodDomain::epk_bytes(elsewhere.encryptor.epk()).0;
-        let moved = action(&sent, ciphertext, Some(epk), None);
-        assert!(!decrypts(&moved, &key));
-        assert!(!recovers(&moved, &key));
-
-        // Another output's commitment.
-        let moved = action(&sent, ciphertext, None, Some(elsewhere.cmx));
-        assert!(!decrypts(&moved, &key));
-        assert!(!recovers(&moved, &key));
-
-        // A plaintext with the Orchard lead byte, which the Ironwood domain refuses and
-        // the Orchard domain accepts.
-        let orchard = send(&to, &from, NoteVersion::V2, 1);
-        let orchard_action = action(
-            &orchard,
-            orchard.encryptor.encrypt_note_plaintext_with_key(&key),
-            None,
-            None,
-        );
-        assert!(!decrypts(&orchard_action, &key));
-        assert!(!recovers(&orchard_action, &key));
-        let orchard_domain = OrchardDomain::for_action(&orchard_action);
-        assert!(
-            zcash_note_encryption::try_note_decryption_with_key(
-                &orchard_domain,
-                &to.ivk,
-                &orchard_action,
-                &key
-            )
-            .is_some()
-        );
-        assert!(
-            zcash_note_encryption::try_output_recovery_with_pkd_and_key(
-                &orchard_domain,
-                pk_d,
-                &orchard_action,
-                &key
-            )
-            .is_some()
-        );
     }
 }

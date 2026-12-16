@@ -1,5 +1,11 @@
 //! Hybrid note encryption for Ironwood bundles of the v7 delivery variant; see the
 //! [parent module](super#hybrid-encryption) for the derivation.
+//!
+//! The encryption is done here, with the public [`Domain`] methods and the AEAD of
+//! normal note encryption, so that no public function of this crate or of
+//! `zcash_note_encryption` encrypts or decrypts under a key the caller chooses. After
+//! decryption, the note is checked with `zcash_note_encryption`'s own
+//! [`check_note_validity`], the check normal trial decryption and recovery apply.
 
 #[allow(unused_imports)]
 use crate::backend::prelude::*;
@@ -7,23 +13,19 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use blake2b_simd::Params;
-use rand::Rng;
+use chacha20poly1305::{ChaCha20Poly1305, KeyInit, aead::AeadInOut};
 use zcash_note_encryption::{
-    ENC_CIPHERTEXT_SIZE, EphemeralKeyBytes, NOTE_CIPHER_KEY_SIZE, NoteCipherKey,
-    OUT_CIPHERTEXT_SIZE, OUT_PLAINTEXT_SIZE, OutPlaintextBytes, OutgoingCipherKey,
-    decrypt_outgoing_plaintext_with_key, encrypt_outgoing_plaintext_with_key,
+    Domain, ENC_CIPHERTEXT_SIZE, EphemeralKeyBytes, NOTE_PLAINTEXT_SIZE, NoteValidity,
+    OUT_CIPHERTEXT_SIZE, OUT_PLAINTEXT_SIZE, OutPlaintextBytes, check_note_validity,
 };
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use super::{
-    OrchardNoteEncryption, native_note_key, native_ock, try_note_decryption_with_key,
-    try_output_recovery_with_key,
-};
+use super::IronwoodDomain;
 use crate::{
     Address, Note,
     action::Action,
     bundle::commitments::hash_ironwood_delivery_entry,
-    keys::{DiversifiedTransmissionKey, OutgoingViewingKey, PreparedIncomingViewingKey},
+    keys::{EphemeralSecretKey, OutgoingViewingKey, PreparedIncomingViewingKey, SharedSecret},
     note::ExtractedNoteCommitment,
     value::ValueCommitment,
 };
@@ -36,8 +38,15 @@ const NOTE_KEY_PERSONALIZATION: &[u8; 16] = b"ZcashIwDlvHybKDF";
 const OCK_PERSONALIZATION: &[u8; 16] = b"ZcashIwDlvHybOck";
 /// The size of each hash the derivation uses and makes.
 const HASH_SIZE: usize = 32;
+/// The size of a symmetric key: a note key, a native or hybrid outgoing cipher key.
+const KEY_SIZE: usize = 32;
 /// The size of the encoded transmission key that starts an outgoing plaintext.
-const PK_D_SIZE: usize = OUT_PLAINTEXT_SIZE - NOTE_CIPHER_KEY_SIZE;
+const PK_D_SIZE: usize = OUT_PLAINTEXT_SIZE - KEY_SIZE;
+/// The size of the authentication tag that ends each ciphertext.
+const TAG_SIZE: usize = ENC_CIPHERTEXT_SIZE - NOTE_PLAINTEXT_SIZE;
+/// The nonce of every note encryption: each key encrypts one plaintext.
+const NONCE: [u8; 12] = [0; 12];
+const _: () = assert!(OUT_CIPHERTEXT_SIZE - OUT_PLAINTEXT_SIZE == TAG_SIZE);
 
 /// The size of a [`HybridContribution`].
 pub const HYBRID_CONTRIBUTION_SIZE: usize = 32;
@@ -52,6 +61,7 @@ pub const MAX_HYBRID_CONTEXT_LEN: usize = 255;
 /// the note. Anyone who learns it and the recipient's incoming viewing key can decrypt
 /// the note, so it must come from a secret only the sender and recipient share. It is
 /// cleared from memory when dropped, and its bytes are never printed.
+
 pub struct HybridContribution([u8; HYBRID_CONTRIBUTION_SIZE]);
 
 impl HybridContribution {
@@ -116,6 +126,24 @@ impl fmt::Display for HybridContextTooLong {
 
 impl core::error::Error for HybridContextTooLong {}
 
+/// A 32-byte symmetric key, cleared from memory when dropped.
+pub(crate) struct Key([u8; KEY_SIZE]);
+
+impl Key {
+    #[cfg(test)]
+    pub(crate) fn as_bytes(&self) -> &[u8; KEY_SIZE] {
+        &self.0
+    }
+}
+
+impl Drop for Key {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for Key {}
+
 /// The public inputs that bind both hybrid keys of an output to its delivery entry and
 /// context.
 pub(crate) struct Binding {
@@ -150,18 +178,50 @@ fn hash(personal: &[u8; 16], parts: &[&[u8]]) -> [u8; HASH_SIZE] {
         .expect("the hash length is 32 bytes")
 }
 
+/// `KDF(sharedSecret, epk)`, the native note key.
+fn native_key(shared_secret: SharedSecret, ephemeral_key: &EphemeralKeyBytes) -> Key {
+    Key(
+        IronwoodDomain::kdf(shared_secret, ephemeral_key).as_bytes()[..KEY_SIZE]
+            .try_into()
+            .expect("the Orchard KDF output is at least 32 bytes"),
+    )
+}
+
+/// The native note key of the output that published `ephemeral_key`, as the holder of
+/// `ivk` derives it, or `None` if the ephemeral key does not parse.
+pub(crate) fn recipient_native_key(
+    ivk: &PreparedIncomingViewingKey,
+    ephemeral_key: &EphemeralKeyBytes,
+) -> Option<Key> {
+    let epk = IronwoodDomain::prepare_epk(IronwoodDomain::epk(ephemeral_key)?);
+    Some(native_key(
+        IronwoodDomain::ka_agree_dec(ivk, &epk),
+        ephemeral_key,
+    ))
+}
+
+/// The native outgoing cipher key `ock` of an output, as the holder of `ovk` derives it.
+pub(crate) fn native_ock(
+    ovk: &OutgoingViewingKey,
+    cv_net: &ValueCommitment,
+    cmx: &ExtractedNoteCommitment,
+    ephemeral_key: &EphemeralKeyBytes,
+) -> Key {
+    Key(IronwoodDomain::derive_ock(ovk, cv_net, &cmx.to_bytes(), ephemeral_key).0)
+}
+
 /// The hybrid note key `K` of an output.
 pub(crate) fn note_key(
-    native_key: &NoteCipherKey,
+    native_key: &Key,
     ephemeral_key: &EphemeralKeyBytes,
     contribution: &HybridContribution,
     cmx: &ExtractedNoteCommitment,
     binding: &Binding,
-) -> NoteCipherKey {
-    NoteCipherKey(hash(
+) -> Key {
+    Key(hash(
         NOTE_KEY_PERSONALIZATION,
         &[
-            native_key.as_ref(),
+            &native_key.0,
             ephemeral_key.as_ref(),
             &contribution.0,
             &cmx.to_bytes(),
@@ -172,50 +232,113 @@ pub(crate) fn note_key(
 }
 
 /// The hybrid outgoing cipher key `ock'` of an output.
-pub(crate) fn ock(ock: &OutgoingCipherKey, binding: &Binding) -> OutgoingCipherKey {
-    OutgoingCipherKey(hash(
+pub(crate) fn ock(ock: &Key, binding: &Binding) -> Key {
+    Key(hash(
         OCK_PERSONALIZATION,
-        &[ock.as_ref(), &binding.entry_hash, &binding.context_hash],
+        &[&ock.0, &binding.entry_hash, &binding.context_hash],
     ))
 }
 
-/// Encrypts `encryptor`'s note for `recipient` under the hybrid keys of an output whose
-/// value commitment is `cv_net` and note commitment `cmx`: returns `encCiphertext` and
-/// `outCiphertext`. Without an outgoing viewing key, `outCiphertext` is random, as in
-/// normal note encryption.
-pub(crate) fn encrypt(
-    encryptor: &OrchardNoteEncryption,
-    recipient: &Address,
-    cv_net: &ValueCommitment,
+/// Encrypts `plaintext` under `key` into `ciphertext`, which is `TAG_SIZE` bytes longer,
+/// with the AEAD and nonce of normal note encryption.
+fn seal(key: &Key, plaintext: &[u8], ciphertext: &mut [u8]) {
+    debug_assert_eq!(ciphertext.len(), plaintext.len() + TAG_SIZE);
+    let (body, tag) = ciphertext.split_at_mut(plaintext.len());
+    body.copy_from_slice(plaintext);
+    tag.copy_from_slice(
+        &ChaCha20Poly1305::new_from_slice(&key.0)
+            .expect("note encryption keys are 32 bytes")
+            .encrypt_inout_detached((&NONCE).into(), &[], body.into())
+            .expect("a note ciphertext is far below the AEAD's length limit"),
+    );
+}
+
+/// Decrypts `ciphertext` under `key` into `plaintext`, which is `TAG_SIZE` bytes
+/// shorter, or returns `None` if authentication fails.
+fn open(key: &Key, ciphertext: &[u8], plaintext: &mut [u8]) -> Option<()> {
+    debug_assert_eq!(ciphertext.len(), plaintext.len() + TAG_SIZE);
+    let (body, tag) = ciphertext.split_at(plaintext.len());
+    plaintext.copy_from_slice(body);
+    ChaCha20Poly1305::new_from_slice(&key.0)
+        .expect("note encryption keys are 32 bytes")
+        .decrypt_inout_detached(
+            (&NONCE).into(),
+            &[],
+            plaintext.into(),
+            tag.try_into().expect("ciphertexts end with a 16-byte tag"),
+        )
+        .ok()
+}
+
+/// Encrypts `note` and `memo`, whose ephemeral secret key is `esk`, for an output that
+/// publishes `ephemeral_key` and `cmx`, under its hybrid note key. Returns
+/// `encCiphertext` and the key, which [`encrypt_outgoing`] needs.
+pub(crate) fn encrypt_note(
+    note: &Note,
+    memo: &[u8; 512],
+    esk: &EphemeralSecretKey,
+    ephemeral_key: &EphemeralKeyBytes,
     cmx: &ExtractedNoteCommitment,
     contribution: &HybridContribution,
     binding: &Binding,
-    rng: &mut impl Rng,
-) -> ([u8; ENC_CIPHERTEXT_SIZE], [u8; OUT_CIPHERTEXT_SIZE]) {
-    let native_key = NoteCipherKey(
-        encryptor.derive_note_key().as_bytes()[..NOTE_CIPHER_KEY_SIZE]
-            .try_into()
-            .expect("the Orchard KDF output is a note cipher key"),
+) -> ([u8; ENC_CIPHERTEXT_SIZE], Key) {
+    let native = native_key(
+        IronwoodDomain::ka_agree_enc(esk, &IronwoodDomain::get_pk_d(note)),
+        ephemeral_key,
     );
-    let ephemeral_key = encryptor.epk().to_bytes();
-    let key = note_key(&native_key, &ephemeral_key, contribution, cmx, binding);
-    let enc_ciphertext = encryptor.encrypt_note_plaintext_with_key(&key);
+    let key = note_key(&native, ephemeral_key, contribution, cmx, binding);
+    let mut enc_ciphertext = [0; ENC_CIPHERTEXT_SIZE];
+    seal(
+        &key,
+        &IronwoodDomain::note_plaintext_bytes(note, memo).0,
+        &mut enc_ciphertext,
+    );
+    (enc_ciphertext, key)
+}
 
-    let out_ciphertext = match encryptor.derive_ock(cv_net, cmx) {
-        Some(mut native_ock) => {
-            let mut hybrid_ock = ock(&native_ock, binding);
-            let mut plaintext = OutPlaintextBytes([0; OUT_PLAINTEXT_SIZE]);
-            plaintext.0[..PK_D_SIZE].copy_from_slice(&recipient.pk_d().to_bytes());
-            plaintext.0[PK_D_SIZE..].copy_from_slice(key.as_ref());
-            let out_ciphertext = encrypt_outgoing_plaintext_with_key(&hybrid_ock, &plaintext);
-            native_ock.0.zeroize();
-            hybrid_ock.0.zeroize();
-            plaintext.0.zeroize();
-            out_ciphertext
-        }
-        None => encryptor.encrypt_outgoing_plaintext(cv_net, cmx, rng),
-    };
-    (enc_ciphertext, out_ciphertext)
+/// Encrypts `pk_d ‖ key` for `recipient` under the hybrid outgoing cipher key of the
+/// output that `ovk` sends, with value commitment `cv_net`, note commitment `cmx` and
+/// ephemeral key `ephemeral_key`. Returns `outCiphertext`.
+pub(crate) fn encrypt_outgoing(
+    ovk: &OutgoingViewingKey,
+    cv_net: &ValueCommitment,
+    cmx: &ExtractedNoteCommitment,
+    ephemeral_key: &EphemeralKeyBytes,
+    recipient: &Address,
+    key: &Key,
+    binding: &Binding,
+) -> [u8; OUT_CIPHERTEXT_SIZE] {
+    let hybrid_ock = ock(&native_ock(ovk, cv_net, cmx, ephemeral_key), binding);
+    let mut plaintext = [0; OUT_PLAINTEXT_SIZE];
+    plaintext[..PK_D_SIZE].copy_from_slice(&recipient.pk_d().to_bytes());
+    plaintext[PK_D_SIZE..].copy_from_slice(&key.0);
+    let mut out_ciphertext = [0; OUT_CIPHERTEXT_SIZE];
+    seal(&hybrid_ock, &plaintext, &mut out_ciphertext);
+    plaintext.zeroize();
+    out_ciphertext
+}
+
+/// Decrypts `action`'s `encCiphertext` under `key`.
+fn open_note<T>(
+    key: &Key,
+    action: &Action<T>,
+) -> Option<zcash_note_encryption::NotePlaintextBytes> {
+    let mut plaintext = zcash_note_encryption::NotePlaintextBytes([0; NOTE_PLAINTEXT_SIZE]);
+    open(
+        key,
+        &action.encrypted_note().enc_ciphertext,
+        &mut plaintext.0,
+    )?;
+    Some(plaintext)
+}
+
+/// Checks that `note` matches `action`, as normal trial decryption and recovery do.
+fn is_valid<T>(note: &Note, action: &Action<T>) -> bool {
+    check_note_validity::<IronwoodDomain>(
+        note,
+        &EphemeralKeyBytes(action.encrypted_note().epk_bytes),
+        &action.cmx().to_bytes(),
+    ) == NoteValidity::Valid
 }
 
 /// Trial-decrypts `action`'s Ironwood note under its hybrid note key, as the holder of
@@ -235,15 +358,24 @@ pub fn try_hybrid_note_decryption<T>(
     contribution: &HybridContribution,
     context: &HybridContext,
 ) -> Option<(Note, Address, [u8; 512])> {
-    let native_key = native_note_key(ivk, action)?;
+    let ephemeral_key = EphemeralKeyBytes(action.encrypted_note().epk_bytes);
     let key = note_key(
-        &native_key,
-        &EphemeralKeyBytes(action.encrypted_note().epk_bytes),
+        &recipient_native_key(ivk, &ephemeral_key)?,
+        &ephemeral_key,
         contribution,
         action.cmx(),
         &Binding::new(entry, context),
     );
-    try_note_decryption_with_key(ivk, action, &key)
+    let plaintext = open_note(&key, action)?;
+
+    // As `zcash_note_encryption::try_note_decryption` does after decrypting.
+    let domain = IronwoodDomain::for_action(action);
+    let (note, to) = domain.parse_note_plaintext_without_memo_ivk(ivk, &plaintext.0)?;
+    if !is_valid(&note, action) {
+        return None;
+    }
+    let memo = domain.extract_memo(&plaintext);
+    Some((note, to, memo))
 }
 
 /// Recovers `action`'s Ironwood note, sent with the outgoing viewing key `ovk`, from its
@@ -260,25 +392,34 @@ pub fn try_hybrid_output_recovery<T>(
     entry: &[u8],
     context: &HybridContext,
 ) -> Option<(Note, Address, [u8; 512])> {
-    let mut native_ock = native_ock(ovk, action);
-    let mut hybrid_ock = ock(&native_ock, &Binding::new(entry, context));
-    native_ock.0.zeroize();
-    let plaintext =
-        decrypt_outgoing_plaintext_with_key(&hybrid_ock, &action.encrypted_note().out_ciphertext);
-    hybrid_ock.0.zeroize();
-    let mut plaintext = plaintext?;
-    let pk_d = DiversifiedTransmissionKey::from_bytes(
-        plaintext.0[..PK_D_SIZE]
-            .try_into()
-            .expect("an outgoing plaintext starts with a transmission key"),
+    let ephemeral_key = EphemeralKeyBytes(action.encrypted_note().epk_bytes);
+    let hybrid_ock = ock(
+        &native_ock(ovk, action.cv_net(), action.cmx(), &ephemeral_key),
+        &Binding::new(entry, context),
     );
-    let key = NoteCipherKey(
-        plaintext.0[PK_D_SIZE..]
-            .try_into()
-            .expect("an outgoing plaintext ends with a note key"),
+    let mut out_plaintext = OutPlaintextBytes([0; OUT_PLAINTEXT_SIZE]);
+    let opened = open(
+        &hybrid_ock,
+        &action.encrypted_note().out_ciphertext,
+        &mut out_plaintext.0,
     );
-    plaintext.0.zeroize();
-    try_output_recovery_with_key(&Option::from(pk_d)?, action, &key)
+    let pk_d = opened.and_then(|()| IronwoodDomain::extract_pk_d(&out_plaintext));
+    let key = Key(out_plaintext.0[PK_D_SIZE..]
+        .try_into()
+        .expect("an outgoing plaintext ends with a note key"));
+    out_plaintext.0.zeroize();
+    let pk_d = pk_d?;
+    let plaintext = open_note(&key, action)?;
+
+    // As `zcash_note_encryption::try_output_recovery_with_pkd_esk` does after
+    // decrypting, without the `esk` comparison: the outgoing plaintext holds no `esk`.
+    let domain = IronwoodDomain::for_action(action);
+    let (note, to) = domain.parse_note_plaintext_without_memo_ovk(&pk_d, &plaintext)?;
+    let memo = domain.extract_memo(&plaintext);
+    if !is_valid(&note, action) {
+        return None;
+    }
+    Some((note, to, memo))
 }
 
 #[cfg(test)]
@@ -289,14 +430,14 @@ mod tests {
 
     use rand::{SeedableRng, rngs::StdRng};
     use zcash_note_encryption::{
-        EphemeralKeyBytes, NOTE_CIPHER_KEY_SIZE, NoteCipherKey, OutgoingCipherKey,
-        try_note_decryption, try_output_recovery_with_ovk,
+        Domain, ENC_CIPHERTEXT_SIZE, EphemeralKeyBytes, OUT_CIPHERTEXT_SIZE, try_note_decryption,
+        try_output_recovery_with_ovk,
     };
 
     use super::{
         Binding, HYBRID_CONTRIBUTION_SIZE, HybridContext, HybridContextTooLong, HybridContribution,
-        MAX_HYBRID_CONTEXT_LEN, encrypt, note_key, ock, try_hybrid_note_decryption,
-        try_hybrid_output_recovery,
+        KEY_SIZE, Key, MAX_HYBRID_CONTEXT_LEN, encrypt_note, encrypt_outgoing, note_key, ock,
+        recipient_native_key, seal, try_hybrid_note_decryption, try_hybrid_output_recovery,
     };
     use crate::{
         Address, Note,
@@ -305,7 +446,7 @@ mod tests {
             FullViewingKey, OutgoingViewingKey, PreparedIncomingViewingKey, Scope, SpendingKey,
         },
         note::{ExtractedNoteCommitment, NoteVersion, Nullifier, Rho, TransmittedNoteCiphertext},
-        note_encryption::{IronwoodDomain, OrchardNoteEncryption},
+        note_encryption::IronwoodDomain,
         primitives::redpallas,
         value::{NoteValue, ValueCommitTrapdoor, ValueCommitment, ValueSum},
     };
@@ -313,7 +454,7 @@ mod tests {
     // Known-answer inputs: each a distinct fill byte, so that a swapped input changes the
     // answer.
     /// The native note key of the known answers.
-    const KAT_NATIVE_KEY: [u8; NOTE_CIPHER_KEY_SIZE] = [0x01; NOTE_CIPHER_KEY_SIZE];
+    const KAT_NATIVE_KEY: [u8; KEY_SIZE] = [0x01; KEY_SIZE];
     /// The ephemeral key of the known answers.
     const KAT_EPHEMERAL_KEY: [u8; 32] = [0x02; 32];
     /// The contribution of the known answers.
@@ -325,7 +466,7 @@ mod tests {
     /// The context of the known answers.
     const KAT_CONTEXT: [u8; 2] = [0x06; 2];
     /// The native outgoing cipher key of the known answers.
-    const KAT_OCK: [u8; 32] = [0x07; 32];
+    const KAT_OCK: [u8; KEY_SIZE] = [0x07; KEY_SIZE];
     /// `H("ZTxIdIrnDlvEHash", KAT_ENTRY)`.
     const KAT_ENTRY_HASH: &str = "5f4685d69e66fb030bf4122e59c01fc3c6717d58353def629206bb6e344d7d48";
     /// `H("ZcashIwDlvHybCtx", KAT_CONTEXT)`.
@@ -372,15 +513,15 @@ mod tests {
         );
 
         let key = note_key(
-            &NoteCipherKey(KAT_NATIVE_KEY),
+            &Key(KAT_NATIVE_KEY),
             &EphemeralKeyBytes(KAT_EPHEMERAL_KEY),
             &HybridContribution::from_bytes(KAT_CONTRIBUTION),
             &ExtractedNoteCommitment::from_bytes(&KAT_CMX).unwrap(),
             &binding,
         );
-        assert_eq!(hex::encode(key.0), KAT_NOTE_KEY);
+        assert_eq!(hex::encode(key.as_bytes()), KAT_NOTE_KEY);
         assert_eq!(
-            hex::encode(ock(&OutgoingCipherKey(KAT_OCK), &binding).0),
+            hex::encode(ock(&Key(KAT_OCK), &binding).as_bytes()),
             KAT_HYBRID_OCK
         );
     }
@@ -401,11 +542,13 @@ mod tests {
         );
     }
 
-    /// A contribution is cleared when dropped and never printed.
+    /// A contribution and a derived key are cleared when dropped, and a contribution is
+    /// never printed.
     #[test]
-    fn contributions_stay_secret() {
+    fn secrets_are_cleared_and_not_printed() {
         fn assert_cleanup<T: zeroize::ZeroizeOnDrop>() {}
         assert_cleanup::<HybridContribution>();
+        assert_cleanup::<Key>();
         assert_eq!(
             alloc::format!("{:?}", HybridContribution::from_bytes(CONTRIBUTION)),
             "HybridContribution(..)"
@@ -436,55 +579,105 @@ mod tests {
         HybridContext::new(CONTEXT.to_vec()).unwrap()
     }
 
-    /// An action sending an Ironwood note to `to` with `from`'s outgoing viewing key,
-    /// encrypted under the hybrid keys of `entry`, `contribution` and `context`; and the
-    /// note.
-    fn hybrid_action(
-        to: &Party,
-        from: &Party,
-        seed: u8,
-        entry: &[u8],
-        contribution: &HybridContribution,
-        context: &HybridContext,
-    ) -> (Action<()>, Note) {
+    fn contribution() -> HybridContribution {
+        HybridContribution::from_bytes(CONTRIBUTION)
+    }
+
+    fn binding() -> Binding {
+        Binding::new(&entry(ENTRY_FILL), &context())
+    }
+
+    /// A note of `version` to `to`, with what an action publishing it needs.
+    struct Sent {
+        nf_old: Nullifier,
+        note: Note,
+        ephemeral_key: EphemeralKeyBytes,
+        cmx: ExtractedNoteCommitment,
+        cv_net: ValueCommitment,
+    }
+
+    fn send(to: &Address, version: NoteVersion, seed: u8) -> Sent {
         let mut rng = StdRng::from_seed([seed; 32]);
         let nf_old = Nullifier::dummy(&mut rng);
         let note = Note::new(
-            to.address,
+            *to,
             NoteValue::from_raw(VALUE),
             Rho::from_nf_old(nf_old),
-            NoteVersion::V3,
+            version,
             &mut rng,
         );
-        let cv_net = ValueCommitment::derive(
-            ValueSum::from_raw(i64::try_from(VALUE).unwrap()),
-            ValueCommitTrapdoor::zero(),
-        );
-        let cmx = ExtractedNoteCommitment::from(note.commitment());
-        let encryptor = OrchardNoteEncryption::new(Some(from.ovk.clone()), note, MEMO);
-        let (enc_ciphertext, out_ciphertext) = encrypt(
-            &encryptor,
-            &to.address,
-            &cv_net,
-            &cmx,
-            contribution,
-            &Binding::new(entry, context),
-            &mut rng,
-        );
-        let action = Action::from_parts(
+        let esk = IronwoodDomain::derive_esk(&note).unwrap();
+        Sent {
             nf_old,
+            note,
+            ephemeral_key: IronwoodDomain::epk_bytes(&IronwoodDomain::ka_derive_public(
+                &note, &esk,
+            )),
+            cmx: ExtractedNoteCommitment::from(note.commitment()),
+            cv_net: ValueCommitment::derive(
+                ValueSum::from_raw(i64::try_from(VALUE).unwrap()),
+                ValueCommitTrapdoor::zero(),
+            ),
+        }
+    }
+
+    /// An action spending `sent.nf_old` that publishes `ephemeral_key`, `cmx` and the
+    /// ciphertexts.
+    fn action(
+        sent: &Sent,
+        ephemeral_key: &EphemeralKeyBytes,
+        cmx: ExtractedNoteCommitment,
+        enc_ciphertext: [u8; ENC_CIPHERTEXT_SIZE],
+        out_ciphertext: [u8; OUT_CIPHERTEXT_SIZE],
+    ) -> Action<()> {
+        Action::from_parts(
+            sent.nf_old,
             redpallas::VerificationKey::dummy(),
             cmx,
             TransmittedNoteCiphertext {
-                epk_bytes: encryptor.epk().to_bytes().0,
+                epk_bytes: ephemeral_key.0,
                 enc_ciphertext,
                 out_ciphertext,
             },
-            cv_net,
+            sent.cv_net.clone(),
             (),
         )
-        .unwrap();
-        (action, note)
+        .unwrap()
+    }
+
+    /// An action sending `sent` from `from` under the hybrid keys of `binding`, with
+    /// [`contribution`], as the builder makes it; `from` without an outgoing viewing key
+    /// gets a random `outCiphertext`.
+    fn hybrid_action(sent: &Sent, from: Option<&Party>, binding: &Binding) -> Action<()> {
+        let esk = IronwoodDomain::derive_esk(&sent.note).unwrap();
+        let (enc_ciphertext, key) = encrypt_note(
+            &sent.note,
+            &MEMO,
+            &esk,
+            &sent.ephemeral_key,
+            &sent.cmx,
+            &contribution(),
+            binding,
+        );
+        let out_ciphertext = match from {
+            Some(from) => encrypt_outgoing(
+                &from.ovk,
+                &sent.cv_net,
+                &sent.cmx,
+                &sent.ephemeral_key,
+                &sent.note.recipient(),
+                &key,
+                binding,
+            ),
+            None => [0x99; OUT_CIPHERTEXT_SIZE],
+        };
+        action(
+            sent,
+            &sent.ephemeral_key,
+            sent.cmx,
+            enc_ciphertext,
+            out_ciphertext,
+        )
     }
 
     /// The recipient decrypts a hybrid note with the sender's entry, contribution and
@@ -493,9 +686,9 @@ mod tests {
     #[test]
     fn hybrid_notes_open_only_with_the_senders_inputs() {
         let (to, from) = (party(1), party(2));
-        let contribution = HybridContribution::from_bytes(CONTRIBUTION);
+        let sent = send(&to.address, NoteVersion::V3, 1);
+        let action = hybrid_action(&sent, Some(&from), &binding());
         let entry = entry(ENTRY_FILL);
-        let (action, note) = hybrid_action(&to, &from, 1, &entry, &contribution, &context());
 
         let opens = |entry: &[u8], contribution: &HybridContribution, context: &HybridContext| {
             try_hybrid_note_decryption(&to.ivk, &action, entry, contribution, context).is_some()
@@ -504,13 +697,11 @@ mod tests {
             try_hybrid_output_recovery(&from.ovk, &action, entry, context).is_some()
         };
 
-        let (decrypted, address, memo) =
-            try_hybrid_note_decryption(&to.ivk, &action, &entry, &contribution, &context())
-                .unwrap();
-        assert_eq!((decrypted, address, memo), (note, to.address, MEMO));
-        let (recovered, address, memo) =
-            try_hybrid_output_recovery(&from.ovk, &action, &entry, &context()).unwrap();
-        assert_eq!((recovered, address, memo), (note, to.address, MEMO));
+        let decrypted =
+            try_hybrid_note_decryption(&to.ivk, &action, &entry, &contribution(), &context());
+        assert_eq!(decrypted, Some((sent.note, to.address, MEMO)));
+        let recovered = try_hybrid_output_recovery(&from.ovk, &action, &entry, &context());
+        assert_eq!(recovered, Some((sent.note, to.address, MEMO)));
 
         // Another contribution.
         let mut other = CONTRIBUTION;
@@ -523,19 +714,19 @@ mod tests {
 
         // Another context, including the empty one.
         let other_context = HybridContext::new(b"test scheme v2".to_vec()).unwrap();
-        assert!(!opens(&entry, &contribution, &other_context));
-        assert!(!opens(&entry, &contribution, &HybridContext::default()));
+        assert!(!opens(&entry, &contribution(), &other_context));
+        assert!(!opens(&entry, &contribution(), &HybridContext::default()));
         assert!(!recovers(&entry, &other_context));
 
         // A modified entry.
         let mut modified = entry.clone();
         modified[ENTRY_LEN - 1] ^= 1;
-        assert!(!opens(&modified, &contribution, &context()));
+        assert!(!opens(&modified, &contribution(), &context()));
         assert!(!recovers(&modified, &context()));
 
         // Another action's entry.
         let other_entry = self::entry(ENTRY_FILL ^ 1);
-        assert!(!opens(&other_entry, &contribution, &context()));
+        assert!(!opens(&other_entry, &contribution(), &context()));
         assert!(!recovers(&other_entry, &context()));
 
         // Another recipient, and another sender.
@@ -545,7 +736,7 @@ mod tests {
                 &other_party.ivk,
                 &action,
                 &entry,
-                &contribution,
+                &contribution(),
                 &context()
             )
             .is_none()
@@ -569,42 +760,84 @@ mod tests {
         );
     }
 
-    /// A hybrid note encrypted for another action's commitment or ephemeral key does not
-    /// open: the native checks apply after decryption.
+    /// The checks after decryption reject exactly what normal trial decryption rejects:
+    /// a note whose commitment, ephemeral key or address does not match the action, each
+    /// encrypted under the key the recipient derives for that action so that only the
+    /// checks can refuse it.
     #[test]
-    fn hybrid_notes_are_bound_to_their_action() {
-        let (to, from) = (party(1), party(2));
-        let contribution = HybridContribution::from_bytes(CONTRIBUTION);
+    fn checks_after_decryption_match_normal_trial_decryption() {
+        let (to, other) = (party(1), party(2));
+        let sent = send(&to.address, NoteVersion::V3, 1);
+        let elsewhere = send(&to.address, NoteVersion::V3, 2);
+        let misaddressed = send(&other.address, NoteVersion::V3, 3);
         let entry = entry(ENTRY_FILL);
-        let (action, _) = hybrid_action(&to, &from, 1, &entry, &contribution, &context());
-        let (elsewhere, _) = hybrid_action(&to, &from, 2, &entry, &contribution, &context());
 
-        let moved = |cmx: ExtractedNoteCommitment, epk_bytes: [u8; 32]| {
-            let note = action.encrypted_note();
-            Action::from_parts(
-                *action.nullifier(),
-                redpallas::VerificationKey::dummy(),
-                cmx,
-                TransmittedNoteCiphertext {
-                    epk_bytes,
-                    enc_ciphertext: note.enc_ciphertext,
-                    out_ciphertext: note.out_ciphertext,
-                },
-                action.cv_net().clone(),
-                (),
+        // The note, and the ephemeral key and commitment the action publishes.
+        let cases = [
+            (
+                "matching",
+                &sent,
+                sent.ephemeral_key.clone(),
+                sent.cmx,
+                true,
+            ),
+            (
+                "another commitment",
+                &sent,
+                sent.ephemeral_key.clone(),
+                elsewhere.cmx,
+                false,
+            ),
+            (
+                "another ephemeral key",
+                &sent,
+                elsewhere.ephemeral_key.clone(),
+                sent.cmx,
+                false,
+            ),
+            (
+                "another address",
+                &misaddressed,
+                misaddressed.ephemeral_key.clone(),
+                misaddressed.cmx,
+                false,
+            ),
+        ];
+        for (case, sent, ephemeral_key, cmx, valid) in cases {
+            let native = recipient_native_key(&to.ivk, &ephemeral_key).unwrap();
+            let plaintext = IronwoodDomain::note_plaintext_bytes(&sent.note, &MEMO);
+            let encrypted = |key: &Key| {
+                let mut enc_ciphertext = [0; ENC_CIPHERTEXT_SIZE];
+                seal(key, &plaintext.0, &mut enc_ciphertext);
+                action(
+                    sent,
+                    &ephemeral_key,
+                    cmx,
+                    enc_ciphertext,
+                    [0; OUT_CIPHERTEXT_SIZE],
+                )
+            };
+
+            let native_action = encrypted(&native);
+            let native_opens = try_note_decryption(
+                &IronwoodDomain::for_action(&native_action),
+                &to.ivk,
+                &native_action,
             )
-            .unwrap()
-        };
-        let own_epk = action.encrypted_note().epk_bytes;
-        for moved in [
-            moved(*elsewhere.cmx(), own_epk),
-            moved(*action.cmx(), elsewhere.encrypted_note().epk_bytes),
-        ] {
-            assert!(
-                try_hybrid_note_decryption(&to.ivk, &moved, &entry, &contribution, &context())
-                    .is_none()
-            );
-            assert!(try_hybrid_output_recovery(&from.ovk, &moved, &entry, &context()).is_none());
+            .is_some();
+
+            let hybrid_key = note_key(&native, &ephemeral_key, &contribution(), &cmx, &binding());
+            let hybrid_opens = try_hybrid_note_decryption(
+                &to.ivk,
+                &encrypted(&hybrid_key),
+                &entry,
+                &contribution(),
+                &context(),
+            )
+            .is_some();
+
+            assert_eq!(native_opens, valid, "{case}: normal trial decryption");
+            assert_eq!(hybrid_opens, valid, "{case}: hybrid decryption");
         }
     }
 }

@@ -78,67 +78,6 @@ impl AsRef<[u8]> for OutgoingCipherKey {
     }
 }
 
-/// The size of a [`NoteCipherKey`].
-#[cfg(feature = "unstable-note-cipher-key")]
-#[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
-pub const NOTE_CIPHER_KEY_SIZE: usize = 32;
-
-/// A caller-chosen symmetric key for a note's `encCiphertext`.
-///
-/// Normal note encryption derives this key from the key agreement between the
-/// ephemeral key and the recipient's transmission key (`KDF(sharedSecret, epk)`).
-/// The `*_with_key` functions of this crate take it from the caller instead, so that a
-/// scheme layered on top can bind further secrets into it.
-///
-/// # Misuse
-///
-/// These functions are low level. They give no confidentiality beyond what the
-/// caller's key derivation gives: a key that the recipient cannot derive loses the
-/// note, and a key that anyone else can derive discloses it. The key is cleared from
-/// memory when dropped.
-///
-/// Each key must encrypt exactly one plaintext, ever. Note encryption uses
-/// ChaCha20-Poly1305 with a fixed all-zero nonce, so two plaintexts encrypted under one
-/// key reveal the XOR of the two plaintexts, and let anyone who knows one plaintext forge
-/// further ciphertexts under that key. In particular, a key that replaces an output's
-/// note key must differ from any key that replaces its outgoing cipher key. The native
-/// note key is unique to its output's ephemeral key, so deriving each key from it (for
-/// example `key = H(native key, scheme secret, context)`) keeps keys unique.
-#[cfg(feature = "unstable-note-cipher-key")]
-#[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
-pub struct NoteCipherKey(pub [u8; NOTE_CIPHER_KEY_SIZE]);
-
-#[cfg(feature = "unstable-note-cipher-key")]
-impl From<[u8; NOTE_CIPHER_KEY_SIZE]> for NoteCipherKey {
-    fn from(key: [u8; NOTE_CIPHER_KEY_SIZE]) -> Self {
-        NoteCipherKey(key)
-    }
-}
-
-#[cfg(feature = "unstable-note-cipher-key")]
-impl AsRef<[u8]> for NoteCipherKey {
-    fn as_ref(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-#[cfg(feature = "unstable-note-cipher-key")]
-impl fmt::Debug for NoteCipherKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("NoteCipherKey(..)")
-    }
-}
-
-#[cfg(feature = "unstable-note-cipher-key")]
-impl Drop for NoteCipherKey {
-    fn drop(&mut self) {
-        cipher::zeroize::Zeroize::zeroize(&mut self.0);
-    }
-}
-
-#[cfg(feature = "unstable-note-cipher-key")]
-impl cipher::zeroize::ZeroizeOnDrop for NoteCipherKey {}
-
 /// Newtype representing the byte encoding of an [`EphemeralPublicKey`].
 ///
 /// [`EphemeralPublicKey`]: Domain::EphemeralPublicKey
@@ -187,9 +126,12 @@ pub struct NotePlaintextBytes(pub [u8; NOTE_PLAINTEXT_SIZE]);
 /// Newtype representing the byte encoding of a outgoing plaintext.
 pub struct OutPlaintextBytes(pub [u8; OUT_PLAINTEXT_SIZE]);
 
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum NoteValidity {
+/// The result of [`check_note_validity`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum NoteValidity {
+    /// The note matches the output.
     Valid,
+    /// The note does not match the output.
     Invalid,
 }
 
@@ -534,47 +476,14 @@ impl<D: Domain> NoteEncryption<D> {
 
     /// Generates `encCiphertext` for this note.
     pub fn encrypt_note_plaintext(&self) -> [u8; ENC_CIPHERTEXT_SIZE] {
-        self.encrypt_note_plaintext_under(self.note_key().as_ref())
-    }
-
-    /// `KDF(KA.Agree(esk, pk_d), epk)`, the key of `encCiphertext`.
-    fn note_key(&self) -> D::SymmetricKey {
         let pk_d = D::get_pk_d(&self.note);
         let shared_secret = D::ka_agree_enc(&self.esk, &pk_d);
-        D::kdf(shared_secret, &D::epk_bytes(&self.epk))
-    }
-
-    /// Returns the symmetric key that [`Self::encrypt_note_plaintext`] encrypts this
-    /// note under: `KDF(KA.Agree(esk, pk_d), epk)`.
-    ///
-    /// This is a secret: anyone holding it can decrypt the note. It is exposed so that a
-    /// scheme layered on top of note encryption can bind it into a key of its own.
-    #[cfg(feature = "unstable-note-cipher-key")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
-    pub fn derive_note_key(&self) -> D::SymmetricKey {
-        self.note_key()
-    }
-
-    /// Generates `encCiphertext` for this note under a caller-chosen key, in place of
-    /// the key [`Self::derive_note_key`] returns.
-    ///
-    /// This is low level and easy to misuse: see [`NoteCipherKey`]. The recipient
-    /// decrypts the result with [`try_note_decryption_with_key`].
-    #[cfg(feature = "unstable-note-cipher-key")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
-    pub fn encrypt_note_plaintext_with_key(
-        &self,
-        key: &NoteCipherKey,
-    ) -> [u8; ENC_CIPHERTEXT_SIZE] {
-        self.encrypt_note_plaintext_under(key.as_ref())
-    }
-
-    fn encrypt_note_plaintext_under(&self, key: &[u8]) -> [u8; ENC_CIPHERTEXT_SIZE] {
+        let key = D::kdf(shared_secret, &D::epk_bytes(&self.epk));
         let input = D::note_plaintext_bytes(&self.note, &self.memo);
 
         let mut output = [0u8; ENC_CIPHERTEXT_SIZE];
         output[..NOTE_PLAINTEXT_SIZE].copy_from_slice(&input.0);
-        let tag = ChaCha20Poly1305::new_from_slice(key)
+        let tag = ChaCha20Poly1305::new_from_slice(key.as_ref())
             .expect("note encryption keys are 32 bytes")
             .encrypt_inout_detached(
                 (&NOTE_ENCRYPTION_NONCE).into(),
@@ -585,20 +494,6 @@ impl<D: Domain> NoteEncryption<D> {
         output[NOTE_PLAINTEXT_SIZE..].copy_from_slice(&tag);
 
         output
-    }
-
-    /// Returns the outgoing cipher key `ock` that [`Self::encrypt_outgoing_plaintext`]
-    /// uses, or `None` when this note has no outgoing viewing key (`ovk = ⊥`).
-    #[cfg(feature = "unstable-note-cipher-key")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
-    pub fn derive_ock(
-        &self,
-        cv: &D::ValueCommitment,
-        cmstar: &D::ExtractedCommitment,
-    ) -> Option<OutgoingCipherKey> {
-        self.ovk
-            .as_ref()
-            .map(|ovk| D::derive_ock(ovk, cv, &cmstar.into(), &D::epk_bytes(&self.epk)))
     }
 
     /// Generates `outCiphertext` for this note.
@@ -624,79 +519,20 @@ impl<D: Domain> NoteEncryption<D> {
             (ock, OutPlaintextBytes(input))
         };
 
-        encrypt_outgoing_plaintext_under(&ock, &input)
+        let mut output = [0u8; OUT_CIPHERTEXT_SIZE];
+        output[..OUT_PLAINTEXT_SIZE].copy_from_slice(&input.0);
+        let tag = ChaCha20Poly1305::new_from_slice(ock.as_ref())
+            .expect("note encryption keys are 32 bytes")
+            .encrypt_inout_detached(
+                (&NOTE_ENCRYPTION_NONCE).into(),
+                &[],
+                (&mut output[..OUT_PLAINTEXT_SIZE]).into(),
+            )
+            .unwrap();
+        output[OUT_PLAINTEXT_SIZE..].copy_from_slice(&tag);
+
+        output
     }
-}
-
-/// Generates an `outCiphertext` from a caller-chosen key and plaintext, with the AEAD
-/// that [`NoteEncryption::encrypt_outgoing_plaintext`] uses.
-///
-/// This is low level and easy to misuse: the result is only as confidential as `ock`,
-/// and a plaintext other than `pk_d ‖ esk` cannot be recovered with
-/// [`try_output_recovery_with_ock`]. Open the result with
-/// [`decrypt_outgoing_plaintext_with_key`].
-#[cfg(feature = "unstable-note-cipher-key")]
-#[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
-pub fn encrypt_outgoing_plaintext_with_key(
-    ock: &OutgoingCipherKey,
-    plaintext: &OutPlaintextBytes,
-) -> [u8; OUT_CIPHERTEXT_SIZE] {
-    encrypt_outgoing_plaintext_under(ock, plaintext)
-}
-
-fn encrypt_outgoing_plaintext_under(
-    ock: &OutgoingCipherKey,
-    plaintext: &OutPlaintextBytes,
-) -> [u8; OUT_CIPHERTEXT_SIZE] {
-    let mut output = [0u8; OUT_CIPHERTEXT_SIZE];
-    output[..OUT_PLAINTEXT_SIZE].copy_from_slice(&plaintext.0);
-    let tag = ChaCha20Poly1305::new_from_slice(ock.as_ref())
-        .expect("note encryption keys are 32 bytes")
-        .encrypt_inout_detached(
-            (&NOTE_ENCRYPTION_NONCE).into(),
-            &[],
-            (&mut output[..OUT_PLAINTEXT_SIZE]).into(),
-        )
-        .unwrap();
-    output[OUT_PLAINTEXT_SIZE..].copy_from_slice(&tag);
-
-    output
-}
-
-/// Decrypts an `outCiphertext` under a caller-chosen key, returning its plaintext
-/// without interpreting it, or `None` if authentication fails.
-///
-/// This is low level: the plaintext is a secret, and nothing here checks that it
-/// matches any output. Use [`try_output_recovery_with_ock`] for the plaintext that
-/// normal note encryption produces.
-#[cfg(feature = "unstable-note-cipher-key")]
-#[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
-pub fn decrypt_outgoing_plaintext_with_key(
-    ock: &OutgoingCipherKey,
-    out_ciphertext: &[u8; OUT_CIPHERTEXT_SIZE],
-) -> Option<OutPlaintextBytes> {
-    decrypt_outgoing_plaintext_under(ock, out_ciphertext)
-}
-
-fn decrypt_outgoing_plaintext_under(
-    ock: &OutgoingCipherKey,
-    out_ciphertext: &[u8; OUT_CIPHERTEXT_SIZE],
-) -> Option<OutPlaintextBytes> {
-    let mut op = OutPlaintextBytes([0; OUT_PLAINTEXT_SIZE]);
-    op.0.copy_from_slice(&out_ciphertext[..OUT_PLAINTEXT_SIZE]);
-
-    ChaCha20Poly1305::new_from_slice(ock.as_ref())
-        .expect("note encryption keys are 32 bytes")
-        .decrypt_inout_detached(
-            (&NOTE_ENCRYPTION_NONCE).into(),
-            &[],
-            (&mut op.0[..]).into(),
-            out_ciphertext[OUT_PLAINTEXT_SIZE..]
-                .try_into()
-                .expect("fixed-size ciphertext includes a 16-byte AEAD tag"),
-        )
-        .ok()?;
-    Some(op)
 }
 
 /// Trial decryption of the full note plaintext by the recipient.
@@ -721,60 +557,22 @@ pub fn try_note_decryption<D: Domain, Output: ShieldedOutput<D, ENC_CIPHERTEXT_S
     let shared_secret = D::ka_agree_dec(ivk, &epk);
     let key = D::kdf(shared_secret, &ephemeral_key);
 
-    try_note_decryption_inner(domain, ivk, &ephemeral_key, output, key.as_ref())
+    try_note_decryption_inner(domain, ivk, &ephemeral_key, output, &key)
 }
 
-/// Returns the symmetric key that [`try_note_decryption`] decrypts `output` under with
-/// `ivk`: `KDF(KA.Agree(ivk, epk), epk)`, or `None` if the output's ephemeral key does
-/// not parse.
-///
-/// This is a secret. It is exposed so that a scheme layered on top of note encryption
-/// can bind it into a key of its own; decrypt with [`try_note_decryption_with_key`].
-#[cfg(feature = "unstable-note-cipher-key")]
-#[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
-pub fn derive_note_key<D: Domain, Output: ShieldedOutput<D, ENC_CIPHERTEXT_SIZE>>(
-    ivk: &D::IncomingViewingKey,
-    output: &Output,
-) -> Option<D::SymmetricKey> {
-    let ephemeral_key = output.ephemeral_key();
-    let epk = D::prepare_epk(D::epk(&ephemeral_key)?);
-    let shared_secret = D::ka_agree_dec(ivk, &epk);
-    Some(D::kdf(shared_secret, &ephemeral_key))
-}
-
-/// Trial decryption of the full note plaintext by the recipient, under a caller-chosen
-/// key.
-///
-/// Performs the checks [`try_note_decryption`] performs (the note must parse for
-/// `ivk`, re-derive the published note commitment, and re-derive the published
-/// ephemeral key), but decrypts `encCiphertext` with `key` instead of the key derived
-/// from `ivk`.
-///
-/// Before ZIP 212 (Sapling notes whose ephemeral secret key cannot be derived from the
-/// note), only the note commitment is checked: the published ephemeral key is not, so
-/// nothing but the caller's key derivation binds the note to this output's ephemeral
-/// key. Native decryption does not have this gap, because its key is derived from the
-/// ephemeral key. Orchard and Ironwood notes always have a derivable ephemeral secret
-/// key, so both checks apply to them.
-///
-/// This is low level and easy to misuse: see [`NoteCipherKey`].
-#[cfg(feature = "unstable-note-cipher-key")]
-#[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
-pub fn try_note_decryption_with_key<D: Domain, Output: ShieldedOutput<D, ENC_CIPHERTEXT_SIZE>>(
+fn try_note_decryption_inner<D: Domain, Output: ShieldedOutput<D, ENC_CIPHERTEXT_SIZE>>(
     domain: &D,
     ivk: &D::IncomingViewingKey,
+    ephemeral_key: &EphemeralKeyBytes,
     output: &Output,
-    key: &NoteCipherKey,
+    key: &D::SymmetricKey,
 ) -> Option<(D::Note, D::Recipient, D::Memo)> {
-    try_note_decryption_inner(domain, ivk, &output.ephemeral_key(), output, key.as_ref())
-}
+    let enc_ciphertext = output.enc_ciphertext();
 
-/// Decrypts `encCiphertext` under `key`, or returns `None` if authentication fails.
-fn decrypt_note_plaintext(enc_ciphertext: &[u8], key: &[u8]) -> Option<NotePlaintextBytes> {
     let mut plaintext =
         NotePlaintextBytes(enc_ciphertext[..NOTE_PLAINTEXT_SIZE].try_into().unwrap());
 
-    ChaCha20Poly1305::new_from_slice(key)
+    ChaCha20Poly1305::new_from_slice(key.as_ref())
         .expect("note encryption keys are 32 bytes")
         .decrypt_inout_detached(
             (&NOTE_ENCRYPTION_NONCE).into(),
@@ -785,17 +583,6 @@ fn decrypt_note_plaintext(enc_ciphertext: &[u8], key: &[u8]) -> Option<NotePlain
                 .expect("fixed-size ciphertext includes a 16-byte AEAD tag"),
         )
         .ok()?;
-    Some(plaintext)
-}
-
-fn try_note_decryption_inner<D: Domain, Output: ShieldedOutput<D, ENC_CIPHERTEXT_SIZE>>(
-    domain: &D,
-    ivk: &D::IncomingViewingKey,
-    ephemeral_key: &EphemeralKeyBytes,
-    output: &Output,
-    key: &[u8],
-) -> Option<(D::Note, D::Recipient, D::Memo)> {
-    let plaintext = decrypt_note_plaintext(output.enc_ciphertext(), key)?;
 
     let (note, to) = parse_note_plaintext_without_memo_ivk(
         domain,
@@ -825,7 +612,15 @@ fn parse_note_plaintext_without_memo_ivk<D: Domain>(
     }
 }
 
-fn check_note_validity<D: Domain>(
+/// Checks that a decrypted `note` matches the output that published `ephemeral_key` and
+/// `cmstar_bytes`: the note must re-derive the published note commitment, and (after
+/// ZIP 212) the ephemeral key re-derived from the note must equal the published one,
+/// compared in constant time.
+///
+/// Trial decryption and output recovery perform this check after decrypting. It is
+/// public so that a protocol that decrypts a note in its own way can apply the same
+/// check; it takes no key and decrypts nothing.
+pub fn check_note_validity<D: Domain>(
     note: &D::Note,
     ephemeral_key: &EphemeralKeyBytes,
     cmstar_bytes: &D::ExtractedCommitmentBytes,
@@ -942,7 +737,20 @@ pub fn try_output_recovery_with_ock<D: Domain, Output: ShieldedOutput<D, ENC_CIP
     output: &Output,
     out_ciphertext: &[u8; OUT_CIPHERTEXT_SIZE],
 ) -> Option<(D::Note, D::Recipient, D::Memo)> {
-    let op = decrypt_outgoing_plaintext_under(ock, out_ciphertext)?;
+    let mut op = OutPlaintextBytes([0; OUT_PLAINTEXT_SIZE]);
+    op.0.copy_from_slice(&out_ciphertext[..OUT_PLAINTEXT_SIZE]);
+
+    ChaCha20Poly1305::new_from_slice(ock.as_ref())
+        .expect("note encryption keys are 32 bytes")
+        .decrypt_inout_detached(
+            (&NOTE_ENCRYPTION_NONCE).into(),
+            &[],
+            (&mut op.0[..]).into(),
+            out_ciphertext[OUT_PLAINTEXT_SIZE..]
+                .try_into()
+                .expect("fixed-size ciphertext includes a 16-byte AEAD tag"),
+        )
+        .ok()?;
 
     let pk_d = D::extract_pk_d(&op)?;
     let esk = D::extract_esk(&op)?;
@@ -979,7 +787,23 @@ pub fn try_output_recovery_with_pkd_esk<
     // be okay.
     let key = D::kdf(shared_secret, &ephemeral_key);
 
-    let plaintext = decrypt_note_plaintext(output.enc_ciphertext(), key.as_ref())?;
+    let enc_ciphertext = output.enc_ciphertext();
+    let mut plaintext = NotePlaintextBytes([0; NOTE_PLAINTEXT_SIZE]);
+    plaintext
+        .0
+        .copy_from_slice(&enc_ciphertext[..NOTE_PLAINTEXT_SIZE]);
+
+    ChaCha20Poly1305::new_from_slice(key.as_ref())
+        .expect("note encryption keys are 32 bytes")
+        .decrypt_inout_detached(
+            (&NOTE_ENCRYPTION_NONCE).into(),
+            &[],
+            (&mut plaintext.0[..]).into(),
+            enc_ciphertext[NOTE_PLAINTEXT_SIZE..]
+                .try_into()
+                .expect("fixed-size ciphertext includes a 16-byte AEAD tag"),
+        )
+        .ok()?;
 
     let (note, to) = domain.parse_note_plaintext_without_memo_ovk(&pk_d, &plaintext)?;
     let memo = domain.extract_memo(&plaintext);
@@ -1004,49 +828,6 @@ pub fn try_output_recovery_with_pkd_esk<
     }
 }
 
-/// Recovery of the full note plaintext by the sender, under a caller-chosen key.
-///
-/// Decrypts `encCiphertext` with `key` and parses the note for the recipient whose
-/// transmission key is `pk_d`, then performs the checks normal trial decryption
-/// performs: the note must re-derive the published note commitment and the published
-/// ephemeral key. Unlike [`try_output_recovery_with_pkd_esk`] there is no `esk` to
-/// compare; the ephemeral key check binds the note to the output instead.
-///
-/// Before ZIP 212 (Sapling notes whose ephemeral secret key cannot be derived from the
-/// note), only the note commitment is checked: the published ephemeral key is not, so
-/// nothing but the caller's key derivation binds the note to this output's ephemeral
-/// key. Native decryption does not have this gap, because its key is derived from the
-/// ephemeral key. Orchard and Ironwood notes always have a derivable ephemeral secret
-/// key, so both checks apply to them.
-///
-/// This is low level and easy to misuse: see [`NoteCipherKey`]. A scheme layered on top
-/// of note encryption typically recovers `pk_d` and `key` from an `outCiphertext` it
-/// produced with [`encrypt_outgoing_plaintext_with_key`].
-#[cfg(feature = "unstable-note-cipher-key")]
-#[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
-pub fn try_output_recovery_with_pkd_and_key<
-    D: Domain,
-    Output: ShieldedOutput<D, ENC_CIPHERTEXT_SIZE>,
->(
-    domain: &D,
-    pk_d: &D::DiversifiedTransmissionKey,
-    output: &Output,
-    key: &NoteCipherKey,
-) -> Option<(D::Note, D::Recipient, D::Memo)> {
-    let plaintext = decrypt_note_plaintext(output.enc_ciphertext(), key.as_ref())?;
-
-    let (note, to) = domain.parse_note_plaintext_without_memo_ovk(pk_d, &plaintext)?;
-    let memo = domain.extract_memo(&plaintext);
-
-    if let NoteValidity::Valid =
-        check_note_validity::<D>(&note, &output.ephemeral_key(), &output.cmstar_bytes())
-    {
-        Some((note, to, memo))
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1055,7 +836,5 @@ mod tests {
 
         assert_cleanup::<chacha20::ChaCha20>();
         assert_cleanup::<chacha20poly1305::ChaCha20Poly1305>();
-        #[cfg(feature = "unstable-note-cipher-key")]
-        assert_cleanup::<super::NoteCipherKey>();
     }
 }
