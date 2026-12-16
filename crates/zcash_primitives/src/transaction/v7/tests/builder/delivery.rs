@@ -10,7 +10,6 @@ use alloc::vec::Vec;
 use core::convert::Infallible;
 
 use assert_matches::assert_matches;
-use blake2b_simd::Params;
 use nonempty::NonEmpty;
 use rand::{Rng, rng as thread_rng};
 
@@ -20,7 +19,7 @@ use ::orchard::{
         BuildError, BundleType, InProgress, Unauthorized as UnsignedOrchard, Unproven,
         delivery::{
             DeliveryContext, DeliveryOutput, DeliveryScheme, DeliverySchemeError, FixedEntries,
-            NonPaymentEntry, OutgoingReplacement, OutputRole,
+            NonPaymentEntry, OutputRole,
         },
     },
     bundle::{
@@ -29,14 +28,11 @@ use ::orchard::{
         testing::with_delivery_unchecked,
     },
     circuit::VerifyingKey,
-    keys::{
-        DiversifiedTransmissionKey, FullViewingKey, OutgoingViewingKey, PreparedIncomingViewingKey,
-        Scope, SpendingKey,
-    },
+    keys::{FullViewingKey, OutgoingViewingKey, PreparedIncomingViewingKey, Scope, SpendingKey},
     note::ExtractedNoteCommitment,
     note_encryption::{
-        IronwoodDomain, native_note_key, native_ock, try_note_decryption_with_key,
-        try_output_recovery_with_key,
+        HybridContext, HybridContribution, IronwoodDomain, try_hybrid_note_decryption,
+        try_hybrid_output_recovery,
     },
     value::NoteValue,
 };
@@ -46,10 +42,7 @@ use ::transparent::{
     bundle::{OutPoint, TxOut},
     keys::{AccountPrivKey, NonHardenedChildIndex},
 };
-use zcash_note_encryption::{
-    NOTE_CIPHER_KEY_SIZE, NoteCipherKey, OUT_PLAINTEXT_SIZE, OutPlaintextBytes, OutgoingCipherKey,
-    decrypt_outgoing_plaintext_with_key, try_note_decryption,
-};
+use zcash_note_encryption::try_note_decryption;
 use zcash_protocol::{
     consensus::{BlockHeight, BranchId},
     local_consensus::LocalNetwork,
@@ -336,47 +329,21 @@ fn v7_builder_delivers_each_entry_with_its_output() {
     }
 }
 
-/// The secret the toy scheme binds into every hybrid key, standing in for a key
+/// The secret the toy scheme contributes to every hybrid output, standing in for a key
 /// encapsulation shared secret that only the sender and the recipient know.
 const TOY_SECRET: [u8; 32] = [0x5a; 32];
-/// The personalization of the toy scheme's note key derivation.
-const TOY_NOTE_KEY_PERSONALIZATION: &[u8; 16] = b"ToyDlvryNoteKey_";
-/// The personalization of the toy scheme's outgoing key derivation.
-const TOY_OCK_PERSONALIZATION: &[u8; 16] = b"ToyDlvryOutKey__";
+/// The public context the toy scheme binds into every hybrid output.
+const TOY_CONTEXT: &[u8] = b"toy delivery scheme";
 /// The length of each of the toy scheme's entries, payment or not.
 const TOY_ENTRY_LEN: usize = 32;
-/// The size of an encoded diversified transmission key, the first part of the toy
-/// scheme's outgoing plaintext.
-const TRANSMISSION_KEY_SIZE: usize = 32;
 
-/// `key = BLAKE2b(native key ‖ secret ‖ entry)`.
-fn toy_note_key(native: &NoteCipherKey, entry: &[u8]) -> NoteCipherKey {
-    let hash = Params::new()
-        .hash_length(NOTE_CIPHER_KEY_SIZE)
-        .personal(TOY_NOTE_KEY_PERSONALIZATION)
-        .to_state()
-        .update(native.as_ref())
-        .update(&TOY_SECRET)
-        .update(entry)
-        .finalize();
-    NoteCipherKey(hash.as_bytes().try_into().unwrap())
+fn toy_context() -> HybridContext {
+    HybridContext::new(TOY_CONTEXT.to_vec()).unwrap()
 }
 
-/// The key of the toy scheme's outgoing ciphertext: `BLAKE2b(ock ‖ entry)`.
-fn toy_ock(ock: &OutgoingCipherKey, entry: &[u8]) -> OutgoingCipherKey {
-    let hash = Params::new()
-        .hash_length(NOTE_CIPHER_KEY_SIZE)
-        .personal(TOY_OCK_PERSONALIZATION)
-        .to_state()
-        .update(ock.as_ref())
-        .update(entry)
-        .finalize();
-    OutgoingCipherKey(hash.as_bytes().try_into().unwrap())
-}
-
-/// A toy hybrid scheme: each requested output, except those listed in `legacy`, is
-/// encrypted under [`toy_note_key`] of a fresh random entry, and its outgoing ciphertext
-/// holds `pk_d ‖ key` under [`toy_ock`]. Legacy outputs keep the native encryption. Every
+/// A toy hybrid scheme: each requested output, except those listed in `legacy`, gets a
+/// fresh random entry (standing in for a key encapsulation) and contributes
+/// [`TOY_SECRET`] with [`TOY_CONTEXT`]. Legacy outputs keep the native encryption. Every
 /// action gets a random entry of the same length, so payments look like the rest.
 #[derive(Debug)]
 struct ToyScheme {
@@ -398,22 +365,11 @@ impl DeliveryScheme for ToyScheme {
         let entry = DeliveryEntry::from_bytes(bytes.to_vec())?;
         match ctx.role {
             OutputRole::Requested { index } if !self.legacy.contains(&index) => {
-                let key = toy_note_key(ctx.native_key, &bytes);
-                let outgoing = ctx.ock.map(|ock| {
-                    let mut plaintext = [0; OUT_PLAINTEXT_SIZE];
-                    plaintext[..TRANSMISSION_KEY_SIZE]
-                        .copy_from_slice(&ctx.recipient.pk_d().to_bytes());
-                    plaintext[TRANSMISSION_KEY_SIZE..].copy_from_slice(&key.0);
-                    OutgoingReplacement {
-                        ock: toy_ock(ock, &bytes),
-                        plaintext: OutPlaintextBytes(plaintext),
-                    }
-                });
-                Ok(DeliveryOutput {
+                Ok(DeliveryOutput::hybrid(
                     entry,
-                    note_key: Some(key),
-                    outgoing,
-                })
+                    HybridContribution::from_bytes(TOY_SECRET),
+                    toy_context(),
+                ))
             }
             _ => Ok(DeliveryOutput::entry_only(entry)),
         }
@@ -426,9 +382,13 @@ fn toy_decrypt<T>(
     action: &::orchard::Action<T>,
     entry: &[u8],
 ) -> Option<(Note, Address, [u8; 512])> {
-    let ivk = recipient.ivk();
-    let key = toy_note_key(&native_note_key(&ivk, action)?, entry);
-    try_note_decryption_with_key(&ivk, action, &key)
+    try_hybrid_note_decryption(
+        &recipient.ivk(),
+        action,
+        entry,
+        &HybridContribution::from_bytes(TOY_SECRET),
+        &toy_context(),
+    )
 }
 
 /// The sender's side of the toy scheme, recovering an output with its outgoing viewing
@@ -438,23 +398,15 @@ fn toy_recover<T>(
     action: &::orchard::Action<T>,
     entry: &[u8],
 ) -> Option<(Note, Address, [u8; 512])> {
-    let ock = toy_ock(&native_ock(&sender.ovk(), action), entry);
-    let plaintext =
-        decrypt_outgoing_plaintext_with_key(&ock, &action.encrypted_note().out_ciphertext)?;
-    let pk_d = DiversifiedTransmissionKey::from_bytes(
-        plaintext.0[..TRANSMISSION_KEY_SIZE].try_into().unwrap(),
-    )
-    .into_option()?;
-    let key = NoteCipherKey(plaintext.0[TRANSMISSION_KEY_SIZE..].try_into().unwrap());
-    try_output_recovery_with_key(&pk_d, action, &key)
+    try_hybrid_output_recovery(&sender.ovk(), action, entry, &toy_context())
 }
 
-/// The encryption and decryption hooks carry a toy hybrid scheme end to end: each
-/// recipient decrypts its note only with the entry its action carries, the sender
+/// Hybrid encryption carries a toy scheme end to end: each recipient decrypts its note
+/// only with the scheme's secret and the entry its action carries, the sender
 /// recovers it with its outgoing viewing key, an ECDH-only output in the same bundle
 /// decrypts as usual, and altering an entry defeats both.
 #[test]
-fn toy_hybrid_scheme_round_trips_through_the_hooks() {
+fn toy_hybrid_scheme_round_trips() {
     const LEGACY: usize = 1;
     let (built, coin) = build_with(Box::new(ToyScheme {
         legacy: vec![LEGACY],

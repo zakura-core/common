@@ -1,4 +1,32 @@
 //! In-band secret distribution for Orchard bundles.
+//!
+//! # Hybrid encryption
+//!
+//! An output of an Ironwood bundle of the v7 delivery variant may be encrypted under a
+//! key that binds, besides the key normal note encryption derives, a 32-byte secret a delivery scheme contributes
+//! ([`HybridContribution`], such as a shared secret it sends in the action's delivery
+//! entry), the action's delivery entry, and a public [`HybridContext`]. With
+//! `native_key = KDF(KA.Agree(esk, pk_d), epk)` and the outgoing cipher key `ock` of
+//! normal note encryption, and every hash BLAKE2b-256 with the personalization shown:
+//!
+//! ```text
+//! context_hash = H("ZcashIwDlvHybCtx", context)
+//! entry_hash   = H("ZTxIdIrnDlvEHash", entry)
+//! K    = H("ZcashIwDlvHybKDF", native_key ‖ ephemeralKey ‖ contribution ‖ cmx
+//!                              ‖ entry_hash ‖ context_hash)
+//! ock' = H("ZcashIwDlvHybOck", ock ‖ entry_hash ‖ context_hash)
+//! ```
+//!
+//! `encCiphertext` is the note plaintext encrypted under `K`, and `outCiphertext` is
+//! `pk_d ‖ K` encrypted under `ock'` in place of `pk_d ‖ esk`. The recipient needs its
+//! incoming viewing key and the contribution ([`try_hybrid_note_decryption`]); the
+//! sender needs only its outgoing viewing key ([`try_hybrid_output_recovery`]).
+//!
+//! Every key is used once. The native key and `ock` are unique to the output (its
+//! ephemeral secret key is fresh), so `K` and `ock'` are too, even when a scheme
+//! contributes the same secret, entry and context to every output; and the two are
+//! hashed under different personalizations from different secrets, so `K` never equals
+//! `ock'`.
 
 #[allow(unused_imports)]
 use crate::backend::prelude::*;
@@ -452,19 +480,19 @@ pub type OrchardNoteEncryption = zcash_note_encryption::NoteEncryption<OrchardDo
 /// [`NoteEncryption`]: zcash_note_encryption::NoteEncryption
 pub type IronwoodNoteEncryption = zcash_note_encryption::NoteEncryption<IronwoodDomain>;
 
-// Low-level receiving hooks for schemes layered on the Ironwood delivery variant (see
-// `crate::builder::delivery`). They are easy to misuse: the keys they take and return
-// decrypt notes, and a scheme must derive them only from secrets the intended parties
-// hold.
+pub(crate) mod hybrid;
+pub use hybrid::{
+    HYBRID_CONTRIBUTION_SIZE, HybridContext, HybridContextTooLong, HybridContribution,
+    MAX_HYBRID_CONTEXT_LEN, try_hybrid_note_decryption, try_hybrid_output_recovery,
+};
+
+// Key-level helpers for hybrid note encryption ([`hybrid`]). They take and return keys
+// that decrypt notes, so they stay inside this crate.
 
 /// Returns the key that normal note encryption encrypts `action`'s `encCiphertext` under,
-/// as the holder of `ivk` derives it: `KDF(KA.Agree(ivk, epk), epk)`. This is the
-/// [`DeliveryContext::native_key`] the sender's delivery scheme saw.
-///
-/// Returns `None` if the action's ephemeral key does not parse. The key is a secret.
-///
-/// [`DeliveryContext::native_key`]: crate::builder::delivery::DeliveryContext::native_key
-pub fn native_note_key<T>(
+/// as the holder of `ivk` derives it: `KDF(KA.Agree(ivk, epk), epk)`, or `None` if the
+/// action's ephemeral key does not parse.
+pub(crate) fn native_note_key<T>(
     ivk: &PreparedIncomingViewingKey,
     action: &Action<T>,
 ) -> Option<NoteCipherKey> {
@@ -479,9 +507,7 @@ pub fn native_note_key<T>(
 /// Trial-decrypts `action`'s Ironwood note under `key` in place of the key derived from
 /// `ivk`, with the checks normal trial decryption performs: the note must parse for
 /// `ivk` and re-derive the action's note commitment and ephemeral key.
-///
-/// Returns the note, its recipient and its memo.
-pub fn try_note_decryption_with_key<T>(
+pub(crate) fn try_note_decryption_with_key<T>(
     ivk: &PreparedIncomingViewingKey,
     action: &Action<T>,
     key: &NoteCipherKey,
@@ -495,11 +521,8 @@ pub fn try_note_decryption_with_key<T>(
 }
 
 /// Returns the outgoing cipher key `ock` that normal note encryption encrypts `action`'s
-/// `outCiphertext` under, as the holder of `ovk` derives it. This is the
-/// [`DeliveryContext::ock`] the sender's delivery scheme saw. The key is a secret.
-///
-/// [`DeliveryContext::ock`]: crate::builder::delivery::DeliveryContext::ock
-pub fn native_ock<T>(ovk: &OutgoingViewingKey, action: &Action<T>) -> OutgoingCipherKey {
+/// `outCiphertext` under, as the holder of `ovk` derives it.
+pub(crate) fn native_ock<T>(ovk: &OutgoingViewingKey, action: &Action<T>) -> OutgoingCipherKey {
     prf_ock_orchard(
         ovk,
         action.cv_net(),
@@ -511,11 +534,7 @@ pub fn native_ock<T>(ovk: &OutgoingViewingKey, action: &Action<T>) -> OutgoingCi
 /// Recovers `action`'s Ironwood note, sent to the transmission key `pk_d`, by decrypting
 /// its `encCiphertext` under `key`, with the checks normal trial decryption performs: the
 /// note must re-derive the action's note commitment and ephemeral key.
-///
-/// A sender's scheme typically recovers `pk_d` and `key` from an `outCiphertext` it
-/// replaced, opened with [`zcash_note_encryption::decrypt_outgoing_plaintext_with_key`]
-/// under a key derived from [`native_ock`]. Returns the note, its recipient and its memo.
-pub fn try_output_recovery_with_key<T>(
+pub(crate) fn try_output_recovery_with_key<T>(
     pk_d: &DiversifiedTransmissionKey,
     action: &Action<T>,
     key: &NoteCipherKey,

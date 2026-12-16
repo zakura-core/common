@@ -7,10 +7,7 @@
 //! that action's output note. The scheme declares the length of its entries up front
 //! ([`DeliveryScheme::entry_len`]), so that the fee can count them before the bundle is
 //! built, and the builder refuses an entry of another length
-//! ([`BuildError::DeliveryEntryLength`](super::BuildError::DeliveryEntryLength)). The scheme sees what a hybrid encryption scheme needs to
-//! bind its own secrets into the note encryption (the native note key, the outgoing
-//! cipher key, the ephemeral key, the note commitment and the recipient), and may
-//! replace the keys and plaintexts that encrypt the note.
+//! ([`BuildError::DeliveryEntryLength`](super::BuildError::DeliveryEntryLength)).
 //!
 //! The builder calls the scheme once for every action, in action order: for each output
 //! the caller requested ([`OutputRole::Requested`], numbered as
@@ -20,57 +17,49 @@
 //! The scheme decides what every non-payment entry contains: consensus requires one entry
 //! per action, and an observer must not be able to tell payment entries from the others.
 //!
-//! # Misuse
+//! # Hybrid encryption
 //!
-//! This is a low-level interface. A scheme that returns a note key the recipient cannot
-//! derive loses the note; one that returns a key or outgoing plaintext that others can
-//! derive discloses it.
+//! Besides the entry, a scheme may contribute a 32-byte secret ([`HybridContribution`])
+//! and a public context ([`HybridContext`]) for an output, such as a shared secret it
+//! sends to the recipient in the entry and the scheme's name. The builder then encrypts
+//! the note under keys it derives itself from the native note key, the secret, the
+//! entry, the context and the output's ephemeral key and note commitment (see
+//! [`crate::note_encryption`](crate::note_encryption#hybrid-encryption) for the derivation): the recipient needs the
+//! secret as well as its incoming viewing key to decrypt the note
+//! ([`try_hybrid_note_decryption`]), and the sender's outgoing viewing key still
+//! recovers it ([`try_hybrid_output_recovery`]). A scheme never sees or chooses a key,
+//! and each derived key is unique to its output even when the scheme contributes the
+//! same secret, entry and context to every output.
 //!
-//! Each key a scheme returns must encrypt exactly one plaintext, ever. Note encryption
-//! uses ChaCha20-Poly1305 with a fixed all-zero nonce, so two plaintexts under one key
-//! reveal their XOR and let anyone who knows one of them forge ciphertexts under that
-//! key. A replacement outgoing cipher key must therefore differ from the note key of
-//! the same output, and from every key of every other output. Bind
-//! [`DeliveryContext::native_key`], which is unique to the output's ephemeral key, into
-//! every key the scheme derives (for example `key = H(native key, scheme secret,
-//! context)`), and derive the outgoing key separately (with another personalization, or
-//! from [`DeliveryContext::ock`]). The builder refuses a bundle in which the scheme
-//! returned the same key twice
-//! ([`BuildError::DeliveryKeyReused`](super::BuildError::DeliveryKeyReused)), but cannot
-//! detect reuse across bundles.
+//! An output without a contribution is encrypted as normal note encryption encrypts
+//! it. An output whose ciphertext the builder randomizes
+//! ([`DeliveryContext::ciphertext_randomized`]) ignores a contribution: there is no note
+//! to protect.
 //!
 //! # Finding notes
 //!
-//! Wallets should know what a replaced key costs them:
+//! Compact (light-client) trial decryption cannot find a hybrid note: it decrypts the
+//! compact ciphertext under the native note key, and compact blocks carry no delivery
+//! data. A light client finds such a note only from full transactions. Recovery with
+//! the outgoing viewing key alone (such as
+//! `zcash_note_encryption::try_output_recovery_with_ovk`) fails for a hybrid note; use
+//! [`try_hybrid_output_recovery`].
 //!
-//! - Compact (light-client) trial decryption cannot find a note encrypted under a
-//!   replaced note key. It decrypts the compact ciphertext under the native note key,
-//!   has no variant that takes another key, and compact blocks carry no delivery data
-//!   to derive one from. A light client finds such a note only from full transactions.
-//! - Recovery with the outgoing viewing key alone (such as
-//!   `zcash_note_encryption::try_output_recovery_with_ovk`) fails for such a note unless
-//!   the scheme also replaces the outgoing ciphertext with one its own recovery can open;
-//!   the native outgoing ciphertext holds `esk`, which re-derives only the native key.
-//!
-//! The receiving side is in [`crate::note_encryption`]
-//! ([`native_note_key`](crate::note_encryption::native_note_key),
-//! [`try_note_decryption_with_key`](crate::note_encryption::try_note_decryption_with_key)
-//! and [`try_output_recovery_with_key`](crate::note_encryption::try_output_recovery_with_key)).
+//! [`try_hybrid_note_decryption`]: crate::note_encryption::try_hybrid_note_decryption
+//! [`try_hybrid_output_recovery`]: crate::note_encryption::try_hybrid_output_recovery
 
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
 use rand::Rng;
-use zcash_note_encryption::{
-    EphemeralKeyBytes, NoteCipherKey, OutPlaintextBytes, OutgoingCipherKey,
-};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zcash_note_encryption::EphemeralKeyBytes;
 
 use crate::{
     Address,
     bundle::delivery::{DeliveryEntry, DeliveryError, DeliveryLen},
     note::ExtractedNoteCommitment,
+    note_encryption::{HybridContext, HybridContribution},
 };
 
 /// What an action's output is to the caller of the builder.
@@ -99,20 +88,13 @@ pub enum OutputRole {
     NonPayment,
 }
 
-/// What a [`DeliveryScheme`] sees of the output it makes an entry for.
-///
-/// Its secrets are borrowed from the builder, which clears them when the output is built.
+/// What a [`DeliveryScheme`] sees of the output it makes an entry for. It is all public
+/// once the bundle is, except the recipient.
+#[derive(Debug)]
 #[non_exhaustive]
 pub struct DeliveryContext<'a> {
     /// What the output is to the caller.
     pub role: OutputRole,
-    /// The key normal note encryption encrypts `encCiphertext` under:
-    /// `KDF(KA.Agree(esk, pk_d), epk)`. The recipient derives it with
-    /// [`native_note_key`](crate::note_encryption::native_note_key).
-    pub native_key: &'a NoteCipherKey,
-    /// The outgoing cipher key `ock` that normal note encryption encrypts `outCiphertext`
-    /// under, if the output has an outgoing viewing key.
-    pub ock: Option<&'a OutgoingCipherKey>,
     /// The output's ephemeral key, as published in the action.
     pub ephemeral_key: &'a EphemeralKeyBytes,
     /// The output's note commitment, as published in the action.
@@ -121,72 +103,60 @@ pub struct DeliveryContext<'a> {
     pub recipient: &'a Address,
     /// Whether the builder publishes random bytes in place of `encCiphertext`, as it does
     /// for the zero-valued [`NonPayment`](OutputRole::NonPayment) output paired with an
-    /// external-scope spend in a bundle that disables cross-address transfers. A note key
-    /// the scheme returns for such an output is ignored and `encCiphertext` stays random;
-    /// a returned [`OutgoingReplacement`] is still used. Such an output has no outgoing
-    /// viewing key, so [`ock`](Self::ock) is `None`.
+    /// external-scope spend in a bundle that disables cross-address transfers. Such an
+    /// output has no outgoing viewing key, and a contribution for it is ignored.
     pub ciphertext_randomized: bool,
+    /// Whether the output has an outgoing viewing key, with which its sender can recover
+    /// it. Without one, `outCiphertext` is random.
+    pub has_ovk: bool,
 }
 
-impl fmt::Debug for DeliveryContext<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DeliveryContext")
-            .field("role", &self.role)
-            .field("ephemeral_key", self.ephemeral_key)
-            .field("cmx", self.cmx)
-            .field("recipient", self.recipient)
-            .field("ciphertext_randomized", &self.ciphertext_randomized)
-            .finish_non_exhaustive()
-    }
-}
-
-/// A replacement for an output's `outCiphertext`: the plaintext and the key to encrypt it
-/// under, with the AEAD normal note encryption uses.
-pub struct OutgoingReplacement {
-    /// The key to encrypt `plaintext` under.
-    pub ock: OutgoingCipherKey,
-    /// The plaintext, which takes the place of `pk_d ‖ esk`.
-    pub plaintext: OutPlaintextBytes,
-}
-
-impl fmt::Debug for OutgoingReplacement {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("OutgoingReplacement(..)")
-    }
-}
-
-/// Clears the key and the plaintext, which typically holds key material, from memory.
-impl Drop for OutgoingReplacement {
-    fn drop(&mut self) {
-        self.ock.0.zeroize();
-        self.plaintext.0.zeroize();
-    }
-}
-
-impl ZeroizeOnDrop for OutgoingReplacement {}
-
-/// What a [`DeliveryScheme`] returns for one output.
+/// What a [`DeliveryScheme`] returns for one output: its delivery entry, and optionally
+/// a secret and context that the builder binds into the output's note encryption.
 #[derive(Debug)]
 pub struct DeliveryOutput {
-    /// The action's delivery entry, which must have the scheme's
-    /// [`entry_len`](DeliveryScheme::entry_len).
-    pub entry: DeliveryEntry,
-    /// A key to encrypt `encCiphertext` under in place of the native note key. It must
-    /// encrypt nothing else, ever (see the [module documentation](self)).
-    pub note_key: Option<NoteCipherKey>,
-    /// A replacement for `outCiphertext`. Its key must encrypt nothing else, ever, and so
-    /// must differ from `note_key` (see the [module documentation](self)).
-    pub outgoing: Option<OutgoingReplacement>,
+    entry: DeliveryEntry,
+    contribution: Option<(HybridContribution, HybridContext)>,
 }
 
 impl DeliveryOutput {
-    /// Delivery data alone, leaving the note encryption as it is.
+    /// Delivery data alone: the note is encrypted as normal note encryption encrypts it.
     pub fn entry_only(entry: DeliveryEntry) -> Self {
         Self {
             entry,
-            note_key: None,
-            outgoing: None,
+            contribution: None,
         }
+    }
+
+    /// Delivery data with a secret and context that the note's encryption keys bind (see
+    /// the [module documentation](self)). The recipient needs `contribution` to decrypt
+    /// the note.
+    pub fn hybrid(
+        entry: DeliveryEntry,
+        contribution: HybridContribution,
+        context: HybridContext,
+    ) -> Self {
+        Self {
+            entry,
+            contribution: Some((contribution, context)),
+        }
+    }
+
+    /// Returns the action's delivery entry, which must have the scheme's
+    /// [`entry_len`](DeliveryScheme::entry_len).
+    pub fn entry(&self) -> &DeliveryEntry {
+        &self.entry
+    }
+
+    /// Returns the secret and context bound into the note's encryption, if any.
+    pub fn contribution(&self) -> Option<(&HybridContribution, &HybridContext)> {
+        self.contribution
+            .as_ref()
+            .map(|(contribution, context)| (contribution, context))
+    }
+
+    pub(crate) fn into_entry(self) -> DeliveryEntry {
+        self.entry
     }
 }
 
@@ -224,8 +194,9 @@ impl fmt::Display for DeliverySchemeError {
 
 impl core::error::Error for DeliverySchemeError {}
 
-/// Produces each action's delivery data, and optionally its note encryption keys, while
-/// a [`Builder`](super::Builder) builds an Ironwood bundle of the delivery variant.
+/// Produces each action's delivery data, and optionally a secret its note encryption
+/// binds, while a [`Builder`](super::Builder) builds an Ironwood bundle of the delivery
+/// variant.
 ///
 /// See the [module documentation](self) for when it is called and how to use it safely.
 ///
@@ -238,8 +209,8 @@ pub trait DeliveryScheme: fmt::Debug + Send + Sync {
     /// on it, so it is fixed before the bundle is built.
     fn entry_len(&self) -> DeliveryLen;
 
-    /// Returns the delivery data for the output `ctx` describes, and any keys and
-    /// plaintext that replace its native note encryption.
+    /// Returns the delivery data for the output `ctx` describes, and any secret and
+    /// context its note encryption binds.
     ///
     /// `rng` is the builder's random number generator.
     fn deliver(
@@ -351,13 +322,12 @@ mod tests {
 
     use rand::{SeedableRng, rngs::StdRng};
     use zcash_note_encryption::{
-        NOTE_CIPHER_KEY_SIZE, NoteCipherKey, OUT_PLAINTEXT_SIZE, OutPlaintextBytes,
-        OutgoingCipherKey, try_note_decryption,
+        EphemeralKeyBytes, try_note_decryption, try_output_recovery_with_ovk,
     };
 
     use super::{
         DeliveryContext, DeliveryOutput, DeliveryScheme, DeliverySchemeError, FixedEntries,
-        NonPaymentEntry, OutgoingReplacement, OutputRole,
+        NonPaymentEntry, OutputRole,
     };
     use crate::{
         Address,
@@ -367,7 +337,10 @@ mod tests {
             delivery::{DeliveryEntry, DeliveryError, DeliveryLen},
         },
         keys::{FullViewingKey, PreparedIncomingViewingKey, Scope, SpendingKey},
-        note_encryption::{IronwoodDomain, native_note_key, try_note_decryption_with_key},
+        note_encryption::{
+            HybridContext, HybridContribution, IronwoodDomain, hybrid, native_note_key, native_ock,
+            try_hybrid_note_decryption, try_hybrid_output_recovery, try_note_decryption_with_key,
+        },
         tree::Anchor,
         value::NoteValue,
     };
@@ -379,16 +352,18 @@ mod tests {
     const REQUESTED_TAG: u8 = 1;
     /// The first byte of a [`role_entry`] for a non-payment action.
     const NON_PAYMENT_TAG: u8 = 0;
-    /// The personalization of [`test_key`].
-    const TEST_KEY_PERSONALIZATION: &[u8; 16] = b"OrchardDlvTest__";
-    /// The [`test_key`] domain of note keys.
-    const NOTE_KEY_DOMAIN: u8 = 0;
-    /// The [`test_key`] domain of replacement outgoing cipher keys.
-    const OUTGOING_KEY_DOMAIN: u8 = 1;
+    /// The fill byte of a [`same_entry`].
+    const SAME_ENTRY_FILL: u8 = 0x5a;
+    /// The secret every contributing test scheme contributes, to every output.
+    const CONTRIBUTION: [u8; 32] = [0x33; 32];
+    /// The context of every contributing test scheme.
+    const CONTEXT: &[u8] = b"builder test scheme";
     /// The value of each note the tests spend.
     const SPENT_VALUE: u64 = 10_000;
     /// The value of each output the tests request.
     const PAID_VALUE: u64 = 5_000;
+    /// The number of outputs [`outputs`] requests.
+    const REQUESTED_OUTPUTS: u8 = 3;
 
     /// Delivery data recording the role and ciphertext randomization the scheme saw.
     fn role_entry(ctx: &DeliveryContext<'_>) -> DeliveryEntry {
@@ -404,6 +379,11 @@ mod tests {
         .unwrap()
     }
 
+    /// The same delivery data for every output.
+    fn same_entry(_: &DeliveryContext<'_>) -> DeliveryEntry {
+        DeliveryEntry::from_bytes(vec![SAME_ENTRY_FILL; ROLE_ENTRY_LEN]).unwrap()
+    }
+
     /// The role and ciphertext randomization a [`role_entry`] records.
     fn seen(bytes: &[u8]) -> (OutputRole, bool) {
         let role = match bytes[0] {
@@ -415,32 +395,23 @@ mod tests {
         (role, bytes[2] == 1)
     }
 
-    /// `BLAKE2b(domain ‖ native key)`, unique per output for each domain.
-    fn test_key(domain: u8, native: &NoteCipherKey) -> [u8; NOTE_CIPHER_KEY_SIZE] {
-        blake2b_simd::Params::new()
-            .hash_length(NOTE_CIPHER_KEY_SIZE)
-            .personal(TEST_KEY_PERSONALIZATION)
-            .to_state()
-            .update(&[domain])
-            .update(native.as_ref())
-            .finalize()
-            .as_bytes()
-            .try_into()
-            .unwrap()
+    fn contribution() -> HybridContribution {
+        HybridContribution::from_bytes(CONTRIBUTION)
     }
 
-    /// Makes the note key and replacement outgoing cipher key of an output.
-    type KeyFn = fn(&DeliveryContext<'_>) -> Option<[u8; NOTE_CIPHER_KEY_SIZE]>;
+    fn context() -> HybridContext {
+        HybridContext::new(CONTEXT.to_vec()).unwrap()
+    }
 
-    /// A scheme that records each action's role in its entry and returns the keys its
-    /// functions make.
+    /// A scheme that makes each entry with `entry` and, if `contributes`, contributes
+    /// [`CONTRIBUTION`] and [`CONTEXT`] to every output.
     #[derive(Debug)]
-    struct KeyScheme {
-        note_key: KeyFn,
-        outgoing_key: KeyFn,
+    struct TestScheme {
+        entry: fn(&DeliveryContext<'_>) -> DeliveryEntry,
+        contributes: bool,
     }
 
-    impl DeliveryScheme for KeyScheme {
+    impl DeliveryScheme for TestScheme {
         fn entry_len(&self) -> DeliveryLen {
             DeliveryLen::new(ROLE_ENTRY_LEN).unwrap()
         }
@@ -450,31 +421,13 @@ mod tests {
             ctx: &DeliveryContext<'_>,
             _: &mut dyn rand::Rng,
         ) -> Result<DeliveryOutput, DeliverySchemeError> {
-            Ok(DeliveryOutput {
-                entry: role_entry(ctx),
-                note_key: (self.note_key)(ctx).map(NoteCipherKey),
-                outgoing: (self.outgoing_key)(ctx).map(|key| OutgoingReplacement {
-                    ock: OutgoingCipherKey(key),
-                    plaintext: OutPlaintextBytes([0; OUT_PLAINTEXT_SIZE]),
-                }),
+            let entry = (self.entry)(ctx);
+            Ok(if self.contributes {
+                DeliveryOutput::hybrid(entry, contribution(), context())
+            } else {
+                DeliveryOutput::entry_only(entry)
             })
         }
-    }
-
-    fn no_key(_: &DeliveryContext<'_>) -> Option<[u8; NOTE_CIPHER_KEY_SIZE]> {
-        None
-    }
-
-    fn unique_note_key(ctx: &DeliveryContext<'_>) -> Option<[u8; NOTE_CIPHER_KEY_SIZE]> {
-        Some(test_key(NOTE_KEY_DOMAIN, ctx.native_key))
-    }
-
-    fn unique_outgoing_key(ctx: &DeliveryContext<'_>) -> Option<[u8; NOTE_CIPHER_KEY_SIZE]> {
-        Some(test_key(OUTGOING_KEY_DOMAIN, ctx.native_key))
-    }
-
-    fn fixed_key(_: &DeliveryContext<'_>) -> Option<[u8; NOTE_CIPHER_KEY_SIZE]> {
-        Some([0x42; NOTE_CIPHER_KEY_SIZE])
     }
 
     fn rng() -> StdRng {
@@ -495,17 +448,26 @@ mod tests {
         .unwrap()
     }
 
-    /// An Ironwood builder with two outputs and no spends.
-    fn two_outputs() -> Builder {
+    /// The sender of [`outputs`].
+    const SENDER: u8 = 1;
+
+    /// The recipient of the `index`-th output of [`outputs`].
+    fn recipient(index: usize) -> FullViewingKey {
+        fvk(SENDER + 1 + u8::try_from(index).unwrap())
+    }
+
+    /// An Ironwood builder with [`REQUESTED_OUTPUTS`] outputs from [`SENDER`], each to its
+    /// own [`recipient`], and no spends.
+    fn outputs() -> Builder {
         let version = BundleVersion::ironwood_v3();
         let mut builder = ironwood_builder(version.default_flags(), Anchor::empty_tree());
-        let sender = fvk(1);
-        for seed in [2, 3] {
+        let sender = fvk(SENDER);
+        for index in 0..usize::from(REQUESTED_OUTPUTS) {
             builder
                 .add_output(
                     Some(sender.to_ovk(Scope::External)),
-                    fvk(seed).address_at(0u32, Scope::External),
-                    NoteValue::ZERO,
+                    recipient(index).address_at(0u32, Scope::External),
+                    NoteValue::from_raw(PAID_VALUE),
                     [0; 512],
                 )
                 .unwrap();
@@ -515,51 +477,103 @@ mod tests {
 
     fn build_with(
         mut builder: Builder,
-        scheme: KeyScheme,
+        scheme: TestScheme,
     ) -> Result<(UnauthorizedBundle<i64>, BundleMetadata), BuildError> {
         builder.enable_delivery(Box::new(scheme)).unwrap();
         builder.build::<i64>(rng()).map(Option::unwrap)
     }
 
-    /// An outgoing replacement clears its key and plaintext when dropped.
+    /// A scheme that contributes the same entry, secret and context to every output
+    /// still gets a distinct note key and outgoing cipher key for every output, and no
+    /// note key equals an outgoing cipher key: each key encrypts one plaintext.
     #[test]
-    fn outgoing_replacement_is_cleared_on_drop() {
-        fn assert_cleanup<T: zeroize::ZeroizeOnDrop>() {}
-        assert_cleanup::<OutgoingReplacement>();
-    }
-
-    /// A scheme may not return a key twice in a bundle, as a note key, as an outgoing
-    /// cipher key, or as both.
-    #[test]
-    fn builder_refuses_reused_delivery_keys() {
-        let refused = |note_key, outgoing_key| {
-            matches!(
-                build_with(
-                    two_outputs(),
-                    KeyScheme {
-                        note_key,
-                        outgoing_key
-                    }
-                ),
-                Err(BuildError::DeliveryKeyReused)
-            )
-        };
-        // The same note key for two actions.
-        assert!(refused(fixed_key, no_key));
-        // The same outgoing cipher key for two actions.
-        assert!(refused(no_key, fixed_key));
-        // A note key that is also an outgoing cipher key.
-        assert!(refused(unique_note_key, unique_note_key));
-
-        // Keys that are all different build.
-        build_with(
-            two_outputs(),
-            KeyScheme {
-                note_key: unique_note_key,
-                outgoing_key: unique_outgoing_key,
+    fn same_contribution_never_shares_a_key() {
+        let (bundle, meta) = build_with(
+            outputs(),
+            TestScheme {
+                entry: same_entry,
+                contributes: true,
             },
         )
         .unwrap();
+        let delivery = bundle.delivery().unwrap();
+        let ovk = fvk(SENDER).to_ovk(Scope::External);
+
+        let mut keys = Vec::new();
+        for index in 0..usize::from(REQUESTED_OUTPUTS) {
+            let position = meta.output_action_index(index).unwrap();
+            let action = &bundle.actions()[position];
+            let entry = delivery.entry(position).unwrap();
+            let ivk = PreparedIncomingViewingKey::new(&recipient(index).to_ivk(Scope::External));
+            let binding = hybrid::Binding::new(entry, &context());
+
+            let note_key = hybrid::note_key(
+                &native_note_key(&ivk, action).unwrap(),
+                &EphemeralKeyBytes(action.encrypted_note().epk_bytes),
+                &contribution(),
+                action.cmx(),
+                &binding,
+            );
+            // The key the test derived is the key the builder encrypted under.
+            assert!(try_note_decryption_with_key(&ivk, action, &note_key).is_some());
+            let ock = hybrid::ock(&native_ock(&ovk, action), &binding);
+            keys.extend([note_key.0, ock.0]);
+        }
+
+        assert_eq!(keys.len(), usize::from(REQUESTED_OUTPUTS) * 2);
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), usize::from(REQUESTED_OUTPUTS) * 2);
+    }
+
+    /// An output with a contribution opens only with it, for the recipient, and with the
+    /// outgoing viewing key for the sender; an output without one is encrypted as normal
+    /// note encryption encrypts it.
+    #[test]
+    fn contributions_choose_the_encryption() {
+        let ovk = fvk(SENDER).to_ovk(Scope::External);
+        for contributes in [true, false] {
+            let (bundle, meta) = build_with(
+                outputs(),
+                TestScheme {
+                    entry: role_entry,
+                    contributes,
+                },
+            )
+            .unwrap();
+            let delivery = bundle.delivery().unwrap();
+            for index in 0..usize::from(REQUESTED_OUTPUTS) {
+                let position = meta.output_action_index(index).unwrap();
+                let action = &bundle.actions()[position];
+                let entry = delivery.entry(position).unwrap();
+                let ivk =
+                    PreparedIncomingViewingKey::new(&recipient(index).to_ivk(Scope::External));
+                let domain = IronwoodDomain::for_action(action);
+
+                let native = try_note_decryption(&domain, &ivk, action);
+                let native_recovery = try_output_recovery_with_ovk(
+                    &domain,
+                    &ovk,
+                    action,
+                    action.cv_net(),
+                    &action.encrypted_note().out_ciphertext,
+                );
+                let hybrid =
+                    try_hybrid_note_decryption(&ivk, action, entry, &contribution(), &context());
+                let hybrid_recovery = try_hybrid_output_recovery(&ovk, action, entry, &context());
+                let (opened, recovered) = if contributes {
+                    assert!(native.is_none() && native_recovery.is_none());
+                    (hybrid, hybrid_recovery)
+                } else {
+                    assert!(hybrid.is_none() && hybrid_recovery.is_none());
+                    (native, native_recovery)
+                };
+                let (note, address, _) = opened.unwrap();
+                assert_eq!(address, recipient(index).address_at(0u32, Scope::External));
+                assert_eq!(note.value(), NoteValue::from_raw(PAID_VALUE));
+                assert_eq!(recovered.unwrap().0, note);
+            }
+        }
     }
 
     /// With more spends than requested outputs, the requested outputs, change included,
@@ -597,9 +611,9 @@ mod tests {
             .unwrap();
         let (bundle, meta) = build_with(
             builder,
-            KeyScheme {
-                note_key: no_key,
-                outgoing_key: no_key,
+            TestScheme {
+                entry: role_entry,
+                contributes: false,
             },
         )
         .unwrap();
@@ -621,8 +635,8 @@ mod tests {
 
     /// In a bundle that disables cross-address transfers, a change output is a requested
     /// output and the zero-valued output paired with an external-scope spend is a
-    /// non-payment output with a randomized ciphertext, for which a returned note key is
-    /// not used.
+    /// non-payment output with a randomized ciphertext, for which a contribution is
+    /// ignored.
     #[test]
     fn roles_when_spends_and_outputs_are_paired() {
         let version = BundleVersion::ironwood_v3();
@@ -649,9 +663,9 @@ mod tests {
             .unwrap();
         let (bundle, meta) = build_with(
             builder,
-            KeyScheme {
-                note_key: unique_note_key,
-                outgoing_key: no_key,
+            TestScheme {
+                entry: role_entry,
+                contributes: true,
             },
         )
         .unwrap();
@@ -670,29 +684,28 @@ mod tests {
             (OutputRole::NonPayment, true)
         );
 
-        // The change output is encrypted under the scheme's key alone.
+        // The change output opens only with the contribution.
         let internal = PreparedIncomingViewingKey::new(&owner.to_ivk(Scope::Internal));
         let action = &bundle.actions()[change];
-        let key = NoteCipherKey(test_key(
-            NOTE_KEY_DOMAIN,
-            &native_note_key(&internal, action).unwrap(),
-        ));
-        let (note, address, _) = try_note_decryption_with_key(&internal, action, &key).unwrap();
+        let entry = delivery.entry(change).unwrap();
+        let (note, address, _) =
+            try_hybrid_note_decryption(&internal, action, entry, &contribution(), &context())
+                .unwrap();
         assert_eq!(address, change_address);
         assert_eq!(note.value(), NoteValue::from_raw(PAID_VALUE));
         assert!(
             try_note_decryption(&IronwoodDomain::for_action(action), &internal, action).is_none()
         );
 
-        // The paired output's ciphertext is random: neither the scheme's key nor the
-        // native key decrypts it.
+        // The paired output's ciphertext is random: neither the hybrid keys nor the native
+        // key decrypt it.
         let external = PreparedIncomingViewingKey::new(&owner.to_ivk(Scope::External));
         let action = &bundle.actions()[paired];
-        let key = NoteCipherKey(test_key(
-            NOTE_KEY_DOMAIN,
-            &native_note_key(&external, action).unwrap(),
-        ));
-        assert!(try_note_decryption_with_key(&external, action, &key).is_none());
+        let entry = delivery.entry(paired).unwrap();
+        assert!(
+            try_hybrid_note_decryption(&external, action, entry, &contribution(), &context())
+                .is_none()
+        );
         assert!(
             try_note_decryption(&IronwoodDomain::for_action(action), &external, action).is_none()
         );
@@ -725,7 +738,7 @@ mod tests {
     }
 
     fn build_lengths(declared: usize, lengths: Vec<usize>) -> Result<(), BuildError> {
-        let mut builder = two_outputs();
+        let mut builder = outputs();
         builder
             .enable_delivery(Box::new(LengthScheme {
                 declared: DeliveryLen::new(declared).unwrap(),

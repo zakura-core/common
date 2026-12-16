@@ -11,10 +11,10 @@ use core::iter;
 
 use crate::backend::pallas;
 use rand::{CryptoRng, Rng, prelude::SliceRandom};
-use zcash_note_encryption::{ENC_CIPHERTEXT_SIZE, NOTE_CIPHER_KEY_SIZE, NoteCipherKey};
+use zcash_note_encryption::ENC_CIPHERTEXT_SIZE;
 
 pub mod delivery;
-use delivery::{DeliveryContext, DeliveryScheme, DeliverySchemeError, OutputRole};
+use delivery::{DeliveryContext, DeliveryOutput, DeliveryScheme, DeliverySchemeError, OutputRole};
 
 use crate::{
     Proof, ProtocolVersion, ValuePool,
@@ -29,7 +29,7 @@ use crate::{
         SpendValidatingKey, SpendingKey,
     },
     note::{ExtractedNoteCommitment, Note, NoteVersion, Nullifier, Rho, TransmittedNoteCiphertext},
-    note_encryption::OrchardNoteEncryption,
+    note_encryption::{OrchardNoteEncryption, hybrid},
     primitives::redpallas::{self, Binding, SpendAuth},
     tree::{Anchor, MerklePath},
     value::{self, BalanceError, NoteValue, ValueCommitTrapdoor, ValueCommitment, ValueSum},
@@ -254,11 +254,6 @@ pub enum BuildError {
         /// The length of the entry it returned.
         found: DeliveryLen,
     },
-    /// The [`DeliveryScheme`] returned the same key twice in one bundle: a note key or a
-    /// replacement outgoing cipher key that it also returned for another action, or a note
-    /// key equal to a replacement outgoing cipher key. Note encryption uses a fixed nonce,
-    /// so each key may encrypt only one plaintext.
-    DeliveryKeyReused,
 }
 
 impl fmt::Display for BuildError {
@@ -328,10 +323,6 @@ impl fmt::Display for BuildError {
                 f,
                 "The delivery scheme returned an entry of {found} bytes, not the {expected} \
                  bytes it declared.",
-            ),
-            DeliveryKeyReused => f.write_str(
-                "The delivery scheme returned a key it had already returned in this bundle; \
-                 each note or outgoing key may encrypt only one plaintext.",
             ),
         }
     }
@@ -642,8 +633,11 @@ impl OutputInfo {
     ///
     /// [orchardsend]: https://zips.z.cash/protocol/nu5.pdf#orchardsend
     ///
-    /// With `delivery`, the scheme makes the action's delivery data for an output of the
-    /// given role, and may replace the keys and plaintext that encrypt the note.
+    /// With `delivery`, the scheme makes the action's delivery entry for an output of the
+    /// given role. If it also contributes a secret, the note is encrypted under the hybrid
+    /// keys that bind the secret, the entry and the scheme's context
+    /// (`crate::note_encryption::hybrid`), unless the output's `enc_ciphertext` is
+    /// randomized, in which case the contribution protects nothing and is not used.
     fn build(
         &self,
         cv_net: &ValueCommitment,
@@ -655,7 +649,7 @@ impl OutputInfo {
             Note,
             ExtractedNoteCommitment,
             TransmittedNoteCiphertext,
-            Option<Delivered>,
+            Option<DeliveryEntry>,
         ),
         BuildError,
     > {
@@ -669,49 +663,31 @@ impl OutputInfo {
         let encryptor = OrchardNoteEncryption::new(self.ovk.clone(), note, self.memo);
         let ephemeral_key = encryptor.epk().to_bytes();
 
-        let (note_key, outgoing, delivered) = match delivery {
-            None => (None, None, None),
+        let delivered = match delivery {
+            None => None,
             Some((scheme, role)) => {
-                let native_key = NoteCipherKey(
-                    encryptor.derive_note_key().as_bytes()[..NOTE_CIPHER_KEY_SIZE]
-                        .try_into()
-                        .expect("the Orchard KDF output is a note cipher key"),
-                );
-                let ock = encryptor.derive_ock(cv_net, &cmx);
                 let ctx = DeliveryContext {
                     role,
-                    native_key: &native_key,
-                    ock: ock.as_ref(),
                     ephemeral_key: &ephemeral_key,
                     cmx: &cmx,
                     recipient: &self.recipient,
                     ciphertext_randomized: self.randomized_ciphertext,
+                    has_ovk: self.ovk.is_some(),
                 };
                 let output = scheme
                     .deliver(&ctx, &mut rng)
                     .map_err(BuildError::DeliveryScheme)?;
-                let (expected, found) = (scheme.entry_len(), output.entry.entry_len());
+                let (expected, found) = (scheme.entry_len(), output.entry().entry_len());
                 if found != expected {
                     return Err(BuildError::DeliveryEntryLength { expected, found });
                 }
-                let key_fingerprints = output
-                    .note_key
-                    .iter()
-                    .map(|key| &key.0)
-                    .chain(output.outgoing.iter().map(|replacement| &replacement.ock.0))
-                    .map(key_fingerprint)
-                    .collect();
-                let delivered = Delivered {
-                    entry: output.entry,
-                    key_fingerprints,
-                };
-                (output.note_key, output.outgoing, Some(delivered))
+                Some(output)
             }
         };
 
         // `encryptor` still supplies a valid non-identity `epk` and, because these outputs use
         // `ovk = None`, a random `out_ciphertext`. Only `enc_ciphertext` is replaced.
-        let enc_ciphertext = if self.randomized_ciphertext {
+        let (enc_ciphertext, out_ciphertext) = if self.randomized_ciphertext {
             assert_eq!(
                 self.value,
                 NoteValue::ZERO,
@@ -719,19 +695,28 @@ impl OutputInfo {
             );
             let mut enc_ciphertext = [0u8; ENC_CIPHERTEXT_SIZE];
             rng.fill_bytes(&mut enc_ciphertext);
-            enc_ciphertext
-        } else if let Some(key) = &note_key {
-            encryptor.encrypt_note_plaintext_with_key(key)
+            (
+                enc_ciphertext,
+                encryptor.encrypt_outgoing_plaintext(cv_net, &cmx, &mut rng),
+            )
+        } else if let Some((output, (contribution, context))) = delivered
+            .as_ref()
+            .and_then(|output| Some((output, output.contribution()?)))
+        {
+            hybrid::encrypt(
+                &encryptor,
+                &self.recipient,
+                cv_net,
+                &cmx,
+                contribution,
+                &hybrid::Binding::new(output.entry().as_bytes(), context),
+                &mut rng,
+            )
         } else {
-            encryptor.encrypt_note_plaintext()
-        };
-
-        let out_ciphertext = match &outgoing {
-            Some(replacement) => zcash_note_encryption::encrypt_outgoing_plaintext_with_key(
-                &replacement.ock,
-                &replacement.plaintext,
-            ),
-            None => encryptor.encrypt_outgoing_plaintext(cv_net, &cmx, &mut rng),
+            (
+                encryptor.encrypt_note_plaintext(),
+                encryptor.encrypt_outgoing_plaintext(cv_net, &cmx, &mut rng),
+            )
         };
 
         let encrypted_note = TransmittedNoteCiphertext {
@@ -740,7 +725,12 @@ impl OutputInfo {
             out_ciphertext,
         };
 
-        Ok((note, cmx, encrypted_note, delivered))
+        Ok((
+            note,
+            cmx,
+            encrypted_note,
+            delivered.map(DeliveryOutput::into_entry),
+        ))
     }
 
     #[cfg(feature = "wallet")]
@@ -769,33 +759,6 @@ impl OutputInfo {
             proprietary: BTreeMap::new(),
         }
     }
-}
-
-/// The personalization of [`key_fingerprint`].
-const KEY_FINGERPRINT_PERSONALIZATION: &[u8; 16] = b"OrchardDlvKeyFp_";
-
-/// The size of a [`key_fingerprint`].
-const KEY_FINGERPRINT_SIZE: usize = 32;
-
-/// A one-way digest of a key a [`DeliveryScheme`] returned. The builder compares these to
-/// find a key returned twice, so it neither keeps the keys nor compares them directly.
-fn key_fingerprint(key: &[u8; 32]) -> [u8; KEY_FINGERPRINT_SIZE] {
-    blake2b_simd::Params::new()
-        .hash_length(KEY_FINGERPRINT_SIZE)
-        .personal(KEY_FINGERPRINT_PERSONALIZATION)
-        .hash(key)
-        .as_bytes()
-        .try_into()
-        .expect("the hash length is the fingerprint size")
-}
-
-/// What a [`DeliveryScheme`] produced for one action.
-struct Delivered {
-    /// The action's delivery entry, of the scheme's declared length.
-    entry: DeliveryEntry,
-    /// The [`key_fingerprint`]s of the note key and replacement outgoing cipher key the
-    /// scheme returned, if any.
-    key_fingerprints: Vec<[u8; KEY_FINGERPRINT_SIZE]>,
 }
 
 /// Information about a wallet-controlled change output.
@@ -885,7 +848,7 @@ impl ActionInfo {
         self,
         mut rng: impl Rng,
         delivery: Option<&mut dyn DeliveryScheme>,
-    ) -> Result<(Action<SigningMetadata>, Circuit, Option<Delivered>), BuildError> {
+    ) -> Result<(Action<SigningMetadata>, Circuit, Option<DeliveryEntry>), BuildError> {
         let v_net = self.value_sum();
         let cv_net = ValueCommitment::derive(v_net, self.rcv.clone());
 
@@ -1564,7 +1527,6 @@ fn finish_unauthorized_bundle<V: TryFrom<i64>, R: Rng>(
     let mut actions = Vec::with_capacity(pre_actions.len());
     let mut circuits = Vec::with_capacity(pre_actions.len());
     let mut entries = Vec::with_capacity(pre_actions.len());
-    let mut key_fingerprints = Vec::new();
     for pre_action in pre_actions {
         let scheme: Option<&mut dyn DeliveryScheme> = match delivery.as_mut() {
             Some(scheme) => Some(&mut **scheme),
@@ -1573,16 +1535,7 @@ fn finish_unauthorized_bundle<V: TryFrom<i64>, R: Rng>(
         let (action, circuit, delivered) = pre_action.build(&mut rng, scheme)?;
         actions.push(action);
         circuits.push(circuit);
-        if let Some(delivered) = delivered {
-            entries.push(delivered.entry);
-            key_fingerprints.extend(delivered.key_fingerprints);
-        }
-    }
-    // Note encryption uses a fixed nonce, so no key the scheme returned may encrypt a
-    // second plaintext, as a note key or as an outgoing cipher key.
-    key_fingerprints.sort_unstable();
-    if key_fingerprints.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(BuildError::DeliveryKeyReused);
+        entries.extend(delivered);
     }
 
     // Verify that bsk and bvk are consistent.

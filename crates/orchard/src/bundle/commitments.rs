@@ -264,7 +264,7 @@ fn hash_ironwood_delivery(delivery: &DeliveryData) -> Blake2bHash {
 }
 
 /// `entry_hash`: the digest of one delivery entry.
-fn hash_ironwood_delivery_entry(entry: &[u8]) -> Blake2bHash {
+pub(crate) fn hash_ironwood_delivery_entry(entry: &[u8]) -> Blake2bHash {
     hasher(ZCASH_IRONWOOD_DELIVERY_ENTRY_HASH_PERSONALIZATION)
         .update(entry)
         .finalize()
