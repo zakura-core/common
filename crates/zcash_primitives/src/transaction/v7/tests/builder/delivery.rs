@@ -696,6 +696,52 @@ fn delivery_data_is_bound_by_signatures_not_by_the_proof() {
     assert_eq!(resigned.txid(), tampered.txid());
 }
 
+/// A wallet-selected branch ID that this code does not know signs under NU8 rules, which
+/// have no delivery variant, so an NU9 build with delivery data cannot switch to one: the
+/// build is refused before anything is proven or signed.
+#[cfg(all(feature = "circuits", feature = "wallet"))]
+#[test]
+fn delivery_builds_refuse_an_unfamiliar_branch_id() {
+    use crate::transaction::TransactionBranch;
+
+    /// A branch ID this code does not know, read under NU8 rules.
+    const UNFAMILIAR_BRANCH_ID: u32 = 0x1234_5678;
+
+    let mut builder = nu9_builder();
+    builder
+        .enable_ironwood_delivery::<Infallible>(Box::new(
+            FixedEntries::new(DeliveryLen::MIN, vec![], NonPaymentEntry::Random).unwrap(),
+        ))
+        .unwrap();
+    builder
+        .add_ironwood_output::<Infallible>(
+            Some(sender().ovk()),
+            recipients()[0].address,
+            PAYMENT,
+            MemoBytes::empty(),
+        )
+        .unwrap();
+    let unfamiliar = TransactionBranch::compatible_nu8(UNFAMILIAR_BRANCH_ID).unwrap();
+    assert_eq!(unfamiliar.rules(), BranchId::Nu8);
+    assert_matches!(
+        builder.build_on_branch(
+            unfamiliar,
+            &TransparentSigningSet::new(),
+            &[],
+            &[],
+            thread_rng(),
+            &::sapling::prover::mock::MockSpendProver,
+            &::sapling::prover::mock::MockOutputProver,
+            &zip317::FeeRule::standard(),
+        ),
+        Err(Error::TargetIncompatible(
+            BranchId::Nu8,
+            TxVersion::V7,
+            None
+        ))
+    );
+}
+
 /// The builder refuses the delivery variant where consensus does: before NU9, in a
 /// coinbase transaction, in the Orchard pool, in a v6 transaction, and in a PCZT; and no
 /// entry can be empty or exceed [`MAX_DELIVERY_LEN`] bytes.

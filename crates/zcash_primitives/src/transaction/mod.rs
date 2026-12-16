@@ -438,8 +438,9 @@ impl<A: Authorization> TransactionData<A> {
 
     /// Assemble V5 or V6 wallet transaction data using the exact branch selected
     /// before signing. The caller must independently establish branch activation.
-    /// Returns `None` if the version is incompatible or V5 carries Ironwood.
-    /// The bundle requirements of [`Self::from_parts_v6`] still apply to V6.
+    /// Returns `None` if the version is incompatible, V5 carries Ironwood, or either
+    /// Orchard-family bundle carries delivery data, which only a v7 transaction can.
+    /// The other bundle requirements of [`Self::from_parts_v6`] still apply to V6.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_on_branch(
         version: TxVersion,
@@ -457,7 +458,7 @@ impl<A: Authorization> TransactionData<A> {
         {
             return None;
         }
-        Some(Self {
+        let tx = Self {
             version,
             branch,
             lock_time,
@@ -469,7 +470,11 @@ impl<A: Authorization> TransactionData<A> {
             ironwood_bundle,
             v7: None,
             pq: None,
-        })
+        };
+        // Before v7 these rules refuse only delivery data (and post-quantum parts, which
+        // this constructor cannot set): the same refusal `from_parts_v6` makes.
+        v7::check_bundle_local_rules(&tx).ok()?;
+        Some(tx)
     }
 
     /// Constructs a V6 [`TransactionData`] from its constituent parts,

@@ -29,7 +29,7 @@ use super::transaction::{
     write_vector_for_oracle,
 };
 use crate::transaction::{
-    Authorized, Transaction, TransactionData, TxIdDigester, TxVersion,
+    Authorized, Transaction, TransactionBranch, TransactionData, TxIdDigester, TxVersion,
     v7::{
         BundleData, BundleId, BundleRuleError, BundleType, BundleVariant, DigestError, Envelope,
         EnvelopeError, Header, MapKind, ValuePoolDelta,
@@ -752,6 +752,61 @@ fn delivery_variant_is_rejected_before_v7() {
         assert_eq!(err.kind(), corez::io::ErrorKind::InvalidInput);
         assert!(bytes.is_empty(), "nothing is written before the refusal");
     }
+}
+
+/// The constructor for a wallet-selected branch refuses delivery data in a v6
+/// transaction, in either Orchard-family slot, and in the Orchard slot of a v5
+/// transaction, on a known branch and on an unfamiliar NU8-compatible one, so no digest
+/// is ever computed over it. Without the delivery data the same parts are accepted and
+/// digest normally.
+#[test]
+fn branch_constructor_refuses_delivery_data_before_v7() {
+    /// A branch ID this code does not know, read under NU8 rules.
+    const UNFAMILIAR_BRANCH_ID: u32 = 0x1234_5678;
+
+    let (tx, _) = shaped_tx(&vector_parts(&mut runner()), shielding_shape());
+    let delivery = delivery_for(&tx, 1);
+    let ironwood = tx.ironwood_bundle().unwrap().clone();
+    let with_delivery = with_delivery_unchecked(ironwood.clone(), delivery).unwrap();
+    let build = |version, branch: TransactionBranch, orchard, ironwood| {
+        TransactionData::<Authorized>::from_parts_on_branch(
+            version,
+            branch,
+            0,
+            1u32.into(),
+            None,
+            None,
+            orchard,
+            ironwood,
+        )
+    };
+
+    let branches = [
+        (TxVersion::V6, TransactionBranch::from(BranchId::Nu6_3)),
+        (
+            TxVersion::V6,
+            TransactionBranch::compatible_nu8(UNFAMILIAR_BRANCH_ID).unwrap(),
+        ),
+    ];
+    for (version, branch) in branches {
+        for (orchard, ironwood) in [
+            (None, Some(with_delivery.clone())),
+            (Some(with_delivery.clone()), None),
+        ] {
+            assert!(build(version, branch, orchard, ironwood).is_none());
+        }
+        let plain = build(version, branch, None, Some(ironwood.clone())).unwrap();
+        plain.digest(TxIdDigester);
+    }
+    assert!(
+        build(
+            TxVersion::V5,
+            BranchId::Nu6_3.into(),
+            Some(with_delivery),
+            None
+        )
+        .is_none()
+    );
 }
 
 /// The v5 constructor takes only the Orchard slot, which cannot hold delivery data.
