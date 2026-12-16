@@ -653,6 +653,46 @@ mod tests {
         assert!(try_hybrid_output_recovery(&ovk, &action, entry.as_bytes(), &context()).is_none());
     }
 
+    /// Delivery data attaches to an unsigned bundle that has none, and is refused for one
+    /// that already has some, whose hybrid notes are bound to the entries it has.
+    #[test]
+    fn delivery_data_is_attached_once() {
+        use crate::bundle::{BundleError, delivery::DeliveryData};
+        use nonempty::NonEmpty;
+
+        let replacement = |num_actions: usize| {
+            let entries = (0..num_actions)
+                .map(|_| DeliveryEntry::from_bytes(vec![SAME_ENTRY_FILL; ROLE_ENTRY_LEN]).unwrap())
+                .collect();
+            DeliveryData::from_entries(NonEmpty::from_vec(entries).unwrap()).unwrap()
+        };
+
+        let (plain, _) = outputs().build::<i64>(rng()).unwrap().unwrap();
+        let data = replacement(plain.actions().len());
+        let attached = plain.with_delivery(data.clone()).unwrap();
+        assert_eq!(attached.delivery(), Some(&data));
+        assert_eq!(
+            attached.with_delivery(data.clone()).err(),
+            Some(BundleError::DeliveryAlreadySet)
+        );
+
+        let (hybrid, _) = build_with(
+            outputs(),
+            TestScheme {
+                entry: role_entry,
+                contributes: true,
+            },
+        )
+        .unwrap();
+        let built = hybrid.delivery().unwrap().clone();
+        let data = replacement(hybrid.actions().len());
+        assert_ne!(built, data);
+        assert_eq!(
+            hybrid.with_delivery(data).err(),
+            Some(BundleError::DeliveryAlreadySet)
+        );
+    }
+
     /// With more spends than requested outputs, the requested outputs, change included,
     /// keep their numbers and every other action is non-payment.
     #[test]

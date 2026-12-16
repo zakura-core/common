@@ -942,6 +942,10 @@ pub enum BundleError {
         /// The number of delivery data entries supplied.
         entries: usize,
     },
+    /// Delivery data was attached to a bundle that already has delivery data. Hybrid
+    /// encryption binds each note's keys to its entry, so replacing the entries would
+    /// leave every hybrid note unopenable.
+    DeliveryAlreadySet,
 }
 
 impl fmt::Display for BundleError {
@@ -962,6 +966,9 @@ impl fmt::Display for BundleError {
                 f,
                 "a bundle of {actions} actions has {entries} delivery data entries",
             ),
+            BundleError::DeliveryAlreadySet => {
+                write!(f, "the bundle already has delivery data")
+            }
         }
     }
 }

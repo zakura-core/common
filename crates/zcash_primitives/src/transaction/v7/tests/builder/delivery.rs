@@ -613,34 +613,18 @@ fn signed_delivery_transaction_verifies_as_a_full_node_checks_it() {
 fn delivery_data_is_bound_by_signatures_not_by_the_proof() {
     let vk = VerifyingKey::build(circuit_version());
     const LEN: usize = 32;
-    let delivery = [entry(LEN, 0x0d), entry(LEN, 0x0e)];
-    let unsigned = unsigned_ironwood_bundle(Some(Box::new(
-        FixedEntries::new(
-            delivery_len(LEN),
-            vec![delivery[0].clone()],
-            NonPaymentEntry::Fixed(delivery[1].clone()),
-        )
-        .unwrap(),
-    )));
-    // The one requested output and the one padding action, in either order.
-    let mut placed = unsigned
-        .delivery()
-        .unwrap()
-        .entries()
-        .map(<[u8]>::to_vec)
-        .collect::<Vec<_>>();
-    placed.sort();
-    assert_eq!(
-        placed,
-        delivery
-            .iter()
-            .map(|e| e.as_bytes().to_vec())
-            .collect::<Vec<_>>()
-    );
+    // A bundle proven without delivery data, which is attached afterwards: a bundle that
+    // already has delivery data refuses new data, because hybrid notes are bound to it.
+    let plain = unsigned_ironwood_bundle(None);
+    let delivery = data(vec![entry(LEN, 0x0d), entry(LEN, 0x0e)]);
+    let unsigned = plain.clone().with_delivery(delivery.clone()).unwrap();
+    let proven_plain = prove(plain.clone());
 
     let original_sighashes = signer_sighashes(&unsigned);
-    let proven = prove(unsigned.clone());
-    let original = sign(proven.clone(), original_sighashes);
+    let original = sign(
+        proven_plain.clone().with_delivery(delivery).unwrap(),
+        original_sighashes,
+    );
     assert_full_node_accepts(&original, &[], &vk);
     let original_bundle = original.ironwood_bundle().unwrap();
 
@@ -699,8 +683,8 @@ fn delivery_data_is_bound_by_signatures_not_by_the_proof() {
 
     // (d) Signing again without proving again makes it valid.
     let resigned = sign(
-        proven.with_delivery(changed.clone()).unwrap(),
-        signer_sighashes(&unsigned.with_delivery(changed.clone()).unwrap()),
+        proven_plain.with_delivery(changed.clone()).unwrap(),
+        signer_sighashes(&plain.with_delivery(changed.clone()).unwrap()),
     );
     let resigned = assert_full_node_accepts(&resigned, &[], &vk);
     let resigned_bundle = resigned.ironwood_bundle().unwrap();

@@ -2059,8 +2059,10 @@ impl MaybeSigned {
 
 impl<P: fmt::Debug, V> Bundle<InProgress<P, Unauthorized>, V> {
     /// Makes this unsigned bundle an Ironwood bundle of the v7 delivery variant, with
-    /// `delivery` as the delivery data of its actions, in action order. Any delivery data
-    /// it already had is replaced.
+    /// `delivery` as the delivery data of its actions, in action order. A bundle that
+    /// already has delivery data, such as one built with a delivery scheme, keeps it:
+    /// hybrid encryption binds each note's keys to its entry, so replacing the entries
+    /// would leave every hybrid note unopenable.
     ///
     /// The delivery data is not an input to the proof, so it may be attached before or
     /// after proving. Every signature of a v7 transaction commits to it, so it must be
@@ -2070,9 +2072,13 @@ impl<P: fmt::Debug, V> Bundle<InProgress<P, Unauthorized>, V> {
     /// # Errors
     ///
     /// Returns [`BundleError::DeliveryNotSupported`] if this is not an Ironwood bundle,
-    /// or [`BundleError::DeliveryCountMismatch`] if `delivery` does not have one entry per
+    /// [`BundleError::DeliveryAlreadySet`] if it already has delivery data, or
+    /// [`BundleError::DeliveryCountMismatch`] if `delivery` does not have one entry per
     /// action.
     pub fn with_delivery(self, delivery: DeliveryData) -> Result<Self, BundleError> {
+        if self.delivery().is_some() {
+            return Err(BundleError::DeliveryAlreadySet);
+        }
         self.set_delivery(delivery)
     }
 

@@ -171,7 +171,8 @@ impl From<crate::bundle::BundleError> for TxExtractorError {
                 TxExtractorError::UnrepresentableFlags
             }
             e @ (crate::bundle::BundleError::DeliveryNotSupported
-            | crate::bundle::BundleError::DeliveryCountMismatch { .. }) => {
+            | crate::bundle::BundleError::DeliveryCountMismatch { .. }
+            | crate::bundle::BundleError::DeliveryAlreadySet) => {
                 TxExtractorError::InvalidDelivery(e)
             }
         }

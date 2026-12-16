@@ -1326,6 +1326,7 @@ mod tests {
                 actions: 1,
                 entries: 0,
             },
+            BundleError::DeliveryAlreadySet,
         ] {
             assert!(matches!(
                 TxExtractorError::from(error.clone()),
