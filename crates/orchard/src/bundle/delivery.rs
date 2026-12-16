@@ -280,20 +280,24 @@ impl DeliveryData {
     /// canonical `compactSize` from 1 to [`MAX_DELIVERY_LEN`], then the entries, one after
     /// another.
     ///
-    /// The length is checked before any entry is read or allocated.
+    /// The length is checked before any entry is read. The entries are read one at a
+    /// time, so memory grows only with the bytes actually read, however large
+    /// `num_entries` is.
     pub fn read<R: Read>(mut reader: R, num_entries: NonZeroUsize) -> io::Result<Self> {
         let entry_len = DeliveryLen::read(&mut reader)?;
-        let total = num_entries
-            .get()
-            .checked_mul(entry_len.get())
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "the delivery entries do not fit in memory",
-                )
-            })?;
-        let mut bytes = alloc::vec![0; total];
-        reader.read_exact(&mut bytes)?;
+        if num_entries.get().checked_mul(entry_len.get()).is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the delivery entries do not fit in memory",
+            ));
+        }
+        let mut buffer = [0; MAX_DELIVERY_LEN];
+        let entry = &mut buffer[..entry_len.get()];
+        let mut bytes = Vec::new();
+        for _ in 0..num_entries.get() {
+            reader.read_exact(entry)?;
+            bytes.extend_from_slice(entry);
+        }
         Ok(Self { entry_len, bytes })
     }
 
@@ -513,6 +517,20 @@ mod tests {
         let mut encoded = with_prefix(&[short], SHORT);
         encoded.pop();
         let err = DeliveryData::read(&encoded[..], entries()).unwrap_err();
+        assert_eq!(err.kind(), corez::io::ErrorKind::UnexpectedEof);
+    }
+
+    /// A count of entries far beyond what the input holds fails as truncated input, after
+    /// reading what is there, without first making room for every entry it counts.
+    #[test]
+    fn huge_counts_fail_on_the_input_not_on_memory() {
+        let longest = DeliveryLen::new(MAX_DELIVERY_LEN).unwrap();
+        // Entries of the longest length, as many as still have a representable total size.
+        let huge = NonZeroUsize::new(usize::MAX / MAX_DELIVERY_LEN).unwrap();
+        let mut encoded = Vec::new();
+        longest.write(&mut encoded).unwrap();
+        encoded.extend(core::iter::repeat_n(FILL, ENTRIES * MAX_DELIVERY_LEN));
+        let err = DeliveryData::read(&encoded[..], huge).unwrap_err();
         assert_eq!(err.kind(), corez::io::ErrorKind::UnexpectedEof);
     }
 
