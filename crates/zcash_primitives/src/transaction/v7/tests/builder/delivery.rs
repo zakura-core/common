@@ -908,3 +908,42 @@ fn fee_counts_each_delivery_chunk() {
         assert_eq!(fee(Some(len)), paying_for(1 + chunks), "length {len}");
     }
 }
+
+/// A transaction built with delivery entries of exactly one chunk, and of one byte more,
+/// pays one and two extra logical actions per Ironwood action, and a full node accepts
+/// it.
+#[test]
+fn built_transactions_pay_for_each_delivery_chunk() {
+    /// The logical actions of the transparent input and its change output together.
+    const TRANSPARENT_LOGICAL_ACTIONS: usize = 1;
+    /// The fill byte of every requested entry.
+    const FILL: u8 = 0x27;
+    let vk = VerifyingKey::build(circuit_version());
+    for (len, chunks) in [
+        (zip317::DELIVERY_BYTES_PER_ACTION, 1),
+        (zip317::DELIVERY_BYTES_PER_ACTION + 1, 2),
+    ] {
+        let requested = (0..RECIPIENTS).map(|_| entry(len, FILL)).collect();
+        let (built, coin) = build_with(Box::new(
+            FixedEntries::new(delivery_len(len), requested, NonPaymentEntry::Random).unwrap(),
+        ));
+        let tx = assert_full_node_accepts(built.transaction(), &[coin], &vk);
+        let logical_actions =
+            TRANSPARENT_LOGICAL_ACTIONS + usize::from(PADDED_ACTIONS) * (1 + chunks);
+        assert_eq!(
+            tx.fee_paid(|_| -> Result<_, zcash_protocol::value::BalanceError> {
+                unreachable!("a v7 transaction states its fee")
+            }),
+            Ok(Some((zip317::MARGINAL_FEE * logical_actions).unwrap())),
+            "length {len}"
+        );
+        assert_eq!(
+            tx.ironwood_bundle()
+                .unwrap()
+                .delivery()
+                .unwrap()
+                .entry_len(),
+            delivery_len(len)
+        );
+    }
+}
