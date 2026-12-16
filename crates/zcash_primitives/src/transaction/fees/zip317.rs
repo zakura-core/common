@@ -51,7 +51,11 @@ pub const DELIVERY_BYTES_PER_ACTION: usize = 272;
 /// `delivery_len` bytes long, `ceil(delivery_len / 272)` more per action
 /// ([`DELIVERY_BYTES_PER_ACTION`]).
 ///
-/// This is the `ironwood_action_count` that [`FeeRule::fee_required`] takes.
+/// This is the `ironwood_action_count` that [`FeeRule::fee_required`] takes. Passing the
+/// bare number of actions instead underpays for a bundle of the delivery variant.
+///
+/// The count saturates at `usize::MAX`, for which the fee computation returns an overflow
+/// error rather than panicking.
 ///
 /// [`FeeRule::fee_required`]: crate::transaction::fees::FeeRule::fee_required
 pub fn ironwood_logical_actions(n_actions: usize, delivery_len: Option<DeliveryLen>) -> usize {
@@ -288,16 +292,25 @@ impl FeeRule {
         let input_actions =
             usize::try_from(t_in_total_size.div_ceil(input_size as u128 * weight as u128))
                 .map_err(|_| BalanceError::Overflow)?;
-        let t_out_total_size = transparent_output_sizes.into_iter().sum();
+        let t_out_total_size = transparent_output_sizes
+            .into_iter()
+            .try_fold(0usize, usize::checked_add)
+            .ok_or(BalanceError::Overflow)?;
 
         let ceildiv = |num: usize, den: usize| num.div_ceil(den);
 
-        let logical_actions = max(
-            input_actions,
-            ceildiv(t_out_total_size, self.p2pkh_standard_output_size),
-        ) + max(sapling_input_count, sapling_output_count)
-            + orchard_action_count
-            + ironwood_action_count;
+        let logical_actions = [
+            max(
+                input_actions,
+                ceildiv(t_out_total_size, self.p2pkh_standard_output_size),
+            ),
+            max(sapling_input_count, sapling_output_count),
+            orchard_action_count,
+            ironwood_action_count,
+        ]
+        .into_iter()
+        .try_fold(0usize, usize::checked_add)
+        .ok_or(BalanceError::Overflow)?;
 
         (self.marginal_fee * max(self.grace_actions, logical_actions))
             .ok_or_else(|| BalanceError::Overflow.into())
@@ -328,6 +341,30 @@ mod tests {
                 ironwood_action_count,
             )
             .unwrap()
+    }
+
+    /// Counts too large to add up make the fee computation fail, not panic.
+    #[test]
+    fn overflowing_counts_are_an_error() {
+        let saturated = ironwood_logical_actions(
+            usize::MAX,
+            Some(DeliveryLen::new(DELIVERY_BYTES_PER_ACTION).unwrap()),
+        );
+        assert_eq!(saturated, usize::MAX);
+        let fee = |transparent_output_sizes: [usize; 2], orchard_action_count| {
+            FeeRule::standard().fee_required(
+                &zcash_protocol::consensus::MAIN_NETWORK,
+                BlockHeight::from_u32(1_000_000),
+                iter::empty::<InputSize>(),
+                transparent_output_sizes,
+                0,
+                0,
+                orchard_action_count,
+                saturated,
+            )
+        };
+        assert!(fee([0, 0], 1).is_err());
+        assert!(fee([usize::MAX, 1], 0).is_err());
     }
 
     #[test]

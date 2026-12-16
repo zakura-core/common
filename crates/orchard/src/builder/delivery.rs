@@ -226,6 +226,7 @@ pub trait DeliveryScheme: fmt::Debug + Send + Sync {
 /// [`Fixed`](Self::Fixed) filler, anyone who sees the bundle can tell which actions pay
 /// a requested output unless every requested output gets the filler's bytes too.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NonPaymentEntry {
     /// The same bytes for every non-payment action. Payment actions are distinguishable
     /// unless their entries are these bytes too.
