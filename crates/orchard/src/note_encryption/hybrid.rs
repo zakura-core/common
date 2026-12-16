@@ -439,8 +439,9 @@ mod tests {
 
     use super::{
         Binding, HYBRID_CONTRIBUTION_SIZE, HybridContext, HybridContextTooLong, HybridContribution,
-        KEY_SIZE, Key, MAX_HYBRID_CONTEXT_LEN, encrypt_note, encrypt_outgoing, note_key, ock,
-        recipient_native_key, seal, try_hybrid_note_decryption, try_hybrid_output_recovery,
+        KEY_SIZE, Key, MAX_HYBRID_CONTEXT_LEN, encrypt_note, encrypt_outgoing, native_key,
+        note_key, ock, recipient_native_key, seal, try_hybrid_note_decryption,
+        try_hybrid_output_recovery,
     };
     use crate::{
         Address, Note,
@@ -449,7 +450,7 @@ mod tests {
             FullViewingKey, OutgoingViewingKey, PreparedIncomingViewingKey, Scope, SpendingKey,
         },
         note::{ExtractedNoteCommitment, NoteVersion, Nullifier, Rho, TransmittedNoteCiphertext},
-        note_encryption::IronwoodDomain,
+        note_encryption::{IronwoodDomain, OrchardDomain},
         primitives::redpallas,
         value::{NoteValue, ValueCommitTrapdoor, ValueCommitment, ValueSum},
     };
@@ -760,6 +761,103 @@ mod tests {
                 &action.encrypted_note().out_ciphertext
             )
             .is_none()
+        );
+    }
+
+    /// Changing any byte of either ciphertext defeats decryption and recovery.
+    #[test]
+    fn tampered_ciphertexts_fail() {
+        let (to, from) = (party(1), party(2));
+        let sent = send(&to.address, NoteVersion::V3, 1);
+        let valid = hybrid_action(&sent, Some(&from), &binding());
+        let note = valid.encrypted_note();
+        let entry = entry(ENTRY_FILL);
+
+        for position in [0, ENC_CIPHERTEXT_SIZE - 1] {
+            let mut enc_ciphertext = note.enc_ciphertext;
+            enc_ciphertext[position] ^= 1;
+            let tampered = action(
+                &sent,
+                &sent.ephemeral_key,
+                sent.cmx,
+                enc_ciphertext,
+                note.out_ciphertext,
+            );
+            assert!(
+                try_hybrid_note_decryption(&to.ivk, &tampered, &entry, &contribution(), &context())
+                    .is_none()
+            );
+            assert!(try_hybrid_output_recovery(&from.ovk, &tampered, &entry, &context()).is_none());
+        }
+        for position in [0, OUT_CIPHERTEXT_SIZE - 1] {
+            let mut out_ciphertext = note.out_ciphertext;
+            out_ciphertext[position] ^= 1;
+            let tampered = action(
+                &sent,
+                &sent.ephemeral_key,
+                sent.cmx,
+                note.enc_ciphertext,
+                out_ciphertext,
+            );
+            assert!(try_hybrid_output_recovery(&from.ovk, &tampered, &entry, &context()).is_none());
+        }
+    }
+
+    /// An output sent without an outgoing viewing key has a random `outCiphertext`, from
+    /// which nothing is recovered; its recipient still opens it.
+    #[test]
+    fn outputs_without_an_outgoing_viewing_key_are_not_recovered() {
+        let (to, from) = (party(1), party(2));
+        let sent = send(&to.address, NoteVersion::V3, 1);
+        let action = hybrid_action(&sent, None, &binding());
+        let entry = entry(ENTRY_FILL);
+        assert!(try_hybrid_output_recovery(&from.ovk, &action, &entry, &context()).is_none());
+        assert!(
+            try_hybrid_note_decryption(&to.ivk, &action, &entry, &contribution(), &context())
+                .is_some()
+        );
+    }
+
+    /// An Orchard note (lead byte `0x02`) encrypted under the hybrid keys does not open:
+    /// hybrid encryption is for Ironwood notes only.
+    #[test]
+    fn orchard_notes_do_not_open() {
+        let (to, from) = (party(1), party(2));
+        let sent = send(&to.address, NoteVersion::V2, 1);
+        let hybrid = hybrid_action(&sent, Some(&from), &binding());
+        let entry = entry(ENTRY_FILL);
+        assert!(
+            try_hybrid_note_decryption(&to.ivk, &hybrid, &entry, &contribution(), &context())
+                .is_none()
+        );
+        assert!(try_hybrid_output_recovery(&from.ovk, &hybrid, &entry, &context()).is_none());
+        // The same Orchard note encrypted natively opens in the Orchard domain, so only
+        // the note's pool refuses it.
+        let esk = OrchardDomain::derive_esk(&sent.note).unwrap();
+        let native = native_key(
+            OrchardDomain::ka_agree_enc(&esk, &OrchardDomain::get_pk_d(&sent.note)),
+            &sent.ephemeral_key,
+        );
+        let mut enc_ciphertext = [0; ENC_CIPHERTEXT_SIZE];
+        seal(
+            &native,
+            &OrchardDomain::note_plaintext_bytes(&sent.note, &MEMO).0,
+            &mut enc_ciphertext,
+        );
+        let native_action = action(
+            &sent,
+            &sent.ephemeral_key,
+            sent.cmx,
+            enc_ciphertext,
+            [0; OUT_CIPHERTEXT_SIZE],
+        );
+        assert!(
+            try_note_decryption(
+                &OrchardDomain::for_action(&native_action),
+                &to.ivk,
+                &native_action
+            )
+            .is_some()
         );
     }
 

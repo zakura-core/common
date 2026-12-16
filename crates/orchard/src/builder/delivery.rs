@@ -32,7 +32,10 @@
 //! same secret, entry and context to every output.
 //!
 //! An output without a contribution is encrypted as normal note encryption encrypts
-//! it. An output whose ciphertext the builder randomizes
+//! it. A contribution for a [`NonPayment`](OutputRole::NonPayment) output is used like
+//! any other: a padding output's zero-valued note is encrypted under the hybrid keys to
+//! its random address, whose keys nobody holds, so it stays as unreadable as before. An
+//! output whose ciphertext the builder randomizes
 //! ([`DeliveryContext::ciphertext_randomized`]) ignores a contribution: there is no note
 //! to protect.
 //!
@@ -583,6 +586,71 @@ mod tests {
                 assert_eq!(recovered.unwrap().0, note);
             }
         }
+    }
+
+    /// A contribution for a padding output is used like any other: the zero-valued note
+    /// is encrypted under the hybrid keys to the padding address, and its random
+    /// `outCiphertext` recovers nothing. (The test gives the padding output an address
+    /// whose keys it knows; a real padding address has keys nobody holds.)
+    #[test]
+    fn padding_outputs_use_a_contribution() {
+        use crate::{
+            action::Action,
+            builder::OutputInfo,
+            note::{NoteVersion, Nullifier},
+            primitives::redpallas,
+            value::{ValueCommitTrapdoor, ValueCommitment, ValueSum},
+        };
+
+        let padding_keys = fvk(SENDER + 1);
+        let padding = OutputInfo::new(
+            None,
+            padding_keys.address_at(0u32, Scope::External),
+            NoteValue::ZERO,
+            NoteVersion::V3,
+            [0; 512],
+        );
+        let mut rng = rng();
+        let nf_old = Nullifier::dummy(&mut rng);
+        let cv_net = ValueCommitment::derive(ValueSum::zero(), ValueCommitTrapdoor::zero());
+        let mut scheme = TestScheme {
+            entry: role_entry,
+            contributes: true,
+        };
+        let entry_len = scheme.entry_len();
+        let (note, cmx, encrypted_note, entry) = padding
+            .build(
+                &cv_net,
+                nf_old,
+                &mut rng,
+                Some((&mut scheme, entry_len, OutputRole::NonPayment)),
+            )
+            .unwrap();
+        let entry = entry.unwrap();
+        assert_eq!(seen(entry.as_bytes()), (OutputRole::NonPayment, false));
+        let action = Action::from_parts(
+            nf_old,
+            redpallas::VerificationKey::dummy(),
+            cmx,
+            encrypted_note,
+            cv_net,
+            (),
+        )
+        .unwrap();
+
+        let ivk = PreparedIncomingViewingKey::new(&padding_keys.to_ivk(Scope::External));
+        let (opened, _, _) = try_hybrid_note_decryption(
+            &ivk,
+            &action,
+            entry.as_bytes(),
+            &contribution(),
+            &context(),
+        )
+        .unwrap();
+        assert_eq!(opened, note);
+        assert!(try_note_decryption(&IronwoodDomain::for_action(&action), &ivk, &action).is_none());
+        let ovk = padding_keys.to_ovk(Scope::External);
+        assert!(try_hybrid_output_recovery(&ovk, &action, entry.as_bytes(), &context()).is_none());
     }
 
     /// With more spends than requested outputs, the requested outputs, change included,
