@@ -916,3 +916,43 @@ fn delivery_changes_the_signed_bundle_identifier() {
     }
     assert_ne!(plain_sighashes.binding(), sighashes.binding());
 }
+
+/// The fee of a transaction with the delivery variant pays, for each Ironwood action,
+/// one more logical action per started 272 bytes of its entry.
+#[test]
+fn fee_counts_each_delivery_chunk() {
+    let fee = |len: Option<usize>| {
+        let mut builder = nu9_builder();
+        if let Some(len) = len {
+            builder
+                .enable_ironwood_delivery::<Infallible>(Box::new(
+                    FixedEntries::new(delivery_len(len), vec![], NonPaymentEntry::Random).unwrap(),
+                ))
+                .unwrap();
+        }
+        for recipient in recipients() {
+            builder
+                .add_ironwood_output::<Infallible>(
+                    None,
+                    recipient.address,
+                    PAYMENT,
+                    MemoBytes::empty(),
+                )
+                .unwrap();
+        }
+        builder.get_fee(&zip317::FeeRule::standard()).unwrap()
+    };
+    let paying_for = |logical_per_action: usize| {
+        (zip317::MARGINAL_FEE * (usize::from(PADDED_ACTIONS) * logical_per_action)).unwrap()
+    };
+    assert_eq!(fee(None), paying_for(1));
+    for (len, chunks) in [
+        (1, 1),
+        (zip317::DELIVERY_BYTES_PER_ACTION, 1),
+        (zip317::DELIVERY_BYTES_PER_ACTION + 1, 2),
+        (KEM_CIPHERTEXT_LEN, 4),
+        (MAX_DELIVERY_LEN, 8),
+    ] {
+        assert_eq!(fee(Some(len)), paying_for(1 + chunks), "length {len}");
+    }
+}

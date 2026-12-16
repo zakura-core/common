@@ -21,6 +21,10 @@ pub trait FeeRule {
     /// Implementations of this method should compute the fee amount given exactly the inputs and
     /// outputs specified, and should NOT compute speculative fees given any additional change
     /// outputs that may need to be created in order for inputs and outputs to balance.
+    ///
+    /// `ironwood_action_count` counts the Ironwood bundle's logical actions: one per
+    /// action, plus, for a bundle of the delivery variant, the chunks of its delivery
+    /// entries ([`zip317::ironwood_logical_actions`]).
     #[allow(clippy::too_many_arguments)]
     fn fee_required<P: consensus::Parameters>(
         &self,

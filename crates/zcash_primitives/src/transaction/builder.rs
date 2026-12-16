@@ -667,6 +667,19 @@ fn orchard_action_count(
     builder.map_or(Ok(0), orchard::builder::Builder::num_actions)
 }
 
+/// The logical actions that the Ironwood bundle of `builder` pays for: its actions, and,
+/// for the delivery variant, the chunks of its delivery entries.
+fn ironwood_logical_actions(
+    builder: Option<&orchard::builder::Builder>,
+) -> Result<usize, &'static str> {
+    builder.map_or(Ok(0), |builder| {
+        Ok(crate::transaction::fees::zip317::ironwood_logical_actions(
+            builder.num_actions()?,
+            builder.delivery_entry_len(),
+        ))
+    })
+}
+
 /// A builder for V6 (NU6.3 onward) transactions constructed as PCZTs with their
 /// Orchard-family anchors DEFERRED to proving time, per [ZIP 374].
 ///
@@ -865,6 +878,8 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
             .ironwood_builder
             .num_actions()
             .map_err(FeeError::Bundle)?;
+        let ironwood_logical_actions =
+            ironwood_logical_actions(Some(&self.ironwood_builder)).map_err(FeeError::Bundle)?;
         check_shielded_budget(
             &self.params,
             self.target_height,
@@ -884,7 +899,7 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
                 0,
                 0,
                 orchard_actions,
-                ironwood_actions,
+                ironwood_logical_actions,
             )
             .map_err(FeeError::FeeRule)
     }
@@ -1754,6 +1769,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// [`orchard::builder::delivery::FixedEntries`] gives each requested output a
     /// supplied entry and every other action a chosen filler.
     ///
+    /// The fee counts the entries: under ZIP 317 each action pays one more logical action
+    /// per started 272 bytes of its entry
+    /// ([`crate::transaction::fees::zip317::ironwood_logical_actions`]).
+    ///
     /// The transaction is then built as v7. Requested outputs are numbered as
     /// [`orchard::builder::BundleMetadata::output_action_index`] numbers them, which maps
     /// each to its action in the built bundle.
@@ -2241,7 +2260,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                             .map_err(FeeError::Bundle)
                     })?,
                 orchard_action_count(self.orchard_builder.as_ref()).map_err(FeeError::Bundle)?,
-                orchard_action_count(self.ironwood_builder.as_ref()).map_err(FeeError::Bundle)?,
+                ironwood_logical_actions(self.ironwood_builder.as_ref())
+                    .map_err(FeeError::Bundle)?,
             )
             .map_err(FeeError::FeeRule)
     }

@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use core::cmp::max;
 
 use ::transparent::bundle::OutPoint;
+use orchard::bundle::delivery::DeliveryLen;
 use zcash_protocol::{
     consensus::{self, BlockHeight},
     value::{BalanceError, Zatoshis},
@@ -38,6 +39,26 @@ pub const PQ_INPUT_BYTES_PER_ACTION: usize = 800;
 ///
 /// [ZIP 317]: https//zips.z.cash/zip-0317
 pub const P2PKH_STANDARD_OUTPUT_SIZE: usize = 34;
+
+/// The number of bytes of an Ironwood action's delivery entry that one logical action
+/// pays for. An Ironwood bundle of the delivery variant pays, for each action, one more
+/// logical action per started chunk of this many bytes of its entry, so that a
+/// 1,088-byte ML-KEM-768 ciphertext costs four.
+pub const DELIVERY_BYTES_PER_ACTION: usize = 272;
+
+/// Returns the number of logical actions an Ironwood bundle of `n_actions` actions pays
+/// for: one per action, and, for a bundle of the delivery variant whose entries are
+/// `delivery_len` bytes long, `ceil(delivery_len / 272)` more per action
+/// ([`DELIVERY_BYTES_PER_ACTION`]).
+///
+/// This is the `ironwood_action_count` that [`FeeRule::fee_required`] takes.
+///
+/// [`FeeRule::fee_required`]: crate::transaction::fees::FeeRule::fee_required
+pub fn ironwood_logical_actions(n_actions: usize, delivery_len: Option<DeliveryLen>) -> usize {
+    let chunks_per_action =
+        delivery_len.map_or(0, |len| len.get().div_ceil(DELIVERY_BYTES_PER_ACTION));
+    n_actions.saturating_add(n_actions.saturating_mul(chunks_per_action))
+}
 
 /// The minimum conventional fee computed from the standard [ZIP 317] constants. Equivalent to
 /// `MARGINAL_FEE * GRACE_ACTIONS`.
@@ -289,7 +310,9 @@ mod tests {
 
     use zcash_protocol::{consensus::BlockHeight, value::Zatoshis};
 
-    use super::{FeeRule, MARGINAL_FEE};
+    use orchard::bundle::delivery::DeliveryLen;
+
+    use super::{DELIVERY_BYTES_PER_ACTION, FeeRule, MARGINAL_FEE, ironwood_logical_actions};
     use crate::transaction::fees::{FeeRule as _, transparent::InputSize};
 
     fn fee_for(orchard_action_count: usize, ironwood_action_count: usize) -> Zatoshis {
@@ -369,5 +392,37 @@ mod tests {
     fn ironwood_actions_combine_with_orchard() {
         // Orchard and Ironwood actions are summed into the logical action count.
         assert_eq!(fee_for(2, 3), (MARGINAL_FEE * 5usize).unwrap());
+    }
+
+    /// The number of actions of the bundles the delivery fee tests price.
+    const DELIVERY_ACTIONS: usize = 3;
+
+    /// Each action of a bundle of the delivery variant pays one more logical action per
+    /// started 272 bytes of its entry.
+    #[test]
+    fn delivery_entries_add_a_logical_action_per_started_chunk() {
+        /// The length of an ML-KEM-768 ciphertext.
+        const KEM_CIPHERTEXT_LEN: usize = 1088;
+        for (len, chunks) in [
+            (1, 1),
+            (DELIVERY_BYTES_PER_ACTION - 1, 1),
+            (DELIVERY_BYTES_PER_ACTION, 1),
+            (DELIVERY_BYTES_PER_ACTION + 1, 2),
+            (KEM_CIPHERTEXT_LEN, 4),
+            (DeliveryLen::MAX.get(), 8),
+        ] {
+            let delivery_len = DeliveryLen::new(len).unwrap();
+            let logical = ironwood_logical_actions(DELIVERY_ACTIONS, Some(delivery_len));
+            assert_eq!(logical, DELIVERY_ACTIONS * (1 + chunks), "length {len}");
+            assert_eq!(
+                fee_for(0, logical),
+                (MARGINAL_FEE * logical).unwrap(),
+                "length {len}"
+            );
+        }
+        assert_eq!(
+            ironwood_logical_actions(DELIVERY_ACTIONS, None),
+            DELIVERY_ACTIONS
+        );
     }
 }
