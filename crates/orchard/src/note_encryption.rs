@@ -31,6 +31,19 @@
 //! contributes the same secret, entry and context to every output; and the two are
 //! hashed under different personalizations from different secrets, so `K` never equals
 //! `ock'`.
+//!
+//! `ock'` does not depend on the contribution, because the sender recovers the note
+//! without it. The same note, value commitment, entry and context must therefore never
+//! be encrypted twice with different contributions: `ock'` would then encrypt two
+//! different plaintexts under the fixed nonce. The builder guarantees this by drawing
+//! fresh randomness, and with it a fresh note, for every build, and a key encapsulation
+//! ties the contribution to the entry. Any future path that re-encrypts a note
+//! deterministically must keep this property.
+//!
+//! Sender recovery reads the note key from `outCiphertext` and cannot check that the
+//! recipient can derive it. Recovering a hybrid note therefore does not prove that the
+//! recipient can open it, as ordinary recovery does through `esk`. Tools must not treat
+//! hybrid recovery as proof of delivery.
 
 #[allow(unused_imports)]
 use crate::backend::prelude::*;

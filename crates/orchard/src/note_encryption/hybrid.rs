@@ -61,7 +61,9 @@ pub const MAX_HYBRID_CONTEXT_LEN: usize = 255;
 /// the note. Anyone who learns it and the recipient's incoming viewing key can decrypt
 /// the note, so it must come from a secret only the sender and recipient share. It is
 /// cleared from memory when dropped, and its bytes are never printed.
-
+///
+/// An all-zero contribution is almost certainly a bug in the scheme (an unset buffer or
+/// a failed key agreement): it adds nothing a viewing key holder does not already know.
 pub struct HybridContribution([u8; HYBRID_CONTRIBUTION_SIZE]);
 
 impl HybridContribution {
@@ -385,7 +387,8 @@ pub fn try_hybrid_note_decryption<T>(
 ///
 /// After decryption the note must re-derive the action's note commitment and ephemeral
 /// key. Returns the note, its recipient and its memo, or `None` if the entry or context
-/// differs from the sender's or a check fails.
+/// differs from the sender's or a check fails. Success does not prove that the
+/// recipient can open the note (see the [module documentation](super#hybrid-encryption)).
 pub fn try_hybrid_output_recovery<T>(
     ovk: &OutgoingViewingKey,
     action: &Action<T>,
