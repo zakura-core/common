@@ -10,6 +10,11 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+### Added
+
+- Wallets can assemble V5 and V6 transaction data with an explicitly selected
+  branch ID using `TransactionData::from_parts_on_branch`.
+
 ## [7.0.1-rc.2] - 2026-12-15
 
 ### Changed
