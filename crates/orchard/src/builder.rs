@@ -254,6 +254,13 @@ pub enum BuildError {
         /// The length of the entry it returned.
         found: DeliveryLen,
     },
+    /// The builder made a number of delivery entries other than one per action.
+    DeliveryEntryCount {
+        /// The number of actions.
+        actions: usize,
+        /// The number of entries.
+        entries: usize,
+    },
 }
 
 impl fmt::Display for BuildError {
@@ -323,6 +330,10 @@ impl fmt::Display for BuildError {
                 f,
                 "The delivery scheme returned an entry of {found} bytes, not the {expected} \
                  bytes it declared.",
+            ),
+            DeliveryEntryCount { actions, entries } => write!(
+                f,
+                "The builder made {entries} delivery entries for {actions} actions.",
             ),
         }
     }
@@ -633,8 +644,8 @@ impl OutputInfo {
     ///
     /// [orchardsend]: https://zips.z.cash/protocol/nu5.pdf#orchardsend
     ///
-    /// With `delivery`, the scheme makes the action's delivery entry for an output of the
-    /// given role. If it also contributes a secret, the note is encrypted under the hybrid
+    /// With `delivery`, the scheme makes the action's delivery entry, of the given length,
+    /// for an output of the given role. If it also contributes a secret, the note is encrypted under the hybrid
     /// keys that bind the secret, the entry and the scheme's context
     /// (`crate::note_encryption::hybrid`), unless the output's `enc_ciphertext` is
     /// randomized, in which case the contribution protects nothing and is not used.
@@ -643,7 +654,7 @@ impl OutputInfo {
         cv_net: &ValueCommitment,
         nf_old: Nullifier,
         mut rng: impl Rng,
-        delivery: Option<(&mut dyn DeliveryScheme, OutputRole)>,
+        delivery: Option<(&mut dyn DeliveryScheme, DeliveryLen, OutputRole)>,
     ) -> Result<
         (
             Note,
@@ -665,7 +676,7 @@ impl OutputInfo {
 
         let delivered = match delivery {
             None => None,
-            Some((scheme, role)) => {
+            Some((scheme, expected, role)) => {
                 let ctx = DeliveryContext {
                     role,
                     ephemeral_key: &ephemeral_key,
@@ -677,7 +688,7 @@ impl OutputInfo {
                 let output = scheme
                     .deliver(&ctx, &mut rng)
                     .map_err(BuildError::DeliveryScheme)?;
-                let (expected, found) = (scheme.entry_len(), output.entry().entry_len());
+                let found = output.entry().entry_len();
                 if found != expected {
                     return Err(BuildError::DeliveryEntryLength { expected, found });
                 }
@@ -847,7 +858,7 @@ impl ActionInfo {
     fn build(
         self,
         mut rng: impl Rng,
-        delivery: Option<&mut dyn DeliveryScheme>,
+        delivery: Option<(&mut dyn DeliveryScheme, DeliveryLen)>,
     ) -> Result<(Action<SigningMetadata>, Circuit, Option<DeliveryEntry>), BuildError> {
         let v_net = self.value_sum();
         let cv_net = ValueCommitment::derive(v_net, self.rcv.clone());
@@ -857,7 +868,7 @@ impl ActionInfo {
             &cv_net,
             nf_old,
             &mut rng,
-            delivery.map(|scheme| (scheme, self.role)),
+            delivery.map(|(scheme, entry_len)| (scheme, entry_len, self.role)),
         )?;
 
         Ok((
@@ -981,7 +992,16 @@ pub struct Builder {
     changes: Vec<ChangeInfo>,
     anchor: BuilderAnchor,
     /// Makes the bundle one of the delivery variant, with each action's delivery data.
-    delivery: Option<Box<dyn DeliveryScheme>>,
+    delivery: Option<EnabledDelivery>,
+}
+
+/// The delivery scheme of a [`Builder`], with the entry length it declared when it was
+/// enabled. The builder reads the length once, so that the fee, every entry and the
+/// bundle all use the same length even if the scheme would later declare another.
+#[derive(Debug)]
+struct EnabledDelivery {
+    scheme: Box<dyn DeliveryScheme>,
+    entry_len: DeliveryLen,
 }
 
 /// How a [`Builder`]'s bundle anchor is provided.
@@ -1102,15 +1122,16 @@ impl Builder {
         if self.bundle_version.value_pool() != ValuePool::Ironwood {
             return Err(BuildError::DeliveryNotSupported);
         }
-        self.delivery = Some(scheme);
+        let entry_len = scheme.entry_len();
+        self.delivery = Some(EnabledDelivery { scheme, entry_len });
         Ok(())
     }
 
     /// Returns the length of every delivery entry if the bundle will be of the delivery
-    /// variant ([`Builder::enable_delivery`]), or `None` otherwise. A fee rule counts the
-    /// entries by their length.
+    /// variant ([`Builder::enable_delivery`]), or `None` otherwise: the length the scheme
+    /// declared when it was enabled. A fee rule counts the entries by their length.
     pub fn delivery_entry_len(&self) -> Option<DeliveryLen> {
-        self.delivery.as_ref().map(|scheme| scheme.entry_len())
+        self.delivery.as_ref().map(|delivery| delivery.entry_len)
     }
 
     /// Returns the padded number of actions for the spends, outputs, and change added so far.
@@ -1467,7 +1488,7 @@ fn build_unauthorized<V: TryFrom<i64>>(
     spends: Vec<SpendInfo>,
     outputs: Vec<OutputInfo>,
     changes: Vec<ChangeInfo>,
-    delivery: Option<Box<dyn DeliveryScheme>>,
+    delivery: Option<EnabledDelivery>,
 ) -> Result<Option<(UnauthorizedBundle<V>, BundleMetadata)>, BuildError> {
     if delivery.is_some() && bundle_version.value_pool() != ValuePool::Ironwood {
         return Err(BuildError::DeliveryNotSupported);
@@ -1506,7 +1527,7 @@ fn finish_unauthorized_bundle<V: TryFrom<i64>, R: Rng>(
     mut rng: R,
     anchor: Anchor,
     bundle_version: BundleVersion,
-    mut delivery: Option<Box<dyn DeliveryScheme>>,
+    mut delivery: Option<EnabledDelivery>,
 ) -> Result<Option<(UnauthorizedBundle<V>, BundleMetadata)>, BuildError> {
     require_proving(bundle_version)?;
     let circuit_version = bundle_version.circuit_version();
@@ -1528,8 +1549,8 @@ fn finish_unauthorized_bundle<V: TryFrom<i64>, R: Rng>(
     let mut circuits = Vec::with_capacity(pre_actions.len());
     let mut entries = Vec::with_capacity(pre_actions.len());
     for pre_action in pre_actions {
-        let scheme: Option<&mut dyn DeliveryScheme> = match delivery.as_mut() {
-            Some(scheme) => Some(&mut **scheme),
+        let scheme: Option<(&mut dyn DeliveryScheme, DeliveryLen)> = match delivery.as_mut() {
+            Some(delivery) => Some((&mut *delivery.scheme, delivery.entry_len)),
             None => None,
         };
         let (action, circuit, delivered) = pre_action.build(&mut rng, scheme)?;
@@ -1544,32 +1565,65 @@ fn finish_unauthorized_bundle<V: TryFrom<i64>, R: Rng>(
     .into_bvk();
     assert_eq!(redpallas::VerificationKey::from(&bsk), bvk);
 
-    Ok(NonEmpty::from_vec(actions).map(|actions| {
-        let bundle = Bundle::from_parts_unchecked(
-            actions,
-            flags,
-            result_value_balance,
-            anchor,
-            InProgress {
-                proof: Unproven {
-                    circuits,
-                    circuit_version,
-                },
-                sigs: Unauthorized { bsk },
+    let Some(actions) = NonEmpty::from_vec(actions) else {
+        return Ok(None);
+    };
+    let delivery = match delivery {
+        None => None,
+        Some(delivery) => Some(delivery_data(delivery.entry_len, actions.len(), entries)?),
+    };
+    let bundle = Bundle::from_parts_unchecked(
+        actions,
+        flags,
+        result_value_balance,
+        anchor,
+        InProgress {
+            proof: Unproven {
+                circuits,
+                circuit_version,
             },
-            bundle_version,
-        );
-        let bundle = match (delivery, NonEmpty::from_vec(entries)) {
-            (Some(_), Some(entries)) => bundle
-                .set_delivery(
-                    DeliveryData::from_entries(entries)
-                        .expect("every entry was checked against the declared length"),
-                )
-                .expect("an Ironwood bundle got one delivery entry per action"),
-            _ => bundle,
-        };
-        (bundle, bundle_meta)
-    }))
+            sigs: Unauthorized { bsk },
+        },
+        bundle_version,
+    );
+    let bundle = match delivery {
+        None => bundle,
+        Some(delivery) => bundle.set_delivery(delivery).map_err(|e| match e {
+            BundleError::DeliveryCountMismatch { actions, entries } => {
+                BuildError::DeliveryEntryCount { actions, entries }
+            }
+            _ => BuildError::DeliveryNotSupported,
+        })?,
+    };
+    Ok(Some((bundle, bundle_meta)))
+}
+
+/// The delivery data of a bundle of `num_actions` actions whose scheme declared
+/// `entry_len` and made `entries`, or the error that stops the build if they do not
+/// make one entry of that length per action.
+#[cfg(feature = "prover")]
+fn delivery_data(
+    entry_len: DeliveryLen,
+    num_actions: usize,
+    entries: Vec<DeliveryEntry>,
+) -> Result<DeliveryData, BuildError> {
+    let count_mismatch = BuildError::DeliveryEntryCount {
+        actions: num_actions,
+        entries: entries.len(),
+    };
+    if entries.len() != num_actions {
+        return Err(count_mismatch);
+    }
+    let entries = NonEmpty::from_vec(entries).ok_or(count_mismatch)?;
+    DeliveryData::from_entries(entries).map_err(|e| match e {
+        crate::bundle::delivery::DeliveryError::LengthMismatch { found, .. } => {
+            BuildError::DeliveryEntryLength {
+                expected: entry_len,
+                found,
+            }
+        }
+        e => BuildError::DeliveryScheme(DeliverySchemeError::InvalidEntry(e)),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

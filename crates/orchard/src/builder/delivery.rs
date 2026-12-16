@@ -319,6 +319,7 @@ impl DeliveryScheme for FixedEntries {
 #[cfg(all(test, feature = "prover", feature = "test-dependencies"))]
 mod tests {
     use alloc::{boxed::Box, vec, vec::Vec};
+    use core::sync::atomic::{AtomicUsize, Ordering};
 
     use rand::{SeedableRng, rngs::StdRng};
     use zcash_note_encryption::{
@@ -709,6 +710,77 @@ mod tests {
         assert!(
             try_note_decryption(&IronwoodDomain::for_action(action), &external, action).is_none()
         );
+    }
+
+    /// A scheme that declares a length one byte longer each time it is asked, and returns
+    /// entries of the length it declares as it makes them if `follows`, or of the first
+    /// length it declared otherwise.
+    #[derive(Debug)]
+    struct ShiftingScheme {
+        next_len: AtomicUsize,
+        first_len: usize,
+        follows: bool,
+    }
+
+    impl ShiftingScheme {
+        fn new(first_len: usize, follows: bool) -> Self {
+            Self {
+                next_len: AtomicUsize::new(first_len),
+                first_len,
+                follows,
+            }
+        }
+    }
+
+    impl DeliveryScheme for ShiftingScheme {
+        fn entry_len(&self) -> DeliveryLen {
+            DeliveryLen::new(self.next_len.fetch_add(1, Ordering::Relaxed)).unwrap()
+        }
+
+        fn deliver(
+            &mut self,
+            _: &DeliveryContext<'_>,
+            _: &mut dyn rand::Rng,
+        ) -> Result<DeliveryOutput, DeliverySchemeError> {
+            let len = if self.follows {
+                self.entry_len().get()
+            } else {
+                self.first_len
+            };
+            Ok(DeliveryOutput::entry_only(DeliveryEntry::from_bytes(
+                vec![NON_PAYMENT_TAG; len],
+            )?))
+        }
+    }
+
+    /// The builder reads a scheme's entry length once, when the scheme is enabled: a
+    /// scheme whose entries change length during the build fails it with an error, and a
+    /// bundle that builds has the length the fee counted.
+    #[test]
+    fn entry_length_is_read_once() {
+        /// The first length the scheme declares.
+        const FIRST_LEN: usize = 17;
+        let first_len = DeliveryLen::new(FIRST_LEN).unwrap();
+
+        let mut builder = outputs();
+        builder
+            .enable_delivery(Box::new(ShiftingScheme::new(FIRST_LEN, true)))
+            .unwrap();
+        assert_eq!(builder.delivery_entry_len(), Some(first_len));
+        assert_eq!(builder.delivery_entry_len(), Some(first_len));
+        assert!(matches!(
+            builder.build::<i64>(rng()),
+            Err(BuildError::DeliveryEntryLength { expected, .. }) if expected == first_len
+        ));
+
+        let mut builder = outputs();
+        builder
+            .enable_delivery(Box::new(ShiftingScheme::new(FIRST_LEN, false)))
+            .unwrap();
+        let fee_len = builder.delivery_entry_len().unwrap();
+        let (bundle, _) = builder.build::<i64>(rng()).unwrap().unwrap();
+        assert_eq!(bundle.delivery().unwrap().entry_len(), fee_len);
+        assert_eq!(fee_len, first_len);
     }
 
     /// A scheme that declares one length and returns entries of `lengths`, in turn.
