@@ -79,6 +79,8 @@ impl AsRef<[u8]> for OutgoingCipherKey {
 }
 
 /// The size of a [`NoteCipherKey`].
+#[cfg(feature = "unstable-note-cipher-key")]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
 pub const NOTE_CIPHER_KEY_SIZE: usize = 32;
 
 /// A caller-chosen symmetric key for a note's `encCiphertext`.
@@ -102,32 +104,39 @@ pub const NOTE_CIPHER_KEY_SIZE: usize = 32;
 /// note key must differ from any key that replaces its outgoing cipher key. The native
 /// note key is unique to its output's ephemeral key, so deriving each key from it (for
 /// example `key = H(native key, scheme secret, context)`) keeps keys unique.
+#[cfg(feature = "unstable-note-cipher-key")]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
 pub struct NoteCipherKey(pub [u8; NOTE_CIPHER_KEY_SIZE]);
 
+#[cfg(feature = "unstable-note-cipher-key")]
 impl From<[u8; NOTE_CIPHER_KEY_SIZE]> for NoteCipherKey {
     fn from(key: [u8; NOTE_CIPHER_KEY_SIZE]) -> Self {
         NoteCipherKey(key)
     }
 }
 
+#[cfg(feature = "unstable-note-cipher-key")]
 impl AsRef<[u8]> for NoteCipherKey {
     fn as_ref(&self) -> &[u8] {
         &self.0
     }
 }
 
+#[cfg(feature = "unstable-note-cipher-key")]
 impl fmt::Debug for NoteCipherKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("NoteCipherKey(..)")
     }
 }
 
+#[cfg(feature = "unstable-note-cipher-key")]
 impl Drop for NoteCipherKey {
     fn drop(&mut self) {
         cipher::zeroize::Zeroize::zeroize(&mut self.0);
     }
 }
 
+#[cfg(feature = "unstable-note-cipher-key")]
 impl cipher::zeroize::ZeroizeOnDrop for NoteCipherKey {}
 
 /// Newtype representing the byte encoding of an [`EphemeralPublicKey`].
@@ -525,7 +534,14 @@ impl<D: Domain> NoteEncryption<D> {
 
     /// Generates `encCiphertext` for this note.
     pub fn encrypt_note_plaintext(&self) -> [u8; ENC_CIPHERTEXT_SIZE] {
-        self.encrypt_note_plaintext_under(self.derive_note_key().as_ref())
+        self.encrypt_note_plaintext_under(self.note_key().as_ref())
+    }
+
+    /// `KDF(KA.Agree(esk, pk_d), epk)`, the key of `encCiphertext`.
+    fn note_key(&self) -> D::SymmetricKey {
+        let pk_d = D::get_pk_d(&self.note);
+        let shared_secret = D::ka_agree_enc(&self.esk, &pk_d);
+        D::kdf(shared_secret, &D::epk_bytes(&self.epk))
     }
 
     /// Returns the symmetric key that [`Self::encrypt_note_plaintext`] encrypts this
@@ -533,10 +549,10 @@ impl<D: Domain> NoteEncryption<D> {
     ///
     /// This is a secret: anyone holding it can decrypt the note. It is exposed so that a
     /// scheme layered on top of note encryption can bind it into a key of its own.
+    #[cfg(feature = "unstable-note-cipher-key")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
     pub fn derive_note_key(&self) -> D::SymmetricKey {
-        let pk_d = D::get_pk_d(&self.note);
-        let shared_secret = D::ka_agree_enc(&self.esk, &pk_d);
-        D::kdf(shared_secret, &D::epk_bytes(&self.epk))
+        self.note_key()
     }
 
     /// Generates `encCiphertext` for this note under a caller-chosen key, in place of
@@ -544,6 +560,8 @@ impl<D: Domain> NoteEncryption<D> {
     ///
     /// This is low level and easy to misuse: see [`NoteCipherKey`]. The recipient
     /// decrypts the result with [`try_note_decryption_with_key`].
+    #[cfg(feature = "unstable-note-cipher-key")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
     pub fn encrypt_note_plaintext_with_key(
         &self,
         key: &NoteCipherKey,
@@ -571,6 +589,8 @@ impl<D: Domain> NoteEncryption<D> {
 
     /// Returns the outgoing cipher key `ock` that [`Self::encrypt_outgoing_plaintext`]
     /// uses, or `None` when this note has no outgoing viewing key (`ovk = ⊥`).
+    #[cfg(feature = "unstable-note-cipher-key")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
     pub fn derive_ock(
         &self,
         cv: &D::ValueCommitment,
@@ -579,15 +599,6 @@ impl<D: Domain> NoteEncryption<D> {
         self.ovk
             .as_ref()
             .map(|ovk| D::derive_ock(ovk, cv, &cmstar.into(), &D::epk_bytes(&self.epk)))
-    }
-
-    /// Returns the outgoing plaintext `pk_d ‖ esk` that
-    /// [`Self::encrypt_outgoing_plaintext`] encrypts when an outgoing viewing key is
-    /// present.
-    ///
-    /// This is a secret: it decrypts the note.
-    pub fn outgoing_plaintext(&self) -> OutPlaintextBytes {
-        D::outgoing_plaintext_bytes(&self.note, &self.esk)
     }
 
     /// Generates `outCiphertext` for this note.
@@ -613,7 +624,7 @@ impl<D: Domain> NoteEncryption<D> {
             (ock, OutPlaintextBytes(input))
         };
 
-        encrypt_outgoing_plaintext_with_key(&ock, &input)
+        encrypt_outgoing_plaintext_under(&ock, &input)
     }
 }
 
@@ -624,7 +635,16 @@ impl<D: Domain> NoteEncryption<D> {
 /// and a plaintext other than `pk_d ‖ esk` cannot be recovered with
 /// [`try_output_recovery_with_ock`]. Open the result with
 /// [`decrypt_outgoing_plaintext_with_key`].
+#[cfg(feature = "unstable-note-cipher-key")]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
 pub fn encrypt_outgoing_plaintext_with_key(
+    ock: &OutgoingCipherKey,
+    plaintext: &OutPlaintextBytes,
+) -> [u8; OUT_CIPHERTEXT_SIZE] {
+    encrypt_outgoing_plaintext_under(ock, plaintext)
+}
+
+fn encrypt_outgoing_plaintext_under(
     ock: &OutgoingCipherKey,
     plaintext: &OutPlaintextBytes,
 ) -> [u8; OUT_CIPHERTEXT_SIZE] {
@@ -649,7 +669,16 @@ pub fn encrypt_outgoing_plaintext_with_key(
 /// This is low level: the plaintext is a secret, and nothing here checks that it
 /// matches any output. Use [`try_output_recovery_with_ock`] for the plaintext that
 /// normal note encryption produces.
+#[cfg(feature = "unstable-note-cipher-key")]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
 pub fn decrypt_outgoing_plaintext_with_key(
+    ock: &OutgoingCipherKey,
+    out_ciphertext: &[u8; OUT_CIPHERTEXT_SIZE],
+) -> Option<OutPlaintextBytes> {
+    decrypt_outgoing_plaintext_under(ock, out_ciphertext)
+}
+
+fn decrypt_outgoing_plaintext_under(
     ock: &OutgoingCipherKey,
     out_ciphertext: &[u8; OUT_CIPHERTEXT_SIZE],
 ) -> Option<OutPlaintextBytes> {
@@ -701,6 +730,8 @@ pub fn try_note_decryption<D: Domain, Output: ShieldedOutput<D, ENC_CIPHERTEXT_S
 ///
 /// This is a secret. It is exposed so that a scheme layered on top of note encryption
 /// can bind it into a key of its own; decrypt with [`try_note_decryption_with_key`].
+#[cfg(feature = "unstable-note-cipher-key")]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
 pub fn derive_note_key<D: Domain, Output: ShieldedOutput<D, ENC_CIPHERTEXT_SIZE>>(
     ivk: &D::IncomingViewingKey,
     output: &Output,
@@ -727,6 +758,8 @@ pub fn derive_note_key<D: Domain, Output: ShieldedOutput<D, ENC_CIPHERTEXT_SIZE>
 /// key, so both checks apply to them.
 ///
 /// This is low level and easy to misuse: see [`NoteCipherKey`].
+#[cfg(feature = "unstable-note-cipher-key")]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
 pub fn try_note_decryption_with_key<D: Domain, Output: ShieldedOutput<D, ENC_CIPHERTEXT_SIZE>>(
     domain: &D,
     ivk: &D::IncomingViewingKey,
@@ -909,7 +942,7 @@ pub fn try_output_recovery_with_ock<D: Domain, Output: ShieldedOutput<D, ENC_CIP
     output: &Output,
     out_ciphertext: &[u8; OUT_CIPHERTEXT_SIZE],
 ) -> Option<(D::Note, D::Recipient, D::Memo)> {
-    let op = decrypt_outgoing_plaintext_with_key(ock, out_ciphertext)?;
+    let op = decrypt_outgoing_plaintext_under(ock, out_ciphertext)?;
 
     let pk_d = D::extract_pk_d(&op)?;
     let esk = D::extract_esk(&op)?;
@@ -989,6 +1022,8 @@ pub fn try_output_recovery_with_pkd_esk<
 /// This is low level and easy to misuse: see [`NoteCipherKey`]. A scheme layered on top
 /// of note encryption typically recovers `pk_d` and `key` from an `outCiphertext` it
 /// produced with [`encrypt_outgoing_plaintext_with_key`].
+#[cfg(feature = "unstable-note-cipher-key")]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-note-cipher-key")))]
 pub fn try_output_recovery_with_pkd_and_key<
     D: Domain,
     Output: ShieldedOutput<D, ENC_CIPHERTEXT_SIZE>,
@@ -1020,6 +1055,7 @@ mod tests {
 
         assert_cleanup::<chacha20::ChaCha20>();
         assert_cleanup::<chacha20poly1305::ChaCha20Poly1305>();
+        #[cfg(feature = "unstable-note-cipher-key")]
         assert_cleanup::<super::NoteCipherKey>();
     }
 }

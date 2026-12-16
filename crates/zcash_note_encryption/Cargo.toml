@@ -30,6 +30,11 @@ subtle = { version = "2.3", default-features = false }
 default = ["alloc"]
 alloc = []
 pre-zip-212 = []
+# Exposes key-level functions that encrypt and decrypt under caller-chosen keys, for
+# schemes layered on note encryption. They are easy to misuse (note encryption uses a
+# fixed nonce, so a reused key breaks confidentiality), have no stability guarantee, and
+# are off by default.
+unstable-note-cipher-key = []
 
 [lib]
 name = "zcash_note_encryption"

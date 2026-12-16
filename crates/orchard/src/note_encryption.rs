@@ -1323,7 +1323,7 @@ mod key_hook_tests {
         let (to, from) = (party(1), party(2));
         let sent = send(&to, &from, NoteVersion::V3, 1);
         let ock = sent.encryptor.derive_ock(&sent.cv_net, &sent.cmx).unwrap();
-        let plaintext = sent.encryptor.outgoing_plaintext();
+        let plaintext = IronwoodDomain::outgoing_plaintext_bytes(&sent.note, sent.encryptor.esk());
         assert_eq!(plaintext.0[..PK_D_SIZE], to.address.pk_d().to_bytes());
 
         let ciphertext = encrypt_outgoing_plaintext_with_key(&ock, &plaintext);
