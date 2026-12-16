@@ -22,7 +22,7 @@ pub trait FeeRule {
     /// outputs specified, and should NOT compute speculative fees given any additional change
     /// outputs that may need to be created in order for inputs and outputs to balance.
     ///
-    /// `ironwood_action_count` counts the Ironwood bundle's logical actions, not its
+    /// `ironwood_logical_actions` counts the Ironwood bundle's logical actions, not its
     /// actions: one per action, plus, for a bundle of the delivery variant, the chunks of
     /// its delivery entries ([`zip317::ironwood_logical_actions`]). A caller that passes
     /// the bare number of actions underpays for a bundle of the delivery variant.
@@ -36,7 +36,7 @@ pub trait FeeRule {
         sapling_input_count: usize,
         sapling_output_count: usize,
         orchard_action_count: usize,
-        ironwood_action_count: usize,
+        ironwood_logical_actions: usize,
     ) -> Result<Zatoshis, Self::Error>;
 
     /// Compute a fee with the encoded sizes of PQ inputs separate from legacy inputs.
@@ -52,7 +52,7 @@ pub trait FeeRule {
         sapling_input_count: usize,
         sapling_output_count: usize,
         orchard_action_count: usize,
-        ironwood_action_count: usize,
+        ironwood_logical_actions: usize,
     ) -> Result<Zatoshis, Self::Error> {
         self.fee_required(
             params,
@@ -64,7 +64,7 @@ pub trait FeeRule {
             sapling_input_count,
             sapling_output_count,
             orchard_action_count,
-            ironwood_action_count,
+            ironwood_logical_actions,
         )
     }
 }

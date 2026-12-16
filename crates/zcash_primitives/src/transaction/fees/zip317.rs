@@ -51,8 +51,9 @@ pub const DELIVERY_BYTES_PER_ACTION: usize = 272;
 /// `delivery_len` bytes long, `ceil(delivery_len / 272)` more per action
 /// ([`DELIVERY_BYTES_PER_ACTION`]).
 ///
-/// This is the `ironwood_action_count` that [`FeeRule::fee_required`] takes. Passing the
-/// bare number of actions instead underpays for a bundle of the delivery variant.
+/// Pass the result as the `ironwood_logical_actions` argument of
+/// [`FeeRule::fee_required`]. Passing the bare number of actions instead underpays for a
+/// bundle of the delivery variant.
 ///
 /// The count saturates at `usize::MAX`, for which the fee computation returns an overflow
 /// error rather than panicking.
@@ -204,7 +205,7 @@ impl super::FeeRule for FeeRule {
         sapling_input_count: usize,
         sapling_output_count: usize,
         orchard_action_count: usize,
-        ironwood_action_count: usize,
+        ironwood_logical_actions: usize,
     ) -> Result<Zatoshis, Self::Error> {
         self.fee_required_with_pq(
             params,
@@ -215,7 +216,7 @@ impl super::FeeRule for FeeRule {
             sapling_input_count,
             sapling_output_count,
             orchard_action_count,
-            ironwood_action_count,
+            ironwood_logical_actions,
         )
     }
 
@@ -230,7 +231,7 @@ impl super::FeeRule for FeeRule {
         sapling_input_count: usize,
         sapling_output_count: usize,
         orchard_action_count: usize,
-        ironwood_action_count: usize,
+        ironwood_logical_actions: usize,
     ) -> Result<Zatoshis, Self::Error> {
         self.fee_for_upgrade(
             consensus::nu8_activation_height(params).is_some_and(|h| h <= target_height),
@@ -240,7 +241,7 @@ impl super::FeeRule for FeeRule {
             sapling_input_count,
             sapling_output_count,
             orchard_action_count,
-            ironwood_action_count,
+            ironwood_logical_actions,
         )
     }
 }
@@ -256,7 +257,7 @@ impl FeeRule {
         sapling_input_count: usize,
         sapling_output_count: usize,
         orchard_action_count: usize,
-        ironwood_action_count: usize,
+        ironwood_logical_actions: usize,
     ) -> Result<Zatoshis, FeeError> {
         let input_size = self
             .input_bytes_per_action_override
@@ -306,7 +307,7 @@ impl FeeRule {
             ),
             max(sapling_input_count, sapling_output_count),
             orchard_action_count,
-            ironwood_action_count,
+            ironwood_logical_actions,
         ]
         .into_iter()
         .try_fold(0usize, usize::checked_add)
@@ -328,7 +329,7 @@ mod tests {
     use super::{DELIVERY_BYTES_PER_ACTION, FeeRule, MARGINAL_FEE, ironwood_logical_actions};
     use crate::transaction::fees::{FeeRule as _, transparent::InputSize};
 
-    fn fee_for(orchard_action_count: usize, ironwood_action_count: usize) -> Zatoshis {
+    fn fee_for(orchard_action_count: usize, ironwood_logical_actions: usize) -> Zatoshis {
         FeeRule::standard()
             .fee_required(
                 &zcash_protocol::consensus::MAIN_NETWORK,
@@ -338,7 +339,7 @@ mod tests {
                 0,
                 0,
                 orchard_action_count,
-                ironwood_action_count,
+                ironwood_logical_actions,
             )
             .unwrap()
     }
