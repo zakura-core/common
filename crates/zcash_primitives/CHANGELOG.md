@@ -10,10 +10,13 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.1-rc.3] - 2026-12-16
+
 ### Added
 
-- Wallets can assemble V5 and V6 transaction data with an explicitly selected
-  branch ID using `TransactionData::from_parts_on_branch`.
+- Added `TransactionData::from_parts_on_branch` so wallets can preserve the exact
+  signing branch ID when assembling V5 and V6 transactions
+  ([#920](https://github.com/zakura-core/common/pull/920)).
 
 ## [7.0.1-rc.2] - 2026-12-15
 
