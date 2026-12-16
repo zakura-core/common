@@ -571,7 +571,10 @@ mod tests {
         Party {
             ivk: PreparedIncomingViewingKey::new(&fvk.to_ivk(Scope::External)),
             ovk: fvk.to_ovk(Scope::External),
-            address: fvk.address_at(0u32, Scope::External),
+            address: fvk.address(
+                crate::keys::Diversifier::from_bytes(Default::default()),
+                Scope::External,
+            ),
         }
     }
 

@@ -471,7 +471,10 @@ mod tests {
             builder
                 .add_output(
                     Some(sender.to_ovk(Scope::External)),
-                    recipient(index).address_at(0u32, Scope::External),
+                    recipient(index).address(
+                        crate::keys::Diversifier::from_bytes(Default::default()),
+                        Scope::External,
+                    ),
                     NoteValue::from_raw(PAID_VALUE),
                     [0; 512],
                 )
@@ -581,7 +584,13 @@ mod tests {
                     (native, native_recovery)
                 };
                 let (note, address, _) = opened.unwrap();
-                assert_eq!(address, recipient(index).address_at(0u32, Scope::External));
+                assert_eq!(
+                    address,
+                    recipient(index).address(
+                        crate::keys::Diversifier::from_bytes(Default::default()),
+                        Scope::External
+                    )
+                );
                 assert_eq!(note.value(), NoteValue::from_raw(PAID_VALUE));
                 assert_eq!(recovered.unwrap().0, note);
             }
@@ -605,7 +614,10 @@ mod tests {
         let padding_keys = fvk(SENDER + 1);
         let padding = OutputInfo::new(
             None,
-            padding_keys.address_at(0u32, Scope::External),
+            padding_keys.address(
+                crate::keys::Diversifier::from_bytes(Default::default()),
+                Scope::External,
+            ),
             NoteValue::ZERO,
             NoteVersion::V3,
             [0; 512],
@@ -712,7 +724,10 @@ mod tests {
         builder
             .add_output(
                 None,
-                fvk(2).address_at(0u32, Scope::External),
+                fvk(2).address(
+                    crate::keys::Diversifier::from_bytes(Default::default()),
+                    Scope::External,
+                ),
                 NoteValue::from_raw(PAID_VALUE),
                 [0; 512],
             )
@@ -721,7 +736,10 @@ mod tests {
             .add_change_output(
                 owner.clone(),
                 None,
-                owner.address_at(0u32, Scope::Internal),
+                owner.address(
+                    crate::keys::Diversifier::from_bytes(Default::default()),
+                    Scope::Internal,
+                ),
                 NoteValue::from_raw(PAID_VALUE),
                 [0; 512],
             )
@@ -768,7 +786,10 @@ mod tests {
         for (note, path) in notes {
             builder.add_spend(owner.clone(), note, path).unwrap();
         }
-        let change_address: Address = owner.address_at(0u32, Scope::Internal);
+        let change_address: Address = owner.address(
+            crate::keys::Diversifier::from_bytes(Default::default()),
+            Scope::Internal,
+        );
         builder
             .add_change_output(
                 owner.clone(),
@@ -1001,7 +1022,10 @@ mod tests {
         builder
             .add_output(
                 None,
-                fvk(2).address_at(0u32, Scope::External),
+                fvk(2).address(
+                    crate::keys::Diversifier::from_bytes(Default::default()),
+                    Scope::External,
+                ),
                 NoteValue::ZERO,
                 [0; 512],
             )
