@@ -10,6 +10,13 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [7.0.1-rc.2] - 2026-12-15
+
+### Changed
+
+- PCZT updaters and signers now accept ZIP 48 key origins on both the external
+  and internal branches ([#918](https://github.com/zakura-core/common/pull/918)).
+
 ## [7.0.1-rc.1] - 2026-12-15
 
 ### Added
