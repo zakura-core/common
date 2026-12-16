@@ -429,6 +429,42 @@ impl<A: Authorization> TransactionData<A> {
         }
     }
 
+    /// Assemble V5 or V6 wallet transaction data using the exact branch selected
+    /// before signing. The caller must independently establish branch activation.
+    /// Returns `None` if the version is incompatible or V5 carries Ironwood.
+    /// The bundle requirements of [`Self::from_parts_v6`] still apply to V6.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts_on_branch(
+        version: TxVersion,
+        branch: TransactionBranch,
+        lock_time: u32,
+        expiry_height: BlockHeight,
+        transparent_bundle: Option<transparent::Bundle<A::TransparentAuth>>,
+        sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
+        orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
+        ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
+    ) -> Option<Self> {
+        if !matches!(version, TxVersion::V5 | TxVersion::V6)
+            || !version.valid_in_branch(branch.rules())
+            || (version == TxVersion::V5 && ironwood_bundle.is_some())
+        {
+            return None;
+        }
+        Some(Self {
+            version,
+            branch,
+            lock_time,
+            expiry_height,
+            transparent_bundle,
+            sprout_bundle: None,
+            sapling_bundle,
+            orchard_bundle,
+            ironwood_bundle,
+            v7: None,
+            pq: None,
+        })
+    }
+
     /// Constructs a V6 [`TransactionData`] from its constituent parts,
     /// including the Ironwood bundle.
     ///
