@@ -971,7 +971,7 @@ fn parsing_preserves_unusable_input_and_output_key_origins() {
         KeyOrigin::new(
             [0xf0; 32],
             48,
-            alloc::vec![1, 0, PQ_THRESHOLD_SCRIPT_TYPE, 1, 9],
+            alloc::vec![1, 0, PQ_THRESHOLD_SCRIPT_TYPE, 2, 9],
             BONSAI_SCHEME,
             0,
         ),
@@ -1519,7 +1519,8 @@ fn updater_checks_the_full_path_before_replacing_an_origin() {
         origin(333, alloc::vec![1, 0, 0, 0, 9]),
         origin(333, alloc::vec![1, 0, 2, 9]),
         origin(48, alloc::vec![1, 0, PQ_THRESHOLD_SCRIPT_TYPE, 9]),
-        origin(48, alloc::vec![1, 0, PQ_THRESHOLD_SCRIPT_TYPE, 1, 9]),
+        origin(48, alloc::vec![1, 0, PQ_THRESHOLD_SCRIPT_TYPE, 2, 9]),
+        origin(48, alloc::vec![1, 0, PQ_THRESHOLD_SCRIPT_TYPE, 1, 1 << 31]),
         origin(48, alloc::vec![1, 0, PQ_THRESHOLD_SCRIPT_TYPE, 0, 9, 0]),
     ] {
         assert_eq!(
@@ -2157,6 +2158,41 @@ mod threshold {
             BONSAI_SCHEME,
             0,
         )
+    }
+
+    #[test]
+    fn zip48_origins_preserve_both_branches_for_the_signer() {
+        let mut parts = threshold_pczt();
+        let tx = effects(&parts);
+        let bundle = parts.pq_transparent.as_mut().unwrap();
+        let seed = COSIGNERS[0];
+        let key = public_key(seed);
+        for branch in [0, 1] {
+            let origin = KeyOrigin::new(
+                fingerprint(seed),
+                48,
+                alloc::vec![TEST_COIN_TYPE, 0, PQ_THRESHOLD_SCRIPT_TYPE, branch, 9],
+                BONSAI_SCHEME,
+                0,
+            );
+            bundle.inputs_mut()[0]
+                .set_key_origin(&key, origin.clone())
+                .unwrap();
+            bundle.outputs_mut()[0]
+                .set_key_origin(&key, origin.clone())
+                .unwrap();
+            let mut parsed = reparse(bundle);
+            assert_eq!(parsed.outputs()[0].key_origins()[&key], origin);
+            let mut requested = Vec::new();
+            parsed
+                .sign_by_origin(&tx, &fingerprint(seed), TEST_COIN_TYPE, |_, origin| {
+                    requested.push(origin.clone());
+                    Ok::<_, Infallible>(None)
+                })
+                .unwrap();
+            assert_eq!(requested, [origin]);
+            assert!(parsed.inputs()[0].partial_signatures().is_empty());
+        }
     }
 
     /// Derive directly from the recorded ZIP 48 path, including the change level.
