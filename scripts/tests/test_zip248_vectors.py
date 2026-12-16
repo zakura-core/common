@@ -151,6 +151,17 @@ class DeliveryVectorsTest(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, reason):
                     oracle.digests(edited)
 
+    def test_oracle_rejects_delivery_payloads_without_actions(self):
+        vector = oracle.read_vectors(str(DELIVERY_VECTORS))[SHORTEST_DELIVERY]
+        length, _ = delivery_of(vector["tx"])
+        no_actions = oracle.cs(0)
+        flags = b"\x00"
+        for payload in [no_actions, no_actions + flags + oracle.cs(length)]:
+            with self.subTest(payload=payload.hex()):
+                edited = with_ironwood_payload(vector["tx"], lambda _: payload)
+                with self.assertRaises(AssertionError):
+                    oracle.digests(edited)
+
     def test_oracle_rejects_inconsistent_variants(self):
         vector = oracle.read_vectors(str(DELIVERY_VECTORS))[SHORTEST_DELIVERY]
         header, _, deltas, effects, auths = oracle.parse(bytes.fromhex(vector["tx"]))

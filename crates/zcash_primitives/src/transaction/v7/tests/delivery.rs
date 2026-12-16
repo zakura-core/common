@@ -555,6 +555,40 @@ fn malformed_delivery_payloads_are_rejected() {
     assert_malformed_delivery(&with_delivery_tail(SHORTEST, &trailing), "trailing byte");
 }
 
+/// An action count of zero, the first field of the effecting data.
+const NO_ACTIONS: u8 = 0;
+
+/// Effecting data of the delivery variant with an action count of zero is invalid,
+/// whether the count stands alone or is followed by flags and a delivery length. A
+/// bundle's actions are never empty, so the writer cannot emit either shape.
+#[test]
+fn delivery_payloads_without_actions_are_rejected() {
+    let delivery = vector_delivery(SHORTEST);
+    let (tx, _) = verifying_vector(&TEST_VECTORS[SHORTEST]);
+    let flag_byte = tx.ironwood_bundle().unwrap().flag_byte();
+    let mut with_flags_and_length = vec![NO_ACTIONS, flag_byte];
+    delivery
+        .entry_len()
+        .write(&mut with_flags_and_length)
+        .unwrap();
+    for (payload, case) in [
+        (vec![NO_ACTIONS], "the count alone"),
+        (
+            with_flags_and_length,
+            "the count, flags and a delivery length",
+        ),
+    ] {
+        let bytes = edit_vector(SHORTEST, |_, _, effects, _| {
+            let ironwood = position(effects, BundleType::IRONWOOD);
+            effects[ironwood].data = payload;
+        })
+        .unwrap();
+        assert_malformed_delivery(&bytes, case);
+        let err = Transaction::read(&bytes[..], BranchId::Nu9).unwrap_err();
+        assert!(err.to_string().contains("empty"), "{case}: {err}");
+    }
+}
+
 /// Sets the variant of every Ironwood entry in the maps chosen by `maps`, which lists the
 /// delta, effecting, and authorizing maps in that order.
 fn set_ironwood_variant(
