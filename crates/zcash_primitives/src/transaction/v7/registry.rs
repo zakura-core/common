@@ -89,8 +89,8 @@ impl BundleId {
     /// Ironwood, variant 0.
     pub const IRONWOOD: Self = Self::v0(BundleType::IRONWOOD);
     /// Ironwood with delivery data, variant 2: an Ironwood bundle whose effecting data
-    /// ends with one opaque byte string per action, which consensus bounds and commits
-    /// to but never interprets. Its other fields and its authorizing data are those of
+    /// ends with the length of its delivery entries and then one opaque entry of that
+    /// length per action, which consensus bounds and commits to but never interprets. Its other fields and its authorizing data are those of
     /// [`BundleId::IRONWOOD`]. It is active from NU9.
     ///
     /// The variant number is a prototype placeholder pending its assignment in ZIP

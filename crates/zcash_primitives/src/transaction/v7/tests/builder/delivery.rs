@@ -11,6 +11,7 @@ use core::convert::Infallible;
 
 use assert_matches::assert_matches;
 use blake2b_simd::Params;
+use nonempty::NonEmpty;
 use rand::{Rng, rng as thread_rng};
 
 use ::orchard::{
@@ -24,7 +25,7 @@ use ::orchard::{
     },
     bundle::{
         BatchValidator, BundleVersion,
-        delivery::{DeliveryBytes, DeliveryError, MAX_DELIVERY_LEN},
+        delivery::{DeliveryData, DeliveryEntry, DeliveryError, DeliveryLen, MAX_DELIVERY_LEN},
         testing::with_delivery_unchecked,
     },
     circuit::VerifyingKey,
@@ -137,9 +138,22 @@ fn sender() -> Recipient {
     Recipient::new(0)
 }
 
-/// Delivery data of `len` bytes, each `fill`.
-fn entry(len: usize, fill: u8) -> DeliveryBytes {
-    DeliveryBytes::from_bytes(vec![fill; len]).unwrap()
+/// The length of an ML-KEM-768 ciphertext, which pays for four logical actions.
+const KEM_CIPHERTEXT_LEN: usize = 1088;
+
+/// A delivery entry of `len` bytes, each `fill`.
+fn entry(len: usize, fill: u8) -> DeliveryEntry {
+    DeliveryEntry::from_bytes(vec![fill; len]).unwrap()
+}
+
+/// Delivery data of `entries`, which have one length.
+fn data(entries: Vec<DeliveryEntry>) -> DeliveryData {
+    DeliveryData::from_entries(NonEmpty::from_vec(entries).unwrap()).unwrap()
+}
+
+/// The entry length of `len` bytes.
+fn delivery_len(len: usize) -> DeliveryLen {
+    DeliveryLen::new(len).unwrap()
 }
 
 /// An NU9 builder whose Ironwood bundle is padded to [`PADDED_ACTIONS`].
@@ -269,13 +283,18 @@ fn non_payment_actions(n_actions: usize, payments: &[usize]) -> Vec<usize> {
 #[test]
 fn v7_builder_delivers_each_entry_with_its_output() {
     let payments = [
-        entry(1, 0x11),
-        entry(64, 0x22),
-        entry(MAX_DELIVERY_LEN, 0x33),
+        entry(KEM_CIPHERTEXT_LEN, 0x11),
+        entry(KEM_CIPHERTEXT_LEN, 0x22),
+        entry(KEM_CIPHERTEXT_LEN, 0x33),
     ];
-    let filler = entry(48, 0xee);
+    let filler = entry(KEM_CIPHERTEXT_LEN, 0xee);
     let (built, coin) = build_with(Box::new(
-        FixedEntries::new(payments.to_vec(), NonPaymentEntry::Fixed(filler.clone())).unwrap(),
+        FixedEntries::new(
+            delivery_len(KEM_CIPHERTEXT_LEN),
+            payments.to_vec(),
+            NonPaymentEntry::Fixed(filler.clone()),
+        )
+        .unwrap(),
     ));
     let vk = VerifyingKey::build(circuit_version());
     let tx = assert_full_node_accepts(built.transaction(), &[coin], &vk);
@@ -287,13 +306,17 @@ fn v7_builder_delivers_each_entry_with_its_output() {
 
     let bundle = tx.ironwood_bundle().unwrap();
     let delivery = bundle.delivery().unwrap();
-    assert_eq!(delivery.len(), usize::from(PADDED_ACTIONS));
+    assert_eq!(delivery.num_entries(), usize::from(PADDED_ACTIONS));
     let meta = built.ironwood_meta();
     let mut paid_actions = Vec::new();
     for (n, (recipient, expected)) in recipients().iter().zip(&payments).enumerate() {
         let index = meta.output_action_index(n).unwrap();
         paid_actions.push(index);
-        assert_eq!(&delivery[index], expected, "output {n}");
+        assert_eq!(
+            delivery.entry(index),
+            Some(expected.as_bytes()),
+            "output {n}"
+        );
         let action = &bundle.actions()[index];
         let (note, address, _) = try_note_decryption(
             &IronwoodDomain::for_action(action),
@@ -304,8 +327,12 @@ fn v7_builder_delivers_each_entry_with_its_output() {
         assert_eq!(address, recipient.address);
         assert_eq!(note.value().inner(), u64::from(PAYMENT));
     }
-    for index in non_payment_actions(delivery.len(), &paid_actions) {
-        assert_eq!(delivery[index], filler, "action {index}");
+    for index in non_payment_actions(delivery.num_entries(), &paid_actions) {
+        assert_eq!(
+            delivery.entry(index),
+            Some(filler.as_bytes()),
+            "action {index}"
+        );
     }
 }
 
@@ -357,6 +384,10 @@ struct ToyScheme {
 }
 
 impl DeliveryScheme for ToyScheme {
+    fn entry_len(&self) -> DeliveryLen {
+        delivery_len(TOY_ENTRY_LEN)
+    }
+
     fn deliver(
         &mut self,
         ctx: &DeliveryContext<'_>,
@@ -364,7 +395,7 @@ impl DeliveryScheme for ToyScheme {
     ) -> Result<DeliveryOutput, DeliverySchemeError> {
         let mut bytes = [0; TOY_ENTRY_LEN];
         rng.fill_bytes(&mut bytes);
-        let entry = DeliveryBytes::from_bytes(bytes.to_vec()).unwrap();
+        let entry = DeliveryEntry::from_bytes(bytes.to_vec())?;
         match ctx.role {
             OutputRole::Requested { index } if !self.legacy.contains(&index) => {
                 let key = toy_note_key(ctx.native_key, &bytes);
@@ -432,12 +463,12 @@ fn toy_hybrid_scheme_round_trips_through_the_hooks() {
     let tx = assert_full_node_accepts(built.transaction(), &[coin], &vk);
     let bundle = tx.ironwood_bundle().unwrap();
     let delivery = bundle.delivery().unwrap();
-    assert!(delivery.iter().all(|e| e.len() == TOY_ENTRY_LEN));
+    assert_eq!(delivery.entry_len(), delivery_len(TOY_ENTRY_LEN));
 
     for (n, recipient) in recipients().iter().enumerate() {
         let index = built.ironwood_meta().output_action_index(n).unwrap();
         let action = &bundle.actions()[index];
-        let entry = delivery[index].as_bytes();
+        let entry = delivery.entry(index).unwrap();
         let native = try_note_decryption(
             &IronwoodDomain::for_action(action),
             &recipient.ivk(),
@@ -564,6 +595,9 @@ fn prove(
         .unwrap()
 }
 
+/// The length of the entries of the signed transactions.
+const SIGNED_ENTRY_LEN: usize = 16;
+
 /// The signer and a full node agree on what a delivery bundle's signatures sign. A
 /// transaction is built with delivery data (by the transaction builder, and by attaching
 /// it to an unsigned bundle with `with_delivery`), proven, signed over the v7 digests of
@@ -578,8 +612,13 @@ fn signed_delivery_transaction_verifies_as_a_full_node_checks_it() {
     // Through the transaction builder.
     let (built, coin) = build_with(Box::new(
         FixedEntries::new(
-            vec![entry(16, 1), entry(17, 2), entry(18, 3)],
-            NonPaymentEntry::Random { len: 16 },
+            delivery_len(SIGNED_ENTRY_LEN),
+            vec![
+                entry(SIGNED_ENTRY_LEN, 1),
+                entry(SIGNED_ENTRY_LEN, 2),
+                entry(SIGNED_ENTRY_LEN, 3),
+            ],
+            NonPaymentEntry::Random,
         )
         .unwrap(),
     ));
@@ -587,7 +626,10 @@ fn signed_delivery_transaction_verifies_as_a_full_node_checks_it() {
 
     // Through `with_delivery` on an unsigned bundle.
     let plain = unsigned_ironwood_bundle(None);
-    let delivery = vec![entry(5, 0xa5), entry(6, 0x5a)];
+    let delivery = data(vec![
+        entry(SIGNED_ENTRY_LEN, 0xa5),
+        entry(SIGNED_ENTRY_LEN, 0x5a),
+    ]);
     let with_delivery = plain.clone().with_delivery(delivery.clone()).unwrap();
     let sighashes = signer_sighashes(&with_delivery);
     let plain_sighashes = signer_sighashes(&plain);
@@ -598,7 +640,7 @@ fn signed_delivery_transaction_verifies_as_a_full_node_checks_it() {
     let parsed = assert_full_node_accepts(&tx, &[], &vk);
     assert_eq!(
         parsed.ironwood_bundle().unwrap().delivery(),
-        Some(&delivery[..])
+        Some(&delivery)
     );
     assert_eq!(
         BundleId::of_ironwood_bundle(parsed.ironwood_bundle().unwrap()),
@@ -618,18 +660,31 @@ fn signed_delivery_transaction_verifies_as_a_full_node_checks_it() {
 #[test]
 fn delivery_data_is_bound_by_signatures_not_by_the_proof() {
     let vk = VerifyingKey::build(circuit_version());
-    let delivery = vec![entry(32, 0x0d), entry(32, 0x0e)];
+    const LEN: usize = 32;
+    let delivery = [entry(LEN, 0x0d), entry(LEN, 0x0e)];
     let unsigned = unsigned_ironwood_bundle(Some(Box::new(
         FixedEntries::new(
+            delivery_len(LEN),
             vec![delivery[0].clone()],
             NonPaymentEntry::Fixed(delivery[1].clone()),
         )
         .unwrap(),
     )));
     // The one requested output and the one padding action, in either order.
-    let mut placed = unsigned.delivery().unwrap().to_vec();
-    placed.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-    assert_eq!(placed, delivery);
+    let mut placed = unsigned
+        .delivery()
+        .unwrap()
+        .entries()
+        .map(<[u8]>::to_vec)
+        .collect::<Vec<_>>();
+    placed.sort();
+    assert_eq!(
+        placed,
+        delivery
+            .iter()
+            .map(|e| e.as_bytes().to_vec())
+            .collect::<Vec<_>>()
+    );
 
     let original_sighashes = signer_sighashes(&unsigned);
     let proven = prove(unsigned.clone());
@@ -638,10 +693,16 @@ fn delivery_data_is_bound_by_signatures_not_by_the_proof() {
     let original_bundle = original.ironwood_bundle().unwrap();
 
     // Change one delivery byte, keeping the proof and the signatures.
-    let mut changed = original_bundle.delivery().unwrap().to_vec();
-    let mut bytes = changed[0].as_bytes().to_vec();
+    let mut entries = original_bundle
+        .delivery()
+        .unwrap()
+        .entries()
+        .map(|bytes| DeliveryEntry::from_bytes(bytes.to_vec()).unwrap())
+        .collect::<Vec<_>>();
+    let mut bytes = entries[0].as_bytes().to_vec();
     bytes[0] ^= 1;
-    changed[0] = DeliveryBytes::from_bytes(bytes).unwrap();
+    entries[0] = DeliveryEntry::from_bytes(bytes).unwrap();
+    let changed = data(entries);
     let tampered = nu9_tx_with::<Authorized>(
         with_delivery_unchecked(original_bundle.clone(), changed.clone()).unwrap(),
     )
@@ -691,7 +752,7 @@ fn delivery_data_is_bound_by_signatures_not_by_the_proof() {
     );
     let resigned = assert_full_node_accepts(&resigned, &[], &vk);
     let resigned_bundle = resigned.ironwood_bundle().unwrap();
-    assert_eq!(resigned_bundle.delivery(), Some(&changed[..]));
+    assert_eq!(resigned_bundle.delivery(), Some(&changed));
     assert_eq!(
         resigned_bundle.authorization().proof().as_ref(),
         original_bundle.authorization().proof().as_ref()
@@ -701,11 +762,11 @@ fn delivery_data_is_bound_by_signatures_not_by_the_proof() {
 
 /// The builder refuses the delivery variant where consensus does: before NU9, in a
 /// coinbase transaction, in the Orchard pool, in a v6 transaction, and in a PCZT; and no
-/// entry can exceed [`MAX_DELIVERY_LEN`] bytes.
+/// entry can be empty or exceed [`MAX_DELIVERY_LEN`] bytes.
 #[test]
 fn builders_refuse_delivery_where_it_is_invalid() {
     let scheme = || -> Box<dyn DeliveryScheme> {
-        Box::new(FixedEntries::new(vec![], NonPaymentEntry::Empty).unwrap())
+        Box::new(FixedEntries::new(DeliveryLen::MIN, vec![], NonPaymentEntry::Random).unwrap())
     };
 
     // NU8.
@@ -796,26 +857,22 @@ fn builders_refuse_delivery_where_it_is_invalid() {
         Err(BuildError::DeliveryInPczt)
     );
 
-    // An entry of more than MAX_DELIVERY_LEN bytes cannot be made.
+    // An empty entry, or one of more than MAX_DELIVERY_LEN bytes, cannot be made.
     let too_long = MAX_DELIVERY_LEN + 1;
+    let too_long_error = Some(DeliveryError::TooLong {
+        len: u64::try_from(too_long).unwrap(),
+    });
     assert_eq!(
-        DeliveryBytes::from_bytes(vec![0; too_long]),
-        Err(DeliveryError::TooLong {
-            len: u64::try_from(too_long).unwrap()
-        })
+        DeliveryEntry::from_bytes(vec![0; too_long]).err(),
+        too_long_error
     );
-    assert_matches!(
-        FixedEntries::new(vec![], NonPaymentEntry::Random { len: too_long }),
-        Err(DeliveryError::TooLong { .. })
-    );
+    assert_eq!(DeliveryLen::new(too_long).err(), too_long_error);
+    assert_eq!(DeliveryEntry::from_bytes(vec![]), Err(DeliveryError::Empty));
+    assert_eq!(DeliveryLen::new(0), Err(DeliveryError::Empty));
 
     // A requested output without an entry stops the build.
     let mut missing = unsigned_builder_with_output();
-    missing
-        .enable_delivery(Box::new(
-            FixedEntries::new(vec![], NonPaymentEntry::Empty).unwrap(),
-        ))
-        .unwrap();
+    missing.enable_delivery(scheme()).unwrap();
     assert_matches!(
         missing.build::<ZatBalance>(thread_rng()),
         Err(BuildError::DeliveryScheme(_))
@@ -845,9 +902,9 @@ fn delivery_changes_the_signed_bundle_identifier() {
     let plain = unsigned_ironwood_bundle(None);
     let with_delivery = plain
         .clone()
-        .with_delivery(vec![DeliveryBytes::empty(), DeliveryBytes::empty()])
+        .with_delivery(data(vec![entry(1, 0), entry(1, 0)]))
         .unwrap();
-    // Even empty entries make the bundle `(4, 2)`, which every digest names.
+    // Even one-byte entries make the bundle `(4, 2)`, which every digest names.
     let plain_sighashes = signer_sighashes(&plain);
     let sighashes = signer_sighashes(&with_delivery);
     for (a, b) in plain_sighashes

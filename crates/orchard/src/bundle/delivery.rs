@@ -1,16 +1,26 @@
 //! The opaque per-action delivery data of the Ironwood delivery bundle variant.
 //!
-//! A v7 Ironwood bundle of the delivery variant carries one byte string per action after
-//! its flags. Consensus bounds its length and commits to it, but never interprets it:
-//! wallets use it to deliver data to the recipient of the action's output, such as a
-//! key encapsulation ciphertext.
+//! A v7 Ironwood bundle of the delivery variant carries one entry per action after its
+//! flags. Every entry of a bundle has the same length, which the bundle encodes once:
+//! `deliveryLen ‖ delivery[nActions]`, where `deliveryLen` is a canonical `compactSize`
+//! from 1 to [`MAX_DELIVERY_LEN`] and each entry is exactly `deliveryLen` bytes with no
+//! length of its own. Consensus bounds the entries and commits to them, but never
+//! interprets them: wallets use them to deliver data to the recipient of the action's
+//! output, such as a key encapsulation ciphertext.
 
 use alloc::vec::Vec;
 use core::fmt;
-use corez::io::{self, Read, Write};
+use core::num::NonZeroUsize;
 
-/// The largest number of bytes one action's delivery data may hold.
-pub const MAX_DELIVERY_LEN: usize = 2048;
+use corez::io::{self, Read, Write};
+use nonempty::NonEmpty;
+
+/// The largest length, in bytes, of a delivery entry, as a `u16`, which every length fits
+/// in.
+const MAX_DELIVERY_LEN_U16: u16 = 2048;
+
+/// The largest number of bytes one action's delivery entry may hold.
+pub const MAX_DELIVERY_LEN: usize = MAX_DELIVERY_LEN_U16 as usize;
 
 /// The largest length that a `compactSize` encodes in its first byte alone.
 const COMPACT_SIZE_MAX_SINGLE_BYTE: u8 = 0xfc;
@@ -21,44 +31,46 @@ const COMPACT_SIZE_U32_MARKER: u8 = 0xfe;
 /// The first byte of a `compactSize` whose value follows as a little-endian `u64`.
 const COMPACT_SIZE_U64_MARKER: u8 = 0xff;
 
-/// One action's delivery data: an opaque byte string of at most [`MAX_DELIVERY_LEN`]
-/// bytes.
-///
-/// Its encoding is `compactSize(len) || bytes[len]`, with a canonical `compactSize`.
-#[derive(Clone, Default, PartialEq, Eq, Hash)]
-pub struct DeliveryBytes(Vec<u8>);
-
-impl fmt::Debug for DeliveryBytes {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("DeliveryBytes")
-            .field(&hex::encode(&self.0))
-            .finish()
-    }
-}
-
-/// An error in constructing or decoding [`DeliveryBytes`].
+/// An error in constructing or decoding delivery data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DeliveryError {
-    /// The delivery data is longer than [`MAX_DELIVERY_LEN`] bytes.
+    /// A delivery entry, or the length of every entry of a bundle, is zero bytes. Every
+    /// entry has at least one byte.
+    Empty,
+    /// A delivery entry is longer than [`MAX_DELIVERY_LEN`] bytes.
     TooLong {
-        /// The length of the rejected data, or of its encoded length prefix.
+        /// The rejected length, as given or as decoded from its length prefix.
         len: u64,
     },
     /// The length prefix is not the canonical `compactSize` encoding of its value.
     NonCanonicalLength,
+    /// A delivery entry does not have the length that every entry of its bundle must
+    /// have.
+    LengthMismatch {
+        /// The length every entry must have.
+        expected: DeliveryLen,
+        /// The length of the entry that differs.
+        found: DeliveryLen,
+    },
 }
 
 impl fmt::Display for DeliveryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            DeliveryError::Empty => f.write_str("a delivery entry must have at least one byte"),
             DeliveryError::TooLong { len } => write!(
                 f,
-                "delivery data of {len} bytes is longer than {MAX_DELIVERY_LEN} bytes"
+                "a delivery entry of {len} bytes is longer than {MAX_DELIVERY_LEN} bytes"
             ),
             DeliveryError::NonCanonicalLength => {
-                f.write_str("the length of the delivery data is not a canonical compactSize")
+                f.write_str("the length of the delivery entries is not a canonical compactSize")
             }
+            DeliveryError::LengthMismatch { expected, found } => write!(
+                f,
+                "a delivery entry of {found} bytes is in a bundle whose entries are {expected} \
+                 bytes long"
+            ),
         }
     }
 }
@@ -71,78 +83,126 @@ impl From<DeliveryError> for io::Error {
     }
 }
 
-impl DeliveryBytes {
-    /// Delivery data with no bytes.
-    pub fn empty() -> Self {
-        Self(Vec::new())
-    }
+/// The length of a delivery entry: from 1 to [`MAX_DELIVERY_LEN`] bytes.
+///
+/// Its encoding is a canonical `compactSize`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DeliveryLen(u16);
 
-    /// Constructs delivery data from its bytes, which must number at most
-    /// [`MAX_DELIVERY_LEN`].
-    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, DeliveryError> {
-        if bytes.len() > MAX_DELIVERY_LEN {
-            return Err(DeliveryError::TooLong {
-                len: bytes.len() as u64,
-            });
+impl DeliveryLen {
+    /// The shortest length an entry may have.
+    pub const MIN: Self = Self(1);
+    /// The longest length an entry may have, [`MAX_DELIVERY_LEN`].
+    pub const MAX: Self = Self(MAX_DELIVERY_LEN_U16);
+
+    /// Returns the length of `len` bytes, which must be from 1 to [`MAX_DELIVERY_LEN`].
+    pub fn new(len: usize) -> Result<Self, DeliveryError> {
+        match u16::try_from(len) {
+            Ok(0) => Err(DeliveryError::Empty),
+            Ok(len) if len <= MAX_DELIVERY_LEN_U16 => Ok(Self(len)),
+            _ => Err(DeliveryError::TooLong {
+                len: u64::try_from(len).unwrap_or(u64::MAX),
+            }),
         }
-        Ok(Self(bytes))
     }
 
-    /// Returns the bytes of the delivery data.
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+    /// Returns the number of bytes.
+    pub fn get(self) -> usize {
+        usize::from(self.0)
     }
 
-    /// Returns the bytes of the delivery data, consuming it.
-    pub fn into_bytes(self) -> Vec<u8> {
-        self.0
-    }
-
-    /// Returns the number of bytes of the delivery data.
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Returns `true` if the delivery data has no bytes.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// Reads delivery data: a canonical `compactSize` length of at most
-    /// [`MAX_DELIVERY_LEN`], then that many bytes.
+    /// Reads a canonical `compactSize` length from 1 to [`MAX_DELIVERY_LEN`].
     ///
-    /// The length is checked before any of the data is read or allocated.
+    /// The value is checked before anything that it measures is read or allocated.
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
-        let len = read_len(&mut reader)?;
-        let mut bytes = alloc::vec![0; len];
-        reader.read_exact(&mut bytes)?;
-        Ok(Self(bytes))
+        let mut first = [0; 1];
+        reader.read_exact(&mut first)?;
+        // Each wider encoding is canonical only for values that the narrower ones cannot
+        // encode.
+        let (value, canonical_min): (u64, u64) = match first[0] {
+            len @ 0..=COMPACT_SIZE_MAX_SINGLE_BYTE => (len.into(), 0),
+            COMPACT_SIZE_U16_MARKER => {
+                let mut bytes = [0; 2];
+                reader.read_exact(&mut bytes)?;
+                (
+                    u16::from_le_bytes(bytes).into(),
+                    u64::from(COMPACT_SIZE_U16_MARKER),
+                )
+            }
+            COMPACT_SIZE_U32_MARKER => {
+                let mut bytes = [0; 4];
+                reader.read_exact(&mut bytes)?;
+                (u32::from_le_bytes(bytes).into(), u64::from(u16::MAX) + 1)
+            }
+            COMPACT_SIZE_U64_MARKER => {
+                let mut bytes = [0; 8];
+                reader.read_exact(&mut bytes)?;
+                (u64::from_le_bytes(bytes), u64::from(u32::MAX) + 1)
+            }
+        };
+        if value < canonical_min {
+            return Err(DeliveryError::NonCanonicalLength.into());
+        }
+        let len = usize::try_from(value).map_err(|_| DeliveryError::TooLong { len: value })?;
+        Ok(Self::new(len)?)
     }
 
-    /// Writes the delivery data: its `compactSize` length, then its bytes.
+    /// Writes the length as a canonical `compactSize`: one byte for lengths below 253 and
+    /// three bytes otherwise, since every length fits in a `u16`.
     pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
-        writer.write_all(&self.encoded_len_prefix())?;
-        writer.write_all(&self.0)
-    }
-
-    /// Returns the canonical `compactSize` encoding of the length, which is one byte below
-    /// [`COMPACT_SIZE_U16_MARKER`] and three bytes otherwise, since every length fits in a
-    /// `u16`.
-    fn encoded_len_prefix(&self) -> Vec<u8> {
-        match u8::try_from(self.0.len()) {
-            Ok(len) if len <= COMPACT_SIZE_MAX_SINGLE_BYTE => alloc::vec![len],
+        match u8::try_from(self.0) {
+            Ok(len) if len <= COMPACT_SIZE_MAX_SINGLE_BYTE => writer.write_all(&[len]),
             _ => {
-                let len = u16::try_from(self.0.len())
-                    .expect("delivery data is at most MAX_DELIVERY_LEN bytes long");
-                let mut prefix = alloc::vec![COMPACT_SIZE_U16_MARKER];
-                prefix.extend_from_slice(&len.to_le_bytes());
-                prefix
+                writer.write_all(&[COMPACT_SIZE_U16_MARKER])?;
+                writer.write_all(&self.0.to_le_bytes())
             }
         }
     }
 }
 
-impl TryFrom<Vec<u8>> for DeliveryBytes {
+impl fmt::Display for DeliveryLen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// One action's delivery entry: an opaque byte string of 1 to [`MAX_DELIVERY_LEN`] bytes.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct DeliveryEntry(Vec<u8>);
+
+impl fmt::Debug for DeliveryEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("DeliveryEntry")
+            .field(&hex::encode(&self.0))
+            .finish()
+    }
+}
+
+impl DeliveryEntry {
+    /// Constructs a delivery entry from its bytes, which must number from 1 to
+    /// [`MAX_DELIVERY_LEN`].
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, DeliveryError> {
+        DeliveryLen::new(bytes.len())?;
+        Ok(Self(bytes))
+    }
+
+    /// Returns the bytes of the entry.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Returns the bytes of the entry, consuming it.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+
+    /// Returns the length of the entry.
+    pub fn entry_len(&self) -> DeliveryLen {
+        DeliveryLen::new(self.0.len()).expect("the length was checked at construction")
+    }
+}
+
+impl TryFrom<Vec<u8>> for DeliveryEntry {
     type Error = DeliveryError;
 
     fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
@@ -150,40 +210,97 @@ impl TryFrom<Vec<u8>> for DeliveryBytes {
     }
 }
 
-/// Reads a canonical `compactSize` length prefix and checks it against
-/// [`MAX_DELIVERY_LEN`].
-fn read_len<R: Read>(mut reader: R) -> io::Result<usize> {
-    let mut first = [0; 1];
-    reader.read_exact(&mut first)?;
-    // Each wider encoding is canonical only for values that the narrower ones cannot
-    // encode.
-    let (value, canonical_min): (u64, u64) = match first[0] {
-        len @ 0..=COMPACT_SIZE_MAX_SINGLE_BYTE => (len.into(), 0),
-        COMPACT_SIZE_U16_MARKER => {
-            let mut bytes = [0; 2];
-            reader.read_exact(&mut bytes)?;
-            (
-                u16::from_le_bytes(bytes).into(),
-                u64::from(COMPACT_SIZE_U16_MARKER),
+/// The delivery data of an Ironwood bundle of the delivery variant: at least one entry,
+/// all of one length.
+///
+/// Holding the entries as one length and their concatenation makes entries of different
+/// lengths unrepresentable. Its encoding is `deliveryLen ‖ delivery[n]`, with
+/// `deliveryLen` a canonical `compactSize` and no length before each entry.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct DeliveryData {
+    entry_len: DeliveryLen,
+    /// The entries, each `entry_len` bytes long, one after another.
+    bytes: Vec<u8>,
+}
+
+impl fmt::Debug for DeliveryData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeliveryData")
+            .field("entry_len", &self.entry_len)
+            .field(
+                "entries",
+                &self.entries().map(hex::encode).collect::<Vec<_>>(),
             )
-        }
-        COMPACT_SIZE_U32_MARKER => {
-            let mut bytes = [0; 4];
-            reader.read_exact(&mut bytes)?;
-            (u32::from_le_bytes(bytes).into(), u64::from(u16::MAX) + 1)
-        }
-        COMPACT_SIZE_U64_MARKER => {
-            let mut bytes = [0; 8];
-            reader.read_exact(&mut bytes)?;
-            (u64::from_le_bytes(bytes), u64::from(u32::MAX) + 1)
-        }
-    };
-    if value < canonical_min {
-        return Err(DeliveryError::NonCanonicalLength.into());
+            .finish()
     }
-    match usize::try_from(value) {
-        Ok(len) if len <= MAX_DELIVERY_LEN => Ok(len),
-        _ => Err(DeliveryError::TooLong { len: value }.into()),
+}
+
+impl DeliveryData {
+    /// Constructs delivery data from its entries, in action order, which must all have
+    /// the length of the first.
+    ///
+    /// Returns [`DeliveryError::LengthMismatch`] for the first entry whose length differs.
+    pub fn from_entries(entries: NonEmpty<DeliveryEntry>) -> Result<Self, DeliveryError> {
+        let entry_len = entries.head.entry_len();
+        let mut bytes = Vec::with_capacity(entries.len() * entry_len.get());
+        for entry in entries {
+            let found = entry.entry_len();
+            if found != entry_len {
+                return Err(DeliveryError::LengthMismatch {
+                    expected: entry_len,
+                    found,
+                });
+            }
+            bytes.extend_from_slice(entry.as_bytes());
+        }
+        Ok(Self { entry_len, bytes })
+    }
+
+    /// Returns the length that every entry has.
+    pub fn entry_len(&self) -> DeliveryLen {
+        self.entry_len
+    }
+
+    /// Returns the number of entries, which is at least one.
+    pub fn num_entries(&self) -> usize {
+        self.bytes.len() / self.entry_len.get()
+    }
+
+    /// Returns the entries, in action order.
+    pub fn entries(&self) -> core::slice::ChunksExact<'_, u8> {
+        self.bytes.chunks_exact(self.entry_len.get())
+    }
+
+    /// Returns the entry at `index`, if there is one.
+    pub fn entry(&self, index: usize) -> Option<&[u8]> {
+        self.entries().nth(index)
+    }
+
+    /// Reads delivery data of `num_entries` entries: the length of every entry, a
+    /// canonical `compactSize` from 1 to [`MAX_DELIVERY_LEN`], then the entries, one after
+    /// another.
+    ///
+    /// The length is checked before any entry is read or allocated.
+    pub fn read<R: Read>(mut reader: R, num_entries: NonZeroUsize) -> io::Result<Self> {
+        let entry_len = DeliveryLen::read(&mut reader)?;
+        let total = num_entries
+            .get()
+            .checked_mul(entry_len.get())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the delivery entries do not fit in memory",
+                )
+            })?;
+        let mut bytes = alloc::vec![0; total];
+        reader.read_exact(&mut bytes)?;
+        Ok(Self { entry_len, bytes })
+    }
+
+    /// Writes the delivery data: the length of every entry, then the entries.
+    pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
+        self.entry_len.write(&mut writer)?;
+        writer.write_all(&self.bytes)
     }
 }
 
@@ -191,21 +308,35 @@ fn read_len<R: Read>(mut reader: R) -> io::Result<usize> {
 #[cfg(any(test, feature = "test-dependencies"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "test-dependencies")))]
 pub mod testing {
-    use alloc::vec::Vec;
-
+    use nonempty::NonEmpty;
     use proptest::{collection::vec, prelude::*};
 
-    use super::{DeliveryBytes, MAX_DELIVERY_LEN};
+    use super::{DeliveryData, DeliveryEntry, DeliveryLen, MAX_DELIVERY_LEN};
 
-    /// An arbitrary [`DeliveryBytes`] of any length up to [`MAX_DELIVERY_LEN`].
-    pub fn arb_delivery_bytes() -> impl Strategy<Value = DeliveryBytes> {
-        vec(any::<u8>(), 0..=MAX_DELIVERY_LEN)
-            .prop_map(|bytes| DeliveryBytes::from_bytes(bytes).expect("the length is in range"))
+    /// An arbitrary [`DeliveryLen`].
+    pub fn arb_delivery_len() -> impl Strategy<Value = DeliveryLen> {
+        (1..=MAX_DELIVERY_LEN)
+            .prop_map(|len| DeliveryLen::new(len).expect("the length is in range"))
     }
 
-    /// Arbitrary delivery data for a bundle of `n_actions` actions.
-    pub fn arb_delivery(n_actions: usize) -> impl Strategy<Value = Vec<DeliveryBytes>> {
-        vec(arb_delivery_bytes(), n_actions)
+    /// An arbitrary [`DeliveryEntry`] of `len` bytes.
+    pub fn arb_delivery_entry(len: DeliveryLen) -> impl Strategy<Value = DeliveryEntry> {
+        vec(any::<u8>(), len.get())
+            .prop_map(|bytes| DeliveryEntry::from_bytes(bytes).expect("the length is in range"))
+    }
+
+    /// Arbitrary delivery data for a bundle of `n_actions` actions, which must be at least
+    /// one, with entries of an arbitrary length.
+    pub fn arb_delivery(n_actions: usize) -> impl Strategy<Value = DeliveryData> {
+        assert!(n_actions > 0, "a bundle has at least one action");
+        arb_delivery_len().prop_flat_map(move |len| {
+            vec(arb_delivery_entry(len), n_actions).prop_map(|entries| {
+                DeliveryData::from_entries(
+                    NonEmpty::from_vec(entries).expect("there is at least one action"),
+                )
+                .expect("every entry has the same length")
+            })
+        })
     }
 }
 
@@ -213,20 +344,29 @@ pub mod testing {
 mod tests {
     use alloc::{
         string::{String, ToString},
+        vec,
         vec::Vec,
     };
+    use core::num::NonZeroUsize;
 
+    use nonempty::{NonEmpty, nonempty};
     use proptest::prelude::*;
 
     use super::{
-        COMPACT_SIZE_U16_MARKER, COMPACT_SIZE_U32_MARKER, COMPACT_SIZE_U64_MARKER, DeliveryBytes,
-        DeliveryError, MAX_DELIVERY_LEN, testing::arb_delivery_bytes,
+        COMPACT_SIZE_U16_MARKER, COMPACT_SIZE_U32_MARKER, COMPACT_SIZE_U64_MARKER, DeliveryData,
+        DeliveryEntry, DeliveryError, DeliveryLen, MAX_DELIVERY_LEN, testing::arb_delivery,
     };
 
     /// The smallest length whose `compactSize` takes three bytes.
     const FIRST_THREE_BYTE_LEN: usize = 253;
+    /// The number of entries of the delivery data the decoding tests use.
+    const ENTRIES: usize = 2;
+    /// The length of each entry of the delivery data the decoding tests use.
+    const SHORT: usize = 32;
+    /// The byte every entry of the decoding tests is filled with.
+    const FILL: u8 = 7;
 
-    fn encode(delivery: &DeliveryBytes) -> Vec<u8> {
+    fn encode(delivery: &DeliveryData) -> Vec<u8> {
         let mut buf = Vec::new();
         delivery
             .write(&mut buf)
@@ -234,57 +374,114 @@ mod tests {
         buf
     }
 
-    /// Returns the message of the error that decoding `bytes` fails with, which is the
-    /// message of the [`DeliveryError`] it wraps.
+    fn entries() -> NonZeroUsize {
+        NonZeroUsize::new(ENTRIES).unwrap()
+    }
+
+    /// `ENTRIES` entries of `len` bytes each, behind `prefix`.
+    fn with_prefix(prefix: &[u8], len: usize) -> Vec<u8> {
+        let mut bytes = prefix.to_vec();
+        bytes.extend(core::iter::repeat_n(FILL, ENTRIES * len));
+        bytes
+    }
+
+    /// Returns the message of the error that decoding `bytes` as `ENTRIES` entries fails
+    /// with, which is the message of the [`DeliveryError`] it wraps.
     fn decode_error(bytes: &[u8]) -> String {
-        DeliveryBytes::read(bytes)
+        DeliveryData::read(bytes, entries())
             .expect_err("the encoding is invalid")
             .to_string()
     }
 
+    fn entry(len: usize) -> DeliveryEntry {
+        DeliveryEntry::from_bytes(vec![FILL; len]).unwrap()
+    }
+
     proptest! {
         #[test]
-        fn round_trips(delivery in arb_delivery_bytes()) {
+        fn round_trips(delivery in arb_delivery(ENTRIES)) {
             let encoded = encode(&delivery);
             let mut reader = &encoded[..];
-            prop_assert_eq!(DeliveryBytes::read(&mut reader).unwrap(), delivery);
+            prop_assert_eq!(&DeliveryData::read(&mut reader, entries()).unwrap(), &delivery);
             prop_assert!(reader.is_empty());
+            prop_assert_eq!(delivery.num_entries(), ENTRIES);
+            prop_assert_eq!(delivery.entries().len(), ENTRIES);
+            for entry in delivery.entries() {
+                prop_assert_eq!(entry.len(), delivery.entry_len().get());
+            }
         }
     }
 
     #[test]
     fn length_prefix_is_canonical_at_the_boundaries() {
         for (len, prefix_len) in [
-            (0, 1),
+            (1, 1),
             (FIRST_THREE_BYTE_LEN - 1, 1),
             (FIRST_THREE_BYTE_LEN, 3),
             (MAX_DELIVERY_LEN, 3),
         ] {
-            let delivery = DeliveryBytes::from_bytes(alloc::vec![0; len]).unwrap();
-            assert_eq!(encode(&delivery).len(), prefix_len + len, "length {len}");
+            let delivery = DeliveryData::from_entries(nonempty![entry(len), entry(len)]).unwrap();
+            assert_eq!(
+                encode(&delivery).len(),
+                prefix_len + ENTRIES * len,
+                "length {len}"
+            );
         }
     }
 
     #[test]
-    fn rejects_too_long_data() {
+    fn entries_are_one_after_another_without_lengths() {
+        let delivery = DeliveryData::from_entries(nonempty![
+            DeliveryEntry::from_bytes(vec![0, 1, 2]).unwrap(),
+            DeliveryEntry::from_bytes(vec![3, 4, 5]).unwrap(),
+        ])
+        .unwrap();
+        let three = u8::try_from(delivery.entry_len().get()).unwrap();
+        assert_eq!(encode(&delivery), [three, 0, 1, 2, 3, 4, 5]);
+        assert_eq!(delivery.entry(1), Some(&[3, 4, 5][..]));
+        assert_eq!(delivery.entry(ENTRIES), None);
+    }
+
+    #[test]
+    fn entries_must_have_one_length() {
         assert_eq!(
-            DeliveryBytes::from_bytes(alloc::vec![0; MAX_DELIVERY_LEN + 1]),
-            Err(DeliveryError::TooLong {
-                len: (MAX_DELIVERY_LEN + 1) as u64
+            DeliveryData::from_entries(nonempty![entry(SHORT), entry(SHORT + 1)]),
+            Err(DeliveryError::LengthMismatch {
+                expected: DeliveryLen::new(SHORT).unwrap(),
+                found: DeliveryLen::new(SHORT + 1).unwrap(),
             })
         );
-        // The length is rejected before any data is read: none follows it here.
-        let too_long = u16::try_from(MAX_DELIVERY_LEN + 1).unwrap();
-        let mut encoded = alloc::vec![COMPACT_SIZE_U16_MARKER];
-        encoded.extend_from_slice(&too_long.to_le_bytes());
+    }
+
+    #[test]
+    fn rejects_empty_entries() {
+        assert_eq!(DeliveryEntry::from_bytes(vec![]), Err(DeliveryError::Empty));
+        assert_eq!(DeliveryLen::new(0), Err(DeliveryError::Empty));
+        // A zero length is rejected before anything follows it.
+        assert_eq!(decode_error(&[0]), DeliveryError::Empty.to_string());
+    }
+
+    #[test]
+    fn rejects_too_long_entries() {
+        let too_long = MAX_DELIVERY_LEN + 1;
+        assert_eq!(
+            DeliveryEntry::from_bytes(vec![0; too_long]),
+            Err(DeliveryError::TooLong {
+                len: u64::try_from(too_long).unwrap()
+            })
+        );
+        assert_eq!(DeliveryLen::new(MAX_DELIVERY_LEN), Ok(DeliveryLen::MAX));
+        // The length is rejected before any entry is read: none follows it here.
+        let mut encoded = vec![COMPACT_SIZE_U16_MARKER];
+        encoded.extend_from_slice(&u16::try_from(too_long).unwrap().to_le_bytes());
         assert_eq!(
             decode_error(&encoded),
             DeliveryError::TooLong {
-                len: (MAX_DELIVERY_LEN + 1) as u64
+                len: u64::try_from(too_long).unwrap()
             }
             .to_string()
         );
-        let mut huge = alloc::vec![COMPACT_SIZE_U64_MARKER];
+        let mut huge = vec![COMPACT_SIZE_U64_MARKER];
         huge.extend_from_slice(&u64::MAX.to_le_bytes());
         assert_eq!(
             decode_error(&huge),
@@ -294,28 +491,38 @@ mod tests {
 
     #[test]
     fn rejects_non_canonical_lengths() {
-        let small = 32u16;
-        let mut wide = alloc::vec![COMPACT_SIZE_U16_MARKER];
-        wide.extend_from_slice(&small.to_le_bytes());
-        wide.extend_from_slice(&[0; 32]);
-        assert_eq!(
-            decode_error(&wide),
-            DeliveryError::NonCanonicalLength.to_string()
-        );
-
-        let mut wider = alloc::vec![COMPACT_SIZE_U32_MARKER];
-        wider.extend_from_slice(&u32::from(small).to_le_bytes());
-        assert_eq!(
-            decode_error(&wider),
-            DeliveryError::NonCanonicalLength.to_string()
-        );
+        let short = u16::try_from(SHORT).unwrap();
+        let mut wide = vec![COMPACT_SIZE_U16_MARKER];
+        wide.extend_from_slice(&short.to_le_bytes());
+        let mut wider = vec![COMPACT_SIZE_U32_MARKER];
+        wider.extend_from_slice(&u32::from(short).to_le_bytes());
+        let mut widest = vec![COMPACT_SIZE_U64_MARKER];
+        widest.extend_from_slice(&u64::from(short).to_le_bytes());
+        for prefix in [wide, wider, widest] {
+            assert_eq!(
+                decode_error(&with_prefix(&prefix, SHORT)),
+                DeliveryError::NonCanonicalLength.to_string(),
+                "prefix {prefix:02x?}"
+            );
+        }
     }
 
     #[test]
     fn rejects_truncated_data() {
-        let delivery = DeliveryBytes::from_bytes(alloc::vec![7; 32]).unwrap();
-        let encoded = encode(&delivery);
-        let err = DeliveryBytes::read(&encoded[..encoded.len() - 1]).unwrap_err();
+        let short = u8::try_from(SHORT).unwrap();
+        let mut encoded = with_prefix(&[short], SHORT);
+        encoded.pop();
+        let err = DeliveryData::read(&encoded[..], entries()).unwrap_err();
         assert_eq!(err.kind(), corez::io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn debug_shows_each_entry() {
+        let delivery = DeliveryData::from_entries(NonEmpty::new(
+            DeliveryEntry::from_bytes(vec![0xab]).unwrap(),
+        ))
+        .unwrap();
+        let debug = alloc::format!("{delivery:?}");
+        assert!(debug.contains("\"ab\""), "{debug}");
     }
 }

@@ -1335,7 +1335,7 @@ impl<P, U> Builder<P, U> {
     fn has_ironwood_delivery(&self) -> bool {
         self.ironwood_builder
             .as_ref()
-            .is_some_and(orchard::builder::Builder::delivery_enabled)
+            .is_some_and(|builder| builder.delivery_entry_len().is_some())
     }
 
     /// Checks the rules for an Ironwood bundle of the delivery variant in a transaction of
@@ -1746,11 +1746,12 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     }
 
     /// Makes the Ironwood bundle one of the v7 delivery variant ([ZIP 248] bundle
-    /// `(4, 2)`): each of its actions carries an opaque byte string, which `scheme`
-    /// makes as the builder encrypts that action's output note. The scheme makes an entry
-    /// for every action, the outputs the builder adds itself (padding and change) as well
-    /// as the requested ones; see [`orchard::builder::delivery`] for what it sees and must
-    /// do. [`orchard::builder::delivery::FixedEntries`] gives each requested output a
+    /// `(4, 2)`): each of its actions carries an opaque entry, all of the length `scheme`
+    /// declares, which `scheme` makes as the builder encrypts that action's output note.
+    /// The scheme makes an entry for every action, the outputs the builder adds itself
+    /// (padding and change) as well as the requested ones; see
+    /// [`orchard::builder::delivery`] for what it sees and must do.
+    /// [`orchard::builder::delivery::FixedEntries`] gives each requested output a
     /// supplied entry and every other action a chosen filler.
     ///
     /// The transaction is then built as v7. Requested outputs are numbered as

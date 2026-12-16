@@ -11,7 +11,7 @@ use orchard::{
     Action, Anchor, ValuePool,
     bundle::{
         Authorization, Authorized, BundleVersion, Flags, commitments::V7SignatureField,
-        delivery::DeliveryBytes,
+        delivery::DeliveryData,
     },
     note::{ExtractedNoteCommitment, Nullifier, TransmittedNoteCiphertext},
     primitives::redpallas::{self, SigType, Signature, SpendAuth, VerificationKey},
@@ -159,7 +159,8 @@ fn read_actions_without_auth<R: Read>(mut reader: R) -> io::Result<Vec<Action<()
 
 /// The effecting data of a v7 Orchard or Ironwood bundle ([ZIP 248]): its Actions
 /// without authorization, and its encoded flags, followed for the Ironwood delivery
-/// variant ([`v7::BundleId::IRONWOOD_DELIVERY`]) by the delivery data of each Action.
+/// variant ([`v7::BundleId::IRONWOOD_DELIVERY`]) by its delivery data: the length of
+/// every entry, then one entry per Action.
 ///
 /// The encoding of the Actions and flags is the same for both pools, every variant, and
 /// every bundle version. Which flags a bundle may set depends on its [`BundleVersion`],
@@ -170,7 +171,7 @@ pub(crate) struct V7Effects {
     actions: NonEmpty<Action<()>>,
     flag_byte: u8,
     /// One entry per Action, present exactly for the Ironwood delivery variant.
-    delivery: Option<Vec<DeliveryBytes>>,
+    delivery: Option<DeliveryData>,
 }
 
 /// The authorizing data of a v7 Orchard or Ironwood bundle, with each `sighashInfo` of
@@ -188,10 +189,10 @@ impl V7Effects {
     pub(crate) fn read_for<R: Read>(bundle: v7::BundleId, mut reader: R) -> io::Result<Self> {
         let mut effects = Self::read(&mut reader)?;
         if bundle == v7::BundleId::IRONWOOD_DELIVERY {
-            // `nActions` entries, each of which checks its length before reading it.
-            effects.delivery = Some(Array::read(&mut reader, effects.actions.len(), |r| {
-                DeliveryBytes::read(r)
-            })?);
+            // `nActions` entries, whose one length is checked before any is read.
+            let entries = core::num::NonZeroUsize::new(effects.actions.len())
+                .expect("the effecting data has at least one Action");
+            effects.delivery = Some(DeliveryData::read(&mut reader, entries)?);
         }
         Ok(effects)
     }
@@ -337,10 +338,10 @@ pub(crate) fn write_v7_effects<W: Write>(
         write_action_without_auth(w, a)
     })?;
     writer.write_all(&[bundle.flag_byte()])?;
-    for entry in bundle.delivery().into_iter().flatten() {
-        entry.write(&mut writer)?;
+    match bundle.delivery() {
+        Some(delivery) => delivery.write(writer),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Writes the authorizing data of a v7 Orchard or Ironwood bundle.

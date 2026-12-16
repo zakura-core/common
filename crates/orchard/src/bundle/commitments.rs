@@ -5,7 +5,7 @@ use blake2b_simd::{Hash as Blake2bHash, Params, State};
 use crate::{
     Action, Anchor, ValuePool,
     bundle::{
-        Authorization, Authorized, Bundle, CommitmentError, TxVersion, delivery::DeliveryBytes,
+        Authorization, Authorized, Bundle, CommitmentError, TxVersion, delivery::DeliveryData,
     },
 };
 
@@ -28,6 +28,9 @@ const ZCASH_IRONWOOD_V7_SIGS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthIrnwdHas
 /// The personalization of `ironwood_delivery_digest`, the digest of the delivery data of
 /// an Ironwood bundle of the v7 delivery variant.
 const ZCASH_IRONWOOD_DELIVERY_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdIrnDlvrHash";
+/// The personalization of the digest of one delivery entry, which
+/// `ironwood_delivery_digest` hashes in place of the entry itself.
+const ZCASH_IRONWOOD_DELIVERY_ENTRY_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdIrnDlvEHash";
 
 /// The field encoding of a v7 `sighashInfo` selecting sighash variant 0, which has no
 /// associated data: `sizeSighashInfo = 1` followed by `sighashVariant = 0`.
@@ -222,37 +225,49 @@ pub fn hash_v7_bundle_effects<'a, S: 'a>(
 }
 
 /// The effects digest of a v7 Ironwood bundle of the delivery variant, from its
-/// Actions, its encoded `flagsOrchard` byte, and the delivery data of each Action in
-/// Action order.
+/// Actions, its encoded `flagsOrchard` byte, and its delivery data.
 ///
-/// This is T.3.4 `ironwood_effects_digest` with one more leaf after the flag byte:
-/// `ironwood_delivery_digest`, a BLAKE2b-256 digest personalized with
-/// `ZTxIdIrnDlvrHash` of each Action's delivery data in its encoding (its
-/// `compactSize` length, then its bytes). It is the digest that [`Bundle::commitment`]
-/// computes for a v7 bundle with [`Bundle::delivery`] data, and like
-/// [`hash_v7_bundle_effects`] it hashes `flag_byte` as given.
-pub fn hash_v7_ironwood_delivery_effects<'a, 'd, S: 'a>(
+/// This is T.3.4 `ironwood_effects_digest` with one more leaf after the flag byte,
+/// `ironwood_delivery_digest`:
+///
+/// ```text
+/// entry_hash[i] = BLAKE2b-256("ZTxIdIrnDlvEHash", delivery[i])
+/// ironwood_delivery_digest = BLAKE2b-256("ZTxIdIrnDlvrHash",
+///     compactSize(deliveryLen) || entry_hash[0] || ... || entry_hash[nActions - 1])
+/// ```
+///
+/// It is the digest that [`Bundle::commitment`] computes for a v7 bundle with
+/// [`Bundle::delivery`] data, and like [`hash_v7_bundle_effects`] it hashes `flag_byte`
+/// as given.
+pub fn hash_v7_ironwood_delivery_effects<'a, S: 'a>(
     actions: impl IntoIterator<Item = &'a Action<S>>,
     flag_byte: u8,
-    delivery: impl IntoIterator<Item = &'d DeliveryBytes>,
+    delivery: &DeliveryData,
 ) -> Blake2bHash {
     let mut h = hash_actions_and_flags(BundleCommitmentFormat::IronwoodV7, actions, flag_byte);
     h.update(hash_ironwood_delivery(delivery).as_bytes());
     h.finalize()
 }
 
-/// `ironwood_delivery_digest`: the digest of the delivery data of each Action, each in
-/// its encoding.
-fn hash_ironwood_delivery<'d>(
-    delivery: impl IntoIterator<Item = &'d DeliveryBytes>,
-) -> Blake2bHash {
+/// `ironwood_delivery_digest`: the digest of the length of every entry, then the digest
+/// of each entry in action order.
+fn hash_ironwood_delivery(delivery: &DeliveryData) -> Blake2bHash {
     let mut h = hasher(ZCASH_IRONWOOD_DELIVERY_HASH_PERSONALIZATION);
-    for entry in delivery {
-        entry
-            .write(HashWriter(&mut h))
-            .expect("writing to a hash state cannot fail");
+    delivery
+        .entry_len()
+        .write(HashWriter(&mut h))
+        .expect("writing to a hash state cannot fail");
+    for entry in delivery.entries() {
+        h.update(hash_ironwood_delivery_entry(entry).as_bytes());
     }
     h.finalize()
+}
+
+/// `entry_hash`: the digest of one delivery entry.
+fn hash_ironwood_delivery_entry(entry: &[u8]) -> Blake2bHash {
+    hasher(ZCASH_IRONWOOD_DELIVERY_ENTRY_HASH_PERSONALIZATION)
+        .update(entry)
+        .finalize()
 }
 
 /// Feeds what is written to it to a BLAKE2b state.
@@ -458,4 +473,84 @@ pub fn hash_bundle_auth_empty(
             .auth,
     )
     .finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::{vec, vec::Vec};
+
+    use nonempty::{NonEmpty, nonempty};
+
+    use super::{hash_ironwood_delivery, hash_ironwood_delivery_entry};
+    use crate::bundle::delivery::{DeliveryData, DeliveryEntry};
+
+    /// The length of the entries of the third known answer, that of an ML-KEM-768
+    /// ciphertext.
+    const KEM_CIPHERTEXT_LEN: usize = 1088;
+    /// The byte that fills the first entry of the third known answer.
+    const FIRST_FILL: u8 = 0x01;
+    /// The byte that fills the second entry of the third known answer.
+    const SECOND_FILL: u8 = 0x02;
+
+    fn delivery(entries: Vec<Vec<u8>>) -> DeliveryData {
+        DeliveryData::from_entries(
+            NonEmpty::from_vec(
+                entries
+                    .into_iter()
+                    .map(|bytes| DeliveryEntry::from_bytes(bytes).unwrap())
+                    .collect(),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn hex_of(hash: blake2b_simd::Hash) -> alloc::string::String {
+        hex::encode(hash.as_bytes())
+    }
+
+    /// The entry and delivery digests reproduce answers computed independently of this
+    /// implementation.
+    #[test]
+    fn delivery_digests_match_known_answers() {
+        let one = delivery(vec![vec![0xab]]);
+        assert_eq!(
+            hex_of(hash_ironwood_delivery_entry(one.entry(0).unwrap())),
+            "b8d271ecacce6799b1253cee23fe8701771853a92df0c954bd0a9d028dac609e"
+        );
+        assert_eq!(
+            hex_of(hash_ironwood_delivery(&one)),
+            "3f34e9506914b36b396c41323e00c2517383266491ee12c0277a88c615e2416d"
+        );
+
+        let two_short = delivery(vec![vec![0x00, 0x01, 0x02], vec![0x03, 0x04, 0x05]]);
+        assert_eq!(
+            hex_of(hash_ironwood_delivery(&two_short)),
+            "bf56ab306f1f3984a3668d490a7a6471d85b29d080f2bf7fd5049dbd58bbe1d6"
+        );
+
+        let two_kem = delivery(vec![
+            vec![FIRST_FILL; KEM_CIPHERTEXT_LEN],
+            vec![SECOND_FILL; KEM_CIPHERTEXT_LEN],
+        ]);
+        assert_eq!(
+            hex_of(hash_ironwood_delivery(&two_kem)),
+            "5b7ce30209d3db918e8caa262edfcf80ead3c5bc5790017663f34d6aded9c9b1"
+        );
+    }
+
+    /// The delivery digest commits to the order of the entries and to their length, so
+    /// the same bytes split into entries another way have another digest.
+    #[test]
+    fn delivery_digest_commits_to_order_and_length() {
+        let forward = delivery(vec![vec![0x00, 0x01], vec![0x02, 0x03]]);
+        let backward = delivery(vec![vec![0x02, 0x03], vec![0x00, 0x01]]);
+        let joined = DeliveryData::from_entries(nonempty![
+            DeliveryEntry::from_bytes(vec![0x00, 0x01, 0x02, 0x03]).unwrap()
+        ])
+        .unwrap();
+        let forward_digest = hash_ironwood_delivery(&forward);
+        assert_ne!(forward_digest, hash_ironwood_delivery(&backward));
+        assert_ne!(forward_digest, hash_ironwood_delivery(&joined));
+    }
 }

@@ -13,8 +13,11 @@ TESTS = ROOT / "crates" / "zcash_primitives" / "src" / "transaction" / "v7" / "t
 VECTORS = TESTS / "vectors.rs"
 ENVELOPE_VECTORS = TESTS / "envelope_vectors.rs"
 DELIVERY_VECTORS = TESTS / "delivery_vectors.rs"
-# The delivery vector whose two delivery entries are empty.
-EMPTY_DELIVERY = 1
+# The delivery vector whose entries are one byte long.
+SHORTEST_DELIVERY = 1
+# The entry lengths the delivery vectors cover, in order: the longest, the shortest, the
+# shortest whose length takes a three-byte compactSize, and an ML-KEM-768 ciphertext's.
+DELIVERY_LENGTHS = [2048, 1, 253, 1088]
 SPEC = importlib.util.spec_from_file_location("zip248_oracle", SCRIPT)
 assert SPEC and SPEC.loader
 oracle = importlib.util.module_from_spec(SPEC)
@@ -92,14 +95,31 @@ class FrozenVectorsTest(unittest.TestCase):
 class DeliveryVectorsTest(unittest.TestCase):
     def test_oracle_agrees_with_the_delivery_vectors(self):
         vectors = oracle.read_vectors(str(DELIVERY_VECTORS))
-        self.assertEqual(len(vectors), 3)
-        for vector in vectors:
+        self.assertEqual(len(vectors), len(DELIVERY_LENGTHS))
+        for vector, length in zip(vectors, DELIVERY_LENGTHS):
             with self.subTest(txid=vector["txid"]):
                 self.assertEqual(ironwood_variant(vector["tx"]), 2)
+                self.assertEqual(delivery_of(vector["tx"])[0], length)
                 self.assertGreater(oracle.check_vector(vector), 0)
 
+    def test_delivery_digest_matches_known_answers(self):
+        entry_hash = oracle.H(b"ZTxIdIrnDlvEHash", b"\xab")
+        self.assertEqual(
+            entry_hash.hex(),
+            "b8d271ecacce6799b1253cee23fe8701771853a92df0c954bd0a9d028dac609e")
+        for length, entries, digest in [
+            (1, [b"\xab"],
+             "3f34e9506914b36b396c41323e00c2517383266491ee12c0277a88c615e2416d"),
+            (3, [bytes([0, 1, 2]), bytes([3, 4, 5])],
+             "bf56ab306f1f3984a3668d490a7a6471d85b29d080f2bf7fd5049dbd58bbe1d6"),
+            (1088, [b"\x01" * 1088, b"\x02" * 1088],
+             "5b7ce30209d3db918e8caa262edfcf80ead3c5bc5790017663f34d6aded9c9b1"),
+        ]:
+            with self.subTest(length=length):
+                self.assertEqual(oracle.delivery_digest(length, entries).hex(), digest)
+
     def test_delivery_signatures_name_the_delivery_variant(self):
-        vector = oracle.read_vectors(str(DELIVERY_VECTORS))[EMPTY_DELIVERY]
+        vector = oracle.read_vectors(str(DELIVERY_VECTORS))[SHORTEST_DELIVERY]
         label, digest = next((label, d) for label, d in vector["sigs"] if label == "s 4 b")
         txid, _, _ = oracle.digests(bytes.fromhex(vector["tx"]))
         amounts, scripts = vector["amounts"], vector["scripts"]
@@ -109,28 +129,37 @@ class DeliveryVectorsTest(unittest.TestCase):
         self.assertNotEqual(variant_0.hex(), digest, label)
 
     def test_oracle_rejects_malformed_delivery_entries(self):
-        vector = oracle.read_vectors(str(DELIVERY_VECTORS))[EMPTY_DELIVERY]
+        vector = oracle.read_vectors(str(DELIVERY_VECTORS))[SHORTEST_DELIVERY]
+        length, entries = delivery_of(vector["tx"])
+        n = len(entries)
+        body = b"".join(entries)
         too_long = oracle.MAX_DELIVERY_LEN + 1
         for tail, reason in [
-            (oracle.cs(too_long) + bytes(too_long) + b"\x00", "too long"),
-            (b"\xfd\x00\x00\x00", "non-canonical"),
-            (b"\x00", "truncated"),  # a missing entry
-            (b"\x00\x00\x00", "trailing bytes"),  # an extra entry
+            (oracle.cs(0) + body, "empty"),
+            (oracle.cs(too_long) + bytes(too_long * n), "too long"),
+            (b"\xfd" + struct.pack("<H", length) + body, "non-canonical"),
+            (b"\xfe" + struct.pack("<I", length) + body, "non-canonical"),
+            (b"\xff" + struct.pack("<Q", length) + body, "non-canonical"),
+            (oracle.cs(length) + body[:-1], "truncated"),  # the last entry cut short
+            (oracle.cs(length) + body[:-length], "truncated"),  # an entry missing
+            (oracle.cs(length) + body + entries[0], "trailing bytes"),  # an extra entry
+            (oracle.cs(length) + body + b"\x07", "trailing bytes"),
         ]:
-            with self.subTest(tail=tail[:4].hex()):
-                edited = with_ironwood_payload(vector["tx"], lambda p: p[:-2] + tail)
+            with self.subTest(tail=tail[:9].hex(), reason=reason):
+                edited = with_ironwood_payload(
+                    vector["tx"], lambda p: p[:-delivery_size(length, n)] + tail)
                 with self.assertRaisesRegex(AssertionError, reason):
                     oracle.digests(edited)
 
     def test_oracle_rejects_inconsistent_variants(self):
-        vector = oracle.read_vectors(str(DELIVERY_VECTORS))[EMPTY_DELIVERY]
+        vector = oracle.read_vectors(str(DELIVERY_VECTORS))[SHORTEST_DELIVERY]
         header, _, deltas, effects, auths = oracle.parse(bytes.fromhex(vector["tx"]))
         auths = [(t, 0 if t == 4 else v, p) for t, v, p in auths]
         with self.assertRaisesRegex(AssertionError, "inconsistent"):
             oracle.parse(encode(header, deltas, effects, auths))
 
     def test_oracle_rejects_the_delivery_variant_before_nu9(self):
-        vector = oracle.read_vectors(str(DELIVERY_VECTORS))[EMPTY_DELIVERY]
+        vector = oracle.read_vectors(str(DELIVERY_VECTORS))[SHORTEST_DELIVERY]
         nu8 = oracle.parse(bytes.fromhex(oracle.read_vectors(str(VECTORS))[0]["tx"]))[1]
         tx = bytearray.fromhex(vector["tx"])
         tx[8:12] = struct.pack("<I", nu8)
@@ -154,6 +183,18 @@ def with_ironwood_payload(tx, edit):
     header, _, deltas, effects, auths = oracle.parse(bytes.fromhex(tx))
     effects = [(t, v, edit(p) if t == 4 else p) for t, v, p in effects]
     return encode(header, deltas, effects, auths)
+
+
+def delivery_of(tx):
+    """The length of the delivery entries of `tx`, and the entries."""
+    _, _, _, effects, _ = oracle.parse(bytes.fromhex(tx))
+    payload = dict((t, p) for t, _, p in effects)[4]
+    return oracle.orchard_effects(payload, 2)[2]
+
+
+def delivery_size(length, n):
+    """The size of the encoding of `n` delivery entries of `length` bytes."""
+    return len(oracle.cs(length)) + n * length
 
 
 def ironwood_variant(tx):

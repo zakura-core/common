@@ -28,7 +28,7 @@ use crate::{
     address::Address,
     bundle::{
         commitments::{hash_bundle_auth_data, hash_bundle_txid_data},
-        delivery::DeliveryBytes,
+        delivery::DeliveryData,
     },
     keys::{IncomingViewingKey, OutgoingViewingKey, PreparedIncomingViewingKey},
     note::{Note, NoteVersion},
@@ -474,9 +474,9 @@ pub struct Bundle<T: Authorization, V> {
     /// (see [`Bundle::try_from_parts`] / [`Bundle::from_parts`]), so the bundle is safe to
     /// serialize and commit to without supplying — and possibly mismatching — a version.
     bundle_version: BundleVersion,
-    /// The delivery data of each action, present exactly for an Ironwood bundle of the
+    /// The delivery data of the actions, present exactly for an Ironwood bundle of the
     /// v7 delivery variant, in which case it has one entry per action, in action order.
-    delivery: Option<Vec<DeliveryBytes>>,
+    delivery: Option<DeliveryData>,
 }
 
 impl<T: Authorization, V: fmt::Debug> fmt::Debug for Bundle<T, V> {
@@ -609,12 +609,12 @@ impl<T: Authorization, V> Bundle<T, V> {
             .expect("flags are validated against the bundle version at construction")
     }
 
-    /// Returns the delivery data of each action, in action order, if this is an Ironwood
-    /// bundle of the v7 delivery variant, or `None` otherwise.
+    /// Returns the delivery data of the actions if this is an Ironwood bundle of the v7
+    /// delivery variant, or `None` otherwise.
     ///
-    /// When present, it has exactly one entry per action.
-    pub fn delivery(&self) -> Option<&[DeliveryBytes]> {
-        self.delivery.as_deref()
+    /// When present, it has exactly one entry per action, in action order.
+    pub fn delivery(&self) -> Option<&DeliveryData> {
+        self.delivery.as_ref()
     }
 
     /// Makes this bundle an Ironwood bundle of the v7 delivery variant, with `delivery`
@@ -631,17 +631,14 @@ impl<T: Authorization, V> Bundle<T, V> {
     /// Returns [`BundleError::DeliveryNotSupported`] if this is not an Ironwood bundle,
     /// or [`BundleError::DeliveryCountMismatch`] if `delivery` does not have one entry per
     /// action.
-    pub(crate) fn set_delivery(
-        mut self,
-        delivery: Vec<DeliveryBytes>,
-    ) -> Result<Self, BundleError> {
+    pub(crate) fn set_delivery(mut self, delivery: DeliveryData) -> Result<Self, BundleError> {
         if self.bundle_version.value_pool() != ValuePool::Ironwood {
             return Err(BundleError::DeliveryNotSupported);
         }
-        if delivery.len() != self.actions.len() {
+        if delivery.num_entries() != self.actions.len() {
             return Err(BundleError::DeliveryCountMismatch {
                 actions: self.actions.len(),
-                entries: delivery.len(),
+                entries: delivery.num_entries(),
             });
         }
         self.delivery = Some(delivery);
@@ -1061,7 +1058,7 @@ impl<V> Bundle<Authorized, V> {
         anchor: Anchor,
         authorization: Authorized,
         bundle_version: BundleVersion,
-        delivery: Vec<DeliveryBytes>,
+        delivery: DeliveryData,
     ) -> Result<Self, BundleError> {
         Self::try_from_parts(
             actions,
@@ -1164,7 +1161,7 @@ pub mod testing {
     /// cover the attached data.
     pub fn with_delivery_unchecked<T: super::Authorization, V>(
         bundle: Bundle<T, V>,
-        delivery: Vec<super::DeliveryBytes>,
+        delivery: super::DeliveryData,
     ) -> Result<Bundle<T, V>, super::BundleError> {
         bundle.set_delivery(delivery)
     }
@@ -1361,9 +1358,21 @@ pub(crate) mod tests {
     use super::{
         Authorized, Bundle, BundleError, BundleVersion, CommitmentError, Flags, TxVersion,
         commitments::hash_v7_ironwood_delivery_effects,
-        delivery::{DeliveryBytes, testing::arb_delivery},
+        delivery::{DeliveryData, DeliveryEntry, testing::arb_delivery},
     };
     use crate::Proof;
+
+    /// `delivery` with the first byte of its first entry changed.
+    fn with_first_byte_flipped(delivery: &DeliveryData) -> DeliveryData {
+        let mut entries = delivery
+            .entries()
+            .map(|entry| DeliveryEntry::from_bytes(entry.to_vec()).unwrap())
+            .collect::<alloc::vec::Vec<_>>();
+        let mut first = entries[0].as_bytes().to_vec();
+        first[0] ^= 1;
+        entries[0] = DeliveryEntry::from_bytes(first).unwrap();
+        DeliveryData::from_entries(nonempty::NonEmpty::from_vec(entries).unwrap()).unwrap()
+    }
 
     /// The number of actions of the bundles the delivery tests generate: more than one,
     /// so that a missing entry leaves some.
@@ -1660,6 +1669,7 @@ pub(crate) mod tests {
         fn delivery_is_per_action_and_ironwood_only(
             bundle in arb_bundle(DELIVERY_TEST_ACTIONS),
             delivery in arb_delivery(DELIVERY_TEST_ACTIONS),
+            short in arb_delivery(DELIVERY_TEST_ACTIONS - 1),
         ) {
             let rebuild = |bundle_version| {
                 Bundle::from_parts_unchecked(
@@ -1683,7 +1693,7 @@ pub(crate) mod tests {
             );
             prop_assert_eq!(
                 rebuild(BundleVersion::ironwood_v3())
-                    .set_delivery(delivery[1..].to_vec())
+                    .set_delivery(short)
                     .err(),
                 Some(BundleError::DeliveryCountMismatch {
                     actions: DELIVERY_TEST_ACTIONS,
@@ -1694,13 +1704,13 @@ pub(crate) mod tests {
             let ironwood = rebuild(BundleVersion::ironwood_v3());
             prop_assert!(ironwood.delivery().is_none());
             let with_delivery = ironwood.set_delivery(delivery.clone()).unwrap();
-            prop_assert_eq!(with_delivery.delivery(), Some(&delivery[..]));
+            prop_assert_eq!(with_delivery.delivery(), Some(&delivery));
             let mapped = with_delivery.map_authorization(
                 &mut (),
                 |_, _, sig| sig,
                 |_, auth| auth,
             );
-            prop_assert_eq!(mapped.delivery(), Some(&delivery[..]));
+            prop_assert_eq!(mapped.delivery(), Some(&delivery));
             let try_mapped = mapped
                 .try_map_authorization::<_, _, ()>(
                     &mut (),
@@ -1708,7 +1718,7 @@ pub(crate) mod tests {
                     |_, auth| Ok(auth),
                 )
                 .unwrap();
-            prop_assert_eq!(try_mapped.delivery(), Some(&delivery[..]));
+            prop_assert_eq!(try_mapped.delivery(), Some(&delivery));
         }
 
         /// The v7 commitment of a bundle with delivery data is the Ironwood effects digest
@@ -1754,14 +1764,8 @@ pub(crate) mod tests {
                 ironwood.authorizing_commitment(TxVersion::V7).unwrap().0
             );
 
-            // Changing one byte of one entry, or appending one, changes the commitment.
-            let mut changed = delivery.clone();
-            let mut bytes = changed[0].as_bytes().to_vec();
-            match bytes.first_mut() {
-                Some(byte) => *byte ^= 1,
-                None => bytes.push(0),
-            }
-            changed[0] = DeliveryBytes::from_bytes(bytes).unwrap();
+            // Changing one byte of one entry changes the commitment.
+            let changed = with_first_byte_flipped(&delivery);
             let changed: [u8; 32] = ironwood
                 .set_delivery(changed)
                 .unwrap()

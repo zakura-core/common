@@ -1,5 +1,6 @@
 //! Tests of the Ironwood delivery variant, `(4, 2)`: an Ironwood bundle whose effecting
-//! data ends with one opaque byte string per action, active from NU9.
+//! data ends with the length of its delivery entries and then one entry of that length
+//! per action, active from NU9.
 
 // The tests use `std` even when the crate is built without it.
 extern crate std;
@@ -10,8 +11,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use assert_matches::assert_matches;
+use nonempty::NonEmpty;
 use orchard::bundle::{
-    delivery::{DeliveryBytes, MAX_DELIVERY_LEN},
+    delivery::{DeliveryData, DeliveryEntry, DeliveryLen, MAX_DELIVERY_LEN},
     testing::with_delivery_unchecked,
 };
 use proptest::{
@@ -34,32 +36,50 @@ use crate::transaction::{
     },
 };
 
-/// The delivery lengths that the round trips cover: the empty string, the boundaries of
-/// the one-byte and three-byte `CompactSize` length prefixes, the largest permitted
-/// length, and lengths around the sizes of ML-KEM-768 and ML-KEM-1024 ciphertexts.
-const LENGTHS: [usize; 9] = [0, 32, 252, 253, 1088, 1120, 1568, 1600, 2048];
+/// The smallest length whose `compactSize` takes three bytes.
+const FIRST_THREE_BYTE_LEN: usize = 253;
+/// The length of an ML-KEM-768 ciphertext.
+const KEM_CIPHERTEXT_LEN: usize = 1088;
 
-/// The delivery vector that spends from every pool, with delivery data of 253 and 2048
-/// bytes.
+/// The entry lengths that the round trips cover: the shortest, the boundaries of the
+/// one-byte and three-byte `CompactSize` length prefixes, the largest permitted length,
+/// and lengths around the sizes of ML-KEM-768 and ML-KEM-1024 ciphertexts.
+const LENGTHS: [usize; 9] = [
+    1,
+    32,
+    FIRST_THREE_BYTE_LEN - 1,
+    FIRST_THREE_BYTE_LEN,
+    KEM_CIPHERTEXT_LEN,
+    1120,
+    1568,
+    1600,
+    MAX_DELIVERY_LEN,
+];
+
+/// The delivery vector that spends from every pool, with entries of the largest length.
 const MIXED: usize = 0;
-/// The delivery vector that shields transparent inputs, with two empty delivery strings.
-const EMPTY: usize = 1;
-/// The delivery vector that shields transparent inputs, with delivery data of 32 and 1600
-/// bytes.
-const SHIELDING: usize = 2;
+/// The delivery vector that shields transparent inputs, with one-byte entries.
+const SHORTEST: usize = 1;
+/// The delivery vector that shields transparent inputs, with entries of the shortest
+/// length whose `CompactSize` takes three bytes.
+const BOUNDARY: usize = 2;
+/// The delivery vector that spends from every pool, with entries of the length of an
+/// ML-KEM-768 ciphertext.
+const KEM: usize = 3;
 
-/// The shape and delivery lengths of each frozen delivery vector, in order.
-fn delivery_vector_shapes() -> [(Shape, [usize; 2]); 3] {
+/// The shape and entry length of each frozen delivery vector, in order.
+fn delivery_vector_shapes() -> [(Shape, usize); 4] {
     [
-        (standard_shape(), [253, MAX_DELIVERY_LEN]),
-        (shielding_shape(), [0, 0]),
-        (shielding_shape(), [32, 1600]),
+        (standard_shape(), MAX_DELIVERY_LEN),
+        (shielding_shape(), 1),
+        (shielding_shape(), FIRST_THREE_BYTE_LEN),
+        (standard_shape(), KEM_CIPHERTEXT_LEN),
     ]
 }
 
-/// A delivery string of `len` bytes that differs for each `seed`.
-fn entry(len: usize, seed: u8) -> DeliveryBytes {
-    DeliveryBytes::from_bytes(
+/// A delivery entry of `len` bytes that differs for each `seed`.
+fn entry(len: usize, seed: u8) -> DeliveryEntry {
+    DeliveryEntry::from_bytes(
         (0..len)
             .map(|i| i.to_le_bytes()[0].wrapping_mul(151).wrapping_add(seed))
             .collect(),
@@ -67,12 +87,36 @@ fn entry(len: usize, seed: u8) -> DeliveryBytes {
     .unwrap()
 }
 
-fn entries(lengths: &[usize]) -> Vec<DeliveryBytes> {
-    lengths
-        .iter()
-        .zip(1..)
-        .map(|(len, seed)| entry(*len, seed))
-        .collect()
+/// Delivery data of `n_actions` entries of `len` bytes, each different.
+fn delivery(len: usize, n_actions: usize) -> DeliveryData {
+    DeliveryData::from_entries(
+        NonEmpty::from_vec(
+            (1..=n_actions)
+                .map(|seed| entry(len, u8::try_from(seed).unwrap()))
+                .collect(),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+/// Delivery data of entries of `len` bytes for the Ironwood bundle of `tx`.
+fn delivery_for(tx: &TransactionData<Authorized>, len: usize) -> DeliveryData {
+    delivery(len, tx.ironwood_bundle().unwrap().actions().len())
+}
+
+/// `delivery` with one byte of one entry changed.
+fn with_one_byte_changed(delivery: &DeliveryData) -> DeliveryData {
+    let mut entries = delivery
+        .entries()
+        .map(|bytes| DeliveryEntry::from_bytes(bytes.to_vec()).unwrap())
+        .collect::<Vec<_>>();
+    let last = entries.len() - 1;
+    let mut bytes = entries[last].as_bytes().to_vec();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    entries[last] = DeliveryEntry::from_bytes(bytes).unwrap();
+    DeliveryData::from_entries(NonEmpty::from_vec(entries).unwrap()).unwrap()
 }
 
 fn runner() -> TestRunner {
@@ -91,7 +135,7 @@ fn vector_parts(runner: &mut TestRunner) -> VectorParts {
 fn rebuild(
     tx: &TransactionData<Authorized>,
     branch: BranchId,
-    delivery: Option<Vec<DeliveryBytes>>,
+    delivery: Option<DeliveryData>,
 ) -> Result<TransactionData<Authorized>, BundleRuleError> {
     let ironwood = tx.ironwood_bundle().cloned().map(|bundle| match delivery {
         Some(delivery) => with_delivery_unchecked(bundle, delivery).unwrap(),
@@ -116,12 +160,10 @@ fn encode(tx: &Transaction) -> Vec<u8> {
     bytes
 }
 
-fn encoded_len(delivery: &[DeliveryBytes]) -> usize {
+fn encoded(delivery: &DeliveryData) -> Vec<u8> {
     let mut bytes = Vec::new();
-    for entry in delivery {
-        entry.write(&mut bytes).unwrap();
-    }
-    bytes.len()
+    delivery.write(&mut bytes).unwrap();
+    bytes
 }
 
 /// Writes the delivery vectors with their digests for the independent Python oracle, to
@@ -133,9 +175,9 @@ fn encoded_len(delivery: &[DeliveryBytes]) -> usize {
 fn dump_delivery_vectors_for_oracle() {
     let mut runner = runner();
     let mut out = String::new();
-    for (shape, lengths) in delivery_vector_shapes() {
+    for (shape, len) in delivery_vector_shapes() {
         let (tx, spent) = shaped_tx(&vector_parts(&mut runner), shape);
-        let tx = rebuild(&tx, BranchId::Nu9, Some(entries(&lengths)))
+        let tx = rebuild(&tx, BranchId::Nu9, Some(delivery_for(&tx, len)))
             .unwrap()
             .freeze()
             .unwrap();
@@ -147,12 +189,12 @@ fn dump_delivery_vectors_for_oracle() {
 #[test]
 fn delivery_vectors_match() {
     assert_eq!(TEST_VECTORS.len(), delivery_vector_shapes().len());
-    for (tv, (_, lengths)) in TEST_VECTORS.iter().zip(delivery_vector_shapes()) {
+    for (tv, (_, len)) in TEST_VECTORS.iter().zip(delivery_vector_shapes()) {
         let (tx, verifying) = verifying_vector(tv);
         assert_eq!(tx.consensus_branch_id(), BranchId::Nu9);
         assert_eq!(
             tx.ironwood_bundle().unwrap().delivery(),
-            Some(&entries(&lengths)[..])
+            Some(&delivery_for(&tx, len))
         );
         assert_eq!(hex::encode(tx.txid().as_ref()), tv.txid, "{}", tv.bundles);
         assert_eq!(hex::encode(tx.auth_commitment().as_bytes()), tv.auth_digest);
@@ -176,17 +218,35 @@ fn delivery_vectors_match() {
     }
 }
 
+/// The frozen vectors cover the shortest entries, the shortest whose length takes a
+/// three-byte `CompactSize`, those of an ML-KEM-768 ciphertext, and the longest.
+#[test]
+fn delivery_vectors_cover_the_length_boundaries() {
+    for (index, len) in [
+        (MIXED, MAX_DELIVERY_LEN),
+        (SHORTEST, 1),
+        (BOUNDARY, FIRST_THREE_BYTE_LEN),
+        (KEM, KEM_CIPHERTEXT_LEN),
+    ] {
+        assert_eq!(
+            vector_delivery(index).entry_len().get(),
+            len,
+            "vector {index}"
+        );
+    }
+}
+
 /// Changing a transaction's authorization state keeps its delivery data, and so its
 /// txid and authorizing digest.
 #[test]
 fn delivery_survives_map_authorization() {
     for tv in TEST_VECTORS {
         let (tx, _) = verifying_vector(tv);
-        let delivery = tx.ironwood_bundle().unwrap().delivery().unwrap().to_vec();
+        let delivery = tx.ironwood_bundle().unwrap().delivery().unwrap().clone();
         let mapped = tx.clone().into_data().map_authorization((), (), ());
         assert_eq!(
             mapped.ironwood_bundle().unwrap().delivery(),
-            Some(&delivery[..])
+            Some(&delivery)
         );
         let frozen = mapped.freeze().unwrap();
         assert_eq!(frozen.txid(), tx.txid());
@@ -194,14 +254,14 @@ fn delivery_survives_map_authorization() {
     }
 }
 
-/// Each delivery length round-trips through the typed and the envelope encodings, next
-/// to an action with a different length, in a transaction with transparent, Sapling,
-/// Orchard, and Ironwood bundles. All three maps name the delivery variant.
+/// Each entry length round-trips through the typed and the envelope encodings, in a
+/// transaction with transparent, Sapling, Orchard, and Ironwood bundles. All three maps
+/// name the delivery variant.
 #[test]
 fn delivery_round_trips_at_each_length() {
     let (tx, _) = shaped_tx(&vector_parts(&mut runner()), standard_shape());
-    for (i, len) in LENGTHS.iter().enumerate() {
-        let delivery = vec![entry(*len, 7), entry(LENGTHS[(i + 1) % LENGTHS.len()], 8)];
+    for len in LENGTHS {
+        let delivery = delivery_for(&tx, len);
         let tx = rebuild(&tx, BranchId::Nu9, Some(delivery.clone()))
             .unwrap()
             .freeze()
@@ -211,7 +271,7 @@ fn delivery_round_trips_at_each_length() {
         let decoded = Transaction::read(&bytes[..], BranchId::Nu9).unwrap();
         assert_eq!(
             decoded.ironwood_bundle().unwrap().delivery(),
-            Some(&delivery[..])
+            Some(&delivery)
         );
         assert_eq!(decoded.txid(), tx.txid());
         assert_eq!(decoded.auth_commitment(), tx.auth_commitment());
@@ -237,13 +297,9 @@ fn delivery_round_trips_at_each_length() {
         ] {
             assert_eq!(ironwood(ids), [BundleId::IRONWOOD_DELIVERY]);
         }
-        // The delivery entries end the effecting payload.
+        // The length and the entries end the effecting payload.
         let payload = &effects[position(&effects, BundleType::IRONWOOD)].data;
-        let mut tail = Vec::new();
-        for entry in &delivery {
-            entry.write(&mut tail).unwrap();
-        }
-        assert!(payload.ends_with(&tail));
+        assert!(payload.ends_with(&encoded(&delivery)), "length {len}");
     }
 }
 
@@ -297,9 +353,9 @@ fn effect_digests(tx: &Transaction) -> (Vec<u8>, Vec<(String, [u8; 32])>) {
 }
 
 /// The delivery variant changes the txid, the authorizing data commitment, and every
-/// signature digest, even with only empty delivery strings. Changing one delivery byte
-/// changes the txid and every signature digest. The authorizing data commitment does not
-/// depend on the effecting data, so it does not change with a delivery byte.
+/// signature digest, even with one-byte entries. Changing the entries' length, or one
+/// byte of one entry, changes the txid and every signature digest. The authorizing data
+/// commitment does not depend on the effecting data, so it does not change with them.
 #[test]
 fn delivery_is_committed_by_the_txid_and_every_signature() {
     let (tx, _) = shaped_tx(&vector_parts(&mut runner()), standard_shape());
@@ -310,18 +366,15 @@ fn delivery_is_committed_by_the_txid_and_every_signature() {
             .unwrap()
     };
     let without = freeze(None);
-    let empty = freeze(Some(entries(&[0, 0])));
-    let some = freeze(Some(entries(&[32, 1088])));
-    let mut flipped_entries = entries(&[32, 1088]);
-    let mut bytes = flipped_entries[1].as_bytes().to_vec();
-    bytes[1000] ^= 1;
-    flipped_entries[1] = DeliveryBytes::from_bytes(bytes).unwrap();
-    let flipped = freeze(Some(flipped_entries));
+    let shortest = freeze(Some(delivery_for(&tx, 1)));
+    let kem = delivery_for(&tx, KEM_CIPHERTEXT_LEN);
+    let some = freeze(Some(kem.clone()));
+    let flipped = freeze(Some(with_one_byte_changed(&kem)));
 
-    assert_ne!(without.auth_commitment(), empty.auth_commitment());
+    assert_ne!(without.auth_commitment(), shortest.auth_commitment());
     assert_eq!(some.auth_commitment(), flipped.auth_commitment());
-    assert_eq!(empty.auth_commitment(), some.auth_commitment());
-    for (a, b) in [(&without, &empty), (&empty, &some), (&some, &flipped)] {
+    assert_eq!(shortest.auth_commitment(), some.auth_commitment());
+    for (a, b) in [(&without, &shortest), (&shortest, &some), (&some, &flipped)] {
         let (txid_a, sigs_a) = effect_digests(a);
         let (txid_b, sigs_b) = effect_digests(b);
         assert_ne!(txid_a, txid_b);
@@ -357,14 +410,20 @@ fn edit_bytes(
     Ok(edited)
 }
 
-/// Replaces the delivery entries at the end of the Ironwood effecting payload of the
+/// The delivery data of the delivery vector at `index`.
+fn vector_delivery(index: usize) -> DeliveryData {
+    let (tx, _) = verifying_vector(&TEST_VECTORS[index]);
+    tx.ironwood_bundle().unwrap().delivery().unwrap().clone()
+}
+
+/// Replaces the delivery data at the end of the Ironwood effecting payload of the
 /// delivery vector at `index` with `tail`.
 fn with_delivery_tail(index: usize, tail: &[u8]) -> Vec<u8> {
-    let delivery = entries(&delivery_vector_shapes()[index].1);
+    let delivery = vector_delivery(index);
     edit_vector(index, |_, _, effects, _| {
         let ironwood = position(effects, BundleType::IRONWOOD);
         let payload = &mut effects[ironwood].data;
-        payload.truncate(payload.len() - encoded_len(&delivery));
+        payload.truncate(payload.len() - encoded(&delivery).len());
         payload.extend_from_slice(tail);
     })
     .unwrap()
@@ -417,54 +476,83 @@ fn wide_len_prefix(marker: u8, len: u64) -> Vec<u8> {
     prefix
 }
 
+/// The entries of `delivery` one after another, without their length.
+fn entry_bytes(delivery: &DeliveryData) -> Vec<u8> {
+    delivery.entries().flatten().copied().collect()
+}
+
+/// The canonical one-byte `CompactSize` of a length below [`FIRST_THREE_BYTE_LEN`].
+fn short_len_prefix(len: DeliveryLen) -> u8 {
+    u8::try_from(len.get()).unwrap()
+}
+
 #[test]
 fn malformed_delivery_payloads_are_rejected() {
-    const SHORT: usize = 32;
+    // A well-formed tail is accepted, so each rejection below is the edit's doing.
+    let shortest = vector_delivery(SHORTEST);
+    let well_formed = with_delivery_tail(SHORTEST, &encoded(&shortest));
+    Transaction::read(&well_formed[..], BranchId::Nu9).unwrap();
+
+    // A zero length, with or without entries after it.
+    assert_malformed_delivery(&with_delivery_tail(SHORTEST, &[0]), "zero length");
+    let mut zero_then_entries = vec![0];
+    zero_then_entries.extend(entry_bytes(&shortest));
+    assert_malformed_delivery(
+        &with_delivery_tail(SHORTEST, &zero_then_entries),
+        "zero length before entries",
+    );
+
+    // A length of 2,049 bytes, with that many bytes for each entry.
     let too_long = MAX_DELIVERY_LEN + 1;
     let mut over = wide_len_prefix(COMPACT_SIZE_U16, u64::try_from(too_long).unwrap());
-    over.extend(core::iter::repeat_n(OVER_LONG_FILLER, too_long));
-    let mut mixed_tail = Vec::new();
-    entry(253, 1).write(&mut mixed_tail).unwrap();
-    mixed_tail.extend_from_slice(&over);
-    assert_malformed_delivery(&with_delivery_tail(MIXED, &mixed_tail), "2049 bytes");
-
-    // 32 bytes behind a wide length prefix, then the second entry.
-    for marker in [COMPACT_SIZE_U16, COMPACT_SIZE_U32, COMPACT_SIZE_U64] {
-        let mut non_canonical = wide_len_prefix(marker, u64::try_from(SHORT).unwrap());
-        non_canonical.extend_from_slice(entry(SHORT, 1).as_bytes());
-        entry(1600, 2).write(&mut non_canonical).unwrap();
-        assert_malformed_delivery(
-            &with_delivery_tail(SHIELDING, &non_canonical),
-            &format!("non-canonical length behind {marker:#x}"),
-        );
-        // An empty string with a wide length prefix, then the second, canonical, one.
-        let mut empty = wide_len_prefix(marker, 0);
-        empty.push(0);
-        assert_malformed_delivery(
-            &with_delivery_tail(EMPTY, &empty),
-            &format!("non-canonical empty length behind {marker:#x}"),
-        );
-    }
-    // A length that does not fit in any delivery entry, behind the widest prefix.
+    over.extend(core::iter::repeat_n(
+        OVER_LONG_FILLER,
+        too_long * shortest.num_entries(),
+    ));
+    assert_malformed_delivery(&with_delivery_tail(SHORTEST, &over), "2049 bytes");
+    // A length that does not fit in any entry, behind the widest prefix.
     assert_malformed_delivery(
-        &with_delivery_tail(EMPTY, &wide_len_prefix(COMPACT_SIZE_U64, u64::MAX)),
+        &with_delivery_tail(SHORTEST, &wide_len_prefix(COMPACT_SIZE_U64, u64::MAX)),
         "u64 length",
     );
 
-    let mut truncated = Vec::new();
-    for entry in entries(&[32, 1600]) {
-        entry.write(&mut truncated).unwrap();
+    // The one-byte entries behind each wider, non-canonical, length prefix.
+    let len = u64::try_from(shortest.entry_len().get()).unwrap();
+    for marker in [COMPACT_SIZE_U16, COMPACT_SIZE_U32, COMPACT_SIZE_U64] {
+        let mut non_canonical = wide_len_prefix(marker, len);
+        non_canonical.extend(entry_bytes(&shortest));
+        assert_malformed_delivery(
+            &with_delivery_tail(SHORTEST, &non_canonical),
+            &format!("non-canonical length behind {marker:#x}"),
+        );
     }
-    truncated.pop();
-    assert_malformed_delivery(&with_delivery_tail(SHIELDING, &truncated), "truncated");
 
-    assert_malformed_delivery(&with_delivery_tail(EMPTY, &[0]), "missing entry");
-    assert_malformed_delivery(&with_delivery_tail(EMPTY, &[]), "missing entries");
-    assert_malformed_delivery(&with_delivery_tail(EMPTY, &[0, 0, 0]), "extra entry");
-    assert_malformed_delivery(
-        &with_delivery_tail(EMPTY, &[0, 0, TRAILING_BYTE]),
-        "trailing byte",
-    );
+    // The last entry one byte short.
+    let mut truncated = encoded(&shortest);
+    truncated.pop();
+    assert_malformed_delivery(&with_delivery_tail(SHORTEST, &truncated), "truncated");
+    let kem = vector_delivery(KEM);
+    let mut truncated = encoded(&kem);
+    truncated.pop();
+    assert_malformed_delivery(&with_delivery_tail(KEM, &truncated), "truncated long");
+
+    // One entry missing, and one extra.
+    let prefix = short_len_prefix(shortest.entry_len());
+    let bytes = entry_bytes(&shortest);
+    let entry_len = shortest.entry_len().get();
+    let mut missing = vec![prefix];
+    missing.extend_from_slice(&bytes[..bytes.len() - entry_len]);
+    assert_malformed_delivery(&with_delivery_tail(SHORTEST, &missing), "missing entry");
+    assert_malformed_delivery(&with_delivery_tail(SHORTEST, &[prefix]), "no entries");
+    assert_malformed_delivery(&with_delivery_tail(SHORTEST, &[]), "no length");
+    let mut extra = encoded(&shortest);
+    extra.extend_from_slice(&bytes[..entry_len]);
+    assert_malformed_delivery(&with_delivery_tail(SHORTEST, &extra), "extra entry");
+
+    // A byte after the last entry.
+    let mut trailing = encoded(&shortest);
+    trailing.push(TRAILING_BYTE);
+    assert_malformed_delivery(&with_delivery_tail(SHORTEST, &trailing), "trailing byte");
 }
 
 /// Sets the variant of every Ironwood entry in the maps chosen by `maps`, which lists the
@@ -506,8 +594,9 @@ fn ironwood_variants_must_agree_across_the_maps() {
             "variant 0 in the maps {maps:?}"
         );
     }
-    // As variant 0, the delivery entries are trailing bytes.
-    let variant_0 = edit_vector(EMPTY, set_ironwood_variant(BundleVariant::V0, [true; 3])).unwrap();
+    // As variant 0, the delivery data is trailing bytes.
+    let variant_0 =
+        edit_vector(SHORTEST, set_ironwood_variant(BundleVariant::V0, [true; 3])).unwrap();
     assert!(Transaction::read(&variant_0[..], BranchId::Nu9).is_err());
     assert_matches!(
         Envelope::read(&variant_0[..]).unwrap().txid(|_| None),
@@ -523,7 +612,7 @@ fn other_ironwood_variants_stay_unregistered() {
     for variant in [1, 3] {
         let id = BundleId::new(BundleType::IRONWOOD, BundleVariant::new(variant));
         let bytes = edit_vector(
-            EMPTY,
+            SHORTEST,
             set_ironwood_variant(BundleVariant::new(variant), [true; 3]),
         )
         .unwrap();
@@ -561,8 +650,9 @@ fn delivery_variant_is_rejected_in_a_coinbase_transaction() {
     let (tx, _) = shaped_tx(&vector_parts(&mut runner()), rich_coinbase_shape());
     assert!(tx.ironwood_bundle().is_some());
     assert!(rebuild(&tx, BranchId::Nu9, None).is_ok());
+    let delivery = delivery_for(&tx, 1);
     assert_eq!(
-        rebuild(&tx, BranchId::Nu9, Some(entries(&[0, 0]))).unwrap_err(),
+        rebuild(&tx, BranchId::Nu9, Some(delivery.clone())).unwrap_err(),
         BundleRuleError::CoinbaseBundleVariant(BundleId::IRONWOOD_DELIVERY)
     );
 
@@ -572,7 +662,7 @@ fn delivery_variant_is_rejected_in_a_coinbase_transaction() {
         assert_eq!(header.consensus_branch_id, u32::from(BranchId::Nu9));
         set_ironwood_variant(BundleVariant::V2, [true; 3])(header, deltas, effects, auths);
         let ironwood = position(effects, BundleType::IRONWOOD);
-        effects[ironwood].data.extend_from_slice(&[0, 0]);
+        effects[ironwood].data.extend(encoded(&delivery));
     })
     .unwrap();
     let err = Transaction::read(&coinbase[..], BranchId::Nu9).unwrap_err();
@@ -585,8 +675,8 @@ fn delivery_variant_is_rejected_in_a_coinbase_transaction() {
 #[test]
 fn delivery_variant_is_rejected_before_v7() {
     let (tx, _) = shaped_tx(&vector_parts(&mut runner()), shielding_shape());
+    let delivery = delivery_for(&tx, 1);
     let ironwood = tx.ironwood_bundle().unwrap().clone();
-    let delivery = entries(&vec![0; ironwood.actions().len()]);
     let with_delivery = with_delivery_unchecked(ironwood, delivery).unwrap();
     let v6 = |orchard, ironwood| {
         TransactionData::<Authorized>::from_parts_v6(
@@ -635,8 +725,8 @@ fn delivery_variant_is_rejected_before_v7() {
 #[should_panic(expected = "only a v7 transaction can carry delivery data")]
 fn v5_constructor_refuses_delivery_data() {
     let (tx, _) = shaped_tx(&vector_parts(&mut runner()), shielding_shape());
+    let delivery = delivery_for(&tx, 1);
     let ironwood = tx.ironwood_bundle().unwrap().clone();
-    let delivery = entries(&vec![0; ironwood.actions().len()]);
     TransactionData::<Authorized>::from_parts(
         TxVersion::V5,
         BranchId::Nu6_3,

@@ -21,7 +21,8 @@ use crate::{
     address::Address,
     bundle::{
         Authorization, Authorized, Bundle, BundleError, BundleVersion, DigestMismatch, Flags,
-        SignatureDigests, TxVersion, delivery::DeliveryBytes,
+        SignatureDigests, TxVersion,
+        delivery::{DeliveryData, DeliveryEntry, DeliveryLen},
     },
     keys::{
         Diversifier, FullViewingKey, OutgoingViewingKey, Scope, SpendAuthorizingKey,
@@ -245,6 +246,14 @@ pub enum BuildError {
     DeliveryInPczt,
     /// The [`DeliveryScheme`] failed.
     DeliveryScheme(DeliverySchemeError),
+    /// The [`DeliveryScheme`] returned an entry whose length is not the one it declared
+    /// ([`DeliveryScheme::entry_len`]), which every entry of the bundle must have.
+    DeliveryEntryLength {
+        /// The length the scheme declared.
+        expected: DeliveryLen,
+        /// The length of the entry it returned.
+        found: DeliveryLen,
+    },
     /// The [`DeliveryScheme`] returned the same key twice in one bundle: a note key or a
     /// replacement outgoing cipher key that it also returned for another action, or a note
     /// key equal to a replacement outgoing cipher key. Note encryption uses a fixed nonce,
@@ -315,6 +324,11 @@ impl fmt::Display for BuildError {
                 f.write_str("A bundle with delivery data cannot be built for a PCZT.")
             }
             DeliveryScheme(e) => write!(f, "The delivery scheme failed: {e}"),
+            DeliveryEntryLength { expected, found } => write!(
+                f,
+                "The delivery scheme returned an entry of {found} bytes, not the {expected} \
+                 bytes it declared.",
+            ),
             DeliveryKeyReused => f.write_str(
                 "The delivery scheme returned a key it had already returned in this bundle; \
                  each note or outgoing key may encrypt only one plaintext.",
@@ -676,6 +690,10 @@ impl OutputInfo {
                 let output = scheme
                     .deliver(&ctx, &mut rng)
                     .map_err(BuildError::DeliveryScheme)?;
+                let (expected, found) = (scheme.entry_len(), output.entry.entry_len());
+                if found != expected {
+                    return Err(BuildError::DeliveryEntryLength { expected, found });
+                }
                 let key_fingerprints = output
                     .note_key
                     .iter()
@@ -773,8 +791,8 @@ fn key_fingerprint(key: &[u8; 32]) -> [u8; KEY_FINGERPRINT_SIZE] {
 
 /// What a [`DeliveryScheme`] produced for one action.
 struct Delivered {
-    /// The action's delivery data.
-    entry: DeliveryBytes,
+    /// The action's delivery entry, of the scheme's declared length.
+    entry: DeliveryEntry,
     /// The [`key_fingerprint`]s of the note key and replacement outgoing cipher key the
     /// scheme returned, if any.
     key_fingerprints: Vec<[u8; KEY_FINGERPRINT_SIZE]>,
@@ -1125,10 +1143,11 @@ impl Builder {
         Ok(())
     }
 
-    /// Returns `true` if the bundle will be of the delivery variant
-    /// ([`Builder::enable_delivery`]).
-    pub fn delivery_enabled(&self) -> bool {
-        self.delivery.is_some()
+    /// Returns the length of every delivery entry if the bundle will be of the delivery
+    /// variant ([`Builder::enable_delivery`]), or `None` otherwise. A fee rule counts the
+    /// entries by their length.
+    pub fn delivery_entry_len(&self) -> Option<DeliveryLen> {
+        self.delivery.as_ref().map(|scheme| scheme.entry_len())
     }
 
     /// Returns the padded number of actions for the spends, outputs, and change added so far.
@@ -1587,11 +1606,14 @@ fn finish_unauthorized_bundle<V: TryFrom<i64>, R: Rng>(
             },
             bundle_version,
         );
-        let bundle = match delivery {
-            Some(_) => bundle
-                .set_delivery(entries)
+        let bundle = match (delivery, NonEmpty::from_vec(entries)) {
+            (Some(_), Some(entries)) => bundle
+                .set_delivery(
+                    DeliveryData::from_entries(entries)
+                        .expect("every entry was checked against the declared length"),
+                )
                 .expect("an Ironwood bundle got one delivery entry per action"),
-            None => bundle,
+            _ => bundle,
         };
         (bundle, bundle_meta)
     }))
@@ -2027,7 +2049,7 @@ impl<P: fmt::Debug, V> Bundle<InProgress<P, Unauthorized>, V> {
     /// Returns [`BundleError::DeliveryNotSupported`] if this is not an Ironwood bundle,
     /// or [`BundleError::DeliveryCountMismatch`] if `delivery` does not have one entry per
     /// action.
-    pub fn with_delivery(self, delivery: Vec<DeliveryBytes>) -> Result<Self, BundleError> {
+    pub fn with_delivery(self, delivery: DeliveryData) -> Result<Self, BundleError> {
         self.set_delivery(delivery)
     }
 

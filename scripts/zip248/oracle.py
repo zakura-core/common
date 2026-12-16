@@ -14,12 +14,18 @@ authorizing data commitment are still defined: some lack authorizing data, some 
 signatures of other sighash variants, and some an unknown consensus branch ID. The
 oracle checks only those two digests for them, hashing every `sighashInfo` as given.
 
-The Ironwood delivery variant is a prototype active from the prototype NU9 branch. Its
-effecting data is that of Ironwood variant 0 followed by one delivery entry per action,
-each a canonical compactSize length of at most 2048 and that many opaque bytes. Its
-effects digest appends BLAKE2b-256("ZTxIdIrnDlvrHash", the entries' encodings) to the
-variant 0 preimage, after the flag byte. Its authorizing data and digest are those of
-variant 0, and its signatures name (4, 2) as their bundle.
+The Ironwood delivery variant is a prototype active from the prototype NU9 branch, and
+never in a coinbase transaction. Its effecting data is that of Ironwood variant 0
+followed by `deliveryLen || delivery[nActions]`: one canonical compactSize length from 1
+to 2048, then one entry of exactly that many opaque bytes per action, with no length of
+its own and nothing after the last. Its effects digest appends
+
+    entry_hash[i] = BLAKE2b-256("ZTxIdIrnDlvEHash", delivery[i])
+    ironwood_delivery_digest = BLAKE2b-256("ZTxIdIrnDlvrHash",
+        compactSize(deliveryLen) || entry_hash[0] || ... || entry_hash[nActions - 1])
+
+to the variant 0 preimage, after the flag byte. Its authorizing data and digest are those
+of variant 0, and its signatures name (4, 2) as their bundle.
 
 Standard library only. See README.md for how the vectors are generated and checked.
 """
@@ -242,7 +248,8 @@ NU9_BRANCH_ID = 0x3D9F4C21
 
 def orchard_effects(payload, v=0):
     """Parses Orchard or Ironwood effecting data. Returns the actions, the flag byte, and,
-    for the Ironwood delivery variant, the encoding of each delivery entry (else None)."""
+    for the Ironwood delivery variant, the length of the delivery entries and the entries
+    (else None)."""
     r = R(payload)
     actions = [(r.take(32), r.take(32), r.take(32), r.take(32), r.take(32), r.take(580), r.take(80))
                for _ in range(r.cs())]
@@ -250,13 +257,19 @@ def orchard_effects(payload, v=0):
     flags = r.take(1)
     delivery = None
     if v != 0:
-        delivery = []
-        for _ in actions:
-            n = r.cs()
-            assert n <= MAX_DELIVERY_LEN, "delivery entry too long"
-            delivery.append(cs(n) + r.take(n))
+        n = r.cs()
+        assert n >= 1, "empty delivery entries"
+        assert n <= MAX_DELIVERY_LEN, "delivery entries too long"
+        delivery = (n, [r.take(n) for _ in actions])
     r.done()
     return actions, flags, delivery
+
+
+def delivery_digest(n, entries):
+    """`ironwood_delivery_digest` of entries of `n` bytes each, in action order."""
+    assert all(len(e) == n for e in entries), "delivery entries of different lengths"
+    hashes = b"".join(H(b"ZTxIdIrnDlvEHash", e) for e in entries)
+    return H(b"ZTxIdIrnDlvrHash", cs(n) + hashes)
 
 
 def orchard_effects_digest(t, v, payload):
@@ -268,7 +281,7 @@ def orchard_effects_digest(t, v, payload):
     n = H(pn, b"".join(cv + rk + enc[564:] + out for cv, _, rk, _, _, enc, out in actions))
     preimage = c + m + n + flags
     if delivery is not None:
-        preimage += H(b"ZTxIdIrnDlvrHash", b"".join(delivery))
+        preimage += delivery_digest(*delivery)
     return H(root, preimage)
 
 
