@@ -249,12 +249,13 @@ fn shared_sweeps_match_the_size_and_fee_helpers() {
 }
 
 /// The most inputs that may share one authorization build into a transaction that
-/// verifies, with one signature, and that pays the fee the helper quotes.
+/// verifies, with one signature, and that pays the fee the helper quotes. The inputs are
+/// added by public key, so that the test derives the signing key once.
 #[test]
 fn the_most_inputs_that_may_share_build_and_verify() {
     let rule = zip317::FeeRule::standard();
     let (builder, coins) =
-        builder_spending(NU9, &same_key(MAX_SHARED_PQ_INPUTS), Keys::Local, true);
+        builder_spending(NU9, &same_key(MAX_SHARED_PQ_INPUTS), Keys::External, true);
     #[allow(deprecated)]
     let fee = builder.get_fee(&rule).unwrap();
     assert_eq!(
@@ -262,7 +263,13 @@ fn the_most_inputs_that_may_share_build_and_verify() {
         Ok(fee)
     );
     assert_eq!(fee, (zip317::MARGINAL_FEE * 38u64).unwrap());
-    let tx = mock_built(builder);
+    let mut unsigned = build_for_signing(builder, &TransparentSigningSet::new());
+    let requests = unsigned.pq_signing_requests().to_vec();
+    assert_eq!(requests.len(), 1);
+    unsigned
+        .apply_pq_signatures([(requests[0].id(), bonsai_sign(KEY, &requests[0]))])
+        .unwrap();
+    let tx = round_trip(unsigned.finish().unwrap().transaction());
     assert_shared_layout(&tx, MAX_SHARED_PQ_INPUTS);
     assert_verifies(&tx, &[], &coins);
 }
