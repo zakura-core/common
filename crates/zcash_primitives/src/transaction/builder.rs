@@ -3043,7 +3043,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                     .as_ref()
                     .and_then(|b| b.extract_effects().expect("a built bundle has effects")),
                 fields,
-                pq_bundle.as_ref().and_then(|b| b.extract_effects()),
+                pq_bundle.as_ref().and_then(|b| {
+                    // The sharing conditions were checked before the section was built.
+                    b.extract_effects().expect("a built section has effects")
+                }),
             )
             .map_err(Error::V7Bundle)?
             .check_v7_transaction_rules()

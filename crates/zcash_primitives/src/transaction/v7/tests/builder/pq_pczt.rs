@@ -264,7 +264,7 @@ fn effects_from(
         None,
         None,
         fields,
-        pq.and_then(Bundle::extract_effects),
+        pq.and_then(|b| b.extract_effects().unwrap()),
     )
     .unwrap()
 }
@@ -1304,7 +1304,7 @@ fn the_payment_summary_shows_value_removed_from_circulation() {
         parts
             .pq_transparent
             .as_ref()
-            .and_then(Bundle::extract_effects),
+            .and_then(|b| b.extract_effects().unwrap()),
     )
     .unwrap();
     let bundle = parts.pq_transparent.as_mut().unwrap();

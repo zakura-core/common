@@ -16,14 +16,16 @@ impl super::Bundle {
     /// [`transparent::bundle::EffectsOnly`], since the PQ inputs belong to that bundle.
     ///
     /// Returns `None` if the section has neither inputs nor outputs, since a v7
-    /// transaction then has no PQ parts. A section whose inputs disagree on the shared
-    /// authorization marker gives individual effects; every role refuses such a section.
-    pub fn extract_effects<A: Authorization<ScriptSig = ()>>(&self) -> Option<PqParts<A>> {
+    /// transaction then has no PQ parts, and [`TxExtractorError::SharedSection`] if the
+    /// section breaks a condition of shared authorization that it decides, such as inputs
+    /// that disagree on the marker, since its signing variant is then unknown.
+    pub fn extract_effects<A: Authorization<ScriptSig = ()>>(
+        &self,
+    ) -> Result<Option<PqParts<A>>, TxExtractorError> {
         let variant = self
-            .sighash_variant()
-            .unwrap_or(PqSighashVariant::Individual);
-        self.to_tx_data(variant, |_| Ok::<_, TxExtractorError>(()))
-            .expect("effects need no input_script")
+            .check_shared_section()
+            .map_err(TxExtractorError::SharedSection)?;
+        self.to_tx_data(variant, |_| Ok(()))
     }
 
     /// Extracts the authorized [`PqParts`] from this PCZT section. This is used by the

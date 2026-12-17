@@ -1212,8 +1212,16 @@ fn assert_every_role_refuses(parts: &PcztParts<LocalNetwork>, section: &Bundle, 
         Err(error.clone())
     );
     let clean = parts.pq_transparent.clone().unwrap();
-    // Against the clean section's effects, and against the effects of the section itself.
-    for tx in [effects(parts), effects_with(parts, Some(section))] {
+    // Against the clean section's effects, and against those of its inputs each signing
+    // alone; the section itself has no effects.
+    assert_matches!(
+        section.extract_effects::<::transparent::bundle::EffectsOnly>(),
+        Err(TxExtractorError::SharedSection(e)) if e == error
+    );
+    for tx in [
+        effects(parts),
+        effects_with(parts, Some(&unmarked(section))),
+    ] {
         assert_matches!(
             section.clone().sign(&tx, signer(&[0, 1])),
             Err(SignerError::SharedSection(e)) if e == error

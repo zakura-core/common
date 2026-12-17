@@ -428,7 +428,7 @@ fn effects(parts: &PcztParts<LocalNetwork>) -> TransactionData<PcztEffects> {
         parts
             .pq_transparent
             .as_ref()
-            .and_then(|b| b.extract_effects()),
+            .and_then(|b| b.extract_effects().unwrap()),
     )
     .unwrap()
 }

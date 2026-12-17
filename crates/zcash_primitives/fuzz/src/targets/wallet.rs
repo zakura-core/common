@@ -48,7 +48,7 @@ use zcash_primitives::transaction::{
         BuildConfig, Builder, BundlePadding, PcztParts, PqSigningRequest, PqSigningRequestId,
     },
     fees::zip317,
-    pq::pczt::{Bundle, Input as PqInput, SHARED_AUTHORIZATION_KEY, SHARED_AUTHORIZATION_VALUE},
+    pq::pczt::{Input as PqInput, SHARED_AUTHORIZATION_KEY, SHARED_AUTHORIZATION_VALUE},
     v7::{PqSighashVariant, PqTxOut, V7Fields, ValueDeltas},
 };
 use zcash_protocol::{
@@ -450,7 +450,7 @@ fn effects(parts: &PcztParts<LocalNetwork>, lock_time: u32) -> TransactionData<E
         parts
             .pq_transparent
             .as_ref()
-            .and_then(Bundle::extract_effects),
+            .and_then(|b| b.extract_effects().unwrap()),
     )
     .unwrap()
 }
