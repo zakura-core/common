@@ -214,7 +214,9 @@ impl Bundle {
     /// (`legacy_inputs`, the number of inputs of the PCZT's transparent section).
     ///
     /// The Signer and Spend Finalizer check the outside conditions as well, through the
-    /// transaction's effects, before they sign or finalize.
+    /// transaction's effects, before they sign or finalize. The Transaction Extractor
+    /// ([`Self::extract`]) sees only the section, so a caller extracting a shared section
+    /// must run this first. Neither this nor extraction verifies the spends.
     pub fn check_shared_authorization(
         &self,
         consensus_branch_id: BranchId,

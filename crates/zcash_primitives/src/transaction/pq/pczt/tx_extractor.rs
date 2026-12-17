@@ -41,6 +41,12 @@ impl super::Bundle {
     /// the transaction's authorizing digest covers each input's `sighashInfo` of `01 01`
     /// and the later inputs' empty scripts, which the Spend Finalizer wrote.
     ///
+    /// This checks only the conditions of shared authorization that the section decides.
+    /// The consensus branch and the legacy transparent inputs lie outside it, so a caller
+    /// extracting a shared section must also run [`Self::check_shared_authorization`]
+    /// with the PCZT's `Global.consensus_branch_id` and its number of legacy inputs; the
+    /// transaction rules refuse the transaction otherwise.
+    ///
     /// This does not verify the spends. A section received from elsewhere only claims
     /// its coins and signatures, so verify the extracted transaction with
     /// [`PreparedPqInputs::verify`] against the outputs at the inputs' outpoints.
