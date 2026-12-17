@@ -271,6 +271,9 @@ pub enum TransactionRuleError {
     /// The value pool deltas do not sum to zero, so the transaction would create or
     /// destroy value.
     Unbalanced,
+    /// The PQ inputs share one authorization (sighash variant 1), but the transaction
+    /// breaks one of the conditions for it that it decides by itself.
+    SharedPqAuthorization(super::SharedPqError),
 }
 
 impl fmt::Display for TransactionRuleError {
@@ -285,6 +288,7 @@ impl fmt::Display for TransactionRuleError {
             Self::UnassignedLockbox(id) => {
                 return write!(f, "lockbox identifier {} is not assigned", id.id());
             }
+            Self::SharedPqAuthorization(error) => return error.fmt(f),
             Self::PqInputScriptTooLarge(index) => {
                 return write!(
                     f,
@@ -345,6 +349,12 @@ impl core::error::Error for TransactionRuleError {}
 /// - for [`Authorized`](crate::transaction::Authorized) only, each post-quantum input
 ///   script is at most
 ///   [`MAX_INPUT_SCRIPT_BYTES`](zcash_script::pq::MAX_INPUT_SCRIPT_BYTES) bytes long;
+/// - if the post-quantum inputs share one authorization (sighash variant 1), the
+///   transaction is in the NU9 branch, has 2 to
+///   [`MAX_SHARED_PQ_INPUTS`](super::MAX_SHARED_PQ_INPUTS) post-quantum inputs and no
+///   legacy inputs, every post-quantum input has the first one's sequence number, and,
+///   for [`Authorized`](crate::transaction::Authorized) only, the first input's script is
+///   not empty and every later input's script is empty;
 /// - no transparent or post-quantum input has a null previous output;
 /// - no previous output appears twice among the legacy and post-quantum inputs;
 /// - the legacy and post-quantum transparent outputs are worth at most `MAX_MONEY` in
@@ -486,6 +496,23 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
             .is_some_and(|len| len > zcash_script::pq::MAX_INPUT_SCRIPT_BYTES)
     }) {
         return Err(TransactionRuleError::PqInputScriptTooLarge(index));
+    }
+    if tx
+        .pq
+        .as_ref()
+        .is_some_and(|parts| parts.sighash_variant() == super::PqSighashVariant::Shared)
+    {
+        super::pq::check_shared_layout(
+            tx.branch.rules(),
+            transparent_inputs.len(),
+            pq_inputs.iter().map(|input| {
+                (
+                    input.sequence(),
+                    A::pq_input_script_len(SealedToken, input.script_sig()),
+                )
+            }),
+        )
+        .map_err(TransactionRuleError::SharedPqAuthorization)?;
     }
     // > A transparent input in a non-coinbase transaction MUST NOT have a null prevout.
     //

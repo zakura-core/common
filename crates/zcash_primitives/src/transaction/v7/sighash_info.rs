@@ -12,6 +12,13 @@ use zcash_protocol::encoding::{Array, CompactSize};
 /// registers, so the typed v7 bundles accept only this encoding and do not store it.
 pub use orchard::bundle::commitments::V7_SIGHASH_INFO_V0 as SIGHASH_INFO_V0;
 
+/// The field encoding of a `sighashInfo` that selects sighash variant 1, shared
+/// authorization of post-quantum inputs, which has no associated data:
+/// `sizeSighashInfo = 1` followed by `sighashVariant = 1`.
+///
+/// The variant byte is provisional until the ZIP Editors assign one.
+pub(crate) const SIGHASH_INFO_SHARED: [u8; 2] = [1, 1];
+
 /// A `sighashInfo` field of any sighash variant.
 ///
 /// The authorizing data of a registered bundle is decoded with every `sighashInfo` read
@@ -61,8 +68,24 @@ impl SighashInfo {
         }
     }
 
+    /// The signing variant of a post-quantum input whose authorization carries this
+    /// `sighashInfo`: variant 0 or variant 1, each with no associated data. Any other
+    /// `sighashInfo` is rejected.
+    pub(crate) fn pq_variant(&self) -> io::Result<super::pq::PqSighashVariant> {
+        match self {
+            Self::V0 => Ok(super::pq::PqSighashVariant::Individual),
+            Self::Other(encoding) if encoding[..] == SIGHASH_INFO_SHARED => {
+                Ok(super::pq::PqSighashVariant::Shared)
+            }
+            Self::Other(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "a PQ input must use sighash variant 0 or 1 with no associated data",
+            )),
+        }
+    }
+
     /// Requires this to select sighash variant 0 with no associated data, the only
-    /// `sighashInfo` that the typed v7 bundles represent.
+    /// `sighashInfo` that the typed v7 bundles other than the PQ inputs represent.
     pub(crate) fn require_v0(&self) -> io::Result<()> {
         match self {
             Self::V0 => Ok(()),
