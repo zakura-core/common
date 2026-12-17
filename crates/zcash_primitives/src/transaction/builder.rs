@@ -2007,8 +2007,9 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// The first PQ input then carries the only `scriptSig`, whose signatures sign one
     /// digest that commits to every input, and every later input carries an empty
     /// `scriptSig`. The fee counts the first input at its full size and each later one at
-    /// 43 bytes ([`shared_pq_inputs_size`]), so call this after adding every input and
-    /// before computing the fee. The builds then ask for exactly one signature, for the
+    /// 43 bytes ([`shared_pq_inputs_size`] gives their total size), and ZIP 317 counts
+    /// those later bytes at the legacy input rate, so call this after adding every input
+    /// and before computing the fee. The builds then ask for exactly one signature, for the
     /// first input, over the shared digest
     /// ([`V7SignatureHashes::shared_pq_signature_hash`]).
     ///
@@ -2216,9 +2217,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// When the caller asked for the post-quantum inputs to share one authorization
     /// ([`Self::share_pq_authorization`]), the fee counts the first input at its full size
     /// and each later one at 43 bytes, which ZIP 317 weights as legacy input bytes
-    /// ([`FeeRule::fee_required_with_shared_pq`]). If the transaction no longer allows sharing, this
-    /// returns [`FeeError::Bundle`] rather than the fee of separate authorizations; the
-    /// builds name the broken condition ([`Error::SharedPqAuthorization`]).
+    /// ([`FeeRule::fee_required_with_shared_pq`]). If the transaction no longer allows
+    /// sharing, this returns [`FeeError::Bundle`] rather than the fee of separate
+    /// authorizations; the builds name the broken condition
+    /// ([`Error::SharedPqAuthorization`]).
     pub fn get_fee<FR: FeeRule>(&self, fee_rule: &FR) -> Result<Zatoshis, FeeError<FR::Error>> {
         self.check_shielded_budget().map_err(FeeError::Bundle)?;
         if self.pq_builder.shared && self.check_shared_pq_authorization().is_err() {

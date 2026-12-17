@@ -310,16 +310,21 @@ impl FeeRule {
         let input_actions =
             usize::try_from(t_in_total_size.div_ceil(input_size as u128 * weight as u128))
                 .map_err(|_| BalanceError::Overflow)?;
-        let t_out_total_size = transparent_output_sizes.into_iter().sum();
+        let t_out_total_size = transparent_output_sizes
+            .into_iter()
+            .try_fold(0usize, usize::checked_add)
+            .ok_or(BalanceError::Overflow)?;
 
         let ceildiv = |num: usize, den: usize| num.div_ceil(den);
 
         let logical_actions = max(
             input_actions,
             ceildiv(t_out_total_size, self.p2pkh_standard_output_size),
-        ) + max(sapling_input_count, sapling_output_count)
-            + orchard_action_count
-            + ironwood_action_count;
+        )
+        .checked_add(max(sapling_input_count, sapling_output_count))
+        .and_then(|count| count.checked_add(orchard_action_count))
+        .and_then(|count| count.checked_add(ironwood_action_count))
+        .ok_or(BalanceError::Overflow)?;
 
         (self.marginal_fee * max(self.grace_actions, logical_actions))
             .ok_or_else(|| BalanceError::Overflow.into())
@@ -378,6 +383,13 @@ mod tests {
         assert_eq!(fee(&[], &[7_903], &[43; 9]), actions(13));
         // 512 of them: (7,903 + 5 * 511 * 43) / 800.
         assert_eq!(fee(&[], &[7_903], &[43; 511]), actions(148));
+        // The first input is rounded together with the later ones: five single-key inputs
+        // are 7,903 + 5 * 4 * 43 = 8,763 bytes, 11 actions, where rounding the first
+        // input's 7,903 and the later inputs' 860 apart would give 10 + 2.
+        assert_eq!(7_903 + 5 * 4 * 43, 8_763);
+        assert_eq!(fee(&[], &[7_903], &[43; 4]), actions(11));
+        // Two single-key inputs: 7,903 + 5 * 43 = 8,118 bytes, 11 actions.
+        assert_eq!(fee(&[], &[7_903], &[43]), actions(11));
         // A later shared input weighs what a legacy input of its size does.
         assert_eq!(fee(&[], &[7_903], &[43; 9]), fee(&[43; 9], &[7_903], &[]));
         // Legacy and shared bytes are combined before rounding: 5 * (200 + 120) = 1,600 is
@@ -441,6 +453,36 @@ mod tests {
         assert_eq!(actions(301, 900, 0), 4);
         assert_eq!(actions(0, 7903, 2), 12);
         assert_eq!(actions(0, 1, 0), 2);
+    }
+
+    /// Sizes too large to count give an overflow error rather than a panic: 160 legacy
+    /// inputs of the largest size are exactly the most input actions there can be, so one
+    /// more Orchard action, or one more output byte, overflows the count.
+    #[test]
+    fn action_counts_too_large_to_add_overflow() {
+        use zcash_protocol::{
+            consensus::{NetworkUpgrade, Parameters, TEST_NETWORK},
+            value::BalanceError,
+        };
+
+        use crate::transaction::fees::zip317::FeeError;
+        let height = TEST_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let fee = |outputs: &[usize], orchard_action_count| {
+            FeeRule::standard().fee_required_with_pq(
+                &TEST_NETWORK,
+                height,
+                iter::repeat_n(InputSize::Known(usize::MAX), 160),
+                [],
+                outputs.iter().copied(),
+                0,
+                0,
+                orchard_action_count,
+                0,
+            )
+        };
+        let overflow = Some(FeeError::Balance(BalanceError::Overflow));
+        assert_eq!(fee(&[], 1).err(), overflow);
+        assert_eq!(fee(&[usize::MAX, 1], 0).err(), overflow);
     }
 
     #[test]
