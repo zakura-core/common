@@ -871,7 +871,8 @@ fn a_later_input_may_be_verified_first_and_from_several_threads() {
 
 /// The digest of a shared spend, from its 131-byte preimage spelled out field by field, so
 /// that another implementation can recompute it. S.3, S.4 and S.4b are recomputed here
-/// from their definitions; S.2 is the transaction identifier.
+/// from their definitions, and S.2, the transaction identifier, is assembled from its
+/// definition too.
 #[test]
 fn the_shared_digest_is_the_hash_of_its_preimage() {
     let blake2b = |personal: &[u8; 16], data: &[u8]| -> [u8; 32] {
@@ -892,6 +893,49 @@ fn the_shared_digest_is_the_hash_of_its_preimage() {
 
     let s2 = *authorized(&tx).txid().as_ref();
     assert_eq!(hex::encode(s2), S2_TXID_DIGEST);
+    // S.2 again, assembled here from ZIP 248's "TxId Digest" rather than taken from the
+    // implementation, so that the whole vector stands apart from the code under test.
+    let branch_id = 0x3d9f_4c21u32.to_le_bytes();
+    let mut header = Vec::new();
+    header.extend_from_slice(&0x8000_0007u32.to_le_bytes()); // v7, overwintered
+    header.extend_from_slice(&0x8787_a320u32.to_le_bytes()); // nVersionGroupId
+    header.extend_from_slice(&branch_id);
+    header.extend_from_slice(&100u32.to_le_bytes()); // nExpiryHeight
+    // mValuePoolDeltas: the transparent pool (type 0, variant 0) releases 110 zatoshis,
+    // and the fee (type 5, variant 0) takes them.
+    let mut deltas = Vec::new();
+    for (bundle_type, value) in [(0u8, 110i64), (5, -110)] {
+        deltas.extend_from_slice(&[bundle_type, 0]);
+        deltas.extend_from_slice(&value.to_le_bytes());
+    }
+    // The PQ lists: two inputs, each an outpoint (txid of 0x07 bytes, its index) and
+    // sequence number 0, then no outputs.
+    let mut pq_effects = vec![2];
+    for index in 0u32..2 {
+        pq_effects.extend_from_slice(&[7; 32]);
+        pq_effects.extend_from_slice(&index.to_le_bytes());
+        pq_effects.extend_from_slice(&0u32.to_le_bytes());
+    }
+    pq_effects.push(0);
+    // The one legacy output: 90 zatoshis, then the length-prefixed script OP_TRUE.
+    let mut outputs = 90u64.to_le_bytes().to_vec();
+    outputs.extend_from_slice(&[1, 0x51]);
+    let mut transparent_effects = Vec::new();
+    transparent_effects.extend_from_slice(&blake2b(b"ZTxIdPrevoutHash", &[]));
+    transparent_effects.extend_from_slice(&blake2b(b"ZTxIdSequencHash", &[]));
+    transparent_effects.extend_from_slice(&blake2b(b"ZTxIdOutputsHash", &outputs));
+    transparent_effects.extend_from_slice(&blake2b(b"ZTxIdPqTrnspHash", &pq_effects));
+    transparent_effects.extend_from_slice(&0u32.to_le_bytes()); // lock time, as it has inputs
+    // The effecting bundles: the transparent bundle (type 0, variant 0) alone.
+    let mut bundles = vec![0, 0];
+    bundles.extend_from_slice(&blake2b(b"ZTxIdTranspaH_v7", &transparent_effects));
+    let mut txid_preimage = Vec::new();
+    txid_preimage.extend_from_slice(&blake2b(b"ZTxIdHeadersH_v7", &header));
+    txid_preimage.extend_from_slice(&blake2b(b"ZTxIdVPDeltaHash", &deltas));
+    txid_preimage.extend_from_slice(&blake2b(b"ZTxIdEffBnd_Hash", &bundles));
+    let mut personal = *b"ZcashTxHash_\0\0\0\0";
+    personal[12..].copy_from_slice(&branch_id);
+    assert_eq!(blake2b(&personal, &txid_preimage), s2);
     // S.3 and S.4: the empty lists of legacy amounts and script public keys.
     let s3 = blake2b(b"ZTxTrAmountsHash", &[]);
     let s4 = blake2b(b"ZTxTrScriptsHash", &[]);
