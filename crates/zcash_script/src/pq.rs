@@ -967,7 +967,10 @@ pub fn eval_script(
 }
 
 /// The result of a PQ script evaluation that did not abort.
+///
+/// Only this crate constructs it, so that a later field is not a breaking change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ScriptOutcome {
     /// Whether the single item left on the stack is true, which is what
     /// [`eval_script`] returns.

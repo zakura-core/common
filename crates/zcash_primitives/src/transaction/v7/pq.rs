@@ -99,7 +99,11 @@ pub const MAX_SHARED_PQ_INPUTS: usize = 512;
 
 /// How the PQ inputs of a v7 transaction are authorized: the sighash variant that every
 /// PQ input's `sighashInfo` selects. Every PQ input of a transaction selects the same one.
+///
+/// A later upgrade may define another variant, so a match on it outside this crate needs
+/// a wildcard arm.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PqSighashVariant {
     /// Sighash variant 0: each PQ input carries its own script and signatures, which sign
     /// a digest that names that input. Every transaction could use it before NU9, and any
