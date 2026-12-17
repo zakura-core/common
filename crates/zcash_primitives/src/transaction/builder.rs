@@ -1182,11 +1182,14 @@ impl PqBuilder {
         Some(Bundle { inputs, outputs })
     }
 
-    /// The position of the first input that the caller must sign, if any.
+    /// The position of the first input that the caller must sign, if any. When the inputs
+    /// share one authorization only the first input is signed, so only its key counts.
     #[cfg(all(feature = "circuits", feature = "wallet"))]
     fn first_external_input(&self) -> Option<usize> {
+        let signed = if self.shared { 1 } else { self.inputs.len() };
         self.inputs
             .iter()
+            .take(signed)
             .position(|input| matches!(input.spend, PqSpend::External(_)))
     }
 

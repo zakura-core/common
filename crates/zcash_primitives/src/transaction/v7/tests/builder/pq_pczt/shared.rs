@@ -304,6 +304,92 @@ fn the_builder_asks_for_one_signature_for_every_input() {
     assert_verifies(&tx, &[], &coins);
 }
 
+/// A builder that spends two coins of [`KEY`], the first input's key held as `first`
+/// says and the second's as `second` says, and shares their authorization if `share` is
+/// set.
+fn builder_with_keys(
+    first: Keys,
+    second: Keys,
+    share: bool,
+) -> (Builder<LocalNetwork, ()>, Vec<PqTxOut>) {
+    let mut builder = Builder::new(nu9_network(), NU9.into(), standard(None));
+    let mut coins = add_inputs(&mut builder, &[KEY], first);
+    let coin = coin_of(KEY, 1);
+    let outpoint = OutPoint::new([2; 32], 1);
+    match second {
+        Keys::Local => builder
+            .add_transparent_pq_input::<Infallible>(pq_key(KEY).0, outpoint, coin)
+            .unwrap(),
+        Keys::External => builder
+            .add_transparent_pq_input_external::<Infallible>(&pq_public(KEY).0, outpoint, coin)
+            .unwrap(),
+    }
+    coins.push(coin);
+    if share {
+        builder.share_pq_authorization().unwrap();
+    }
+    pay_change(&mut builder, &coins);
+    (builder, coins)
+}
+
+/// When the inputs share one authorization only the first input needs a signature, so
+/// the builder signs on its own when it holds the first input's key, whoever holds the
+/// later inputs' keys, and asks the caller for the first input's signature alone when it
+/// does not.
+#[test]
+fn a_shared_spend_needs_only_the_first_inputs_key() {
+    // The first key held, a later one not: the builder signs on its own.
+    let (builder, coins) = builder_with_keys(Keys::Local, Keys::External, true);
+    let tx = mock_built(builder);
+    assert_shared_layout(&tx, 2);
+    assert_verifies(&tx, &[], &coins);
+    let (builder, _) = builder_with_keys(Keys::Local, Keys::External, true);
+    let unsigned = build_for_signing(builder, &TransparentSigningSet::new());
+    assert!(unsigned.pq_signing_requests().is_empty());
+    let signed = round_trip(unsigned.finish().unwrap().transaction());
+    assert_eq!(bytes(&signed), bytes(&tx));
+
+    // The first key not held, a later one held: the caller signs the first input.
+    let (builder, coins) = builder_with_keys(Keys::External, Keys::Local, true);
+    let mut unsigned = build_for_signing(builder, &TransparentSigningSet::new());
+    let requests = unsigned.pq_signing_requests().to_vec();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].pq_input(), 0);
+    let (builder, _) = builder_with_keys(Keys::External, Keys::Local, true);
+    assert_matches!(
+        builder.mock_build(
+            &TransparentSigningSet::new(),
+            &[],
+            &[],
+            StdRng::seed_from_u64(1),
+        ),
+        Err(Error::PqSignature(PqSignatureError::Missing(id))) if id == requests[0].id()
+    );
+    unsigned
+        .apply_pq_signatures([(requests[0].id(), bonsai_sign(KEY, &requests[0]))])
+        .unwrap();
+    let tx = round_trip(unsigned.finish().unwrap().transaction());
+    assert_shared_layout(&tx, 2);
+    assert_verifies(&tx, &[], &coins);
+
+    // Inputs that each sign alone still need every key.
+    let (builder, _) = builder_with_keys(Keys::Local, Keys::External, false);
+    let unsigned = build_for_signing(builder, &TransparentSigningSet::new());
+    let requests = unsigned.pq_signing_requests().to_vec();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].pq_input(), 1);
+    let (builder, _) = builder_with_keys(Keys::Local, Keys::External, false);
+    assert_matches!(
+        builder.mock_build(
+            &TransparentSigningSet::new(),
+            &[],
+            &[],
+            StdRng::seed_from_u64(1),
+        ),
+        Err(Error::PqSignature(PqSignatureError::Missing(id))) if id == requests[0].id()
+    );
+}
+
 /// `tx` as a verifier sees it, with its PQ inputs read as selecting `variant`. The
 /// transaction identifier and every effect are the same for both variants, so this gives
 /// the individual form of a shared transaction. `tx` has no legacy inputs.
