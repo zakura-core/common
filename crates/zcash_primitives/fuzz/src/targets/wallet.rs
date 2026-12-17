@@ -23,6 +23,14 @@
 //! - a PCZT Signer given the finished section again verifies the existing `scriptSig`s
 //!   (the `verify_spend` path): it accepts them for the same transaction, and refuses them
 //!   for one with another lock time, which they were not signed for.
+//!
+//! When the first byte's second bit is set, the case is a shared spend from NU9: 2 or 3
+//! coins of one key whose inputs share one authorization (sighash variant 1), so the
+//! builder asks for the first input's signature alone, over the shared digest, and every
+//! later input carries an empty script. On the PCZT path the harness also gives every role
+//! the signed section with the shared authorization marker taken off some inputs, as a
+//! wallet can by replacing an input through `Bundle::inputs_mut`, and checks that each
+//! role refuses it.
 
 use std::convert::Infallible;
 
@@ -40,8 +48,8 @@ use zcash_primitives::transaction::{
         BuildConfig, Builder, BundlePadding, PcztParts, PqSigningRequest, PqSigningRequestId,
     },
     fees::zip317,
-    pq::pczt::Bundle,
-    v7::{PqTxOut, V7Fields, ValueDeltas},
+    pq::pczt::{Bundle, Input as PqInput, SHARED_AUTHORIZATION_KEY, SHARED_AUTHORIZATION_VALUE},
+    v7::{PqSighashVariant, PqTxOut, V7Fields, ValueDeltas},
 };
 use zcash_protocol::{
     consensus::BlockHeight,
@@ -88,6 +96,14 @@ fn network() -> LocalNetwork {
         nu7: at(11),
         nu8: at(NU8),
         nu9: None,
+    }
+}
+
+/// [`network`] with NU9 one block after NU8, for shared spends.
+fn shared_network() -> LocalNetwork {
+    LocalNetwork {
+        nu9: Some(BlockHeight::from_u32(NU8 + 1)),
+        ..network()
     }
 }
 
@@ -146,12 +162,20 @@ struct Case {
     keys: Vec<usize>,
     coins: Vec<Coin>,
     lock_time_shift: u32,
+    /// Whether the inputs share one authorization.
+    shared: bool,
 }
 
-fn case(input: &mut Input<'_>) -> Option<Case> {
-    let height = NU8 + u32::from(input.u8());
+/// A case of 1 to 3 coins, each of a key of its own choosing, or, if `shared`, of 2 or 3
+/// coins of one key whose inputs share one authorization.
+fn case(input: &mut Input<'_>, shared: bool) -> Option<Case> {
+    let (network, height) = if shared {
+        (shared_network(), NU8 + 1 + u32::from(input.u8()))
+    } else {
+        (network(), NU8 + u32::from(input.u8()))
+    };
     let mut builder = Builder::new(
-        network(),
+        network,
         height.into(),
         BuildConfig::Standard {
             sapling_anchor: None,
@@ -167,8 +191,22 @@ fn case(input: &mut Input<'_>) -> Option<Case> {
     let mut keys_used = Vec::new();
     let mut coins = Vec::new();
     let mut total = 0u64;
-    for index in 0..1 + input.below(3) {
-        let key = input.below(keys::KEY_COUNT);
+    let count = if shared {
+        2 + input.below(2)
+    } else {
+        1 + input.below(3)
+    };
+    let shared_key = if shared {
+        input.below(keys::KEY_COUNT)
+    } else {
+        0
+    };
+    for index in 0..count {
+        let key = if shared {
+            shared_key
+        } else {
+            input.below(keys::KEY_COUNT)
+        };
         let commitment =
             rs::commitment(&rs::single_key_body(&keys::public_key(key)).expect("40 bytes"));
         let value = 100_000 + u64::from(input.u32() % 50_000_000);
@@ -190,6 +228,11 @@ fn case(input: &mut Input<'_>) -> Option<Case> {
         keys_used.push(key);
         coins.push(coin);
         total += value;
+    }
+    if shared {
+        builder
+            .share_pq_authorization()
+            .expect("2 or 3 coins of one key may share from NU9");
     }
     let mut paid = 0;
     if input.one_in(3) {
@@ -220,6 +263,7 @@ fn case(input: &mut Input<'_>) -> Option<Case> {
         keys: keys_used,
         coins,
         lock_time_shift: 1 + input.u32() % 1000,
+        shared,
     })
 }
 
@@ -286,7 +330,9 @@ fn external(case: Case, input: &mut Input<'_>) {
     };
     STATS.bump(1);
     let requests = unsigned.pq_signing_requests().to_vec();
-    if requests.len() != case.keys.len() {
+    // A shared authorization is signed for the first input alone.
+    let signed = if case.shared { 1 } else { case.keys.len() };
+    if requests.len() != signed {
         panic!("{} requests for {} inputs", requests.len(), case.keys.len());
     }
     for (index, request) in requests.iter().enumerate() {
@@ -491,7 +537,8 @@ fn pczt(case: Case, input: &mut Input<'_>) {
         }
         STATS.bump(if expected { 2 } else { 3 });
         let bundle = parts.pq_transparent.as_ref().unwrap();
-        if bundle.inputs().iter().all(|input| {
+        let signed = if case.shared { 1 } else { case.keys.len() };
+        if bundle.inputs().iter().take(signed).all(|input| {
             input
                 .single_key_public_key()
                 .is_some_and(|key| input.partial_signatures().contains_key(key))
@@ -501,6 +548,9 @@ fn pczt(case: Case, input: &mut Input<'_>) {
     }
     digests.sort();
     digests.dedup();
+    if case.shared {
+        check_marker_disagreement(&parts, &tx, input);
+    }
     let bundle = parts.pq_transparent.as_mut().unwrap();
     if let Err(e) = bundle.finalize_spends(&tx) {
         panic!("the Spend Finalizer refused a fully signed section: {e:?}");
@@ -521,10 +571,82 @@ fn pczt(case: Case, input: &mut Input<'_>) {
     }
 }
 
+/// `input` with the shared authorization marker if `marked`, and without it otherwise,
+/// made through `Input::parse` as a wallet outside Common makes one.
+fn with_marker(input: &PqInput, marked: bool) -> PqInput {
+    let mut proprietary = input.proprietary().clone();
+    proprietary.remove(SHARED_AUTHORIZATION_KEY);
+    if marked {
+        proprietary.insert(
+            SHARED_AUTHORIZATION_KEY.into(),
+            SHARED_AUTHORIZATION_VALUE.to_vec(),
+        );
+    }
+    PqInput::parse(
+        *input.prevout_txid().as_ref(),
+        input.prevout_index(),
+        input.sequence(),
+        input.required_time_lock_time(),
+        input.required_height_lock_time(),
+        input.input_script().map(|script| script.0.0.clone()),
+        input.coin().value().into_u64(),
+        input.coin().format(),
+        input.coin().scheme(),
+        *input.coin().commitment(),
+        input.body().map(<[u8]>::to_vec),
+        input.partial_signatures().clone(),
+        input.key_origins().clone(),
+        proprietary,
+    )
+    .expect("an input of a valid section parses again")
+}
+
+/// Takes the shared authorization marker off one input of the signed shared section, or
+/// off every input but one, and checks that every role refuses the result rather than
+/// treating it as a section whose inputs each sign alone.
+fn check_marker_disagreement(
+    parts: &PcztParts<LocalNetwork>,
+    tx: &TransactionData<Effects>,
+    input: &mut Input<'_>,
+) {
+    let section = parts.pq_transparent.as_ref().unwrap();
+    if section.sighash_variant() != Ok(PqSighashVariant::Shared) {
+        panic!("a shared case gave a section that does not share");
+    }
+    let count = section.inputs().len();
+    let index = input.below(count);
+    let keep_only = input.bool();
+    let mut tampered = section.clone();
+    for (i, original) in section.inputs().iter().enumerate() {
+        let marked = if keep_only { i == index } else { i != index };
+        tampered.inputs_mut()[i] = with_marker(original, marked);
+    }
+    if tampered.sighash_variant().is_ok() {
+        panic!("inputs that disagree on the marker gave a signing variant");
+    }
+    let signed = tampered.clone().sign::<_, Infallible>(tx, |_| {
+        panic!("the Signer asked to sign a section whose inputs disagree")
+    });
+    if signed.is_ok() {
+        panic!("the Signer accepted a section whose inputs disagree on the marker");
+    }
+    if tampered.clone().finalize_spends(tx).is_ok() {
+        panic!("the Spend Finalizer accepted a section whose inputs disagree on the marker");
+    }
+    if section.clone().merge(tampered.clone()).is_some() {
+        panic!("the Combiner merged a section whose inputs disagree on the marker");
+    }
+    if tampered.extract().is_ok() {
+        panic!("the Transaction Extractor accepted a section whose inputs disagree on the marker");
+    }
+}
+
 pub fn run(data: &[u8]) {
     let mut input = Input::new(data);
-    let use_pczt = input.bool();
-    let Some(case) = case(&mut input) else {
+    let first = input.u8();
+    let use_pczt = first & 1 == 1;
+    let shared = first & 2 == 2;
+    let Some(case) = case(&mut input, shared) else {
         return;
     };
     if use_pczt {
@@ -542,7 +664,33 @@ mod tests {
     #[test]
     fn skips_a_wallet_case_that_cannot_pay_the_fee() {
         // An all-zero case supplies one minimum-value input and requests a payment.
-        assert!(case(&mut Input::new(&[])).is_none());
+        assert!(case(&mut Input::new(&[]), false).is_none());
+    }
+
+    /// A shared case on each path: the builder asks for one signature, the roles refuse
+    /// the section with the marker taken off some inputs, and the finished transaction
+    /// verifies under the reference and the production verifier.
+    #[test]
+    fn a_shared_case_runs_on_both_paths() {
+        for first in [2u8, 3] {
+            for tamper in [0u8, 1] {
+                // The first byte, a height, 2 inputs, a key, each coin's value, outpoint
+                // and index, no payment, a change key, a lock-time shift, a good answer,
+                // the input to tamper with and how, and answers to submit in order.
+                let mut bytes = vec![first, 5, 0, 1];
+                for _ in 0..2 {
+                    bytes.extend([0xff; 4]);
+                    bytes.extend([7; 32]);
+                    bytes.push(0);
+                }
+                bytes.extend([1, 2, 0, 0, 0, 1, 0x0f, tamper, tamper, 2]);
+                let mut input = Input::new(&bytes);
+                input.u8();
+                let built = case(&mut input, true).expect("the shared case pays the fee");
+                assert!(built.shared && built.keys.len() == 2);
+                run(&bytes);
+            }
+        }
     }
 
     #[test]
@@ -574,7 +722,7 @@ mod tests {
                     assert_eq!(generated, &committed, "{name}");
                     let mut input = Input::new(&committed);
                     assert_eq!(input.bool(), path == 1);
-                    let built = case(&mut input).expect("seed pays the fee");
+                    let built = case(&mut input, false).expect("seed pays the fee");
                     assert_eq!(built.coins.len(), count);
                     for _ in 0..count {
                         assert!(!input.is_empty(), "missing signing answer in {name}");
