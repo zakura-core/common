@@ -1055,3 +1055,148 @@ fn the_two_of_three_example_has_a_budget_of_two() {
     );
     assert_eq!(verify_all(&tx), Ok(()));
 }
+
+/// A check with a non-empty signature that exceeds the first script's budget fails with
+/// the budget error, before its signature is verified: a script this short has a budget
+/// of zero.
+#[test]
+fn a_shared_check_over_budget_fails_before_verifying() {
+    let key = key(3);
+    let body = program(&key.public_key());
+    let mut tx = shared(&body, 2);
+    install_input(&mut tx, &[pushed(&[2, 3]), pushed(&body.0)].concat());
+    let verdict = verify_all(&tx);
+    assert!(
+        matches!(
+            verdict,
+            Err(PqInputError::Output(transparent::pq::output::Error::Pq(
+                pq_script::Error::Script(zcash_script::script::Error::Interpreter(
+                    _,
+                    zcash_script::interpreter::Error::PqCheckBudget
+                ))
+            )))
+        ),
+        "{verdict:?}"
+    );
+}
+
+/// A 1-of-3 `OP_CHECKPQSIGADD` spend with every signature empty is false, and checks no
+/// signature, so a shared authorization refuses it on both counts.
+#[test]
+fn a_shared_one_of_three_with_no_signatures_fails() {
+    use zcash_script::interpreter::CallbackTransactionSignatureChecker;
+
+    let public: Vec<_> = [1, 2, 3].map(|seed| key(seed).public_key()).to_vec();
+    let body = threshold_program(1, &public);
+    let mut tx = shared(&body, 2);
+    let script = [slots(&[None, None, None]), pushed(&body.0)].concat();
+    install_input(&mut tx, &script);
+    assert_eq!(verify_all(&tx), Err(PqInputError::ScriptFalse));
+
+    let sighash = |_: &Code, _: &zcash_script::signature::HashType| Some([0; 32]);
+    let outcome = PqOutput::committing_to(PARAMETERS, &body)
+        .unwrap()
+        .verify_spend_counted(
+            &script,
+            &CallbackTransactionSignatureChecker {
+                sighash: &sighash,
+                lock_time: 0,
+                is_final: false,
+            },
+        )
+        .unwrap();
+    assert!(!outcome.success);
+    assert_eq!(outcome.signature_checks, 0);
+}
+
+/// Bytes in a later input's script are refused as a script, whatever they hold, before
+/// anything tries to parse them.
+#[test]
+fn a_later_input_with_unparsable_bytes_is_refused_as_a_script() {
+    let key = key(3);
+    let body = program(&key.public_key());
+    let mut tx = shared(&body, 2);
+    sign_single(&mut tx, &key, &body);
+    let script = tx.pq_parts().unwrap().inputs()[0].script_sig().0.0.clone();
+    // PUSHDATA4 claiming four gigabytes.
+    let garbage = [0x4e, 0xff, 0xff, 0xff, 0xff];
+    let error = SharedPqError::LaterScriptNotEmpty(1);
+    let parsed =
+        read_with_records(&tx, &[record(&[1, 1], &script), record(&[1, 1], &garbage)]).unwrap();
+    assert_eq!(parsed.check_v7_transaction_rules(), Err(rule_error(error)));
+    assert_eq!(
+        parsed.prepare_pq_inputs(&[], &tx.spent).err(),
+        Some(shared_error(error))
+    );
+    install_input_at(&mut tx, 1, &garbage);
+    assert_eq!(
+        tx.prepare_pq_inputs(&[], &tx.spent).err(),
+        Some(shared_error(error))
+    );
+}
+
+/// A shared first script must push minimally, as an individual one must: a body pushed
+/// with `OP_PUSHDATA1` where a direct push fits, or a signature pushed with
+/// `OP_PUSHDATA4`, is refused.
+#[test]
+fn a_shared_first_script_must_push_minimally() {
+    let key = key(3);
+    let body = program(&key.public_key());
+    let mut tx = shared(&body, 2);
+    let signature = signature(&key, &pq_digest(&tx, 0));
+
+    let mut long_body_push = pushed(&signature);
+    long_body_push.extend([0x4c, u8::try_from(body.0.len()).unwrap()]);
+    long_body_push.extend(&body.0);
+    let mut long_signature_push = vec![0x4e];
+    long_signature_push.extend(u32::try_from(signature.len()).unwrap().to_le_bytes());
+    long_signature_push.extend(&signature);
+    long_signature_push.extend(pushed(&body.0));
+    for script in [long_body_push, long_signature_push] {
+        install_input(&mut tx, &script);
+        assert_eq!(
+            verify_all(&tx),
+            Err(PqInputError::Output(transparent::pq::output::Error::Pq(
+                pq_script::Error::PushEncoding
+            )))
+        );
+    }
+}
+
+/// Malformed lengths in a shared record are refused when the transaction is read: a
+/// `sizeSighashInfo` other than 1, a length written as a non-canonical `compactSize`, and
+/// a script length that runs past the end of the data.
+#[test]
+fn malformed_lengths_in_a_shared_record_are_refused() {
+    let key = key(3);
+    let body = program(&key.public_key());
+    let mut tx = shared(&body, 2);
+    sign_single(&mut tx, &key, &body);
+    let script = tx.pq_parts().unwrap().inputs()[0].script_sig().0.0.clone();
+    let first = record(&[1, 1], &script);
+    let refusal = |records: &[Vec<u8>]| {
+        let error = read_with_records(&tx, records).unwrap_err();
+        (error.kind(), alloc::string::ToString::to_string(&error))
+    };
+
+    assert_eq!(
+        refusal(&[record(&[2, 1, 1], &script), record(&[2, 1, 1], &[])]),
+        (
+            corez::io::ErrorKind::InvalidData,
+            "a PQ input must use sighash variant 0 or 1 with no associated data".into()
+        )
+    );
+    // sizeSighashInfo = 1 written in three bytes.
+    assert_eq!(
+        refusal(&[first.clone(), vec![0xfd, 1, 0, 1, 0]]),
+        (
+            corez::io::ErrorKind::InvalidInput,
+            "non-canonical CompactSize".into()
+        )
+    );
+    // A script length of 5 with one byte left.
+    assert_eq!(
+        refusal(&[first, vec![1, 1, 5, 0]]).0,
+        corez::io::ErrorKind::UnexpectedEof
+    );
+}
