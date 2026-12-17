@@ -207,10 +207,39 @@ impl super::FeeRule for FeeRule {
         orchard_action_count: usize,
         ironwood_action_count: usize,
     ) -> Result<Zatoshis, Self::Error> {
+        self.fee_required_with_shared_pq(
+            params,
+            target_height,
+            transparent_input_sizes,
+            pq_input_sizes,
+            [],
+            transparent_output_sizes,
+            sapling_input_count,
+            sapling_output_count,
+            orchard_action_count,
+            ironwood_action_count,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fee_required_with_shared_pq<P: consensus::Parameters>(
+        &self,
+        params: &P,
+        target_height: BlockHeight,
+        transparent_input_sizes: impl IntoIterator<Item = transparent::InputSize>,
+        pq_input_sizes: impl IntoIterator<Item = usize>,
+        shared_pq_input_sizes: impl IntoIterator<Item = usize>,
+        transparent_output_sizes: impl IntoIterator<Item = usize>,
+        sapling_input_count: usize,
+        sapling_output_count: usize,
+        orchard_action_count: usize,
+        ironwood_action_count: usize,
+    ) -> Result<Zatoshis, Self::Error> {
         self.fee_for_upgrade(
             consensus::nu8_activation_height(params).is_some_and(|h| h <= target_height),
             transparent_input_sizes,
             pq_input_sizes,
+            shared_pq_input_sizes,
             transparent_output_sizes,
             sapling_input_count,
             sapling_output_count,
@@ -221,12 +250,21 @@ impl super::FeeRule for FeeRule {
 }
 
 impl FeeRule {
+    /// The fee, with the transparent input term of ZIP 317 Revision 3 as ZIP TBD (shared
+    /// authorization of PQ transparent inputs) amends it from NU8:
+    /// `ceiling((5 T + P + 5 S) / 800)` input actions, where `T` is the total size of the
+    /// legacy inputs (`transparent_input_sizes`), `P` that of the PQ inputs that carry an
+    /// input script (`pq_input_sizes`: every PQ input that signs alone, or the first of a
+    /// shared authorization), and `S` that of the later inputs of a shared authorization
+    /// (`shared_pq_input_sizes`), which carry no signature and so count at the legacy
+    /// rate of 160 bytes per action. All inputs are combined before rounding up.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn fee_for_upgrade(
         &self,
         nu8_active: bool,
         transparent_input_sizes: impl IntoIterator<Item = transparent::InputSize>,
         pq_input_sizes: impl IntoIterator<Item = usize>,
+        shared_pq_input_sizes: impl IntoIterator<Item = usize>,
         transparent_output_sizes: impl IntoIterator<Item = usize>,
         sapling_input_count: usize,
         sapling_output_count: usize,
@@ -264,6 +302,11 @@ impl FeeRule {
         }
 
         t_in_total_size += pq_input_sizes.into_iter().map(|s| s as u128).sum::<u128>();
+        // Later shared inputs carry no signature: count them as legacy input bytes.
+        t_in_total_size += shared_pq_input_sizes
+            .into_iter()
+            .map(|s| s as u128 * weight as u128)
+            .sum::<u128>();
         let input_actions =
             usize::try_from(t_in_total_size.div_ceil(input_size as u128 * weight as u128))
                 .map_err(|_| BalanceError::Overflow)?;
@@ -305,6 +348,48 @@ mod tests {
                 ironwood_action_count,
             )
             .unwrap()
+    }
+
+    /// From NU8 the later inputs of a shared authorization count as legacy input bytes,
+    /// five times the weight of PQ input bytes, and every input is combined before
+    /// rounding up to whole actions. Inputs that sign alone are unchanged.
+    #[test]
+    fn later_shared_inputs_count_at_the_legacy_rate() {
+        use zcash_protocol::consensus::{NetworkUpgrade, Parameters, TEST_NETWORK};
+        let height = TEST_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let fee = |legacy: &[usize], pq: &[usize], shared: &[usize]| {
+            FeeRule::standard()
+                .fee_required_with_shared_pq(
+                    &TEST_NETWORK,
+                    height,
+                    legacy.iter().map(|&size| InputSize::Known(size)),
+                    pq.iter().copied(),
+                    shared.iter().copied(),
+                    [],
+                    0,
+                    0,
+                    0,
+                    0,
+                )
+                .unwrap()
+        };
+        let actions = |count: usize| (MARGINAL_FEE * count).unwrap();
+        // Ten single-key inputs sharing one authorization: (7,903 + 5 * 9 * 43) / 800.
+        assert_eq!(fee(&[], &[7_903], &[43; 9]), actions(13));
+        // 512 of them: (7,903 + 5 * 511 * 43) / 800.
+        assert_eq!(fee(&[], &[7_903], &[43; 511]), actions(148));
+        // A later shared input weighs what a legacy input of its size does.
+        assert_eq!(fee(&[], &[7_903], &[43; 9]), fee(&[43; 9], &[7_903], &[]));
+        // Legacy and shared bytes are combined before rounding: 5 * (200 + 120) = 1,600 is
+        // two actions, where rounding each up apart would give 2 + 1.
+        assert_eq!(fee(&[200], &[], &[120]), actions(2));
+        assert_eq!(fee(&[200, 120], &[], &[]), actions(2));
+        // Without later shared inputs the fee is the one before this rule.
+        let before = FeeRule::standard()
+            .fee_required_with_pq(&TEST_NETWORK, height, [], [7_903; 10], [], 0, 0, 0, 0)
+            .unwrap();
+        assert_eq!(fee(&[], &[7_903; 10], &[]), before);
+        assert_eq!(before, actions(99));
     }
 
     #[test]

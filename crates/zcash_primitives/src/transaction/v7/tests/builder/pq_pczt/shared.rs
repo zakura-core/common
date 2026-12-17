@@ -163,18 +163,28 @@ fn shared_sizes_and_fees_match_the_zip_examples() {
     assert_eq!(pq_input_size(0), 43);
 
     let actions = |bytes: usize| bytes.div_ceil(zip317::PQ_INPUT_BYTES_PER_ACTION);
+    // The first input counts at the PQ rate of 800 bytes per action, and each later
+    // input's 43 bytes at the legacy rate of 160, five times the weight.
+    let shared_actions_of = |count: usize| {
+        let later = shared_pq_inputs_size(count, BONSAI_SCRIPT_SIG) - 7_903;
+        actions(7_903 + 5 * later)
+    };
     let rule = zip317::FeeRule::standard();
     // Inputs, the shared size, the size when each signs alone, and the input actions of
     // each. One 42-byte PQ output counts two actions, fewer than any of these.
     for (count, shared, individual, shared_actions, individual_actions) in [
         (1, 7_903, 7_903, 10, 10),
-        (3, 7_989, 23_709, 10, 30),
-        (10, 8_290, 79_030, 11, 99),
-        (512, 29_876, 4_046_336, 38, 5_058),
+        (3, 7_989, 23_709, 11, 30),
+        (10, 8_290, 79_030, 13, 99),
+        (512, 29_876, 4_046_336, 148, 5_058),
     ] {
         assert_eq!(shared_pq_inputs_size(count, BONSAI_SCRIPT_SIG), shared);
         assert_eq!(count * pq_input_size(BONSAI_SCRIPT_SIG), individual);
-        assert_eq!(actions(shared), shared_actions, "{count} shared inputs");
+        assert_eq!(
+            shared_actions_of(count),
+            shared_actions,
+            "{count} shared inputs"
+        );
         assert_eq!(actions(individual), individual_actions, "{count} inputs");
         assert_eq!(
             zip317_shared_pq_inputs_fee(&rule, count, BONSAI_SCRIPT_SIG, [], 1),
@@ -262,7 +272,7 @@ fn the_most_inputs_that_may_share_build_and_verify() {
         zip317_shared_pq_inputs_fee(&rule, MAX_SHARED_PQ_INPUTS, BONSAI_SCRIPT_SIG, [], 1),
         Ok(fee)
     );
-    assert_eq!(fee, (zip317::MARGINAL_FEE * 38u64).unwrap());
+    assert_eq!(fee, (zip317::MARGINAL_FEE * 148u64).unwrap());
     let mut unsigned = build_for_signing(builder, &TransparentSigningSet::new());
     let requests = unsigned.pq_signing_requests().to_vec();
     assert_eq!(requests.len(), 1);

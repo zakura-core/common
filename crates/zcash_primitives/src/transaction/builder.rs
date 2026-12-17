@@ -1208,22 +1208,31 @@ impl PqBuilder {
         .ok_or(BalanceError::Underflow)
     }
 
-    /// The serialized size of each input, as ZIP 317 counts it with the transparent
-    /// inputs: its previous output, sequence number, `sighashInfo` and `scriptSig`.
-    ///
-    /// When the inputs share one authorization, only the first carries a `scriptSig`, and
-    /// each later input counts 43 bytes.
+    /// The serialized size of each input that carries a `scriptSig`, as ZIP 317 counts it
+    /// with the transparent inputs: its previous output, sequence number, `sighashInfo`
+    /// and `scriptSig`. That is every input, or only the first when the inputs share one
+    /// authorization.
     fn input_sizes(&self) -> impl Iterator<Item = usize> + '_ {
-        self.inputs.iter().enumerate().map(|(index, input)| {
-            let script_len = if self.shared && index > 0 {
-                0
-            } else {
+        let signed = if self.shared { 1 } else { self.inputs.len() };
+        self.inputs.iter().take(signed).map(|input| {
+            crate::transaction::pq::pq_input_size(
                 input
                     .spend
-                    .script_sig_len(input.coin.parameters(), input.body.len())
-            };
-            crate::transaction::pq::pq_input_size(script_len)
+                    .script_sig_len(input.coin.parameters(), input.body.len()),
+            )
         })
+    }
+
+    /// The serialized size of each later input of a shared authorization, 43 bytes since
+    /// its `scriptSig` is empty, which ZIP 317 counts at the legacy rate. Empty when the
+    /// inputs do not share.
+    fn shared_input_sizes(&self) -> impl Iterator<Item = usize> + '_ {
+        let later = if self.shared {
+            self.inputs.len().saturating_sub(1)
+        } else {
+            0
+        };
+        core::iter::repeat_n(crate::transaction::pq::pq_input_size(0), later)
     }
 
     /// The signing variant that the inputs select.
@@ -2206,7 +2215,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// When the caller asked for the post-quantum inputs to share one authorization
     /// ([`Self::share_pq_authorization`]), the fee counts the first input at its full size
-    /// and each later one at 43 bytes. If the transaction no longer allows sharing, this
+    /// and each later one at 43 bytes, which ZIP 317 weights as legacy input bytes
+    /// ([`FeeRule::fee_required_with_shared_pq`]). If the transaction no longer allows sharing, this
     /// returns [`FeeError::Bundle`] rather than the fee of separate authorizations; the
     /// builds name the broken condition ([`Error::SharedPqAuthorization`]).
     pub fn get_fee<FR: FeeRule>(&self, fee_rule: &FR) -> Result<Zatoshis, FeeError<FR::Error>> {
@@ -2228,7 +2238,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             .map_or(0, |builder| builder.inputs().len());
 
         fee_rule
-            .fee_required_with_pq(
+            .fee_required_with_shared_pq(
                 &self.params,
                 self.target_height,
                 transparent_inputs.iter().map(|i| {
@@ -2236,6 +2246,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                         .for_legacy_spend_at(&self.params, self.target_height)
                 }),
                 self.pq_builder.input_sizes(),
+                self.pq_builder.shared_input_sizes(),
                 self.transparent_builder
                     .outputs()
                     .iter()
