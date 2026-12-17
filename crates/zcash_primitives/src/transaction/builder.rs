@@ -1224,6 +1224,7 @@ impl PqBuilder {
     }
 
     /// The signing variant that the inputs select.
+    #[cfg(feature = "circuits")]
     fn sighash_variant(&self) -> v7::PqSighashVariant {
         if self.shared {
             v7::PqSighashVariant::Shared
