@@ -3,7 +3,8 @@
 //! The caller authenticates the spending script, selects this path explicitly, and
 //! supplies the real transaction digest callback. The context is also caller-supplied:
 //! this module deliberately does not freeze a protocol context or address.
-//! All three PQ signature opcodes use the variant 0 signing mode, `SIGHASH_ALL`.
+//! All three PQ signature opcodes use the one signing mode of sighash variants 0 and 1,
+//! `SIGHASH_ALL`.
 //! Supplying the digest the spending transaction defines remains the digest callback's
 //! responsibility.
 //! Use [`super::output::PqOutput::verify_spend`] to authenticate a script against the

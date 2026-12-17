@@ -25,12 +25,17 @@
 //! have been activated.
 //!
 //! These rules take the signed message from the caller's digest callback, which must
-//! supply the ZIP 248 sighash variant 0 digest for the input. That digest commits to every
-//! effect of the transaction (through the transaction identifier), to every spent output,
-//! and to the input's own position. It does not commit to the input scripts of other
-//! inputs, and nothing here can check that the callback supplies it.
+//! supply the digest that the input's sighash variant defines. Under variant 0 (ZIP 248)
+//! the input signs alone: the digest commits to every effect of the transaction (through
+//! the transaction identifier), to every spent output, and to the input's own position.
+//! Under variant 1, shared authorization from NU9, the first PQ input's script authorizes
+//! every PQ input, and its digest is the same for all of them: it commits to the
+//! transaction identifier and every spent output but to no input's position. Neither
+//! commits to the input scripts of other inputs, and nothing here can check that the
+//! callback supplies the right one. A shared authorization must also run at least one
+//! signature check, which [`PqOutput::verify_spend_counted`] reports.
 //!
-//! All three PQ signature opcodes request the variant 0 digest with implicit `SIGHASH_ALL`.
+//! All three PQ signature opcodes request the digest with implicit `SIGHASH_ALL`.
 //!
 //! No output rule can check the committed body, which is hidden until the spend:
 //! committing to an unsatisfiable or anyone-can-spend body remains possible, and remains

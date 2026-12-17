@@ -137,7 +137,7 @@ pub const OP_CHECKPQSIGVERIFY: u8 = 0xbb;
 /// Only PQ scripts define it; legacy scripts decode it as an unknown opcode.
 pub const OP_CHECKPQSIGADD: u8 = 0xbc;
 
-/// The implicit signing mode for PQ sighash variant 0.
+/// The implicit signing mode for PQ sighash variants 0 and 1.
 pub const SIGHASH_ALL: u8 = 0x01;
 
 /// The largest input script, including all arguments and the final pushed body.

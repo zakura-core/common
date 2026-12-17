@@ -9,7 +9,8 @@ use zcash_protocol::encoding::{Array, CompactSize};
 /// associated data: `sizeSighashInfo = 1` followed by `sighashVariant = 0`.
 ///
 /// Variant 0 is the only sighash variant ZIP 248 defines for the bundle types it
-/// registers, so the typed v7 bundles accept only this encoding and do not store it.
+/// registers, so the typed v7 bundles accept only this encoding and do not store it. PQ
+/// inputs alone may also select variant 1, encoded `[1, 1]`.
 pub use orchard::bundle::commitments::V7_SIGHASH_INFO_V0 as SIGHASH_INFO_V0;
 
 /// The field encoding of a `sighashInfo` that selects sighash variant 1, shared

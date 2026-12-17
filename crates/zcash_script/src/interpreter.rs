@@ -249,8 +249,9 @@ bitflags::bitflags! {
         /// checksig operation, whether or not the operation goes on to check it.
         ///
         /// This is the consensus rule for transparent inputs of a v7 transaction signed with
-        /// sighash variant 0 ([ZIP 248](https://zips.z.cash/zip-0248)): the variant 0 digest
-        /// does not depend on the hash type, so any other hash type would be malleable.
+        /// sighash variant 0 ([ZIP 248](https://zips.z.cash/zip-0248)) or, for PQ inputs,
+        /// the shared variant 1: neither digest depends on the hash type, so any other hash
+        /// type would be malleable.
         const SigHashAllOnly = 1 << 10;
     }
 }
