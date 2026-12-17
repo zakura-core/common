@@ -95,6 +95,10 @@ fn verify_all_on(tx: &Fixture, legacy: &[TxOut], pq: &[PqTxOut]) -> Result<(), P
         "the inputs got different verdicts: {verdicts:?}"
     );
     assert_eq!(prepared.verify(count), Err(PqInputError::MissingInput));
+    // Verifying the whole transaction at once gives the same verdict, named on the first
+    // input, from a fresh preparation that has computed nothing yet.
+    let whole = tx.prepare_pq_inputs(legacy, pq)?.verify_all();
+    assert_eq!(whole, verdicts[0].clone().map_err(|error| (0, error)));
     verdicts[0].clone()
 }
 
@@ -193,6 +197,24 @@ fn shared_spends_need_two_to_the_most_inputs() {
         install_input_at(&mut tx, index, &pushed(&anyone.0));
     }
     assert_eq!(verify_all(&tx), Ok(()));
+}
+
+/// Verifying the whole transaction checks each individually authorized input and names
+/// the first that fails.
+#[test]
+fn verifying_every_individual_input_names_the_first_that_fails() {
+    let anyone = Code(vec![0x51]);
+    let mut tx = v7_transaction(&anyone, 3);
+    for index in [0, 2] {
+        install_input_at(&mut tx, index, &pushed(&anyone.0));
+    }
+    let prepared = tx.prepare_pq_inputs(&[], &tx.spent).unwrap();
+    let failure = prepared.verify(1).unwrap_err();
+    assert_eq!(prepared.verify_all(), Err((1, failure)));
+
+    install_input_at(&mut tx, 1, &pushed(&anyone.0));
+    let prepared = tx.prepare_pq_inputs(&[], &tx.spent).unwrap();
+    assert_eq!(prepared.verify_all(), Ok(()));
 }
 
 /// The PQ input count is a `compactSize`: one byte up to 252, three bytes from 253.

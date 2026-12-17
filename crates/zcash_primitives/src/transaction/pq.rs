@@ -304,7 +304,10 @@ impl PreparedPqInputs {
     /// the first input's script, evaluated once against the shared digest, which must also
     /// have run at least one signature check with a non-empty signature
     /// ([`SharedPqError::NoSignatureCheck`] otherwise). With `std`, the verdict is
-    /// computed once and kept, so verifying every input costs one evaluation.
+    /// computed once and kept, so verifying every input costs one evaluation. Without
+    /// `std` nothing is kept, and each call evaluates the first input's script again, up
+    /// to 512 times for one transaction: call [`Self::verify_all`] instead, which
+    /// evaluates it once with or without `std`.
     ///
     /// A different transaction cannot supply the input for a cached signature digest.
     /// ```compile_fail,E0061
@@ -320,6 +323,19 @@ impl PreparedPqInputs {
         match self.sighash_variant {
             PqSighashVariant::Individual => self.verify_individual(index),
             PqSighashVariant::Shared => self.shared_verdict(),
+        }
+    }
+
+    /// Checks every PQ input of the prepared transaction, as [`Self::verify`] checks
+    /// each, and returns the position and error of the first that fails.
+    ///
+    /// A shared authorization is evaluated once, with or without `std`, and its verdict
+    /// applies to every input, so a failure names the first input.
+    pub fn verify_all(&self) -> Result<(), (usize, PqInputError)> {
+        match self.sighash_variant {
+            PqSighashVariant::Individual => (0..self.inputs.len())
+                .try_for_each(|index| self.verify_individual(index).map_err(|e| (index, e))),
+            PqSighashVariant::Shared => self.shared_verdict().map_err(|e| (0, e)),
         }
     }
 
