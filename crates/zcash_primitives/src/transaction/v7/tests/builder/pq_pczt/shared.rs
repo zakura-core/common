@@ -642,7 +642,12 @@ fn an_input_added_after_the_opt_in_is_checked_again() {
     assert!(builder.shares_pq_authorization());
     #[allow(deprecated)]
     let fee = builder.get_fee(&rule);
-    assert_matches!(fee, Err(crate::transaction::builder::FeeError::Bundle(_)));
+    assert_matches!(
+        fee,
+        Err(crate::transaction::builder::FeeError::Bundle(
+            "the post-quantum inputs cannot share one authorization"
+        ))
+    );
     assert_matches!(
         builder
             .build_for_pczt(StdRng::seed_from_u64(1), &rule)
@@ -685,7 +690,12 @@ fn a_legacy_input_added_after_the_opt_in_is_refused() {
     assert!(unpaid.shares_pq_authorization());
     #[allow(deprecated)]
     let fee = unpaid.get_fee(&rule);
-    assert_matches!(fee, Err(crate::transaction::builder::FeeError::Bundle(_)));
+    assert_matches!(
+        fee,
+        Err(crate::transaction::builder::FeeError::Bundle(
+            "the post-quantum inputs cannot share one authorization"
+        ))
+    );
     let (paid, _) = builder(true);
     assert_matches!(
         paid.build_for_pczt(StdRng::seed_from_u64(1), &rule).err(),

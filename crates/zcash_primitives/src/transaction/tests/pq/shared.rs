@@ -1194,9 +1194,14 @@ fn malformed_lengths_in_a_shared_record_are_refused() {
             "non-canonical CompactSize".into()
         )
     );
-    // A script length of 5 with one byte left.
+    // A script length of 5 with one byte left. The authorizing data is a length-delimited
+    // payload, so reading the script runs out of it there: the end-of-data error is the
+    // exact refusal, not a misread later field.
     assert_eq!(
-        refusal(&[first, vec![1, 1, 5, 0]]).0,
-        corez::io::ErrorKind::UnexpectedEof
+        refusal(&[first, vec![1, 1, 5, 0]]),
+        (
+            corez::io::ErrorKind::UnexpectedEof,
+            "failed to fill whole buffer".into()
+        )
     );
 }
