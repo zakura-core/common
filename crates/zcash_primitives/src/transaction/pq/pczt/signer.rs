@@ -6,12 +6,12 @@ use transparent::{bundle::TxOut, sighash::TransparentAuthorizingContext};
 use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 
 use super::summary::PaymentSummary;
-use super::{KeyOrigin, body_matches_commitment};
+use super::{KeyOrigin, body_matches_commitment, script_spends};
 use crate::transaction::{
     Authorization, TransactionData,
     builder::{PqSignatureError, PqSigningRequest},
     sighash::{SighashError, V7SignatureHashes},
-    v7::TransactionRuleError,
+    v7::{PqSighashVariant, TransactionRuleError},
 };
 
 impl super::Bundle {
@@ -43,6 +43,14 @@ impl super::Bundle {
     ///
     /// Each returned signature must verify against the request and use the smallest
     /// qualifying counters. An error leaves the section unchanged.
+    ///
+    /// When the inputs share one authorization ([`Self::sighash_variant`]), `sign` is asked
+    /// only for the first input's keys, every request carries the one shared digest, and a
+    /// k-of-n first input takes k signatures, which separate Signers may each add. `tx`
+    /// must select the shared variant too, as [`Self::extract_effects`] makes it, and its
+    /// v7 rules then require the NU9 branch and no legacy inputs. This returns
+    /// [`SignerError::SharedLaterInput`] if an input after the first carries a signature or
+    /// a non-empty script.
     ///
     /// The wallet verifies ownership and approves payments before signing.
     ///
@@ -148,8 +156,22 @@ impl super::Bundle {
         // Every digest commits to every coin, so preparation hashes the coins once.
         let coins = self.coins();
         let sighashes = V7SignatureHashes::new(tx, &coins).map_err(SignerError::Sighash)?;
+        let shared = self.sighash_variant() == PqSighashVariant::Shared;
         let mut requests = Vec::new();
         for (index, input) in self.inputs.iter().enumerate() {
+            // Only the first input of a shared authorization is signed. A later one may
+            // carry the empty script that the Spend Finalizer writes, and nothing else.
+            if shared && index > 0 {
+                if !input.partial_signatures.is_empty()
+                    || input
+                        .input_script
+                        .as_ref()
+                        .is_some_and(|script| !script.0.0.is_empty())
+                {
+                    return Err(SignerError::SharedLaterInput(index));
+                }
+                continue;
+            }
             let digest = *sighashes
                 .pq_signature_hash(index)
                 .map_err(SignerError::Sighash)?
@@ -160,11 +182,7 @@ impl super::Bundle {
                     lock_time: i64::from(tx.lock_time()),
                     is_final: input.effective_sequence() == u32::MAX,
                 };
-                let spends = input
-                    .coin
-                    .pq_output()
-                    .verify_spend(&input_script.0.0, &checker);
-                if !matches!(spends, Ok(true)) {
+                if !script_spends(&input.coin, input_script, &checker, shared) {
                     return Err(SignerError::InvalidExistingSignature(index));
                 }
                 continue;
@@ -207,13 +225,18 @@ impl super::Bundle {
 
     /// Returns `true` if the PQ inputs and outputs of `tx` have exactly this section's
     /// effects: the same inputs with the same sequence numbers, `tx.lock_time()`
-    /// satisfying every PQ input's required lock-time constraints, and the same outputs.
+    /// satisfying every PQ input's required lock-time constraints, the same outputs, and
+    /// the same signing variant, so that a shared section signs only a transaction whose
+    /// inputs share one authorization, and an individual section only one whose do not.
     pub(super) fn has_effects_of<A: Authorization>(&self, tx: &TransactionData<A>) -> bool {
-        let (inputs, outputs) = tx.pq_parts().map_or((&[][..], &[][..]), |parts| {
-            (parts.inputs(), parts.outputs())
-        });
+        let (inputs, outputs, variant) = tx
+            .pq_parts()
+            .map_or((&[][..], &[][..], PqSighashVariant::Individual), |parts| {
+                (parts.inputs(), parts.outputs(), parts.sighash_variant())
+            });
         let has_legacy_inputs = tx.transparent_bundle().is_some_and(|b| !b.vin.is_empty());
-        inputs.len() == self.inputs.len()
+        variant == self.sighash_variant()
+            && inputs.len() == self.inputs.len()
             && self.matches_lock_time(tx.lock_time(), has_legacy_inputs)
             && outputs.len() == self.outputs.len()
             && inputs.iter().zip(&self.inputs).all(|(txin, input)| {
@@ -388,6 +411,9 @@ pub enum SignerError<E> {
     Signer(E),
     /// The signer callback returned a malformed, invalid or noncanonical signature.
     Signature(PqSignatureError),
+    /// The inputs share one authorization, and the input at this index, after the first,
+    /// carries a signature or a non-empty script. Only the first input is signed.
+    SharedLaterInput(usize),
 }
 
 impl<E: fmt::Display> fmt::Display for SignerError<E> {
@@ -414,6 +440,10 @@ impl<E: fmt::Display> fmt::Display for SignerError<E> {
             }
             Self::Signer(e) => write!(f, "the PQ signer failed: {e}"),
             Self::Signature(e) => e.fmt(f),
+            Self::SharedLaterInput(index) => write!(
+                f,
+                "PQ input {index} shares the first input's authorization but carries a signature or script"
+            ),
         }
     }
 }

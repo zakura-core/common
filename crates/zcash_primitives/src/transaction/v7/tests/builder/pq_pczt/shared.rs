@@ -1,0 +1,883 @@
+//! Shared authorization of post-quantum inputs (sighash variant 1) in the builder and the
+//! PCZT section: from NU9 the first input's script authorizes every input, its signatures
+//! sign one digest, and every later input carries an empty script.
+
+use super::*;
+
+use ::transparent::{
+    address::TransparentAddress,
+    pq::{single_key, threshold::Threshold},
+};
+use zcash_protocol::consensus::{BlockHeight, BranchId};
+
+use crate::transaction::{
+    builder::Error,
+    pq::pczt::{SHARED_AUTHORIZATION_KEY, SHARED_AUTHORIZATION_VALUE},
+    pq::{
+        PqSweepOverhead, max_shared_pq_inputs, pq_input_size, shared_pq_inputs_size,
+        single_key_script_sig_len, zip317_pq_inputs_fee, zip317_shared_pq_inputs_fee,
+    },
+    v7::{MAX_SHARED_PQ_INPUTS, PqSighashVariant, SharedPqError, TransactionRuleError},
+};
+
+/// The height at which [`nu9_network`] activates NU9, one block after NU8.
+const NU9: u32 = NU8 + 1;
+
+/// The seed of the key whose single-key script locks every coin a shared spend spends.
+const KEY: u8 = 3;
+
+/// The seed of a key that locks a coin differently.
+const OTHER_KEY: u8 = 6;
+
+/// A Bonsai single-key input's `scriptSig`: the 7,812-byte signature behind a 3-byte push,
+/// then the 42-byte script behind a 1-byte push.
+const BONSAI_SCRIPT_SIG: usize = 7_858;
+
+/// The network of the other builder tests, with NU9 one block after NU8.
+fn nu9_network() -> LocalNetwork {
+    LocalNetwork {
+        nu9: Some(BlockHeight::from_u32(NU9)),
+        ..network()
+    }
+}
+
+/// The coin at position `index` locked to `seed`'s single-key script.
+fn coin_of(seed: u8, index: usize) -> PqTxOut {
+    PqTxOut::new(
+        Zatoshis::const_from_u64(1_000_000 * (index as u64 + 1)),
+        ParameterSet::Bonsai,
+        pq_public(seed).1,
+    )
+}
+
+/// How the builder gets each input's signature.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keys {
+    /// The builder holds the key.
+    Local,
+    /// The caller signs, as a hardware signer does.
+    External,
+}
+
+/// A builder at `height` that spends one coin per seed in `seeds`, asks for shared
+/// authorization if `share` is set (which must succeed), and pays the rest, less the fee,
+/// to a PQ change output. Returns the coins spent, in input order.
+fn builder_spending(
+    height: u32,
+    seeds: &[u8],
+    keys: Keys,
+    share: bool,
+) -> (Builder<LocalNetwork, ()>, Vec<PqTxOut>) {
+    let mut builder = Builder::new(nu9_network(), height.into(), standard(None));
+    let coins = add_inputs(&mut builder, seeds, keys);
+    if share {
+        builder.share_pq_authorization().unwrap();
+    }
+    pay_change(&mut builder, &coins);
+    (builder, coins)
+}
+
+/// Adds one input per seed, each spending a coin of that seed's key at its own outpoint.
+fn add_inputs(builder: &mut Builder<LocalNetwork, ()>, seeds: &[u8], keys: Keys) -> Vec<PqTxOut> {
+    seeds
+        .iter()
+        .enumerate()
+        .map(|(index, &seed)| {
+            let coin = coin_of(seed, index);
+            let outpoint = OutPoint::new([2; 32], index as u32);
+            match keys {
+                Keys::Local => builder
+                    .add_transparent_pq_input::<Infallible>(pq_key(seed).0, outpoint, coin)
+                    .unwrap(),
+                Keys::External => builder
+                    .add_transparent_pq_input_external::<Infallible>(
+                        &pq_public(seed).0,
+                        outpoint,
+                        coin,
+                    )
+                    .unwrap(),
+            }
+            coin
+        })
+        .collect()
+}
+
+/// Pays the coins' value, less the builder's fee, to a PQ change output.
+fn pay_change(builder: &mut Builder<LocalNetwork, ()>, coins: &[PqTxOut]) {
+    #[allow(deprecated)]
+    let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+    let spent: u64 = coins.iter().map(|coin| coin.value().into_u64()).sum();
+    builder
+        .add_transparent_pq_output::<Infallible>(
+            ParameterSet::Bonsai,
+            &pq_public(CHANGE_SEED).1,
+            Zatoshis::from_u64(spent - fee.into_u64()).unwrap(),
+        )
+        .unwrap();
+}
+
+/// The transaction a builder signs on its own, with mock provers.
+fn mock_built(builder: Builder<LocalNetwork, ()>) -> Transaction {
+    round_trip(
+        builder
+            .mock_build(
+                &TransparentSigningSet::new(),
+                &[],
+                &[],
+                StdRng::seed_from_u64(1),
+            )
+            .unwrap()
+            .transaction(),
+    )
+}
+
+fn size(tx: &Transaction) -> usize {
+    bytes(tx).len()
+}
+
+/// `count` copies of [`KEY`], so that every input spends a coin locked alike.
+fn same_key(count: usize) -> Vec<u8> {
+    alloc::vec![KEY; count]
+}
+
+/// Checks that the PQ inputs of `tx` share one authorization: the first carries a
+/// single-key script and every later one an empty script.
+fn assert_shared_layout(tx: &Transaction, inputs: usize) {
+    let parts = tx.pq_parts().unwrap();
+    assert_eq!(parts.sighash_variant(), PqSighashVariant::Shared);
+    assert_eq!(parts.inputs().len(), inputs);
+    for (index, input) in parts.inputs().iter().enumerate() {
+        let expected = if index == 0 { BONSAI_SCRIPT_SIG } else { 0 };
+        assert_eq!(input.script_sig().0.0.len(), expected, "PQ input {index}");
+    }
+}
+
+#[test]
+fn shared_sizes_and_fees_match_the_zip_examples() {
+    let body = single_key::body(ParameterSet::Bonsai, &pq_public(KEY).0).unwrap();
+    assert_eq!(
+        single_key_script_sig_len(ParameterSet::Bonsai, body.0.len()),
+        BONSAI_SCRIPT_SIG
+    );
+    assert_eq!(pq_input_size(BONSAI_SCRIPT_SIG), 7_903);
+    assert_eq!(pq_input_size(0), 43);
+
+    let actions = |bytes: usize| bytes.div_ceil(zip317::PQ_INPUT_BYTES_PER_ACTION);
+    let rule = zip317::FeeRule::standard();
+    // Inputs, the shared size, the size when each signs alone, and the input actions of
+    // each. One 42-byte PQ output counts two actions, fewer than any of these.
+    for (count, shared, individual, shared_actions, individual_actions) in [
+        (1, 7_903, 7_903, 10, 10),
+        (3, 7_989, 23_709, 10, 30),
+        (10, 8_290, 79_030, 11, 99),
+        (512, 29_876, 4_046_336, 38, 5_058),
+    ] {
+        assert_eq!(shared_pq_inputs_size(count, BONSAI_SCRIPT_SIG), shared);
+        assert_eq!(count * pq_input_size(BONSAI_SCRIPT_SIG), individual);
+        assert_eq!(actions(shared), shared_actions, "{count} shared inputs");
+        assert_eq!(actions(individual), individual_actions, "{count} inputs");
+        assert_eq!(
+            zip317_shared_pq_inputs_fee(&rule, count, BONSAI_SCRIPT_SIG, [], 1),
+            Ok((zip317::MARGINAL_FEE * shared_actions as u64).unwrap())
+        );
+        assert_eq!(
+            zip317_pq_inputs_fee(&rule, count, BONSAI_SCRIPT_SIG, [], 1),
+            Ok((zip317::MARGINAL_FEE * individual_actions as u64).unwrap())
+        );
+    }
+}
+
+/// A built shared spend grows by 43 bytes with each later input, pays the fee that the
+/// helper quotes, and fills exactly the capacity [`max_shared_pq_inputs`] gives for its
+/// size.
+#[test]
+fn shared_sweeps_match_the_size_and_fee_helpers() {
+    use crate::transaction::v7::{BundleType, Envelope};
+    use zcash_protocol::encoding::CompactSize;
+
+    let rule = zip317::FeeRule::standard();
+    let sweeps = [2, 3, 5].map(|count| {
+        let (builder, coins) = builder_spending(NU9, &same_key(count), Keys::Local, true);
+        #[allow(deprecated)]
+        let fee = builder.get_fee(&rule).unwrap();
+        assert_eq!(
+            zip317_shared_pq_inputs_fee(&rule, count, BONSAI_SCRIPT_SIG, [], 1),
+            Ok(fee),
+            "{count} inputs"
+        );
+        let tx = mock_built(builder);
+        assert_shared_layout(&tx, count);
+        assert_verifies(&tx, &[], &coins);
+        (count, tx)
+    });
+    assert_eq!(size(&sweeps[1].1) - size(&sweeps[0].1), 43);
+
+    // The bytes outside the PQ inputs, measured from the two-input sweep.
+    let encoded = bytes(&sweeps[0].1);
+    let envelope = Envelope::read(&encoded[..]).unwrap();
+    let effects = envelope
+        .effect_bundle(BundleType::TRANSPARENT)
+        .unwrap()
+        .data
+        .len();
+    let auth = envelope
+        .auth_bundle(BundleType::TRANSPARENT)
+        .unwrap()
+        .data
+        .len();
+    // The first input's authorization is 7,863 bytes and the later one's 3.
+    assert_eq!(auth, 7_863 + 3);
+    let overhead = PqSweepOverhead {
+        outside_payloads: encoded.len()
+            - effects
+            - auth
+            - CompactSize::serialized_size(effects)
+            - CompactSize::serialized_size(auth),
+        effects: effects - 1 - 2 * 40,
+        auth: 0,
+    };
+    let capacity = |limit| max_shared_pq_inputs(BONSAI_SCRIPT_SIG, overhead, limit);
+    for (count, tx) in &sweeps {
+        let actual = size(tx);
+        assert_eq!(capacity(actual), *count, "exact fit for {count}");
+        let under = if *count == 2 { 0 } else { count - 1 };
+        assert_eq!(capacity(actual - 1), under, "one byte under for {count}");
+    }
+    assert_eq!(capacity(0), 0);
+    assert_eq!(capacity(usize::MAX), MAX_SHARED_PQ_INPUTS);
+    assert_eq!(max_shared_pq_inputs(usize::MAX, overhead, usize::MAX), 0);
+}
+
+/// The most inputs that may share one authorization build into a transaction that
+/// verifies, with one signature, and that pays the fee the helper quotes.
+#[test]
+fn the_most_inputs_that_may_share_build_and_verify() {
+    let rule = zip317::FeeRule::standard();
+    let (builder, coins) =
+        builder_spending(NU9, &same_key(MAX_SHARED_PQ_INPUTS), Keys::Local, true);
+    #[allow(deprecated)]
+    let fee = builder.get_fee(&rule).unwrap();
+    assert_eq!(
+        zip317_shared_pq_inputs_fee(&rule, MAX_SHARED_PQ_INPUTS, BONSAI_SCRIPT_SIG, [], 1),
+        Ok(fee)
+    );
+    assert_eq!(fee, (zip317::MARGINAL_FEE * 38u64).unwrap());
+    let tx = mock_built(builder);
+    assert_shared_layout(&tx, MAX_SHARED_PQ_INPUTS);
+    assert_verifies(&tx, &[], &coins);
+}
+
+/// The builder asks for one signature, for the first input, and finishes a transaction
+/// whose later inputs carry empty scripts and whose every input verifies.
+#[test]
+fn the_builder_asks_for_one_signature_for_every_input() {
+    let (builder, coins) = builder_spending(NU9, &same_key(3), Keys::External, true);
+    assert!(builder.shares_pq_authorization());
+    let mut unsigned = build_for_signing(builder, &TransparentSigningSet::new());
+    let requests = unsigned.pq_signing_requests().to_vec();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].pq_input(), 0);
+    assert_eq!(requests[0].public_key(), &pq_public(KEY).0[..]);
+
+    // No later input awaits a signature. Identifiers are input positions, so the second
+    // request of the same inputs signing alone names the second input.
+    let signature = bonsai_sign(KEY, &requests[0]);
+    let (alone, _) = builder_spending(NU9, &same_key(3), Keys::External, false);
+    let later =
+        build_for_signing(alone, &TransparentSigningSet::new()).pq_signing_requests()[1].id();
+    assert_eq!(
+        unsigned.apply_pq_signatures([(later, signature.clone())]),
+        Err(PqSignatureError::UnknownRequest(later))
+    );
+    unsigned
+        .apply_pq_signatures([(requests[0].id(), signature)])
+        .unwrap();
+    let tx = round_trip(unsigned.finish().unwrap().transaction());
+    assert_shared_layout(&tx, 3);
+    assert_verifies(&tx, &[], &coins);
+}
+
+/// A shared spend may sit beside a shielded bundle and legacy and PQ outputs.
+#[test]
+fn sharing_works_beside_an_ironwood_output_and_a_legacy_output() {
+    use zcash_protocol::memo::MemoBytes;
+
+    let recipient = ::orchard::keys::FullViewingKey::from(
+        &::orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap(),
+    )
+    .address_at(0u32, ::orchard::keys::Scope::External);
+    let mut builder = Builder::new(
+        nu9_network(),
+        NU9.into(),
+        standard(Some(::orchard::Anchor::empty_tree())),
+    );
+    let coins = add_inputs(&mut builder, &same_key(2), Keys::Local);
+    builder.share_pq_authorization().unwrap();
+    builder
+        .add_ironwood_output::<Infallible>(
+            None,
+            recipient,
+            Zatoshis::const_from_u64(100_000),
+            MemoBytes::empty(),
+        )
+        .unwrap();
+    builder
+        .add_transparent_output(
+            &TransparentAddress::PublicKeyHash([1; 20]),
+            Zatoshis::const_from_u64(200_000),
+        )
+        .unwrap();
+    #[allow(deprecated)]
+    let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+    builder
+        .add_transparent_pq_output::<Infallible>(
+            ParameterSet::Bonsai,
+            &pq_public(CHANGE_SEED).1,
+            Zatoshis::from_u64(3_000_000 - 300_000 - fee.into_u64()).unwrap(),
+        )
+        .unwrap();
+    let tx = mock_built(builder);
+    assert!(tx.ironwood_bundle().is_some());
+    assert_eq!(tx.transparent_bundle().unwrap().vout.len(), 1);
+    assert_shared_layout(&tx, 2);
+    assert_verifies(&tx, &[], &coins);
+}
+
+/// The opt-in fails with the condition the transaction breaks, and leaves the builder as
+/// it was, so the caller can build without sharing.
+#[test]
+fn sharing_refuses_a_transaction_that_cannot_share() {
+    let refusal = |height: u32, seeds: &[u8]| {
+        let mut builder = Builder::new(nu9_network(), height.into(), standard(None));
+        add_inputs(&mut builder, seeds, Keys::External);
+        let refused = builder.share_pq_authorization().unwrap_err();
+        assert!(!builder.shares_pq_authorization());
+        refused
+    };
+    assert_eq!(
+        refusal(NU8, &same_key(2)),
+        SharedPqError::InactiveBranch(BranchId::Nu8)
+    );
+    assert_eq!(refusal(NU9, &[]), SharedPqError::InputCount(0));
+    assert_eq!(refusal(NU9, &same_key(1)), SharedPqError::InputCount(1));
+    assert_eq!(
+        refusal(NU9, &same_key(MAX_SHARED_PQ_INPUTS + 1)),
+        SharedPqError::InputCount(MAX_SHARED_PQ_INPUTS + 1)
+    );
+    assert_eq!(
+        refusal(NU9, &[KEY, KEY, OTHER_KEY]),
+        SharedPqError::CoinMismatch(2)
+    );
+
+    // A legacy transparent input.
+    let mut signing_set = TransparentSigningSet::new();
+    let pubkey = signing_set.add_key(transparent_key());
+    let legacy = TxOut::new(
+        Zatoshis::const_from_u64(50_000),
+        TransparentAddress::from_pubkey(&pubkey).script().into(),
+    );
+    let mut builder = Builder::new(nu9_network(), NU9.into(), standard(None));
+    builder
+        .add_transparent_p2pkh_input(pubkey, OutPoint::new([1; 32], 0), legacy)
+        .unwrap();
+    add_inputs(&mut builder, &same_key(2), Keys::External);
+    assert_eq!(
+        builder.share_pq_authorization(),
+        Err(SharedPqError::LegacyInputs)
+    );
+
+    // The most inputs that may share do.
+    let mut builder = Builder::new(nu9_network(), NU9.into(), standard(None));
+    add_inputs(
+        &mut builder,
+        &same_key(MAX_SHARED_PQ_INPUTS),
+        Keys::External,
+    );
+    assert_eq!(builder.share_pq_authorization(), Ok(()));
+}
+
+/// An input added after the opt-in that breaks a condition makes the fee and every build
+/// fail, rather than falling back to separate authorizations.
+#[test]
+fn an_input_added_after_the_opt_in_is_checked_again() {
+    let rule = zip317::FeeRule::standard();
+    let mut builder = Builder::new(nu9_network(), NU9.into(), standard(None));
+    add_inputs(&mut builder, &same_key(2), Keys::External);
+    builder.share_pq_authorization().unwrap();
+    builder
+        .add_transparent_pq_input_external::<Infallible>(
+            &pq_public(OTHER_KEY).0,
+            OutPoint::new([2; 32], 9),
+            coin_of(OTHER_KEY, 2),
+        )
+        .unwrap();
+    assert!(builder.shares_pq_authorization());
+    #[allow(deprecated)]
+    let fee = builder.get_fee(&rule);
+    assert_matches!(fee, Err(crate::transaction::builder::FeeError::Bundle(_)));
+    assert_matches!(
+        builder
+            .build_for_pczt(StdRng::seed_from_u64(1), &rule)
+            .err(),
+        Some(Error::SharedPqAuthorization(SharedPqError::CoinMismatch(2)))
+    );
+}
+
+/// Threshold spends are signed in a PCZT, shared or not.
+#[test]
+fn a_shared_threshold_spend_still_needs_a_pczt() {
+    let threshold = two_of_three();
+    let mut builder = Builder::new(nu9_network(), NU9.into(), standard(None));
+    for index in 0..2 {
+        builder
+            .add_transparent_pq_threshold_input::<Infallible>(
+                &threshold,
+                OutPoint::new([4; 32], index),
+                threshold_coin(),
+            )
+            .unwrap();
+    }
+    builder.share_pq_authorization().unwrap();
+    pay_change(&mut builder, &[threshold_coin(), threshold_coin()]);
+    assert_matches!(
+        builder
+            .build_for_pq_signing(
+                &TransparentSigningSet::new(),
+                &[],
+                &[],
+                StdRng::seed_from_u64(1),
+                &::sapling::prover::mock::MockSpendProver,
+                &::sapling::prover::mock::MockOutputProver,
+                &zip317::FeeRule::standard(),
+            )
+            .err(),
+        Some(Error::PqThresholdInputNeedsPczt)
+    );
+}
+
+/// Without the opt-in, even at NU9, each input signs alone and the PCZT carries no marker.
+#[test]
+fn without_the_opt_in_each_input_signs_alone() {
+    let rule = zip317::FeeRule::standard();
+    let (builder, _) = builder_spending(NU9, &same_key(2), Keys::External, false);
+    assert!(!builder.shares_pq_authorization());
+    #[allow(deprecated)]
+    let fee = builder.get_fee(&rule).unwrap();
+    // The fee of the inputs and the PQ change output, both signing alone.
+    assert_eq!(
+        zip317_pq_inputs_fee(&rule, 2, BONSAI_SCRIPT_SIG, [], 1),
+        Ok(fee)
+    );
+    let unsigned = build_for_signing(builder, &TransparentSigningSet::new());
+    let requests = unsigned.pq_signing_requests();
+    assert_eq!(
+        requests.iter().map(|r| r.pq_input()).collect::<Vec<_>>(),
+        [0, 1]
+    );
+    assert_ne!(requests[0].digest(), requests[1].digest());
+
+    let parts = individual_pczt(2);
+    let bundle = parts.pq_transparent.as_ref().unwrap();
+    assert_eq!(bundle.sighash_variant(), PqSighashVariant::Individual);
+    assert!(bundle.inputs().iter().all(|i| i.proprietary().is_empty()));
+}
+
+// The PCZT section.
+
+/// The PCZT of a shared spend of `count` coins of [`KEY`], each added by public key.
+fn shared_pczt(count: usize) -> (PcztParts<LocalNetwork>, Vec<PqTxOut>) {
+    let (builder, coins) = builder_spending(NU9, &same_key(count), Keys::External, true);
+    (pczt_of_builder(builder), coins)
+}
+
+/// The PCZT of the same inputs, each signing alone.
+fn individual_pczt(count: usize) -> PcztParts<LocalNetwork> {
+    let (builder, _) = builder_spending(NU9, &same_key(count), Keys::External, false);
+    pczt_of_builder(builder)
+}
+
+/// A copy of `parts`, as each participant of a PCZT holds one. The spends here have
+/// only PQ inputs and outputs, so only that section is copied.
+fn copy(parts: &PcztParts<LocalNetwork>) -> PcztParts<LocalNetwork> {
+    assert!(parts.transparent.is_none() && parts.sapling.is_none());
+    assert!(parts.orchard.is_none() && parts.ironwood.is_none());
+    PcztParts {
+        params: parts.params,
+        version: parts.version,
+        consensus_branch_id: parts.consensus_branch_id,
+        lock_time: parts.lock_time,
+        expiry_height: parts.expiry_height,
+        fee: parts.fee,
+        zip233_amount: parts.zip233_amount,
+        transparent: None,
+        sapling: None,
+        orchard: None,
+        ironwood: None,
+        pq_transparent: parts.pq_transparent.clone(),
+    }
+}
+
+fn pczt_of_builder(builder: Builder<LocalNetwork, ()>) -> PcztParts<LocalNetwork> {
+    builder
+        .build_for_pczt(StdRng::seed_from_u64(1), &zip317::FeeRule::standard())
+        .unwrap()
+        .pczt_parts
+}
+
+/// Signs the PQ section as the holder of `seeds`' keys, and returns the requests it was
+/// asked to sign.
+fn sign_with(parts: &mut PcztParts<LocalNetwork>, seeds: &[u8]) -> Vec<PqSigningRequest> {
+    let tx = effects(parts);
+    let mut asked = Vec::new();
+    parts
+        .pq_transparent
+        .as_mut()
+        .unwrap()
+        .sign(&tx, |request| {
+            let seed = seeds
+                .iter()
+                .find(|seed| pq_public(**seed).0[..] == *request.public_key());
+            if seed.is_some() {
+                asked.push(request.clone());
+            }
+            Ok::<_, Infallible>(seed.map(|seed| bonsai_sign(*seed, request)))
+        })
+        .unwrap();
+    asked
+}
+
+/// The section with the shared authorization marker taken off every input: the same
+/// effects, with each input signing alone.
+fn unmarked(bundle: &Bundle) -> Bundle {
+    let mut bundle = bundle.clone();
+    for input in &mut bundle.inputs {
+        input.proprietary.remove(SHARED_AUTHORIZATION_KEY);
+    }
+    bundle
+}
+
+/// [`reparse`], returning what parsing refuses.
+fn try_reparse(bundle: &Bundle) -> Result<Bundle, ParseError> {
+    let inputs = bundle
+        .inputs()
+        .iter()
+        .map(|input| {
+            Input::parse(
+                *input.prevout_txid().as_ref(),
+                input.prevout_index(),
+                input.sequence(),
+                input.required_time_lock_time(),
+                input.required_height_lock_time(),
+                input.input_script().map(|s| s.0.0.clone()),
+                input.coin().value().into_u64(),
+                input.coin().format(),
+                input.coin().scheme(),
+                *input.coin().commitment(),
+                input.body().map(<[u8]>::to_vec),
+                input.partial_signatures().clone(),
+                input.key_origins().clone(),
+                input.proprietary().clone(),
+            )
+        })
+        .collect::<Result<_, _>>()?;
+    Bundle::parse(inputs, bundle.outputs().to_vec())
+}
+
+/// A single-key shared spend goes through the PCZT roles with one signature, and gives
+/// the transaction the builder gives with that signature.
+#[test]
+fn a_shared_single_key_pczt_gives_the_builders_transaction() {
+    let (mut parts, coins) = shared_pczt(3);
+    let bundle = parts.pq_transparent.as_ref().unwrap();
+    assert_eq!(bundle.sighash_variant(), PqSighashVariant::Shared);
+    for input in bundle.inputs() {
+        assert_eq!(
+            input.proprietary().get(SHARED_AUTHORIZATION_KEY),
+            Some(&SHARED_AUTHORIZATION_VALUE.to_vec())
+        );
+    }
+    assert_eq!(try_reparse(bundle).as_ref(), Ok(bundle));
+    assert_eq!(bundle.check_shared_authorization(BranchId::Nu9, 0), Ok(()));
+
+    // One copy is signed; the signer is asked once for all three inputs.
+    let mut unsigned = copy(&parts);
+    let asked = sign_with(&mut parts, &[KEY]);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].pq_input(), 0);
+    let signed = parts.pq_transparent.take().unwrap();
+    assert_eq!(signed.inputs()[0].partial_signatures().len(), 1);
+    assert!(
+        signed.inputs()[1..]
+            .iter()
+            .all(|i| i.partial_signatures().is_empty())
+    );
+
+    // The Combiner merges it into the unsigned copy, which the Spend Finalizer finishes.
+    let merged = unsigned
+        .pq_transparent
+        .take()
+        .unwrap()
+        .merge(signed.clone())
+        .unwrap();
+    unsigned.pq_transparent = Some(merged);
+    let tx = effects(&unsigned);
+    let bundle = unsigned.pq_transparent.as_mut().unwrap();
+    bundle.finalize_spends(&tx).unwrap();
+    let scripts = bundle
+        .inputs()
+        .iter()
+        .map(|input| input.input_script().unwrap().0.0.len())
+        .collect::<Vec<_>>();
+    assert_eq!(scripts, [BONSAI_SCRIPT_SIG, 0, 0]);
+    let extracted = round_trip(&extract(&unsigned));
+    assert_shared_layout(&extracted, 3);
+    assert_verifies(&extracted, &[], &coins);
+
+    // The builder's own transaction, with the PCZT's signature.
+    let (builder, _) = builder_spending(NU9, &same_key(3), Keys::External, true);
+    let mut direct = build_for_signing(builder, &TransparentSigningSet::new());
+    let request = direct.pq_signing_requests()[0].clone();
+    assert_eq!(request.digest(), asked[0].digest());
+    let signature = signed.inputs()[0]
+        .partial_signatures()
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    direct
+        .apply_pq_signatures([(request.id(), signature)])
+        .unwrap();
+    let direct = direct.finish().unwrap().transaction().clone();
+    assert_eq!(bytes(&extracted), bytes(&direct));
+}
+
+/// The seeds of the three cosigners of [`two_of_three`].
+const COSIGNERS: [u8; 3] = [11, 12, 13];
+
+fn two_of_three() -> Threshold {
+    let keys = COSIGNERS.map(|seed| pq_public(seed).0.to_vec());
+    Threshold::sorted(ParameterSet::Bonsai, 2, keys.iter().map(Vec::as_slice)).unwrap()
+}
+
+fn threshold_coin() -> PqTxOut {
+    PqTxOut::new(
+        Zatoshis::const_from_u64(2_000_000),
+        ParameterSet::Bonsai,
+        two_of_three().commitment(),
+    )
+}
+
+/// Two cosigners of a 2-of-3 each sign the first input once, on their own copy, over the
+/// one shared digest, and the combined spend authorizes both inputs.
+#[test]
+fn a_shared_two_of_three_pczt_takes_one_signature_from_each_of_two_cosigners() {
+    let threshold = two_of_three();
+    let coins = [threshold_coin(), threshold_coin()];
+    let mut builder = Builder::new(nu9_network(), NU9.into(), standard(None));
+    for index in 0..2 {
+        builder
+            .add_transparent_pq_threshold_input::<Infallible>(
+                &threshold,
+                OutPoint::new([4; 32], index),
+                coins[0],
+            )
+            .unwrap();
+    }
+    builder.share_pq_authorization().unwrap();
+    pay_change(&mut builder, &coins);
+    let proposal = pczt_of_builder(builder);
+
+    let (mut first, mut third) = (copy(&proposal), copy(&proposal));
+    let first_asked = sign_with(&mut first, &[COSIGNERS[0]]);
+    let third_asked = sign_with(&mut third, &[COSIGNERS[2]]);
+    assert_eq!(first_asked.len(), 1);
+    assert_eq!(third_asked.len(), 1);
+    assert_eq!(first_asked[0].pq_input(), 0);
+    assert_eq!(third_asked[0].pq_input(), 0);
+    assert_eq!(first_asked[0].digest(), third_asked[0].digest());
+
+    let merged = first
+        .pq_transparent
+        .take()
+        .unwrap()
+        .merge(third.pq_transparent.take().unwrap())
+        .unwrap();
+    assert_eq!(merged.inputs()[0].partial_signatures().len(), 2);
+    let mut parts = proposal;
+    parts.pq_transparent = Some(merged);
+    finalize_pq(&copy(&parts), parts.pq_transparent.as_mut().unwrap()).unwrap();
+    let tx = round_trip(&extract(&parts));
+    assert_eq!(tx.pq_parts().unwrap().inputs()[1].script_sig().0.0.len(), 0);
+    assert_verifies(&tx, &[], &coins);
+}
+
+/// A shared section and an individual one with the same effects do not merge, and a
+/// Signer refuses a transaction whose variant differs from the section's.
+#[test]
+fn a_shared_section_does_not_mix_with_an_individual_one() {
+    let (parts, _) = shared_pczt(2);
+    let shared = parts.pq_transparent.clone().unwrap();
+    let individual = unmarked(&shared);
+    assert_eq!(individual.sighash_variant(), PqSighashVariant::Individual);
+    assert_eq!(shared.clone().merge(individual.clone()), None);
+    assert_eq!(individual.clone().merge(shared.clone()), None);
+    assert_eq!(shared.clone().merge(shared.clone()).as_ref(), Some(&shared));
+
+    let individual_effects = effects_with(&parts, Some(&individual));
+    let mut section = shared.clone();
+    assert_matches!(
+        section.sign(&individual_effects, signer(&[])),
+        Err(SignerError::EffectsMismatch)
+    );
+    let mut section = individual;
+    assert_matches!(
+        section.sign(&effects(&parts), signer(&[])),
+        Err(SignerError::EffectsMismatch)
+    );
+}
+
+/// No role accepts a signature or a script on an input after the first.
+#[test]
+fn a_signature_on_a_later_input_is_refused() {
+    let (mut parts, _) = shared_pczt(2);
+    let clean = parts.pq_transparent.clone().unwrap();
+    sign_with(&mut parts, &[KEY]);
+    let signed = parts.pq_transparent.clone().unwrap();
+    let signature = signed.inputs()[0].partial_signatures().clone();
+
+    let mut tampered = signed.clone();
+    tampered.inputs[1].partial_signatures = signature;
+    assert_eq!(try_reparse(&tampered), Err(ParseError::SharedLaterInput(1)));
+    assert_eq!(clean.clone().merge(tampered.clone()), None);
+    let tx = effects(&parts);
+    assert_matches!(
+        tampered.clone().sign(&tx, signer(&[])),
+        Err(SignerError::SharedLaterInput(1))
+    );
+    assert_eq!(
+        tampered.clone().finalize_spends(&tx),
+        Err(SpendFinalizerError::SharedLaterInput(1))
+    );
+
+    // A script on a later input, which a Spend Finalizer is also never given.
+    let script = signed.inputs()[0]
+        .input_script_from(signed.inputs()[0].partial_signatures())
+        .unwrap();
+    let mut scripted = signed.clone();
+    scripted.inputs[1].input_script = Some(script.clone());
+    assert_matches!(
+        try_reparse(&scripted),
+        Err(ParseError::SharedAuthorization(
+            SharedPqError::LaterScriptNotEmpty(1)
+        ))
+    );
+    assert_matches!(
+        scripted.clone().sign(&tx, signer(&[])),
+        Err(SignerError::SharedLaterInput(1))
+    );
+    assert_eq!(
+        scripted.finalize_spends(&tx),
+        Err(SpendFinalizerError::SharedLaterInput(1))
+    );
+    let mut section = signed.clone();
+    assert_eq!(
+        section.finalize_input_with_script(&tx, 1, script),
+        Err(SpendFinalizerError::SharedLaterInput(1))
+    );
+}
+
+/// Only the Constructor sets the marker.
+#[test]
+fn the_shared_marker_is_reserved() {
+    let (parts, _) = shared_pczt(2);
+    for mut bundle in [
+        parts.pq_transparent.clone().unwrap(),
+        individual_pczt(2).pq_transparent.unwrap(),
+    ] {
+        let before = bundle.clone();
+        assert_eq!(
+            bundle.inputs_mut()[0].set_proprietary(
+                SHARED_AUTHORIZATION_KEY.into(),
+                SHARED_AUTHORIZATION_VALUE.to_vec()
+            ),
+            Err(ParseError::ReservedProprietaryKey)
+        );
+        assert_eq!(bundle, before);
+    }
+}
+
+/// Parsing refuses a shared section that breaks a condition the section decides, and a
+/// wallet and the Signer check the branch and the legacy inputs.
+#[test]
+fn a_shared_section_that_cannot_share_is_refused() {
+    let (parts, _) = shared_pczt(2);
+    let shared = parts.pq_transparent.clone().unwrap();
+    let edit = |change: &dyn Fn(&mut Bundle)| {
+        let mut bundle = shared.clone();
+        change(&mut bundle);
+        try_reparse(&bundle)
+    };
+    let refused = |error| Err(ParseError::SharedAuthorization(error));
+
+    assert_eq!(
+        edit(&|b| {
+            b.inputs[1].proprietary.remove(SHARED_AUTHORIZATION_KEY);
+        }),
+        Err(ParseError::SharedMarker)
+    );
+    assert_eq!(
+        edit(&|b| {
+            for input in &mut b.inputs {
+                input
+                    .proprietary
+                    .insert(SHARED_AUTHORIZATION_KEY.into(), alloc::vec![2]);
+            }
+        }),
+        Err(ParseError::SharedMarker)
+    );
+    assert_eq!(
+        edit(&|b| {
+            b.inputs.truncate(1);
+        }),
+        refused(SharedPqError::InputCount(1))
+    );
+    assert_eq!(
+        edit(&|b| b.inputs[1].sequence = Some(0)),
+        refused(SharedPqError::SequenceMismatch(1))
+    );
+    assert_eq!(
+        edit(&|b| {
+            b.inputs[1].coin = coin_of(OTHER_KEY, 1);
+            b.inputs[1].body = None;
+        }),
+        refused(SharedPqError::CoinMismatch(1))
+    );
+    assert_eq!(
+        edit(&|b| b.inputs[0].input_script = Some(Script::default())),
+        refused(SharedPqError::EmptyFirstScript)
+    );
+    // An empty script on a later input is what the Spend Finalizer writes.
+    assert!(edit(&|b| b.inputs[1].input_script = Some(Script::default())).is_ok());
+
+    assert_eq!(
+        shared.check_shared_authorization(BranchId::Nu8, 0),
+        Err(SharedPqError::InactiveBranch(BranchId::Nu8))
+    );
+    assert_eq!(
+        shared.check_shared_authorization(BranchId::Nu9, 1),
+        Err(SharedPqError::LegacyInputs)
+    );
+
+    // The Signer sees the branch through the transaction's effects.
+    let mut early = copy(&parts);
+    early.consensus_branch_id = BranchId::Nu8;
+    let tx = effects(&early);
+    assert_matches!(
+        shared.clone().sign(&tx, signer(&[])),
+        Err(SignerError::TransactionRule(
+            TransactionRuleError::SharedPqAuthorization(SharedPqError::InactiveBranch(
+                BranchId::Nu8
+            ))
+        ))
+    );
+}

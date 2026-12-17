@@ -228,6 +228,19 @@ pub(crate) fn check_shared_layout(
     if legacy_inputs != 0 {
         return Err(SharedPqError::LegacyInputs);
     }
+    check_shared_inputs(inputs)
+}
+
+/// The conditions of [`check_shared_layout`] that the PQ inputs alone decide, without the
+/// consensus branch or the legacy inputs: 2 to [`MAX_SHARED_PQ_INPUTS`] inputs, one
+/// sequence number, and a script only on the first input, where script lengths are known.
+pub(crate) fn check_shared_inputs(
+    inputs: impl ExactSizeIterator<Item = (u32, Option<usize>)>,
+) -> Result<(), SharedPqError> {
+    let count = inputs.len();
+    if !(2..=MAX_SHARED_PQ_INPUTS).contains(&count) {
+        return Err(SharedPqError::InputCount(count));
+    }
     let mut first_sequence = None;
     for (index, (sequence, script_len)) in inputs.enumerate() {
         if *first_sequence.get_or_insert(sequence) != sequence {
@@ -239,6 +252,26 @@ pub(crate) fn check_shared_layout(
                 return Err(SharedPqError::LaterScriptNotEmpty(index));
             }
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Checks the coins that the PQ inputs of a shared authorization spend, in input order:
+/// each must be a format 0, Bonsai coin locked exactly as the first one is (the same
+/// format, scheme and commitment). Their values may differ. With no coins this passes;
+/// the input count is [`check_shared_layout`]'s to check.
+pub(crate) fn check_shared_coins<'a>(
+    coins: impl IntoIterator<Item = &'a PqTxOut>,
+) -> Result<(), SharedPqError> {
+    let mut first = None;
+    for (index, coin) in coins.into_iter().enumerate() {
+        if coin.format() != PQ_FORMAT_0 || coin.parameters() != ParameterSet::Bonsai {
+            return Err(SharedPqError::UnsupportedCoin(index));
+        }
+        let first = first.get_or_insert(coin);
+        if coin.parameters() != first.parameters() || coin.commitment() != first.commitment() {
+            return Err(SharedPqError::CoinMismatch(index));
         }
     }
     Ok(())

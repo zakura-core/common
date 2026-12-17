@@ -236,6 +236,11 @@ pub enum Error<FE> {
     /// returns this for an input added by public key, which only
     /// `Builder::build_for_pq_signing` can sign.
     PqSignature(PqSignatureError),
+    /// The caller asked for the post-quantum inputs to share one authorization
+    /// (`Builder::share_pq_authorization`), and the transaction no longer allows it, for
+    /// example because an input added since breaks a condition. The builder does not fall
+    /// back to separate authorizations on its own.
+    SharedPqAuthorization(v7::SharedPqError),
     /// The coinbase bundle of a v7 coinbase transaction is invalid.
     V7Coinbase(v7::CoinbaseError),
     /// The v7 transaction parts violate a bundle-local rule, such as matching Sapling anchors.
@@ -340,6 +345,12 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             ),
             Error::PqSigning => write!(f, "A post-quantum input could not be signed"),
             Error::PqSignature(err) => err.fmt(f),
+            Error::SharedPqAuthorization(err) => {
+                write!(
+                    f,
+                    "The post-quantum inputs cannot share one authorization: {err}"
+                )
+            }
             Error::V7Coinbase(err) => write!(f, "Invalid v7 coinbase bundle: {err}"),
             Error::V7Bundle(err) => write!(f, "Invalid v7 bundle: {err}"),
             Error::V7Transaction(err) => write!(f, "Invalid v7 transaction: {err}"),
@@ -1036,6 +1047,9 @@ pub struct Builder<P, U> {
 struct PqBuilder {
     inputs: Vec<PqInputInfo>,
     outputs: Vec<v7::PqTxOut>,
+    /// Whether the caller asked for the inputs to share one authorization
+    /// ([`Builder::share_pq_authorization`]). The builder never sets or clears this itself.
+    shared: bool,
 }
 
 /// A post-quantum input to be signed by a single Bonsai key, or by the cosigners of a
@@ -1117,13 +1131,26 @@ impl PqBuilder {
     }
 
     /// Builds the PCZT section of the bundle, or `None` if it has neither inputs nor
-    /// outputs.
+    /// outputs. When the inputs share one authorization, every input carries the shared
+    /// authorization marker.
     #[cfg(feature = "pczt")]
     fn build_for_pczt(self) -> Option<crate::transaction::pq::pczt::Bundle> {
-        use crate::transaction::pq::pczt::{Bundle, Input, Output};
+        use crate::transaction::pq::pczt::{
+            Bundle, Input, Output, SHARED_AUTHORIZATION_KEY, SHARED_AUTHORIZATION_VALUE,
+        };
         if self.is_empty() {
             return None;
         }
+        let proprietary = || {
+            let mut proprietary = alloc::collections::BTreeMap::new();
+            if self.shared {
+                proprietary.insert(
+                    SHARED_AUTHORIZATION_KEY.into(),
+                    SHARED_AUTHORIZATION_VALUE.to_vec(),
+                );
+            }
+            proprietary
+        };
         let inputs = self
             .inputs
             .into_iter()
@@ -1138,7 +1165,7 @@ impl PqBuilder {
                 body: Some(input.body),
                 partial_signatures: Default::default(),
                 key_origins: Default::default(),
-                proprietary: Default::default(),
+                proprietary: proprietary(),
             })
             .collect();
         let outputs = self
@@ -1180,13 +1207,45 @@ impl PqBuilder {
 
     /// The serialized size of each input, as ZIP 317 counts it with the transparent
     /// inputs: its previous output, sequence number, `sighashInfo` and `scriptSig`.
+    ///
+    /// When the inputs share one authorization, only the first carries a `scriptSig`, and
+    /// each later input counts 43 bytes.
     fn input_sizes(&self) -> impl Iterator<Item = usize> + '_ {
-        self.inputs.iter().map(|input| {
-            let script_len = input
-                .spend
-                .script_sig_len(input.coin.parameters(), input.body.len());
+        self.inputs.iter().enumerate().map(|(index, input)| {
+            let script_len = if self.shared && index > 0 {
+                0
+            } else {
+                input
+                    .spend
+                    .script_sig_len(input.coin.parameters(), input.body.len())
+            };
             crate::transaction::pq::pq_input_size(script_len)
         })
+    }
+
+    /// The signing variant that the inputs select.
+    fn sighash_variant(&self) -> v7::PqSighashVariant {
+        if self.shared {
+            v7::PqSighashVariant::Shared
+        } else {
+            v7::PqSighashVariant::Individual
+        }
+    }
+
+    /// Checks that the inputs can share one authorization in a transaction of consensus
+    /// branch `branch` with `legacy_inputs` legacy transparent inputs. The builder gives
+    /// every PQ input the final sequence number, so their sequence numbers always agree.
+    fn check_shared(
+        &self,
+        branch: BranchId,
+        legacy_inputs: usize,
+    ) -> Result<(), v7::SharedPqError> {
+        v7::pq::check_shared_layout(
+            branch,
+            legacy_inputs,
+            self.inputs.iter().map(|_| (u32::MAX, None)),
+        )?;
+        v7::pq::check_shared_coins(self.inputs.iter().map(|input| &input.coin))
     }
 }
 
@@ -1930,6 +1989,65 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         }
     }
 
+    /// Asks for the post-quantum inputs to share one authorization (sighash variant 1).
+    ///
+    /// The first PQ input then carries the only `scriptSig`, whose signatures sign one
+    /// digest that commits to every input, and every later input carries an empty
+    /// `scriptSig`. The fee counts the first input at its full size and each later one at
+    /// 43 bytes ([`shared_pq_inputs_size`]), so call this after adding every input and
+    /// before computing the fee. The builds then ask for exactly one signature, for the
+    /// first input, over the shared digest
+    /// ([`V7SignatureHashes::shared_pq_signature_hash`]).
+    ///
+    /// Returns an error, and leaves the builder as it was, if the transaction cannot share
+    /// one authorization: [`v7::SharedPqError::InactiveBranch`] if the target height's
+    /// consensus branch is not NU9, [`v7::SharedPqError::InputCount`] unless it has 2 to
+    /// [`v7::MAX_SHARED_PQ_INPUTS`] PQ inputs, [`v7::SharedPqError::LegacyInputs`] if it
+    /// has a legacy transparent input, [`v7::SharedPqError::UnsupportedCoin`] for a coin
+    /// that is not a format 0, Bonsai coin, and [`v7::SharedPqError::CoinMismatch`] for a
+    /// coin locked differently from the first input's. The builder never falls back to
+    /// separate authorizations on its own: after an error the caller decides whether to
+    /// build without sharing.
+    ///
+    /// The builder checks this again when it computes the fee and when it builds, so an
+    /// input added afterwards that breaks a condition makes [`Self::get_fee`] fail and
+    /// every build return [`Error::SharedPqAuthorization`].
+    ///
+    /// [`shared_pq_inputs_size`]: crate::transaction::pq::shared_pq_inputs_size
+    /// [`V7SignatureHashes::shared_pq_signature_hash`]: crate::transaction::sighash::V7SignatureHashes::shared_pq_signature_hash
+    pub fn share_pq_authorization(&mut self) -> Result<(), v7::SharedPqError> {
+        self.check_shared_pq_authorization()?;
+        self.pq_builder.shared = true;
+        Ok(())
+    }
+
+    /// Whether [`Self::share_pq_authorization`] asked for the post-quantum inputs to share
+    /// one authorization.
+    pub fn shares_pq_authorization(&self) -> bool {
+        self.pq_builder.shared
+    }
+
+    /// Checks that the post-quantum inputs added so far can share one authorization.
+    fn check_shared_pq_authorization(&self) -> Result<(), v7::SharedPqError> {
+        #[cfg(feature = "transparent-inputs")]
+        let legacy_inputs = self.transparent_builder.inputs().len();
+        #[cfg(not(feature = "transparent-inputs"))]
+        let legacy_inputs = 0;
+        self.pq_builder
+            .check_shared(self.branch.rules(), legacy_inputs)
+    }
+
+    /// If the caller asked for shared authorization, checks that the transaction still
+    /// allows it.
+    #[cfg(any(feature = "circuits", feature = "pczt"))]
+    fn check_requested_sharing<FE>(&self) -> Result<(), Error<FE>> {
+        if self.pq_builder.shared {
+            self.check_shared_pq_authorization()
+                .map_err(Error::SharedPqAuthorization)?;
+        }
+        Ok(())
+    }
+
     /// Adds a transparent "null data" (OP_RETURN) output with the given data payload.
     pub fn add_transparent_null_data_output<FE>(&mut self, data: &[u8]) -> Result<(), Error<FE>> {
         self.transparent_builder
@@ -2081,8 +2199,19 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// This fee is a function of the spends and outputs that have been added to the builder,
     /// pursuant to the specified [`FeeRule`].
+    ///
+    /// When the caller asked for the post-quantum inputs to share one authorization
+    /// ([`Self::share_pq_authorization`]), the fee counts the first input at its full size
+    /// and each later one at 43 bytes. If the transaction no longer allows sharing, this
+    /// returns [`FeeError::Bundle`] rather than the fee of separate authorizations; the
+    /// builds name the broken condition ([`Error::SharedPqAuthorization`]).
     pub fn get_fee<FR: FeeRule>(&self, fee_rule: &FR) -> Result<Zatoshis, FeeError<FR::Error>> {
         self.check_shielded_budget().map_err(FeeError::Bundle)?;
+        if self.pq_builder.shared && self.check_shared_pq_authorization().is_err() {
+            return Err(FeeError::Bundle(
+                "the post-quantum inputs cannot share one authorization",
+            ));
+        }
         #[cfg(feature = "transparent-inputs")]
         let transparent_inputs = self.transparent_builder.inputs();
 
@@ -2247,6 +2376,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 self.build_coinbase_internal(rng, spend_prover, output_prover)
             }
             BuildConfig::Standard { .. } => {
+                self.check_requested_sharing()?;
                 let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
 
                 self.build_internal::<Unauthorized, _, _, _, _>(
@@ -2363,6 +2493,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         self.check_coinbase_expiry_height::<FE>()?;
         self.check_sapling_deposits::<FE>()?;
         self.check_pq_prevouts::<FE>()?;
+        self.check_requested_sharing::<FE>()?;
         self.check_shielded_budget()
             .map_err(|e| Error::Fee(FeeError::Bundle(e)))?;
 
@@ -2392,8 +2523,11 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .transpose()?;
 
         // The signers of the post-quantum inputs, and the unsigned PQ inputs and outputs.
+        let sighash_variant = self.pq_builder.sighash_variant();
         let (pq, pq_signers) = {
-            let PqBuilder { inputs, outputs } = self.pq_builder;
+            let PqBuilder {
+                inputs, outputs, ..
+            } = self.pq_builder;
             let unsigned = inputs
                 .iter()
                 .map(|input| {
@@ -2404,7 +2538,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                         .ok_or(Error::Coinbase(coinbase::Error::UnexpectedInputs))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let parts = v7::PqParts::<A::TransparentAuth>::from_parts(unsigned, outputs);
+            let parts = v7::PqParts::<A::TransparentAuth>::from_parts(unsigned, outputs)
+                .with_sighash_variant(sighash_variant);
             ((!parts.is_empty()).then_some(parts), inputs)
         };
 
@@ -2542,7 +2677,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             .map_err(Error::TransparentBuild)?;
 
         // Every post-quantum digest is fixed now. Each input gets a signing request for its
-        // single key.
+        // single key; when the inputs share one authorization, only the first input does,
+        // over the shared digest, and every later input gets an empty script.
         let (pq_inputs, pq_outputs, pq_keys) = match unauthed_tx.pq.as_ref() {
             None => (Vec::new(), Vec::new(), Vec::new()),
             Some(parts) => {
@@ -2552,6 +2688,16 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 let mut inputs = Vec::with_capacity(pq_signers.len());
                 let mut keys = Vec::new();
                 for (index, (input, signer)) in parts.inputs().iter().zip(pq_signers).enumerate() {
+                    if sighash_variant == v7::PqSighashVariant::Shared && index > 0 {
+                        inputs.push(pq_signing::PendingPqInput {
+                            prevout: input.prevout().clone(),
+                            sequence: input.sequence(),
+                            body: signer.body,
+                            request: None,
+                            external: false,
+                        });
+                        continue;
+                    }
                     let digest = prepared.pq_signature_hash(index).map_err(Error::Sighash)?;
                     let parameters = signer.coin.parameters();
                     let (public_key, external) = match signer.spend {
@@ -2567,12 +2713,12 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                         prevout: input.prevout().clone(),
                         sequence: input.sequence(),
                         body: signer.body,
-                        request: PqSigningRequest::new(
+                        request: Some(PqSigningRequest::new(
                             index,
                             parameters,
                             public_key,
                             *digest.as_ref(),
-                        ),
+                        )),
                         external,
                     });
                 }
@@ -2719,6 +2865,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             authorized_tx,
             pq_inputs,
             pq_outputs,
+            sighash_variant,
             sapling_meta,
             orchard_meta,
             ironwood_meta,
@@ -2789,6 +2936,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         if version == TxVersion::V7 && !matches!(self.build_config, BuildConfig::Standard { .. }) {
             return Err(Error::PcztUnsupported(version));
         }
+        self.check_requested_sharing()?;
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
         self.check_version_compatibility::<FR::Error>(version)?;
         self.check_coinbase_expiry_height::<FR::Error>()?;

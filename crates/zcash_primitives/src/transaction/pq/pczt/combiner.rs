@@ -2,7 +2,7 @@ use alloc::{collections::BTreeMap, vec::Vec};
 
 use zcash_script::pq;
 
-use super::{Bundle, Input, Output, parse};
+use super::{Bundle, Input, Output, SHARED_AUTHORIZATION_KEY, parse};
 
 impl Bundle {
     /// Merges another PCZT's PQ section into this one. This is used by the Combiner role.
@@ -21,6 +21,13 @@ impl Bundle {
     /// present one reveals a key or `input_script` conflict. Two valid
     /// signatures with different bytes conflict: Bonsai signing is deterministic, but a
     /// signer may pick another valid randomizer.
+    ///
+    /// The shared authorization marker ([`SHARED_AUTHORIZATION_KEY`]) is compared rather
+    /// than merged: this returns `None` if one section's inputs share one authorization
+    /// and the other's do not, and, for sections that share, if the merged section has a
+    /// signature or a non-empty script on an input after the first.
+    ///
+    /// [`SHARED_AUTHORIZATION_KEY`]: super::SHARED_AUTHORIZATION_KEY
     pub fn merge(mut self, other: Self) -> Option<Self> {
         // Destructure `other` to ensure we handle everything.
         let Self { inputs, outputs } = other;
@@ -51,11 +58,15 @@ impl Bundle {
                 proprietary,
             } = rhs;
 
+            // Proprietary maps merge by key union, which would let a marked input absorb an
+            // unmarked one, so the marker is compared on its own.
             if lhs.prevout_txid != prevout_txid
                 || lhs.prevout_index != prevout_index
                 || lhs.coin != coin
                 || lhs.required_time_lock_time != required_time_lock_time
                 || lhs.required_height_lock_time != required_height_lock_time
+                || lhs.proprietary.get(SHARED_AUTHORIZATION_KEY)
+                    != proprietary.get(SHARED_AUTHORIZATION_KEY)
             {
                 return None;
             }
@@ -126,6 +137,11 @@ impl Bundle {
             {
                 return None;
             }
+        }
+
+        // Only the first input of a shared authorization is signed.
+        if self.check_shared_section().is_err() {
+            return None;
         }
 
         Some(self)

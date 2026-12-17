@@ -5,11 +5,12 @@ use core::fmt;
 use transparent::{address::Script, sighash::TransparentAuthorizingContext};
 use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 
+use super::script_spends;
 use crate::transaction::{
     Authorization, TransactionData,
     builder::PqSigningRequest,
     sighash::{SighashError, V7SignatureHashes},
-    v7::TransactionRuleError,
+    v7::{PqSighashVariant, TransactionRuleError},
 };
 
 impl super::Bundle {
@@ -55,6 +56,13 @@ impl super::Bundle {
     /// To finalize an input whose body has a custom form (neither single-key nor
     /// threshold), call [`Self::finalize_input_with_script`] before calling this method.
     ///
+    /// When the inputs share one authorization ([`Self::sighash_variant`]), only the first
+    /// input is assembled as above, over the shared digest, and its script must also run a
+    /// signature check with a non-empty signature. Every later input gets an explicitly
+    /// empty `input_script`; one that carries a signature or a non-empty script returns
+    /// [`SpendFinalizerError::SharedLaterInput`]. The first input's script is verified
+    /// once, for all of them.
+    ///
     /// [ZIP 374]: https://zips.z.cash/zip-0374
     pub fn finalize_spends<A>(&mut self, tx: &TransactionData<A>) -> Result<(), SpendFinalizerError>
     where
@@ -64,8 +72,21 @@ impl super::Bundle {
         self.check_finalization_effects(tx)?;
         let coins = self.coins();
         let sighashes = V7SignatureHashes::new(tx, &coins).map_err(SpendFinalizerError::Sighash)?;
+        let shared = self.sighash_variant() == PqSighashVariant::Shared;
         let mut input_scripts = Vec::with_capacity(self.inputs.len());
         for (index, input) in self.inputs.iter().enumerate() {
+            if shared && index > 0 {
+                if !input.partial_signatures.is_empty()
+                    || input
+                        .input_script
+                        .as_ref()
+                        .is_some_and(|script| !script.0.0.is_empty())
+                {
+                    return Err(SpendFinalizerError::SharedLaterInput(index));
+                }
+                input_scripts.push(Some(Script::default()));
+                continue;
+            }
             let digest = *sighashes
                 .pq_signature_hash(index)
                 .map_err(SpendFinalizerError::Sighash)?
@@ -76,10 +97,7 @@ impl super::Bundle {
                 is_final: input.effective_sequence() == u32::MAX,
             };
             if let Some(existing) = &input.input_script {
-                if !matches!(
-                    input.coin.pq_output().verify_spend(&existing.0.0, &checker),
-                    Ok(true)
-                ) {
+                if !script_spends(&input.coin, existing, &checker, shared) {
                     return Err(SpendFinalizerError::InvalidInputScript(index));
                 }
                 input_scripts.push(None);
@@ -110,13 +128,7 @@ impl super::Bundle {
                 .ok_or(SpendFinalizerError::MissingSignature(index))?;
             // ZIP 374: a Spend Finalizer MUST NOT set `input_script` unless the input
             // satisfies every rule of ZIP 273, "Spending a PQ output".
-            if !matches!(
-                input
-                    .coin
-                    .pq_output()
-                    .verify_spend(&input_script.0.0, &checker),
-                Ok(true)
-            ) {
+            if !script_spends(&input.coin, &input_script, &checker, shared) {
                 return Err(SpendFinalizerError::InvalidInputScript(index));
             }
             input_scripts.push(Some(input_script));
@@ -142,6 +154,11 @@ impl super::Bundle {
     /// `partial_signatures`, and `key_origins`. Returns an error and changes nothing
     /// otherwise.
     ///
+    /// When the inputs share one authorization, only the first input takes a script, which
+    /// must also run a signature check with a non-empty signature; a later input returns
+    /// [`SpendFinalizerError::SharedLaterInput`], since [`Self::finalize_spends`] gives it
+    /// its empty script.
+    ///
     /// [ZIP 374]: https://zips.z.cash/zip-0374
     pub fn finalize_input_with_script<A>(
         &mut self,
@@ -158,6 +175,10 @@ impl super::Bundle {
             .inputs
             .get(index)
             .ok_or(SpendFinalizerError::InvalidIndex(index))?;
+        let shared = self.sighash_variant() == PqSighashVariant::Shared;
+        if shared && index > 0 {
+            return Err(SpendFinalizerError::SharedLaterInput(index));
+        }
         let coins = self.coins();
         let sighashes = V7SignatureHashes::new(tx, &coins).map_err(SpendFinalizerError::Sighash)?;
         let digest = *sighashes
@@ -169,13 +190,7 @@ impl super::Bundle {
             lock_time: i64::from(tx.lock_time()),
             is_final: input.effective_sequence() == u32::MAX,
         };
-        if !matches!(
-            input
-                .coin
-                .pq_output()
-                .verify_spend(&input_script.0.0, &checker),
-            Ok(true)
-        ) {
+        if !script_spends(&input.coin, &input_script, &checker, shared) {
             return Err(SpendFinalizerError::InvalidInputScript(index));
         }
         // The script reveals the committed body even when the separate PCZT field was redacted.
@@ -217,8 +232,14 @@ pub enum SpendFinalizerError {
     UnsupportedBody(usize),
     /// The caller supplied a script for a body that requires standard assembly.
     StandardBody(usize),
-    /// The existing, assembled, or supplied `input_script` for this input does not satisfy ZIP 273.
+    /// The existing, assembled, or supplied `input_script` for this input does not satisfy
+    /// ZIP 273, or, for the first input of a shared authorization, runs no signature check
+    /// with a non-empty signature.
     InvalidInputScript(usize),
+    /// The inputs share one authorization, and the input at this index, after the first,
+    /// carries a signature or a non-empty script, or was given a script to finalize with.
+    /// Only the first input is signed; every later one gets an empty script.
+    SharedLaterInput(usize),
 }
 
 impl fmt::Display for SpendFinalizerError {
@@ -249,6 +270,10 @@ impl fmt::Display for SpendFinalizerError {
             Self::InvalidInputScript(index) => write!(
                 f,
                 "the input_script for PQ input {index} does not satisfy ZIP 273"
+            ),
+            Self::SharedLaterInput(index) => write!(
+                f,
+                "PQ input {index} shares the first input's authorization and takes no signature or script"
             ),
         }
     }

@@ -8,6 +8,9 @@ use crate::transaction::v7::{PqParts, PqTxIn};
 impl super::Bundle {
     /// Extracts the effects of this PCZT section as [`PqParts`] without `input_script`s.
     ///
+    /// The parts select the section's signing variant ([`Self::sighash_variant`]), which
+    /// every PQ signature digest commits to.
+    ///
     /// A Signer uses this to build the transaction whose digests it signs. `A` is the
     /// authorization of the transaction's transparent bundle, such as
     /// [`transparent::bundle::EffectsOnly`], since the PQ inputs belong to that bundle.
@@ -24,6 +27,10 @@ impl super::Bundle {
     ///
     /// Returns `None` if the section has neither inputs nor outputs, and an error if an
     /// input has no `input_script`.
+    ///
+    /// When the inputs share one authorization, the parts select the shared variant, so
+    /// the transaction's authorizing digest covers each input's `sighashInfo` of `01 01`
+    /// and the later inputs' empty scripts, which the Spend Finalizer wrote.
     ///
     /// This does not verify the spends. A section received from elsewhere only claims
     /// its coins and signatures, so verify the extracted transaction with
@@ -60,7 +67,8 @@ impl super::Bundle {
             .iter()
             .map(|output| output.txout)
             .collect::<Vec<_>>();
-        let parts = PqParts::from_parts(inputs, outputs);
+        let parts =
+            PqParts::from_parts(inputs, outputs).with_sighash_variant(self.sighash_variant());
         Ok((!parts.is_empty()).then_some(parts))
     }
 }
