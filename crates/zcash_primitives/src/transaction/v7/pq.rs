@@ -482,6 +482,10 @@ impl<A: transparent::Authorization> PqParts<A> {
 
     /// These parts with every PQ input authorized under `sighash_variant`.
     ///
+    /// The encoding carries the variant only on PQ inputs, so parts with none are always
+    /// [`PqSighashVariant::Individual`]: choosing [`PqSighashVariant::Shared`] for them
+    /// has no effect, and they read back as they were written.
+    ///
     /// Choosing [`PqSighashVariant::Shared`] here does not check its conditions:
     /// [`TransactionData::check_v7_transaction_rules`] checks those that the transaction
     /// alone decides, and
@@ -490,7 +494,9 @@ impl<A: transparent::Authorization> PqParts<A> {
     /// [`TransactionData::check_v7_transaction_rules`]: crate::transaction::TransactionData::check_v7_transaction_rules
     /// [`TransactionData::prepare_pq_inputs`]: crate::transaction::TransactionData::prepare_pq_inputs
     pub fn with_sighash_variant(mut self, sighash_variant: PqSighashVariant) -> Self {
-        self.sighash_variant = sighash_variant;
+        if !self.inputs.is_empty() {
+            self.sighash_variant = sighash_variant;
+        }
         self
     }
 
