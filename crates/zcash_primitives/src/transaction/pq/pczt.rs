@@ -529,8 +529,8 @@ impl Input {
     /// does not hash to the spent coin's commitment, disagrees with an existing
     /// `input_script`, or conflicts with keys already recorded in
     /// `partial_signatures` or `key_origins`. On an input that carries
-    /// [`SHARED_AUTHORIZATION_KEY`], an empty `input_script` agrees with any body (see
-    /// [`Self::input_script_agrees_with`]).
+    /// [`SHARED_AUTHORIZATION_KEY`], an empty `input_script`, which the Spend Finalizer
+    /// writes on a later input of a shared authorization, agrees with any body.
     pub fn set_body(&mut self, body: Vec<u8>) -> Result<(), ParseError> {
         parse::check_body(Some(&body), self.coin.commitment())?;
         if !self.input_script_agrees_with(&body) {
