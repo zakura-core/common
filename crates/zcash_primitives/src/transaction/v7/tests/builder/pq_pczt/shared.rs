@@ -304,22 +304,105 @@ fn the_builder_asks_for_one_signature_for_every_input() {
     assert_verifies(&tx, &[], &coins);
 }
 
-/// A shared spend may sit beside a shielded bundle and legacy and PQ outputs.
+/// `tx` as a verifier sees it, with its PQ inputs read as selecting `variant`. The
+/// transaction identifier and every effect are the same for both variants, so this gives
+/// the individual form of a shared transaction. `tx` has no legacy inputs.
+fn verifying_as(
+    tx: &Transaction,
+    variant: PqSighashVariant,
+) -> TransactionData<super::super::super::transaction::Verifying> {
+    use super::super::super::transaction::SpentOutputs;
+    use crate::transaction::v7::{PqParts, PqTxIn};
+
+    let parts = tx.pq_parts().unwrap();
+    let inputs = parts
+        .inputs()
+        .iter()
+        .map(|i| PqTxIn::from_parts(i.prevout().clone(), i.script_sig().clone(), i.sequence()))
+        .collect();
+    TransactionData::from_parts_v7_with_pq(
+        tx.consensus_branch_id(),
+        tx.lock_time(),
+        tx.expiry_height(),
+        tx.transparent_bundle().map(|b| {
+            assert!(b.vin.is_empty());
+            transparent::Bundle {
+                vin: vec![],
+                vout: b.vout.clone(),
+                authorization: SpentOutputs {
+                    reads: Default::default(),
+                    amounts: vec![],
+                    script_pubkeys: vec![],
+                },
+            }
+        }),
+        tx.sapling_bundle().cloned(),
+        tx.orchard_bundle().cloned(),
+        tx.ironwood_bundle().cloned(),
+        tx.v7_fields().cloned().unwrap(),
+        Some(PqParts::from_parts(inputs, parts.outputs().to_vec()).with_sighash_variant(variant)),
+    )
+    .unwrap()
+}
+
+/// A shared spend may sit beside an Orchard spend, an Ironwood output, a legacy output
+/// and a PQ output. Its shielded signatures, spend authorizations and binding signatures
+/// alike, sign the variant 0 digests: the same digests as the individual form of the same
+/// transaction, and not the shared digest of the PQ inputs.
 #[test]
-fn sharing_works_beside_an_ironwood_output_and_a_legacy_output() {
+fn a_shared_spend_signs_its_shielded_bundles_under_variant_0() {
+    use ::orchard::{
+        Note, ValuePool,
+        bundle::BatchValidator,
+        keys::{FullViewingKey, Scope, SpendAuthorizingKey, SpendingKey},
+        note::{NoteVersion, RandomSeed, Rho},
+        tree::{MerkleHashOrchard, MerklePath},
+        value::NoteValue,
+    };
     use zcash_protocol::memo::MemoBytes;
 
-    let recipient = ::orchard::keys::FullViewingKey::from(
-        &::orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap(),
+    use crate::transaction::{
+        builder::{BuildConfig, BundlePadding},
+        components::orchard::bundle_version_for_branch,
+        sighash::V7SignatureHashes,
+        v7::ShieldedBundleType,
+    };
+
+    // An Orchard note to spend.
+    let orchard_sk = SpendingKey::from_bytes([7; 32]).unwrap();
+    let orchard_fvk = FullViewingKey::from(&orchard_sk);
+    let rho = Rho::from_bytes(&[1; 32]).unwrap();
+    let rseed = (0u8..=255)
+        .find_map(|b| RandomSeed::from_bytes([b; 32], &rho).into_option())
+        .unwrap();
+    let note = Note::from_parts(
+        orchard_fvk.address_at(0u32, Scope::External),
+        NoteValue::from_raw(30_000),
+        rho,
+        rseed,
+        NoteVersion::V2,
     )
-    .address_at(0u32, ::orchard::keys::Scope::External);
+    .unwrap();
+    let path = MerklePath::from_parts(0, [MerkleHashOrchard::from_bytes(&[0; 32]).unwrap(); 32]);
+    let recipient = FullViewingKey::from(&SpendingKey::from_bytes([0; 32]).unwrap())
+        .address_at(0u32, Scope::External);
+
     let mut builder = Builder::new(
         nu9_network(),
         NU9.into(),
-        standard(Some(::orchard::Anchor::empty_tree())),
+        BuildConfig::Standard {
+            sapling_anchor: None,
+            orchard_anchor: Some(path.root(note.commitment().into())),
+            ironwood_anchor: Some(::orchard::Anchor::empty_tree()),
+            orchard_padding: BundlePadding::DEFAULT,
+            ironwood_padding: BundlePadding::DEFAULT,
+        },
     );
     let coins = add_inputs(&mut builder, &same_key(2), Keys::Local);
     builder.share_pq_authorization().unwrap();
+    builder
+        .add_orchard_spend::<Infallible>(orchard_fvk, note, path)
+        .unwrap();
     builder
         .add_ironwood_output::<Infallible>(
             None,
@@ -340,14 +423,66 @@ fn sharing_works_beside_an_ironwood_output_and_a_legacy_output() {
         .add_transparent_pq_output::<Infallible>(
             ParameterSet::Bonsai,
             &pq_public(CHANGE_SEED).1,
-            Zatoshis::from_u64(3_000_000 - 300_000 - fee.into_u64()).unwrap(),
+            Zatoshis::from_u64(3_000_000 + 30_000 - 300_000 - fee.into_u64()).unwrap(),
         )
         .unwrap();
-    let tx = mock_built(builder);
-    assert!(tx.ironwood_bundle().is_some());
+    let tx = round_trip(
+        builder
+            .mock_build(
+                &TransparentSigningSet::new(),
+                &[],
+                &[SpendAuthorizingKey::from(&orchard_sk)],
+                StdRng::seed_from_u64(1),
+            )
+            .unwrap()
+            .transaction(),
+    );
     assert_eq!(tx.transparent_bundle().unwrap().vout.len(), 1);
     assert_shared_layout(&tx, 2);
     assert_verifies(&tx, &[], &coins);
+
+    let shared = verifying_as(&tx, PqSighashVariant::Shared);
+    let individual = verifying_as(&tx, PqSighashVariant::Individual);
+    let shared = V7SignatureHashes::new(&shared, &coins).unwrap();
+    let individual = V7SignatureHashes::new(&individual, &coins).unwrap();
+    let shared_pq_digest = *shared.shared_pq_signature_hash().unwrap().as_ref();
+    assert_eq!(
+        individual.shared_pq_signature_hash().err(),
+        Some(crate::transaction::sighash::SighashError::NotSharedPqAuthorization)
+    );
+
+    for (bundle_type, pool, bundle) in [
+        (
+            ShieldedBundleType::Orchard,
+            ValuePool::Orchard,
+            tx.orchard_bundle().unwrap(),
+        ),
+        (
+            ShieldedBundleType::Ironwood,
+            ValuePool::Ironwood,
+            tx.ironwood_bundle().unwrap(),
+        ),
+    ] {
+        let digests = shared.shielded_sighashes(bundle_type).unwrap();
+        assert_eq!(digests, individual.shielded_sighashes(bundle_type).unwrap());
+        assert_ne!(digests.binding(), shared_pq_digest);
+        assert!(!digests.spend_auth().contains(&shared_pq_digest));
+
+        let vk = ::orchard::circuit::VerifyingKey::build(
+            bundle_version_for_branch(BranchId::Nu9, pool)
+                .unwrap()
+                .circuit_version(),
+        );
+        let validates = |digests| {
+            let mut validator = BatchValidator::new(&vk);
+            validator.add_bundle(bundle, digests).unwrap();
+            validator.validate(StdRng::seed_from_u64(2))
+        };
+        // Its signatures verify over the variant 0 digests, and would not had they
+        // signed the shared digest.
+        assert!(validates(digests.into_orchard_digests(pool).unwrap()));
+        assert!(!validates(shared_pq_digest.into()));
+    }
 }
 
 /// The opt-in fails with the condition the transaction breaks, and leaves the builder as
