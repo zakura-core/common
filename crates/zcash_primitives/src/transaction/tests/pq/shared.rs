@@ -352,7 +352,10 @@ fn pq_inputs_select_one_known_variant_on_the_wire() {
     assert_eq!(parsed.txid(), authorized(&tx).txid());
     assert_eq!(parsed.auth_commitment(), authorized(&tx).auth_commitment());
 
-    let rejected: [(&str, [Vec<u8>; 3]); 6] = [
+    const MIXED: &str = "the PQ inputs of a transaction must all use the same sighash variant";
+    const UNKNOWN: &str = "a PQ input must use sighash variant 0 or 1 with no associated data";
+    const EMPTY: &str = "a v7 sighashInfo must contain its sighash variant";
+    let rejected: [(&str, [Vec<u8>; 3], &str); 6] = [
         (
             "a later input on variant 0",
             [
@@ -360,6 +363,7 @@ fn pq_inputs_select_one_known_variant_on_the_wire() {
                 record(&individual_info, &[]),
                 record(&shared_info, &[]),
             ],
+            MIXED,
         ),
         (
             "the first input on variant 0",
@@ -368,6 +372,7 @@ fn pq_inputs_select_one_known_variant_on_the_wire() {
                 record(&shared_info, &[]),
                 record(&shared_info, &[]),
             ],
+            MIXED,
         ),
         (
             "an unknown variant",
@@ -376,6 +381,7 @@ fn pq_inputs_select_one_known_variant_on_the_wire() {
                 record(&[1, 2], &[]),
                 record(&[1, 2], &[]),
             ],
+            UNKNOWN,
         ),
         (
             "an unknown variant on a later input",
@@ -384,6 +390,7 @@ fn pq_inputs_select_one_known_variant_on_the_wire() {
                 record(&shared_info, &[]),
                 record(&[1, 2], &[]),
             ],
+            UNKNOWN,
         ),
         (
             "associated data",
@@ -392,14 +399,22 @@ fn pq_inputs_select_one_known_variant_on_the_wire() {
                 record(&[2, 1, 0], &[]),
                 record(&[2, 1, 0], &[]),
             ],
+            UNKNOWN,
         ),
         (
             "an empty sighashInfo",
             [record(&[0], &script), record(&[0], &[]), record(&[0], &[])],
+            EMPTY,
         ),
     ];
-    for (name, records) in rejected {
-        assert!(read_with_records(&tx, &records).is_err(), "{name}");
+    for (name, records, message) in rejected {
+        let error = read_with_records(&tx, &records).unwrap_err();
+        assert_eq!(error.kind(), corez::io::ErrorKind::InvalidData, "{name}");
+        assert_eq!(
+            alloc::string::ToString::to_string(&error),
+            message,
+            "{name}"
+        );
     }
 }
 
@@ -535,14 +550,48 @@ fn shared_spends_take_every_spending_path_that_signs() {
     let mut timelocked = vec![0x01, 100, 0xb1, 0x75];
     timelocked.extend(program(&public[0]).0);
     let timelocked = Code(timelocked);
-    let mut tx = shared(&timelocked, 3);
-    tx.lock_time = 100;
-    authorize(&mut tx, &timelocked, |digest| {
-        pushed(&signature(&keys[0], digest))
-    });
-    assert_eq!(verify_all(&tx), Ok(()), "timelocked");
-    tx.lock_time = 99;
-    assert!(verify_all(&tx).is_err(), "timelocked, too early");
+    // Each case is signed for its own lock time and common sequence number, so only the
+    // lock time check can refuse it.
+    let timelocked_spend = |lock_time: u32, sequence: u32| {
+        let mut tx = shared(&timelocked, 3);
+        tx.lock_time = lock_time;
+        for index in 0..3 {
+            set_pq_input(
+                &mut tx,
+                index,
+                OutPoint::new([7; 32], u32::try_from(index).unwrap()),
+                Script::default(),
+                sequence,
+            );
+        }
+        authorize(&mut tx, &timelocked, |digest| {
+            pushed(&signature(&keys[0], digest))
+        });
+        verify_all(&tx)
+    };
+    let too_early = |result: Result<(), PqInputError>| {
+        matches!(
+            result,
+            Err(PqInputError::Output(transparent::pq::output::Error::Pq(
+                pq_script::Error::Script(zcash_script::script::Error::Interpreter(
+                    _,
+                    zcash_script::interpreter::Error::UnsatisfiedLockTime
+                ))
+            )))
+        )
+    };
+    assert_eq!(timelocked_spend(100, 0), Ok(()), "timelocked");
+    assert!(too_early(timelocked_spend(99, 0)), "timelocked, too early");
+    // A final sequence number turns the lock time off, which the script then refuses.
+    assert!(
+        too_early(timelocked_spend(100, u32::MAX)),
+        "timelocked, final"
+    );
+    assert_eq!(
+        timelocked_spend(100, u32::MAX - 1),
+        Ok(()),
+        "timelocked, the last sequence number that is not final"
+    );
 
     // IF <K1> CHECKPQSIG ELSE 100 CLTV DROP <K2> CHECKPQSIG ENDIF
     let mut recovery = vec![0x63];
