@@ -651,6 +651,64 @@ fn an_input_added_after_the_opt_in_is_checked_again() {
     );
 }
 
+/// A legacy transparent input added after the opt-in makes the fee and every build fail.
+#[test]
+fn a_legacy_input_added_after_the_opt_in_is_refused() {
+    let rule = zip317::FeeRule::standard();
+    // Two shared PQ inputs, then a legacy input, and the PQ value paid back.
+    let builder = |pay: bool| {
+        let mut builder = Builder::new(nu9_network(), NU9.into(), standard(None));
+        let coins = add_inputs(&mut builder, &same_key(2), Keys::External);
+        builder.share_pq_authorization().unwrap();
+        let mut signing_set = TransparentSigningSet::new();
+        let pubkey = signing_set.add_key(transparent_key());
+        let legacy = TxOut::new(
+            Zatoshis::const_from_u64(50_000),
+            TransparentAddress::from_pubkey(&pubkey).script().into(),
+        );
+        builder
+            .add_transparent_p2pkh_input(pubkey, OutPoint::new([1; 32], 0), legacy)
+            .unwrap();
+        if pay {
+            builder
+                .add_transparent_pq_output::<Infallible>(
+                    ParameterSet::Bonsai,
+                    &pq_public(CHANGE_SEED).1,
+                    coins[0].value(),
+                )
+                .unwrap();
+        }
+        (builder, signing_set)
+    };
+
+    let (unpaid, _) = builder(false);
+    assert!(unpaid.shares_pq_authorization());
+    #[allow(deprecated)]
+    let fee = unpaid.get_fee(&rule);
+    assert_matches!(fee, Err(crate::transaction::builder::FeeError::Bundle(_)));
+    let (paid, _) = builder(true);
+    assert_matches!(
+        paid.build_for_pczt(StdRng::seed_from_u64(1), &rule).err(),
+        Some(Error::SharedPqAuthorization(SharedPqError::LegacyInputs))
+    );
+    // The PQ inputs are added by public key, so the builder's own path is the one that
+    // asks the caller for signatures.
+    let (paid, signing_set) = builder(true);
+    assert_matches!(
+        paid.build_for_pq_signing(
+            &signing_set,
+            &[],
+            &[],
+            StdRng::seed_from_u64(1),
+            &::sapling::prover::mock::MockSpendProver,
+            &::sapling::prover::mock::MockOutputProver,
+            &rule,
+        )
+        .err(),
+        Some(Error::SharedPqAuthorization(SharedPqError::LegacyInputs))
+    );
+}
+
 /// Threshold spends are signed in a PCZT, shared or not.
 #[test]
 fn a_shared_threshold_spend_still_needs_a_pczt() {
@@ -1160,6 +1218,57 @@ fn a_later_input_with_a_script_does_not_extract() {
             ParseError::SharedAuthorization(SharedPqError::LaterScriptNotEmpty(1))
         ))
     );
+}
+
+/// A shared section whose coins are locked by a script that checks no signature cannot
+/// be finalized or signed: the first input's script must run a signature check, or a
+/// later input would be spent without its owner's authorization. The same coins spent
+/// alone finalize.
+#[test]
+fn a_shared_section_whose_script_checks_no_signature_is_refused() {
+    let (mut parts, _) = shared_pczt(2);
+    // The script `OP_1`, which succeeds with no signature.
+    let body = alloc::vec![0x51];
+    for input in &mut parts.pq_transparent.as_mut().unwrap().inputs {
+        input.coin = PqTxOut::new(
+            input.coin.value(),
+            ParameterSet::Bonsai,
+            ::transparent::pq::output::commitment_to(&body),
+        );
+        input.body = Some(body.clone());
+    }
+    let shared = parts.pq_transparent.clone().unwrap();
+    assert_eq!(try_reparse(&shared).as_ref(), Ok(&shared));
+    let script = Script(zcash_script::script::Code(alloc::vec![1, 0x51]));
+    let tx = effects(&parts);
+
+    let mut section = shared.clone();
+    assert_eq!(
+        section.finalize_input_with_script(&tx, 0, script.clone()),
+        Err(SpendFinalizerError::InvalidInputScript(0))
+    );
+    assert_eq!(section, shared);
+    section.inputs[0].input_script = Some(script.clone());
+    let before = section.clone();
+    assert_eq!(
+        section.finalize_spends(&tx),
+        Err(SpendFinalizerError::InvalidInputScript(0))
+    );
+    assert_eq!(section, before);
+    assert_matches!(
+        section.sign(&tx, signer(&[])),
+        Err(SignerError::InvalidExistingSignature(0))
+    );
+
+    // Each input signing alone, under its own script.
+    let mut individual = unmarked(&shared);
+    let tx = effects_with(&parts, Some(&individual));
+    individual
+        .finalize_input_with_script(&tx, 0, script.clone())
+        .unwrap();
+    individual
+        .finalize_input_with_script(&tx, 1, script)
+        .unwrap();
 }
 
 /// Only the Constructor sets the marker.
