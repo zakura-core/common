@@ -49,6 +49,28 @@ pub fn verify_spend(
     )
 }
 
+/// `PqOutput::verify_spend_counted` with a fixed digest: the verdict and the number of
+/// signature checks run with a non-empty signature.
+pub fn verify_spend_counted(
+    script: &[u8],
+    commitment: [u8; 32],
+    digest: [u8; 32],
+    lock_time: u32,
+    sequence: u32,
+) -> Result<(bool, usize), output::Error> {
+    let sighash = move |_: &Code, _: &zcash_script::signature::HashType| Some(digest);
+    PqOutput::new(ParameterSet::Bonsai, commitment)
+        .verify_spend_counted(
+            script,
+            &CallbackTransactionSignatureChecker {
+                sighash: &sighash,
+                lock_time: i64::from(lock_time),
+                is_final: sequence == u32::MAX,
+            },
+        )
+        .map(|outcome| (outcome.success, outcome.signature_checks))
+}
+
 /// The production signature-operation count of an authenticated spend, or `None` if
 /// `authenticate_spend` refuses it.
 pub fn authenticated_sig_op_count(script: &[u8], commitment: [u8; 32]) -> Option<u32> {
@@ -80,17 +102,19 @@ pub fn single_key(public_key: &[u8]) -> (Option<Vec<u8>>, Option<[u8; 32]>) {
     )
 }
 
-/// The interpreter alone: `SpendingInput::scan` and `eval_script`, with a signature checker
-/// written here to the rules of ZIP 273 "Signature checks" and a fixed digest. This is a
-/// second production path to the verdict that `verify_spend` reaches through
-/// `zcash_transparent`'s own checker.
+/// The interpreter alone: `SpendingInput::scan` and `eval_script_counted`, with a
+/// signature checker written here to the rules of ZIP 273 "Signature checks" and a fixed
+/// digest. This is a second production path to the verdict that `verify_spend` reaches
+/// through `zcash_transparent`'s own checker. Returns the verdict and the number of
+/// signature checks run with a non-empty signature, which shared authorization requires
+/// to be at least one.
 pub fn interpreter_only(
     script: &[u8],
     commitment: [u8; 32],
     digest: [u8; 32],
     lock_time: u32,
     sequence: u32,
-) -> Result<bool, String> {
+) -> Result<(bool, usize), String> {
     struct SpecChecker {
         digest: [u8; 32],
         lock_time: u32,
@@ -134,7 +158,7 @@ pub fn interpreter_only(
         return Err("commitment".into());
     }
     let budget = pq::CheckBudget::new(scanned.input_bytes(), NonZeroUsize::new(7812).unwrap());
-    pq::eval_script(
+    pq::eval_script_counted(
         scanned.arguments(),
         &Code(scanned.body().to_vec()),
         &SpecChecker {
@@ -144,6 +168,7 @@ pub fn interpreter_only(
         },
         budget,
     )
+    .map(|outcome| (outcome.success, outcome.signature_checks))
     .map_err(|e| format!("eval: {e:?}"))
 }
 

@@ -112,9 +112,20 @@ pub fn run(data: &[u8]) {
     if accepted != reference.accepted() {
         panic!("verdict: production and reference disagree\n{}", dump());
     }
-    if matches!(interpreter, Ok(true)) != accepted {
+    if matches!(interpreter, Ok((true, _))) != accepted {
         panic!(
             "verdict: verify_spend and the bare interpreter disagree\n{}",
+            dump()
+        );
+    }
+    // An accepted spend ran the same number of signature checks with a non-empty
+    // signature in both, the count shared authorization requires to be at least one.
+    if let Ok((true, checks)) = interpreter
+        && checks != reference.signature_checks
+    {
+        panic!(
+            "signature checks: interpreter {checks}, reference {}\n{}",
+            reference.signature_checks,
             dump()
         );
     }
