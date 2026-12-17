@@ -207,6 +207,21 @@ impl core::fmt::Display for SharedPqError {
 
 impl core::error::Error for SharedPqError {}
 
+/// Whether transactions of `branch` may share one authorization across their PQ inputs:
+/// from NU9 on.
+///
+/// The match lists every branch, so that adding a later network upgrade fails to compile
+/// here until it decides whether to keep shared authorization, as later upgrades keep
+/// the rules of earlier ones unless they say otherwise.
+pub(crate) fn shares_pq_authorization(branch: BranchId) -> bool {
+    use BranchId::*;
+    match branch {
+        Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1
+        | Nu6_2 | Nu6_3 | Nu7 | Nu8 => false,
+        Nu9 => true,
+    }
+}
+
 /// Checks the conditions of shared authorization that the transaction alone decides, in
 /// a transaction of consensus branch `branch` with `legacy_inputs` legacy transparent
 /// inputs, and these PQ inputs: each one's sequence number and, where known, the length
@@ -218,7 +233,7 @@ pub(crate) fn check_shared_layout(
     legacy_inputs: usize,
     inputs: impl ExactSizeIterator<Item = (u32, Option<usize>)>,
 ) -> Result<(), SharedPqError> {
-    if branch != BranchId::Nu9 {
+    if !shares_pq_authorization(branch) {
         return Err(SharedPqError::InactiveBranch(branch));
     }
     let count = inputs.len();

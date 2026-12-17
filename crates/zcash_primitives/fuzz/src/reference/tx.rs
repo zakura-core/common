@@ -445,7 +445,7 @@ impl Tx {
     /// The conditions of shared authorization that the transaction and its spent coins
     /// decide, apart from the first input's evaluation.
     fn check_shared_rules(&self) -> Result<(), &'static str> {
-        if self.branch_id != NU9_BRANCH_ID {
+        if !SHARED_AUTHORIZATION_BRANCH_IDS.contains(&self.branch_id) {
             return Err("shared authorization outside NU9");
         }
         if !(2..=MAX_SHARED_PQ_INPUTS).contains(&self.pq_inputs.len()) {
@@ -722,5 +722,8 @@ pub const NU8_BRANCH_ID: u32 = 0x42e13092;
 /// NU8's v7 transactions and PQ inputs.
 pub const NU9_BRANCH_ID: u32 = 0x3d9f_4c21;
 pub const KNOWN_V7_BRANCH_IDS: &[u32] = &[NU8_BRANCH_ID, NU9_BRANCH_ID];
+/// The branches whose transactions may share one authorization across their PQ inputs:
+/// NU9 and every later upgrade, which must be added here as it is defined.
+pub const SHARED_AUTHORIZATION_BRANCH_IDS: &[u32] = &[NU9_BRANCH_ID];
 /// The most PQ inputs that may share one authorization.
 pub const MAX_SHARED_PQ_INPUTS: usize = 512;
