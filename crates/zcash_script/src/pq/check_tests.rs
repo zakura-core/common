@@ -17,7 +17,8 @@ use sha2::Sha256;
 
 use super::{
     CheckBudget, Error, MAX_INPUT_CHECKS, OP_CHECKPQSIG, OP_CHECKPQSIGADD, OP_CHECKPQSIGVERIFY,
-    SignatureChecker, check_body, eval_script, signature_check_count,
+    ScriptOutcome, SignatureChecker, check_body, eval_script, eval_script_counted,
+    signature_check_count,
 };
 use crate::{
     interpreter::{self, Flags},
@@ -943,5 +944,94 @@ fn every_body_check_body_refuses_fails_a_spend() {
                 check(&[a, b, c]);
             }
         }
+    }
+}
+
+/// The counted evaluation gives the same verdict and errors as `eval_script`, and counts
+/// exactly the checks that ran with a non-empty signature: not a key that declined with an
+/// empty one, and not a check in a branch that did not run.
+#[test]
+fn counted_evaluation_counts_checks_with_a_signature() {
+    let keys = [key(1), key(2), key(3)];
+    let mut single = push(&keys[0]);
+    single.push(CHECKSIG);
+    let mut verify = push(&keys[0]);
+    verify.extend([CHECKSIGVERIFY, number(1)]);
+    // IF <K1> CHECKSIG ELSE 1 ENDIF, which runs no check when it takes the ELSE branch.
+    let mut either = vec![IF];
+    either.extend(push(&keys[0]));
+    either.extend([CHECKSIG, ELSE, number(1), ENDIF]);
+    // `threshold` pushes its count as a one-byte item, which is not a minimal zero, so
+    // the 0-of-3 body takes `OP_0` in its place.
+    let mut zero_of_three = threshold(&keys, 1);
+    let count_at = zero_of_three.len() - 2;
+    zero_of_three[count_at] = 0x00;
+    let mut wrong = sig(2);
+    wrong[0] = 9;
+    let cases: [(&str, Vec<Vec<u8>>, Vec<u8>, Result<ScriptOutcome, ()>); 9] = [
+        ("true body", vec![], vec![number(1)], Ok(outcome(true, 0))),
+        (
+            "single key",
+            vec![sig(1)],
+            single.clone(),
+            Ok(outcome(true, 1)),
+        ),
+        ("declined key", vec![vec![]], single, Ok(outcome(false, 0))),
+        ("checksigverify", vec![sig(1)], verify, Ok(outcome(true, 1))),
+        (
+            "2-of-3",
+            slots(&[Some(1), None, Some(3)]),
+            threshold(&keys, 2),
+            Ok(outcome(true, 2)),
+        ),
+        (
+            "0-of-3",
+            slots(&[None, None, None]),
+            zero_of_three,
+            Ok(outcome(true, 0)),
+        ),
+        (
+            "unexecuted branch",
+            vec![vec![]],
+            either.clone(),
+            Ok(outcome(true, 0)),
+        ),
+        (
+            "executed branch",
+            vec![sig(1), vec![1]],
+            either,
+            Ok(outcome(true, 1)),
+        ),
+        (
+            "failed signature",
+            slots(&[Some(1), Some(2), None])
+                .into_iter()
+                .map(|item| if item == sig(2) { wrong.clone() } else { item })
+                .collect(),
+            threshold(&keys, 2),
+            Err(()),
+        ),
+    ];
+    for (name, arguments, body, expected) in cases {
+        let input: Vec<u8> = arguments.iter().flat_map(|item| push(item)).collect();
+        let program = script::Code(body.clone());
+        let signer = Signer::new();
+        let counted = eval_script_counted(&input, &program, &signer, budget(&arguments, &body));
+        let plain = eval_script(&input, &program, &Signer::new(), budget(&arguments, &body));
+        assert_eq!(counted.clone().map(|o| o.success), plain, "{name}");
+        match expected {
+            Ok(expected) => {
+                assert_eq!(counted, Ok(expected), "{name}");
+                assert_eq!(expected.signature_checks, signer.checks.get(), "{name}");
+            }
+            Err(()) => assert!(counted.is_err(), "{name}"),
+        }
+    }
+}
+
+fn outcome(success: bool, signature_checks: usize) -> ScriptOutcome {
+    ScriptOutcome {
+        success,
+        signature_checks,
     }
 }
