@@ -1000,6 +1000,123 @@ fn a_shared_two_of_three_pczt_takes_one_signature_from_each_of_two_cosigners() {
     assert_verifies(&tx, &[], &coins);
 }
 
+/// Each input's `input_script`, or `None` for an input that has none.
+fn scripts(bundle: &Bundle) -> Vec<Option<Vec<u8>>> {
+    bundle
+        .inputs()
+        .iter()
+        .map(|input| input.input_script().map(|script| script.0.0.clone()))
+        .collect()
+}
+
+/// A finalized section merges with a signed, unfinalized copy of itself in either order,
+/// and the result keeps the finalized scripts.
+fn assert_merges_with_finalized(signed: &Bundle, finalized: &Bundle) {
+    for (lhs, rhs) in [
+        (finalized.clone(), signed.clone()),
+        (signed.clone(), finalized.clone()),
+    ] {
+        let merged = lhs
+            .merge(rhs)
+            .expect("a finalized copy merges with a signed one");
+        assert_eq!(scripts(&merged), scripts(finalized));
+        assert!(merged.extract().unwrap().is_some());
+    }
+}
+
+/// A finalized shared section merges with an unfinalized copy of itself, as an individual
+/// one does, and an Updater may give a finalized later input its body: the empty script
+/// the Spend Finalizer writes on a later input reveals no body, so it agrees with any.
+/// Nothing else is relaxed.
+#[test]
+fn a_finalized_shared_section_merges_with_an_unfinalized_copy() {
+    let (parts, signed) = signed_shared_pczt();
+    let tx = effects(&parts);
+    let mut finalized = signed.clone();
+    finalized.finalize_spends(&tx).unwrap();
+    assert_merges_with_finalized(&signed, &finalized);
+
+    // The same inputs each signing alone.
+    let mut individual_parts = individual_pczt(2);
+    sign_with(&mut individual_parts, &[KEY]);
+    let individual = individual_parts.pq_transparent.clone().unwrap();
+    let mut individual_finalized = individual.clone();
+    finalize_pq(&individual_parts, &mut individual_finalized).unwrap();
+    assert_merges_with_finalized(&individual, &individual_finalized);
+
+    // An Updater gives the finalized later input its body back.
+    let body = signed.inputs()[1].body().unwrap().to_vec();
+    let mut updated = finalized.clone();
+    updated.inputs_mut()[1].set_body(body.clone()).unwrap();
+    assert_eq!(updated.inputs()[1].body(), Some(&body[..]));
+    assert_eq!(scripts(&updated), scripts(&finalized));
+
+    // A script that does not end in the body, on a later input or the first.
+    let other = Script(zcash_script::script::Code(alloc::vec![1, 0x51]));
+    for index in [0, 1] {
+        let mut wrong = finalized.clone();
+        wrong.inputs[index].input_script = Some(other.clone());
+        assert_eq!(wrong.clone().merge(signed.clone()), None);
+        assert_eq!(signed.clone().merge(wrong.clone()), None);
+        assert_eq!(
+            wrong.inputs_mut()[index].set_body(body.clone()),
+            Err(ParseError::InvalidInputScript)
+        );
+    }
+    // A later input carrying a copy of the first input's script, which ends in the body.
+    let mut copied = finalized.clone();
+    copied.inputs[1].input_script = finalized.inputs()[0].input_script().cloned();
+    assert_eq!(copied.clone().merge(signed.clone()), None);
+    assert_eq!(signed.clone().merge(copied), None);
+    // An empty first script.
+    let mut empty_first = finalized.clone();
+    empty_first.inputs[0].input_script = Some(Script::default());
+    assert_eq!(empty_first.clone().merge(signed.clone()), None);
+    assert_eq!(signed.clone().merge(empty_first), None);
+    // Inputs that disagree on the marker.
+    let mut disagree = finalized.clone();
+    disagree.inputs[1]
+        .proprietary
+        .remove(SHARED_AUTHORIZATION_KEY);
+    assert_eq!(disagree.clone().merge(signed.clone()), None);
+    assert_eq!(signed.clone().merge(disagree), None);
+    // An empty script on an input that signs alone still reveals no body.
+    let mut empty_alone = individual_finalized.clone();
+    empty_alone.inputs[1].input_script = Some(Script::default());
+    assert_eq!(empty_alone.clone().merge(individual.clone()), None);
+    assert_eq!(
+        empty_alone.inputs_mut()[1].set_body(body),
+        Err(ParseError::InvalidInputScript)
+    );
+}
+
+/// A finalized shared 2-of-3 merges with a copy that one cosigner has signed.
+#[test]
+fn a_finalized_shared_threshold_section_merges_with_a_partly_signed_copy() {
+    let threshold = two_of_three();
+    let coins = [threshold_coin(), threshold_coin()];
+    let mut builder = Builder::new(nu9_network(), NU9.into(), standard(None));
+    for index in 0..2 {
+        builder
+            .add_transparent_pq_threshold_input::<Infallible>(
+                &threshold,
+                OutPoint::new([4; 32], index),
+                coins[0],
+            )
+            .unwrap();
+    }
+    builder.share_pq_authorization().unwrap();
+    pay_change(&mut builder, &coins);
+    let proposal = pczt_of_builder(builder);
+    let (mut first, mut third) = (copy(&proposal), copy(&proposal));
+    sign_with(&mut first, &[COSIGNERS[0]]);
+    sign_with(&mut third, &[COSIGNERS[2]]);
+    let first = first.pq_transparent.unwrap();
+    let mut finalized = first.clone().merge(third.pq_transparent.unwrap()).unwrap();
+    finalize_pq(&proposal, &mut finalized).unwrap();
+    assert_merges_with_finalized(&first, &finalized);
+}
+
 /// A shared section and an individual one with the same effects do not merge, and a
 /// Signer refuses a transaction whose variant differs from the section's.
 #[test]

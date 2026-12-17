@@ -1,7 +1,5 @@
 use alloc::{collections::BTreeMap, vec::Vec};
 
-use zcash_script::pq;
-
 use super::{Bundle, Input, Output, SHARED_AUTHORIZATION_KEY, parse};
 
 impl Bundle {
@@ -88,12 +86,10 @@ impl Bundle {
 
             // If one side supplied `body` while the other had redacted it, ensure the
             // merged `input_script`, `key_origins`, and `partial_signatures` still agree
-            // with `body`.
+            // with `body`. The empty script of a later input of a shared authorization
+            // agrees with any body.
             if let Some(body) = lhs.body.as_deref() {
-                if lhs.input_script.as_ref().is_some_and(|script| {
-                    !pq::SpendingInput::scan(&script.0.0)
-                        .is_ok_and(|scanned| scanned.body() == body)
-                }) {
+                if !lhs.input_script_agrees_with(body) {
                     return None;
                 }
                 if parse::check_body_keys(

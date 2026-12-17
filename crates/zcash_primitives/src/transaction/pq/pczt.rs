@@ -382,6 +382,25 @@ impl Input {
         self.proprietary.contains_key(SHARED_AUTHORIZATION_KEY)
     }
 
+    /// Whether the input's `input_script`, if it has one, agrees with `body`: the script's
+    /// last push is `body`.
+    ///
+    /// The one exception is an empty script on an input that carries
+    /// [`SHARED_AUTHORIZATION_KEY`]: that is the script the Spend Finalizer writes for an
+    /// input after the first of a shared authorization, which reveals no body, so it
+    /// agrees with any. A shared section whose first input has an empty script is refused
+    /// by parsing and by every role, and a non-empty script on a later input is refused
+    /// there too, so this relaxes nothing else.
+    fn input_script_agrees_with(&self, body: &[u8]) -> bool {
+        match &self.input_script {
+            None => true,
+            Some(script) if script.0.0.is_empty() && self.is_marked_shared() => true,
+            Some(script) => {
+                pq::SpendingInput::scan(&script.0.0).is_ok_and(|scanned| scanned.body() == body)
+            }
+        }
+    }
+
     /// The input's sequence number, and the length of its script if it has one, as the
     /// shared authorization checks take them.
     fn shared_layout(&self) -> (u32, Option<usize>) {
@@ -507,13 +526,12 @@ impl Input {
     /// Changes nothing and returns an error if `body` is longer than [`pq::MAX_BODY_BYTES`],
     /// does not hash to the spent coin's commitment, disagrees with an existing
     /// `input_script`, or conflicts with keys already recorded in
-    /// `partial_signatures` or `key_origins`.
+    /// `partial_signatures` or `key_origins`. On an input that carries
+    /// [`SHARED_AUTHORIZATION_KEY`], an empty `input_script` agrees with any body (see
+    /// [`Self::input_script_agrees_with`]).
     pub fn set_body(&mut self, body: Vec<u8>) -> Result<(), ParseError> {
         parse::check_body(Some(&body), self.coin.commitment())?;
-        if self.input_script.as_ref().is_some_and(|script| {
-            !pq::SpendingInput::scan(&script.0.0)
-                .is_ok_and(|scanned| scanned.body() == body.as_slice())
-        }) {
+        if !self.input_script_agrees_with(&body) {
             return Err(ParseError::InvalidInputScript);
         }
         parse::check_body_keys(
