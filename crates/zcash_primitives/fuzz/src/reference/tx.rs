@@ -616,7 +616,7 @@ impl Tx {
 /// keeps them. NU7 is the one before NU8.
 pub const NU7_BRANCH_ID: u32 = 0x77190ad9;
 pub const NU8_BRANCH_ID: u32 = 0x42e13092;
-/// The prototype NU9 consensus branch, which also adds the Ironwood delivery variant
-/// (outside this transparent-only model).
+/// The prototype NU9 consensus branch, whose branch ID is a placeholder. It keeps
+/// NU8's v7 transactions and PQ inputs.
 pub const NU9_BRANCH_ID: u32 = 0x3d9f_4c21;
 pub const KNOWN_V7_BRANCH_IDS: &[u32] = &[NU8_BRANCH_ID, NU9_BRANCH_ID];
