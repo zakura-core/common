@@ -141,7 +141,12 @@ impl PqSigningRequest {
 
     /// The signing context: the six bytes `ZcashT`, the same for every request on every
     /// network. Pass it alongside the digest when calling Bonsai.
-    /// The digest itself also commits to the v7 transaction signature context.
+    ///
+    /// The context binds nothing to the transaction; the digest does. For an input that
+    /// signs alone (variant 0) it commits to the transaction, the input's position and
+    /// every spent coin. For the first input of a shared authorization (variant 1) it is
+    /// the shared digest, which commits to the transaction identifier and every spent
+    /// coin (see [`Self::digest`]).
     pub fn signing_context(&self) -> &'static [u8] {
         ::transparent::pq::output::SIGNING_CONTEXT
     }
