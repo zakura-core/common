@@ -508,6 +508,11 @@ pub fn run(data: &[u8]) {
     if let Ok(parsed) = parsed {
         // The signer's digests, byte for byte, and the signer's verdict through them.
         match prod::signer_digests(parsed.into_data(), &legacy_coins, &pq_coins, count) {
+            Err(e) if !tx.has_pq_signature_digest() && e == "NotSharedPqAuthorization" => {}
+            Ok(_) if !tx.has_pq_signature_digest() => panic!(
+                "{}",
+                dump("signer digest: a shared spend with a legacy input has a digest")
+            ),
             Err(e) => panic!(
                 "{}",
                 dump(&format!("signer digest refused a parsed transaction: {e}"))

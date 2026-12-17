@@ -262,6 +262,13 @@ impl Tx {
         !self.pq_inputs.is_empty() && self.pq_inputs.iter().all(|i| i.sighash_info == [1])
     }
 
+    /// Whether the signers have any digest to sign: not when the PQ inputs select shared
+    /// authorization alongside a legacy input, since the shared digest leaves out the
+    /// legacy inputs' coins and so exists only without legacy inputs.
+    pub fn has_pq_signature_digest(&self) -> bool {
+        !self.shared() || self.legacy_inputs.is_empty()
+    }
+
     /// The signature digest that the signatures of PQ input `index` sign: the variant 0
     /// digest, or, when the inputs share one authorization, the one shared digest.
     pub fn pq_signature_digest(&self, index: usize) -> [u8; 32] {
@@ -331,7 +338,7 @@ impl Tx {
     /// must have the same digest, and different projections different digests.
     ///
     /// The projection starts with the signing variant. A shared digest commits to no
-    /// index, so its projection leaves the index out.
+    /// index and to no legacy input's coin, so its projection leaves them out.
     pub fn committed_projection(&self, index: usize) -> Vec<u8> {
         let shared = self.shared();
         let mut out = vec![u8::from(shared)];
@@ -349,9 +356,11 @@ impl Tx {
         if !self.has_inputs() {
             out.extend_from_slice(&self.lock_time.to_le_bytes());
         }
-        for i in &self.legacy_inputs {
-            out.extend_from_slice(&i.coin_value.to_le_bytes());
-            with_len(&mut out, &i.coin_script);
+        if !shared {
+            for i in &self.legacy_inputs {
+                out.extend_from_slice(&i.coin_value.to_le_bytes());
+                with_len(&mut out, &i.coin_script);
+            }
         }
         for i in &self.pq_inputs {
             let c = &i.coin;

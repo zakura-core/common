@@ -68,7 +68,8 @@ pub enum SighashError {
     /// [`TxIdDigester`](super::txid::TxIdDigester) computes for every v7 transaction.
     MissingV7Digests,
     /// The shared digest of the post-quantum inputs was requested, but they are
-    /// authorized individually, or the transaction has none.
+    /// authorized individually, the transaction has none, or it has legacy transparent
+    /// inputs, which shared authorization excludes.
     NotSharedPqAuthorization,
 }
 

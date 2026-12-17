@@ -246,13 +246,11 @@ fn shared_spends_round_trip_at_both_input_count_widths() {
     assert_eq!(effects[1] - effects[0], 40 + 2);
 }
 
-#[test]
-fn shared_spends_have_no_legacy_inputs() {
-    let key = key(3);
-    let body = program(&key.public_key());
-    let mut tx = shared(&body, 2);
+/// Adds to `tx` one legacy input spending a coin of `value` zatoshis with script OP_TRUE,
+/// balancing the fee, and returns that coin.
+fn add_legacy_input(tx: &mut Fixture, value: u64) -> [TxOut; 1] {
     let legacy = [TxOut::new(
-        Zatoshis::const_from_u64(50),
+        Zatoshis::const_from_u64(value),
         Script(Code(vec![0x51])),
     )];
     let bundle = tx.transparent_bundle.as_mut().unwrap();
@@ -265,16 +263,49 @@ fn shared_spends_have_no_legacy_inputs() {
         input_amounts: vec![legacy[0].value()],
         input_scriptpubkeys: vec![legacy[0].script_pubkey().clone()],
     };
+    let released = i64::try_from(value).unwrap() + 200 - 90;
     let fields = tx.v7.as_mut().unwrap();
-    fields.value_deltas.transparent = ZatBalance::const_from_i64(50 + 200 - 90);
-    fields.value_deltas.fee = ZatBalance::const_from_i64(-(50 + 200 - 90));
-    authorize(&mut tx, &body, |digest| pushed(&signature(&key, digest)));
+    fields.value_deltas.transparent = ZatBalance::const_from_i64(released);
+    fields.value_deltas.fee = ZatBalance::const_from_i64(-released);
+    legacy
+}
+
+#[test]
+fn shared_spends_have_no_legacy_inputs() {
+    let key = key(3);
+    let body = program(&key.public_key());
+    let mut tx = shared(&body, 2);
+    sign_single(&mut tx, &key, &body);
+    let legacy = add_legacy_input(&mut tx, 50);
     let error = SharedPqError::LegacyInputs;
     assert_eq!(tx.check_v7_transaction_rules(), Err(rule_error(error)));
     assert_eq!(
         tx.prepare_pq_inputs(&legacy, &tx.spent).err(),
         Some(shared_error(error))
     );
+}
+
+/// The shared digest leaves out the legacy inputs' coins, so a transaction with a legacy
+/// input has none, whatever that coin is worth, and its PQ inputs get no digest at all
+/// rather than the individual one.
+#[test]
+fn no_shared_digest_exists_with_a_legacy_input() {
+    let body = Code(vec![0x51]);
+    let valid = shared(&body, 2);
+    let hashes = V7SignatureHashes::new(&valid.tx, &valid.spent).unwrap();
+    assert_eq!(
+        *hashes.shared_pq_signature_hash().unwrap().as_ref(),
+        pq_digest(&valid, 0)
+    );
+    for value in [50, 51] {
+        let mut tx = shared(&body, 2);
+        add_legacy_input(&mut tx, value);
+        let hashes = V7SignatureHashes::new(&tx.tx, &tx.spent).unwrap();
+        let none = Some(crate::transaction::sighash::SighashError::NotSharedPqAuthorization);
+        assert_eq!(hashes.shared_pq_signature_hash().err(), none);
+        assert_eq!(hashes.pq_signature_hash(0).err(), none);
+        assert_eq!(hashes.pq_signature_hash(1).err(), none);
+    }
 }
 
 #[test]
