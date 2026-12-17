@@ -187,11 +187,34 @@ impl PqOutput {
     ///
     /// Only `Ok(true)` authorizes the spend. `Ok(false)` is a script that ended false, such
     /// as a threshold short of signatures, and the caller rejects it like an error.
+    ///
+    /// [`Self::verify_spend_counted`] runs the same verification and also reports how many
+    /// signature checks ran.
     pub fn verify_spend(
         &self,
         input: &[u8],
         transaction: &CallbackTransactionSignatureChecker<'_>,
     ) -> Result<bool, Error> {
+        self.verify_spend_counted(input, transaction)
+            .map(|outcome| outcome.success)
+    }
+
+    /// Runs exactly the verification of [`Self::verify_spend`], with the same results and
+    /// errors, and also reports how many PQ checking opcodes ran with a non-empty
+    /// signature.
+    ///
+    /// Only a [`ScriptOutcome::success`] of `true` authorizes the spend. A shared
+    /// authorization of several post-quantum inputs also needs
+    /// [`ScriptOutcome::signature_checks`] to be at least one, so that the spend is bound
+    /// to the transaction's signature digest; an individual spend does not.
+    ///
+    /// [`ScriptOutcome::success`]: zcash_script::pq::ScriptOutcome::success
+    /// [`ScriptOutcome::signature_checks`]: zcash_script::pq::ScriptOutcome::signature_checks
+    pub fn verify_spend_counted(
+        &self,
+        input: &[u8],
+        transaction: &CallbackTransactionSignatureChecker<'_>,
+    ) -> Result<pq::ScriptOutcome, Error> {
         let selected = self.authenticate_spend(input)?;
         let parameters = selected.parameters;
         // Copy only an authenticated, size-bounded script.
