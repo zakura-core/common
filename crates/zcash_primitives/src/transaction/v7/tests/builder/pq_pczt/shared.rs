@@ -701,8 +701,14 @@ fn a_legacy_input_added_after_the_opt_in_is_refused() {
         paid.build_for_pczt(StdRng::seed_from_u64(1), &rule).err(),
         Some(Error::SharedPqAuthorization(SharedPqError::LegacyInputs))
     );
-    // The PQ inputs are added by public key, so the builder's own path is the one that
-    // asks the caller for signatures.
+    // The PQ inputs are added by public key. `build` names the broken sharing condition
+    // rather than the first input's missing signature.
+    let (paid, signing_set) = builder(true);
+    assert_matches!(
+        paid.mock_build(&signing_set, &[], &[], StdRng::seed_from_u64(1))
+            .err(),
+        Some(Error::SharedPqAuthorization(SharedPqError::LegacyInputs))
+    );
     let (paid, signing_set) = builder(true);
     assert_matches!(
         paid.build_for_pq_signing(

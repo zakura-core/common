@@ -2291,6 +2291,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         output_prover: &OP,
         fee_rule: &FR,
     ) -> Result<BuildResult, Error<FR::Error>> {
+        // A transaction that no longer allows the requested sharing is refused for that,
+        // before the inputs' signature sources are looked at.
+        self.check_requested_sharing()?;
         if self.pq_builder.has_threshold_input() {
             return Err(Error::PqThresholdInputNeedsPczt);
         }
