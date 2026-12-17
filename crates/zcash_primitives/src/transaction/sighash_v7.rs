@@ -113,31 +113,26 @@ impl SighashPrefix {
         PREFIXES_COMPUTED.with(|count| count.set(count.get() + 1));
         let txid =
             to_hash_v7(consensus_branch_id, txid_parts).ok_or(SighashError::MissingV7Digests)?;
-        let parts = [
-            txid,
-            spent.amounts_sig_digest(),
-            spent.scriptpubkeys_sig_digest(),
-            // Every signer commits to the PQ coins spent, so a host cannot describe them
-            // to two signers of one transaction in two different ways.
-            spent.pq_spent_outputs_digest(),
-        ];
-        let prefix = |variant: u8| {
-            let mut h = hasher(SIGHASH_V7_PERSONALIZATION);
-            h.write_all(&[variant]).unwrap();
-            for part in &parts {
-                h.write_all(part.as_bytes()).unwrap();
-            }
-            h
+        // Every signer commits to the PQ coins spent, so a host cannot describe them to two
+        // signers of one transaction in two different ways.
+        let pq_spent_outputs = spent.pq_spent_outputs_digest();
+        let mut prefix = hasher(SIGHASH_V7_PERSONALIZATION);
+        prefix.write_all(&[SIGHASH_VARIANT_0]).unwrap();
+        for part in [
+            &txid,
+            &spent.amounts_sig_digest(),
+            &spent.scriptpubkeys_sig_digest(),
+            &pq_spent_outputs,
+        ] {
+            prefix.write_all(part.as_bytes()).unwrap();
+        }
+        let digest32 = |hash: &Blake2bHash| -> [u8; 32] {
+            hash.as_bytes().try_into().expect("a 32-byte digest")
         };
-        let shared = (pq_sighash_variant == PqSighashVariant::Shared).then(|| {
-            // S.5 and S.6 name the transparent bundle, and S.7 is empty: the digest
-            // names no input, since S.2 and S.4b already identify every input and coin.
-            let mut h = prefix(PqSighashVariant::Shared.variant_byte());
-            write_bundle_id(&mut h, BundleId::TRANSPARENT).unwrap();
-            h.finalize()
-        });
+        let shared = (pq_sighash_variant == PqSighashVariant::Shared)
+            .then(|| shared_digest_of(&digest32(&txid), &digest32(&pq_spent_outputs)));
         Ok(Self {
-            state: prefix(SIGHASH_VARIANT_0).0,
+            state: prefix.0,
             shared,
         })
     }
@@ -145,12 +140,7 @@ impl SighashPrefix {
     /// The variant 1 digest that every signature of a shared authorization of the PQ
     /// inputs signs, or `None` if the PQ inputs are authorized individually.
     ///
-    /// It is the BLAKE2b-256 hash, personalized with `ZcashSigHash_v7_`, of 131 bytes:
-    /// S.1 `sighashVariant` = `01`; S.2 the transaction identifier digest; S.3
-    /// `amounts_sig_digest` and S.4 `scriptpubkeys_sig_digest`, here the digests of the
-    /// empty legacy lists; S.4b `pq_spent_outputs_digest`; then S.5 and S.6, the
-    /// `compactSize` bundle type and variant of the transparent bundle, `00 00`. There is
-    /// no S.7, not even a length.
+    /// See [`shared_digest_of`] for the bytes it hashes.
     pub(crate) fn shared_digest(&self) -> Option<super::sighash::SignatureHash> {
         self.shared.map(super::sighash::SignatureHash)
     }
@@ -191,6 +181,27 @@ impl SighashPrefix {
             self.digest(BundleId::TRANSPARENT, &context),
         ))
     }
+}
+
+/// The variant 1 digest that every signature of a shared authorization of the PQ inputs
+/// signs, given the transaction identifier digest `txid` (S.2) and the
+/// `pq_spent_outputs_digest` of the spent PQ coins `pq_spent_outputs` (S.4b).
+///
+/// It is the BLAKE2b-256 hash, personalized with `ZcashSigHash_v7_`, of 67 bytes: S.1
+/// `sighashVariant` = `01`, S.2, S.4b, then S.5 and S.6, the `compactSize` bundle type and
+/// variant of the transparent bundle, `00 00`. S.3 and S.4, the digests of the legacy
+/// inputs' amounts and scripts, contribute no bytes, since a shared spend has no legacy
+/// inputs; nor does S.7, since S.2 and S.4b already identify every input and coin. No
+/// empty-list hash, length or placeholder stands in for any of them. Variant 0 still
+/// includes S.3 and S.4 when there are no legacy inputs.
+pub(crate) fn shared_digest_of(txid: &[u8; 32], pq_spent_outputs: &[u8; 32]) -> Blake2bHash {
+    let mut h = hasher(SIGHASH_V7_PERSONALIZATION);
+    h.write_all(&[PqSighashVariant::Shared.variant_byte()])
+        .unwrap();
+    h.write_all(txid).unwrap();
+    h.write_all(pq_spent_outputs).unwrap();
+    write_bundle_id(&mut h, BundleId::TRANSPARENT).unwrap();
+    h.finalize()
 }
 
 /// Computes the variant 0 signature digest of a signature in a v7 transaction.

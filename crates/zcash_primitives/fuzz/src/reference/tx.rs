@@ -304,16 +304,11 @@ impl Tx {
     }
 
     /// The variant 1 digest that the first PQ input's signatures sign for every PQ input:
-    /// the variant byte 1, the transaction identifier, the digests of the legacy inputs'
-    /// spent amounts and scripts and of every spent PQ coin, and an empty bundle
-    /// identifier, without the per-input context of variant 0.
+    /// the 67 bytes of the variant byte 1, the transaction identifier, the digest of
+    /// every spent PQ coin, and an empty bundle identifier. The digests of the legacy
+    /// inputs' spent amounts and scripts (S.3 and S.4) and the per-input context of
+    /// variant 0 contribute no bytes, not even empty-list hashes.
     fn shared_signature_digest(&self) -> [u8; 32] {
-        let mut amounts = Vec::new();
-        let mut scripts = Vec::new();
-        for i in &self.legacy_inputs {
-            amounts.extend_from_slice(&i.coin_value.to_le_bytes());
-            with_len(&mut scripts, &i.coin_script);
-        }
         let mut spent = Vec::new();
         if !planted::is(Plant::DigestDropSpentCoins) {
             for i in &self.pq_inputs {
@@ -323,11 +318,10 @@ impl Tx {
         }
         let mut data = vec![0x01];
         data.extend_from_slice(&self.txid_digest());
-        data.extend_from_slice(&blake(b"ZTxTrAmountsHash", &amounts));
-        data.extend_from_slice(&blake(b"ZTxTrScriptsHash", &scripts));
         data.extend_from_slice(&blake(b"ZTxPqSpentOutHsh", &spent));
         compact_size(&mut data, 0);
         compact_size(&mut data, 0);
+        debug_assert_eq!(data.len(), 67);
         blake(b"ZcashSigHash_v7_", &data)
     }
 

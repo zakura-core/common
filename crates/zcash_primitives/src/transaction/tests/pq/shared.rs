@@ -869,10 +869,11 @@ fn a_later_input_may_be_verified_first_and_from_several_threads() {
     race(&tx, Err(null_fail()));
 }
 
-/// The digest of a shared spend, from its 131-byte preimage spelled out field by field, so
-/// that another implementation can recompute it. S.3, S.4 and S.4b are recomputed here
-/// from their definitions, and S.2, the transaction identifier, is assembled from its
-/// definition too.
+/// The digest of a shared spend, from its 67-byte preimage spelled out field by field, so
+/// that another implementation can recompute it. S.4b is recomputed here from its
+/// definition, and S.2, the transaction identifier, is assembled from its definition too.
+/// S.3 and S.4 contribute no bytes; the same transaction with each input signing alone
+/// still commits to both, as the digests of the empty legacy lists.
 #[test]
 fn the_shared_digest_is_the_hash_of_its_preimage() {
     let blake2b = |personal: &[u8; 16], data: &[u8]| -> [u8; 32] {
@@ -953,17 +954,101 @@ fn the_shared_digest_is_the_hash_of_its_preimage() {
 
     let mut preimage = vec![0x01]; // S.1 sighashVariant
     preimage.extend_from_slice(&s2);
-    preimage.extend_from_slice(&s3);
-    preimage.extend_from_slice(&s4);
     preimage.extend_from_slice(&s4b);
     preimage.extend_from_slice(&[0x00, 0x00]); // S.5 bundleType, S.6 bundleVariant
-    assert_eq!(preimage.len(), 131);
+    assert_eq!(preimage.len(), 67);
     let digest = blake2b(b"ZcashSigHash_v7_", &preimage);
     assert_eq!(hex::encode(digest), SHARED_DIGEST);
 
     let hashes = V7SignatureHashes::new(&tx.tx, &tx.spent).unwrap();
     assert_eq!(*hashes.shared_pq_signature_hash().unwrap().as_ref(), digest);
     assert_eq!(pq_digest(&tx, 1), digest);
+
+    // The same inputs each signing alone: the variant 0 digest of the first input, 231
+    // bytes, still holds S.3 and S.4 with no legacy inputs, then the input's context.
+    let mut individual = shared(&body, 2);
+    set_variant(&mut individual, PqSighashVariant::Individual);
+    assert_eq!(*authorized(&individual).txid().as_ref(), s2);
+    let mut preimage = vec![0x00]; // S.1 sighashVariant
+    for part in [s2, s3, s4, s4b] {
+        preimage.extend_from_slice(&part);
+    }
+    preimage.extend_from_slice(&[0x00, 0x00]); // S.5 bundleType, S.6 bundleVariant
+    preimage.extend_from_slice(b"ZTxPqSigContext_"); // S.7, the PQ input's context
+    preimage.extend_from_slice(&[7; 32]); // its outpoint: txid, then index 0
+    preimage.extend_from_slice(&0u32.to_le_bytes());
+    preimage.extend_from_slice(&100u64.to_le_bytes()); // its coin
+    preimage.extend_from_slice(&[0x00, 0x01]);
+    preimage.extend_from_slice(&commitment);
+    preimage.extend_from_slice(&0u32.to_le_bytes()); // its sequence number
+    preimage.extend_from_slice(&0u16.to_le_bytes()); // its index among the PQ inputs
+    assert_eq!(preimage.len(), 231);
+    let individual_digest = blake2b(b"ZcashSigHash_v7_", &preimage);
+    assert_eq!(hex::encode(individual_digest), INDIVIDUAL_DIGEST);
+    assert_eq!(pq_digest(&individual, 0), individual_digest);
+}
+
+/// The ZIP's shared digest example, which tests only the final hash: the two digests it
+/// takes are synthetic, the bytes 0x00 to 0x1f for S.2 and 0x20 to 0x3f for S.4b.
+#[test]
+fn the_shared_digest_matches_the_zip_example() {
+    let s2: [u8; 32] = core::array::from_fn(|i| i as u8);
+    let s4b: [u8; 32] = core::array::from_fn(|i| 0x20 + i as u8);
+    assert_eq!(
+        hex::encode(crate::transaction::sighash_v7::shared_digest_of(&s2, &s4b).as_bytes()),
+        "bcf41be7c69c6b1a542d1965afe77272a54ef804796ed63d8c441e8a15b6ad02"
+    );
+}
+
+/// A shared spend signed over a digest that still includes S.3, S.4 or both, the empty
+/// legacy lists' digests, does not verify.
+#[test]
+fn a_shared_signature_over_the_legacy_digests_is_refused() {
+    let blake2b = |personal: &[u8; 16], data: &[u8]| -> [u8; 32] {
+        Params::new()
+            .hash_length(32)
+            .personal(personal)
+            .hash(data)
+            .as_bytes()
+            .try_into()
+            .unwrap()
+    };
+    let key = key(3);
+    let body = program(&key.public_key());
+    let mut tx = shared(&body, 2);
+    let s2 = *authorized(&tx).txid().as_ref();
+    let mut coins = Vec::new();
+    for coin in &tx.spent {
+        coin.write(&mut coins).unwrap();
+    }
+    let s4b = blake2b(b"ZTxPqSpentOutHsh", &coins);
+    let s3 = blake2b(b"ZTxTrAmountsHash", &[]);
+    let s4 = blake2b(b"ZTxTrScriptsHash", &[]);
+    let digest_with = |legacy: &[[u8; 32]]| {
+        let mut preimage = vec![0x01];
+        preimage.extend_from_slice(&s2);
+        for part in legacy {
+            preimage.extend_from_slice(part);
+        }
+        preimage.extend_from_slice(&s4b);
+        preimage.extend_from_slice(&[0x00, 0x00]);
+        assert_eq!(preimage.len(), 67 + 32 * legacy.len());
+        blake2b(b"ZcashSigHash_v7_", &preimage)
+    };
+    assert_eq!(digest_with(&[]), pq_digest(&tx, 0));
+    sign_single(&mut tx, &key, &body);
+    assert_eq!(verify_all(&tx), Ok(()));
+
+    for legacy in [&[s3, s4][..], &[s3], &[s4]] {
+        let old = digest_with(legacy);
+        authorize(&mut tx, &body, |_| pushed(&signature(&key, &old)));
+        assert_eq!(
+            verify_all(&tx),
+            Err(null_fail()),
+            "{} legacy digests",
+            legacy.len()
+        );
+    }
 }
 
 /// S.2, `txid_digest`: the transaction identifier of the transaction above.
@@ -978,8 +1063,12 @@ const S4_SCRIPTPUBKEYS_DIGEST: &str =
 /// two 42-byte coin encodings.
 const S4B_PQ_SPENT_OUTPUTS_DIGEST: &str =
     "0e64d126ce03a15a37e49afcc40441d204a238665294e06145d54d56c96c16a7";
-/// BLAKE2b-256 personalized `ZcashSigHash_v7_` of the 131-byte preimage.
-const SHARED_DIGEST: &str = "105165dcfd1c052077e5d6968d4c2081ad3e61bb871ecca12b9f52a50e04a51b";
+/// BLAKE2b-256 personalized `ZcashSigHash_v7_` of the 67-byte preimage `01 || S.2 || S.4b
+/// || 00 || 00`.
+const SHARED_DIGEST: &str = "e1a87c8653da09195b571787a88d37b6054dc22fa8b97d04f17fb5559992921c";
+/// BLAKE2b-256 personalized `ZcashSigHash_v7_` of the 231-byte variant 0 preimage of the
+/// first input of the same transaction with each input signing alone.
+const INDIVIDUAL_DIGEST: &str = "b559c25fadbaffa6a7f5277f58560befde40ca3c00226b9a11892faec61a8568";
 
 /// The ZIP's single-key example: three inputs whose records are `01 01 fd b2 1e <A>`,
 /// `01 01 00` and `01 01 00`, 7,989 bytes of inputs and one signature operation.
