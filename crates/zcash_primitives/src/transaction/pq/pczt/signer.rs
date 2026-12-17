@@ -6,7 +6,7 @@ use transparent::{bundle::TxOut, sighash::TransparentAuthorizingContext};
 use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 
 use super::summary::PaymentSummary;
-use super::{KeyOrigin, body_matches_commitment, script_spends};
+use super::{KeyOrigin, ParseError, body_matches_commitment, script_spends};
 use crate::transaction::{
     Authorization, TransactionData,
     builder::{PqSignatureError, PqSigningRequest},
@@ -48,9 +48,12 @@ impl super::Bundle {
     /// only for the first input's keys, every request carries the one shared digest, and a
     /// k-of-n first input takes k signatures, which separate Signers may each add. `tx`
     /// must select the shared variant too, as [`Self::extract_effects`] makes it, and its
-    /// v7 rules then require the NU9 branch and no legacy inputs. This returns
-    /// [`SignerError::SharedLaterInput`] if an input after the first carries a signature or
-    /// a non-empty script.
+    /// v7 rules then require the NU9 branch and no legacy inputs.
+    ///
+    /// Before anything else this checks the section's shared authorization conditions
+    /// (see [`Self::sighash_variant`]) and returns [`SignerError::SharedSection`] if they
+    /// fail: inputs that disagree on the marker, or a shared section whose later input
+    /// carries a signature or a non-empty script.
     ///
     /// The wallet verifies ownership and approves payments before signing.
     ///
@@ -107,7 +110,10 @@ impl super::Bundle {
         A: Authorization,
         A::TransparentAuth: TransparentAuthorizingContext,
     {
-        if !self.has_effects_of(tx) {
+        let variant = self
+            .check_shared_section()
+            .map_err(SignerError::SharedSection)?;
+        if !self.has_effects_of(tx, variant) {
             return Err(SignerError::EffectsMismatch);
         }
         tx.check_v7_transaction_rules()
@@ -127,7 +133,7 @@ impl super::Bundle {
         let coins = self.coins();
         tx.check_transparent_delta(&legacy_coins, &coins)
             .map_err(|_| SignerError::TransparentDeltaMismatch)?;
-        let requests = self.signing_requests(tx)?;
+        let requests = self.signing_requests(tx, variant)?;
         let summary =
             PaymentSummary::new(tx, &legacy_coins, &coins).ok_or(SignerError::Unsummarizable)?;
 
@@ -148,6 +154,7 @@ impl super::Bundle {
     fn signing_requests<A, E>(
         &self,
         tx: &TransactionData<A>,
+        variant: PqSighashVariant,
     ) -> Result<Vec<PqSigningRequest>, SignerError<E>>
     where
         A: Authorization,
@@ -156,20 +163,13 @@ impl super::Bundle {
         // Every digest commits to every coin, so preparation hashes the coins once.
         let coins = self.coins();
         let sighashes = V7SignatureHashes::new(tx, &coins).map_err(SignerError::Sighash)?;
-        let shared = self.sighash_variant() == PqSighashVariant::Shared;
+        let shared = variant == PqSighashVariant::Shared;
         let mut requests = Vec::new();
         for (index, input) in self.inputs.iter().enumerate() {
-            // Only the first input of a shared authorization is signed. A later one may
-            // carry the empty script that the Spend Finalizer writes, and nothing else.
+            // Only the first input of a shared authorization is signed. The section check
+            // has refused a later one carrying anything but the empty script that the
+            // Spend Finalizer writes.
             if shared && index > 0 {
-                if !input.partial_signatures.is_empty()
-                    || input
-                        .input_script
-                        .as_ref()
-                        .is_some_and(|script| !script.0.0.is_empty())
-                {
-                    return Err(SignerError::SharedLaterInput(index));
-                }
                 continue;
             }
             let digest = *sighashes
@@ -228,14 +228,19 @@ impl super::Bundle {
     /// satisfying every PQ input's required lock-time constraints, the same outputs, and
     /// the same signing variant, so that a shared section signs only a transaction whose
     /// inputs share one authorization, and an individual section only one whose do not.
-    pub(super) fn has_effects_of<A: Authorization>(&self, tx: &TransactionData<A>) -> bool {
-        let (inputs, outputs, variant) = tx
+    /// `variant` is the section's own, which the caller has checked.
+    pub(super) fn has_effects_of<A: Authorization>(
+        &self,
+        tx: &TransactionData<A>,
+        variant: PqSighashVariant,
+    ) -> bool {
+        let (inputs, outputs, tx_variant) = tx
             .pq_parts()
             .map_or((&[][..], &[][..], PqSighashVariant::Individual), |parts| {
                 (parts.inputs(), parts.outputs(), parts.sighash_variant())
             });
         let has_legacy_inputs = tx.transparent_bundle().is_some_and(|b| !b.vin.is_empty());
-        variant == self.sighash_variant()
+        tx_variant == variant
             && inputs.len() == self.inputs.len()
             && self.matches_lock_time(tx.lock_time(), has_legacy_inputs)
             && outputs.len() == self.outputs.len()
@@ -411,9 +416,10 @@ pub enum SignerError<E> {
     Signer(E),
     /// The signer callback returned a malformed, invalid or noncanonical signature.
     Signature(PqSignatureError),
-    /// The inputs share one authorization, and the input at this index, after the first,
-    /// carries a signature or a non-empty script. Only the first input is signed.
-    SharedLaterInput(usize),
+    /// The section breaks a condition of shared authorization that it decides: its inputs
+    /// disagree on the marker, or it shares and, for example, an input after the first
+    /// carries a signature or a non-empty script.
+    SharedSection(ParseError),
 }
 
 impl<E: fmt::Display> fmt::Display for SignerError<E> {
@@ -440,10 +446,7 @@ impl<E: fmt::Display> fmt::Display for SignerError<E> {
             }
             Self::Signer(e) => write!(f, "the PQ signer failed: {e}"),
             Self::Signature(e) => e.fmt(f),
-            Self::SharedLaterInput(index) => write!(
-                f,
-                "PQ input {index} shares the first input's authorization but carries a signature or script"
-            ),
+            Self::SharedSection(e) => e.fmt(f),
         }
     }
 }

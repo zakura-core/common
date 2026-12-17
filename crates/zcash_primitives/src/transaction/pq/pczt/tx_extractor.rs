@@ -3,7 +3,7 @@ use core::fmt;
 
 use transparent::bundle::{Authorization, Authorized};
 
-use crate::transaction::v7::{PqParts, PqTxIn};
+use crate::transaction::v7::{PqParts, PqSighashVariant, PqTxIn};
 
 impl super::Bundle {
     /// Extracts the effects of this PCZT section as [`PqParts`] without `input_script`s.
@@ -16,9 +16,13 @@ impl super::Bundle {
     /// [`transparent::bundle::EffectsOnly`], since the PQ inputs belong to that bundle.
     ///
     /// Returns `None` if the section has neither inputs nor outputs, since a v7
-    /// transaction then has no PQ parts.
+    /// transaction then has no PQ parts. A section whose inputs disagree on the shared
+    /// authorization marker gives individual effects; every role refuses such a section.
     pub fn extract_effects<A: Authorization<ScriptSig = ()>>(&self) -> Option<PqParts<A>> {
-        self.to_tx_data(|_| Ok::<_, TxExtractorError>(()))
+        let variant = self
+            .sighash_variant()
+            .unwrap_or(PqSighashVariant::Individual);
+        self.to_tx_data(variant, |_| Ok::<_, TxExtractorError>(()))
             .expect("effects need no input_script")
     }
 
@@ -26,7 +30,10 @@ impl super::Bundle {
     /// Transaction Extractor role.
     ///
     /// Returns `None` if the section has neither inputs nor outputs, and an error if an
-    /// input has no `input_script`.
+    /// input has no `input_script` or the section breaks a condition of shared
+    /// authorization that it decides ([`TxExtractorError::SharedSection`]), such as inputs
+    /// that disagree on the marker or a later input of a shared section with a non-empty
+    /// script.
     ///
     /// When the inputs share one authorization, the parts select the shared variant, so
     /// the transaction's authorizing digest covers each input's `sighashInfo` of `01 01`
@@ -38,7 +45,10 @@ impl super::Bundle {
     ///
     /// [`PreparedPqInputs::verify`]: crate::transaction::pq::PreparedPqInputs::verify
     pub fn extract(&self) -> Result<Option<PqParts<Authorized>>, TxExtractorError> {
-        self.to_tx_data(|(index, input)| {
+        let variant = self
+            .check_shared_section()
+            .map_err(TxExtractorError::SharedSection)?;
+        self.to_tx_data(variant, |(index, input)| {
             input
                 .input_script
                 .clone()
@@ -48,6 +58,7 @@ impl super::Bundle {
 
     fn to_tx_data<A: Authorization, E>(
         &self,
+        variant: PqSighashVariant,
         input_script: impl Fn((usize, &super::Input)) -> Result<A::ScriptSig, E>,
     ) -> Result<Option<PqParts<A>>, E> {
         let inputs = self
@@ -67,8 +78,7 @@ impl super::Bundle {
             .iter()
             .map(|output| output.txout)
             .collect::<Vec<_>>();
-        let parts =
-            PqParts::from_parts(inputs, outputs).with_sighash_variant(self.sighash_variant());
+        let parts = PqParts::from_parts(inputs, outputs).with_sighash_variant(variant);
         Ok((!parts.is_empty()).then_some(parts))
     }
 }
@@ -78,6 +88,10 @@ impl super::Bundle {
 pub enum TxExtractorError {
     /// The input at this index has no `input_script`. Run the Spend Finalizer first.
     MissingInputScript(usize),
+    /// The section breaks a condition of shared authorization that it decides: its inputs
+    /// disagree on the marker, or it shares and a later input carries a signature or a
+    /// non-empty script.
+    SharedSection(super::ParseError),
 }
 
 impl fmt::Display for TxExtractorError {
@@ -86,6 +100,7 @@ impl fmt::Display for TxExtractorError {
             Self::MissingInputScript(index) => {
                 write!(f, "PQ input {index} has no input_script")
             }
+            Self::SharedSection(e) => e.fmt(f),
         }
     }
 }

@@ -41,24 +41,34 @@
 //! 1](crate::transaction::v7::PqSighashVariant::Shared)): the first input's script is the
 //! only one, its signatures sign one digest that commits to every input, and every later
 //! input's script is empty. A section marks this by carrying the proprietary entry
-//! [`SHARED_AUTHORIZATION_KEY`] = [`SHARED_AUTHORIZATION_VALUE`] on every input, which
-//! only the Constructor (`Builder::build_for_pczt` after
-//! `Builder::share_pq_authorization`) or [`Bundle::parse`] can set. [`Bundle::sighash_variant`]
-//! tells a wallet whether a section shares. In a shared section:
+//! [`SHARED_AUTHORIZATION_KEY`] = [`SHARED_AUTHORIZATION_VALUE`] on every input. The
+//! Constructor (`Builder::build_for_pczt` after `Builder::share_pq_authorization`) sets
+//! it, and [`Input::set_proprietary`] refuses the key. An input made with
+//! [`Input::parse`] or copied from another section through [`Bundle::inputs_mut`] can
+//! still carry it or lack it, so no role trusts any one input's entry:
+//! [`Bundle::sighash_variant`] answers from every input, and refuses a section in which
+//! some inputs carry the entry and others do not.
 //!
-//! - parsing requires the entry on every input or on none, and checks what the section
-//!   alone decides: 2 to 512 inputs, one sequence number, coins locked alike, and no
-//!   signature or script on a later input. The consensus branch and the legacy inputs are
-//!   outside the section, so a wallet checks them with
-//!   [`Bundle::check_shared_authorization`]; the Signer and Spend Finalizer check them
-//!   through the transaction's effects;
-//! - the Combiner refuses to merge a shared section with an individual one, and refuses
-//!   a result with a signature or script on a later input;
-//! - the Signer asks for signatures for the first input only, over the shared digest, and
-//!   refuses a section whose later input carries a signature or script;
+//! Parsing, and every role before it acts (the Signer, the Combiner, on both sections and
+//! on its result, the Spend Finalizer and the Transaction Extractor), checks the
+//! conditions the section alone decides: the entry on every input or on none, and for a
+//! shared section 2 to 512 inputs, one sequence number, coins locked alike, and no
+//! signature or non-empty script on a later input. The consensus branch and the legacy
+//! inputs are outside the section, so a wallet checks them with
+//! [`Bundle::check_shared_authorization`]; the Signer and Spend Finalizer check them
+//! through the transaction's effects. In a shared section:
+//!
+//! - the Combiner refuses to merge a shared section with an individual one;
+//! - the Signer asks for signatures for the first input only, over the shared digest;
 //! - the Spend Finalizer writes the first input's script, checks once that it runs a
 //!   signature check, and writes an empty script for every later input;
 //! - the Transaction Extractor gives PQ parts that select the shared variant.
+//!
+//! The entry is the only record of the choice: the transaction identifier is the same
+//! for both variants. A party that removes it from every input leaves a valid individual
+//! section with the same effects, which no role can tell apart from one built that way,
+//! and which pays the smaller shared fee, so its transaction will not relay. Keep the
+//! section's proprietary entries when passing it on.
 //!
 //! [`V7SignatureHashes::new`]: crate::transaction::sighash::V7SignatureHashes::new
 //! [`V7SignatureHashes::pq_signature_hash`]: crate::transaction::sighash::V7SignatureHashes::pq_signature_hash
@@ -76,7 +86,7 @@ use transparent::{
 use zcash_protocol::{TxId, consensus::BranchId};
 use zcash_script::{interpreter::CallbackTransactionSignatureChecker, pq};
 
-use crate::transaction::v7::{PqSighashVariant, PqTxOut, SharedPqError};
+use crate::transaction::v7::{PqSighashVariant, PqTxOut};
 
 mod combiner;
 mod parse;
@@ -94,8 +104,15 @@ pub use tx_extractor::TxExtractorError;
 /// The proprietary key that marks every PQ input of a section whose inputs share one
 /// authorization ([`PqSighashVariant::Shared`]).
 ///
-/// The key is reserved: [`Input::set_proprietary`] refuses it, so only the Constructor
-/// and [`Bundle::parse`] can set it, and parsing requires it on every input or on none.
+/// The key is reserved: [`Input::set_proprietary`] refuses it, and [`Bundle::parse`],
+/// [`Bundle::merge`] and every role refuse a section in which some inputs carry it and
+/// others do not. An input made with [`Input::parse`] may carry it, so a section is only
+/// known to share once one of those checks has passed.
+///
+/// The entry does not survive a party that strips proprietary entries from every input:
+/// the result is an individual section with the same effects and transaction
+/// identifier, which signs into a valid transaction that pays the smaller shared fee
+/// and will not relay. Nothing in the section can detect this.
 pub const SHARED_AUTHORIZATION_KEY: &str = "zcash:pq_sighash_variant";
 
 /// The value of [`SHARED_AUTHORIZATION_KEY`]: the one byte that selects shared
@@ -129,6 +146,10 @@ impl Bundle {
     }
 
     /// The PQ inputs, for an Updater or Redactor to change.
+    ///
+    /// An edit here can break the conditions of shared authorization, for example by
+    /// replacing an input with one that lacks [`SHARED_AUTHORIZATION_KEY`]. Every role
+    /// checks them again before it acts, and refuses such a section.
     pub fn inputs_mut(&mut self) -> &mut [Input] {
         &mut self.inputs
     }
@@ -158,47 +179,67 @@ impl Bundle {
         self.inputs.iter().map(|input| input.coin).collect()
     }
 
-    /// Whether the inputs share one authorization ([`PqSighashVariant::Shared`]): every
-    /// input carries [`SHARED_AUTHORIZATION_KEY`]. Parsing ensures that every input or
-    /// none does.
-    pub fn sighash_variant(&self) -> PqSighashVariant {
-        if self.inputs.first().is_some_and(Input::is_marked_shared) {
-            PqSighashVariant::Shared
-        } else {
-            PqSighashVariant::Individual
+    /// How the inputs are authorized: [`PqSighashVariant::Shared`] if every input
+    /// carries [`SHARED_AUTHORIZATION_KEY`] = [`SHARED_AUTHORIZATION_VALUE`], and
+    /// [`PqSighashVariant::Individual`] if none carries the key (or there are no inputs).
+    ///
+    /// Returns [`ParseError::SharedMarker`] if some inputs carry it and others do not, or
+    /// one carries another value. This answers from the markers alone; the roles and
+    /// [`Self::check_shared_authorization`] also check the other conditions.
+    pub fn sighash_variant(&self) -> Result<PqSighashVariant, ParseError> {
+        let marked = self
+            .inputs
+            .iter()
+            .filter(|input| input.is_marked_shared())
+            .count();
+        let valid = self.inputs.iter().all(|input| {
+            input
+                .proprietary
+                .get(SHARED_AUTHORIZATION_KEY)
+                .is_none_or(|value| value[..] == SHARED_AUTHORIZATION_VALUE)
+        });
+        match marked {
+            _ if !valid => Err(ParseError::SharedMarker),
+            0 => Ok(PqSighashVariant::Individual),
+            marked if marked == self.inputs.len() => Ok(PqSighashVariant::Shared),
+            _ => Err(ParseError::SharedMarker),
         }
     }
 
-    /// Checks the conditions of shared authorization that lie outside the section: the
-    /// transaction's consensus branch, `consensus_branch_id` (`Global.consensus_branch_id`
-    /// of the PCZT), must be NU9, and the transaction must have no legacy transparent
-    /// inputs (`legacy_inputs`, the number of inputs of the PCZT's transparent section).
-    /// Passes for a section whose inputs do not share.
+    /// Checks every condition of shared authorization and returns how the inputs are
+    /// authorized: those the section decides, as every role checks them (see
+    /// [`Self::sighash_variant`]), and those outside it: the transaction's consensus
+    /// branch, `consensus_branch_id` (`Global.consensus_branch_id` of the PCZT), must be
+    /// NU9 or later, and the transaction must have no legacy transparent inputs
+    /// (`legacy_inputs`, the number of inputs of the PCZT's transparent section).
     ///
-    /// [`Self::parse`] checks every other condition. The Signer and Spend Finalizer check
-    /// these two as well, through the transaction's effects, before they sign or finalize.
+    /// The Signer and Spend Finalizer check the outside conditions as well, through the
+    /// transaction's effects, before they sign or finalize.
     pub fn check_shared_authorization(
         &self,
         consensus_branch_id: BranchId,
         legacy_inputs: usize,
-    ) -> Result<(), SharedPqError> {
-        if self.sighash_variant() != PqSighashVariant::Shared {
-            return Ok(());
+    ) -> Result<PqSighashVariant, ParseError> {
+        let variant = self.check_shared_section()?;
+        if variant == PqSighashVariant::Shared {
+            crate::transaction::v7::pq::check_shared_layout(
+                consensus_branch_id,
+                legacy_inputs,
+                self.inputs.iter().map(Input::shared_layout),
+            )
+            .map_err(ParseError::SharedAuthorization)?;
         }
-        crate::transaction::v7::pq::check_shared_layout(
-            consensus_branch_id,
-            legacy_inputs,
-            self.inputs.iter().map(Input::shared_layout),
-        )?;
-        crate::transaction::v7::pq::check_shared_coins(self.inputs.iter().map(|i| &i.coin))
+        Ok(variant)
     }
 
     /// The conditions of shared authorization that the section alone decides, and that
-    /// no Updater, Signer or Combiner may break: 2 to 512 inputs, one sequence number,
-    /// coins locked alike, and nothing on a later input that authorizes it.
-    pub(crate) fn check_shared_section(&self) -> Result<(), parse::ParseError> {
-        if self.sighash_variant() != PqSighashVariant::Shared {
-            return Ok(());
+    /// every role checks before it acts: the marker on every input or on none, and for a
+    /// shared section 2 to 512 inputs, one sequence number, coins locked alike, and
+    /// nothing on a later input that authorizes it. Returns how the inputs are authorized.
+    pub(crate) fn check_shared_section(&self) -> Result<PqSighashVariant, parse::ParseError> {
+        let variant = self.sighash_variant()?;
+        if variant != PqSighashVariant::Shared {
+            return Ok(variant);
         }
         crate::transaction::v7::pq::check_shared_inputs(
             self.inputs.iter().map(Input::shared_layout),
@@ -213,7 +254,7 @@ impl Bundle {
             .position(|input| !input.partial_signatures.is_empty())
         {
             Some(later) => Err(parse::ParseError::SharedLaterInput(later + 1)),
-            None => Ok(()),
+            None => Ok(variant),
         }
     }
 

@@ -23,12 +23,17 @@ impl Bundle {
     /// signer may pick another valid randomizer.
     ///
     /// The shared authorization marker ([`SHARED_AUTHORIZATION_KEY`]) is compared rather
-    /// than merged: this returns `None` if one section's inputs share one authorization
-    /// and the other's do not, and, for sections that share, if the merged section has a
-    /// signature or a non-empty script on an input after the first.
+    /// than merged: this returns `None` if either section, or the merged one, breaks a
+    /// condition of shared authorization that the section decides (inputs that disagree
+    /// on the marker, or a shared section with a signature or a non-empty script on an
+    /// input after the first), or if one section's inputs share one authorization and
+    /// the other's do not.
     ///
     /// [`SHARED_AUTHORIZATION_KEY`]: super::SHARED_AUTHORIZATION_KEY
     pub fn merge(mut self, other: Self) -> Option<Self> {
+        if self.check_shared_section().is_err() || other.check_shared_section().is_err() {
+            return None;
+        }
         // Destructure `other` to ensure we handle everything.
         let Self { inputs, outputs } = other;
         if self.inputs.len() != inputs.len() || self.outputs.len() != outputs.len() {

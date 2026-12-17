@@ -5,7 +5,7 @@ use core::fmt;
 use transparent::{address::Script, sighash::TransparentAuthorizingContext};
 use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 
-use super::script_spends;
+use super::{ParseError, script_spends};
 use crate::transaction::{
     Authorization, TransactionData,
     builder::PqSigningRequest,
@@ -14,15 +14,22 @@ use crate::transaction::{
 };
 
 impl super::Bundle {
+    /// Checks the section's shared authorization conditions, then that `tx` has its
+    /// effects and passes the transaction-local v7 rules, and returns how the inputs are
+    /// authorized.
     fn check_finalization_effects<A: Authorization>(
         &self,
         tx: &TransactionData<A>,
-    ) -> Result<(), SpendFinalizerError> {
-        if !self.has_effects_of(tx) {
+    ) -> Result<PqSighashVariant, SpendFinalizerError> {
+        let variant = self
+            .check_shared_section()
+            .map_err(SpendFinalizerError::SharedSection)?;
+        if !self.has_effects_of(tx, variant) {
             return Err(SpendFinalizerError::EffectsMismatch);
         }
         tx.check_v7_transaction_rules()
-            .map_err(SpendFinalizerError::TransactionRule)
+            .map_err(SpendFinalizerError::TransactionRule)?;
+        Ok(variant)
     }
 
     /// Writes the `input_script` of each input. This is the Spend Finalizer role ([ZIP 374]).
@@ -59,9 +66,10 @@ impl super::Bundle {
     /// When the inputs share one authorization ([`Self::sighash_variant`]), only the first
     /// input is assembled as above, over the shared digest, and its script must also run a
     /// signature check with a non-empty signature. Every later input gets an explicitly
-    /// empty `input_script`; one that carries a signature or a non-empty script returns
-    /// [`SpendFinalizerError::SharedLaterInput`]. The first input's script is verified
-    /// once, for all of them.
+    /// empty `input_script`. The first input's script is verified once, for all of them.
+    /// A section that breaks a shared authorization condition, such as inputs that
+    /// disagree on the marker or a later input with a signature or a non-empty script,
+    /// returns [`SpendFinalizerError::SharedSection`].
     ///
     /// [ZIP 374]: https://zips.z.cash/zip-0374
     pub fn finalize_spends<A>(&mut self, tx: &TransactionData<A>) -> Result<(), SpendFinalizerError>
@@ -69,21 +77,15 @@ impl super::Bundle {
         A: Authorization,
         A::TransparentAuth: TransparentAuthorizingContext,
     {
-        self.check_finalization_effects(tx)?;
+        let variant = self.check_finalization_effects(tx)?;
         let coins = self.coins();
         let sighashes = V7SignatureHashes::new(tx, &coins).map_err(SpendFinalizerError::Sighash)?;
-        let shared = self.sighash_variant() == PqSighashVariant::Shared;
+        let shared = variant == PqSighashVariant::Shared;
         let mut input_scripts = Vec::with_capacity(self.inputs.len());
         for (index, input) in self.inputs.iter().enumerate() {
+            // The section check has refused a later input with a signature or a
+            // non-empty script.
             if shared && index > 0 {
-                if !input.partial_signatures.is_empty()
-                    || input
-                        .input_script
-                        .as_ref()
-                        .is_some_and(|script| !script.0.0.is_empty())
-                {
-                    return Err(SpendFinalizerError::SharedLaterInput(index));
-                }
                 input_scripts.push(Some(Script::default()));
                 continue;
             }
@@ -156,8 +158,8 @@ impl super::Bundle {
     ///
     /// When the inputs share one authorization, only the first input takes a script, which
     /// must also run a signature check with a non-empty signature; a later input returns
-    /// [`SpendFinalizerError::SharedLaterInput`], since [`Self::finalize_spends`] gives it
-    /// its empty script.
+    /// [`SpendFinalizerError::SharedSection`] with [`ParseError::SharedLaterInput`], since
+    /// [`Self::finalize_spends`] gives it its empty script.
     ///
     /// [ZIP 374]: https://zips.z.cash/zip-0374
     pub fn finalize_input_with_script<A>(
@@ -170,14 +172,16 @@ impl super::Bundle {
         A: Authorization,
         A::TransparentAuth: TransparentAuthorizingContext,
     {
-        self.check_finalization_effects(tx)?;
+        let variant = self.check_finalization_effects(tx)?;
         let input = self
             .inputs
             .get(index)
             .ok_or(SpendFinalizerError::InvalidIndex(index))?;
-        let shared = self.sighash_variant() == PqSighashVariant::Shared;
+        let shared = variant == PqSighashVariant::Shared;
         if shared && index > 0 {
-            return Err(SpendFinalizerError::SharedLaterInput(index));
+            return Err(SpendFinalizerError::SharedSection(
+                ParseError::SharedLaterInput(index),
+            ));
         }
         let coins = self.coins();
         let sighashes = V7SignatureHashes::new(tx, &coins).map_err(SpendFinalizerError::Sighash)?;
@@ -236,10 +240,12 @@ pub enum SpendFinalizerError {
     /// ZIP 273, or, for the first input of a shared authorization, runs no signature check
     /// with a non-empty signature.
     InvalidInputScript(usize),
-    /// The inputs share one authorization, and the input at this index, after the first,
-    /// carries a signature or a non-empty script, or was given a script to finalize with.
-    /// Only the first input is signed; every later one gets an empty script.
-    SharedLaterInput(usize),
+    /// The section breaks a condition of shared authorization that it decides: its inputs
+    /// disagree on the marker, or it shares and an input after the first carries a
+    /// signature or a non-empty script or was given a script to finalize with
+    /// ([`ParseError::SharedLaterInput`]). Only the first input of a shared section is
+    /// signed; every later one gets an empty script.
+    SharedSection(ParseError),
 }
 
 impl fmt::Display for SpendFinalizerError {
@@ -271,10 +277,7 @@ impl fmt::Display for SpendFinalizerError {
                 f,
                 "the input_script for PQ input {index} does not satisfy ZIP 273"
             ),
-            Self::SharedLaterInput(index) => write!(
-                f,
-                "PQ input {index} shares the first input's authorization and takes no signature or script"
-            ),
+            Self::SharedSection(e) => e.fmt(f),
         }
     }
 }

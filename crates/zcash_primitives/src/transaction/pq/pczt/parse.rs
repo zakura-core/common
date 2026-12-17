@@ -54,13 +54,6 @@ impl Bundle {
         {
             return Err(ParseError::DuplicatePrevout(index));
         }
-        let marked = inputs
-            .iter()
-            .filter(|input| input.is_marked_shared())
-            .count();
-        if marked != 0 && marked != inputs.len() {
-            return Err(ParseError::SharedMarker);
-        }
         let bundle = Self { inputs, outputs };
         bundle.check_shared_section()?;
         Ok(bundle)
