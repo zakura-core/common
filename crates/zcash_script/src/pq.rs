@@ -954,46 +954,12 @@ impl<'a> SpendingInput<'a> {
 ///
 /// `budget` should come from the whole input script, which `input` here (the arguments
 /// alone) is not; see [`SpendingInput::input_bytes`].
-///
-/// [`eval_script_counted`] runs the same evaluation and also reports how many signature
-/// checks ran.
 pub fn eval_script(
     input: &[u8],
     program: &script::Code,
     checker: &dyn SignatureChecker,
     budget: CheckBudget,
 ) -> Result<bool, Error> {
-    eval_script_counted(input, program, checker, budget).map(|outcome| outcome.success)
-}
-
-/// The result of a PQ script evaluation that did not abort.
-///
-/// Only this crate constructs it, so that a later field is not a breaking change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct ScriptOutcome {
-    /// Whether the single item left on the stack is true, which is what
-    /// [`eval_script`] returns.
-    pub success: bool,
-    /// How many PQ checking opcodes ran with a non-empty signature. Each such check
-    /// verified, since a non-empty signature that does not verify aborts the evaluation.
-    /// A check given an empty signature, the key declining to sign, is not counted, and
-    /// neither is a checking opcode in a branch that did not run.
-    pub signature_checks: usize,
-}
-
-/// Runs exactly the evaluation of [`eval_script`], with the same results and errors, and
-/// also reports how many signature checks ran with a non-empty signature.
-///
-/// A caller that needs a spend to have checked at least one signature, such as the
-/// shared authorization of post-quantum inputs, reads
-/// [`ScriptOutcome::signature_checks`], since a script can succeed without checking any.
-pub fn eval_script_counted(
-    input: &[u8],
-    program: &script::Code,
-    checker: &dyn SignatureChecker,
-    budget: CheckBudget,
-) -> Result<ScriptOutcome, Error> {
     // Bound both byte streams before allocating argument values or executing anything.
     if input.len() > MAX_INPUT_SCRIPT_BYTES {
         return Err(Error::InputSize);
@@ -1027,15 +993,9 @@ pub fn eval_script_counted(
     }
     // The result's truth is read whatever its length. This runs once per input, so unlike
     // the opcodes bounded by `MAX_OPERAND_BYTES` it cannot be repeated over a long item.
-    let success = stack
+    Ok(stack
         .last()
-        .is_ok_and(|item| interpreter::cast_to_bool(item));
-    // Every check with a non-empty signature took one from the budget, and none other did.
-    let signature_checks = budget.max_checks() - budgeted_checker.checks_left.get();
-    Ok(ScriptOutcome {
-        success,
-        signature_checks,
-    })
+        .is_ok_and(|item| interpreter::cast_to_bool(item)))
 }
 
 #[cfg(test)]
