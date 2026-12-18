@@ -1,11 +1,9 @@
-//! An independent model of the ZIP 248 transparent bundle encoding and the individual
-//! and shared signature digests for PQ inputs. It implements the transaction and
-//! spending rules of ZIPs 248 and 273 without calling `zcash_primitives`.
+//! Independent model of v7 transparent transactions and PQ signature digests.
 //!
-//! A PQ input signs alone under sighash variant 0. From NU9 the PQ inputs may instead
-//! share one authorization under variant 1: every PQ input's `sighashInfo` is the single
-//! byte 1, the first input's script is the only one, and its signatures sign one digest
-//! that has no per-input part.
+//! The model computes digests and checks spends without calling `zcash_primitives`.
+//! Under variant 0 each PQ input signs its own digest. From NU9, all PQ inputs
+//! can select variant 1 and share one digest. Only the first input carries a
+//! script in that case.
 //!
 //! The model covers transactions whose bundles are the transparent bundle (0, 0) and
 //! value-only bundles such as the fee bundle (5, 0). Shielded and coinbase bundles are out
@@ -168,7 +166,7 @@ impl Tx {
         out
     }
 
-    /// The ZIP 248 encoding of the whole transaction.
+    /// The v7 encoding of the whole transaction.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&self.header.to_le_bytes());
@@ -267,8 +265,7 @@ impl Tx {
         !self.shared() || self.legacy_inputs.is_empty()
     }
 
-    /// The signature digest that the signatures of PQ input `index` sign: the variant 0
-    /// digest, or, when the inputs share one authorization, the one shared digest.
+    /// Returns the individual digest for input `index` or the shared digest for all inputs.
     pub fn pq_signature_digest(&self, index: usize) -> [u8; 32] {
         if self.shared() {
             return self.shared_signature_digest();
@@ -309,10 +306,9 @@ impl Tx {
     }
 
     /// The variant 1 digest that the first PQ input's signatures sign for every PQ input:
-    /// the 67 bytes of the variant byte 1, the transaction identifier, the digest of
-    /// every spent PQ coin, and an empty bundle identifier. The digests of the legacy
-    /// inputs' spent amounts and scripts (S.3 and S.4) and the per-input context of
-    /// variant 0 contribute no bytes, not even empty-list hashes.
+    /// The shared preimage is 67 bytes. It starts with `01`, followed by the
+    /// transaction ID and the digest of spent PQ coins, then the transparent
+    /// bundle ID `00 00`. It omits the legacy list hashes and per-input context.
     fn shared_signature_digest(&self) -> [u8; 32] {
         let mut spent = Vec::new();
         if !planted::is(Plant::DigestDropSpentCoins) {
@@ -330,13 +326,9 @@ impl Tx {
         blake(b"ZcashSigHash_v7_", &data)
     }
 
-    /// Every byte a PQ signature of input `index` commits to, under ZIP 248 and ZIP 273,
-    /// laid out without hashing: the effecting data, the header, the value pool deltas,
-    /// every spent coin, and the input's index. Two transactions with the same projection
-    /// must have the same digest, and different projections different digests.
-    ///
-    /// The projection starts with the signing variant. A shared digest commits to no
-    /// index and to no legacy input's coin, so its projection leaves them out.
+    /// Collects the fields that determine the signature digest, before hashing.
+    /// Both variants cover the transaction effects and spent PQ coins. Only
+    /// individual signatures also cover legacy coins and the input index.
     pub fn committed_projection(&self, index: usize) -> Vec<u8> {
         let shared = self.shared();
         let mut out = vec![u8::from(shared)];
@@ -370,9 +362,7 @@ impl Tx {
         out
     }
 
-    /// Transaction-wide rules the reference applies before any input: those of ZIP 248 and
-    /// ZIP 273 that the transparent spend path depends on. Returns a description of the
-    /// first broken rule.
+    /// Returns the first transaction-wide failure before checking individual spends.
     pub fn check_rules(&self) -> Result<(), &'static str> {
         if self.header != V7_HEADER || self.version_group_id != V7_VERSION_GROUP_ID {
             return Err("not a v7 header");
@@ -517,7 +507,7 @@ impl Tx {
         if index >= self.pq_inputs.len() {
             return TxVerdict::TxRule("no PQ input at this index");
         }
-        // A shared authorization is the first input's script, run once for every input.
+        // For shared authorization, the first script determines the verdict at every index.
         let shared = self.shared();
         let input = &self.pq_inputs[if shared { 0 } else { index }];
         let digest = self.pq_signature_digest(index);

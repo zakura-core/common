@@ -1,5 +1,4 @@
-//! The post-quantum inputs and outputs of the v7 transparent bundle (ZIP 248 bundle type
-//! 0, variant 0).
+//! PQ transparent inputs and outputs in the v7 transparent bundle (type 0, variant 0).
 //!
 //! A post-quantum (PQ) output is not a script. It is a value, an output format, a
 //! signature scheme within that format, and a 32-byte commitment to the script that a
@@ -96,15 +95,14 @@ pub const PQ_FORMAT_0: u8 = 0;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PqSighashVariant {
-    /// Sighash variant 0: each PQ input carries its own script and signatures, which sign
-    /// a digest that names that input. Every transaction could use it before NU9, and any
-    /// can still use it.
+    /// Each PQ input carries its own script and signs a digest identifying that
+    /// input (variant 0). This remains the default after NU9 activation.
     #[default]
     Individual,
-    /// Sighash variant 1, from NU9: one authorization for every PQ input. The first input
-    /// carries the script and signatures, every later input an empty script, and each
-    /// signature signs one digest that covers the whole transaction and every spent coin
-    /// without naming an input. See [`SharedPqError`] for the conditions.
+    /// From NU9, all PQ inputs can share a single authorization (variant 1).
+    /// The first input carries the script and signatures. Later scripts are empty.
+    /// The digest covers all inputs and spent coins. See [`SharedPqError`] for the
+    /// requirements.
     Shared,
 }
 

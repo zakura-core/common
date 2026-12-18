@@ -105,11 +105,11 @@ where
     /// the signature digests for all PQ inputs. Use [`PreparedPqInputs::verify_all`]
     /// to check them together or [`PreparedPqInputs::verify`] to check one input.
     ///
-    /// The caller resolves every outpoint and decides whether post-quantum inputs and
-    /// outputs are active. `transparent_previous_outputs` are the outputs the legacy
-    /// transparent inputs spend, one per legacy input in input order (empty without
-    /// any), and `pq_previous_outputs` the PQ outputs the PQ inputs spend, one per PQ
-    /// input in input order. Every v7 signature digest commits to both; see
+    /// The caller resolves each outpoint and checks that PQ inputs and outputs are
+    /// active. Supply the spent coins in input order, separately for legacy inputs
+    /// (`transparent_previous_outputs`) and PQ inputs (`pq_previous_outputs`).
+    /// Variant 0 commits to both lists. Shared authorization commits to the PQ
+    /// coins and requires the legacy list to be empty. See
     /// [`V7SignatureHashes::pq_signature_hash`].
     ///
     /// Returns [`PqInputError::MissingInput`] if the transaction has no PQ inputs or

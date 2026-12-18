@@ -118,8 +118,8 @@ pub fn run(data: &[u8]) {
             dump()
         );
     }
-    // An accepted spend ran the same number of signature checks with a non-empty
-    // signature in both, the count shared authorization requires to be at least one.
+    // Both interpreters must count the same checks with nonempty signatures.
+    // Shared authorization requires at least one such check.
     if let Ok((true, checks)) = interpreter
         && checks != reference.signature_checks
     {

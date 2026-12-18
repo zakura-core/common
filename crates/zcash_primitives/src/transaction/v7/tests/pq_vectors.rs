@@ -1,5 +1,4 @@
-//! Fixed vectors for post-quantum inputs and outputs in the v7 transparent bundle (ZIP 248
-//! bundle type 0, variant 0).
+//! Fixed vectors for PQ transparent inputs and outputs in the v7 transparent bundle.
 //!
 //! Five v7 transactions. The legacy-only one has a transparent bundle with one legacy input
 //! and two legacy outputs, so its PQ lists are two zero counts. The mixed one adds two PQ

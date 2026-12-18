@@ -99,12 +99,9 @@ pub fn single_key(public_key: &[u8]) -> (Option<Vec<u8>>, Option<[u8; 32]>) {
     )
 }
 
-/// The interpreter alone: `SpendingInput::scan` and `eval_script`, with a
-/// signature checker written here to the rules of ZIP 273 "Signature checks" and a fixed
-/// digest. This is a second production path to the verdict that `verify_spend` reaches
-/// through `zcash_transparent`'s own checker. Returns the verdict and the number of
-/// signature checks run with a non-empty signature, which shared authorization requires
-/// to be at least one.
+/// Runs the interpreter with an independent signature checker and a fixed digest
+/// so the fuzzer can compare its verdict with `verify_spend`. Shared authorization
+/// also requires at least one check with a nonempty signature.
 pub fn interpreter_only(
     script: &[u8],
     commitment: [u8; 32],

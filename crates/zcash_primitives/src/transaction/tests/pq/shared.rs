@@ -901,11 +901,9 @@ fn a_later_input_may_be_verified_first_and_from_several_threads() {
     race(&tx, Err(null_fail()));
 }
 
-/// The digest of a shared spend, from its 67-byte preimage spelled out field by field, so
-/// that another implementation can recompute it. S.4b is recomputed here from its
-/// definition, and S.2, the transaction identifier, is assembled from its definition too.
-/// S.3 and S.4 contribute no bytes; the same transaction with each input signing alone
-/// still commits to both, as the digests of the empty legacy lists.
+/// Rebuild both digests independently from the same transaction. The shared
+/// preimage is 67 bytes. The individual preimage also includes the two hashes
+/// of the empty legacy lists and the signed input's context.
 #[test]
 fn the_shared_digest_is_the_hash_of_its_preimage() {
     let blake2b = |personal: &[u8; 16], data: &[u8]| -> [u8; 32] {
@@ -926,8 +924,8 @@ fn the_shared_digest_is_the_hash_of_its_preimage() {
 
     let s2 = *authorized(&tx).txid().as_ref();
     assert_eq!(hex::encode(s2), S2_TXID_DIGEST);
-    // S.2 again, assembled here from ZIP 248's "TxId Digest" rather than taken from the
-    // implementation, so that the whole vector stands apart from the code under test.
+    // Build the transaction ID from its fields so the expected digest does not
+    // depend on the production implementation.
     let branch_id = 0x3d9f_4c21u32.to_le_bytes();
     let mut header = Vec::new();
     header.extend_from_slice(&0x8000_0007u32.to_le_bytes()); // v7, overwintered
@@ -996,8 +994,8 @@ fn the_shared_digest_is_the_hash_of_its_preimage() {
     assert_eq!(*hashes.shared_pq_signature_hash().unwrap().as_ref(), digest);
     assert_eq!(pq_digest(&tx, 1), digest);
 
-    // The same inputs each signing alone: the variant 0 digest of the first input, 231
-    // bytes, still holds S.3 and S.4 with no legacy inputs, then the input's context.
+    // For the first input signed individually, the 231-byte preimage includes
+    // both empty legacy list hashes and the input's context.
     let mut individual = shared(&body, 2);
     set_variant(&mut individual, PqSighashVariant::Individual);
     assert_eq!(*authorized(&individual).txid().as_ref(), s2);
@@ -1020,8 +1018,8 @@ fn the_shared_digest_is_the_hash_of_its_preimage() {
     assert_eq!(pq_digest(&individual, 0), individual_digest);
 }
 
-/// This synthetic vector checks only the final hash. The two digests it
-/// takes are synthetic, the bytes 0x00 to 0x1f for S.2 and 0x20 to 0x3f for S.4b.
+/// Isolate the final hash with a synthetic transaction ID (bytes 00 through 1f)
+/// and spent PQ coin digest (bytes 20 through 3f).
 #[test]
 fn the_shared_digest_matches_the_synthetic_vector() {
     let s2: [u8; 32] = core::array::from_fn(|i| i as u8);
@@ -1032,8 +1030,7 @@ fn the_shared_digest_matches_the_synthetic_vector() {
     );
 }
 
-/// A shared spend signed over a digest that still includes S.3, S.4 or both, the empty
-/// legacy lists' digests, does not verify.
+/// A shared signature fails if the signer includes either empty legacy list hash.
 #[test]
 fn a_shared_signature_over_the_legacy_digests_is_refused() {
     let blake2b = |personal: &[u8; 16], data: &[u8]| -> [u8; 32] {

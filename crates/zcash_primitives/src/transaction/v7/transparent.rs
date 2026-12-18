@@ -1,4 +1,4 @@
-//! The ZIP 248 transparent bundle encoding, bundle type 0, variant 0.
+//! The v7 transparent bundle encoding (bundle type 0, variant 0).
 //!
 //! The bundle carries legacy transparent inputs and outputs and, after them, the
 //! post-quantum (PQ) inputs and outputs:
@@ -12,12 +12,9 @@
 //!   inputs' `sighashInfo` and `scriptSig`, then the PQ inputs' in the same form. No
 //!   count precedes either list: the effecting data fixes both.
 //!
-//! The PQ lists are always encoded and digested, as two zero counts when there are none.
-//! They are a proposed extension of ZIP 248, whose draft ends the effecting data with the
-//! lock time right after the legacy outputs.
-//!
-//! `lock_time` follows the PQ lists so that a transaction spending only PQ coins still
-//! has one, for `OP_CHECKLOCKTIMEVERIFY` and finality.
+//! Both PQ counts are encoded and hashed even when zero. The lock time follows
+//! both lists so it also applies to transactions spending only PQ coins.
+//! Finality checks and `OP_CHECKLOCKTIMEVERIFY` use this lock time.
 //!
 //! `transparent_effects_digest` is the BLAKE2b-256 hash, personalized with
 //! `ZTxIdTranspaH_v7`, of the legacy `prevouts_digest`, `sequence_digest` and

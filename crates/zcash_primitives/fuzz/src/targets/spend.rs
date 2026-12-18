@@ -1,15 +1,15 @@
 //! `pq_spend`: PQ inputs inside whole v7 transactions.
 //!
-//! The harness builds a transaction from a base (picked by the first byte, so the
-//! signatures it needs are cached across cases), optionally edits it, signs every PQ input
-//! under the reference's digest and context, and then edits it again without re-signing.
+//! The first byte selects a base transaction so cases can reuse signatures.
+//! The harness can edit the transaction before signing it with the reference
+//! digests and again after signing, leaving the signatures unchanged.
 //!
 //! Production entry points compared with the reference:
 //! - `Transaction::read`, `TransactionData::prepare_pq_inputs` and `PreparedPqInputs::verify`
 //!   (the verifier's path), input by input;
 //! - `V7SignatureHashes::pq_signature_hash` (the signer's digest path), byte for byte;
-//! - `PqOutput::verify_spend` under the signer's digest, which must agree with the
-//!   verifier's path.
+//! - `PqOutput::verify_spend` or `PqOutput::verify_shared_spend` with the signer's
+//!   digest, which must agree with the verifier's path.
 //!
 //! An input that production accepts after it checked a signature must belong to a
 //! transaction whose committed bytes are exactly those it was signed with.
@@ -150,8 +150,8 @@ fn rebalance(tx: &mut Tx) {
     }
 }
 
-/// Signs and encodes every PQ input's script under the reference digest. When the inputs
-/// share one authorization, only the first is signed and every later script is empty.
+/// Signs each PQ input individually or puts the shared authorization in the
+/// first input and leaves all later scripts empty.
 fn sign(tx: &mut Tx, spends: &[Spend]) {
     let shared = tx.shared();
     for i in 0..tx.pq_inputs.len() {
@@ -393,7 +393,7 @@ fn edit(tx: &mut Tx, spends: &mut [Spend], signed: &[[u8; 32]], input: &mut Inpu
             "other pq script"
         }
         30 if pq > 0 => {
-            // Every input selects the other variant, which every digest commits to.
+            // Switch all PQ inputs together. The variant byte changes the PQ signature digest.
             let other = u8::from(!tx.shared());
             for pq_input in &mut tx.pq_inputs {
                 pq_input.sighash_info = vec![other];

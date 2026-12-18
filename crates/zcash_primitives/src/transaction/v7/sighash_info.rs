@@ -81,8 +81,8 @@ impl SighashInfo {
         }
     }
 
-    /// Requires this to select sighash variant 0 with no associated data, the only
-    /// `sighashInfo` that the typed v7 bundles other than the PQ inputs represent.
+    /// Checks that a legacy transparent input or shielded signature uses variant 0
+    /// with no associated data.
     pub(crate) fn require_v0(&self) -> io::Result<()> {
         match self {
             Self::V0 => Ok(()),
