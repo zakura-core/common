@@ -162,7 +162,10 @@ fn shared_spends_verify_from_two_inputs_through_large_consolidations() {
         let mut tx = shared(&body, u32::try_from(count).unwrap());
         sign_single(&mut tx, &key, &body);
         assert_eq!(tx.check_v7_transaction_rules(), Ok(()), "{count} inputs");
-        assert_eq!(verify_all(&tx), Ok(()), "{count} inputs");
+        tx.prepare_pq_inputs(&[], &tx.spent)
+            .unwrap()
+            .verify_all()
+            .unwrap();
         let parsed = authorized(&tx);
         assert_eq!(
             parsed.check_v7_transaction_rules(),

@@ -41,12 +41,12 @@ fn nu9_network() -> LocalNetwork {
     }
 }
 
-/// The coin at position `index` locked to `seed`'s single-key script.
-fn coin_of(seed: u8, index: usize) -> PqTxOut {
+/// The coin at position `index` locked to a single-key script.
+fn coin_of(commitment: [u8; 32], index: usize) -> PqTxOut {
     PqTxOut::new(
         Zatoshis::const_from_u64(1_000_000 * (index as u64 + 1)),
         ParameterSet::Bonsai,
-        pq_public(seed).1,
+        commitment,
     )
 }
 
@@ -79,22 +79,22 @@ fn builder_spending(
 
 /// Adds one input per seed, each spending a coin of that seed's key at its own outpoint.
 fn add_inputs(builder: &mut Builder<LocalNetwork, ()>, seeds: &[u8], keys: Keys) -> Vec<PqTxOut> {
+    // Derive each public key once even when the std-only cache is unavailable.
+    let mut public_keys = alloc::collections::BTreeMap::new();
     seeds
         .iter()
         .enumerate()
         .map(|(index, &seed)| {
-            let coin = coin_of(seed, index);
+            let (public_key, commitment) =
+                public_keys.entry(seed).or_insert_with(|| pq_public(seed));
+            let coin = coin_of(*commitment, index);
             let outpoint = OutPoint::new([2; 32], index as u32);
             match keys {
                 Keys::Local => builder
                     .add_transparent_pq_input::<Infallible>(pq_key(seed).0, outpoint, coin)
                     .unwrap(),
                 Keys::External => builder
-                    .add_transparent_pq_input_external::<Infallible>(
-                        &pq_public(seed).0,
-                        outpoint,
-                        coin,
-                    )
+                    .add_transparent_pq_input_external::<Infallible>(public_key, outpoint, coin)
                     .unwrap(),
             }
             coin
@@ -286,7 +286,10 @@ fn a_large_shared_sweep_builds_and_verifies() {
     let tx = round_trip(unsigned.finish().unwrap().transaction());
     assert_shared_layout(&tx, count);
     assert!(size(&tx) <= 320_000);
-    assert_verifies(&tx, &[], &coins);
+    tx.prepare_pq_inputs(&[], &coins)
+        .unwrap()
+        .verify_all()
+        .unwrap();
 }
 
 /// The builder asks for one signature, for the first input, and finishes a transaction
@@ -329,7 +332,7 @@ fn builder_with_keys(
 ) -> (Builder<LocalNetwork, ()>, Vec<PqTxOut>) {
     let mut builder = Builder::new(nu9_network(), NU9.into(), standard(None));
     let mut coins = add_inputs(&mut builder, &[KEY], first);
-    let coin = coin_of(KEY, 1);
+    let coin = coin_of(pq_public(KEY).1, 1);
     let outpoint = OutPoint::new([2; 32], 1);
     match second {
         Keys::Local => builder
@@ -642,7 +645,7 @@ fn an_input_added_after_the_opt_in_is_checked_again() {
         .add_transparent_pq_input_external::<Infallible>(
             &pq_public(OTHER_KEY).0,
             OutPoint::new([2; 32], 9),
-            coin_of(OTHER_KEY, 2),
+            coin_of(pq_public(OTHER_KEY).1, 2),
         )
         .unwrap();
     assert!(builder.shares_pq_authorization());
@@ -1479,7 +1482,7 @@ fn a_shared_section_that_cannot_share_is_refused() {
     );
     assert_eq!(
         edit(&|b| {
-            b.inputs[1].coin = coin_of(OTHER_KEY, 1);
+            b.inputs[1].coin = coin_of(pq_public(OTHER_KEY).1, 1);
             b.inputs[1].body = None;
         }),
         refused(SharedPqError::CoinMismatch(1))
