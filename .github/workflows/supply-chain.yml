@@ -2,7 +2,7 @@ name: Supply chain
 
 on:
   pull_request:
-    branches: [main, "feat/**", "release/**", "agent/**"]
+    branches: [main, "feat/**", "release/**", "agent/**", "roman/mac/**"]
     paths:
       - "**/*.rs"
       - "**/Cargo.toml"
