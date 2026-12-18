@@ -127,15 +127,14 @@ where
     /// caller prepares it anyway. The caller also checks what one transaction cannot: that
     /// each PQ input spends a PQ output, and that each legacy input spends a legacy one.
     ///
-    /// If the PQ inputs share one authorization, this also checks every condition for it
-    /// that does not need the script to run, returning
-    /// [`PqInputError::SharedAuthorization`] for the first it breaks: the transaction is
-    /// in the NU9 branch, has at least two PQ inputs and no legacy
-    /// inputs, every PQ input has the first one's sequence number, the first input's
-    /// script is not empty and every later one's is, and every spent coin is a format 0,
-    /// Bonsai coin with the first coin's commitment. These repeat the checks of
-    /// [`TransactionData::check_v7_transaction_rules`], so a caller that verifies inputs
-    /// without calling it still enforces them.
+    /// For shared authorization, this checks the NU9 branch, the input count and kind,
+    /// equal sequences, and the placement of the input script. The spent coins must
+    /// all be format 0 Bonsai coins with the same commitment. A violation returns
+    /// [`PqInputError::SharedAuthorization`].
+    ///
+    /// A validator must also run [`TransactionData::check_v7_transaction_rules`] to
+    /// reject duplicate outpoints. The caller must check the branch against the block
+    /// height and obtain the spent coins from chain state before verifying signatures.
     ///
     /// [`V7SignatureHashes::pq_signature_hash`]: super::sighash::V7SignatureHashes::pq_signature_hash
     pub fn prepare_pq_inputs(
