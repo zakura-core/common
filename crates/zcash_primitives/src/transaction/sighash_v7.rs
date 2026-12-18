@@ -46,22 +46,20 @@ fn hasher(personal: &[u8; 16]) -> StateWrite {
     StateWrite(Params::new().hash_length(32).personal(personal).to_state())
 }
 
-/// Precomputes the transaction-wide commitments for both signing variants.
-///
-/// Variant 0 commits to the transaction ID, the legacy input amounts and scripts,
-/// and all spent PQ coins. Each signature adds its bundle identifier and context
-/// to a copy of this hash state. Legacy signatures must use `SIGHASH_ALL` and PQ
-/// signatures use it implicitly, so no signer can omit another input's coin.
-///
-/// When the PQ inputs share an authorization, shielded signatures still use
-/// variant 0. The PQ signatures use a separate digest prepared from the same
-/// transaction ID and spent PQ coins.
+/// Both variants bind the same transaction effects (S.2) and ordered PQ coins (S.4b).
+/// Signers can derive both digests from these commitments. A shared verifier needs
+/// only the variant 1 digest and can borrow the coins without keeping a copy.
+pub(super) struct SighashCommitments {
+    txid: Blake2bHash,
+    pq_spent_outputs: Blake2bHash,
+}
+
+/// Variant 0 hash state through S.4b. Each signature adds its bundle and context
+/// to a copy of this state. Shielded signatures use it even when PQ inputs share
+/// one authorization.
 #[derive(Clone, Debug)]
-pub(crate) struct SighashPrefix {
-    /// The variant 0 hash state after S.4b.
+pub(super) struct SighashV0Prefix {
     state: State,
-    /// The variant 1 digest, for a transaction whose PQ inputs share one authorization.
-    shared: Option<Blake2bHash>,
 }
 
 /// The sighash variant that the PQ inputs of `tx` select; individual without PQ inputs.
@@ -83,16 +81,21 @@ std::thread_local! {
     pub(super) static PREFIXES_COMPUTED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
-impl SighashPrefix {
-    /// Prepares the variant 0 prefix and, for shared PQ authorization, the variant 1
-    /// digest. The shared digest cannot cover legacy coins, so it is available only
-    /// when there are no legacy transparent inputs.
-    pub(crate) fn new(
-        pq_sighash_variant: PqSighashVariant,
-        consensus_branch_id: super::TransactionBranch,
+impl SighashCommitments {
+    pub(super) fn new(
+        branch: super::TransactionBranch,
         txid_parts: &TxDigests<Blake2bHash>,
-        spent: &SpentOutputs,
+        pq_coins: &[PqTxOut],
     ) -> Result<Self, SighashError> {
+        let txid = to_hash_v7(branch, txid_parts).ok_or(SighashError::MissingV7Digests)?;
+        Ok(Self {
+            txid,
+            pq_spent_outputs: SpentOutputs::pq_spent_outputs_digest(pq_coins),
+        })
+    }
+
+    /// Variant 0 includes both legacy list hashes, even for empty lists.
+    pub(super) fn v0_prefix(&self, spent: &SpentOutputs) -> SighashV0Prefix {
         #[cfg(all(
             test,
             feature = "std",
@@ -100,36 +103,29 @@ impl SighashPrefix {
             feature = "transparent-inputs"
         ))]
         PREFIXES_COMPUTED.with(|count| count.set(count.get() + 1));
-        let txid =
-            to_hash_v7(consensus_branch_id, txid_parts).ok_or(SighashError::MissingV7Digests)?;
-        // Every signer commits to the PQ coins spent, so a host cannot describe them to two
-        // signers of one transaction in two different ways.
-        let pq_spent_outputs = SpentOutputs::pq_spent_outputs_digest(&spent.pq);
         let mut prefix = hasher(SIGHASH_V7_PERSONALIZATION);
         prefix.write_all(&[SIGHASH_VARIANT_0]).unwrap();
         for part in [
-            &txid,
+            &self.txid,
             &spent.amounts_sig_digest(),
             &spent.scriptpubkeys_sig_digest(),
-            &pq_spent_outputs,
+            &self.pq_spent_outputs,
         ] {
             prefix.write_all(part.as_bytes()).unwrap();
         }
-        // `spent` holds one amount per legacy input.
-        let shared = (pq_sighash_variant == PqSighashVariant::Shared && spent.amounts.is_empty())
-            .then(|| shared_digest_of(digest32(&txid), digest32(&pq_spent_outputs)));
-        Ok(Self {
-            state: prefix.0,
-            shared,
-        })
+        SighashV0Prefix { state: prefix.0 }
     }
 
-    /// Returns the shared digest if the PQ inputs select variant 1 and the
-    /// transaction has no legacy transparent inputs.
-    pub(crate) fn shared_digest(&self) -> Option<super::sighash::SignatureHash> {
-        self.shared.map(super::sighash::SignatureHash)
+    /// Variant 1 omits both legacy list hashes and the per-input context.
+    pub(super) fn shared_pq_digest(&self) -> super::sighash::SignatureHash {
+        super::sighash::SignatureHash(shared_digest_of(
+            digest32(&self.txid),
+            digest32(&self.pq_spent_outputs),
+        ))
     }
+}
 
+impl SighashV0Prefix {
     /// Completes the digest of a signature in `bundle` with `signature_context` (S.5-S.7).
     pub(crate) fn digest(&self, bundle: BundleId, signature_context: &[u8]) -> Blake2bHash {
         let mut h = StateWrite(self.state.clone());
@@ -165,19 +161,6 @@ impl SighashPrefix {
 
 fn digest32(hash: &Blake2bHash) -> &[u8; 32] {
     hash.as_bytes().try_into().expect("a 32-byte digest")
-}
-
-/// The verifier has already checked the shared layout and all spent coins.
-/// Hash those coins in input order without copying them or building a variant 0 prefix.
-pub(super) fn shared_verification_digest(
-    branch: super::TransactionBranch,
-    txid_parts: &TxDigests<Blake2bHash>,
-    coins: &[PqTxOut],
-) -> Option<[u8; 32]> {
-    let txid = to_hash_v7(branch, txid_parts)?;
-    let spent = SpentOutputs::pq_spent_outputs_digest(coins);
-    let digest = shared_digest_of(digest32(&txid), digest32(&spent));
-    Some(*digest32(&digest))
 }
 
 /// Hashes the 67 bytes `01 || txid || pq_spent_outputs || 00 00` with
@@ -223,7 +206,8 @@ pub(crate) fn v7_signature_hash<
 pub struct V7SignatureHashes<'a, A: Authorization> {
     tx: &'a TransactionData<A>,
     spent: SpentOutputs,
-    prefix: SighashPrefix,
+    v0: SighashV0Prefix,
+    shared_pq: Option<Blake2bHash>,
 }
 
 impl<'a, A: Authorization> V7SignatureHashes<'a, A>
@@ -271,8 +255,21 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
         txid_parts: &TxDigests<Blake2bHash>,
         spent: SpentOutputs,
     ) -> Result<Self, SighashError> {
-        let prefix = SighashPrefix::new(pq_sighash_variant(tx), tx.branch, txid_parts, &spent)?;
-        Ok(Self { tx, spent, prefix })
+        let commitments = SighashCommitments::new(tx.branch, txid_parts, &spent.pq)?;
+        let v0 = commitments.v0_prefix(&spent);
+        // The shared digest cannot cover legacy coins. There is one amount per legacy input.
+        let shared_pq = match pq_sighash_variant(tx) {
+            PqSighashVariant::Shared if spent.amounts.is_empty() => {
+                Some(commitments.shared_pq_digest().0)
+            }
+            PqSighashVariant::Shared | PqSighashVariant::Individual => None,
+        };
+        Ok(Self {
+            tx,
+            spent,
+            v0,
+            shared_pq,
+        })
     }
 
     /// Collects the spend authorization and binding digests of one shielded bundle.
@@ -343,7 +340,7 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
             }
         };
         Ok(super::sighash::SignatureHash(
-            self.prefix.digest(bundle, &context),
+            self.v0.digest(bundle, &context),
         ))
     }
 
@@ -381,17 +378,18 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
             .as_ref()
             .and_then(|parts| parts.inputs().get(index))
             .ok_or(SighashError::IndexOutOfRange)?;
-        if pq_sighash_variant(self.tx) == PqSighashVariant::Shared {
-            return self.shared_pq_signature_hash();
+        match pq_sighash_variant(self.tx) {
+            PqSighashVariant::Shared => self.shared_pq_signature_hash(),
+            PqSighashVariant::Individual => {
+                let coin = self
+                    .spent
+                    .pq
+                    .get(index)
+                    .ok_or(SighashError::SpentOutputMismatch)?;
+                self.v0
+                    .pq_digest(input.prevout(), coin, input.sequence(), index)
+            }
         }
-        // Preparation checked that there is one PQ coin per PQ input.
-        let coin = self
-            .spent
-            .pq
-            .get(index)
-            .ok_or(SighashError::SpentOutputMismatch)?;
-        self.prefix
-            .pq_digest(input.prevout(), coin, input.sequence(), index)
     }
 
     /// Returns the variant 1 digest shared by all PQ inputs. It hashes the byte
@@ -404,8 +402,8 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
     /// transparent inputs. Computing the digest does not check the remaining
     /// rules for shared authorization.
     pub fn shared_pq_signature_hash(&self) -> Result<super::sighash::SignatureHash, SighashError> {
-        self.prefix
-            .shared_digest()
+        self.shared_pq
+            .map(super::sighash::SignatureHash)
             .ok_or(SighashError::NotSharedPqAuthorization)
     }
 }

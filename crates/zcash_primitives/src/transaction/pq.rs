@@ -24,7 +24,7 @@ use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 use super::sighash::V7SignatureHashes;
 use super::{
     Authorization, TransactionData, TxIdDigester,
-    sighash_v7::{SighashPrefix, SpentOutputs, shared_verification_digest},
+    sighash_v7::{SighashCommitments, SighashV0Prefix, SpentOutputs},
     v7::{PqSighashVariant, PqTxIn, PqTxOut, SharedPqError},
 };
 
@@ -150,6 +150,10 @@ where
         }
         self.check_transparent_delta(transparent_previous_outputs, pq_previous_outputs)?;
         let inputs = parts.inputs();
+        // Defer hashing until the selected authorization has passed its input checks.
+        let commitments = || {
+            SighashCommitments::new(self.branch, &self.digest(TxIdDigester), pq_previous_outputs)
+        };
         if parts.sighash_variant() == PqSighashVariant::Shared {
             check_shared_spend(
                 self.branch.rules(),
@@ -167,11 +171,7 @@ where
                 lock_time: self.lock_time(),
                 is_final: first.sequence() == u32::MAX,
                 output: pq_previous_outputs[0].pq_output(),
-                digest: shared_verification_digest(
-                    self.branch,
-                    &self.digest(TxIdDigester),
-                    pq_previous_outputs,
-                ),
+                digest: commitments().ok().map(|c| *c.shared_pq_digest().as_ref()),
                 #[cfg(feature = "std")]
                 verdict: std::sync::OnceLock::new(),
             };
@@ -185,14 +185,7 @@ where
             inputs.len(),
             pq_previous_outputs,
         )
-        .and_then(|spent| {
-            SighashPrefix::new(
-                PqSighashVariant::Individual,
-                self.branch,
-                &self.digest(TxIdDigester),
-                &spent,
-            )
-        })
+        .and_then(|spent| commitments().map(|c| c.v0_prefix(&spent)))
         .ok();
         let inputs = inputs
             .iter()
@@ -304,7 +297,7 @@ enum PreparedAuthorization {
 
 #[derive(Clone, Debug)]
 struct IndividualAuthInputs {
-    prefix: Option<SighashPrefix>,
+    prefix: Option<SighashV0Prefix>,
     inputs: Vec<(PqTxIn<bundle::Authorized>, PqTxOut)>,
     lock_time: u32,
 }
