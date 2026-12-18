@@ -50,7 +50,7 @@
 //! By default each PQ input carries its own script and signatures, which sign a digest
 //! naming that input (sighash variant 0). From NU9 a transaction may instead authorize
 //! all of its PQ inputs together (sighash variant 1, provisional byte `01`): every
-//! transparent input is a PQ input, there are 2 to [`MAX_SHARED_PQ_INPUTS`] of them,
+//! transparent input is a PQ input, there are at least two of them,
 //! every coin they spend has the same format, scheme and commitment, and every input has
 //! the same sequence number. The first input carries the script and its signatures, each
 //! later input an empty script. One digest, which names no single input, covers the whole
@@ -88,14 +88,6 @@ use crate::encoding::{ReadBytesExt, WriteBytesExt};
 /// The only output format defined so far, in which the commitment is the personalized
 /// BLAKE2b-256 hash of the committed script.
 pub const PQ_FORMAT_0: u8 = 0;
-
-/// The most PQ inputs a transaction whose PQ inputs share one authorization may have. It
-/// must have at least two.
-///
-/// Each later input adds 43 bytes (its 36-byte outpoint, 4-byte sequence number and
-/// 3-byte authorization) but still costs the validator a coin lookup and a state update,
-/// so the cap bounds that work per transaction whatever the relay policy.
-pub const MAX_SHARED_PQ_INPUTS: usize = 512;
 
 /// How the PQ inputs of a v7 transaction are authorized: the sighash variant that every
 /// PQ input's `sighashInfo` selects. Every PQ input of a transaction selects the same one.
@@ -145,8 +137,7 @@ pub enum SharedPqError {
     /// The transaction's consensus branch is not NU9, the first upgrade that allows
     /// shared authorization.
     InactiveBranch(BranchId),
-    /// The transaction has this many PQ inputs, fewer than two or more than
-    /// [`MAX_SHARED_PQ_INPUTS`].
+    /// The transaction has fewer than two PQ inputs.
     InputCount(usize),
     /// The transaction has a legacy transparent input. Every transparent input of a
     /// shared spend is a PQ input.
@@ -178,7 +169,7 @@ impl core::fmt::Display for SharedPqError {
             ),
             Self::InputCount(count) => write!(
                 f,
-                "shared PQ authorization needs 2 to {MAX_SHARED_PQ_INPUTS} PQ inputs, not {count}"
+                "shared PQ authorization needs at least two PQ inputs, got {count}"
             ),
             Self::LegacyInputs => {
                 f.write_str("a transaction with shared PQ authorization has a legacy input")
@@ -240,10 +231,6 @@ pub(crate) fn check_shared_layout(
     if !shares_pq_authorization(branch) {
         return Err(SharedPqError::InactiveBranch(branch));
     }
-    let count = inputs.len();
-    if !(2..=MAX_SHARED_PQ_INPUTS).contains(&count) {
-        return Err(SharedPqError::InputCount(count));
-    }
     if legacy_inputs != 0 {
         return Err(SharedPqError::LegacyInputs);
     }
@@ -251,13 +238,13 @@ pub(crate) fn check_shared_layout(
 }
 
 /// The conditions of [`check_shared_layout`] that the PQ inputs alone decide, without the
-/// consensus branch or the legacy inputs: 2 to [`MAX_SHARED_PQ_INPUTS`] inputs, one
+/// consensus branch or the legacy inputs: at least two inputs, one
 /// sequence number, and a script only on the first input, where script lengths are known.
 pub(crate) fn check_shared_inputs(
     inputs: impl ExactSizeIterator<Item = (u32, Option<usize>)>,
 ) -> Result<(), SharedPqError> {
     let count = inputs.len();
-    if !(2..=MAX_SHARED_PQ_INPUTS).contains(&count) {
+    if count < 2 {
         return Err(SharedPqError::InputCount(count));
     }
     let mut first_sequence = None;

@@ -34,7 +34,7 @@ impl Bundle {
     /// [`ParseError::SharedMarker`] if some inputs carry it and others do not. When they
     /// all do, this checks every condition of shared authorization that the section
     /// decides, and returns [`ParseError::SharedAuthorization`] for one it breaks (fewer
-    /// than 2 or more than 512 inputs, sequence numbers that differ, coins locked
+    /// than two inputs, sequence numbers that differ, coins locked
     /// differently or not format 0 and Bonsai, an empty first script, or a script on a
     /// later input) and [`ParseError::SharedLaterInput`] for a signature on a later input.
     /// The consensus branch and the legacy transparent inputs lie outside the section:

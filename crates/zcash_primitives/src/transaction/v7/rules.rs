@@ -350,8 +350,7 @@ impl core::error::Error for TransactionRuleError {}
 ///   script is at most
 ///   [`MAX_INPUT_SCRIPT_BYTES`](zcash_script::pq::MAX_INPUT_SCRIPT_BYTES) bytes long;
 /// - if the post-quantum inputs share one authorization (sighash variant 1), the
-///   transaction is in the NU9 branch, has 2 to
-///   [`MAX_SHARED_PQ_INPUTS`](super::MAX_SHARED_PQ_INPUTS) post-quantum inputs and no
+///   transaction is in the NU9 branch, has at least two post-quantum inputs and no
 ///   legacy inputs, every post-quantum input has the first one's sequence number, and,
 ///   for [`Authorized`](crate::transaction::Authorized) only, the first input's script is
 ///   not empty and every later input's script is empty;

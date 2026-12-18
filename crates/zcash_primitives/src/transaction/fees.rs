@@ -70,6 +70,7 @@ pub trait FeeRule {
     /// `shared_pq_input_sizes` are the encoded sizes of the later inputs of a shared
     /// authorization, each 43 bytes, and are empty without one.
     ///
+    /// The ZIP 317 implementation rejects later shared inputs before NU9.
     /// By default, count the later shared inputs as legacy transparent input bytes, the
     /// weight ZIP TBD (shared authorization of PQ transparent inputs) gives them: each
     /// carries no signature, but still costs a coin lookup and a state update.

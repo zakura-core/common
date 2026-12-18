@@ -145,6 +145,8 @@ pub enum FeeError {
     /// Transparent inputs provided to the fee calculation included coins that pay to
     /// unknown P2SH redeem scripts.
     UnknownP2shInputs(Vec<OutPoint>),
+    /// The target height precedes activation of shared PQ authorization.
+    SharedPqInactive,
 }
 
 impl From<BalanceError> for FeeError {
@@ -160,6 +162,7 @@ impl core::fmt::Display for FeeError {
                 f,
                 "A balance calculation violated amount validity bounds: {e}."
             ),
+            FeeError::SharedPqInactive => f.write_str("Shared PQ authorization requires NU9."),
             FeeError::UnknownP2shInputs(_) => {
                 write!(f, "Only P2PKH or known-P2SH inputs are supported.")
             }
@@ -235,6 +238,14 @@ impl super::FeeRule for FeeRule {
         orchard_action_count: usize,
         ironwood_action_count: usize,
     ) -> Result<Zatoshis, Self::Error> {
+        let mut shared_pq_input_sizes = shared_pq_input_sizes.into_iter().peekable();
+        if shared_pq_input_sizes.peek().is_some()
+            && !crate::transaction::v7::pq::shares_pq_authorization(
+                consensus::BranchId::for_height(params, target_height),
+            )
+        {
+            return Err(FeeError::SharedPqInactive);
+        }
         self.fee_for_upgrade(
             consensus::nu8_activation_height(params).is_some_and(|h| h <= target_height),
             transparent_input_sizes,
@@ -355,28 +366,56 @@ mod tests {
             .unwrap()
     }
 
-    /// From NU8 the later inputs of a shared authorization count as legacy input bytes,
+    /// From NU9 the later inputs of a shared authorization count as legacy input bytes,
     /// five times the weight of PQ input bytes, and every input is combined before
     /// rounding up to whole actions. Inputs that sign alone are unchanged.
     #[test]
     fn later_shared_inputs_count_at_the_legacy_rate() {
-        use zcash_protocol::consensus::{NetworkUpgrade, Parameters, TEST_NETWORK};
-        let height = TEST_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap();
+        use zcash_protocol::local_consensus::LocalNetwork;
+        let height = BlockHeight::from_u32(101);
+        let network = LocalNetwork {
+            overwinter: None,
+            sapling: None,
+            blossom: None,
+            heartwood: None,
+            canopy: None,
+            nu5: None,
+            nu6: None,
+            nu6_1: None,
+            nu6_2: None,
+            nu6_3: None,
+            nu7: None,
+            nu8: Some(height - 1),
+            nu9: Some(height),
+        };
+        let quote = |target, legacy: &[usize], pq: &[usize], shared: &[usize]| {
+            FeeRule::standard().fee_required_with_shared_pq(
+                &network,
+                target,
+                legacy.iter().map(|&size| InputSize::Known(size)),
+                pq.iter().copied(),
+                shared.iter().copied(),
+                [],
+                0,
+                0,
+                0,
+                0,
+            )
+        };
+        assert_eq!(
+            quote(height - 1, &[], &[7_903], &[43]),
+            Err(super::FeeError::SharedPqInactive)
+        );
+        assert_eq!(
+            quote(height - 1, &[], &[7_903], &[]),
+            quote(height, &[], &[7_903], &[])
+        );
+        assert_eq!(
+            quote(height + 1, &[], &[7_903], &[43]),
+            quote(height, &[], &[7_903], &[43])
+        );
         let fee = |legacy: &[usize], pq: &[usize], shared: &[usize]| {
-            FeeRule::standard()
-                .fee_required_with_shared_pq(
-                    &TEST_NETWORK,
-                    height,
-                    legacy.iter().map(|&size| InputSize::Known(size)),
-                    pq.iter().copied(),
-                    shared.iter().copied(),
-                    [],
-                    0,
-                    0,
-                    0,
-                    0,
-                )
-                .unwrap()
+            quote(height, legacy, pq, shared).unwrap()
         };
         let actions = |count: usize| (MARGINAL_FEE * count).unwrap();
         // Ten single-key inputs sharing one authorization: (7,903 + 5 * 9 * 43) / 800.
@@ -398,7 +437,7 @@ mod tests {
         assert_eq!(fee(&[200, 120], &[], &[]), actions(2));
         // Without later shared inputs the fee is the one before this rule.
         let before = FeeRule::standard()
-            .fee_required_with_pq(&TEST_NETWORK, height, [], [7_903; 10], [], 0, 0, 0, 0)
+            .fee_required_with_pq(&network, height, [], [7_903; 10], [], 0, 0, 0, 0)
             .unwrap();
         assert_eq!(fee(&[], &[7_903; 10], &[]), before);
         assert_eq!(before, actions(99));

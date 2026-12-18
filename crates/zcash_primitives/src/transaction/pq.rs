@@ -130,14 +130,12 @@ where
     /// If the PQ inputs share one authorization, this also checks every condition for it
     /// that does not need the script to run, returning
     /// [`PqInputError::SharedAuthorization`] for the first it breaks: the transaction is
-    /// in the NU9 branch, has 2 to [`MAX_SHARED_PQ_INPUTS`] PQ inputs and no legacy
+    /// in the NU9 branch, has at least two PQ inputs and no legacy
     /// inputs, every PQ input has the first one's sequence number, the first input's
     /// script is not empty and every later one's is, and every spent coin is a format 0,
     /// Bonsai coin with the first coin's commitment. These repeat the checks of
     /// [`TransactionData::check_v7_transaction_rules`], so a caller that verifies inputs
     /// without calling it still enforces them.
-    ///
-    /// [`MAX_SHARED_PQ_INPUTS`]: super::v7::MAX_SHARED_PQ_INPUTS
     ///
     /// [`V7SignatureHashes::pq_signature_hash`]: super::sighash::V7SignatureHashes::pq_signature_hash
     pub fn prepare_pq_inputs(
@@ -305,8 +303,8 @@ impl PreparedPqInputs {
     /// have run at least one signature check with a non-empty signature
     /// ([`SharedPqError::NoSignatureCheck`] otherwise). With `std`, the verdict is
     /// computed once and kept, so verifying every input costs one evaluation. Without
-    /// `std` nothing is kept, and each call evaluates the first input's script again, up
-    /// to 512 times for one transaction: call [`Self::verify_all`] instead, which
+    /// `std` nothing is kept, and each call evaluates the first input's script again.
+    /// Call [`Self::verify_all`] instead, which
     /// evaluates it once with or without `std`.
     ///
     /// A different transaction cannot supply the input for a cached signature digest.
@@ -687,7 +685,7 @@ fn shared_pq_input_sizes(
 ///
 /// Three Bonsai single-key inputs (`scriptSig` 7,858 bytes) are 7,989 bytes, where they
 /// are 23,709 bytes when each carries its own signature; ten are 8,290 bytes, where they
-/// are 79,030; and 512, the most that may share, are 29,876 bytes.
+/// are 79,030; and 512 are 29,876 bytes.
 pub fn shared_pq_inputs_size(count: usize, script_sig_len: usize) -> usize {
     let (first, later) = shared_pq_input_sizes(count, script_sig_len);
     first.chain(later).sum()
@@ -697,13 +695,11 @@ pub fn shared_pq_inputs_size(count: usize, script_sig_len: usize) -> usize {
 /// most `max_tx_bytes` serialized bytes alongside `overhead`, where the first input has a
 /// `scriptSig` of `script_sig_len` bytes and every later one an empty `scriptSig`.
 ///
-/// This is [`max_pq_inputs`] for shared authorization: it is capped at
-/// [`MAX_SHARED_PQ_INPUTS`], and returns zero when fewer than two inputs fit, since
+/// This is [`max_pq_inputs`] for shared authorization: it uses the general v7
+/// input count limit, and returns zero when fewer than two inputs fit, since
 /// sharing needs at least two. The input count and both transparent payload lengths are
 /// encoded at the width the candidate transaction requires. A sweep must also pay its fee
 /// ([`zip317_shared_pq_inputs_fee`]).
-///
-/// [`MAX_SHARED_PQ_INPUTS`]: super::v7::MAX_SHARED_PQ_INPUTS
 pub fn max_shared_pq_inputs(
     script_sig_len: usize,
     overhead: PqSweepOverhead,
@@ -738,7 +734,7 @@ pub fn max_shared_pq_inputs(
     let Some(after_first) = available.checked_sub(first) else {
         return 0;
     };
-    let mut count = (1 + after_first / later).min(super::v7::MAX_SHARED_PQ_INPUTS);
+    let mut count = (1 + after_first / later).min(super::v7::MAX_V7_INPUT_COUNT);
     while count >= 2 && size(count).is_none_or(|size| size > max_tx_bytes) {
         count -= 1;
     }
@@ -750,6 +746,8 @@ pub fn max_shared_pq_inputs(
 /// creates legacy transparent outputs of the serialized sizes `transparent_output_sizes`
 /// and `pq_outputs` post-quantum outputs, with no other inputs and no shielded parts.
 ///
+/// This size-only estimate assumes NU9 is active. For a target height, use
+/// [`super::fees::FeeRule::fee_required_with_shared_pq`].
 /// The standard rule counts the first input at the PQ rate of 800 bytes per action and
 /// each later input's 43 bytes at the legacy rate of 160 bytes per action, since it
 /// carries no signature but still costs a coin lookup and a state update, and rounds the

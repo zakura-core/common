@@ -451,8 +451,8 @@ impl Tx {
         if !SHARED_AUTHORIZATION_BRANCH_IDS.contains(&self.branch_id) {
             return Err("shared authorization outside NU9");
         }
-        if !(2..=MAX_SHARED_PQ_INPUTS).contains(&self.pq_inputs.len()) {
-            return Err("shared authorization needs 2 to 512 PQ inputs");
+        if self.pq_inputs.len() < 2 {
+            return Err("shared authorization needs at least two PQ inputs");
         }
         if !self.legacy_inputs.is_empty() {
             return Err("shared authorization with a legacy input");
@@ -728,5 +728,3 @@ pub const KNOWN_V7_BRANCH_IDS: &[u32] = &[NU8_BRANCH_ID, NU9_BRANCH_ID];
 /// The branches whose transactions may share one authorization across their PQ inputs:
 /// NU9 and every later upgrade, which must be added here as it is defined.
 pub const SHARED_AUTHORIZATION_BRANCH_IDS: &[u32] = &[NU9_BRANCH_ID];
-/// The most PQ inputs that may share one authorization.
-pub const MAX_SHARED_PQ_INPUTS: usize = 512;

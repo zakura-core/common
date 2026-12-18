@@ -18,10 +18,7 @@ use crate::transaction::{
     pq::PqInputError,
     sighash::V7SignatureHashes,
     tests::TestTransparentAuth,
-    v7::{
-        BundleId, Envelope, MAX_SHARED_PQ_INPUTS, PqSighashVariant, PqTxOut, SharedPqError,
-        TransactionRuleError,
-    },
+    v7::{BundleId, Envelope, PqSighashVariant, PqTxOut, SharedPqError, TransactionRuleError},
 };
 use transparent::{
     address::Script,
@@ -158,10 +155,10 @@ fn payload(tx: &Fixture, authorizing: bool) -> Vec<u8> {
 }
 
 #[test]
-fn shared_spends_of_two_and_of_the_most_inputs_verify() {
+fn shared_spends_verify_from_two_inputs_through_large_consolidations() {
     let key = key(3);
     let body = program(&key.public_key());
-    for count in [2, MAX_SHARED_PQ_INPUTS] {
+    for count in [2, 512, 513, 7_250] {
         let mut tx = shared(&body, u32::try_from(count).unwrap());
         sign_single(&mut tx, &key, &body);
         assert_eq!(tx.check_v7_transaction_rules(), Ok(()), "{count} inputs");
@@ -176,24 +173,25 @@ fn shared_spends_of_two_and_of_the_most_inputs_verify() {
 }
 
 #[test]
-fn shared_spends_need_two_to_the_most_inputs() {
+fn a_single_input_cannot_share() {
     let key = key(3);
     let body = program(&key.public_key());
-    for count in [1, MAX_SHARED_PQ_INPUTS + 1] {
-        let mut tx = shared(&body, u32::try_from(count).unwrap());
-        sign_single(&mut tx, &key, &body);
-        let error = SharedPqError::InputCount(count);
-        assert_eq!(tx.check_v7_transaction_rules(), Err(rule_error(error)));
-        assert_eq!(
-            tx.prepare_pq_inputs(&[], &tx.spent).err(),
-            Some(shared_error(error))
-        );
-    }
-    // Individual authorization has no such cap: 513 inputs whose body checks nothing.
+    let mut tx = shared(&body, 1);
+    sign_single(&mut tx, &key, &body);
+    let error = SharedPqError::InputCount(1);
+    assert_eq!(tx.check_v7_transaction_rules(), Err(rule_error(error)));
+    assert_eq!(
+        tx.prepare_pq_inputs(&[], &tx.spent).err(),
+        Some(shared_error(error))
+    );
+}
+
+#[test]
+fn individual_spends_also_allow_large_input_lists() {
     let anyone = Code(vec![0x51]);
-    let mut tx = v7_transaction(&anyone, u32::try_from(MAX_SHARED_PQ_INPUTS + 1).unwrap());
+    let mut tx = v7_transaction(&anyone, 513);
     tx.branch = BranchId::Nu9.into();
-    for index in 0..=MAX_SHARED_PQ_INPUTS {
+    for index in 0..513 {
         install_input_at(&mut tx, index, &pushed(&anyone.0));
     }
     assert_eq!(verify_all(&tx), Ok(()));

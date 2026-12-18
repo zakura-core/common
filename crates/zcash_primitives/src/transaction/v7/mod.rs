@@ -60,8 +60,8 @@ pub use envelope::{BundleData, Envelope, EnvelopeError, Header, MapKind, ValuePo
 pub(crate) use fields::{ShieldedBalances, value_pool_deltas};
 pub use fields::{V7Fields, ValueDeltas};
 pub use pq::{
-    MAX_SHARED_PQ_INPUTS, PQ_FORMAT_0, PqParts, PqSighashVariant, PqTxIn, PqTxOut, SharedPqError,
-    pq_outpoint, pq_output_index, pq_parameters,
+    PQ_FORMAT_0, PqParts, PqSighashVariant, PqTxIn, PqTxOut, SharedPqError, pq_outpoint,
+    pq_output_index, pq_parameters,
 };
 pub use registry::{BundleId, BundleType, BundleVariant, Registration};
 pub use rules::{BundleRuleError, TransactionRuleError};

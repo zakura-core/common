@@ -17,7 +17,7 @@ use crate::transaction::{
         PqSweepOverhead, max_shared_pq_inputs, pq_input_size, shared_pq_inputs_size,
         single_key_script_sig_len, zip317_pq_inputs_fee, zip317_shared_pq_inputs_fee,
     },
-    v7::{MAX_SHARED_PQ_INPUTS, PqSighashVariant, SharedPqError, TransactionRuleError},
+    v7::{PqSighashVariant, SharedPqError, TransactionRuleError},
 };
 
 /// The height at which [`nu9_network`] activates NU9, one block after NU8.
@@ -254,25 +254,29 @@ fn shared_sweeps_match_the_size_and_fee_helpers() {
         assert_eq!(capacity(actual - 1), under, "one byte under for {count}");
     }
     assert_eq!(capacity(0), 0);
-    assert_eq!(capacity(usize::MAX), MAX_SHARED_PQ_INPUTS);
+    assert_eq!(
+        capacity(usize::MAX),
+        crate::transaction::v7::MAX_V7_INPUT_COUNT
+    );
+    assert!(capacity(320_000) >= 7_250);
     assert_eq!(max_shared_pq_inputs(usize::MAX, overhead, usize::MAX), 0);
 }
 
-/// The most inputs that may share one authorization build into a transaction that
+/// A shared sweep near the relay size limit builds into a transaction that
 /// verifies, with one signature, and that pays the fee the helper quotes. The inputs are
 /// added by public key, so that the test derives the signing key once.
 #[test]
-fn the_most_inputs_that_may_share_build_and_verify() {
+fn a_large_shared_sweep_builds_and_verifies() {
+    let count = 7_250;
     let rule = zip317::FeeRule::standard();
-    let (builder, coins) =
-        builder_spending(NU9, &same_key(MAX_SHARED_PQ_INPUTS), Keys::External, true);
+    let (builder, coins) = builder_spending(NU9, &same_key(count), Keys::External, true);
     #[allow(deprecated)]
     let fee = builder.get_fee(&rule).unwrap();
     assert_eq!(
-        zip317_shared_pq_inputs_fee(&rule, MAX_SHARED_PQ_INPUTS, BONSAI_SCRIPT_SIG, [], 1),
+        zip317_shared_pq_inputs_fee(&rule, count, BONSAI_SCRIPT_SIG, [], 1),
         Ok(fee)
     );
-    assert_eq!(fee, (zip317::MARGINAL_FEE * 148u64).unwrap());
+    assert_eq!(fee, (zip317::MARGINAL_FEE * 1_959u64).unwrap());
     let mut unsigned = build_for_signing(builder, &TransparentSigningSet::new());
     let requests = unsigned.pq_signing_requests().to_vec();
     assert_eq!(requests.len(), 1);
@@ -280,7 +284,8 @@ fn the_most_inputs_that_may_share_build_and_verify() {
         .apply_pq_signatures([(requests[0].id(), bonsai_sign(KEY, &requests[0]))])
         .unwrap();
     let tx = round_trip(unsigned.finish().unwrap().transaction());
-    assert_shared_layout(&tx, MAX_SHARED_PQ_INPUTS);
+    assert_shared_layout(&tx, count);
+    assert!(size(&tx) <= 320_000);
     assert_verifies(&tx, &[], &coins);
 }
 
@@ -599,10 +604,6 @@ fn sharing_refuses_a_transaction_that_cannot_share() {
     assert_eq!(refusal(NU9, &[]), SharedPqError::InputCount(0));
     assert_eq!(refusal(NU9, &same_key(1)), SharedPqError::InputCount(1));
     assert_eq!(
-        refusal(NU9, &same_key(MAX_SHARED_PQ_INPUTS + 1)),
-        SharedPqError::InputCount(MAX_SHARED_PQ_INPUTS + 1)
-    );
-    assert_eq!(
         refusal(NU9, &[KEY, KEY, OTHER_KEY]),
         SharedPqError::CoinMismatch(2)
     );
@@ -624,13 +625,8 @@ fn sharing_refuses_a_transaction_that_cannot_share() {
         Err(SharedPqError::LegacyInputs)
     );
 
-    // The most inputs that may share do.
     let mut builder = Builder::new(nu9_network(), NU9.into(), standard(None));
-    add_inputs(
-        &mut builder,
-        &same_key(MAX_SHARED_PQ_INPUTS),
-        Keys::External,
-    );
+    add_inputs(&mut builder, &same_key(513), Keys::External);
     assert_eq!(builder.share_pq_authorization(), Ok(()));
 }
 

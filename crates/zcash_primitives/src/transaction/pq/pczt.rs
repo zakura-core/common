@@ -52,7 +52,7 @@
 //! Parsing, and every role before it acts (the Signer, the Combiner, on both sections and
 //! on its result, the Spend Finalizer and the Transaction Extractor), checks the
 //! conditions the section alone decides: the entry on every input or on none, and for a
-//! shared section 2 to 512 inputs, one sequence number, coins locked alike, and no
+//! shared section at least two inputs, one sequence number, coins locked alike, and no
 //! signature or non-empty script on a later input. The consensus branch and the legacy
 //! inputs are outside the section, so a wallet checks them with
 //! [`Bundle::check_shared_authorization`]; the Signer and Spend Finalizer check them
@@ -236,7 +236,7 @@ impl Bundle {
 
     /// The conditions of shared authorization that the section alone decides, and that
     /// every role checks before it acts: the marker on every input or on none, and for a
-    /// shared section 2 to 512 inputs, one sequence number, coins locked alike, and
+    /// shared section at least two inputs, one sequence number, coins locked alike, and
     /// nothing on a later input that authorizes it. Returns how the inputs are authorized.
     pub(crate) fn check_shared_section(&self) -> Result<PqSighashVariant, parse::ParseError> {
         let variant = self.sighash_variant()?;

@@ -2015,8 +2015,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// Returns an error, and leaves the builder as it was, if the transaction cannot share
     /// one authorization: [`v7::SharedPqError::InactiveBranch`] if the target height's
-    /// consensus branch is not NU9, [`v7::SharedPqError::InputCount`] unless it has 2 to
-    /// [`v7::MAX_SHARED_PQ_INPUTS`] PQ inputs, [`v7::SharedPqError::LegacyInputs`] if it
+    /// consensus branch is not NU9, [`v7::SharedPqError::InputCount`] unless it has at least
+    /// two PQ inputs, [`v7::SharedPqError::LegacyInputs`] if it
     /// has a legacy transparent input, [`v7::SharedPqError::UnsupportedCoin`] for a coin
     /// that is not a format 0, Bonsai coin, and [`v7::SharedPqError::CoinMismatch`] for a
     /// coin locked differently from the first input's. The builder never falls back to
