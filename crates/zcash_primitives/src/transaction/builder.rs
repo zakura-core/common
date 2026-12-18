@@ -2016,8 +2016,6 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// A single-key spend needs one signature over the shared digest
     /// ([`V7SignatureHashes::shared_pq_signature_hash`]). A threshold spend still needs
     /// the required number of cosigners to sign that digest through a PCZT.
-    /// You can quote the fee for shared threshold inputs, but `Self::build_for_pczt`
-    /// returns [`Error::PcztUnsupported`] for shared authorization.
     ///
     /// Returns an error, and leaves the builder as it was, if the transaction cannot share
     /// one authorization: [`v7::SharedPqError::InactiveBranch`] if the target height's
@@ -2952,7 +2950,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// The PCZT carries public keys and leaves signing to the Signer role. It never
     /// includes signing keys held by the builder.
-    /// This returns [`Error::PcztUnsupported`] if the inputs share one authorization.
+    /// With [`Self::share_pq_authorization`], each participating signer signs only the
+    /// first post-quantum input.
     pub fn build_for_pczt<R: Rng + CryptoRng, FR: FeeRule>(
         self,
         mut rng: R,

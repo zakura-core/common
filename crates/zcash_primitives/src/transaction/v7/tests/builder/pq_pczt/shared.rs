@@ -1339,7 +1339,7 @@ fn signed_shared_pczt() -> (PcztParts<LocalNetwork>, Bundle) {
 /// No role trusts one input's marker. Putting the first input of the individual PCZT
 /// of the same coins into a shared section leaves the marker on the later input only;
 /// before every role checked every input, such a section signed and extracted as one
-/// whose inputs each sign alone, which pays the smaller shared fee and does not relay.
+/// whose inputs each sign alone, potentially leaving the fee too low for relay.
 #[test]
 fn a_section_whose_inputs_disagree_on_the_marker_is_refused_by_every_role() {
     let (parts, signed) = signed_shared_pczt();
