@@ -1,6 +1,6 @@
 //! Signing a transaction's post-quantum inputs outside the builder.
 //!
-//! [`Builder::build`] signs each post-quantum input with the key given to
+//! By default, [`Builder::build`] signs each single-key post-quantum input with the key given to
 //! [`Builder::add_transparent_pq_input`]. A hardware signer keeps its key, so the builder
 //! also takes an input by its public key alone
 //! ([`Builder::add_transparent_pq_input_external`]). [`Builder::build_for_pq_signing`]
@@ -10,8 +10,9 @@
 //! request, applies the signatures with [`PqUnsignedTransaction::apply_pq_signatures`] and
 //! calls [`PqUnsignedTransaction::finish`].
 //!
-//! The builder answers the requests of the inputs whose keys it holds itself, and writes
-//! those signatures as it does external ones. One transaction may mix both kinds of input.
+//! One transaction may mix local and external signing keys. When the inputs share one
+//! authorization, only the first post-quantum input needs a signature. The builder signs
+//! if it holds that input's key. Otherwise it returns one request for the caller.
 //!
 //! A v7 transaction carries its post-quantum inputs in its transparent bundle, in a list
 //! after the legacy inputs. This module numbers a post-quantum input by its index in that
@@ -260,9 +261,8 @@ pub(super) struct PendingPqInput {
 /// A built transaction that still needs the signatures of some post-quantum inputs.
 ///
 /// `Builder::build_for_pq_signing` returns this once every signature digest is fixed.
-/// Every other part of the transaction is already proven and signed, and the builder has
-/// signed each input whose key it holds. [`Self::pq_signing_requests`] lists the signatures
-/// the caller must supply.
+/// Every other part of the transaction is already proven and signed.
+/// [`Self::pq_signing_requests`] is empty if the builder signed a shared authorization.
 #[cfg(feature = "circuits")]
 pub struct PqUnsignedTransaction {
     /// The transaction with every bundle authorized, but without its post-quantum inputs

@@ -233,8 +233,7 @@ pub enum Error<FE> {
     /// A post-quantum input could not be signed.
     PqSigning,
     /// A post-quantum input's external signature is missing or was refused. `Builder::build`
-    /// returns this for an input added by public key, which only
-    /// `Builder::build_for_pq_signing` can sign.
+    /// returns this when a required signature must come from an external signer.
     PqSignature(PqSignatureError),
     /// The caller asked for the post-quantum inputs to share one authorization
     /// (`Builder::share_pq_authorization`), and the transaction no longer allows it, for
@@ -1876,8 +1875,9 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     }
 
     /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, to the
-    /// post-quantum input list of the transaction's transparent bundle. The builder signs it with
-    /// `signing_key`, whose single-key script the coin must commit to.
+    /// post-quantum input list of the transaction's transparent bundle. The coin must commit
+    /// to the single-key script of `signing_key`. With [`Self::share_pq_authorization`],
+    /// the builder uses only the first post-quantum input's key.
     ///
     /// Only a v7 transaction can carry one, as for [`Self::add_transparent_pq_output`], and
     /// a coinbase transaction cannot. Returns [`Error::PqInputKeyMismatch`] if the coin
@@ -1895,16 +1895,18 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             .add_input(PqSpend::Local(signing_key), utxo, coin)
     }
 
-    /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, that the caller
-    /// signs outside the builder, such as on a hardware signer. The coin must commit to the
+    /// Adds a post-quantum input spending `coin`, the PQ output at `utxo`, by public key
+    /// alone, for example when using a hardware signer. The coin must commit to the
     /// single-key script of `public_key`, as for [`Self::add_transparent_pq_input`].
     ///
-    /// Only `Self::build_for_pq_signing` and `Self::build_for_pczt` can build a
-    /// transaction with such an input. The first returns a [`PqSigningRequest`] for the
-    /// input, and the caller applies the signature to the `PqUnsignedTransaction` it
-    /// returns. Returns [`Error::PqInputKeyMismatch`] if
-    /// the coin does not commit to the key's single-key script under its parameter set, or
-    /// if `public_key` is not that parameter set's public-key length. Returns
+    /// By default, `Self::build_for_pq_signing` returns a [`PqSigningRequest`] for each
+    /// input added this way. With [`Self::share_pq_authorization`], only the first
+    /// post-quantum input needs a signature. If you supplied its signing key, `Self::build`
+    /// can sign even when you added later inputs by public key alone.
+    ///
+    /// Returns [`Error::PqInputKeyMismatch`] if the coin does not commit to the
+    /// key's single-key script under its parameter set, or if `public_key` is not that
+    /// parameter set's public-key length. Returns
     /// [`Error::PqInputNullPrevout`] and [`Error::PqInputDuplicatePrevout`] as
     /// [`Self::add_transparent_pq_input`] does.
     pub fn add_transparent_pq_input_external<FE>(
@@ -2009,9 +2011,11 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// `scriptSig`. The fee counts the first input at its full size and each later one at
     /// 43 bytes ([`shared_pq_inputs_size`] gives their total size), and ZIP 317 counts
     /// those later bytes at the legacy input rate, so call this after adding every input
-    /// and before computing the fee. The builds then ask for exactly one signature, for the
-    /// first input, over the shared digest
-    /// ([`V7SignatureHashes::shared_pq_signature_hash`]).
+    /// and before computing the fee.
+    ///
+    /// A single-key spend needs one signature over the shared digest
+    /// ([`V7SignatureHashes::shared_pq_signature_hash`]). A threshold spend still needs
+    /// the required number of cosigners to sign that digest through a PCZT.
     ///
     /// Returns an error, and leaves the builder as it was, if the transaction cannot share
     /// one authorization: [`v7::SharedPqError::InactiveBranch`] if the target height's
@@ -2284,10 +2288,10 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     ///
     /// generated during the build process.
     ///
-    /// The builder signs each post-quantum input with the key given to
-    /// [`Self::add_transparent_pq_input`]. If an input was added by public key with
-    /// [`Self::add_transparent_pq_input_external`], this returns [`Error::PqSignature`]
-    /// before building anything; use [`Self::build_for_pq_signing`] instead.
+    /// For single-key spends, the builder needs each post-quantum input's signing key
+    /// by default. With [`Self::share_pq_authorization`], it needs only the first
+    /// post-quantum input's key. If a required key is missing, this returns
+    /// [`Error::PqSignature`]. Use [`Self::build_for_pq_signing`] to collect the signature.
     ///
     /// [Sapling metadata]: ::sapling::builder::SaplingMetadata
     /// [Orchard metadata]: ::orchard::builder::BundleMetadata
@@ -2363,14 +2367,14 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         )
     }
 
-    /// Builds a transaction from the configured spends and outputs, up to the signatures of
-    /// the post-quantum inputs added with [`Self::add_transparent_pq_input_external`].
+    /// Builds a transaction up to the post-quantum signatures the caller must supply.
     ///
-    /// Everything else is proven and signed as by [`Self::build`], including each
-    /// post-quantum input added with a signing key. The returned [`PqUnsignedTransaction`]
-    /// lists a [`PqSigningRequest`] for each signature the caller must supply. The caller
-    /// applies the signatures with [`PqUnsignedTransaction::apply_pq_signatures`], then
-    /// calls [`PqUnsignedTransaction::finish`] for the [`BuildResult`].
+    /// With [`Self::share_pq_authorization`], the builder requests a signature only if
+    /// you added the first post-quantum input with [`Self::add_transparent_pq_input_external`].
+    /// Everything else is proven and signed as by [`Self::build`]. The returned
+    /// [`PqUnsignedTransaction`] lists a [`PqSigningRequest`] for each missing signature.
+    /// Apply the signatures with [`PqUnsignedTransaction::apply_pq_signatures`], then
+    /// call [`PqUnsignedTransaction::finish`] for the [`BuildResult`].
     #[allow(clippy::too_many_arguments)]
     #[cfg(all(feature = "circuits", feature = "wallet"))]
     pub fn build_for_pq_signing<
@@ -2944,8 +2948,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     /// [`V7SignatureHashes::shielded_sighashes`]: crate::transaction::sighash::V7SignatureHashes::shielded_sighashes
     ///
-    /// The PCZT carries each post-quantum input's public key, but not a signing key the
-    /// builder holds for it: the Signer role signs every post-quantum input.
+    /// The PCZT carries public keys and leaves signing to the Signer role. It never
+    /// includes signing keys held by the builder.
+    /// With [`Self::share_pq_authorization`], each participating signer signs only the
+    /// first post-quantum input.
     pub fn build_for_pczt<R: Rng + CryptoRng, FR: FeeRule>(
         self,
         mut rng: R,
