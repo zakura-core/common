@@ -166,7 +166,7 @@ fn shared_sizes_and_fees_match_the_zip_examples() {
     // The first input counts at the PQ rate of 800 bytes per action, and each later
     // input's 43 bytes at the legacy rate of 160, five times the weight.
     let shared_actions_of = |count: usize| {
-        let later = shared_pq_inputs_size(count, BONSAI_SCRIPT_SIG) - 7_903;
+        let later = shared_pq_inputs_size(count, BONSAI_SCRIPT_SIG).unwrap() - 7_903;
         actions(7_903 + 5 * later)
     };
     let rule = zip317::FeeRule::standard();
@@ -178,7 +178,10 @@ fn shared_sizes_and_fees_match_the_zip_examples() {
         (10, 8_290, 79_030, 13, 99),
         (512, 29_876, 4_046_336, 148, 5_058),
     ] {
-        assert_eq!(shared_pq_inputs_size(count, BONSAI_SCRIPT_SIG), shared);
+        assert_eq!(
+            shared_pq_inputs_size(count, BONSAI_SCRIPT_SIG),
+            Some(shared)
+        );
         assert_eq!(count * pq_input_size(BONSAI_SCRIPT_SIG), individual);
         assert_eq!(
             shared_actions_of(count),
@@ -193,6 +196,32 @@ fn shared_sizes_and_fees_match_the_zip_examples() {
         assert_eq!(
             zip317_pq_inputs_fee(&rule, count, BONSAI_SCRIPT_SIG, [], 1),
             Ok((zip317::MARGINAL_FEE * individual_actions as u64).unwrap())
+        );
+    }
+}
+
+#[test]
+fn shared_size_rejects_overflow() {
+    assert_eq!(shared_pq_inputs_size(0, usize::MAX), Some(0));
+    assert_eq!(shared_pq_inputs_size(2, usize::MAX), None);
+    assert_eq!(shared_pq_inputs_size(usize::MAX, BONSAI_SCRIPT_SIG), None);
+
+    // The first input fits on its own, but one more empty script pushes the total over.
+    let overhead = 40 + 2 + zcash_protocol::encoding::CompactSize::serialized_size(usize::MAX);
+    let largest_first = usize::MAX - overhead;
+    assert_eq!(shared_pq_inputs_size(1, largest_first), Some(usize::MAX));
+    assert_eq!(shared_pq_inputs_size(2, largest_first), None);
+}
+
+#[test]
+fn shared_fee_rejects_overflow() {
+    use zcash_protocol::value::BalanceError;
+
+    let rule = zip317::FeeRule::standard();
+    for (count, script_len) in [(2, usize::MAX), (usize::MAX, BONSAI_SCRIPT_SIG)] {
+        assert_eq!(
+            zip317_shared_pq_inputs_fee(&rule, count, script_len, [], 1),
+            Err(zip317::FeeError::Balance(BalanceError::Overflow))
         );
     }
 }
@@ -731,6 +760,34 @@ fn a_legacy_input_added_after_the_opt_in_is_refused() {
         )
         .err(),
         Some(Error::SharedPqAuthorization(SharedPqError::LegacyInputs))
+    );
+}
+
+#[test]
+fn a_different_threshold_lock_breaks_sharing_before_signing() {
+    let mut builder = Builder::new(nu9_network(), NU9.into(), standard(None));
+    add_inputs(&mut builder, &same_key(2), Keys::External);
+    builder.share_pq_authorization().unwrap();
+    builder
+        .add_transparent_pq_threshold_input::<Infallible>(
+            &two_of_three(),
+            OutPoint::new([4; 32], 0),
+            threshold_coin(),
+        )
+        .unwrap();
+    assert_matches!(
+        builder
+            .build_for_pq_signing(
+                &TransparentSigningSet::new(),
+                &[],
+                &[],
+                StdRng::seed_from_u64(1),
+                &::sapling::prover::mock::MockSpendProver,
+                &::sapling::prover::mock::MockOutputProver,
+                &zip317::FeeRule::standard(),
+            )
+            .err(),
+        Some(Error::SharedPqAuthorization(SharedPqError::CoinMismatch(2)))
     );
 }
 

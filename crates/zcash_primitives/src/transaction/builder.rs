@@ -2388,6 +2388,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         output_prover: &OP,
         fee_rule: &FR,
     ) -> Result<PqUnsignedTransaction, Error<FR::Error>> {
+        self.check_requested_sharing()?;
         if self.pq_builder.has_threshold_input() {
             return Err(Error::PqThresholdInputNeedsPczt);
         }
@@ -2396,7 +2397,6 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
                 self.build_coinbase_internal(rng, spend_prover, output_prover)
             }
             BuildConfig::Standard { .. } => {
-                self.check_requested_sharing()?;
                 let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
 
                 self.build_internal::<Unauthorized, _, _, _, _>(

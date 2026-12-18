@@ -17,7 +17,10 @@ use transparent::{
     pq::output,
     sighash::TransparentAuthorizingContext,
 };
-use zcash_protocol::{encoding::CompactSize, value::Zatoshis};
+use zcash_protocol::{
+    encoding::CompactSize,
+    value::{BalanceError, Zatoshis},
+};
 use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 
 #[cfg(test)]
@@ -657,32 +660,27 @@ pub fn zip317_pq_inputs_fee(
     )
 }
 
-/// The serialized sizes of `count` post-quantum inputs that share one authorization
-/// ([`PqSighashVariant::Shared`]): the first input's, with a `scriptSig` of
-/// `script_sig_len` bytes, and those of the later inputs, each [`pq_input_size`]`(0)` = 43
-/// bytes since its `scriptSig` is empty. ZIP 317 weights the two apart.
-///
-/// [`PqSighashVariant::Shared`]: super::v7::PqSighashVariant::Shared
-fn shared_pq_input_sizes(
-    count: usize,
-    script_sig_len: usize,
-) -> (impl Iterator<Item = usize>, impl Iterator<Item = usize>) {
-    (
-        core::iter::repeat_n(pq_input_size(script_sig_len), count.min(1)),
-        core::iter::repeat_n(pq_input_size(0), count.saturating_sub(1)),
-    )
+/// ZIP 317 weights the first input separately from all later inputs combined.
+fn shared_pq_input_sizes(count: usize, script_sig_len: usize) -> Option<(usize, usize)> {
+    if count == 0 {
+        return Some((0, 0));
+    }
+    let first = script_sig_len.checked_add(pq_input_overhead(script_sig_len))?;
+    let later = (count - 1).checked_mul(pq_input_size(0))?;
+    Some((first, later))
 }
 
 /// The total serialized size of `count` post-quantum inputs that share one authorization,
 /// whose first input has a `scriptSig` of `script_sig_len` bytes: the first input's
-/// [`pq_input_size`], and 43 bytes for each later input.
+/// [`pq_input_size`], and 43 bytes for each later input. Returns `Some(0)` for no inputs
+/// and `None` if the total size does not fit in a `usize`.
 ///
 /// Three Bonsai single-key inputs (`scriptSig` 7,858 bytes) are 7,989 bytes, where they
 /// are 23,709 bytes when each carries its own signature; ten are 8,290 bytes, where they
 /// are 79,030; and 512 are 29,876 bytes.
-pub fn shared_pq_inputs_size(count: usize, script_sig_len: usize) -> usize {
-    let (first, later) = shared_pq_input_sizes(count, script_sig_len);
-    first.chain(later).sum()
+pub fn shared_pq_inputs_size(count: usize, script_sig_len: usize) -> Option<usize> {
+    let (first, later) = shared_pq_input_sizes(count, script_sig_len)?;
+    first.checked_add(later)
 }
 
 /// The most post-quantum inputs that can share one authorization in a transaction of at
@@ -742,6 +740,8 @@ pub fn max_shared_pq_inputs(
 ///
 /// This size-only estimate assumes NU9 is active. For a target height, use
 /// [`super::fees::FeeRule::fee_required_with_shared_pq`].
+/// Returns a balance overflow error if either input size contribution or the fee
+/// cannot be represented.
 /// The standard rule counts the first input at the PQ rate of 800 bytes per action and
 /// each later input's 43 bytes at the legacy rate of 160 bytes per action, since it
 /// carries no signature but still costs a coin lookup and a state update, and rounds the
@@ -755,12 +755,13 @@ pub fn zip317_shared_pq_inputs_fee(
     transparent_output_sizes: impl IntoIterator<Item = usize>,
     pq_outputs: usize,
 ) -> Result<Zatoshis, super::fees::zip317::FeeError> {
-    let (first, later) = shared_pq_input_sizes(count, script_sig_len);
+    let (first, later) =
+        shared_pq_input_sizes(count, script_sig_len).ok_or(BalanceError::Overflow)?;
     fee_rule.fee_for_upgrade(
         true,
         [],
-        first,
-        later,
+        [first],
+        [later],
         transparent_output_sizes
             .into_iter()
             .chain(core::iter::repeat_n(PqTxOut::SERIALIZED_SIZE, pq_outputs)),
