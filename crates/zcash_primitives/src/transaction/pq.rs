@@ -132,8 +132,9 @@ where
     /// [`PqInputError::SharedAuthorization`].
     ///
     /// A validator must also run [`TransactionData::check_v7_transaction_rules`] to
-    /// reject duplicate outpoints. The caller must check the branch against the block
-    /// height and obtain the spent coins from chain state before verifying signatures.
+    /// reject duplicate outpoints and scan the first shared script before looking up
+    /// coins. The caller must check the branch against the block height and obtain
+    /// the spent coins from chain state before verifying signatures.
     ///
     /// [`V7SignatureHashes::pq_signature_hash`]: super::sighash::V7SignatureHashes::pq_signature_hash
     pub fn prepare_pq_inputs(
@@ -367,6 +368,11 @@ impl PreparedPqInputs {
     }
 }
 
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    pub(super) static SHARED_EVALUATIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 impl SharedAuthInputs {
     fn verify(&self) -> Result<(), PqInputError> {
         #[cfg(feature = "std")]
@@ -377,6 +383,8 @@ impl SharedAuthInputs {
     }
 
     fn evaluate(&self) -> Result<(), PqInputError> {
+        #[cfg(all(test, feature = "std"))]
+        SHARED_EVALUATIONS.with(|count| count.set(count.get() + 1));
         let checker = CallbackTransactionSignatureChecker {
             sighash: &|_, _| self.digest,
             lock_time: i64::from(self.lock_time),

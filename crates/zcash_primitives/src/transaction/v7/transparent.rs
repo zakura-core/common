@@ -94,8 +94,7 @@ pub(crate) fn pq_input_count<A: Authorization>(tx: &TransactionData<A>) -> usize
 
 /// Reads the `compactSize` count of the legacy or the PQ input list, before any entry.
 ///
-/// Each list holds at most [`MAX_V7_INPUT_COUNT`] entries, so that every input's
-/// position fits the two bytes of its signature digest whatever its script does.
+/// Each list holds at most [`MAX_V7_INPUT_COUNT`] entries for either signing variant.
 pub(crate) fn read_input_count<R: Read>(reader: R) -> io::Result<usize> {
     let count: usize = CompactSize::read_t(reader)?;
     if count > MAX_V7_INPUT_COUNT {

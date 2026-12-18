@@ -142,6 +142,8 @@ pub enum SharedPqError {
     SequenceMismatch(usize),
     /// The first PQ input's script is empty, so it reveals no script to run.
     EmptyFirstScript,
+    /// The first PQ input is nonempty but fails the bounded scan of its pushes and body.
+    MalformedFirstScript,
     /// The PQ input at this position, after the first, has a script that is not empty.
     /// A later input carries an empty script, which encodes as the single byte `00`; a
     /// script holding `OP_0` (`01 00`) is not empty.
@@ -176,6 +178,9 @@ impl core::fmt::Display for SharedPqError {
             ),
             Self::EmptyFirstScript => {
                 f.write_str("the first input of a shared PQ authorization has no script")
+            }
+            Self::MalformedFirstScript => {
+                f.write_str("the first input of a shared PQ authorization has a malformed script")
             }
             Self::LaterScriptNotEmpty(index) => write!(
                 f,

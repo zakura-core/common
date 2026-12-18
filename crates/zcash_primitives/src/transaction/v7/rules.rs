@@ -238,9 +238,8 @@ pub enum TransactionRuleError {
     /// removes from circulation, so it can only take value out of the transaction.
     NsmDeltaPositive,
     /// The legacy or the post-quantum input list has more than
-    /// [`MAX_V7_INPUT_COUNT`](super::MAX_V7_INPUT_COUNT) entries, so an input's position
-    /// does not fit the two bytes of its signature digest. Decoding rejects such a
-    /// transaction; this covers transaction data built in code.
+    /// [`MAX_V7_INPUT_COUNT`](super::MAX_V7_INPUT_COUNT) entries. The same limit
+    /// applies to both signing variants and is also enforced during decoding.
     TooManyInputs,
     /// The script of the post-quantum input at this position in the post-quantum input
     /// list is longer than
@@ -352,8 +351,8 @@ impl core::error::Error for TransactionRuleError {}
 /// - if the post-quantum inputs share one authorization (sighash variant 1), the
 ///   transaction is in the NU9 branch, has at least two post-quantum inputs and no
 ///   legacy inputs, every post-quantum input has the first one's sequence number, and,
-///   for [`Authorized`](crate::transaction::Authorized) only, the first input's script is
-///   not empty and every later input's script is empty;
+///   for [`Authorized`](crate::transaction::Authorized) only, the first input's script
+///   passes the bounded push scan and every later input's script is empty;
 /// - no transparent or post-quantum input has a null previous output;
 /// - no previous output appears twice among the legacy and post-quantum inputs;
 /// - the legacy and post-quantum transparent outputs are worth at most `MAX_MONEY` in
@@ -475,10 +474,8 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
     let (pq_inputs, pq_outputs) = tx.pq.as_ref().map_or((&[][..], &[][..]), |parts| {
         (parts.inputs(), parts.outputs())
     });
-    // Each signature digest of a legacy or post-quantum input commits to the input's
-    // position in its own list in two bytes, so neither list may be longer than 2^16
-    // entries. With a longer list, an input whose script checks no signature would be
-    // valid at a position that has no digest. Decoding rejects such a list too.
+    // Both signing variants use the same list limit, even though only variant 0
+    // encodes the input position explicitly. Decoding enforces this limit too.
     if transparent_inputs.len() > super::MAX_V7_INPUT_COUNT
         || pq_inputs.len() > super::MAX_V7_INPUT_COUNT
     {
@@ -489,10 +486,10 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
     //
     // Verifying the spend checks this as well. Checking it here rejects an oversize
     // script without the spent coins, so a caller can refuse it before looking them up.
-    // Only the built-in Authorized state reports script lengths.
+    // Only the built-in Authorized state exposes the script bytes.
     if let Some(index) = pq_inputs.iter().position(|input| {
-        A::pq_input_script_len(SealedToken, input.script_sig())
-            .is_some_and(|len| len > zcash_script::pq::MAX_INPUT_SCRIPT_BYTES)
+        A::pq_input_script(SealedToken, input.script_sig())
+            .is_some_and(|script| script.len() > zcash_script::pq::MAX_INPUT_SCRIPT_BYTES)
     }) {
         return Err(TransactionRuleError::PqInputScriptTooLarge(index));
     }
@@ -507,11 +504,20 @@ pub(crate) fn check_transaction_local_rules<A: Authorization>(
             pq_inputs.iter().map(|input| {
                 (
                     input.sequence(),
-                    A::pq_input_script_len(SealedToken, input.script_sig()),
+                    A::pq_input_script(SealedToken, input.script_sig()).map(<[u8]>::len),
                 )
             }),
         )
         .map_err(TransactionRuleError::SharedPqAuthorization)?;
+        // The layout guarantees a first input. Scan its pushes before coin lookup.
+        // Authenticating the body and executing it still require the spent coin.
+        if let Some(script) = A::pq_input_script(SealedToken, pq_inputs[0].script_sig()) {
+            zcash_script::pq::SpendingInput::scan(script).map_err(|_| {
+                TransactionRuleError::SharedPqAuthorization(
+                    super::SharedPqError::MalformedFirstScript,
+                )
+            })?;
+        }
     }
     // > A transparent input in a non-coinbase transaction MUST NOT have a null prevout.
     //

@@ -911,12 +911,15 @@ fn a_later_input_may_be_verified_first_and_from_several_threads() {
             let handles: Vec<_> = (0..8)
                 .map(|thread| {
                     let prepared = &prepared;
-                    scope.spawn(move || prepared.verify(3 - thread % 4))
+                    let expected = expected.clone();
+                    scope.spawn(move || {
+                        assert_eq!(prepared.verify(3 - thread % 4), expected);
+                        crate::transaction::pq::SHARED_EVALUATIONS.get()
+                    })
                 })
                 .collect();
-            for handle in handles {
-                assert_eq!(handle.join().unwrap(), expected);
-            }
+            let evaluations: usize = handles.into_iter().map(|h| h.join().unwrap()).sum();
+            assert_eq!(evaluations, 1);
         });
     };
     race(&tx, Ok(()));
@@ -1296,12 +1299,44 @@ fn a_shared_first_script_must_push_minimally() {
     for script in [long_body_push, long_signature_push] {
         install_input(&mut tx, &script);
         assert_eq!(
+            authorized(&tx).check_v7_transaction_rules(),
+            Err(rule_error(SharedPqError::MalformedFirstScript))
+        );
+        assert_eq!(
             verify_all(&tx),
             Err(PqInputError::Output(transparent::pq::output::Error::Pq(
                 pq_script::Error::PushEncoding
             )))
         );
     }
+}
+
+/// Reject malformed pushes before looking up any coins. A valid push still
+/// needs the spent coin to authenticate its body.
+#[test]
+fn shared_script_scan_precedes_coin_lookup() {
+    let mut tx = shared(&Code(vec![0x51]), 2);
+    for script in [
+        vec![0x4c], // Truncated OP_PUSHDATA1.
+        vec![0x76], // OP_DUP is not a push.
+        vec![0; 1_001],
+        pushed(&vec![0; pq_script::MAX_BODY_BYTES + 1]),
+    ] {
+        install_input(&mut tx, &script);
+        assert_eq!(
+            authorized(&tx).check_v7_transaction_rules(),
+            Err(rule_error(SharedPqError::MalformedFirstScript))
+        );
+    }
+    // Exactly 1,000 pushes are allowed. The final push reveals the wrong body.
+    install_input(&mut tx, &[0; 1_000]);
+    assert_eq!(authorized(&tx).check_v7_transaction_rules(), Ok(()));
+    assert_eq!(
+        verify_all(&tx),
+        Err(PqInputError::Output(
+            transparent::pq::output::Error::CommitmentMismatch
+        ))
+    );
 }
 
 /// Malformed lengths in a shared record are refused when the transaction is read: a

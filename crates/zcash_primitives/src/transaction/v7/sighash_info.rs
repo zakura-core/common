@@ -95,7 +95,7 @@ impl SighashInfo {
             Self::V0 => Ok(()),
             Self::Shared | Self::Other(_) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "v7 signatures must use sighash variant 0 with no associated data",
+                "legacy transparent and shielded signatures must use sighash variant 0 with no associated data",
             )),
         }
     }
