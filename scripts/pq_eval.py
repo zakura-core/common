@@ -13,7 +13,7 @@ from zip248.pq_signed import verify_file
 
 ROOT = Path(__file__).resolve().parents[1]
 FUZZ = ROOT / "crates/zcash_primitives/fuzz"
-CARGO = ["--locked", "-p", "zakura-primitives", "--features", "transparent-inputs,test-dependencies"]
+CARGO = ["--locked", "-p", "zakura-primitives", "--features", "transparent-inputs,test-dependencies,non-standard-fees"]
 
 
 def run(command, *, cwd=ROOT, env=None, capture=False):

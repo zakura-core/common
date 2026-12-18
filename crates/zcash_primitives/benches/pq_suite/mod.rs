@@ -259,7 +259,15 @@ fn scenario(s: &mut Suite, c: Case) {
         .iter()
         .map(|i| signature_count(&i.script_sig().0.0))
         .sum();
-    assert_eq!(signatures, c.count * c.required);
+    let weighted_pq_bytes = if c.shared {
+        assert_eq!(signatures, c.required);
+        assert!(sizes[1..].iter().all(|size| *size == 43));
+        // Each subsequent empty input has the same weight as a legacy input.
+        sizes[0] + 5 * sizes[1..].iter().sum::<usize>()
+    } else {
+        assert_eq!(signatures, c.count * c.required);
+        sizes.iter().sum()
+    };
     let legacy = tx.transparent_bundle();
     let legacy_scripts = legacy
         .into_iter()
@@ -272,7 +280,7 @@ fn scenario(s: &mut Suite, c: Case) {
         .sum();
     let actions = fee_actions(
         legacy_scripts,
-        sizes.iter().sum(),
+        weighted_pq_bytes,
         legacy_outputs + pq.outputs().len() * PqTxOut::SERIALIZED_SIZE,
     );
     assert_eq!(fee, actions as u64 * 5000);
@@ -336,11 +344,7 @@ fn scenario(s: &mut Suite, c: Case) {
     let prepare = || tx.prepare_pq_inputs(&c.legacy, &c.coins).unwrap();
     s.simple("verification_prepare", prepare);
     s.measure("verification_input", prepare, |v| v.verify(0).unwrap());
-    s.measure("verification_all", prepare, |v| {
-        for i in 0..c.count {
-            v.verify(i).unwrap()
-        }
-    });
+    s.measure("verification_all", prepare, |v| v.verify_all().unwrap());
     s.simple("verification_total", || c.verify(&tx));
     s.simple("payment_complete", || end_to_end(&c, p.consensus_branch_id));
 }
@@ -380,17 +384,24 @@ pub fn run(heap: Option<Heap>) {
         ("two-of-three", 2, 3, &[1, 2, 5, 10]),
         ("three-of-five", 3, 5, &[1, 2, 5]),
         ("mixed", 1, 1, &[1, 2, 5]),
+        ("sweep", 1, 1, &[50, 100, 500, 1000, 2500, 5000, 7250]),
     ];
     for &(label, k, n, counts) in matrix {
         for &count in counts {
-            if smoke && count != counts[0] {
+            if smoke && count != counts[0] && !(k > 1 && count == 2) {
                 continue;
             }
-            s.case = format!("{label}-{count}-individual");
-            scenario(
-                &mut s,
-                Case::new(count, k, n, label == "distinct", label == "mixed"),
-            );
+            if label != "sweep" {
+                s.case = format!("{label}-{count}-individual");
+                scenario(
+                    &mut s,
+                    Case::new(count, k, n, label == "distinct", label == "mixed").on_nu9(false),
+                );
+            }
+            if count >= 2 && matches!(label, "same" | "two-of-three" | "three-of-five" | "sweep") {
+                s.case = format!("{label}-{count}-shared");
+                scenario(&mut s, Case::new(count, k, n, false, false).on_nu9(true));
+            }
         }
     }
     assert!(s.executed > 0, "no matching PQ transparent benchmarks");

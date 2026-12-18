@@ -5,7 +5,22 @@ use serde_json::{Value, json};
 use zcash_primitives::transaction::{Transaction, sighash::V7SignatureHashes};
 
 fn vector(name: &str, c: Case) -> Value {
-    let mut parts = c.parts();
+    // The paired fixtures use the same total fee and destination to isolate
+    // the authorization bytes. Benchmarks always use the standard marginal fee.
+    let mut parts = if name.starts_with("paired-") {
+        use rand::{SeedableRng, rngs::StdRng};
+        use zcash_primitives::transaction::fees::zip317;
+        use zcash_protocol::value::Zatoshis;
+        let rate = if c.shared { 10_000 } else { 5_500 };
+        let rule = zip317::FeeRule::standard().with_marginal_fee(Zatoshis::const_from_u64(rate));
+        c.with_rule(&rule)
+            .0
+            .build_for_pczt(StdRng::seed_from_u64(1), &rule)
+            .unwrap()
+            .pczt_parts
+    } else {
+        c.parts()
+    };
     let effects = effects(&parts);
     let hashes = V7SignatureHashes::new(&effects, &c.coins).unwrap();
     let combined = c.combined(&parts);
@@ -29,6 +44,7 @@ fn vector(name: &str, c: Case) -> Value {
     assert_eq!(encode(&decoded), wire);
     c.verify(&decoded);
     let pq = tx.pq_parts().unwrap();
+    assert_eq!(pq.inputs().len(), c.count);
     for (i, input) in inputs.iter_mut().enumerate() {
         input["sequence"] = json!(pq.inputs()[i].sequence());
     }
@@ -39,18 +55,29 @@ fn vector(name: &str, c: Case) -> Value {
     assert_eq!(legacy.len(), c.legacy.len());
     let output = &pq.outputs()[0];
     let fee = parts.fee.into_u64();
-    json!({"case":name,"upgrade":"NU8","authorization":"individual","branch":u32::from(tx.consensus_branch_id()),"expiry":u32::from(tx.expiry_height()),"lock_time":tx.lock_time(),
+    let upgrade = if c.nu9 { "NU9" } else { "NU8" };
+    let mode = if c.shared { "shared" } else { "individual" };
+    let rate = match name {
+        "paired-shared" => 10_000,
+        "paired-individual" => 5_500,
+        _ => 5_000,
+    };
+    json!({"case":name,"upgrade":upgrade,"authorization":mode,"branch":u32::from(tx.consensus_branch_id()),"expiry":u32::from(tx.expiry_height()),"lock_time":tx.lock_time(),
  "keys":c.keys.iter().map(|k|hex::encode(k.public_key())).collect::<Vec<_>>(),"required":c.required,
  "legacy":legacy,"pq":inputs,"destination":hex::encode(output.commitment()),"sent":output.value().into_u64(),
  "tx":hex::encode(&wire),"bytes":wire.len(),"txid":hex::encode(tx.txid().as_ref()),"auth":hex::encode(tx.auth_commitment().as_bytes()),
- "fee":fee,"actions":fee/5000,"valid":true})
+ "fee":fee,"actions":fee/rate,"valid":true})
 }
 
 fn corpus() -> Value {
-    json!({"version":1,"spec":"ZIP 248 v7, ZIP 273 Bonsai v1, ZIP 317 revision 3","vectors":[
+    json!({"version":1,"spec":"ZIP 248 v7, ZIP 273 Bonsai v1, ZIP 317 revision 3, draft zcash/zips#1586","vectors":[
     vector("single",Case::new(1,1,1,false,false)),
     vector("mixed",Case::new(2,1,1,true,true)),
-    vector("threshold",Case::new(2,2,3,false,false))
+    vector("threshold",Case::new(2,2,3,false,false)),
+    vector("shared",Case::new(2,1,1,false,false).on_nu9(true)),
+    vector("shared-threshold",Case::new(2,2,3,false,false).on_nu9(true)),
+    vector("paired-individual",Case::new(2,1,1,false,false).on_nu9(false)),
+    vector("paired-shared",Case::new(2,1,1,false,false).on_nu9(true))
     ]})
 }
 

@@ -29,7 +29,7 @@ format the dump:
 
 ```sh
 V7_VECTOR_DUMP=/tmp/v7_vectors.txt cargo test -p zakura-primitives --lib \
-    --features transparent-inputs,test-dependencies -- --ignored dump_vectors_for_oracle
+    --features transparent-inputs,test-dependencies,non-standard-fees -- --ignored dump_vectors_for_oracle
 python3 scripts/zip248/oracle.py /tmp/v7_vectors.txt
 python3 scripts/zip248/format_vectors.py /tmp/v7_vectors.txt \
     crates/zcash_primitives/src/transaction/v7/tests/vectors.rs
@@ -56,10 +56,10 @@ The portable v1 JSON in `crates/zcash_primitives/tests/pq_vectors.json` uses
 raw wire-order hex, zatoshis, Bonsai v1 (format 0, scheme 1), and the
 `ZcashT` context. All inputs are synthetic. The sole output receives the
 balance after fees. The encoder measures the supplied legacy script signature.
-The examples use Common's local fee rate of 5,000 zatoshis per action. The
-builder estimates the fee before signing, so the encoder checks the final
-action count independently. Each case also fixes the input counts, number
-of distinct keys and signing threshold.
+The local fee rate is 5,000 zatoshis per action except in the paired NU9
+examples below. The builder estimates the fee before signing, so the encoder
+checks the final action count independently. Each case also fixes the upgrade,
+authorization mode, input counts, number of distinct keys and signing threshold.
 Rust reconstructs each transaction and verifies every PQ transparent input.
 The differential verifier shares Bonsai with production. This is not
 independent verification of the signature primitive or legacy ECDSA.
@@ -70,10 +70,21 @@ the frozen JSON. Require another maintainer's approval of changed expectations.
 
 ```sh
 export PQ_VECTOR_OUTPUT="$(mktemp -d)/candidate.json"
-cargo test --locked -p zakura-primitives --features transparent-inputs,test-dependencies \
+cargo test --locked -p zakura-primitives --features transparent-inputs,test-dependencies,non-standard-fees \
   --test pq_conformance -- --ignored --exact export_signed_vectors
 python3 -c 'import os,pathlib; from scripts.zip248.pq_signed import verify_file; print(verify_file(pathlib.Path(os.environ["PQ_VECTOR_OUTPUT"])))'
 ```
+
+## Shared authorization
+
+The NU9 fixtures use the local NU9 branch ID from Common #925 and
+the shared authorization draft in zcash/zips#1586. The first script carries
+all required signatures and subsequent scripts are empty. The independent
+encoder checks eligibility and recomputes the shared signing message.
+The paired examples pay 110,000 zatoshis in both modes using marginal fees
+of 5,500 (individual) and 10,000 (shared). They isolate the signing mode
+while keeping all effects fixed. All other examples and measurements use
+the standard marginal fee of 5,000 zatoshis.
 
 ## Measuring Common
 

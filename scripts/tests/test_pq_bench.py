@@ -30,6 +30,16 @@ def verification_run(folder, *, omit=None):
 
 
 class Reports(unittest.TestCase):
+    def test_shared_payments_keep_their_individual_comparisons(self):
+        for profile in ("smoke", "full"):
+            cases = expected_cases(profile)
+            for label in ("same", "two-of-three", "three-of-five"):
+                self.assertIn(f"{label}-2-individual", cases)
+                self.assertIn(f"{label}-2-shared", cases)
+            self.assertIn("sweep-50-shared", cases)
+            self.assertNotIn("sweep-50-individual", cases)
+        self.assertIn("sweep-7250-shared", expected_cases("full"))
+
     def test_repeated_key_payments_appear_once(self):
         cases = expected_cases("full")
         self.assertIn("payment-1-individual", cases)

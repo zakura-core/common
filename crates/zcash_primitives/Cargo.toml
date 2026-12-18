@@ -115,7 +115,7 @@ required-features = ["circuits", "wallet"]
 
 [[test]]
 name = "pq_conformance"
-required-features = ["transparent-inputs", "test-dependencies", "circuits"]
+required-features = ["non-standard-fees", "transparent-inputs", "test-dependencies", "circuits"]
 
 [[bench]]
 name = "pq"

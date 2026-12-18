@@ -160,6 +160,8 @@ pub fn effects(parts: &Parts) -> TransactionData<PcztEffects> {
 }
 
 pub struct Case {
+    pub nu9: bool,
+    pub shared: bool,
     pub count: usize,
     pub required: usize,
     pub keys: Vec<SigningKey>,
@@ -210,6 +212,8 @@ impl Case {
             vec![]
         };
         Self {
+            nu9: false,
+            shared: false,
             count,
             required,
             keys,
@@ -219,8 +223,17 @@ impl Case {
             destination: single_key::commitment(PARAM, &key(200).public_key()).unwrap(),
         }
     }
+    pub fn on_nu9(mut self, shared: bool) -> Self {
+        self.nu9 = true;
+        self.shared = shared;
+        self
+    }
     pub fn inputs(&self) -> (Builder<LocalNetwork, ()>, TransparentSigningSet) {
-        let mut b = Builder::new(network(), NU8.into(), standard(None));
+        let mut b = Builder::new(
+            network(),
+            (NU8 + u32::from(self.nu9)).into(),
+            standard(None),
+        );
         let mut set = TransparentSigningSet::new();
         if let Some(coin) = self.legacy.first() {
             b.add_transparent_p2pkh_input(
@@ -244,12 +257,21 @@ impl Case {
                 .unwrap();
             }
         }
+        if self.shared {
+            b.share_pq_authorization().unwrap();
+        }
         (b, set)
     }
     pub fn build(&self) -> (Builder<LocalNetwork, ()>, TransparentSigningSet) {
+        self.with_rule(&zip317::FeeRule::standard())
+    }
+    pub fn with_rule(
+        &self,
+        rule: &zip317::FeeRule,
+    ) -> (Builder<LocalNetwork, ()>, TransparentSigningSet) {
         let (mut b, set) = self.inputs();
         #[allow(deprecated)]
-        let fee = b.get_fee(&zip317::FeeRule::standard()).unwrap();
+        let fee = b.get_fee(rule).unwrap();
         let total = self
             .coins
             .iter()
@@ -307,9 +329,7 @@ impl Case {
     }
     pub fn verify(&self, tx: &Transaction) {
         let prepared = tx.prepare_pq_inputs(&self.legacy, &self.coins).unwrap();
-        for i in 0..self.count {
-            prepared.verify(i).unwrap()
-        }
+        prepared.verify_all().unwrap();
     }
 }
 
