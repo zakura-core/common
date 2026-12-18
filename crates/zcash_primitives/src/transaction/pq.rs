@@ -161,7 +161,7 @@ where
             // The layout requires at least two inputs. The count check above pairs
             // each with a coin, and they all share the first coin's lock.
             let first = &inputs[0];
-            let shared = SharedInputs {
+            let shared = SharedAuthInputs {
                 count: inputs.len(),
                 script: first.script_sig().clone(),
                 lock_time: self.lock_time(),
@@ -206,7 +206,7 @@ where
                 (input, previous)
             })
             .collect();
-        let individual = IndividualInputs {
+        let individual = IndividualAuthInputs {
             prefix,
             inputs,
             lock_time: self.lock_time(),
@@ -298,19 +298,19 @@ pub struct PreparedPqInputs(PreparedAuthorization);
 
 #[derive(Clone, Debug)]
 enum PreparedAuthorization {
-    Individual(IndividualInputs),
-    Shared(SharedInputs),
+    Individual(IndividualAuthInputs),
+    Shared(SharedAuthInputs),
 }
 
 #[derive(Clone, Debug)]
-struct IndividualInputs {
+struct IndividualAuthInputs {
     prefix: Option<SighashPrefix>,
     inputs: Vec<(PqTxIn<bundle::Authorized>, PqTxOut)>,
     lock_time: u32,
 }
 
 #[derive(Clone, Debug)]
-struct SharedInputs {
+struct SharedAuthInputs {
     count: usize,
     script: Script,
     lock_time: u32,
@@ -374,7 +374,7 @@ impl PreparedPqInputs {
     }
 }
 
-impl SharedInputs {
+impl SharedAuthInputs {
     fn verify(&self) -> Result<(), PqInputError> {
         #[cfg(feature = "std")]
         let result = self.verdict.get_or_init(|| self.evaluate()).clone();
@@ -400,7 +400,7 @@ impl SharedInputs {
     }
 }
 
-impl IndividualInputs {
+impl IndividualAuthInputs {
     fn verify(&self, index: usize) -> Result<(), PqInputError> {
         let (input, previous) = self.inputs.get(index).ok_or(PqInputError::MissingInput)?;
         // Every PQ signature check in this input uses the same variant 0 digest.
