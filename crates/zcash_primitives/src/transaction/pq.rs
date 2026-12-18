@@ -304,8 +304,7 @@ impl PreparedPqInputs {
     /// ([`SharedPqError::NoSignatureCheck`] otherwise). With `std`, the verdict is
     /// computed once and kept, so verifying every input costs one evaluation. Without
     /// `std` nothing is kept, and each call evaluates the first input's script again.
-    /// Call [`Self::verify_all`] instead, which
-    /// evaluates it once with or without `std`.
+    /// Call [`Self::verify_all`] to evaluate it once with or without `std`.
     ///
     /// A different transaction cannot supply the input for a cached signature digest.
     /// ```compile_fail,E0061

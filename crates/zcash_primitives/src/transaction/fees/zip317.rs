@@ -261,8 +261,9 @@ impl super::FeeRule for FeeRule {
 }
 
 impl FeeRule {
-    /// The fee, with the transparent input term of ZIP 317 Revision 3 as ZIP TBD (shared
-    /// authorization of PQ transparent inputs) amends it from NU8:
+    /// ZIP 317 Revision 3 weights legacy and PQ inputs from NU8. Revision 4
+    /// adds the later shared inputs from NU9. The caller checks activation before
+    /// supplying them. The transparent input term is
     /// `ceiling((5 T + P + 5 S) / 800)` input actions, where `T` is the total size of the
     /// legacy inputs (`transparent_input_sizes`), `P` that of the PQ inputs that carry an
     /// input script (`pq_input_sizes`: every PQ input that signs alone, or the first of a

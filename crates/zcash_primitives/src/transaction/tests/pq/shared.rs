@@ -1017,10 +1017,10 @@ fn the_shared_digest_is_the_hash_of_its_preimage() {
     assert_eq!(pq_digest(&individual, 0), individual_digest);
 }
 
-/// The ZIP's shared digest example, which tests only the final hash: the two digests it
+/// This synthetic vector checks only the final hash. The two digests it
 /// takes are synthetic, the bytes 0x00 to 0x1f for S.2 and 0x20 to 0x3f for S.4b.
 #[test]
-fn the_shared_digest_matches_the_zip_example() {
+fn the_shared_digest_matches_the_synthetic_vector() {
     let s2: [u8; 32] = core::array::from_fn(|i| i as u8);
     let s4b: [u8; 32] = core::array::from_fn(|i| 0x20 + i as u8);
     assert_eq!(
@@ -1099,7 +1099,7 @@ const SHARED_DIGEST: &str = "e1a87c8653da09195b571787a88d37b6054dc22fa8b97d04f17
 /// first input of the same transaction with each input signing alone.
 const INDIVIDUAL_DIGEST: &str = "b559c25fadbaffa6a7f5277f58560befde40ca3c00226b9a11892faec61a8568";
 
-/// The ZIP's single-key example: three inputs whose records are `01 01 fd b2 1e <A>`,
+/// A single-key spend has three inputs whose records are `01 01 fd b2 1e <A>`,
 /// `01 01 00` and `01 01 00`, 7,989 bytes of inputs and one signature operation.
 #[test]
 fn the_single_key_example_encodes_one_script_and_counts_one_operation() {
@@ -1131,7 +1131,7 @@ fn the_single_key_example_encodes_one_script_and_counts_one_operation() {
     assert!(output.authenticate_spend(&[]).is_err());
 }
 
-/// The ZIP's 2-of-3 example: keys 1 and 3 sign for five inputs. The 15,761-byte first
+/// In a 2-of-3 spend, keys 1 and 3 sign for five inputs. The 15,761-byte first
 /// script, counted without its length prefix, has a budget of two checks, so its three
 /// checking opcodes count as two signature operations.
 #[test]
