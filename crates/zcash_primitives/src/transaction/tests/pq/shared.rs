@@ -155,6 +155,26 @@ fn payload(tx: &Fixture, authorizing: bool) -> Vec<u8> {
 }
 
 #[test]
+fn shared_sighash_info_preserves_the_wire_bytes_and_requires_a_pq_input() {
+    use crate::transaction::v7::sighash_info::SighashInfo;
+
+    let shared = SighashInfo::read(&[1, 1][..]).unwrap();
+    assert_eq!(shared, SighashInfo::Shared);
+    assert_eq!(shared.field_encoding(), &[1, 1]);
+    assert_eq!(shared.pq_variant().unwrap(), PqSighashVariant::Shared);
+    assert!(shared.require_v0().is_err());
+
+    // Unknown variants and associated data still contribute their exact bytes
+    // to the authorizing digest, even though typed inputs reject them.
+    for bytes in [&[1, 2][..], &[2, 1, 0], &[2, 0, 1]] {
+        let other = SighashInfo::read(bytes).unwrap();
+        assert_eq!(other.field_encoding(), bytes);
+        assert!(other.pq_variant().is_err());
+        assert!(other.require_v0().is_err());
+    }
+}
+
+#[test]
 fn shared_spends_verify_from_two_inputs_through_large_consolidations() {
     let key = key(3);
     let body = program(&key.public_key());

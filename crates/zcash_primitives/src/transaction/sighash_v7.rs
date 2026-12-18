@@ -36,7 +36,7 @@ const SCRIPTS_PERSONALIZATION: &[u8; 16] = b"ZTxTrScriptsHash";
 /// S.4b `pq_spent_outputs_digest`.
 const PQ_SPENT_OUTPUTS_PERSONALIZATION: &[u8; 16] = b"ZTxPqSpentOutHsh";
 /// The first byte of every legacy, shielded or individual PQ signature digest preimage.
-const SIGHASH_VARIANT_0: u8 = 0;
+const SIGHASH_VARIANT_0: u8 = super::v7::SIGHASH_INFO_V0[1];
 /// The tag that begins a post-quantum input's signature context. PQ and legacy inputs
 /// sign in the same bundle, the transparent bundle (0, 0), so the tag keeps their
 /// contexts apart: a legacy input's context begins with its previous output's txid.

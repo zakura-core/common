@@ -110,7 +110,7 @@ impl PqSighashVariant {
     /// The `sighashVariant` byte for individual (`00`) or shared (`01`) authorization.
     pub const fn variant_byte(self) -> u8 {
         match self {
-            Self::Individual => 0,
+            Self::Individual => sighash_info::SIGHASH_INFO_V0[1],
             Self::Shared => 1,
         }
     }

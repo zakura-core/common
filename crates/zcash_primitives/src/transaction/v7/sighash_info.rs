@@ -5,6 +5,8 @@ use corez::io::{self, Read, Write};
 
 use zcash_protocol::encoding::{Array, CompactSize};
 
+use super::pq::PqSighashVariant;
+
 /// The field encoding of a `sighashInfo` that selects sighash variant 0, which has no
 /// associated data: `sizeSighashInfo = 1` followed by `sighashVariant = 0`.
 ///
@@ -15,7 +17,7 @@ pub use orchard::bundle::commitments::V7_SIGHASH_INFO_V0 as SIGHASH_INFO_V0;
 /// The field encoding of a `sighashInfo` that selects sighash variant 1, shared
 /// authorization of post-quantum inputs, which has no associated data:
 /// `sizeSighashInfo = 1` followed by `sighashVariant = 1`.
-pub(crate) const SIGHASH_INFO_SHARED: [u8; 2] = [1, 1];
+pub(crate) const SIGHASH_INFO_SHARED: [u8; 2] = [1, PqSighashVariant::Shared.variant_byte()];
 
 /// A `sighashInfo` field of any sighash variant.
 ///
@@ -26,6 +28,8 @@ pub(crate) const SIGHASH_INFO_SHARED: [u8; 2] = [1, 1];
 pub(crate) enum SighashInfo {
     /// Sighash variant 0 with no associated data: [`SIGHASH_INFO_V0`].
     V0,
+    /// Shared PQ authorization with no associated data.
+    Shared,
     /// Any other `sighashInfo`, as its field encoding: `sizeSighashInfo` followed by
     /// `sighashInfo`.
     Other(Vec<u8>),
@@ -34,7 +38,7 @@ pub(crate) enum SighashInfo {
 impl SighashInfo {
     /// Reads a `sighashInfo` field, which holds at least its `sighashVariant` byte.
     ///
-    /// Variant 0 with no associated data is recognized without allocating.
+    /// Known variants without associated data decode without allocating.
     pub(crate) fn read<R: Read>(mut reader: R) -> io::Result<Self> {
         let len: usize = CompactSize::read_t(&mut reader)?;
         if len == 0 {
@@ -45,8 +49,12 @@ impl SighashInfo {
         }
         let mut variant = [0; 1];
         reader.read_exact(&mut variant)?;
-        if len == 1 && variant == [SIGHASH_INFO_V0[1]] {
-            return Ok(Self::V0);
+        if len == 1 {
+            match [1, variant[0]] {
+                SIGHASH_INFO_V0 => return Ok(Self::V0),
+                SIGHASH_INFO_SHARED => return Ok(Self::Shared),
+                _ => {}
+            }
         }
         let mut encoding = Vec::new();
         CompactSize::write(&mut encoding, len)?;
@@ -61,6 +69,7 @@ impl SighashInfo {
     pub(crate) fn field_encoding(&self) -> &[u8] {
         match self {
             Self::V0 => &SIGHASH_INFO_V0,
+            Self::Shared => &SIGHASH_INFO_SHARED,
             Self::Other(encoding) => encoding,
         }
     }
@@ -68,12 +77,10 @@ impl SighashInfo {
     /// The signing variant of a post-quantum input whose authorization carries this
     /// `sighashInfo`: variant 0 or variant 1, each with no associated data. Any other
     /// `sighashInfo` is rejected.
-    pub(crate) fn pq_variant(&self) -> io::Result<super::pq::PqSighashVariant> {
+    pub(crate) fn pq_variant(&self) -> io::Result<PqSighashVariant> {
         match self {
-            Self::V0 => Ok(super::pq::PqSighashVariant::Individual),
-            Self::Other(encoding) if encoding[..] == SIGHASH_INFO_SHARED => {
-                Ok(super::pq::PqSighashVariant::Shared)
-            }
+            Self::V0 => Ok(PqSighashVariant::Individual),
+            Self::Shared => Ok(PqSighashVariant::Shared),
             Self::Other(_) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "a PQ input must use sighash variant 0 or 1 with no associated data",
@@ -86,7 +93,7 @@ impl SighashInfo {
     pub(crate) fn require_v0(&self) -> io::Result<()> {
         match self {
             Self::V0 => Ok(()),
-            Self::Other(_) => Err(io::Error::new(
+            Self::Shared | Self::Other(_) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "v7 signatures must use sighash variant 0 with no associated data",
             )),
