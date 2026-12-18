@@ -1201,8 +1201,8 @@ fn a_shared_check_over_budget_fails_before_verifying() {
     );
 }
 
-/// A 1-of-3 `OP_CHECKPQSIGADD` spend with every signature empty is false, and checks no
-/// signature, so a shared authorization refuses it on both counts.
+/// A 1-of-3 spend with every signature empty fails the threshold. The missing
+/// signature error is reserved for scripts that otherwise succeed.
 #[test]
 fn a_shared_one_of_three_with_no_signatures_fails() {
     use zcash_script::interpreter::CallbackTransactionSignatureChecker;
@@ -1215,19 +1215,17 @@ fn a_shared_one_of_three_with_no_signatures_fails() {
     assert_eq!(verify_all(&tx), Err(PqInputError::ScriptFalse));
 
     let sighash = |_: &Code, _: &zcash_script::signature::HashType| Some([0; 32]);
-    let outcome = PqOutput::committing_to(PARAMETERS, &body)
+    let verdict = PqOutput::committing_to(PARAMETERS, &body)
         .unwrap()
-        .verify_spend_counted(
+        .verify_shared_spend(
             &script,
             &CallbackTransactionSignatureChecker {
                 sighash: &sighash,
                 lock_time: 0,
                 is_final: false,
             },
-        )
-        .unwrap();
-    assert!(!outcome.success);
-    assert_eq!(outcome.signature_checks, 0);
+        );
+    assert_eq!(verdict, Ok(false));
 }
 
 /// Bytes in a later input's script are refused as a script, whatever they hold, before

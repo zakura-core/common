@@ -363,25 +363,21 @@ impl PreparedPqInputs {
             |_: &zcash_script::script::Code, _: &zcash_script::signature::HashType| digest;
         // Every shared input has the same sequence number, so the first input's tells
         // whether all of them are final.
-        let outcome = previous
+        let checker = CallbackTransactionSignatureChecker {
+            sighash: &sighash,
+            lock_time: i64::from(self.lock_time),
+            is_final: input.sequence() == u32::MAX,
+        };
+        match previous
             .pq_output()
-            .verify_spend_counted(
-                &input.script_sig().0.0,
-                &CallbackTransactionSignatureChecker {
-                    sighash: &sighash,
-                    lock_time: i64::from(self.lock_time),
-                    is_final: input.sequence() == u32::MAX,
-                },
-            )
-            .map_err(PqInputError::Output)?;
-        if !outcome.success {
-            Err(PqInputError::ScriptFalse)
-        } else if outcome.signature_checks == 0 {
-            Err(PqInputError::SharedAuthorization(
+            .verify_shared_spend(&input.script_sig().0.0, &checker)
+        {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(PqInputError::ScriptFalse),
+            Err(output::Error::NoSignatureCheck) => Err(PqInputError::SharedAuthorization(
                 SharedPqError::NoSignatureCheck,
-            ))
-        } else {
-            Ok(())
+            )),
+            Err(error) => Err(PqInputError::Output(error)),
         }
     }
 

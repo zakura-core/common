@@ -129,6 +129,13 @@ pub fn run(data: &[u8]) {
             dump()
         );
     }
+    let shared = prod::verify_shared_spend(&script, commitment, Some(digest), lock_time, sequence);
+    if matches!(shared, Ok(true)) != (reference.accepted() && reference.signature_checks > 0) {
+        panic!(
+            "shared verdict: {shared:?} disagrees with reference\n{}",
+            dump()
+        );
+    }
     STATS.bump(if accepted { 1 } else { 2 });
 
     // Nothing accepted for a message it was not signed for.

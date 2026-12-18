@@ -536,17 +536,19 @@ pub fn run(data: &[u8]) {
                         // also check a signature.
                         let shared = tx.shared();
                         let pq_input = &tx.pq_inputs[if shared { 0 } else { i }];
-                        let signer = prod::verify_spend_counted(
+                        let verify = if shared {
+                            prod::verify_shared_spend
+                        } else {
+                            prod::verify_spend
+                        };
+                        let signer = verify(
                             &pq_input.script,
                             pq_input.coin.commitment,
-                            *digest,
+                            Some(*digest),
                             tx.lock_time,
                             pq_input.sequence,
                         );
-                        let signer_accepts = matches!(
-                            signer,
-                            Ok((true, checks)) if !shared || checks > 0
-                        );
+                        let signer_accepts = matches!(signer, Ok(true));
                         if signer_accepts != production[i].accepted() {
                             panic!(
                                 "{}",

@@ -881,7 +881,11 @@ pub(crate) fn script_spends(
     checker: &CallbackTransactionSignatureChecker<'_>,
     shared: bool,
 ) -> bool {
-    coin.pq_output()
-        .verify_spend_counted(&script.0.0, checker)
-        .is_ok_and(|outcome| outcome.success && (!shared || outcome.signature_checks > 0))
+    let output = coin.pq_output();
+    let verdict = if shared {
+        output.verify_shared_spend(&script.0.0, checker)
+    } else {
+        output.verify_spend(&script.0.0, checker)
+    };
+    matches!(verdict, Ok(true))
 }
