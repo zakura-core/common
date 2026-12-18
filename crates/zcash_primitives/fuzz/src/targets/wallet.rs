@@ -87,6 +87,7 @@ fn network() -> LocalNetwork {
         nu6_3: at(10),
         nu7: at(11),
         nu8: at(NU8),
+        nu9: None,
     }
 }
 

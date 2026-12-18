@@ -24,13 +24,11 @@
 //! that same output, amount and transaction, and must invoke these rules only where they
 //! have been activated.
 //!
-//! These rules take the signed message from the caller's digest callback, which must
-//! supply the ZIP 248 sighash variant 0 digest for the input. That digest commits to every
-//! effect of the transaction (through the transaction identifier), to every spent output,
-//! and to the input's own position. It does not commit to the input scripts of other
-//! inputs, and nothing here can check that the callback supplies it.
+//! The caller's digest callback must supply the individual digest for
+//! [`PqOutput::verify_spend`] or the shared digest for [`PqOutput::verify_shared_spend`].
+//! Only the caller can check which digest applies and which inputs it covers.
 //!
-//! All three PQ signature opcodes request the variant 0 digest with implicit `SIGHASH_ALL`.
+//! All three PQ signature opcodes request the digest with implicit `SIGHASH_ALL`.
 //!
 //! No output rule can check the committed body, which is hidden until the spend:
 //! committing to an unsatisfiable or anyone-can-spend body remains possible, and remains
@@ -84,6 +82,8 @@ const _: () = assert!(20 + 40 + 2 + SIGNING_CONTEXT.len() + 32 <= 128);
 pub enum Error {
     /// The pushed script does not match the previous output's commitment.
     CommitmentMismatch,
+    /// A shared spend's script succeeded without verifying a signature.
+    NoSignatureCheck,
     /// Bounded preliminary parsing or PQ execution rejected the input.
     Pq(pq::Error),
 }
@@ -92,6 +92,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::CommitmentMismatch => f.write_str("PQ output commitment mismatch"),
+            Self::NoSignatureCheck => f.write_str("shared PQ spend verified no signature"),
             Self::Pq(error) => write!(f, "PQ input failed: {error}"),
         }
     }
@@ -172,14 +173,15 @@ impl PqOutput {
         })
     }
 
-    /// Verifies a spend of this output, authenticating the committed script first.
+    /// Verifies an individual spend, authenticating the committed script first.
     ///
     /// `input` is the original serialized spending input, and `transaction` must be bound
     /// to this same output, amount and transaction. PQ execution has fixed rules,
     /// including absolute locktimes, canonical input pushes, a single final stack item and
     /// the shared operation-count limit, so it takes no legacy interpreter flags.
     ///
-    /// The digest callback receives the executed script, which is exactly the script this
+    /// The callback must supply the ZIP 248 variant 0 digest for this input's position.
+    /// It receives the executed script, which is exactly the script this
     /// output commits to. The v7 digest also commits to the previous output, hence directly
     /// to its format, scheme and commitment, and through the commitment to the body.
     ///
@@ -192,6 +194,31 @@ impl PqOutput {
         input: &[u8],
         transaction: &CallbackTransactionSignatureChecker<'_>,
     ) -> Result<bool, Error> {
+        self.verify_spend_inner(input, transaction, false)
+    }
+
+    /// Verifies the first input's script for a shared PQ transparent spend.
+    ///
+    /// The caller must check activation and input compatibility and supply the shared
+    /// digest covering the transaction and every spent coin through `transaction`.
+    ///
+    /// Applies the same script rules as [`Self::verify_spend`]. A false script returns
+    /// `Ok(false)`. A true script must have verified at least one signature over the
+    /// shared digest or this returns [`Error::NoSignatureCheck`].
+    pub fn verify_shared_spend(
+        &self,
+        input: &[u8],
+        transaction: &CallbackTransactionSignatureChecker<'_>,
+    ) -> Result<bool, Error> {
+        self.verify_spend_inner(input, transaction, true)
+    }
+
+    fn verify_spend_inner(
+        &self,
+        input: &[u8],
+        transaction: &CallbackTransactionSignatureChecker<'_>,
+        require_signature: bool,
+    ) -> Result<bool, Error> {
         let selected = self.authenticate_spend(input)?;
         let parameters = selected.parameters;
         // Copy only an authenticated, size-bounded script.
@@ -203,8 +230,8 @@ impl PqOutput {
             SIGNING_CONTEXT,
             transaction,
             selected.input.input_bytes(),
+            require_signature,
         )
-        .map_err(Error::from)
     }
 }
 

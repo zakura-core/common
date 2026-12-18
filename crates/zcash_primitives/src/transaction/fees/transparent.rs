@@ -38,7 +38,8 @@ impl InputSize {
     ) -> Self {
         match self {
             Self::Known(size)
-                if params.is_nu_active(zcash_protocol::consensus::NetworkUpgrade::Nu8, height) =>
+                if zcash_protocol::consensus::nu8_activation_height(params)
+                    .is_some_and(|nu8| nu8 <= height) =>
             {
                 Self::Known(size.saturating_add(crate::transaction::v7::SIGHASH_INFO_V0.len()))
             }

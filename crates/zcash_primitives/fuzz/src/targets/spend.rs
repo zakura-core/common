@@ -20,8 +20,8 @@ use crate::keys;
 use crate::production as prod;
 use crate::reference::script::{self as rs, Coin};
 use crate::reference::tx::{
-    LegacyInput, LegacyOutput, MAX_MONEY, NU7_BRANCH_ID, NU8_BRANCH_ID, PqInput, PqOutput, Tx,
-    TxVerdict, V7_HEADER, V7_VERSION_GROUP_ID,
+    LegacyInput, LegacyOutput, MAX_MONEY, NU7_BRANCH_ID, NU8_BRANCH_ID, NU9_BRANCH_ID, PqInput,
+    PqOutput, Tx, TxVerdict, V7_HEADER, V7_VERSION_GROUP_ID,
 };
 use crate::soak::Stats;
 
@@ -158,9 +158,10 @@ fn edit(tx: &mut Tx, spends: &mut [Spend], signed: &[[u8; 32]], input: &mut Inpu
             "expiry height"
         }
         1 => {
-            tx.branch_id = match input.u8() % 3 {
+            tx.branch_id = match input.u8() % 4 {
                 0 => NU7_BRANCH_ID,
                 1 => NU8_BRANCH_ID,
+                2 => NU9_BRANCH_ID,
                 _ => input.u32(),
             };
             "branch id"
