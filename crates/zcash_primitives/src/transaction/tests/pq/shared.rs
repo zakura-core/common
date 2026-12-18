@@ -182,16 +182,21 @@ fn shared_spends_verify_from_two_inputs_through_large_consolidations() {
         let mut tx = shared(&body, u32::try_from(count).unwrap());
         sign_single(&mut tx, &key, &body);
         assert_eq!(tx.check_v7_transaction_rules(), Ok(()), "{count} inputs");
-        tx.prepare_pq_inputs(&[], &tx.spent)
-            .unwrap()
-            .verify_all()
-            .unwrap();
+        let prepared = tx.prepare_pq_inputs(&[], &tx.spent).unwrap();
+        let expected = pq_digest(&tx, 0);
         let parsed = authorized(&tx);
         assert_eq!(
             parsed.check_v7_transaction_rules(),
             Ok(()),
             "{count} inputs"
         );
+        drop(parsed);
+        drop(tx);
+        assert_eq!(prepared.input_digest(count - 1), Some(expected));
+        assert_eq!(prepared.input_digest(count), None);
+        assert_eq!(prepared.verify(count), Err(PqInputError::MissingInput));
+        assert_eq!(prepared.verify(count - 1), Ok(()));
+        assert_eq!(prepared.verify_all(), Ok(()));
     }
 }
 

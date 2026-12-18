@@ -104,7 +104,7 @@ impl SighashPrefix {
             to_hash_v7(consensus_branch_id, txid_parts).ok_or(SighashError::MissingV7Digests)?;
         // Every signer commits to the PQ coins spent, so a host cannot describe them to two
         // signers of one transaction in two different ways.
-        let pq_spent_outputs = spent.pq_spent_outputs_digest();
+        let pq_spent_outputs = SpentOutputs::pq_spent_outputs_digest(&spent.pq);
         let mut prefix = hasher(SIGHASH_V7_PERSONALIZATION);
         prefix.write_all(&[SIGHASH_VARIANT_0]).unwrap();
         for part in [
@@ -115,12 +115,9 @@ impl SighashPrefix {
         ] {
             prefix.write_all(part.as_bytes()).unwrap();
         }
-        let digest32 = |hash: &Blake2bHash| -> [u8; 32] {
-            hash.as_bytes().try_into().expect("a 32-byte digest")
-        };
         // `spent` holds one amount per legacy input.
         let shared = (pq_sighash_variant == PqSighashVariant::Shared && spent.amounts.is_empty())
-            .then(|| shared_digest_of(&digest32(&txid), &digest32(&pq_spent_outputs)));
+            .then(|| shared_digest_of(digest32(&txid), digest32(&pq_spent_outputs)));
         Ok(Self {
             state: prefix.0,
             shared,
@@ -164,6 +161,23 @@ impl SighashPrefix {
             self.digest(BundleId::TRANSPARENT, &context),
         ))
     }
+}
+
+fn digest32(hash: &Blake2bHash) -> &[u8; 32] {
+    hash.as_bytes().try_into().expect("a 32-byte digest")
+}
+
+/// The verifier has already checked the shared layout and all spent coins.
+/// Hash those coins in input order without copying them or building a variant 0 prefix.
+pub(super) fn shared_verification_digest(
+    branch: super::TransactionBranch,
+    txid_parts: &TxDigests<Blake2bHash>,
+    coins: &[PqTxOut],
+) -> Option<[u8; 32]> {
+    let txid = to_hash_v7(branch, txid_parts)?;
+    let spent = SpentOutputs::pq_spent_outputs_digest(coins);
+    let digest = shared_digest_of(digest32(&txid), digest32(&spent));
+    Some(*digest32(&digest))
 }
 
 /// Hashes the 67 bytes `01 || txid || pq_spent_outputs || 00 00` with
@@ -486,9 +500,9 @@ impl SpentOutputs {
     ///
     /// Without PQ inputs, including when the transparent bundle is absent, this is
     /// `BLAKE2b-256("ZTxPqSpentOutHsh", [])`.
-    fn pq_spent_outputs_digest(&self) -> Blake2bHash {
+    fn pq_spent_outputs_digest(coins: &[PqTxOut]) -> Blake2bHash {
         let mut h = hasher(PQ_SPENT_OUTPUTS_PERSONALIZATION);
-        for coin in &self.pq {
+        for coin in coins {
             coin.write(&mut h).unwrap();
         }
         h.finalize()
