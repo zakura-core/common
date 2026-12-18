@@ -35,3 +35,38 @@ python3 scripts/zip248/format_vectors.py /tmp/v7_vectors.txt \
     crates/zcash_primitives/src/transaction/v7/tests/vectors.rs
 cargo fmt --all
 ```
+
+## Signed PQ transparent transactions
+
+Run `python3 scripts/pq_eval.py verify` from the workspace root with the pinned
+Rust toolchain and Python 3.10 or later. The runner checks these properties
+and replays the saved differential cases, including two controls that must
+produce a disagreement with the deliberately modified reference.
+
+| Rule | Independent expectation | Common path |
+| --- | --- | --- |
+| ZIP 248 encoding, identifiers and signing messages | Python encodes the ordered outpoints, deltas and authorizations, then hashes them | v7 builder, writer, reader and signing requests |
+| ZIP 273 scripts and value balance | Python builds the single-key and sorted threshold bodies, verifies commitments and balances the amounts | PQ input preparation and verification |
+| ZIP 317 fees | Weight the inputs together before rounding and check the output floor | Standard builder fee |
+| ZIP 374 signing | Independent signers combine partial signatures to reproduce the frozen transaction | PCZT signer, combiner, finalizer and extractor |
+| ZIP 273 and ZIP 316 receivers | Address vectors and independent receiver codec | PQ lookup and Unified Address tests |
+| Signing batches | All-or-nothing responses and retained state on refusal | Builder and PCZT tests, wallet replay |
+
+The portable v1 JSON in `crates/zcash_primitives/tests/pq_vectors.json` uses
+raw wire-order hex, zatoshis, Bonsai v1 (format 0, scheme 1), and the
+`ZcashT` context. All inputs are synthetic. The sole output receives the
+balance after fees. The legacy script signature is supplied to the encoder.
+Rust reconstructs each transaction and verifies every PQ transparent input.
+The differential verifier shares Bonsai with production. This is not
+independent verification of the signature primitive or legacy ECDSA.
+
+For intentional specification changes, run the following from the root.
+Review the candidate separately from the implementation before replacing
+the frozen JSON. Require another maintainer's approval of changed expectations.
+
+```sh
+export PQ_VECTOR_OUTPUT="$(mktemp -d)/candidate.json"
+cargo test --locked -p zakura-primitives --features transparent-inputs,test-dependencies \
+  --test pq_conformance -- --ignored --exact export_signed_vectors
+python3 -c 'import os,pathlib; from scripts.zip248.pq_signed import verify_file; print(verify_file(pathlib.Path(os.environ["PQ_VECTOR_OUTPUT"])))'
+```

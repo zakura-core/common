@@ -3,3 +3,8 @@
 /.github/workflows/publish-crates.yml   @p0mvn @ebfull @czarcas7ic @ValarDragon
 /.github/scripts/release_environment.py @p0mvn @ebfull @czarcas7ic @ValarDragon
 /.github/scripts/publish_crates.py      @p0mvn @ebfull @czarcas7ic @ValarDragon
+
+# Require independent review of PQ transparent expectations.
+/crates/zcash_primitives/tests/pq_vectors.json @p0mvn @ebfull @czarcas7ic @ValarDragon
+/scripts/zip248/ @p0mvn @ebfull @czarcas7ic @ValarDragon
+/crates/zcash_primitives/fuzz/src/reference/ @p0mvn @ebfull @czarcas7ic @ValarDragon
