@@ -77,6 +77,9 @@ impl pq::SignatureChecker for Checker<'_, '_> {
 /// valid-length key is false.
 ///
 /// The callback supplies the v7 digest for this input.
+///
+/// The result also counts the checks that ran with a non-empty signature; see
+/// [`pq::eval_script_counted`].
 pub(super) fn verify_script(
     parameters: ParameterSet,
     arguments: &[u8],
@@ -84,8 +87,8 @@ pub(super) fn verify_script(
     context: &[u8],
     transaction: &CallbackTransactionSignatureChecker<'_>,
     input_bytes: usize,
-) -> Result<bool, pq::Error> {
-    pq::eval_script(
+) -> Result<pq::ScriptOutcome, pq::Error> {
+    pq::eval_script_counted(
         arguments,
         program,
         &Checker {
