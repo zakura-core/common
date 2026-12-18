@@ -175,9 +175,10 @@ impl Effects {
         Ok(Auth { legacy, pq })
     }
 
-    /// Assembles the typed parts from these effects and the authorizing data, each of
-    /// which must use sighash variant 0. A legacy bundle with neither inputs nor outputs
-    /// is `None`, as are PQ parts with neither.
+    /// Assembles the typed parts from these effects and the authorizing data.
+    /// Legacy inputs require sighash variant 0. PQ inputs must agree on variant 0 or 1.
+    /// The legacy bundle and the PQ parts are each `None` if their own inputs and
+    /// outputs are both empty.
     pub(crate) fn into_parts(self, auth: Auth) -> io::Result<Parts> {
         assert_eq!(
             self.inputs.len(),

@@ -1,9 +1,9 @@
 // Property tests of what a post-quantum signature digest commits to, and of the v7
 // encoding of post-quantum inputs and outputs.
 //
-// ZIP 273 "Digests" defines the digest a PQ input signs as the ZIP 248 "Variant 0
-// Signature Digest" of the transparent bundle, with the PQ input context of S.7. That
-// digest is a hash of:
+// These tests cover individually authorized PQ inputs. ZIP 273 "Digests" uses
+// the ZIP 248 "Variant 0 Signature Digest" of the transparent bundle with the PQ
+// input context of S.7. That digest is a hash of:
 //
 // - S.2 `txid_digest`: the header (T.1: version, branch, expiry height), the value pool
 //   deltas (T.2) and the effects of every bundle (T.3). For the transparent bundle that

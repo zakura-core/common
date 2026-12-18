@@ -46,8 +46,7 @@ fn hasher(personal: &[u8; 16]) -> StateWrite {
     StateWrite(Params::new().hash_length(32).personal(personal).to_state())
 }
 
-/// The part of the variant 0 signature digest that every signature of a transaction
-/// shares: S.1 through S.4, then S.4b.
+/// The prefix common to all variant 0 signatures in a transaction, S.1 through S.4b.
 ///
 /// S.4b, `pq_spent_outputs_digest`, extends ZIP 248's variant 0 digest for the
 /// post-quantum (PQ) inputs of the transparent bundle. It sits between S.4 and S.5, so
@@ -62,8 +61,8 @@ fn hasher(personal: &[u8; 16]) -> StateWrite {
 /// signature has none. So every variant 0 digest commits to the coins of every input,
 /// through S.3, S.4 and S.4b.
 ///
-/// Each signature digest continues a copy of this hash state with the signature's bundle
-/// and context, so the transaction-wide digests are computed once per transaction.
+/// Each variant 0 digest continues a copy of this hash state with the signature's
+/// bundle and context, so the transaction-wide digests are computed once.
 ///
 /// For a transaction whose PQ inputs share one authorization, it also holds the one
 /// digest that all of their signatures sign; see [`SighashPrefix::shared_digest`].
@@ -229,10 +228,12 @@ pub(crate) fn v7_signature_hash<
     V7SignatureHashes::from_parts(tx, txid_parts, &[])?.signature_hash(signable_input)
 }
 
-/// Prepared variant-0 signature hashes for one v7 transaction. Preparation reads the
-/// outputs that the legacy transparent inputs spend from the transaction's transparent
-/// authorizing context once, and takes the PQ coins that the PQ inputs spend. The caller
-/// must supply the actual spent outputs of both kinds, in input order.
+/// Prepared signature hashes for one v7 transaction. Legacy transparent and shielded
+/// signatures use variant 0. PQ inputs use variant 0 for individual authorization
+/// or variant 1 for shared authorization.
+///
+/// The caller supplies the actual spent outputs in input order, through the transparent
+/// authorizing context for legacy inputs and directly for PQ inputs.
 pub struct V7SignatureHashes<'a, A: Authorization> {
     tx: &'a TransactionData<A>,
     spent: SpentOutputs,
@@ -361,10 +362,10 @@ impl<'a, A: Authorization> V7SignatureHashes<'a, A> {
 
     /// Computes the digest that the signatures of the post-quantum input at `index` sign.
     ///
-    /// The digest continues the shared prefix, which commits to the transaction
+    /// For individual authorization, the variant 0 prefix commits to the transaction
     /// identifier (so to every PQ input and output), to the outputs the legacy
-    /// transparent inputs spend, and to the PQ coins every PQ input spends (S.4b), with
-    /// the transparent bundle's identifier (0, 0) and this context:
+    /// transparent inputs spend, and to the PQ coins every PQ input spends (S.4b).
+    /// The digest appends the transparent bundle's identifier (0, 0) and the input context:
     ///
     /// - the 16-byte tag `ZTxPqSigContext_`;
     /// - the input's previous output (36 bytes: 32-byte hash, 4-byte little-endian

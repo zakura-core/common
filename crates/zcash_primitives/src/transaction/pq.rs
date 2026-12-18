@@ -5,9 +5,9 @@
 //! there is no fallback to legacy script verification: an input either satisfies the
 //! script its previous output commits to, or the transaction is invalid.
 //!
-//! When the PQ inputs share one authorization ([`PqSighashVariant::Shared`]), the first
-//! input's script is evaluated once, against the one shared digest, and its verdict is
-//! every input's. A later input's own empty script is never scanned or run.
+//! When PQ inputs share one authorization ([`PqSighashVariant::Shared`]), the first
+//! script's verdict applies to every input. [`PreparedPqInputs::verify_all`] runs
+//! that script once against the shared digest and skips the later empty scripts.
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -101,10 +101,9 @@ impl<A: Authorization> TransactionData<A>
 where
     A::TransparentAuth: bundle::Authorization<ScriptSig = Script>,
 {
-    /// Does the work that verifying the transaction's post-quantum inputs shares, once:
-    /// checks the previous outputs and the transparent value pool delta, and computes the parts of every PQ
-    /// signature digest that do not depend on the input. Verify each input with
-    /// [`PreparedPqInputs::verify`], in time proportional to that input.
+    /// Checks the previous outputs and the transparent value pool delta, then prepares
+    /// the signature digests for all PQ inputs. Use [`PreparedPqInputs::verify_all`]
+    /// to check them together or [`PreparedPqInputs::verify`] to check one input.
     ///
     /// The caller resolves every outpoint and decides whether post-quantum inputs and
     /// outputs are active. `transparent_previous_outputs` are the outputs the legacy
@@ -264,9 +263,9 @@ impl<A: Authorization> TransactionData<A> {
 /// The transaction can be dropped after preparation. Prepare a new verifier whenever
 /// the transaction changes, including when only an input script changes.
 ///
-/// It may be shared between threads, which may verify its inputs in any order. For a
-/// shared authorization, the first verification of any input evaluates the first input's
-/// script, and every other verification waits for and returns that verdict.
+/// Threads may verify inputs in any order. With `std`, the first caller to verify
+/// any input of a shared spend evaluates the first script and caches its verdict
+/// for all callers. Without `std`, use [`Self::verify_all`] to run the script once.
 ///
 /// # Signature operations
 ///
@@ -277,9 +276,8 @@ impl<A: Authorization> TransactionData<A> {
 /// so counting it that way also gives zero.
 #[derive(Clone, Debug)]
 pub struct PreparedPqInputs {
-    /// The digest state that every signature digest of the transaction continues, or
-    /// `None` if its digests are undefined. It commits to every legacy and PQ previous
-    /// output.
+    /// The variant 0 prefix and, for shared authorization, the variant 1 digest.
+    /// `None` if the transaction's digests are undefined.
     prefix: Option<SighashPrefix>,
     /// How the PQ inputs are authorized.
     sighash_variant: PqSighashVariant,
@@ -291,16 +289,15 @@ pub struct PreparedPqInputs {
 }
 
 impl PreparedPqInputs {
-    /// Checks the PQ input at `index` of the prepared transaction, in time proportional
-    /// to that input. Returns [`PqInputError::MissingInput`] for an out-of-range index.
+    /// Checks the PQ input at `index` of the prepared transaction.
+    /// Returns [`PqInputError::MissingInput`] for an out-of-range index.
     ///
-    /// The input's `scriptSig` must push the committed script last, hashing to the
-    /// previous output's commitment, and that script must then succeed.
+    /// For individual authorization, the input's `scriptSig` must push the committed
+    /// script last. That script must hash to the previous output's commitment and succeed.
     ///
-    /// If the PQ inputs share one authorization, every index in range gets the verdict of
-    /// the first input's script, evaluated once against the shared digest, which must also
-    /// have run at least one signature check with a non-empty signature
-    /// ([`SharedPqError::NoSignatureCheck`] otherwise). With `std`, the verdict is
+    /// For shared authorization, every index in range gets the first script's verdict.
+    /// A successful script must also verify at least one nonempty signature over the
+    /// shared digest ([`SharedPqError::NoSignatureCheck`] otherwise). With `std`, the verdict is
     /// computed once and kept, so verifying every input costs one evaluation. Without
     /// `std` nothing is kept, and each call evaluates the first input's script again.
     /// Call [`Self::verify_all`] to evaluate it once with or without `std`.

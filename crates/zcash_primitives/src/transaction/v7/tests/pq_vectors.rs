@@ -612,8 +612,7 @@ fn a_pq_output_with_an_undefined_format_or_scheme_does_not_decode() {
     }
 }
 
-/// The draft ZIP's worked example: 100 ZEC paid to the commitment of its example key's
-/// single-key body encodes as these 42 bytes.
+/// A 100 ZEC output locked to this single-key script commitment encodes as 42 bytes.
 #[test]
 fn the_draft_zip_worked_example_output_encodes_as_specified() {
     let commitment: [u8; 32] =

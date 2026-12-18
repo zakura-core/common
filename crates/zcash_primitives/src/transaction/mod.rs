@@ -644,6 +644,11 @@ impl<A: Authorization> TransactionData<A> {
     /// lockboxes, and has a coinbase delta equal to the block subsidy less the lockbox
     /// deposits and the ZIP 235 fee contribution.
     ///
+    /// Shared authorization requires the NU9 branch, at least two PQ inputs with
+    /// equal sequence numbers and no legacy transparent inputs. For [`Authorized`]
+    /// transactions, the first PQ input must have a nonempty script and every later
+    /// PQ input must have an empty script.
+    ///
     /// It does not verify proofs or signatures, or any rule on the contents of a shielded
     /// bundle, and it does not check the limit of 65,535 Sapling spends, Sapling outputs,
     /// and Orchard or Ironwood actions, or a nullifier that the transaction repeats.

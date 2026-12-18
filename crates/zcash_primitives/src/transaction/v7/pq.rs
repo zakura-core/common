@@ -49,14 +49,13 @@
 //!
 //! By default each PQ input carries its own script and signatures, which sign a digest
 //! naming that input (sighash variant 0). From NU9 a transaction may instead authorize
-//! all of its PQ inputs together (sighash variant 1, provisional byte `01`): every
-//! transparent input is a PQ input, there are at least two of them,
-//! every coin they spend has the same format, scheme and commitment, and every input has
-//! the same sequence number. The first input carries the script and its signatures, each
-//! later input an empty script. One digest, which names no single input, covers the whole
-//! transaction and every spent coin, and the validator runs the script once. At least one
-//! signature check with a non-empty signature must run, so a spend is always bound to
-//! that digest.
+//! all of its PQ inputs together (sighash variant 1). This requires at least two PQ
+//! inputs, no legacy transparent inputs and the same sequence number on every input.
+//! All spent PQ coins must have the same format, scheme and commitment.
+//!
+//! The first input carries the script and its signatures. Each later script is empty.
+//! The validator runs the first script once. It must succeed and verify at least one
+//! nonempty signature over a digest that covers the transaction and every spent PQ coin.
 //!
 //! [`PqOutput::verify_spend`]: ::transparent::pq::output::PqOutput::verify_spend
 
@@ -110,8 +109,7 @@ pub enum PqSighashVariant {
 }
 
 impl PqSighashVariant {
-    /// The `sighashVariant` byte. Variant 1's byte is provisional until the ZIP Editors
-    /// assign one.
+    /// The `sighashVariant` byte for individual (`00`) or shared (`01`) authorization.
     pub const fn variant_byte(self) -> u8 {
         match self {
             Self::Individual => 0,

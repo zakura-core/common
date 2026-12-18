@@ -1,8 +1,6 @@
-//! A v7 transaction with a transparent bundle, its ZIP 248 encoding, and the signature
-//! digest of a PQ input, written from ZIP 248 ("Transaction Format", "Transparent Bundle",
-//! "TxId Digest", "Variant 0 Signature Digest", "Transparent Digests"), ZIP 273, and the
-//! draft ZIP "Shared Authorization for Post-Quantum Transparent Inputs", not from
-//! `zcash_primitives`.
+//! An independent model of the ZIP 248 transparent bundle encoding and the individual
+//! and shared signature digests for PQ inputs. It implements the transaction and
+//! spending rules of ZIPs 248 and 273 without calling `zcash_primitives`.
 //!
 //! A PQ input signs alone under sighash variant 0. From NU9 the PQ inputs may instead
 //! share one authorization under variant 1: every PQ input's `sighashInfo` is the single
