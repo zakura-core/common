@@ -24,8 +24,8 @@
 //!   body, partial signatures, and key origins;
 //! - the Transaction Extractor ([`Bundle::extract`]) gives the authorized PQ parts.
 //!
-//! A PQ signature digest is a digest in the transparent bundle. Its context begins with a
-//! tag that keeps it apart from a legacy input's digest, and ends with the input's index
+//! An individual PQ signature digest includes a context that begins with a
+//! tag separating it from a legacy input's digest and ends with the input's index
 //! among the PQ inputs (see [`V7SignatureHashes::pq_signature_hash`]). Every v7 signature
 //! digest, legacy transparent and shielded ones included, commits to the transaction
 //! identifier, to the amounts and script public keys of the coins every legacy
@@ -64,11 +64,10 @@
 //!   signature check, and writes an empty script for every later input;
 //! - the Transaction Extractor gives PQ parts that select the shared variant.
 //!
-//! The entry is the only record of the choice: the transaction identifier is the same
-//! for both variants. A party that removes it from every input leaves a valid individual
-//! section with the same effects, which no role can tell apart from one built that way,
-//! and which pays the smaller shared fee, so its transaction will not relay. Keep the
-//! section's proprietary entries when passing it on.
+//! Both variants have the same transaction identifier. Removing every marker from
+//! an unsigned proposal makes the section look like an individual spend. Its fee
+//! may then be too low for relay. Keep the original proposal and combine returned
+//! copies with it so [`Bundle::merge`] can detect a change of signing mode.
 //!
 //! [`V7SignatureHashes::new`]: crate::transaction::sighash::V7SignatureHashes::new
 //! [`V7SignatureHashes::pq_signature_hash`]: crate::transaction::sighash::V7SignatureHashes::pq_signature_hash
@@ -109,10 +108,9 @@ pub use tx_extractor::TxExtractorError;
 /// others do not. An input made with [`Input::parse`] may carry it, so a section is only
 /// known to share once one of those checks has passed.
 ///
-/// The entry does not survive a party that strips proprietary entries from every input:
-/// the result is an individual section with the same effects and transaction
-/// identifier, which signs into a valid transaction that pays the smaller shared fee
-/// and will not relay. Nothing in the section can detect this.
+/// If all markers are removed from an unsigned proposal, the section alone cannot
+/// distinguish it from an individual spend. Combine replies with the original
+/// proposal to check that the signing mode is preserved.
 pub const SHARED_AUTHORIZATION_KEY: &str = "zcash:pq_sighash_variant";
 
 /// The value of [`SHARED_AUTHORIZATION_KEY`]: the one byte that selects shared
