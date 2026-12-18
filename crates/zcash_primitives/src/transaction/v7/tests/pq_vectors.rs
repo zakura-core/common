@@ -733,3 +733,61 @@ fn print_vectors() {
             .unwrap(),
     );
 }
+
+/// PQ parts with outputs but no inputs carry no `sighashInfo` on the wire, so they are
+/// always authorized individually: asking for shared authorization changes nothing, and
+/// the transaction reads back as it was built.
+#[test]
+fn pq_outputs_without_inputs_cannot_select_shared_authorization() {
+    use crate::transaction::{
+        sighash::{SighashError, V7SignatureHashes},
+        v7::PqSighashVariant,
+    };
+
+    let tx = coinbase();
+    let parts = tx
+        .pq_parts()
+        .unwrap()
+        .clone()
+        .with_sighash_variant(PqSighashVariant::Shared);
+    assert_eq!(parts.sighash_variant(), PqSighashVariant::Individual);
+    let verifying = TransactionData::<super::transaction::Verifying>::from_parts_v7_with_pq(
+        tx.consensus_branch_id(),
+        tx.lock_time(),
+        tx.expiry_height(),
+        None,
+        None,
+        None,
+        None,
+        tx.v7_fields().cloned().unwrap(),
+        Some(parts.clone().map_script_sigs(|script| script)),
+    )
+    .unwrap();
+    assert_eq!(
+        V7SignatureHashes::new(&verifying, &[])
+            .unwrap()
+            .shared_pq_signature_hash()
+            .err(),
+        Some(SighashError::NotSharedPqAuthorization)
+    );
+
+    let marked = TransactionData::<crate::transaction::Authorized>::from_parts_v7_with_pq(
+        tx.consensus_branch_id(),
+        tx.lock_time(),
+        tx.expiry_height(),
+        None,
+        None,
+        None,
+        None,
+        tx.v7_fields().cloned().unwrap(),
+        Some(parts),
+    )
+    .unwrap();
+    let marked = marked.freeze().unwrap();
+    assert_eq!(marked.pq_parts(), tx.pq_parts());
+    let mut bytes = Vec::new();
+    marked.write(&mut bytes).unwrap();
+    let read_back = Transaction::read(&bytes[..], BranchId::Nu8).unwrap();
+    assert_eq!(read_back.pq_parts(), marked.pq_parts());
+    assert_eq!(read_back.txid(), tx.txid());
+}

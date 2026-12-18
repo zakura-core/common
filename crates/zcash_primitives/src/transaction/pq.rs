@@ -4,6 +4,10 @@
 //! bundle ([`PqParts`](super::v7::PqParts)). Every one of them spends a PQ output, so
 //! there is no fallback to legacy script verification: an input either satisfies the
 //! script its previous output commits to, or the transaction is invalid.
+//!
+//! When the PQ inputs share one authorization ([`PqSighashVariant::Shared`]), the first
+//! input's script is evaluated once, against the one shared digest, and its verdict is
+//! every input's. A later input's own empty script is never scanned or run.
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -20,15 +24,15 @@ use zcash_script::interpreter::CallbackTransactionSignatureChecker;
 use super::sighash::V7SignatureHashes;
 use super::{
     Authorization, TransactionData, TxIdDigester,
-    sighash_v7::{SighashPrefix, SpentOutputs},
-    v7::{PqTxIn, PqTxOut},
+    sighash_v7::{SighashPrefix, SpentOutputs, pq_sighash_variant},
+    v7::{PqSighashVariant, PqTxIn, PqTxOut, SharedPqError},
 };
 
 #[cfg(feature = "pczt")]
 pub mod pczt;
 
 /// A PQ input could not be verified.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PqInputError {
     /// The transaction has no PQ input at this index.
     MissingInput,
@@ -42,6 +46,9 @@ pub enum PqInputError {
     ScriptFalse,
     /// The previous output or its spending script failed PQ validation.
     Output(output::Error),
+    /// The PQ inputs share one authorization, and the transaction, its spent coins or the
+    /// first input's evaluation breaks a condition for it.
+    SharedAuthorization(SharedPqError),
 }
 
 impl fmt::Display for PqInputError {
@@ -56,6 +63,7 @@ impl fmt::Display for PqInputError {
             ),
             Self::ScriptFalse => f.write_str("the PQ spending script evaluated to false"),
             Self::Output(e) => e.fmt(f),
+            Self::SharedAuthorization(e) => e.fmt(f),
         }
     }
 }
@@ -64,6 +72,7 @@ impl core::error::Error for PqInputError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Output(e) => Some(e),
+            Self::SharedAuthorization(e) => Some(e),
             _ => None,
         }
     }
@@ -118,6 +127,16 @@ where
     /// caller prepares it anyway. The caller also checks what one transaction cannot: that
     /// each PQ input spends a PQ output, and that each legacy input spends a legacy one.
     ///
+    /// If the PQ inputs share one authorization, this also checks every condition for it
+    /// that does not need the script to run, returning
+    /// [`PqInputError::SharedAuthorization`] for the first it breaks: the transaction is
+    /// in the NU9 branch, has at least two PQ inputs and no legacy
+    /// inputs, every PQ input has the first one's sequence number, the first input's
+    /// script is not empty and every later one's is, and every spent coin is a format 0,
+    /// Bonsai coin with the first coin's commitment. These repeat the checks of
+    /// [`TransactionData::check_v7_transaction_rules`], so a caller that verifies inputs
+    /// without calling it still enforces them.
+    ///
     /// [`V7SignatureHashes::pq_signature_hash`]: super::sighash::V7SignatureHashes::pq_signature_hash
     pub fn prepare_pq_inputs(
         &self,
@@ -132,6 +151,16 @@ where
             return Err(PqInputError::PreviousOutputCount);
         }
         self.check_transparent_delta(transparent_previous_outputs, pq_previous_outputs)?;
+        let sighash_variant = pq_sighash_variant(self);
+        if sighash_variant == PqSighashVariant::Shared {
+            check_shared_spend(
+                self.branch.rules(),
+                transparent_inputs,
+                parts.inputs(),
+                pq_previous_outputs,
+            )
+            .map_err(PqInputError::SharedAuthorization)?;
+        }
         // An undefined digest fails a signature check, but the committed script
         // may succeed without checking any signatures.
         let prefix = SpentOutputs::from_context(
@@ -140,10 +169,20 @@ where
             parts.inputs().len(),
             pq_previous_outputs,
         )
-        .and_then(|spent| SighashPrefix::new(self.branch, &self.digest(TxIdDigester), &spent))
+        .and_then(|spent| {
+            SighashPrefix::new(
+                sighash_variant,
+                self.branch,
+                &self.digest(TxIdDigester),
+                &spent,
+            )
+        })
         .ok();
         Ok(PreparedPqInputs {
             prefix,
+            sighash_variant,
+            #[cfg(feature = "std")]
+            shared_verdict: std::sync::OnceLock::new(),
             lock_time: self.lock_time(),
             inputs: parts
                 .inputs()
@@ -160,6 +199,24 @@ where
                 .collect(),
         })
     }
+}
+
+/// Checks the conditions of a shared authorization that the transaction and its spent
+/// coins decide, before any script runs.
+fn check_shared_spend(
+    branch: zcash_protocol::consensus::BranchId,
+    legacy_inputs: usize,
+    inputs: &[PqTxIn<impl bundle::Authorization<ScriptSig = Script>>],
+    coins: &[PqTxOut],
+) -> Result<(), SharedPqError> {
+    super::v7::pq::check_shared_layout(
+        branch,
+        legacy_inputs,
+        inputs
+            .iter()
+            .map(|input| (input.sequence(), Some(input.script_sig().0.0.len()))),
+    )?;
+    super::v7::pq::check_shared_coins(coins)
 }
 
 impl<A: Authorization> TransactionData<A> {
@@ -207,12 +264,29 @@ impl<A: Authorization> TransactionData<A> {
 /// Owns the PQ inputs, their previous outputs and the lock time alongside the digests.
 /// The transaction can be dropped after preparation. Prepare a new verifier whenever
 /// the transaction changes, including when only an input script changes.
+///
+/// It may be shared between threads, which may verify its inputs in any order. For a
+/// shared authorization, the first verification of any input evaluates the first input's
+/// script, and every other verification waits for and returns that verdict.
+///
+/// # Signature operations
+///
+/// A shared authorization counts the signature operations of its first input only:
+/// count it as an individual input is counted
+/// ([`PqSpend::sig_op_count`](transparent::pq::output::PqSpend::sig_op_count)), and
+/// count each later input as zero. A later input's empty script authenticates no spend,
+/// so counting it that way also gives zero.
 #[derive(Clone, Debug)]
 pub struct PreparedPqInputs {
     /// The digest state that every signature digest of the transaction continues, or
     /// `None` if its digests are undefined. It commits to every legacy and PQ previous
     /// output.
     prefix: Option<SighashPrefix>,
+    /// How the PQ inputs are authorized.
+    sighash_variant: PqSighashVariant,
+    /// The verdict of a shared authorization, once some verification has computed it.
+    #[cfg(feature = "std")]
+    shared_verdict: std::sync::OnceLock<Result<(), PqInputError>>,
     lock_time: u32,
     inputs: Vec<(PqTxIn<bundle::Authorized>, PqTxOut)>,
 }
@@ -224,6 +298,14 @@ impl PreparedPqInputs {
     /// The input's `scriptSig` must push the committed script last, hashing to the
     /// previous output's commitment, and that script must then succeed.
     ///
+    /// If the PQ inputs share one authorization, every index in range gets the verdict of
+    /// the first input's script, evaluated once against the shared digest, which must also
+    /// have run at least one signature check with a non-empty signature
+    /// ([`SharedPqError::NoSignatureCheck`] otherwise). With `std`, the verdict is
+    /// computed once and kept, so verifying every input costs one evaluation. Without
+    /// `std` nothing is kept, and each call evaluates the first input's script again.
+    /// Call [`Self::verify_all`] to evaluate it once with or without `std`.
+    ///
     /// A different transaction cannot supply the input for a cached signature digest.
     /// ```compile_fail,E0061
     /// use zcash_primitives::transaction::{Transaction, pq::PreparedPqInputs};
@@ -232,7 +314,77 @@ impl PreparedPqInputs {
     /// }
     /// ```
     pub fn verify(&self, index: usize) -> Result<(), PqInputError> {
-        let (input, previous) = self.inputs.get(index).ok_or(PqInputError::MissingInput)?;
+        if index >= self.inputs.len() {
+            return Err(PqInputError::MissingInput);
+        }
+        match self.sighash_variant {
+            PqSighashVariant::Individual => self.verify_individual(index),
+            PqSighashVariant::Shared => self.shared_verdict(),
+        }
+    }
+
+    /// Checks every PQ input of the prepared transaction, as [`Self::verify`] checks
+    /// each, and returns the position and error of the first that fails.
+    ///
+    /// A shared authorization is evaluated once, with or without `std`, and its verdict
+    /// applies to every input, so a failure names the first input.
+    pub fn verify_all(&self) -> Result<(), (usize, PqInputError)> {
+        match self.sighash_variant {
+            PqSighashVariant::Individual => (0..self.inputs.len())
+                .try_for_each(|index| self.verify_individual(index).map_err(|e| (index, e))),
+            PqSighashVariant::Shared => self.shared_verdict().map_err(|e| (0, e)),
+        }
+    }
+
+    /// The verdict of the shared authorization, computed by the first caller.
+    #[cfg(feature = "std")]
+    fn shared_verdict(&self) -> Result<(), PqInputError> {
+        self.shared_verdict
+            .get_or_init(|| self.verify_shared())
+            .clone()
+    }
+
+    /// The verdict of the shared authorization. Without `std` there is no cache that
+    /// threads can share, so each call evaluates the first input's script again.
+    #[cfg(not(feature = "std"))]
+    fn shared_verdict(&self) -> Result<(), PqInputError> {
+        self.verify_shared()
+    }
+
+    /// Evaluates the first input's script against the shared digest. Its signatures
+    /// authorize every PQ input, so at least one of them must have been checked.
+    fn verify_shared(&self) -> Result<(), PqInputError> {
+        let (input, previous) = &self.inputs[0];
+        let digest = self
+            .prefix
+            .as_ref()
+            .and_then(SighashPrefix::shared_digest)
+            .map(|digest| *digest.as_ref());
+        let sighash =
+            |_: &zcash_script::script::Code, _: &zcash_script::signature::HashType| digest;
+        // Every shared input has the same sequence number, so the first input's tells
+        // whether all of them are final.
+        let checker = CallbackTransactionSignatureChecker {
+            sighash: &sighash,
+            lock_time: i64::from(self.lock_time),
+            is_final: input.sequence() == u32::MAX,
+        };
+        match previous
+            .pq_output()
+            .verify_shared_spend(&input.script_sig().0.0, &checker)
+        {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(PqInputError::ScriptFalse),
+            Err(output::Error::NoSignatureCheck) => Err(PqInputError::SharedAuthorization(
+                SharedPqError::NoSignatureCheck,
+            )),
+            Err(error) => Err(PqInputError::Output(error)),
+        }
+    }
+
+    /// Checks the individually authorized PQ input at `index`, which is in range.
+    fn verify_individual(&self, index: usize) -> Result<(), PqInputError> {
+        let (input, previous) = &self.inputs[index];
         // Every PQ signature check in this input uses the same variant 0 digest.
         let digest = core::cell::OnceCell::new();
         let sighash = |_: &zcash_script::script::Code, _: &zcash_script::signature::HashType| {
@@ -257,14 +409,17 @@ impl PreparedPqInputs {
     }
 
     /// The digest that the signatures of the PQ input at `index` sign, or `None` if it
-    /// is undefined.
+    /// is undefined. For a shared authorization it is the shared digest, whatever the
+    /// index.
     pub(crate) fn input_digest(&self, index: usize) -> Option<[u8; 32]> {
         let (input, previous) = self.inputs.get(index)?;
-        let digest = self
-            .prefix
-            .as_ref()?
-            .pq_digest(input.prevout(), previous, input.sequence(), index)
-            .ok()?;
+        let prefix = self.prefix.as_ref()?;
+        let digest = match self.sighash_variant {
+            PqSighashVariant::Shared => prefix.shared_digest()?,
+            PqSighashVariant::Individual => prefix
+                .pq_digest(input.prevout(), previous, input.sequence(), index)
+                .ok()?,
+        };
         Some(*digest.as_ref())
     }
 }

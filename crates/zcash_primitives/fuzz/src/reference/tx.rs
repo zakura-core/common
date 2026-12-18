@@ -1,7 +1,13 @@
-//! A v7 transaction with a transparent bundle, its ZIP 248 encoding, and the variant 0
-//! signature digest of a PQ input, written from ZIP 248 ("Transaction Format",
-//! "Transparent Bundle", "TxId Digest", "Variant 0 Signature Digest", "Transparent
-//! Digests") and ZIP 273, not from `zcash_primitives`.
+//! A v7 transaction with a transparent bundle, its ZIP 248 encoding, and the signature
+//! digest of a PQ input, written from ZIP 248 ("Transaction Format", "Transparent Bundle",
+//! "TxId Digest", "Variant 0 Signature Digest", "Transparent Digests"), ZIP 273, and the
+//! draft ZIP "Shared Authorization for Post-Quantum Transparent Inputs", not from
+//! `zcash_primitives`.
+//!
+//! A PQ input signs alone under sighash variant 0. From NU9 the PQ inputs may instead
+//! share one authorization under variant 1: every PQ input's `sighashInfo` is the single
+//! byte 1, the first input's script is the only one, and its signatures sign one digest
+//! that has no per-input part.
 //!
 //! The model covers transactions whose bundles are the transparent bundle (0, 0) and
 //! value-only bundles such as the fee bundle (5, 0). Shielded and coinbase bundles are out
@@ -249,8 +255,26 @@ impl Tx {
         blake(&personal, &data)
     }
 
-    /// The variant 0 signature digest that the signatures of PQ input `index` sign.
+    /// Whether the PQ inputs select shared authorization (variant 1): there is at least
+    /// one, and every one's `sighashInfo` is the single byte 1. The digest follows this
+    /// selection alone; [`Self::check_rules`] decides whether the transaction may use it.
+    pub fn shared(&self) -> bool {
+        !self.pq_inputs.is_empty() && self.pq_inputs.iter().all(|i| i.sighash_info == [1])
+    }
+
+    /// Whether the signers have any digest to sign: not when the PQ inputs select shared
+    /// authorization alongside a legacy input, since the shared digest leaves out the
+    /// legacy inputs' coins and so exists only without legacy inputs.
+    pub fn has_pq_signature_digest(&self) -> bool {
+        !self.shared() || self.legacy_inputs.is_empty()
+    }
+
+    /// The signature digest that the signatures of PQ input `index` sign: the variant 0
+    /// digest, or, when the inputs share one authorization, the one shared digest.
     pub fn pq_signature_digest(&self, index: usize) -> [u8; 32] {
+        if self.shared() {
+            return self.shared_signature_digest();
+        }
         let input = &self.pq_inputs[index];
         let mut amounts = Vec::new();
         let mut scripts = Vec::new();
@@ -286,12 +310,38 @@ impl Tx {
         blake(b"ZcashSigHash_v7_", &data)
     }
 
+    /// The variant 1 digest that the first PQ input's signatures sign for every PQ input:
+    /// the 67 bytes of the variant byte 1, the transaction identifier, the digest of
+    /// every spent PQ coin, and an empty bundle identifier. The digests of the legacy
+    /// inputs' spent amounts and scripts (S.3 and S.4) and the per-input context of
+    /// variant 0 contribute no bytes, not even empty-list hashes.
+    fn shared_signature_digest(&self) -> [u8; 32] {
+        let mut spent = Vec::new();
+        if !planted::is(Plant::DigestDropSpentCoins) {
+            for i in &self.pq_inputs {
+                let c = &i.coin;
+                coin_bytes(&mut spent, c.value, c.format, c.scheme, &c.commitment);
+            }
+        }
+        let mut data = vec![0x01];
+        data.extend_from_slice(&self.txid_digest());
+        data.extend_from_slice(&blake(b"ZTxPqSpentOutHsh", &spent));
+        compact_size(&mut data, 0);
+        compact_size(&mut data, 0);
+        debug_assert_eq!(data.len(), 67);
+        blake(b"ZcashSigHash_v7_", &data)
+    }
+
     /// Every byte a PQ signature of input `index` commits to, under ZIP 248 and ZIP 273,
     /// laid out without hashing: the effecting data, the header, the value pool deltas,
     /// every spent coin, and the input's index. Two transactions with the same projection
     /// must have the same digest, and different projections different digests.
+    ///
+    /// The projection starts with the signing variant. A shared digest commits to no
+    /// index and to no legacy input's coin, so its projection leaves them out.
     pub fn committed_projection(&self, index: usize) -> Vec<u8> {
-        let mut out = Vec::new();
+        let shared = self.shared();
+        let mut out = vec![u8::from(shared)];
         out.extend_from_slice(&self.header.to_le_bytes());
         out.extend_from_slice(&self.version_group_id.to_le_bytes());
         out.extend_from_slice(&self.branch_id.to_le_bytes());
@@ -306,15 +356,19 @@ impl Tx {
         if !self.has_inputs() {
             out.extend_from_slice(&self.lock_time.to_le_bytes());
         }
-        for i in &self.legacy_inputs {
-            out.extend_from_slice(&i.coin_value.to_le_bytes());
-            with_len(&mut out, &i.coin_script);
+        if !shared {
+            for i in &self.legacy_inputs {
+                out.extend_from_slice(&i.coin_value.to_le_bytes());
+                with_len(&mut out, &i.coin_script);
+            }
         }
         for i in &self.pq_inputs {
             let c = &i.coin;
             coin_bytes(&mut out, c.value, c.format, c.scheme, &c.commitment);
         }
-        out.extend_from_slice(&(index as u64).to_le_bytes());
+        if !shared {
+            out.extend_from_slice(&(index as u64).to_le_bytes());
+        }
         out
     }
 
@@ -358,13 +412,22 @@ impl Tx {
                 return Err("legacy sighashInfo is not variant 0");
             }
         }
+        // Every PQ input selects variant 0, or every one selects variant 1, each with no
+        // associated data.
+        let variant = self.pq_inputs.first().map(|i| i.sighash_info.clone());
         for i in &self.pq_inputs {
-            if i.sighash_info != [0] {
-                return Err("PQ sighashInfo is not variant 0");
+            if i.sighash_info != [0] && i.sighash_info != [1] {
+                return Err("PQ sighashInfo is not variant 0 or 1");
+            }
+            if Some(&i.sighash_info) != variant.as_ref() {
+                return Err("PQ inputs select different sighash variants");
             }
             if i.prevout[..32] == [0; 32] && i.prevout[32..] == [0xff; 4] {
                 return Err("PQ input spends the null outpoint");
             }
+        }
+        if self.shared() {
+            self.check_shared_rules()?;
         }
         for o in &self.legacy_outputs {
             if !(0..=MAX_MONEY).contains(&o.value) {
@@ -377,6 +440,41 @@ impl Tx {
             }
             if !(0..=MAX_MONEY).contains(&o.value) {
                 return Err("PQ output value out of range");
+            }
+        }
+        Ok(())
+    }
+
+    /// The conditions of shared authorization that the transaction and its spent coins
+    /// decide, apart from the first input's evaluation.
+    fn check_shared_rules(&self) -> Result<(), &'static str> {
+        if !SHARED_AUTHORIZATION_BRANCH_IDS.contains(&self.branch_id) {
+            return Err("shared authorization outside NU9");
+        }
+        if self.pq_inputs.len() < 2 {
+            return Err("shared authorization needs at least two PQ inputs");
+        }
+        if !self.legacy_inputs.is_empty() {
+            return Err("shared authorization with a legacy input");
+        }
+        let first = &self.pq_inputs[0];
+        if first.script.is_empty() {
+            return Err("shared authorization with an empty first script");
+        }
+        for i in &self.pq_inputs[1..] {
+            if i.sequence != first.sequence {
+                return Err("shared authorization with differing sequence numbers");
+            }
+            if !i.script.is_empty() {
+                return Err("shared authorization with a script on a later input");
+            }
+        }
+        for i in &self.pq_inputs {
+            if (i.coin.format, i.coin.scheme) != (0, 1) {
+                return Err("shared authorization spends a coin of another format or scheme");
+            }
+            if i.coin.commitment != first.coin.commitment {
+                return Err("shared authorization spends coins locked differently");
             }
         }
         Ok(())
@@ -418,11 +516,14 @@ impl Tx {
         if self.expected_transparent_delta() != i128::from(self.transparent_delta()) {
             return TxVerdict::DeltaMismatch;
         }
-        let Some(input) = self.pq_inputs.get(index) else {
+        if index >= self.pq_inputs.len() {
             return TxVerdict::TxRule("no PQ input at this index");
-        };
+        }
+        // A shared authorization is the first input's script, run once for every input.
+        let shared = self.shared();
+        let input = &self.pq_inputs[if shared { 0 } else { index }];
         let digest = self.pq_signature_digest(index);
-        TxVerdict::Spend(script::verify_spend(
+        let verdict = script::verify_spend(
             &input.script,
             &input.coin,
             &SpendContext {
@@ -430,7 +531,11 @@ impl Tx {
                 lock_time: self.lock_time,
                 sequence: input.sequence,
             },
-        ))
+        );
+        if shared && verdict.accepted() && verdict.signature_checks == 0 {
+            return TxVerdict::TxRule("shared authorization ran no signature check");
+        }
+        TxVerdict::Spend(verdict)
     }
 }
 
@@ -620,3 +725,6 @@ pub const NU8_BRANCH_ID: u32 = 0x42e13092;
 /// NU8's v7 transactions and PQ inputs.
 pub const NU9_BRANCH_ID: u32 = 0x3d9f_4c21;
 pub const KNOWN_V7_BRANCH_IDS: &[u32] = &[NU8_BRANCH_ID, NU9_BRANCH_ID];
+/// The branches whose transactions may share one authorization across their PQ inputs:
+/// NU9 and every later upgrade, which must be added here as it is defined.
+pub const SHARED_AUTHORIZATION_BRANCH_IDS: &[u32] = &[NU9_BRANCH_ID];
