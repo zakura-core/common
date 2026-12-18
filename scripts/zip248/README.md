@@ -74,3 +74,27 @@ cargo test --locked -p zakura-primitives --features transparent-inputs,test-depe
   --test pq_conformance -- --ignored --exact export_signed_vectors
 python3 -c 'import os,pathlib; from scripts.zip248.pq_signed import verify_file; print(verify_file(pathlib.Path(os.environ["PQ_VECTOR_OUTPUT"])))'
 ```
+
+## Measuring Common
+
+Run `python3 scripts/pq_eval.py bench --profile smoke` to exercise the operations
+once. Use `--profile full` on an idle machine for three serial Criterion runs
+after warm-up. Add `--component signing`, `--component pczt` or
+`--component verification` to focus a run. The printed results directory
+contains raw samples, the build identity, summary.json and report.md.
+Regenerate the report with `python3 scripts/pq_eval.py report --results DIR`.
+
+The complete payment timer spends preselected synthetic coins to one PQ
+transparent output, then signs, encodes, reads and verifies the transaction.
+The destination receives the balance less the fee. Regular keys are ready
+before timing. Single-key payments use external signing with a software key.
+Threshold payments combine independent PCZT replies. Verification receives
+the previous outputs in memory. There is no network, disk lookup or device.
+Individual stage times overlap and should not be added. The one-input check
+includes script execution. Verification starts with a fresh verifier each time.
+
+The heap executable counts allocations separately using the system allocator.
+Its peak is additional live Rust heap above setup. It excludes stack and native
+allocations and models reallocations as a new allocation followed by a free.
+A spread over 10% is flagged for investigation, never used to gate CI.
+The 320,000-byte relay budget is a workload assumption.

@@ -116,3 +116,13 @@ required-features = ["circuits", "wallet"]
 [[test]]
 name = "pq_conformance"
 required-features = ["transparent-inputs", "test-dependencies", "circuits"]
+
+[[bench]]
+name = "pq"
+harness = false
+required-features = ["transparent-inputs", "test-dependencies", "circuits"]
+
+[[bench]]
+name = "pq_heap"
+harness = false
+required-features = ["transparent-inputs", "test-dependencies", "circuits"]

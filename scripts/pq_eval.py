@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pq_bench
 from zip248.pq_signed import verify_file
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,7 +62,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("verify")
+    bench = commands.add_parser("bench")
+    bench.add_argument("--profile", choices=("smoke", "full"), default="full")
+    bench.add_argument("--component", choices=pq_bench.COMPONENTS, default="all")
+    report = commands.add_parser("report")
+    report.add_argument("--results", required=True, type=Path)
     args = parser.parse_args()
+    if args.command == "bench":
+        pq_bench.collect(args, ROOT, CARGO, run)
+    elif args.command == "report":
+        pq_bench.report(args.results)
     if args.command == "verify":
         verify()
 
