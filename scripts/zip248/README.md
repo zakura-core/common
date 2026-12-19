@@ -113,11 +113,11 @@ The two fixed input counts are listed separately. The seven frozen payments
 are worked examples. Python checks their encoding and Rust reconstructs them
 before the script compares every field and writes the report.
 
-CI builds the report with the default wallet library tests. A push to
-`main` can deploy the report to the root of the repository’s GitHub Pages
-site once those tests and the aggregate CI check pass. Publishing requires
-GitHub Pages to be enabled with GitHub Actions as the source. The workflow
-leaves the repository settings alone. Pull requests only build the report.
+CI verifies the report in a dedicated job when wallet library checks apply.
+Pull requests only build the report. On a push to `main`, GitHub Pages can
+publish the verified report as soon as that job passes. Other CI checks may
+still be running or may fail independently. The aggregate CI check includes
+report verification. Publishing requires GitHub Actions as the Pages source.
 
 ### Review one payment by hand
 
