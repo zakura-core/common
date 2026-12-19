@@ -169,13 +169,13 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
     if !tx.version.valid_in_branch(tx.branch.rules()) {
         return Err(BundleRuleError::UnsupportedBranch(tx.branch.rules()));
     }
-    if let Some(bundle) = ironwood_bundle {
-        if !bundle.is_active_in(tx.branch.rules()) {
-            return Err(BundleRuleError::InactiveBundleVariant {
-                bundle,
-                branch: tx.branch.rules(),
-            });
-        }
+    if let Some(bundle) = ironwood_bundle
+        && !bundle.is_active_in(tx.branch.rules())
+    {
+        return Err(BundleRuleError::InactiveBundleVariant {
+            bundle,
+            branch: tx.branch.rules(),
+        });
     }
     if fields.coinbase_bundle.is_none()
         && u32::from(tx.expiry_height()) > super::MAX_V7_EXPIRY_HEIGHT
