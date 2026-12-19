@@ -650,8 +650,8 @@ pub enum NetworkUpgrade {
     /// [ZIP 248]: https://zips.z.cash/zip-0248
     /// [ZIP 280]: https://zips.z.cash/zip-0280
     Nu8,
-    /// The NU9 network upgrade, a prototype that activates the Ironwood delivery bundle
-    /// variant of v7 transactions.
+    /// The NU9 prototype adds shared PQ authorization and the Ironwood delivery
+    /// bundle variant to NU8's rules.
     ///
     /// It has no Testnet or Mainnet activation height; only local networks activate it.
     Nu9,

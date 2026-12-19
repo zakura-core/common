@@ -1568,6 +1568,39 @@ fn v7_is_rejected_outside_nu8() {
     assert!(Transaction::read(&edited[..], BranchId::Nu7).is_err());
 }
 
+/// NU9 keeps NU8's transaction versions, so a v7 transaction built for NU9
+/// writes and reads back under NU9 and carries NU9's branch ID.
+#[test]
+fn v7_round_trips_under_nu9() {
+    let bytes = hex::decode(super::vectors::TEST_VECTORS[MINIMAL_COINBASE].tx.as_bytes()).unwrap();
+    let coinbase = Transaction::read(&bytes[..], BranchId::Nu8).unwrap();
+    let tx = TransactionData::<Authorized>::from_parts_v7(
+        BranchId::Nu9,
+        coinbase.lock_time(),
+        coinbase.expiry_height(),
+        coinbase.transparent_bundle().cloned(),
+        None,
+        None,
+        None,
+        coinbase.v7_fields().unwrap().clone(),
+    )
+    .unwrap()
+    .freeze()
+    .unwrap();
+    let mut written = Vec::new();
+    tx.write(&mut written).unwrap();
+    assert_ne!(written, bytes);
+
+    let parsed = Transaction::read(&written[..], BranchId::Nu9).unwrap();
+    assert_eq!(parsed.consensus_branch_id(), BranchId::Nu9);
+    assert_eq!(parsed.txid(), tx.txid());
+    let mut rewritten = Vec::new();
+    parsed.write(&mut rewritten).unwrap();
+    assert_eq!(rewritten, written);
+    // The v7 header names its own branch, so a reader that expects NU8 rejects it.
+    assert!(Transaction::read_for_branch(&written[..], BranchId::Nu8.into()).is_err());
+}
+
 #[test]
 fn prepared_signatures_read_previous_outputs_only_once() {
     let tv = &super::vectors::TEST_VECTORS[STANDARD];

@@ -1,7 +1,7 @@
 //! Thin adapters over the public API of the code under test, one function per entry point.
 //! Nothing here reimplements a rule; each call goes straight to production code.
 
-use std::num::NonZeroUsize;
+use std::{cell::Cell, num::NonZeroUsize};
 
 use transparent::{
     address::Script,
@@ -49,6 +49,25 @@ pub fn verify_spend(
     )
 }
 
+/// Check the first script against a fixed shared digest.
+pub fn verify_shared_spend(
+    script: &[u8],
+    commitment: [u8; 32],
+    digest: Option<[u8; 32]>,
+    lock_time: u32,
+    sequence: u32,
+) -> Result<bool, output::Error> {
+    let sighash = move |_: &Code, _: &zcash_script::signature::HashType| digest;
+    PqOutput::new(ParameterSet::Bonsai, commitment).verify_shared_spend(
+        script,
+        &CallbackTransactionSignatureChecker {
+            sighash: &sighash,
+            lock_time: i64::from(lock_time),
+            is_final: sequence == u32::MAX,
+        },
+    )
+}
+
 /// The production signature-operation count of an authenticated spend, or `None` if
 /// `authenticate_spend` refuses it.
 pub fn authenticated_sig_op_count(script: &[u8], commitment: [u8; 32]) -> Option<u32> {
@@ -80,18 +99,18 @@ pub fn single_key(public_key: &[u8]) -> (Option<Vec<u8>>, Option<[u8; 32]>) {
     )
 }
 
-/// The interpreter alone: `SpendingInput::scan` and `eval_script`, with a signature checker
-/// written here to the rules of ZIP 273 "Signature checks" and a fixed digest. This is a
-/// second production path to the verdict that `verify_spend` reaches through
-/// `zcash_transparent`'s own checker.
+/// Runs the interpreter with an independent signature checker and a fixed digest
+/// so the fuzzer can compare its verdict with `verify_spend`. Shared authorization
+/// also requires at least one check with a nonempty signature.
 pub fn interpreter_only(
     script: &[u8],
     commitment: [u8; 32],
     digest: [u8; 32],
     lock_time: u32,
     sequence: u32,
-) -> Result<bool, String> {
+) -> Result<(bool, usize), String> {
     struct SpecChecker {
+        checks: Cell<usize>,
         digest: [u8; 32],
         lock_time: u32,
         sequence: u32,
@@ -112,6 +131,7 @@ pub fn interpreter_only(
             if signature.len() != 7812 {
                 return Err(interpreter::Error::PqSignatureSize);
             }
+            self.checks.set(self.checks.get() + 1);
             Ok(zpq_blake2_160::verify(
                 public_key,
                 &self.digest,
@@ -134,16 +154,19 @@ pub fn interpreter_only(
         return Err("commitment".into());
     }
     let budget = pq::CheckBudget::new(scanned.input_bytes(), NonZeroUsize::new(7812).unwrap());
+    let checker = SpecChecker {
+        checks: Cell::new(0),
+        digest,
+        lock_time,
+        sequence,
+    };
     pq::eval_script(
         scanned.arguments(),
         &Code(scanned.body().to_vec()),
-        &SpecChecker {
-            digest,
-            lock_time,
-            sequence,
-        },
+        &checker,
         budget,
     )
+    .map(|success| (success, checker.checks.get()))
     .map_err(|e| format!("eval: {e:?}"))
 }
 

@@ -1,18 +1,22 @@
 //! `pq_spend`: PQ inputs inside whole v7 transactions.
 //!
-//! The harness builds a transaction from a base (picked by the first byte, so the
-//! signatures it needs are cached across cases), optionally edits it, signs every PQ input
-//! under the reference's digest and context, and then edits it again without re-signing.
+//! The first byte selects a base transaction so cases can reuse signatures.
+//! The harness can edit the transaction before signing it with the reference
+//! digests and again after signing, leaving the signatures unchanged.
 //!
 //! Production entry points compared with the reference:
 //! - `Transaction::read`, `TransactionData::prepare_pq_inputs` and `PreparedPqInputs::verify`
 //!   (the verifier's path), input by input;
 //! - `V7SignatureHashes::pq_signature_hash` (the signer's digest path), byte for byte;
-//! - `PqOutput::verify_spend` under the signer's digest, which must agree with the
-//!   verifier's path.
+//! - `PqOutput::verify_spend` or `PqOutput::verify_shared_spend` with the signer's
+//!   digest, which must agree with the verifier's path.
 //!
 //! An input that production accepts after it checked a signature must belong to a
 //! transaction whose committed bytes are exactly those it was signed with.
+//!
+//! A third of the bases share one authorization across their PQ inputs (sighash variant
+//! 1, from NU9): no legacy inputs, two to four PQ inputs spending coins locked alike, one
+//! sequence number, and only the first input signed, over the shared digest.
 
 use crate::build::{self, Spend};
 use crate::input::Input;
@@ -52,10 +56,11 @@ fn value(input: &mut Input<'_>) -> i64 {
 
 /// Builds the base transaction: its inputs, outputs, coins and the spends its PQ inputs make.
 fn base(input: &mut Input<'_>) -> (Tx, Vec<Spend>) {
+    let shared = input.one_in(3);
     let mut tx = Tx {
         header: V7_HEADER,
         version_group_id: V7_VERSION_GROUP_ID,
-        branch_id: NU8_BRANCH_ID,
+        branch_id: if shared { NU9_BRANCH_ID } else { NU8_BRANCH_ID },
         expiry_height: if input.bool() {
             0
         } else {
@@ -68,7 +73,8 @@ fn base(input: &mut Input<'_>) -> (Tx, Vec<Spend>) {
         pq_outputs: vec![],
         lock_time: if input.bool() { 0 } else { input.u32() },
     };
-    for _ in 0..input.below(3) {
+    // A shared authorization has no legacy inputs.
+    for _ in 0..if shared { 0 } else { input.below(3) } {
         let script_len = input.below(30);
         tx.legacy_inputs.push(LegacyInput {
             prevout: prevout(input),
@@ -80,16 +86,25 @@ fn base(input: &mut Input<'_>) -> (Tx, Vec<Spend>) {
         });
     }
     let mut spends = Vec::new();
-    for id in 0..1 + input.below(3) {
-        let spend = if input.one_in(4) {
+    let new_spend = |input: &mut Input<'_>| {
+        if input.one_in(4) {
             build::spend(input)
         } else {
             build::valid_spend(input)
+        }
+    };
+    // Every input of a shared authorization spends a coin of one script, with one
+    // sequence number.
+    let shared_spend = shared.then(|| (new_spend(input), sequence(input)));
+    for id in 0..usize::from(shared) + 1 + input.below(3) {
+        let (spend, sequence) = match &shared_spend {
+            Some((spend, sequence)) => (spend.clone(), *sequence),
+            None => (new_spend(input), sequence(input)),
         };
         tx.pq_inputs.push(PqInput {
             prevout: prevout(input),
-            sequence: sequence(input),
-            sighash_info: vec![0],
+            sequence,
+            sighash_info: vec![u8::from(shared)],
             script: vec![],
             coin: Coin {
                 value: value(input),
@@ -135,12 +150,18 @@ fn rebalance(tx: &mut Tx) {
     }
 }
 
-/// Signs and encodes every PQ input's script under the reference digest.
+/// Signs each PQ input individually or puts the shared authorization in the
+/// first input and leaves all later scripts empty.
 fn sign(tx: &mut Tx, spends: &[Spend]) {
+    let shared = tx.shared();
     for i in 0..tx.pq_inputs.len() {
         let digest = tx.pq_signature_digest(i);
         let id = usize::from(tx.pq_inputs[i].id);
-        tx.pq_inputs[i].script = build::render(&spends[id], &digest, rs::context());
+        tx.pq_inputs[i].script = if shared && i > 0 {
+            vec![]
+        } else {
+            build::render(&spends[id], &digest, rs::context())
+        };
     }
 }
 
@@ -148,7 +169,7 @@ fn sign(tx: &mut Tx, spends: &[Spend]) {
 fn edit(tx: &mut Tx, spends: &mut [Spend], signed: &[[u8; 32]], input: &mut Input<'_>) -> String {
     let pq = tx.pq_inputs.len();
     let i = input.below(pq.max(1));
-    let label = match input.u8() % 30 {
+    let label = match input.u8() % 31 {
         0 => {
             tx.expiry_height = if input.bool() {
                 tx.expiry_height ^ 1
@@ -371,6 +392,14 @@ fn edit(tx: &mut Tx, spends: &mut [Spend], signed: &[[u8; 32]], input: &mut Inpu
             tx.pq_inputs[j].script = input.bytes_below(8);
             "other pq script"
         }
+        30 if pq > 0 => {
+            // Switch all PQ inputs together. The variant byte changes the PQ signature digest.
+            let other = u8::from(!tx.shared());
+            for pq_input in &mut tx.pq_inputs {
+                pq_input.sighash_info = vec![other];
+            }
+            "switch sighash variant"
+        }
         _ => "none",
     };
     label.to_string()
@@ -479,6 +508,11 @@ pub fn run(data: &[u8]) {
     if let Ok(parsed) = parsed {
         // The signer's digests, byte for byte, and the signer's verdict through them.
         match prod::signer_digests(parsed.into_data(), &legacy_coins, &pq_coins, count) {
+            Err(e) if !tx.has_pq_signature_digest() && e == "NotSharedPqAuthorization" => {}
+            Ok(_) if !tx.has_pq_signature_digest() => panic!(
+                "{}",
+                dump("signer digest: a shared spend with a legacy input has a digest")
+            ),
             Err(e) => panic!(
                 "{}",
                 dump(&format!("signer digest refused a parsed transaction: {e}"))
@@ -498,15 +532,24 @@ pub fn run(data: &[u8]) {
                         );
                     }
                     if !matches!(production[i], prod::TxStage::Prepare(_)) {
-                        let pq_input = &tx.pq_inputs[i];
-                        let signer = prod::verify_spend(
+                        // A shared authorization is the first input's script, which must
+                        // also check a signature.
+                        let shared = tx.shared();
+                        let pq_input = &tx.pq_inputs[if shared { 0 } else { i }];
+                        let verify = if shared {
+                            prod::verify_shared_spend
+                        } else {
+                            prod::verify_spend
+                        };
+                        let signer = verify(
                             &pq_input.script,
                             pq_input.coin.commitment,
                             Some(*digest),
                             tx.lock_time,
                             pq_input.sequence,
                         );
-                        if matches!(signer, Ok(true)) != production[i].accepted() {
+                        let signer_accepts = matches!(signer, Ok(true));
+                        if signer_accepts != production[i].accepted() {
                             panic!(
                                 "{}",
                                 dump(&format!(

@@ -264,7 +264,7 @@ fn effects_from(
         None,
         None,
         fields,
-        pq.and_then(Bundle::extract_effects),
+        pq.and_then(|b| b.extract_effects().unwrap()),
     )
     .unwrap()
 }
@@ -1132,7 +1132,9 @@ fn the_section_round_trips_through_the_parsers() {
             input
                 .set_required_height_lock_time(100 + index as u32)
                 .unwrap();
-            input.set_proprietary("wallet:note".into(), alloc::vec![index as u8]);
+            input
+                .set_proprietary("wallet:note".into(), alloc::vec![index as u8])
+                .unwrap();
         }
         // Scope 1 (internal/change) is valid in `KeyOrigin` per ZIP 374.
         let output = &mut bundle.outputs_mut()[0];
@@ -1302,7 +1304,7 @@ fn the_payment_summary_shows_value_removed_from_circulation() {
         parts
             .pq_transparent
             .as_ref()
-            .and_then(Bundle::extract_effects),
+            .and_then(|b| b.extract_effects().unwrap()),
     )
     .unwrap();
     let bundle = parts.pq_transparent.as_mut().unwrap();
@@ -1733,7 +1735,9 @@ mod order {
                 set_single_key_origin(input, key_origin(index as u32));
             }
             if holds(holders.note) {
-                input.set_proprietary("wallet:note".into(), alloc::vec![index as u8]);
+                input
+                    .set_proprietary("wallet:note".into(), alloc::vec![index as u8])
+                    .unwrap();
             }
         }
         if holds(output_origin) {
@@ -3293,3 +3297,6 @@ fn an_existing_script_can_spend_with_a_later_qualifying_counter() {
     assert_eq!(bundle.inputs()[0].input_script(), Some(&script));
     assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
 }
+
+/// Shared authorization of the PQ inputs in the builder and this section.
+mod shared;

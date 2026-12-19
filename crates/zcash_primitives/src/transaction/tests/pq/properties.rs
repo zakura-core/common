@@ -1,29 +1,13 @@
-// Property tests of what a post-quantum signature digest commits to, and of the v7
-// encoding of post-quantum inputs and outputs.
+// These tests vary the fields that individually authorized PQ inputs sign
+// under variant 0. All inputs commit to the transaction header, pool deltas,
+// bundle effects and every spent coin. Each digest also identifies the signed
+// input by its outpoint, spent coin, sequence number and position in the PQ list.
 //
-// ZIP 273 "Digests" defines the digest a PQ input signs as the ZIP 248 "Variant 0
-// Signature Digest" of the transparent bundle, with the PQ input context of S.7. That
-// digest is a hash of:
+// Input scripts affect the authorizing digest but leave signature digests unchanged.
 //
-// - S.2 `txid_digest`: the header (T.1: version, branch, expiry height), the value pool
-//   deltas (T.2) and the effects of every bundle (T.3). For the transparent bundle that
-//   is T.3.0: the legacy prevouts (a), the legacy sequence numbers (b), the legacy
-//   outputs (c), the PQ inputs' prevouts and sequence numbers and the PQ outputs (d),
-//   and the lock time (e);
-// - S.3 and S.4: the value and script of every coin the legacy inputs spend;
-// - S.4b: the value, format, scheme and commitment of every coin the PQ inputs spend;
-// - S.7, P.1 to P.8: the signed input's prevout, its coin's value, format, scheme and
-//   commitment, its sequence number and its index among the PQ inputs.
-//
-// No part of it hashes authorizing data, so an input script (a legacy one, the signed
-// PQ input's own, or another PQ input's) changes no digest. The authorizing digest
-// (A.1.0) covers them instead.
-//
-// Format and scheme are not varied below: format 0 with Bonsai is the only defined pair,
-// so no other PQ coin can be written. The consensus branch is not varied either: NU8 is
-// the only branch with v7 transactions. The shielded bundles are left out; their effects
-// enter the digest through T.3 like the transparent bundle's, which is all that is checked
-// here.
+// The model fixes the branch to NU8 and uses format 0 with Bonsai. It omits
+// shielded bundles and exercises shared transaction effects through the
+// transparent bundle.
 
 use alloc::vec::Vec;
 use std::sync::OnceLock;
@@ -533,8 +517,8 @@ fn change(
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
-    /// Changing anything that ZIP 248's variant 0 digest commits to changes the digest of
-    /// every PQ input, and changing an input script changes none of them.
+    /// Changing a transaction effect or spent coin changes every individual PQ
+    /// digest. Changing an input script leaves all of them unchanged.
     #[test]
     fn a_pq_digest_commits_to_the_effects_and_spent_coins_but_not_the_scripts(
         model in arb_model(),
