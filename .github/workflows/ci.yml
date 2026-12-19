@@ -2153,7 +2153,11 @@ jobs:
   publish-pq-payments:
     name: Publish verified PQ transparent payments
     needs: [test-success, librustzcash-test]
+    # The aggregate accepts intentionally skipped suites. Check both direct
+    # dependencies explicitly so those skips do not suppress deployment.
     if: >-
+      !cancelled() && needs.test-success.result == 'success' &&
+      needs.librustzcash-test.result == 'success' &&
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       github.event.repository.has_pages
     permissions:
