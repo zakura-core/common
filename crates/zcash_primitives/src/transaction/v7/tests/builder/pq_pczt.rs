@@ -3293,3 +3293,6 @@ fn an_existing_script_can_spend_with_a_later_qualifying_counter() {
     assert_eq!(bundle.inputs()[0].input_script(), Some(&script));
     assert_verifies(&round_trip(&extract(&parts)), &spent.transparent, &spent.pq);
 }
+
+/// Shared authorization of the PQ inputs in the builder.
+mod shared;

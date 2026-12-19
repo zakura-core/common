@@ -1,6 +1,6 @@
 //! Signing a transaction's post-quantum inputs outside the builder.
 //!
-//! [`Builder::build`] signs each post-quantum input with the key given to
+//! By default, [`Builder::build`] signs each single-key post-quantum input with the key given to
 //! [`Builder::add_transparent_pq_input`]. A hardware signer keeps its key, so the builder
 //! also takes an input by its public key alone
 //! ([`Builder::add_transparent_pq_input_external`]). [`Builder::build_for_pq_signing`]
@@ -10,8 +10,9 @@
 //! request, applies the signatures with [`PqUnsignedTransaction::apply_pq_signatures`] and
 //! calls [`PqUnsignedTransaction::finish`].
 //!
-//! The builder answers the requests of the inputs whose keys it holds itself, and writes
-//! those signatures as it does external ones. One transaction may mix both kinds of input.
+//! One transaction may mix local and external signing keys. When the inputs share one
+//! authorization, only the first post-quantum input needs a signature. The builder signs
+//! if it holds that input's key. Otherwise it returns one request for the caller.
 //!
 //! A v7 transaction carries its post-quantum inputs in its transparent bundle, in a list
 //! after the legacy inputs. This module numbers a post-quantum input by its index in that
@@ -125,18 +126,28 @@ impl PqSigningRequest {
 
     /// The post-quantum signature digest to sign.
     ///
-    /// It is the v7 signature digest of the input in the transparent bundle. Its signature
-    /// context begins with the tag `ZTxPqSigContext_`, which keeps it apart from a legacy
-    /// input's digest, and ends with the input's index among the post-quantum inputs. It
-    /// commits to the transaction identifier, to every coin the legacy and post-quantum
-    /// inputs spend, and to the input's own outpoint, spent coin and sequence number.
+    /// When each input signs alone (sighash variant 0), it is the v7 signature digest of
+    /// the input in the transparent bundle. Its signature context begins with the tag
+    /// `ZTxPqSigContext_`, which keeps it apart from a legacy input's digest, and ends with
+    /// the input's index among the post-quantum inputs. It commits to the transaction
+    /// identifier, to every coin the legacy and post-quantum inputs spend, and to the
+    /// input's own outpoint, spent coin and sequence number.
+    ///
+    /// When the inputs share one authorization (variant 1), the only request is for the
+    /// first input, and its digest is the shared digest: it commits to the transaction
+    /// identifier and every spent coin, and to no input's position.
     pub fn digest(&self) -> &[u8; 32] {
         &self.digest
     }
 
     /// The signing context: the six bytes `ZcashT`, the same for every request on every
     /// network. Pass it alongside the digest when calling Bonsai.
-    /// The digest itself also commits to the v7 transaction signature context.
+    ///
+    /// The context binds nothing to the transaction; the digest does. For an input that
+    /// signs alone (variant 0) it commits to the transaction, the input's position and
+    /// every spent coin. For the first input of a shared authorization (variant 1) it is
+    /// the shared digest, which commits to the transaction identifier and every spent
+    /// coin (see [`Self::digest`]).
     pub fn signing_context(&self) -> &'static [u8] {
         ::transparent::pq::output::SIGNING_CONTEXT
     }
@@ -239,17 +250,19 @@ pub(super) struct PendingPqInput {
     pub(super) sequence: u32,
     /// The script the spent output commits to, which the input reveals.
     pub(super) body: Vec<u8>,
-    pub(super) request: PqSigningRequest,
-    /// Whether the caller, not the builder, signs the input.
+    /// The signature the input needs, or `None` for an input after the first when the
+    /// inputs share one authorization: such an input carries an empty script.
+    pub(super) request: Option<PqSigningRequest>,
+    /// Whether the caller, not the builder, signs the input. Only an input with a request
+    /// can be external.
     pub(super) external: bool,
 }
 
 /// A built transaction that still needs the signatures of some post-quantum inputs.
 ///
 /// `Builder::build_for_pq_signing` returns this once every signature digest is fixed.
-/// Every other part of the transaction is already proven and signed, and the builder has
-/// signed each input whose key it holds. [`Self::pq_signing_requests`] lists the signatures
-/// the caller must supply.
+/// Every other part of the transaction is already proven and signed.
+/// [`Self::pq_signing_requests`] is empty if the builder signed a shared authorization.
 #[cfg(feature = "circuits")]
 pub struct PqUnsignedTransaction {
     /// The transaction with every bundle authorized, but without its post-quantum inputs
@@ -258,6 +271,8 @@ pub struct PqUnsignedTransaction {
     inputs: Vec<PendingPqInput>,
     signatures: Vec<Option<Vec<u8>>>,
     outputs: Vec<v7::PqTxOut>,
+    /// Whether the inputs share one authorization, which the finished PQ parts select.
+    sighash_variant: v7::PqSighashVariant,
     requests: Vec<PqSigningRequest>,
     sapling_meta: SaplingMetadata,
     orchard_meta: ::orchard::builder::BundleMetadata,
@@ -270,6 +285,7 @@ impl PqUnsignedTransaction {
         transaction: TransactionData<Authorized>,
         inputs: Vec<PendingPqInput>,
         outputs: Vec<v7::PqTxOut>,
+        sighash_variant: v7::PqSighashVariant,
         sapling_meta: SaplingMetadata,
         orchard_meta: ::orchard::builder::BundleMetadata,
         ironwood_meta: ::orchard::builder::BundleMetadata,
@@ -277,13 +293,14 @@ impl PqUnsignedTransaction {
         let requests = inputs
             .iter()
             .filter(|input| input.external)
-            .map(|input| input.request.clone())
+            .filter_map(|input| input.request.clone())
             .collect();
         Self {
             transaction,
             signatures: alloc::vec![None; inputs.len()],
             inputs,
             outputs,
+            sighash_variant,
             requests,
             sapling_meta,
             orchard_meta,
@@ -299,7 +316,8 @@ impl PqUnsignedTransaction {
     ) -> Result<(), ()> {
         let input = &self.inputs[index];
         debug_assert!(!input.external);
-        let signature = sign(&input.request).map_err(|_| ())?;
+        let request = input.request.as_ref().ok_or(())?;
+        let signature = sign(request).map_err(|_| ())?;
         self.signatures[index] = Some(signature);
         Ok(())
     }
@@ -343,7 +361,11 @@ impl PqUnsignedTransaction {
             if self.signatures[index].is_some() || accepted.iter().any(|(i, _)| *i == index) {
                 return Err(PqSignatureError::Duplicate(id));
             }
-            self.inputs[index].request.check(&signature)?;
+            self.inputs[index]
+                .request
+                .as_ref()
+                .expect("an external input has a request")
+                .check(&signature)?;
             accepted.push((index, signature));
         }
         for (index, signature) in accepted {
@@ -354,6 +376,9 @@ impl PqUnsignedTransaction {
 
     /// Writes each post-quantum input's script and returns the finished transaction.
     ///
+    /// When the inputs share one authorization, the first input's script carries the
+    /// signature and every later input's script is empty.
+    ///
     /// Returns [`PqSignatureError::Missing`] for the first request without a signature. The
     /// transaction is consumed either way, so apply every signature before calling this.
     pub fn finish(self) -> Result<BuildResult, PqSignatureError> {
@@ -362,17 +387,24 @@ impl PqUnsignedTransaction {
             .into_iter()
             .zip(self.signatures)
             .map(|(input, signature)| {
-                let signature = signature.ok_or(PqSignatureError::Missing(input.request.id))?;
+                let script_sig = match &input.request {
+                    Some(request) => {
+                        let signature = signature.ok_or(PqSignatureError::Missing(request.id))?;
+                        crate::transaction::pq::single_key_script_sig(&signature, &input.body)
+                    }
+                    None => ::transparent::address::Script::default(),
+                };
                 Ok(v7::PqTxIn::from_parts(
                     input.prevout,
-                    crate::transaction::pq::single_key_script_sig(&signature, &input.body),
+                    script_sig,
                     input.sequence,
                 ))
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut transaction = self.transaction;
-        transaction.pq = (!inputs.is_empty() || !self.outputs.is_empty())
-            .then(|| v7::PqParts::from_parts(inputs, self.outputs));
+        transaction.pq = (!inputs.is_empty() || !self.outputs.is_empty()).then(|| {
+            v7::PqParts::from_parts(inputs, self.outputs).with_sighash_variant(self.sighash_variant)
+        });
         // The unwrap() here is safe because the txid hashing of freeze() should be
         // infallible, and signing keeps the bundles whose v7 data already passed the
         // bundle-local rules in from_parts_v7, so freeze() accepts them again.
