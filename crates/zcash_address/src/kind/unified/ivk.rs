@@ -90,10 +90,10 @@ impl SealedItem for Ivk {
             // held to the same rule. The scheme is not checked: a consumer must not reject a
             // receiver because it does not know its scheme. This crate does not interpret
             // the receivers, so the item is kept as an opaque item. The container checks
-            // that it is not paired with a P2PKH, P2SH or Sapling item, and that the
+            // the mapping, allowed companion items, and that the
             // revision defines it.
             DataTypecode::PqTransparent => {
-                if data.is_empty() || data.len() % PQ_RECEIVER_BYTES != 0 {
+                if data.is_empty() || !data.len().is_multiple_of(PQ_RECEIVER_BYTES) {
                     return Err(ParseError::InvalidPqItemLength(data.len()));
                 }
                 Ok(Ivk::Unknown {
@@ -683,7 +683,7 @@ mod tests {
         }
     }
 
-    /// A UIVK with the post-quantum item must not also hold a P2PKH, P2SH or Sapling item,
+    /// Without a mapping, a UIVK with the post-quantum item cannot hold a P2PKH, P2SH or Sapling item,
     /// with or without an Orchard item beside them.
     #[test]
     fn pq_item_rejects_forbidden_companions() {
