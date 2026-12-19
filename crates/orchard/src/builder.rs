@@ -244,6 +244,8 @@ pub enum BuildError {
     DeliveryNotSupported,
     /// A bundle with delivery data cannot be built for a PCZT, which has no field for it.
     DeliveryInPczt,
+    /// Coinbase rewards must be recoverable using ordinary note encryption.
+    HybridCoinbase,
     /// The [`DeliveryScheme`] failed.
     DeliveryScheme(DeliverySchemeError),
     /// The [`DeliveryScheme`] returned an entry whose length is not the one it declared
@@ -325,6 +327,7 @@ impl fmt::Display for BuildError {
             DeliveryInPczt => {
                 f.write_str("A bundle with delivery data cannot be built for a PCZT.")
             }
+            HybridCoinbase => f.write_str("A coinbase reward cannot use hybrid note encryption."),
             DeliveryScheme(e) => write!(f, "The delivery scheme failed: {e}"),
             DeliveryEntryLength { expected, found } => write!(
                 f,
@@ -654,7 +657,7 @@ impl OutputInfo {
         cv_net: &ValueCommitment,
         nf_old: Nullifier,
         mut rng: impl Rng,
-        delivery: Option<(&mut dyn DeliveryScheme, DeliveryLen, OutputRole)>,
+        delivery: Option<(&mut EnabledDelivery, OutputRole)>,
     ) -> Result<
         (
             Note,
@@ -676,7 +679,7 @@ impl OutputInfo {
 
         let delivered = match delivery {
             None => None,
-            Some((scheme, expected, role)) => {
+            Some((delivery, role)) => {
                 let ctx = DeliveryContext {
                     role,
                     ephemeral_key: &ephemeral_key,
@@ -685,9 +688,16 @@ impl OutputInfo {
                     ciphertext_randomized: self.randomized_ciphertext,
                     has_ovk: self.ovk.is_some(),
                 };
-                let output = scheme
+                let output = delivery
+                    .scheme
                     .deliver(&ctx, &mut rng)
                     .map_err(BuildError::DeliveryScheme)?;
+                // Coinbase recovery uses the all-zero outgoing viewing key with
+                // ordinary note encryption, regardless of the opaque payload.
+                if delivery.coinbase && output.contribution().is_some() {
+                    return Err(BuildError::HybridCoinbase);
+                }
+                let expected = delivery.entry_len;
                 let found = output.entry().entry_len();
                 if found != expected {
                     return Err(BuildError::DeliveryEntryLength { expected, found });
@@ -874,7 +884,7 @@ impl ActionInfo {
     fn build(
         self,
         mut rng: impl Rng,
-        delivery: Option<(&mut dyn DeliveryScheme, DeliveryLen)>,
+        delivery: Option<&mut EnabledDelivery>,
     ) -> Result<(Action<SigningMetadata>, Circuit, Option<DeliveryEntry>), BuildError> {
         let v_net = self.value_sum();
         let cv_net = ValueCommitment::derive(v_net, self.rcv.clone());
@@ -884,7 +894,7 @@ impl ActionInfo {
             &cv_net,
             nf_old,
             &mut rng,
-            delivery.map(|(scheme, entry_len)| (scheme, entry_len, self.role)),
+            delivery.map(|delivery| (delivery, self.role)),
         )?;
 
         Ok((
@@ -1018,6 +1028,7 @@ pub struct Builder {
 struct EnabledDelivery {
     scheme: Box<dyn DeliveryScheme>,
     entry_len: DeliveryLen,
+    coinbase: bool,
 }
 
 /// How a [`Builder`]'s bundle anchor is provided.
@@ -1130,7 +1141,9 @@ impl Builder {
     ///
     /// Whether the transaction may carry the delivery variant (a v7 transaction
     /// in a consensus branch that activates it) is for the
-    /// transaction builder to check.
+    /// transaction builder to check. For coinbase outputs the scheme must return
+    /// entry-only data. A hybrid contribution fails the build with
+    /// [`BuildError::HybridCoinbase`].
     ///
     /// Returns [`BuildError::DeliveryNotSupported`] if this builder does not build an
     /// Ironwood bundle. [`Builder::build_for_pczt`] refuses a builder with delivery.
@@ -1139,7 +1152,11 @@ impl Builder {
             return Err(BuildError::DeliveryNotSupported);
         }
         let entry_len = scheme.entry_len();
-        self.delivery = Some(EnabledDelivery { scheme, entry_len });
+        self.delivery = Some(EnabledDelivery {
+            scheme,
+            entry_len,
+            coinbase: matches!(self.bundle_type, BundleType::Coinbase),
+        });
         Ok(())
     }
 
@@ -1565,11 +1582,7 @@ fn finish_unauthorized_bundle<V: TryFrom<i64>, R: Rng>(
     let mut circuits = Vec::with_capacity(pre_actions.len());
     let mut entries = Vec::with_capacity(pre_actions.len());
     for pre_action in pre_actions {
-        let scheme: Option<(&mut dyn DeliveryScheme, DeliveryLen)> = match delivery.as_mut() {
-            Some(delivery) => Some((&mut *delivery.scheme, delivery.entry_len)),
-            None => None,
-        };
-        let (action, circuit, delivered) = pre_action.build(&mut rng, scheme)?;
+        let (action, circuit, delivered) = pre_action.build(&mut rng, delivery.as_mut())?;
         actions.push(action);
         circuits.push(circuit);
         entries.extend(delivered);

@@ -742,23 +742,14 @@ fn delivery_builds_refuse_an_unfamiliar_branch_id() {
     );
 }
 
-/// A miner can attach opaque bytes to an ordinary recoverable Ironwood reward.
-#[test]
-fn signed_coinbase_with_delivery_verifies() {
+fn reward_builder(scheme: Box<dyn DeliveryScheme>) -> Builder<LocalNetwork, ()> {
     let mut builder = Builder::new(
         nu9_network(),
         NU9.into(),
         BuildConfig::V7Coinbase(V7CoinbaseConfig::new(PAYMENT, vec![], Zatoshis::ZERO)),
     );
-    let payload = entry(1, 0xa5);
-    let scheme = FixedEntries::new(
-        delivery_len(1),
-        vec![payload.clone()],
-        NonPaymentEntry::Random,
-    )
-    .unwrap();
     builder
-        .enable_ironwood_delivery::<Infallible>(Box::new(scheme))
+        .enable_ironwood_delivery::<Infallible>(scheme)
         .unwrap();
     builder
         .add_ironwood_output::<Infallible>(
@@ -768,18 +759,41 @@ fn signed_coinbase_with_delivery_verifies() {
             MemoBytes::empty(),
         )
         .unwrap();
-    let tx = super::build_coinbase(builder).unwrap();
+    builder
+}
+
+#[test]
+fn coinbase_rejects_hybrid_note_encryption() {
+    let builder = reward_builder(Box::new(ToyScheme { legacy: vec![] }));
+    assert_matches!(
+        super::build_coinbase(builder),
+        Err(Error::IronwoodBuild(BuildError::HybridCoinbase))
+    );
+}
+
+/// A miner can attach opaque bytes to an ordinary recoverable Ironwood reward.
+#[test]
+fn signed_coinbase_with_delivery_verifies() {
+    let payload = entry(1, 0xa5);
+    let scheme = FixedEntries::new(
+        delivery_len(1),
+        vec![payload.clone()],
+        NonPaymentEntry::Random,
+    )
+    .unwrap();
+    let tx = super::build_coinbase(reward_builder(Box::new(scheme))).unwrap();
     let parsed = assert_full_node_accepts(&tx, &[], &VerifyingKey::build(circuit_version()));
     assert!(parsed.is_coinbase());
+    let bundle = parsed.ironwood_bundle().unwrap();
     assert_eq!(
-        parsed
-            .ironwood_bundle()
-            .unwrap()
-            .delivery()
-            .unwrap()
-            .entry(0),
+        bundle.delivery().unwrap().entry(0),
         Some(payload.as_bytes())
     );
+    let (note, recipient, _) = bundle
+        .recover_output_with_ovk(0, &OutgoingViewingKey::from([0u8; 32]))
+        .unwrap();
+    assert_eq!(recipient, Recipient::new(1).address);
+    assert_eq!(note.value().inner(), u64::from(PAYMENT));
 }
 
 /// Check activation, pool, transaction version, PCZT support and the payload size bound.

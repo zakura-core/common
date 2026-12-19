@@ -625,17 +625,21 @@ mod tests {
         let mut rng = rng();
         let nf_old = Nullifier::dummy(&mut rng);
         let cv_net = ValueCommitment::derive(ValueSum::zero(), ValueCommitTrapdoor::zero());
-        let mut scheme = TestScheme {
+        let scheme = TestScheme {
             entry: role_entry,
             contributes: true,
         };
-        let entry_len = scheme.entry_len();
+        let mut delivery = crate::builder::EnabledDelivery {
+            entry_len: scheme.entry_len(),
+            scheme: Box::new(scheme),
+            coinbase: false,
+        };
         let (note, cmx, encrypted_note, entry) = padding
             .build(
                 &cv_net,
                 nf_old,
                 &mut rng,
-                Some((&mut scheme, entry_len, OutputRole::NonPayment)),
+                Some((&mut delivery, OutputRole::NonPayment)),
             )
             .unwrap();
         let entry = entry.unwrap();
