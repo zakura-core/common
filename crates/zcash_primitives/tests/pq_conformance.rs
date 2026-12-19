@@ -55,6 +55,21 @@ fn corpus() -> Value {
 }
 
 #[test]
+fn finalized_scripts_determine_fee_rounding() {
+    use pq_support::fee_actions;
+    use transparent::address::Script;
+    use zcash_script::script::Code;
+
+    // With 1,655 PQ bytes, a 149-byte legacy input lands exactly on 2,400.
+    let short = Script(Code(vec![0; 106]));
+    let long = Script(Code(vec![0; 107]));
+    assert_eq!(fee_actions([&short], 1655, 42), 3);
+    assert_eq!(fee_actions([&long], 1655, 42), 4);
+    assert_eq!(fee_actions([], 0, 0), 2);
+    assert_eq!(fee_actions([], 0, 69), 3);
+}
+
+#[test]
 fn signed_transactions_match_the_portable_corpus() {
     let frozen: Value = serde_json::from_str(include_str!("pq_vectors.json")).unwrap();
     assert_eq!(corpus(), frozen);

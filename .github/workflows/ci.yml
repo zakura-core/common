@@ -1453,6 +1453,9 @@ jobs:
           -p zakura-zip321
           --features "$(python3 .github/scripts/supported_features.py zakura-address zakura-keys zakura-primitives zakura-protocol zakura-proofs zakura-transparent zakura-zcash-script zakura-zip321)"
           -- --test-threads=2
+      - name: Exercise PQ transparent measurements
+        if: matrix.configuration == 'default'
+        run: python3 scripts/pq_eval.py bench --profile smoke
       - name: Verify working directory is clean
         run: git diff --exit-code
 
