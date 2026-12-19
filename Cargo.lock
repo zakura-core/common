@@ -3845,6 +3845,7 @@ dependencies = [
 name = "zakura-protocol"
 version = "8.0.0-alpha.10"
 dependencies = [
+ "blake2b_simd",
  "corez",
  "hex",
  "incrementalmerkletree-testing",
