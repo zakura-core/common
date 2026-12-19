@@ -21,6 +21,14 @@ def run(command, *, cwd=ROOT, env=None, capture=False):
     return subprocess.run(command, cwd=cwd, env=env, check=True, text=True, capture_output=capture)
 
 
+def check_wallet_paths(output):
+    required = {"individual_external", "individual_pczt", "shared_external", "shared_pczt"}
+    completed = set(re.findall(r"^completed (\w+) [1-9]\d*$", output, re.M))
+    missing = sorted(required - completed)
+    if missing:
+        raise ValueError(f"wallet replay did not complete: {', '.join(missing)}")
+
+
 def replay():
     run(["cargo", "build", "--release", "--locked", "--bin", "pq_fuzz_tool"], cwd=FUZZ)
     env = dict(os.environ, PQ_FUZZ_SEED="0")
@@ -33,6 +41,8 @@ def replay():
         result = run([*command, target, inputs], cwd=FUZZ, env=env, capture=True)
         if not count or not re.search(rf"^{count} inputs passed", result.stdout, re.M):
             raise ValueError(f"incomplete replay for {target}")
+        if target == "pq_wallet":
+            check_wallet_paths(result.stdout)
         print(result.stdout)
     for plant in ("digest_drop_spent_coins", "digest_drop_sequence"):
         try:
