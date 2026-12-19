@@ -89,6 +89,19 @@ Common's local rate of 5,000 zatoshis per action. At the fee reduction height,
 1,000 zatoshis per action. Multiply the reported action count by 1,000 to
 compare payments at that rate. The serialized examples retain their original fees.
 
+### Publish the payment examples
+
+Run `python3 scripts/pq_pages.py /tmp/pq-report` and open
+`/tmp/pq-report/index.html` to preview the report. It checks the frozen
+examples with Python, reconstructs the payments with Rust in a temporary
+directory and compares every field before writing the page.
+
+CI builds the report with the default wallet library tests. A push to
+`main` can deploy the report to the root of the repository’s GitHub Pages
+site once those tests and the aggregate CI check pass. Publishing requires
+GitHub Pages to be enabled with GitHub Actions as the source. The workflow
+leaves the repository settings alone. Pull requests only build the report.
+
 ### Review one payment by hand
 
 Start with the [draft rules for shared spending](https://github.com/valargroup/zips/blob/63fbedc72c864ba8019da03ee43d3b1e6556b1f7/zips/draft-valargroup-shared-pq-authorization.md#L205-L284).
