@@ -3539,6 +3539,7 @@ dependencies = [
  "rand 0.10.2",
  "rand_core 0.10.1",
  "secp256k1",
+ "serde_json",
  "sha2 0.10.9",
  "zakura-bellman",
  "zakura-bls12-381",
