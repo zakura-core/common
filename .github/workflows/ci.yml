@@ -1456,18 +1456,6 @@ jobs:
       - name: Exercise PQ transparent measurements
         if: matrix.configuration == 'default'
         run: python3 scripts/pq_eval.py bench --profile smoke
-      - name: Check the PQ transparent payment report
-        if: matrix.configuration == 'default'
-        run: |
-          python3 -m unittest discover -s scripts/tests -p 'test_zip248_pq*.py'
-          python3 scripts/pq_pages.py "$RUNNER_TEMP/pq-payments"
-      - name: Stage the checked report for Pages
-        if: >-
-          matrix.configuration == 'default' && github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' && github.event.repository.has_pages
-        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
-        with:
-          path: ${{ runner.temp }}/pq-payments
       - name: Verify working directory is clean
         run: git diff --exit-code
 
@@ -2087,6 +2075,7 @@ jobs:
       - sinsemilla-weighted-test
       - equihash-test
       - librustzcash-test
+      - check-pq-payments
       - librustzcash-configurations
       - librustzcash-no-std
       - sensei-features
@@ -2139,6 +2128,7 @@ jobs:
             sinsemilla-weighted-test,
             equihash-test,
             librustzcash-test,
+            check-pq-payments,
             librustzcash-configurations,
             librustzcash-no-std,
             sensei-features,
@@ -2150,14 +2140,37 @@ jobs:
             udon-miri,
             udon-portability
 
+  check-pq-payments:
+    name: Verify PQ transparent payment report
+    needs: changes
+    if: needs.changes.outputs.librustzcash == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      RAYON_NUM_THREADS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@ca36e3307eb02aaffd8a9268ae90e586fd4f461e # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned 1.97.0; action uses orphan commits
+      - name: Check the PQ transparent payment report
+        run: |
+          python3 -m unittest discover -s scripts/tests -p 'test_zip248_pq*.py'
+          python3 scripts/pq_pages.py "$RUNNER_TEMP/pq-payments"
+      - name: Stage the checked report for Pages
+        if: >-
+          github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' && github.event.repository.has_pages
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: ${{ runner.temp }}/pq-payments
+
   publish-pq-payments:
     name: Publish verified PQ transparent payments
-    needs: [test-success, librustzcash-test]
-    # The aggregate accepts intentionally skipped suites. Check both direct
-    # dependencies explicitly so those skips do not suppress deployment.
+    needs: check-pq-payments
     if: >-
-      !cancelled() && needs.test-success.result == 'success' &&
-      needs.librustzcash-test.result == 'success' &&
+      !cancelled() && needs.check-pq-payments.result == 'success' &&
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       github.event.repository.has_pages
     permissions:
