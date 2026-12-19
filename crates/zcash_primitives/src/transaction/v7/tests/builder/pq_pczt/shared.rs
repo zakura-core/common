@@ -4,6 +4,9 @@
 
 use super::*;
 
+#[cfg(feature = "std")]
+mod generated;
+
 use ::transparent::{
     address::TransparentAddress,
     pq::{single_key, threshold::Threshold},

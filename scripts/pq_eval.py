@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check frozen examples and replay the deterministic differential corpus."""
+"""Verify frozen PQ examples or explore generated shared payments with a fixed seed."""
 import argparse
 import os
 import re
@@ -59,11 +59,30 @@ def replay():
             raise ValueError(f"undetected control {plant}")
 
 
+def explore(seed, cases, property_name=None):
+    if not 0 <= seed < 2**64 or not 1 <= cases < 2**32:
+        raise ValueError("seed must fit u64 and cases must be a positive u32")
+    prefix = "pq_pczt::shared::generated::"
+    if property_name and prefix not in property_name:
+        raise ValueError("use the full generated test name from the replay command")
+    env = dict(os.environ, PQ_TEST_SEED=str(seed), PQ_TEST_CASES=str(cases))
+    command = ["cargo", "test", *CARGO, "--lib", property_name or prefix, "--", "--show-output"]
+    if property_name:
+        command.append("--exact")
+    result = run(command, env=env, capture=True)
+    print(result.stdout)
+    if not re.search(rf": {cases} cases passed with seed {seed}$", result.stdout, re.M):
+        raise ValueError("no generated property completed the requested cases")
+
+
 def verify():
     print(f"{verify_file()} signed vectors verified independently")
     run([sys.executable, "-m", "unittest", "discover", "-s", "scripts/tests", "-p", "test_zip248*.py"])
     run(["cargo", "test", *CARGO, "--test", "pq_conformance"])
-    run(["cargo", "test", *CARGO, "--lib", "pq"])
+    env = os.environ.copy()
+    env.pop("PQ_TEST_SEED", None)
+    env.pop("PQ_TEST_CASES", None)
+    run(["cargo", "test", *CARGO, "--lib", "pq"], env=env)
     run(["cargo", "test", "--locked", "-p", "zakura-address", "--lib", "pq"])
     replay()
 
@@ -72,13 +91,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("verify")
+    generated = commands.add_parser("explore", help="run generated shared payments")
+    generated.add_argument("--seed", required=True, type=int)
+    generated.add_argument("--cases", required=True, type=int, help="examples per property")
+    generated.add_argument("--property", help="replay one generated test by full name")
     bench = commands.add_parser("bench")
     bench.add_argument("--profile", choices=("smoke", "full"), default="full")
     bench.add_argument("--component", choices=pq_bench.COMPONENTS, default="all")
     report = commands.add_parser("report")
     report.add_argument("--results", required=True, type=Path)
     args = parser.parse_args()
-    if args.command == "bench":
+    if args.command == "explore":
+        explore(args.seed, args.cases, args.property)
+    elif args.command == "bench":
         pq_bench.collect(args, ROOT, CARGO, run)
     elif args.command == "report":
         pq_bench.report(args.results)
@@ -89,7 +114,11 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except ValueError as error:
+        sys.exit(str(error))
     except subprocess.CalledProcessError as error:
+        if error.stdout:
+            print(error.stdout, file=sys.stderr)
         if error.stderr:
             print(error.stderr, file=sys.stderr)
         sys.exit(str(error))
