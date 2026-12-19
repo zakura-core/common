@@ -1,4 +1,6 @@
 //! The quick suite and longer runs use identical strategies and assertions.
+mod lifecycle;
+
 use super::*;
 use proptest::{
     prelude::*,
