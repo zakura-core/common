@@ -55,6 +55,12 @@ def expected_cases(profile):
     smoke = profile == "smoke"
     expected = {f"{label}-{count}-individual" for label, counts in sizes.items()
                 for count in (counts[:1] if smoke else counts)}
+    sizes["sweep"] = [50, 100, 500, 1000, 2500, 5000, 7250]
+    for label in ("same", "two-of-three", "three-of-five", "sweep"):
+        counts = [n for n in sizes[label] if n >= 2]
+        expected.update(f"{label}-{n}-shared" for n in (counts[:1] if smoke else counts))
+    if smoke:
+        expected.update({"two-of-three-2-individual", "three-of-five-2-individual"})
     return expected
 
 
@@ -85,6 +91,8 @@ def report(directory):
     lines = ["# PQ transparent measurements", "", f'{meta["revision"]} on {meta["cpu"]} ({meta["os"]})',
              "", "Times are medians of trial medians. Spread is the range divided by the median.",
              "Smoke runs only check execution. Peak heap is additional live memory above setup.",
+             "Fees use Common's local rate of 5,000 zatoshis per action. "
+             "ZIP 2009 reduces the conventional rate to 1,000 zatoshis per action at activation.",
              "Mixed payments sign the legacy input but only verify PQ inputs.", "",
              "| Case | Bytes | PQ signatures | Actions | Fee (zats) | Output (zats) | Relay budget |",
              "|---|---:|---:|---:|---:|---:|---|"]
