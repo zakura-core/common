@@ -10,6 +10,21 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.2] - 2026-12-19
+
+### Added
+
+- Added `NetworkUpgrade::Nu9` and `BranchId::Nu9`. This breaks exhaustive
+  matches that omit NU9. The prototype uses the provisional
+  branch ID `0x3d9f_4c21` and has no Mainnet or Testnet activation height
+  ([#925](https://github.com/zakura-core/common/pull/925)).
+- Added `LocalNetwork::nu9`. Existing struct literals must specify the new
+  field. Set `nu9: None` to keep the current schedule or use `Some(height)` to
+  activate NU9 locally ([#925](https://github.com/zakura-core/common/pull/925)).
+- Added `consensus::nu8_activation_height` to find the first height governed by
+  NU8 or a later upgrade, even when the local schedule skips NU8
+  ([#925](https://github.com/zakura-core/common/pull/925)).
+
 ## [7.0.0] - 2026-12-14
 
 ### Changed

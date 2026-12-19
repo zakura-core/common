@@ -10,6 +10,18 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.2] - 2026-12-19
+
+### Added
+
+- Added `PqOutput::verify_shared_spend` to verify the first input's script
+  against a shared digest. The script must succeed and verify at least one
+  signature. Individual spends still use `verify_spend`
+  ([#925](https://github.com/zakura-core/common/pull/925)).
+- Added `pq::output::Error::NoSignatureCheck` for a shared script that succeeds
+  without verifying a signature. Exhaustive matches must handle the new case
+  ([#925](https://github.com/zakura-core/common/pull/925)).
+
 ## [7.0.0] - 2026-12-14
 
 ### Added
