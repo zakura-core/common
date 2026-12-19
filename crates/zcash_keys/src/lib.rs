@@ -35,6 +35,7 @@ extern crate std;
 pub mod address;
 pub mod constants;
 pub mod encoding;
+pub mod pq_viewing;
 
 #[cfg(any(
     feature = "orchard",
