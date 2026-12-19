@@ -21,6 +21,7 @@ name = "orchard"
 bench = false
 
 [dependencies]
+chacha20poly1305.workspace = true
 sensei = { workspace = true, optional = true }
 orchard-legacy = { workspace = true, optional = true }
 maybe-rayon = { version = "0.1.0", default-features = false, optional = true }

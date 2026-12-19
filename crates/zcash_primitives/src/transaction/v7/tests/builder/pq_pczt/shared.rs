@@ -484,9 +484,21 @@ fn verifying_as(
 /// transaction, and not the shared digest of the PQ inputs.
 #[test]
 fn a_shared_spend_signs_its_shielded_bundles_under_variant_0() {
+    check_shared_shielded_spend(None);
+}
+
+#[test]
+fn shared_spend_with_opaque_ironwood_payloads() {
+    check_shared_shielded_spend(Some(0));
+    check_shared_shielded_spend(Some(1120));
+}
+
+fn check_shared_shielded_spend(payload_len: Option<usize>) {
     use ::orchard::{
         Note, ValuePool,
+        builder::delivery::{FixedEntries, NonPaymentEntry},
         bundle::BatchValidator,
+        bundle::delivery::{DeliveryEntry, DeliveryLen},
         keys::{FullViewingKey, Scope, SpendAuthorizingKey, SpendingKey},
         note::{NoteVersion, RandomSeed, Rho},
         tree::{MerkleHashOrchard, MerklePath},
@@ -533,6 +545,17 @@ fn a_shared_spend_signs_its_shielded_bundles_under_variant_0() {
     );
     let coins = add_inputs(&mut builder, &same_key(2), Keys::Local);
     builder.share_pq_authorization().unwrap();
+    if let Some(len) = payload_len {
+        let scheme = FixedEntries::new(
+            DeliveryLen::new(len).unwrap(),
+            alloc::vec![DeliveryEntry::from_bytes(alloc::vec![0x42; len]).unwrap()],
+            NonPaymentEntry::Random,
+        )
+        .unwrap();
+        builder
+            .enable_ironwood_delivery::<Infallible>(alloc::boxed::Box::new(scheme))
+            .unwrap();
+    }
     builder
         .add_orchard_spend::<Infallible>(orchard_fvk, note, path)
         .unwrap();
@@ -571,6 +594,22 @@ fn a_shared_spend_signs_its_shielded_bundles_under_variant_0() {
             .transaction(),
     );
     assert_eq!(tx.transparent_bundle().unwrap().vout.len(), 1);
+    let ironwood = tx.ironwood_bundle().unwrap();
+    assert_eq!(
+        ironwood.delivery().map(|data| data.entry_len().get()),
+        payload_len
+    );
+    // The two shared inputs cost eleven actions. The Orchard and Ironwood
+    // bundles also pay for their padded Actions, plus three chunks for 1,120 bytes.
+    let ironwood_weight = match payload_len {
+        None | Some(0) => 1,
+        Some(1120) => 4,
+        _ => unreachable!(),
+    };
+    let actions = 11
+        + tx.orchard_bundle().unwrap().actions().len()
+        + ironwood.actions().len() * ironwood_weight;
+    assert_eq!(fee, (zip317::MARGINAL_FEE * actions).unwrap());
     assert_shared_layout(&tx, 2);
     assert_verifies(&tx, &[], &coins);
 

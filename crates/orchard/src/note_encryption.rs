@@ -1,4 +1,49 @@
 //! In-band secret distribution for Orchard bundles.
+//!
+//! # Hybrid encryption
+//!
+//! An output of an Ironwood bundle of the v7 delivery variant may be encrypted under a
+//! key that binds, besides the key normal note encryption derives, a 32-byte secret that
+//! a delivery scheme contributes ([`HybridContribution`], such as a shared secret it
+//! sends in the action's delivery entry), the action's delivery entry, and a public
+//! [`HybridContext`]. With `native_key = KDF(KA.Agree(esk, pk_d), epk)` and the outgoing
+//! cipher key `ock` of normal note encryption, and every hash BLAKE2b-256 with the
+//! personalization shown:
+//!
+//! ```text
+//! context_hash = H("ZcashIwDlvHybCtx", context)
+//! entry_hash   = H("ZTxIdIrnDlvEHash", entry)
+//! K    = H("ZcashIwDlvHybKDF", native_key ‖ ephemeralKey ‖ contribution ‖ cmx
+//!                              ‖ entry_hash ‖ context_hash)
+//! ock' = H("ZcashIwDlvHybOck", ock ‖ entry_hash ‖ context_hash)
+//! ```
+//!
+//! `encCiphertext` is the note plaintext encrypted under `K`, and `outCiphertext` is
+//! `pk_d ‖ K` encrypted under `ock'` in place of `pk_d ‖ esk`, both with the AEAD and
+//! the all-zero nonce of normal note encryption. The recipient needs its incoming
+//! viewing key and the contribution ([`try_hybrid_note_decryption`]); the sender needs
+//! only its outgoing viewing key ([`try_hybrid_output_recovery`]). After decryption both
+//! apply the checks of normal trial decryption: the note must be addressed to the key
+//! that opened it, and must re-derive the action's note commitment and ephemeral key.
+//!
+//! Every key is used once. The native key and `ock` are unique to the output (its
+//! ephemeral secret key is fresh), so `K` and `ock'` are too, even when a scheme
+//! contributes the same secret, entry and context to every output; and the two are
+//! hashed under different personalizations from different secrets, so `K` never equals
+//! `ock'`.
+//!
+//! `ock'` does not depend on the contribution, because the sender recovers the note
+//! without it. The same note, value commitment, entry and context must therefore never
+//! be encrypted twice with different contributions: `ock'` would then encrypt two
+//! different plaintexts under the fixed nonce. The builder guarantees this by drawing
+//! fresh randomness, and with it a fresh note, for every build, and a key encapsulation
+//! ties the contribution to the entry. Any future path that re-encrypts a note
+//! deterministically must keep this property.
+//!
+//! Sender recovery reads the note key from `outCiphertext` and cannot check that the
+//! recipient can derive it. Recovering a hybrid note therefore does not prove that the
+//! recipient can open it, as ordinary recovery does through `esk`. Tools must not treat
+//! hybrid recovery as proof of delivery.
 
 #[allow(unused_imports)]
 use crate::backend::prelude::*;
@@ -451,6 +496,12 @@ pub type OrchardNoteEncryption = zcash_note_encryption::NoteEncryption<OrchardDo
 ///
 /// [`NoteEncryption`]: zcash_note_encryption::NoteEncryption
 pub type IronwoodNoteEncryption = zcash_note_encryption::NoteEncryption<IronwoodDomain>;
+
+pub(crate) mod hybrid;
+pub use hybrid::{
+    HYBRID_CONTRIBUTION_SIZE, HybridContext, HybridContextTooLong, HybridContribution,
+    MAX_HYBRID_CONTEXT_LEN, try_hybrid_note_decryption, try_hybrid_output_recovery,
+};
 
 /// A compact Action for light clients.
 #[derive(Clone)]
