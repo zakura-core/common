@@ -201,7 +201,7 @@ jobs:
               crates/sinsemilla/*)
                 sinsemilla=true
                 ;;
-              crates/zcash_address/*|crates/zcash_keys/*|crates/zcash_primitives/*|crates/zcash_protocol/*|crates/zcash_proofs/*|crates/zcash_script/*|crates/zcash_transparent/*|crates/zip321/*)
+              scripts/pq_pages.*|scripts/pq_eval.py|scripts/zip248/*|scripts/tests/test_zip248*|crates/zcash_address/*|crates/zcash_keys/*|crates/zcash_primitives/*|crates/zcash_protocol/*|crates/zcash_proofs/*|crates/zcash_script/*|crates/zcash_transparent/*|crates/zip321/*)
                 librustzcash=true
                 ;;
               Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/scripts/check_rust_group.sh|.github/scripts/workspace_packages.py|.github/actions/rust-cache/*|.github/workflows/ci.yml|.github/workflows/maintenance.yml)
@@ -1456,6 +1456,18 @@ jobs:
       - name: Exercise PQ transparent measurements
         if: matrix.configuration == 'default'
         run: python3 scripts/pq_eval.py bench --profile smoke
+      - name: Check the PQ transparent payment report
+        if: matrix.configuration == 'default'
+        run: |
+          python3 -m unittest discover -s scripts/tests -p 'test_zip248_pq*.py'
+          python3 scripts/pq_pages.py "$RUNNER_TEMP/pq-payments"
+      - name: Stage the checked report for Pages
+        if: >-
+          matrix.configuration == 'default' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' && github.event.repository.has_pages
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: ${{ runner.temp }}/pq-payments
       - name: Verify working directory is clean
         run: git diff --exit-code
 
@@ -2137,6 +2149,25 @@ jobs:
             udon-benchmarks,
             udon-miri,
             udon-portability
+
+  publish-pq-payments:
+    name: Publish verified PQ transparent payments
+    needs: [test-success, librustzcash-test]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.event.repository.has_pages
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Deploy the report from this run
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   orchard-backends:
     # These parts are independent, so they run in parallel. Together they run

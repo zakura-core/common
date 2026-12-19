@@ -71,7 +71,7 @@ fn proposal(threshold: bool, count: usize) -> (PcztParts<LocalNetwork>, Vec<PqTx
     (pczt_of_builder(builder), coins)
 }
 
-fn exercise(threshold: bool, count: usize, steps: &[Step]) {
+fn exercise(threshold: bool, count: usize, steps: &[Step], case: &mut Case) {
     let (proposal, coins) = proposal(threshold, count);
     let keys: &[u8] = if threshold { &COSIGNERS } else { &[KEY] };
     let required = if threshold { 2 } else { 1 };
@@ -89,6 +89,17 @@ fn exercise(threshold: bool, count: usize, steps: &[Step]) {
         })
         .collect();
 
+    if threshold {
+        let mut duplicate = replies[0].clone().merge(replies[0].clone()).unwrap();
+        case.expect(
+            "duplicate",
+            "Receiving the same reply twice cannot finalize a two-of-three payment.",
+            &format!("{count} coins, one distinct signer. Finalization succeeded"),
+            false,
+            duplicate.finalize_spends(&tx).is_ok(),
+        );
+    }
+
     // Always finish even a short sequence. The extra reply after finalization
     // restores metadata, which the next finalization must clear again.
     let finish = [
@@ -101,6 +112,8 @@ fn exercise(threshold: bool, count: usize, steps: &[Step]) {
         Step::Extract,
     ];
     let start = [Step::Refuse, Step::Finalize, Step::Extract];
+    let mut expected = Vec::new();
+    let mut observed = Vec::new();
     for &step in start.iter().chain(steps).chain(&finish) {
         let before = section.clone();
         let installed = model.finalized.then(|| scripts(&before));
@@ -162,13 +175,33 @@ fn exercise(threshold: bool, count: usize, steps: &[Step]) {
         if let Some(installed) = installed {
             assert_eq!(scripts(&section), installed);
         }
+        expected.push(model.signers.len());
+        observed.push(section.inputs()[0].partial_signatures().len());
     }
+    let (id, claim) = if threshold {
+        (
+            "threshold",
+            "In two-of-three signing, the pending signature count matches the distinct signers at each step.",
+        )
+    } else {
+        (
+            "single",
+            "In single-key signing, the pending signature count matches the distinct signers at each step.",
+        )
+    };
+    case.expect(
+        id,
+        claim,
+        &format!("{count} coins. Pending signatures after each step, cleared at finalization"),
+        format!("{expected:?}"),
+        format!("{observed:?}"),
+    );
 }
 
 #[test]
 fn signing_sequence() {
-    check((2usize..=4, steps()), 1, |(count, steps)| {
-        exercise(false, count, &steps);
-        exercise(true, count, &steps);
+    check((2usize..=4, steps()), 1, |(count, steps), case| {
+        exercise(false, count, &steps, case);
+        exercise(true, count, &steps, case);
     });
 }
