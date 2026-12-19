@@ -20,6 +20,7 @@ pub(crate) mod address;
 pub(crate) mod fvk;
 pub(crate) mod ivk;
 pub mod pq_lookup;
+pub mod pq_viewing;
 mod revision;
 
 pub use address::{Address, R2AddressPrefix, Receiver};
@@ -760,6 +761,7 @@ pub(crate) mod private {
 
         /// Whether this container type is an Address container (as opposed to a viewing key).
         const IS_ADDRESS: bool;
+        const IS_FULL: bool = false;
 
         /// Implementations of this method should act as unchecked constructors
         /// of the container type; the caller is guaranteed to check the
@@ -1010,7 +1012,10 @@ pub(crate) mod private {
                     Uitem::Metadata(m) => match m.typecode() {
                         // No revision permits a MUST-understand item that this
                         // implementation does not recognize.
-                        MetadataTypecode::Unknown(tc) if tc >= MUST_UNDERSTAND_METADATA_MIN => {
+                        MetadataTypecode::Unknown(tc)
+                            if tc >= MUST_UNDERSTAND_METADATA_MIN
+                                && tc != super::pq_viewing::MAPPING =>
+                        {
                             return Err(ParseError::NotUnderstood(tc));
                         }
                         // Revision 0 defines no MUST-understand metadata items.
@@ -1055,17 +1060,8 @@ pub(crate) mod private {
                 return Err(ParseError::NoDataItems);
             }
 
-            // A container with a post-quantum item (0x04) must not hold a P2PKH (0x00),
-            // P2SH (0x01) or Sapling (0x02) item. A sender that does not know 0x04 would
-            // pay one of those instead, and its funds would lack post-quantum protection.
-            // An Orchard item (0x03) is a safe fallback and stays allowed. An item whose
-            // typecode this crate does not recognise is ignored, as ZIP 316 requires, so
-            // a container that pairs 0x04 with an item defined later still parses. The
-            // typecodes are compared by value, because a consumer built without support
-            // for a pool carries that pool's item as an opaque item, and a UIVK carries its
-            // post-quantum item as one. Metadata is checked independently. This is the
-            // Consumer rule. For addresses and incoming viewing keys, `Encoding::try_from_items`
-            // applies the stricter Producer rule.
+            // Legacy transparent items are allowed in viewing keys only with an explicit mapping.
+            super::pq_viewing::check(&items, Self::IS_ADDRESS, Self::IS_FULL)?;
             let has_pq = items.iter().any(|item| {
                 matches!(
                     item,
@@ -1076,9 +1072,10 @@ pub(crate) mod private {
                 for item in &items {
                     if let Uitem::Data(d) = item {
                         let dt = d.typecode();
-                        if PQ_FORBIDDEN_COMPANIONS
-                            .iter()
-                            .any(|forbidden| u32::from(*forbidden) == u32::from(dt))
+                        if (Self::IS_ADDRESS || dt == super::DataTypecode::Sapling)
+                            && PQ_FORBIDDEN_COMPANIONS
+                                .iter()
+                                .any(|forbidden| u32::from(*forbidden) == u32::from(dt))
                         {
                             return Err(ParseError::InvalidPqCompanion(dt));
                         }
@@ -1264,7 +1261,9 @@ pub(crate) mod private {
                         })?;
                 Ok(MetadataItem::ExpiryTime(u64::from_le_bytes(data)))
             }
-            MetadataTypecode::Unknown(tc) if tc >= MUST_UNDERSTAND_METADATA_MIN => {
+            MetadataTypecode::Unknown(tc)
+                if tc >= MUST_UNDERSTAND_METADATA_MIN && tc != super::pq_viewing::MAPPING =>
+            {
                 // An item in the MUST-understand range that this implementation does not
                 // recognize renders the whole container unsupported.
                 Err(ParseError::NotUnderstood(tc))
@@ -1342,7 +1341,11 @@ pub trait Encoding: private::SealedContainer {
                 Uitem::Data(d) => Some(d.typecode()),
                 Uitem::Metadata(_) => None,
             });
-        let allowed = [PQ_FORMAT_0_TYPECODE, u32::from(DataTypecode::Orchard)];
+        let allowed: &[u32] = if Self::IS_ADDRESS {
+            &[4, 3]
+        } else {
+            &[0, 1, 3, 4]
+        };
         if data_typecodes
             .clone()
             .any(|dt| u32::from(dt) == PQ_FORMAT_0_TYPECODE)
@@ -1432,7 +1435,17 @@ pub trait Encoding: private::SealedContainer {
 
         let data = parsed.byte_iter().collect::<Vec<_>>();
 
-        Self::parse_internal(&hrp, data, revision).map(|value| (net, revision, value))
+        let value = Self::parse_internal(&hrp, data, revision)?;
+        if Self::IS_FULL {
+            for item in value.items_as_parsed() {
+                if let Uitem::Data(d) = item
+                    && u32::from(d.typecode()) == PQ_FORMAT_0_TYPECODE
+                {
+                    pq_viewing::Full::parse(d.data(), Some(net))?;
+                }
+            }
+        }
+        Ok((net, revision, value))
     }
 
     /// Encodes the contents of the unified container to its string representation
@@ -1705,78 +1718,19 @@ mod tests {
         check::<Uivk>([65, 64, 64], "/*", "/**");
     }
 
-    /// No full viewing key may carry the PQ typecode, at any revision.
     #[test]
-    fn a_full_viewing_key_with_a_pq_item_is_rejected() {
-        use alloc::vec;
+    fn invalid_pq_full_items_fail_construction_and_decoding() {
+        use super::{Encoding, Fvk, Revision, Ufvk, Uitem};
         use zcash_protocol::consensus::NetworkType;
-
-        use super::{Encoding, PQ_FORMAT_0_TYPECODE, ParseError, Revision, Ufvk, Uitem};
-        use crate::unified::Fvk;
-
         for revision in [Revision::R0, Revision::R2] {
-            let items = vec![
-                Uitem::Data(Fvk::Sapling([5; 128])),
-                Uitem::Data(Fvk::Unknown {
-                    typecode: PQ_FORMAT_0_TYPECODE,
-                    data: vec![1; 33],
-                }),
-            ];
-            assert_eq!(
-                Ufvk::try_from_items(revision, items.clone()),
-                Err(ParseError::PqItemInFullViewingKey),
-            );
-            let ufvk = Ufvk { revision, items };
-            assert_eq!(
-                Ufvk::decode(&ufvk.encode(&NetworkType::Main)),
-                Err(ParseError::PqItemInFullViewingKey),
-                "{revision:?}"
-            );
-        }
-    }
-
-    /// The UFVK rule does not depend on the item's length or its companions: a consumer
-    /// rejects the item before it reads the data.
-    #[test]
-    fn a_full_viewing_key_rejects_a_pq_item_of_any_shape() {
-        use alloc::vec;
-        use alloc::vec::Vec;
-        use zcash_protocol::consensus::NetworkType;
-
-        use super::{Encoding, PQ_FORMAT_0_TYPECODE, ParseError, Revision, Ufvk, Uitem};
-        use crate::unified::Fvk;
-
-        for length in [0usize, 32, 33, 66] {
-            let pq = Uitem::Data(Fvk::Unknown {
-                typecode: PQ_FORMAT_0_TYPECODE,
-                data: vec![1; length],
-            });
-            let mut cases: Vec<(Revision, Vec<Uitem<Fvk>>)> = vec![
-                (
-                    Revision::R0,
-                    vec![Uitem::Data(Fvk::Orchard([3; 96])), pq.clone()],
-                ),
-                (
-                    Revision::R2,
-                    vec![Uitem::Data(Fvk::Orchard([3; 96])), pq.clone()],
-                ),
-            ];
-            // Revision 2 drops the shielded-item requirement, and an R2 UFVK may hold the
-            // item alone once it is long enough to encode.
-            if length >= 32 {
-                cases.push((Revision::R2, vec![pq.clone()]));
-            }
-            for (revision, items) in cases {
-                assert_eq!(
-                    Ufvk::try_from_items(revision, items.clone()),
-                    Err(ParseError::PqItemInFullViewingKey),
-                    "{length} bytes, {revision:?}: construction"
-                );
-                let ufvk = Ufvk { revision, items };
-                assert_eq!(
-                    Ufvk::decode(&ufvk.encode(&NetworkType::Main)),
-                    Err(ParseError::PqItemInFullViewingKey),
-                    "{length} bytes, {revision:?}: decoding"
+            for data in [vec![], vec![1; 33], vec![1, 0, 1]] {
+                let items = vec![
+                    Uitem::Data(Fvk::Orchard([1; 96])),
+                    Uitem::Data(Fvk::Unknown { typecode: 4, data }),
+                ];
+                assert!(Ufvk::try_from_items(revision, items.clone()).is_err());
+                assert!(
+                    Ufvk::decode(&Ufvk { revision, items }.encode(&NetworkType::Main)).is_err()
                 );
             }
         }
