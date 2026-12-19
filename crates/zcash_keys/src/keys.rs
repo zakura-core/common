@@ -1262,8 +1262,10 @@ impl UnifiedFullViewingKey {
         params: &P,
         revision: Revision,
     ) -> Result<String, UnifiedEncodingError> {
-        self.to_ufvk(revision)
-            .map(|ufvk| ufvk.encode(&params.network_type()))
+        let key = self.to_ufvk(revision)?;
+        key.pq_full(params.network_type())
+            .map_err(|cause| UnifiedEncodingError::NotRepresentable { revision, cause })?;
+        Ok(key.encode(&params.network_type()))
     }
 
     /// Returns the [ZIP 316] string encoding of this `UnifiedFullViewingKey` for the given
@@ -1336,8 +1338,35 @@ impl UnifiedFullViewingKey {
         .map_err(|cause| UnifiedEncodingError::NotRepresentable { revision, cause })
     }
 
+    /// Derive an incoming key only when every PQ commitment can be computed.
+    pub fn try_to_unified_incoming_viewing_key(
+        &self,
+    ) -> Result<UnifiedIncomingViewingKey, DecodingError> {
+        let key = self.to_unified_incoming_viewing_key();
+        if key.unconverted_typecodes.contains(&4) {
+            return Err(DecodingError::KeyDataInvalid(Typecode::Data(
+                unified::DataTypecode::PqTransparent,
+            )));
+        }
+        Ok(key)
+    }
+
+    /// Legacy callers receive an unusable key if PQ derivation is unsupported.
+    /// Use the fallible conversion for imported keys.
     /// Derives a Unified Incoming Viewing Key from this Unified Full Viewing Key.
     pub fn to_unified_incoming_viewing_key(&self) -> UnifiedIncomingViewingKey {
+        let mut unknown = Vec::new();
+        let mut unconverted_typecodes = Vec::new();
+        for (tc, data) in &self.unknown {
+            if *tc == 4
+                && let Ok(receivers) = unified::pq_viewing::Full::parse(data, None)
+                    .and_then(|f| crate::pq_viewing::receivers(&f))
+            {
+                unknown.push((4, receivers.into_flattened()));
+            } else {
+                unconverted_typecodes.push(*tc)
+            }
+        }
         UnifiedIncomingViewingKey {
             #[cfg(feature = "transparent-inputs")]
             transparent: self.transparent.as_ref().map(|t| match t {
@@ -1360,9 +1389,14 @@ impl UnifiedFullViewingKey {
             // form, so it cannot be carried over. Record its typecode: the derived key is a
             // lossy description of the account, and callers that describe the account from it
             // must not present it as complete.
-            unknown: Vec::new(),
-            unconverted_typecodes: self.unknown.iter().map(|(typecode, _)| *typecode).collect(),
-            unknown_metadata: vec![],
+            unknown,
+            unconverted_typecodes,
+            unknown_metadata: self
+                .unknown_metadata
+                .iter()
+                .filter(|(t, _)| *t == unified::pq_viewing::MAPPING)
+                .cloned()
+                .collect(),
         }
     }
 
@@ -1866,6 +1900,12 @@ impl UnifiedIncomingViewingKey {
     /// Converts this unified incoming viewing key to a unified container at the given
     /// revision.
     fn render(&self, revision: Revision) -> Result<unified::Uivk, UnifiedEncodingError> {
+        if self.unconverted_typecodes.contains(&4) {
+            return Err(UnifiedEncodingError::NotRepresentable {
+                revision,
+                cause: unified::ParseError::NotUnderstood(4),
+            });
+        }
         let data_items = core::iter::empty().chain(self.unknown.iter().map(|(typecode, data)| {
             unified::Ivk::Unknown {
                 typecode: *typecode,
@@ -1922,6 +1962,9 @@ impl UnifiedIncomingViewingKey {
     ///
     /// This method is available irrespective of whether the `transparent-inputs` feature flag is enabled.
     pub fn has_transparent(&self) -> bool {
+        if self.unknown.iter().any(|(t, _)| *t == 4) {
+            return true;
+        }
         #[cfg(not(feature = "transparent-inputs"))]
         return false;
         #[cfg(feature = "transparent-inputs")]
@@ -2056,9 +2099,70 @@ impl UnifiedIncomingViewingKey {
         _j: DiversifierIndex,
         request: UnifiedAddressRequest,
     ) -> Result<UnifiedAddress, AddressGenerationError> {
-        let request = self
+        self.address_with_legacy(_j, request, None)
+    }
+
+    /// Select a particular legacy item only on explicit request. Passing None
+    /// selects PQ when present. The caller excludes a previously shown Orchard
+    /// receiver via the request before issuing an address.
+    #[cfg(feature = "zip32-addresses")]
+    pub fn address_with_legacy(
+        &self,
+        _j: DiversifierIndex,
+        request: UnifiedAddressRequest,
+        legacy: Option<unified::DataTypecode>,
+    ) -> Result<UnifiedAddress, AddressGenerationError> {
+        let unavailable = AddressGenerationError::NoSatisfiableReceiver;
+        if self.unconverted_typecodes.contains(&4) {
+            return Err(unavailable);
+        }
+        let mut request = self
             .receiver_requirements(request)
             .map_err(|_| AddressGenerationError::NoSatisfiableReceiver)?;
+        let mut pq = None;
+        if let Some(kind) = legacy {
+            if request.p2pkh == Omit {
+                return Err(unavailable);
+            }
+            #[cfg(feature = "transparent-inputs")]
+            let available = matches!(
+                (kind, self.transparent.as_ref()),
+                (unified::DataTypecode::P2pkh, Some(TransparentIvk::P2pkh(_)))
+                    | (unified::DataTypecode::P2sh, Some(TransparentIvk::P2sh(_)))
+            );
+            #[cfg(not(feature = "transparent-inputs"))]
+            let available = {
+                let _ = kind;
+                false
+            };
+            if !available {
+                return Err(unavailable);
+            }
+            request.p2pkh = Require;
+        } else if request.p2pkh != Omit
+            && let Some((_, data)) = self.unknown.iter().find(|(t, _)| *t == 4)
+        {
+            let bytes = self
+                .unknown_metadata
+                .iter()
+                .find(|(t, _)| *t == unified::pq_viewing::MAPPING)
+                .map(|(_, d)| d.as_slice());
+            let (rows, rem) = data.as_chunks::<33>();
+            if !rem.is_empty() {
+                return Err(unavailable);
+            }
+            let map = unified::pq_viewing::Mapping::parse(bytes, rows.len() as u32)
+                .map_err(|_| AddressGenerationError::NoSatisfiableReceiver)?;
+            let mut index = [0; 16];
+            index[..11].copy_from_slice(_j.as_bytes());
+            pq = map
+                .position(u128::from_le_bytes(index))
+                .map(|i| unified::PqReceiver::from_bytes(rows[i]));
+            if pq.is_none() && request.p2pkh == Require {
+                return Err(unavailable);
+            }
+            request.p2pkh = Omit;
+        }
 
         // If we need to generate a transparent receiver, check that the user has not
         // specified an invalid transparent child index, from which we can never search to
@@ -2152,7 +2256,7 @@ impl UnifiedIncomingViewingKey {
         #[cfg(not(feature = "transparent-inputs"))]
         let transparent = None;
 
-        UnifiedAddress::from_receivers(
+        let address = UnifiedAddress::from_receivers(
             #[cfg(feature = "orchard")]
             orchard,
             #[cfg(feature = "sapling")]
@@ -2160,8 +2264,19 @@ impl UnifiedIncomingViewingKey {
             transparent,
             self.expiry_height,
             self.expiry_time,
-        )
-        .ok_or(AddressGenerationError::NoSatisfiableReceiver)
+        );
+        match (address, pq) {
+            (Some(addr), Some(r)) => addr
+                .with_pq_transparent_receiver(r.scheme(), *r.commitment())
+                .map_err(|_| unavailable),
+            (None, Some(r)) => Ok(UnifiedAddress::from_pq_transparent_receiver(
+                r.scheme(),
+                *r.commitment(),
+                self.expiry_height,
+                self.expiry_time,
+            )),
+            (a, None) => a.ok_or(unavailable),
+        }
     }
 
     /// Searches the diversifier space starting at diversifier index `j` for one which will produce
@@ -2291,7 +2406,7 @@ impl UnifiedIncomingViewingKey {
     /// An item of a pool whose feature is disabled and an item of a pool that postdates this
     /// crate are both uninterpretable, and either may be a shielded receiver.
     fn has_uninterpretable_data_item(&self) -> bool {
-        !self.unknown.is_empty() || !self.unconverted_typecodes.is_empty()
+        self.unknown.iter().any(|(t, _)| *t != 4) || !self.unconverted_typecodes.is_empty()
     }
 
     /// Constructs the [`ReceiverRequirements`] that requires a receiver for each data item of this UIVK.
@@ -2767,6 +2882,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[cfg(feature = "zip32-addresses")]
+    fn mapped_pq_issuance() {
+        use zcash_address::unified::{
+            Encoding, Fvk, Revision, Ufvk, Uitem,
+            pq_viewing::{Full, Mapping},
+        };
+        let item = Uitem::Data(Fvk::Unknown {
+            typecode: 4,
+            data: Full::Single(&[[7; 40]]).encode().unwrap(),
+        });
+        for delegated in [false, true] {
+            let key = Ufvk::try_from_items(
+                Revision::R2,
+                vec![
+                    item.clone(),
+                    Uitem::Metadata(Mapping::explicit(delegated.then_some((0, 0)))),
+                ],
+            )
+            .unwrap();
+            let ivk = super::UnifiedFullViewingKey::parse(&key)
+                .unwrap()
+                .try_to_unified_incoming_viewing_key()
+                .unwrap();
+            let addr = ivk.default_address(super::UnifiedAddressRequest::TRANSPARENT_ONLY);
+            assert_eq!(addr.is_ok(), delegated);
+            if let Ok((a, _)) = addr {
+                assert!(a.has_pq_transparent())
+            }
+            assert!(
+                ivk.address(1u32.into(), super::UnifiedAddressRequest::TRANSPARENT_ONLY)
+                    .is_err()
+            );
+        }
+        let unknown = Ufvk::try_from_items(
+            Revision::R2,
+            vec![Uitem::Data(Fvk::Unknown {
+                typecode: 4,
+                data: vec![9; 40],
+            })],
+        )
+        .unwrap();
+        let f = super::UnifiedFullViewingKey::parse(&unknown).unwrap();
+        assert!(f.try_to_unified_incoming_viewing_key().is_err());
+        assert!(
+            f.to_unified_incoming_viewing_key()
+                .encode(&MAIN_NETWORK)
+                .is_err()
+        );
     }
 
     #[test]
