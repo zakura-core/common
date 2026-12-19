@@ -112,9 +112,27 @@ pub fn run(data: &[u8]) {
     if accepted != reference.accepted() {
         panic!("verdict: production and reference disagree\n{}", dump());
     }
-    if matches!(interpreter, Ok(true)) != accepted {
+    if matches!(interpreter, Ok((true, _))) != accepted {
         panic!(
             "verdict: verify_spend and the bare interpreter disagree\n{}",
+            dump()
+        );
+    }
+    // Both interpreters must count the same checks with nonempty signatures.
+    // Shared authorization requires at least one such check.
+    if let Ok((true, checks)) = interpreter
+        && checks != reference.signature_checks
+    {
+        panic!(
+            "signature checks: interpreter {checks}, reference {}\n{}",
+            reference.signature_checks,
+            dump()
+        );
+    }
+    let shared = prod::verify_shared_spend(&script, commitment, Some(digest), lock_time, sequence);
+    if matches!(shared, Ok(true)) != (reference.accepted() && reference.signature_checks > 0) {
+        panic!(
+            "shared verdict: {shared:?} disagrees with reference\n{}",
             dump()
         );
     }

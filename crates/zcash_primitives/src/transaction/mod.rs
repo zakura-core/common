@@ -253,17 +253,14 @@ pub trait Authorization {
     type SaplingAuth: sapling::bundle::Authorization;
     type OrchardAuth: orchard::bundle::Authorization;
 
-    /// Returns the encoded length of a post-quantum input script for [`Authorized`].
-    /// All other authorization states return `None`.
-    ///
-    /// [`TransactionData::check_v7_transaction_rules`] uses it to check each script's
-    /// length without the spent coins. Its first argument can only be made in this
-    /// crate, so other crates can neither call nor override it.
+    /// Borrows the encoded PQ input script for [`Authorized`] so transaction rules
+    /// can check it before resolving spent coins. Other states return `None`.
+    /// The sealed token keeps this hook internal to the crate.
     #[doc(hidden)]
-    fn pq_input_script_len(
+    fn pq_input_script(
         _: sealed::Token,
         _script_sig: &<Self::TransparentAuth as transparent::Authorization>::ScriptSig,
-    ) -> Option<usize>
+    ) -> Option<&[u8]>
     where
         Self: Sized,
     {
@@ -272,7 +269,7 @@ pub trait Authorization {
 }
 
 mod sealed {
-    /// Keeps [`super::Authorization::pq_input_script_len`] inside this crate.
+    /// Keeps [`super::Authorization::pq_input_script`] inside this crate.
     pub struct Token;
 }
 
@@ -285,11 +282,11 @@ impl Authorization for Authorized {
     type SaplingAuth = sapling::bundle::Authorized;
     type OrchardAuth = orchard::bundle::Authorized;
 
-    fn pq_input_script_len(
+    fn pq_input_script(
         _: sealed::Token,
         script_sig: &::transparent::address::Script,
-    ) -> Option<usize> {
-        Some(script_sig.0.0.len())
+    ) -> Option<&[u8]> {
+        Some(&script_sig.0.0)
     }
 }
 
@@ -643,6 +640,12 @@ impl<A: Authorization> TransactionData<A> {
     /// Sapling outputs, expires at its block height, deposits only into assigned
     /// lockboxes, and has a coinbase delta equal to the block subsidy less the lockbox
     /// deposits and the ZIP 235 fee contribution.
+    ///
+    /// Shared authorization requires the NU9 branch, at least two PQ inputs with
+    /// equal sequence numbers and no legacy transparent inputs. For [`Authorized`]
+    /// transactions, this scans the first PQ input's script for minimal pushes,
+    /// push count and body size before coin lookup. Later scripts must be empty.
+    /// Verification checks the body's commitment and executes the script.
     ///
     /// It does not verify proofs or signatures, or any rule on the contents of a shielded
     /// bundle, and it does not check the limit of 65,535 Sapling spends, Sapling outputs,

@@ -541,8 +541,14 @@ mod tests {
 
     #[test]
     fn skips_a_wallet_case_that_cannot_pay_the_fee() {
-        // An all-zero case supplies one minimum-value input and requests a payment.
-        assert!(case(&mut Input::new(&[])).is_none());
+        // One 100,000-zatoshi coin pays a 50,000-zatoshi fee. The payment starts
+        // at 1,000 zatoshis, so the largest payment leaves too little for the fee.
+        let mut bytes = vec![0; 3]; // height, one input, key
+        bytes.extend([0; 4 + 32 + 1]); // minimum value, transaction ID, output index
+        bytes.push(0); // include a payment
+        assert!(case(&mut Input::new(&bytes)).is_some());
+        bytes.extend(u16::MAX.to_le_bytes());
+        assert!(case(&mut Input::new(&bytes)).is_none());
     }
 
     #[test]
