@@ -89,6 +89,47 @@ Common's local rate of 5,000 zatoshis per action. At the fee reduction height,
 1,000 zatoshis per action. Multiply the reported action count by 1,000 to
 compare payments at that rate. The serialized examples retain their original fees.
 
+### Review one payment by hand
+
+Start with the [draft rules for shared spending](https://github.com/valargroup/zips/blob/63fbedc72c864ba8019da03ee43d3b1e6556b1f7/zips/draft-valargroup-shared-pq-authorization.md#L205-L284).
+Two coins have the same lock and sequence. The wallet spends 1,000,000 and
+1,000,001 zatoshis to pay 1,890,001, leaving 110,000 for the fee. Predict the
+results before opening the last two [signed examples](../../crates/zcash_primitives/tests/pq_vectors.json).
+
+| What to compare | Individual | Shared |
+| --- | ---: | ---: |
+| Signatures for this single key | 2 | 1 |
+| First authorization record | 7,863 bytes | 7,863 bytes |
+| Second authorization record | 7,863 bytes | 3 bytes |
+| Whole transaction | 15,903 bytes | 8,043 bytes |
+
+A full record uses two bytes for the signing mode, three for the length and
+7,858 for the script. The second shared record is `01 01 00`. Its empty
+script saves 7,860 bytes. Both examples keep the same effects and transaction
+ID. The authorization commitments differ. This comparison holds the paid fee
+fixed by using different marginal rates, so it measures size savings only.
+
+**What did the signer approve?** The shared message commits to the transaction
+ID and the ordered list of spent coins. Swap the two unequal coin values in
+the signing context while keeping the transaction and total fixed. The
+signing message must change. This isolates what the spent coins contribute.
+A two-of-three lock still needs two distinct signers, even if a coordinator
+receives the same reply twice.
+
+The Rust tests exercise Common’s signer and verifier together. The Python
+encoder provides a separate calculation for the signed examples. Neither
+establishes that a node retrieved the right coins, that an external signer
+displayed the right payment, or that Bonsai itself is correct.
+
+### Exploring generated shared payments
+
+`python3 scripts/pq_eval.py verify` uses a fixed seed and a small sample. To run
+more examples of each property, use `python3 scripts/pq_eval.py explore --seed 42 --cases 100`.
+The case count applies to each generated property. Signed payments are slower
+than size calculations. Failures report a reduced example and a command with
+`--property` to replay that property on the same revision with the same seed.
+Keep the example itself when adding a regression, since generators can change.
+
 ## Measuring Common
 
 Run `python3 scripts/pq_eval.py bench --profile smoke` to exercise the operations
