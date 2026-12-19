@@ -89,12 +89,26 @@ Common's local rate of 5,000 zatoshis per action. At the fee reduction height,
 1,000 zatoshis per action. Multiply the reported action count by 1,000 to
 compare payments at that rate. The serialized examples retain their original fees.
 
-### Publish the payment examples
+### Review the property results and payment examples
 
-Run `python3 scripts/pq_pages.py /tmp/pq-report` and open
-`/tmp/pq-report/index.html` to preview the report. It checks the frozen
-examples with Python, reconstructs the payments with Rust in a temporary
-directory and compares every field before writing the page.
+Run `python3 scripts/pq_pages.py /tmp/pq-report` from a clean checkout and
+open `/tmp/pq-report/index.html`. The script runs the quick property tests
+with seed zero and their default case counts. Each Rust comparison records
+its claim, example, expected and observed values and source line. A skipped
+comparison records its reason. Each completed test writes a separate file
+in a fresh temporary directory. The page links to the combined results in
+`properties.json` and shows how to rerun each group at the same revision.
+
+The renderer checks the inventory in `properties.py` against each sample.
+A failed test, missing comparison, unexpected skip or claim with no applicable
+cases stops the build. The last published page can still show an earlier
+revision. Review the Rust expectations against the linked draft rules.
+Counts describe the cases run and cannot establish that a rule is correct
+for every payment.
+
+The two fixed input counts are listed separately. The seven frozen payments
+are worked examples. Python checks their encoding and Rust reconstructs them
+before the script compares every field and writes the report.
 
 CI builds the report with the default wallet library tests. A push to
 `main` can deploy the report to the root of the repository’s GitHub Pages

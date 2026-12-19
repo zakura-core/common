@@ -1,4 +1,4 @@
-"""Build a public, self-contained review of the frozen PQ transparent payments."""
+"""Build a review of PQ transparent property results and reproducible payments."""
 import argparse
 from html import escape
 import json
@@ -9,6 +9,7 @@ import tempfile
 from string import Template
 
 from pq_eval import CARGO, ROOT
+from zip248.properties import collect, property_report
 from zip248.pq_signed import CORPUS, authorization, check, sized, verify_file
 
 TEMPLATE = Template(Path(__file__).with_name("pq_pages.html.in").read_text(encoding="utf-8"))
@@ -35,55 +36,31 @@ def reproduce():
         return json.loads(candidate.read_text())
 
 
-def assertions(v):
+def payment_card(v):
     coins = v["pq"]
     shared = v["authorization"] == "shared"
     amounts = [coin["value"] for coin in v["legacy"] + coins]
-    paid = v["sent"] + v["fee"]
-    check(sum(amounts) == paid, "payment balance")
-    yield "The inputs cover exactly the payment and fee.", (
-        " + ".join(f"{amount:,}" for amount in amounts)
-        + f" = {v['sent']:,} sent + {v['fee']:,} fee"
-    )
+    check(sum(amounts) == v["sent"] + v["fee"], "payment balance")
+    signatures = [len(c["signatures"]) for c in coins]
     expected = [v["required"]] * len(coins)
     if shared:
         expected[1:] = [0] * (len(coins) - 1)
         check(len({(c["commitment"], c["sequence"]) for c in coins}) == 1, "shared lock")
-        yield "All coins use the same lock and sequence.", (
-            f"{len(coins)} different outpoints · one script commitment · sequence {coins[0]['sequence']:,}"
-        )
-    actual = [len(c["signatures"]) for c in coins]
-    check(actual == expected, "signature placement")
-    yield ("Only the first input carries signatures." if shared else "Each PQ input carries its own signatures."), (
-        f"Signatures per PQ input, in order. Expected {expected}, observed {actual}."
-    )
+    check(signatures == expected, "signature placement")
     messages = len({coin["digest"] for coin in coins})
     check(messages == (1 if shared else len(coins)), "signing messages")
-    yield ("All PQ inputs use one signing message." if shared else "Each PQ input has its own signing message."), (
-        f"{messages} distinct message{'s' if messages > 1 else ''} for {len(coins)} PQ input{'s' if len(coins) > 1 else ''}"
-    )
-    yield "The fee matches the signed transaction at this example’s rate.", (
-        f"{v['actions']} actions × {v['fee'] // v['actions']:,} zatoshis = {v['fee']:,} zatoshis"
-    )
-    yield "Common reproduces the frozen bytes and the Python encoder agrees.", (
-        f"{len(bytes.fromhex(v['tx'])):,} bytes · transaction ID {v['txid']}"
-    )
-
-
-def payment_card(v):
-    items = "".join(
-        f"<li><strong>{escape(claim)}</strong><span>{escape(evidence)}</span></li>"
-        for claim, evidence in assertions(v)
-    )
-    mode = v["authorization"].capitalize()
     case = v["case"]
+    inputs = " + ".join(f"{amount:,}" for amount in amounts)
     return f"""<details id="{case}" {'open' if case == 'shared' else ''}>
-      <summary><small>{v['upgrade']} · {mode}</small>{TITLES[case]}</summary>
-      <ul>{items}</ul>
+      <summary><small>{v['upgrade']} · {v['authorization'].capitalize()}</small>{TITLES[case]}</summary>
+      <p>{inputs} = {v['sent']:,} sent + {v['fee']:,} fee</p>
+      <p>Signatures per PQ input in order <b>{signatures}</b> · Distinct signing messages <b>{messages}</b></p>
+      <p>{v['bytes']:,} bytes · {v['actions']} actions × {v['fee'] // v['actions']:,} zatoshis per action</p>
+      <p>Transaction ID <code>{v['txid']}</code></p>
     </details>"""
 
 
-def render(frozen, observed, revision):
+def render(frozen, observed, revision, runs):
     check(observed == frozen, "Common did not reproduce the frozen payments")
     payments = {v["case"]: v for v in observed["vectors"]}
     a, b = payments["paired-individual"], payments["paired-shared"]
@@ -102,7 +79,10 @@ def render(frozen, observed, revision):
         check(records == lengths, "unexpected authorization record sizes")
     cards = "".join(payment_card(payments[case]) for case in TITLES)
     source = f"https://github.com/zakura-core/common/blob/{revision}"
+    properties = property_report(runs, source, ZIP)
+    generated = sum(run["cases"] for run in runs.values() if run["seed"] is not None)
     return TEMPLATE.substitute(
+        properties=properties, generated=generated, fixed=runs["input_count_width"]["cases"],
         source=source, revision=revision[:10], draft=ZIP, cards=cards, count=len(payments),
         individual=f"{a['bytes']:,}", shared=f"{b['bytes']:,}", savings=f"{saved:,}",
         width=f"{100 * b['bytes'] / a['bytes']:.2f}", fee=f"{b['fee']:,}",
@@ -117,8 +97,12 @@ def main():
     args = parser.parse_args()
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     verify_file()
-    html = render(json.loads(CORPUS.read_text()), reproduce(), revision)
+    runs = collect()
+    html = render(json.loads(CORPUS.read_text()), reproduce(), revision, runs)
     args.output.mkdir(parents=True, exist_ok=True)
+    (args.output / "properties.json").write_text(
+        json.dumps({"revision": revision, "runs": runs}, indent=2) + "\n", encoding="utf-8",
+    )
     (args.output / "index.html").write_text(html, encoding="utf-8")
 
 

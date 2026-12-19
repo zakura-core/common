@@ -28,20 +28,34 @@ details{border-top:1px solid var(--line);padding:1.1rem 0}
 summary{cursor:pointer;font-weight:600;line-height:1.6}
 summary small{display:inline-block;min-width:13rem;color:var(--accent)}
 summary:hover{text-decoration:underline}
-ul{list-style:none;padding:0;margin-bottom:0}
-li{position:relative;padding:.65rem .75rem .65rem 2.1rem;background:white;margin:.3rem 0}
-li:before{content:'✓';position:absolute;left:.8rem;color:var(--accent)}
-li span{display:block;font-size:.92rem;color:var(--muted)}
-li span,code{overflow-wrap:anywhere}
-code{font-size:.9em}
+section{margin:1rem 0;background:white;padding:1.4rem;border:1px solid var(--line);border-radius:12px}
+h3{margin:0;font-size:1.3rem}
+section small{display:block;color:var(--muted);margin:.2rem 0 1rem}
+.property summary b{display:block;color:var(--accent);font-size:.88rem;margin-left:1.25rem}
+.evidence{margin-top:.8rem;padding:.9rem 1.1rem;background:#eff5ef;border-radius:6px;font-size:.94rem}
+.evidence p{margin:0 0 .8rem}
+.evidence div{margin:.25rem 0 .7rem}
+.replay{padding-bottom:0;color:var(--accent);font-size:.9rem}
+.replay code{display:block;color:var(--ink);margin-top:.7rem;user-select:all}
+code{overflow-wrap:anywhere;font-size:.9em}
+nav{display:flex;gap:1rem;flex-wrap:wrap;font-size:.95rem}
+.totals{background:#133937;color:white;padding:1rem 1.3rem;border-radius:8px;display:flex;gap:1rem;flex-wrap:wrap}
+.totals b{color:#c8efa5;font-variant-numeric:tabular-nums}
 footer{border-top:1px solid var(--line);margin-top:2rem;padding-top:1.5rem;font-size:.9rem}
 @media(max-width:650px){summary small{width:90%;margin-bottom:4px}}
 </style>
 </head>
 <body><main>
-<header><span>Common / Conformance</span><a href="$source/crates/zcash_primitives/tests/pq_vectors.json">Vectors · $revision</a></header>
+<header><span>Common / Conformance</span><a href="$source/scripts/pq_pages.py">Revision · $revision</a></header>
 <h1>PQ transparent payments</h1>
-<p>What changes when two coins share one authorization? Follow a payment, then inspect the checks for all $count synthetic examples. NU9 examples use a proposed upgrade on a local test network.</p>
+<p>When can several coins share one authorization? What does the signer approve? These tests use synthetic payments and a local network with the proposed NU9 upgrade.</p>
+<nav><a href="#checks-payment">Property results</a><a href="#examples">Worked payments</a><a href="properties.json">View raw results (JSON)</a></nav>
+<h2>Shared authorization</h2>
+<div class="totals"><span><b>$generated</b> generated cases</span><span><b>$fixed</b> fixed boundary cases</span><span><b>$count</b> frozen payments</span></div>
+<p>Each row comes from a Rust assertion. Open it to see an example from this run and compare what the test expected with what Common returned. A case can check several claims. Skipped cases never count as passes.</p>
+$properties
+<h2 id="examples">Worked payments</h2>
+<p>These <a href="$source/crates/zcash_primitives/tests/pq_vectors.json">$count frozen payments</a> are separate from the generated tests. Start with the same payment signed two ways.</p>
 <article>
 <small>One payment · two signing modes</small>
 <h2>Same payment, $savings fewer bytes</h2>
@@ -58,10 +72,11 @@ footer{border-top:1px solid var(--line);margin-top:2rem;padding-top:1.5rem;font-
 </article>
 <h2>What does the signer approve?</h2>
 <p>The shared message covers the ordered inputs and outputs through the transaction ID. It also covers the previous coins, including each amount and lock. A two-of-three policy still needs two different signers. Each signs once for the whole payment. <a href="$draft#L205-L284">Read the draft rules</a>.</p>
-<h2>Check each example</h2>
-<p>Open a payment to see what must hold and what the run found. Amounts are in zatoshis. A fee action is a unit used to price transaction data.</p>
+<h2>Inspect each payment</h2>
+<p>Open a payment to see the amounts, signatures and transaction ID. Amounts are in zatoshis. A fee action is a unit used to price transaction data.</p>
 $cards
-<h2>How to read these results</h2>
+<h2>What these results cover</h2>
+<p>The property tests compare Common with the expectations written in the tests for the cases shown. The seed reproduces the generated cases at this revision. A failing test or incomplete evidence stops the build. A previous successful page can remain online.</p>
 <p>Common rebuilt the payments from synthetic inputs, read them back and verified their PQ signatures. The results matched the saved examples. A separate Python implementation reconstructed the encoding, fees, transaction IDs, authorization commitments and signing messages.</p>
 <p>Both paths rely on the same specification. The Python check does not independently verify Bonsai signatures or legacy ECDSA. These examples do not test node acceptance, hardware devices, or real funds.</p>
 <p>To reproduce this report, check out <a href="$source/scripts/pq_pages.py">revision $revision</a> and run <code>python3 scripts/pq_pages.py /tmp/pq-report</code>.</p>
