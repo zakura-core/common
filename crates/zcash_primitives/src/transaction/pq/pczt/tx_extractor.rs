@@ -41,16 +41,15 @@ impl super::Bundle {
     /// the transaction's authorizing digest covers each input's `sighashInfo` of `01 01`
     /// and the later inputs' empty scripts, which the Spend Finalizer wrote.
     ///
-    /// This checks only the conditions of shared authorization that the section decides.
-    /// The consensus branch and the legacy transparent inputs lie outside it, so a caller
-    /// extracting a shared section must also run [`Self::check_shared_authorization`]
-    /// with the PCZT's `Global.consensus_branch_id` and its number of legacy inputs; the
-    /// transaction rules refuse the transaction otherwise.
+    /// Before extracting, call [`Self::check_shared_authorization`] with the PCZT's
+    /// `Global.consensus_branch_id` and its number of legacy transparent inputs.
     ///
-    /// This does not verify the spends. A section received from elsewhere only claims
-    /// its coins and signatures, so verify the extracted transaction with
-    /// [`PreparedPqInputs::verify`] against the outputs at the inputs' outpoints.
+    /// Run [`TransactionData::check_v7_transaction_rules`] on the assembled transaction
+    /// to catch repeated outpoints and other transaction-level errors. Then verify
+    /// the spends with [`PreparedPqInputs::verify`] against the actual outputs at
+    /// the inputs' outpoints.
     ///
+    /// [`TransactionData::check_v7_transaction_rules`]: crate::transaction::TransactionData::check_v7_transaction_rules
     /// [`PreparedPqInputs::verify`]: crate::transaction::pq::PreparedPqInputs::verify
     pub fn extract(&self) -> Result<Option<PqParts<Authorized>>, TxExtractorError> {
         let variant = self

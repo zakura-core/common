@@ -24,10 +24,9 @@ pub(super) const LOCK_TIME_THRESHOLD: u32 = 500_000_000;
 impl Bundle {
     /// Parses a PCZT section from its component parts.
     ///
-    /// Returns [`ParseError::TooManyInputs`] if the section has more inputs than a PQ
-    /// signature digest can number: each digest commits to its input's index among the
-    /// PQ inputs in two bytes. Returns [`ParseError::DuplicatePrevout`] if two inputs
-    /// spend one outpoint.
+    /// Returns [`ParseError::TooManyInputs`] for more than 65,536 PQ inputs in either
+    /// signing mode. Only individual signature digests include a two-byte input index.
+    /// Returns [`ParseError::DuplicatePrevout`] if two inputs spend one outpoint.
     ///
     /// The inputs share one authorization if they carry the proprietary entry
     /// [`SHARED_AUTHORIZATION_KEY`]. Returns
@@ -43,10 +42,8 @@ impl Bundle {
         if inputs.len() > usize::from(u16::MAX) + 1 {
             return Err(ParseError::TooManyInputs);
         }
-        // A transaction that spends one outpoint twice is invalid, so a Signer would
-        // spend part of a key's signing budget on each input for nothing. The builder
-        // and this parser are the only ways to make a section, so no section holds a
-        // repeated outpoint.
+        // Reject duplicates here. The transaction rules check again because an
+        // Updater can replace an input after parsing.
         let mut spent = BTreeSet::new();
         if let Some(index) = inputs
             .iter()

@@ -1427,6 +1427,43 @@ fn a_later_input_with_a_script_does_not_extract() {
     );
 }
 
+/// Replacing a finalized input can repeat an outpoint without changing the shared
+/// layout. The assembled transaction must still pass the v7 transaction rules.
+#[test]
+fn replacing_a_finalized_shared_input_with_a_duplicate_fails_transaction_checks() {
+    let (mut parts, _) = shared_pczt(3);
+    sign_with(&mut parts, &[KEY]);
+    let tx = effects(&parts);
+    let section = parts.pq_transparent.as_mut().unwrap();
+    section.finalize_spends(&tx).unwrap();
+    section.inputs_mut()[2] = section.inputs()[1].clone();
+
+    assert_eq!(try_reparse(section), Err(ParseError::DuplicatePrevout(2)));
+    assert_eq!(
+        section.check_shared_authorization(BranchId::Nu9, 0),
+        Ok(PqSighashVariant::Shared)
+    );
+    assert_eq!(
+        extract(&parts).check_v7_transaction_rules(),
+        Err(TransactionRuleError::DuplicatePrevout)
+    );
+
+    let tx = effects(&parts);
+    let section = parts.pq_transparent.as_mut().unwrap();
+    assert_matches!(
+        section.sign(&tx, signer(&[])),
+        Err(SignerError::TransactionRule(
+            TransactionRuleError::DuplicatePrevout
+        ))
+    );
+    assert_eq!(
+        section.finalize_spends(&tx),
+        Err(SpendFinalizerError::TransactionRule(
+            TransactionRuleError::DuplicatePrevout
+        ))
+    );
+}
+
 /// A shared section whose coins are locked by a script that checks no signature cannot
 /// be finalized or signed: the first input's script must run a signature check, or a
 /// later input would be spent without its owner's authorization. The same coins spent

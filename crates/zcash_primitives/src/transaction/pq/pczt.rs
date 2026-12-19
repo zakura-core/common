@@ -124,8 +124,9 @@ pub const SHARED_AUTHORIZATION_VALUE: [u8; 1] = [PqSighashVariant::Shared.varian
 /// transparent bundle instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bundle {
-    /// The PQ inputs, in the order of the transaction's PQ input list. An input's index
-    /// here is its index among the PQ inputs, which its signature digest commits to.
+    /// The PQ inputs in transaction order. An individual signature digest includes
+    /// the input's index in this list. The shared digest covers the whole ordered
+    /// list without a per-input index.
     ///
     /// The Constructor adds them. An Updater, Redactor, Signer, Combiner or Spend
     /// Finalizer changes them.
@@ -145,9 +146,9 @@ impl Bundle {
 
     /// The PQ inputs, for an Updater or Redactor to change.
     ///
-    /// An edit here can break the conditions of shared authorization, for example by
-    /// replacing an input with one that lacks [`SHARED_AUTHORIZATION_KEY`]. Every role
-    /// checks them again before it acts, and refuses such a section.
+    /// Every role rechecks the sharing markers after an edit. Replacing an input can
+    /// also repeat an outpoint even when the markers agree. See
+    /// [`Self::check_shared_authorization`] for the checks to run when extracting.
     pub fn inputs_mut(&mut self) -> &mut [Input] {
         &mut self.inputs
     }
@@ -204,17 +205,17 @@ impl Bundle {
         }
     }
 
-    /// Checks every condition of shared authorization and returns how the inputs are
-    /// authorized: those the section decides, as every role checks them (see
-    /// [`Self::sighash_variant`]), and those outside it: the transaction's consensus
-    /// branch, `consensus_branch_id` (`Global.consensus_branch_id` of the PCZT), must be
-    /// NU9 or later, and the transaction must have no legacy transparent inputs
-    /// (`legacy_inputs`, the number of inputs of the PCZT's transparent section).
+    /// Returns the signing mode after checking the markers and, for shared inputs,
+    /// their layout and coin compatibility. Sharing also requires the NU9 branch
+    /// (`Global.consensus_branch_id`) and no legacy transparent inputs (`legacy_inputs`).
     ///
-    /// The Signer and Spend Finalizer check the outside conditions as well, through the
-    /// transaction's effects, before they sign or finalize. The Transaction Extractor
-    /// ([`Self::extract`]) sees only the section, so a caller extracting a shared section
-    /// must run this first. Neither this nor extraction verifies the spends.
+    /// The Signer and Spend Finalizer check the transaction rules themselves. Call
+    /// this before [`Self::extract`], which sees only the section. Neither method
+    /// rechecks outpoint uniqueness after edits through [`Self::inputs_mut`]. Run
+    /// [`TransactionData::check_v7_transaction_rules`] on the assembled transaction
+    /// before verifying the spends.
+    ///
+    /// [`TransactionData::check_v7_transaction_rules`]: crate::transaction::TransactionData::check_v7_transaction_rules
     pub fn check_shared_authorization(
         &self,
         consensus_branch_id: BranchId,
