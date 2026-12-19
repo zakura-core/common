@@ -1128,8 +1128,8 @@ impl Builder {
     /// data `scheme` makes, one entry per action, as [`Builder::build`] encrypts each
     /// action's output. See [`delivery`] for what the scheme sees and must do.
     ///
-    /// Whether the transaction may carry the delivery variant (a v7 transaction that is
-    /// not a coinbase transaction, in a consensus branch that activates it) is for the
+    /// Whether the transaction may carry the delivery variant (a v7 transaction
+    /// in a consensus branch that activates it) is for the
     /// transaction builder to check.
     ///
     /// Returns [`BuildError::DeliveryNotSupported`] if this builder does not build an

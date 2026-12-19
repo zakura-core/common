@@ -709,28 +709,30 @@ fn delivery_variant_is_rejected_before_nu9() {
 }
 
 #[test]
-fn delivery_variant_is_rejected_in_a_coinbase_transaction() {
+fn coinbase_payloads_round_trip_but_spends_remain_disabled() {
     let (tx, _) = shaped_tx(&vector_parts(&mut runner()), rich_coinbase_shape());
-    assert!(tx.ironwood_bundle().is_some());
-    assert!(rebuild(&tx, BranchId::Nu9, None).is_ok());
     for len in [0, 1] {
         let delivery = delivery_for(&tx, len);
+        let nu9 = rebuild(&tx, BranchId::Nu9, Some(delivery.clone()))
+            .unwrap()
+            .freeze()
+            .unwrap();
+        let bytes = encode(&nu9);
+        let decoded = Transaction::read(&bytes[..], BranchId::Nu9).unwrap();
         assert_eq!(
-            rebuild(&tx, BranchId::Nu9, Some(delivery.clone())).unwrap_err(),
-            BundleRuleError::CoinbaseBundleVariant(BundleId::IRONWOOD_DELIVERY)
+            decoded.ironwood_bundle().unwrap().delivery(),
+            Some(&delivery)
         );
+        assert_eq!(decoded.txid(), nu9.txid());
 
-        // The same transaction encoded with the delivery variant does not decode.
-        let nu9 = rebuild(&tx, BranchId::Nu9, None).unwrap().freeze().unwrap();
-        let coinbase = edit_bytes(&encode(&nu9), |header, deltas, effects, auths| {
-            assert_eq!(header.consensus_branch_id, u32::from(BranchId::Nu9));
-            set_ironwood_variant(BundleVariant::V2, [true; 3])(header, deltas, effects, auths);
-            let ironwood = position(effects, BundleType::IRONWOOD);
-            effects[ironwood].data.extend(encoded(&delivery));
+        let spending = edit_bytes(&bytes, |_, _, effects, _| {
+            let index = position(effects, BundleType::IRONWOOD);
+            let data = &mut effects[index].data;
+            let flags = data.len() - encoded(&delivery).len() - 1;
+            data[flags] |= 1;
         })
         .unwrap();
-        let err = Transaction::read(&coinbase[..], BranchId::Nu9).unwrap_err();
-        assert_eq!(err.kind(), corez::io::ErrorKind::InvalidData);
+        let err = Transaction::read(&spending[..], BranchId::Nu9).unwrap_err();
         assert!(err.to_string().contains("coinbase"), "{err}");
     }
 }

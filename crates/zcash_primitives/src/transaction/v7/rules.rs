@@ -69,9 +69,6 @@ pub enum BundleRuleError {
         /// The consensus branch of the transaction.
         branch: BranchId,
     },
-    /// A coinbase transaction has a bundle of a variant that a coinbase transaction may
-    /// not have: the Ironwood delivery variant.
-    CoinbaseBundleVariant(BundleId),
     /// A transaction before v7 has a bundle that only the v7 format can encode: an
     /// Ironwood bundle with delivery data.
     BundleVariantBeforeV7(BundleId),
@@ -104,9 +101,6 @@ impl fmt::Display for BundleRuleError {
                 f,
                 "bundle {bundle} is not active in consensus branch {branch:?}"
             ),
-            Self::CoinbaseBundleVariant(bundle) => {
-                write!(f, "a coinbase transaction has bundle {bundle}")
-            }
             Self::BundleVariantBeforeV7(bundle) => {
                 write!(f, "only a v7 transaction can have bundle {bundle}")
             }
@@ -181,10 +175,6 @@ pub(crate) fn check_bundle_local_rules<A: Authorization>(
                 bundle,
                 branch: tx.branch.rules(),
             });
-        }
-        // A coinbase transaction may not have the Ironwood delivery variant.
-        if bundle == BundleId::IRONWOOD_DELIVERY && fields.coinbase_bundle.is_some() {
-            return Err(BundleRuleError::CoinbaseBundleVariant(bundle));
         }
     }
     if fields.coinbase_bundle.is_none()

@@ -42,7 +42,9 @@ After the flags, one canonical `compactSize` field, `opaquePayloadLen`, gives th
 length of every payload in `vOpaquePayloads` (0–2,048 bytes). Payloads follow in
 Action order. At length zero the only byte after the flags is `00`. The digest
 still includes one hash of the empty byte string per Action. Variant 0 omits both
-the length and the payload digest.
+the length and the payload digest. The [opaque payload draft](https://github.com/zcash/zips/pull/1605)
+uses `ZTxIdIrnPaylLeaf` for each payload, `ZTxIdIrnPaylList` for the ordered
+list and `ZTxIdIrnV2Effect` for the variant 2 effects digest.
 
 The independent Python oracle checks six vectors. Four cover 2,048, 1, 253 and
 1,088 bytes. Two cover empty payloads with one and two Actions. The variant

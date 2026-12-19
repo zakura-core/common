@@ -105,21 +105,21 @@ class DeliveryVectorsTest(unittest.TestCase):
                 self.assertGreater(oracle.check_vector(vector), 0)
 
     def test_delivery_digest_matches_known_answers(self):
-        entry_hash = oracle.H(b"ZTxIdIrnDlvEHash", b"\xab")
+        entry_hash = oracle.H(b"ZTxIdIrnPaylLeaf", b"\xab")
         self.assertEqual(
             entry_hash.hex(),
-            "b8d271ecacce6799b1253cee23fe8701771853a92df0c954bd0a9d028dac609e")
+            "3e3aeb819e5e96c1140f1490d52aa82e04bb388ec2158af3dfe540d8c5de944e")
         for length, entries, digest in [
             (0, [b""],
-             "707a3141fcb15951514d3a6695b827c6f53f27806ace5610386908b90a9a23ed"),
+             "3332c73ec9a9a670f3790d5d0339362df480cdebc1edae64c3c7e769131f1866"),
             (0, [b"", b""],
-             "c495ff287b8dfd1c799abe71e97763d48ec7ebf61c8ed45ead7c4baa0cb0522e"),
+             "81fce9976a3f733d0afe234659e924feb918443ef2f3147566144dfe7a95fd98"),
             (1, [b"\xab"],
-             "3f34e9506914b36b396c41323e00c2517383266491ee12c0277a88c615e2416d"),
+             "6e62d9b371e04dc4a195df6ada5712ed3264459e39dea9b0522f6b1fd57bd9ae"),
             (3, [bytes([0, 1, 2]), bytes([3, 4, 5])],
-             "bf56ab306f1f3984a3668d490a7a6471d85b29d080f2bf7fd5049dbd58bbe1d6"),
+             "ef007728c251d63cf3e1592afaecf6f652879d9cec4df154a06c208fbd1cb90c"),
             (1088, [b"\x01" * 1088, b"\x02" * 1088],
-             "5b7ce30209d3db918e8caa262edfcf80ead3c5bc5790017663f34d6aded9c9b1"),
+             "452a7c7621d1e8e19a164875e51b07cd5105b9d586dd402e8b4e785884a22bb5"),
         ]:
             with self.subTest(length=length):
                 self.assertEqual(oracle.delivery_digest(length, entries).hex(), digest)

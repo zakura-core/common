@@ -14,18 +14,18 @@ authorizing data commitment are still defined: some lack authorizing data, some 
 signatures of other sighash variants, and some an unknown consensus branch ID. The
 oracle checks only those two digests for them, hashing every `sighashInfo` as given.
 
-The Ironwood delivery variant is a prototype active from the prototype NU9 branch, and
-never in a coinbase transaction. Its effecting data is that of Ironwood variant 0
+Ironwood variant 2 activates on the prototype NU9 branch. Its effecting data
+is that of Ironwood variant 0
 followed by `opaquePayloadLen || vOpaquePayloads`. One canonical compactSize length from
 0 to 2048 applies to every Action. At length zero the vector occupies no bytes, but
 each Action still contributes a hash of the empty byte string. Its effects digest appends
 
-    entry_hash[i] = BLAKE2b-256("ZTxIdIrnDlvEHash", vOpaquePayloads[i])
-    ironwood_delivery_digest = BLAKE2b-256("ZTxIdIrnDlvrHash",
+    entry_hash[i] = BLAKE2b-256("ZTxIdIrnPaylLeaf", vOpaquePayloads[i])
+    ironwood_opaque_payloads_digest = BLAKE2b-256("ZTxIdIrnPaylList",
         compactSize(opaquePayloadLen) || entry_hash[0] || ... || entry_hash[nActions - 1])
 
-to the variant 0 preimage, after the flag byte. Its authorizing data and digest are those
-of variant 0, and its signatures name (4, 2) as their bundle.
+to the variant 0 preimage, after the flag byte, using ZTxIdIrnV2Effect for the root.
+Its authorizing data and digest are those of variant 0. Its signatures name (4, 2).
 
 Standard library only. See README.md for how the vectors are generated and checked.
 """
@@ -265,10 +265,10 @@ def orchard_effects(payload, v=0):
 
 
 def delivery_digest(n, entries):
-    """`ironwood_delivery_digest` of entries of `n` bytes each, in action order."""
+    """`ironwood_opaque_payloads_digest` of entries of `n` bytes each, in action order."""
     assert all(len(e) == n for e in entries), "delivery entries of different lengths"
-    hashes = b"".join(H(b"ZTxIdIrnDlvEHash", e) for e in entries)
-    return H(b"ZTxIdIrnDlvrHash", cs(n) + hashes)
+    hashes = b"".join(H(b"ZTxIdIrnPaylLeaf", e) for e in entries)
+    return H(b"ZTxIdIrnPaylList", cs(n) + hashes)
 
 
 def orchard_effects_digest(t, v, payload):
@@ -280,6 +280,7 @@ def orchard_effects_digest(t, v, payload):
     n = H(pn, b"".join(cv + rk + enc[564:] + out for cv, _, rk, _, _, enc, out in actions))
     preimage = c + m + n + flags
     if delivery is not None:
+        root = b"ZTxIdIrnV2Effect"
         preimage += delivery_digest(*delivery)
     return H(root, preimage)
 
@@ -448,7 +449,6 @@ def check_plausible(tx, amounts):
     delivery = variants.get(4) == IRONWOOD_DELIVERY[1]
     if delivery:
         assert branch == NU9_BRANCH_ID, "the delivery variant before NU9"
-        assert 1 not in payloads, "a coinbase transaction has the delivery variant"
     assert delta.get(NSM_BUNDLE_TYPE, 0) <= 0, "a positive NSM delta"
     assert sum(delta.values()) == 0, ("deltas do not balance", delta)
     inputs, outputs, pq_inputs, pq_outputs, _, _ = (

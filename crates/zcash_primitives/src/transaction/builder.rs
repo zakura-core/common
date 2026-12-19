@@ -269,8 +269,6 @@ pub enum IronwoodDeliveryError {
     RequiresV7(TxVersion),
     /// The consensus branch does not activate the delivery variant.
     Inactive(BranchId),
-    /// A coinbase transaction cannot have the delivery variant.
-    Coinbase,
     /// Partially created transactions (PCZTs) cannot carry delivery data.
     Pczt,
 }
@@ -285,10 +283,6 @@ impl fmt::Display for IronwoodDeliveryError {
             Self::Inactive(branch) => write!(
                 f,
                 "The Ironwood delivery variant is not active in consensus branch {branch:?}"
-            ),
-            Self::Coinbase => write!(
-                f,
-                "A coinbase transaction cannot have the Ironwood delivery variant"
             ),
             Self::Pczt => write!(
                 f,
@@ -1425,15 +1419,12 @@ impl<P, U> Builder<P, U> {
     }
 
     /// Checks the rules for an Ironwood bundle of the delivery variant in a transaction of
-    /// `version`: v7, not a coinbase transaction, and in a consensus branch that
+    /// `version`: v7 in a consensus branch that
     /// activates the variant.
     fn check_ironwood_delivery(
         &self,
         version: Option<TxVersion>,
     ) -> Result<(), IronwoodDeliveryError> {
-        if self.build_config.is_coinbase() {
-            return Err(IronwoodDeliveryError::Coinbase);
-        }
         // The variant is allowed by the consensus rules in force, never by the wire branch
         // ID: a wallet-selected branch ID that is unknown here signs under NU8 rules.
         let rules = self.branch.rules();
@@ -1853,7 +1844,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::IronwoodDelivery`] for a coinbase transaction, a consensus branch
+    /// Returns [`Error::IronwoodDelivery`] for a consensus branch
     /// that does not activate the variant, or a proposed version other than v7 (here or
     /// at build time), and [`Error::IronwoodBuilderNotAvailable`] if the transaction can
     /// have no Ironwood bundle. `Builder::build_for_pczt` refuses a transaction with

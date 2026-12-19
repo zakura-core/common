@@ -25,12 +25,12 @@ const ZCASH_ORCHARD_V7_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdOrchardH_v7";
 const ZCASH_ORCHARD_V7_SIGS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthOrchaH_v7";
 const ZCASH_IRONWOOD_V7_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdIronwd_Hash";
 const ZCASH_IRONWOOD_V7_SIGS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthIrnwdHash";
-/// The personalization of `ironwood_delivery_digest`, the digest of the delivery data of
+/// The personalization of `ironwood_opaque_payloads_digest`, the digest of the delivery data of
 /// an Ironwood bundle of the v7 delivery variant.
-const ZCASH_IRONWOOD_DELIVERY_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdIrnDlvrHash";
+const ZCASH_IRONWOOD_DELIVERY_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdIrnPaylList";
 /// The personalization of the digest of one delivery entry, which
-/// `ironwood_delivery_digest` hashes in place of the entry itself.
-const ZCASH_IRONWOOD_DELIVERY_ENTRY_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdIrnDlvEHash";
+/// `ironwood_opaque_payloads_digest` hashes in place of the entry itself.
+const ZCASH_IRONWOOD_DELIVERY_ENTRY_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdIrnPaylLeaf";
 
 /// The field encoding of a v7 `sighashInfo` selecting sighash variant 0, which has no
 /// associated data: `sizeSighashInfo = 1` followed by `sighashVariant = 0`.
@@ -170,8 +170,8 @@ fn hasher(personal: &[u8; 16]) -> State {
 /// transaction format only — anchor_orchard), personalized with the format's bundle
 /// personalization string. In the v6 format the anchor is included by
 /// `hash_bundle_auth_data` instead. The v7 format ([ZIP 248] T.3.3 and T.3.4) commits to
-/// the flags only: its value balance is committed by the value pool delta map, and its
-/// anchor is authorizing data.
+/// the flags and, for Ironwood variant 2, the payload digest. The value pool delta
+/// map commits to the balance. The anchor is authorizing data.
 ///
 /// [ZIP 248]: https://zips.z.cash/zip-0248
 ///
@@ -188,15 +188,23 @@ pub(crate) fn hash_bundle_txid_data<A: Authorization, V: Copy + Into<i64>>(
         .bundle_version()
         .value_pool()
         .commitment_format(tx_version)?;
-    let mut h = hash_actions_and_flags(format, bundle.actions(), bundle.flag_byte());
     if let Some(delivery) = bundle.delivery() {
         // Only the v7 Ironwood format has a delivery variant; constructing the bundle
         // already ruled out the Orchard pool.
         if format != BundleCommitmentFormat::IronwoodV7 {
             return Err(CommitmentError::InvalidTransactionVersion);
         }
-        h.update(hash_ironwood_delivery(delivery).as_bytes());
+        return Ok(hash_v7_ironwood_delivery_effects(
+            bundle.actions(),
+            bundle.flag_byte(),
+            delivery,
+        ));
     }
+    let mut h = hash_actions_and_flags(
+        format.personalizations(),
+        bundle.actions(),
+        bundle.flag_byte(),
+    );
     if format.includes_value_balance_in_txid_digest() {
         h.update(&(*bundle.value_balance()).into().to_le_bytes());
     }
@@ -221,18 +229,18 @@ pub fn hash_v7_bundle_effects<'a, S: 'a>(
     actions: impl IntoIterator<Item = &'a Action<S>>,
     flag_byte: u8,
 ) -> Blake2bHash {
-    hash_actions_and_flags(v7_format(value_pool), actions, flag_byte).finalize()
+    hash_actions_and_flags(v7_format(value_pool).personalizations(), actions, flag_byte).finalize()
 }
 
 /// The effects digest of a v7 Ironwood bundle of the delivery variant, from its
 /// Actions, its encoded `flagsOrchard` byte, and its delivery data.
 ///
 /// This is T.3.4 `ironwood_effects_digest` with one more leaf after the flag byte,
-/// `ironwood_delivery_digest`:
+/// `ironwood_opaque_payloads_digest`:
 ///
 /// ```text
-/// entry_hash[i] = BLAKE2b-256("ZTxIdIrnDlvEHash", vOpaquePayloads[i])
-/// ironwood_delivery_digest = BLAKE2b-256("ZTxIdIrnDlvrHash",
+/// entry_hash[i] = BLAKE2b-256("ZTxIdIrnPaylLeaf", vOpaquePayloads[i])
+/// ironwood_opaque_payloads_digest = BLAKE2b-256("ZTxIdIrnPaylList",
 ///     compactSize(opaquePayloadLen) || entry_hash[0] || ... || entry_hash[nActions - 1])
 /// ```
 ///
@@ -244,12 +252,17 @@ pub fn hash_v7_ironwood_delivery_effects<'a, S: 'a>(
     flag_byte: u8,
     delivery: &OpaquePayloads,
 ) -> Blake2bHash {
-    let mut h = hash_actions_and_flags(BundleCommitmentFormat::IronwoodV7, actions, flag_byte);
+    // Variant 2 keeps the three Action hashes of variant 0 and changes only the root.
+    let personalizations = BundleCommitmentPersonalizations {
+        bundle: b"ZTxIdIrnV2Effect",
+        ..IRONWOOD_V7_PERSONALIZATIONS
+    };
+    let mut h = hash_actions_and_flags(personalizations, actions, flag_byte);
     h.update(hash_ironwood_delivery(delivery).as_bytes());
     h.finalize()
 }
 
-/// `ironwood_delivery_digest`: the digest of the length of every entry, then the digest
+/// `ironwood_opaque_payloads_digest`: the digest of the length of every entry, then the digest
 /// of each entry in action order.
 fn hash_ironwood_delivery(delivery: &OpaquePayloads) -> Blake2bHash {
     let mut h = hasher(ZCASH_IRONWOOD_DELIVERY_HASH_PERSONALIZATION);
@@ -294,11 +307,10 @@ fn v7_format(value_pool: ValuePool) -> BundleCommitmentFormat {
 /// Hashes the Actions and flags of a bundle, the part of its effects digest that every
 /// format shares.
 fn hash_actions_and_flags<'a, S: 'a>(
-    format: BundleCommitmentFormat,
+    personalizations: BundleCommitmentPersonalizations,
     actions: impl IntoIterator<Item = &'a Action<S>>,
     flag_byte: u8,
 ) -> State {
-    let personalizations = format.personalizations();
     let mut h = hasher(personalizations.bundle);
     let mut ch = hasher(personalizations.actions_compact);
     let mut mh = hasher(personalizations.actions_memos);
@@ -516,26 +528,26 @@ mod tests {
     fn delivery_digests_match_known_answers() {
         assert_eq!(
             hex_of(hash_ironwood_delivery(&delivery(vec![vec![]]))),
-            "707a3141fcb15951514d3a6695b827c6f53f27806ace5610386908b90a9a23ed"
+            "3332c73ec9a9a670f3790d5d0339362df480cdebc1edae64c3c7e769131f1866"
         );
         assert_eq!(
             hex_of(hash_ironwood_delivery(&delivery(vec![vec![], vec![]]))),
-            "c495ff287b8dfd1c799abe71e97763d48ec7ebf61c8ed45ead7c4baa0cb0522e"
+            "81fce9976a3f733d0afe234659e924feb918443ef2f3147566144dfe7a95fd98"
         );
         let one = delivery(vec![vec![0xab]]);
         assert_eq!(
             hex_of(hash_ironwood_delivery_entry(one.entry(0).unwrap())),
-            "b8d271ecacce6799b1253cee23fe8701771853a92df0c954bd0a9d028dac609e"
+            "3e3aeb819e5e96c1140f1490d52aa82e04bb388ec2158af3dfe540d8c5de944e"
         );
         assert_eq!(
             hex_of(hash_ironwood_delivery(&one)),
-            "3f34e9506914b36b396c41323e00c2517383266491ee12c0277a88c615e2416d"
+            "6e62d9b371e04dc4a195df6ada5712ed3264459e39dea9b0522f6b1fd57bd9ae"
         );
 
         let two_short = delivery(vec![vec![0x00, 0x01, 0x02], vec![0x03, 0x04, 0x05]]);
         assert_eq!(
             hex_of(hash_ironwood_delivery(&two_short)),
-            "bf56ab306f1f3984a3668d490a7a6471d85b29d080f2bf7fd5049dbd58bbe1d6"
+            "ef007728c251d63cf3e1592afaecf6f652879d9cec4df154a06c208fbd1cb90c"
         );
 
         let two_kem = delivery(vec![
@@ -544,7 +556,7 @@ mod tests {
         ]);
         assert_eq!(
             hex_of(hash_ironwood_delivery(&two_kem)),
-            "5b7ce30209d3db918e8caa262edfcf80ead3c5bc5790017663f34d6aded9c9b1"
+            "452a7c7621d1e8e19a164875e51b07cd5105b9d586dd402e8b4e785884a22bb5"
         );
     }
 

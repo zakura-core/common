@@ -99,8 +99,7 @@ pub fn arb_v7_fields_for_version(version: TxVersion) -> BoxedStrategy<Option<V7F
 
 /// Adjusts arbitrary v7 data so that it satisfies the ZIP 248 bundle-local rules. A
 /// coinbase transaction keeps its coinbase bundle and loses its spends: its transparent
-/// inputs, and any Sapling, Orchard, or Ironwood bundle that spends, and any Ironwood
-/// bundle with delivery data. A transparent or coinbase delta without its bundle is
+/// inputs, and any Sapling, Orchard, or Ironwood bundle that spends. A transparent or coinbase delta without its bundle is
 /// cleared.
 pub(crate) fn fit_v7_fields<A: Authorization>(tx: &mut TransactionData<A>) {
     let Some(fields) = &mut tx.v7 else {
@@ -116,9 +115,7 @@ pub(crate) fn fit_v7_fields<A: Authorization>(tx: &mut TransactionData<A>) {
             .take()
             .filter(|b| b.shielded_spends().is_empty());
         for bundle in [&mut tx.orchard_bundle, &mut tx.ironwood_bundle] {
-            *bundle = bundle
-                .take()
-                .filter(|b| !b.flags().spends_enabled() && b.delivery().is_none());
+            *bundle = bundle.take().filter(|b| !b.flags().spends_enabled());
         }
     } else {
         fields.value_deltas.coinbase = ZatBalance::zero();

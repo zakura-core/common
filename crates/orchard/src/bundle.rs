@@ -1730,7 +1730,7 @@ pub(crate) mod tests {
         }
 
         /// The v7 commitment of a bundle with delivery data is the Ironwood effects digest
-        /// with `ironwood_delivery_digest` appended, so it differs from the same bundle
+        /// with `ironwood_opaque_payloads_digest` appended, so it differs from the same bundle
         /// without delivery data, moves with every delivery byte, and only v7 can commit to
         /// it.
         #[test]

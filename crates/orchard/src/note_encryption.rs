@@ -12,7 +12,7 @@
 //!
 //! ```text
 //! context_hash = H("ZcashIwDlvHybCtx", context)
-//! entry_hash   = H("ZTxIdIrnDlvEHash", entry)
+//! entry_hash   = H("ZTxIdIrnPaylLeaf", entry)
 //! K    = H("ZcashIwDlvHybKDF", native_key ‖ ephemeralKey ‖ contribution ‖ cmx
 //!                              ‖ entry_hash ‖ context_hash)
 //! ock' = H("ZcashIwDlvHybOck", ock ‖ entry_hash ‖ context_hash)

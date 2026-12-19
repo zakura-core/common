@@ -742,9 +742,47 @@ fn delivery_builds_refuse_an_unfamiliar_branch_id() {
     );
 }
 
-/// The builder refuses the delivery variant where consensus does: before NU9, in a
-/// coinbase transaction, in the Orchard pool, in a v6 transaction, and in a PCZT; and no
-/// entry can be empty or exceed [`MAX_DELIVERY_LEN`] bytes.
+/// A miner can attach opaque bytes to an ordinary recoverable Ironwood reward.
+#[test]
+fn signed_coinbase_with_delivery_verifies() {
+    let mut builder = Builder::new(
+        nu9_network(),
+        NU9.into(),
+        BuildConfig::V7Coinbase(V7CoinbaseConfig::new(PAYMENT, vec![], Zatoshis::ZERO)),
+    );
+    let payload = entry(1, 0xa5);
+    let scheme = FixedEntries::new(
+        delivery_len(1),
+        vec![payload.clone()],
+        NonPaymentEntry::Random,
+    )
+    .unwrap();
+    builder
+        .enable_ironwood_delivery::<Infallible>(Box::new(scheme))
+        .unwrap();
+    builder
+        .add_ironwood_output::<Infallible>(
+            Some(OutgoingViewingKey::from([0u8; 32])),
+            Recipient::new(1).address,
+            PAYMENT,
+            MemoBytes::empty(),
+        )
+        .unwrap();
+    let tx = super::build_coinbase(builder).unwrap();
+    let parsed = assert_full_node_accepts(&tx, &[], &VerifyingKey::build(circuit_version()));
+    assert!(parsed.is_coinbase());
+    assert_eq!(
+        parsed
+            .ironwood_bundle()
+            .unwrap()
+            .delivery()
+            .unwrap()
+            .entry(0),
+        Some(payload.as_bytes())
+    );
+}
+
+/// Check activation, pool, transaction version, PCZT support and the payload size bound.
 #[test]
 fn builders_refuse_delivery_where_it_is_invalid() {
     let scheme = || -> Box<dyn DeliveryScheme> {
@@ -768,21 +806,6 @@ fn builders_refuse_delivery_where_it_is_invalid() {
         Err(Error::IronwoodDelivery(IronwoodDeliveryError::Inactive(
             BranchId::Nu8
         )))
-    );
-
-    // A coinbase transaction.
-    let mut coinbase = Builder::new(
-        nu9_network(),
-        NU9.into(),
-        BuildConfig::V7Coinbase(V7CoinbaseConfig::new(
-            Zatoshis::const_from_u64(1),
-            vec![],
-            Zatoshis::ZERO,
-        )),
-    );
-    assert_matches!(
-        coinbase.enable_ironwood_delivery::<Infallible>(scheme()),
-        Err(Error::IronwoodDelivery(IronwoodDeliveryError::Coinbase))
     );
 
     // The Orchard pool.

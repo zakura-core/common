@@ -471,8 +471,8 @@ mod tests {
     const KAT_CONTEXT: [u8; 2] = [0x06; 2];
     /// The native outgoing cipher key of the known answers.
     const KAT_OCK: [u8; KEY_SIZE] = [0x07; KEY_SIZE];
-    /// `H("ZTxIdIrnDlvEHash", KAT_ENTRY)`.
-    const KAT_ENTRY_HASH: &str = "5f4685d69e66fb030bf4122e59c01fc3c6717d58353def629206bb6e344d7d48";
+    /// `H("ZTxIdIrnPaylLeaf", KAT_ENTRY)`.
+    const KAT_ENTRY_HASH: &str = "8441c36025a51e164bfed372d960a1907fa74df442be528e7389d6ab38a10bb6";
     /// `H("ZcashIwDlvHybCtx", KAT_CONTEXT)`.
     const KAT_CONTEXT_HASH: &str =
         "18fc7ebf4068117970f42b8dc62d09697e30b4a1d9f1b591730f66117e760a77";
@@ -480,9 +480,9 @@ mod tests {
     const EMPTY_CONTEXT_HASH: &str =
         "59f35fdc8c34b508180659ab8df34b9f68b8e0ea63284f0a1b8cc6651f6ccb35";
     /// The hybrid note key `K` of the known-answer inputs.
-    const KAT_NOTE_KEY: &str = "845f2a92807ebdb0b4f88067c23d9c0978ab2aebce467b605f401aa68699fd53";
+    const KAT_NOTE_KEY: &str = "e94803f835003591f5087a2dd61c6e2abae806c6cb7450921ed81e6aa72b6b20";
     /// The hybrid outgoing cipher key `ock'` of the known-answer inputs.
-    const KAT_HYBRID_OCK: &str = "ecad8a2f801fa49a9d9df102f13e07e9b558dd226fc2b15906daa458ac5460da";
+    const KAT_HYBRID_OCK: &str = "96a188b70e4283d82625d961211a85a60233a78a96368cb3fd0688846a5f908e";
 
     /// The value of every test note.
     const VALUE: u64 = 5;
