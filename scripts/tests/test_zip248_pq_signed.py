@@ -62,3 +62,9 @@ class SignedTransactions(unittest.TestCase):
         # still contributes 43 bytes, weighted five times under shared signing.
         scripts = [bytes(7858), b""]
         self.assertEqual(pq_signed.fee_actions([], scripts, 42, shared=True), 11)
+
+    def test_five_shared_inputs_stay_within_eleven_actions(self):
+        # Four later inputs contribute 4 * 43 * 5 bytes. A weight of six
+        # would push the total above 8,800 bytes and charge a twelfth action.
+        scripts = [bytes(7858)] + [b""] * 4
+        self.assertEqual(pq_signed.fee_actions([], scripts, 42, shared=True), 11)

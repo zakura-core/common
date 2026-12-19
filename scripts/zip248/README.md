@@ -84,7 +84,10 @@ encoder checks eligibility and recomputes the shared signing message.
 The paired examples pay 110,000 zatoshis in both modes using marginal fees
 of 5,500 (individual) and 10,000 (shared). They isolate the signing mode
 while keeping all effects fixed. All other examples and measurements use
-the standard marginal fee of 5,000 zatoshis.
+Common's local rate of 5,000 zatoshis per action. At the fee reduction height,
+[ZIP 2009](https://zips.z.cash/zip-2009) reduces the conventional rate to
+1,000 zatoshis per action. Multiply the reported action count by 1,000 to
+compare payments at that rate. The serialized examples retain their original fees.
 
 ## Measuring Common
 

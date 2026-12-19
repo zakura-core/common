@@ -70,12 +70,16 @@ class Reports(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "verification_all"):
                 report(folder)
 
-    def test_mixed_verification_scope_in_report(self):
+    def test_verification_scope_and_fee_assumptions_in_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             verification_run(folder)
             report(folder)
-            self.assertIn("only verify PQ inputs", (folder / "report.md").read_text())
+            text = (folder / "report.md").read_text()
+            self.assertIn("only verify PQ inputs", text)
+            self.assertIn("local rate of 5,000 zatoshis per action", text)
+            self.assertIn("ZIP 2009", text)
+            self.assertIn("1,000 zatoshis per action", text)
 
     def test_reject_empty_and_duplicate_samples(self):
         with tempfile.TemporaryDirectory() as tmp:
