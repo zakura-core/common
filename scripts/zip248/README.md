@@ -91,6 +91,9 @@ compare payments at that rate. The serialized examples retain their original fee
 
 ### Review the property results and payment examples
 
+Find the report at `zakura-core.github.io/common/`. To check when it last
+published, look for the deployment step in the [CI runs on main](https://github.com/zakura-core/common/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush).
+
 Run `python3 scripts/pq_pages.py /tmp/pq-report` from a clean checkout and
 open `/tmp/pq-report/index.html`. The script runs the quick property tests
 with seed zero and their default case counts. Each Rust comparison records
