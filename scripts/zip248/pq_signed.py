@@ -6,7 +6,12 @@ from pathlib import Path
 from .oracle import H, cs, digests, pq_coin, pq_signature_digests
 
 CORPUS = Path(__file__).resolve().parents[2] / "crates/zcash_primitives/tests/pq_vectors.json"
-REQUIRED = {"single", "mixed", "threshold"}
+# Each case fixes the legacy input count, PQ input count, threshold and key count.
+CASES = {
+    "single": (0, 1, 1, 1),
+    "mixed": (1, 2, 1, 2),
+    "threshold": (0, 2, 2, 3),
+}
 
 
 def check(condition, message):
@@ -27,10 +32,13 @@ def push(data):
 
 
 def authorization(vector, coin, index):
-    keys = sorted(bytes.fromhex(k) for k in vector["keys"])
+    keys = [bytes.fromhex(k) for k in vector["keys"]]
+    check(len(set(keys)) == len(keys) and all(len(k) == 40 for k in keys), "distinct Bonsai keys")
     required = vector["required"]
     if required == 1:
-        keys = [keys[0] if len(keys) == 1 else bytes.fromhex(vector["keys"][index])]
+        keys = [keys[0] if len(keys) == 1 else keys[index]]
+    else:
+        keys.sort()
     body = push(keys[0]) + b"\xba"
     if required > 1:
         body += b"".join(push(key) + b"\xbc" for key in keys[1:])
@@ -49,22 +57,34 @@ def outpoints(inputs):
     )
 
 
+def input_size(script):
+    # Outpoint, sequence, sighash info and CompactSize-prefixed script.
+    return 36 + 4 + 2 + len(sized(script))
+
+
+def fee_actions(legacy_scripts, pq_scripts, output_bytes):
+    """ZIP 317 revision 3, using the finalized scripts and one combined rounding."""
+    weight = 5 * sum(map(input_size, legacy_scripts)) + sum(map(input_size, pq_scripts))
+    return max(2, (weight + 799) // 800, (output_bytes + 33) // 34)
+
+
 def verify(vector):
     legacy, pq = vector["legacy"], vector["pq"]
+    shape = (len(legacy), len(pq), vector["required"], len(vector["keys"]))
+    check(shape == CASES.get(vector["case"]), "case inputs and signing policy")
     check(vector["upgrade"] == "NU8" and vector["authorization"] == "individual", "mode")
+    legacy_scripts = [bytes.fromhex(i["script_sig"]) for i in legacy]
     scripts = [authorization(vector, coin, i) for i, coin in enumerate(pq)]
-    sizes = [42 + len(sized(script)) for script in scripts]
-    weight = 750 * len(legacy) + sum(sizes)
-    actions = max(2, (weight + 799) // 800)
+    output = pq_coin(vector["sent"], 0, 1, bytes.fromhex(vector["destination"]))
+    actions = fee_actions(legacy_scripts, scripts, len(output))
     fee = vector["fee"]
     check(actions == vector["actions"] and fee == actions * 5000, "ZIP 317 fee")
     check(sum(i["value"] for i in legacy + pq) == vector["sent"] + fee, "balance")
     header = struct.pack("<IIII", 0x80000007, 0x8787A320, vector["branch"], vector["expiry"])
     deltas = b"\x02\x00\x00" + struct.pack("<q", fee) + b"\x05\x00" + struct.pack("<q", -fee)
-    output = pq_coin(vector["sent"], 0, 1, bytes.fromhex(vector["destination"]))
     effects = outpoints(legacy) + b"\x00" + outpoints(pq) + b"\x01" + output
     effects += struct.pack("<I", vector["lock_time"])
-    auth = b"".join(b"\x01\x00" + sized(bytes.fromhex(i["script_sig"])) for i in legacy)
+    auth = b"".join(b"\x01\x00" + sized(s) for s in legacy_scripts)
     auth += b"".join(b"\x01\x00" + sized(s) for s in scripts)
     wire = header + deltas + b"\x01\x00\x00" + sized(effects) + b"\x01\x00\x00" + sized(auth)
     check(wire.hex() == vector["tx"] and len(wire) == vector["bytes"], "transaction encoding")
@@ -83,7 +103,7 @@ def verify_file(path=CORPUS):
     data = json.loads(path.read_text())
     vectors = data["vectors"]
     check(data["version"] == 1, "corpus version")
-    check(len(vectors) == len(REQUIRED) and {v["case"] for v in vectors} == REQUIRED, "case list")
+    check(len(vectors) == len(CASES) and {v["case"] for v in vectors} == CASES.keys(), "case list")
     for vector in vectors:
         try:
             verify(vector)

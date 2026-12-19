@@ -47,7 +47,7 @@ produce a disagreement with the deliberately modified reference.
 | --- | --- | --- |
 | ZIP 248 encoding, identifiers and signing messages | Python encodes the ordered outpoints, deltas and authorizations, then hashes them | v7 builder, writer, reader and signing requests |
 | ZIP 273 scripts and value balance | Python builds the single-key and sorted threshold bodies, verifies commitments and balances the amounts | PQ input preparation and verification |
-| ZIP 317 fees | Weight the inputs together before rounding and check the output floor | Standard builder fee |
+| ZIP 317 fees | Weigh the finalized legacy and PQ inputs together, round once and check the output floor | Standard builder fee |
 | ZIP 374 signing | Independent signers combine partial signatures to reproduce the frozen transaction | PCZT signer, combiner, finalizer and extractor |
 | ZIP 273 and ZIP 316 receivers | Address vectors and independent receiver codec | PQ lookup and Unified Address tests |
 | Signing batches | All-or-nothing responses and retained state on refusal | Builder and PCZT tests, wallet replay |
@@ -55,7 +55,11 @@ produce a disagreement with the deliberately modified reference.
 The portable v1 JSON in `crates/zcash_primitives/tests/pq_vectors.json` uses
 raw wire-order hex, zatoshis, Bonsai v1 (format 0, scheme 1), and the
 `ZcashT` context. All inputs are synthetic. The sole output receives the
-balance after fees. The legacy script signature is supplied to the encoder.
+balance after fees. The encoder measures the supplied legacy script signature.
+The examples use Common's local fee rate of 5,000 zatoshis per action. The
+builder estimates the fee before signing, so the encoder checks the final
+action count independently. Each case also fixes the input counts, number
+of distinct keys and signing threshold.
 Rust reconstructs each transaction and verifies every PQ transparent input.
 The differential verifier shares Bonsai with production. This is not
 independent verification of the signature primitive or legacy ECDSA.
