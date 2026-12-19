@@ -10,6 +10,31 @@ from pathlib import Path
 COMPONENTS = ("all", "builder", "signing", "pczt", "verification", "digest",
               "script", "serialization", "payment")
 
+PAYMENT_OPERATIONS = (
+    "builder_inputs", "builder_fee", "script_build", "script_authenticate",
+    "script_commitment", "digest_prepare", "digest_input", "pczt_build",
+    "pczt_signer", "pczt_finalize", "pczt_extract", "serialization_encode",
+    "serialization_decode", "serialization_txid", "serialization_auth",
+    "verification_prepare", "verification_input", "verification_all",
+    "verification_total", "payment_complete",
+)
+EXTERNAL_OPERATIONS = ("builder_unsigned", "builder_requests", "signing_batch",
+                       "signing_apply", "signing_finish")
+KEY_OPERATIONS = ("signing_setup", "signing_public", "signing_sign", "signing_verify")
+
+
+def expected_measurements(cases, component):
+    """Check coverage independently of what the two Rust executables recorded."""
+    operations = {"regular": KEY_OPERATIONS, "custody": KEY_OPERATIONS}
+    for case, info in cases.items():
+        if info["oversized"]:
+            continue
+        threshold = case.startswith(("two-of-three-", "three-of-five-"))
+        extra = ("pczt_combine",) if threshold else EXTERNAL_OPERATIONS
+        operations[case] = PAYMENT_OPERATIONS + extra
+    return {f"{case}-{op}" for case, names in operations.items() for op in names
+            if component == "all" or op.startswith(component + "_")}
+
 
 def load_rows(path):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
@@ -17,20 +42,31 @@ def load_rows(path):
     cases = {r["case"]: r for r in rows if "id" not in r}
     if not samples or not cases or len(rows) != len(samples) + len(cases):
         raise ValueError(f"missing or duplicate measurements in {path}")
+    for name, row in samples.items():
+        if name != f"{row['case']}-{row['operation']}":
+            raise ValueError(f"inconsistent measurement id {name} in {path}")
     return cases, samples
+
+
+def expected_cases(profile):
+    sizes = {"payment": [1], "same": [2, 5, 10, 25, 40],
+             "distinct": [2, 5, 10, 25, 40], "mixed": [1, 2, 5],
+             "two-of-three": [1, 2, 5, 10], "three-of-five": [1, 2, 5]}
+    smoke = profile == "smoke"
+    expected = {f"{label}-{count}-individual" for label, counts in sizes.items()
+                for count in (counts[:1] if smoke else counts)}
+    return expected
 
 
 def report(directory):
     meta = json.loads((directory / "metadata.json").read_text())
     cases, heap = load_rows(directory / "heap.jsonl")
-    sizes = {"payment": [1, 2, 5], "same": [2, 5, 10, 25, 40],
-             "distinct": [2, 5, 10, 25, 40], "mixed": [1, 2, 5],
-             "two-of-three": [1, 2, 5, 10], "three-of-five": [1, 2, 5]}
-    smoke = meta["profile"] == "smoke"
-    expected = {f"{label}-{count}-individual" for label, counts in sizes.items()
-                for count in (counts[:1] if smoke else counts)}
+    expected = expected_cases(meta["profile"])
     if cases.keys() != expected:
         raise ValueError(f"incomplete workload matrix: {expected ^ cases.keys()}")
+    measurements = expected_measurements(cases, meta["component"])
+    if heap.keys() != measurements:
+        raise ValueError(f"unexpected or missing measurements: {measurements ^ heap.keys()}")
     results = {}
     for trial in range(meta["trials"]):
         folder = directory / str(trial)
@@ -46,16 +82,10 @@ def report(directory):
                 if len(ns) < 10 or min(ns) <= 0:
                     raise ValueError(f"incomplete measurement for {name}")
                 metric["medians_ns"].append(statistics.median(ns))
-    if meta["component"] == "all":
-        components = {row["operation"].split("_")[0] for row in results.values()}
-        if components != set(COMPONENTS) - {"all"}:
-            raise ValueError(f"incomplete component coverage: {components}")
-        for case, info in cases.items():
-            if not info["oversized"] and case + "-payment_complete" not in results:
-                raise ValueError(f"missing complete payment for {case}")
     lines = ["# PQ transparent measurements", "", f'{meta["revision"]} on {meta["cpu"]} ({meta["os"]})',
              "", "Times are medians of trial medians. Spread is the range divided by the median.",
-             "Smoke runs only check execution. Peak heap is additional live memory above setup.", "",
+             "Smoke runs only check execution. Peak heap is additional live memory above setup.",
+             "Mixed payments sign the legacy input but only verify PQ inputs.", "",
              "| Case | Bytes | PQ signatures | Actions | Fee (zats) | Output (zats) | Relay budget |",
              "|---|---:|---:|---:|---:|---:|---|"]
     for name, row in cases.items():

@@ -312,6 +312,24 @@ impl Case {
         }
     }
 }
+
+// Both kinds of v7 input include an outpoint, sequence and two sighash bytes.
+pub fn input_bytes(script: &Script) -> usize {
+    36 + 4 + 2 + script.serialized_size()
+}
+
+pub fn fee_actions<'a>(
+    legacy: impl IntoIterator<Item = &'a Script>,
+    pq_bytes: usize,
+    output_bytes: usize,
+) -> usize {
+    let legacy_bytes: usize = legacy.into_iter().map(input_bytes).sum();
+    (pq_bytes + 5 * legacy_bytes)
+        .div_ceil(800)
+        .max(output_bytes.div_ceil(34))
+        .max(2)
+}
+
 pub fn encode(tx: &Transaction) -> Vec<u8> {
     let mut bytes = vec![];
     tx.write(&mut bytes).unwrap();

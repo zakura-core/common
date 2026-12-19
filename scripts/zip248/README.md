@@ -85,11 +85,16 @@ contains raw samples, the build identity, summary.json and report.md.
 Regenerate the report with `python3 scripts/pq_eval.py report --results DIR`.
 
 The complete payment timer spends preselected synthetic coins to one PQ
-transparent output, then signs, encodes, reads and verifies the transaction.
+transparent output, then signs, encodes, reads and verifies the PQ inputs.
+Mixed payments sign the legacy input and include it in the transaction.
+The verification timers and complete payment timer skip legacy ECDSA verification.
+The fee check uses the serialized signed inputs and outputs. The single-key
+payment uses one input. Larger payments use the same-key or distinct-key cases.
 The destination receives the balance less the fee. Regular keys are ready
 before timing. Single-key payments use external signing with a software key.
 Threshold payments combine independent PCZT replies. Verification receives
 the previous outputs in memory. There is no network, disk lookup or device.
+Each report requires every selected operation for every applicable workload.
 Individual stage times overlap and should not be added. The one-input check
 includes script execution. Verification starts with a fresh verifier each time.
 

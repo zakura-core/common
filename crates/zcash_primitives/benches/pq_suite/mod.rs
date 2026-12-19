@@ -5,7 +5,7 @@ use criterion::{BatchSize, Criterion};
 use rand::{SeedableRng, rngs::StdRng};
 use serde_json::json;
 use std::{env, fs::OpenOptions, hint::black_box, io::Write};
-use support::{Case, Parts, effects, encode, extract};
+use support::{Case, Parts, effects, encode, extract, fee_actions, input_bytes};
 use transparent::{
     builder::TransparentSigningSet,
     pq::{
@@ -17,12 +17,13 @@ use transparent::{
 };
 use zcash_primitives::transaction::{
     Transaction, TxVersion,
-    builder::{Builder, PqSigningRequestId, PqUnsignedTransaction},
+    builder::{BuildResult, Builder, PqSigningRequestId, PqUnsignedTransaction},
     fees::zip317,
     sighash::V7SignatureHashes,
     txid::{TxIdDigester, to_txid},
+    v7::PqTxOut,
 };
-use zcash_protocol::local_consensus::LocalNetwork;
+use zcash_protocol::{consensus::BranchId, local_consensus::LocalNetwork};
 
 pub type Heap = fn(&mut dyn FnMut()) -> (usize, usize, usize);
 
@@ -124,29 +125,32 @@ fn sign(c: &Case, u: &PqUnsignedTransaction) -> Batch {
         })
         .collect()
 }
-fn software(c: &Case) -> Transaction {
+fn encode_finished(payment: &BuildResult) -> Vec<u8> {
+    encode(payment.transaction())
+}
+
+fn signed_bytes(c: &Case) -> Vec<u8> {
     if c.threshold.is_some() {
         let mut p = c.parts();
         p.pq_transparent = Some(c.combined(&p));
         c.finalize(&mut p);
-        extract(&p)
+        encode(&extract(&p))
     } else {
         let mut u = unsigned(c.build());
         let batch = sign(c, &u);
         u.apply_pq_signatures(batch).unwrap();
-        u.finish().unwrap().transaction().clone()
+        encode_finished(&u.finish().unwrap())
     }
 }
-fn end_to_end(c: &Case) {
-    let tx = software(c);
-    let raw = encode(&tx);
-    let parsed = Transaction::read(&raw[..], tx.consensus_branch_id()).unwrap();
+fn end_to_end(c: &Case, branch: BranchId) {
+    let raw = signed_bytes(c);
+    let parsed = Transaction::read(&raw[..], branch).unwrap();
     c.verify(&parsed);
     black_box(parsed);
 }
 
 fn external(s: &mut Suite, c: &Case) {
-    let u = unsigned(c.build());
+    let mut u = unsigned(c.build());
     let batch = sign(c, &u);
     s.measure("builder_unsigned", || c.build(), unsigned);
     s.simple("builder_requests", || u.encode_signing_requests());
@@ -168,6 +172,17 @@ fn external(s: &mut Suite, c: &Case) {
         },
         |u| u.finish().unwrap(),
     );
+    if let (true, Some(heap)) = (s.smoke, s.heap) {
+        // Compare against direct serialization on this build, without a fixed byte budget.
+        u.apply_pq_signatures(batch).unwrap();
+        let payment = u.finish().unwrap();
+        let direct = heap(&mut || drop(black_box(encode(payment.transaction()))));
+        let measured = heap(&mut || drop(black_box(encode_finished(&payment))));
+        assert_eq!(
+            measured, direct,
+            "payment encoding copied the signed transaction"
+        );
+    }
 }
 fn pczt(s: &mut Suite, c: &Case, parts: &Parts) {
     s.measure(
@@ -228,19 +243,15 @@ fn signature_count(script: &[u8]) -> usize {
 
 fn scenario(s: &mut Suite, c: Case) {
     let p = c.parts();
-    let tx = software(&c);
-    let raw = encode(&tx);
-    let parsed = Transaction::read(&raw[..], tx.consensus_branch_id()).unwrap();
-    assert_eq!(encode(&parsed), raw);
-    c.verify(&parsed);
+    let raw = signed_bytes(&c);
+    let tx = Transaction::read(&raw[..], p.consensus_branch_id).unwrap();
+    assert_eq!(encode(&tx), raw);
+    c.verify(&tx);
     let pq = tx.pq_parts().unwrap();
     let sizes = pq
         .inputs()
         .iter()
-        .map(|i| {
-            let n = i.script_sig().0.0.len();
-            42 + if n < 253 { 1 } else { 3 } + n
-        })
+        .map(|i| input_bytes(i.script_sig()))
         .collect::<Vec<_>>();
     let fee = p.fee.into_u64();
     let signatures: usize = pq
@@ -249,9 +260,21 @@ fn scenario(s: &mut Suite, c: Case) {
         .map(|i| signature_count(&i.script_sig().0.0))
         .sum();
     assert_eq!(signatures, c.count * c.required);
-    let actions = (sizes.iter().sum::<usize>() + 750 * c.legacy.len())
-        .div_ceil(800)
-        .max(2);
+    let legacy = tx.transparent_bundle();
+    let legacy_scripts = legacy
+        .into_iter()
+        .flat_map(|b| &b.vin)
+        .map(|i| i.script_sig());
+    let legacy_outputs: usize = legacy
+        .into_iter()
+        .flat_map(|b| &b.vout)
+        .map(|o| 8 + o.script_pubkey().serialized_size())
+        .sum();
+    let actions = fee_actions(
+        legacy_scripts,
+        sizes.iter().sum(),
+        legacy_outputs + pq.outputs().len() * PqTxOut::SERIALIZED_SIZE,
+    );
     assert_eq!(fee, actions as u64 * 5000);
     let output = pq.outputs()[0].value().into_u64();
     assert_eq!(
@@ -319,7 +342,7 @@ fn scenario(s: &mut Suite, c: Case) {
         }
     });
     s.simple("verification_total", || c.verify(&tx));
-    s.simple("payment_complete", || end_to_end(&c));
+    s.simple("payment_complete", || end_to_end(&c, p.consensus_branch_id));
 }
 
 pub fn run(heap: Option<Heap>) {
@@ -351,7 +374,7 @@ pub fn run(heap: Option<Heap>) {
         primitives(&mut s)
     }
     let matrix: &[(&str, usize, usize, &[usize])] = &[
-        ("payment", 1, 1, &[1, 2, 5]),
+        ("payment", 1, 1, &[1]),
         ("same", 1, 1, &[2, 5, 10, 25, 40]),
         ("distinct", 1, 1, &[2, 5, 10, 25, 40]),
         ("two-of-three", 2, 3, &[1, 2, 5, 10]),
