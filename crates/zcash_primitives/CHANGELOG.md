@@ -10,6 +10,128 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.2] - 2026-12-19
+
+### Added
+
+- Added `v7::PqSighashVariant`, which is `#[non_exhaustive]`,
+  `PqParts::with_sighash_variant` and `PqParts::sighash_variant` to choose and
+  read how PQ inputs are authorized (parts without PQ inputs are always
+  individual),
+  the error `v7::SharedPqError` with
+  `TransactionRuleError::SharedPqAuthorization` and
+  `PqInputError::SharedAuthorization`, and
+  `V7SignatureHashes::shared_pq_signature_hash` with
+  `SighashError::NotSharedPqAuthorization`
+  ([#926](https://github.com/zakura-core/common/pull/926)).
+- `TransactionData::check_v7_transaction_rules` and
+  `TransactionData::prepare_pq_inputs` check the conditions of a shared
+  authorization. For authorized transactions, the rule check scans the first
+  shared script before coin lookup and returns `SharedPqError::MalformedFirstScript`
+  for malformed pushes or an oversized body. `PreparedPqInputs::verify` requires
+  the first script to check at least one signature. With `std` it caches the
+  verdict for all inputs.
+  Without `std` each call evaluates the script again
+  ([#926](https://github.com/zakura-core/common/pull/926)).
+- Added `PreparedPqInputs::verify_all`, which checks every PQ input and
+  evaluates a shared authorization once, with or without `std`
+  ([#926](https://github.com/zakura-core/common/pull/926)).
+- Call `Builder::share_pq_authorization` before computing the fee to request
+  shared signing. Ineligible payments return the corresponding
+  `v7::SharedPqError`. Check the selected mode with
+  `Builder::shares_pq_authorization`. Only the first input carries signatures.
+  Each later input has an empty script and occupies 43 bytes. Individual
+  signing remains the default
+  ([#927](https://github.com/zakura-core/common/pull/927)).
+- Added `pq::shared_pq_inputs_size`, `pq::max_shared_pq_inputs` and
+  `pq::zip317_shared_pq_inputs_fee`, the shared forms of the PQ size, capacity
+  and fee helpers. On overflow the size helper returns `None` and the fee
+  helper returns a balance overflow error
+  ([#927](https://github.com/zakura-core/common/pull/927)).
+- Added `fees::FeeRule::fee_required_with_shared_pq`, which takes the sizes of
+  the later inputs of a shared authorization apart from the other PQ inputs.
+  The ZIP 317 rule returns `FeeError::SharedPqInactive` for later shared inputs
+  before NU9. This new error variant affects exhaustive matches. The ZIP 317 rule
+  computes the transparent input term as `ceiling((5 T + P + 5 S) / 800)`,
+  where `T` is the size of the legacy inputs, `P` that of the PQ inputs that
+  carry an input script, and `S` that of the later shared inputs. Ten
+  single-key inputs that share count 13 input actions, and 512 count 148.
+  Shared builds and `pq::zip317_shared_pq_inputs_fee` use this rule.
+  Individual and legacy input fees are unchanged
+  ([#927](https://github.com/zakura-core/common/pull/927)).
+- Added `pq::pczt::SHARED_AUTHORIZATION_KEY` and `SHARED_AUTHORIZATION_VALUE`,
+  the proprietary entry that marks a shared PQ input in a PCZT,
+  `pq::pczt::Bundle::sighash_variant`, which refuses inputs that disagree on
+  the marker, and `pq::pczt::Bundle::check_shared_authorization`, which also
+  checks the branch and legacy-input conditions the section cannot see
+  ([#928](https://github.com/zakura-core/common/pull/928)).
+
+### Changed
+
+- Enabled v5, v6 and v7 transactions under NU9. Use
+  `Transaction::read_for_branch` to require an exact branch match when reading
+  a transaction. `Transaction::read` recognizes the NU9 ID in the header
+  ([#925](https://github.com/zakura-core/common/pull/925)).
+- Applied NU8 rules for transaction version selection, Sapling deposits,
+  coinbase outputs and ZIP 317 fees when a local network skips straight to NU9
+  ([#925](https://github.com/zakura-core/common/pull/925)).
+- From NU9, the post-quantum inputs of a v7 transaction may share one
+  authorization (sighash variant 1, provisional byte `01`): every transparent
+  input is a post-quantum input, there are at least two of them spending coins with
+  the same format, scheme and commitment, all have the same sequence number,
+  only the first carries a script, and one signature digest covers the whole
+  transaction. That digest hashes 67 bytes: the variant byte, the transaction
+  identifier digest, the digest of the spent PQ coins and the transparent
+  bundle's identifier, without the digests of legacy input amounts and scripts
+  that variant 0 includes. Decoding accepts PQ inputs that all select variant 0 or all
+  select variant 1, and rejects a mixture or any other `sighashInfo`
+  ([#926](https://github.com/zakura-core/common/pull/926)).
+- `V7SignatureHashes::pq_signature_hash` returns the shared digest, the same
+  for every input, when the PQ inputs share one authorization. When they select
+  sharing in a transaction that also has legacy transparent inputs, it returns
+  `SighashError::NotSharedPqAuthorization`, since no shared digest exists
+  ([#926](https://github.com/zakura-core/common/pull/926)).
+- **Breaking:** `PqInputError` is now `Clone` and has the variant
+  `SharedAuthorization`, which breaks exhaustive matches on it
+  ([#926](https://github.com/zakura-core/common/pull/926)).
+- The ZIP 317 fee rule returns a balance overflow error, rather than
+  panicking in debug builds, when the action counts are too large to add
+  ([#927](https://github.com/zakura-core/common/pull/927)).
+- **Breaking:** The new `builder::Error::SharedPqAuthorization` variant affects
+  exhaustive matches
+  ([#927](https://github.com/zakura-core/common/pull/927)).
+- **Breaking:** The new PQ PCZT error variants affect exhaustive matches.
+  `ParseError` adds `SharedMarker`, `SharedAuthorization`, `SharedLaterInput`
+  and `ReservedProprietaryKey`. `SignerError`, `SpendFinalizerError` and
+  `TxExtractorError` add `SharedSection`
+  ([#928](https://github.com/zakura-core/common/pull/928)).
+- **Breaking:** `pq::pczt::Bundle::extract_effects` returns
+  `Result<Option<PqParts<A>>, TxExtractorError>`, as the transparent section's
+  does, and refuses with `TxExtractorError::SharedSection` a section that
+  breaks a condition of shared authorization it decides, such as inputs that
+  disagree on the marker, rather than reading it as individual
+  ([#928](https://github.com/zakura-core/common/pull/928)).
+- **Breaking:** `pq::pczt::Input::set_proprietary` returns
+  `Result<(), ParseError>` and refuses the key `SHARED_AUTHORIZATION_KEY`, which only the Constructor sets
+  ([#928](https://github.com/zakura-core/common/pull/928)).
+- **Breaking:** `pq::pczt::Bundle::parse` and `Bundle::merge` now give
+  meaning to the proprietary key `zcash:pq_sighash_variant`
+  (`SHARED_AUTHORIZATION_KEY`): a PQ PCZT section in which every input carries
+  it is shared, and one in which only some inputs carry it is refused. Parsing,
+  and every role before it acts (the Signer, the Combiner on both sections and
+  its result, the Spend Finalizer and the Transaction Extractor), checks the
+  marker on all inputs or none, and for a shared section the input count,
+  sequence numbers, coins, and that no input after the first has a signature or
+  a non-empty script. The Combiner also refuses to merge a shared section with
+  an individual one. The Signer asks only for the first input's signatures, over
+  the shared digest, for single-key and threshold coins. The Spend Finalizer
+  writes the first input's script and an empty script for every later input,
+  and the Transaction Extractor produces a transaction that selects variant 1.
+  Removing every marker from an unsigned proposal makes it look like an
+  individual spend with the same effects. The fee may be too low for relay.
+  Combine replies with the original proposal to detect a changed signing mode
+  ([#928](https://github.com/zakura-core/common/pull/928)).
+
 ## [7.0.1-rc.3] - 2026-12-16
 
 ### Added
