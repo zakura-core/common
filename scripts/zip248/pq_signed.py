@@ -90,4 +90,3 @@ def verify_file(path=CORPUS):
         except (AssertionError, ValueError) as error:
             raise ValueError(f"{vector['case']}: {error}") from error
     return len(vectors)
-

@@ -29,7 +29,7 @@ use zcash_protocol::{
 };
 const NU8: u32 = 12;
 
-/// A local network that activates every upgrade by height 11, and NU8 at [`NU8`].
+/// A local network that activates NU8 at [`NU8`] and NU9 one block later.
 fn network() -> LocalNetwork {
     let at = |h: u32| Some(BlockHeight::from_u32(h));
     LocalNetwork {
@@ -45,6 +45,7 @@ fn network() -> LocalNetwork {
         nu6_3: at(10),
         nu7: at(11),
         nu8: at(NU8),
+        nu9: at(NU8 + 1),
     }
 }
 
@@ -153,7 +154,7 @@ pub fn effects(parts: &Parts) -> TransactionData<PcztEffects> {
         parts
             .pq_transparent
             .as_ref()
-            .and_then(Bundle::extract_effects),
+            .and_then(|b| b.extract_effects().unwrap()),
     )
     .unwrap()
 }

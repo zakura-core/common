@@ -73,4 +73,3 @@ if __name__ == "__main__":
         if error.stderr:
             print(error.stderr, file=sys.stderr)
         sys.exit(str(error))
-
