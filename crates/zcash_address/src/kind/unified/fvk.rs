@@ -75,10 +75,12 @@ impl SealedItem for Fvk {
                 .map_err(ParseError::InvalidP2shItem)?;
             return Ok(Fvk::P2sh(data.to_vec()));
         }
-        // The draft post-quantum transparent ZIP permits its item in incoming viewing keys
-        // alone; full viewing key semantics are left to a later proposal.
+        // Whole-container validation checks the mapping and embedded policy.
         if typecode == DataTypecode::PqTransparent {
-            return Err(ParseError::PqItemInFullViewingKey);
+            return Ok(Self::Unknown {
+                typecode: super::PQ_FORMAT_0_TYPECODE,
+                data: data.to_vec(),
+            });
         }
         let data = data.to_vec();
         match typecode {
@@ -185,6 +187,7 @@ impl SealedContainer for Ufvk {
     const REGTEST_R2_TI: &'static str = constants::regtest::HRP_UNIFIED_FVK_R2;
 
     const IS_ADDRESS: bool = false;
+    const IS_FULL: bool = true;
 
     fn from_inner(revision: Revision, items: Vec<Uitem<Fvk>>) -> Self {
         Self { revision, items }

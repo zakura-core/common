@@ -96,7 +96,8 @@ fn arb_item(kind: Kind) -> impl Strategy<Value = RawItem> {
         // Unknown SHOULD-understand metadata, which a consumer ignores.
         METADATA_TYPECODE_MIN..MUST_UNDERSTAND_METADATA_MIN,
         // Unknown MUST-understand metadata, which a consumer rejects.
-        (EXPIRY_TIME + 1)..=METADATA_TYPECODE_MAX,
+        Just(0xe2),
+        (EXPIRY_TIME + 2)..=METADATA_TYPECODE_MAX,
     ];
     (
         typecode,
@@ -116,6 +117,13 @@ fn arb_item(kind: Kind) -> impl Strategy<Value = RawItem> {
                 };
                 let data = match length {
                     Some(length) => vec![byte; length.saturating_add_signed(off_by)],
+                    None if typecode == 0xe2 => {
+                        if filler.is_empty() {
+                            vec![]
+                        } else {
+                            vec![0; 7]
+                        }
+                    }
                     None => filler,
                 };
                 RawItem {
@@ -145,13 +153,18 @@ fn arb_items(kind: Kind) -> impl Strategy<Value = Vec<RawItem>> {
 /// The ZIP 316 Revision 2 and ZIP 273 acceptance rules for the items generated here.
 fn well_formed(kind: Kind, items: &[RawItem]) -> bool {
     let has = |typecode: u32| items.iter().any(|item| item.typecode == typecode);
-    let pq_allowed = match kind {
-        Kind::Full => !has(PQ_FORMAT_0_TYPECODE),
-        Kind::Incoming => !has(PQ_FORMAT_0_TYPECODE) || !(has(P2PKH) || has(SAPLING)),
-    };
+    let pq_allowed = (!has(0xe2) || has(PQ_FORMAT_0_TYPECODE))
+        && (!has(PQ_FORMAT_0_TYPECODE) || (!has(SAPLING) && (!has(P2PKH) || has(0xe2))));
     items.iter().all(|item| {
         let length_ok = match (item.typecode, kind.known_length(item.typecode)) {
-            (PQ_FORMAT_0_TYPECODE, _) => !item.data.is_empty() && item.data.len() % 33 == 0,
+            (0xe2, _) => item.data.is_empty(),
+            (PQ_FORMAT_0_TYPECODE, _) => match kind {
+                Kind::Incoming => !item.data.is_empty() && item.data.len().is_multiple_of(33),
+                // The generator fills the entire item with the same byte.
+                // 01 is an invalid policy, 02..fd are opaque patterns with
+                // valid counts, fe and ff exceed the allowed count.
+                Kind::Full => matches!(item.data.first(), Some(2..=253)),
+            },
             (_, Some(length)) => item.data.len() == length,
             (typecode, None) => {
                 !(MUST_UNDERSTAND_METADATA_MIN..=METADATA_TYPECODE_MAX).contains(&typecode)
