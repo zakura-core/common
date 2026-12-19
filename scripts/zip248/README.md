@@ -91,6 +91,8 @@ compare payments at that rate. The serialized examples retain their original fee
 
 ### Review the property results and payment examples
 
+[Open the PQ transparent payment report](https://zakura-core.github.io/common/).
+
 Run `python3 scripts/pq_pages.py /tmp/pq-report` from a clean checkout and
 open `/tmp/pq-report/index.html`. The script runs the quick property tests
 with seed zero and their default case counts. Each Rust comparison records
