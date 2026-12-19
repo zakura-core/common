@@ -12,10 +12,10 @@ use zcash_protocol::{TxId, value::Zatoshis};
 use zcash_script::pq;
 
 use super::{
-    Bundle, Input, KeyOrigin, Output, PQ_THRESHOLD_SCRIPT_TYPE, body_matches_commitment,
-    single_key_public_key_of,
+    Bundle, Input, KeyOrigin, Output, PQ_THRESHOLD_SCRIPT_TYPE, SHARED_AUTHORIZATION_KEY,
+    SHARED_AUTHORIZATION_VALUE, body_matches_commitment, single_key_public_key_of,
 };
-use crate::transaction::v7::{PqTxOut, pq_parameters};
+use crate::transaction::v7::{PqTxOut, SharedPqError, pq_parameters};
 
 /// The lock-time boundary separating block-height lock times (`< 500_000_000`) from Unix
 /// timestamp lock times (`>= 500_000_000`).
@@ -24,18 +24,26 @@ pub(super) const LOCK_TIME_THRESHOLD: u32 = 500_000_000;
 impl Bundle {
     /// Parses a PCZT section from its component parts.
     ///
-    /// Returns [`ParseError::TooManyInputs`] if the section has more inputs than a PQ
-    /// signature digest can number: each digest commits to its input's index among the
-    /// PQ inputs in two bytes. Returns [`ParseError::DuplicatePrevout`] if two inputs
-    /// spend one outpoint.
+    /// Returns [`ParseError::TooManyInputs`] for more than 65,536 PQ inputs in either
+    /// signing mode. Only individual signature digests include a two-byte input index.
+    /// Returns [`ParseError::DuplicatePrevout`] if two inputs spend one outpoint.
+    ///
+    /// The inputs share one authorization if they carry the proprietary entry
+    /// [`SHARED_AUTHORIZATION_KEY`]. Returns
+    /// [`ParseError::SharedMarker`] if some inputs carry it and others do not. When they
+    /// all do, this checks every condition of shared authorization that the section
+    /// decides, and returns [`ParseError::SharedAuthorization`] for one it breaks (fewer
+    /// than two inputs, sequence numbers that differ, coins locked
+    /// differently or not format 0 and Bonsai, an empty first script, or a script on a
+    /// later input) and [`ParseError::SharedLaterInput`] for a signature on a later input.
+    /// The consensus branch and the legacy transparent inputs lie outside the section:
+    /// check them with [`Bundle::check_shared_authorization`].
     pub fn parse(inputs: Vec<Input>, outputs: Vec<Output>) -> Result<Self, ParseError> {
         if inputs.len() > usize::from(u16::MAX) + 1 {
             return Err(ParseError::TooManyInputs);
         }
-        // A transaction that spends one outpoint twice is invalid, so a Signer would
-        // spend part of a key's signing budget on each input for nothing. The builder
-        // and this parser are the only ways to make a section, so no section holds a
-        // repeated outpoint.
+        // Reject duplicates here. The transaction rules check again because an
+        // Updater can replace an input after parsing.
         let mut spent = BTreeSet::new();
         if let Some(index) = inputs
             .iter()
@@ -43,7 +51,9 @@ impl Bundle {
         {
             return Err(ParseError::DuplicatePrevout(index));
         }
-        Ok(Self { inputs, outputs })
+        let bundle = Self { inputs, outputs };
+        bundle.check_shared_section()?;
+        Ok(bundle)
     }
 }
 
@@ -61,7 +71,11 @@ impl Input {
     /// - every key in `partial_signatures` and `key_origins` has the parameter set's
     ///   public-key length, and every signature has the parameter set's signature length;
     /// - when `body` is present and is a single-key or threshold body, every key in
-    ///   `partial_signatures` and `key_origins` is named by `body`.
+    ///   `partial_signatures` and `key_origins` is named by `body`;
+    /// - `proprietary`, if it holds [`SHARED_AUTHORIZATION_KEY`],
+    ///   holds [`SHARED_AUTHORIZATION_VALUE`] there.
+    ///   Such an input may carry an empty `input_script`, as a later input of a shared
+    ///   authorization does; [`Bundle::parse`] checks where in the section it sits.
     ///
     /// Parsing does not verify a signature or an `input_script`: that needs the
     /// transaction's effects. [`Bundle::sign`] verifies existing ones, and
@@ -92,13 +106,22 @@ impl Input {
         }
         check_required_time_lock_time(required_time_lock_time)?;
         check_required_height_lock_time(required_height_lock_time)?;
+        let shared = match proprietary.get(SHARED_AUTHORIZATION_KEY) {
+            None => false,
+            Some(value) if value[..] == SHARED_AUTHORIZATION_VALUE => true,
+            Some(_) => return Err(ParseError::SharedMarker),
+        };
         let coin = parse_txout(value, format, scheme, commitment)?;
         let expected_pk = coin.parameters().public_key_bytes();
         let expected_sig = coin.parameters().signature_bytes();
 
         check_body(body.as_deref(), &commitment)?;
 
-        if let Some(bytes) = input_script.as_deref() {
+        // A later input of a shared authorization carries an empty script.
+        if let Some(bytes) = input_script
+            .as_deref()
+            .filter(|bytes| !(shared && bytes.is_empty()))
+        {
             if bytes.len() > pq::MAX_INPUT_SCRIPT_BYTES {
                 return Err(ParseError::InputScriptTooLarge);
             }
@@ -342,6 +365,18 @@ pub enum ParseError {
     /// A signature or key origin is keyed by a public key with the wrong length or a key
     /// that the body does not name.
     UnknownKey,
+    /// Some inputs carry the shared authorization marker and others do not, or an input
+    /// carries it with another value.
+    SharedMarker,
+    /// The inputs carry the shared authorization marker, and break a condition of shared
+    /// authorization that the section decides.
+    SharedAuthorization(SharedPqError),
+    /// The input at this index, after the first, of a section whose inputs share one
+    /// authorization carries a signature. Only the first input is signed.
+    SharedLaterInput(usize),
+    /// The proprietary key is reserved for the shared authorization marker, which only
+    /// the Constructor sets.
+    ReservedProprietaryKey,
 }
 
 impl fmt::Display for ParseError {
@@ -391,6 +426,17 @@ impl fmt::Display for ParseError {
             Self::UnknownKey => f.write_str(
                 "a PQ signature or key origin is for a malformed key or a key the body does not name",
             ),
+            Self::SharedMarker => f.write_str(
+                "the shared authorization marker is not on every PQ input with its one value",
+            ),
+            Self::SharedAuthorization(e) => e.fmt(f),
+            Self::SharedLaterInput(index) => write!(
+                f,
+                "PQ input {index} shares the first input's authorization but carries a signature"
+            ),
+            Self::ReservedProprietaryKey => {
+                f.write_str("the proprietary key is reserved for the shared authorization marker")
+            }
         }
     }
 }

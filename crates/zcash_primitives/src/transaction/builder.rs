@@ -1130,13 +1130,26 @@ impl PqBuilder {
     }
 
     /// Builds the PCZT section of the bundle, or `None` if it has neither inputs nor
-    /// outputs.
+    /// outputs. When the inputs share one authorization, every input carries the shared
+    /// authorization marker.
     #[cfg(feature = "pczt")]
     fn build_for_pczt(self) -> Option<crate::transaction::pq::pczt::Bundle> {
-        use crate::transaction::pq::pczt::{Bundle, Input, Output};
+        use crate::transaction::pq::pczt::{
+            Bundle, Input, Output, SHARED_AUTHORIZATION_KEY, SHARED_AUTHORIZATION_VALUE,
+        };
         if self.is_empty() {
             return None;
         }
+        let proprietary = || {
+            let mut proprietary = alloc::collections::BTreeMap::new();
+            if self.shared {
+                proprietary.insert(
+                    SHARED_AUTHORIZATION_KEY.into(),
+                    SHARED_AUTHORIZATION_VALUE.to_vec(),
+                );
+            }
+            proprietary
+        };
         let inputs = self
             .inputs
             .into_iter()
@@ -1151,7 +1164,7 @@ impl PqBuilder {
                 body: Some(input.body),
                 partial_signatures: Default::default(),
                 key_origins: Default::default(),
-                proprietary: Default::default(),
+                proprietary: proprietary(),
             })
             .collect();
         let outputs = self
@@ -2003,8 +2016,6 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// A single-key spend needs one signature over the shared digest
     /// ([`V7SignatureHashes::shared_pq_signature_hash`]). A threshold spend still needs
     /// the required number of cosigners to sign that digest through a PCZT.
-    /// You can quote the fee for shared threshold inputs, but `Self::build_for_pczt`
-    /// returns [`Error::PcztUnsupported`] for shared authorization.
     ///
     /// Returns an error, and leaves the builder as it was, if the transaction cannot share
     /// one authorization: [`v7::SharedPqError::InactiveBranch`] if the target height's
@@ -2939,7 +2950,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     ///
     /// The PCZT carries public keys and leaves signing to the Signer role. It never
     /// includes signing keys held by the builder.
-    /// This returns [`Error::PcztUnsupported`] if the inputs share one authorization.
+    /// With [`Self::share_pq_authorization`], each participating signer signs only the
+    /// first post-quantum input.
     pub fn build_for_pczt<R: Rng + CryptoRng, FR: FeeRule>(
         self,
         mut rng: R,
@@ -2951,10 +2963,6 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             return Err(Error::PcztUnsupported(version));
         }
         self.check_requested_sharing()?;
-        // A PCZT without the shared marker would ask signers to sign each input separately.
-        if self.pq_builder.shared {
-            return Err(Error::PcztUnsupported(version));
-        }
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
         self.check_version_compatibility::<FR::Error>(version)?;
         self.check_coinbase_expiry_height::<FR::Error>()?;
@@ -3057,7 +3065,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                     .as_ref()
                     .and_then(|b| b.extract_effects().expect("a built bundle has effects")),
                 fields,
-                pq_bundle.as_ref().and_then(|b| b.extract_effects()),
+                pq_bundle.as_ref().and_then(|b| {
+                    // The sharing conditions were checked before the section was built.
+                    b.extract_effects().expect("a built section has effects")
+                }),
             )
             .map_err(Error::V7Bundle)?
             .check_v7_transaction_rules()
