@@ -62,6 +62,26 @@ pub fn seeds() -> Vec<(&'static str, Seeds)> {
             }
         }
     }
+    // Shared signing chooses one key before reading the two or three coins.
+    for path in [2u8, 3] {
+        for count in [2u8, 3] {
+            for answer in [0x0f, 0x31] {
+                let mut bytes = vec![path, 5, count - 2, 1];
+                for index in 0..count {
+                    bytes.extend_from_slice(&(5_000_000 + u32::from(index)).to_le_bytes());
+                    bytes.extend([index; 32]);
+                    bytes.push(0);
+                }
+                bytes.extend([1, 0, 0, 0, 0, 0, answer]); // change only, no lock-time shift
+                if path == 3 {
+                    bytes.extend([count - 1, count % 2]); // which markers to retain
+                } else {
+                    bytes.push(2); // submit in order
+                }
+                wallet.push((format!("shared-p{path}-n{count}-a{answer:02x}"), bytes));
+            }
+        }
+    }
     vec![
         ("pq_script", script),
         ("pq_spend", spend),

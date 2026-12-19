@@ -56,11 +56,22 @@ fn main() {
         Some("replay") if args.len() >= 4 => {
             let (run, stats) = target(&args[2]);
             stats.start(false);
+            let mut completed = std::collections::BTreeMap::new();
             let mut count = 0;
             let start = Instant::now();
             for path in args[3..].iter().flat_map(|p| files(Path::new(p))) {
-                run(&std::fs::read(&path).expect("readable input"));
+                let bytes = std::fs::read(&path).expect("readable input");
+                if args[2] == "pq_wallet" {
+                    if let Some(route) = targets::wallet::replay(&bytes) {
+                        *completed.entry(route).or_insert(0usize) += 1;
+                    }
+                } else {
+                    run(&bytes);
+                }
                 count += 1;
+            }
+            for (route, n) in completed {
+                println!("completed {route} {n}");
             }
             println!("{count} inputs passed in {:.1?}", start.elapsed());
             println!("{:?}", stats.snapshot());

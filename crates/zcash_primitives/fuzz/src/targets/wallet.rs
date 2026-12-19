@@ -642,19 +642,28 @@ fn check_marker_disagreement(
 }
 
 pub fn run(data: &[u8]) {
+    replay(data);
+}
+
+/// Report the signing path only after the finished transaction has been checked.
+pub fn replay(data: &[u8]) -> Option<&'static str> {
     let mut input = Input::new(data);
     let first = input.u8();
     let use_pczt = first & 1 == 1;
     let shared = first & 2 == 2;
-    let Some(case) = case(&mut input, shared) else {
-        return;
-    };
+    let case = case(&mut input, shared)?;
     if use_pczt {
         pczt(case, &mut input);
     } else {
         external(case, &mut input);
     }
     STATS.case_done();
+    Some(match (shared, use_pczt) {
+        (false, false) => "individual_external",
+        (false, true) => "individual_pczt",
+        (true, false) => "shared_external",
+        (true, true) => "shared_pczt",
+    })
 }
 
 #[cfg(test)]
@@ -695,6 +704,22 @@ mod tests {
                 let built = case(&mut input, true).expect("the shared case pays the fee");
                 assert!(built.shared && built.keys.len() == 2);
                 run(&bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn shared_wallet_seeds_match_the_saved_examples() {
+        let (_, seeds) = crate::corpus::seeds()
+            .into_iter()
+            .find(|(name, _)| *name == "pq_wallet")
+            .unwrap();
+        for (name, bytes) in seeds {
+            if name.starts_with("shared-") {
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("seeds/pq_wallet")
+                    .join(&name);
+                assert_eq!(bytes, std::fs::read(path).unwrap(), "{name}");
             }
         }
     }
