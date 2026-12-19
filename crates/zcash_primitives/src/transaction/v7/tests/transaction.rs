@@ -424,6 +424,16 @@ fn script_pubkey(seed: u8) -> Script {
 
 /// Cuts a transaction of `shape` from `parts`, with the outputs its inputs spend.
 pub(super) fn shaped_tx(parts: &VectorParts, shape: Shape) -> (Transaction, SpentOutputs) {
+    shaped_tx_with_ironwood_actions(parts, shape, 2)
+}
+
+/// Use a single Action as well as the usual two to check that empty payloads
+/// commit to the number of Actions, even though both encode as one zero byte.
+pub(super) fn shaped_tx_with_ironwood_actions(
+    parts: &VectorParts,
+    shape: Shape,
+    ironwood_actions: usize,
+) -> (Transaction, SpentOutputs) {
     let balance = |value: i64| ZatBalance::from_i64(value).unwrap();
     let zats = |value: u64| Zatoshis::from_u64(value).unwrap();
 
@@ -460,8 +470,14 @@ pub(super) fn shaped_tx(parts: &VectorParts, shape: Shape) -> (Transaction, Spen
     let spends_enabled = shape.coinbase.is_none();
     let orchard_protocol = |bundle: &orchard::Bundle<orchard::bundle::Authorized, ZatBalance>,
                             value_balance: i64,
-                            cross_address: bool| {
-        let actions = bundle.actions().iter().take(2).cloned().collect::<Vec<_>>();
+                            cross_address: bool,
+                            count: usize| {
+        let actions = bundle
+            .actions()
+            .iter()
+            .take(count)
+            .cloned()
+            .collect::<Vec<_>>();
         let proof = &bundle.authorization().proof().as_ref()[..2720 + 2272 * actions.len()];
         let version = bundle.bundle_version();
         let flags = u8::from(cross_address) << 2 | 0b10 | u8::from(spends_enabled);
@@ -501,10 +517,10 @@ pub(super) fn shaped_tx(parts: &VectorParts, shape: Shape) -> (Transaction, Spen
         // The Orchard pool requires `enableCrossAddress = 0`.
         shape
             .orchard
-            .map(|v| orchard_protocol(&parts.orchard, v, false)),
-        shape
-            .ironwood
-            .map(|(v, cross_address)| orchard_protocol(&parts.ironwood, v, cross_address)),
+            .map(|v| orchard_protocol(&parts.orchard, v, false, 2)),
+        shape.ironwood.map(|(v, cross_address)| {
+            orchard_protocol(&parts.ironwood, v, cross_address, ironwood_actions)
+        }),
         fields,
     )
     .expect("the shapes satisfy the bundle-local rules")

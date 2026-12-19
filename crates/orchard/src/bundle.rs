@@ -28,7 +28,7 @@ use crate::{
     address::Address,
     bundle::{
         commitments::{hash_bundle_auth_data, hash_bundle_txid_data},
-        delivery::DeliveryData,
+        delivery::OpaquePayloads,
     },
     keys::{IncomingViewingKey, OutgoingViewingKey, PreparedIncomingViewingKey},
     note::{Note, NoteVersion},
@@ -476,7 +476,7 @@ pub struct Bundle<T: Authorization, V> {
     bundle_version: BundleVersion,
     /// The delivery data of the actions, present exactly for an Ironwood bundle of the
     /// v7 delivery variant, in which case it has one entry per action, in action order.
-    delivery: Option<DeliveryData>,
+    delivery: Option<OpaquePayloads>,
 }
 
 impl<T: Authorization, V: fmt::Debug> fmt::Debug for Bundle<T, V> {
@@ -612,8 +612,9 @@ impl<T: Authorization, V> Bundle<T, V> {
     /// Returns the delivery data of the actions if this is an Ironwood bundle of the v7
     /// delivery variant, or `None` otherwise.
     ///
-    /// When present, it has exactly one entry per action, in action order.
-    pub fn delivery(&self) -> Option<&DeliveryData> {
+    /// When present, it has exactly one opaque payload per Action, in Action order.
+    /// A zero payload length still selects the delivery variant and returns `Some`.
+    pub fn delivery(&self) -> Option<&OpaquePayloads> {
         self.delivery.as_ref()
     }
 
@@ -631,7 +632,7 @@ impl<T: Authorization, V> Bundle<T, V> {
     /// Returns [`BundleError::DeliveryNotSupported`] if this is not an Ironwood bundle,
     /// or [`BundleError::DeliveryCountMismatch`] if `delivery` does not have one entry per
     /// action.
-    pub(crate) fn set_delivery(mut self, delivery: DeliveryData) -> Result<Self, BundleError> {
+    pub(crate) fn set_delivery(mut self, delivery: OpaquePayloads) -> Result<Self, BundleError> {
         if self.bundle_version.value_pool() != ValuePool::Ironwood {
             return Err(BundleError::DeliveryNotSupported);
         }
@@ -1065,7 +1066,7 @@ impl<V> Bundle<Authorized, V> {
         anchor: Anchor,
         authorization: Authorized,
         bundle_version: BundleVersion,
-        delivery: DeliveryData,
+        delivery: OpaquePayloads,
     ) -> Result<Self, BundleError> {
         Self::try_from_parts(
             actions,
@@ -1168,7 +1169,7 @@ pub mod testing {
     /// cover the attached data.
     pub fn with_delivery_unchecked<T: super::Authorization, V>(
         bundle: Bundle<T, V>,
-        delivery: super::DeliveryData,
+        delivery: super::OpaquePayloads,
     ) -> Result<Bundle<T, V>, super::BundleError> {
         bundle.set_delivery(delivery)
     }
@@ -1365,12 +1366,12 @@ pub(crate) mod tests {
     use super::{
         Authorized, Bundle, BundleError, BundleVersion, CommitmentError, Flags, TxVersion,
         commitments::hash_v7_ironwood_delivery_effects,
-        delivery::{DeliveryData, DeliveryEntry, testing::arb_delivery},
+        delivery::{DeliveryEntry, OpaquePayloads, testing::arb_delivery},
     };
     use crate::Proof;
 
     /// `delivery` with the first byte of its first entry changed.
-    fn with_first_byte_flipped(delivery: &DeliveryData) -> DeliveryData {
+    fn with_first_byte_flipped(delivery: &OpaquePayloads) -> OpaquePayloads {
         let mut entries = delivery
             .entries()
             .map(|entry| DeliveryEntry::from_bytes(entry.to_vec()).unwrap())
@@ -1378,7 +1379,7 @@ pub(crate) mod tests {
         let mut first = entries[0].as_bytes().to_vec();
         first[0] ^= 1;
         entries[0] = DeliveryEntry::from_bytes(first).unwrap();
-        DeliveryData::from_entries(nonempty::NonEmpty::from_vec(entries).unwrap()).unwrap()
+        OpaquePayloads::from_entries(nonempty::NonEmpty::from_vec(entries).unwrap()).unwrap()
     }
 
     /// The number of actions of the bundles the delivery tests generate: more than one,
@@ -1771,15 +1772,17 @@ pub(crate) mod tests {
                 ironwood.authorizing_commitment(TxVersion::V7).unwrap().0
             );
 
-            // Changing one byte of one entry changes the commitment.
-            let changed = with_first_byte_flipped(&delivery);
-            let changed: [u8; 32] = ironwood
-                .set_delivery(changed)
-                .unwrap()
-                .commitment(TxVersion::V7)
-                .unwrap()
-                .into();
-            prop_assert_ne!(changed, committed);
+            // Only nonempty payloads have a byte to flip.
+            if delivery.entry_len().get() > 0 {
+                let changed = with_first_byte_flipped(&delivery);
+                let changed: [u8; 32] = ironwood
+                    .set_delivery(changed)
+                    .unwrap()
+                    .commitment(TxVersion::V7)
+                    .unwrap()
+                    .into();
+                prop_assert_ne!(changed, committed);
+            }
         }
 
         #[test]

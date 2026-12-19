@@ -43,17 +43,17 @@ pub const P2PKH_STANDARD_OUTPUT_SIZE: usize = 34;
 /// The number of bytes of an Ironwood action's delivery entry that one logical action
 /// pays for. An Ironwood bundle of the delivery variant pays, for each action, one more
 /// logical action per started chunk of this many bytes of its entry, so that a
-/// 1,088-byte ML-KEM-768 ciphertext costs four.
-pub const DELIVERY_BYTES_PER_ACTION: usize = 272;
+/// 1,088-byte payload costs three extra logical actions.
+pub const OPAQUE_PAYLOAD_BYTES_PER_ACTION: usize = 500;
 
 /// Returns the number of logical actions an Ironwood bundle of `n_actions` actions pays
 /// for: one per action, and, for a bundle of the delivery variant whose entries are
-/// `delivery_len` bytes long, `ceil(delivery_len / 272)` more per action
-/// ([`DELIVERY_BYTES_PER_ACTION`]).
+/// `delivery_len` bytes long, `ceil(delivery_len / 500)` more per action
+/// ([`OPAQUE_PAYLOAD_BYTES_PER_ACTION`]).
 ///
 /// Pass the result as the `ironwood_logical_actions` argument of
-/// [`FeeRule::fee_required`]. Passing the bare number of actions instead underpays for a
-/// bundle of the delivery variant.
+/// [`FeeRule::fee_required`]. Passing the bare Action count omits the charge for
+/// nonempty opaque payloads. Empty and absent payloads both add zero chunks.
 ///
 /// The count saturates at `usize::MAX`, for which the fee computation returns an overflow
 /// error rather than panicking.
@@ -61,7 +61,7 @@ pub const DELIVERY_BYTES_PER_ACTION: usize = 272;
 /// [`FeeRule::fee_required`]: crate::transaction::fees::FeeRule::fee_required
 pub fn ironwood_logical_actions(n_actions: usize, delivery_len: Option<DeliveryLen>) -> usize {
     let chunks_per_action =
-        delivery_len.map_or(0, |len| len.get().div_ceil(DELIVERY_BYTES_PER_ACTION));
+        delivery_len.map_or(0, |len| len.get().div_ceil(OPAQUE_PAYLOAD_BYTES_PER_ACTION));
     n_actions.saturating_add(n_actions.saturating_mul(chunks_per_action))
 }
 
@@ -381,7 +381,7 @@ mod tests {
 
     use orchard::bundle::delivery::DeliveryLen;
 
-    use super::{DELIVERY_BYTES_PER_ACTION, FeeRule, MARGINAL_FEE, ironwood_logical_actions};
+    use super::{FeeRule, MARGINAL_FEE, OPAQUE_PAYLOAD_BYTES_PER_ACTION, ironwood_logical_actions};
     use crate::transaction::fees::{FeeRule as _, transparent::InputSize};
 
     fn fee_for(orchard_action_count: usize, ironwood_logical_actions: usize) -> Zatoshis {
@@ -404,7 +404,7 @@ mod tests {
     fn overflowing_counts_are_an_error() {
         let saturated = ironwood_logical_actions(
             usize::MAX,
-            Some(DeliveryLen::new(DELIVERY_BYTES_PER_ACTION).unwrap()),
+            Some(DeliveryLen::new(OPAQUE_PAYLOAD_BYTES_PER_ACTION).unwrap()),
         );
         assert_eq!(saturated, usize::MAX);
         let fee = |transparent_output_sizes: [usize; 2], orchard_action_count| {
@@ -477,9 +477,9 @@ mod tests {
         let actions = |count: usize| (MARGINAL_FEE * count).unwrap();
         // Ten single-key inputs sharing one authorization: (7,903 + 5 * 9 * 43) / 800.
         assert_eq!(fee(&[], &[7_903], &[43; 9]), actions(13));
-        // Two Ironwood actions with 273-byte entries add six logical actions
+        // Two Ironwood actions with 501-byte entries add six logical actions
         // to the thirteen for the shared inputs.
-        let ironwood = ironwood_logical_actions(2, Some(DeliveryLen::new(273).unwrap()));
+        let ironwood = ironwood_logical_actions(2, Some(DeliveryLen::new(501).unwrap()));
         assert_eq!(
             FeeRule::standard()
                 .fee_required_with_shared_pq(
@@ -618,18 +618,24 @@ mod tests {
     const DELIVERY_ACTIONS: usize = 3;
 
     /// Each action of a bundle of the delivery variant pays one more logical action per
-    /// started 272 bytes of its entry.
+    /// started 500 bytes of its entry.
     #[test]
     fn delivery_entries_add_a_logical_action_per_started_chunk() {
         /// The length of an ML-KEM-768 ciphertext.
         const KEM_CIPHERTEXT_LEN: usize = 1088;
         for (len, chunks) in [
+            (0, 0),
             (1, 1),
-            (DELIVERY_BYTES_PER_ACTION - 1, 1),
-            (DELIVERY_BYTES_PER_ACTION, 1),
-            (DELIVERY_BYTES_PER_ACTION + 1, 2),
-            (KEM_CIPHERTEXT_LEN, 4),
-            (DeliveryLen::MAX.get(), 8),
+            (499, 1),
+            (500, 1),
+            (501, 2),
+            (KEM_CIPHERTEXT_LEN, 3),
+            (1120, 3),
+            (1188, 3),
+            (1600, 4),
+            (2000, 4),
+            (2001, 5),
+            (DeliveryLen::MAX.get(), 5),
         ] {
             let delivery_len = DeliveryLen::new(len).unwrap();
             let logical = ironwood_logical_actions(DELIVERY_ACTIONS, Some(delivery_len));

@@ -345,7 +345,7 @@ fn is_valid<T>(note: &Note, action: &Action<T>) -> bool {
 
 /// Trial-decrypts `action`'s Ironwood note under its hybrid note key, as the holder of
 /// `ivk` derives it from the action's delivery `entry` (as
-/// [`DeliveryData::entry`](crate::bundle::delivery::DeliveryData::entry) returns it), the
+/// [`OpaquePayloads::entry`](crate::bundle::delivery::OpaquePayloads::entry) returns it), the
 /// sender's `contribution` and the scheme's `context`.
 ///
 /// After decryption the checks of normal trial decryption apply: the note must be

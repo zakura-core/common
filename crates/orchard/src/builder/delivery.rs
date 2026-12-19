@@ -669,14 +669,14 @@ mod tests {
     /// that already has some, whose hybrid notes are bound to the entries it has.
     #[test]
     fn delivery_data_is_attached_once() {
-        use crate::bundle::{BundleError, delivery::DeliveryData};
+        use crate::bundle::{BundleError, delivery::OpaquePayloads};
         use nonempty::NonEmpty;
 
         let replacement = |num_actions: usize| {
             let entries = (0..num_actions)
                 .map(|_| DeliveryEntry::from_bytes(vec![SAME_ENTRY_FILL; ROLE_ENTRY_LEN]).unwrap())
                 .collect();
-            DeliveryData::from_entries(NonEmpty::from_vec(entries).unwrap()).unwrap()
+            OpaquePayloads::from_entries(NonEmpty::from_vec(entries).unwrap()).unwrap()
         };
 
         let (plain, _) = outputs().build::<i64>(rng()).unwrap().unwrap();
@@ -959,8 +959,7 @@ mod tests {
     }
 
     /// Every entry of a bundle has the length its scheme declared: a scheme whose entries
-    /// differ in length, or differ from what it declared, fails the build, and a scheme
-    /// that tries to make an empty entry fails it too.
+    /// differ in length, or differ from what it declared, fails the build.
     #[test]
     fn builder_refuses_entries_of_another_length() {
         const DECLARED: usize = 16;
@@ -976,12 +975,8 @@ mod tests {
         assert!(build_lengths(DECLARED, vec![DECLARED]).is_ok());
         assert!(refused_as(vec![DECLARED, DECLARED + 1], DECLARED + 1));
         assert!(refused_as(vec![DECLARED - 1], DECLARED - 1));
-        assert!(matches!(
-            build_lengths(DECLARED, vec![0]),
-            Err(BuildError::DeliveryScheme(
-                DeliverySchemeError::InvalidEntry(DeliveryError::Empty)
-            ))
-        ));
+        assert!(refused_as(vec![0], 0));
+        assert!(build_lengths(0, vec![0]).is_ok());
     }
 
     /// The fixed-entries scheme takes entries and filler only of its declared length,

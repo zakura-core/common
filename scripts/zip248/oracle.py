@@ -16,13 +16,13 @@ oracle checks only those two digests for them, hashing every `sighashInfo` as gi
 
 The Ironwood delivery variant is a prototype active from the prototype NU9 branch, and
 never in a coinbase transaction. Its effecting data is that of Ironwood variant 0
-followed by `deliveryLen || delivery[nActions]`: one canonical compactSize length from 1
-to 2048, then one entry of exactly that many opaque bytes per action, with no length of
-its own and nothing after the last. Its effects digest appends
+followed by `opaquePayloadLen || vOpaquePayloads`. One canonical compactSize length from
+0 to 2048 applies to every Action. At length zero the vector occupies no bytes, but
+each Action still contributes a hash of the empty byte string. Its effects digest appends
 
-    entry_hash[i] = BLAKE2b-256("ZTxIdIrnDlvEHash", delivery[i])
+    entry_hash[i] = BLAKE2b-256("ZTxIdIrnDlvEHash", vOpaquePayloads[i])
     ironwood_delivery_digest = BLAKE2b-256("ZTxIdIrnDlvrHash",
-        compactSize(deliveryLen) || entry_hash[0] || ... || entry_hash[nActions - 1])
+        compactSize(opaquePayloadLen) || entry_hash[0] || ... || entry_hash[nActions - 1])
 
 to the variant 0 preimage, after the flag byte. Its authorizing data and digest are those
 of variant 0, and its signatures name (4, 2) as their bundle.
@@ -257,10 +257,9 @@ def orchard_effects(payload, v=0):
     flags = r.take(1)
     delivery = None
     if v != 0:
-        n = r.cs()
-        assert n >= 1, "empty delivery entries"
-        assert n <= MAX_DELIVERY_LEN, "delivery entries too long"
-        delivery = (n, [r.take(n) for _ in actions])
+        opaque_payload_len = r.cs()
+        assert opaque_payload_len <= MAX_DELIVERY_LEN, "opaque payloads too long"
+        delivery = (opaque_payload_len, [r.take(opaque_payload_len) for _ in actions])
     r.done()
     return actions, flags, delivery
 

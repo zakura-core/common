@@ -11,7 +11,7 @@ use orchard::{
     Action, Anchor, ValuePool,
     bundle::{
         Authorization, Authorized, BundleVersion, Flags, commitments::V7SignatureField,
-        delivery::DeliveryData,
+        delivery::OpaquePayloads,
     },
     note::{ExtractedNoteCommitment, Nullifier, TransmittedNoteCiphertext},
     primitives::redpallas::{self, SigType, Signature, SpendAuth, VerificationKey},
@@ -171,7 +171,7 @@ pub(crate) struct V7Effects {
     actions: NonEmpty<Action<()>>,
     flag_byte: u8,
     /// One entry per Action, present exactly for the Ironwood delivery variant.
-    delivery: Option<DeliveryData>,
+    delivery: Option<OpaquePayloads>,
 }
 
 /// The authorizing data of a v7 Orchard or Ironwood bundle, with each `sighashInfo` of
@@ -192,7 +192,7 @@ impl V7Effects {
             // `nActions` entries, whose one length is checked before any is read.
             let entries = core::num::NonZeroUsize::new(effects.actions.len())
                 .expect("the effecting data has at least one Action");
-            effects.delivery = Some(DeliveryData::read(&mut reader, entries)?);
+            effects.delivery = Some(OpaquePayloads::read(&mut reader, entries)?);
         }
         Ok(effects)
     }

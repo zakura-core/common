@@ -5,7 +5,7 @@ use blake2b_simd::{Hash as Blake2bHash, Params, State};
 use crate::{
     Action, Anchor, ValuePool,
     bundle::{
-        Authorization, Authorized, Bundle, CommitmentError, TxVersion, delivery::DeliveryData,
+        Authorization, Authorized, Bundle, CommitmentError, TxVersion, delivery::OpaquePayloads,
     },
 };
 
@@ -231,9 +231,9 @@ pub fn hash_v7_bundle_effects<'a, S: 'a>(
 /// `ironwood_delivery_digest`:
 ///
 /// ```text
-/// entry_hash[i] = BLAKE2b-256("ZTxIdIrnDlvEHash", delivery[i])
+/// entry_hash[i] = BLAKE2b-256("ZTxIdIrnDlvEHash", vOpaquePayloads[i])
 /// ironwood_delivery_digest = BLAKE2b-256("ZTxIdIrnDlvrHash",
-///     compactSize(deliveryLen) || entry_hash[0] || ... || entry_hash[nActions - 1])
+///     compactSize(opaquePayloadLen) || entry_hash[0] || ... || entry_hash[nActions - 1])
 /// ```
 ///
 /// It is the digest that [`Bundle::commitment`] computes for a v7 bundle with
@@ -242,7 +242,7 @@ pub fn hash_v7_bundle_effects<'a, S: 'a>(
 pub fn hash_v7_ironwood_delivery_effects<'a, S: 'a>(
     actions: impl IntoIterator<Item = &'a Action<S>>,
     flag_byte: u8,
-    delivery: &DeliveryData,
+    delivery: &OpaquePayloads,
 ) -> Blake2bHash {
     let mut h = hash_actions_and_flags(BundleCommitmentFormat::IronwoodV7, actions, flag_byte);
     h.update(hash_ironwood_delivery(delivery).as_bytes());
@@ -251,12 +251,13 @@ pub fn hash_v7_ironwood_delivery_effects<'a, S: 'a>(
 
 /// `ironwood_delivery_digest`: the digest of the length of every entry, then the digest
 /// of each entry in action order.
-fn hash_ironwood_delivery(delivery: &DeliveryData) -> Blake2bHash {
+fn hash_ironwood_delivery(delivery: &OpaquePayloads) -> Blake2bHash {
     let mut h = hasher(ZCASH_IRONWOOD_DELIVERY_HASH_PERSONALIZATION);
     delivery
         .entry_len()
         .write(HashWriter(&mut h))
         .expect("writing to a hash state cannot fail");
+    // Even when the wire holds only a zero length, hash one empty payload per Action.
     for entry in delivery.entries() {
         h.update(hash_ironwood_delivery_entry(entry).as_bytes());
     }
@@ -482,7 +483,7 @@ mod tests {
     use nonempty::{NonEmpty, nonempty};
 
     use super::{hash_ironwood_delivery, hash_ironwood_delivery_entry};
-    use crate::bundle::delivery::{DeliveryData, DeliveryEntry};
+    use crate::bundle::delivery::{DeliveryEntry, OpaquePayloads};
 
     /// The length of the entries of the third known answer, that of an ML-KEM-768
     /// ciphertext.
@@ -492,8 +493,8 @@ mod tests {
     /// The byte that fills the second entry of the third known answer.
     const SECOND_FILL: u8 = 0x02;
 
-    fn delivery(entries: Vec<Vec<u8>>) -> DeliveryData {
-        DeliveryData::from_entries(
+    fn delivery(entries: Vec<Vec<u8>>) -> OpaquePayloads {
+        OpaquePayloads::from_entries(
             NonEmpty::from_vec(
                 entries
                     .into_iter()
@@ -513,6 +514,14 @@ mod tests {
     /// implementation.
     #[test]
     fn delivery_digests_match_known_answers() {
+        assert_eq!(
+            hex_of(hash_ironwood_delivery(&delivery(vec![vec![]]))),
+            "707a3141fcb15951514d3a6695b827c6f53f27806ace5610386908b90a9a23ed"
+        );
+        assert_eq!(
+            hex_of(hash_ironwood_delivery(&delivery(vec![vec![], vec![]]))),
+            "c495ff287b8dfd1c799abe71e97763d48ec7ebf61c8ed45ead7c4baa0cb0522e"
+        );
         let one = delivery(vec![vec![0xab]]);
         assert_eq!(
             hex_of(hash_ironwood_delivery_entry(one.entry(0).unwrap())),
@@ -545,7 +554,7 @@ mod tests {
     fn delivery_digest_commits_to_order_and_length() {
         let forward = delivery(vec![vec![0x00, 0x01], vec![0x02, 0x03]]);
         let backward = delivery(vec![vec![0x02, 0x03], vec![0x00, 0x01]]);
-        let joined = DeliveryData::from_entries(nonempty![
+        let joined = OpaquePayloads::from_entries(nonempty![
             DeliveryEntry::from_bytes(vec![0x00, 0x01, 0x02, 0x03]).unwrap()
         ])
         .unwrap();

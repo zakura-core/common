@@ -22,10 +22,9 @@ pub trait FeeRule {
     /// outputs specified, and should NOT compute speculative fees given any additional change
     /// outputs that may need to be created in order for inputs and outputs to balance.
     ///
-    /// `ironwood_logical_actions` counts the Ironwood bundle's logical actions, not its
-    /// actions: one per action, plus, for a bundle of the delivery variant, the chunks of
-    /// its delivery entries ([`zip317::ironwood_logical_actions`]). A caller that passes
-    /// the bare number of actions underpays for a bundle of the delivery variant.
+    /// `ironwood_logical_actions` counts one logical action per Ironwood Action
+    /// plus the chunks of its opaque payload ([`zip317::ironwood_logical_actions`]).
+    /// Empty payloads add no fee.
     #[allow(clippy::too_many_arguments)]
     fn fee_required<P: consensus::Parameters>(
         &self,

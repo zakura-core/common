@@ -38,16 +38,15 @@ cargo fmt --all
 
 The vectors of the prototype Ironwood delivery variant, `(4, 2)`, live in
 `delivery_vectors.rs` next to `vectors.rs`, in the prototype NU9 consensus branch.
-Each bundle of the variant ends its effecting data with one `compactSize` length,
-`deliveryLen`, from 1 to 2048, then one entry of exactly that many bytes per action. The
-oracle parses that encoding and computes the delivery digest from the variant's
-specification (see the docstring of `oracle.py`), not from the Rust code. There are
-four vectors, one for each entry length that matters at the edges of the encoding: 2048
-bytes (the longest, in a transaction that spends from every pool), 1 byte (the
-shortest), 253 bytes (the shortest whose length takes a three-byte `compactSize`) and
-1,088 bytes (an ML-KEM-768 ciphertext, again spending from every pool). Regenerate them
-the same way; both the variant number and the NU9 branch ID are placeholders, so the
-vectors change when those are assigned:
+After the flags, one canonical `compactSize` field, `opaquePayloadLen`, gives the
+length of every payload in `vOpaquePayloads` (0–2,048 bytes). Payloads follow in
+Action order. At length zero the only byte after the flags is `00`. The digest
+still includes one hash of the empty byte string per Action. Variant 0 omits both
+the length and the payload digest.
+
+The independent Python oracle checks six vectors. Four cover 2,048, 1, 253 and
+1,088 bytes. Two cover empty payloads with one and two Actions. The variant
+number and NU9 branch ID are provisional. Regenerate the vectors when assigned.
 
 ```sh
 V7_DELIVERY_VECTOR_DUMP=/tmp/v7_delivery_vectors.txt cargo test -p zakura-primitives --lib \

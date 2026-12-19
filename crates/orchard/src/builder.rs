@@ -22,7 +22,7 @@ use crate::{
     bundle::{
         Authorization, Authorized, Bundle, BundleError, BundleVersion, DigestMismatch, Flags,
         SignatureDigests, TxVersion,
-        delivery::{DeliveryData, DeliveryEntry, DeliveryLen},
+        delivery::{DeliveryEntry, DeliveryLen, OpaquePayloads},
     },
     keys::{
         Diversifier, FullViewingKey, OutgoingViewingKey, Scope, SpendAuthorizingKey,
@@ -1622,7 +1622,7 @@ fn delivery_data(
     entry_len: DeliveryLen,
     num_actions: usize,
     entries: Vec<DeliveryEntry>,
-) -> Result<DeliveryData, BuildError> {
+) -> Result<OpaquePayloads, BuildError> {
     let count_mismatch = BuildError::DeliveryEntryCount {
         actions: num_actions,
         entries: entries.len(),
@@ -1631,7 +1631,7 @@ fn delivery_data(
         return Err(count_mismatch);
     }
     let entries = NonEmpty::from_vec(entries).ok_or(count_mismatch)?;
-    DeliveryData::from_entries(entries).map_err(|e| match e {
+    OpaquePayloads::from_entries(entries).map_err(|e| match e {
         crate::bundle::delivery::DeliveryError::LengthMismatch { found, .. } => {
             BuildError::DeliveryEntryLength {
                 expected: entry_len,
@@ -2075,7 +2075,7 @@ impl<P: fmt::Debug, V> Bundle<InProgress<P, Unauthorized>, V> {
     /// [`BundleError::DeliveryAlreadySet`] if it already has delivery data, or
     /// [`BundleError::DeliveryCountMismatch`] if `delivery` does not have one entry per
     /// action.
-    pub fn with_delivery(self, delivery: DeliveryData) -> Result<Self, BundleError> {
+    pub fn with_delivery(self, delivery: OpaquePayloads) -> Result<Self, BundleError> {
         if self.delivery().is_some() {
             return Err(BundleError::DeliveryAlreadySet);
         }

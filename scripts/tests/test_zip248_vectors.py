@@ -15,9 +15,8 @@ ENVELOPE_VECTORS = TESTS / "envelope_vectors.rs"
 DELIVERY_VECTORS = TESTS / "delivery_vectors.rs"
 # The delivery vector whose entries are one byte long.
 SHORTEST_DELIVERY = 1
-# The entry lengths the delivery vectors cover, in order: the longest, the shortest, the
-# shortest whose length takes a three-byte compactSize, and an ML-KEM-768 ciphertext's.
-DELIVERY_LENGTHS = [2048, 1, 253, 1088]
+# Payload length and Action count. A zero length still commits to one hash per Action.
+DELIVERY_SHAPES = [(2048, 2), (1, 2), (253, 2), (1088, 2), (0, 1), (0, 2)]
 SPEC = importlib.util.spec_from_file_location("zip248_oracle", SCRIPT)
 assert SPEC and SPEC.loader
 oracle = importlib.util.module_from_spec(SPEC)
@@ -95,11 +94,14 @@ class FrozenVectorsTest(unittest.TestCase):
 class DeliveryVectorsTest(unittest.TestCase):
     def test_oracle_agrees_with_the_delivery_vectors(self):
         vectors = oracle.read_vectors(str(DELIVERY_VECTORS))
-        self.assertEqual(len(vectors), len(DELIVERY_LENGTHS))
-        for vector, length in zip(vectors, DELIVERY_LENGTHS):
+        self.assertEqual(len(vectors), len(DELIVERY_SHAPES))
+        for vector, (length, count) in zip(vectors, DELIVERY_SHAPES):
             with self.subTest(txid=vector["txid"]):
                 self.assertEqual(ironwood_variant(vector["tx"]), 2)
-                self.assertEqual(delivery_of(vector["tx"])[0], length)
+                payload_len, payloads = delivery_of(vector["tx"])
+                self.assertEqual((payload_len, len(payloads)), (length, count))
+                if length == 0:
+                    self.assertEqual(payloads, [b""] * count)
                 self.assertGreater(oracle.check_vector(vector), 0)
 
     def test_delivery_digest_matches_known_answers(self):
@@ -108,6 +110,10 @@ class DeliveryVectorsTest(unittest.TestCase):
             entry_hash.hex(),
             "b8d271ecacce6799b1253cee23fe8701771853a92df0c954bd0a9d028dac609e")
         for length, entries, digest in [
+            (0, [b""],
+             "707a3141fcb15951514d3a6695b827c6f53f27806ace5610386908b90a9a23ed"),
+            (0, [b"", b""],
+             "c495ff287b8dfd1c799abe71e97763d48ec7ebf61c8ed45ead7c4baa0cb0522e"),
             (1, [b"\xab"],
              "3f34e9506914b36b396c41323e00c2517383266491ee12c0277a88c615e2416d"),
             (3, [bytes([0, 1, 2]), bytes([3, 4, 5])],
@@ -135,7 +141,8 @@ class DeliveryVectorsTest(unittest.TestCase):
         body = b"".join(entries)
         too_long = oracle.MAX_DELIVERY_LEN + 1
         for tail, reason in [
-            (oracle.cs(0) + body, "empty"),
+            (oracle.cs(0) + body, "trailing bytes"),
+            (b"\xfd\x00\x00", "non-canonical"),
             (oracle.cs(too_long) + bytes(too_long * n), "too long"),
             (b"\xfd" + struct.pack("<H", length) + body, "non-canonical"),
             (b"\xfe" + struct.pack("<I", length) + body, "non-canonical"),

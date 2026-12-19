@@ -1844,7 +1844,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// supplied entry and every other action a chosen filler.
     ///
     /// The fee counts the entries: under ZIP 317 each action pays one more logical action
-    /// per started 272 bytes of its entry
+    /// per started 500 bytes of its opaque payload
     /// ([`crate::transaction::fees::zip317::ironwood_logical_actions`]).
     ///
     /// The transaction is then built as v7. Requested outputs are numbered as

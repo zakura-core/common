@@ -24,7 +24,7 @@ use ::orchard::{
     },
     bundle::{
         BatchValidator, BundleVersion,
-        delivery::{DeliveryData, DeliveryEntry, DeliveryError, DeliveryLen, MAX_DELIVERY_LEN},
+        delivery::{DeliveryEntry, DeliveryError, DeliveryLen, MAX_DELIVERY_LEN, OpaquePayloads},
         testing::with_delivery_unchecked,
     },
     circuit::VerifyingKey,
@@ -140,8 +140,8 @@ fn entry(len: usize, fill: u8) -> DeliveryEntry {
 }
 
 /// Delivery data of `entries`, which have one length.
-fn data(entries: Vec<DeliveryEntry>) -> DeliveryData {
-    DeliveryData::from_entries(NonEmpty::from_vec(entries).unwrap()).unwrap()
+fn data(entries: Vec<DeliveryEntry>) -> OpaquePayloads {
+    OpaquePayloads::from_entries(NonEmpty::from_vec(entries).unwrap()).unwrap()
 }
 
 /// The entry length of `len` bytes.
@@ -839,7 +839,7 @@ fn builders_refuse_delivery_where_it_is_invalid() {
         Err(BuildError::DeliveryInPczt)
     );
 
-    // An empty entry, or one of more than MAX_DELIVERY_LEN bytes, cannot be made.
+    // An entry of more than MAX_DELIVERY_LEN bytes cannot be made.
     let too_long = MAX_DELIVERY_LEN + 1;
     let too_long_error = Some(DeliveryError::TooLong {
         len: u64::try_from(too_long).unwrap(),
@@ -849,8 +849,6 @@ fn builders_refuse_delivery_where_it_is_invalid() {
         too_long_error
     );
     assert_eq!(DeliveryLen::new(too_long).err(), too_long_error);
-    assert_eq!(DeliveryEntry::from_bytes(vec![]), Err(DeliveryError::Empty));
-    assert_eq!(DeliveryLen::new(0), Err(DeliveryError::Empty));
 
     // A requested output without an entry stops the build.
     let mut missing = unsigned_builder_with_output();
@@ -900,7 +898,7 @@ fn delivery_changes_the_signed_bundle_identifier() {
 }
 
 /// The fee of a transaction with the delivery variant pays, for each Ironwood action,
-/// one more logical action per started 272 bytes of its entry.
+/// one more logical action per started 500 bytes of its entry.
 #[test]
 fn fee_counts_each_delivery_chunk() {
     let fee = |len: Option<usize>| {
@@ -929,19 +927,19 @@ fn fee_counts_each_delivery_chunk() {
     };
     assert_eq!(fee(None), paying_for(1));
     for (len, chunks) in [
+        (0, 0),
         (1, 1),
-        (zip317::DELIVERY_BYTES_PER_ACTION, 1),
-        (zip317::DELIVERY_BYTES_PER_ACTION + 1, 2),
-        (KEM_CIPHERTEXT_LEN, 4),
-        (MAX_DELIVERY_LEN, 8),
+        (zip317::OPAQUE_PAYLOAD_BYTES_PER_ACTION, 1),
+        (zip317::OPAQUE_PAYLOAD_BYTES_PER_ACTION + 1, 2),
+        (KEM_CIPHERTEXT_LEN, 3),
+        (MAX_DELIVERY_LEN, 5),
     ] {
         assert_eq!(fee(Some(len)), paying_for(1 + chunks), "length {len}");
     }
 }
 
-/// A transaction built with delivery entries of exactly one chunk, and of one byte more,
-/// pays one and two extra logical actions per Ironwood action, and a full node accepts
-/// it.
+/// Empty payloads add no fee and use ordinary note encryption. A full chunk and
+/// one byte more cost one and two extra logical actions per Ironwood Action.
 #[test]
 fn built_transactions_pay_for_each_delivery_chunk() {
     /// The logical actions of the transparent input and its change output together.
@@ -950,14 +948,31 @@ fn built_transactions_pay_for_each_delivery_chunk() {
     const FILL: u8 = 0x27;
     let vk = VerifyingKey::build(circuit_version());
     for (len, chunks) in [
-        (zip317::DELIVERY_BYTES_PER_ACTION, 1),
-        (zip317::DELIVERY_BYTES_PER_ACTION + 1, 2),
+        (0, 0),
+        (zip317::OPAQUE_PAYLOAD_BYTES_PER_ACTION, 1),
+        (zip317::OPAQUE_PAYLOAD_BYTES_PER_ACTION + 1, 2),
     ] {
         let requested = (0..RECIPIENTS).map(|_| entry(len, FILL)).collect();
         let (built, coin) = build_with(Box::new(
             FixedEntries::new(delivery_len(len), requested, NonPaymentEntry::Random).unwrap(),
         ));
         let tx = assert_full_node_accepts(built.transaction(), &[coin], &vk);
+        if len == 0 {
+            let bundle = tx.ironwood_bundle().unwrap();
+            for (i, recipient) in recipients().iter().enumerate() {
+                let index = built.ironwood_meta().output_action_index(i).unwrap();
+                assert_eq!(bundle.delivery().unwrap().entry(index), Some(&[][..]));
+                let action = &bundle.actions()[index];
+                let (note, address, _) = try_note_decryption(
+                    &IronwoodDomain::for_action(action),
+                    &recipient.ivk(),
+                    action,
+                )
+                .unwrap();
+                assert_eq!(address, recipient.address);
+                assert_eq!(note.value().inner(), u64::from(PAYMENT));
+            }
+        }
         let logical_actions =
             TRANSPARENT_LOGICAL_ACTIONS + usize::from(PADDED_ACTIONS) * (1 + chunks);
         assert_eq!(
