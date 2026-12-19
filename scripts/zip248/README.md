@@ -130,6 +130,12 @@ than size calculations. Failures report a reduced example and a command with
 `--property` to replay that property on the same revision with the same seed.
 Keep the example itself when adding a regression, since generators can change.
 
+Each generated signing sequence runs with both a single key and a two-of-three
+policy. The model tracks distinct signers and the presence of final scripts
+through retries, reordered replies, reconstruction from public fields and
+extraction. It checks the PQ transparent section in Common. Saving a complete
+PCZT file requires the wallet codec.
+
 ## Measuring Common
 
 Run `python3 scripts/pq_eval.py bench --profile smoke` to exercise the operations
