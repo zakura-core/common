@@ -25,7 +25,12 @@ use zcash_protocol::{
     value::{ZatBalance, Zatoshis},
 };
 
-use super::{LockboxId, fields::value_pool_deltas, registry::BundleType, transparent};
+use super::{
+    LockboxId,
+    fields::value_pool_deltas,
+    registry::{BundleId, BundleType},
+    transparent,
+};
 use crate::transaction::{
     Authorization, TransactionData, components::orchard::bundle_version_for_branch,
     sealed::Token as SealedToken,
@@ -56,6 +61,17 @@ pub enum BundleRuleError {
     /// branch. The version fixes the bundle's flag rules, such as the Orchard pool's
     /// `enableCrossAddress = 0`, and its circuit.
     WrongBundleVersion(BundleType),
+    /// A v7 transaction has a bundle of a variant that is not active in its consensus
+    /// branch, such as the Ironwood delivery variant before NU9.
+    InactiveBundleVariant {
+        /// The bundle of the inactive variant.
+        bundle: BundleId,
+        /// The consensus branch of the transaction.
+        branch: BranchId,
+    },
+    /// A transaction before v7 has a bundle that only the v7 format can encode: an
+    /// Ironwood bundle with delivery data.
+    BundleVariantBeforeV7(BundleId),
 }
 
 impl fmt::Display for BundleRuleError {
@@ -81,6 +97,13 @@ impl fmt::Display for BundleRuleError {
                 f,
                 "the bundle of type {t} has the version of another pool or branch"
             ),
+            Self::InactiveBundleVariant { bundle, branch } => write!(
+                f,
+                "bundle {bundle} is not active in consensus branch {branch:?}"
+            ),
+            Self::BundleVariantBeforeV7(bundle) => {
+                write!(f, "only a v7 transaction can have bundle {bundle}")
+            }
         }
     }
 }
@@ -119,14 +142,40 @@ pub(crate) fn conform<A: Authorization>(
 pub(crate) fn check_bundle_local_rules<A: Authorization>(
     tx: &TransactionData<A>,
 ) -> Result<(), BundleRuleError> {
+    let ironwood_bundle = tx
+        .ironwood_bundle
+        .as_ref()
+        .map(BundleId::of_ironwood_bundle);
     let Some(fields) = &tx.v7 else {
         if tx.pq.is_some() {
             return Err(BundleRuleError::PqBeforeV7);
+        }
+        if let Some(bundle @ BundleId::IRONWOOD_DELIVERY) = ironwood_bundle {
+            return Err(BundleRuleError::BundleVariantBeforeV7(bundle));
+        }
+        // Only an Ironwood bundle can carry delivery data, so one in the Orchard slot is
+        // an Ironwood delivery bundle too.
+        if tx
+            .orchard_bundle
+            .as_ref()
+            .is_some_and(|b| b.delivery().is_some())
+        {
+            return Err(BundleRuleError::BundleVariantBeforeV7(
+                BundleId::IRONWOOD_DELIVERY,
+            ));
         }
         return Ok(());
     };
     if !tx.version.valid_in_branch(tx.branch.rules()) {
         return Err(BundleRuleError::UnsupportedBranch(tx.branch.rules()));
+    }
+    if let Some(bundle) = ironwood_bundle
+        && !bundle.is_active_in(tx.branch.rules())
+    {
+        return Err(BundleRuleError::InactiveBundleVariant {
+            bundle,
+            branch: tx.branch.rules(),
+        });
     }
     if fields.coinbase_bundle.is_none()
         && u32::from(tx.expiry_height()) > super::MAX_V7_EXPIRY_HEIGHT

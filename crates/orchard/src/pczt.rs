@@ -1316,6 +1316,25 @@ mod tests {
         ));
     }
 
+    /// A refused delivery attachment is an extraction error, not a panic.
+    #[test]
+    fn delivery_bundle_errors_are_extraction_errors() {
+        use crate::bundle::BundleError;
+        for error in [
+            BundleError::DeliveryNotSupported,
+            BundleError::DeliveryCountMismatch {
+                actions: 1,
+                entries: 0,
+            },
+            BundleError::DeliveryAlreadySet,
+        ] {
+            assert!(matches!(
+                TxExtractorError::from(error.clone()),
+                TxExtractorError::InvalidDelivery(e) if e == error,
+            ));
+        }
+    }
+
     #[test]
     fn parse_uses_bundle_version_for_flags() {
         let anchor: crate::Anchor = empty_roots()[MERKLE_DEPTH_ORCHARD].into();

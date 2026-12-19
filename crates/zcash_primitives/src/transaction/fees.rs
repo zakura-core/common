@@ -21,6 +21,10 @@ pub trait FeeRule {
     /// Implementations of this method should compute the fee amount given exactly the inputs and
     /// outputs specified, and should NOT compute speculative fees given any additional change
     /// outputs that may need to be created in order for inputs and outputs to balance.
+    ///
+    /// `ironwood_logical_actions` counts one logical action per Ironwood Action
+    /// plus the chunks of its opaque payload ([`zip317::ironwood_logical_actions`]).
+    /// Empty payloads add no fee.
     #[allow(clippy::too_many_arguments)]
     fn fee_required<P: consensus::Parameters>(
         &self,
@@ -31,7 +35,7 @@ pub trait FeeRule {
         sapling_input_count: usize,
         sapling_output_count: usize,
         orchard_action_count: usize,
-        ironwood_action_count: usize,
+        ironwood_logical_actions: usize,
     ) -> Result<Zatoshis, Self::Error>;
 
     /// Compute a fee with the encoded sizes of PQ inputs separate from legacy inputs.
@@ -47,7 +51,7 @@ pub trait FeeRule {
         sapling_input_count: usize,
         sapling_output_count: usize,
         orchard_action_count: usize,
-        ironwood_action_count: usize,
+        ironwood_logical_actions: usize,
     ) -> Result<Zatoshis, Self::Error> {
         self.fee_required(
             params,
@@ -59,7 +63,7 @@ pub trait FeeRule {
             sapling_input_count,
             sapling_output_count,
             orchard_action_count,
-            ironwood_action_count,
+            ironwood_logical_actions,
         )
     }
 
@@ -86,7 +90,7 @@ pub trait FeeRule {
         sapling_input_count: usize,
         sapling_output_count: usize,
         orchard_action_count: usize,
-        ironwood_action_count: usize,
+        ironwood_logical_actions: usize,
     ) -> Result<Zatoshis, Self::Error> {
         self.fee_required_with_pq(
             params,
@@ -99,7 +103,7 @@ pub trait FeeRule {
             sapling_input_count,
             sapling_output_count,
             orchard_action_count,
-            ironwood_action_count,
+            ironwood_logical_actions,
         )
     }
 }
