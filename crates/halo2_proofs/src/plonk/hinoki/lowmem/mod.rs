@@ -4,11 +4,14 @@
 //! and its proofs are byte-identical to [`HinokiKey`]'s given the same
 //! randomness, so the unmodified verifier accepts them.
 
+pub(in crate::plonk::hinoki) mod compact;
+pub(in crate::plonk::hinoki) use compact::CompactBinary;
+
 use pasta_curves::pallas::Base as Fp;
 
 use crate::plonk::Circuit;
 
-use super::{HinokiKey, HinokiProof};
+use super::{binary_field::F128, HinokiKey, HinokiProof};
 
 thread_local! {
     static LOWMEM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -38,6 +41,130 @@ impl Drop for LowMemory {
     }
 }
 
+/// [`LiveMap`] grows when more than `MAX_LOAD_NUMERATOR /
+/// MAX_LOAD_DENOMINATOR` of its buckets hold keys, which keeps its probe runs
+/// short.
+const MAX_LOAD_NUMERATOR: usize = 3;
+/// See [`MAX_LOAD_NUMERATOR`].
+const MAX_LOAD_DENOMINATOR: usize = 4;
+
+/// Field accumulators for the slots and derived wires that are live during a
+/// reverse walk, in an open-addressed table with backward-shift deletion.
+pub(in crate::plonk::hinoki) struct LiveMap {
+    keys: Vec<u32>,
+    values: Vec<F128>,
+    len: usize,
+}
+
+impl LiveMap {
+    const EMPTY: u32 = u32::MAX;
+
+    /// An empty table with the fewest buckets that hold `peak` keys under the
+    /// load limit. It grows if a walk holds more.
+    pub(in crate::plonk::hinoki) fn new(peak: usize) -> Self {
+        let buckets = (peak * MAX_LOAD_DENOMINATOR)
+            .div_ceil(MAX_LOAD_NUMERATOR)
+            .next_power_of_two();
+        Self {
+            keys: vec![Self::EMPTY; buckets],
+            values: vec![F128::ZERO; buckets],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn home(&self, key: u32) -> usize {
+        (key.wrapping_mul(0x9E37_79B1) as usize) & (self.keys.len() - 1)
+    }
+
+    /// Add `value` to the accumulator for `key`.
+    #[inline]
+    pub(in crate::plonk::hinoki) fn add(&mut self, key: u32, value: F128) {
+        let mask = self.keys.len() - 1;
+        let mut i = self.home(key);
+        loop {
+            let k = self.keys[i];
+            if k == key {
+                self.values[i] += value;
+                return;
+            }
+            if k == Self::EMPTY {
+                self.keys[i] = key;
+                self.values[i] = value;
+                self.len += 1;
+                if MAX_LOAD_DENOMINATOR * self.len > MAX_LOAD_NUMERATOR * self.keys.len() {
+                    self.grow();
+                }
+                return;
+            }
+            i = (i + 1) & mask;
+        }
+    }
+
+    /// Doubles the buckets and reinserts every key.
+    fn grow(&mut self) {
+        let size = 2 * self.keys.len();
+        let keys = std::mem::replace(&mut self.keys, vec![Self::EMPTY; size]);
+        let values = std::mem::replace(&mut self.values, vec![F128::ZERO; size]);
+        self.len = 0;
+        for (k, v) in keys.into_iter().zip(values) {
+            if k != Self::EMPTY {
+                self.add(k, v);
+            }
+        }
+    }
+
+    /// Remove and return the accumulator for `key`, or zero.
+    #[inline]
+    pub(in crate::plonk::hinoki) fn take(&mut self, key: u32) -> F128 {
+        let mask = self.keys.len() - 1;
+        let mut i = self.home(key);
+        loop {
+            let k = self.keys[i];
+            if k == Self::EMPTY {
+                return F128::ZERO;
+            }
+            if k == key {
+                break;
+            }
+            i = (i + 1) & mask;
+        }
+        let value = self.values[i];
+        self.len -= 1;
+        // Shift later members of the probe run back into the hole.
+        let mut hole = i;
+        let mut j = i;
+        loop {
+            j = (j + 1) & mask;
+            let k = self.keys[j];
+            if k == Self::EMPTY {
+                break;
+            }
+            let home = self.home(k);
+            let distance_hole = hole.wrapping_sub(home) & mask;
+            let distance_j = j.wrapping_sub(home) & mask;
+            if distance_hole <= distance_j {
+                self.keys[hole] = k;
+                self.values[hole] = self.values[j];
+                hole = j;
+            }
+        }
+        self.keys[hole] = Self::EMPTY;
+        value
+    }
+
+    /// Remove every remaining entry.
+    pub(in crate::plonk::hinoki) fn drain(&mut self, mut visit: impl FnMut(u32, F128)) {
+        for (k, v) in self.keys.iter_mut().zip(&self.values) {
+            if *k != Self::EMPTY {
+                visit(*k, *v);
+                *k = Self::EMPTY;
+            }
+        }
+        self.len = 0;
+    }
+}
+
 /// The prover's key in device form.
 pub struct DeviceKey {
     key: HinokiKey,
@@ -52,7 +179,9 @@ impl std::fmt::Debug for DeviceKey {
 impl HinokiKey {
     /// Convert a compiled key into its device form.
     pub fn into_device(self) -> DeviceKey {
-        DeviceKey { key: self }
+        let mut key = self;
+        key.relation.binary.compact();
+        DeviceKey { key }
     }
 }
 
@@ -67,5 +196,54 @@ impl DeviceKey {
         let _mode = LowMemory::enter();
         self.key
             .prove_circuit_with_binary(circuit, instance, inputs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compact::DERIVED, LiveMap, F128};
+    use std::collections::BTreeMap;
+
+    /// Distinct key indices the model test draws, so adds and takes meet.
+    /// A key and its derived-tagged copy share a home bucket.
+    const KEY_INDICES: u64 = 48;
+    /// One operation in this many is a take, the rest are adds.
+    const TAKE_ONE_IN: u64 = 4;
+    /// Operations per table in the model test.
+    const OPERATIONS: usize = 20_000;
+    /// Peaks the test sizes tables for, from one bucket to four, so they grow.
+    const PEAKS: usize = 4;
+
+    // Random adds and takes, then a drain, give each key the sum a plain map
+    // keeps for it, and the drain visits each key once.
+    #[test]
+    fn live_map_matches_a_model() {
+        // A xorshift64 sequence.
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for peak in 0..PEAKS {
+            let mut map = LiveMap::new(peak);
+            let mut model = BTreeMap::new();
+            for _ in 0..OPERATIONS {
+                let index = (next() % KEY_INDICES) as u32;
+                let tag = if next() & 1 == 1 { DERIVED } else { 0 };
+                let key = index | tag;
+                if next() % TAKE_ONE_IN == 0 {
+                    assert_eq!(map.take(key), model.remove(&key).unwrap_or(F128::ZERO));
+                } else {
+                    let bits = (u128::from(next()) << u64::BITS) | u128::from(next());
+                    map.add(key, F128::from_bits(bits));
+                    *model.entry(key).or_insert(F128::ZERO) += F128::from_bits(bits);
+                }
+            }
+            let mut drained = BTreeMap::new();
+            map.drain(|key, value| assert!(drained.insert(key, value).is_none()));
+            assert_eq!(drained, model);
+        }
     }
 }
