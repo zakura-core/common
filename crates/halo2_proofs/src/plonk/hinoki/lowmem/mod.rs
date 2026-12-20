@@ -202,6 +202,52 @@ impl DeviceKey {
         self.key
             .prove_circuit_with_binary(circuit, instance, inputs)
     }
+
+    /// The advice values the prover reads for this circuit, in the order it
+    /// reads them, so a device without the circuit's synthesizer can prove
+    /// from them with [`DeviceKey::prove_with_tape`].
+    pub fn witness_tape<C: Circuit<Fp>>(
+        &self,
+        circuit: &C,
+        instance: &[&[Fp]],
+        inputs: &[bool],
+    ) -> Result<Vec<Fp>, String> {
+        let advice = self.key.circuit_advice(circuit, instance)?;
+        let tape = std::cell::RefCell::new(Vec::new());
+        self.key
+            .relation
+            .witness_from_advice(instance, inputs, |cell| {
+                let value = advice[self
+                    .key
+                    .advice_selection
+                    .rank(cell)
+                    .expect("compiled advice read")];
+                tape.borrow_mut().push(value);
+                value
+            })?;
+        Ok(tape.into_inner())
+    }
+
+    /// Prove from a [`DeviceKey::witness_tape`]. The proof is the one
+    /// [`DeviceKey::prove_circuit_with_binary`] makes with the same randomness.
+    /// A tape with more or fewer values than the key reads is an error.
+    pub fn prove_with_tape(
+        &self,
+        instance: &[&[Fp]],
+        inputs: &[bool],
+        tape: Vec<Fp>,
+    ) -> Result<HinokiProof, String> {
+        if tape.len() != self.key.relation.advice_cells().count() {
+            return Err("advice tape length differs from the key's advice reads".into());
+        }
+        let next = std::cell::Cell::new(0);
+        let _mode = LowMemory::enter();
+        self.key.prove_with_advice(instance, inputs, move |_| {
+            let value = tape[next.get()];
+            next.set(next.get() + 1);
+            value
+        })
+    }
 }
 
 #[cfg(test)]
