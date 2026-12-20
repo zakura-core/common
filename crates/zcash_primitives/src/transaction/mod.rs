@@ -395,7 +395,8 @@ impl<A: Authorization> TransactionData<A> {
     /// # Panics
     ///
     /// Panics if `version` is v7, whose transactions have parts this constructor does not
-    /// take: use [`TransactionData::from_parts_v7`].
+    /// take: use [`TransactionData::from_parts_v7`]. Panics if `orchard_bundle` carries
+    /// opaque payloads, which only a v7 Ironwood bundle can encode.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts(
         version: TxVersion,
@@ -410,6 +411,12 @@ impl<A: Authorization> TransactionData<A> {
         assert!(
             version != TxVersion::V7,
             "v7 transaction data is constructed with from_parts_v7"
+        );
+        assert!(
+            orchard_bundle
+                .as_ref()
+                .is_none_or(|b| b.opaque_payloads().is_none()),
+            "only a v7 transaction can carry opaque payloads"
         );
         TransactionData {
             version,
@@ -428,8 +435,9 @@ impl<A: Authorization> TransactionData<A> {
 
     /// Assemble V5 or V6 wallet transaction data using the exact branch selected
     /// before signing. The caller must independently establish branch activation.
-    /// Returns `None` if the version is incompatible or V5 carries Ironwood.
-    /// The bundle requirements of [`Self::from_parts_v6`] still apply to V6.
+    /// Returns `None` if the version is incompatible, V5 carries Ironwood, or either
+    /// Orchard-family bundle carries opaque payloads, which only a v7 transaction can.
+    /// The other bundle requirements of [`Self::from_parts_v6`] still apply to V6.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_on_branch(
         version: TxVersion,
@@ -447,7 +455,7 @@ impl<A: Authorization> TransactionData<A> {
         {
             return None;
         }
-        Some(Self {
+        let tx = Self {
             version,
             branch,
             lock_time,
@@ -459,7 +467,11 @@ impl<A: Authorization> TransactionData<A> {
             ironwood_bundle,
             v7: None,
             pq: None,
-        })
+        };
+        // Before v7 these rules refuse only opaque payloads (and post-quantum parts, which
+        // this constructor cannot set): the same refusal `from_parts_v6` makes.
+        v7::check_bundle_local_rules(&tx).ok()?;
+        Some(tx)
     }
 
     /// Constructs a V6 [`TransactionData`] from its constituent parts,
@@ -474,6 +486,11 @@ impl<A: Authorization> TransactionData<A> {
     /// the wrong field is invalid and can be rejected by later serialization or
     /// commitment construction because the bundle flags and domains are protocol
     /// specific.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`v7::BundleRuleError::BundleVariantBeforeV7`] if a bundle carries opaque payloads
+    /// data ([`orchard::Bundle::opaque_payloads`]), which only a v7 transaction can encode.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_v6(
         consensus_branch_id: BranchId,
@@ -483,8 +500,8 @@ impl<A: Authorization> TransactionData<A> {
         sapling_bundle: Option<sapling::Bundle<A::SaplingAuth, ZatBalance>>,
         orchard_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
         ironwood_bundle: Option<orchard::Bundle<A::OrchardAuth, ZatBalance>>,
-    ) -> Self {
-        TransactionData {
+    ) -> Result<Self, v7::BundleRuleError> {
+        let tx = TransactionData {
             version: TxVersion::V6,
             branch: consensus_branch_id.into(),
             lock_time,
@@ -496,7 +513,9 @@ impl<A: Authorization> TransactionData<A> {
             ironwood_bundle,
             v7: None,
             pq: None,
-        }
+        };
+        v7::check_bundle_local_rules(&tx)?;
+        Ok(tx)
     }
 
     /// Constructs a v7 [`TransactionData`] whose transparent bundle has post-quantum
@@ -550,9 +569,11 @@ impl<A: Authorization> TransactionData<A> {
     /// transaction that is not a coinbase transaction exceeds 499,999,999, or the parts
     /// violate a ZIP 248 bundle-local rule: a transparent or coinbase value pool delta
     /// without its bundle, a coinbase transaction that spends, Sapling spends with
-    /// different anchors, or an Orchard or Ironwood bundle with the wrong version for this
-    /// consensus branch. The rules that relate the values of the bundles to each other or to the
-    /// chain, such as the balance of the value pool deltas, are left to full validators;
+    /// different anchors, an Orchard or Ironwood bundle with the wrong version for this
+    /// consensus branch, or an Ironwood bundle with opaque payloads before NU9.
+    /// From NU9 a coinbase transaction may carry Ironwood payloads but may not spend.
+    /// Full validators check rules relating bundle values to each other or to the
+    /// chain, such as the balance of the value pool deltas.
     /// [`TransactionData::check_v7_transaction_rules`] checks those that need only the
     /// transaction.
     ///
@@ -709,6 +730,10 @@ impl<A: Authorization> TransactionData<A> {
             sapling: self.sapling_value_balance(),
             orchard: orchard_balance(&self.orchard_bundle),
             ironwood: orchard_balance(&self.ironwood_bundle),
+            ironwood_bundle: self
+                .ironwood_bundle
+                .as_ref()
+                .map_or(v7::BundleId::IRONWOOD, v7::BundleId::of_ironwood_bundle),
         }
     }
 
@@ -782,6 +807,9 @@ impl<A: Authorization> TransactionData<A> {
                 fields.coinbase_bundle.as_ref(),
                 v7::transparent::has_auth(self).then_some(self.lock_time),
                 self.pq.as_ref(),
+                self.ironwood_bundle
+                    .as_ref()
+                    .map(v7::BundleId::of_ironwood_bundle),
             )
         });
         digester.combine(
@@ -1478,6 +1506,9 @@ pub struct V7TxIdDigests<A> {
     /// The lock time that the transparent bundle's `transparent_effects_digest` ends
     /// with, present exactly when the bundle has a legacy or post-quantum input.
     pub transparent_lock_time: Option<u32>,
+    /// The identifier of the Ironwood bundle, which names its variant in the effecting
+    /// bundle map, present exactly when the transaction has one.
+    pub ironwood_bundle: Option<v7::BundleId>,
 }
 
 pub trait TransactionDigest<A: Authorization> {
@@ -1535,14 +1566,16 @@ pub trait TransactionDigest<A: Authorization> {
     /// Computes the digest of the parts only version 7 transactions have: the value pool
     /// delta map in encoding order, the coinbase bundle, the lock time the transparent
     /// bundle encodes, which is `Some` exactly when it has a legacy or post-quantum input,
-    /// and the transparent bundle's post-quantum inputs and outputs. It is called only for
-    /// version 7 transactions.
+    /// the transparent bundle's post-quantum inputs and outputs, and the identifier of
+    /// the Ironwood bundle, which is `Some` exactly when there is one and names its
+    /// variant. It is called only for version 7 transactions.
     fn digest_v7(
         &self,
         value_pool_deltas: &[v7::ValuePoolDelta],
         coinbase_bundle: Option<&v7::CoinbaseBundle>,
         transparent_lock_time: Option<u32>,
         pq: Option<&v7::PqParts<A::TransparentAuth>>,
+        ironwood_bundle: Option<v7::BundleId>,
     ) -> Self::V7Digest;
 
     /// Combines the digests. `v7_digests` is `Some` exactly for version 7 transactions.
@@ -1609,7 +1642,7 @@ pub mod testing {
             transparent_bundle in transparent::arb_bundle(),
             sapling_bundle in sapling::arb_bundle_for_version(version),
             orchard_bundle in orchard::arb_bundle_for_version(version),
-            ironwood_bundle in orchard::arb_ironwood_bundle_for_version(version),
+            ironwood_bundle in orchard::arb_ironwood_bundle_for_branch(version, consensus_branch_id),
             v7 in v7::testing::arb_v7_fields_for_version(version),
             version in Just(version),
         ) -> TransactionData<Authorized> {

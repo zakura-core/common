@@ -51,7 +51,12 @@ The independent Python oracle checks six vectors. Four cover 2,048, 1, 253 and
 number and NU9 branch ID are provisional. Regenerate the vectors when assigned.
 
 ```sh
-python3 scripts/zip248/oracle.py crates/zcash_primitives/src/transaction/v7/tests/opaque_payload_vectors.rs
+V7_OPAQUE_PAYLOAD_VECTOR_DUMP=/tmp/v7_opaque_payload_vectors.txt cargo test -p zakura-primitives --lib \
+    --features transparent-inputs,test-dependencies -- --ignored dump_opaque_payload_vectors_for_oracle
+python3 scripts/zip248/oracle.py /tmp/v7_opaque_payload_vectors.txt
+python3 scripts/zip248/format_vectors.py --opaque-payloads /tmp/v7_opaque_payload_vectors.txt \
+    crates/zcash_primitives/src/transaction/v7/tests/opaque_payload_vectors.rs
+cargo fmt --all
 ```
 
 ## Signed PQ transparent transactions

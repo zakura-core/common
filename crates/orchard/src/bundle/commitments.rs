@@ -171,8 +171,8 @@ fn hasher(personal: &[u8; 16]) -> State {
 /// transaction format only — anchor_orchard), personalized with the format's bundle
 /// personalization string. In the v6 format the anchor is included by
 /// `hash_bundle_auth_data` instead. The v7 format ([ZIP 248] T.3.3 and T.3.4) commits to
-/// the flags only: its value balance is committed by the value pool delta map, and its
-/// anchor is authorizing data.
+/// the flags and, for Ironwood variant 2, the payload digest. The value pool delta
+/// map commits to the balance. The anchor is authorizing data.
 ///
 /// [ZIP 248]: https://zips.z.cash/zip-0248
 ///
@@ -189,6 +189,18 @@ pub(crate) fn hash_bundle_txid_data<A: Authorization, V: Copy + Into<i64>>(
         .bundle_version()
         .value_pool()
         .commitment_format(tx_version)?;
+    if let Some(opaque_payloads) = bundle.opaque_payloads() {
+        // Only the v7 Ironwood format has an opaque payload variant; constructing the bundle
+        // already ruled out the Orchard pool.
+        if format != BundleCommitmentFormat::IronwoodV7 {
+            return Err(CommitmentError::InvalidTransactionVersion);
+        }
+        return Ok(hash_v7_ironwood_effects_with_opaque_payloads(
+            bundle.actions(),
+            bundle.flag_byte(),
+            opaque_payloads,
+        ));
+    }
     let mut h = hash_actions_and_flags(
         format.personalizations(),
         bundle.actions(),
@@ -228,8 +240,9 @@ pub fn hash_v7_bundle_effects<'a, S: 'a>(
 /// in Action order, even when the payload length is zero. This function does
 /// not check that the counts match.
 ///
-/// This is T.3.4 `ironwood_effects_digest` with one more leaf after the flag byte,
-/// `ironwood_opaque_payloads_digest`:
+/// Variant 2 hashes the 129-byte T.3.4 preimage with `ZTxIdIrnV2Effect`.
+/// The three action digests and flag byte are followed by
+/// `ironwood_opaque_payloads_digest`, computed as follows.
 ///
 /// ```text
 /// payload_hash[i] = BLAKE2b-256("ZTxIdIrnPaylLeaf", vOpaquePayloads[i])
@@ -237,7 +250,9 @@ pub fn hash_v7_bundle_effects<'a, S: 'a>(
 ///     compactSize(opaquePayloadLen) || payload_hash[0] || ... || payload_hash[nActions - 1])
 /// ```
 ///
-/// Like [`hash_v7_bundle_effects`], this hashes the supplied flag byte as given.
+/// It is the digest that [`Bundle::commitment`] computes for a v7 bundle with
+/// [`Bundle::opaque_payloads`] data, and like [`hash_v7_bundle_effects`] it hashes `flag_byte`
+/// as given.
 pub fn hash_v7_ironwood_effects_with_opaque_payloads<'a, S: 'a>(
     actions: impl IntoIterator<Item = &'a Action<S>>,
     flag_byte: u8,
