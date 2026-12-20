@@ -44,6 +44,7 @@ impl SumcheckField for Fq2 {
     }
 }
 
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(in crate::plonk::hinoki::proof) struct Layout {
     // Digits are consecutive within each slot, so only the counts are needed.
     limb_counts: Vec<u8>,

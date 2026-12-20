@@ -54,10 +54,14 @@ pub struct OpeningProfile<'a> {
 }
 
 /// Key for masked fp64 proofs with prime fingerprints.
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub struct HinokiKey {
     pub(in crate::plonk::hinoki) relation: Relation,
-    advice_selection: AdviceSelection,
-    domain: &'static [u8],
+    #[cfg_attr(feature = "device-key", serde(skip))]
+    pub(in crate::plonk::hinoki) advice_selection: AdviceSelection,
+    // Static, so carried beside the key rather than in it.
+    #[cfg_attr(feature = "device-key", serde(skip))]
+    pub(in crate::plonk::hinoki) domain: &'static [u8],
     digest: [u8; 32],
     pub(in crate::plonk::hinoki) shape: Shape,
     pub(in crate::plonk::hinoki) beep: Policy,

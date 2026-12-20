@@ -12,11 +12,13 @@ pub(in crate::plonk::hinoki) const HIGH_SUBSETS: usize = 1 << HIGH_BITS;
 pub(in crate::plonk::hinoki) const SELECTION_LOG: usize = 2 * SIDE_BITS;
 
 /// Two coordinate equations per query share one fixed coefficient matrix.
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(in crate::plonk::hinoki) struct SplitSelection {
     pub(in crate::plonk::hinoki) rows: Vec<SelectionRow>,
     pub(in crate::plonk::hinoki) coefficients: Box<[[[Fp; HIGH_SUBSETS]; 2]]>,
 }
 
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(in crate::plonk::hinoki) struct SelectionRow {
     /// The x equation has an even index. The y equation follows it.
     pub(in crate::plonk::hinoki) equation: usize,

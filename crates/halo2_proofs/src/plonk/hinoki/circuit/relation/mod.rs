@@ -101,6 +101,7 @@ impl Packed {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(in crate::plonk::hinoki) enum Value {
     Constant(Fp),
     Var(Var),
@@ -116,6 +117,7 @@ impl Value {
 }
 
 #[derive(Clone, Default)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 struct Poly {
     constant: Fp,
     linear: Vec<(Var, Fp)>,
@@ -125,6 +127,7 @@ struct Poly {
 type LinearForm = Vec<(Var, Fp)>;
 
 #[derive(Clone)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct FactoredProduct<Form, Scalar> {
     left: Form,
     right: Form,
@@ -263,6 +266,7 @@ impl Poly {
 // Each slot denotes the integer encoded by these bits, reduced into
 // Pallas. Bit views can refer to an interval already allocated.
 #[derive(Clone, Copy)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Slot {
     pub(crate) bit: usize,
     pub(crate) width: usize,
@@ -298,6 +302,7 @@ impl Slot {
     }
 }
 
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 enum Step {
     Read(Var, Cell),
     Evaluate(Var, u32),
@@ -306,6 +311,7 @@ enum Step {
     Select(u32),
 }
 
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 struct SelectionWitness {
     inputs: Vec<Value>,
     table: Arc<[Vec<Fp>]>,
@@ -313,6 +319,7 @@ struct SelectionWitness {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Coefficient(usize);
 
 impl Coefficient {
@@ -330,11 +337,13 @@ impl Coefficient {
     }
 }
 
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Equation {
     pub(crate) constant: Coefficient,
     pub(crate) linear: Range<usize>,
 }
 
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Product {
     pub(crate) equation: usize,
     pub(crate) factors: FactoredProduct<Range<usize>, Coefficient>,
@@ -342,6 +351,7 @@ pub(crate) struct Product {
 
 /// A Boolean multiplication equation, kept in operand order for the
 /// quadratic gate sumcheck to combine terms with a shared right factor.
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(in crate::plonk::hinoki) struct BitProduct {
     pub(in crate::plonk::hinoki) equation: usize,
     pub(in crate::plonk::hinoki) output: Var,
@@ -410,6 +420,7 @@ fn table_index(value: Fp) -> Option<usize> {
         .then(|| usize::from(u16::from_le_bytes([bytes[0], bytes[1]])))
 }
 
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Relation {
     pub(crate) equations: Vec<Equation>,
     pub(crate) products: Vec<Product>,

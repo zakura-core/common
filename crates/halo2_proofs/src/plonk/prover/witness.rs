@@ -23,6 +23,7 @@ trait AdviceStorage<F> {
 }
 
 /// Maps the cells read by a compiled relation into a compact advice vector.
+#[cfg_attr(feature = "device-key", derive(Default))]
 pub(in crate::plonk) struct AdviceSelection {
     rows: usize,
     columns: usize,
