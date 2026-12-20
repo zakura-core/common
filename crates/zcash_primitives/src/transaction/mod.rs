@@ -570,10 +570,10 @@ impl<A: Authorization> TransactionData<A> {
     /// violate a ZIP 248 bundle-local rule: a transparent or coinbase value pool delta
     /// without its bundle, a coinbase transaction that spends, Sapling spends with
     /// different anchors, an Orchard or Ironwood bundle with the wrong version for this
-    /// consensus branch, an Ironwood bundle with opaque payloads before NU9, or one in a
-    /// coinbase transaction. The rules that relate the values of the bundles to each
-    /// other or to the chain, such as the balance of the value pool deltas, are left to
-    /// full validators;
+    /// consensus branch, or an Ironwood bundle with opaque payloads before NU9.
+    /// From NU9 a coinbase transaction may carry Ironwood payloads but may not spend.
+    /// Full validators check rules relating bundle values to each other or to the
+    /// chain, such as the balance of the value pool deltas.
     /// [`TransactionData::check_v7_transaction_rules`] checks those that need only the
     /// transaction.
     ///
