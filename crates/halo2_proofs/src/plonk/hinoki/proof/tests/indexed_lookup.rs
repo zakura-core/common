@@ -162,14 +162,18 @@ impl Circuit<Fp> for MixedLookups {
     }
 }
 
-#[test]
-fn split_indexed_tables_round_trip_with_masked_gates() {
-    let circuit = MixedLookups {
+/// A [`MixedLookups`] whose inputs are all in their tables.
+fn mixed_lookups() -> MixedLookups {
+    MixedLookups {
         plain: [0, 23, 23, 1023].map(plain).to_vec(),
         tagged: vec![[Fp::ZERO; 4], tagged(0), tagged(23), tagged(1023)],
         table_delta: Fp::ZERO,
         short: plain(23),
-    };
+    }
+}
+
+/// The key of `circuit`'s tables, with masked gates.
+fn mixed_lookups_key(circuit: &MixedLookups) -> HinokiKey {
     let profile = OpeningProfile {
         ladder: "beep-mask-pallas-compact:6-8",
         row_log: Some(16),
@@ -177,16 +181,18 @@ fn split_indexed_tables_round_trip_with_masked_gates() {
         query_grinding: 0,
         final_log: 0,
     };
-    let keygen = |circuit: &MixedLookups| {
-        let mut cs = ConstraintSystem::default();
-        let config = MixedLookups::configure(&mut cs);
-        let data = assemble(11, cs, config, circuit).unwrap();
-        let relation =
-            Relation::compile_binary(&data, None, BinaryCircuit::default(), false, Some(128))
-                .unwrap();
-        HinokiKey::from_relation(relation, b"test circuit", profile).unwrap()
-    };
-    let key = keygen(&circuit.without_witnesses());
+    let mut cs = ConstraintSystem::default();
+    let config = MixedLookups::configure(&mut cs);
+    let data = assemble(11, cs, config, circuit).unwrap();
+    let relation =
+        Relation::compile_binary(&data, None, BinaryCircuit::default(), false, Some(128)).unwrap();
+    HinokiKey::from_relation(relation, b"test circuit", profile).unwrap()
+}
+
+#[test]
+fn split_indexed_tables_round_trip_with_masked_gates() {
+    let circuit = mixed_lookups();
+    let key = mixed_lookups_key(&circuit.without_witnesses());
     // Each indexed table lowers to one selection shared by its queries.
     assert_eq!(key.relation.selections.len(), 2);
 
@@ -197,7 +203,7 @@ fn split_indexed_tables_round_trip_with_masked_gates() {
 
     let mut changed_table = circuit.clone();
     changed_table.table_delta = Fp::ONE;
-    let other_key = keygen(&changed_table);
+    let other_key = mixed_lookups_key(&changed_table);
     assert_ne!(key.circuit_digest(), other_key.circuit_digest());
     assert!(!other_key.verify(&[], &proof));
 
@@ -220,4 +226,16 @@ fn split_indexed_tables_round_trip_with_masked_gates() {
     let mut wrong_disabled = circuit;
     wrong_disabled.tagged[0][2] = Fp::ONE;
     check_rejected(&wrong_disabled);
+}
+
+// A key with indexed and plain lookup tables proves on a device as the stock
+// key, also after a round trip through bytes.
+#[cfg(feature = "device-key")]
+#[test]
+fn device_key_proves_lookups_as_the_stock_key() {
+    let circuit = mixed_lookups();
+    let keys =
+        super::binary_circuit::DeviceKeys::new(|| mixed_lookups_key(&circuit.without_witnesses()));
+    let bytes = keys.prove(&circuit, &[], &[]).expect("a lookup proof");
+    assert!(keys.verify(&[], &bytes));
 }
