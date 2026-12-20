@@ -126,9 +126,12 @@ pub struct NotePlaintextBytes(pub [u8; NOTE_PLAINTEXT_SIZE]);
 /// Newtype representing the byte encoding of a outgoing plaintext.
 pub struct OutPlaintextBytes(pub [u8; OUT_PLAINTEXT_SIZE]);
 
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum NoteValidity {
+/// The result of [`check_note_validity`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum NoteValidity {
+    /// The note matches the output.
     Valid,
+    /// The note does not match the output.
     Invalid,
 }
 
@@ -609,7 +612,15 @@ fn parse_note_plaintext_without_memo_ivk<D: Domain>(
     }
 }
 
-fn check_note_validity<D: Domain>(
+/// Checks that a decrypted `note` matches the output that published `ephemeral_key` and
+/// `cmstar_bytes`: the note must re-derive the published note commitment, and (after
+/// ZIP 212) the ephemeral key re-derived from the note must equal the published one,
+/// compared in constant time.
+///
+/// Trial decryption and output recovery perform this check after decrypting. It is
+/// public so that a protocol that decrypts a note in its own way can apply the same
+/// check; it takes no key and decrypts nothing.
+pub fn check_note_validity<D: Domain>(
     note: &D::Note,
     ephemeral_key: &EphemeralKeyBytes,
     cmstar_bytes: &D::ExtractedCommitmentBytes,
