@@ -2,6 +2,8 @@
 //! arithmetic and binary circuit claims share one BEEP opening.
 
 mod beep;
+#[cfg(all(test, feature = "device-key"))]
+pub(crate) use beep::with_fixed_randomness;
 pub(super) mod bitz;
 mod commitment;
 mod gkr;

@@ -938,13 +938,15 @@ jobs:
         # `multicore` is optional, so both crates also have to pass without it.
         threads: [multicore, single]
         include:
+          # The single-threaded jobs also run the `device-key` tests, since a
+          # device proves single-threaded.
           - threads: multicore
             name_suffix: ""
             features: batch,multicore,unstable-hinoki
             gadget_features: unstable-hinoki,hinoki/multicore
           - threads: single
             name_suffix: " without multicore"
-            features: batch,unstable-hinoki
+            features: batch,unstable-hinoki,device-key
             gadget_features: unstable-hinoki
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

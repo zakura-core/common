@@ -1,5 +1,7 @@
 use super::super::{HinokiKey, HinokiProof, OpeningProfile, Relation};
 use crate::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, InstanceShape};
+#[cfg(feature = "device-key")]
+use crate::{DeviceKey, pcs::with_fixed_randomness};
 use ff::{Field, PrimeField};
 use halo2_proofs::{
     circuit::{Layouter, SimpleFloorPlanner, Value},
@@ -287,6 +289,8 @@ fn check_words(
     assert!(prove(&small, &public, &alias).is_none());
 }
 
+/// The key of [`Words`] that the word tests prove with.
+/// The key of [`Words`] that the word tests prove with.
 fn separated_word_key() -> HinokiKey {
     HinokiKey::from_circuit_with_separated_binary(
         4,
@@ -344,6 +348,246 @@ fn separated_binary_gates_bind_words_and_reject_tampering() {
             HinokiProof::from_bytes(&key, bytes).is_some_and(|proof| key.verify(&[public], &proof))
         },
     );
+}
+
+/// The key that seeds every random draw in the device key tests.
+#[cfg(feature = "device-key")]
+const FIXED_RANDOMNESS_KEY: [u8; 32] = [7; 32];
+
+/// A stock key, its device form, and the device form written with
+/// `DeviceKey::to_bytes` and read back with `DeviceKey::from_bytes`.
+#[cfg(feature = "device-key")]
+pub(super) struct DeviceKeys {
+    stock: HinokiKey,
+    device: DeviceKey,
+    read_back: DeviceKey,
+}
+
+#[cfg(feature = "device-key")]
+impl DeviceKeys {
+    /// Makes the stock key and both device forms with `key`.
+    pub(super) fn new(key: impl Fn() -> HinokiKey) -> Self {
+        let device = key().into_device();
+        let read_back = DeviceKey::from_bytes(&device.to_bytes(), device.domain())
+            .expect("a device key reads back");
+        Self {
+            stock: key(),
+            device,
+            read_back,
+        }
+    }
+
+    /// The stock key's proof under fixed randomness, after asserting that
+    /// the device key's and the read-back key's proofs equal it byte for byte.
+    pub(super) fn prove<C: Circuit<Fp>>(
+        &self,
+        circuit: &C,
+        instance: &[&[Fp]],
+        inputs: &[bool],
+    ) -> Option<Vec<u8>> {
+        let fixed = |prove: &dyn Fn() -> Result<HinokiProof, String>| {
+            with_fixed_randomness(FIXED_RANDOMNESS_KEY, prove)
+                .ok()
+                .map(|proof| proof.to_bytes())
+        };
+        let expected = fixed(&|| {
+            self.stock
+                .prove_circuit_with_binary(circuit, instance, inputs)
+        });
+        for key in [&self.device, &self.read_back] {
+            let proof = fixed(&|| key.prove_circuit_with_binary(circuit, instance, inputs));
+            assert_eq!(proof, expected);
+        }
+        expected
+    }
+
+    /// Whether the stock verifier accepts `bytes` as a proof for `instance`.
+    pub(super) fn verify(&self, instance: &[&[Fp]], bytes: &[u8]) -> bool {
+        HinokiProof::from_bytes(&self.stock, bytes)
+            .is_some_and(|proof| self.stock.verify(instance, &proof))
+    }
+}
+
+/// A satisfying [`Words`] assignment with its public output and binary inputs.
+#[cfg(feature = "device-key")]
+fn words_witness() -> (Words, [Fp; 1], Vec<bool>) {
+    let (x, y) = (0xb5, 0x6e);
+    let words = Words {
+        x,
+        y,
+        z: mix(x, y),
+        w: Fp::ZERO,
+    };
+    let public = [Fp::from(u64::from(words.z))];
+    let inputs = word_inputs(x, y, words.w.to_repr());
+    (words, public, inputs)
+}
+
+// A device key's proofs, and those of a copy read back from its bytes, equal
+// the stock key's byte for byte under the same randomness, so they pass the
+// same checks under the stock verifier.
+#[cfg(feature = "device-key")]
+#[test]
+fn device_key_proves_as_the_stock_key() {
+    let keys = DeviceKeys::new(separated_word_key);
+    check_words(
+        |cells, public, inputs| keys.prove(cells, &[public], inputs),
+        |public, bytes| keys.verify(&[public], bytes),
+    );
+}
+
+// `DeviceKey::from_bytes` reads only bytes of its own format version, for
+// the domain it is given, with nothing after the key.
+#[cfg(feature = "device-key")]
+#[test]
+fn device_key_bytes_reject_another_version_domain_or_a_trailing_byte() {
+    let device = separated_word_key().into_device();
+    let (bytes, domain) = (device.to_bytes(), device.domain());
+    assert!(DeviceKey::from_bytes(&bytes, domain).is_some());
+    // The first byte is the format version.
+    let mut version = bytes.clone();
+    version[0] = !version[0];
+    assert!(DeviceKey::from_bytes(&version, domain).is_none());
+    assert!(DeviceKey::from_bytes(&bytes, b"another domain").is_none());
+    let trailing = [&bytes[..], &[0]].concat();
+    assert!(DeviceKey::from_bytes(&trailing, domain).is_none());
+}
+
+/// Bits per word of the word additions in [`chain_circuit`].
+#[cfg(feature = "device-key")]
+const WORD32: usize = u32::BITS as usize;
+
+/// Gate counts of the [`chain_circuit`]s the device key test proves. Each
+/// gate also schedules its derived operand, so the schedules span three and
+/// five chunks of `lowmem::compact::CHUNK_STEPS`.
+#[cfg(feature = "device-key")]
+const CHAIN_GATES: [usize; 2] = [1025, 2500];
+
+/// A binary circuit for [`Words`] that binds `w` and adds its two low 32-bit
+/// words, `s = a + b`, and all three, `a + b + s`. It binds the low bytes of
+/// `s` and of the three-word sum to `z` and `y`, then chains `gates` product
+/// gates, each with a derived operand, over the sums and `w`.
+#[cfg(feature = "device-key")]
+fn chain_circuit(gates: usize) -> BinaryCircuit {
+    let mut builder = BinaryCircuitBuilder::new();
+    let w: Vec<_> = (0..Fp::NUM_BITS)
+        .map(|_| builder.input().unwrap())
+        .collect();
+    let word = |i: usize| -> [BinaryWire; WORD32] {
+        std::array::from_fn(|bit| w[WORD32 * i + bit].clone())
+    };
+    let (a, b) = (word(0), word(1));
+    let s = builder.add_words(&[&a, &b]).unwrap();
+    let t = builder.add_words(&[&a, &b, &s]).unwrap();
+    let pool: Vec<_> = s.iter().chain(&t).chain(&w).cloned().collect();
+    let mut chain = pool[0].clone();
+    for i in 0..gates {
+        let parity = builder.xor(&chain, &pool[(i + 1) % pool.len()]).unwrap();
+        let left = builder.derive(parity).unwrap();
+        let linear = builder
+            .xor(
+                &pool[(i + 2) % pool.len()],
+                &BinaryWire::constant(i % 2 == 0),
+            )
+            .unwrap();
+        chain = builder
+            .assign(linear, Some([left, pool[(i + 3) % pool.len()].clone()]))
+            .unwrap();
+    }
+    for (row, bits) in [(1, &t[..BYTE]), (2, &s[..BYTE]), (3, &w[..])] {
+        builder.bind((0, row), bits).unwrap();
+    }
+    builder.build()
+}
+
+// A device key whose schedule spans several zstd frames and holds word
+// additions proves as the stock key, also after a round trip through bytes.
+#[cfg(feature = "device-key")]
+#[test]
+fn device_key_proves_long_schedules_as_the_stock_key() {
+    let (a, b) = (0xfedc_ba98u32, 0x8765_4321u32);
+    let s = a.wrapping_add(b);
+    let words = Words {
+        x: 0,
+        y: a.wrapping_add(b).wrapping_add(s) as u8,
+        z: s as u8,
+        w: Fp::from(u64::from(a) | (u64::from(b) << WORD32)),
+    };
+    let public = [Fp::from(u64::from(words.z))];
+    // The chain's only inputs are `w`'s bits, which follow `x` and `y` here.
+    let inputs = word_inputs(0, 0, words.w.to_repr())[2 * BYTE..].to_vec();
+    for gates in CHAIN_GATES {
+        let keys = DeviceKeys::new(|| {
+            HinokiKey::from_circuit_with_separated_binary(
+                4,
+                &Words::default(),
+                b"test chained words",
+                InstanceShape::unbounded([1]),
+                chain_circuit(gates),
+                word_profile("beep-mask-pallas-compact:6-8", Some(16)),
+            )
+            .unwrap()
+        });
+        let bytes = keys
+            .prove(&words, &[&public], &inputs)
+            .expect("a chain proof");
+        assert!(keys.verify(&[&public], &bytes), "{gates} gates");
+    }
+}
+
+/// [`Words`] that makes and checks a stock proof of the same witness while it
+/// synthesizes, so both run on the thread of the proof.
+#[cfg(feature = "device-key")]
+struct NestedWords<'a> {
+    words: Words,
+    key: &'a HinokiKey,
+    public: &'a [Fp],
+    inputs: &'a [bool],
+}
+
+#[cfg(feature = "device-key")]
+impl Circuit<Fp> for NestedWords<'_> {
+    type Config = (Column<Advice>, Column<Instance>);
+    type FloorPlanner = SimpleFloorPlanner;
+
+    fn without_witnesses(&self) -> Self {
+        Self {
+            words: Words::default(),
+            ..*self
+        }
+    }
+
+    fn configure(meta: &mut ConstraintSystem<Fp>) -> Self::Config {
+        Words::configure(meta)
+    }
+
+    fn synthesize(&self, config: Self::Config, layouter: impl Layouter<Fp>) -> Result<(), Error> {
+        let proof = self
+            .key
+            .prove_circuit_with_binary(&self.words, &[self.public], self.inputs)
+            .unwrap();
+        assert!(self.key.verify(&[self.public], &proof));
+        self.words.synthesize(config, layouter)
+    }
+}
+
+// A stock proof and its check that run on a device proof's thread, here from
+// the circuit's synthesizer, work, and the device proof still does after them.
+#[cfg(feature = "device-key")]
+#[test]
+fn a_stock_key_works_during_a_device_proof() {
+    let (key, device) = (separated_word_key(), separated_word_key().into_device());
+    let (words, public, inputs) = words_witness();
+    let circuit = NestedWords {
+        words,
+        key: &key,
+        public: &public,
+        inputs: &inputs,
+    };
+    let proof = device
+        .prove_circuit_with_binary(&circuit, &[&public], &inputs)
+        .unwrap();
+    assert!(key.verify(&[&public], &proof));
 }
 
 #[test]
