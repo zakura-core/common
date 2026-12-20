@@ -113,6 +113,15 @@ fn commitment_matches_independent_vectors() {
 }
 
 #[test]
+fn trapdoor_derivation_matches_independent_vectors() {
+    for vector in test_vectors() {
+        let sk = Case::from(&vector).sk;
+        let trapdoor = KeyCommitmentTrapdoor::from_spending_key(&sk);
+        assert_eq!(trapdoor.to_bytes(), vector.derived_trapdoor);
+    }
+}
+
+#[test]
 fn proves_each_vector() {
     for vector in test_vectors() {
         let case = Case::from(&vector);
