@@ -90,6 +90,8 @@ std = ["corez/std", "sensei?/std", "orchard-legacy?/std"]
 test-dependencies = ["wallet", "sensei?/test-dependencies", "orchard-legacy?/test-dependencies", "proptest", "rand/std", "rand/std_rng"]
 # Enables witness replacement in the Recovery circuit tests.
 test-rigidity = ["orchard-legacy?/test-rigidity"]
+# Lets the key switch authorization tests write the device prover's data again.
+test-device-key = ["hinoki?/device-key"]
 # Backend-specific components and typed witnesses for external circuit composition.
 circuit-composition = ["backend-halo2", "prover"]
 unstable-frost = ["dep:visibility"]
