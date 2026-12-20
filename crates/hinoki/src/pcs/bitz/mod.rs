@@ -643,30 +643,75 @@ pub(super) fn reduce(
     drop(sources);
     let (lane_point, row_point) = data_point.split_at(shape.columns_log + FOLD_LOG);
     let lanes = equality_table(lane_point);
-    let rows = equality_table(row_point);
+    // The low-memory prover keeps the row weights as two factors.
+    let (row_low, row_high, row_split) = if lowmem {
+        integer_folds::split_equality(row_point)
+    } else {
+        (equality_table(row_point), Vec::new(), 0)
+    };
+    let row_weight = |i: usize| {
+        if lowmem {
+            row_low[i & (row_low.len() - 1)] * row_high[i >> row_split]
+        } else {
+            row_low[i]
+        }
+    };
     let branches = [F::ONE + branch, branch];
     let mut padding = vec![F::ZERO; layout.end_word() * WORD_BITS - layout.first_bit];
     for tree in trees {
         let scale = branches[tree.lane / width] * lanes[tree.lane % width];
-        for (factor, &weight) in tree.factors.into_iter().zip(&rows) {
-            target += project_factor(factor, scale * weight, layout.first_bit, &mut padding);
+        let rows = if lowmem {
+            tree.factors.len()
+        } else {
+            row_low.len()
+        };
+        for (i, factor) in tree.factors.into_iter().enumerate().take(rows) {
+            target += project_factor(
+                factor,
+                scale * row_weight(i),
+                layout.first_bit,
+                &mut padding,
+            );
         }
     }
-    let mut result = row_claim(shape, images, &data_point, target)?;
-    let [(rows, columns)] = result.terms.as_mut_slice() else {
-        unreachable!()
+    drop(row_low);
+    let mut result = if let Some(factors) = row_factors {
+        integer_folds::factored_row_claim(
+            shape,
+            factors,
+            powers,
+            &data_point,
+            target,
+            active_columns,
+            branches[0],
+        )
+    } else {
+        let mut result = row_claim(shape, images, &data_point, target)?;
+        let [(rows, columns)] = result.terms.as_mut_slice() else {
+            unreachable!()
+        };
+        columns[active_columns..].fill(F::ZERO);
+        rows.iter_mut().for_each(|row| *row *= branches[0]);
+        result
     };
-    columns[active_columns..].fill(F::ZERO);
-    rows.iter_mut().for_each(|row| *row *= branches[0]);
     // The data forest sees zeroes at pad addresses. Remove its weights
     // there before opening the actual padded witness.
     for (offset, weight) in padding.iter_mut().enumerate() {
         let bit = layout.first_bit + offset;
-        *weight += rows[bit % shape.rows()] * columns[bit / shape.rows()];
+        let (row, column) = (bit % shape.rows(), bit / shape.rows());
+        *weight += match (&result.row_term, result.terms.first()) {
+            (Some((rows, columns)), _) => rows(row) * columns[column],
+            (None, Some((rows, columns))) => rows[row] * columns[column],
+            (None, None) => unreachable!("one row claim term"),
+        };
     }
-    result
-        .terms
-        .extend(padding_terms(shape, layout.first_bit, &padding));
+    if lowmem {
+        result.sparse = (layout.first_bit, padding);
+    } else {
+        result
+            .terms
+            .extend(padding_terms(shape, layout.first_bit, &padding));
+    }
     result.mask_weights = mask_weights;
     if let (Some(start), Some(folded), Some(prepared)) = (start, folded, prepared) {
         eprintln!(

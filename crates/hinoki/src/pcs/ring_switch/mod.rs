@@ -184,6 +184,8 @@ fn bit_sumcheck_lowmem(
     let SumClaimGf {
         terms,
         streamed,
+        sparse,
+        row_term,
         mut target,
         ..
     } = claim;
@@ -206,6 +208,24 @@ fn bit_sumcheck_lowmem(
                         visit((column << rows_log) | row, weight * value);
                     }
                 }
+            }
+        }
+        if let Some((rows, columns)) = &row_term {
+            for row in 0..1 << rows_log {
+                let value = rows(row);
+                if value == F::ZERO {
+                    continue;
+                }
+                for (column, &weight) in columns.iter().enumerate() {
+                    if weight != F::ZERO {
+                        visit((column << rows_log) | row, weight * value);
+                    }
+                }
+            }
+        }
+        for (offset, &weight) in sparse.1.iter().enumerate() {
+            if weight != F::ZERO {
+                visit(sparse.0 + offset, weight);
             }
         }
         if let Some(projection) = &streamed {
