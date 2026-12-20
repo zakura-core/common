@@ -23,7 +23,7 @@ use crate::transaction::{
     Transaction, TxVersion,
     components::orchard::bundle_version_for_branch,
     fees::{
-        FeeRule,
+        FeeRule, IronwoodFeeInputs,
         transparent::{InputView, OutputView},
     },
     sighash::SighashError,
@@ -851,7 +851,7 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
                 0,
                 0,
                 orchard_actions,
-                ironwood_actions,
+                IronwoodFeeInputs::without_payloads(ironwood_actions),
             )
             .map_err(FeeError::FeeRule)
     }
@@ -2271,7 +2271,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                             .map_err(FeeError::Bundle)
                     })?,
                 orchard_action_count(self.orchard_builder.as_ref()).map_err(FeeError::Bundle)?,
-                orchard_action_count(self.ironwood_builder.as_ref()).map_err(FeeError::Bundle)?,
+                IronwoodFeeInputs::without_payloads(
+                    orchard_action_count(self.ironwood_builder.as_ref())
+                        .map_err(FeeError::Bundle)?,
+                ),
             )
             .map_err(FeeError::FeeRule)
     }
