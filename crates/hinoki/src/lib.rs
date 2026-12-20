@@ -13,6 +13,7 @@ mod binary_field;
 mod circuit;
 mod fp64_field;
 mod instance;
+mod lowmem;
 mod multicore;
 mod pcs;
 mod proof;
@@ -24,4 +25,5 @@ pub use circuit::binary_circuit::{
 pub use circuit::layout::CellAddress;
 pub use circuit::synthesis::{CircuitLayout, advice_column_index};
 pub use instance::{InstanceShape, InstanceValue};
+pub use lowmem::DeviceKey;
 pub use proof::{HinokiKey, HinokiProof, HinokiVerifier, OpeningProfile};

@@ -95,6 +95,9 @@ fn bit_sumcheck(
     if witness.is_none() {
         return verify_bit_sumcheck(exchange, shape, claim);
     }
+    if crate::lowmem::active() {
+        return bit_sumcheck_lowmem(exchange, shape, claim, witness?, masks);
+    }
     let SumClaimGf {
         terms, mut target, ..
     } = claim;
@@ -159,6 +162,195 @@ fn bit_sumcheck(
         target,
         weight: weights[0],
     })
+}
+
+/// Rounds proved from accumulated witness patterns before folding the weights.
+const ACCUMULATED_ROUNDS: usize = 4;
+
+/// Prove [`bit_sumcheck`] without materializing row tables of the full height.
+/// The claim's weights are visited twice: once into accumulators indexed by
+/// the low row bits and the witness pattern of their 16-row block, which give
+/// the first four rounds, then folded by those challenges into tables of
+/// `rows / 16` entries per weighted column. Every round message equals the
+/// dense prover's.
+fn bit_sumcheck_lowmem(
+    exchange: &mut Exchange<'_>,
+    shape: Shape,
+    claim: SumClaimGf<'_>,
+    witness: &Packed,
+    masks: Option<&[F]>,
+) -> Option<Terminal> {
+    const BLOCK: usize = 1 << ACCUMULATED_ROUNDS;
+    let SumClaimGf {
+        terms, mut target, ..
+    } = claim;
+    let rows_log = shape.log_rows();
+    let row_mask = shape.rows() - 1;
+    let column_words = shape.rows() / 64;
+    let pattern = |address: usize| -> usize {
+        let row = address & row_mask;
+        let word = witness.words[(address >> rows_log) * column_words + row / 64];
+        ((word >> (row & 63 & !(BLOCK - 1))) & 0xffff) as usize
+    };
+    let visit_all = |visit: &mut dyn FnMut(usize, F)| {
+        for (rows, columns) in &terms {
+            for (column, &weight) in columns.iter().enumerate() {
+                if weight == F::ZERO {
+                    continue;
+                }
+                for (row, &value) in rows.iter().enumerate() {
+                    if value != F::ZERO {
+                        visit((column << rows_log) | row, weight * value);
+                    }
+                }
+            }
+        }
+    };
+
+    // Pass 1: M[b][c] = sum over blocks of W(block, b) * w(block, c).
+    let mut low = vec![[F::ZERO; 256]; BLOCK];
+    let mut high = vec![[F::ZERO; 256]; BLOCK];
+    visit_all(&mut |address, weight| {
+        let b = address & (BLOCK - 1);
+        let bits = pattern(address);
+        low[b][bits & 0xff] += weight;
+        high[b][bits >> 8] += weight;
+    });
+    let mut m = [[F::ZERO; BLOCK]; BLOCK];
+    for b in 0..BLOCK {
+        for byte in 0..256 {
+            for bit in set_bits(byte as u128) {
+                m[b][bit] += low[b][byte];
+                m[b][8 + bit] += high[b][byte];
+            }
+        }
+    }
+    drop((low, high));
+
+    let mut point = Vec::with_capacity(shape.log_bits());
+    for j in 0..ACCUMULATED_ROUNDS {
+        let eq = equality_table(&point);
+        let bound = (1 << j) - 1;
+        let mut endpoint = F::ZERO;
+        let mut quadratic = F::ZERO;
+        for (b, row) in m.iter().enumerate() {
+            for (c, &value) in row.iter().enumerate() {
+                if b >> (j + 1) != c >> (j + 1) || value == F::ZERO {
+                    continue;
+                }
+                let term = eq[b & bound] * eq[c & bound] * value;
+                quadratic += term;
+                if (b | c) >> j & 1 == 0 {
+                    endpoint += term;
+                }
+            }
+        }
+        let challenge = message_round(
+            exchange,
+            Some([endpoint, quadratic]),
+            masks,
+            point.len(),
+            &mut target,
+        )?;
+        point.push(challenge);
+    }
+
+    // Pass 2: fold the weights and the witness by the first challenges.
+    let eq = equality_table(&point);
+    let mut folded: Vec<Option<Vec<F>>> = vec![None; shape.columns()];
+    visit_all(&mut |address, weight| {
+        let row = address & row_mask;
+        folded[address >> rows_log].get_or_insert_with(|| vec![F::ZERO; shape.rows() / BLOCK])
+            [row / BLOCK] += eq[row % BLOCK] * weight;
+    });
+    let lookup = |offset: usize| -> [F; 256] {
+        std::array::from_fn(|byte| {
+            set_bits(byte as u128).fold(F::ZERO, |sum, bit| sum + eq[offset + bit])
+        })
+    };
+    let (low, high) = (lookup(0), lookup(8));
+    let (mut weights_tables, mut witness_tables): (Vec<_>, Vec<_>) = folded
+        .into_iter()
+        .enumerate()
+        .filter_map(|(column, table)| {
+            let table = table?;
+            let values = (0..shape.rows() / BLOCK)
+                .map(|block| {
+                    let bits = pattern((column << rows_log) | (block * BLOCK));
+                    low[bits & 0xff] + high[bits >> 8]
+                })
+                .collect::<Vec<_>>();
+            Some(((column, table), values))
+        })
+        .unzip();
+    while weights_tables[0].1.len() > 1 {
+        let coefficients = weights_tables
+            .iter()
+            .zip(&witness_tables)
+            .map(|((_, weights), values)| round(values, weights))
+            .fold([F::ZERO; 2], sum_pair);
+        let challenge = message_round(
+            exchange,
+            Some(coefficients),
+            masks,
+            point.len(),
+            &mut target,
+        )?;
+        point.push(challenge);
+        for ((_, weights), values) in weights_tables.iter_mut().zip(&mut witness_tables) {
+            bind(weights, challenge);
+            bind(values, challenge);
+        }
+    }
+    drop(witness_tables);
+
+    let mut weights = vec![F::ZERO; shape.columns()];
+    for (column, table) in &weights_tables {
+        weights[*column] = table[0];
+    }
+    let mut columns = folded_rows_factored(shape, &point, witness);
+    while weights.len() > 1 {
+        let coefficients = round(&columns, &weights);
+        let challenge = message_round(
+            exchange,
+            Some(coefficients),
+            masks,
+            point.len(),
+            &mut target,
+        )?;
+        point.push(challenge);
+        bind(&mut weights, challenge);
+        bind(&mut columns, challenge);
+    }
+    Some(Terminal {
+        point,
+        target,
+        weight: weights[0],
+    })
+}
+
+/// [`folded_rows`] with the row equality table split into two factors.
+fn folded_rows_factored(shape: Shape, point: &[F], witness: &Packed) -> Vec<F> {
+    let split = point.len() / 2;
+    let low = equality_table(&point[..split]);
+    let high = equality_table(&point[split..]);
+    let words = shape.rows() / 64;
+    witness
+        .words
+        .chunks_exact(words)
+        .map(|column| {
+            let mut sums = vec![F::ZERO; high.len()];
+            for (i, &bits) in column.iter().enumerate() {
+                for bit in set_bits(u128::from(bits)) {
+                    let row = i * 64 + bit;
+                    sums[row >> split] += low[row & (low.len() - 1)];
+                }
+            }
+            sums.iter()
+                .zip(&high)
+                .fold(F::ZERO, |sum, (&s, &h)| sum + s * h)
+        })
+        .collect()
 }
 
 fn verify_bit_sumcheck(
