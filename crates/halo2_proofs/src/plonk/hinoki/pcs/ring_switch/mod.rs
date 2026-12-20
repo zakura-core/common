@@ -185,7 +185,10 @@ fn bit_sumcheck_lowmem(
 ) -> Option<Terminal> {
     const BLOCK: usize = 1 << ACCUMULATED_ROUNDS;
     let SumClaimGf {
-        terms, mut target, ..
+        terms,
+        streamed,
+        mut target,
+        ..
     } = claim;
     let rows_log = shape.log_rows();
     let row_mask = shape.rows() - 1;
@@ -207,6 +210,9 @@ fn bit_sumcheck_lowmem(
                     }
                 }
             }
+        }
+        if let Some(projection) = &streamed {
+            projection.for_each(&mut *visit);
         }
     };
 

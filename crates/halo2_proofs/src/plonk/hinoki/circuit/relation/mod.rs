@@ -728,7 +728,7 @@ impl Relation {
             return Err("wrong instance columns");
         }
         let mut packed = Packed::new(self.bits);
-        let mut binary_operands = Vec::with_capacity(self.binary.products.len());
+        let mut binary_operands = Vec::with_capacity(self.binary.product_count());
         let binary_bits = self
             .binary
             .evaluate_recording_products(inputs, |pair| binary_operands.push(pair))?;

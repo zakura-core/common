@@ -17,7 +17,7 @@ use self::{
 use super::{
     binary_field::{F128 as F, dot, equality_table},
     circuit::relation::Packed,
-    proof::reductions::binary_sumcheck::BinaryWeights,
+    proof::reductions::binary_sumcheck::{BinaryWeights, StreamedProjection},
     transcript::Blake3Transcript,
 };
 
@@ -79,6 +79,7 @@ type Weights = (Vec<F>, Vec<F>);
 pub(super) struct SumClaimGf<'a> {
     terms: Vec<Weights>,
     binary: Option<BinaryWeights<'a>>,
+    streamed: Option<StreamedProjection<'a>>,
     target: F,
     pub(super) mask_weights: Vec<F>,
 }
@@ -92,15 +93,27 @@ impl<'a> SumClaimGf<'a> {
         .then_some(Self {
             terms,
             binary: None,
+            streamed: None,
             target,
             mask_weights: Vec::new(),
         })
+    }
+
+    pub(super) fn streamed(projection: StreamedProjection<'a>, target: F) -> Self {
+        Self {
+            terms: Vec::new(),
+            binary: None,
+            streamed: Some(projection),
+            target,
+            mask_weights: Vec::new(),
+        }
     }
 
     pub(super) fn deferred(binary: BinaryWeights<'a>, target: F) -> Self {
         Self {
             terms: Vec::new(),
             binary: Some(binary),
+            streamed: None,
             target,
             mask_weights: Vec::new(),
         }
@@ -406,6 +419,10 @@ fn batch<'a>(
         if let Some(mut weights) = binary.binary {
             weights.scale(beta);
             arithmetic.binary = Some(weights);
+        }
+        if let Some(mut projection) = binary.streamed {
+            projection.scale(beta);
+            arithmetic.streamed = Some(projection);
         }
     }
     arithmetic

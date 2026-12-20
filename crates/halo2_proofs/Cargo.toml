@@ -30,7 +30,10 @@ pasta_curves = { workspace = true, features = ["default", "deferred", "glv"] }
 plotters = { version = "0.3.0", optional = true, default-features = false }
 rand = { version = "0.10", features = ["sys_rng"], optional = true, default-features = false }
 rand_core = { version = "0.10", default-features = false }
+# Low-memory device key: zstd frames, encoded on the host and decoded in pure Rust.
+ruzstd = { version = "0.8", default-features = false, optional = true }
 tracing = "0.1"
+zstd = { version = "0.13", optional = true }
 
 [target.'cfg(all(target_arch = "aarch64", target_family = "unix"))'.dependencies]
 pasta_curves = { workspace = true, features = ["default", "aarch64-asm"] }
@@ -79,7 +82,7 @@ unstable-prover-fingerprint = []
 unstable-circuit-fixtures = []
 
 # Experimental sumcheck backend over Pallas with BitZ + BEEP openings.
-unstable-hinoki = ["dep:blake3", "dep:rand"]
+unstable-hinoki = ["dep:blake3", "dep:rand", "dep:ruzstd", "dep:zstd"]
 
 [[example]]
 name = "circuit-layout"
