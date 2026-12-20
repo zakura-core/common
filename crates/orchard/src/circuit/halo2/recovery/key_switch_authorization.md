@@ -59,9 +59,12 @@ other column length or a word out of range, so each `(C, M)` has one encoding.
 # Security
 
 **Hiding.** `PRF^expand` is a pseudorandom function (§ 4.1.2). Under a uniform,
-secret `r`, `C` reveals nothing about the keys or `extra`. A wallet picks a fresh
-`r` for every `C` it publishes. Two commitments to the same keys under different
-`r` can't be linked. The same `r` and `extra` give the same `C`. The proof hides
+secret `r`, `C` reveals nothing about the keys or `extra`. A wallet derives `r`
+as the first 32 bytes of `PRF^expand_sk([0xFD])`
+(`KeyCommitmentTrapdoor::from_spending_key`), so `r` is as secret as `sk` and the
+wallet can recompute it to open `C` again. One `sk` always gives the same `r`, so
+its commitments differ only by `extra`: two with different `extra` can't be
+linked, and the same `extra` gives the same `C`. The proof hides
 `sk`, `r` and `extra` only as far as Hinoki's witness masking does, and Halo 2
 still lists a complete zero-knowledge analysis of Hinoki as open.
 
@@ -110,9 +113,12 @@ key as a field element, it must range-check `ak` and `nk` below `q_P` and
 
 - `D` (`COMMITMENT_DOMAIN`). It's unused among the `PRF^expand` inputs of § 4.1.2
   and the ZIPs, and needs an assignment in the specification.
+- `0xFD` (`TRAPDOOR_DOMAIN`), which derives `r` from `sk`. It's unused in the same
+  places. The statement doesn't read it, so changing it changes only the derived
+  `r`.
 - `TRANSCRIPT_DOMAIN`. It follows the JoinSplit's
   `zcash/ironwood-bitz-signed-recovery/native-pallas/v1`, and still carries this
   statement's earlier name, `key-binding`.
 
-Changing either one changes `KEY_DIGEST`, the test vectors and the stored device
-proof.
+Changing `D` or `TRANSCRIPT_DOMAIN` changes `KEY_DIGEST`, the test vectors and the
+stored device proof.
