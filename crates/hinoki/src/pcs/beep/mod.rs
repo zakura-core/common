@@ -38,12 +38,14 @@ impl Binding {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 struct Level {
     lanes_log: usize,
     inverse_rate_log: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Policy {
     packed_log: usize,
     levels: [Level; 2],

@@ -40,6 +40,7 @@ const QUOTIENT_LIMIT: u64 = 1 << QUOTIENT_BITS;
 const QUOTIENT_BYTES: usize = QUOTIENT_BITS.div_ceil(8);
 
 #[derive(Clone, Copy)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Layout {
     pub(crate) shape: Shape,
     first_bit: usize,

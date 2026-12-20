@@ -7,6 +7,7 @@ use super::circuit::layout::bits;
 
 /// The exact public cells accepted by a key, in column and row order.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub struct InstanceShape {
     columns: Vec<Vec<InstanceValue>>,
 }
@@ -80,6 +81,7 @@ impl InstanceShape {
 
 /// The allowed field encodings of one public input.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub enum InstanceValue {
     /// Any Pallas base-field element.
     Field,
