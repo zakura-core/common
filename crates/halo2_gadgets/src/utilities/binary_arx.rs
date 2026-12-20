@@ -70,10 +70,12 @@ fn carry(
     circuit.assign(a.clone(), Some([a.clone().xor(b)?, a.clone().xor(c)?]))
 }
 
+/// Return `a + b`, first naming `b` in place if `name` is set (see `name_operand`).
 fn add<const N: usize>(
     circuit: &mut BinaryCircuitBuilder,
     a: &Word<N>,
-    b: &Word<N>,
+    b: &mut Word<N>,
+    name: bool,
 ) -> Result<Word<N>, &'static str> {
     if circuit.folds_constants() {
         if is_zero(a) {
@@ -83,7 +85,11 @@ fn add<const N: usize>(
             return Ok(a.clone());
         }
     }
-    if circuit.use_word_addition(2) {
+    let words = circuit.use_word_addition(2);
+    if name {
+        name_operand(circuit, b, words)?;
+    }
+    if words {
         return circuit.add_words(&[a, b]);
     }
     let mut carry_in = BinaryWire::default();
@@ -96,36 +102,39 @@ fn add<const N: usize>(
     })
 }
 
+/// Return `a + b + c`, naming `b` in place first (see `name_operand`).
 fn add_three<const N: usize>(
     circuit: &mut BinaryCircuitBuilder,
     a: &Word<N>,
-    b: &Word<N>,
+    b: &mut Word<N>,
     c: &Word<N>,
 ) -> Result<Word<N>, &'static str> {
     if circuit.folds_constants() {
         if is_zero(a) {
-            return add(circuit, b, c);
+            return add(circuit, b, &mut c.clone(), false);
         }
         if is_zero(b) {
-            return add(circuit, a, c);
+            return add(circuit, a, &mut c.clone(), false);
         }
         if is_zero(c) {
-            return add(circuit, a, b);
+            return add(circuit, a, b, true);
         }
     }
-    if circuit.use_word_addition(3) {
+    let words = circuit.use_word_addition(3);
+    name_operand(circuit, b, words)?;
+    if words {
         return circuit.add_words(&[a, b, c]);
     }
     // Carry-save addition writes a+b+c as parity + 2*majority.
     let parity = try_word::<N>(|i| a[i].clone().xor(&b[i])?.xor(&c[i]))?;
-    let shifted = try_word(|i| {
+    let mut shifted = try_word(|i| {
         if i == 0 {
             Ok(BinaryWire::default())
         } else {
             carry(circuit, &a[i - 1], &b[i - 1], &c[i - 1])
         }
     })?;
-    add(circuit, &parity, &shifted)
+    add(circuit, &parity, &mut shifted, false)
 }
 
 pub(crate) fn mix<const N: usize>(
@@ -136,13 +145,45 @@ pub(crate) fn mix<const N: usize>(
     y: &Word<N>,
     rotations: [usize; 4],
 ) -> Result<(), &'static str> {
-    state[a] = add_three(circuit, &state[a], &state[b], x)?;
+    let addend = state[a].clone();
+    state[a] = add_three(circuit, &addend, &mut state[b], x)?;
     state[d] = xor_rotated_right(&state[d], &state[a], rotations[0])?;
-    state[c] = add(circuit, &state[c], &state[d])?;
+    let addend = state[c].clone();
+    state[c] = add(circuit, &addend, &mut state[d], true)?;
     state[b] = xor_rotated_right(&state[b], &state[c], rotations[1])?;
-    state[a] = add_three(circuit, &state[a], &state[b], y)?;
+    let addend = state[a].clone();
+    state[a] = add_three(circuit, &addend, &mut state[b], y)?;
     state[d] = xor_rotated_right(&state[d], &state[a], rotations[2])?;
-    state[c] = add(circuit, &state[c], &state[d])?;
+    let addend = state[c].clone();
+    state[c] = add(circuit, &addend, &mut state[d], true)?;
     state[b] = xor_rotated_right(&state[b], &state[c], rotations[3])?;
     Ok(())
+}
+
+/// Name each bit of `word`, an addend the caller keeps XORing, as one wire.
+/// Without this, `state[b]` and `state[d]` in `mix` gain a wire with every mix
+/// and every later gate carries the whole form. A word addition (`words`)
+/// commits a copy of each operand bit that is not already one slot, so commit
+/// the bit here instead and keep it, which adds no bit. Otherwise derive it,
+/// which commits nothing.
+fn name_operand<const N: usize>(
+    circuit: &mut BinaryCircuitBuilder,
+    word: &mut Word<N>,
+    words: bool,
+) -> Result<(), &'static str> {
+    for bit in word {
+        if !words {
+            *bit = circuit.derive(core::mem::take(bit))?;
+        } else if bit.constant_value().is_none() && !is_slot(circuit, bit)? {
+            *bit = circuit.assign(core::mem::take(bit), None)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `bit` is one committed slot, possibly inverted: an operand bit a
+/// word addition takes as it is.
+fn is_slot(circuit: &BinaryCircuitBuilder, bit: &BinaryWire) -> Result<bool, &'static str> {
+    let inverted = bit.clone().xor(&BinaryWire::constant(true))?;
+    Ok(circuit.wire_index(bit).is_ok() || circuit.wire_index(&inverted).is_ok())
 }
