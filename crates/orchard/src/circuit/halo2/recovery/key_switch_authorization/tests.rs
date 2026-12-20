@@ -1,5 +1,5 @@
 //! Checks of the key switch authorization statement against independent vectors, wrong
-//! witnesses and public inputs.
+//! witnesses and public inputs, and a proof from the device prover.
 
 use std::{fs, sync::OnceLock};
 
@@ -13,6 +13,14 @@ use crate::{
 
 const DESCRIPTION_PATH: &str =
     "src/circuit_data/circuit_description_ironwood_key_switch_authorization";
+const DEVICE_PROOF_PATH: &str =
+    "src/circuit_data/circuit_proof_test_case_ironwood_key_switch_authorization_device.bin";
+/// A proof of vector 0 from the low-memory Hinoki prover, which a Keystone runs.
+/// Setting `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` proves it again on the host,
+/// along with the key digest.
+const DEVICE_PROOF: &[u8] = include_bytes!(
+    "../../../../circuit_data/circuit_proof_test_case_ironwood_key_switch_authorization_device.bin"
+);
 
 /// The key, compiled once per test process.
 fn key() -> &'static KeySwitchAuthKey {
@@ -225,4 +233,26 @@ fn rejects_a_key_that_omits_a_delegated_hash() {
         );
         assert!(key.is_err(), "without hash {omitted}");
     }
+}
+
+#[test]
+fn verifies_a_device_proof() {
+    let case = Case::vector(0);
+    if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
+        // The pinned digest may be the one being replaced, so don't check it here.
+        let device = compile(PROFILE).unwrap().into_device();
+        let (circuit, preimages) = case.witness();
+        let instance = case.instance();
+        let instance = instance_refs(&instance);
+        let bits = preimage_bits(&preimages);
+        let proof = device
+            .prove_circuit_with_binary(&circuit, &instance, &bits)
+            .unwrap();
+        fs::write(DEVICE_PROOF_PATH, proof.to_bytes()).expect("write the device proof");
+        return;
+    }
+    let proof = KeySwitchAuthProof::from_bytes(DEVICE_PROOF.to_vec());
+    assert!(key().verify(&case.commitment, &case.message, &proof));
+    let other = Case::vector(1);
+    assert!(!key().verify(&other.commitment, &case.message, &proof));
 }

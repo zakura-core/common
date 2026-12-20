@@ -3523,6 +3523,7 @@ dependencies = [
  "subtle",
  "tracing",
  "visibility",
+ "zakura-halo2-proofs",
  "zakura-note-encryption",
  "zakura-orchard-legacy",
  "zakura-sensei",
