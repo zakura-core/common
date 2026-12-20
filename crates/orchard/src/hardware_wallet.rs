@@ -5,18 +5,26 @@
 
 use alloc::vec::Vec;
 use core::fmt;
-use rand::CryptoRng;
 
 #[cfg(feature = "recovery-circuit")]
 pub(crate) mod key_switch;
 
-use crate::{keys::FullViewingKey, note::PRF_EXPAND_PERSONALIZATION};
+use crate::{
+    keys::{FullViewingKey, SpendingKey},
+    note::PRF_EXPAND_PERSONALIZATION,
+};
 
 /// The byte length of an Orchard spending key.
 pub(crate) const KEY_BYTES: usize = 32;
 /// The `PRF^expand` domain `D` of the key commitment. Not yet assigned in the
 /// specification: no `PRF^expand` input of § 4.1.2 or a ZIP starts with it.
 pub(crate) const COMMITMENT_DOMAIN: u8 = 0xfe;
+/// The `PRF^expand` domain that derives `s` from `sk`, in
+/// [`TrapdoorSecret::from_spending_key`]. Not yet assigned either.
+const TRAPDOOR_SECRET_DOMAIN: u8 = 0xfd;
+/// The `PRF^expand` domain that derives `r` from `s`, in [`TrapdoorSecret::trapdoor`].
+/// Not yet assigned either.
+const TRAPDOOR_DOMAIN: u8 = 0xfc;
 /// The byte length of the data committed beside the keys, which fits a Bonsai v2
 /// public key.
 pub(crate) const KEY_COMMITMENT_EXTRA_BYTES: usize = 36;
@@ -72,8 +80,8 @@ impl KeyCommitment {
     }
 }
 
-/// The randomness `r` of a [`KeyCommitment`]. A wallet picks a fresh one for
-/// each commitment it publishes, since it is all that hides the keys.
+/// The trapdoor `r` of a [`KeyCommitment`], which is all that hides the keys. A
+/// wallet derives it with [`TrapdoorSecret::trapdoor`].
 #[derive(Clone)]
 pub struct KeyCommitmentTrapdoor([u8; KEY_BYTES]);
 
@@ -86,13 +94,6 @@ impl fmt::Debug for KeyCommitmentTrapdoor {
 }
 
 impl KeyCommitmentTrapdoor {
-    /// Samples a uniformly random trapdoor.
-    pub fn random(rng: &mut impl CryptoRng) -> Self {
-        let mut bytes = [0; KEY_BYTES];
-        rng.fill_bytes(&mut bytes);
-        Self(bytes)
-    }
-
     /// Parses a trapdoor from its encoding. Every byte string is one.
     pub fn from_bytes(bytes: [u8; KEY_BYTES]) -> Self {
         Self(bytes)
@@ -102,6 +103,62 @@ impl KeyCommitmentTrapdoor {
     pub fn to_bytes(&self) -> [u8; KEY_BYTES] {
         self.0
     }
+}
+
+/// The secret `s` that a wallet derives each [`KeyCommitmentTrapdoor`] from.
+///
+/// Opening a commitment again needs its `r`, so `r` comes from `s` and `s` from `sk`,
+/// rather than from a random source: a wallet restored from its seed recovers both,
+/// and a device hands `s` to the phone it pairs with, so both derive each `r` without
+/// sending it. Each `extra`, such as each Bonsai public key, gets its own `r`. `s`
+/// authorizes nothing, but with the viewing keys and an `extra` it shows which
+/// commitment is the wallet's, so keep it as private as those keys.
+#[derive(Clone)]
+pub struct TrapdoorSecret([u8; KEY_BYTES]);
+
+impl fmt::Debug for TrapdoorSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Deliberately redacted: the secret gives every trapdoor.
+        f.debug_struct("TrapdoorSecret").finish_non_exhaustive()
+    }
+}
+
+impl TrapdoorSecret {
+    /// Derives the wallet's secret from `sk`: the first 32 bytes of
+    /// `PRF^expand_sk([0xFD])`.
+    pub fn from_spending_key(sk: &SpendingKey) -> Self {
+        Self(prf_expand(sk.to_bytes(), &[&[TRAPDOOR_SECRET_DOMAIN]]))
+    }
+
+    /// Derives the trapdoor of the commitment to `extra`: the first 32 bytes of
+    /// `PRF^expand_s([0xFC] || extra)`.
+    pub fn trapdoor(&self, extra: &KeyCommitmentExtra) -> KeyCommitmentTrapdoor {
+        KeyCommitmentTrapdoor(prf_expand(&self.0, &[&[TRAPDOOR_DOMAIN], &extra.0]))
+    }
+
+    /// Parses a secret from its encoding. Every byte string is one.
+    pub fn from_bytes(bytes: [u8; KEY_BYTES]) -> Self {
+        Self(bytes)
+    }
+
+    /// Returns the encoding of the secret.
+    pub fn to_bytes(&self) -> [u8; KEY_BYTES] {
+        self.0
+    }
+}
+
+/// The first `N` bytes of `PRF^expand_key(t)`, where `t` is `t_parts` concatenated.
+fn prf_expand<const N: usize>(key: &[u8; KEY_BYTES], t_parts: &[&[u8]]) -> [u8; N] {
+    let mut state = blake2b_simd::Params::new()
+        .personal(PRF_EXPAND_PERSONALIZATION)
+        .to_state();
+    state.update(key);
+    for part in t_parts {
+        state.update(part);
+    }
+    state.finalize().as_bytes()[..N]
+        .try_into()
+        .expect("N is at most the 64 bytes of PRF^expand")
 }
 
 /// The input of `PRF^expand` that gives the commitment: `r || D || fvk || extra`.
