@@ -80,6 +80,8 @@ pub mod circuit;
 #[cfg_attr(feature = "backend-halo2", path = "backend/halo2/constants.rs")]
 #[cfg_attr(feature = "backend-sensei", path = "backend/sensei/constants.rs")]
 mod constants;
+#[cfg(feature = "hardware-wallet")]
+pub mod hardware_wallet;
 pub mod keys;
 pub mod note;
 pub mod note_encryption;
