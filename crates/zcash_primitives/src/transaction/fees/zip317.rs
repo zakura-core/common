@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use core::cmp::max;
 
 use ::transparent::bundle::OutPoint;
+use orchard::bundle::opaque_payloads::OpaquePayloadLen;
 use zcash_protocol::{
     consensus::{self, BlockHeight},
     value::{BalanceError, Zatoshis},
@@ -38,6 +39,34 @@ pub const PQ_INPUT_BYTES_PER_ACTION: usize = 800;
 ///
 /// [ZIP 317]: https//zips.z.cash/zip-0317
 pub const P2PKH_STANDARD_OUTPUT_SIZE: usize = 34;
+
+/// The number of bytes of an Ironwood action's opaque payload that one logical action
+/// pays for. An Ironwood bundle of the opaque payload variant pays, for each action, one more
+/// logical action per started chunk of this many bytes of its entry, so that a
+/// 1,088-byte payload costs three extra logical actions.
+pub const OPAQUE_PAYLOAD_BYTES_PER_ACTION: usize = 500;
+
+/// Returns the number of logical actions an Ironwood bundle of `n_actions` actions pays
+/// for: one per action, and, for a bundle of the opaque payload variant whose entries are
+/// `opaque_payload_len` bytes long, `ceil(opaque_payload_len / 500)` more per action
+/// ([`OPAQUE_PAYLOAD_BYTES_PER_ACTION`]).
+///
+/// Pass the result as the `ironwood_logical_actions` argument of
+/// [`FeeRule::fee_required`]. Passing the bare Action count omits the charge for
+/// nonempty opaque payloads. Empty and absent payloads both add zero chunks.
+///
+/// The count saturates at `usize::MAX`, for which the fee computation returns an overflow
+/// error rather than panicking.
+///
+/// [`FeeRule::fee_required`]: crate::transaction::fees::FeeRule::fee_required
+pub fn ironwood_logical_actions(
+    n_actions: usize,
+    opaque_payload_len: Option<OpaquePayloadLen>,
+) -> usize {
+    let chunks_per_action =
+        opaque_payload_len.map_or(0, |len| len.get().div_ceil(OPAQUE_PAYLOAD_BYTES_PER_ACTION));
+    n_actions.saturating_add(n_actions.saturating_mul(chunks_per_action))
+}
 
 /// The minimum conventional fee computed from the standard [ZIP 317] constants. Equivalent to
 /// `MARGINAL_FEE * GRACE_ACTIONS`.
@@ -182,7 +211,7 @@ impl super::FeeRule for FeeRule {
         sapling_input_count: usize,
         sapling_output_count: usize,
         orchard_action_count: usize,
-        ironwood_action_count: usize,
+        ironwood_logical_actions: usize,
     ) -> Result<Zatoshis, Self::Error> {
         self.fee_required_with_pq(
             params,
@@ -193,7 +222,7 @@ impl super::FeeRule for FeeRule {
             sapling_input_count,
             sapling_output_count,
             orchard_action_count,
-            ironwood_action_count,
+            ironwood_logical_actions,
         )
     }
 
@@ -208,7 +237,7 @@ impl super::FeeRule for FeeRule {
         sapling_input_count: usize,
         sapling_output_count: usize,
         orchard_action_count: usize,
-        ironwood_action_count: usize,
+        ironwood_logical_actions: usize,
     ) -> Result<Zatoshis, Self::Error> {
         self.fee_required_with_shared_pq(
             params,
@@ -220,7 +249,7 @@ impl super::FeeRule for FeeRule {
             sapling_input_count,
             sapling_output_count,
             orchard_action_count,
-            ironwood_action_count,
+            ironwood_logical_actions,
         )
     }
 
@@ -236,7 +265,7 @@ impl super::FeeRule for FeeRule {
         sapling_input_count: usize,
         sapling_output_count: usize,
         orchard_action_count: usize,
-        ironwood_action_count: usize,
+        ironwood_logical_actions: usize,
     ) -> Result<Zatoshis, Self::Error> {
         let mut shared_pq_input_sizes = shared_pq_input_sizes.into_iter().peekable();
         if shared_pq_input_sizes.peek().is_some()
@@ -255,7 +284,7 @@ impl super::FeeRule for FeeRule {
             sapling_input_count,
             sapling_output_count,
             orchard_action_count,
-            ironwood_action_count,
+            ironwood_logical_actions,
         )
     }
 }
@@ -281,7 +310,7 @@ impl FeeRule {
         sapling_input_count: usize,
         sapling_output_count: usize,
         orchard_action_count: usize,
-        ironwood_action_count: usize,
+        ironwood_logical_actions: usize,
     ) -> Result<Zatoshis, FeeError> {
         let input_size = self
             .input_bytes_per_action_override
@@ -329,13 +358,17 @@ impl FeeRule {
 
         let ceildiv = |num: usize, den: usize| num.div_ceil(den);
 
-        let logical_actions = max(
-            input_actions,
-            ceildiv(t_out_total_size, self.p2pkh_standard_output_size),
-        )
-        .checked_add(max(sapling_input_count, sapling_output_count))
-        .and_then(|count| count.checked_add(orchard_action_count))
-        .and_then(|count| count.checked_add(ironwood_action_count))
+        let logical_actions = [
+            max(
+                input_actions,
+                ceildiv(t_out_total_size, self.p2pkh_standard_output_size),
+            ),
+            max(sapling_input_count, sapling_output_count),
+            orchard_action_count,
+            ironwood_logical_actions,
+        ]
+        .into_iter()
+        .try_fold(0usize, usize::checked_add)
         .ok_or(BalanceError::Overflow)?;
 
         (self.marginal_fee * max(self.grace_actions, logical_actions))
@@ -349,10 +382,12 @@ mod tests {
 
     use zcash_protocol::{consensus::BlockHeight, value::Zatoshis};
 
-    use super::{FeeRule, MARGINAL_FEE};
+    use orchard::bundle::opaque_payloads::OpaquePayloadLen;
+
+    use super::{FeeRule, MARGINAL_FEE, OPAQUE_PAYLOAD_BYTES_PER_ACTION, ironwood_logical_actions};
     use crate::transaction::fees::{FeeRule as _, transparent::InputSize};
 
-    fn fee_for(orchard_action_count: usize, ironwood_action_count: usize) -> Zatoshis {
+    fn fee_for(orchard_action_count: usize, ironwood_logical_actions: usize) -> Zatoshis {
         FeeRule::standard()
             .fee_required(
                 &zcash_protocol::consensus::MAIN_NETWORK,
@@ -362,9 +397,33 @@ mod tests {
                 0,
                 0,
                 orchard_action_count,
-                ironwood_action_count,
+                ironwood_logical_actions,
             )
             .unwrap()
+    }
+
+    /// Counts too large to add up make the fee computation fail, not panic.
+    #[test]
+    fn overflowing_counts_are_an_error() {
+        let saturated = ironwood_logical_actions(
+            usize::MAX,
+            Some(OpaquePayloadLen::new(OPAQUE_PAYLOAD_BYTES_PER_ACTION).unwrap()),
+        );
+        assert_eq!(saturated, usize::MAX);
+        let fee = |transparent_output_sizes: [usize; 2], orchard_action_count| {
+            FeeRule::standard().fee_required(
+                &zcash_protocol::consensus::MAIN_NETWORK,
+                BlockHeight::from_u32(1_000_000),
+                iter::empty::<InputSize>(),
+                transparent_output_sizes,
+                0,
+                0,
+                orchard_action_count,
+                saturated,
+            )
+        };
+        assert!(fee([0, 0], 1).is_err());
+        assert!(fee([usize::MAX, 1], 0).is_err());
     }
 
     /// From NU9 the later inputs of a shared authorization count as legacy input bytes,
@@ -421,6 +480,26 @@ mod tests {
         let actions = |count: usize| (MARGINAL_FEE * count).unwrap();
         // Ten single-key inputs sharing one authorization: (7,903 + 5 * 9 * 43) / 800.
         assert_eq!(fee(&[], &[7_903], &[43; 9]), actions(13));
+        // Two Ironwood actions with 501-byte entries add six logical actions
+        // to the thirteen for the shared inputs.
+        let ironwood = ironwood_logical_actions(2, Some(OpaquePayloadLen::new(501).unwrap()));
+        assert_eq!(
+            FeeRule::standard()
+                .fee_required_with_shared_pq(
+                    &network,
+                    height,
+                    [],
+                    [7_903],
+                    [43; 9],
+                    [],
+                    0,
+                    0,
+                    0,
+                    ironwood,
+                )
+                .unwrap(),
+            actions(19)
+        );
         // 512 of them: (7,903 + 5 * 511 * 43) / 800.
         assert_eq!(fee(&[], &[7_903], &[43; 511]), actions(148));
         // The first input is rounded together with the later ones: five single-key inputs
@@ -536,5 +615,48 @@ mod tests {
     fn ironwood_actions_combine_with_orchard() {
         // Orchard and Ironwood actions are summed into the logical action count.
         assert_eq!(fee_for(2, 3), (MARGINAL_FEE * 5usize).unwrap());
+    }
+
+    /// The number of actions of the bundles the opaque payloads fee tests price.
+    const OPAQUE_PAYLOAD_ACTIONS: usize = 3;
+
+    /// Each action of a bundle of the opaque payload variant pays one more logical action per
+    /// started 500 bytes of its entry.
+    #[test]
+    fn opaque_payloads_add_a_logical_action_per_started_chunk() {
+        /// The length of an ML-KEM-768 ciphertext.
+        const KEM_CIPHERTEXT_LEN: usize = 1088;
+        for (len, chunks) in [
+            (0, 0),
+            (1, 1),
+            (499, 1),
+            (500, 1),
+            (501, 2),
+            (KEM_CIPHERTEXT_LEN, 3),
+            (1120, 3),
+            (1188, 3),
+            (1600, 4),
+            (2000, 4),
+            (2001, 5),
+            (OpaquePayloadLen::MAX.get(), 5),
+        ] {
+            let opaque_payload_len = OpaquePayloadLen::new(len).unwrap();
+            let logical =
+                ironwood_logical_actions(OPAQUE_PAYLOAD_ACTIONS, Some(opaque_payload_len));
+            assert_eq!(
+                logical,
+                OPAQUE_PAYLOAD_ACTIONS * (1 + chunks),
+                "length {len}"
+            );
+            assert_eq!(
+                fee_for(0, logical),
+                (MARGINAL_FEE * logical).unwrap(),
+                "length {len}"
+            );
+        }
+        assert_eq!(
+            ironwood_logical_actions(OPAQUE_PAYLOAD_ACTIONS, None),
+            OPAQUE_PAYLOAD_ACTIONS
+        );
     }
 }
