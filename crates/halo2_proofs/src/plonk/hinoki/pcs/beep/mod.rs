@@ -418,7 +418,35 @@ pub(super) fn commit(params: Code, message: &[F]) -> Option<Oracle> {
     Some(params.commit_salted(message, random_seed()?))
 }
 
+#[cfg(all(test, feature = "device-key"))]
+thread_local! {
+    /// A key and counter that replace the system generator on this thread.
+    static FIXED_RANDOMNESS: std::cell::Cell<Option<(Hash, u64)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Runs `prove` with every seed this thread draws derived from `key` and a
+/// counter, so a test can compare two provers byte for byte.
+#[cfg(all(test, feature = "device-key"))]
+pub(in crate::plonk::hinoki) fn with_fixed_randomness<T>(
+    key: Hash,
+    prove: impl FnOnce() -> T,
+) -> T {
+    FIXED_RANDOMNESS.with(|fixed| fixed.set(Some((key, 0))));
+    let result = prove();
+    FIXED_RANDOMNESS.with(|fixed| fixed.set(None));
+    result
+}
+
 fn random_seed() -> Option<Hash> {
+    #[cfg(all(test, feature = "device-key"))]
+    if let Some((key, counter)) = FIXED_RANDOMNESS.with(|fixed| fixed.get()) {
+        FIXED_RANDOMNESS.with(|fixed| fixed.set(Some((key, counter + 1))));
+        let seed = blake3::Hasher::new_keyed(&key)
+            .update(&counter.to_le_bytes())
+            .finalize();
+        return Some(*seed.as_bytes());
+    }
     let mut seed = [0; 32];
     #[cfg(not(hinoki_device))]
     SysRng.try_fill_bytes(&mut seed).ok()?;
