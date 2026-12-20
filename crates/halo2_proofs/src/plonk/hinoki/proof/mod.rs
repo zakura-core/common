@@ -56,7 +56,7 @@ pub struct OpeningProfile<'a> {
 /// Key for masked fp64 proofs with prime fingerprints.
 pub struct HinokiKey {
     pub(in crate::plonk::hinoki) relation: Relation,
-    advice_selection: AdviceSelection,
+    pub(in crate::plonk::hinoki) advice_selection: AdviceSelection,
     domain: &'static [u8],
     digest: [u8; 32],
     pub(in crate::plonk::hinoki) shape: Shape,
