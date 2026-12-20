@@ -279,7 +279,7 @@ impl DeviceKey {
     /// These checks catch a mismatched or truncated key, not a malicious one.
     /// A device must authenticate the bytes first, for example by checking a
     /// digest pinned in its firmware.
-    #[cfg(hinoki_device)]
+    #[cfg(any(hinoki_device, all(test, feature = "device-key")))]
     pub fn from_bytes(bytes: &[u8], domain: &'static [u8]) -> Option<Self> {
         let (&version, rest) = bytes.split_first()?;
         if version != DEVICE_KEY_VERSION {
