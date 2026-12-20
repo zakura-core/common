@@ -211,6 +211,9 @@ pub(crate) struct Padding {
 
 pub(crate) struct Claim<'a> {
     pub(crate) rows: &'a [Vec<u128>; COORDINATES],
+    /// The low-memory prover's row weights as the low and high factors of
+    /// their equality table, in place of `rows`.
+    pub(crate) row_factors: Option<(&'a [Fq2], &'a [Fq2])>,
     pub(crate) columns: &'a [Fq2],
     pub(crate) terminal: Fq2,
     pub(crate) round_weights: &'a [Fq2],
@@ -478,9 +481,26 @@ pub(super) fn reduce(
     let columns = shape.columns();
     let active_columns = layout.active_columns;
     let width = columns * FOLD_LANES;
-    let folds = prover
-        .as_ref()
-        .map(|p| integer_folds_prefix(p.data, shape, claim.rows, active_columns));
+    let (folds, row_factors) = match (claim.row_factors, prover.as_ref()) {
+        (Some(factors), Some(p)) => (
+            Some(integer_folds::factored_folds(
+                p.data,
+                shape,
+                factors,
+                active_columns,
+            )),
+            Some(factors),
+        ),
+        _ => (
+            prover
+                .as_ref()
+                .map(|p| integer_folds_prefix(p.data, shape, claim.rows, active_columns)),
+            None,
+        ),
+    };
+    // Only the low-memory prover passes row factors, so the verifier never
+    // takes a low-memory branch.
+    let lowmem = row_factors.is_some();
     let padded = prover.as_ref().map(|p| p.padded);
     let mut announced = Vec::with_capacity(layout.folds());
     let mut trees = Vec::with_capacity(layout.folds() + 2 * CONGRUENCES);
@@ -531,6 +551,7 @@ pub(super) fn reduce(
             padded,
         )?);
     }
+    drop(equation);
     // The third data lane has unit images. Use five of its columns for
     // the congruences, with both branches available for long checks.
     for (i, mut factors) in checks.into_iter().enumerate() {
@@ -548,7 +569,20 @@ pub(super) fn reduce(
         trees.push(Tree { lane, factors });
     }
     let prepared = now();
-    let images = row_images(powers, claim.rows);
+    let stored;
+    let computed;
+    let images = match row_factors {
+        Some(factors) => {
+            computed = move |fold: usize, row: usize| {
+                integer_folds::factored_image(powers, factors, fold, row)
+            };
+            gkr::Images::Computed(2, &computed)
+        }
+        None => {
+            stored = row_images(powers, claim.rows);
+            gkr::Images::Stored(&stored)
+        }
+    };
     let point = exchange.challenge(shape.columns_log + FOLD_LOG)?;
     let root = equality_table(&point)
         .into_iter()
@@ -559,10 +593,25 @@ pub(super) fn reduce(
                 .map_or(F::ONE, |index| powers.at(announced[index]));
             sum + weight * value
         });
+    let sources: Vec<Box<dyn Fn(usize) -> F + Sync + '_>> = match (&prover, lowmem) {
+        (Some(p), true) => trees
+            .iter()
+            .map(|tree| {
+                let padded = p.padded;
+                Box::new(move |i: usize| tree.factors[i].value(padded))
+                    as Box<dyn Fn(usize) -> F + Sync>
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
     let aux = prover.as_ref().map(|p| {
         let trees = trees
             .iter()
-            .map(|tree| {
+            .enumerate()
+            .map(|(i, tree)| {
+                if lowmem {
+                    return gkr::AuxiliaryTree::lazy(tree.lane, tree.factors.len(), &*sources[i]);
+                }
                 let leaves = tree
                     .factors
                     .iter()
@@ -579,14 +628,19 @@ pub(super) fn reduce(
         exchange,
         shape,
         active_columns,
-        &images,
+        images,
         aux,
         point,
         gkr::transcript_masks::Affine::public(root),
         &mut masks,
-        gkr::WitnessProducts::Reuse,
+        if lowmem {
+            gkr::WitnessProducts::Stream
+        } else {
+            gkr::WitnessProducts::Reuse
+        },
     )?;
     let (mut target, mask_weights) = masks.finish(exchange, terminal)?;
+    drop(sources);
     let (lane_point, row_point) = data_point.split_at(shape.columns_log + FOLD_LOG);
     let lanes = equality_table(lane_point);
     let rows = equality_table(row_point);
@@ -598,7 +652,7 @@ pub(super) fn reduce(
             target += project_factor(factor, scale * weight, layout.first_bit, &mut padding);
         }
     }
-    let mut result = row_claim(shape, &images, &data_point, target)?;
+    let mut result = row_claim(shape, images, &data_point, target)?;
     let [(rows, columns)] = result.terms.as_mut_slice() else {
         unreachable!()
     };
