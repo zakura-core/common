@@ -57,6 +57,9 @@ impl Code {
     pub(super) fn commit_salted(self, message: &[F], seed: Hash) -> Oracle {
         assert_eq!(message.len(), 1 << self.message_log);
         let log = self.message_log - self.lanes_log;
+        if crate::plonk::hinoki::lowmem::active() && log > 0 {
+            return self.commit_salted_roots(message, seed);
+        }
         let rows_per_coset = 1 << log;
         let basis = NovelBasis::new(log);
         let twiddles = basis.twiddles(log);
@@ -99,6 +102,34 @@ impl Code {
             },
             leaves,
         )
+    }
+
+    /// [`Self::commit_salted`] keeping only the tree above the coset roots.
+    /// Queried cosets are encoded and hashed again when opened.
+    fn commit_salted_roots(self, message: &[F], seed: Hash) -> Oracle {
+        let log = self.message_log - self.lanes_log;
+        let cosets = self.positions() >> log;
+        let source = RowSource::Salted {
+            message: message.to_vec(),
+            seed,
+        };
+        let mut roots = Vec::with_capacity(cosets);
+        for coset in 0..cosets {
+            let (_, levels) = coset_subtree(self, &source, coset);
+            roots.push(levels.last().unwrap()[0]);
+        }
+        let mut levels = vec![Vec::new(); log];
+        levels.push(roots);
+        while levels.last().unwrap().len() > 1 {
+            levels.push(hash_parents(levels.last().unwrap()));
+        }
+        Oracle {
+            code: self,
+            source,
+            levels,
+            lower: log,
+            opened: std::sync::Mutex::new(None),
+        }
     }
 
     fn evaluate_rows(self, message: &[F], positions: &[usize]) -> Vec<F> {
@@ -443,6 +474,43 @@ pub(super) struct Oracle {
     code: Code,
     source: RowSource,
     levels: Vec<Vec<Hash>>,
+    // Levels below this one are not stored. Openings encode their cosets again.
+    lower: usize,
+    // Siblings found while regenerating rows, for the following `open`.
+    opened: std::sync::Mutex<Option<(Vec<usize>, Vec<Hash>)>>,
+}
+
+/// Encode one coset of a salted commitment and hash its subtree, returning
+/// the coset's rows and every tree level from its leaves to its root.
+fn coset_subtree(code: Code, source: &RowSource, coset: usize) -> (Vec<F>, Vec<Vec<Hash>>) {
+    let (message, seed) = match source {
+        RowSource::Salted { message, seed } => (message, seed),
+        #[cfg(test)]
+        RowSource::Encoded(_) => unreachable!("salted commitment"),
+    };
+    let log = code.message_log - code.lanes_log;
+    let rows_per_coset = 1 << log;
+    let basis = NovelBasis::new(log);
+    let twiddles = basis.twiddles(log);
+    let first_row = coset * rows_per_coset;
+    let mut block = message.clone();
+    basis.evaluate_coset(
+        &mut block,
+        code.lanes(),
+        F::from_bits(first_row as u128),
+        &twiddles,
+    );
+    let mut salts = vec![[0; 32]; rows_per_coset];
+    let mut stream = blake3::Hasher::new_keyed(seed).finalize_xof();
+    stream.set_position((first_row * size_of::<Hash>()) as u64);
+    stream.fill(salts.as_flattened_mut());
+    let mut leaves = vec![[0; 32]; rows_per_coset];
+    hash_salted_leaves(&block, &salts, code.lanes(), &mut leaves);
+    let mut levels = vec![leaves];
+    while levels.last().unwrap().len() > 1 {
+        levels.push(hash_parents(levels.last().unwrap()));
+    }
+    (block, levels)
 }
 
 impl Oracle {
@@ -455,10 +523,62 @@ impl Oracle {
             code,
             source,
             levels,
+            lower: 0,
+            opened: std::sync::Mutex::new(None),
         }
     }
 
+    /// Encode the cosets holding sorted distinct `positions` again, returning
+    /// their rows and the multiproof siblings in `open` order.
+    fn regenerate(&self, positions: &[usize]) -> (Vec<F>, Vec<Hash>) {
+        let log = self.lower;
+        let lanes = self.code.lanes();
+        let mut needed = Vec::new();
+        walk(
+            positions,
+            self.levels.len() - 1,
+            |level, position, paired| {
+                if !paired {
+                    needed.push((level, position ^ 1));
+                }
+            },
+        );
+        let mut siblings: Vec<Hash> = needed
+            .iter()
+            .map(|&(level, position)| {
+                if level >= log {
+                    self.levels[level][position]
+                } else {
+                    [0; 32]
+                }
+            })
+            .collect();
+        let mut rows = vec![F::ZERO; positions.len() * lanes];
+        let mut cosets: Vec<usize> = positions.iter().map(|&p| p >> log).collect();
+        cosets.dedup();
+        for coset in cosets {
+            let (block, levels) = coset_subtree(self.code, &self.source, coset);
+            for (i, &position) in positions.iter().enumerate() {
+                if position >> log == coset {
+                    let row = position & ((1 << log) - 1);
+                    rows[i * lanes..][..lanes].copy_from_slice(&block[row * lanes..][..lanes]);
+                }
+            }
+            for (sibling, &(level, position)) in siblings.iter_mut().zip(&needed) {
+                if level < log && position >> (log - level) == coset {
+                    *sibling = levels[level][position & ((1 << (log - level)) - 1)];
+                }
+            }
+        }
+        (rows, siblings)
+    }
+
     pub(super) fn rows(&self, positions: &[usize]) -> Vec<F> {
+        if self.lower > 0 {
+            let (rows, siblings) = self.regenerate(positions);
+            *self.opened.lock().unwrap() = Some((positions.to_vec(), siblings));
+            return rows;
+        }
         match &self.source {
             #[cfg(test)]
             RowSource::Encoded(codeword) => {
@@ -499,6 +619,13 @@ impl Oracle {
     }
 
     pub(super) fn open(&self, positions: &[usize]) -> Vec<Hash> {
+        if self.lower > 0 {
+            let cached = self.opened.lock().unwrap().take();
+            return match cached {
+                Some((opened, siblings)) if opened == positions => siblings,
+                _ => self.regenerate(positions).1,
+            };
+        }
         let mut siblings = Vec::new();
         walk(
             positions,
