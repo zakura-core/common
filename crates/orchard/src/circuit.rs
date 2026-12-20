@@ -29,6 +29,11 @@ pub use selected::ProvingKey;
 #[cfg(feature = "recovery-circuit")]
 pub use selected::RecoveryBenchmarkFixture;
 pub use selected::VerifyingKey;
+/// The experimental key switch authorization ZKP, which a hardware wallet makes.
+#[cfg(feature = "recovery-circuit")]
+pub use selected::{
+    KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
+};
 
 /// Selects which version of the Orchard Action circuit to build.
 ///

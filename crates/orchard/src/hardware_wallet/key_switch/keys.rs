@@ -18,7 +18,7 @@ use crate::backend::halo2_proofs::{
 };
 
 /// Derive the x-coordinate of the nonidentity spend validating point.
-pub(super) fn spend_validating_key_x(
+pub(crate) fn spend_validating_key_x(
     curve: &CompleteCurveConfig,
     reduction: &ReductionConfig,
     layouter: &mut impl Layouter<Fp>,
@@ -33,15 +33,15 @@ pub(super) fn spend_validating_key_x(
 }
 
 /// Canonical radix-2^64 limbs. The scalar and base values use distinct moduli.
-pub(super) struct LegacyKeyLimbs {
-    pub(super) ask: CanonicalWords<Scalar>,
-    pub(super) nk: CanonicalWords<Fp>,
-    pub(super) external_rivk: CanonicalWords<Scalar>,
+pub(crate) struct LegacyKeyLimbs {
+    pub(crate) ask: CanonicalWords<Scalar>,
+    pub(crate) nk: CanonicalWords<Fp>,
+    pub(crate) external_rivk: CanonicalWords<Scalar>,
 }
 
 /// Derive `ask`, `nk` and the external `rivk` from the spending key, as canonical
 /// limbs. `randomness_hash` is the lane that hashes the external `rivk`.
-pub(super) fn legacy_key_limbs(
+pub(crate) fn legacy_key_limbs(
     hash: &Blake2bConfig,
     randomness_hash: &Blake2bConfig,
     reduction: &ReductionConfig,
@@ -76,7 +76,7 @@ pub(super) fn legacy_key_limbs(
 }
 
 /// Derive the internal incoming-viewing-key randomness from rivk_ext.
-pub(super) fn internal_rivk_limbs(
+pub(crate) fn internal_rivk_limbs(
     hash: &Blake2bConfig,
     reduction: &ReductionConfig,
     mut layouter: impl Layouter<Fp>,
@@ -97,7 +97,7 @@ pub(super) fn internal_rivk_limbs(
     reduction.reduce::<Scalar>(layouter.namespace(|| "internal rivk mod Fq"), &digest)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "recovery-circuit"))]
 mod tests {
     use alloc::{vec, vec::Vec};
 
@@ -106,7 +106,6 @@ mod tests {
         test_runner::TestRunner,
     };
 
-    use super::super::FIELD_WORDS;
     use super::*;
     use crate::backend::ff::{Field, PrimeField};
     use crate::backend::halo2_gadgets::utilities::reduction::le_words;
@@ -179,7 +178,7 @@ mod tests {
                 zero = reduction.witness_words(
                     &mut layouter,
                     "zero ask limb",
-                    Value::known([0; FIELD_WORDS]),
+                    Value::known(le_words(Scalar::ZERO.to_repr())),
                 )?;
                 &zero
             } else {

@@ -24,19 +24,19 @@ use crate::note::PRF_EXPAND_PERSONALIZATION;
 // against the crate's own derivations, which go through `PrfExpand`.
 
 /// The domain of `PrfExpand::ORCHARD_ASK`.
-pub(super) const ASK_DOMAIN: u8 = 0x06;
+pub(crate) const ASK_DOMAIN: u8 = 0x06;
 /// The domain of `PrfExpand::ORCHARD_NK`.
-pub(super) const NK_DOMAIN: u8 = 0x07;
+pub(crate) const NK_DOMAIN: u8 = 0x07;
 /// The domain of `PrfExpand::ORCHARD_RIVK`.
-pub(super) const LEGACY_RIVK_DOMAIN: u8 = 0x08;
+pub(crate) const LEGACY_RIVK_DOMAIN: u8 = 0x08;
 /// The domain of `PrfExpand::PSI`.
-pub(super) const PSI_DOMAIN: u8 = 0x09;
+pub(crate) const PSI_DOMAIN: u8 = 0x09;
 /// The domain of `PrfExpand::ORCHARD_RIVK_INTERNAL`.
-pub(super) const INTERNAL_RIVK_DOMAIN: u8 = 0x83;
+pub(crate) const INTERNAL_RIVK_DOMAIN: u8 = 0x83;
 
 /// `PRF^expand_key(domain || inputs)`, over the nibbles of `key` and of each input.
 /// Returns the digest as eight 64-bit words.
-pub(super) fn prf_expand(
+pub(crate) fn prf_expand(
     hasher: &mut Blake2bHasher<'_, '_>,
     key: &[CheckedNibble],
     domain: u8,
