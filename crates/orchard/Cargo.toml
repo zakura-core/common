@@ -53,6 +53,8 @@ sensei = { workspace = true, optional = true, features = ["aarch64-asm"] }
 
 [dev-dependencies]
 criterion = "0.5"
+# The key switch authorization tests prove with the low-memory device prover.
+halo2_proofs = { workspace = true, features = ["device-key"] }
 hex = "0.4"
 incrementalmerkletree = { version = "0.8.1", features = ["test-dependencies"] }
 proptest = ">=1.0.0, <1.7.0"
