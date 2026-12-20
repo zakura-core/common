@@ -3,4 +3,5 @@
 pub(super) mod binary_circuit;
 pub(super) mod layout;
 pub(super) mod relation;
+#[cfg(not(hinoki_device))]
 pub(super) mod synthesis;

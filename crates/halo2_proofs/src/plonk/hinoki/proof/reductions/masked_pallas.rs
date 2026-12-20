@@ -20,6 +20,10 @@ const TRIPLE_WORDS: usize = 3;
 const SACRIFICE_WORDS: usize = 2 * TRIPLE_WORDS;
 
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(in crate::plonk::hinoki) struct Layout {
     messages: usize,
     products: usize,

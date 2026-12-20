@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
+#[cfg(not(hinoki_device))]
 use rand::{TryRng, rngs::SysRng};
 
 use super::commitment::{self, Code, Hash, NovelBasis, Oracle};
@@ -38,12 +39,20 @@ impl Binding {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 struct Level {
     lanes_log: usize,
     inverse_rate_log: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(in crate::plonk::hinoki) struct Policy {
     packed_log: usize,
     levels: [Level; 2],
@@ -411,7 +420,12 @@ pub(super) fn commit(params: Code, message: &[F]) -> Option<Oracle> {
 
 fn random_seed() -> Option<Hash> {
     let mut seed = [0; 32];
+    #[cfg(not(hinoki_device))]
     SysRng.try_fill_bytes(&mut seed).ok()?;
+    #[cfg(hinoki_device)]
+    if !crate::hinoki::fill_random(&mut seed) {
+        return None;
+    }
     Some(seed)
 }
 

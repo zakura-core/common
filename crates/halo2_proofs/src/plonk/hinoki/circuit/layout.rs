@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(not(hinoki_device))]
 use crate::plonk::{Any, Expression, keygen::assembly::Assembled};
 use ff::{Field, PrimeField};
 use maybe_rayon::prelude::*;
@@ -340,6 +341,7 @@ impl CopyAliases {
 }
 
 impl Layout {
+    #[cfg(not(hinoki_device))]
     pub(super) fn compile(
         data: &Assembled<Fp>,
         instance: Option<&InstanceShape>,

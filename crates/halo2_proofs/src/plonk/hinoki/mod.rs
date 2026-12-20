@@ -15,6 +15,7 @@ mod transcript;
 
 pub use circuit::binary_circuit::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire};
 pub use circuit::layout::CellAddress;
+#[cfg(not(hinoki_device))]
 pub use circuit::synthesis::{CircuitLayout, advice_column_index};
 pub use instance::{InstanceShape, InstanceValue};
 pub use lowmem::DeviceKey;

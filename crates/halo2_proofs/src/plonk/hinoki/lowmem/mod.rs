@@ -9,6 +9,7 @@ pub(in crate::plonk::hinoki) use compact::CompactBinary;
 
 use pasta_curves::pallas::Base as Fp;
 
+#[cfg(not(hinoki_device))]
 use crate::plonk::Circuit;
 
 use super::{HinokiKey, HinokiProof, binary_field::F128};
@@ -170,6 +171,11 @@ impl LiveMap {
     }
 }
 
+/// The format version [`DeviceKey::to_bytes`] writes first. A device reads
+/// only keys of its own version.
+#[cfg(any(feature = "device-key", hinoki_device))]
+const DEVICE_KEY_VERSION: u8 = 1;
+
 /// The prover's key in device form.
 pub struct DeviceKey {
     key: HinokiKey,
@@ -181,6 +187,7 @@ impl std::fmt::Debug for DeviceKey {
     }
 }
 
+#[cfg(all(feature = "device-key", not(hinoki_device)))]
 impl HinokiKey {
     /// Convert a compiled key into its device form.
     pub fn into_device(self) -> DeviceKey {
@@ -192,6 +199,7 @@ impl HinokiKey {
 
 impl DeviceKey {
     /// Prove as [`HinokiKey::prove_circuit_with_binary`] does, in small space.
+    #[cfg(not(hinoki_device))]
     pub fn prove_circuit_with_binary<C: Circuit<Fp>>(
         &self,
         circuit: &C,
@@ -206,6 +214,7 @@ impl DeviceKey {
     /// The advice values the prover reads for this circuit, in the order it
     /// reads them, so a device without the circuit's synthesizer can prove
     /// from them with [`DeviceKey::prove_with_tape`].
+    #[cfg(not(hinoki_device))]
     pub fn witness_tape<C: Circuit<Fp>>(
         &self,
         circuit: &C,
@@ -247,6 +256,60 @@ impl DeviceKey {
             next.set(next.get() + 1);
             value
         })
+    }
+
+    /// The key as `DeviceKey::from_bytes` reads it: in postcard, the format
+    /// version, the transcript domain the key binds with its length, and the
+    /// key.
+    ///
+    /// `from_bytes` checks the version and the domain and that nothing follows
+    /// the key. That catches a mismatched or truncated key, not a malicious
+    /// one, so a device must authenticate the bytes, for example by checking a
+    /// digest pinned in its firmware.
+    #[cfg(feature = "device-key")]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        postcard::to_allocvec(&(DEVICE_KEY_VERSION, self.key.domain, &self.key))
+            .expect("the key serializes")
+    }
+
+    /// The transcript domain the key's proofs bind.
+    pub fn domain(&self) -> &'static [u8] {
+        self.key.domain
+    }
+
+    /// Read a key [`DeviceKey::to_bytes`] wrote for the transcript domain
+    /// `domain`. Returns `None` if the format version differs, the stored
+    /// domain isn't `domain`, the key doesn't parse or bytes remain after it.
+    ///
+    /// These checks catch a mismatched or truncated key, not a malicious one.
+    /// A device must authenticate the bytes first, for example by checking a
+    /// digest pinned in its firmware.
+    #[cfg(hinoki_device)]
+    pub fn from_bytes(bytes: &[u8], domain: &'static [u8]) -> Option<Self> {
+        let (&version, rest) = bytes.split_first()?;
+        if version != DEVICE_KEY_VERSION {
+            return None;
+        }
+        let (stored, rest): (&[u8], _) = postcard::take_from_bytes(rest).ok()?;
+        if stored != domain {
+            return None;
+        }
+        let (mut key, rest): (HinokiKey, _) = postcard::take_from_bytes(rest).ok()?;
+        if !rest.is_empty() {
+            return None;
+        }
+        key.domain = domain;
+        // Proving from a circuit needs the selection, which the bytes leave out.
+        #[cfg(not(hinoki_device))]
+        {
+            let relation = &key.relation;
+            key.advice_selection = crate::plonk::prover::witness::AdviceSelection::new(
+                relation.rows,
+                relation.advice_len,
+                relation.advice_cells(),
+            );
+        }
+        Some(Self { key })
     }
 }
 

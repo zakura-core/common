@@ -1,4 +1,6 @@
-use super::{BitProduct, Compiler, LookupKind, Poly, Step, Value, Var, table_index};
+#[cfg(not(hinoki_device))]
+use super::Compiler;
+use super::{BitProduct, LookupKind, Poly, Step, Value, Var, table_index};
 use ff::Field;
 use pasta_curves::pallas::Base as Fp;
 use std::collections::BTreeMap;
@@ -12,11 +14,19 @@ pub(in crate::plonk::hinoki) const HIGH_SUBSETS: usize = 1 << HIGH_BITS;
 pub(in crate::plonk::hinoki) const SELECTION_LOG: usize = 2 * SIDE_BITS;
 
 /// Two coordinate equations per query share one fixed coefficient matrix.
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(in crate::plonk::hinoki) struct SplitSelection {
     pub(in crate::plonk::hinoki) rows: Vec<SelectionRow>,
     pub(in crate::plonk::hinoki) coefficients: Box<[[[Fp; HIGH_SUBSETS]; 2]]>,
 }
 
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(in crate::plonk::hinoki) struct SelectionRow {
     /// The x equation has an even index. The y equation follows it.
     pub(in crate::plonk::hinoki) equation: usize,
@@ -119,6 +129,7 @@ fn selection_slots<const N: usize>(
     Ok(slots)
 }
 
+#[cfg(not(hinoki_device))]
 impl Compiler {
     pub(super) fn split_lookup(
         &mut self,

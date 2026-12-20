@@ -3,6 +3,7 @@
 //! column sums. A shared masked GKR and BEEP opening authenticates the
 //! bridge, the prime fingerprints, and the binary hash constraints.
 
+#[cfg(not(hinoki_device))]
 mod keygen;
 mod proof_encoding;
 mod prover;
@@ -16,17 +17,14 @@ use std::fmt;
 use ff::{Field, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
-use crate::plonk::{
-    hinoki::{
-        circuit::relation::Relation,
-        fp64_field::Fq2,
-        pcs::{
-            BinaryMasks, Binding, MaskedCircuit, Opening, PairedProof, Policy, Root, Shape, bitz,
-        },
-        transcript::Blake3Transcript,
-    },
-    prover::witness::AdviceSelection,
+use crate::plonk::hinoki::{
+    circuit::relation::Relation,
+    fp64_field::Fq2,
+    pcs::{BinaryMasks, Binding, MaskedCircuit, Opening, PairedProof, Policy, Root, Shape, bitz},
+    transcript::Blake3Transcript,
 };
+#[cfg(not(hinoki_device))]
+use crate::plonk::prover::witness::AdviceSelection;
 
 use self::reductions::{
     fp64_bit_sumcheck, masked_pallas,
@@ -54,10 +52,18 @@ pub struct OpeningProfile<'a> {
 }
 
 /// Key for masked fp64 proofs with prime fingerprints.
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct HinokiKey {
     pub(in crate::plonk::hinoki) relation: Relation,
+    #[cfg(not(hinoki_device))]
+    #[cfg_attr(feature = "device-key", serde(skip))]
     pub(in crate::plonk::hinoki) advice_selection: AdviceSelection,
-    domain: &'static [u8],
+    // Static, so carried beside the key rather than in it.
+    #[cfg_attr(any(feature = "device-key", hinoki_device), serde(skip))]
+    pub(in crate::plonk::hinoki) domain: &'static [u8],
     digest: [u8; 32],
     pub(in crate::plonk::hinoki) shape: Shape,
     pub(in crate::plonk::hinoki) beep: Policy,

@@ -8,6 +8,10 @@ const TRIPLE_WORDS: usize = 6;
 const PRODUCT_CHECKS: usize = 4;
 
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(in crate::plonk::hinoki) struct Layout {
     round_words: usize,
     layers: usize,

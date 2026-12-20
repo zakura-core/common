@@ -24,6 +24,10 @@ const MAX_PACKED_ROUNDS: usize = 5;
 
 /// The witness grid fits in 25 address bits. The remaining bits hold a word width.
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(super) struct Interval(u32);
 
 impl Interval {
@@ -49,6 +53,10 @@ impl Interval {
 
 /// Run the early rounds over packed words, then materialize the smaller
 /// folded tables in independent chunks.
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(super) struct BitChunks {
     words: Vec<Interval>,
     order: Vec<u32>,
