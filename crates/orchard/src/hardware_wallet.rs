@@ -5,18 +5,23 @@
 
 use alloc::vec::Vec;
 use core::fmt;
-use rand::CryptoRng;
 
 #[cfg(feature = "recovery-circuit")]
 pub(crate) mod key_switch;
 
-use crate::{keys::FullViewingKey, note::PRF_EXPAND_PERSONALIZATION};
+use crate::{
+    keys::{FullViewingKey, SpendingKey},
+    note::PRF_EXPAND_PERSONALIZATION,
+};
 
 /// The byte length of an Orchard spending key.
 pub(crate) const KEY_BYTES: usize = 32;
 /// The `PRF^expand` domain `D` of the key commitment. Not yet assigned in the
 /// specification: no `PRF^expand` input of § 4.1.2 or a ZIP starts with it.
 pub(crate) const COMMITMENT_DOMAIN: u8 = 0xfe;
+/// The `PRF^expand` domain that derives `r` from `sk`, in
+/// [`KeyCommitmentTrapdoor::from_spending_key`]. Not yet assigned either.
+const TRAPDOOR_DOMAIN: u8 = 0xfd;
 /// The byte length of the data committed beside the keys, which fits a Bonsai v2
 /// public key.
 pub(crate) const KEY_COMMITMENT_EXTRA_BYTES: usize = 36;
@@ -72,8 +77,8 @@ impl KeyCommitment {
     }
 }
 
-/// The randomness `r` of a [`KeyCommitment`]. A wallet picks a fresh one for
-/// each commitment it publishes, since it is all that hides the keys.
+/// The trapdoor `r` of a [`KeyCommitment`], which is all that hides the keys. A
+/// wallet derives it with [`Self::from_spending_key`].
 #[derive(Clone)]
 pub struct KeyCommitmentTrapdoor([u8; KEY_BYTES]);
 
@@ -86,10 +91,18 @@ impl fmt::Debug for KeyCommitmentTrapdoor {
 }
 
 impl KeyCommitmentTrapdoor {
-    /// Samples a uniformly random trapdoor.
-    pub fn random(rng: &mut impl CryptoRng) -> Self {
+    /// Derives the wallet's trapdoor from `sk`: the first 32 bytes of
+    /// `PRF^expand_sk([0xFD])`.
+    ///
+    /// Opening the commitment again needs `r`, so it comes from `sk` rather than
+    /// a random source: a wallet restored from its seed recovers it, and a device
+    /// can hand it to the phone it pairs with. It stays as secret as `sk`.
+    pub fn from_spending_key(sk: &SpendingKey) -> Self {
+        let digest = blake2b_simd::Params::new()
+            .personal(PRF_EXPAND_PERSONALIZATION)
+            .hash(&[sk.to_bytes().as_slice(), &[TRAPDOOR_DOMAIN]].concat());
         let mut bytes = [0; KEY_BYTES];
-        rng.fill_bytes(&mut bytes);
+        bytes.copy_from_slice(&digest.as_bytes()[..KEY_BYTES]);
         Self(bytes)
     }
 
