@@ -97,9 +97,12 @@ verifier-fingerprint = ["orchard-legacy?/verifier-fingerprint", "zip32-addresses
 # Retained feature alias; historical formal-model tapes are replayed in tests.
 prover-fingerprint = ["orchard-legacy?/prover-fingerprint", "zip32-addresses", "circuit"]
 circuit-fixtures = ["orchard-legacy?/circuit-fixtures", "circuit"]
+# The key commitment a hardware wallet makes for a key switch, without the prover.
+# See `hardware_wallet`.
+hardware-wallet = []
 # An experimental model of the ZIP 2005 recovery circuit, the IronwoodJoinSplit
 # statement, proved with the Hinoki backend.
-recovery-circuit = ["backend-halo2", "circuit", "dep:hinoki", "orchard-legacy/hinoki", "test-dependencies"]
+recovery-circuit = ["backend-halo2", "circuit", "dep:hinoki", "hardware-wallet", "orchard-legacy/hinoki", "test-dependencies"]
 weighted-merkle = []
 x86_64-asm = ["sensei?/x86_64-asm", "orchard-legacy?/x86_64-asm"]
 aarch64-asm = ["sensei?/aarch64-asm", "orchard-legacy?/aarch64-asm"]
