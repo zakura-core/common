@@ -254,6 +254,41 @@ pub enum Error<FE> {
     /// version. A v7 PCZT cannot represent a coinbase transaction or a removal from
     /// circulation (ZIP 233).
     PcztUnsupported(TxVersion),
+    /// The transaction cannot have an Ironwood bundle of the opaque payload variant
+    /// ([`Builder::enable_ironwood_opaque_payloads`]).
+    IronwoodOpaquePayloads(IronwoodOpaquePayloadError),
+}
+
+/// Why a transaction cannot have an Ironwood bundle of the opaque payload variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IronwoodOpaquePayloadError {
+    /// Only a v7 transaction can encode the opaque payload variant, and the proposed version is
+    /// another one.
+    RequiresV7(TxVersion),
+    /// The consensus branch does not activate the opaque payload variant.
+    Inactive(BranchId),
+    /// Partially created transactions (PCZTs) cannot carry opaque payloads.
+    Pczt,
+}
+
+impl fmt::Display for IronwoodOpaquePayloadError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::RequiresV7(version) => write!(
+                f,
+                "The Ironwood opaque payload variant needs a v7 transaction, not {version:?}"
+            ),
+            Self::Inactive(branch) => write!(
+                f,
+                "The Ironwood opaque payload variant is not active in consensus branch {branch:?}"
+            ),
+            Self::Pczt => write!(
+                f,
+                "Partially created transactions cannot carry Ironwood opaque payloads"
+            ),
+        }
+    }
 }
 
 impl<FE: fmt::Display> fmt::Display for Error<FE> {
@@ -358,6 +393,7 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
                 f,
                 "Partially created transactions do not support this transaction at version {version:?}"
             ),
+            Error::IronwoodOpaquePayloads(err) => err.fmt(f),
             Error::TargetIncompatible(branch_id, version, pool_type) => match pool_type {
                 None => write!(
                     f,
@@ -1329,7 +1365,10 @@ impl<P, U> Builder<P, U> {
     fn transaction_version<FE>(&self) -> Result<TxVersion, Error<FE>> {
         if let Some(version) = self.proposed_version {
             Ok(version)
-        } else if self.has_pq_parts() || !self.zip233_amount.is_zero() {
+        } else if self.has_pq_parts()
+            || !self.zip233_amount.is_zero()
+            || self.has_ironwood_opaque_payloads()
+        {
             Ok(TxVersion::V7)
         } else if matches!(self.branch.rules(), BranchId::Nu8 | BranchId::Nu9)
             && !self.build_config.is_coinbase()
@@ -1347,6 +1386,35 @@ impl<P, U> Builder<P, U> {
     /// transaction can carry one.
     fn has_pq_parts(&self) -> bool {
         !self.pq_builder.is_empty()
+    }
+
+    /// Whether the Ironwood bundle is of the opaque payload variant
+    /// ([`Self::enable_ironwood_opaque_payloads`]). Only a v7 transaction can carry one.
+    fn has_ironwood_opaque_payloads(&self) -> bool {
+        self.ironwood_builder
+            .as_ref()
+            .is_some_and(|builder| builder.opaque_payload_len().is_some())
+    }
+
+    /// Checks the rules for an Ironwood bundle of the opaque payload variant in a transaction of
+    /// `version`: v7 in a consensus branch that
+    /// activates the variant.
+    fn check_ironwood_opaque_payloads(
+        &self,
+        version: Option<TxVersion>,
+    ) -> Result<(), IronwoodOpaquePayloadError> {
+        // The variant is allowed by the consensus rules in force, never by the wire branch
+        // ID: a wallet-selected branch ID that is unknown here signs under NU8 rules.
+        let rules = self.branch.rules();
+        if !v7::BundleId::IRONWOOD_OPAQUE_PAYLOADS.is_active_in(rules) {
+            return Err(IronwoodOpaquePayloadError::Inactive(rules));
+        }
+        match version {
+            Some(version) if version != TxVersion::V7 => {
+                Err(IronwoodOpaquePayloadError::RequiresV7(version))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Checks that the given version supports all features required by the inputs and
@@ -1374,6 +1442,10 @@ impl<P, U> Builder<P, U> {
         }
         if version != TxVersion::V7 && !self.zip233_amount.is_zero() {
             return Err(Error::Zip233RequiresV7(version));
+        }
+        if self.has_ironwood_opaque_payloads() {
+            self.check_ironwood_opaque_payloads(Some(version))
+                .map_err(Error::IronwoodOpaquePayloads)?;
         }
         if version == TxVersion::V7
             && !self.build_config.is_coinbase()
@@ -1729,6 +1801,40 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 memo.into_bytes(),
             )
             .map_err(Error::IronwoodRecipient)
+    }
+
+    /// Enables Ironwood variant 2 in a v7 transaction ([ZIP 248] bundle type 4).
+    /// [`orchard::builder::opaque_payloads::OutputPayloads`] assigns caller-supplied
+    /// payloads to requested outputs and fills the remaining actions.
+    ///
+    /// Under ZIP 317 each action pays one extra logical action
+    /// per started 500 bytes of its opaque payload
+    /// ([`crate::transaction::fees::zip317::ironwood_logical_actions`]).
+    ///
+    /// The transaction is then built as v7. Requested outputs are numbered as
+    /// [`orchard::builder::BundleMetadata::output_action_index`] numbers them, which maps
+    /// each to its action in the built bundle.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::IronwoodOpaquePayloads`] for a consensus branch
+    /// that does not activate the variant, or a proposed version other than v7 (here or
+    /// at build time), and [`Error::IronwoodBuilderNotAvailable`] if the transaction can
+    /// have no Ironwood bundle. `Builder::build_for_pczt` refuses a transaction with
+    /// opaque payloads.
+    ///
+    /// [ZIP 248]: https://zips.z.cash/zip-0248
+    pub fn enable_ironwood_opaque_payloads<FE>(
+        &mut self,
+        payloads: orchard::builder::opaque_payloads::OutputPayloads,
+    ) -> Result<(), Error<FE>> {
+        self.check_ironwood_opaque_payloads(self.proposed_version)
+            .map_err(Error::IronwoodOpaquePayloads)?;
+        self.ironwood_builder
+            .as_mut()
+            .ok_or(Error::IronwoodBuilderNotAvailable)?
+            .enable_opaque_payloads(payloads)
+            .map_err(Error::IronwoodBuild)
     }
 
     /// Adds a Sapling note to be spent in this transaction.
@@ -2271,10 +2377,14 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                             .map_err(FeeError::Bundle)
                     })?,
                 orchard_action_count(self.orchard_builder.as_ref()).map_err(FeeError::Bundle)?,
-                IronwoodFeeInputs::without_payloads(
-                    orchard_action_count(self.ironwood_builder.as_ref())
+                IronwoodFeeInputs {
+                    action_count: orchard_action_count(self.ironwood_builder.as_ref())
                         .map_err(FeeError::Bundle)?,
-                ),
+                    opaque_payload_len: self
+                        .ironwood_builder
+                        .as_ref()
+                        .and_then(orchard::builder::Builder::opaque_payload_len),
+                },
             )
             .map_err(FeeError::FeeRule)
     }
@@ -2964,6 +3074,12 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         // A v7 coinbase transaction has a coinbase bundle, which PCZTs do not represent.
         if version == TxVersion::V7 && !matches!(self.build_config, BuildConfig::Standard { .. }) {
             return Err(Error::PcztUnsupported(version));
+        }
+        // PCZTs have no field for Ironwood opaque payloads.
+        if self.has_ironwood_opaque_payloads() {
+            return Err(Error::IronwoodOpaquePayloads(
+                IronwoodOpaquePayloadError::Pczt,
+            ));
         }
         self.check_requested_sharing()?;
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
