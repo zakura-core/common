@@ -2,7 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use super::{Atom, Compiler, Fp, Packed, PrimeField, Slot, Value, WordShape, word_from_bits};
+#[cfg(not(hinoki_device))]
+use super::Compiler;
+use super::{Atom, Fp, Packed, PrimeField, Slot, Value, WordShape, word_from_bits};
 
 const ARITHMETIC: usize = 0;
 const BOUND_CELL: usize = 1;
@@ -10,11 +12,19 @@ const WORD_ADDITION: usize = 2;
 const BINARY_ONLY: usize = 3;
 const REGIONS: usize = 4;
 
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(in crate::plonk::hinoki) enum BoundBits {
     Cell(Slot),
     Constant([u8; 32]),
 }
 
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(in crate::plonk::hinoki) struct BinaryEquality {
     pub start: usize,
     pub width: usize,
@@ -23,6 +33,10 @@ pub(in crate::plonk::hinoki) struct BinaryEquality {
 
 const ADDRESS_BLOCK: usize = u64::BITS as usize;
 
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 struct AddressBlock {
     word_additions: u64,
     starts: [u32; 2],
@@ -87,6 +101,10 @@ impl AddressBlock {
 
 /// Binary slots are placed, in order, into either the word-addition region
 /// or the binary-only region. Store the choices and both starts per block.
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 struct BinaryAddresses {
     blocks: Vec<AddressBlock>,
     len: usize,
@@ -143,6 +161,10 @@ impl BinaryAddresses {
     }
 }
 
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(in crate::plonk::hinoki) struct SeparatedBinary {
     addresses: BinaryAddresses,
     pub arithmetic_bits: usize,
@@ -205,6 +227,7 @@ impl SeparatedBinary {
     }
 }
 
+#[cfg(not(hinoki_device))]
 impl Compiler {
     pub(super) fn bind_separated_binary(
         &mut self,

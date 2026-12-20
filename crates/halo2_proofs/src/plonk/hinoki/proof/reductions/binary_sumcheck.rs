@@ -569,7 +569,7 @@ impl StreamedProjection<'_> {
             .expect("a device key's schedule is compact");
         let mut live = crate::plonk::hinoki::lowmem::LiveMap::new(compact.live_peak);
         {
-            use crate::plonk::hinoki::lowmem::compact::{Step, DERIVED as TAG};
+            use crate::plonk::hinoki::lowmem::compact::{DERIVED as TAG, Step};
             debug_assert_eq!(TAG, DERIVED);
             let add =
                 |live: &mut crate::plonk::hinoki::lowmem::LiveMap, wires: &[u32], weight: Gf| {

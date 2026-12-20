@@ -2,13 +2,13 @@
 
 use pasta_curves::pallas::Base as Fp;
 
+use crate::plonk::hinoki::{
+    circuit::relation::Packed,
+    pcs::{CommittedWitness, bitz::COLUMNS},
+};
+#[cfg(not(hinoki_device))]
 use crate::plonk::{
-    Circuit, ConstraintSystem,
-    assigned::evaluate_columns,
-    hinoki::{
-        circuit::relation::Packed,
-        pcs::{CommittedWitness, bitz::COLUMNS},
-    },
+    Circuit, ConstraintSystem, assigned::evaluate_columns,
     prover::witness::synthesize_selected_advice,
 };
 
@@ -19,6 +19,7 @@ use super::{
 
 impl HinokiKey {
     /// Synthesize and prove using the masked fp64 path.
+    #[cfg(not(hinoki_device))]
     pub fn prove_circuit_with_binary<C: Circuit<Fp>>(
         &self,
         circuit: &C,
@@ -122,6 +123,7 @@ impl HinokiKey {
         })
     }
 
+    #[cfg(not(hinoki_device))]
     pub(in crate::plonk::hinoki) fn circuit_advice<C: Circuit<Fp>>(
         &self,
         circuit: &C,
@@ -151,6 +153,7 @@ impl HinokiKey {
 }
 
 fn stage(name: &str) {
+    #[cfg(not(hinoki_device))]
     if std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some() {
         let ns = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

@@ -253,12 +253,15 @@ fn carryless(a: u64, b: u64) -> u128 {
     }
 }
 
-#[cfg(any(
-    test,
-    not(any(
-        all(target_arch = "aarch64", target_feature = "aes"),
-        all(target_arch = "x86_64", target_feature = "pclmulqdq")
-    ))
+#[cfg(all(
+    not(hinoki_device),
+    any(
+        test,
+        not(any(
+            all(target_arch = "aarch64", target_feature = "aes"),
+            all(target_arch = "x86_64", target_feature = "pclmulqdq")
+        ))
+    )
 ))]
 #[inline]
 fn carryless_portable(a: u64, b: u64) -> u128 {
@@ -277,11 +280,24 @@ fn carryless_portable(a: u64, b: u64) -> u128 {
         ^ ((a0 * b3 ^ a1 * b2 ^ a2 * b1 ^ a3 * b0) & (LANE << 3))
 }
 
-#[cfg(not(any(
-    all(target_arch = "aarch64", target_feature = "aes"),
-    all(target_arch = "x86_64", target_feature = "pclmulqdq")
-)))]
+#[cfg(all(
+    not(hinoki_device),
+    not(any(
+        all(target_arch = "aarch64", target_feature = "aes"),
+        all(target_arch = "x86_64", target_feature = "pclmulqdq")
+    ))
+))]
 use carryless_portable as carryless;
+
+// A device build supplies its own constant-time multiply, faster on its core.
+#[cfg(all(
+    hinoki_device,
+    not(any(
+        all(target_arch = "aarch64", target_feature = "aes"),
+        all(target_arch = "x86_64", target_feature = "pclmulqdq")
+    ))
+))]
+use crate::hinoki::clmul64 as carryless;
 
 pub(super) fn dot(left: &[F128], right: &[F128]) -> F128 {
     debug_assert_eq!(left.len(), right.len());

@@ -11,6 +11,7 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(not(hinoki_device))]
 use crate::plonk::keygen::assembly::Assembled;
 use ff::{Field, PrimeField};
 use pasta_curves::pallas::Base as Fp;
@@ -101,6 +102,10 @@ impl Packed {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(in crate::plonk::hinoki) enum Value {
     Constant(Fp),
     Var(Var),
@@ -116,6 +121,10 @@ impl Value {
 }
 
 #[derive(Clone, Default)]
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 struct Poly {
     constant: Fp,
     linear: Vec<(Var, Fp)>,
@@ -125,6 +134,10 @@ struct Poly {
 type LinearForm = Vec<(Var, Fp)>;
 
 #[derive(Clone)]
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct FactoredProduct<Form, Scalar> {
     left: Form,
     right: Form,
@@ -263,6 +276,10 @@ impl Poly {
 // Each slot denotes the integer encoded by these bits, reduced into
 // Pallas. Bit views can refer to an interval already allocated.
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct Slot {
     pub(crate) bit: usize,
     pub(crate) width: usize,
@@ -298,6 +315,10 @@ impl Slot {
     }
 }
 
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 enum Step {
     Read(Var, Cell),
     Evaluate(Var, u32),
@@ -306,6 +327,10 @@ enum Step {
     Select(u32),
 }
 
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 struct SelectionWitness {
     inputs: Vec<Value>,
     table: Arc<[Vec<Fp>]>,
@@ -313,13 +338,25 @@ struct SelectionWitness {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct Coefficient(usize);
 
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct Equation {
     pub(crate) constant: Coefficient,
     pub(crate) linear: Range<usize>,
 }
 
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct Product {
     pub(crate) equation: usize,
     pub(crate) factors: FactoredProduct<Range<usize>, Coefficient>,
@@ -327,6 +364,10 @@ pub(crate) struct Product {
 
 /// A Boolean multiplication equation, kept in operand order for the
 /// quadratic gate sumcheck to combine terms with a shared right factor.
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(in crate::plonk::hinoki) struct BitProduct {
     pub(in crate::plonk::hinoki) equation: usize,
     pub(in crate::plonk::hinoki) output: Var,
@@ -395,6 +436,10 @@ fn table_index(value: Fp) -> Option<usize> {
         .then(|| usize::from(u16::from_le_bytes([bytes[0], bytes[1]])))
 }
 
+#[cfg_attr(
+    any(feature = "device-key", hinoki_device),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct Relation {
     pub(crate) equations: Vec<Equation>,
     pub(crate) products: Vec<Product>,
@@ -421,6 +466,7 @@ pub(crate) struct Relation {
     witness_selections: Vec<SelectionWitness>,
 }
 
+#[cfg(not(hinoki_device))]
 struct Compiler {
     relation: Relation,
     widths: Vec<u8>,
@@ -454,6 +500,7 @@ impl Relation {
         Self::compile_binary(data, instance_shape, binary, eliminate_linear_advice, None)
     }
 
+    #[cfg(not(hinoki_device))]
     pub(in crate::plonk::hinoki) fn compile_binary(
         data: &Assembled<Fp>,
         instance_shape: Option<InstanceShape>,
@@ -767,6 +814,7 @@ impl Relation {
     }
 }
 
+#[cfg(not(hinoki_device))]
 impl Compiler {
     fn bind_binary(&mut self, bindings: Vec<(usize, usize, Atom)>) -> Result<(), &'static str> {
         let offset = self.relation.bits;
