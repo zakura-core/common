@@ -274,10 +274,13 @@ impl BitChunks {
             let [a, b] = masks.get(round).copied().unwrap_or([S::SC_ZERO; 2]);
             [constant + a, quadratic + b]
         };
-        let low_rounds = self
-            .log
-            .saturating_sub(S::DENSE_LOG)
-            .clamp(1, MAX_PACKED_ROUNDS);
+        let low_rounds = if crate::plonk::hinoki::lowmem::active() {
+            MAX_PACKED_ROUNDS.min(self.log)
+        } else {
+            self.log
+                .saturating_sub(S::DENSE_LOG)
+                .clamp(1, MAX_PACKED_ROUNDS)
+        };
         let first = self.first_round(coefficients, witness);
         let (round, at) = prove_round(message(0, first), transcript);
         claim = eval_round(claim, first, at);
