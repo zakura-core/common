@@ -1,0 +1,228 @@
+//! Checks of the key switch authorization statement against independent vectors, wrong
+//! witnesses and public inputs.
+
+use std::{fs, sync::OnceLock};
+
+use crate::backend::ff::Field;
+
+use super::*;
+use crate::{
+    hardware_wallet::KEY_COMMITMENT_BYTES,
+    test_vectors::key_switch_authorization::{TestVector, test_vectors},
+};
+
+const DESCRIPTION_PATH: &str =
+    "src/circuit_data/circuit_description_ironwood_key_switch_authorization";
+
+/// The key, compiled once per test process.
+fn key() -> &'static KeySwitchAuthKey {
+    static KEY: OnceLock<KeySwitchAuthKey> = OnceLock::new();
+    KEY.get_or_init(|| KeySwitchAuthKey::new().unwrap())
+}
+
+/// A vector's inputs, as the statement's types.
+struct Case {
+    sk: SpendingKey,
+    extra: KeyCommitmentExtra,
+    trapdoor: KeyCommitmentTrapdoor,
+    message: [u8; KEY_SWITCH_AUTH_MESSAGE_BYTES],
+    commitment: KeyCommitment,
+}
+
+impl From<&TestVector> for Case {
+    fn from(vector: &TestVector) -> Self {
+        Self {
+            sk: SpendingKey::from_bytes(vector.sk).unwrap(),
+            extra: KeyCommitmentExtra::from_bytes(vector.extra),
+            trapdoor: KeyCommitmentTrapdoor::from_bytes(vector.trapdoor),
+            message: vector.message,
+            commitment: KeyCommitment::from_bytes(vector.commitment),
+        }
+    }
+}
+
+impl Case {
+    /// The case of test vector `index`.
+    fn vector(index: usize) -> Self {
+        Self::from(&test_vectors()[index])
+    }
+
+    /// An honest proof for this case.
+    fn proof(&self) -> KeySwitchAuthProof {
+        key()
+            .prove(&self.sk, &self.extra, &self.trapdoor, &self.message)
+            .unwrap()
+    }
+
+    /// The public columns for this case's commitment and message.
+    fn instance(&self) -> Vec<Vec<Fp>> {
+        instance(&self.commitment, &self.message)
+    }
+
+    /// The witness and hash inputs for this case's values.
+    fn witness(&self) -> (KeySwitchAuth, Vec<Vec<u8>>) {
+        let fvk = FullViewingKey::from(&self.sk);
+        (
+            KeySwitchAuth::new(&self.sk, &self.extra, &self.trapdoor),
+            preimages(&self.sk, &fvk, &self.extra, &self.trapdoor),
+        )
+    }
+}
+
+/// Whether Hinoki refuses to prove the witness for the public inputs, or proves
+/// something that does not verify.
+fn rejects(circuit: &KeySwitchAuth, preimages: &[Vec<u8>], instance: &[Vec<Fp>]) -> bool {
+    !key()
+        .prove_with_preimages(circuit, preimages, instance)
+        .is_ok_and(|proof| key().verify_instance(instance, &proof.to_bytes()))
+}
+
+#[test]
+fn key_matches_the_pinned_digest() {
+    if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
+        let digest = compile(PROFILE).unwrap().key_digest();
+        fs::write(DESCRIPTION_PATH, digest).expect("write the key digest");
+        return;
+    }
+    KeySwitchAuthKey::new().unwrap();
+    // The digest covers the opening profile too.
+    let other = OpeningProfile {
+        query_grinding: PROFILE.query_grinding + 1,
+        ..PROFILE
+    };
+    assert_ne!(compile(other).unwrap().key_digest(), KEY_DIGEST);
+}
+
+#[test]
+fn commitment_matches_independent_vectors() {
+    for vector in test_vectors() {
+        let case = Case::from(&vector);
+        let fvk = FullViewingKey::from(&case.sk);
+        let commitment = KeyCommitment::derive(&fvk, &case.extra, &case.trapdoor);
+        assert_eq!(commitment.to_bytes(), vector.commitment);
+        assert_eq!(case.trapdoor.to_bytes(), vector.trapdoor);
+    }
+}
+
+#[test]
+fn proves_each_vector() {
+    for vector in test_vectors() {
+        let case = Case::from(&vector);
+        assert!(key().verify(&case.commitment, &case.message, &case.proof()));
+    }
+}
+
+#[test]
+fn proof_binds_the_commitment_and_the_message() {
+    let case = Case::vector(0);
+    let proof = case.proof();
+    let other = Case::vector(1);
+    assert!(!key().verify(&other.commitment, &case.message, &proof));
+    assert!(!key().verify(&case.commitment, &other.message, &proof));
+    for byte in [0, KEY_COMMITMENT_BYTES - 1] {
+        let mut commitment = case.commitment.to_bytes();
+        commitment[byte] ^= 1;
+        let commitment = KeyCommitment::from_bytes(commitment);
+        assert!(!key().verify(&commitment, &case.message, &proof));
+    }
+    for byte in [0, KEY_SWITCH_AUTH_MESSAGE_BYTES - 1] {
+        let mut message = case.message;
+        message[byte] ^= 1;
+        assert!(!key().verify(&case.commitment, &message, &proof));
+    }
+
+    let bytes = proof.as_bytes();
+    let truncated = KeySwitchAuthProof::from_bytes(bytes[..bytes.len() - 1].to_vec());
+    let extended = KeySwitchAuthProof::from_bytes([bytes, &[0]].concat());
+    for malformed in [truncated, extended] {
+        assert!(!key().verify(&case.commitment, &case.message, &malformed));
+    }
+}
+
+#[test]
+fn rejects_public_words_out_of_range_or_missing() {
+    // Verification checks the public inputs' shape before it reads the proof.
+    let accepts = |instance: &[Vec<Fp>]| key().key.accepts_instance(&instance_refs(instance));
+    let canonical = Case::vector(0).instance();
+    assert!(accepts(&canonical));
+    // Each public word has one encoding: adding 2^64 to a commitment word, or 2^128
+    // to a message word, leaves its low bits as they were.
+    for (column, word_bytes) in [
+        (COMMITMENT_COLUMN, COMMITMENT_WORD_BYTES),
+        (MESSAGE_COLUMN, MESSAGE_WORD_BYTES),
+    ] {
+        let overflow = Fp::from(2).pow_vartime([(word_bytes * u8::BITS as usize) as u64]);
+        let mut changed = canonical.clone();
+        changed[column][0] += overflow;
+        assert!(!accepts(&changed));
+        let mut short = canonical.clone();
+        short[column].pop();
+        assert!(!accepts(&short));
+        let mut long = canonical.clone();
+        long[column].push(Fp::ZERO);
+        assert!(!accepts(&long));
+    }
+}
+
+#[test]
+fn rejects_a_witness_that_does_not_open_the_commitment() {
+    let case = Case::vector(0);
+    let other = Case::vector(1);
+    let wrong = [
+        Case {
+            sk: other.sk,
+            ..Case::vector(0)
+        },
+        Case {
+            extra: other.extra,
+            ..Case::vector(0)
+        },
+        Case {
+            trapdoor: other.trapdoor,
+            ..Case::vector(0)
+        },
+    ];
+    for (index, wrong) in wrong.iter().enumerate() {
+        let (circuit, preimages) = wrong.witness();
+        assert!(
+            rejects(&circuit, &preimages, &case.instance()),
+            "case {index}"
+        );
+    }
+}
+
+#[test]
+fn rejects_a_hash_input_that_differs_from_its_captured_preimage() {
+    let case = Case::vector(0);
+    let (circuit, honest) = case.witness();
+    assert!(!rejects(&circuit, &honest, &case.instance()));
+    for call in 0..honest.len() {
+        let mut preimages = honest.clone();
+        let middle = preimages[call].len() / 2;
+        preimages[call][middle] ^= 1;
+        assert!(
+            rejects(&circuit, &preimages, &case.instance()),
+            "call {call}"
+        );
+    }
+}
+
+#[test]
+fn rejects_a_key_that_omits_a_delegated_hash() {
+    let hashes = captured_hashes().unwrap();
+    // Halo 2 requires a binding for every captured cell, so no key leaves a hash
+    // for the prover to choose.
+    for omitted in 0..hashes.len() {
+        let mut kept = hashes.clone();
+        kept.remove(omitted);
+        let key = HinokiKey::from_circuit_with_separated_binary(
+            ROW_LOG,
+            &KeySwitchAuth::unknown(),
+            TRANSCRIPT_DOMAIN,
+            Some(instance_shape()),
+            binary_circuit(&kept).unwrap(),
+            PROFILE,
+        );
+        assert!(key.is_err(), "without hash {omitted}");
+    }
+}
