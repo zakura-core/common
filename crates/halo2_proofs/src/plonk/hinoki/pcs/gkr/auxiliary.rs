@@ -4,12 +4,73 @@
 
 use super::{F, ProductSum, equality_table, interpolate};
 
-pub(in crate::plonk::hinoki::pcs) struct Tree {
+pub(in crate::plonk::hinoki::pcs) struct Tree<'a> {
     lane: usize,
     levels: Vec<Vec<F>>,
+    lazy: Option<Lazy<'a>>,
 }
 
-impl Tree {
+/// A tree that stores only its small upper levels and computes the others
+/// from its leaves when the reduction reaches them.
+struct Lazy<'a> {
+    leaf: usize,
+    len: usize,
+    leaves: &'a (dyn Fn(usize) -> F + Sync),
+}
+
+impl Lazy<'_> {
+    /// Products of the leaves congruent modulo the level width, before the
+    /// stored offset by one. The leaf level omits the unit padding.
+    fn products(&self, level: usize) -> Vec<F> {
+        if level >= self.leaf {
+            return (0..self.len).map(|i| (self.leaves)(i)).collect();
+        }
+        let width = 1 << level;
+        let mut values = vec![F::ONE; width];
+        for i in 0..self.len {
+            values[i & (width - 1)] *= (self.leaves)(i);
+        }
+        values
+    }
+}
+
+impl<'a> Tree<'a> {
+    /// Largest stored level of a lazy tree.
+    const STORED_LEVEL: usize = 8;
+
+    /// [`Tree::new`] for `count` leaves read from `leaves`, storing only
+    /// the levels of at most `2^STORED_LEVEL` entries.
+    pub(in crate::plonk::hinoki::pcs) fn lazy(
+        lane: usize,
+        count: usize,
+        leaves: &'a (dyn Fn(usize) -> F + Sync),
+    ) -> Self {
+        let len = (0..count)
+            .rev()
+            .find(|&i| leaves(i) != F::ONE)
+            .map_or(1, |i| i + 1);
+        let leaf = len.next_power_of_two().trailing_zeros() as usize;
+        let lazy = Lazy { leaf, len, leaves };
+        let base = leaf.min(Self::STORED_LEVEL);
+        let mut stored = lazy.products(base);
+        stored.resize(1 << base, F::ONE);
+        let mut levels = vec![stored];
+        while levels.last().unwrap().len() > 1 {
+            let layer = levels.last().unwrap();
+            let (lo, hi) = layer.split_at(layer.len() / 2);
+            levels.push(lo.iter().zip(hi).map(|(&lo, &hi)| lo * hi).collect());
+        }
+        levels.reverse();
+        for value in levels.iter_mut().flatten() {
+            *value += F::ONE;
+        }
+        Self {
+            lane,
+            levels,
+            lazy: (leaf > Self::STORED_LEVEL).then_some(lazy),
+        }
+    }
+
     pub(in crate::plonk::hinoki::pcs) fn new(lane: usize, mut leaves: Vec<F>) -> Self {
         let len = leaves
             .iter()
@@ -26,7 +87,11 @@ impl Tree {
         for value in levels.iter_mut().flatten() {
             *value += F::ONE;
         }
-        Self { lane, levels }
+        Self {
+            lane,
+            levels,
+            lazy: None,
+        }
     }
 
     pub(super) fn root(&self, values: &mut [F]) {
@@ -34,16 +99,25 @@ impl Tree {
     }
 
     fn take_layer(&mut self, depth: usize, last: bool) -> (Vec<F>, usize) {
-        let leaf = self.levels.len() - 1;
+        let leaf = self
+            .lazy
+            .as_ref()
+            .map_or(self.levels.len() - 1, |lazy| lazy.leaf);
         let level = (depth + 1).min(leaf);
-        let values = if level < leaf || last {
+        let values = if let Some(lazy) = self.lazy.as_ref().filter(|_| level >= self.levels.len()) {
+            let mut values = lazy.products(level);
+            for value in &mut values {
+                *value += F::ONE;
+            }
+            values
+        } else if level < leaf || last {
             std::mem::take(&mut self.levels[level])
         } else {
             // The leaf prefix is reused at larger depths with a unit sibling.
             self.levels[level].clone()
         };
         let split = if depth < leaf {
-            values.len() / 2
+            (1 << level) / 2
         } else {
             values.len()
         };
@@ -90,7 +164,7 @@ pub(super) struct Layer {
 }
 
 impl Layer {
-    pub(super) fn new(trees: &mut [Tree], depth: usize, last: bool, point: &[F]) -> Self {
+    pub(super) fn new(trees: &mut [Tree<'_>], depth: usize, last: bool, point: &[F]) -> Self {
         let weights = equality_table(point);
         let lanes = trees
             .iter_mut()
@@ -127,14 +201,12 @@ impl Layer {
                     terms[0].add(w, a);
                 }
             } else {
-                debug_assert_eq!(lo_l.len(), lo_r.len());
-                debug_assert_eq!(hi_l.len(), hi_r.len());
-                for (i, (&w, (&a, &b))) in row_weights.iter().zip(lo_l.iter().zip(lo_r)).enumerate()
-                {
-                    let (a_hi, b_hi) = hi_l
-                        .get(i)
-                        .zip(hi_r.get(i))
-                        .map_or((F::ZERO, F::ZERO), |(&a, &b)| (a, b));
+                // A lazy tree's leaf level omits the right child's unit
+                // padding, which is stored as zero.
+                for (i, (&w, &a)) in row_weights.iter().zip(lo_l).enumerate() {
+                    let b = lo_r.get(i).copied().unwrap_or(F::ZERO);
+                    let a_hi = hi_l.get(i).copied().unwrap_or(F::ZERO);
+                    let b_hi = hi_r.get(i).copied().unwrap_or(F::ZERO);
                     let (end_a, end_b) = if send_one { (a_hi, b_hi) } else { (a, b) };
                     terms[0].add(w, end_a + end_b + end_a * end_b);
                     terms[1].add(w, (a + a_hi) * (b + b_hi));

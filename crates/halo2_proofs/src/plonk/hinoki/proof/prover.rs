@@ -13,7 +13,7 @@ use crate::plonk::{
 };
 
 use super::{
-    HinokiKey, HinokiProof, TRANSCRIPT_TAG, open_claim, opening_weights,
+    HinokiKey, HinokiProof, TRANSCRIPT_TAG, open_claim, opening_row_factors, opening_weights,
     reductions::{masked_pallas, sumcheck::grind},
 };
 
@@ -89,8 +89,14 @@ impl HinokiKey {
         stage("fp64 bit sumcheck");
         let mut context = [0; 32];
         transcript.fill_sampling_bytes(&mut context);
-        let (rows, columns) = opening_weights(self, &terminal);
-        let claim = open_claim(&bits, &terminal, &bridge, &rows, &columns);
+        // The low-memory prover keeps the row weights as factors instead.
+        let lowmem = crate::plonk::hinoki::lowmem::active();
+        let (rows, columns) = opening_weights(self, &terminal, !lowmem);
+        let row_factors = lowmem.then(|| opening_row_factors(self, &terminal));
+        let mut claim = open_claim(&bits, &terminal, &bridge, &rows, &columns);
+        claim.row_factors = row_factors
+            .as_ref()
+            .map(|(low, high)| (low.as_slice(), high.as_slice()));
         let opening = self
             .opening(root, &binding, context, Some(&operands))
             .prove(
