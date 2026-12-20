@@ -114,4 +114,5 @@ key as a field element, it must range-check `ak` and `nk` below `q_P` and
   `zcash/ironwood-bitz-signed-recovery/native-pallas/v1`, and still carries this
   statement's earlier name, `key-binding`.
 
-Changing either one changes `KEY_DIGEST` and the test vectors.
+Changing either one changes `KEY_DIGEST`, the test vectors and the stored device
+proof.
