@@ -42,7 +42,7 @@ pub(crate) fn masked_circuit<'a>(
     };
     let weights = GateWeights::factored(&point);
     let mut masks = MaskState::new(layout, prover.map(|(_, masks)| masks));
-    if prover.is_some_and(|(operands, _)| operands.len() != relation.products.len()) {
+    if prover.is_some_and(|(operands, _)| operands.len() != relation.product_count()) {
         return None;
     }
     let permutations = prover.and_then(|_| relation.projection.as_ref()?.permutations());
@@ -56,6 +56,13 @@ pub(crate) fn masked_circuit<'a>(
             indices[p as usize] = gates[relation.products[i] as usize];
         }
     }
+    // A compacted circuit decodes its product gates only for these rounds.
+    let decoded: Vec<u32> = match &relation.compact {
+        Some(compact) if prover.is_some() => {
+            compact.product_gates().map(|gate| gate as u32).collect()
+        }
+        _ => Vec::new(),
+    };
     let source = prover.map(|(operands, _)| ProductSource {
         operands: if permutations.is_some() {
             &ordered
@@ -64,6 +71,8 @@ pub(crate) fn masked_circuit<'a>(
         },
         gates: if permutations.is_some() {
             &indices
+        } else if relation.compact.is_some() {
+            &decoded
         } else {
             &relation.products
         },
@@ -101,6 +110,7 @@ pub(crate) fn masked_circuit<'a>(
         )
     });
     drop(tables);
+    drop(decoded);
     let [left, right] = masks.children(exchange, 0, clear)?;
     masks.product(exchange, 0, &left, &right, &claim)?;
     let eta = exchange.scalar()?;
@@ -521,6 +531,16 @@ impl<'a> BinaryEvaluation<'a> {
         let [gates, left, right] = self.relation.projection_constant_indices();
         let sum = gates.fold(Gf::ZERO, |sum, i| sum + self.gate_weights.at(i));
         let sum = left.fold(sum, |sum, i| sum + self.product_weights.at(i));
+        if let Some(compact) = &self.relation.compact {
+            // Both index lists ascend.
+            let mut products = compact.product_gates().enumerate();
+            return right.fold(sum, |sum, i| {
+                let (_, gate) = products
+                    .find(|&(product, _)| product == i)
+                    .expect("a right-factor constant belongs to a product gate");
+                sum + self.product_weights.at(i) * (self.eta * self.gate_weights.at(gate))
+            });
+        }
         right.fold(sum, |sum, i| {
             let gate = self.relation.products[i] as usize;
             sum + self.product_weights.at(i) * (self.eta * self.gate_weights.at(gate))
@@ -658,6 +678,95 @@ impl<'a> BindingWeights<'a> {
     }
 }
 
+/// The binary projection kept as the circuit and its weights. Each pass
+/// regenerates the slot coefficients with a reverse walk.
+pub(crate) struct StreamedProjection<'a> {
+    evaluation: BinaryEvaluation<'a>,
+    placement: &'a SeparatedBinary,
+    bindings: BindingWeights<'a>,
+    scale: Gf,
+}
+
+impl StreamedProjection<'_> {
+    pub(crate) fn scale(&mut self, scalar: Gf) {
+        self.scale *= scalar;
+    }
+
+    /// Visit the scaled weight of every packed address the projection
+    /// touches. An address can be visited more than once.
+    pub(crate) fn for_each(&self, mut visit: impl FnMut(usize, Gf)) {
+        const DERIVED: u32 = 1 << 31;
+        let relation = self.evaluation.relation;
+        let weights = &self.evaluation.gate_weights;
+        let products = &self.evaluation.product_weights;
+        let eta = self.evaluation.eta;
+        let scale = self.scale;
+        let mut emit = |slot: u32, weight: Gf| {
+            if weight != Gf::ZERO {
+                visit(self.placement.address(slot as usize), weight * scale);
+            }
+        };
+        // Only a device key streams the projection, and its schedule is compact.
+        let compact = relation
+            .compact
+            .as_ref()
+            .expect("a device key's schedule is compact");
+        let mut live = crate::lowmem::LiveMap::new(compact.live_peak);
+        {
+            use crate::lowmem::compact::{DERIVED as TAG, Step};
+            debug_assert_eq!(TAG, DERIVED);
+            let add = |live: &mut crate::lowmem::LiveMap, wires: &[u32], weight: Gf| {
+                for &wire in wires {
+                    live.add(wire, weight);
+                }
+            };
+            compact.for_each_backward(|steps, step| match step {
+                Step::Gate {
+                    index,
+                    output,
+                    linear,
+                    factors,
+                } => {
+                    let weight = weights.at(index as usize);
+                    emit(output, live.take(output) + weight);
+                    add(&mut live, steps.wires(linear), weight);
+                    if let Some((product, left, right)) = factors {
+                        let product_weight = products.at(product as usize);
+                        add(&mut live, steps.wires(left), product_weight);
+                        add(
+                            &mut live,
+                            steps.wires(right),
+                            product_weight * (eta * weight),
+                        );
+                    }
+                }
+                Step::Derived { index, form } => {
+                    let weight = live.take(index | DERIVED);
+                    if weight != Gf::ZERO {
+                        add(&mut live, steps.wires(form), weight);
+                    }
+                }
+                Step::Addition {
+                    output,
+                    width,
+                    carry_width,
+                    ..
+                } => {
+                    for slot in output..output + width + carry_width {
+                        emit(slot, live.take(slot));
+                    }
+                }
+            });
+        }
+        live.drain(|key, weight| {
+            debug_assert_eq!(key & DERIVED, 0, "derived wires are defined in the walk");
+            emit(key, weight);
+        });
+        self.bindings
+            .apply(|bit, weight| visit(bit, weight * scale));
+    }
+}
+
 struct Projection {
     rows: Vec<Vec<Gf>>,
     row_log: usize,
@@ -741,6 +850,28 @@ fn project<'a>(
             target += bindings.apply(|_, _| {});
         }
         return Some(SumClaimGf::deferred(binary, target));
+    }
+
+    if crate::lowmem::active() {
+        let placement = placement?;
+        let bindings = bindings?;
+        let evaluation = BinaryEvaluation {
+            relation,
+            gate_weights: weights.clone(),
+            product_weights,
+            eta,
+        };
+        target += evaluation.constant();
+        target += bindings.apply(|_, _| {});
+        return Some(SumClaimGf::streamed(
+            StreamedProjection {
+                evaluation,
+                placement,
+                bindings,
+                scale: Gf::ONE,
+            },
+            target,
+        ));
     }
 
     // Sum contributions to each circuit slot before projecting the slots

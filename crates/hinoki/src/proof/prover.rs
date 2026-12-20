@@ -31,6 +31,10 @@ impl HinokiKey {
         instance: &[&[Fp]],
         inputs: &[bool],
     ) -> Result<HinokiProof, String> {
+        // A stock proof can run while its thread is making a device proof, for
+        // example from that proof's circuit.
+        let stock = self.relation.binary.compact.is_none();
+        let _mode = stock.then(crate::lowmem::LowMemory::leave);
         stage("fp64 synthesis start");
         let advice = self.circuit_advice(circuit, instance)?;
         stage("fp64 synthesis");
