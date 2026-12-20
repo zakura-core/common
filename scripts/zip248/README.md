@@ -36,6 +36,24 @@ python3 scripts/zip248/format_vectors.py /tmp/v7_vectors.txt \
 cargo fmt --all
 ```
 
+The vectors of the prototype Ironwood opaque payload variant, `(4, 2)`, live in
+`opaque_payload_vectors.rs` next to `vectors.rs`, in the prototype NU9 consensus branch.
+After the flags, one canonical `compactSize` field, `opaquePayloadLen`, gives the
+length of every payload in `vOpaquePayloads` (0–2,048 bytes). Payloads follow in
+Action order. At length zero the only byte after the flags is `00`. The digest
+still includes one hash of the empty byte string per Action. Variant 0 omits both
+the length and the payload digest. The [opaque payload draft](https://github.com/zcash/zips/pull/1605)
+uses `ZTxIdIrnPaylLeaf` for each payload, `ZTxIdIrnPaylList` for the ordered
+list and `ZTxIdIrnV2Effect` for the variant 2 effects digest.
+
+The independent Python oracle checks six vectors. Four cover 2,048, 1, 253 and
+1,088 bytes. Two cover empty payloads with one and two Actions. The variant
+number and NU9 branch ID are provisional. Regenerate the vectors when assigned.
+
+```sh
+python3 scripts/zip248/oracle.py crates/zcash_primitives/src/transaction/v7/tests/opaque_payload_vectors.rs
+```
+
 ## Signed PQ transparent transactions
 
 Run `python3 scripts/pq_eval.py verify` from the workspace root with the pinned
