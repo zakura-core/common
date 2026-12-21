@@ -10,6 +10,39 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.3] - 2026-12-21
+
+### Added
+
+- Added `fees::zip317::ironwood_logical_actions` to count one extra logical
+  action per started 500 bytes of each Ironwood payload
+  ([#944](https://github.com/zakura-core/common/pull/944)).
+- Added version 7 Ironwood variant 2, including payload commitments,
+  signature digests and ordinary coinbase checks on local NU9 networks
+  ([#945](https://github.com/zakura-core/common/pull/945)).
+
+### Changed
+
+- `FeeRule` callers and implementations now use `fees::IronwoodFeeInputs`
+  for the Action count and optional payload length. ZIP 317 calculates the
+  payload charge ([#944](https://github.com/zakura-core/common/pull/944)).
+- Changed `TransactionData::from_parts_v6` to return `Result<Self, v7::BundleRuleError>`.
+  Handle or propagate the error when a bundle carries opaque payloads. Use
+  `from_parts_v7` for those bundles ([#945](https://github.com/zakura-core/common/pull/945)).
+- Added `ironwood_bundle: Option<v7::BundleId>` as the last argument to
+  `TransactionDigest::digest_v7` and as a field of `V7TxIdDigests`. Update custom
+  implementations and struct literals to preserve the bundle variant. Use
+  `None` when there is no Ironwood bundle ([#945](https://github.com/zakura-core/common/pull/945)).
+- Changed the `V7Digest` associated type of `BlockTxCommitmentDigester` from
+  `Option<Blake2bHash>` to `V7AuthDigests` to retain the Ironwood bundle
+  identifier alongside the PQ authorization digest ([#945](https://github.com/zakura-core/common/pull/945)).
+
+### Fixed
+
+- Block parsing now rejects transactions that use a different consensus
+  branch from the one active at the claimed block height, including Ironwood
+  payloads before NU9 ([#945](https://github.com/zakura-core/common/pull/945)).
+
 ## [8.0.0-alpha.2] - 2026-12-19
 
 ### Added
