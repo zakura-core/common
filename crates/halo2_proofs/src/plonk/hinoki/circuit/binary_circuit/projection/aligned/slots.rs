@@ -94,6 +94,8 @@ impl SlotOrder {
 }
 
 pub(in crate::plonk::hinoki::circuit::binary_circuit::projection) struct Shared {
+    #[cfg(test)]
+    pub(super) storage: super::tests::StoragePaths,
     pub(super) templates: Vec<Template>,
     pub(super) updates: Vec<(usize, Vec<(usize, F)>)>,
 }

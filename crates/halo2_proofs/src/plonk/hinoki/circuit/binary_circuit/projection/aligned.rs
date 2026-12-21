@@ -278,6 +278,8 @@ impl Plan {
         let bits = self.blocks.last()?.slots.end - prefix;
         let mut buffer = Vec::with_capacity(bits);
         let mut scratch = Vec::new();
+        #[cfg(test)]
+        let mut storage = tests::StoragePaths::default();
         let mut offsets = vec![0; self.blocks.len()];
         let mut updates = Vec::new();
         let mut pending = vec![vec![]; self.blocks.len()];
@@ -298,6 +300,10 @@ impl Plan {
                 if b.work_len() > bits - base {
                     scratch.clear();
                     scratch.resize(b.work_len(), F::ZERO);
+                    #[cfg(test)]
+                    {
+                        storage.scratch = true;
+                    }
                     evaluate(&mut scratch);
                     buffer.extend_from_slice(&scratch[1..1 + n]);
                     continue;
@@ -308,6 +314,10 @@ impl Plan {
                 buffer.resize(base + b.work_len(), F::ZERO);
                 let work = &mut buffer[base..];
                 let saved = std::mem::replace(&mut work[0], F::ZERO);
+                #[cfg(test)]
+                {
+                    storage.in_place = true;
+                }
                 evaluate(work);
                 if start == 0 {
                     work.copy_within(1..1 + n, 0);
@@ -352,7 +362,12 @@ impl Plan {
                 plan: self,
                 buffer,
                 offsets: Some(std::borrow::Cow::Owned(offsets)),
-                shared: order.map(|_| slots::Shared { templates, updates }),
+                shared: order.map(|_| slots::Shared {
+                    templates,
+                    updates,
+                    #[cfg(test)]
+                    storage,
+                }),
             },
             constant,
         ))
@@ -524,15 +539,23 @@ mod tests {
         runs
     }
 
+    #[derive(Default)]
+    pub(super) struct StoragePaths {
+        pub(super) scratch: bool,
+        pub(super) in_place: bool,
+    }
+
     #[test]
     fn grouped_carry_runs_match_a_direct_walk_in_both_slot_orders() {
         // The extra block needs more temporary registers than fit in the
         // packed output and sends contributions back into the last group.
         check_carry_runs(mixing_blocks(24));
-        check_carry_runs(mixing_blocks(25));
+        let packed = check_carry_runs(mixing_blocks(25));
+        assert!(packed.scratch, "packed projection must use scratch space");
+        assert!(packed.in_place, "packed projection must reuse output space");
     }
 
-    fn check_carry_runs(circuit: BinaryCircuit) {
+    fn check_carry_runs(circuit: BinaryCircuit) -> StoragePaths {
         let plan = circuit.projection.as_ref().unwrap();
         let layout = plan.alignment.as_ref().unwrap();
         let low = 64;
@@ -641,5 +664,6 @@ mod tests {
             packed.shared_value(&rows, &columns, |i| base + order.index(i)),
             expected
         );
+        packed.shared.unwrap().storage
     }
 }
