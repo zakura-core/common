@@ -221,7 +221,7 @@ enum Alignment {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AlignedProjection {
     /// Groups of identical blocks interleaved in the sumcheck orders. Zero
-    /// means the circuit kept the ordinary, slower to verify, layout.
+    /// means the circuit kept the ordinary layout.
     pub groups: usize,
     /// Blocks in those groups.
     pub grouped_blocks: usize,
@@ -671,20 +671,23 @@ impl BinaryCircuitBuilder {
 
     /// Group identical projection blocks in the gate and product sumchecks.
     ///
-    /// Call [`Self::projection_boundary`] around each repeatable block. Runs
-    /// of at least eight identical blocks, each with at least 64 gates and
-    /// 64 products and no incoming derived wires, are interleaved. This
-    /// changes the key digest and requires fresh proofs. With a separated
-    /// binary witness, the key also moves the witness slots of grouped
-    /// blocks to the start of the binary-only region, interleaved, so each
-    /// group shares low coordinates in the packed commitment. Witness
-    /// evaluation, slot indices and public bindings are unchanged; only the
-    /// packed addresses move.
+    /// Call [`Self::projection_boundary`] around each repeatable block.
+    /// Matching blocks can be grouped even when other blocks separate them.
+    /// A group needs at least eight blocks, each with at least 64 gates,
+    /// 64 products and no incoming derived wires. Interleaving a group
+    /// changes the key digest and requires fresh proofs. The verification
+    /// speedup depends on the fraction of work shared and the worker count.
     ///
-    /// Either step falls back to the ordinary layout, which verifies more
-    /// slowly, when the circuit does not allow it.
-    /// [`BinaryCircuit::aligned_projection`] reports the groups formed, and
-    /// [`Self::require_aligned_projection`] turns any fallback into an error.
+    /// If no group forms, the circuit keeps its ordinary layout. With a
+    /// separated binary witness, the key also tries to interleave grouped
+    /// slots at the start of the binary-only region so each group shares
+    /// low coordinates in the packed commitment. If packing fails, the
+    /// sumchecks stay grouped and the slots keep their ordinary order.
+    /// Witness evaluation, slot indices and public bindings are unchanged.
+    ///
+    /// [`BinaryCircuit::aligned_projection`] reports the groups formed before
+    /// packing. [`Self::require_aligned_projection`] makes either fallback
+    /// a key construction error.
     pub fn with_aligned_projection(mut self) -> Self {
         self.alignment = Alignment::Preferred;
         self
@@ -959,13 +962,13 @@ impl BinaryCircuitBuilder {
     ///
     /// Call between repeated subcircuits, such as hash compressions. Smaller
     /// blocks bound temporary storage but can require more cross-block reads.
-    /// With multiple workers the verifier overlaps two batches of up to eight
-    /// blocks. Independent blocks can finish together. Workers gather updates
+    /// Without alignment, multiple workers can overlap two batches of up to
+    /// eight blocks. Independent blocks can finish together. Workers gather updates
     /// to final slots in place once all substitutions have finished. The plan
     /// caches the routing and one schedule per batch width used, up to eight.
     /// Concurrent verifications share this metadata. Each has its own weights.
     /// Building the circuit stores an additional projection plan in memory.
-    /// This affects the digest and proof only with [`Self::with_aligned_projection`].
+    /// Boundaries affect the digest and proof only when alignment forms a group.
     /// Without any calls the verifier retains its ordinary forward evaluation.
     pub fn projection_boundary(&mut self) {
         self.projection_blocks

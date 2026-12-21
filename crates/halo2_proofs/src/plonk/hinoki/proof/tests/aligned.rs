@@ -24,7 +24,7 @@ const REPEATS: usize = 9;
 const GROUP: usize = 8;
 
 /// The mixing block whose key bits are bound to a field cell. It is a
-/// member of the group, so its slots move in the separated witness.
+/// member of the group, so its slots move when grouped packing succeeds.
 const BOUND_KEY_BLOCK: usize = 2;
 /// The grouped block whose final state is bound to a field cell.
 const BOUND_STATE_BLOCK: usize = 5;
@@ -82,6 +82,10 @@ fn aligned(align: bool) -> Aligned {
     if align {
         b = b.with_aligned_projection();
     }
+    mixing_circuit(b, false)
+}
+
+fn mixing_circuit(mut b: BinaryCircuitBuilder, add_words: bool) -> Aligned {
     let mut bound: [Range<usize>; 4] = Default::default();
     let mut bind = |b: &mut BinaryCircuitBuilder, row: usize, wires: &[BinaryWire]| {
         b.bind((0, row), wires).unwrap();
@@ -115,6 +119,15 @@ fn aligned(align: bool) -> Aligned {
                 next.push(b.assign(state[i].clone(), Some([left, right])).unwrap());
             }
             state = next;
+        }
+        if add_words {
+            // Keep the word addition inside the repeated block and feed
+            // its low byte into the next block.
+            let word = |bits: &[BinaryWire]| {
+                std::array::from_fn::<_, WORD, _>(|i| bits[i % STATE].clone())
+            };
+            let sum = b.add_words(&[&word(&state), &word(&key)]).unwrap();
+            state = sum[..STATE].to_vec();
         }
         if block == BOUND_KEY_BLOCK {
             bind(&mut b, 1, &key);
@@ -187,6 +200,10 @@ fn profile() -> OpeningProfile<'static> {
 const DOMAIN: &[u8] = b"test aligned projection";
 
 fn separated_key(circuit: BinaryCircuit) -> HinokiKey {
+    try_separated_key(circuit).unwrap()
+}
+
+fn try_separated_key(circuit: BinaryCircuit) -> Result<HinokiKey, String> {
     HinokiKey::from_circuit_with_separated_binary(
         4,
         &Cells(vec![Fp::ZERO; 4]),
@@ -195,7 +212,6 @@ fn separated_key(circuit: BinaryCircuit) -> HinokiKey {
         circuit,
         profile(),
     )
-    .unwrap()
 }
 
 /// The layout without a separated witness, where no slot order exists.
@@ -290,6 +306,23 @@ fn aligned_separated_layout_proves_and_verifies() {
     }
 
     check_round_trip(&key, &layout);
+}
+
+#[test]
+fn grouped_word_additions_prove_and_verify_with_ordinary_packing() {
+    let builder = BinaryCircuitBuilder::new();
+    let required = mixing_circuit(builder.require_aligned_projection(), true);
+    assert_eq!(
+        try_separated_key(required.circuit).err().as_deref(),
+        Some("aligned projection group contains a word-addition slot")
+    );
+
+    let preferred = || mixing_circuit(BinaryCircuitBuilder::new().with_aligned_projection(), true);
+    let key = separated_key(preferred().circuit);
+    assert_grouped(&key);
+    let placement = key.relation.separated_binary.as_ref().unwrap();
+    assert!(placement.order.is_none(), "expected ordinary slot packing");
+    check_round_trip(&key, &preferred());
 }
 
 #[test]
