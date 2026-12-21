@@ -1,12 +1,13 @@
 //! Make use of a K-bit lookup table to decompose a field element into K-bit
 //! words.
 
+use alloc::{format, vec, vec::Vec};
+use core::{fmt::Debug, marker::PhantomData};
 use halo2_proofs::{
     circuit::{AssignedCell, Layouter, Region},
     plonk::{Advice, Column, ConstraintSystem, Constraints, Error, Selector, TableColumn},
     poly::Rotation,
 };
-use std::{fmt::Debug, marker::PhantomData};
 
 use crate::sinsemilla::{chip::generator_table::GeneratorTableConfig, primitives as sinsemilla};
 use pasta_curves::pallas;
@@ -17,7 +18,7 @@ use super::*;
 /// The running sum $[z_0, ..., z_W]$. If created in strict mode, $z_W = 0$.
 #[derive(Debug)]
 pub struct RunningSum<F: PrimeField>(Vec<AssignedCell<F, F>>);
-impl<F: PrimeField> std::ops::Deref for RunningSum<F> {
+impl<F: PrimeField> core::ops::Deref for RunningSum<F> {
     type Target = Vec<AssignedCell<F, F>>;
 
     fn deref(&self) -> &Vec<AssignedCell<F, F>> {
@@ -200,7 +201,7 @@ pub trait LookupRangeCheck<F: PrimeField, const K: usize>: Eq + Copy + Debug {
             // z_next = (z_cur - m_cur) / 2^K
             z = {
                 let word = repr.as_ref().map(|repr| {
-                    let word = std::array::from_fn(|bit| le_bit(repr.as_ref(), idx * K + bit));
+                    let word = core::array::from_fn(|bit| le_bit(repr.as_ref(), idx * K + bit));
                     F::from(lebs2ip::<K>(&word))
                 });
                 #[cfg(test)]
