@@ -795,8 +795,9 @@ jobs:
         run: >-
           cargo +stable test --verbose --release
           -p zakura-orchard
-          --features recovery-circuit,test-rigidity
-          --lib circuit::halo2::recovery
+          --features recovery-circuit,test-rigidity,test-device-key
+          --lib
+          -- circuit::halo2::recovery hardware_wallet
       - name: Verify working directory is clean
         run: git diff --exit-code
 
@@ -1161,6 +1162,13 @@ jobs:
         run: >-
           cargo +1.97.0 build -p zakura-orchard
           --no-default-features --features backend-${{ matrix.backend }}
+          --target ${{ matrix.target }}
+          --verbose
+      - name: Build the key switch device prover
+        if: matrix.backend == 'halo2' && matrix.target == 'thumbv7em-none-eabihf'
+        run: >-
+          cargo +1.97.0 build -p zakura-orchard
+          --no-default-features --features backend-halo2,key-switch-device
           --target ${{ matrix.target }}
           --verbose
 
