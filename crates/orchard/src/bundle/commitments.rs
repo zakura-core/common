@@ -4,7 +4,10 @@ use blake2b_simd::{Hash as Blake2bHash, Params, State};
 
 use crate::{
     Action, Anchor, ValuePool,
-    bundle::{Authorization, Authorized, Bundle, CommitmentError, TxVersion},
+    bundle::{
+        Authorization, Authorized, Bundle, CommitmentError, TxVersion,
+        opaque_payloads::OpaquePayloads,
+    },
 };
 
 const ZCASH_ORCHARD_V5_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdOrchardHash";
@@ -23,6 +26,12 @@ const ZCASH_ORCHARD_V7_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdOrchardH_v7";
 const ZCASH_ORCHARD_V7_SIGS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthOrchaH_v7";
 const ZCASH_IRONWOOD_V7_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdIronwd_Hash";
 const ZCASH_IRONWOOD_V7_SIGS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthIrnwdHash";
+/// The personalization of `ironwood_opaque_payloads_digest`, the digest of the opaque payloads of
+/// an Ironwood bundle of the v7 opaque payload variant.
+const ZCASH_IRONWOOD_OPAQUE_PAYLOADS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdIrnPaylList";
+/// The personalization of the digest of one opaque payload, which
+/// `ironwood_opaque_payloads_digest` hashes in place of the entry itself.
+const ZCASH_IRONWOOD_OPAQUE_PAYLOAD_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdIrnPaylLeaf";
 
 /// The field encoding of a v7 `sighashInfo` selecting sighash variant 0, which has no
 /// associated data: `sizeSighashInfo = 1` followed by `sighashVariant = 0`.
@@ -180,7 +189,11 @@ pub(crate) fn hash_bundle_txid_data<A: Authorization, V: Copy + Into<i64>>(
         .bundle_version()
         .value_pool()
         .commitment_format(tx_version)?;
-    let mut h = hash_actions_and_flags(format, bundle.actions(), bundle.flag_byte());
+    let mut h = hash_actions_and_flags(
+        format.personalizations(),
+        bundle.actions(),
+        bundle.flag_byte(),
+    );
     if format.includes_value_balance_in_txid_digest() {
         h.update(&(*bundle.value_balance()).into().to_le_bytes());
     }
@@ -205,7 +218,75 @@ pub fn hash_v7_bundle_effects<'a, S: 'a>(
     actions: impl IntoIterator<Item = &'a Action<S>>,
     flag_byte: u8,
 ) -> Blake2bHash {
-    hash_actions_and_flags(v7_format(value_pool), actions, flag_byte).finalize()
+    hash_actions_and_flags(v7_format(value_pool).personalizations(), actions, flag_byte).finalize()
+}
+
+/// The effects digest of a v7 Ironwood bundle of the opaque payload variant, from its
+/// Actions, its encoded `flagsOrchard` byte, and its opaque payloads.
+///
+/// The caller must supply at least one Action and exactly one payload per Action,
+/// in Action order, even when the payload length is zero. This function does
+/// not check that the counts match.
+///
+/// This is T.3.4 `ironwood_effects_digest` with one more leaf after the flag byte,
+/// `ironwood_opaque_payloads_digest`:
+///
+/// ```text
+/// payload_hash[i] = BLAKE2b-256("ZTxIdIrnPaylLeaf", vOpaquePayloads[i])
+/// ironwood_opaque_payloads_digest = BLAKE2b-256("ZTxIdIrnPaylList",
+///     compactSize(opaquePayloadLen) || payload_hash[0] || ... || payload_hash[nActions - 1])
+/// ```
+///
+/// Like [`hash_v7_bundle_effects`], this hashes the supplied flag byte as given.
+pub fn hash_v7_ironwood_effects_with_opaque_payloads<'a, S: 'a>(
+    actions: impl IntoIterator<Item = &'a Action<S>>,
+    flag_byte: u8,
+    opaque_payloads: &OpaquePayloads,
+) -> Blake2bHash {
+    // Variant 2 keeps the three Action hashes of variant 0 and changes only the root.
+    let personalizations = BundleCommitmentPersonalizations {
+        bundle: b"ZTxIdIrnV2Effect",
+        ..IRONWOOD_V7_PERSONALIZATIONS
+    };
+    let mut h = hash_actions_and_flags(personalizations, actions, flag_byte);
+    h.update(hash_ironwood_opaque_payloads(opaque_payloads).as_bytes());
+    h.finalize()
+}
+
+/// `ironwood_opaque_payloads_digest`: the digest of the length of every entry, then the digest
+/// of each entry in action order.
+fn hash_ironwood_opaque_payloads(opaque_payloads: &OpaquePayloads) -> Blake2bHash {
+    let mut h = hasher(ZCASH_IRONWOOD_OPAQUE_PAYLOADS_HASH_PERSONALIZATION);
+    opaque_payloads
+        .payload_len()
+        .write(HashWriter(&mut h))
+        .expect("writing to a hash state cannot fail");
+    // Even when the wire holds only a zero length, hash one empty payload per Action.
+    for entry in opaque_payloads.payloads() {
+        h.update(hash_ironwood_opaque_payload(entry).as_bytes());
+    }
+    h.finalize()
+}
+
+/// `payload_hash`: the digest of one opaque payload.
+pub(crate) fn hash_ironwood_opaque_payload(entry: &[u8]) -> Blake2bHash {
+    hasher(ZCASH_IRONWOOD_OPAQUE_PAYLOAD_HASH_PERSONALIZATION)
+        .update(entry)
+        .finalize()
+}
+
+/// Feeds what is written to it to a BLAKE2b state.
+struct HashWriter<'a>(&'a mut State);
+
+impl corez::io::Write for HashWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> corez::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> corez::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn v7_format(value_pool: ValuePool) -> BundleCommitmentFormat {
@@ -217,11 +298,10 @@ fn v7_format(value_pool: ValuePool) -> BundleCommitmentFormat {
 /// Hashes the Actions and flags of a bundle, the part of its effects digest that every
 /// format shares.
 fn hash_actions_and_flags<'a, S: 'a>(
-    format: BundleCommitmentFormat,
+    personalizations: BundleCommitmentPersonalizations,
     actions: impl IntoIterator<Item = &'a Action<S>>,
     flag_byte: u8,
 ) -> State {
-    let personalizations = format.personalizations();
     let mut h = hasher(personalizations.bundle);
     let mut ch = hasher(personalizations.actions_compact);
     let mut mh = hasher(personalizations.actions_memos);
@@ -397,4 +477,96 @@ pub fn hash_bundle_auth_empty(
             .auth,
     )
     .finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::{vec, vec::Vec};
+
+    use nonempty::{NonEmpty, nonempty};
+
+    use super::{hash_ironwood_opaque_payload, hash_ironwood_opaque_payloads};
+    use crate::bundle::opaque_payloads::{OpaquePayload, OpaquePayloads};
+
+    /// Length of each payload in the third known answer.
+    const LONG_PAYLOAD_LEN: usize = 1088;
+    /// The byte that fills the first entry of the third known answer.
+    const FIRST_FILL: u8 = 0x01;
+    /// The byte that fills the second entry of the third known answer.
+    const SECOND_FILL: u8 = 0x02;
+
+    fn opaque_payloads(entries: Vec<Vec<u8>>) -> OpaquePayloads {
+        OpaquePayloads::from_payloads(
+            NonEmpty::from_vec(
+                entries
+                    .into_iter()
+                    .map(|bytes| OpaquePayload::from_bytes(bytes).unwrap())
+                    .collect(),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn hex_of(hash: blake2b_simd::Hash) -> alloc::string::String {
+        hex::encode(hash.as_bytes())
+    }
+
+    /// The entry and opaque payload digests reproduce answers computed independently of this
+    /// implementation.
+    #[test]
+    fn opaque_payloads_digests_match_known_answers() {
+        assert_eq!(
+            hex_of(hash_ironwood_opaque_payloads(&opaque_payloads(vec![
+                vec![]
+            ]))),
+            "3332c73ec9a9a670f3790d5d0339362df480cdebc1edae64c3c7e769131f1866"
+        );
+        assert_eq!(
+            hex_of(hash_ironwood_opaque_payloads(&opaque_payloads(vec![
+                vec![],
+                vec![]
+            ]))),
+            "81fce9976a3f733d0afe234659e924feb918443ef2f3147566144dfe7a95fd98"
+        );
+        let one = opaque_payloads(vec![vec![0xab]]);
+        assert_eq!(
+            hex_of(hash_ironwood_opaque_payload(one.payload(0).unwrap())),
+            "3e3aeb819e5e96c1140f1490d52aa82e04bb388ec2158af3dfe540d8c5de944e"
+        );
+        assert_eq!(
+            hex_of(hash_ironwood_opaque_payloads(&one)),
+            "6e62d9b371e04dc4a195df6ada5712ed3264459e39dea9b0522f6b1fd57bd9ae"
+        );
+
+        let two_short = opaque_payloads(vec![vec![0x00, 0x01, 0x02], vec![0x03, 0x04, 0x05]]);
+        assert_eq!(
+            hex_of(hash_ironwood_opaque_payloads(&two_short)),
+            "ef007728c251d63cf3e1592afaecf6f652879d9cec4df154a06c208fbd1cb90c"
+        );
+
+        let two_long = opaque_payloads(vec![
+            vec![FIRST_FILL; LONG_PAYLOAD_LEN],
+            vec![SECOND_FILL; LONG_PAYLOAD_LEN],
+        ]);
+        assert_eq!(
+            hex_of(hash_ironwood_opaque_payloads(&two_long)),
+            "452a7c7621d1e8e19a164875e51b07cd5105b9d586dd402e8b4e785884a22bb5"
+        );
+    }
+
+    /// The opaque payloads digest commits to the order of the entries and to their length, so
+    /// the same bytes split into entries another way have another digest.
+    #[test]
+    fn opaque_payloads_digest_commits_to_order_and_length() {
+        let forward = opaque_payloads(vec![vec![0x00, 0x01], vec![0x02, 0x03]]);
+        let backward = opaque_payloads(vec![vec![0x02, 0x03], vec![0x00, 0x01]]);
+        let joined = OpaquePayloads::from_payloads(nonempty![
+            OpaquePayload::from_bytes(vec![0x00, 0x01, 0x02, 0x03]).unwrap()
+        ])
+        .unwrap();
+        let forward_digest = hash_ironwood_opaque_payloads(&forward);
+        assert_ne!(forward_digest, hash_ironwood_opaque_payloads(&backward));
+        assert_ne!(forward_digest, hash_ironwood_opaque_payloads(&joined));
+    }
 }

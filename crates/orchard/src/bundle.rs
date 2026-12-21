@@ -5,6 +5,7 @@ use crate::backend::prelude::*;
 use alloc::vec::Vec;
 
 pub mod commitments;
+pub mod opaque_payloads;
 mod signature_digests;
 
 pub(crate) use signature_digests::DigestMismatch;
