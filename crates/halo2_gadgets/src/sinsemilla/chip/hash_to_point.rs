@@ -11,6 +11,7 @@ use crate::{
     sinsemilla::primitives::{self as sinsemilla, INV_TWO_POW_K, SINSEMILLA_S},
     utilities::lookup_range_check::PallasLookupRangeCheck,
 };
+use alloc::{format, vec::Vec};
 
 use ff::Field;
 use halo2_proofs::{
@@ -21,7 +22,7 @@ use halo2_proofs::{
 use group::ff::PrimeField;
 use pasta_curves::{arithmetic::CurveAffine, pallas};
 
-use std::ops::Deref;
+use core::ops::Deref;
 
 mod first_word_witnesses;
 use first_word_witnesses::{MERKLE_FIRST_WORD_WITNESSES, MERKLE_INITIAL_Q};
