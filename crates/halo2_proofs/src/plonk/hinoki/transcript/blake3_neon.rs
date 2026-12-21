@@ -108,7 +108,7 @@ fn compress(
     round::<0>(&mut state, block);
     remaining_rounds(&mut state, block);
     // SAFETY: the module is compiled only when NEON is enabled.
-    unsafe { std::array::from_fn(|i| veorq_u32(state[i], state[i + 8])) }
+    unsafe { core::array::from_fn(|i| veorq_u32(state[i], state[i + 8])) }
 }
 
 #[inline(always)]
@@ -138,7 +138,7 @@ impl DerivedKey {
         bytes[..context.len()].copy_from_slice(context.as_bytes());
         // SAFETY: the module is compiled only when NEON is enabled.
         unsafe {
-            let block = std::array::from_fn(|i| {
+            let block = core::array::from_fn(|i| {
                 vdupq_n_u32(u32::from_le_bytes(
                     bytes[4 * i..4 * i + 4].try_into().unwrap(),
                 ))
@@ -179,16 +179,16 @@ impl DerivedKey {
             let mut cv = self.0.map(|word| vdupq_n_u32(word));
             for i in 0..blocks {
                 let used = (words - 4 * i).min(4);
-                let lanes: [[uint32x4_t; 4]; 4] = std::array::from_fn(|j| {
+                let lanes: [[uint32x4_t; 4]; 4] = core::array::from_fn(|j| {
                     if j < used {
-                        transpose(std::mem::transmute::<[u128; 4], [uint32x4_t; 4]>(load(
+                        transpose(core::mem::transmute::<[u128; 4], [uint32x4_t; 4]>(load(
                             4 * i + j,
                         )))
                     } else {
                         [vdupq_n_u32(0); 4]
                     }
                 });
-                let block = std::array::from_fn(|j| lanes[j / 4][j % 4]);
+                let block = core::array::from_fn(|j| lanes[j / 4][j % 4]);
                 let mut flags = DERIVE_KEY_MATERIAL;
                 if i == 0 {
                     flags |= CHUNK_START;
@@ -200,8 +200,8 @@ impl DerivedKey {
             }
             let low = transpose(cv[..4].try_into().unwrap());
             let high = transpose(cv[4..].try_into().unwrap());
-            std::array::from_fn(|i| {
-                std::mem::transmute::<[uint32x4_t; 2], [u8; 32]>([low[i], high[i]])
+            core::array::from_fn(|i| {
+                core::mem::transmute::<[uint32x4_t; 2], [u8; 32]>([low[i], high[i]])
             })
         }
     }
@@ -245,7 +245,7 @@ impl WorkBlock {
         unsafe {
             let mut state = self.state;
             let mut block = self.block;
-            block[9] = std::mem::transmute::<[u32; 4], uint32x4_t>([
+            block[9] = core::mem::transmute::<[u32; 4], uint32x4_t>([
                 nonce_low,
                 nonce_low + 1,
                 nonce_low + 2,
@@ -255,7 +255,7 @@ impl WorkBlock {
             remaining_rounds(&mut state, &block);
             // The leading-zero count of a little-endian u64 begins with
             // its upper word.
-            std::mem::transmute(veorq_u32(state[1], state[9]))
+            core::mem::transmute(veorq_u32(state[1], state[9]))
         }
     }
 }
