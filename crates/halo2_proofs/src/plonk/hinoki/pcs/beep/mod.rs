@@ -453,7 +453,8 @@ fn random_seed() -> Option<Hash> {
     // is no proof.
     #[cfg(feature = "device-prover")]
     if let Some(device) = crate::plonk::hinoki::lowmem::device() {
-        return (device.fill_random)(&mut seed).then_some(seed);
+        return (device.fill_random)(&mut seed)
+            .then(|| crate::plonk::hinoki::lowmem::device_seed(&seed));
     }
     #[cfg(feature = "std")]
     {
