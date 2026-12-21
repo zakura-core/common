@@ -52,13 +52,22 @@ impl Drop for LowMemory {
 const MAX_LOAD_NUMERATOR: usize = 3;
 /// See [`MAX_LOAD_NUMERATOR`].
 const MAX_LOAD_DENOMINATOR: usize = 4;
+/// Lines in [`LiveMap`]'s cache.
+const CACHE_LINES: usize = 256;
 
 /// Field accumulators for the slots and derived wires that are live during a
 /// reverse walk, in an open-addressed table with backward-shift deletion.
+///
+/// A small direct-mapped cache sits in front of the table. It is held inline,
+/// so on a device it lives on the on-chip stack while the table is in PSRAM,
+/// and it takes about a third of the binding proof's adds. A key's sum can be
+/// split between the cache and the table.
 pub(in crate::plonk::hinoki) struct LiveMap {
     keys: Vec<u32>,
     values: Vec<F128>,
     len: usize,
+    cache_keys: [u32; CACHE_LINES],
+    cache_values: [F128; CACHE_LINES],
 }
 
 impl LiveMap {
@@ -74,7 +83,14 @@ impl LiveMap {
             keys: vec![Self::EMPTY; buckets],
             values: vec![F128::ZERO; buckets],
             len: 0,
+            cache_keys: [Self::EMPTY; CACHE_LINES],
+            cache_values: [F128::ZERO; CACHE_LINES],
         }
+    }
+
+    #[inline]
+    fn line(key: u32) -> usize {
+        (key ^ key >> 16) as usize & (CACHE_LINES - 1)
     }
 
     #[inline]
@@ -85,6 +101,21 @@ impl LiveMap {
     /// Add `value` to the accumulator for `key`.
     #[inline]
     pub(in crate::plonk::hinoki) fn add(&mut self, key: u32, value: F128) {
+        let line = Self::line(key);
+        let cached = self.cache_keys[line];
+        if cached == key {
+            self.cache_values[line] += value;
+            return;
+        }
+        let evicted = std::mem::replace(&mut self.cache_values[line], value);
+        self.cache_keys[line] = key;
+        if cached != Self::EMPTY {
+            self.table_add(cached, evicted);
+        }
+    }
+
+    /// Add `value` to `key`'s entry in the table.
+    fn table_add(&mut self, key: u32, value: F128) {
         let mask = self.keys.len() - 1;
         let mut i = self.home(key);
         loop {
@@ -114,7 +145,7 @@ impl LiveMap {
         self.len = 0;
         for (k, v) in keys.into_iter().zip(values) {
             if k != Self::EMPTY {
-                self.add(k, v);
+                self.table_add(k, v);
             }
         }
     }
@@ -122,6 +153,17 @@ impl LiveMap {
     /// Remove and return the accumulator for `key`, or zero.
     #[inline]
     pub(in crate::plonk::hinoki) fn take(&mut self, key: u32) -> F128 {
+        let line = Self::line(key);
+        let mut value = F128::ZERO;
+        if self.cache_keys[line] == key {
+            self.cache_keys[line] = Self::EMPTY;
+            value = self.cache_values[line];
+        }
+        value + self.table_take(key)
+    }
+
+    /// Remove and return `key`'s entry in the table, or zero.
+    fn table_take(&mut self, key: u32) -> F128 {
         let mask = self.keys.len() - 1;
         let mut i = self.home(key);
         loop {
@@ -158,8 +200,14 @@ impl LiveMap {
         value
     }
 
-    /// Remove every remaining entry.
+    /// Remove every remaining entry, visiting each key once.
     pub(in crate::plonk::hinoki) fn drain(&mut self, mut visit: impl FnMut(u32, F128)) {
+        for line in 0..CACHE_LINES {
+            let key = std::mem::replace(&mut self.cache_keys[line], Self::EMPTY);
+            if key != Self::EMPTY {
+                self.table_add(key, self.cache_values[line]);
+            }
+        }
         for (k, v) in self.keys.iter_mut().zip(&self.values) {
             if *k != Self::EMPTY {
                 visit(*k, *v);
