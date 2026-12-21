@@ -856,6 +856,11 @@ impl BinaryCircuitBuilder {
     ///
     /// Call between repeated subcircuits, such as hash compressions. Smaller
     /// blocks bound temporary storage but can require more cross-block reads.
+    /// With multiple workers the verifier overlaps two batches of up to eight
+    /// blocks. Independent blocks can finish together. Workers gather updates
+    /// to final slots in place once all substitutions have finished. The plan
+    /// caches the routing and one schedule per batch width used, up to eight.
+    /// Concurrent verifications share this metadata. Each has its own weights.
     /// Building the circuit stores an additional projection plan in memory.
     /// This does not affect the circuit digest, witness layout or proof bytes.
     /// Without any calls the verifier retains its ordinary forward evaluation.

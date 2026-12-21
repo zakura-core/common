@@ -7,10 +7,14 @@
 
 mod compile;
 mod execute;
+mod schedule;
 
 pub(in crate::plonk::hinoki) use execute::ProjectedSlots;
 
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Boundary {
@@ -21,7 +25,27 @@ pub(super) struct Boundary {
 }
 
 #[derive(Debug)]
-pub(in crate::plonk::hinoki) struct Plan(Vec<Block>);
+pub(in crate::plonk::hinoki) struct Plan {
+    blocks: Vec<Block>,
+    // Only circuit metadata is shared. Each proof owns all field elements.
+    schedules: [OnceLock<schedule::Schedule>; MAX_BATCH],
+    incoming: OnceLock<Vec<Incoming>>,
+}
+
+const MAX_BATCH: usize = 8;
+
+#[derive(Debug, Default)]
+struct Incoming {
+    derived: Vec<Contribution>,
+    slots: Vec<Contribution>,
+}
+
+#[derive(Debug)]
+struct Contribution {
+    source: usize,
+    index: usize,
+    register: usize,
+}
 
 #[derive(Debug)]
 struct Block {

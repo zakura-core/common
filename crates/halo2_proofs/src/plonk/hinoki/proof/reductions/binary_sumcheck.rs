@@ -314,7 +314,7 @@ impl SlotLayout<'_> {
         &self,
         len: usize,
         mut blocks: impl Iterator<Item = &'a [Gf]>,
-        mut visit: impl FnMut(usize, &[Gf]),
+        mut visit: impl FnMut(usize, &'a [Gf]),
     ) {
         let mut weights: &[Gf] = &[];
         self.for_each_address(len, |mut bit, mut len| {
@@ -332,6 +332,27 @@ impl SlotLayout<'_> {
         debug_assert!(weights.is_empty() && blocks.all(|block| block.is_empty()));
     }
 
+    // Split at column boundaries before distributing work. Each fragment
+    // borrows the coefficients and row weights for a single column.
+    fn for_each_fragment<'a>(
+        &self,
+        slots: &'a ProjectedSlots<'_>,
+        rows: &'a [Gf],
+        mut visit: impl FnMut(usize, &'a [Gf], &'a [Gf]),
+    ) {
+        let row_mask = rows.len() - 1;
+        let row_log = rows.len().ilog2();
+        self.for_each_run(slots.len(), slots.ordered(), |mut bit, mut coefficients| {
+            while !coefficients.is_empty() {
+                let row = bit & row_mask;
+                let len = coefficients.len().min(rows.len() - row);
+                visit(bit >> row_log, &coefficients[..len], &rows[row..row + len]);
+                coefficients = &coefficients[len..];
+                bit += len;
+            }
+        });
+    }
+
     fn evaluate_slots(
         &self,
         slots: &ProjectedSlots<'_>,
@@ -339,17 +360,25 @@ impl SlotLayout<'_> {
         columns: &[Gf],
         sums: &mut [ProductSum],
     ) -> Gf {
-        let row_mask = rows.len() - 1;
-        let row_log = rows.len().ilog2();
-        self.for_each_run(slots.len(), slots.ordered(), |mut bit, mut coefficients| {
-            while !coefficients.is_empty() {
-                let row = bit & row_mask;
-                let len = coefficients.len().min(rows.len() - row);
-                let sum = &mut sums[bit >> row_log];
-                sum.add_pairs(&coefficients[..len], &rows[row..row + len]);
-                coefficients = &coefficients[len..];
-                bit += len;
-            }
+        #[cfg(feature = "multicore")]
+        if crate::multicore::current_num_threads() > 1 && slots.len() > rows.len() {
+            // Fragments from one column may land on different workers.
+            // Apply the column weight to each partial sum before adding.
+            let mut fragments = Vec::new();
+            self.for_each_fragment(slots, rows, |column, coefficients, weights| {
+                fragments.push((column, coefficients, weights));
+            });
+            return fragments
+                .into_par_iter()
+                .map(|(column, coefficients, weights)| {
+                    let mut part = ProductSum::default();
+                    part.add_pairs(coefficients, weights);
+                    part.sum() * columns[column]
+                })
+                .reduce(|| Gf::ZERO, |a, b| a + b);
+        }
+        self.for_each_fragment(slots, rows, |column, coefficients, weights| {
+            sums[column].add_pairs(coefficients, weights);
         });
         fold_columns(sums, columns)
     }
@@ -807,7 +836,13 @@ mod tests {
                 .map(|_| builder.input().unwrap())
                 .collect();
             builder.projection_boundary();
-            let count = rng.gen_range(0..=96);
+            // Include large dependency graphs with hundreds of uneven
+            // blocks as well as the small and empty cases.
+            let count = if (1..=4).contains(&seed) {
+                rng.gen_range(1536..=2048)
+            } else {
+                rng.gen_range(0..=96)
+            };
             for _ in 0..count {
                 let mut pick = || wires[rng.gen_range(0..wires.len())].clone();
                 let (a, b, c) = (pick(), pick(), pick());
@@ -856,7 +891,7 @@ mod tests {
             };
             let (expected, constant) = transpose(&evaluation);
             let rows = eq_table(&coordinates(4));
-            let cols = eq_table(&coordinates(3));
+            let cols = eq_table(&coordinates(if count > 96 { 8 } else { 3 }));
             let start = rng.gen_range(0..rows.len());
             let point: Vec<_> = (start..start + circuit.bits)
                 .map(|i| rows[i % rows.len()] * cols[i / rows.len()])
@@ -971,6 +1006,34 @@ mod tests {
         builder.build()
     }
 
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn projection_is_identical_across_worker_counts() {
+        let circuit = projection_circuit(|i| i % 7 == 2 || i % 13 == 0);
+        let plan = circuit.projection.as_ref().unwrap();
+        let run = |workers| {
+            maybe_rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| {
+                    assert_eq!(crate::multicore::current_num_threads(), workers);
+                    let (slots, constant) = plan.project(
+                        |i| Gf::from_bits(17 * i as u128 + 1),
+                        |i| Gf::from_bits(u128::MAX - 29 * i as u128),
+                    );
+                    (
+                        slots.ordered().flatten().copied().collect::<Vec<_>>(),
+                        constant,
+                    )
+                })
+        };
+        let serial = run(1);
+        for workers in [2, 3, 4, 7, 8] {
+            assert_eq!(run(workers), serial, "{workers} workers");
+        }
+    }
+
     fn compare_prepared_projection(cut: impl Fn(usize) -> bool) {
         let circuit = projection_circuit(cut);
         assert!(circuit.projection.is_some());
@@ -1024,7 +1087,7 @@ mod tests {
         // Give the prepared output uneven blocks spanning the column boundaries.
         let mut builder = BinaryCircuitBuilder::new();
         for i in 0..slots.len() {
-            if i == 7 || i == 173 {
+            if i == 7 || i == 173 || i % 19 == 0 {
                 builder.projection_boundary();
             }
             builder
@@ -1033,22 +1096,35 @@ mod tests {
         }
         let circuit = builder.build();
         let plan = circuit.projection.as_ref().unwrap();
-        let (slots, constant) = plan.project(|i| slots[i], |_| unreachable!());
-        assert_eq!(constant, Gf::ZERO);
-        let mut weights = BinaryWeights {
-            projection: BinaryProjection::Prepared {
-                slots,
-                inverse: Gf::ONE,
-            },
-            layout: SlotLayout {
-                start,
-                bindings: None,
-            },
-            scale: Gf::ONE,
+        let check = || {
+            let (slots, constant) = plan.project(|i| slots[i], |_| unreachable!());
+            assert_eq!(constant, Gf::ZERO);
+            let mut weights = BinaryWeights {
+                projection: BinaryProjection::Prepared {
+                    slots,
+                    inverse: Gf::ONE,
+                },
+                layout: SlotLayout {
+                    start,
+                    bindings: None,
+                },
+                scale: Gf::ONE,
+            };
+            let beta = Gf::from_bits(31);
+            weights.scale(beta);
+            assert_eq!(weights.evaluate(&rows, &columns), expected * beta);
         };
-        let beta = Gf::from_bits(31);
-        weights.scale(beta);
-        assert_eq!(weights.evaluate(&rows, &columns), expected * beta);
+        check();
+        // Several independently evaluated fragments share a column.
+        // The first slot starts three rows before a column boundary.
+        #[cfg(feature = "multicore")]
+        for workers in [1, 4, 8] {
+            maybe_rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(check);
+        }
     }
 
     #[test]

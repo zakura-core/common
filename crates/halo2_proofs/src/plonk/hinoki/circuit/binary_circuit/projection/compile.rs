@@ -156,6 +156,10 @@ impl Plan {
             });
             from = to;
         }
-        Some(Self(blocks))
+        Some(Self {
+            blocks,
+            schedules: Default::default(),
+            incoming: Default::default(),
+        })
     }
 }
