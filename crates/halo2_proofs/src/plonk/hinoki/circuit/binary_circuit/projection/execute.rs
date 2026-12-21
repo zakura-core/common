@@ -1,6 +1,8 @@
 //! Evaluate gate weights independently, then substitute derived forms in dependency order.
 
-use super::{Block, MAX_BATCH, PRODUCT, Plan};
+use super::{
+    Block, COMPACT_FEEDBACK, LEFT_FEEDBACK, LEFT_SUM, MAX_BATCH, PRODUCT, Plan, RIGHT_FEEDBACK, RUN,
+};
 use crate::plonk::hinoki::binary_field::{F128 as F, independent_products};
 
 /// The serial path stores blocks in reverse order. Parallel batches use
@@ -180,9 +182,35 @@ fn scatter(code: &mut &[u32], work: &mut [F], weight: F) -> bool {
 #[inline(always)]
 fn add_compact(work: &mut [F], short: &[u32], g: F, l: F, r: F) {
     work[(short[0] & !PRODUCT) as usize] += g;
+    if short[1] & PRODUCT != 0 {
+        let (sum, other) = if short[2] & PRODUCT == 0 {
+            (l, r)
+        } else {
+            (r, l)
+        };
+        work[(short[1] & !PRODUCT) as usize] += g + other;
+        work[(short[2] & !PRODUCT) as usize] += sum;
+        if short[3] != u32::MAX {
+            work[short[3] as usize] += l + r;
+        }
+        return;
+    }
     work[short[1] as usize] += g + l + r;
     work[short[2] as usize] += l;
     work[short[3] as usize] += r;
+}
+
+// Coefficients of the previous output and the two advancing registers.
+// l names the left factor, r the right. The new output always receives g.
+#[inline(always)]
+fn run_weights(kind: u32, g: F, l: F, r: F) -> [F; 3] {
+    match kind {
+        LEFT_SUM => [l + r, g + r, l],
+        LEFT_FEEDBACK => [g + r, l + r, l],
+        RIGHT_FEEDBACK => [g + l, l + r, r],
+        COMPACT_FEEDBACK => [r, g + l + r, l],
+        _ => unreachable!("only compiler-generated runs are evaluated"),
+    }
 }
 
 // Read the current weight only after later definitions have contributed
@@ -226,15 +254,50 @@ impl Block {
         work[0]
     }
 
-    fn evaluate(&self, work: &mut [F], gate: &impl Fn(usize) -> F, product: &impl Fn(usize) -> F) {
+    pub(super) fn evaluate(
+        &self,
+        work: &mut [F],
+        gate: &impl Fn(usize) -> F,
+        product: &impl Fn(usize) -> F,
+    ) {
         let mut p = self.product;
         let mut i = self.gate;
         for page in &self.gates {
             let mut code = &page[..];
             while !code.is_empty() {
-                // Each marked instruction is exactly four words. Never
-                // read through a generic instruction or a page boundary.
-                if code.len() >= 8 && code[0] & PRODUCT != 0 && code[4] & PRODUCT != 0 {
+                if code[0] == PRODUCT {
+                    let count = code[1] as usize;
+                    let kind = code[2];
+                    let out = code[3] as usize;
+                    let a = code[4] as usize;
+                    let sum = code[5] as usize;
+                    assert!(
+                        work.len() >= out + count
+                            && work.len() >= a + count
+                            && work.len() >= sum + count
+                    );
+                    // Merge each output weight into the next carry update.
+                    // The first carry and the final output occur just once.
+                    let mut previous = F::ZERO;
+                    for k in 0..count {
+                        let g = gate(i + k);
+                        let l = product(p + k);
+                        let r = g * l;
+                        let [carry, x, s] = run_weights(kind, g, l, r);
+                        work[out - 1 + k] += previous + carry;
+                        previous = g;
+                        work[a + k] += x;
+                        work[sum + k] += s;
+                    }
+                    work[out + count - 1] += previous;
+                    i += count;
+                    p += count;
+                    code = &code[6..];
+                    continue;
+                }
+                // Only pair single compact instructions. A run or a
+                // generic instruction can also start at the next word.
+                if code.len() >= 8 && code[0] > PRODUCT && code[4] > PRODUCT {
                     let g = [gate(i), gate(i + 1)];
                     let l = [product(p), product(p + 1)];
                     let r = independent_products(g, l);
@@ -273,9 +336,29 @@ impl Block {
             let mut code = &page[..];
             while !code.is_empty() {
                 match code[0] {
+                    header if header & RUN != 0 => {
+                        let count = code[1] as usize;
+                        let (ends, rest) = code[2..].split_at((header & !RUN) as usize);
+                        let (below, tail) = work.split_at_mut(j - count);
+                        let (source, above) = tail.split_at_mut(count);
+                        for &last in ends {
+                            let end = last as usize + 1;
+                            let dest = if end <= j {
+                                &mut below[end - count..end]
+                            } else {
+                                &mut above[end - j - count..end - j]
+                            };
+                            for (dst, src) in dest.iter_mut().zip(source.iter()) {
+                                *dst += *src;
+                            }
+                        }
+                        j -= count;
+                        code = rest;
+                    }
                     2 => propagate_fixed::<2>(&mut code, &mut j, work),
                     3 => propagate_fixed::<3>(&mut code, &mut j, work),
                     4 => propagate_fixed::<4>(&mut code, &mut j, work),
+                    6 => propagate_fixed::<6>(&mut code, &mut j, work),
                     _ => {
                         j -= 1;
                         scatter(&mut code, work, work[j]);
@@ -410,8 +493,178 @@ mod tests {
     }
 
     #[test]
+    fn shared_sum_and_shortened_definition_preserve_every_coefficient() {
+        use crate::plonk::hinoki::BinaryWire;
+        let mut builder = BinaryCircuit::builder();
+        let xs: Vec<_> = (0..12).map(|_| builder.input().unwrap()).collect();
+        let shared = xs[1..8]
+            .iter()
+            .fold(BinaryWire::constant(false), |a, b| a.xor(b).unwrap());
+        let old = BinaryWire::constant(true)
+            .xor(&xs[0])
+            .unwrap()
+            .xor(&shared)
+            .unwrap()
+            .xor(&xs[8])
+            .unwrap();
+        builder.derive(old).unwrap();
+        let left = xs[9].clone().xor(&shared).unwrap().xor(&xs[10]).unwrap();
+        let right = xs[9].clone().xor(&xs[11]).unwrap();
+        builder
+            .assign(xs[9].clone(), Some([left.clone(), right]))
+            .unwrap();
+        let sum = builder.derive(left.xor(&xs[11]).unwrap()).unwrap();
+        builder.assign(sum, None).unwrap();
+        builder.projection_boundary();
+        let circuit = builder.build();
+        let plan = circuit.projection.as_ref().unwrap();
+        let b = &plan.blocks[0];
+        assert_ne!(b.gates[0][1] & PRODUCT, 0);
+        assert!(b.definitions[0][0] < 10);
+        let (slots, constant) = plan.project(|i| F::from_bits([2, 8][i]), |_| F::from_bits(4));
+        assert_eq!(constant, F::ZERO);
+        let actual: Vec<_> = slots.ordered().flatten().map(|x| x.bits()).collect();
+        // The right weight is 2 * 4. Its contribution to the carry
+        // cancels the second gate's weight.
+        assert_eq!(actual, [0, 12, 12, 12, 12, 12, 12, 12, 0, 6, 12, 0, 2, 8]);
+    }
+
+    #[test]
+    fn consecutive_carries_match_single_gates_across_pages() {
+        let mut builder = BinaryCircuit::builder();
+        let inputs: Vec<_> = (0..136).map(|_| builder.input().unwrap()).collect();
+        let mut carry = inputs[135].clone();
+        for i in 0..67 {
+            let a = inputs[i].clone();
+            let left = a
+                .clone()
+                .xor(&inputs[i + 67])
+                .unwrap()
+                .xor(&inputs[134])
+                .unwrap();
+            let right = a.clone().xor(&carry).unwrap();
+            builder.derive(left.clone().xor(&carry).unwrap()).unwrap();
+            carry = builder.assign(a, Some([left, right])).unwrap();
+        }
+        builder.assign(carry, None).unwrap();
+        builder.projection_boundary();
+        let circuit = builder.build();
+        let plan = circuit.projection.as_ref().unwrap();
+        let b = &plan.blocks[0];
+        assert_eq!(&b.gates[0][..2], &[PRODUCT, 64]);
+        assert_eq!(&b.gates[1][..2], &[PRODUCT, 3]);
+        let mut actual = vec![F::ONE; b.work_len()];
+        let mut expected = actual.clone();
+        let g = |i: usize| F::from_bits((i + 17) as u128);
+        let l = |i: usize| F::from_bits((i * 3 + 7) as u128);
+        b.evaluate(&mut actual, &g, &l);
+        for i in 0..67 {
+            let k = i as u32;
+            let single = [PRODUCT | (137 + k), PRODUCT | (1 + k), 205 + k, 136 + k];
+            add_compact(&mut expected, &single, g(i), l(i), g(i) * l(i));
+        }
+        expected[204] += g(67);
+        expected[203] += g(67);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn carry_at_end_of_sum_keeps_the_constant_in_the_left_factor() {
+        use crate::plonk::hinoki::BinaryWire;
+        let mut builder = BinaryCircuit::builder();
+        let a = builder.input().unwrap();
+        let b = builder.input().unwrap();
+        let c = builder.input().unwrap();
+        let rest = BinaryWire::constant(true).xor(&b).unwrap();
+        let lhs = a.clone().xor(&rest).unwrap();
+        let rhs = a.clone().xor(&c).unwrap();
+        builder
+            .derive(rest.xor(&c).unwrap().xor(&a).unwrap())
+            .unwrap();
+        builder.assign(a, Some([lhs, rhs])).unwrap();
+        builder.projection_boundary();
+        let circuit = builder.build();
+        let plan = circuit.projection.as_ref().unwrap();
+        assert_eq!(plan.blocks[0].gates[0].len(), 4);
+        let (slots, constant) = plan.project(|_| F::from_bits(2), |_| F::from_bits(4));
+        assert_eq!(constant.bits(), 4);
+        let actual: Vec<_> = slots.ordered().flatten().map(|x| x.bits()).collect();
+        assert_eq!(actual, [2 ^ 4 ^ 8, 4, 8, 2]);
+    }
+
+    #[test]
+    fn swapped_sum_and_first_bit_preserve_both_factor_weights() {
+        use crate::plonk::hinoki::BinaryWire;
+        let mut builder = BinaryCircuit::builder();
+        let a = builder.input().unwrap();
+        let b = builder.input().unwrap();
+        let c = builder.input().unwrap();
+        let rest = BinaryWire::constant(true).xor(&b).unwrap();
+        let rhs = a.clone().xor(&rest).unwrap();
+        builder
+            .derive(c.clone().xor(&rest).unwrap().xor(&a).unwrap())
+            .unwrap();
+        builder.derive(rhs.clone()).unwrap();
+        builder
+            .assign(a.clone(), Some([a.clone().xor(&c).unwrap(), rhs.clone()]))
+            .unwrap();
+        builder.assign(a.clone(), Some([rhs, a])).unwrap();
+        builder.projection_boundary();
+        let circuit = builder.build();
+        let plan = circuit.projection.as_ref().unwrap();
+        let code = &plan.blocks[0].gates[0];
+        assert_eq!(code.len(), 8);
+        assert_ne!(code[2] & PRODUCT, 0);
+        assert_eq!(code[7], u32::MAX);
+        let (slots, constant) =
+            plan.project(|i| F::from_bits([2, 16][i]), |i| F::from_bits([4, 32][i]));
+        // The first gate adds 4 to c and 8 to b. Only the second
+        // gate's left factor contributes to b, with weight 32.
+        assert_eq!(constant.bits(), 8 ^ 32);
+        let actual: Vec<_> = slots.ordered().flatten().map(|x| x.bits()).collect();
+        assert_eq!(actual, [2 ^ 4 ^ 8 ^ 16 ^ 32 ^ 512, 8 ^ 32, 4, 2, 16]);
+    }
+
+    #[test]
+    fn shifted_definitions_preserve_imports_overlaps_and_dependencies() {
+        // Four sources can be read together. A longer run would
+        // overwrite a source that still needs to be read.
+        for count in 1..=12 {
+            let mut raw = Vec::new();
+            let end = 18 + count;
+            for i in (18..end).rev() {
+                raw.extend([3, i - 4, i - 5, i + count]);
+            }
+            let mut code = Vec::new();
+            super::super::compile::encode_runs(&raw, end as usize, &mut code);
+            if count >= 4 {
+                assert_eq!(&code[..2], &[RUN | 3, 4]);
+            }
+            let block = Block {
+                slots: 0..17,
+                gate: 0,
+                product: 0,
+                derived: 0..count as usize,
+                imports: vec![(0, 1); count as usize],
+                gates: vec![],
+                definitions: vec![code.into()],
+            };
+            let mut expected: Vec<_> = (0..end + count).map(|i| F::from_bits(1 << i)).collect();
+            let mut actual = expected.clone();
+            for (k, row) in raw.chunks_exact(4).enumerate() {
+                let weight = expected[end as usize - k - 1];
+                for &dst in &row[1..] {
+                    expected[dst as usize] += weight;
+                }
+            }
+            block.propagate(&mut actual);
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
     fn grouped_xors_read_updated_weights_across_runs_and_tails() {
-        for arity in 2..=4 {
+        for arity in [2, 3, 4, 6] {
             for count in 1..=9 {
                 let mut forms = Vec::new();
                 // Each definition contributes to the very next weight read.

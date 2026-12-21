@@ -59,4 +59,19 @@ struct Block {
     definitions: Vec<Arc<[u32]>>,
 }
 
+// Register zero holds the constant. Gate outputs are in 1..PRODUCT, so
+// the first word of a gate instruction distinguishes three encodings:
+//   output           ordinary gate (PRODUCT on the linear length marks a product)
+//   PRODUCT | output single compact gate (four words)
+//   PRODUCT          carry run (six words)
 const PRODUCT: u32 = 1 << 31;
+// Definition pages contain only XORs. The same high bit on a definition
+// length marks a run of shifted definitions instead of a product.
+const RUN: u32 = 1 << 31;
+
+// Each run stores the output, two other registers and which input
+// reads the preceding output. The sum's side fixes its product weight.
+const LEFT_SUM: u32 = 0;
+const LEFT_FEEDBACK: u32 = 1;
+const RIGHT_FEEDBACK: u32 = 2;
+const COMPACT_FEEDBACK: u32 = 3;
