@@ -3518,6 +3518,7 @@ dependencies = [
  "rand 0.10.2",
  "rand_chacha 0.10.0",
  "rayon",
+ "ruzstd",
  "serde",
  "shardtree",
  "subtle",
@@ -3530,6 +3531,7 @@ dependencies = [
  "zcash_spec",
  "zeroize",
  "zip32",
+ "zstd",
 ]
 
 [[package]]
