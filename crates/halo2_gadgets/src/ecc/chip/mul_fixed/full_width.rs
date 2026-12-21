@@ -1,6 +1,7 @@
 use super::super::{EccPoint, EccScalarFixed, FIXED_BASE_WINDOW_SIZE, FixedPoints, H, NUM_WINDOWS};
 
 use crate::utilities::{decompose_word, range_check};
+use alloc::{format, vec::Vec};
 use arrayvec::ArrayVec;
 use ff::PrimeField;
 use halo2_proofs::{

@@ -6,9 +6,10 @@ use halo2_proofs::{
     plonk::{Advice, Column, Error, Expression},
 };
 
-use std::{any::Any, marker::PhantomData, ops::Range};
+use alloc::vec::Vec;
+use core::{any::Any, marker::PhantomData, ops::Range};
 
-#[cfg(feature = "unstable-hinoki")]
+#[cfg(all(feature = "unstable-hinoki", feature = "std"))]
 pub(crate) mod binary_arx;
 pub mod blake3;
 pub mod cond_swap;
@@ -74,7 +75,7 @@ impl<F: Field> FieldValue<F> for AssignedCell<F, F> {
 }
 
 /// Trait for a variable in the circuit.
-pub trait Var<F: Field>: Clone + std::fmt::Debug + From<AssignedCell<F, F>> {
+pub trait Var<F: Field>: Clone + core::fmt::Debug + From<AssignedCell<F, F>> {
     /// The cell at which this variable was allocated.
     fn cell(&self) -> Cell;
 
@@ -308,6 +309,8 @@ pub fn i2lebsp<const NUM_BITS: usize>(int: u64) -> [bool; NUM_BITS] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::convert::TryInto;
+    use core::iter;
     use group::ff::{Field, FromUniformBytes, PrimeField};
     use halo2_proofs::{
         circuit::{Layouter, SimpleFloorPlanner},
@@ -318,8 +321,6 @@ mod tests {
     use pasta_curves::pallas;
     use proptest::prelude::*;
     use rand::rng;
-    use std::convert::TryInto;
-    use std::iter;
 
     #[test]
     fn inverse_power_of_two_matches_multiplicative_inverse() {

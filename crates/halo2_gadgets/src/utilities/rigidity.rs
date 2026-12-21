@@ -15,6 +15,7 @@
 //! makes the same assignments in the same order, so they are counted within a pass, and
 //! a lie replaces the same one in each.
 
+use alloc::string::String;
 use halo2_proofs::{
     circuit::{AssignedCell, Region, Value},
     plonk::{Advice, Column, Error},
@@ -337,7 +338,7 @@ pub(crate) const LIES_PER_SITE: usize = 24;
 
 /// Each site of a circuit, and whether the constraints accepted a lie about it.
 #[cfg(all(test, feature = "test-dependencies"))]
-pub(crate) type Sweep = std::collections::BTreeMap<std::string::String, bool>;
+pub(crate) type Sweep = alloc::collections::BTreeMap<std::string::String, bool>;
 
 /// The sweep that a test expects, from each site and whether a lie about it is accepted.
 #[cfg(all(test, feature = "test-dependencies"))]

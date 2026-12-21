@@ -6,6 +6,7 @@
 //! personalization as a parameter, and no key.
 
 use crate::utilities::{range_check, reduction::CheckedWord, rigidity::Witness};
+use alloc::{vec, vec::Vec};
 use ff::PrimeField;
 use halo2_proofs::{
     circuit::{AssignedCell, Layouter, Region, Value},
@@ -14,7 +15,7 @@ use halo2_proofs::{
 };
 use pasta_curves::pallas;
 
-#[cfg(feature = "unstable-hinoki")]
+#[cfg(all(feature = "unstable-hinoki", feature = "std"))]
 pub mod binary;
 
 type Cell = AssignedCell<pallas::Base, pallas::Base>;
@@ -33,7 +34,7 @@ impl CheckedNibble {
     }
 }
 
-const WORD_BYTES: usize = std::mem::size_of::<u64>();
+const WORD_BYTES: usize = core::mem::size_of::<u64>();
 
 /// BLAKE2b parameters from RFC 7693, Sections 2.1, 2.6 and 2.7.
 const IV: [u64; 8] = [

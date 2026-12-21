@@ -6,7 +6,8 @@
 //! digest, modulo the Pallas base or scalar field by long multiplication with carries,
 //! checks that limbs encode a canonical field element, and decomposes limbs into bits.
 
-use std::{borrow::Borrow, marker::PhantomData};
+use alloc::vec::Vec;
+use core::{borrow::Borrow, marker::PhantomData};
 
 use super::rigidity::{self, Witness};
 use bitvec::view::BitViewSized;
@@ -28,7 +29,7 @@ type Cell = AssignedCell<pallas::Base, pallas::Base>;
 #[derive(Clone, Debug)]
 pub struct CheckedBit(Cell);
 
-impl std::ops::Deref for CheckedBit {
+impl core::ops::Deref for CheckedBit {
     type Target = Cell;
 
     fn deref(&self) -> &Self::Target {
@@ -46,7 +47,7 @@ impl std::ops::Deref for CheckedBit {
 #[derive(Clone, Debug)]
 pub struct CheckedWord(pub(crate) Cell);
 
-impl std::ops::Deref for CheckedWord {
+impl core::ops::Deref for CheckedWord {
     type Target = Cell;
 
     fn deref(&self) -> &Self::Target {
@@ -81,7 +82,7 @@ impl<F> CanonicalWords<F> {
     }
 }
 
-impl<F> std::ops::Deref for CanonicalWords<F> {
+impl<F> core::ops::Deref for CanonicalWords<F> {
     type Target = [CheckedWord];
 
     fn deref(&self) -> &Self::Target {
@@ -89,7 +90,7 @@ impl<F> std::ops::Deref for CanonicalWords<F> {
     }
 }
 
-const WORD_BYTES: usize = std::mem::size_of::<u64>();
+const WORD_BYTES: usize = core::mem::size_of::<u64>();
 const WORD_BITS: usize = u64::BITS as usize;
 /// Number of checked bits assigned on each packing row.
 const BITS_PER_ROW: usize = 8;
@@ -104,7 +105,7 @@ const WIDE_WORDS: usize = 2 * FIELD_WORDS;
 /// first.
 pub fn le_words(repr: [u8; FIELD_BYTES]) -> [u64; FIELD_WORDS] {
     let words = repr.as_chunks::<WORD_BYTES>().0;
-    std::array::from_fn(|index| u64::from_le_bytes(words[index]))
+    core::array::from_fn(|index| u64::from_le_bytes(words[index]))
 }
 
 const QUOTIENT_WORDS: usize = WIDE_WORDS - FIELD_WORDS + 1;
@@ -160,13 +161,13 @@ impl ReductionConfig {
     /// Configures the chip, with its own advice and fixed columns. It assigns its zeros
     /// through the constant column that the caller enables.
     pub fn configure(meta: &mut ConstraintSystem<pallas::Base>) -> Self {
-        let terms = std::array::from_fn(|_| meta.advice_column());
-        let coefficients = std::array::from_fn(|_| meta.fixed_column());
-        let [addend, target, carry] = std::array::from_fn(|_| meta.advice_column());
+        let terms = core::array::from_fn(|_| meta.advice_column());
+        let coefficients = core::array::from_fn(|_| meta.fixed_column());
+        let [addend, target, carry] = core::array::from_fn(|_| meta.advice_column());
         for column in terms.into_iter().chain([addend, target, carry]) {
             meta.enable_equality(column);
         }
-        let bits: [Column<Advice>; BITS_PER_ROW] = std::array::from_fn(|_| meta.advice_column());
+        let bits: [Column<Advice>; BITS_PER_ROW] = core::array::from_fn(|_| meta.advice_column());
         for column in bits {
             meta.enable_equality(column);
         }
@@ -280,7 +281,7 @@ impl ReductionConfig {
             .iter()
             .enumerate()
             .map(|(i, target)| Row {
-                terms: std::array::from_fn(|j| {
+                terms: core::array::from_fn(|j| {
                     i.checked_sub(j)
                         .and_then(|k| q.get(k))
                         .map(|word| (modulus_words[j], &word.0))
@@ -659,7 +660,7 @@ impl ReductionConfig {
 fn words<const N: usize>(integer: &BigUint) -> [u64; N] {
     let digits = integer.to_u64_digits();
     assert!(digits.len() <= N);
-    std::array::from_fn(|index| digits.get(index).copied().unwrap_or(0))
+    core::array::from_fn(|index| digits.get(index).copied().unwrap_or(0))
 }
 
 #[cfg(test)]
@@ -746,7 +747,7 @@ mod tests {
 
     #[test]
     fn reduces_like_to_base_and_to_scalar() {
-        let patterned: [u8; 2 * FIELD_BYTES] = std::array::from_fn(|i| (i * 73 + 5) as u8);
+        let patterned: [u8; 2 * FIELD_BYTES] = core::array::from_fn(|i| (i * 73 + 5) as u8);
         let wide_bytes = |number: &BigUint| {
             let encoding = number.to_bytes_le();
             let mut bytes = [0; 2 * FIELD_BYTES];
@@ -763,7 +764,7 @@ mod tests {
             [u8::MAX; 2 * FIELD_BYTES],
             patterned,
         ] {
-            let words: [u64; WIDE_WORDS] = std::array::from_fn(|i| {
+            let words: [u64; WIDE_WORDS] = core::array::from_fn(|i| {
                 u64::from_le_bytes(bytes[i * WORD_BYTES..][..WORD_BYTES].try_into().unwrap())
             });
             let mut expected = limbs(pallas::Base::from_uniform_bytes(&bytes)).to_vec();
