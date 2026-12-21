@@ -7,7 +7,61 @@ use super::{
     reductions::{masked_pallas, sumcheck::check_work},
 };
 
+/// A verification-only key. Construct it with [`HinokiKey::into_verifier`].
+///
+/// The inner key is private because it no longer contains the witness program.
+#[derive(Debug)]
+pub struct HinokiVerifier(HinokiKey);
+
+impl HinokiVerifier {
+    /// Digest pinning the same relation, domain and parameters as the full key.
+    pub fn key_digest(&self) -> [u8; 32] {
+        self.0.key_digest()
+    }
+
+    /// Digest of the compiled relation alone.
+    pub fn circuit_digest(&self) -> [u8; 32] {
+        self.0.circuit_digest()
+    }
+
+    /// Check the instance shape and encoding.
+    pub fn accepts_instance(&self, instance: &[&[Fp]]) -> bool {
+        self.0.accepts_instance(instance)
+    }
+
+    /// Decode the complete proof using the original length checks.
+    pub fn decode_proof(&self, bytes: &[u8]) -> Option<HinokiProof> {
+        HinokiProof::from_bytes(&self.0, bytes)
+    }
+
+    /// Verify a decoded proof, including the public inputs and witness opening.
+    pub fn verify(&self, instance: &[&[Fp]], proof: &HinokiProof) -> bool {
+        self.0.verify(instance, proof)
+    }
+
+    /// Number of packed words in the commitment domain.
+    pub fn packed_words(&self) -> usize {
+        self.0.packed_words()
+    }
+
+    /// Arithmetic and total opening columns.
+    pub fn opening_columns(&self) -> (usize, usize) {
+        self.0.opening_columns()
+    }
+}
+
 impl HinokiKey {
+    /// Release witness generation data after compiling and pinning the key.
+    ///
+    /// Aligned plans evaluate every challenge, including a zero product
+    /// mixer. Other layouts retain the gates used by forward evaluation.
+    pub fn into_verifier(mut self) -> HinokiVerifier {
+        self.relation.discard_witness_program();
+        self.advice_selection =
+            super::AdviceSelection::new(self.relation.rows, 0, std::iter::empty());
+        HinokiVerifier(self)
+    }
+
     /// Verify all bridge constraints together with the masked witness opening.
     pub fn verify(&self, instance: &[&[Fp]], proof: &HinokiProof) -> bool {
         self.verify_inner(instance, proof).is_some()

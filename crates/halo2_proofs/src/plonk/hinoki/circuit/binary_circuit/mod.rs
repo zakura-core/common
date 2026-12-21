@@ -232,6 +232,25 @@ pub struct AlignedProjection {
 }
 
 impl BinaryCircuit {
+    // The checked alignment records both original lengths. These determine
+    // sumcheck challenges and proof framing even after the gates are gone.
+    pub(in crate::plonk::hinoki) fn sumcheck_counts(&self) -> (usize, usize) {
+        self.projection
+            .as_ref()
+            .and_then(|p| p.aligned_counts())
+            .unwrap_or((self.gates.len(), self.products.len()))
+    }
+
+    pub(in crate::plonk::hinoki) fn discard_aligned_gates(&mut self) {
+        if self.projection.as_ref().is_some_and(|p| p.is_aligned()) {
+            *self = Self {
+                bits: self.bits,
+                projection: self.projection.take(),
+                ..Self::default()
+            };
+        }
+    }
+
     fn project_constants(&self) -> [Vec<u64>; 3] {
         let mut derived = Vec::with_capacity(self.derived.len());
         let evaluate = |affine: &Affine, derived: &[bool]| {

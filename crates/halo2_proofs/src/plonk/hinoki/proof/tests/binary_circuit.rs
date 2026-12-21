@@ -548,3 +548,66 @@ fn fp64_rejects_retired_opening_schedules() {
         );
     }
 }
+
+#[test]
+fn verifier_only_key_preserves_aligned_proofs_and_fallbacks() {
+    for mode in 0..3 {
+        let mut builder = BinaryCircuitBuilder::new();
+        if mode == 2 {
+            builder = builder.with_aligned_projection();
+        }
+        let x = builder.input().unwrap();
+        let y = builder.input().unwrap();
+        let mut output = x.clone();
+        for _ in 0..10 {
+            if mode != 0 {
+                builder.projection_boundary();
+            }
+            for _ in 0..65 {
+                output = builder.and(&output, &y).unwrap();
+            }
+        }
+        for (row, bit) in [x, y, output].into_iter().enumerate() {
+            builder.bind((0, row), &[bit]).unwrap();
+        }
+        let key = HinokiKey::from_circuit_with_separated_binary(
+            4,
+            &Cells::default(),
+            b"verification only",
+            None,
+            builder.build(),
+            word_profile("beep-mask-pallas-compact:6-8", Some(16)),
+        )
+        .unwrap();
+        let binary = &key.relation.binary;
+        assert_eq!(
+            binary.projection.as_ref().is_some_and(|p| p.is_aligned()),
+            mode == 2
+        );
+        let mut stripped = binary.clone();
+        stripped.discard_aligned_gates();
+        assert_eq!(stripped.gates.is_empty(), mode == 2);
+        assert_eq!(stripped.sumcheck_counts(), (650, 650));
+        let public = [Fp::ONE];
+        let proof = key
+            .prove_circuit_with_binary(&Cells([true; 3]), &[&public], &[true; 2])
+            .unwrap();
+        let bytes = proof.to_bytes();
+        let digest = key.key_digest();
+        assert!(key.verify(&[&public], &proof));
+        let verifier = key.into_verifier();
+        assert_eq!(verifier.key_digest(), digest);
+        let decoded = verifier.decode_proof(&bytes).unwrap();
+        assert_eq!(decoded.to_bytes(), bytes);
+        assert!(verifier.verify(&[&public], &decoded));
+        assert!(!verifier.verify(&[&[Fp::ZERO]], &decoded));
+        assert!(verifier.decode_proof(&bytes[1..]).is_none());
+        let mut changed = bytes;
+        changed[0] ^= 1;
+        assert!(
+            !verifier
+                .decode_proof(&changed)
+                .is_some_and(|p| verifier.verify(&[&public], &p))
+        );
+    }
+}
