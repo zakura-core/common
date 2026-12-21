@@ -527,7 +527,7 @@ mod tests {
     }
 
     #[test]
-    fn grouped_carry_runs_match_the_block_by_block_projection() {
+    fn grouped_carry_runs_match_a_direct_walk_in_both_slot_orders() {
         let circuit = mixing_blocks(24);
         let plan = circuit.projection.as_ref().unwrap();
         let layout = plan.alignment.as_ref().unwrap();
@@ -606,8 +606,36 @@ mod tests {
         let l: Vec<F> = l.iter().map(|&i| at(&products, i as usize)).collect();
         let (walked, walked_constant) = direct_walk(&circuit, &g, &l);
         assert_eq!(walked_constant, constant);
+        assert_eq!(actual.len(), walked.len());
         if let Some(i) = (0..actual.len()).find(|&i| actual[i] != walked[i]) {
             panic!("slot {i} differs from a direct walk");
         }
+
+        // Start partway through a column. Weight the direct walk one slot at
+        // a time, independently of how the verifier combines a whole group.
+        let base = low / 2;
+        let order = plan.slot_order(low, base, |_| true).unwrap();
+        let (rows, columns) = table(base + walked.len());
+        let (packed, value) = plan
+            .aligned_project(
+                (&gates.0, &gates.1),
+                (&products.0, &products.1),
+                Some(&order),
+            )
+            .unwrap();
+        assert_eq!(value, walked_constant);
+        let reordered = order.reorder(&walked);
+        let (shared, individual) = reordered.split_at(order.prefix);
+        assert!(!shared.is_empty() && !individual.is_empty());
+        assert!(packed.ordered().flatten().eq(individual));
+        let mut expected = F::ZERO;
+        for (i, &weight) in shared.iter().enumerate() {
+            let address = base + i;
+            expected += weight * rows[address % low] * columns[address / low];
+        }
+        assert_eq!(
+            packed.shared_value(&rows, &columns, |i| base + order.index(i)),
+            expected
+        );
     }
 }
