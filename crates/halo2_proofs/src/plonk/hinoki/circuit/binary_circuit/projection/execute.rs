@@ -8,13 +8,28 @@ use crate::plonk::hinoki::binary_field::{F128 as F, independent_products};
 /// The serial path stores blocks in reverse order. Parallel batches use
 /// disjoint regions and record each block's first coefficient.
 pub(in crate::plonk::hinoki) struct ProjectedSlots<'a> {
-    plan: &'a Plan,
-    buffer: Vec<F>,
-    offsets: Option<&'a [usize]>,
+    pub(super) plan: &'a Plan,
+    pub(super) buffer: Vec<F>,
+    pub(super) offsets: Option<std::borrow::Cow<'a, [usize]>>,
+    pub(super) shared: Option<super::aligned::slots::Shared>,
 }
 
 impl ProjectedSlots<'_> {
+    pub(in crate::plonk::hinoki) fn shared_value(
+        &self,
+        rows: &[F],
+        columns: &[F],
+        address: impl Fn(usize) -> usize,
+    ) -> F {
+        self.shared
+            .as_ref()
+            .map_or(F::ZERO, |s| s.evaluate(self.plan, rows, columns, address))
+    }
+
     pub(in crate::plonk::hinoki) fn len(&self) -> usize {
+        if self.shared.is_some() {
+            return self.buffer.len();
+        }
         self.plan.blocks.last().map_or(0, |block| block.slots.end)
     }
 
@@ -23,9 +38,11 @@ impl ProjectedSlots<'_> {
             .blocks
             .iter()
             .enumerate()
-            .filter(|(_, block)| !block.slots.is_empty())
+            .filter(|(i, block)| {
+                !block.slots.is_empty() && (self.shared.is_none() || !self.plan.grouped(*i))
+            })
             .map(|(i, block)| {
-                let start = match self.offsets {
+                let start = match &self.offsets {
                     Some(offsets) => offsets[i],
                     None => self.buffer.len() - block.slots.end,
                 };
@@ -73,6 +90,7 @@ impl Plan {
                 plan: self,
                 buffer,
                 offsets: None,
+                shared: None,
             },
             constant,
         )
@@ -157,7 +175,8 @@ impl Plan {
             ProjectedSlots {
                 plan: self,
                 buffer,
-                offsets: Some(&schedule.offsets),
+                offsets: Some(std::borrow::Cow::Borrowed(&schedule.offsets)),
+                shared: None,
             },
             constant,
         )
@@ -232,7 +251,7 @@ fn propagate_fixed<const N: usize>(code: &mut &[u32], j: &mut usize, work: &mut 
 }
 
 impl Block {
-    fn imports_start(&self) -> usize {
+    pub(super) fn imports_start(&self) -> usize {
         1 + self.slots.len() + self.derived.len()
     }
 
@@ -242,7 +261,12 @@ impl Block {
 
     // Gate evaluation only adds public weights, so it can run before the
     // later blocks finish. Substitution must see all their contributions.
-    fn finish(&self, index: usize, work: &mut [F], pending: &mut [Vec<(usize, F)>]) -> F {
+    pub(super) fn finish(
+        &self,
+        index: usize,
+        work: &mut [F],
+        pending: &mut [Vec<(usize, F)>],
+    ) -> F {
         for (register, weight) in std::mem::take(&mut pending[index]) {
             work[register] += weight;
         }
@@ -330,7 +354,7 @@ impl Block {
         }
     }
 
-    fn propagate(&self, work: &mut [F]) {
+    pub(super) fn propagate(&self, work: &mut [F]) {
         let mut j = self.imports_start();
         for page in &self.definitions {
             let mut code = &page[..];

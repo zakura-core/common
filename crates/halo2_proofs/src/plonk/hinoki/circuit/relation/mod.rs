@@ -476,6 +476,7 @@ impl Relation {
         eliminate_linear_advice: bool,
         separate_at: Option<usize>,
     ) -> Result<Self, &'static str> {
+        binary.check_alignment()?;
         // Check physical addresses before copy aliases can merge them. Layout
         // compilation checks the other direction, including any missing cells.
         let mut bound = BTreeSet::new();

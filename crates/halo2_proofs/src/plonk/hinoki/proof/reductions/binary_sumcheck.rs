@@ -47,9 +47,28 @@ pub(in crate::plonk::hinoki) fn masked_circuit<'a>(
     if prover.is_some_and(|(operands, _)| operands.len() != relation.products.len()) {
         return None;
     }
+    let permutations = prover.and_then(|_| relation.projection.as_ref()?.permutations());
+    let mut ordered = Vec::new();
+    let mut indices = Vec::new();
+    if let (Some((operands, _)), Some([gates, products])) = (prover, &permutations) {
+        ordered.resize(operands.len(), [false; 2]);
+        indices.resize(operands.len(), 0);
+        for (i, &p) in products.iter().enumerate() {
+            ordered[p as usize] = operands[i];
+            indices[p as usize] = gates[relation.products[i] as usize];
+        }
+    }
     let source = prover.map(|(operands, _)| ProductSource {
-        operands,
-        gates: &relation.products,
+        operands: if permutations.is_some() {
+            &ordered
+        } else {
+            operands
+        },
+        gates: if permutations.is_some() {
+            &indices
+        } else {
+            &relation.products
+        },
         weights: &weights,
     });
     let initial = source.as_ref().map(ProductSource::first_round);
@@ -99,6 +118,7 @@ pub(in crate::plonk::hinoki) fn masked_circuit<'a>(
         eta,
         target,
         prover.is_none(),
+        permutations.as_ref(),
         circuit
             .separated
             .map(|placement| (placement, &mut exchange.transcript)),
@@ -300,7 +320,7 @@ struct SlotLayout<'a> {
 impl SlotLayout<'_> {
     fn for_each_address(&self, len: usize, mut visit: impl FnMut(usize, usize)) {
         if let Some(bindings) = &self.bindings {
-            for (bit, len) in bindings.placement.address_runs() {
+            for (bit, len) in bindings.placement.address_runs(len) {
                 visit(bit, len);
             }
         } else {
@@ -329,7 +349,12 @@ impl SlotLayout<'_> {
                 len -= n;
             }
         });
-        debug_assert!(weights.is_empty() && blocks.all(|block| block.is_empty()));
+        // Leftover coefficients would be dropped from the claim without any
+        // error. Checked once per call, after the loop, not per slot.
+        assert!(
+            weights.is_empty() && blocks.all(|block| block.is_empty()),
+            "binary slot layout left coefficients unplaced"
+        );
     }
 
     // Split at column boundaries before distributing work. Each fragment
@@ -421,7 +446,11 @@ impl BinaryWeights<'_> {
             }
             BinaryProjection::Prepared { slots, inverse } => {
                 // Restore the slot contribution before adding independent bindings.
-                self.layout.evaluate_slots(slots, rows, columns, &mut sums) * *inverse
+                let mut value = self.layout.evaluate_slots(slots, rows, columns, &mut sums);
+                if let Some(bindings) = &self.layout.bindings {
+                    value += slots.shared_value(rows, columns, |i| bindings.placement.address(i));
+                }
+                value * *inverse
             }
         };
         if let Some(bindings) = &self.layout.bindings {
@@ -449,6 +478,7 @@ impl<'a> BinaryEvaluation<'a> {
         start: usize,
         bindings: Option<BindingWeights<'a>>,
     ) -> (BinaryWeights<'a>, Gf) {
+        let order = bindings.as_ref().and_then(|b| b.placement.order.as_ref());
         let weights = |projection| BinaryWeights {
             projection,
             layout: SlotLayout { start, bindings },
@@ -458,7 +488,7 @@ impl<'a> BinaryEvaluation<'a> {
             .relation
             .projection
             .as_ref()
-            .filter(|_| self.eta != Gf::ZERO)
+            .filter(|plan| self.eta != Gf::ZERO || plan.is_aligned())
         else {
             let constant = self.constant();
             return (weights(BinaryProjection::Forward(self)), constant);
@@ -468,13 +498,22 @@ impl<'a> BinaryEvaluation<'a> {
         // tables by eta gives G, L and L * G, all scaled by the same eta.
         // Only the high halves change. Undo the scale on the constant here
         // and on the slot contribution at the terminal evaluation.
+        // With zero eta both product coefficients already vanish, so
+        // leave the gate weights unscaled and use the same index layout.
+        let scale = if self.eta == Gf::ZERO {
+            Gf::ONE
+        } else {
+            self.eta
+        };
         let mut gates = self.gate_weights;
         let mut products = self.product_weights;
         for high in gates.hi.iter_mut().chain(&mut products.hi) {
-            *high *= self.eta;
+            *high *= scale;
         }
-        let (slots, constant) = plan.project(|i| gates.at(i), |i| products.at(i));
-        let inverse = self.eta.inverse();
+        let (slots, constant) = plan
+            .aligned_project((&gates.lo, &gates.hi), (&products.lo, &products.hi), order)
+            .unwrap_or_else(|| plan.project(|i| gates.at(i), |i| products.at(i)));
+        let inverse = scale.inverse();
         (
             weights(BinaryProjection::Prepared { slots, inverse }),
             constant * inverse,
@@ -673,6 +712,7 @@ fn project<'a>(
     eta: Gf,
     mut target: Gf,
     verifier: bool,
+    permutations: Option<&[Vec<u32>; 2]>,
     separated: Option<(&'a SeparatedBinary, &mut Blake3Transcript)>,
 ) -> Option<SumClaimGf<'a>> {
     let rows = shape.rows();
@@ -712,7 +752,7 @@ fn project<'a>(
     let mut derived = vec![Gf::ZERO; relation.derived.len()];
     let mut product = 0;
     for (i, (gate, factors)) in relation.gates_with_products().enumerate() {
-        let weight = weights.at(i);
+        let weight = weights.at(permutations.map_or(i, |m| m[0][i] as usize));
         binary_coefficients[gate.output as usize] += weight;
         target += accumulate(
             relation,
@@ -723,7 +763,8 @@ fn project<'a>(
         );
         if let Some([left, right]) = factors {
             debug_assert_eq!(relation.products[product] as usize, i);
-            let product_weight = product_weights.at(product);
+            let product_weight =
+                product_weights.at(permutations.map_or(product, |m| m[1][product] as usize));
             target += accumulate(
                 relation,
                 &mut binary_coefficients,
@@ -754,6 +795,9 @@ fn project<'a>(
     }
     drop(derived);
 
+    if let Some(order) = placement.and_then(|p| p.order.as_ref()) {
+        binary_coefficients = order.reorder(&binary_coefficients);
+    }
     let layout = SlotLayout { start, bindings };
     let mut coefficients = Projection {
         rows: columns.clone().map(|_| vec![Gf::ZERO; rows]).collect(),
@@ -783,7 +827,32 @@ fn project<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plonk::hinoki::BinaryCircuitBuilder;
+    use crate::plonk::hinoki::{AlignedProjection, BinaryCircuitBuilder};
+
+    #[test]
+    fn slot_layout_places_every_coefficient() {
+        let blocks = [[Gf::ONE; 2], [Gf::ZERO; 2]];
+        let layout = SlotLayout {
+            start: 5,
+            bindings: None,
+        };
+        let mut visited = vec![];
+        layout.for_each_run(4, blocks.iter().map(|b| &b[..]), |bit, w| {
+            visited.push((bit, w.len()))
+        });
+        assert_eq!(visited, [(5, 2), (7, 2)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "binary slot layout left coefficients unplaced")]
+    fn slot_layout_refuses_unplaced_coefficients() {
+        let block = [Gf::ONE; 3];
+        let layout = SlotLayout {
+            start: 0,
+            bindings: None,
+        };
+        layout.for_each_run(2, [&block[..]].into_iter(), |_, _| {});
+    }
 
     // Traverse the original circuit directly, independent of the compiled
     // plan's instruction encoding, rescaling and block layout.
@@ -960,6 +1029,227 @@ mod tests {
             .map(|i| Gf::from_bits((77 * i as u128 + 2) ^ (1 << (i % 128))))
             .collect();
         assert_eq!(evaluation.evaluate(&point), dot(&slots, &point));
+    }
+
+    /// A chain of `blocks` identical blocks of 65 products each, optionally
+    /// ending each block with a word addition over its own outputs.
+    fn repeated_blocks(
+        configure: impl FnOnce(BinaryCircuitBuilder) -> BinaryCircuitBuilder,
+        blocks: usize,
+        words: bool,
+    ) -> BinaryCircuit {
+        use crate::plonk::hinoki::BinaryWire;
+        let mut b = configure(BinaryCircuitBuilder::new());
+        let mut x = b.input().unwrap();
+        let y = b.input().unwrap();
+        b.projection_boundary();
+        for _ in 0..blocks {
+            let mut outputs = Vec::new();
+            for _ in 0..65 {
+                let left = b
+                    .derive(x.clone().xor(&BinaryWire::constant(true)).unwrap())
+                    .unwrap();
+                x = b.assign(x, Some([left, y.clone()])).unwrap();
+                outputs.push(x.clone());
+            }
+            if words {
+                let word = |at: usize| std::array::from_fn::<_, 32, _>(|i| outputs[at + i].clone());
+                b.add_words(&[&word(0), &word(32)]).unwrap();
+            }
+            b.projection_boundary();
+        }
+        b.assign(x, None).unwrap();
+        b.build()
+    }
+
+    /// Compile with a separated binary witness of `rows` packed rows, or
+    /// without one when `rows` is `None`.
+    fn compile_blocks(
+        binary: BinaryCircuit,
+        rows: Option<usize>,
+    ) -> Result<crate::plonk::hinoki::circuit::relation::Relation, String> {
+        use crate::plonk::{
+            ConstraintSystem, hinoki::circuit::relation::Relation, keygen::assembly::Assembly,
+        };
+        let mut cs = ConstraintSystem::<pasta_curves::pallas::Base>::default();
+        cs.advice_column();
+        let data = Assembly::new(4, &cs).unwrap().finish(cs);
+        Relation::compile_binary(&data, None, binary, false, rows).map_err(|e| e.to_string())
+    }
+
+    /// Compile with a separated binary witness of `rows` packed rows, and
+    /// say whether the grouped slots were packed with shared coordinates.
+    fn packs_grouped_slots(binary: BinaryCircuit, rows: usize) -> Result<bool, String> {
+        let relation = compile_blocks(binary, Some(rows))?;
+        Ok(relation.separated_binary.unwrap().order.is_some())
+    }
+
+    #[test]
+    fn interleaved_projection_matches_individually_weighted_blocks() {
+        // Two group widths, a singleton tail, and imports between blocks.
+        let build = |align| {
+            repeated_blocks(
+                |b| {
+                    if align {
+                        b.with_aligned_projection()
+                    } else {
+                        b
+                    }
+                },
+                25,
+                false,
+            )
+        };
+        let digest = |c: &BinaryCircuit| {
+            let mut h = blake3::Hasher::new();
+            c.absorb(&mut h);
+            h.finalize()
+        };
+        let circuit = build(true);
+        assert_ne!(digest(&circuit), digest(&build(false)));
+        assert_eq!(digest(&circuit), digest(&build(true)));
+        let plan = circuit.projection.as_ref().unwrap();
+        let [g, l] = plan.permutations().unwrap();
+        for (map, len) in [(&g, circuit.gates.len()), (&l, circuit.products.len())] {
+            let mut sorted = map.clone();
+            sorted.sort_unstable();
+            assert!(sorted.iter().copied().eq(0..len as u32));
+            assert!(map != &sorted);
+        }
+        for eta in [Gf::ZERO, Gf::ONE, Gf::from_bits(41)] {
+            for boolean in [true, false] {
+                let table = |n, seed: u128, scale| {
+                    let point: Vec<_> = (0..arity(n))
+                        .map(|i| {
+                            let x = seed + i as u128 * 31;
+                            Gf::from_bits(if boolean { x & 1 } else { x })
+                        })
+                        .collect();
+                    let mut weights = GateWeights::factored(&point);
+                    for w in &mut weights.hi {
+                        *w *= scale;
+                    }
+                    weights
+                };
+                let gates = table(g.len(), 5, Gf::ONE);
+                let products = table(l.len(), 12, eta);
+                let (expected, constant) =
+                    plan.project(|i| gates.at(g[i] as usize), |i| products.at(l[i] as usize));
+                let (actual, value) = plan
+                    .aligned_project((&gates.lo, &gates.hi), (&products.lo, &products.hi), None)
+                    .unwrap();
+                assert_eq!(value, constant);
+                assert!(actual.ordered().flatten().eq(expected.ordered().flatten()));
+                // Include the ordinary tail, imports from the next block,
+                // and groups crossing many packed column boundaries.
+                let rows = eq_table(&[Gf::from_bits(17); 6]);
+                let cols = eq_table(&[Gf::from_bits(11); 5]);
+                let base = rows.len();
+                assert!(plan.slot_order(8, base, |_| true).is_err());
+                assert!(plan.slot_order(rows.len(), base, |_| false).is_err());
+                let order = plan.slot_order(rows.len(), base, |_| true).unwrap();
+                let (compact, offset) = plan
+                    .aligned_project(
+                        (&gates.lo, &gates.hi),
+                        (&products.lo, &products.hi),
+                        Some(&order),
+                    )
+                    .unwrap();
+                assert_eq!(offset, constant);
+                let dense = expected.ordered().flatten().copied().collect::<Vec<_>>();
+                let packed = order.reorder(&dense);
+                let mut indices = order.reorder(&(0..dense.len()).collect::<Vec<_>>());
+                for i in 0..dense.len() {
+                    assert_eq!(indices[order.index(i)], i);
+                }
+                indices.sort_unstable();
+                assert!(indices.into_iter().eq(0..dense.len()));
+                assert!(compact.ordered().flatten().eq(&packed[order.prefix..]));
+                let address = |slot| rows.len() + order.index(slot);
+                let mut total = Gf::ZERO;
+                for (i, &x) in packed[..order.prefix].iter().enumerate() {
+                    total += x * rows[i % rows.len()] * cols[1 + i / rows.len()];
+                }
+                assert_eq!(compact.shared_value(&rows, &cols, address), total);
+            }
+        }
+    }
+
+    #[test]
+    fn slot_order_refuses_a_group_at_a_misaligned_address() {
+        let circuit = repeated_blocks(BinaryCircuitBuilder::with_aligned_projection, 25, false);
+        let plan = circuit.projection.as_ref().unwrap();
+        // Groups of 16 and 8 blocks: each must start at a multiple of its width.
+        for base in [128, 144, 256] {
+            assert!(plan.slot_order(128, base, |_| true).is_ok(), "base {base}");
+        }
+        for base in [129, 136, 120] {
+            assert_eq!(
+                plan.slot_order(128, base, |_| true).err(),
+                Some("aligned projection group starts at a misaligned packed address"),
+                "base {base}",
+            );
+        }
+    }
+
+    #[test]
+    fn aligned_projection_reports_when_no_group_forms() {
+        let plain = repeated_blocks(|b| b, 25, false);
+        assert_eq!(plain.aligned_projection(), None);
+        assert_eq!(packs_grouped_slots(plain, 128), Ok(false));
+
+        // Two blocks are too few to group.
+        let few = repeated_blocks(BinaryCircuitBuilder::with_aligned_projection, 2, false);
+        assert_eq!(few.aligned_projection(), Some(AlignedProjection::default()));
+        assert_eq!(packs_grouped_slots(few, 128), Ok(false));
+        let few = repeated_blocks(BinaryCircuitBuilder::require_aligned_projection, 2, false);
+        assert_eq!(few.aligned_projection(), Some(AlignedProjection::default()));
+        assert_eq!(
+            packs_grouped_slots(few, 128),
+            Err("aligned projection formed no group of repeated blocks".into())
+        );
+
+        // The same holds for a key without a separated binary witness.
+        let few = repeated_blocks(BinaryCircuitBuilder::with_aligned_projection, 2, false);
+        assert!(compile_blocks(few, None).is_ok());
+        let few = repeated_blocks(BinaryCircuitBuilder::require_aligned_projection, 2, false);
+        assert_eq!(
+            compile_blocks(few, None).err(),
+            Some("aligned projection formed no group of repeated blocks".into())
+        );
+        let grouped = repeated_blocks(BinaryCircuitBuilder::require_aligned_projection, 25, false);
+        assert!(compile_blocks(grouped, None).is_ok());
+    }
+
+    #[test]
+    fn required_alignment_refuses_each_slot_packing_fallback() {
+        let preferred = BinaryCircuitBuilder::with_aligned_projection;
+        let required = BinaryCircuitBuilder::require_aligned_projection;
+        let grouped = |words| AlignedProjection {
+            groups: 2,
+            grouped_blocks: 24,
+            grouped_slots: 24 * (65 + if words { 33 } else { 0 }),
+        };
+        for configure in [preferred, required] {
+            let circuit = repeated_blocks(configure, 25, false);
+            assert_eq!(circuit.aligned_projection(), Some(grouped(false)));
+            assert_eq!(packs_grouped_slots(circuit, 128), Ok(true));
+        }
+        // A group of 16 blocks needs at least 16 packed rows.
+        let narrow = repeated_blocks(preferred, 25, false);
+        assert_eq!(packs_grouped_slots(narrow, 8), Ok(false));
+        assert_eq!(
+            packs_grouped_slots(repeated_blocks(required, 25, false), 8),
+            Err("aligned projection group is wider than the packed rows".into())
+        );
+        // Word-addition slots stay in the arithmetic region.
+        let words = repeated_blocks(preferred, 25, true);
+        assert_eq!(words.aligned_projection(), Some(grouped(true)));
+        assert_eq!(packs_grouped_slots(words, 128), Ok(false));
+        assert_eq!(
+            packs_grouped_slots(repeated_blocks(required, 25, true), 128),
+            Err("aligned projection group contains a word-addition slot".into())
+        );
     }
 
     #[test]
@@ -1252,6 +1542,7 @@ mod tests {
                 Gf::from_bits(7),
                 Gf::ZERO,
                 false,
+                None,
                 Some((placement, &mut transcript)),
             )
             .unwrap()
