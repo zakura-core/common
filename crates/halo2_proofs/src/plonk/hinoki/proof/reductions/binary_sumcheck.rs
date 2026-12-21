@@ -1,6 +1,7 @@
 //! Batch binary gates and project their terminal claims onto the shared witness.
 
-use maybe_rayon::prelude::*;
+use crate::multicore::prelude::*;
+use alloc::{vec, vec::Vec};
 
 use crate::multicore::TheBestReduce;
 use crate::plonk::hinoki::{
@@ -178,7 +179,7 @@ impl ProductSource<'_> {
             })
             .the_best_reduce(
                 || [Gf::ZERO; 3],
-                |a, b| std::array::from_fn(|i| a[i] + b[i]),
+                |a, b| core::array::from_fn(|i| a[i] + b[i]),
             )
             .unwrap_or([Gf::ZERO; 3])
     }
@@ -552,7 +553,7 @@ impl<'a> BinaryEvaluation<'a> {
             .unwrap_or(Gf::ZERO)
     }
 
-    fn evaluate_blocks(&self, blocks: std::ops::Range<usize>, slots: &[Gf], derived: &[Gf]) -> Gf {
+    fn evaluate_blocks(&self, blocks: core::ops::Range<usize>, slots: &[Gf], derived: &[Gf]) -> Gf {
         let lo = &self.gate_weights.lo;
         let start = blocks.start * lo.len();
         let end = (blocks.end * lo.len()).min(self.relation.gates.len());
@@ -582,8 +583,8 @@ impl<'a> BinaryEvaluation<'a> {
                     );
                     if index + 1 == product_lo.len() {
                         let high = product_hi[product >> self.product_weights.split];
-                        all.add(std::mem::take(&mut left_sum).sum(), high);
-                        all.add(std::mem::take(&mut right_sum).sum(), high * right_high);
+                        all.add(core::mem::take(&mut left_sum).sum(), high);
+                        all.add(core::mem::take(&mut right_sum).sum(), high * right_high);
                     }
                     product += 1;
                 }
@@ -1265,8 +1266,8 @@ mod tests {
     #[test]
     fn streamed_binary_products_match_dense_rounds() {
         let operands: [[bool; 2]; 33] =
-            std::array::from_fn(|i| [i.wrapping_mul(17) % 7 < 3, i.wrapping_mul(31) % 11 < 5]);
-        let gates: [u32; 33] = std::array::from_fn(|i| (2 * i + (i % 2)) as u32);
+            core::array::from_fn(|i| [i.wrapping_mul(17) % 7 < 3, i.wrapping_mul(31) % 11 < 5]);
+        let gates: [u32; 33] = core::array::from_fn(|i| (2 * i + (i % 2)) as u32);
         let weights = GateWeights::factored(&[Gf::from_bits(17); 7]);
         let coordinates = [Gf::from_bits(3), Gf::from_bits(4), Gf::from_bits(7)];
         let dense = eq_table(&coordinates);

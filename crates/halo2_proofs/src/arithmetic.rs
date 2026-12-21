@@ -1,15 +1,17 @@
 //! This module provides common utilities, traits and structures for group,
 //! field and polynomial arithmetic.
 
+use alloc::{vec, vec::Vec};
 pub use ff::Field;
-use group::{
-    Group as _, GroupOpsOwned, ScalarMulOwned,
-    ff::{BatchInvert, PrimeField},
-};
+use group::ff::BatchInvert;
+#[cfg(feature = "std")]
+use group::{Group as _, GroupOpsOwned, ScalarMulOwned, ff::PrimeField};
 pub use pasta_curves::arithmetic::*;
 
+#[cfg(feature = "std")]
 use crate::multicore;
 
+#[cfg(feature = "std")]
 /// This represents an element of a group with basic operations that can be
 /// performed. This allows an FFT implementation (for example) to operate
 /// generically over either a field or elliptic curve group.
@@ -18,6 +20,7 @@ pub trait FftGroup<Scalar: Field>:
 {
 }
 
+#[cfg(feature = "std")]
 impl<T, Scalar> FftGroup<Scalar> for T
 where
     Scalar: Field,
@@ -86,6 +89,7 @@ where
     }
 }
 
+#[cfg(feature = "std")]
 /// Performs a small multi-exponentiation operation.
 /// Uses the double-and-add algorithm with doublings shared across points.
 ///
@@ -116,6 +120,7 @@ pub fn small_multiexp<C: CurveAffine>(coeffs: &[C::Scalar], bases: &[C]) -> C::C
     acc
 }
 
+#[cfg(feature = "std")]
 /// Performs a multi-exponentiation operation.
 ///
 /// This function will panic if coeffs and bases have a different length.
@@ -134,6 +139,7 @@ pub fn best_multiexp<C: CurveAffine>(coeffs: &[C::Scalar], bases: &[C]) -> C::Cu
     pasta_curves::arithmetic::best_multiexp_vartime(coeffs, bases)
 }
 
+#[cfg(feature = "std")]
 /// Performs a radix-$2$ Fast-Fourier Transformation (FFT) on a vector of size
 /// $n = 2^k$, when provided `log_n` = $k$ and an element of multiplicative
 /// order $n$ called `omega` ($\omega$). The result is that the vector `a`, when
@@ -209,6 +215,7 @@ pub fn best_fft<Scalar: Field, G: FftGroup<Scalar>>(a: &mut [G], omega: Scalar, 
     }
 }
 
+#[cfg(feature = "std")]
 /// This perform recursive butterfly arithmetic
 ///
 /// The two halves run in parallel only for the first `ceil(log2(threads))`
@@ -227,6 +234,7 @@ pub fn recursive_butterfly_arithmetic<Scalar: Field, G: FftGroup<Scalar>>(
     butterfly_arithmetic_to_depth(a, n, twiddle_chunk, twiddles, parallel_depth);
 }
 
+#[cfg(feature = "std")]
 /// Like `recursive_butterfly_arithmetic`, but joins only while `parallel_depth`
 /// is nonzero, decrementing it at each level.
 fn butterfly_arithmetic_to_depth<Scalar: Field, G: FftGroup<Scalar>>(
@@ -277,6 +285,7 @@ fn butterfly_arithmetic_to_depth<Scalar: Field, G: FftGroup<Scalar>>(
     }
 }
 
+#[cfg(feature = "std")]
 /// This evaluates a provided polynomial (in coefficient form) at `point`.
 pub fn eval_polynomial<F: Field>(poly: &[F], point: F) -> F {
     // TODO: parallelize?
@@ -285,6 +294,7 @@ pub fn eval_polynomial<F: Field>(poly: &[F], point: F) -> F {
         .fold(F::ZERO, |acc, coeff| acc * point + coeff)
 }
 
+#[cfg(feature = "std")]
 /// This computes the inner product of two vectors `a` and `b`.
 ///
 /// This function will panic if the two vectors are not the same size.
@@ -300,6 +310,7 @@ pub fn compute_inner_product<F: Field>(a: &[F], b: &[F]) -> F {
     acc
 }
 
+#[cfg(feature = "std")]
 /// Divides polynomial `a` in `X` by `X - b` with
 /// no remainder.
 pub fn kate_division<'a, F: Field, I: IntoIterator<Item = &'a F>>(a: I, mut b: F) -> Vec<F>
@@ -323,6 +334,7 @@ where
     q
 }
 
+#[cfg(feature = "std")]
 /// Batches below this length use the single-chain algorithm: measured on
 /// x86-64 (EPYC Zen 4, portable arithmetic), the two-lane variant's fixed
 /// overhead (three extra multiplications) and lane bookkeeping only pay for
@@ -331,6 +343,7 @@ where
 /// so one shared threshold serves both.
 pub(crate) const BATCH_INVERT_TWO_LANE_MIN: usize = 32;
 
+#[cfg(feature = "std")]
 /// In-place batch inversion. Zero elements are skipped (left as zero) —
 /// the same outputs as `ff::BatchInverter` — with **variable-time** zero
 /// detection. Correctness never assumes zeros are absent: a zero element
@@ -456,12 +469,14 @@ pub(crate) fn batch_invert_multi<F: Field>(values: &mut [F]) {
 /// This simple utility function will parallelize an operation that is to be
 /// performed over a mutable slice.
 
+#[cfg(feature = "std")]
 pub fn parallelize<T: Send, F: Fn(&mut [T], usize) + Send + Sync + Clone>(v: &mut [T], f: F) {
     // The scheduling below is compiled once per element type rather than once
     // per closure; `f` is called indirectly once per chunk.
     parallelize_dyn(v, &f);
 }
 
+#[cfg(feature = "std")]
 fn parallelize_dyn<T: Send>(v: &mut [T], f: &(dyn Fn(&mut [T], usize) + Sync)) {
     let n = v.len();
     let num_threads = multicore::current_num_threads();
@@ -480,6 +495,7 @@ fn parallelize_dyn<T: Send>(v: &mut [T], f: &(dyn Fn(&mut [T], usize) + Sync)) {
     });
 }
 
+#[cfg(feature = "std")]
 fn log2_floor(num: usize) -> u32 {
     assert!(num > 0);
 
@@ -532,13 +548,13 @@ pub fn lagrange_interpolate<F: Field>(points: &[F], evals: &[F]) -> Vec<F> {
                 product.resize(tmp.len() + 1, F::ZERO);
                 for ((a, b), product) in tmp
                     .iter()
-                    .chain(std::iter::once(&F::ZERO))
-                    .zip(std::iter::once(&F::ZERO).chain(tmp.iter()))
+                    .chain(core::iter::once(&F::ZERO))
+                    .zip(core::iter::once(&F::ZERO).chain(tmp.iter()))
                     .zip(product.iter_mut())
                 {
                     *product = *a * (-denom * x_k) + *b * denom;
                 }
-                std::mem::swap(&mut tmp, &mut product);
+                core::mem::swap(&mut tmp, &mut product);
             }
             assert_eq!(tmp.len(), points.len());
             assert_eq!(product.len(), points.len() - 1);
