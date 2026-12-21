@@ -314,7 +314,8 @@ fn carryless_portable(a: u64, b: u64) -> u128 {
 use carryless_portable as carryless;
 
 pub(super) fn dot(left: &[F128], right: &[F128]) -> F128 {
-    debug_assert_eq!(left.len(), right.len());
+    // `zip` would silently ignore the tail of the longer side.
+    assert_eq!(left.len(), right.len(), "dot product of unequal lengths");
     let mut sum = ProductSum::default();
     for (&a, &b) in left.iter().zip(right) {
         sum.add(a, b);
@@ -342,6 +343,12 @@ pub(super) fn equality_table(point: &[F128]) -> Vec<F128> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "dot product of unequal lengths")]
+    fn dot_refuses_unequal_lengths() {
+        dot(&[F128::ONE; 3], &[F128::ONE; 2]);
+    }
 
     #[test]
     fn independent_lanes_and_paired_sums_match_reference() {
