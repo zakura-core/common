@@ -140,7 +140,16 @@ impl CapturedHash {
         self.bind_and_return_input(circuit).map(drop)
     }
 
-    /// Perform the normal binding and share its exact preimage wires with another check.
+    /// Bind the hash as in [`Self::bind`] and return the exact input wires used to hash
+    /// the message. Another check in the same builder can reuse these wires.
+    ///
+    /// The wires follow [`message_bits`] order, least significant bit first within
+    /// each byte. They belong to `circuit` and cannot be used with another builder.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the builder reaches its capacity or rejects a binding.
+    /// An error can leave the builder partially updated.
     pub fn bind_and_return_input(
         &self,
         circuit: &mut BinaryCircuitBuilder,
@@ -593,15 +602,18 @@ mod capture_tests {
             .with_word_additions(usize::MAX, usize::MAX);
         let mut slots = Vec::new();
         for hash in &hashes {
+            let first_input = builder.bit_count();
             let message = hash.bind_and_return_input(&mut builder).unwrap();
             assert_eq!(message.len(), hash.message_bytes() * u8::BITS as usize);
-            for wire in &message {
-                slots.push(builder.wire_index(wire).unwrap());
+            for (offset, wire) in message.iter().enumerate() {
+                let slot = builder.wire_index(wire).unwrap();
+                assert_eq!(slot, first_input + offset);
+                slots.push(slot);
             }
         }
         let returned = builder.build();
 
-        // Returning the wires adds no input, gate or binding.
+        // Both entry points allocate the same number of inputs and witness bits.
         let bound = bind(&hashes);
         assert_eq!(returned.input_count(), bound.input_count());
         assert_eq!(returned.bit_count(), bound.bit_count());
