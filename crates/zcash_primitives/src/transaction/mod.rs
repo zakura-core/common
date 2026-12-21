@@ -490,7 +490,7 @@ impl<A: Authorization> TransactionData<A> {
     /// # Errors
     ///
     /// Returns [`v7::BundleRuleError::BundleVariantBeforeV7`] if a bundle carries opaque payloads
-    /// data ([`orchard::Bundle::opaque_payloads`]), which only a v7 transaction can encode.
+    /// ([`orchard::Bundle::opaque_payloads`]), which only a v7 transaction can encode.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_v6(
         consensus_branch_id: BranchId,

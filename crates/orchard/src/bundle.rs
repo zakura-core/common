@@ -620,7 +620,7 @@ impl<T: Authorization, V> Bundle<T, V> {
 
     /// Makes this bundle an Ironwood bundle of the v7 opaque payload variant, with `opaque_payloads`
     /// as the opaque payloads of its actions, in action order. Any opaque payloads it already
-    /// had is replaced.
+    /// had are replaced.
     ///
     /// This is sound in any authorization state as far as the proof goes, but every
     /// signature of the transaction commits to the opaque payloads, so the public entry
