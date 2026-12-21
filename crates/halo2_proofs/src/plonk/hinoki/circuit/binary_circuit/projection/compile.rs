@@ -248,6 +248,7 @@ impl Plan {
         c: &BinaryCircuit,
         cuts: Vec<Boundary>,
     ) -> Option<Self> {
+        let mut layered_pool = HashSet::new();
         let mut pool = HashSet::new();
         let mut programs = Programs::default();
         let mut blocks: Vec<Block> = Vec::new();
@@ -313,9 +314,38 @@ impl Plan {
                 form(&mut raw, f, 0)?;
                 ranges.push(start + 1..raw.len());
             }
+            let hidden_start = c
+                .hidden
+                .partition_point(|(k, _)| (*k as usize) < derived.start);
+            let stop = c
+                .hidden
+                .partition_point(|(k, _)| (*k as usize) < derived.end);
+            let mut extra = Vec::new();
+            if stop > hidden_start {
+                let mut h = stop;
+                for i in derived.clone().rev() {
+                    let nonlinear = h > hidden_start && c.hidden[h - 1].0 as usize == i;
+                    form(
+                        &mut extra,
+                        &c.derived[i],
+                        if nonlinear { PRODUCT } else { 0 },
+                    )?;
+                    if nonlinear {
+                        h -= 1;
+                        let [a, b] = &c.hidden[h].1;
+                        form(&mut extra, a, 0)?;
+                        form(&mut extra, b, 0)?;
+                    }
+                }
+                assert_eq!(h, hidden_start);
+            }
+            let layered = intern(&mut layered_pool, &mut extra);
             let mut sums = HashMap::new();
             let mut shared = HashMap::new();
             for (i, range) in ranges.iter().enumerate() {
+                if stop > hidden_start {
+                    continue;
+                }
                 let terms = &raw[range.clone()];
                 let register = u32::try_from(base + i).ok()?;
                 sums.insert(terms, register);
@@ -371,6 +401,9 @@ impl Plan {
                 }
             }
             blocks.push(Block {
+                hidden_start,
+                hidden_len: stop - hidden_start,
+                layered,
                 slots,
                 derived,
                 gate: from.gates,
@@ -414,6 +447,9 @@ mod tests {
                 assert_eq!(&packed[..3], &[PRODUCT, n, kind]);
                 let eval = |page: Vec<u32>| {
                     let block = Block {
+                        hidden_start: 0,
+                        hidden_len: 0,
+                        layered: Vec::new().into(),
                         slots: 0..193,
                         derived: 0..0,
                         gate: 3,

@@ -16,6 +16,7 @@ struct Position {
     width: usize,
     lane: usize,
     group: usize,
+    hidden: usize,
 }
 
 #[derive(Debug)]
@@ -83,16 +84,28 @@ impl Plan {
                 b.slots.len(),
                 b.derived.len(),
                 b.imports.len(),
+                b.layered.as_ptr(),
                 b.gates.as_ptr(),
                 b.definitions.as_ptr(),
             );
             candidates.entry(key).or_default().push(i);
         }
+        let hidden_count: usize = self.blocks.iter().map(|b| b.hidden_len).sum();
         let mut runs = vec![];
         for members in candidates.values() {
             let mut rest = &members[..];
-            while rest.len() >= 8 {
-                let width = 1 << rest.len().min(64).ilog2();
+            // A lane must fit the low half of each factored equality table.
+            // Keep the original layout for circuits without temporary products.
+            let limit = if self.blocks[members[0]].hidden_len == 0 {
+                64
+            } else {
+                let low = |n: usize| 1usize << n.next_power_of_two().ilog2().div_ceil(2);
+                256.min(low(gates))
+                    .min(low(products))
+                    .min(low(hidden_count))
+            };
+            while rest.len() >= 8 && limit >= 8 {
+                let width = 1 << rest.len().min(limit).ilog2();
                 runs.push(&rest[..width]);
                 rest = &rest[width..];
             }
@@ -105,6 +118,7 @@ impl Plan {
         let mut positions = vec![Position::default(); self.blocks.len()];
         let mut groups = vec![];
         let (mut gate, mut product) = (0, 0);
+        let mut hidden = 0usize;
         let mut place = |ids: &[usize], group: usize, positions: &mut [Position]| {
             let first = ids[0];
             let b = &self.blocks[first];
@@ -117,8 +131,10 @@ impl Plan {
                     width,
                     lane,
                     group,
+                    hidden,
                 };
             }
+            hidden += width * b.hidden_len;
             gate += width * (end.map_or(gates, |b| b.gate) - b.gate);
             product += width * (end.map_or(products, |b| b.product) - b.product);
         };
@@ -151,6 +167,12 @@ impl Plan {
             hash.update(b"hinoki-interleaved-projections-v1");
             hash.update(&(self.blocks.len() as u64).to_le_bytes());
             for (b, p) in self.blocks.iter().zip(&layout.positions) {
+                if b.hidden_len != 0 {
+                    hash.update(b"hidden-order-v1");
+                    for x in [p.hidden, b.hidden_start, b.hidden_len] {
+                        hash.update(&(x as u64).to_le_bytes());
+                    }
+                }
                 for value in [b.gate, b.product, p.gate, p.product, p.width, p.lane] {
                     hash.update(&(value as u64).to_le_bytes());
                 }
@@ -226,7 +248,7 @@ impl Table<'_> {
 
 struct Template {
     components: Vec<Components>,
-    scales: Vec<[F; 3]>,
+    scales: Vec<[F; 7]>,
 }
 
 impl Plan {
@@ -235,6 +257,29 @@ impl Plan {
         g: (&[F], &[F]),
         l: (&[F], &[F]),
         order: Option<&slots::SlotOrder>,
+    ) -> Option<(ProjectedSlots<'_>, F)> {
+        self.layer_project(g, l, order, None)
+    }
+
+    pub(in crate::plonk::hinoki) fn hidden_order(&self) -> Vec<u32> {
+        let layout = self.alignment.as_ref().unwrap();
+        let mut order = vec![u32::MAX; self.blocks.iter().map(|b| b.hidden_len).sum()];
+        for (b, p) in self.blocks.iter().zip(&layout.positions) {
+            for i in 0..b.hidden_len {
+                let dst = &mut order[p.hidden + p.lane + i * p.width];
+                assert_eq!(*dst, u32::MAX);
+                *dst = (b.hidden_start + i) as u32;
+            }
+        }
+        order
+    }
+
+    pub(in crate::plonk::hinoki) fn layer_project(
+        &self,
+        g: (&[F], &[F]),
+        l: (&[F], &[F]),
+        order: Option<&slots::SlotOrder>,
+        hidden: Option<(&[F], &[F], F, F)>,
     ) -> Option<(ProjectedSlots<'_>, F)> {
         let layout = self.alignment.as_ref()?;
         let gates = Table(g.0, g.1);
@@ -247,14 +292,25 @@ impl Plan {
                 let p = layout.positions[i];
                 let (gs, gl) = gates.split(p.width);
                 let (ls, ll) = products.split(p.width);
-                let scales = gs.into_iter().zip(ls).map(|(x, y)| [x, y, x * y]).collect();
+                let (hs, hl) = if b.hidden_len > 0 {
+                    let (lo, hi, _, _) = hidden?;
+                    Table(lo, hi).split(p.width)
+                } else {
+                    (vec![F::ZERO; p.width], vec![])
+                };
+                let scales = gs
+                    .into_iter()
+                    .zip(ls)
+                    .zip(hs)
+                    .map(|((x, y), z)| [x, y, x * y, z, z * x, z * y, z * x * y])
+                    .collect();
                 let gates = Table(&gl, g.1);
                 let products = Table(&ll, l.1);
                 let gate_index = |j| p.gate / p.width + (j - b.gate);
                 let product_index = |j| p.product / p.width + (j - b.product);
-                // Each register is linear in the three lane scales x, y
-                // and x*y. Route all three coefficients in one traversal.
-                let mut work = vec![Components([F::ZERO; 3]); b.work_len()];
+                // Gates seed x, y and x*y. A single layer of products adds
+                // z and its products with each of those three scales.
+                let mut work = vec![Components([F::ZERO; 7]); b.work_len()];
                 b.evaluate_with(
                     &mut work,
                     &|j| gates.at(gate_index(j)),
@@ -262,15 +318,30 @@ impl Plan {
                     &|j| gates.four(gate_index(j)),
                     &|j| products.four(product_index(j)),
                 );
-                b.propagate(&mut work);
+                if b.hidden_len == 0 {
+                    b.propagate(&mut work);
+                } else {
+                    let (_, hi, left, right) = hidden?;
+                    b.layer_propagate(&mut work, |k, w| {
+                        let q = Table(&hl, hi).at(p.hidden / p.width + k);
+                        let [x, y, z, ..] = w.0;
+                        let a = q * left;
+                        let b = q * right;
+                        let o = F::ZERO;
+                        [
+                            Components([o, o, o, a, o, o, o]),
+                            Components([o, o, o, o, x * b, y * b, z * b]),
+                        ]
+                    });
+                }
                 work.copy_within(b.imports_start().., 1 + b.slots.len());
                 work.truncate(1 + b.slots.len() + b.imports.len());
-                Template {
+                Some(Template {
                     components: work,
                     scales,
-                }
+                })
             })
-            .collect();
+            .collect::<Option<_>>()?;
 
         let prefix = order.map_or(0, |o| o.prefix);
         let bits = self.blocks.last()?.slots.end - prefix;
@@ -310,7 +381,22 @@ impl Plan {
                     &|j| gates.four(p.gate + (j - b.gate)),
                     &|j| products.four(p.product + (j - b.product)),
                 );
-                constant += b.finish(i, work, &mut pending);
+                if b.hidden_len == 0 {
+                    constant += b.finish(i, work, &mut pending);
+                } else {
+                    for (reg, w) in std::mem::take(&mut pending[i]) {
+                        work[reg] += w;
+                    }
+                    let (lo, hi, left, right) = hidden?;
+                    b.layer_propagate(work, |k, w| {
+                        let q = Table(lo, hi).at(p.hidden + k);
+                        [q * left, q * right * w]
+                    });
+                    for (&(owner, r), &w) in b.imports.iter().zip(&work[b.imports_start()..]) {
+                        pending[owner].push((r, w));
+                    }
+                    constant += work[0];
+                }
                 if start == 0 {
                     work.copy_within(1..1 + n, 0);
                 } else {
@@ -320,13 +406,12 @@ impl Plan {
                 continue;
             }
             let t = &templates[p.group];
-            let [x, y, z] = t.scales[p.lane];
+            let factors = t.scales[p.lane];
             let combine = |j: usize| {
                 let mut sum = ProductSum::default();
-                let [a, d, c] = t.components[j].0;
-                sum.add(a, x);
-                sum.add(d, y);
-                sum.add(c, z);
+                for (v, s) in t.components[j].0.into_iter().zip(factors) {
+                    sum.add(v, s);
+                }
                 sum.sum()
             };
             constant += combine(0);
@@ -358,6 +443,36 @@ impl Plan {
             },
             constant,
         ))
+    }
+}
+
+impl super::Block {
+    fn layer_propagate<C: super::execute::Coefficient>(
+        &self,
+        work: &mut [C],
+        weights: impl Fn(usize, C) -> [C; 2],
+    ) {
+        let mut code = &*self.layered;
+        let mut cursor = self.hidden_len;
+        for j in (1 + self.slots.len()..self.imports_start()).rev() {
+            let w = work[j];
+            let nonlinear = code[0] & super::PRODUCT != 0;
+            let mut send = |v: C| {
+                let n = (code[0] & !super::PRODUCT) as usize;
+                for &idx in &code[1..1 + n] {
+                    work[idx as usize] += v;
+                }
+                code = &code[1 + n..];
+            };
+            send(w);
+            if nonlinear {
+                cursor -= 1;
+                for v in weights(cursor, w) {
+                    send(v);
+                }
+            }
+        }
+        assert!(code.is_empty() && cursor == 0);
     }
 }
 

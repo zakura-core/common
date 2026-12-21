@@ -38,6 +38,17 @@ impl Layout {
         self.round_words + TRIPLE_WORDS * self.layers
     }
 
+    pub(in crate::plonk::hinoki::pcs) fn extend_circuit(&mut self, arity: usize) {
+        self.round_words += 1 + 2 * arity;
+        self.layers += 1;
+    }
+
+    // Each circuit layer starts with a scalar without a nonce. The generic
+    // layout pairs round messages across layers, so undo its extra pairs.
+    pub(in crate::plonk::hinoki::pcs) fn circuit_proof_len(self, work_bytes: usize) -> usize {
+        self.proof_len(work_bytes) - (self.layers / 2) * work_bytes
+    }
+
     pub(in crate::plonk::hinoki::pcs) fn proof_len(self, work_bytes: usize) -> usize {
         // Each layer sends two children and two sacrifice differences.
         // Each pair of round fields costs one nonce. The circuit's initial

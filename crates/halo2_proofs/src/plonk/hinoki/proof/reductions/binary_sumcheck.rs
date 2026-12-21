@@ -45,15 +45,24 @@ pub(in crate::plonk::hinoki) fn masked_circuit<'a>(
     };
     let weights = GateWeights::factored(&point);
     let mut masks = MaskState::new(layout, prover.map(|(_, masks)| masks));
-    if prover.is_some_and(|(operands, _)| operands.len() != relation.products.len()) {
+    if prover.is_some_and(|(operands, _)| {
+        operands.len() != relation.products.len() + relation.hidden.len()
+    }) {
         return None;
     }
-    let permutations = prover.and_then(|_| relation.projection.as_ref()?.permutations());
+    // The full key retains the original forms for a dense reference path.
+    // A stripped aligned key keeps only the compiled projection and level sizes.
+    let dense_check = prover.is_none() && !relation.hidden.is_empty();
+    let permutations = if dense_check || prover.is_some() {
+        relation.projection.as_ref().and_then(|p| p.permutations())
+    } else {
+        None
+    };
     let mut ordered = Vec::new();
     let mut indices = Vec::new();
     if let (Some((operands, _)), Some([gates, products])) = (prover, &permutations) {
-        ordered.resize(operands.len(), [false; 2]);
-        indices.resize(operands.len(), 0);
+        ordered.resize(products.len(), [false; 2]);
+        indices.resize(products.len(), 0);
         for (i, &p) in products.iter().enumerate() {
             ordered[p as usize] = operands[i];
             indices[p as usize] = gates[relation.products[i] as usize];
@@ -63,7 +72,7 @@ pub(in crate::plonk::hinoki) fn masked_circuit<'a>(
         operands: if permutations.is_some() {
             &ordered
         } else {
-            operands
+            &operands[..products]
         },
         gates: if permutations.is_some() {
             &indices
@@ -109,6 +118,142 @@ pub(in crate::plonk::hinoki) fn masked_circuit<'a>(
     let eta = exchange.scalar()?;
     linear.add_scaled(&left, eta);
     linear.add_scaled(&right, eta * eta);
+    if !relation.levels.is_empty() {
+        let fast = prover.is_none() && !dense_check && relation.projection.is_some();
+        let mut extra_point = None;
+        let start = circuit.start;
+        let placement = circuit.separated;
+        let columns = projection_columns(start, relation.bits, shape, placement)?;
+        let mut product_weights = GateWeights::factored(&point);
+        // Both product projections use eta times the product equality weight.
+        for weight in &mut product_weights.hi {
+            *weight *= eta;
+        }
+        let (mut binary_coefficients, mut derived, mut target) = if fast {
+            (Vec::new(), Vec::new(), Gf::ZERO)
+        } else {
+            gate_coefficients(
+                relation,
+                &weights,
+                &product_weights,
+                eta,
+                permutations.as_ref(),
+            )
+        };
+        for (depth, (forms, nodes)) in relation.levels.iter().enumerate().rev() {
+            if !fast {
+                for &i in forms.iter().rev() {
+                    let w = derived[i as usize];
+                    target += accumulate(
+                        relation,
+                        &mut binary_coefficients,
+                        &mut derived,
+                        &relation.derived[i as usize],
+                        w,
+                    );
+                }
+            }
+            if depth == 0 {
+                break;
+            }
+            // Reduce the weighted sum of temporary products to two masked operand claims.
+            let mut a = Vec::new();
+            let mut b = Vec::new();
+            let mut total = Gf::ZERO;
+            if let Some((operands, _)) = prover {
+                for &node in nodes {
+                    let [l, r] = operands[products + node as usize];
+                    let w = derived[relation.hidden[node as usize].0 as usize];
+                    let right = if r { w } else { Gf::ZERO };
+                    if l {
+                        total += right;
+                    }
+                    a.push(if l { Gf::ONE } else { Gf::ZERO });
+                    b.push(right);
+                }
+            }
+            let mut child = masks.round_field(exchange, || total)?;
+            linear.add_scaled(&child, Gf::ONE);
+            let mut coords = Vec::new();
+            let mut pair = prover.map(|_| dot_round(&a, &b));
+            for _ in 0..arity(nodes.len()) {
+                let constant = masks.round_field(exchange, || pair.unwrap()[0])?;
+                let quadratic = masks.round_field(exchange, || pair.unwrap()[1])?;
+                let x = exchange.scalar()?;
+                child.scale(x);
+                child.add_scaled(&constant, Gf::ONE);
+                child.add_scaled(&quadratic, x * (Gf::ONE + x));
+                coords.push(x);
+                pair = prover.map(|_| fold_dot_round(&mut a, &mut b, x));
+            }
+            let clear = prover.map(|_| [a[0], b[0]]);
+            let [left, right] = masks.children(exchange, depth, clear)?;
+            masks.product(exchange, depth, &left, &right, &child)?;
+            let rho = exchange.scalar()?;
+            linear.add_scaled(&left, rho);
+            linear.add_scaled(&right, rho * rho);
+            if fast {
+                extra_point = Some((GateWeights::factored(&coords), rho));
+                continue;
+            }
+            let eq = eq_table(&coords);
+            for (&node, &q) in nodes.iter().zip(&eq) {
+                let (idx, [u, v]) = &relation.hidden[node as usize];
+                let i = *idx as usize;
+                let w = derived[i];
+                target += accumulate(
+                    relation,
+                    &mut binary_coefficients,
+                    &mut derived,
+                    &relation.derived[i],
+                    w,
+                );
+                target += accumulate(relation, &mut binary_coefficients, &mut derived, u, q * rho);
+                target += accumulate(
+                    relation,
+                    &mut binary_coefficients,
+                    &mut derived,
+                    v,
+                    q * rho * rho * w,
+                );
+            }
+        }
+        let (announced, mask_weights) = masks.finish(exchange, linear)?;
+        target += announced;
+        let bindings = placement.map(|p| BindingWeights::new(p, &mut exchange.transcript));
+        drop(derived);
+        if fast {
+            let (q, rho) = extra_point?;
+            let scale = if eta == Gf::ZERO { Gf::ONE } else { eta };
+            let mut gates = weights;
+            for v in gates.hi.iter_mut().chain(&mut product_weights.hi) {
+                *v *= scale;
+            }
+            let (slots, constant) = relation.projection.as_ref()?.layer_project(
+                (&gates.lo, &gates.hi),
+                (&product_weights.lo, &product_weights.hi),
+                placement.and_then(|p| p.order.as_ref()),
+                Some((&q.lo, &q.hi, scale * rho, rho * rho)),
+            )?;
+            let inverse = scale.inverse();
+            target += constant * inverse;
+            if let Some(b) = &bindings {
+                target += b.apply(|_, _| {});
+            }
+            let binary = BinaryWeights {
+                projection: BinaryProjection::Prepared { slots, inverse },
+                layout: SlotLayout { start, bindings },
+                scale: Gf::ONE,
+            };
+            let mut result = SumClaimGf::deferred(binary, target);
+            result.mask_weights = mask_weights;
+            return Some(result);
+        }
+
+        let mut result = dense_claim(start, shape, columns, bindings, binary_coefficients, target)?;
+        result.mask_weights = mask_weights;
+        return Some(result);
+    }
     let (target, mask_weights) = masks.finish(exchange, linear)?;
     let mut claim = project(
         relation,
@@ -542,6 +687,10 @@ impl<'a> BinaryEvaluation<'a> {
     }
 
     fn evaluate(&self, slots: &[Gf]) -> Gf {
+        assert!(
+            self.relation.levels.is_empty(),
+            "linear projection cannot evaluate temporary products"
+        );
         let mut derived = Vec::with_capacity(self.relation.derived.len());
         for affine in &self.relation.derived {
             derived.push(self.evaluate_affine(affine, slots, &derived));
@@ -704,49 +853,31 @@ fn accumulate(
     if affine.constant() { weight } else { Gf::ZERO }
 }
 
-fn project<'a>(
-    relation: &'a BinaryCircuit,
+fn projection_columns(
     start: usize,
+    bits: usize,
     shape: &Shape,
-    weights: &GateWeights,
-    point: &[Gf],
-    eta: Gf,
-    mut target: Gf,
-    verifier: bool,
-    permutations: Option<&[Vec<u32>; 2]>,
-    separated: Option<(&'a SeparatedBinary, &mut Blake2sTranscript)>,
-) -> Option<SumClaimGf<'a>> {
+    placement: Option<&SeparatedBinary>,
+) -> Option<std::ops::Range<usize>> {
     let rows = shape.rows();
-    let placement = separated.as_ref().map(|&(placement, _)| placement);
-    let (first, end) = placement.map_or((start, start.checked_add(relation.bits)?), |placement| {
+    let (first, end) = placement.map_or((start, start.checked_add(bits)?), |placement| {
         (placement.projection_start, placement.end)
     });
     if end > (1usize << shape.log_bits()) {
         return None;
     }
-    let columns = first / rows..end.div_ceil(rows);
-    let mut product_weights = GateWeights::factored(point);
-    // Both product projections use eta times the product equality weight.
-    for weight in &mut product_weights.hi {
-        *weight *= eta;
-    }
-    let bindings =
-        separated.map(|(placement, transcript)| BindingWeights::new(placement, transcript));
-    if verifier {
-        let evaluation = BinaryEvaluation {
-            relation,
-            gate_weights: weights.clone(),
-            product_weights,
-            eta,
-        };
-        let (binary, constant) = evaluation.deferred(start, bindings);
-        target += constant;
-        if let Some(bindings) = &binary.layout.bindings {
-            target += bindings.apply(|_, _| {});
-        }
-        return Some(SumClaimGf::deferred(binary, target));
-    }
+    Some(first / rows..end.div_ceil(rows))
+}
 
+// Gate contributions are identical before substituting linear or layered definitions.
+fn gate_coefficients(
+    relation: &BinaryCircuit,
+    weights: &GateWeights,
+    product_weights: &GateWeights,
+    eta: Gf,
+    permutations: Option<&[Vec<u32>; 2]>,
+) -> (Vec<Gf>, Vec<Gf>, Gf) {
+    let mut target = Gf::ZERO;
     // Sum contributions to each circuit slot before projecting the slots
     // to packed addresses. Multiple forms often reference the same slot.
     let mut binary_coefficients = vec![Gf::ZERO; relation.bits];
@@ -783,20 +914,19 @@ fn project<'a>(
             product += 1;
         }
     }
-    // Substitute each derived definition once in reverse construction order.
-    for (i, affine) in relation.derived.iter().enumerate().rev() {
-        let weight = derived[i];
-        target += accumulate(
-            relation,
-            &mut binary_coefficients,
-            &mut derived,
-            affine,
-            weight,
-        );
-    }
-    drop(derived);
+    (binary_coefficients, derived, target)
+}
 
-    if let Some(order) = placement.and_then(|p| p.order.as_ref()) {
+fn dense_claim<'a>(
+    start: usize,
+    shape: &Shape,
+    columns: std::ops::Range<usize>,
+    bindings: Option<BindingWeights<'a>>,
+    mut binary_coefficients: Vec<Gf>,
+    mut target: Gf,
+) -> Option<SumClaimGf<'a>> {
+    let rows = shape.rows();
+    if let Some(order) = bindings.as_ref().and_then(|b| b.placement.order.as_ref()) {
         binary_coefficients = order.reorder(&binary_coefficients);
     }
     let layout = SlotLayout { start, bindings };
@@ -823,6 +953,65 @@ fn project<'a>(
         terms.push((row_weights, column_weights));
     }
     SumClaimGf::new(*shape, terms, target)
+}
+
+fn project<'a>(
+    relation: &'a BinaryCircuit,
+    start: usize,
+    shape: &Shape,
+    weights: &GateWeights,
+    point: &[Gf],
+    eta: Gf,
+    mut target: Gf,
+    verifier: bool,
+    permutations: Option<&[Vec<u32>; 2]>,
+    separated: Option<(&'a SeparatedBinary, &mut Blake2sTranscript)>,
+) -> Option<SumClaimGf<'a>> {
+    // This path substitutes only affine definitions.
+    if !relation.levels.is_empty() {
+        return None;
+    }
+    let placement = separated.as_ref().map(|&(placement, _)| placement);
+    let columns = projection_columns(start, relation.bits, shape, placement)?;
+    let mut product_weights = GateWeights::factored(point);
+    // Both product projections use eta times the product equality weight.
+    for weight in &mut product_weights.hi {
+        *weight *= eta;
+    }
+    let bindings =
+        separated.map(|(placement, transcript)| BindingWeights::new(placement, transcript));
+    if verifier {
+        let evaluation = BinaryEvaluation {
+            relation,
+            gate_weights: weights.clone(),
+            product_weights,
+            eta,
+        };
+        let (binary, constant) = evaluation.deferred(start, bindings);
+        target += constant;
+        if let Some(bindings) = &binary.layout.bindings {
+            target += bindings.apply(|_, _| {});
+        }
+        return Some(SumClaimGf::deferred(binary, target));
+    }
+
+    let (mut binary_coefficients, mut derived, constant) =
+        gate_coefficients(relation, weights, &product_weights, eta, permutations);
+    target += constant;
+    // Substitute each derived definition once in reverse construction order.
+    for (i, affine) in relation.derived.iter().enumerate().rev() {
+        let weight = derived[i];
+        target += accumulate(
+            relation,
+            &mut binary_coefficients,
+            &mut derived,
+            affine,
+            weight,
+        );
+    }
+    drop(derived);
+
+    dense_claim(start, shape, columns, bindings, binary_coefficients, target)
 }
 
 #[cfg(test)]
@@ -981,6 +1170,85 @@ mod tests {
             let scale = Gf::from_bits(rng.r#gen());
             binary.scale(scale);
             assert_eq!(binary.evaluate(&rows, &cols), value * scale, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn layered_coefficients_match_dense_transpose_on_seeded_circuits() {
+        use crate::plonk::hinoki::BinaryWire;
+        use proptest::{
+            prelude::Rng,
+            test_runner::{RngAlgorithm, TestRng},
+        };
+
+        for seed in 0..12u8 {
+            let mut rng = TestRng::from_seed(RngAlgorithm::ChaCha, &[seed; 32]);
+            let mut builder = BinaryCircuitBuilder::new().require_aligned_projection();
+            let mut x = builder.input().unwrap();
+            let y = builder.input().unwrap();
+            let flags: Vec<bool> = (0..65).map(|_| rng.r#gen()).collect();
+            for _ in 0..10 {
+                builder.projection_boundary();
+                for &flag in &flags {
+                    let l = x.clone().xor(&BinaryWire::constant(flag)).unwrap();
+                    let a = builder.transient(l, [x.clone(), y.clone()]).unwrap();
+                    x = builder.assign(a.clone(), Some([a, x])).unwrap();
+                }
+            }
+            let c = builder.build();
+            let plan = c.projection.as_ref().unwrap();
+            let permutations = plan.permutations().unwrap();
+            let eta = match seed % 3 {
+                0 => Gf::ZERO,
+                1 => Gf::ONE,
+                _ => Gf::from_bits(rng.r#gen()),
+            };
+            let rho = if seed < 3 {
+                Gf::ZERO
+            } else {
+                Gf::from_bits(rng.r#gen())
+            };
+            let mut table = |n| {
+                let point: Vec<_> = (0..arity(n)).map(|_| Gf::from_bits(rng.r#gen())).collect();
+                GateWeights::factored(&point)
+            };
+            let mut g = table(c.gates.len());
+            let mut l = table(c.products.len());
+            let q = table(c.hidden.len());
+            for high in &mut l.hi {
+                *high *= eta;
+            }
+            let (mut slots, mut derived, mut constant) =
+                gate_coefficients(&c, &g, &l, eta, Some(&permutations));
+            for (i, &node) in c.levels[1].1.iter().enumerate() {
+                let (idx, [left, right]) = &c.hidden[node as usize];
+                let w = derived[*idx as usize];
+                constant += accumulate(&c, &mut slots, &mut derived, &c.derived[*idx as usize], w);
+                constant += accumulate(&c, &mut slots, &mut derived, left, q.at(i) * rho);
+                constant +=
+                    accumulate(&c, &mut slots, &mut derived, right, q.at(i) * rho * rho * w);
+            }
+            let scale = if eta == Gf::ZERO { Gf::ONE } else { eta };
+            for high in g.hi.iter_mut().chain(&mut l.hi) {
+                *high *= scale;
+            }
+            let gates = (&g.lo[..], &g.hi[..]);
+            let products = (&l.lo[..], &l.hi[..]);
+            assert!(plan.aligned_project(gates, products, None).is_none());
+            let (actual, offset) = plan
+                .layer_project(
+                    gates,
+                    products,
+                    None,
+                    Some((&q.lo, &q.hi, scale * rho, rho * rho)),
+                )
+                .unwrap();
+            assert_eq!(offset, constant * scale, "seed {seed}");
+            let actual: Vec<_> = actual.ordered().flatten().copied().collect();
+            assert_eq!(actual.len(), slots.len());
+            for (i, (&value, expected)) in actual.iter().zip(slots).enumerate() {
+                assert_eq!(value, expected * scale, "seed {seed}, slot {i}");
+            }
         }
     }
 
