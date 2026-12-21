@@ -30,6 +30,15 @@ const TRAPDOOR_DOMAIN: u8 = 0xfc;
 pub(crate) const KEY_COMMITMENT_EXTRA_BYTES: usize = 36;
 /// The byte length of a key commitment: the whole `PRF^expand` output.
 pub(crate) const KEY_COMMITMENT_BYTES: usize = blake2b_simd::OUTBYTES;
+/// The leading bytes of the `PRF^expand_sk` calls in [`DeviceSecrets::derive`]. No
+/// other `PRF^expand` call starts with them, and they are not assigned either.
+const BONSAI_SECRET_DOMAIN: u8 = 0xf0;
+/// See [`BONSAI_SECRET_DOMAIN`].
+const BONSAI_PUBLIC_SEED_DOMAIN: u8 = 0xf1;
+/// The byte length of the secret that a Bonsai key is built from.
+pub const BONSAI_SECRET_BYTES: usize = 36;
+/// The byte length of a Bonsai key's public seed.
+pub const BONSAI_PUBLIC_SEED_BYTES: usize = 18;
 
 /// The commitment `C` to a wallet's keys and to `extra`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,4 +183,74 @@ pub(crate) fn commitment_preimage(
         &extra.0,
     ]
     .concat()
+}
+
+/// The secrets a hardware wallet derives from an account's spending key for the key
+/// switch. Each is the start of `PRF^expand_sk` under its own leading byte, and `s`
+/// is [`TrapdoorSecret::from_spending_key`]. So a device restored from the same seed
+/// derives the same Bonsai key and commitment, and viewing keys alone give neither.
+pub struct DeviceSecrets {
+    /// The secret that the Bonsai key is built from.
+    pub bonsai_secret: [u8; BONSAI_SECRET_BYTES],
+    /// The Bonsai key's public seed.
+    pub bonsai_public_seed: [u8; BONSAI_PUBLIC_SEED_BYTES],
+    /// The secret that the key commitment's trapdoor comes from, with the Bonsai
+    /// public key as `extra`. The device shares it with the phone it pairs with.
+    pub trapdoor_secret: TrapdoorSecret,
+}
+
+impl fmt::Debug for DeviceSecrets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Deliberately redacted, like the trapdoor.
+        f.debug_struct("DeviceSecrets").finish_non_exhaustive()
+    }
+}
+
+impl DeviceSecrets {
+    /// Derives the secrets of the account whose spending key is `sk`.
+    pub fn derive(sk: &SpendingKey) -> Self {
+        Self {
+            bonsai_secret: prf_expand(sk.to_bytes(), &[&[BONSAI_SECRET_DOMAIN]]),
+            bonsai_public_seed: prf_expand(sk.to_bytes(), &[&[BONSAI_PUBLIC_SEED_DOMAIN]]),
+            trapdoor_secret: TrapdoorSecret::from_spending_key(sk),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_vectors::keys::test_vectors;
+
+    /// `PRF^expand_sk([0xF0])[..36]` and `PRF^expand_sk([0xF1])[..18]` for the first
+    /// [`keys`](crate::test_vectors::keys) vector's `sk`, computed with Python's
+    /// `hashlib`:
+    ///
+    /// ```python
+    /// expand = lambda d: hashlib.blake2b(sk + bytes([d]), digest_size=64,
+    ///     person=b"Zcash_ExpandSeed").digest()
+    /// secret, seed = expand(0xF0)[:36], expand(0xF1)[:18]
+    /// ```
+    const BONSAI_SECRET: [u8; BONSAI_SECRET_BYTES] = [
+        0x06, 0x9d, 0xbe, 0x5e, 0x4d, 0xe1, 0x54, 0xb7, 0x58, 0x51, 0x7f, 0x53, 0x7a, 0x01, 0x75,
+        0x4d, 0xfc, 0x76, 0x82, 0xae, 0x3b, 0x2d, 0x6c, 0x2d, 0x3c, 0xda, 0x4e, 0x4d, 0x7e, 0xdc,
+        0xe9, 0x6d, 0x96, 0xa0, 0xeb, 0xe9,
+    ];
+    /// See [`BONSAI_SECRET`].
+    const BONSAI_PUBLIC_SEED: [u8; BONSAI_PUBLIC_SEED_BYTES] = [
+        0xe4, 0x60, 0x42, 0x4e, 0x83, 0x41, 0xd2, 0xf4, 0x42, 0x2b, 0xea, 0xb1, 0x34, 0x71, 0xe5,
+        0x0c, 0x75, 0x89,
+    ];
+
+    #[test]
+    fn device_secrets_match_independent_vectors() {
+        let sk = SpendingKey::from_bytes(test_vectors()[0].sk).unwrap();
+        let secrets = DeviceSecrets::derive(&sk);
+        assert_eq!(secrets.bonsai_secret, BONSAI_SECRET);
+        assert_eq!(secrets.bonsai_public_seed, BONSAI_PUBLIC_SEED);
+        assert_eq!(
+            secrets.trapdoor_secret.to_bytes(),
+            TrapdoorSecret::from_spending_key(&sk).to_bytes()
+        );
+    }
 }
