@@ -37,8 +37,34 @@ const BONSAI_SECRET_DOMAIN: u8 = 0xf0;
 const BONSAI_PUBLIC_SEED_DOMAIN: u8 = 0xf1;
 /// The byte length of the secret that a Bonsai key is built from.
 pub const BONSAI_SECRET_BYTES: usize = 36;
-/// The byte length of a Bonsai key's public seed.
-pub const BONSAI_PUBLIC_SEED_BYTES: usize = 18;
+/// The byte length of a Bonsai key's public seed: one W375 node.
+pub const BONSAI_PUBLIC_SEED_BYTES: usize = NODE / u8::BITS as usize;
+
+/// Bits of a W375 node: an 18-byte public seed, root, chain value or path sibling.
+const NODE: usize = 8 * 18;
+/// FORS openings, each a secret and a path of this height.
+const FORS_TREES: usize = 18;
+/// See [`FORS_TREES`].
+const FORS_HEIGHT: usize = 10;
+/// Hypertree layer heights, bottom first.
+const HEIGHTS: [usize; 2] = [9, 11];
+/// The height of the whole hypertree.
+const TOTAL_HEIGHT: usize = HEIGHTS[0] + HEIGHTS[1];
+/// One base-2 chain per bit of a node.
+const CHAINS: usize = NODE;
+/// Bits of the counter in front of each one-time signature.
+const COUNTER: usize = 32;
+/// Bonsai public key bytes: the public seed and the root.
+const PUBLIC_KEY_BYTES: usize = 2 * NODE / 8;
+/// Bonsai signature bytes: the randomizer, FORS, then a one-time signature and a path
+/// for each layer.
+const SIGNATURE_BYTES: usize = (NODE
+    + FORS_TREES * (1 + FORS_HEIGHT) * NODE
+    + HEIGHTS.len() * (COUNTER + CHAINS * NODE)
+    + TOTAL_HEIGHT * NODE)
+    / 8;
+/// The signing context of a hardware wallet payment. Not assigned yet.
+const CONTEXT: &[u8] = b"Zcash Ironwood HW spend";
 
 /// The commitment `C` to a wallet's keys and to `extra`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +242,28 @@ impl DeviceSecrets {
         }
     }
 }
+
+/// A Bonsai signature format that a hardware wallet signs with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BonsaiProfile {
+    /// The signer crate and version whose signatures these sizes describe.
+    pub name: &'static str,
+    /// The length of a public key.
+    pub public_key_bytes: usize,
+    /// The length of a signature.
+    pub signature_bytes: usize,
+    /// The context that a payment signature is made under.
+    pub context: &'static [u8],
+}
+
+/// The v2 profile of `zpq-blake2-160` (W375). A key commitment binds its public key as
+/// the `extra` bytes.
+pub const BONSAI_V2: BonsaiProfile = BonsaiProfile {
+    name: "zpq-blake2-160 v2 (W375)",
+    public_key_bytes: PUBLIC_KEY_BYTES,
+    signature_bytes: SIGNATURE_BYTES,
+    context: CONTEXT,
+};
 
 #[cfg(test)]
 mod tests {
