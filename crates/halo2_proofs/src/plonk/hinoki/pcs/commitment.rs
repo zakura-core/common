@@ -395,6 +395,7 @@ mod batch {
     use super::{F, Hash, LazyLock, NODE_DOMAIN, SALTED_LEAF_DOMAIN};
     use crate::multicore::prelude::*;
     use crate::plonk::hinoki::transcript::blake3_neon::DerivedKey;
+    use alloc::vec::Vec;
 
     static NODE_KEY: LazyLock<DerivedKey> = LazyLock::new(|| DerivedKey::new(NODE_DOMAIN));
     #[cfg(test)]
