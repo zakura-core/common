@@ -1316,6 +1316,25 @@ mod tests {
         ));
     }
 
+    /// A refused opaque payloads attachment is an extraction error, not a panic.
+    #[test]
+    fn opaque_payload_bundle_errors_are_extraction_errors() {
+        use crate::bundle::BundleError;
+        for error in [
+            BundleError::OpaquePayloadsNotSupported,
+            BundleError::PayloadCountMismatch {
+                actions: 1,
+                entries: 0,
+            },
+            BundleError::OpaquePayloadsAlreadySet,
+        ] {
+            assert!(matches!(
+                TxExtractorError::from(error.clone()),
+                TxExtractorError::InvalidOpaquePayloads(e) if e == error,
+            ));
+        }
+    }
+
     #[test]
     fn parse_uses_bundle_version_for_flags() {
         let anchor: crate::Anchor = empty_roots()[MERKLE_DEPTH_ORCHARD].into();
