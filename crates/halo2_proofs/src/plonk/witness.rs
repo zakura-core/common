@@ -1,10 +1,11 @@
 //! Advice collection for Hinoki, which retains only the cells that a compiled
 //! relation reads.
 
+use alloc::{string::String, vec, vec::Vec};
+use core::ops::RangeTo;
 use ff::Field;
-use std::ops::RangeTo;
 
-use super::super::{
+use super::{
     Error,
     circuit::{Advice, Any, Assignment, Circuit, Column, Fixed, FloorPlanner, Instance, Selector},
 };
@@ -15,7 +16,7 @@ struct WitnessCollection<'a, F: Field, Storage> {
     advice: Storage,
     instances: &'a [&'a [F]],
     usable_rows: RangeTo<usize>,
-    _marker: std::marker::PhantomData<F>,
+    _marker: core::marker::PhantomData<F>,
 }
 
 trait AdviceStorage<F> {
@@ -23,7 +24,10 @@ trait AdviceStorage<F> {
 }
 
 /// Maps the cells read by a compiled relation into a compact advice vector.
-#[cfg_attr(feature = "device-key", derive(Default))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(Default)
+)]
 pub(in crate::plonk) struct AdviceSelection {
     rows: usize,
     columns: usize,
@@ -120,7 +124,7 @@ where
         },
         instances,
         usable_rows: ..unusable_rows_start,
-        _marker: std::marker::PhantomData,
+        _marker: core::marker::PhantomData,
     };
     C::FloorPlanner::synthesize(&mut witness, circuit, config, constants)?;
     Ok(witness.advice.values)
@@ -257,7 +261,7 @@ mod tests {
             },
             instances: &[] as &[&[Fp]],
             usable_rows: ..127,
-            _marker: std::marker::PhantomData,
+            _marker: core::marker::PhantomData,
         };
         let column = Column::<Advice>::new(1, Advice);
         for value in [1, 2] {

@@ -2,6 +2,7 @@
 //! carries affine expressions in the pads and reduces their checks to the
 //! same private integer opening as the witness.
 
+use alloc::{vec, vec::Vec};
 use ff::{Field, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
@@ -21,7 +22,7 @@ const SACRIFICE_WORDS: usize = 2 * TRIPLE_WORDS;
 
 #[derive(Clone, Copy)]
 #[cfg_attr(
-    any(feature = "device-key", hinoki_device),
+    any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub(in crate::plonk::hinoki) struct Layout {
@@ -250,7 +251,7 @@ impl<'a> Exchange<'a> {
     }
 
     fn masked_product(&mut self, left: &Affine, right: &Affine, start: usize) -> Option<Affine> {
-        let [a, b, c] = std::array::from_fn(|i| start + i);
+        let [a, b, c] = core::array::from_fn(|i| start + i);
         let evaluate = |value: &Affine, pads: &[Fp]| {
             value.announced + value.terms.iter().map(|&(i, w)| w * pads[i]).sum::<Fp>()
         };
@@ -271,7 +272,7 @@ impl<'a> Exchange<'a> {
     }
 
     fn sacrifice(&mut self, start: usize) -> Option<()> {
-        let [a, b, c, a_alt, b_alt, c_alt] = std::array::from_fn(|i| start + i);
+        let [a, b, c, a_alt, b_alt, c_alt] = core::array::from_fn(|i| start + i);
         // The two errors must satisfy e = tau * e_alt, with tau sampled
         // after both triples have been committed.
         let tau = self.challenge();

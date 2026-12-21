@@ -3,42 +3,131 @@
 //! [`DeviceKey`] keeps only what the prover needs and regenerates the rest,
 //! and its proofs are byte-identical to [`HinokiKey`]'s given the same
 //! randomness, so the unmodified verifier accepts them.
+//!
+//! A device proves with [`DeviceKey::prove_with_device`], which takes the
+//! proof's randomness, memory for BitZ's row-image cache and the key's
+//! schedule frames from a [`Device`]. Without `std` that is the only
+//! randomness, and a build on a core without carry-less multiply
+//! instructions also links the field products from its firmware (see
+//! `binary_field`).
 
 pub(in crate::plonk::hinoki) mod compact;
 pub(in crate::plonk::hinoki) use compact::CompactBinary;
 
+use alloc::{string::String, vec, vec::Vec};
 use pasta_curves::pallas::Base as Fp;
 
-#[cfg(not(hinoki_device))]
+#[cfg(any(feature = "std", feature = "device-prover"))]
 use crate::plonk::Circuit;
+#[cfg(feature = "device-prover")]
+use crate::plonk::witness::AdviceSelection;
 
 use super::{HinokiKey, HinokiProof, binary_field::F128};
 
+/// What a device lends a [`DeviceKey`] proof.
+#[cfg(feature = "device-prover")]
+#[derive(Clone, Copy, Debug)]
+pub struct Device {
+    /// Fills a seed from a cryptographically secure generator, or returns
+    /// `false` when it can't, which fails the proof instead of proving from
+    /// a weak seed.
+    pub fill_random: fn(seed: &mut [u8]) -> bool,
+    /// Empty buffers for BitZ's row-image cache, for up to `bytes` of images.
+    /// None caches no images, which takes the prover's least memory.
+    pub image_cache_buffers: fn(bytes: usize) -> Vec<Vec<u128>>,
+    /// Calls `visit` with frame `index` of the frames that
+    /// [`DeviceKey::into_bytes_and_frames`] moved out of the key, for a key
+    /// without them. The device must authenticate them, as it does the key.
+    #[allow(clippy::type_complexity)]
+    pub schedule_frame: fn(index: usize, visit: &mut dyn FnMut(&[u8])),
+}
+
+/// How the current thread proves. Without `std` there is one mode for the
+/// whole program, so such a build proves one proof at a time.
+#[derive(Clone, Copy)]
+struct Mode {
+    lowmem: bool,
+    #[cfg(feature = "device-prover")]
+    device: Option<Device>,
+}
+
+impl Mode {
+    const STOCK: Self = Self {
+        lowmem: false,
+        #[cfg(feature = "device-prover")]
+        device: None,
+    };
+}
+
+#[cfg(feature = "std")]
 thread_local! {
-    static LOWMEM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MODE: core::cell::Cell<Mode> = const { core::cell::Cell::new(Mode::STOCK) };
+}
+
+#[cfg(feature = "std")]
+fn mode() -> Mode {
+    MODE.with(|mode| mode.get())
+}
+
+/// Sets the mode and returns the one it replaces.
+#[cfg(feature = "std")]
+fn replace_mode(next: Mode) -> Mode {
+    MODE.with(|mode| mode.replace(next))
+}
+
+#[cfg(not(feature = "std"))]
+static MODE: spin::Mutex<Mode> = spin::Mutex::new(Mode::STOCK);
+
+#[cfg(not(feature = "std"))]
+fn mode() -> Mode {
+    *MODE.lock()
+}
+
+/// Sets the mode and returns the one it replaces.
+#[cfg(not(feature = "std"))]
+fn replace_mode(next: Mode) -> Mode {
+    core::mem::replace(&mut *MODE.lock(), next)
 }
 
 /// Whether the current thread is proving with a [`DeviceKey`].
 pub(in crate::plonk::hinoki) fn active() -> bool {
-    LOWMEM.with(|flag| flag.get())
+    mode().lowmem
+}
+
+/// The device the current thread proves for, if any.
+#[cfg(feature = "device-prover")]
+pub(in crate::plonk::hinoki) fn device() -> Option<Device> {
+    mode().device
 }
 
 /// Keeps this thread proving in low memory until dropped, then restores the
-/// previous mode, so a panic can't leave the flag set for later proofs on
+/// previous mode, so a panic can't leave the mode set for later proofs on
 /// the thread.
-struct LowMemory(bool);
+struct LowMemory(Mode);
 
 impl LowMemory {
     /// Switches this thread to low-memory proving.
     fn enter() -> Self {
-        Self(LOWMEM.with(|flag| flag.replace(true)))
+        Self(replace_mode(Mode {
+            lowmem: true,
+            ..Mode::STOCK
+        }))
+    }
+
+    /// Switches this thread to low-memory proving with what `device` lends.
+    #[cfg(feature = "device-prover")]
+    fn enter_device(device: Device) -> Self {
+        Self(replace_mode(Mode {
+            lowmem: true,
+            device: Some(device),
+        }))
     }
 }
 
 impl Drop for LowMemory {
     /// Restores the mode from before [`LowMemory::enter`].
     fn drop(&mut self) {
-        LOWMEM.with(|flag| flag.set(self.0));
+        replace_mode(self.0);
     }
 }
 
@@ -103,7 +192,7 @@ impl LiveMap {
             self.cache_values[line] += value;
             return;
         }
-        let evicted = std::mem::replace(&mut self.cache_values[line], value);
+        let evicted = core::mem::replace(&mut self.cache_values[line], value);
         self.cache_keys[line] = key;
         if cached != Self::EMPTY {
             self.table_add(cached, evicted);
@@ -136,8 +225,8 @@ impl LiveMap {
     /// Doubles the buckets and reinserts every key.
     fn grow(&mut self) {
         let size = 2 * self.keys.len();
-        let keys = std::mem::replace(&mut self.keys, vec![Self::EMPTY; size]);
-        let values = std::mem::replace(&mut self.values, vec![F128::ZERO; size]);
+        let keys = core::mem::replace(&mut self.keys, vec![Self::EMPTY; size]);
+        let values = core::mem::replace(&mut self.values, vec![F128::ZERO; size]);
         self.len = 0;
         for (k, v) in keys.into_iter().zip(values) {
             if k != Self::EMPTY {
@@ -199,7 +288,7 @@ impl LiveMap {
     /// Remove every remaining entry, visiting each key once.
     pub(in crate::plonk::hinoki) fn drain(&mut self, mut visit: impl FnMut(u32, F128)) {
         for line in 0..CACHE_LINES {
-            let key = std::mem::replace(&mut self.cache_keys[line], Self::EMPTY);
+            let key = core::mem::replace(&mut self.cache_keys[line], Self::EMPTY);
             if key != Self::EMPTY {
                 self.table_add(key, self.cache_values[line]);
             }
@@ -216,7 +305,7 @@ impl LiveMap {
 
 /// The format version [`DeviceKey::to_bytes`] writes first. A device reads
 /// only keys of its own version.
-#[cfg(any(feature = "device-key", hinoki_device))]
+#[cfg(any(feature = "device-key", feature = "device-prover"))]
 const DEVICE_KEY_VERSION: u8 = 1;
 
 /// The prover's key in device form.
@@ -224,13 +313,13 @@ pub struct DeviceKey {
     key: HinokiKey,
 }
 
-impl std::fmt::Debug for DeviceKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for DeviceKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("DeviceKey").finish_non_exhaustive()
     }
 }
 
-#[cfg(all(feature = "device-key", not(hinoki_device)))]
+#[cfg(feature = "device-key")]
 impl HinokiKey {
     /// Convert a compiled key into its device form.
     pub fn into_device(self) -> DeviceKey {
@@ -242,7 +331,7 @@ impl HinokiKey {
 
 impl DeviceKey {
     /// Prove as [`HinokiKey::prove_circuit_with_binary`] does, in small space.
-    #[cfg(not(hinoki_device))]
+    #[cfg(feature = "std")]
     pub fn prove_circuit_with_binary<C: Circuit<Fp>>(
         &self,
         circuit: &C,
@@ -257,15 +346,17 @@ impl DeviceKey {
     /// The advice values the prover reads for this circuit, in the order it
     /// reads them, so a device without the circuit's synthesizer can prove
     /// from them with [`DeviceKey::prove_with_tape`].
-    #[cfg(not(hinoki_device))]
+    #[cfg(feature = "std")]
     pub fn witness_tape<C: Circuit<Fp>>(
         &self,
         circuit: &C,
         instance: &[&[Fp]],
         inputs: &[bool],
     ) -> Result<Vec<Fp>, String> {
-        let advice = self.key.circuit_advice(circuit, instance)?;
-        let tape = std::cell::RefCell::new(Vec::new());
+        let advice = self
+            .key
+            .circuit_advice(circuit, instance, &self.key.advice_selection)?;
+        let tape = core::cell::RefCell::new(Vec::new());
         self.key
             .relation
             .witness_from_advice(instance, inputs, |cell| {
@@ -283,6 +374,7 @@ impl DeviceKey {
     /// Prove from a [`DeviceKey::witness_tape`]. The proof is the one
     /// [`DeviceKey::prove_circuit_with_binary`] makes with the same randomness.
     /// A tape with more or fewer values than the key reads is an error.
+    #[cfg(feature = "std")]
     pub fn prove_with_tape(
         &self,
         instance: &[&[Fp]],
@@ -292,7 +384,7 @@ impl DeviceKey {
         if tape.len() != self.key.relation.advice_cells().count() {
             return Err("advice tape length differs from the key's advice reads".into());
         }
-        let next = std::cell::Cell::new(0);
+        let next = core::cell::Cell::new(0);
         let _mode = LowMemory::enter();
         self.key.prove_with_advice(instance, inputs, move |_| {
             let value = tape[next.get()];
@@ -303,7 +395,8 @@ impl DeviceKey {
 
     /// The key as `DeviceKey::from_bytes` reads it: in postcard, the format
     /// version, the transcript domain the key binds with its length, and the
-    /// key.
+    /// key. [`DeviceKey::into_bytes_and_frames`] writes it with the schedule
+    /// frames apart.
     ///
     /// `from_bytes` checks the version and the domain and that nothing follows
     /// the key. That catches a mismatched or truncated key, not a malicious
@@ -315,9 +408,74 @@ impl DeviceKey {
             .expect("the key serializes")
     }
 
+    /// Splits the key into the bytes [`DeviceKey::to_bytes`] writes, with the
+    /// binary schedule's zstd frames moved out, and those frames in the form
+    /// a device build reads them back in from: the frame count, each frame's
+    /// length and the frames, lengths as little-endian `u32`. A device build
+    /// takes the frames from its own store rather than the key, so it can
+    /// drop them while the prover isn't walking the schedule. The key is
+    /// consumed, since it can't prove without its frames.
+    ///
+    /// A device must authenticate the frames as well as the key bytes, for
+    /// example by checking a digest pinned in its firmware, since nothing in
+    /// the prover tells a malicious frame from a genuine one.
+    #[cfg(feature = "device-key")]
+    pub fn into_bytes_and_frames(mut self) -> (Vec<u8>, Vec<u8>) {
+        let frames = self
+            .key
+            .relation
+            .binary
+            .compact
+            .as_mut()
+            .expect("a device key's schedule is compact")
+            .take_frames();
+        (self.to_bytes(), frames)
+    }
+
     /// The transcript domain the key's proofs bind.
     pub fn domain(&self) -> &'static [u8] {
         self.key.domain
+    }
+
+    /// [`HinokiKey::key_digest`], which a device checks against the digest
+    /// it pins.
+    pub fn key_digest(&self) -> [u8; 32] {
+        self.key.key_digest()
+    }
+
+    /// Synthesizes `circuit`'s advice for `instance`, keeping only the cells
+    /// the prover reads, as [`DeviceKey::prove_circuit_with_binary`] does
+    /// before it proves.
+    #[cfg(feature = "device-prover")]
+    pub fn synthesize<C: Circuit<Fp>>(
+        &self,
+        circuit: &C,
+        instance: &[&[Fp]],
+    ) -> Result<DeviceAdvice, String> {
+        let relation = &self.key.relation;
+        let selection =
+            AdviceSelection::new(relation.rows, relation.advice_len, relation.advice_cells());
+        let values = self.key.circuit_advice(circuit, instance, &selection)?;
+        Ok(DeviceAdvice { selection, values })
+    }
+
+    /// Proves from [`DeviceKey::synthesize`]'s advice with what `device`
+    /// lends the prover. The proof is the one
+    /// [`DeviceKey::prove_circuit_with_binary`] makes with the same
+    /// randomness. The advice goes once the prover has built its witness.
+    #[cfg(feature = "device-prover")]
+    pub fn prove_with_device(
+        &self,
+        advice: DeviceAdvice,
+        instance: &[&[Fp]],
+        inputs: &[bool],
+        device: Device,
+    ) -> Result<HinokiProof, String> {
+        let _mode = LowMemory::enter_device(device);
+        let DeviceAdvice { selection, values } = advice;
+        self.key.prove_with_advice(instance, inputs, move |cell| {
+            values[selection.rank(cell).expect("compiled advice read")]
+        })
     }
 
     /// Read a key [`DeviceKey::to_bytes`] wrote for the transcript domain
@@ -327,7 +485,7 @@ impl DeviceKey {
     /// These checks catch a mismatched or truncated key, not a malicious one.
     /// A device must authenticate the bytes first, for example by checking a
     /// digest pinned in its firmware.
-    #[cfg(any(hinoki_device, all(test, feature = "device-key")))]
+    #[cfg(any(feature = "device-prover", all(test, feature = "device-key")))]
     pub fn from_bytes(bytes: &[u8], domain: &'static [u8]) -> Option<Self> {
         let (&version, rest) = bytes.split_first()?;
         if version != DEVICE_KEY_VERSION {
@@ -346,10 +504,25 @@ impl DeviceKey {
     }
 }
 
+/// A circuit's advice as [`DeviceKey::synthesize`] keeps it: only the cells
+/// the prover reads.
+#[cfg(feature = "device-prover")]
+pub struct DeviceAdvice {
+    selection: AdviceSelection,
+    values: Vec<Fp>,
+}
+
+#[cfg(feature = "device-prover")]
+impl core::fmt::Debug for DeviceAdvice {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DeviceAdvice").finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{F128, LiveMap, compact::DERIVED};
-    use std::collections::BTreeMap;
+    use alloc::collections::BTreeMap;
 
     /// Distinct key indices the model test draws, so adds and takes meet.
     /// A key and its derived-tagged copy share a home bucket.

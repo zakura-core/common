@@ -1,13 +1,32 @@
 //! Interleaved Reed–Solomon encoding on binary subspaces and BLAKE3
 //! multiproofs. A Merkle leaf contains all lanes at a single evaluation point.
 
-use std::sync::LazyLock;
+use alloc::{vec, vec::Vec};
+#[cfg(feature = "std")]
+use std::sync::Mutex;
 
-use maybe_rayon::prelude::*;
+#[cfg(not(feature = "std"))]
+use spin::Mutex;
+
+use crate::plonk::hinoki::LazyLock;
+
+use crate::multicore::prelude::*;
 
 use crate::plonk::hinoki::binary_field::{F128 as F, ProductSum};
 
 pub(in crate::plonk::hinoki) type Hash = [u8; 32];
+
+/// Locks `mutex`, which no holder panics while holding.
+#[cfg(feature = "std")]
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap()
+}
+
+/// Locks `mutex`.
+#[cfg(not(feature = "std"))]
+fn lock<T>(mutex: &Mutex<T>) -> spin::MutexGuard<'_, T> {
+    mutex.lock()
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Code {
@@ -128,7 +147,7 @@ impl Code {
             source,
             levels,
             lower: log,
-            opened: std::sync::Mutex::new(None),
+            opened: Mutex::new(None),
         }
     }
 
@@ -374,8 +393,8 @@ mod batch {
     #[cfg(test)]
     use super::LEAF_DOMAIN;
     use super::{F, Hash, LazyLock, NODE_DOMAIN, SALTED_LEAF_DOMAIN};
+    use crate::multicore::prelude::*;
     use crate::plonk::hinoki::transcript::blake3_neon::DerivedKey;
-    use maybe_rayon::prelude::*;
 
     static NODE_KEY: LazyLock<DerivedKey> = LazyLock::new(|| DerivedKey::new(NODE_DOMAIN));
     #[cfg(test)]
@@ -389,7 +408,7 @@ mod batch {
             .par_chunks_exact(4 * lanes)
             .map(|rows| {
                 LEAF_KEY.hash_four(lanes / 4, |word| {
-                    std::array::from_fn(|row| rows[row * lanes + word].bits())
+                    core::array::from_fn(|row| rows[row * lanes + word].bits())
                 })
             })
             .collect();
@@ -403,7 +422,7 @@ mod batch {
             .zip(leaves.as_chunks_mut::<4>().0.par_iter_mut())
             .for_each(|((rows, salts), leaves)| {
                 leaves.copy_from_slice(&SALTED_LEAF_KEY.hash_four_words(lanes + 2, |word| {
-                    std::array::from_fn(|row| {
+                    core::array::from_fn(|row| {
                         if word < 2 {
                             let start = 16 * word;
                             u128::from_le_bytes(salts[row][start..start + 16].try_into().unwrap())
@@ -421,7 +440,7 @@ mod batch {
             .map(|pairs| {
                 NODE_KEY.hash_four(1, |word| {
                     let start = (word % 2) * 16;
-                    std::array::from_fn(|i| {
+                    core::array::from_fn(|i| {
                         let child = &pairs[2 * i + word / 2];
                         u128::from_le_bytes(child[start..start + 16].try_into().unwrap())
                     })
@@ -477,7 +496,7 @@ pub(super) struct Oracle {
     // Levels below this one are not stored. Openings encode their cosets again.
     lower: usize,
     // Siblings found while regenerating rows, for the following `open`.
-    opened: std::sync::Mutex<Option<(Vec<usize>, Vec<Hash>)>>,
+    opened: Mutex<Option<(Vec<usize>, Vec<Hash>)>>,
 }
 
 /// Encode one coset of a salted commitment and hash its subtree, returning
@@ -524,7 +543,7 @@ impl Oracle {
             source,
             levels,
             lower: 0,
-            opened: std::sync::Mutex::new(None),
+            opened: Mutex::new(None),
         }
     }
 
@@ -576,7 +595,7 @@ impl Oracle {
     pub(super) fn rows(&self, positions: &[usize]) -> Vec<F> {
         if self.lower > 0 {
             let (rows, siblings) = self.regenerate(positions);
-            *self.opened.lock().unwrap() = Some((positions.to_vec(), siblings));
+            *lock(&self.opened) = Some((positions.to_vec(), siblings));
             return rows;
         }
         match &self.source {
@@ -620,7 +639,7 @@ impl Oracle {
 
     pub(super) fn open(&self, positions: &[usize]) -> Vec<Hash> {
         if self.lower > 0 {
-            let cached = self.opened.lock().unwrap().take();
+            let cached = lock(&self.opened).take();
             return match cached {
                 Some((opened, siblings)) if opened == positions => siblings,
                 _ => self.regenerate(positions).1,
@@ -697,7 +716,7 @@ pub(super) fn verify(
     {
         return false;
     }
-    let mut input: std::collections::VecDeque<_> = hashes.iter().copied().collect();
+    let mut input: alloc::collections::VecDeque<_> = hashes.iter().copied().collect();
     let mut siblings = siblings.iter();
     walk(positions, leaves.ilog2() as usize, |_, position, paired| {
         let hash = input.pop_front().unwrap();
@@ -846,7 +865,7 @@ mod tests {
 #[test]
 fn batched_merkle_hashes_match_individual_hashes() {
     let salts: Vec<Hash> = (0u8..16)
-        .map(|i| std::array::from_fn(|j| i.wrapping_mul(29).wrapping_add(j as u8)))
+        .map(|i| core::array::from_fn(|j| i.wrapping_mul(29).wrapping_add(j as u8)))
         .collect();
     for lanes in [4, 8, 16] {
         let codeword: Vec<_> = (0..16 * lanes)

@@ -1,11 +1,12 @@
 //! Compact ranges into an affine wire arena.
 
-use std::{num::NonZeroU32, ops::Range};
+use alloc::vec::Vec;
+use core::{num::NonZeroU32, ops::Range};
 
 /// Encode short spans inline and retain wide spans in a side table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
-    any(feature = "device-key", hinoki_device),
+    any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub(super) struct Span(NonZeroU32);
@@ -78,6 +79,6 @@ mod tests {
             assert_eq!(span.constant(), constant);
         }
         assert_eq!(wide.len(), 2);
-        assert_eq!(std::mem::size_of::<Option<Span>>(), 4);
+        assert_eq!(core::mem::size_of::<Option<Span>>(), 4);
     }
 }

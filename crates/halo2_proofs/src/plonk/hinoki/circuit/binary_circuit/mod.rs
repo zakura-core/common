@@ -1,6 +1,13 @@
 //! Binary circuits built from affine forms and quadratic gates over bits.
 
-use std::{collections::HashMap, hash::BuildHasher, ops::Range, sync::Arc};
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::ops::Range;
+#[cfg(feature = "std")]
+use std::{collections::HashMap, hash::BuildHasher, sync::Arc};
+
+// Without `std` only a compiled circuit's emptied side table uses the map.
+#[cfg(not(feature = "std"))]
+use alloc::collections::BTreeMap as HashMap;
 
 use ff::PrimeField;
 use pasta_curves::Fp;
@@ -30,7 +37,7 @@ impl Wire {
 #[derive(Clone, Copy, Debug)]
 #[repr(transparent)]
 #[cfg_attr(
-    any(feature = "device-key", hinoki_device),
+    any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
 )]
 struct PackedWireOffset(u32);
@@ -62,12 +69,14 @@ impl PackedWireOffset {
     }
 }
 
+#[cfg(feature = "std")]
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 struct AffineBuilder {
     constant: bool,
     wires: Vec<Wire>,
 }
 
+#[cfg(feature = "std")]
 impl AffineBuilder {
     fn bit(wire: Wire) -> Self {
         Self {
@@ -109,7 +118,7 @@ fn encode_blocks<T: Sync>(
 /// An affine form over committed bits and earlier derived forms.
 #[derive(Clone, Debug)]
 #[cfg_attr(
-    any(feature = "device-key", hinoki_device),
+    any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub(crate) struct Affine {
@@ -127,12 +136,14 @@ impl Affine {
 ///
 /// Wires cannot be constructed from unchecked indices. Constants can be used with
 /// any builder; all other wires can only be used with their original builder.
+#[cfg(feature = "std")]
 #[derive(Clone, Debug, Default)]
 pub struct BinaryWire {
     value: AffineBuilder,
     owner: Option<Arc<()>>,
 }
 
+#[cfg(feature = "std")]
 impl BinaryWire {
     /// A constant bit that does not allocate a committed slot.
     pub fn constant(value: bool) -> Self {
@@ -167,7 +178,7 @@ impl BinaryWire {
 /// In characteristic two the output equals linear + left * right.
 #[derive(Clone, Debug)]
 #[cfg_attr(
-    any(feature = "device-key", hinoki_device),
+    any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub(crate) struct Gate {
@@ -178,7 +189,7 @@ pub(crate) struct Gate {
 /// A contiguous, little-endian group of bits bound to a field cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
-    any(feature = "device-key", hinoki_device),
+    any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub(crate) struct Binding {
@@ -197,7 +208,7 @@ pub(crate) struct Binding {
 /// circuits containing only affine gates are supported.
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(
-    any(feature = "device-key", hinoki_device),
+    any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub struct BinaryCircuit {
@@ -210,7 +221,7 @@ pub struct BinaryCircuit {
     derivation_steps: Vec<(u32, u32)>,
     wire_offsets: Vec<PackedWireOffset>,
     // Emptied by `compact`, so a device key never carries it.
-    #[cfg_attr(any(feature = "device-key", hinoki_device), serde(skip))]
+    #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
     wide_wire_offsets: HashMap<usize, Wire>,
     wide_spans: Vec<Range<usize>>,
     pub(crate) bits: usize,
@@ -264,7 +275,7 @@ impl BinaryCircuit {
     pub(crate) fn projection_constant_indices(&self) -> [impl Iterator<Item = usize> + '_; 3] {
         self.projected_constants.each_ref().map(|words| {
             words.iter().copied().enumerate().flat_map(|(i, mut bits)| {
-                std::iter::from_fn(move || {
+                core::iter::from_fn(move || {
                     if bits == 0 {
                         return None;
                     }
@@ -337,6 +348,7 @@ impl BinaryCircuit {
     }
 
     /// Start building a binary circuit.
+    #[cfg(feature = "std")]
     pub fn builder() -> BinaryCircuitBuilder {
         BinaryCircuitBuilder::default()
     }
@@ -567,7 +579,7 @@ impl BinaryCircuit {
 #[derive(Clone, Copy, Debug, Default)]
 struct FormHasher(u64);
 
-impl std::hash::Hasher for FormHasher {
+impl core::hash::Hasher for FormHasher {
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
         for chunk in bytes.chunks(8) {
@@ -604,9 +616,10 @@ impl std::hash::Hasher for FormHasher {
     }
 }
 
-type FormBuild = std::hash::BuildHasherDefault<FormHasher>;
+type FormBuild = core::hash::BuildHasherDefault<FormHasher>;
 
 /// Constructs a binary circuit while checking every wire's origin and range.
+#[cfg(feature = "std")]
 #[derive(Debug, Default)]
 pub struct BinaryCircuitBuilder {
     circuit: BinaryCircuit,
@@ -617,6 +630,7 @@ pub struct BinaryCircuitBuilder {
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
 }
 
+#[cfg(feature = "std")]
 impl BinaryCircuitBuilder {
     /// Construct an empty builder.
     pub fn new() -> Self {
@@ -896,7 +910,7 @@ impl BinaryCircuitBuilder {
 }
 
 /// One step of the evaluation schedule, as [`BinaryCircuit::walk_forward`] visits it.
-#[cfg(all(feature = "device-key", not(hinoki_device)))]
+#[cfg(feature = "device-key")]
 pub(crate) enum Scheduled<'a> {
     /// A gate with its product index and factors, if it has a product.
     Gate {
@@ -925,7 +939,7 @@ impl BinaryCircuit {
 
     /// Replace the evaluation schedule by its compressed form. Proving reads
     /// it through the compressed form; verifying needs the uncompacted circuit.
-    #[cfg(all(feature = "device-key", not(hinoki_device)))]
+    #[cfg(feature = "device-key")]
     pub(crate) fn compact(&mut self) {
         let compact = crate::plonk::hinoki::lowmem::CompactBinary::new(self);
         self.gates = Vec::new();
@@ -942,7 +956,7 @@ impl BinaryCircuit {
     }
 
     /// Visit the evaluation schedule of `evaluate_recording_products` in order.
-    #[cfg(all(feature = "device-key", not(hinoki_device)))]
+    #[cfg(feature = "device-key")]
     pub(crate) fn walk_forward<'a>(&'a self, mut visit: impl FnMut(Scheduled<'a>)) {
         let mut additions = self.additions.iter().peekable();
         let mut steps = self.derivation_steps.iter().peekable();
@@ -999,7 +1013,7 @@ mod tests {
         circuit.store_wires(vec![Wire::Witness(7)]);
         let range = circuit.store_wires(wires.to_vec());
 
-        assert_eq!(std::mem::size_of::<PackedWireOffset>(), 4);
+        assert_eq!(core::mem::size_of::<PackedWireOffset>(), 4);
         assert_eq!(circuit.wide_wire_offsets.len(), 5);
         assert_eq!(range, 1..1 + wires.len());
         assert!(circuit.offsets(range).eq(wires));

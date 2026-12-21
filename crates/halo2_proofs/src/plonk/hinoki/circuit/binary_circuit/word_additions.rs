@@ -1,14 +1,17 @@
 //! Word additions over a shared bit witness. Each wrapping addition
 //! has an integer equation with an explicitly packed overflow.
 
-use super::{BinaryCircuitBuilder, BinaryWire, Wire};
+use super::Wire;
+#[cfg(feature = "std")]
+use super::{BinaryCircuitBuilder, BinaryWire};
+use alloc::{boxed::Box, vec::Vec};
 
 const WORD32: usize = u32::BITS as usize;
 const WORD_WIDTH: usize = u64::BITS as usize;
 
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(
-    any(feature = "device-key", hinoki_device),
+    any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub(crate) enum Bit {
@@ -36,7 +39,7 @@ impl Bit {
 
 #[derive(Clone, Debug)]
 #[cfg_attr(
-    any(feature = "device-key", hinoki_device),
+    any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub(crate) struct Addition {
@@ -88,6 +91,7 @@ impl Addition {
     }
 }
 
+#[cfg(feature = "std")]
 impl BinaryCircuitBuilder {
     /// Select how many two-operand and three-operand additions participating
     /// hash gadgets check as words. The limits control the packed witness

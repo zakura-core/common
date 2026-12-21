@@ -35,6 +35,8 @@ postcard = { version = "1.1", default-features = false, features = ["alloc"], op
 # Low-memory device key: zstd frames, encoded on the host and decoded in pure Rust.
 ruzstd = { version = "0.8", default-features = false, optional = true }
 serde = { version = "1", default-features = false, features = ["alloc", "derive", "rc"], optional = true }
+# The Hinoki prover's statics and lazily built tables in a build without std.
+spin = { version = "0.9", default-features = false, features = ["lazy", "mutex", "spin_mutex"], optional = true }
 tracing = { version = "0.1", optional = true }
 zstd = { version = "0.13", optional = true }
 
@@ -68,7 +70,8 @@ portable = ["pasta_curves/portable"]
 sanity-checks = []
 # Preserve the former optional-dependency feature for existing consumers.
 # DOT rendering no longer needs the tabbycat crate.
-# Without `std` the crate keeps the circuit API, on `core` and `alloc`.
+# Without `std` the crate keeps the circuit API and witness synthesis, and with
+# `device-prover` Hinoki's low-memory prover, on `core` and `alloc`.
 std = [
     "dep:blake2b_simd",
     "dep:maybe-rayon",
@@ -98,6 +101,10 @@ unstable-hinoki = ["dep:blake3", "dep:rand", "dep:ruzstd"]
 
 # Serialize a low-memory Hinoki key for a device prover.
 device-key = ["std", "unstable-hinoki", "dep:zstd", "dep:serde", "dep:postcard", "pasta_curves/serde"]
+
+# Prove with a low-memory key on a device, which lends the prover its randomness,
+# memory and schedule frames. Without `std` this is the only Hinoki prover.
+device-prover = ["unstable-hinoki", "dep:postcard", "dep:serde", "dep:spin", "pasta_curves/serde"]
 
 [[example]]
 name = "circuit-layout"
@@ -139,7 +146,3 @@ harness = false
 [[bench]]
 name = "plonk_verifier"
 harness = false
-
-[lints.rust]
-# Set when the Hinoki prover is compiled without std for a device.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(hinoki_device)"] }
