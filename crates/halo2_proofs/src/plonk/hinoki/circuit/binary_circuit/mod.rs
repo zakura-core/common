@@ -7,6 +7,7 @@ use pasta_curves::Fp;
 
 use super::layout::CellAddress;
 
+pub(in crate::plonk::hinoki) mod projection;
 mod span;
 pub(super) mod word_additions;
 use span::Span;
@@ -198,6 +199,7 @@ pub struct BinaryCircuit {
     // Effective constants after substituting the derived wires, in gate,
     // left-factor and right-factor order. Derived from the hashed circuit.
     projected_constants: [Vec<u64>; 3],
+    pub(in crate::plonk::hinoki) projection: Option<Arc<projection::Plan>>,
 }
 
 impl BinaryCircuit {
@@ -585,6 +587,7 @@ pub struct BinaryCircuitBuilder {
     circuit: BinaryCircuit,
     owner: Arc<()>,
     shared_forms: HashMap<u64, Span, FormBuild>,
+    projection_blocks: Vec<projection::Boundary>,
     fold_constants: bool,
     word_addition_budgets: [usize; 2],
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
@@ -849,11 +852,27 @@ impl BinaryCircuitBuilder {
         self.circuit.bind_range(cell, start, wires.len(), context)
     }
 
+    /// Opt into a prepared verifier and end its current block.
+    ///
+    /// Call between repeated subcircuits, such as hash compressions. Smaller
+    /// blocks bound temporary storage but can require more cross-block reads.
+    /// Building the circuit stores an additional projection plan in memory.
+    /// This does not affect the circuit digest, witness layout or proof bytes.
+    /// Without any calls the verifier retains its ordinary forward evaluation.
+    pub fn projection_boundary(&mut self) {
+        self.projection_blocks
+            .push(projection::Boundary::at(&self.circuit));
+    }
+
     /// Finish construction. All stored indices have already been checked.
     pub fn build(self) -> BinaryCircuit {
         let mut circuit = self.circuit;
         drop(self.shared_forms);
         circuit.projected_constants = circuit.project_constants();
+        if !self.projection_blocks.is_empty() {
+            circuit.projection =
+                projection::Plan::compile(&circuit, self.projection_blocks).map(Arc::new);
+        }
         circuit.gates.shrink_to_fit();
         circuit.derived.shrink_to_fit();
         circuit.products.shrink_to_fit();
