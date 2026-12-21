@@ -236,11 +236,14 @@ impl Policy {
         challenger.absorb_slice(seed);
     }
 
-    fn binding_weights(&self, root: Hash, basis: &NovelBasis, seed: &Hash) -> Vec<Vec<F>> {
+    fn binding_points(&self, root: Hash, seed: &Hash) -> Vec<F> {
         let mut challenger = Blake3Transcript::with_domain("Halo2 BEEP witness binding v1");
         self.bind_policy(&mut challenger, root, seed);
-        challenger
-            .fields(BINDING_SAMPLES)
+        challenger.fields(BINDING_SAMPLES)
+    }
+
+    fn binding_weights(&self, root: Hash, basis: &NovelBasis, seed: &Hash) -> Vec<Vec<F>> {
+        self.binding_points(root, seed)
             .into_iter()
             .map(|z| {
                 interleaved_evaluation_weights(basis, self.packed_log, self.levels[0].lanes_log, z)
@@ -331,7 +334,12 @@ fn default_johnson(positions: usize, log_inv_rate: usize) -> (usize, usize) {
 /// set with probability at most 2^-bits, so (agreement / positions)^q is
 /// at most 2^-bits. The power is kept exactly.
 fn independent_queries(positions: usize, agreement: usize, bits: usize) -> usize {
-    debug_assert!(positions.is_power_of_two() && (1..positions).contains(&agreement));
+    // Outside this range the loop below would return a query count that
+    // does not meet the security target. It depends only on parameters.
+    assert!(
+        positions.is_power_of_two() && (1..positions).contains(&agreement),
+        "query bound needs a power-of-two domain and a proper agreement set"
+    );
     let log = positions.ilog2() as usize;
     let mut power = vec![1u64];
     let mut queries = 0;
@@ -425,26 +433,65 @@ pub(super) fn random_fields(count: usize) -> Option<Vec<F>> {
 /// Evaluate sum_l z^l P_l(z^lanes), where P_l is the code's lane polynomial.
 /// The terms from distinct lanes have distinct degrees modulo the lane count,
 /// so a nonzero message gives a nonzero polynomial of degree below 2^log.
-/// Each evaluation reads one point per lane polynomial.
+// Each interleaved row is the outer product of a basis vector and
+// consecutive powers of its evaluation point. Put the batching scalar
+// in the short powers vector before expanding any lanes.
+fn interleaved_factors(
+    basis: &NovelBasis,
+    log: usize,
+    lanes_log: usize,
+    z: F,
+    scale: F,
+) -> (Vec<F>, Vec<F>) {
+    let lanes = 1 << lanes_log;
+    let lane_point = (0..lanes_log).fold(z, |value, _| value * value);
+    let mut powers = Vec::with_capacity(lanes);
+    let mut power = scale;
+    for _ in 0..lanes {
+        powers.push(power);
+        power *= z;
+    }
+    (basis.at(log - lanes_log, lane_point), powers)
+}
+
 fn interleaved_evaluation_weights(
     basis: &NovelBasis,
     log: usize,
     lanes_log: usize,
     z: F,
 ) -> Vec<F> {
-    let lanes = 1 << lanes_log;
-    let lane_point = (0..lanes_log).fold(z, |value, _| value * value);
-    let mut powers = Vec::with_capacity(lanes);
-    let mut power = F::ONE;
-    for _ in 0..lanes {
-        powers.push(power);
-        power *= z;
-    }
-    basis
-        .at(log - lanes_log, lane_point)
+    let (outer, powers) = interleaved_factors(basis, log, lanes_log, z, F::ONE);
+    outer
         .into_iter()
         .flat_map(|weight| powers.iter().map(move |&power| weight * power))
         .collect()
+}
+
+fn batch_interleaved(
+    weights: &mut [F],
+    gamma: &[F],
+    points: &[F],
+    basis: &NovelBasis,
+    log: usize,
+    lanes_log: usize,
+) {
+    assert_eq!(weights.len(), 1 << log);
+    assert_eq!(gamma.len(), points.len() + 1);
+    let factors: Vec<_> = points
+        .iter()
+        .zip(&gamma[1..])
+        .map(|(&z, &scale)| interleaved_factors(basis, log, lanes_log, z, scale))
+        .collect();
+    for (i, chunk) in weights.chunks_exact_mut(1 << lanes_log).enumerate() {
+        for (j, w) in chunk.iter_mut().enumerate() {
+            let mut sum = ProductSum::default();
+            sum.add(gamma[0], *w);
+            for (outer, powers) in &factors {
+                sum.add(outer[i], powers[j]);
+            }
+            *w = sum.sum();
+        }
+    }
 }
 
 impl Security {
@@ -614,7 +661,11 @@ impl<'a> Transcript<'a> {
 fn batch_weights(weights: &mut [F], gamma: &[F], rows: &[Vec<F>]) {
     let (&weight, coefficients) = gamma.split_first().unwrap();
     assert_eq!(coefficients.len(), rows.len());
-    debug_assert!(rows.iter().all(|row| row.len() == weights.len()));
+    // A longer row would have its tail ignored. One length check per row.
+    assert!(
+        rows.iter().all(|row| row.len() == weights.len()),
+        "batched rows differ in length from the weights"
+    );
     for (i, entry) in weights.iter_mut().enumerate() {
         let mut sum = ProductSum::default();
         sum.add(weight, *entry);
@@ -680,7 +731,7 @@ fn prove_or_verify(
     transcript.challenger.absorb_slice(&context);
     transcript.challenger.absorb_fields(&weights);
     transcript.challenger.absorb_slice(&target.to_bytes());
-    let pins = policy.binding_weights(root, &basis, &binding.mixer_seed);
+    let pins = policy.binding_points(root, &binding.mixer_seed);
     let pin_claims: Vec<_> = binding
         .values
         .chunks_exact(16)
@@ -689,7 +740,14 @@ fn prove_or_verify(
     transcript.work(initial.batch_work, Work::Batch)?;
     let gamma = transcript.points(pins.len() + 1);
     let mut claim = gamma[0] * target + dot(&gamma[1..], &pin_claims);
-    batch_weights(&mut weights, &gamma, &pins);
+    batch_interleaved(
+        &mut weights,
+        &gamma,
+        &pins,
+        &basis,
+        log,
+        policy.levels[0].lanes_log,
+    );
 
     for (level, geometry) in policy.levels.iter().enumerate() {
         let security = policy.security(&params, level);
@@ -697,18 +755,26 @@ fn prove_or_verify(
         for fold in 0..geometry.lanes_log {
             log -= 1;
             let initial_fold = level == 0 && fold == 0;
-            let deep_weights: Vec<_> = transcript
-                .points(security.fold_samples(log))
-                .into_iter()
-                .map(|z| {
-                    if initial_fold {
-                        interleaved_evaluation_weights(&basis, log, geometry.lanes_log - 1, z)
-                    } else {
-                        basis.at(log, z)
-                    }
-                })
-                .collect();
-            let deep_evaluations = transcript.fields(2 * deep_weights.len(), || {
+            let points = transcript.points(security.fold_samples(log));
+            // Only the prover needs dense rows to produce the first
+            // evaluations. The verifier reads the same number of fields.
+            let factored = initial_fold && witness.is_none();
+            let deep_weights: Vec<_> = if factored {
+                Vec::new()
+            } else {
+                points
+                    .iter()
+                    .copied()
+                    .map(|z| {
+                        if initial_fold {
+                            interleaved_evaluation_weights(&basis, log, geometry.lanes_log - 1, z)
+                        } else {
+                            basis.at(log, z)
+                        }
+                    })
+                    .collect()
+            };
+            let deep_evaluations = transcript.fields(2 * points.len(), || {
                 let message = &witness.as_ref().unwrap().message;
                 deep_weights
                     .iter()
@@ -746,12 +812,23 @@ fn prove_or_verify(
             }
 
             transcript.work(security.batch_work, Work::Batch)?;
-            let gamma = transcript.points(deep_weights.len() + 1);
+            let gamma = transcript.points(points.len() + 1);
             claim *= gamma[0];
             for (pair, &coeff) in deep_evaluations.chunks_exact(2).zip(&gamma[1..]) {
                 claim += coeff * interpolate(pair[0], pair[1], x);
             }
-            batch_weights(&mut weights, &gamma, &deep_weights);
+            if factored {
+                batch_interleaved(
+                    &mut weights,
+                    &gamma,
+                    &points,
+                    &basis,
+                    log,
+                    geometry.lanes_log - 1,
+                );
+            } else {
+                batch_weights(&mut weights, &gamma, &deep_weights);
+            }
         }
 
         let (next, final_message) = if level + 1 == policy.levels.len() {
@@ -902,6 +979,101 @@ pub(super) fn verify(policy: &Policy, claim: PackedClaim<'_>, proof: &[u8]) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn factored_batch_matches_full_interleaved_rows() {
+        let log = 9;
+        let basis = NovelBasis::new(log);
+        let points = [
+            F::ZERO,
+            F::ONE,
+            F::from_bits(0xbeef),
+            F::from_bits(u128::MAX),
+        ];
+        let gamma = [
+            F::from_bits(77),
+            F::ONE,
+            F::ZERO,
+            F::from_bits(404),
+            F::from_bits(999),
+        ];
+        for lanes_log in [0, 3, 4] {
+            for n in 1..=points.len() {
+                let mut expected: Vec<_> = (0..1 << log).map(|i| F::from_bits(i as u128)).collect();
+                let mut actual = expected.clone();
+                let rows: Vec<_> = points[..n]
+                    .iter()
+                    .map(|&z| {
+                        let base = (0..lanes_log).fold(z, |x, _| x * x);
+                        let mut powers = vec![F::ONE];
+                        for i in 1..1 << lanes_log {
+                            powers.push(powers[i - 1] * z);
+                        }
+                        basis
+                            .at(log - lanes_log, base)
+                            .into_iter()
+                            .flat_map(|x| powers.iter().map(move |&y| x * y))
+                            .collect()
+                    })
+                    .collect();
+                batch_weights(&mut expected, &gamma[..=n], &rows);
+                batch_interleaved(
+                    &mut actual,
+                    &gamma[..=n],
+                    &points[..n],
+                    &basis,
+                    log,
+                    lanes_log,
+                );
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "power-of-two domain")]
+    fn query_bound_refuses_a_domain_that_is_not_a_power_of_two() {
+        independent_queries(15, 8, 5);
+    }
+
+    #[test]
+    #[should_panic(expected = "proper agreement set")]
+    fn query_bound_refuses_full_agreement() {
+        independent_queries(16, 16, 5);
+    }
+
+    #[test]
+    #[should_panic(expected = "batched rows differ in length")]
+    fn batch_weights_refuses_a_longer_row() {
+        let mut weights = vec![F::ONE; 2];
+        batch_weights(&mut weights, &[F::ONE, F::ONE], &[vec![F::ONE; 3]]);
+    }
+
+    // The verifier reaches `dot` and `batch_weights` only with lengths fixed
+    // by the policy and the binding type. Claims of the wrong length and
+    // short or garbage proofs must be rejected, not panic.
+    #[test]
+    fn verify_rejects_malformed_claims_and_proofs_without_panicking() {
+        let policy = Policy::new(16, [6, 7], 18, 4, 33_427, None).unwrap();
+        let binding = Binding {
+            mixer_seed: [1; 32],
+            values: [2; BINDING_BYTES],
+        };
+        let claim = |weights: Vec<F>| PackedClaim {
+            root: [3; 32],
+            binding: &binding,
+            context: [4; 32],
+            weights,
+            target: F::ONE,
+        };
+        let words = policy.data_words;
+        for len in [0, words - 1, words + 1] {
+            assert!(!verify(&policy, claim(vec![F::ONE; len]), &[]));
+        }
+        for proof in [&[][..], &[0; 7], &[0; 4096], &[0xff; 4096]] {
+            assert!(!verify(&policy, claim(vec![F::ONE; words]), proof));
+        }
+    }
 
     #[test]
     fn compact_recovery_geometry_matches_the_size_model() {
