@@ -65,6 +65,24 @@ pub(in crate::plonk::hinoki::proof) struct Terminal {
 }
 
 impl Layout {
+    // The weight evaluation reads one interval per limb, in order. An
+    // interval left over would be silently ignored, so refuse such a
+    // layout while the key is built rather than on each proof.
+    fn new(
+        limb_counts: Vec<u8>,
+        chunks: BitChunks,
+        column_bits: usize,
+    ) -> Result<Self, &'static str> {
+        if chunks.intervals().len() != limb_counts.iter().map(|&n| usize::from(n)).sum::<usize>() {
+            return Err("fp64 limbs and bit intervals differ in number");
+        }
+        Ok(Self {
+            limb_counts,
+            chunks,
+            column_bits,
+        })
+    }
+
     /// The limb count bounds the bridge columns. Size the opening with this
     /// bound before building the bit sumcheck for its final grid.
     pub(in crate::plonk::hinoki::proof) fn with_opening(
@@ -106,14 +124,7 @@ impl Layout {
             arithmetic_bits.unwrap_or(relation.bits),
             opening.shape.log_bits(),
         );
-        Ok((
-            Self {
-                limb_counts,
-                chunks,
-                column_bits,
-            },
-            opening,
-        ))
+        Ok((Self::new(limb_counts, chunks, column_bits)?, opening))
     }
 
     fn limbs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -135,12 +146,11 @@ impl Layout {
         sums
     }
 
-    fn projection(
+    fn mixes(
         &self,
-        digits: &[[u32; LIMBS]],
         columns: &[u64; COLUMNS],
         transcript: &mut Blake3Transcript,
-    ) -> Option<(Vec<Fq2>, [Fq2; COLUMNS])> {
+    ) -> Option<[Fq2; COLUMNS]> {
         if columns
             .iter()
             .any(|&column| column >= 1 << self.column_bits)
@@ -150,18 +160,7 @@ impl Layout {
         for column in columns {
             transcript.absorb_slice(&column.to_le_bytes());
         }
-        let mixes = columns.map(|_| Fq2::sample(transcript));
-        let coordinates = mixes.map(Fq2::coordinates);
-        let mut weights = Vec::with_capacity(self.chunks.intervals().len());
-        weights.extend(self.limbs().map(|(slot, digit)| {
-            let mut weighted = [0; 2];
-            for (&digit, mix) in digits[slot].iter().zip(&coordinates[digit..digit + LIMBS]) {
-                weighted[0] += u128::from(digit) * mix[0];
-                weighted[1] += u128::from(digit) * mix[1];
-            }
-            Fq2::from_coordinates(weighted)
-        }));
-        Some((weights, mixes))
+        Some(columns.map(|_| Fq2::sample(transcript)))
     }
 
     pub(in crate::plonk::hinoki::proof) fn prove(
@@ -176,7 +175,13 @@ impl Layout {
         let clear = self.column_sums(&digit_table, witness);
         let mask = (1 << self.column_bits) - 1;
         let columns = std::array::from_fn(|i| clear[i] ^ (column_pads[i] & mask));
-        let (weights, mixes) = self.projection(&digit_table, &columns, transcript)?;
+        let mixes = self.mixes(&columns, transcript)?;
+        let coordinates = mixes.map(Fq2::coordinates);
+        let mut weights = Vec::with_capacity(self.chunks.intervals().len());
+        weights.extend(
+            self.limbs()
+                .map(|(slot, digit)| limb_weight(&digit_table[slot], &coordinates, digit)),
+        );
         let target = combine_columns(&clear, &mixes);
         let (rounds, point, [weight, _]) = self
             .chunks
@@ -197,15 +202,14 @@ impl Layout {
         proof: &Proof,
         transcript: &mut Blake3Transcript,
     ) -> Option<Terminal> {
-        let digit_table: Vec<_> = pallas_weights.iter().copied().map(digits).collect();
-        let (weights, mixes) = self.projection(&digit_table, &proof.columns, transcript)?;
+        let mixes = self.mixes(&proof.columns, transcript)?;
         let initial = combine_columns(&proof.columns, &mixes);
         let (value, point) = replay(&proof.rounds, log_bits, initial, transcript)?;
-        let weight = self.evaluate_weights(&weights, &point);
+        let weight = self.evaluate_weights(pallas_weights, &mixes, &point);
         Some(terminal(value, point, weight, mixes))
     }
 
-    fn evaluate_weights(&self, weights: &[Fq2], point: &[Fq2]) -> Fq2 {
+    fn evaluate_weights(&self, weights: &[Fp], mixes: &[Fq2; COLUMNS], point: &[Fq2]) -> Fq2 {
         let (low, high) = point.split_at(point.len().div_ceil(2));
         let low = eq_table(low);
         let high = eq_table(high);
@@ -213,27 +217,57 @@ impl Layout {
         for (i, &value) in low.iter().enumerate().rev() {
             suffix[i] = value + suffix[i + 1].double();
         }
-        let mut sum = Fq2::ZERO;
-        for (word, &weight) in self.chunks.intervals().zip(weights) {
-            if weight == Fq2::ZERO {
-                continue;
-            }
-            let mut bit = word.bit;
-            let mut remaining = usize::from(word.width);
-            let mut offset = 0;
-            while remaining != 0 {
-                let start = bit % low.len();
-                let len = remaining.min(low.len() - start);
-                let interval = suffix[start] - suffix[start + len].scale(1 << len);
-                let evaluation = high[bit / low.len()] * interval;
-                sum = sum + (weight * evaluation).scale(1 << offset);
-                bit += len;
-                remaining -= len;
-                offset += len;
+        // A full limb wholly inside one row has the same low-address
+        // evaluation in every row. Short and split limbs use the suffixes.
+        let full: Vec<_> = suffix
+            .windows(LIMB_BITS + 1)
+            .map(|w| w[0] - w[LIMB_BITS].scale(1 << LIMB_BITS))
+            .collect();
+        let coordinates = mixes.map(Fq2::coordinates);
+        let mut rows = vec![Fq2::ZERO; high.len()];
+        let mut words = self.chunks.intervals();
+        for (slot, &count) in self.limb_counts.iter().enumerate() {
+            let digits = digits(weights[slot]);
+            for digit in 0..usize::from(count) {
+                let word = words.next().expect("one interval per limb");
+                let weight = limb_weight(&digits, &coordinates, digit);
+                let mut bit = word.bit;
+                let mut remaining = usize::from(word.width);
+                if remaining == LIMB_BITS {
+                    if let Some(&interval) = full.get(bit % low.len()) {
+                        let row = &mut rows[bit / low.len()];
+                        *row = *row + weight * interval;
+                        continue;
+                    }
+                }
+                let mut offset = 0;
+                while remaining != 0 {
+                    let start = bit % low.len();
+                    let len = remaining.min(low.len() - start);
+                    let interval = suffix[start] - suffix[start + len].scale(1 << len);
+                    let row = &mut rows[bit / low.len()];
+                    *row = *row + (weight * interval).scale(1 << offset);
+                    bit += len;
+                    remaining -= len;
+                    offset += len;
+                }
             }
         }
-        sum
+        // `Layout::new` checked that the limbs use every interval.
+        high.into_iter()
+            .zip(rows)
+            .fold(Fq2::ZERO, |acc, (h, row)| acc + h * row)
     }
+}
+
+#[inline]
+fn limb_weight(digits: &[u32; LIMBS], mixes: &[[u128; 2]; COLUMNS], start: usize) -> Fq2 {
+    let mut weighted = [0; 2];
+    for (&digit, mix) in digits.iter().zip(&mixes[start..start + LIMBS]) {
+        weighted[0] += u128::from(digit) * mix[0];
+        weighted[1] += u128::from(digit) * mix[1];
+    }
+    Fq2::from_coordinates(weighted)
 }
 
 fn terminal(value: Fq2, point: Vec<Fq2>, weight: Fq2, mixes: [Fq2; COLUMNS]) -> Terminal {
@@ -296,4 +330,58 @@ fn digits(value: Fp) -> [u32; LIMBS] {
         }));
         (word >> (bit % 8)) & LIMB_MASK as u32
     })
+}
+
+#[test]
+fn streamed_limb_weights_match_individual_bits_across_row_boundaries() {
+    let mixes = std::array::from_fn(|i| Fq2::from_coordinates([i as u128 + 1, 19]));
+    let weights = [-Fp::from(15), Fp::from(42), Fp::from(0)];
+    for log in [6, 9, 10] {
+        let point: Vec<_> = (0..log)
+            .map(|i| Fq2::from_coordinates([17, i as u128 + 3]))
+            .collect();
+        let eq = eq_table(&point);
+        let mut expected = Fq2::ZERO;
+        let mut words = Vec::new();
+        for (slot, digit, bit, width) in
+            [(0, 0, 0, 20), (0, 1, 20, 20), (1, 0, 41, 17), (2, 0, 60, 1)]
+        {
+            let weight = digits(weights[slot])
+                .into_iter()
+                .enumerate()
+                .fold(Fq2::ZERO, |sum, (i, d)| {
+                    sum + mixes[digit + i].scale(u128::from(d))
+                });
+            for k in 0..width {
+                expected = expected + (eq[bit + k] * weight).scale(1 << k);
+            }
+            words.push(
+                Interval::new(WordShape {
+                    bit,
+                    width: width as u8,
+                })
+                .unwrap(),
+            );
+        }
+        let layout = Layout {
+            limb_counts: vec![2, 1, 1],
+            chunks: BitChunks::from_intervals(words, 61, log),
+            column_bits: 40,
+        };
+        assert_eq!(layout.evaluate_weights(&weights, &mixes, &point), expected);
+    }
+}
+
+#[test]
+fn layout_refuses_intervals_the_limbs_leave_over() {
+    let words: Vec<_> = [(0, 20), (20, 20), (41, 17)]
+        .into_iter()
+        .map(|(bit, width)| Interval::new(WordShape { bit, width }).unwrap())
+        .collect();
+    let chunks = || BitChunks::from_intervals(words.clone(), 61, 6);
+    assert!(Layout::new(vec![2, 1], chunks(), 40).is_ok());
+    assert_eq!(
+        Layout::new(vec![2], chunks(), 40).err(),
+        Some("fp64 limbs and bit intervals differ in number")
+    );
 }
