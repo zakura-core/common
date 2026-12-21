@@ -487,7 +487,12 @@ const TEST_DEVICE: Device = Device {
 /// A satisfying [`Words`] assignment with its public output and binary inputs.
 #[cfg(feature = "device-key")]
 fn words_witness() -> (Words, [Fp; 1], Vec<bool>) {
-    let (x, y) = (0xb5, 0x6e);
+    words_witness_of(0xb5, 0x6e)
+}
+
+/// [`words_witness`] for the inputs `x` and `y`.
+#[cfg(feature = "device-key")]
+fn words_witness_of(x: u8, y: u8) -> (Words, [Fp; 1], Vec<bool>) {
     let words = Words {
         x,
         y,
@@ -534,6 +539,36 @@ fn device_proof_draws_randomness_only_from_the_device() {
     })
     .unwrap();
     assert!(keys.verify(&[&public], &proof.to_bytes()));
+}
+
+// A generator stuck on one output still gives a proof, but the proof doesn't
+// publish that output, which would give away every mask, and another witness
+// gets other seeds.
+#[cfg(all(feature = "device-key", feature = "device-prover"))]
+#[test]
+fn a_stuck_generator_does_not_expose_the_masks() {
+    const STUCK: u8 = 0xa7;
+    let device = Device {
+        fill_random: |seed| {
+            seed.fill(STUCK);
+            true
+        },
+        ..TEST_DEVICE
+    };
+    let keys = DeviceKeys::new(separated_word_key);
+    FRAMES.with(|frames| frames.replace(keys.frames.clone()));
+    let mixer_seeds = [(0xb5, 0x6e), (0xb4, 0x6e)].map(|(x, y)| {
+        let (words, public, inputs) = words_witness_of(x, y);
+        let advice = keys.split.synthesize(&words, &[&public]).unwrap();
+        let proof = keys
+            .split
+            .prove_with_device(advice, &[&public], &inputs, device)
+            .unwrap();
+        assert!(keys.verify(&[&public], &proof.to_bytes()));
+        proof.binding.mixer_seed
+    });
+    assert!(!mixer_seeds.contains(&[STUCK; 32]));
+    assert_ne!(mixer_seeds[0], mixer_seeds[1]);
 }
 
 // `DeviceKey::from_bytes` reads only bytes of its own format version, for
