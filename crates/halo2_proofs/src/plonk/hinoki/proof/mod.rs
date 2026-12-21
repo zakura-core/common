@@ -3,6 +3,7 @@
 //! column sums. A shared masked GKR and BEEP opening authenticates the
 //! bridge, the prime fingerprints, and the binary hash constraints.
 
+#[cfg(feature = "std")]
 mod keygen;
 mod proof_encoding;
 mod prover;
@@ -11,22 +12,20 @@ pub(super) mod reductions;
 mod tests;
 mod verifier;
 
-use std::fmt;
+use alloc::{vec, vec::Vec};
+use core::fmt;
 
 use ff::{Field, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
-use crate::plonk::{
-    hinoki::{
-        circuit::relation::Relation,
-        fp64_field::Fq2,
-        pcs::{
-            BinaryMasks, Binding, MaskedCircuit, Opening, PairedProof, Policy, Root, Shape, bitz,
-        },
-        transcript::Blake3Transcript,
-    },
-    prover::witness::AdviceSelection,
+use crate::plonk::hinoki::{
+    circuit::relation::Relation,
+    fp64_field::Fq2,
+    pcs::{BinaryMasks, Binding, MaskedCircuit, Opening, PairedProof, Policy, Root, Shape, bitz},
+    transcript::Blake3Transcript,
 };
+#[cfg(feature = "std")]
+use crate::plonk::witness::AdviceSelection;
 
 use self::reductions::{
     fp64_bit_sumcheck, masked_pallas,
@@ -54,13 +53,17 @@ pub struct OpeningProfile<'a> {
 }
 
 /// Key for masked fp64 proofs with prime fingerprints.
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct HinokiKey {
     pub(in crate::plonk::hinoki) relation: Relation,
-    #[cfg_attr(feature = "device-key", serde(skip))]
+    #[cfg(feature = "std")]
+    #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
     pub(in crate::plonk::hinoki) advice_selection: AdviceSelection,
     // Static, so carried beside the key rather than in it.
-    #[cfg_attr(feature = "device-key", serde(skip))]
+    #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
     pub(in crate::plonk::hinoki) domain: &'static [u8],
     digest: [u8; 32],
     pub(in crate::plonk::hinoki) shape: Shape,

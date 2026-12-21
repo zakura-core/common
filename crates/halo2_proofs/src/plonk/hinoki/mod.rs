@@ -13,9 +13,20 @@ mod pcs;
 mod proof;
 mod transcript;
 
-pub use circuit::binary_circuit::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire};
+#[cfg(not(feature = "std"))]
+use spin::Lazy as LazyLock;
+/// `std`'s lazily built statics, or `spin`'s without `std`.
+#[cfg(feature = "std")]
+use std::sync::LazyLock;
+
+pub use circuit::binary_circuit::BinaryCircuit;
+#[cfg(feature = "std")]
+pub use circuit::binary_circuit::{BinaryCircuitBuilder, BinaryWire};
 pub use circuit::layout::CellAddress;
+#[cfg(feature = "std")]
 pub use circuit::synthesis::{CircuitLayout, advice_column_index};
 pub use instance::{InstanceShape, InstanceValue};
 pub use lowmem::DeviceKey;
+#[cfg(feature = "device-prover")]
+pub use lowmem::{Device, DeviceAdvice};
 pub use proof::{HinokiKey, HinokiProof, OpeningProfile};

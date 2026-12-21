@@ -1,9 +1,11 @@
 //! The scalar BEEP opening, with two groups of folds and a dense
 //! public basis for its packed inner-product claim.
 
-use std::collections::BTreeSet;
+use alloc::{collections::BTreeSet, vec, vec::Vec};
+#[cfg(feature = "std")]
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "std")]
 use rand::{TryRng, rngs::SysRng};
 
 use super::commitment::{self, Code, Hash, NovelBasis, Oracle};
@@ -38,14 +40,20 @@ impl Binding {
 }
 
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 struct Level {
     lanes_log: usize,
     inverse_rate_log: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(in crate::plonk::hinoki) struct Policy {
     packed_log: usize,
     levels: [Level; 2],
@@ -414,8 +422,8 @@ pub(super) fn commit(params: Code, message: &[F]) -> Option<Oracle> {
 #[cfg(all(test, feature = "device-key"))]
 thread_local! {
     /// A key and counter that replace the system generator on this thread.
-    static FIXED_RANDOMNESS: std::cell::Cell<Option<(Hash, u64)>> =
-        const { std::cell::Cell::new(None) };
+    static FIXED_RANDOMNESS: core::cell::Cell<Option<(Hash, u64)>> =
+        const { core::cell::Cell::new(None) };
 }
 
 /// Runs `prove` with every seed this thread draws derived from `key` and a
@@ -441,8 +449,19 @@ fn random_seed() -> Option<Hash> {
         return Some(*seed.as_bytes());
     }
     let mut seed = [0; 32];
-    SysRng.try_fill_bytes(&mut seed).ok()?;
-    Some(seed)
+    // A device's generator is the proof's only randomness: without it there
+    // is no proof.
+    #[cfg(feature = "device-prover")]
+    if let Some(device) = crate::plonk::hinoki::lowmem::device() {
+        return (device.fill_random)(&mut seed).then_some(seed);
+    }
+    #[cfg(feature = "std")]
+    {
+        SysRng.try_fill_bytes(&mut seed).ok()?;
+        Some(seed)
+    }
+    #[cfg(not(feature = "std"))]
+    None
 }
 
 fn random_stream() -> Option<blake3::OutputReader> {
@@ -549,6 +568,7 @@ enum Wire<'a> {
 struct Transcript<'a> {
     challenger: Blake3Transcript,
     wire: Wire<'a>,
+    #[cfg(feature = "std")]
     grinding: Option<[Duration; 3]>,
 }
 
@@ -563,6 +583,7 @@ impl<'a> Transcript<'a> {
         Self {
             challenger: Blake3Transcript::with_domain("Halo2 BEEP opening v1"),
             wire,
+            #[cfg(feature = "std")]
             grinding: None,
         }
     }
@@ -658,8 +679,10 @@ impl<'a> Transcript<'a> {
     fn work(&mut self, bits: usize, phase: Work) -> Option<()> {
         match &mut self.wire {
             Wire::Prove(bytes) => {
+                #[cfg(feature = "std")]
                 let start = self.grinding.is_some().then(Instant::now);
                 let nonce = self.challenger.grind(bits as u32);
+                #[cfg(feature = "std")]
                 if let (Some(start), Some(grinding)) = (start, &mut self.grinding) {
                     grinding[phase as usize] += start.elapsed();
                 }
@@ -974,6 +997,7 @@ pub(super) fn prove(
     message: &[F],
     oracle: &Oracle,
 ) -> Option<Vec<u8>> {
+    #[cfg(feature = "std")]
     let start = std::env::var_os("HALO2_BITZ_OPENING_TIMINGS")
         .is_some()
         .then(Instant::now);
@@ -983,8 +1007,12 @@ pub(super) fn prove(
         switched: None,
     };
     let mut transcript = Transcript::new(Wire::Prove(Vec::new()));
-    transcript.grinding = start.map(|_| [Duration::ZERO; 3]);
+    #[cfg(feature = "std")]
+    {
+        transcript.grinding = start.map(|_| [Duration::ZERO; 3]);
+    }
     prove_or_verify(policy, claim, &mut transcript, Some(witness))?;
+    #[cfg(feature = "std")]
     if let (Some(start), Some([fold, batch, query])) = (start, transcript.grinding) {
         eprintln!(
             "beep_opening total_ms={:.3} fold_grind_ms={:.3} batch_grind_ms={:.3} query_grind_ms={:.3}",

@@ -9,6 +9,7 @@
 use crate::plonk::hinoki::circuit::binary_circuit::word_additions::Bit;
 #[cfg(feature = "device-key")]
 use crate::plonk::hinoki::circuit::binary_circuit::{Affine, BinaryCircuit, Scheduled, Wire};
+use alloc::{vec, vec::Vec};
 
 /// Steps and wires per chunk. They bound the decoded chunk held during a
 /// walk, except that a single larger step forms its own chunk.
@@ -90,7 +91,10 @@ impl Steps {
 }
 
 #[derive(Clone)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 struct Chunk {
     frame: Vec<u8>,
     raw: u32,
@@ -102,7 +106,10 @@ struct Chunk {
 
 /// The binary circuit of a device key. See the module documentation.
 #[derive(Clone)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(in crate::plonk::hinoki) struct CompactBinary {
     chunks: Vec<Chunk>,
     pub(in crate::plonk::hinoki) bits: usize,
@@ -117,8 +124,8 @@ pub(in crate::plonk::hinoki) struct CompactBinary {
     pub(in crate::plonk::hinoki) live_peak: usize,
 }
 
-impl std::fmt::Debug for CompactBinary {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for CompactBinary {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("CompactBinary")
             .field("chunks", &self.chunks.len())
             .field("bytes", &self.heap_bytes())
@@ -533,6 +540,30 @@ impl CompactBinary {
             + self.product_gates.capacity()
     }
 
+    /// Moves the schedule's zstd frames out, as the frame count, each frame's
+    /// length and the frames, all lengths little-endian `u32`, leaving the
+    /// chunks without frames. See [`super::DeviceKey::into_bytes_and_frames`].
+    #[cfg(feature = "device-key")]
+    pub(in crate::plonk::hinoki) fn take_frames(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(
+            &u32::try_from(self.chunks.len())
+                .expect("chunk count fits u32")
+                .to_le_bytes(),
+        );
+        for chunk in &self.chunks {
+            out.extend_from_slice(
+                &u32::try_from(chunk.frame.len())
+                    .expect("frame fits u32")
+                    .to_le_bytes(),
+            );
+        }
+        for chunk in &mut self.chunks {
+            out.extend_from_slice(&core::mem::take(&mut chunk.frame));
+        }
+        out
+    }
+
     /// Gate indices of the product gates, in order.
     pub(in crate::plonk::hinoki) fn product_gates(&self) -> impl Iterator<Item = usize> + '_ {
         let mut reader = Reader::new(&self.product_gates);
@@ -550,10 +581,25 @@ impl CompactBinary {
         if scratch.raw.len() < len {
             scratch.raw.resize(len, 0);
         }
-        let written = scratch
-            .decoder
-            .decode_all(&chunk.frame, &mut scratch.raw[..len])
-            .expect("the key's own zstd frame decodes");
+        let mut decode = |frame: &[u8]| {
+            scratch
+                .decoder
+                .decode_all(frame, &mut scratch.raw[..len])
+                .expect("the key's own zstd frame decodes")
+        };
+        // A device may keep the frames apart from the key, so they can
+        // leave memory while the prover isn't walking the schedule.
+        #[cfg(feature = "device-prover")]
+        let written = match super::device() {
+            Some(device) if chunk.frame.is_empty() => {
+                let mut written = None;
+                (device.schedule_frame)(index, &mut |frame| written = Some(decode(frame)));
+                written.expect("the device lends the frame")
+            }
+            _ => decode(&chunk.frame),
+        };
+        #[cfg(not(feature = "device-prover"))]
+        let written = decode(&chunk.frame);
         assert_eq!(written, len);
         let raw = &scratch.raw[..len];
         let steps = &mut scratch.steps;

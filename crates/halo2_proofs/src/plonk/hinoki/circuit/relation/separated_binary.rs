@@ -1,8 +1,10 @@
 //! Place the arithmetic witness in a prefix of the packed commitment.
 
-use std::collections::BTreeSet;
+use alloc::{collections::BTreeSet, vec::Vec};
 
-use super::{Atom, Compiler, Fp, Packed, PrimeField, Slot, Value, WordShape, word_from_bits};
+#[cfg(feature = "std")]
+use super::Compiler;
+use super::{Atom, Fp, Packed, PrimeField, Slot, Value, WordShape, word_from_bits};
 
 const ARITHMETIC: usize = 0;
 const BOUND_CELL: usize = 1;
@@ -10,13 +12,19 @@ const WORD_ADDITION: usize = 2;
 const BINARY_ONLY: usize = 3;
 const REGIONS: usize = 4;
 
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(in crate::plonk::hinoki) enum BoundBits {
     Cell(Slot),
     Constant([u8; 32]),
 }
 
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(in crate::plonk::hinoki) struct BinaryEquality {
     pub start: usize,
     pub width: usize,
@@ -25,7 +33,10 @@ pub(in crate::plonk::hinoki) struct BinaryEquality {
 
 const ADDRESS_BLOCK: usize = u64::BITS as usize;
 
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 struct AddressBlock {
     word_additions: u64,
     starts: [u32; 2],
@@ -34,7 +45,7 @@ struct AddressBlock {
 impl AddressBlock {
     fn runs(&self, mut remaining: usize) -> impl Iterator<Item = (usize, usize)> {
         let mut mask = self.word_additions;
-        std::iter::from_fn(move || {
+        core::iter::from_fn(move || {
             if remaining == 0 {
                 return None;
             }
@@ -90,7 +101,10 @@ impl AddressBlock {
 
 /// Binary slots are placed, in order, into either the word-addition region
 /// or the binary-only region. Store the choices and both starts per block.
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 struct BinaryAddresses {
     blocks: Vec<AddressBlock>,
     len: usize,
@@ -147,7 +161,10 @@ impl BinaryAddresses {
     }
 }
 
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(in crate::plonk::hinoki) struct SeparatedBinary {
     addresses: BinaryAddresses,
     pub arithmetic_bits: usize,
@@ -210,6 +227,7 @@ impl SeparatedBinary {
     }
 }
 
+#[cfg(feature = "std")]
 impl Compiler {
     pub(super) fn bind_separated_binary(
         &mut self,
@@ -282,6 +300,7 @@ impl Compiler {
         // remaining slots have only the two binary placement classes.
         let binary_addresses =
             BinaryAddresses::from_regions(&region[offset..], binary_start, arithmetic_bits);
+        #[cfg(feature = "std")]
         if std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some() {
             eprintln!(
                 "separated binary witness arithmetic_bits={live_arithmetic} arithmetic_padding={} word_addition_bits={} binary_only_bits={}",
@@ -349,7 +368,7 @@ mod tests {
     #[test]
     fn packs_every_byte_in_little_endian_order() {
         for value in 0..=u8::MAX {
-            let bits: [bool; 8] = std::array::from_fn(|i| value & (1 << i) != 0);
+            let bits: [bool; 8] = core::array::from_fn(|i| value & (1 << i) != 0);
             assert_eq!(word_from_bits(&bits), u64::from(value));
         }
     }

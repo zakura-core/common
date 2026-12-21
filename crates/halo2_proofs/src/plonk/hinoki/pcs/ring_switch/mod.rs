@@ -3,7 +3,8 @@
 
 mod trace_packing;
 
-use maybe_rayon::prelude::*;
+use crate::multicore::prelude::*;
+use alloc::{vec, vec::Vec};
 
 use crate::multicore::TheBestReduce;
 
@@ -29,7 +30,7 @@ pub(super) fn reduce_masked(
     layout: BinaryMasks,
     prover: Option<(&Packed, &[F])>,
 ) -> Option<(Vec<F>, F)> {
-    let mut mask_weights = std::mem::take(&mut claim.mask_weights);
+    let mask_weights = core::mem::take(&mut claim.mask_weights);
     let affine_words = layout.affine_words();
     if mask_weights.len() != affine_words {
         return None;
@@ -41,6 +42,19 @@ pub(super) fn reduce_masked(
         prover.map(|(witness, _)| witness),
         prover.map(|(_, masks)| &masks[affine_words..affine_words + 2 * layout.rounds]),
     )?;
+    reduce_terminal(exchange, terminal, mask_weights, layout, prover)
+}
+
+/// The rest of [`reduce_masked`] once the bit sumcheck ends: pack the
+/// terminal claim into the trace-packing reduction.
+#[inline(never)]
+fn reduce_terminal(
+    exchange: &mut Exchange<'_>,
+    terminal: Terminal,
+    mut mask_weights: Vec<F>,
+    layout: BinaryMasks,
+    prover: Option<(&Packed, &[F])>,
+) -> Option<(Vec<F>, F)> {
     let (lane_point, packed_point) = terminal.point.split_at(PACKING_LOG);
     let packed_eq = equality_table(packed_point);
     let lane_weights: [F; LANES] = equality_table(lane_point)
@@ -101,6 +115,19 @@ fn bit_sumcheck(
     if crate::plonk::hinoki::lowmem::active() {
         return bit_sumcheck_lowmem(exchange, shape, claim, witness?, masks);
     }
+    bit_sumcheck_dense(exchange, shape, claim, witness, masks)
+}
+
+/// [`bit_sumcheck`]'s prover with row tables of the full height.
+// Not inlined, so a device's small stack does not hold this frame during deeper calls.
+#[inline(never)]
+fn bit_sumcheck_dense(
+    exchange: &mut Exchange<'_>,
+    shape: Shape,
+    claim: SumClaimGf<'_>,
+    witness: Option<&Packed>,
+    masks: Option<&[F]>,
+) -> Option<Terminal> {
     let SumClaimGf {
         terms, mut target, ..
     } = claim;
@@ -245,7 +272,8 @@ fn bit_sumcheck_lowmem(
         low[b][bits & 0xff] += weight;
         high[b][bits >> 8] += weight;
     });
-    let mut m = [[F::ZERO; BLOCK]; BLOCK];
+    // On the heap, like `low` and `high`, to keep this frame small on a device.
+    let mut m = vec![[F::ZERO; BLOCK]; BLOCK];
     for b in 0..BLOCK {
         for byte in 0..256 {
             for bit in set_bits(byte as u128) {
@@ -292,10 +320,12 @@ fn bit_sumcheck_lowmem(
         folded[address >> rows_log].get_or_insert_with(|| vec![F::ZERO; shape.rows() / BLOCK])
             [row / BLOCK] += eq[row % BLOCK] * weight;
     });
-    let lookup = |offset: usize| -> [F; 256] {
-        std::array::from_fn(|byte| {
-            set_bits(byte as u128).fold(F::ZERO, |sum, bit| sum + eq[offset + bit])
-        })
+    let lookup = |offset: usize| -> Vec<F> {
+        (0..256)
+            .map(|byte: usize| {
+                set_bits(byte as u128).fold(F::ZERO, |sum, bit| sum + eq[offset + bit])
+            })
+            .collect()
     };
     let (low, high) = (lookup(0), lookup(8));
     let (mut weights_tables, mut witness_tables): (Vec<_>, Vec<_>) = folded
@@ -382,6 +412,7 @@ fn folded_rows_factored(shape: Shape, point: &[F], witness: &Packed) -> Vec<F> {
         .collect()
 }
 
+#[inline(never)]
 fn verify_bit_sumcheck(
     exchange: &mut Exchange<'_>,
     shape: Shape,
@@ -623,7 +654,7 @@ fn tensor_slices(eq: &[F], witness: &Packed) -> [F; LANES] {
 }
 
 fn set_bits(mut bits: u128) -> impl Iterator<Item = usize> {
-    std::iter::from_fn(move || {
+    core::iter::from_fn(move || {
         if bits == 0 {
             return None;
         }

@@ -42,9 +42,6 @@ use crate::{
     },
 };
 
-#[cfg(feature = "unstable-hinoki")]
-pub(in crate::plonk) mod witness;
-
 const NO_DENOMINATOR: u32 = u32::MAX;
 const RELATED_DENOMINATOR: u32 = u32::MAX - 1;
 const DENOMINATOR_SOURCE_MASK: u32 = 1 << 31;
