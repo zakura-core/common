@@ -15,7 +15,7 @@ use zcash_note_encryption::ENC_CIPHERTEXT_SIZE;
 pub mod opaque_payloads;
 use crate::bundle::{
     BundleError,
-    opaque_payloads::{OpaquePayloadLen, OpaquePayloads},
+    opaque_payloads::{OpaquePayloadError, OpaquePayloadLen, OpaquePayloads},
 };
 use opaque_payloads::OutputPayloads;
 
@@ -245,6 +245,8 @@ pub enum BuildError {
     OpaquePayloadsNotSupported,
     /// A PCZT cannot represent opaque payloads.
     OpaquePayloadsInPczt,
+    /// A wallet generated a filler payload of the wrong length.
+    InvalidFillerPayload(OpaquePayloadError),
     /// Each requested output, including change, needs one payload.
     PayloadCountMismatch {
         /// Number of requested outputs.
@@ -316,6 +318,7 @@ impl fmt::Display for BuildError {
                 f.write_str("Only Ironwood bundles can carry opaque payloads.")
             }
             OpaquePayloadsInPczt => f.write_str("A PCZT cannot carry opaque payloads."),
+            InvalidFillerPayload(error) => write!(f, "Invalid filler payload: {error}"),
             PayloadCountMismatch { outputs, payloads } => write!(
                 f,
                 "Received {payloads} payloads for {outputs} requested outputs."
@@ -1277,7 +1280,9 @@ impl Builder {
         let bundle = match self.opaque_payloads {
             None => bundle,
             Some(payloads) => {
-                let ordered = payloads.in_action_order(bundle.actions().len(), &metadata, &mut rng);
+                let ordered = payloads
+                    .in_action_order(bundle.actions().len(), &metadata, &mut rng)
+                    .map_err(BuildError::InvalidFillerPayload)?;
                 bundle
                     .with_opaque_payloads(ordered)
                     .expect("fresh Ironwood bundle with one payload per action")

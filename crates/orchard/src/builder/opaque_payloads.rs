@@ -2,17 +2,37 @@
 //! Payloads are public. Distinctive padding can reveal which outputs are payments.
 
 use crate::bundle::opaque_payloads::{OpaquePayload, OpaquePayloadError, OpaquePayloadLen};
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
+use core::fmt;
+
+/// A wallet callback that creates one padding payload using the builder's RNG.
+pub type FillerGenerator = dyn Fn(&mut dyn rand::Rng) -> OpaquePayload + Send + Sync;
 
 /// Caller-selected payloads for actions without a requested output.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum FillerPayload {
     /// Reuse these bytes for every filler. Distinctive filler can reveal which
     /// outputs the caller requested.
     Fixed(OpaquePayload),
     /// Generate fresh random bytes for each Action without a requested output.
+    /// Use only when the wallet's public payloads look like uniform random bytes.
     Random,
+    /// Generate a fresh payload for each Action without a requested output.
+    /// The wallet should match the format of its real payloads, including any
+    /// public metadata. The builder supplies its RNG and checks each result
+    /// against the length declared in [`OutputPayloads::new`].
+    Generator(Arc<FillerGenerator>),
+}
+
+impl fmt::Debug for FillerPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fixed(payload) => f.debug_tuple("Fixed").field(payload).finish(),
+            Self::Random => f.write_str("Random"),
+            Self::Generator(_) => f.write_str("Generator"),
+        }
+    }
 }
 
 /// Payloads for requested outputs in insertion order, followed by change outputs.
@@ -37,7 +57,7 @@ impl OutputPayloads {
     ) -> Result<Self, OpaquePayloadError> {
         let fixed_filler = match &filler {
             FillerPayload::Fixed(payload) => Some(payload),
-            FillerPayload::Random => None,
+            FillerPayload::Random | FillerPayload::Generator(_) => None,
         };
         if let Some(found) = requested_outputs
             .iter()
@@ -63,28 +83,37 @@ impl OutputPayloads {
         count: usize,
         metadata: &super::BundleMetadata,
         rng: &mut impl rand::Rng,
-    ) -> super::OpaquePayloads {
+    ) -> Result<super::OpaquePayloads, OpaquePayloadError> {
         let mut entries = alloc::vec![None; count];
         for (index, payload) in self.requested_outputs.into_iter().enumerate() {
             entries[metadata.output_indices[index]] = Some(payload);
         }
         let entries = entries
             .into_iter()
-            .map(|entry| {
-                entry.unwrap_or_else(|| match &self.filler {
-                    FillerPayload::Fixed(payload) => payload.clone(),
-                    FillerPayload::Random => {
-                        let mut bytes = alloc::vec![0; self.payload_len.get()];
-                        rng.fill_bytes(&mut bytes);
-                        OpaquePayload::from_bytes(bytes).expect("the declared length is valid")
+            .map(|entry| match (entry, &self.filler) {
+                (Some(payload), _) => Ok(payload),
+                (None, FillerPayload::Fixed(payload)) => Ok(payload.clone()),
+                (None, FillerPayload::Random) => {
+                    let mut bytes = alloc::vec![0; self.payload_len.get()];
+                    rng.fill_bytes(&mut bytes);
+                    OpaquePayload::from_bytes(bytes)
+                }
+                (None, FillerPayload::Generator(generate)) => {
+                    let payload = generate(rng);
+                    let found = payload.payload_len();
+                    if found != self.payload_len {
+                        return Err(OpaquePayloadError::LengthMismatch {
+                            expected: self.payload_len,
+                            found,
+                        });
                     }
-                })
+                    Ok(payload)
+                }
             })
-            .collect();
+            .collect::<Result<Vec<_>, _>>()?;
         super::OpaquePayloads::from_payloads(
             nonempty::NonEmpty::from_vec(entries).expect("a built bundle contains actions"),
         )
-        .expect("requested and padding payloads have the declared length")
     }
 }
 
@@ -103,7 +132,8 @@ mod tests {
         tree::Anchor,
         value::NoteValue,
     };
-    use alloc::{vec, vec::Vec};
+    use alloc::{sync::Arc, vec, vec::Vec};
+    use core::sync::atomic::{AtomicUsize, Ordering};
     use rand::{SeedableRng, rngs::StdRng};
     use zcash_note_encryption::try_note_decryption;
     const SPENT_VALUE: u64 = 10_000;
@@ -147,7 +177,7 @@ mod tests {
         let owner = fvk(1);
         let (_, notes, anchor) = crate::builder::testing::shared_anchor_notes(
             SpendingKey::from_bytes([1; 32]).unwrap(),
-            &[NoteValue::from_raw(SPENT_VALUE); 3],
+            &[NoteValue::from_raw(SPENT_VALUE); 4],
             version.note_version(),
             [9; 32],
         );
@@ -178,18 +208,30 @@ mod tests {
                 [0; 512],
             )
             .unwrap();
-        builder
-            .enable_opaque_payloads(with_padding(vec![payload(1), payload(2)]))
-            .unwrap();
+        // The recipient and change keep their payloads alongside two distinct fillers.
+        let requested = vec![payload(1), payload(2)];
+        let fillers = [payload(3), payload(4)];
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let filler = FillerPayload::Generator(Arc::new(move |_| {
+            fillers[counter.fetch_add(1, Ordering::Relaxed)].clone()
+        }));
+        let payloads = OutputPayloads::new(requested[0].payload_len(), requested, filler).unwrap();
+        builder.enable_opaque_payloads(payloads).unwrap();
         let (bundle, meta) = builder.build::<i64>(rng()).unwrap().unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
         let entries = bundle.opaque_payloads().unwrap();
-        let mut expected = [0u8; 3];
-        expected[meta.output_action_index(0).unwrap()] = 1;
-        expected[meta.output_action_index(1).unwrap()] = 2;
-        assert_eq!(entries.payload_count(), 3);
-        for (index, byte) in expected.iter().enumerate() {
-            assert_eq!(entries.payload(index).unwrap(), &[*byte]);
-        }
+        assert_eq!(entries.payload_count(), 4);
+        let paid = meta.output_action_index(0).unwrap();
+        let change = meta.output_action_index(1).unwrap();
+        assert_eq!(entries.payload(paid).unwrap(), &[1]);
+        assert_eq!(entries.payload(change).unwrap(), &[2]);
+        let padding: Vec<_> = entries
+            .payloads()
+            .enumerate()
+            .filter_map(|(i, bytes)| (i != paid && i != change).then_some(bytes))
+            .collect();
+        assert_eq!(padding, [&[3], &[4]]);
         assert_eq!(
             bundle.clone().with_opaque_payloads(entries.clone()).err(),
             Some(crate::bundle::BundleError::OpaquePayloadsAlreadySet)
@@ -239,6 +281,31 @@ mod tests {
             try_note_decryption(&IronwoodDomain::for_action(action), &internal, action).unwrap();
         assert_eq!(address, change_address);
         assert_eq!(note.value(), NoteValue::from_raw(PAID_VALUE));
+    }
+
+    #[test]
+    fn generated_filler_must_match_declared_length_even_without_payments() {
+        let version = BundleVersion::ironwood_v3();
+        let mut builder = Builder::new(
+            BundleType::Transactional {
+                bundle_required: true,
+                pad_to_minimum: None,
+            },
+            version,
+            version.default_flags(),
+            Anchor::empty_tree(),
+        )
+        .unwrap();
+        let filler = FillerPayload::Generator(Arc::new(|_| payload(1)));
+        let declared = OpaquePayloadLen::MIN;
+        builder
+            .enable_opaque_payloads(OutputPayloads::new(declared, vec![], filler).unwrap())
+            .unwrap();
+        assert!(matches!(
+            builder.build::<i64>(rng()),
+            Err(BuildError::InvalidFillerPayload(OpaquePayloadError::LengthMismatch {expected, found}))
+                if expected == declared && found == payload(1).payload_len()
+        ));
     }
 
     #[test]
