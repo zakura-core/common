@@ -429,7 +429,8 @@ impl BinaryCircuit {
         self.evaluate_recording_products(values, |_| {})
     }
 
-    /// Record the operands of each product gate in construction order.
+    /// Record ordinary product pairs in gate order, then temporary pairs
+    /// in declaration order. The proof indexes these two ranges separately.
     pub(crate) fn evaluate_recording_products(
         &self,
         values: &[bool],
@@ -906,11 +907,13 @@ impl BinaryCircuitBuilder {
     ///
     /// Computes `linear XOR (a AND b)` without committing the resulting bit.
     /// Consume it in a subsequent gate. Use [`Self::assign`] before binding it.
-    /// This opts the circuit into an experimental proof format. Verification
-    /// visits every gate unless depth-one products form aligned groups.
-    /// Nested products always use the dense verifier. Requiring alignment
-    /// rejects them at key generation. Use [`Self::try_build`] to check that
-    /// a gate follows the last temporary.
+    /// This opts the circuit into an experimental proof format. The full key
+    /// checks every gate. [`HinokiKey::into_verifier`] can share work across
+    /// aligned groups of depth-one products. Nested products always use the
+    /// dense verifier and fail key generation if alignment is required.
+    /// [`Self::build`] returns an error if no gate follows the last temporary.
+    ///
+    /// [`HinokiKey::into_verifier`]: crate::plonk::hinoki::HinokiKey::into_verifier
     pub fn transient(
         &mut self,
         linear: BinaryWire,
@@ -1065,18 +1068,9 @@ impl BinaryCircuitBuilder {
             .push(projection::Boundary::at(&self.circuit));
     }
 
-    /// Finish construction.
-    ///
-    /// # Panics
-    /// Panics if a temporary product has no following gate. For a fallible
-    /// builder use [`Self::try_build`].
-    pub fn build(self) -> BinaryCircuit {
-        self.try_build().expect("invalid binary circuit")
-    }
-
     /// Finish construction, returning an error if the final temporary has
     /// no following gate to schedule its evaluation.
-    pub fn try_build(self) -> Result<BinaryCircuit, &'static str> {
+    pub fn build(self) -> Result<BinaryCircuit, &'static str> {
         let mut circuit = self.circuit;
         if let Some(&(last, _)) = circuit.hidden.last() {
             if circuit
@@ -1207,7 +1201,7 @@ mod tests {
             };
             builder.assign(form, None).unwrap();
         }
-        let circuit = builder.build();
+        let circuit = builder.build().unwrap();
         assert_eq!(circuit.gates[0].linear.span, circuit.gates[1].linear.span);
         assert_ne!(circuit.gates[1].linear.span, circuit.gates[2].linear.span);
         let expected = [
@@ -1242,7 +1236,7 @@ mod tests {
         let shifted = builder.derive(shifted).unwrap();
         let output = builder.assign(shifted, None).unwrap();
         let index = builder.wire_index(&output).unwrap();
-        let circuit = builder.build();
+        let circuit = builder.build().unwrap();
         assert_eq!(circuit.bit_count(), 4);
         assert_eq!(circuit.derived.len(), 2);
         for a in [false, true] {
@@ -1268,7 +1262,7 @@ mod tests {
             builder.wire_index(&parity).unwrap(),
             builder.wire_index(&product).unwrap(),
         ];
-        let circuit = builder.build();
+        let circuit = builder.build().unwrap();
         for a in [false, true] {
             for b in [false, true] {
                 let bits = circuit.evaluate(&[a, b]).unwrap();
@@ -1286,7 +1280,7 @@ mod tests {
         assert!(circuit.evaluate(&[true, false, true]).is_err());
         let mut builder = BinaryCircuit::builder();
         builder.assign(BinaryWire::constant(true), None).unwrap();
-        let circuit = builder.build();
+        let circuit = builder.build().unwrap();
         assert!(circuit.products.is_empty());
         assert_eq!(circuit.evaluate(&[]).unwrap(), [true]);
     }
@@ -1305,7 +1299,7 @@ mod tests {
         assert!(builder.wire_index(&invalid).is_err());
         assert!(builder.assign(invalid, None).is_err());
         assert_eq!(builder.bit_count(), 1);
-        assert_eq!(builder.build().evaluate(&[true]).unwrap(), [true]);
+        assert_eq!(builder.build().unwrap().evaluate(&[true]).unwrap(), [true]);
     }
 
     #[test]
@@ -1327,7 +1321,7 @@ mod tests {
         let mut too_wide = wires;
         too_wide.push(extra);
         assert!(builder.bind((3, 8), &too_wide).is_err());
-        let mut circuit = builder.build();
+        let mut circuit = builder.build().unwrap();
         assert_eq!(circuit.bindings[0].bits, Fp::NUM_BITS as usize);
         assert!(circuit.bind_range((3, 8), usize::MAX, 1, &[]).is_err());
         assert!(circuit.bind_range((3, 8), circuit.bits, 1, &[]).is_err());
@@ -1341,7 +1335,7 @@ mod tests {
         let bit = builder.input().unwrap();
         let unbound = builder.circuit.clone();
         builder.bind((2, 3), &[bit]).unwrap();
-        let bound = builder.build();
+        let bound = builder.build().unwrap();
         let digest = |circuit: &BinaryCircuit| {
             let mut hash = blake2s_simd::State::new();
             circuit.absorb(&mut hash);
@@ -1354,7 +1348,7 @@ mod tests {
         let mut builder = BinaryCircuit::builder();
         builder.input().unwrap();
         builder.input().unwrap();
-        let ordered = builder.build();
+        let ordered = builder.build().unwrap();
         let mut reversed = ordered.clone();
         reversed.inputs.reverse();
         assert_ne!(digest(&ordered), digest(&reversed));
@@ -1371,7 +1365,7 @@ mod tests {
         builder
             .assign(true_bit.clone(), Some([true_bit, input]))
             .unwrap();
-        let circuit = builder.build();
+        let circuit = builder.build().unwrap();
         assert!(circuit.products.is_empty());
         for bit in [false, true] {
             assert_eq!(circuit.evaluate(&[bit]).unwrap(), [bit, bit, false, !bit]);

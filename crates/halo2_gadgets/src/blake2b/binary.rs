@@ -562,7 +562,7 @@ mod capture_tests {
         for hash in hashes {
             hash.bind(&mut builder).unwrap();
         }
-        builder.build()
+        builder.build().unwrap()
     }
 
     fn key(
@@ -646,7 +646,7 @@ mod capture_tests {
                 slots.push(slot);
             }
         }
-        let returned = builder.build();
+        let returned = builder.build().unwrap();
 
         // Both entry points allocate the same number of inputs and witness bits.
         let bound = bind(&hashes);
@@ -938,7 +938,7 @@ mod tests {
                 .flatten()
                 .map(|bit| builder.wire_index(bit).unwrap())
                 .collect::<Vec<_>>();
-            let bits = builder.build().evaluate(&inputs).unwrap();
+            let bits = builder.build().unwrap().evaluate(&inputs).unwrap();
             let expected = blake2b_simd::Params::new()
                 .hash_length(36)
                 .personal(&personal)
@@ -980,7 +980,7 @@ mod tests {
                         let message: Vec<_> = inputs.iter().map(|_| builder.input().unwrap()).collect();
                         let digest = hash(&mut builder, &personalization, &message).unwrap();
                         let digest_slots: Vec<_> = digest.iter().flatten().map(|bit| builder.wire_index(bit).unwrap()).collect();
-                        let circuit = builder.build();
+                        let circuit = builder.build().unwrap();
                         let bits = circuit.evaluate(&inputs).unwrap();
                         let actual: Vec<_> = digest_slots.into_iter().map(|slot| bits[slot]).collect();
                         let expected = blake2b_simd::Params::new().personal(&personalization).hash(&bytes[..length]);
