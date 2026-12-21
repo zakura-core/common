@@ -2,11 +2,16 @@
 //! commitment and its trapdoor. A hardware wallet commits to its keys with these
 //! alone. The statement that opens the commitment is
 //! `circuit::KeySwitchAuthKey`, behind the `recovery-circuit` feature.
+//!
+//! With the `key-switch-device` feature, [`device`] proves key switch authorization on
+//! the device itself, without `std`.
 
 use alloc::vec::Vec;
 use core::fmt;
 
-#[cfg(feature = "recovery-circuit")]
+#[cfg(feature = "key-switch-device")]
+pub mod device;
+#[cfg(any(feature = "recovery-circuit", feature = "key-switch-device"))]
 pub(crate) mod key_switch;
 
 use crate::{

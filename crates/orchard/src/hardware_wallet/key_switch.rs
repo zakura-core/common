@@ -1,6 +1,6 @@
 //! The key switch authorization statement as a circuit, which a phone proves with
-//! `KeySwitchAuthKey`, and the ZIP 2005 derivations over the BLAKE2b chip that it
-//! shares with the JoinSplit.
+//! `KeySwitchAuthKey` and a hardware wallet with `hardware_wallet::device`, and the
+//! ZIP 2005 derivations over the BLAKE2b chip that it shares with the JoinSplit.
 //! `circuit/halo2/recovery/key_switch_authorization.md` describes the statement.
 
 use alloc::{vec, vec::Vec};

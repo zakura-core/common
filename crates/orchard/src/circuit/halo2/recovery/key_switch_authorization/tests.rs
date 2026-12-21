@@ -23,6 +23,20 @@ const DEVICE_PROOF: &[u8] = include_bytes!(
     "../../../../circuit_data/circuit_proof_test_case_ironwood_key_switch_authorization_device.bin"
 );
 
+#[cfg(feature = "test-device-key")]
+const DEVICE_KEY_PATH: &str =
+    "src/circuit_data/circuit_device_key_ironwood_key_switch_authorization.zst";
+#[cfg(feature = "test-device-key")]
+const DEVICE_KEY_DIGEST_PATH: &str =
+    "src/circuit_data/circuit_device_key_digest_ironwood_key_switch_authorization";
+#[cfg(feature = "test-device-key")]
+const DEVICE_FRAMES_PATH: &str =
+    "src/circuit_data/circuit_device_frames_ironwood_key_switch_authorization.bin";
+/// The zstd level of the shipped device key: the highest below zstd's ultra levels,
+/// which need more memory to decode.
+#[cfg(feature = "test-device-key")]
+const DEVICE_KEY_ZSTD_LEVEL: i32 = 19;
+
 /// The key, compiled once per test process.
 fn key() -> &'static KeySwitchAuthKey {
     static KEY: OnceLock<KeySwitchAuthKey> = OnceLock::new();
@@ -266,4 +280,27 @@ fn verifies_a_device_proof() {
     assert!(key().verify(&case.commitment, &case.message, &proof));
     let other = Case::vector(1);
     assert!(!key().verify(&other.commitment, &case.message, &proof));
+}
+
+/// The device's shipped key and schedule frames are this statement's. Setting
+/// `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` writes them again.
+#[cfg(feature = "test-device-key")]
+#[test]
+fn device_key_matches_the_statement() {
+    use crate::hardware_wallet::device::{FRAMES, KEY, key_bytes_digest};
+
+    let (key, frames) = compile(PROFILE)
+        .unwrap()
+        .into_device()
+        .into_bytes_and_frames();
+    if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
+        let packed = zstd::bulk::compress(&key, DEVICE_KEY_ZSTD_LEVEL).unwrap();
+        fs::write(DEVICE_KEY_DIGEST_PATH, key_bytes_digest(&packed).as_bytes())
+            .expect("write the device key's digest");
+        fs::write(DEVICE_KEY_PATH, packed).expect("write the device key");
+        fs::write(DEVICE_FRAMES_PATH, frames).expect("write the device frames");
+        return;
+    }
+    assert_eq!(zstd::bulk::decompress(KEY, key.len()).unwrap(), key);
+    assert_eq!(FRAMES, frames);
 }
