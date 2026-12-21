@@ -13,13 +13,19 @@
 //! implemented by multiple chips, enabling different performance trade-offs to be made.
 //! Chips can be highly optimised by their developers, as long as they conform to the
 //! defined instructions.
+//!
+//! Without the default `std` feature the crate builds on `core` and `alloc`,
+//! without the binary circuits Hinoki's key generation builds.
 
+#![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 // Catch documentation errors caused by code changes.
 #![deny(rustdoc::broken_intra_doc_links)]
 #![deny(missing_debug_implementations)]
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
+
+extern crate alloc;
 
 pub mod blake2b;
 pub mod ecc;

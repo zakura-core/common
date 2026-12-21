@@ -3,9 +3,10 @@
 use crate::blake2b::{
     Blake2bHasher, CheckedNibble, MIX_COLUMNS, NIBBLE_BITS, NIBBLES_PER_BYTE, Word,
 };
+use alloc::vec::Vec;
 use halo2_proofs::plonk::Error;
 
-#[cfg(feature = "unstable-hinoki")]
+#[cfg(all(feature = "unstable-hinoki", feature = "std"))]
 pub mod binary;
 
 const WORD_BITS: usize = u32::BITS as usize;

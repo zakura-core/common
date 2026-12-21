@@ -4,11 +4,11 @@ use super::{
 };
 use crate::utilities::{decompose_running_sum::RunningSumConfig, le_bit};
 
+use alloc::{format, sync::Arc, vec, vec::Vec};
 use arrayvec::ArrayVec;
-use std::{
-    marker::PhantomData,
-    sync::{Arc, LazyLock, Mutex},
-};
+use core::marker::PhantomData;
+#[cfg(feature = "std")]
+use std::sync::{LazyLock, Mutex};
 
 use group::ff::{Field, PrimeField};
 #[cfg(test)]
@@ -29,7 +29,7 @@ pub mod base_field_elem;
 pub mod full_width;
 pub mod short;
 
-static H_BASE: LazyLock<pallas::Base> = LazyLock::new(|| pallas::Base::from(H as u64));
+const H_BASE: pallas::Base = pallas::Base::from_raw([H as u64, 0, 0, 0]);
 
 #[inline(always)]
 fn square_for_fixed_witness(value: &pallas::Base) -> pallas::Base {
@@ -109,6 +109,8 @@ struct WindowWitness {
     u: pallas::Base,
 }
 
+// Only the cache, which needs `std`, reads the table's identity.
+#[cfg_attr(not(feature = "std"), allow(dead_code))]
 struct CachedWindowWitnesses {
     generator: pallas::Affine,
     num_windows: usize,
@@ -119,6 +121,7 @@ struct CachedWindowWitnesses {
 }
 
 impl CachedWindowWitnesses {
+    #[cfg(feature = "std")]
     fn matches(
         &self,
         generator: pallas::Affine,
@@ -135,9 +138,13 @@ impl CachedWindowWitnesses {
     }
 }
 
+// Without `std` there is no lock to share a cache, so each call builds its
+// table.
+#[cfg(feature = "std")]
 static WINDOW_WITNESS_CACHE: LazyLock<Mutex<Vec<Arc<CachedWindowWitnesses>>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
 // Bound memory use for callers whose fixed-point tables vary at runtime.
+#[cfg(feature = "std")]
 const MAX_CACHED_WINDOW_TABLES: usize = 16;
 
 #[derive(Clone, Copy)]
@@ -261,6 +268,7 @@ fn cached_window_witnesses<F: FixedPoint<pallas::Affine>, const NUM_WINDOWS: usi
     assert_eq!(lagrange_coeffs.len(), NUM_WINDOWS);
     assert_eq!(us.len(), NUM_WINDOWS);
     assert_eq!(zs.len(), NUM_WINDOWS);
+    #[cfg(feature = "std")]
     {
         let cache = WINDOW_WITNESS_CACHE.lock().unwrap();
         // A generator does not uniquely determine the auxiliary u and z values
@@ -275,7 +283,7 @@ fn cached_window_witnesses<F: FixedPoint<pallas::Affine>, const NUM_WINDOWS: usi
 
     let windows = (0..lagrange_coeffs.len())
         .map(|index| {
-            std::array::from_fn(|window| {
+            core::array::from_fn(|window| {
                 let x = evaluate_lagrange_polynomial(&lagrange_coeffs[index], window);
                 let u = pallas::Base::from_repr(us[index][window])
                     .expect("stored fixed-base u-coordinate is canonical");
@@ -293,22 +301,25 @@ fn cached_window_witnesses<F: FixedPoint<pallas::Affine>, const NUM_WINDOWS: usi
         windows,
     });
 
-    let mut cache = WINDOW_WITNESS_CACHE.lock().unwrap();
-    if let Some(existing) = cache.iter().find(|existing| {
-        existing.matches(
-            entry.generator,
-            entry.num_windows,
-            &entry.lagrange_coeffs,
-            &entry.us,
-            &entry.zs,
-        )
-    }) {
-        return Arc::clone(existing);
+    #[cfg(feature = "std")]
+    {
+        let mut cache = WINDOW_WITNESS_CACHE.lock().unwrap();
+        if let Some(existing) = cache.iter().find(|existing| {
+            existing.matches(
+                entry.generator,
+                entry.num_windows,
+                &entry.lagrange_coeffs,
+                &entry.us,
+                &entry.zs,
+            )
+        }) {
+            return Arc::clone(existing);
+        }
+        if cache.len() >= MAX_CACHED_WINDOW_TABLES {
+            cache.remove(0);
+        }
+        cache.push(Arc::clone(&entry));
     }
-    if cache.len() >= MAX_CACHED_WINDOW_TABLES {
-        cache.remove(0);
-    }
-    cache.push(Arc::clone(&entry));
     entry
 }
 
@@ -682,7 +693,7 @@ impl ScalarFixed {
             Self::BaseFieldElem(scalar) => {
                 let z_cur = scalar.running_sum[index].value();
                 let z_next = scalar.running_sum[index + 1].value();
-                z_cur - z_next * Value::known(*H_BASE)
+                z_cur - z_next * Value::known(H_BASE)
             }
             Self::Short(scalar) => {
                 let running_sum = scalar
@@ -691,7 +702,7 @@ impl ScalarFixed {
                     .expect("EccScalarFixedShort has been constrained");
                 let z_cur = running_sum[index].value();
                 let z_next = running_sum[index + 1].value();
-                z_cur - z_next * Value::known(*H_BASE)
+                z_cur - z_next * Value::known(H_BASE)
             }
             Self::FullWidth(scalar) => scalar
                 .windows

@@ -9,6 +9,7 @@ use crate::utilities::{
     reduction::CheckedBit,
     rigidity::{self, Witness},
 };
+use alloc::{vec, vec::Vec};
 use ff::{Field, PrimeField};
 use group::{Curve, CurveAffine as _, Group};
 use halo2_proofs::{
@@ -60,18 +61,18 @@ impl CompleteCurveConfig {
         meta: &mut ConstraintSystem<pallas::Base>,
         advices: [Column<Advice>; K],
     ) -> Self {
-        let add = CompleteAddChip::configure(meta, std::array::from_fn(|i| advices[i]));
+        let add = CompleteAddChip::configure(meta, core::array::from_fn(|i| advices[i]));
         let add_incomplete =
             add_incomplete::Config::configure(meta, advices[0], advices[1], advices[2], advices[3]);
         let nonidentity_point = witness_point::Config::configure(meta, advices[0], advices[1]);
-        let generator_table = std::array::from_fn(|_| meta.lookup_table_column());
+        let generator_table = core::array::from_fn(|_| meta.lookup_table_column());
         let range_check =
             PallasLookupRangeCheckConfig::configure(meta, advices[6], generator_table[1]);
         let mul = mul::Config::configure(meta, add.add, range_check, advices);
         let bit = advices[0];
         let point = [advices[1], advices[2]];
-        let window_bits = std::array::from_fn(|i| advices[5 + i]);
-        let fixed_window = std::array::from_fn(|_| std::array::from_fn(|_| meta.fixed_column()));
+        let window_bits = core::array::from_fn(|i| advices[5 + i]);
+        let fixed_window = core::array::from_fn(|_| core::array::from_fn(|_| meta.fixed_column()));
         let select_fixed_window = meta.selector();
         meta.create_gate("select a fixed-base window", |meta| {
             let q = meta.query_selector(select_fixed_window);
@@ -188,8 +189,8 @@ impl CompleteCurveConfig {
         [Column<Advice>; IDENTITY_INDICATORS],
     ) {
         (
-            std::array::from_fn(|coordinate| self.pack_columns[coordinate]),
-            std::array::from_fn(|indicator| self.pack_columns[COORDINATES + indicator]),
+            core::array::from_fn(|coordinate| self.pack_columns[coordinate]),
+            core::array::from_fn(|indicator| self.pack_columns[COORDINATES + indicator]),
         )
     }
 
@@ -728,7 +729,7 @@ mod tests {
             meta.enable_constant(constants);
             let outputs = meta.instance_column();
             meta.enable_equality(outputs);
-            let advices = std::array::from_fn(|_| meta.advice_column());
+            let advices = core::array::from_fn(|_| meta.advice_column());
             for advice in advices {
                 meta.enable_equality(advice);
             }
@@ -870,7 +871,7 @@ mod tests {
             meta.enable_constant(constants);
             let result = meta.instance_column();
             meta.enable_equality(result);
-            let advices = std::array::from_fn(|_| meta.advice_column());
+            let advices = core::array::from_fn(|_| meta.advice_column());
             for advice in advices {
                 meta.enable_equality(advice);
             }
@@ -960,7 +961,7 @@ mod tests {
             meta.enable_constant(constants);
             let result = meta.instance_column();
             meta.enable_equality(result);
-            let advices = std::array::from_fn(|_| meta.advice_column());
+            let advices = core::array::from_fn(|_| meta.advice_column());
             for advice in advices {
                 meta.enable_equality(advice);
             }
@@ -1116,7 +1117,7 @@ mod tests {
             meta.enable_constant(constants);
             let result = meta.instance_column();
             meta.enable_equality(result);
-            let advices = std::array::from_fn(|_| meta.advice_column());
+            let advices = core::array::from_fn(|_| meta.advice_column());
             for advice in advices {
                 meta.enable_equality(advice);
             }
@@ -1166,7 +1167,7 @@ mod tests {
             blinding_base: None,
         };
         let expected = domain
-            .hash_to_point(std::iter::repeat_n(false, circuit.message_bits))
+            .hash_to_point(core::iter::repeat_n(false, circuit.message_bits))
             .unwrap();
         let public = vec![coordinates(expected.to_affine()).to_vec()];
         MockProver::run(ROW_LOG, &circuit, public.clone())
