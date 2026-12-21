@@ -15,7 +15,7 @@ use self::{
     beep::PackedClaim,
     commitment::{Hash, Oracle, Seed},
 };
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
 
 use super::{
     binary_field::{F128 as F, dot, equality_table},
@@ -83,8 +83,6 @@ impl Shape {
 pub(super) struct Root(pub(super) Hash);
 
 type Weights = (Vec<F>, Vec<F>);
-/// Row weights computed on each read, with the column weights they multiply.
-type RowTerm<'a> = (Box<dyn Fn(usize) -> F + Sync + 'a>, Vec<F>);
 pub(super) struct SumClaimGf<'a> {
     terms: Vec<Weights>,
     binary: Option<BinaryWeights<'a>>,
@@ -92,9 +90,6 @@ pub(super) struct SumClaimGf<'a> {
     /// Weights of consecutive packed addresses from a first address, used
     /// by the low-memory prover.
     pub(super) sparse: (usize, Vec<F>),
-    /// A term whose row weights are computed on each read, with its column
-    /// weights, used by the low-memory prover.
-    pub(super) row_term: Option<RowTerm<'a>>,
     target: F,
     pub(super) mask_weights: Vec<F>,
 }
@@ -110,27 +105,9 @@ impl<'a> SumClaimGf<'a> {
             binary: None,
             streamed: None,
             sparse: (0, Vec::new()),
-            row_term: None,
             target,
             mask_weights: Vec::new(),
         })
-    }
-
-    /// A claim with one term whose row weights are computed by `rows`.
-    pub(super) fn computed_rows(
-        rows: Box<dyn Fn(usize) -> F + Sync + 'a>,
-        columns: Vec<F>,
-        target: F,
-    ) -> Self {
-        Self {
-            terms: Vec::new(),
-            binary: None,
-            streamed: None,
-            sparse: (0, Vec::new()),
-            row_term: Some((rows, columns)),
-            target,
-            mask_weights: Vec::new(),
-        }
     }
 
     pub(super) fn streamed(projection: StreamedProjection<'a>, target: F) -> Self {
@@ -139,7 +116,6 @@ impl<'a> SumClaimGf<'a> {
             binary: None,
             streamed: Some(projection),
             sparse: (0, Vec::new()),
-            row_term: None,
             target,
             mask_weights: Vec::new(),
         }
@@ -151,7 +127,6 @@ impl<'a> SumClaimGf<'a> {
             binary: Some(binary),
             streamed: None,
             sparse: (0, Vec::new()),
-            row_term: None,
             target,
             mask_weights: Vec::new(),
         }
