@@ -736,7 +736,8 @@ impl Relation {
             return Err("wrong instance columns");
         }
         let mut packed = Packed::new(self.bits);
-        let mut binary_operands = Vec::with_capacity(self.binary.products.len());
+        let mut binary_operands =
+            Vec::with_capacity(self.binary.products.len() + self.binary.hidden.len());
         let binary_bits = self
             .binary
             .evaluate_recording_products(inputs, |pair| binary_operands.push(pair))?;
@@ -1356,7 +1357,7 @@ mod tests {
             .map(|_| builder.input().unwrap())
             .collect::<Vec<_>>();
         builder.bind(cell, &wires).unwrap();
-        builder.build()
+        builder.build().unwrap()
     }
 
     fn satisfied(relation: &Relation, values: &[Fp], instance: &[&[Fp]]) -> bool {
@@ -1695,7 +1696,7 @@ mod tests {
             builder.input().unwrap();
         }
         let mut relation = Relation::compile(&binary_data(false), None).unwrap();
-        relation.binary = builder.build();
+        relation.binary = builder.build().unwrap();
         let mut compiler = test_compiler(relation, 1);
         // Four one-bit cells occupy consecutive bits. Binding the second and
         // fourth moves them behind the other two.
@@ -1720,7 +1721,7 @@ mod tests {
             builder.input().unwrap();
         }
         let mut relation = Relation::compile(&binary_data(false), None).unwrap();
-        relation.binary = builder.build();
+        relation.binary = builder.build().unwrap();
         let mut compiler = test_compiler(relation, Fp::NUM_BITS as u8);
         // The canonical check of each full-width cell caches a view of each of its
         // bits. Both cells then move behind the arithmetic bits of those checks,
@@ -1751,9 +1752,13 @@ mod tests {
         word[0] = x.xor(&BinaryWire::constant(true)).unwrap();
         let one = std::array::from_fn(|i| BinaryWire::constant(i == 0));
         builder.add_words(&[&word, &one]).unwrap();
-        let relation =
-            Relation::compile_with_binary(&binary_data(false), None, builder.build(), false)
-                .unwrap();
+        let relation = Relation::compile_with_binary(
+            &binary_data(false),
+            None,
+            builder.build().unwrap(),
+            false,
+        )
+        .unwrap();
         let output = WordShape {
             bit: relation.binary_start + relation.binary.additions[0].output as usize,
             width: 32,
@@ -1786,7 +1791,7 @@ mod tests {
         builder
             .add_words(&[&words[0], &words[1], &words[2]])
             .unwrap();
-        let binary = builder.build();
+        let binary = builder.build().unwrap();
         let overflow = binary.additions[0].carry();
         let bits: Vec<_> = std::iter::once(true)
             .chain(
@@ -2172,7 +2177,7 @@ mod tests {
             let wire = builder.input().unwrap();
             builder.bind((0, row), &[wire]).unwrap();
         }
-        builder.build()
+        builder.build().unwrap()
     }
 
     #[test]
@@ -2238,7 +2243,7 @@ mod tests {
                 let bit = builder.input().unwrap();
                 builder.bind_with_context((0, row), &[bit], tag).unwrap();
             }
-            Relation::compile_with_binary(&data, None, builder.build(), false)
+            Relation::compile_with_binary(&data, None, builder.build().unwrap(), false)
         };
         assert!(compile(b"first").is_ok());
         assert!(compile(b"second").is_err());
@@ -2325,7 +2330,8 @@ mod tests {
             let wires = (0..4).map(|_| builder.input().unwrap()).collect::<Vec<_>>();
             builder.bind((column, 0), &wires).unwrap();
         }
-        let relation = Relation::compile_with_binary(&data, None, builder.build(), false).unwrap();
+        let relation =
+            Relation::compile_with_binary(&data, None, builder.build().unwrap(), false).unwrap();
         let word = relation
             .steps
             .iter()

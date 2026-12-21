@@ -952,7 +952,7 @@ mod tests {
             b.assign(d.clone(), None).unwrap();
         }
         b.projection_boundary();
-        (b.build(), rng)
+        (b.build().unwrap(), rng)
     }
 
     #[test]

@@ -363,7 +363,7 @@ mod tests {
                 &circuit,
                 TRANSCRIPT_DOMAIN,
                 Some(instance_shape()),
-                binary.build(),
+                binary.build().unwrap(),
                 PROFILE,
             )
         };

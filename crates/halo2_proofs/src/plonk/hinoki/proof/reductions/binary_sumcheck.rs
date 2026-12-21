@@ -1126,7 +1126,7 @@ mod tests {
                     builder.projection_boundary();
                 }
             }
-            let circuit = builder.build();
+            let circuit = builder.build().unwrap();
             let eta = match seed % 8 {
                 0 => Gf::ZERO,
                 1 => Gf::ONE,
@@ -1195,7 +1195,7 @@ mod tests {
                     x = builder.assign(a.clone(), Some([a, x])).unwrap();
                 }
             }
-            let c = builder.build();
+            let c = builder.build().unwrap();
             let plan = c.projection.as_ref().unwrap();
             let permutations = plan.permutations().unwrap();
             let eta = match seed % 3 {
@@ -1271,7 +1271,7 @@ mod tests {
             tail = builder.assign(linear, factors).unwrap();
             previous = derived;
         }
-        let relation = builder.build();
+        let relation = builder.build().unwrap();
         let gate_weights = GateWeights::factored(
             &(0..arity(relation.gates.len()))
                 .map(|i| Gf::from_bits(7 + 19 * i as u128))
@@ -1328,7 +1328,7 @@ mod tests {
             b.projection_boundary();
         }
         b.assign(x, None).unwrap();
-        b.build()
+        b.build().unwrap()
     }
 
     /// Compile with a separated binary witness of `rows` packed rows, or
@@ -1562,7 +1562,7 @@ mod tests {
                 builder.projection_boundary();
             }
         }
-        builder.build()
+        builder.build().unwrap()
     }
 
     #[cfg(feature = "multicore")]
@@ -1653,7 +1653,7 @@ mod tests {
                 .assign(crate::plonk::hinoki::BinaryWire::constant(false), None)
                 .unwrap();
         }
-        let circuit = builder.build();
+        let circuit = builder.build().unwrap();
         let plan = circuit.projection.as_ref().unwrap();
         let check = || {
             let (slots, constant) = plan.project(|i| slots[i], |_| unreachable!());
@@ -1781,8 +1781,9 @@ mod tests {
         builder.bind((0, 0), &bits[..8]).unwrap();
         builder.bind((0, 0), &bits[8..12]).unwrap();
         builder.bind((0, 1), &bits[12..]).unwrap();
-        let relation = Relation::compile_binary(&data, None, builder.build(), false, Some(128))
-            .expect("separated relation");
+        let relation =
+            Relation::compile_binary(&data, None, builder.build().unwrap(), false, Some(128))
+                .expect("separated relation");
         let placement = relation.separated_binary.as_ref().unwrap();
         let BoundBits::Cell(cell) = &placement.bindings[0].bits else {
             panic!("the first binding refers to a committed cell");
