@@ -1,7 +1,7 @@
 //! Integer row folds and their product encoding in the binary field.
 
 use crate::LazyLock;
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
 
 use super::super::gkr::Images;
 use super::super::{F, FOLD_LOG, Packed, Shape, SumClaimGf, equality_table};
@@ -133,40 +133,6 @@ pub(super) fn split_equality(point: &[F]) -> (Vec<F>, Vec<F>, usize) {
     let split = point.len().div_ceil(2);
     let (low, high) = point.split_at(split);
     (equality_table(low), equality_table(high), split)
-}
-
-/// [`row_claim`] for the opening row weights given as two factors, with the
-/// columns past `active_columns` cleared and every row scaled by `scale`.
-/// Each row weight is recomputed when read, instead of a table of rows.
-pub(super) fn factored_row_claim(
-    shape: Shape,
-    (low, high): (&[Fq2], &[Fq2]),
-    powers: &'static Powers,
-    point: &[F],
-    target: F,
-    active_columns: usize,
-    scale: F,
-) -> SumClaimGf<'static> {
-    let (column_point, rest) = point.split_at(shape.columns_log);
-    let (fold_point, row_point) = rest.split_at(FOLD_LOG);
-    let fold_weights = equality_table(fold_point);
-    let (eq_low, eq_high, split) = split_equality(row_point);
-    let (low, high) = (low.to_vec(), high.to_vec());
-    let rows = move |row: usize| {
-        // Only the two coordinate folds have images, as in `row_claim`.
-        let coefficient =
-            fold_weights
-                .iter()
-                .enumerate()
-                .take(2)
-                .fold(F::ZERO, |sum, (fold, &alpha)| {
-                    sum + alpha * (factored_image(powers, (&low, &high), fold, row) + F::ONE)
-                });
-        eq_low[row & (eq_low.len() - 1)] * eq_high[row >> split] * coefficient * scale
-    };
-    let mut columns = equality_table(column_point);
-    columns[active_columns..].fill(F::ZERO);
-    SumClaimGf::computed_rows(Box::new(rows), columns, target + F::ONE)
 }
 
 pub(super) fn row_claim(
