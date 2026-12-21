@@ -36,7 +36,8 @@ pub(in crate::plonk::hinoki) fn masked_circuit<'a>(
     exchange
         .transcript
         .absorb_slice(b"masked binary gate sumcheck v1");
-    let dimension = arity(relation.gates.len());
+    let (gates, products) = relation.sumcheck_counts();
+    let dimension = arity(gates);
     let point = if dimension == 0 {
         Vec::new()
     } else {
@@ -76,7 +77,7 @@ pub(in crate::plonk::hinoki) fn masked_circuit<'a>(
     let mut claim = linear.clone();
     let mut coefficients = initial.map(|[_, c0, c2]| [c0, c2]);
     let mut tables = None;
-    let rounds = arity(relation.products.len());
+    let rounds = arity(products);
     let mut point = Vec::with_capacity(rounds);
     for round in 0..rounds {
         let constant = masks.round_field(exchange, || coefficients.unwrap()[0])?;

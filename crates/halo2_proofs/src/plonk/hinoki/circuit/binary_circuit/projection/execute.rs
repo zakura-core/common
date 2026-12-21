@@ -286,7 +286,7 @@ impl Block {
     ) {
         let mut p = self.product;
         let mut i = self.gate;
-        for page in &self.gates {
+        for page in self.gates.iter() {
             let mut code = &page[..];
             while !code.is_empty() {
                 if code[0] == PRODUCT {
@@ -303,7 +303,21 @@ impl Block {
                     // Merge each output weight into the next carry update.
                     // The first carry and the final output occur just once.
                     let mut previous = F::ZERO;
-                    for k in 0..count {
+                    let paired = count / 4 * 4;
+                    for base in (0..paired).step_by(4) {
+                        let gs = std::array::from_fn::<_, 4, _>(|k| gate(i + base + k));
+                        let ls = std::array::from_fn(|k| product(p + base + k));
+                        let rs = independent_products(gs, ls);
+                        for n in 0..4 {
+                            let k = base + n;
+                            let [carry, x, s] = run_weights(kind, gs[n], ls[n], rs[n]);
+                            work[out - 1 + k] += previous + carry;
+                            previous = gs[n];
+                            work[a + k] += x;
+                            work[sum + k] += s;
+                        }
+                    }
+                    for k in paired..count {
                         let g = gate(i + k);
                         let l = product(p + k);
                         let r = g * l;
@@ -356,7 +370,7 @@ impl Block {
 
     pub(super) fn propagate(&self, work: &mut [F]) {
         let mut j = self.imports_start();
-        for page in &self.definitions {
+        for page in self.definitions.iter() {
             let mut code = &page[..];
             while !code.is_empty() {
                 match code[0] {
@@ -398,6 +412,42 @@ mod tests {
     use super::*;
 
     use crate::plonk::hinoki::BinaryCircuit;
+    #[test]
+    fn repeated_blocks_share_code_but_route_to_distinct_inputs() {
+        let mut builder = BinaryCircuit::builder().with_aligned_projection();
+        let xs: Vec<_> = (0..10).map(|_| builder.input().unwrap()).collect();
+        let y = builder.input().unwrap();
+        for x in xs {
+            builder.projection_boundary();
+            let mut state = x;
+            for _ in 0..65 {
+                let pair = builder.xor(&state, &y).unwrap();
+                let bit = builder.derive(pair).unwrap();
+                state = builder.and(&bit, &y).unwrap();
+            }
+        }
+        let circuit = builder.build();
+        let plan = circuit.projection.as_ref().unwrap();
+        assert!(plan.is_aligned());
+        let first = &plan.blocks[1];
+        assert!(!first.definitions.is_empty());
+        for b in &plan.blocks[2..] {
+            assert!(std::sync::Arc::ptr_eq(&first.gates, &b.gates));
+            assert!(std::sync::Arc::ptr_eq(&first.definitions, &b.definitions));
+            assert_ne!(first.imports, b.imports);
+        }
+        // Only the first gate reads the imported x. A contribution to
+        // its left factor must reach exactly that input.
+        let (slots, _) = plan.project(|_| F::ZERO, |p| F::from_bits(p as u128 + 1));
+        let inputs: Vec<_> = slots.ordered().flatten().take(10).copied().collect();
+        assert_eq!(
+            inputs,
+            (0..10)
+                .map(|i| F::from_bits(65 * i + 1))
+                .collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn parallel_projection_reads_uneven_blocks_in_slot_order() {
         let mut builder = BinaryCircuit::builder();
@@ -670,8 +720,8 @@ mod tests {
                 product: 0,
                 derived: 0..count as usize,
                 imports: vec![(0, 1); count as usize],
-                gates: vec![],
-                definitions: vec![code.into()],
+                gates: [].into(),
+                definitions: [code.into()].into(),
             };
             let mut expected: Vec<_> = (0..end + count).map(|i| F::from_bits(1 << i)).collect();
             let mut actual = expected.clone();
@@ -703,14 +753,14 @@ mod tests {
                     product: 0,
                     derived: 0..count as usize + 3,
                     imports: vec![],
-                    gates: vec![],
-                    definitions: vec![forms.into(), vec![5, 0, 1, 2, 3, 4, 1, 2, 0].into()],
+                    gates: [].into(),
+                    definitions: [forms.into(), vec![5, 0, 1, 2, 3, 4, 1, 2, 0].into()].into(),
                 };
                 let mut reference: Vec<_> =
                     (0..9 + count).map(|i| F::from_bits(1_u128 << i)).collect();
                 let mut grouped = reference.clone();
                 let mut j = reference.len();
-                for page in &block.definitions {
+                for page in block.definitions.iter() {
                     let mut code = &page[..];
                     while !code.is_empty() {
                         j -= 1;

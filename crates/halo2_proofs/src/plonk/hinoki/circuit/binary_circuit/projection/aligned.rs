@@ -33,6 +33,14 @@ impl Plan {
             .is_some_and(|a| a.positions[i].width > 1)
     }
 
+    pub(in crate::plonk::hinoki::circuit::binary_circuit) fn aligned_counts(
+        &self,
+    ) -> Option<(usize, usize)> {
+        self.alignment
+            .as_ref()
+            .map(|layout| (layout.gates, layout.products))
+    }
+
     pub(in crate::plonk::hinoki) fn is_aligned(&self) -> bool {
         self.alignment.is_some()
     }
@@ -68,19 +76,15 @@ impl Plan {
             if ng < 64 || np < 64 || !incoming[i].derived.is_empty() {
                 continue;
             }
-            // Compilation interns identical pages after full equality checks.
-            // Pointer identity is only used for grouping, never for ordering.
-            let pages = |p: &[std::sync::Arc<[u32]>]| {
-                p.iter().map(|page| page.as_ptr()).collect::<Vec<_>>()
-            };
+            // Program identity determines equality, never the order of blocks.
             let key = (
                 ng,
                 np,
                 b.slots.len(),
                 b.derived.len(),
                 b.imports.len(),
-                pages(&b.gates),
-                pages(&b.definitions),
+                b.gates.as_ptr(),
+                b.definitions.as_ptr(),
             );
             candidates.entry(key).or_default().push(i);
         }
@@ -128,6 +132,9 @@ impl Plan {
             }
         }
         assert_eq!((gate, product), (gates, products));
+        // Aligned execution routes imports directly. The reverse index is
+        // needed only to determine eligibility and can be rebuilt on demand.
+        self.incoming.take();
         self.alignment = Some(Layout {
             positions,
             groups,
@@ -181,7 +188,9 @@ struct Table<'a>(&'a [F], &'a [F]);
 impl Table<'_> {
     #[inline]
     fn at(self, i: usize) -> F {
-        self.0[i % self.0.len()] * self.1[i / self.0.len()]
+        let width = self.0.len();
+        debug_assert!(width.is_power_of_two());
+        self.0[i & (width - 1)] * self.1[i >> width.trailing_zeros()]
     }
     // Summing equality weights over a coordinate eliminates that coordinate.
     // This also works at Boolean challenges, with no divisions.
@@ -227,21 +236,20 @@ impl Plan {
                 let scales = gs.into_iter().zip(ls).map(|(x, y)| [x, y, x * y]).collect();
                 let gate = |j| Table(&gl, g.1).at(p.gate / p.width + (j - b.gate));
                 let product = |j| Table(&ll, l.1).at(p.product / p.width + (j - b.product));
-                // The three contributions have lane factors G, L and G*L.
-                // Subtracting the first two from the joint evaluation isolates
-                // the bilinear part. Subtraction is XOR in this field.
-                let mut components: [Vec<F>; 3] = std::array::from_fn(|k| {
-                    let mut work = vec![F::ZERO; b.work_len()];
-                    b.evaluate(
-                        &mut work,
-                        &|j| if k == 1 { F::ZERO } else { gate(j) },
-                        &|j| if k == 0 { F::ZERO } else { product(j) },
-                    );
-                    b.propagate(&mut work);
+                // Use separate instantiations so each linear evaluation
+                // eliminates the other leg and all bilinear products.
+                let mut components: [Vec<F>; 3] =
+                    std::array::from_fn(|_| vec![F::ZERO; b.work_len()]);
+                b.evaluate(&mut components[0], &gate, &|_| F::ZERO);
+                b.evaluate(&mut components[1], &|_| F::ZERO, &product);
+                b.evaluate(&mut components[2], &gate, &product);
+                for work in &mut components {
+                    b.propagate(work);
                     work.copy_within(b.imports_start().., 1 + b.slots.len());
                     work.truncate(1 + b.slots.len() + b.imports.len());
-                    work
-                });
+                }
+                // Subtracting both linear terms from the joint evaluation
+                // leaves the bilinear part. Subtraction is XOR in this field.
                 let [a, b, c] = &mut components;
                 for ((z, &x), &y) in c.iter_mut().zip(a.iter()).zip(b.iter()) {
                     *z += x + y

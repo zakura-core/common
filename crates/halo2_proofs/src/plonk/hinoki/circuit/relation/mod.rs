@@ -691,6 +691,13 @@ impl Relation {
             .map(|&(var, coefficient)| (var, self.coefficient(coefficient)))
     }
 
+    pub(in crate::plonk::hinoki) fn discard_witness_program(&mut self) {
+        self.steps = Vec::new();
+        self.witness_polys = Vec::new();
+        self.witness_selections = Vec::new();
+        self.binary.discard_aligned_gates();
+    }
+
     /// Physical advice cells read by the compiled witness program.
     pub(crate) fn advice_cells(&self) -> impl Iterator<Item = usize> + '_ {
         self.steps.iter().filter_map(|step| match step {
