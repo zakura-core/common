@@ -66,6 +66,29 @@ struct Block {
 // Addresses and imports are still specific to each occurrence.
 type Program = Arc<[Arc<[u32]>]>;
 
+impl Plan {
+    // Both evaluators run blocks in reverse, so a weight sent to a block
+    // that is not earlier would arrive after that block has finished and be
+    // lost. The compiler only creates backward imports; refuse any other
+    // plan once here, while the circuit is built, instead of on each proof.
+    fn new(blocks: Vec<Block>) -> Self {
+        for (source, block) in blocks.iter().enumerate() {
+            for &(owner, _) in &block.imports {
+                assert!(
+                    owner < source,
+                    "projection block {source} imports from block {owner}, which is not earlier"
+                );
+            }
+        }
+        Self {
+            blocks,
+            alignment: None,
+            schedules: Default::default(),
+            incoming: Default::default(),
+        }
+    }
+}
+
 // Register zero holds the constant. Gate outputs are in 1..PRODUCT, so
 // the first word of a gate instruction distinguishes three encodings:
 //   output           ordinary gate (PRODUCT on the linear length marks a product)
@@ -82,3 +105,61 @@ const LEFT_SUM: u32 = 0;
 const LEFT_FEEDBACK: u32 = 1;
 const RIGHT_FEEDBACK: u32 = 2;
 const COMPACT_FEEDBACK: u32 = 3;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(slots: Range<usize>, derived: Range<usize>, imports: Vec<(usize, usize)>) -> Block {
+        Block {
+            slots,
+            derived,
+            gate: 0,
+            product: 0,
+            imports,
+            gates: Arc::from([]),
+            definitions: Arc::from([]),
+        }
+    }
+
+    #[test]
+    fn accepts_backward_imports() {
+        let plan = Plan::new(vec![
+            block(0..1, 0..1, vec![]),
+            block(1..2, 1..2, vec![(0, 2)]),
+        ]);
+        assert_eq!(plan.schedule(1).batches.len(), 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "which is not earlier")]
+    fn refuses_an_import_from_a_later_block() {
+        Plan::new(vec![
+            block(0..1, 0..1, vec![(1, 2)]),
+            block(1..2, 1..2, vec![]),
+        ]);
+    }
+
+    #[test]
+    #[should_panic(expected = "which is not earlier")]
+    fn refuses_an_import_from_the_same_block() {
+        Plan::new(vec![block(0..1, 0..1, vec![(0, 2)])]);
+    }
+
+    // `Plan::new` refuses such plans, so build this one directly to reach
+    // the schedule's own check.
+    #[test]
+    #[should_panic(expected = "projection schedule left blocks out")]
+    fn schedule_refuses_to_drop_blocks() {
+        let plan = Plan {
+            blocks: vec![
+                block(0..1, 0..1, vec![(1, 2)]),
+                block(1..2, 1..2, vec![(0, 2)]),
+            ],
+            alignment: None,
+            schedules: Default::default(),
+            incoming: Default::default(),
+        };
+        plan.schedule(1);
+    }
+}

@@ -21,8 +21,8 @@ impl Plan {
         self.incoming.get_or_init(|| {
             let mut inputs: Vec<_> = self.blocks.iter().map(|_| Incoming::default()).collect();
             for (source, block) in self.blocks.iter().enumerate() {
+                // `Plan::new` checked that every owner precedes its source.
                 for (index, &(owner, register)) in block.imports.iter().enumerate() {
-                    debug_assert!(owner < source);
                     let input = &mut inputs[owner];
                     let updates = if self.is_slot(owner, register) {
                         &mut input.slots
@@ -113,9 +113,13 @@ impl Plan {
             }
             batches.push(batch);
         }
-        debug_assert_eq!(
+        // A block left out would keep zero coefficients. Backward imports
+        // make the dependencies acyclic, so this holds; check it once per
+        // width, when the schedule is cached, rather than on each proof.
+        assert_eq!(
             batches.iter().map(Vec::len).sum::<usize>(),
-            self.blocks.len()
+            self.blocks.len(),
+            "projection schedule left blocks out"
         );
         batches
     }

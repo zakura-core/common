@@ -381,12 +381,7 @@ impl Plan {
             });
             from = to;
         }
-        Some(Self {
-            blocks,
-            alignment: None,
-            schedules: Default::default(),
-            incoming: Default::default(),
-        })
+        Some(Self::new(blocks))
     }
 }
 
