@@ -684,35 +684,17 @@ pub(super) fn reduce(
         }
     }
     drop(row_low);
-    let mut result = if let Some(factors) = row_factors {
-        integer_folds::factored_row_claim(
-            shape,
-            factors,
-            powers,
-            &data_point,
-            target,
-            active_columns,
-            branches[0],
-        )
-    } else {
-        let mut result = row_claim(shape, images, &data_point, target)?;
-        let [(rows, columns)] = result.terms.as_mut_slice() else {
-            unreachable!()
-        };
-        columns[active_columns..].fill(F::ZERO);
-        rows.iter_mut().for_each(|row| *row *= branches[0]);
-        result
+    let mut result = row_claim(shape, images, &data_point, target)?;
+    let [(rows, columns)] = result.terms.as_mut_slice() else {
+        unreachable!()
     };
+    columns[active_columns..].fill(F::ZERO);
+    rows.iter_mut().for_each(|row| *row *= branches[0]);
     // The data forest sees zeroes at pad addresses. Remove its weights
     // there before opening the actual padded witness.
     for (offset, weight) in padding.iter_mut().enumerate() {
         let bit = layout.first_bit + offset;
-        let (row, column) = (bit % shape.rows(), bit / shape.rows());
-        *weight += match (&result.row_term, result.terms.first()) {
-            (Some((rows, columns)), _) => rows(row) * columns[column],
-            (None, Some((rows, columns))) => rows[row] * columns[column],
-            (None, None) => unreachable!("one row claim term"),
-        };
+        *weight += rows[bit % shape.rows()] * columns[bit / shape.rows()];
     }
     if lowmem {
         result.sparse = (layout.first_bit, padding);

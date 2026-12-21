@@ -36,7 +36,8 @@ pub struct Device {
     /// protects only a witness too large to guess.
     pub fill_random: fn(seed: &mut [u8]) -> bool,
     /// Empty buffers for BitZ's row-image cache, for up to `bytes` of images.
-    /// None caches no images, which takes the prover's least memory.
+    /// None caches no images, which is slower and saves memory only in BitZ,
+    /// not in the ring switch after it.
     pub image_cache_buffers: fn(bytes: usize) -> Vec<Vec<u128>>,
     /// Calls `visit` with frame `index` of the frames that
     /// [`DeviceKey::into_bytes_and_frames`] moved out of the key, for a key
