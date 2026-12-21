@@ -1,6 +1,6 @@
 //! Put the repeated, binary-only slots first. All remaining slots retain
 //! their relative order, including every arithmetic word-addition interval.
-use super::{F, Plan, ProductSum, Table, Template};
+use super::{F, Plan, ProductSum, Table, Template, Weights};
 use crate::plonk::hinoki::circuit::binary_circuit::NO_ALIGNED_GROUP;
 use std::ops::Range;
 

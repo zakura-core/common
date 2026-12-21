@@ -305,6 +305,21 @@ fn propagate_fixed<const N: usize, C: Coefficient>(
     *code = rest;
 }
 
+// A batch always starts at the same table index as a scalar lookup.
+pub(super) trait Weights {
+    fn at(&self, i: usize) -> F;
+
+    fn four(&self, i: usize) -> [F; 4] {
+        std::array::from_fn(|k| self.at(i + k))
+    }
+}
+
+impl<T: Fn(usize) -> F> Weights for T {
+    fn at(&self, i: usize) -> F {
+        self(i)
+    }
+}
+
 impl Block {
     pub(super) fn imports_start(&self) -> usize {
         1 + self.slots.len() + self.derived.len()
@@ -333,33 +348,25 @@ impl Block {
         work[0]
     }
 
-    pub(super) fn evaluate(
-        &self,
-        work: &mut [F],
-        gate: &impl Fn(usize) -> F,
-        product: &impl Fn(usize) -> F,
-    ) {
-        self.evaluate_with(
-            work,
-            gate,
-            product,
-            &|i| std::array::from_fn(|k| gate(i + k)),
-            &|i| std::array::from_fn(|k| product(i + k)),
-        )
-    }
-
-    // The batch callbacks must return the same four consecutive weights
-    // as the scalar callbacks, starting at the supplied absolute index.
-    pub(super) fn evaluate_with<C: Coefficient>(
+    pub(super) fn evaluate<C: Coefficient>(
         &self,
         work: &mut [C],
-        gate: &impl Fn(usize) -> F,
-        product: &impl Fn(usize) -> F,
-        gates: &impl Fn(usize) -> [F; 4],
-        products: &impl Fn(usize) -> [F; 4],
+        gate: &impl Weights,
+        product: &impl Weights,
     ) {
-        let mut p = self.product;
-        let mut i = self.gate;
+        self.evaluate_at(work, gate, product, self.gate, self.product);
+    }
+
+    // A block reads consecutive weights even when its first gate and
+    // product have moved in the aligned tables.
+    pub(super) fn evaluate_at<C: Coefficient>(
+        &self,
+        work: &mut [C],
+        gate: &impl Weights,
+        product: &impl Weights,
+        mut i: usize,
+        mut p: usize,
+    ) {
         for page in self.gates.iter() {
             let mut code = &page[..];
             while !code.is_empty() {
@@ -379,8 +386,8 @@ impl Block {
                     let mut previous = C::gate(F::ZERO);
                     let paired = count / 4 * 4;
                     for base in (0..paired).step_by(4) {
-                        let gs = gates(i + base);
-                        let ls = products(p + base);
+                        let gs = gate.four(i + base);
+                        let ls = product.four(p + base);
                         let rs = independent_products(gs, ls);
                         for n in 0..4 {
                             let k = base + n;
@@ -392,8 +399,8 @@ impl Block {
                         }
                     }
                     for k in paired..count {
-                        let g = gate(i + k);
-                        let l = product(p + k);
+                        let g = gate.at(i + k);
+                        let l = product.at(p + k);
                         let r = g * l;
                         let [carry, x, s] = run_weights::<C>(kind, g, l, r);
                         work[out - 1 + k] += previous + carry;
@@ -410,8 +417,8 @@ impl Block {
                 // Only pair single compact instructions. A run or a
                 // generic instruction can also start at the next word.
                 if code.len() >= 8 && code[0] > PRODUCT && code[4] > PRODUCT {
-                    let g = [gate(i), gate(i + 1)];
-                    let l = [product(p), product(p + 1)];
+                    let g = [gate.at(i), gate.at(i + 1)];
+                    let l = [product.at(p), product.at(p + 1)];
                     let r = independent_products(g, l);
                     add_compact(work, &code[..4], g[0], l[0], r[0]);
                     add_compact(work, &code[4..8], g[1], l[1], r[1]);
@@ -420,10 +427,10 @@ impl Block {
                     code = &code[8..];
                     continue;
                 }
-                let g = gate(i);
+                let g = gate.at(i);
                 i += 1;
                 if code[0] & PRODUCT != 0 {
-                    let l = product(p);
+                    let l = product.at(p);
                     p += 1;
                     let (short, rest) = code.split_at(4);
                     add_compact(work, short, g, l, l * g);
@@ -433,7 +440,7 @@ impl Block {
                 work[code[0] as usize] += C::gate(g);
                 code = &code[1..];
                 if scatter(&mut code, work, C::gate(g)) {
-                    let l = product(p);
+                    let l = product.at(p);
                     p += 1;
                     scatter(&mut code, work, C::left(l));
                     scatter(&mut code, work, C::right(l * g));
@@ -707,13 +714,7 @@ mod tests {
         let g = |i: usize| F::from_bits((i + 19) as u128);
         let l = |i: usize| F::from_bits((i * 7 + 11) as u128);
         let mut together = vec![Components([F::ZERO; 3]); b.work_len()];
-        b.evaluate_with(
-            &mut together,
-            &g,
-            &l,
-            &|i| std::array::from_fn(|j| g(i + j)),
-            &|i| std::array::from_fn(|j| l(i + j)),
-        );
+        b.evaluate(&mut together, &g, &l);
         b.propagate(&mut together);
         for (x, y) in [
             (F::ZERO, F::ONE),
