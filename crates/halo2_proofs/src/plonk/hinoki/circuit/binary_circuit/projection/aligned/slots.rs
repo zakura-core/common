@@ -134,12 +134,14 @@ impl Shared {
                 let row = pos % high.len();
                 let count = (slots.len() - offset).min(high.len() - row);
                 let mut part = ProductSum::default();
-                for (coefficients, scale) in t.components.iter().zip(scales) {
-                    let mut term = ProductSum::default();
-                    term.add_pairs(
-                        &coefficients[1 + offset..1 + offset + count],
-                        &high[row..row + count],
-                    );
+                let mut terms: [ProductSum; 3] = Default::default();
+                let coefficients = &t.components[1 + offset..1 + offset + count];
+                for (entry, &weight) in coefficients.iter().zip(&high[row..row + count]) {
+                    for (term, x) in terms.iter_mut().zip(entry.0) {
+                        term.add(x, weight);
+                    }
+                }
+                for (term, scale) in terms.into_iter().zip(scales) {
                     part.add(term.sum(), scale);
                 }
                 result.add(part.sum(), columns[pos / high.len()]);
