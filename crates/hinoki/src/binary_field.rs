@@ -288,15 +288,13 @@ fn carryless(a: u64, b: u64) -> u128 {
     }
 }
 
-#[cfg(all(
-    feature = "std",
-    any(
-        test,
-        not(any(
-            all(target_arch = "aarch64", target_feature = "aes"),
-            all(target_arch = "x86_64", target_feature = "pclmulqdq")
-        ))
-    )
+#[cfg(any(
+    test,
+    not(any(
+        all(target_arch = "aarch64", target_feature = "aes"),
+        all(target_arch = "x86_64", target_feature = "pclmulqdq"),
+        all(target_arch = "arm", not(feature = "std"))
+    ))
 ))]
 #[inline]
 fn carryless_portable(a: u64, b: u64) -> u128 {
@@ -315,39 +313,25 @@ fn carryless_portable(a: u64, b: u64) -> u128 {
         ^ (((a0 * b3) ^ (a1 * b2) ^ (a2 * b1) ^ (a3 * b0)) & (LANE << 3))
 }
 
-#[cfg(all(
-    feature = "std",
-    not(any(
-        all(target_arch = "aarch64", target_feature = "aes"),
-        all(target_arch = "x86_64", target_feature = "pclmulqdq")
-    ))
-))]
+#[cfg(not(any(
+    all(target_arch = "aarch64", target_feature = "aes"),
+    all(target_arch = "x86_64", target_feature = "pclmulqdq"),
+    all(target_arch = "arm", not(feature = "std"))
+)))]
 use carryless_portable as carryless;
 
 /// The reduced product of two field elements' bits.
-#[cfg(not(all(
-    not(feature = "std"),
-    not(any(
-        all(target_arch = "aarch64", target_feature = "aes"),
-        all(target_arch = "x86_64", target_feature = "pclmulqdq")
-    ))
-)))]
+#[cfg(not(all(target_arch = "arm", not(feature = "std"))))]
 #[inline(always)]
 fn product(left: u128, right: u128) -> u128 {
     reduce_product(product_parts(F128(left), F128(right)))
 }
 
-/// The constant-time multiplies that a build without `std` on a core without
-/// carry-less multiply instructions links from its firmware, which can make
-/// them faster on its core than [`carryless_portable`]. The firmware defines
-/// both symbols with these C signatures.
-#[cfg(all(
-    not(feature = "std"),
-    not(any(
-        all(target_arch = "aarch64", target_feature = "aes"),
-        all(target_arch = "x86_64", target_feature = "pclmulqdq")
-    ))
-))]
+/// The constant-time multiplies that a 32-bit Arm build without `std`, a
+/// device's, links from its firmware, which can make them faster on its core
+/// than [`carryless_portable`]. The firmware defines both symbols with these
+/// C signatures.
+#[cfg(all(target_arch = "arm", not(feature = "std")))]
 #[allow(unsafe_code)]
 mod device {
     // The firmware returns `u128` as Rust lowers it, in four registers on Arm.
@@ -376,13 +360,7 @@ mod device {
     }
 }
 
-#[cfg(all(
-    not(feature = "std"),
-    not(any(
-        all(target_arch = "aarch64", target_feature = "aes"),
-        all(target_arch = "x86_64", target_feature = "pclmulqdq")
-    ))
-))]
+#[cfg(all(target_arch = "arm", not(feature = "std")))]
 use device::{carryless, product};
 
 pub(super) fn dot(left: &[F128], right: &[F128]) -> F128 {
