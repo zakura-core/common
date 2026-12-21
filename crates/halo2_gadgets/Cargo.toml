@@ -48,11 +48,15 @@ pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [features]
 beta = ["halo2_proofs/beta"]
+default = ["std"]
 nightly = ["beta", "halo2_proofs/nightly"]
 # Retained for compatibility with the former unused optional dependency.
 proptest = []
-test-dependencies = ["proptest", "sinsemilla/test-dependencies"]
+# The gadgets need `std` for now. It turns on `std` in `halo2_proofs`.
+std = ["halo2_proofs/std"]
+test-dependencies = ["std", "proptest", "sinsemilla/test-dependencies"]
 test-dev-graph = [
+    "std",
     "halo2_proofs/dev-graph",
     "plotters",
     "plotters/bitmap_backend",

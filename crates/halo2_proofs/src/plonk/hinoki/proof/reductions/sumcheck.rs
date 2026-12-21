@@ -1,10 +1,11 @@
 //! Shared sumcheck rounds, folding, and transcript operations.
 
-use std::ops::{Add, Mul, Sub};
+use alloc::{vec, vec::Vec};
+use core::ops::{Add, Mul, Sub};
 
-use ff::{Field, FromUniformBytes, PrimeField};
 #[cfg(feature = "multicore")]
-use maybe_rayon::prelude::*;
+use crate::multicore::prelude::*;
+use ff::{Field, FromUniformBytes, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
 use super::super::proof_encoding::take;

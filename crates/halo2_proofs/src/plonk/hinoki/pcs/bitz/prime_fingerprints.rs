@@ -2,7 +2,7 @@
 //! Reduction to three distinct, freshly sampled 64-bit primes makes a
 //! false equality depend on all three primes dividing the same residual.
 
-use std::cmp::Ordering;
+use core::cmp::Ordering;
 
 use ff::{Field, PrimeField};
 use pasta_curves::pallas::Base as Fp;
@@ -80,7 +80,7 @@ impl Canonical {
     pub(in crate::plonk::hinoki) fn new(value: Fp) -> Self {
         let bytes = value.to_repr();
         let words = bytes.as_chunks::<8>().0;
-        Self(std::array::from_fn(|i| u64::from_le_bytes(words[i])))
+        Self(core::array::from_fn(|i| u64::from_le_bytes(words[i])))
     }
 
     pub(in crate::plonk::hinoki) fn modulus() -> Self {
@@ -101,7 +101,7 @@ impl Canonical {
         });
         debug_assert_eq!(carry, 0);
         let mut borrow = false;
-        let reduced = std::array::from_fn(|i| {
+        let reduced = core::array::from_fn(|i| {
             let (difference, first) = doubled[i].overflowing_sub(modulus.0[i]);
             let (difference, second) = difference.overflowing_sub(u64::from(borrow));
             borrow = first || second;

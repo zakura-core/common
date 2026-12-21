@@ -11,7 +11,7 @@ use crate::plonk::{
         pcs::{BinaryMasks, Policy, Shape},
     },
     keygen::assembly::assemble,
-    prover::witness::AdviceSelection,
+    witness::AdviceSelection,
 };
 
 use super::{

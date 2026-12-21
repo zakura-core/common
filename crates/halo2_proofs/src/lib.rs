@@ -1,11 +1,15 @@
 //! # halo2_proofs
 //!
+//! Without the default `std` feature the crate builds on `core` and `alloc`
+//! with the circuit API.
+//!
 //! # Timing
 //!
 //! Proof creation and multiexponentiation are not constant-time with respect
 //! to witnesses, blinding factors, or other scalar inputs. Callers must not
 //! rely on this crate for secret-independent execution.
 
+#![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 // The actual lints we want to disable.
 #![allow(clippy::op_ref, clippy::many_single_char_names)]
@@ -13,6 +17,14 @@
 #![deny(missing_debug_implementations)]
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
+// Without `std` only the circuit API is built, so code it shares with the
+// prover is partly dead there. `std` builds keep these lints.
+#![cfg_attr(
+    not(feature = "std"),
+    allow(dead_code, unused_imports, unused_variables)
+)]
+
+extern crate alloc;
 
 pub mod arithmetic;
 pub mod circuit;
@@ -20,9 +32,12 @@ pub use pasta_curves as pasta;
 mod multicore;
 pub mod plonk;
 pub mod poly;
+#[cfg(feature = "std")]
 pub mod transcript;
 
+#[cfg(feature = "std")]
 pub mod dev;
+#[cfg(feature = "std")]
 mod helpers;
 
 #[cfg(any(feature = "batch", feature = "multicore"))]
