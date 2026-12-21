@@ -60,6 +60,14 @@ pub(in crate::plonk::hinoki) enum Step {
     },
 }
 
+/// The buffers one walk of the schedule reuses for each chunk it decodes.
+#[derive(Default)]
+struct Scratch {
+    steps: Steps,
+    raw: Vec<u8>,
+    decoder: ruzstd::decoding::FrameDecoder,
+}
+
 /// A decoded chunk.
 #[derive(Default)]
 pub(in crate::plonk::hinoki) struct Steps {
@@ -142,15 +150,38 @@ fn unzigzag(value: u64) -> i64 {
     (value >> 1) as i64 ^ -((value & 1) as i64)
 }
 
+/// Reads bytes four at a time, since on the device a load from PSRAM costs the same whatever
+/// its width.
 struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
+    word: u32,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            at: 0,
+            word: 0,
+        }
+    }
+
     fn byte(&mut self) -> u8 {
+        if self.at % 4 == 0 {
+            let mut word = [0; 4];
+            match self.bytes.get(self.at..self.at + 4) {
+                Some(bytes) => word.copy_from_slice(bytes),
+                None => {
+                    let tail = &self.bytes[self.at..];
+                    word[..tail.len()].copy_from_slice(tail);
+                }
+            }
+            self.word = u32::from_le_bytes(word);
+        }
+        let byte = (self.word >> (8 * (self.at % 4))) as u8;
         self.at += 1;
-        self.bytes[self.at - 1]
+        byte
     }
 
     fn varint(&mut self) -> u64 {
@@ -167,30 +198,67 @@ impl Reader<'_> {
     }
 }
 
+/// The last step of a tag: its slot and derived references, and where its wires start in the
+/// chunk's wire list and how many there are.
+#[derive(Clone, Copy)]
+struct Previous {
+    slot: u32,
+    derived: u32,
+    start: u32,
+    len: u32,
+}
+
 /// The predictor state shared by the encoder and decoder of one chunk.
 #[derive(Default)]
 struct Predictor {
-    // The last step of each tag, at `tag - GATE`: its slot reference, derived
-    // reference and wires.
-    previous: [Option<(u32, u32, Vec<u32>)>; PREDICTED_TAGS],
+    // The last step of each tag, at `tag - GATE`.
+    previous: [Option<Previous>; PREDICTED_TAGS],
 }
 
 impl Predictor {
-    fn predict(&self, tag: u8, references: [u32; 2], i: usize, kind: u32) -> Option<i64> {
-        let (slot, derived, wires) = self.previous[usize::from(tag - GATE)].as_ref()?;
-        let wire = *wires.get(i)?;
+    /// Predict wire `i` of a step from `previous`, the last step of its tag, whose wires are in
+    /// `chunk`, when that step's wire `i` has the same kind.
+    fn predict(
+        previous: Option<Previous>,
+        chunk: &[u32],
+        references: [u32; 2],
+        i: usize,
+        kind: u32,
+    ) -> Option<i64> {
+        let previous = previous.filter(|previous| i < previous.len as usize)?;
+        let wire = chunk[previous.start as usize + i];
         (wire & DERIVED == kind).then(|| {
             let shift = if kind == 0 {
-                i64::from(references[0]) - i64::from(*slot)
+                i64::from(references[0]) - i64::from(previous.slot)
             } else {
-                i64::from(references[1]) - i64::from(*derived)
+                i64::from(references[1]) - i64::from(previous.derived)
             };
             i64::from(wire & !DERIVED) + shift
         })
     }
 
+    /// Record the `len` wires at `start` of the chunk's wire list as the last step of `tag`.
+    fn remember(&mut self, tag: u8, references: [u32; 2], start: usize, len: usize) {
+        let previous = Previous {
+            slot: references[0],
+            derived: references[1],
+            start: start as u32,
+            len: len as u32,
+        };
+        self.previous[usize::from(tag - GATE)] = Some(previous);
+    }
+
+    /// Encode the wires of `chunk` from `start`, the step just added to the chunk's wire list.
     #[cfg(all(feature = "device-key", not(hinoki_device)))]
-    fn encode(&mut self, out: &mut Vec<u8>, tag: u8, references: [u32; 2], wires: &[u32]) {
+    fn encode(
+        &mut self,
+        out: &mut Vec<u8>,
+        tag: u8,
+        references: [u32; 2],
+        chunk: &[u32],
+        start: usize,
+    ) {
+        let wires = &chunk[start..];
         if wires.len() > PREDICTED_WIRES {
             let mut previous = references.map(i64::from);
             for &wire in wires {
@@ -201,11 +269,12 @@ impl Predictor {
             }
             return;
         }
+        let previous = self.previous[usize::from(tag - GATE)];
         for (i, &wire) in wires.iter().enumerate() {
             let kind = wire & DERIVED;
             let kind_bit = u64::from(kind != 0) << 1;
             let value = i64::from(wire & !DERIVED);
-            let code = match self.predict(tag, references, i, kind) {
+            let code = match Self::predict(previous, chunk, references, i, kind) {
                 Some(predicted) => zigzag(value - predicted) << 2 | kind_bit,
                 None => {
                     let base = references[usize::from(kind != 0)];
@@ -214,10 +283,10 @@ impl Predictor {
             };
             varint(out, code);
         }
-        self.previous[usize::from(tag - GATE)] =
-            Some((references[0], references[1], wires.to_vec()));
+        self.remember(tag, references, start, wires.len());
     }
 
+    /// Decode a step of `len` wires onto the chunk's wire list `wires`.
     fn decode(
         &mut self,
         reader: &mut Reader<'_>,
@@ -237,12 +306,13 @@ impl Predictor {
             return;
         }
         let start = wires.len();
+        let previous = self.previous[usize::from(tag - GATE)];
         for i in 0..len {
             let code = reader.varint();
             let kind = if code & 2 != 0 { DERIVED } else { 0 };
             let residual = unzigzag(code >> 2);
             let value = if code & 1 == 0 {
-                self.predict(tag, references, i, kind)
+                Self::predict(previous, wires, references, i, kind)
                     .expect("encoded against a previous step")
                     + residual
             } else {
@@ -250,8 +320,7 @@ impl Predictor {
             };
             wires.push(value as u32 | kind);
         }
-        self.previous[usize::from(tag - GATE)] =
-            Some((references[0], references[1], wires[start..].to_vec()));
+        self.remember(tag, references, start, len);
     }
 }
 
@@ -262,7 +331,8 @@ struct Encoder {
     out: Vec<u8>,
     predictor: Predictor,
     steps: usize,
-    wires: usize,
+    // The chunk's wire list, which the predictor refers to.
+    wires: Vec<u32>,
     gate: u32,
     product: u32,
     derived: u32,
@@ -287,7 +357,7 @@ impl Encoder {
         self.out.clear();
         self.predictor = Predictor::default();
         self.steps = 0;
-        self.wires = 0;
+        self.wires.clear();
         self.start = (self.gate, self.product, self.derived, self.last_output);
     }
 
@@ -316,12 +386,11 @@ impl Encoder {
                     })
             }
         };
-        if self.steps == CHUNK_STEPS || (self.steps > 0 && self.wires + count > CHUNK_WIRES) {
+        if self.steps == CHUNK_STEPS || (self.steps > 0 && self.wires.len() + count > CHUNK_WIRES) {
             self.flush();
         }
         self.steps += 1;
-        self.wires += count;
-        let mut wires = Vec::new();
+        let start = self.wires.len();
         match step {
             Scheduled::Addition(addition) => {
                 self.out.push(ADDITION);
@@ -349,13 +418,10 @@ impl Encoder {
             Scheduled::Derived { index, affine } => {
                 assert_eq!(index as u32, self.derived);
                 self.out.push(DERIVATION);
-                Self::forms(circuit, &[affine], &mut wires, &mut self.out);
-                self.predictor.encode(
-                    &mut self.out,
-                    DERIVATION,
-                    [self.last_output, self.derived],
-                    &wires,
-                );
+                Self::forms(circuit, &[affine], &mut self.wires, &mut self.out);
+                let references = [self.last_output, self.derived];
+                self.predictor
+                    .encode(&mut self.out, DERIVATION, references, &self.wires, start);
                 self.derived += 1;
             }
             Scheduled::Gate {
@@ -378,9 +444,10 @@ impl Encoder {
                 if let Some((_, [left, right])) = factors {
                     forms.extend([left, right]);
                 }
-                Self::forms(circuit, &forms, &mut wires, &mut self.out);
+                Self::forms(circuit, &forms, &mut self.wires, &mut self.out);
+                let references = [gate.output, self.derived];
                 self.predictor
-                    .encode(&mut self.out, tag, [gate.output, self.derived], &wires);
+                    .encode(&mut self.out, tag, references, &self.wires, start);
                 self.last_output = gate.output;
                 self.gate += 1;
                 self.product += u32::from(factors.is_some());
@@ -474,10 +541,7 @@ impl CompactBinary {
 
     /// Gate indices of the product gates, in order.
     pub(in crate::plonk::hinoki) fn product_gates(&self) -> impl Iterator<Item = usize> + '_ {
-        let mut reader = Reader {
-            bytes: &self.product_gates,
-            at: 0,
-        };
+        let mut reader = Reader::new(&self.product_gates);
         let mut gate = 0;
         (0..self.products).map(move |_| {
             gate += reader.varint() as usize;
@@ -485,16 +549,22 @@ impl CompactBinary {
         })
     }
 
-    fn decode(&self, index: usize, steps: &mut Steps, raw: &mut Vec<u8>) {
+    fn decode(&self, index: usize, scratch: &mut Scratch) {
         let chunk = &self.chunks[index];
-        raw.clear();
-        raw.resize(chunk.raw as usize, 0);
-        let written = ruzstd::decoding::FrameDecoder::new()
-            .decode_all(&chunk.frame, raw)
+        let len = chunk.raw as usize;
+        // Decoding overwrites the buffer, so it is zeroed only when it grows.
+        if scratch.raw.len() < len {
+            scratch.raw.resize(len, 0);
+        }
+        let written = scratch
+            .decoder
+            .decode_all(&chunk.frame, &mut scratch.raw[..len])
             .expect("the key's own zstd frame decodes");
-        assert_eq!(written, raw.len());
+        assert_eq!(written, len);
+        let raw = &scratch.raw[..len];
+        let steps = &mut scratch.steps;
         steps.clear();
-        let mut reader = Reader { bytes: raw, at: 0 };
+        let mut reader = Reader::new(raw);
         let mut predictor = Predictor::default();
         let (mut gate, mut product, mut derived, mut last_output) =
             (chunk.gate, chunk.product, chunk.derived, chunk.last_output);
@@ -599,24 +669,22 @@ impl CompactBinary {
 
     /// Visit every step in evaluation order.
     pub(in crate::plonk::hinoki) fn for_each_forward(&self, mut visit: impl FnMut(&Steps, Step)) {
-        let mut steps = Steps::default();
-        let mut raw = Vec::new();
+        let mut scratch = Scratch::default();
         for chunk in 0..self.chunks.len() {
-            self.decode(chunk, &mut steps, &mut raw);
-            for &step in &steps.steps {
-                visit(&steps, step);
+            self.decode(chunk, &mut scratch);
+            for &step in &scratch.steps.steps {
+                visit(&scratch.steps, step);
             }
         }
     }
 
     /// Visit every step in reverse evaluation order.
     pub(in crate::plonk::hinoki) fn for_each_backward(&self, mut visit: impl FnMut(&Steps, Step)) {
-        let mut steps = Steps::default();
-        let mut raw = Vec::new();
+        let mut scratch = Scratch::default();
         for chunk in (0..self.chunks.len()).rev() {
-            self.decode(chunk, &mut steps, &mut raw);
-            for &step in steps.steps.iter().rev() {
-                visit(&steps, step);
+            self.decode(chunk, &mut scratch);
+            for &step in scratch.steps.steps.iter().rev() {
+                visit(&scratch.steps, step);
             }
         }
     }
