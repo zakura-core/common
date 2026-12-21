@@ -19,6 +19,16 @@ use pasta_curves::pallas;
 #[path = "blake2b_binary.rs"]
 pub mod binary;
 
+/// The bits of a message, least significant first within each byte. This is the
+/// order of the inputs that `binary::CapturedHash::bind` allocates, which a
+/// prover without `std` takes too.
+#[cfg(feature = "unstable-hinoki")]
+pub fn message_bits(message: &[u8]) -> impl Iterator<Item = bool> + '_ {
+    message
+        .iter()
+        .flat_map(|byte| (0..u8::BITS).map(move |bit| byte >> bit & 1 != 0))
+}
+
 type Cell = AssignedCell<pallas::Base, pallas::Base>;
 
 /// A cell constrained to hold one nibble (a value from 0 through 15).
