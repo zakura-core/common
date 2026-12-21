@@ -346,10 +346,7 @@ impl SlotLayout<'_> {
                 let row = bit & row_mask;
                 let len = coefficients.len().min(rows.len() - row);
                 let sum = &mut sums[bit >> row_log];
-                for (&coefficient, &weight) in coefficients[..len].iter().zip(&rows[row..row + len])
-                {
-                    sum.add(coefficient, weight);
-                }
+                sum.add_pairs(&coefficients[..len], &rows[row..row + len]);
                 coefficients = &coefficients[len..];
                 bit += len;
             }

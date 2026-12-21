@@ -1,7 +1,7 @@
 //! Evaluate gate weights independently, then substitute derived forms in reverse order.
 
 use super::{Block, PRODUCT, Plan};
-use crate::plonk::hinoki::binary_field::F128 as F;
+use crate::plonk::hinoki::binary_field::{F128 as F, independent_products};
 
 /// Completed blocks are stored in reverse order, with one leading scratch
 /// register. Only expose slices in circuit order to the terminal evaluator.
@@ -71,6 +71,34 @@ fn scatter(code: &mut &[u32], work: &mut [F], weight: F) -> bool {
     header & PRODUCT != 0
 }
 
+// Keep the updates in gate order. The two products are independent even
+// when their inputs or outputs contribute to the same register.
+#[inline(always)]
+fn add_compact(work: &mut [F], short: &[u32], g: F, l: F, r: F) {
+    work[(short[0] & !PRODUCT) as usize] += g;
+    work[short[1] as usize] += g + l + r;
+    work[short[2] as usize] += l;
+    work[short[3] as usize] += r;
+}
+
+// Read the current weight only after later definitions have contributed
+// to it, including when the dependency is inside a group of four.
+#[inline(always)]
+fn propagate_fixed<const N: usize>(code: &mut &[u32], j: &mut usize, work: &mut [F]) {
+    let stride = N + 1;
+    let grouped = code.len() >= 4 * stride && (1..4).all(|k| code[k * stride] == N as u32);
+    let count = if grouped { 4 } else { 1 };
+    let (run, rest) = code.split_at(count * stride);
+    for k in 0..count {
+        *j -= 1;
+        let weight = work[*j];
+        for s in 0..N {
+            work[run[k * stride + 1 + s] as usize] += weight;
+        }
+    }
+    *code = rest;
+}
+
 impl Block {
     fn output_range(&self, buffer_len: usize) -> std::ops::Range<usize> {
         buffer_len - self.slots.end..buffer_len - self.slots.start
@@ -104,17 +132,26 @@ impl Block {
         for page in &self.gates {
             let mut code = &page[..];
             while !code.is_empty() {
+                // Each marked instruction is exactly four words. Never
+                // read through a generic instruction or a page boundary.
+                if code.len() >= 8 && code[0] & PRODUCT != 0 && code[4] & PRODUCT != 0 {
+                    let g = [gate(i), gate(i + 1)];
+                    let l = [product(p), product(p + 1)];
+                    let r = independent_products(g, l);
+                    add_compact(work, &code[..4], g[0], l[0], r[0]);
+                    add_compact(work, &code[4..8], g[1], l[1], r[1]);
+                    i += 2;
+                    p += 2;
+                    code = &code[8..];
+                    continue;
+                }
                 let g = gate(i);
                 i += 1;
                 if code[0] & PRODUCT != 0 {
                     let l = product(p);
                     p += 1;
-                    let r = l * g;
                     let (short, rest) = code.split_at(4);
-                    work[(short[0] & !PRODUCT) as usize] += g;
-                    work[short[1] as usize] += g + l + r;
-                    work[short[2] as usize] += l;
-                    work[short[3] as usize] += r;
+                    add_compact(work, short, g, l, l * g);
                     code = rest;
                     continue;
                 }
@@ -135,8 +172,15 @@ impl Block {
         for page in &self.definitions {
             let mut code = &page[..];
             while !code.is_empty() {
-                j -= 1;
-                scatter(&mut code, work, work[j]);
+                match code[0] {
+                    2 => propagate_fixed::<2>(&mut code, &mut j, work),
+                    3 => propagate_fixed::<3>(&mut code, &mut j, work),
+                    4 => propagate_fixed::<4>(&mut code, &mut j, work),
+                    _ => {
+                        j -= 1;
+                        scatter(&mut code, work, work[j]);
+                    }
+                }
             }
         }
     }
@@ -147,6 +191,96 @@ mod tests {
     use super::*;
 
     use crate::plonk::hinoki::BinaryCircuit;
+    #[test]
+    fn grouped_xors_read_updated_weights_across_runs_and_tails() {
+        for arity in 2..=4 {
+            for count in 1..=9 {
+                let mut forms = Vec::new();
+                // Each definition contributes to the very next weight read.
+                for k in (0..count).rev() {
+                    forms.push(arity);
+                    forms.push(8 + k);
+                    forms.extend(0..arity - 1);
+                }
+                let block = Block {
+                    slots: 0..5,
+                    gate: 0,
+                    product: 0,
+                    derived: 0..count as usize + 3,
+                    imports: vec![],
+                    gates: vec![],
+                    definitions: vec![forms.into(), vec![5, 0, 1, 2, 3, 4, 1, 2, 0].into()],
+                };
+                let mut reference: Vec<_> =
+                    (0..9 + count).map(|i| F::from_bits(1_u128 << i)).collect();
+                let mut grouped = reference.clone();
+                let mut j = reference.len();
+                for page in &block.definitions {
+                    let mut code = &page[..];
+                    while !code.is_empty() {
+                        j -= 1;
+                        let w = reference[j];
+                        scatter(&mut code, &mut reference, w);
+                    }
+                }
+                block.propagate(&mut grouped);
+                assert_eq!(grouped, reference);
+            }
+        }
+    }
+
+    #[test]
+    fn paired_gates_match_scalar_updates_across_pages_and_tails() {
+        use crate::plonk::hinoki::BinaryWire;
+
+        let gate = |i: usize| F::from_bits((1 << (i % 128)) ^ (17 * i as u128 + 3));
+        let product = |i: usize| F::from_bits(u128::MAX - 37 * i as u128);
+        for count in [1, 2, 3, 63, 64, 65, 127, 128, 129] {
+            for mixed in [false, true] {
+                let mut builder = BinaryCircuit::builder();
+                let a = builder.input().unwrap();
+                let mut tail = builder.input().unwrap();
+                let c = builder.input().unwrap();
+                // Register zero is the constant, then a, tail, c and the outputs.
+                let mut expected = vec![F::ZERO; count + 4];
+                let mut previous = 2;
+                let mut p = 0;
+                for i in 0..count {
+                    let g = gate(i);
+                    expected[i + 4] += g;
+                    if mixed && i % 11 == 3 {
+                        // A linear gate advances only the gate index.
+                        expected[0] += g;
+                        tail = builder.assign(BinaryWire::constant(true), None).unwrap();
+                    } else {
+                        let l = product(p);
+                        let r = l * g;
+                        p += 1;
+                        expected[previous] += l;
+                        expected[3] += r;
+                        if mixed && i % 11 == 5 {
+                            tail = builder.and(&tail, &c).unwrap();
+                        } else {
+                            // a + (a + tail)(a + c), sharing a and c across pairs.
+                            expected[1] += g + l + r;
+                            let left = a.clone().xor(&tail).unwrap();
+                            let right = a.clone().xor(&c).unwrap();
+                            tail = builder.assign(a.clone(), Some([left, right])).unwrap();
+                        }
+                    }
+                    previous = i + 4;
+                }
+                builder.projection_boundary();
+                let circuit = builder.build();
+                let block = &circuit.projection.as_ref().unwrap().0[0];
+                assert_ne!(block.gates[0][0] & PRODUCT, 0);
+                let mut actual = vec![F::ZERO; block.work_len()];
+                block.evaluate(&mut actual, &gate, &product);
+                assert_eq!(actual, expected, "gates {count}, mixed {mixed}");
+            }
+        }
+    }
+
     #[test]
     fn in_place_projection_matches_separate_scratch_and_output() {
         use crate::plonk::hinoki::BinaryWire;

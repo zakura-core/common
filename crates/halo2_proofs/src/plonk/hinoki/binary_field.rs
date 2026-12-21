@@ -184,11 +184,36 @@ fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
     }
 }
 
+/// Expose independent carryless products before the dependent reductions.
+#[inline(always)]
+pub(super) fn independent_products<const N: usize>(a: [F128; N], b: [F128; N]) -> [F128; N] {
+    let parts: [[u128; 3]; N] = std::array::from_fn(|i| product_parts(a[i], b[i]));
+    parts.map(|p| F128(reduce_product(p)))
+}
+
 /// Accumulate the three Karatsuba products before combining and reducing them.
 #[derive(Default)]
 pub(super) struct ProductSum([u128; 3]);
 
 impl ProductSum {
+    /// Two products share one vector XOR into each of the three accumulators.
+    #[inline]
+    pub(super) fn add_pairs(&mut self, a: &[F128], b: &[F128]) {
+        assert_eq!(a.len(), b.len());
+        let (left, tail_a) = a.as_chunks::<2>();
+        let (right, tail_b) = b.as_chunks::<2>();
+        for (x, y) in left.iter().zip(right) {
+            let p = product_parts(x[0], y[0]);
+            let q = product_parts(x[1], y[1]);
+            for j in 0..3 {
+                self.0[j] ^= p[j] ^ q[j];
+            }
+        }
+        if !tail_a.is_empty() {
+            self.add(tail_a[0], tail_b[0]);
+        }
+    }
+
     #[inline(always)]
     pub(super) fn add(&mut self, left: F128, right: F128) {
         for (sum, product) in self.0.iter_mut().zip(product_parts(left, right)) {
@@ -312,6 +337,27 @@ pub(super) fn equality_table(point: &[F128]) -> Vec<F128> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_lanes_and_paired_sums_match_reference() {
+        let a = [F128::ZERO, F128::ONE, F128(u128::MAX), F128(1 << 127)];
+        let b = [F128(37), F128(1 << 124), F128(77), F128(u128::MAX)];
+        let expected: [F128; 4] = std::array::from_fn(|i| F128(reference_product(a[i].0, b[i].0)));
+        assert_eq!(independent_products(a, b), expected);
+        assert_eq!(
+            independent_products([a[2], a[3]], [b[2], b[3]]),
+            expected[2..]
+        );
+        for n in 0..=4 {
+            let mut sum = ProductSum::default();
+            sum.add(F128::ONE, F128(31));
+            sum.add_pairs(&a[..n], &b[..n]);
+            assert_eq!(
+                sum.sum(),
+                expected[..n].iter().copied().fold(F128(31), |x, y| x + y)
+            );
+        }
+    }
 
     #[test]
     fn reduction_matches_each_high_monomial() {
