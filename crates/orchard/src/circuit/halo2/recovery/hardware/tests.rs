@@ -373,13 +373,8 @@ fn proves_every_statement(notes: usize) {
 }
 
 #[test]
-fn proves_one_note_joinsplits() {
-    proves_every_statement(JOINSPLIT_SIZES[0]);
-}
-
-#[test]
 fn proves_five_note_joinsplits() {
-    proves_every_statement(JOINSPLIT_SIZES[2]);
+    proves_every_statement(JOINSPLIT_SIZES[1]);
 }
 
 #[test]
@@ -406,7 +401,8 @@ fn rejects_unsupported_sizes() {
     };
     // Two counts that are each a size but differ, and equal counts that are not a size.
     for (ins, outs) in [
-        (JOINSPLIT_SIZES[0], PINNED_NOTES),
+        (JOINSPLIT_SIZES[0], JOINSPLIT_SIZES[1]),
+        (1, 1),
         (unsupported, unsupported),
     ] {
         let witness =

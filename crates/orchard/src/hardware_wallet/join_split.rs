@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// The supported JoinSplit sizes: each has this many inputs and as many outputs.
-pub const JOINSPLIT_SIZES: [usize; 3] = [1, 2, 5];
+pub const JOINSPLIT_SIZES: [usize; 2] = [2, 5];
 
 /// The path from a leaf to the root: its position and the sibling at each level,
 /// from the leaf level up.

@@ -170,9 +170,9 @@ use crate::hardware_wallet::{JOINSPLIT_SIZES, KEY_BYTES};
 const PINNED_NOTES: usize = 2;
 
 /// Circuit domain size for the BLAKE2b layout with one lane per note, for each of
-/// `JOINSPLIT_SIZES`. Two notes keep the pinned key's. The other sizes take the
-/// smallest that fits.
-const ROW_LOGS: [u32; JOINSPLIT_SIZES.len()] = [13, 16, 14];
+/// `JOINSPLIT_SIZES`. Two notes keep the pinned key's. Five take the smallest that
+/// fits.
+const ROW_LOGS: [u32; JOINSPLIT_SIZES.len()] = [16, 14];
 
 /// The circuit domain size for a JoinSplit of `notes` inputs and outputs, one of
 /// `JOINSPLIT_SIZES`.
@@ -311,16 +311,9 @@ impl<const N: usize> Config<N> {
         }
     }
 
-    /// The two lanes that run the shared key derivations: the first two input
-    /// lanes, or with a single input, its lane and the output's.
+    /// The two lanes that run the shared key derivations: the first two input lanes.
     fn key_lanes(&self) -> [&Blake2bConfig; 2] {
-        let mut lanes = self.input_hashes.iter().chain(&self.output_hashes);
-        let mut next = || {
-            lanes
-                .next()
-                .expect("a JoinSplit has an input and an output")
-        };
-        [next(), next()]
+        [&self.input_hashes[0], &self.input_hashes[1]]
     }
 
     fn add_chip(&self) -> AddChip {

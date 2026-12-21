@@ -107,16 +107,12 @@ macro_rules! with_size {
                 const $n: usize = JOINSPLIT_SIZES[1];
                 $body
             }
-            notes if notes == JOINSPLIT_SIZES[2] => {
-                const $n: usize = JOINSPLIT_SIZES[2];
-                $body
-            }
             _ => $unsupported,
         }
     };
 }
 // `with_size!` has an arm for each size.
-const _: () = assert!(JOINSPLIT_SIZES.len() == 3);
+const _: () = assert!(JOINSPLIT_SIZES.len() == 2);
 
 impl JoinSplitPublic {
     /// The public columns of a JoinSplit of `notes` inputs and outputs, or `None`
