@@ -6,7 +6,11 @@ pub(crate) use orchard_legacy::pasta_curves::pallas;
 pub(crate) use orchard_legacy::{ff, group, pasta_curves, poseidon, reddsa, sinsemilla};
 #[cfg(all(
     feature = "backend-halo2",
-    any(feature = "prover", feature = "verifier")
+    any(
+        feature = "prover",
+        feature = "verifier",
+        feature = "key-switch-device"
+    )
 ))]
 pub(crate) use orchard_legacy::{halo2_gadgets, halo2_proofs};
 #[cfg(feature = "backend-sensei")]

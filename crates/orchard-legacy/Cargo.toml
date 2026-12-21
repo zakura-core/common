@@ -19,12 +19,15 @@ pasta_curves = { workspace = true, features = ["default", "glv"] }
 poseidon.workspace = true
 sinsemilla.workspace = true
 reddsa = { workspace = true, features = ["pallas-pasta"] }
-halo2_proofs = { workspace = true, optional = true, features = ["batch"] }
+halo2_proofs = { workspace = true, optional = true }
 halo2_gadgets = { workspace = true, optional = true }
 
 [features]
 std = ["reddsa/std"]
-circuit = ["std", "dep:halo2_proofs", "dep:halo2_gadgets", "halo2_gadgets/std", "halo2_proofs/std"]
+circuit = ["std", "dep:halo2_proofs", "dep:halo2_gadgets", "halo2_gadgets/std", "halo2_proofs/batch", "halo2_proofs/std"]
+# The Halo 2 circuit API and Hinoki's gadgets, without `std`, for a hardware wallet's
+# prover.
+device-prover = ["dep:halo2_proofs", "dep:halo2_gadgets", "halo2_gadgets/unstable-hinoki"]
 # The experimental Hinoki backend and the gadgets that delegate hashes to it.
 hinoki = ["circuit", "halo2_gadgets?/unstable-hinoki"]
 multicore = ["halo2_proofs?/multicore", "reddsa/multicore"]
