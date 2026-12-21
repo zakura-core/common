@@ -136,7 +136,14 @@ impl RecoveryTree {
             }
             first.push(leaf_digest(&leaf.encoded()));
         }
+        Self::from_digests(first)
+    }
 
+    /// Build the tree over leaf digests that are already hashed, in position order.
+    pub(super) fn from_digests(first: Vec<Digest>) -> Option<Self> {
+        if first.len() as u64 > CAPACITY {
+            return None;
+        }
         let mut empty = [Digest::default(); DEPTH + 1];
         empty[0] = blake3::derive_key(EMPTY_CONTEXT, &[]);
         let mut levels = Vec::with_capacity(DEPTH + 1);
@@ -163,23 +170,29 @@ impl RecoveryTree {
 
     /// Return a path only if the supplied commitment and rho match the stored leaf.
     pub(super) fn path(&self, position: u32, leaf: LegacyLeaf) -> Option<RecoveryPath> {
-        let index = position as usize;
-        let stored = self.levels[0].get(index)?;
+        let stored = self.levels[0].get(position as usize)?;
         let leaf = leaf.encoded();
         if leaf_digest(&leaf) != *stored {
             return None;
         }
-        let siblings = core::array::from_fn(|level| {
+        Some(RecoveryPath {
+            leaf,
+            position,
+            siblings: self.siblings(position)?,
+        })
+    }
+
+    /// The siblings of the leaf at `position`, from the leaf level up, whatever
+    /// that leaf hashes.
+    pub(super) fn siblings(&self, position: u32) -> Option<[Digest; DEPTH]> {
+        let index = position as usize;
+        self.levels[0].get(index)?;
+        Some(core::array::from_fn(|level| {
             let sibling = (index >> level) ^ 1;
             self.levels[level]
                 .get(sibling)
                 .copied()
                 .unwrap_or(self.empty[level])
-        });
-        Some(RecoveryPath {
-            leaf,
-            position,
-            siblings,
-        })
+        }))
     }
 }

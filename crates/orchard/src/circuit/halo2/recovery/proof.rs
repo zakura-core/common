@@ -7,15 +7,15 @@ use crate::backend::halo2_proofs::plonk::hinoki::{
 };
 
 use super::{
-    BALANCE_COLUMN, BALANCE_ROW, COMMITMENT_ROW, Fp, INSTANCE_COLUMNS, Instance, IronwoodJoinSplit,
-    NOTES, NULLIFIER_ROW, PRIMARY_COLUMN, PRIMARY_LEN, ROOT_LIMBS, ROOT_ROW, ROW_LOG,
-    SIGHASH_COLUMN, SIGHASH_WORD_BYTES, SIGHASH_WORDS,
+    BALANCE_COLUMN, BALANCE_ROW, Fp, INSTANCE_COLUMNS, Instance, IronwoodJoinSplit, NULLIFIER_ROW,
+    PINNED_NOTES, PRIMARY_COLUMN, ROOT_LIMBS, ROOT_ROW, SIGHASH_COLUMN, SIGHASH_WORD_BYTES,
+    SIGHASH_WORDS, commitment_row, primary_len, row_log,
     tree::{ROOT_LIMB_BYTES, RecoveryPath},
 };
 
-mod binary;
-mod layout;
-mod preimages;
+pub(super) mod binary;
+pub(super) mod layout;
+pub(super) mod preimages;
 
 /// Preserve the domain of the original signed recovery transcript.
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/ironwood-bitz-signed-recovery/native-pallas/v1";
@@ -29,8 +29,9 @@ const BALANCE_BITS: u8 = i64::BITS as u8;
 
 /// Budgets for three-operand word additions in BLAKE3 membership and
 /// BLAKE2b PRFexpand. Reserve room for the compact Recovery proof masks
-/// in the 2^22-bit commitment domain.
-const RECOVERY_HASH_WORD_BUDGETS: [usize; 2] = [3_900, 1_400];
+/// in the 2^22-bit commitment domain. They cap the whole circuit, so larger
+/// JoinSplits use the same budgets.
+pub(super) const RECOVERY_HASH_WORD_BUDGETS: [usize; 2] = [3_900, 1_400];
 
 /// BEEP parameters for every Recovery proof: compact masking for zero knowledge,
 /// with Johnson slacks that sample 37 and 28 codeword rows.
@@ -50,21 +51,25 @@ pub(super) const PROFILE: OpeningProfile<'static> = OpeningProfile {
 pub(super) struct RecoveryKey {
     key: HinokiKey,
     recipe: binary::Recipe,
+    /// The number of inputs, and of outputs.
+    notes: usize,
 }
 
 impl RecoveryKey {
     /// Only the layout with both membership and PRFexpand in the binary circuit
-    /// has a pinned Recovery key.
-    pub(super) fn from_circuit(circuit: &IronwoodJoinSplit<true>) -> Result<Self, String> {
+    /// has a Recovery key. Only its two-note form has a pinned digest.
+    pub(super) fn from_circuit<const N: usize>(
+        circuit: &IronwoodJoinSplit<N, true>,
+    ) -> Result<Self, String> {
         Self::from_layout(circuit, layout::Layout::from_circuit(circuit)?)
     }
 
-    fn from_layout(
-        circuit: &IronwoodJoinSplit<true>,
-        layout: layout::Layout,
+    fn from_layout<const N: usize>(
+        circuit: &IronwoodJoinSplit<N, true>,
+        layout: layout::Layout<N>,
     ) -> Result<Self, String> {
         let key = Self::compile_layout(circuit, layout, PROFILE)?;
-        if key.key_digest() != KEY_DIGEST {
+        if N == PINNED_NOTES && key.key_digest() != KEY_DIGEST {
             return Err("compiled Recovery key differs from the pinned digest".into());
         }
         Ok(key)
@@ -73,15 +78,15 @@ impl RecoveryKey {
     /// Only the fixture generator and the opening-profile test use an unpinned key.
     #[cfg(test)]
     pub(super) fn compile_for_test(
-        circuit: &IronwoodJoinSplit<true>,
+        circuit: &IronwoodJoinSplit<PINNED_NOTES, true>,
         profile: OpeningProfile<'_>,
     ) -> Result<Self, String> {
         Self::compile_layout(circuit, layout::Layout::from_circuit(circuit)?, profile)
     }
 
-    fn compile_layout(
-        circuit: &IronwoodJoinSplit<true>,
-        layout: layout::Layout,
+    fn compile_layout<const N: usize>(
+        circuit: &IronwoodJoinSplit<N, true>,
+        layout: layout::Layout<N>,
         profile: OpeningProfile<'_>,
     ) -> Result<Self, String> {
         let (binary, recipe) = binary::compile(
@@ -92,20 +97,24 @@ impl RecoveryKey {
             RECOVERY_HASH_WORD_BUDGETS,
         )?;
         let key = HinokiKey::from_circuit_with_separated_binary(
-            ROW_LOG,
+            row_log(N),
             circuit,
             TRANSCRIPT_DOMAIN,
-            Some(instance_shape()),
+            Some(instance_shape(N)),
             binary,
             profile,
         )?;
-        Ok(Self { key, recipe })
+        Ok(Self {
+            key,
+            recipe,
+            notes: N,
+        })
     }
 
     /// Prove with the protocol-derived hash preimages and membership witnesses.
-    pub(super) fn prove<const BINARY_BLAKE2B: bool>(
+    pub(super) fn prove<const N: usize, const BINARY_BLAKE2B: bool>(
         &self,
-        circuit: &IronwoodJoinSplit<BINARY_BLAKE2B>,
+        circuit: &IronwoodJoinSplit<N, BINARY_BLAKE2B>,
         instance: &Instance,
     ) -> Result<HinokiProof, String> {
         let instances = instance.to_halo2_instance();
@@ -114,11 +123,11 @@ impl RecoveryKey {
     }
 
     /// Prove with prepared public columns and paths, expanding binary witnesses here.
-    pub(super) fn prove_with_paths<const BINARY_BLAKE2B: bool>(
+    pub(super) fn prove_with_paths<const N: usize, const BINARY_BLAKE2B: bool>(
         &self,
-        circuit: &IronwoodJoinSplit<BINARY_BLAKE2B>,
+        circuit: &IronwoodJoinSplit<N, BINARY_BLAKE2B>,
         instances: &[&[Fp]],
-        paths: &[RecoveryPath; NOTES],
+        paths: &[RecoveryPath; N],
     ) -> Result<HinokiProof, String> {
         if !self.check_instance(instances) {
             return Err("invalid Recovery public inputs".into());
@@ -139,22 +148,13 @@ impl RecoveryKey {
         self.check_instance(&instances) && self.key.verify(&instances, proof)
     }
 
-    /// Check the wire shape, integer bounds and both public nullifiers.
+    /// Check the wire shape, integer bounds and every public nullifier.
     pub(super) fn accepts_instance(&self, instances: &[Vec<Fp>]) -> bool {
         self.check_instance(&instance_refs(instances))
     }
 
-    // Membership alone allows the same note in both slots. Enforce distinct
-    // nullifiers here, including for zero-valued inputs. A transaction validator
-    // must also check other proofs and the spent nullifier set.
     fn check_instance(&self, instances: &[&[Fp]]) -> bool {
-        let Some([first, second]) = instances
-            .get(PRIMARY_COLUMN)
-            .and_then(|column| column.get(NULLIFIER_ROW..COMMITMENT_ROW))
-        else {
-            return false;
-        };
-        first != second && self.key.accepts_instance(instances)
+        distinct_nullifiers(instances, self.notes) && self.key.accepts_instance(instances)
     }
 
     /// Validate the public columns before decoding with the compiled key.
@@ -163,6 +163,11 @@ impl RecoveryKey {
             return None;
         }
         HinokiProof::from_bytes(&self.key, bytes)
+    }
+
+    /// The number of inputs, and of outputs, of the JoinSplits that the key proves.
+    pub(super) fn notes(&self) -> usize {
+        self.notes
     }
 
     /// Return the digest of the complete key, which the pinned circuit description stores.
@@ -179,10 +184,27 @@ impl RecoveryKey {
     }
 }
 
-fn witness_inputs<const BINARY_BLAKE2B: bool>(
+/// Whether the public columns hold `notes` nullifiers that differ from each other.
+///
+/// Membership alone allows the same note in two slots. Enforce distinct
+/// nullifiers here, including for zero-valued inputs. A transaction validator
+/// must also check other proofs and the spent nullifier set.
+pub(super) fn distinct_nullifiers(instances: &[&[Fp]], notes: usize) -> bool {
+    instances
+        .get(PRIMARY_COLUMN)
+        .and_then(|column| column.get(NULLIFIER_ROW..commitment_row(notes)))
+        .is_some_and(|nullifiers| {
+            nullifiers
+                .iter()
+                .enumerate()
+                .all(|(index, nullifier)| !nullifiers[..index].contains(nullifier))
+        })
+}
+
+fn witness_inputs<const N: usize, const BINARY_BLAKE2B: bool>(
     recipe: &binary::Recipe,
-    circuit: &IronwoodJoinSplit<BINARY_BLAKE2B>,
-    paths: &[RecoveryPath; NOTES],
+    circuit: &IronwoodJoinSplit<N, BINARY_BLAKE2B>,
+    paths: &[RecoveryPath; N],
 ) -> Result<Vec<bool>, String> {
     let preimages = if BINARY_BLAKE2B {
         preimages::capture(circuit)?
@@ -194,9 +216,9 @@ fn witness_inputs<const BINARY_BLAKE2B: bool>(
         .map_err(String::from)
 }
 
-pub(super) fn paths<const BINARY_BLAKE2B: bool>(
-    circuit: &IronwoodJoinSplit<BINARY_BLAKE2B>,
-) -> Result<[RecoveryPath; NOTES], String> {
+pub(super) fn paths<const N: usize, const BINARY_BLAKE2B: bool>(
+    circuit: &IronwoodJoinSplit<N, BINARY_BLAKE2B>,
+) -> Result<[RecoveryPath; N], String> {
     circuit
         .inputs
         .iter()
@@ -211,25 +233,31 @@ pub(super) fn paths<const BINARY_BLAKE2B: bool>(
         .map_err(|_| "expected one recovery path per input".into())
 }
 
-fn instance_refs(instances: &[Vec<Fp>]) -> Vec<&[Fp]> {
+pub(super) fn instance_refs(instances: &[Vec<Fp>]) -> Vec<&[Fp]> {
     instances.iter().map(Vec::as_slice).collect()
 }
 
-/// Pin the signed statement shape independently of any particular witness.
-fn instance_shape() -> InstanceShape {
+/// Pin the signed statement shape of a JoinSplit of `notes` inputs and outputs,
+/// independently of any particular witness.
+pub(super) fn instance_shape(notes: usize) -> InstanceShape {
+    instance_shape_with(notes, Vec::new())
+}
+
+/// The statement shape, followed by the columns of an extension.
+pub(super) fn instance_shape_with(notes: usize, extra: Vec<Vec<InstanceValue>>) -> InstanceShape {
     let mut columns = vec![Vec::new(); INSTANCE_COLUMNS];
-    columns[PRIMARY_COLUMN] = vec![InstanceValue::Field; PRIMARY_LEN];
+    columns[PRIMARY_COLUMN] = vec![InstanceValue::Field; primary_len(notes)];
     for value in &mut columns[PRIMARY_COLUMN][ROOT_ROW..ROOT_ROW + ROOT_LIMBS] {
         *value = InstanceValue::Unsigned((ROOT_LIMB_BYTES * u8::BITS as usize) as u8);
     }
     debug_assert_eq!(NULLIFIER_ROW, ROOT_ROW + ROOT_LIMBS);
-    debug_assert_eq!(COMMITMENT_ROW, NULLIFIER_ROW + NOTES);
     columns[SIGHASH_COLUMN] =
         vec![
             InstanceValue::Unsigned((SIGHASH_WORD_BYTES * u8::BITS as usize) as u8);
             SIGHASH_WORDS
         ];
     columns[BALANCE_COLUMN] = vec![InstanceValue::Signed(BALANCE_BITS); BALANCE_ROW + 1];
+    columns.extend(extra);
     InstanceShape::new(columns)
 }
 
@@ -259,8 +287,12 @@ mod tests {
         // Authenticate just one note. Spend it twice and derive both output
         // rhos from its nullifier so that the bare circuit balances.
         let amount = FIXTURE_INPUTS[0];
-        let (mut circuit, mut instance) =
-            fixture_with_output_rho([amount, 0], [amount; NOTES], ValueSum::zero(), [0; NOTES]);
+        let (mut circuit, mut instance) = fixture_with_output_rho(
+            [amount, 0],
+            [amount; PINNED_NOTES],
+            ValueSum::zero(),
+            [0; PINNED_NOTES],
+        );
         circuit.inputs[1] = InputNote {
             note: circuit.inputs[0].note,
             g_d: circuit.inputs[0].g_d,
@@ -360,10 +392,10 @@ mod tests {
                 hash.bind(&mut binary).unwrap();
             }
             HinokiKey::from_circuit_with_separated_binary(
-                ROW_LOG,
+                row_log(PINNED_NOTES),
                 &circuit,
                 TRANSCRIPT_DOMAIN,
-                Some(instance_shape()),
+                Some(instance_shape(PINNED_NOTES)),
                 binary.build(),
                 PROFILE,
             )
@@ -384,7 +416,7 @@ mod tests {
         // The Pallas layout checks BLAKE2b in its gates, but membership remains
         // with the binary circuit, which the native backend does not have.
         let (circuit, _) = join_split_fixture();
-        let params = Params::<vesta::Affine>::new(ROW_LOG);
+        let params = Params::<vesta::Affine>::new(row_log(PINNED_NOTES));
         assert!(matches!(
             keygen_vk(&params, &circuit),
             Err(Error::BinaryBindingRequired)
@@ -406,10 +438,10 @@ mod tests {
             )
             .unwrap();
             HinokiKey::from_circuit_with_separated_binary(
-                ROW_LOG,
+                row_log(PINNED_NOTES),
                 &circuit,
                 TRANSCRIPT_DOMAIN,
-                Some(instance_shape()),
+                Some(instance_shape(PINNED_NOTES)),
                 binary,
                 PROFILE,
             )
@@ -424,10 +456,10 @@ mod tests {
         }
         assert!(
             HinokiKey::from_circuit_with_separated_binary(
-                ROW_LOG,
+                row_log(PINNED_NOTES),
                 &circuit,
                 TRANSCRIPT_DOMAIN,
-                Some(instance_shape()),
+                Some(instance_shape(PINNED_NOTES)),
                 BinaryCircuit::default(),
                 PROFILE,
             )
@@ -452,7 +484,7 @@ mod tests {
         };
         assert!(accepts(&preimages));
         // Each delegated hash is of the bytes that the field circuit captured.
-        for call in 0..preimages::CALLS {
+        for call in 0..preimages::calls(PINNED_NOTES) {
             let mut changed = preimages.clone();
             let middle = changed[call].len() / 2;
             changed[call][middle] ^= 1;
@@ -469,8 +501,8 @@ mod tests {
         assert_eq!(known.leaves, unknown.leaves);
         assert_eq!(known.roots, unknown.roots);
         assert_eq!(known.hashes, unknown.hashes);
-        assert_eq!(known.hashes.len(), preimages::CALLS);
-        for (hash, length) in known.hashes.iter().zip(preimages::lengths()) {
+        assert_eq!(known.hashes.len(), preimages::calls(PINNED_NOTES));
+        for (hash, length) in known.hashes.iter().zip(preimages::lengths(PINNED_NOTES)) {
             assert_eq!(hash.message_bytes(), length);
             assert_eq!(
                 hash.personalization(),
@@ -483,7 +515,7 @@ mod tests {
     fn signed_statement_has_exact_lengths_and_bounds() {
         let (_, mut instance) = join_split_fixture();
         let canonical = instance.to_halo2_instance();
-        let shape = instance_shape();
+        let shape = instance_shape(PINNED_NOTES);
         assert!(shape.accepts(&instance_refs(&canonical)));
         for balance in [
             Fp::ZERO,

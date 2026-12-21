@@ -15,9 +15,10 @@ use crate::{
 };
 
 use super::{
-    Fp, Instance, IronwoodJoinSplit, KEY_BYTES, NOTES, NULLIFIER_ROW, PRIMARY_COLUMN, PRIMARY_LEN,
-    ROW_LOG,
+    Fp, Instance, IronwoodJoinSplit, KEY_BYTES, NULLIFIER_ROW, PINNED_NOTES, PRIMARY_COLUMN,
+    primary_len,
     proof::RecoveryKey,
+    row_log,
     testing::{
         FIXTURE_BALANCE, FIXTURE_INPUTS, FIXTURE_OUTPUTS, fixture_with_output_rho,
         fixture_with_values, join_split_fixture,
@@ -31,7 +32,7 @@ mod roots;
 fn joinsplits_inputs_from_both_address_scopes() {
     let (circuit, instance) = join_split_fixture();
     let instances = instance.to_halo2_instance();
-    MockProver::run(ROW_LOG, &circuit, instances)
+    MockProver::run(row_log(PINNED_NOTES), &circuit, instances)
         .unwrap()
         .assert_satisfied();
 }
@@ -41,7 +42,7 @@ fn zero_value_input_can_omit_membership() {
     let (circuit, instance) = fixture_with_values([9, 0], [6, 3], ValueSum::zero());
     let circuit = circuit.with_blake2b::<true>();
     let instances = instance.to_halo2_instance();
-    let fixture = MockProver::run(ROW_LOG, &circuit, instances.clone()).unwrap();
+    let fixture = MockProver::run(row_log(PINNED_NOTES), &circuit, instances.clone()).unwrap();
     fixture.assert_satisfied();
     let key = RecoveryKey::from_circuit(&circuit).unwrap();
     let proof = key.prove(&circuit, &instance).unwrap();
@@ -53,7 +54,7 @@ fn rejects_wrong_membership_for_a_nonzero_input() {
     let (circuit, instance) = join_split_fixture();
     let mut circuit = circuit.with_blake2b::<true>();
     let instances = instance.to_halo2_instance();
-    let fixture = MockProver::run(ROW_LOG, &circuit, instances.clone()).unwrap();
+    let fixture = MockProver::run(row_log(PINNED_NOTES), &circuit, instances.clone()).unwrap();
     fixture.assert_satisfied();
     let key = RecoveryKey::from_circuit(&circuit).unwrap();
     circuit.inputs[1].path.as_mut().unwrap().position ^= 1;
@@ -69,9 +70,13 @@ fn rejects_the_membership_path_of_another_note() {
     // The path of input 1 opens to the public anchor, but from the leaf of input 1.
     // Only the binding of input 0's leaf to its note can reject it.
     circuit.inputs[0].path = circuit.inputs[1].path.clone();
-    MockProver::run(ROW_LOG, &circuit, instance.to_halo2_instance())
-        .unwrap()
-        .assert_satisfied();
+    MockProver::run(
+        row_log(PINNED_NOTES),
+        &circuit,
+        instance.to_halo2_instance(),
+    )
+    .unwrap()
+    .assert_satisfied();
     assert!(hinoki_rejects(&key, &circuit, &instance));
 }
 
@@ -103,7 +108,7 @@ fn only_copies_fail(prover: &MockProver<Fp>) -> bool {
 /// Whether Hinoki refuses to prove the witness, or proves something that does not verify.
 fn hinoki_rejects(
     key: &RecoveryKey,
-    circuit: &IronwoodJoinSplit<true>,
+    circuit: &IronwoodJoinSplit<PINNED_NOTES, true>,
     instance: &Instance,
 ) -> bool {
     !key.prove(circuit, instance)
@@ -112,13 +117,13 @@ fn hinoki_rejects(
 
 /// The index of the `nth` assignment named `site`, in the order that `rigidity` counts.
 fn assignment(
-    circuit: &IronwoodJoinSplit<true>,
+    circuit: &IronwoodJoinSplit<PINNED_NOTES, true>,
     instance: &Instance,
     site: &str,
     nth: usize,
 ) -> usize {
     let (_, sites) = rigidity::sites(|| {
-        MockProver::run(ROW_LOG, circuit, instance.to_halo2_instance()).unwrap()
+        MockProver::run(row_log(PINNED_NOTES), circuit, instance.to_halo2_instance()).unwrap()
     });
     sites
         .iter()
@@ -134,12 +139,12 @@ fn assignment(
 /// it. Return the value told.
 fn only_hinoki_rejects_lie(
     key: &RecoveryKey,
-    circuit: &IronwoodJoinSplit<true>,
+    circuit: &IronwoodJoinSplit<PINNED_NOTES, true>,
     instance: &Instance,
     assignment: usize,
 ) -> Fp {
     let (prover, pallas) = rigidity::lie(assignment, || {
-        MockProver::run(ROW_LOG, circuit, instance.to_halo2_instance()).unwrap()
+        MockProver::run(row_log(PINNED_NOTES), circuit, instance.to_halo2_instance()).unwrap()
     });
     prover.assert_satisfied();
     let (rejected, proving) = rigidity::lie(assignment, || hinoki_rejects(key, circuit, instance));
@@ -191,7 +196,12 @@ fn rejects_a_diversified_base_that_the_note_does_not_encode() {
         });
     circuit.inputs[0].scope = Value::known(Scope::Internal);
     circuit.inputs[0].g_d = substitute;
-    let prover = MockProver::run(ROW_LOG, &circuit, instance.to_halo2_instance()).unwrap();
+    let prover = MockProver::run(
+        row_log(PINNED_NOTES),
+        &circuit,
+        instance.to_halo2_instance(),
+    )
+    .unwrap();
     assert!(only_copies_fail(&prover));
 }
 
@@ -202,7 +212,7 @@ fn rejects_wrong_scope_and_requires_the_same_key_for_both_inputs() {
     // The second note is still in the tree and under the right spending key.
     circuit.inputs[1].scope = Value::known(Scope::External);
     assert!(
-        MockProver::run(ROW_LOG, &circuit, instances.clone())
+        MockProver::run(row_log(PINNED_NOTES), &circuit, instances.clone())
             .unwrap()
             .verify()
             .is_err()
@@ -213,7 +223,7 @@ fn rejects_wrong_scope_and_requires_the_same_key_for_both_inputs() {
     const WRONG_SPENDING_KEY: [u8; KEY_BYTES] = [0x2a; KEY_BYTES];
     circuit.sk = Value::known(SpendingKey::from_bytes(WRONG_SPENDING_KEY).unwrap());
     assert!(
-        MockProver::run(ROW_LOG, &circuit, instances)
+        MockProver::run(row_log(PINNED_NOTES), &circuit, instances)
             .unwrap()
             .verify()
             .is_err()
@@ -227,12 +237,12 @@ fn rejects_each_changed_primary_input() {
     for public in &mut instances[PRIMARY_COLUMN][NULLIFIER_ROW..] {
         *public += Fp::ONE;
     }
-    let failures = MockProver::run(ROW_LOG, &circuit, instances)
+    let failures = MockProver::run(row_log(PINNED_NOTES), &circuit, instances)
         .unwrap()
         .verify()
         .unwrap_err();
     // A changed nullifier or commitment breaks the copy that ties it to the circuit.
-    for row in NULLIFIER_ROW..PRIMARY_LEN {
+    for row in NULLIFIER_ROW..primary_len(PINNED_NOTES) {
         let copy = VerifyFailure::Permutation {
             column: (Any::Instance, PRIMARY_COLUMN).into(),
             location: FailureLocation::OutsideRegion { row },
@@ -245,14 +255,19 @@ fn rejects_each_changed_primary_input() {
 fn rejects_an_output_rho_that_is_not_the_nullifier_of_its_input() {
     // Each output takes the nullifier of the other input as its `rho`. Only the binding
     // of an output to the input at its own index can reject the witness.
-    let rho_from = core::array::from_fn(|index| (index + 1) % NOTES);
+    let rho_from = core::array::from_fn(|index| (index + 1) % PINNED_NOTES);
     let (circuit, instance) = fixture_with_output_rho(
         FIXTURE_INPUTS,
         FIXTURE_OUTPUTS,
         ValueSum::from_raw(FIXTURE_BALANCE),
         rho_from,
     );
-    let prover = MockProver::run(ROW_LOG, &circuit, instance.to_halo2_instance()).unwrap();
+    let prover = MockProver::run(
+        row_log(PINNED_NOTES),
+        &circuit,
+        instance.to_halo2_instance(),
+    )
+    .unwrap();
     assert!(only_copies_fail(&prover));
     drop(prover);
     let circuit = circuit.with_blake2b::<true>();
@@ -262,14 +277,18 @@ fn rejects_an_output_rho_that_is_not_the_nullifier_of_its_input() {
 
 #[test]
 fn rejects_an_output_seed_that_does_not_match_its_commitment() {
-    for index in 0..NOTES {
+    for index in 0..PINNED_NOTES {
         let (mut circuit, instance) = join_split_fixture();
-        circuit.outputs[index].rseed = circuit.outputs[(index + 1) % NOTES].rseed;
+        circuit.outputs[index].rseed = circuit.outputs[(index + 1) % PINNED_NOTES].rseed;
         assert!(
-            MockProver::run(ROW_LOG, &circuit, instance.to_halo2_instance())
-                .unwrap()
-                .verify()
-                .is_err()
+            MockProver::run(
+                row_log(PINNED_NOTES),
+                &circuit,
+                instance.to_halo2_instance()
+            )
+            .unwrap()
+            .verify()
+            .is_err()
         );
     }
 }
@@ -284,10 +303,14 @@ fn rejects_an_output_value_that_does_not_match_its_commitment() {
         // the fixed output commitment can reject it.
         instance.value_balance = ValueSum::from_raw(FIXTURE_BALANCE - VALUE_INCREASE as i64);
         assert!(
-            MockProver::run(ROW_LOG, &circuit, instance.to_halo2_instance())
-                .unwrap()
-                .verify()
-                .is_err()
+            MockProver::run(
+                row_log(PINNED_NOTES),
+                &circuit,
+                instance.to_halo2_instance()
+            )
+            .unwrap()
+            .verify()
+            .is_err()
         );
     }
 }

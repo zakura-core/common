@@ -33,6 +33,7 @@ pub use selected::VerifyingKey;
 #[cfg(feature = "recovery-circuit")]
 pub use selected::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
+    hardware_wallet,
 };
 
 /// Selects which version of the Orchard Action circuit to build.

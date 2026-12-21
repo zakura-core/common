@@ -1732,6 +1732,20 @@ pub use recovery::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
 
+/// A demo of the hardware wallet JoinSplit: the validity statement of the key switch
+/// transaction and the payment statement that a registered Bonsai key signs.
+#[cfg(feature = "recovery-circuit")]
+pub mod hardware_wallet {
+    pub use super::recovery::{
+        HardwareTree, PaymentKey, SoftwareKey, ValidityKey, note_leaf, note_leaf_of_bytes,
+        registration_leaf,
+    };
+    pub use crate::hardware_wallet::{
+        BONSAI_V2, BonsaiProfile, DeviceSecrets, JOINSPLIT_SIZES, JoinSplitPublic,
+        JoinSplitWitness, PaymentAuthorization, TreePath,
+    };
+}
+
 #[cfg(all(test, feature = "prover-fingerprint"))]
 mod prover_fingerprint;
 
