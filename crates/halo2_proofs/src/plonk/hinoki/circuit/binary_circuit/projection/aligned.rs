@@ -2,7 +2,7 @@
 //! Only the index assignments are part of the key. All weights are proof-local.
 
 pub(super) mod slots;
-use super::{Plan, ProjectedSlots};
+use super::{Plan, ProjectedSlots, execute::Components};
 use crate::plonk::hinoki::{
     binary_field::{F128 as F, ProductSum},
     transcript::BufferedHasher,
@@ -192,6 +192,20 @@ impl Table<'_> {
         debug_assert!(width.is_power_of_two());
         self.0[i & (width - 1)] * self.1[i >> width.trailing_zeros()]
     }
+    // Four adjacent weights usually share the same high factor. A run
+    // straddling a row boundary must use each index's own high factor.
+    #[inline]
+    fn four(self, i: usize) -> [F; 4] {
+        let width = self.0.len();
+        debug_assert!(width.is_power_of_two());
+        let start = i & (width - 1);
+        if let Some(row) = self.0[start..].first_chunk::<4>() {
+            let scale = self.1[i >> width.trailing_zeros()];
+            crate::plonk::hinoki::binary_field::independent_products(*row, [scale; 4])
+        } else {
+            std::array::from_fn(|k| self.at(i + k))
+        }
+    }
     // Summing equality weights over a coordinate eliminates that coordinate.
     // This also works at Boolean challenges, with no divisions.
     fn split(self, width: usize) -> (Vec<F>, Vec<F>) {
@@ -211,7 +225,7 @@ impl Table<'_> {
 }
 
 struct Template {
-    components: [Vec<F>; 3],
+    components: Vec<Components>,
     scales: Vec<[F; 3]>,
 }
 
@@ -234,63 +248,85 @@ impl Plan {
                 let (gs, gl) = gates.split(p.width);
                 let (ls, ll) = products.split(p.width);
                 let scales = gs.into_iter().zip(ls).map(|(x, y)| [x, y, x * y]).collect();
-                let gate = |j| Table(&gl, g.1).at(p.gate / p.width + (j - b.gate));
-                let product = |j| Table(&ll, l.1).at(p.product / p.width + (j - b.product));
-                // Use separate instantiations so each linear evaluation
-                // eliminates the other leg and all bilinear products.
-                let mut components: [Vec<F>; 3] =
-                    std::array::from_fn(|_| vec![F::ZERO; b.work_len()]);
-                b.evaluate(&mut components[0], &gate, &|_| F::ZERO);
-                b.evaluate(&mut components[1], &|_| F::ZERO, &product);
-                b.evaluate(&mut components[2], &gate, &product);
-                for work in &mut components {
-                    b.propagate(work);
-                    work.copy_within(b.imports_start().., 1 + b.slots.len());
-                    work.truncate(1 + b.slots.len() + b.imports.len());
+                let gates = Table(&gl, g.1);
+                let products = Table(&ll, l.1);
+                let gate_index = |j| p.gate / p.width + (j - b.gate);
+                let product_index = |j| p.product / p.width + (j - b.product);
+                // Each register is linear in the three lane scales x, y
+                // and x*y. Route all three coefficients in one traversal.
+                let mut work = vec![Components([F::ZERO; 3]); b.work_len()];
+                b.evaluate_with(
+                    &mut work,
+                    &|j| gates.at(gate_index(j)),
+                    &|j| products.at(product_index(j)),
+                    &|j| gates.four(gate_index(j)),
+                    &|j| products.four(product_index(j)),
+                );
+                b.propagate(&mut work);
+                work.copy_within(b.imports_start().., 1 + b.slots.len());
+                work.truncate(1 + b.slots.len() + b.imports.len());
+                Template {
+                    components: work,
+                    scales,
                 }
-                // Subtracting both linear terms from the joint evaluation
-                // leaves the bilinear part. Subtraction is XOR in this field.
-                let [a, b, c] = &mut components;
-                for ((z, &x), &y) in c.iter_mut().zip(a.iter()).zip(b.iter()) {
-                    *z += x + y
-                }
-                Template { components, scales }
             })
             .collect();
 
         let prefix = order.map_or(0, |o| o.prefix);
-        let mut buffer = vec![F::ZERO; self.blocks.last()?.slots.end - prefix];
-        let mut end = buffer.len();
+        let bits = self.blocks.last()?.slots.end - prefix;
+        // Finalized slots grow from the front. The tail holds the current
+        // block's temporary registers and can be reused by the next block.
+        let mut retained = 0;
+        let mut capacity = bits;
+        for (b, p) in self.blocks.iter().zip(&layout.positions).rev() {
+            if p.width == 1 {
+                capacity = capacity.max(retained + b.work_len());
+            }
+            if p.width == 1 || order.is_none() {
+                retained += b.slots.len();
+            }
+        }
+        let mut buffer = Vec::with_capacity(capacity);
         let mut offsets = vec![0; self.blocks.len()];
         let mut updates = Vec::new();
         let mut pending = vec![vec![]; self.blocks.len()];
         let mut constant = F::ZERO;
-        let mut scratch = vec![];
         for (i, b) in self.blocks.iter().enumerate().rev() {
             let p = layout.positions[i];
             let n = b.slots.len();
-            if p.width == 1 || order.is_none() {
-                end -= n;
-            }
-            offsets[i] = end;
+            let start = buffer.len();
+            offsets[i] = start;
             if p.width == 1 {
-                scratch.clear();
-                scratch.resize(b.work_len(), F::ZERO);
-                b.evaluate(&mut scratch, &|j| gates.at(p.gate + (j - b.gate)), &|j| {
-                    products.at(p.product + (j - b.product))
-                });
-                constant += b.finish(i, &mut scratch, &mut pending);
-                buffer[end..end + n].copy_from_slice(&scratch[1..1 + n]);
+                // Register zero holds the constant. Borrow the last finished
+                // slot for it, or shift just the initial block into place.
+                let base = start.saturating_sub(1);
+                buffer.resize(base + b.work_len(), F::ZERO);
+                let work = &mut buffer[base..];
+                let saved = std::mem::replace(&mut work[0], F::ZERO);
+                b.evaluate_with(
+                    work,
+                    &|j| gates.at(p.gate + (j - b.gate)),
+                    &|j| products.at(p.product + (j - b.product)),
+                    &|j| gates.four(p.gate + (j - b.gate)),
+                    &|j| products.four(p.product + (j - b.product)),
+                );
+                constant += b.finish(i, work, &mut pending);
+                if start == 0 {
+                    work.copy_within(1..1 + n, 0);
+                } else {
+                    work[0] = saved;
+                }
+                buffer.truncate(start + n);
                 continue;
             }
             let t = &templates[p.group];
             let [x, y, z] = t.scales[p.lane];
-            let [a, d, c] = &t.components;
             let combine = |j: usize| {
                 let mut sum = ProductSum::default();
-                sum.add(a[j], x);
-                sum.add(d[j], y);
-                sum.add(c[j], z);
+                let [a, d, c] = t.components[j].0;
+                sum.add(a, x);
+                sum.add(d, y);
+                sum.add(c, z);
                 sum.sum()
             };
             constant += combine(0);
@@ -299,7 +335,8 @@ impl Plan {
                     updates.push((i, std::mem::take(&mut pending[i])));
                 }
             } else {
-                let output = &mut buffer[end..end + n];
+                buffer.resize(start + n, F::ZERO);
+                let output = &mut buffer[start..];
                 for (j, w) in output.iter_mut().enumerate() {
                     *w = combine(j + 1)
                 }
@@ -311,7 +348,7 @@ impl Plan {
                 pending[owner].push((r, combine(1 + n + j)));
             }
         }
-        assert_eq!(end, 0);
+        assert_eq!(buffer.len(), bits);
         Some((
             ProjectedSlots {
                 plan: self,
@@ -321,5 +358,256 @@ impl Plan {
             },
             constant,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batched_weights_match_individual_lookups_across_rows() {
+        let high = [F::ONE, F::ZERO, F::from_bits(u128::MAX), F::from_bits(7)];
+        let low = std::array::from_fn::<_, 8, _>(|i| F::from_bits((i as u128 + 1) << 120));
+        for width in [1, 2, 4, 8] {
+            let table = Table(&low[..width], &high);
+            for i in 0..=width * high.len() - 4 {
+                assert_eq!(table.four(i), std::array::from_fn(|k| table.at(i + k)));
+            }
+        }
+    }
+
+    use super::super::PRODUCT;
+    use crate::plonk::hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire};
+
+    // The ripple-carry addition of the BLAKE2 gadget: each carry is
+    // x + (x + y)(x + carry), and each sum bit is a derived form.
+    fn add(b: &mut BinaryCircuitBuilder, x: &[BinaryWire], y: &[BinaryWire]) -> Vec<BinaryWire> {
+        let mut carry = BinaryWire::constant(false);
+        (0..x.len())
+            .map(|i| {
+                let p = x[i].clone().xor(&y[i]).unwrap();
+                let sum = p.clone().xor(&carry).unwrap();
+                if i + 1 < x.len() {
+                    let other = x[i].clone().xor(&carry).unwrap();
+                    carry = b.assign(x[i].clone(), Some([p, other])).unwrap();
+                }
+                b.derive(sum).unwrap()
+            })
+            .collect()
+    }
+
+    fn rotate_xor(x: &[BinaryWire], y: &[BinaryWire], r: usize) -> Vec<BinaryWire> {
+        (0..x.len())
+            .map(|i| {
+                let j = (i + r) % x.len();
+                x[j].clone().xor(&y[j]).unwrap()
+            })
+            .collect()
+    }
+
+    // Identical blocks shaped like half a BLAKE2 mixing step over 64-bit
+    // words. Each block reads only the committed outputs of the block
+    // before it, so all of them qualify for groups. Adding a fresh word
+    // to a sum computed in the same block compiles into one merged carry
+    // run per addition.
+    fn mixing_blocks(blocks: usize) -> BinaryCircuit {
+        let mut b = BinaryCircuitBuilder::new().require_aligned_projection();
+        let mut state: Vec<Vec<BinaryWire>> = (0..5)
+            .map(|_| (0..64).map(|_| b.input().unwrap()).collect())
+            .collect();
+        b.projection_boundary();
+        for _ in 0..blocks {
+            let [x, y, z, w, m] = &state[..] else {
+                unreachable!()
+            };
+            let xy = add(&mut b, x, y);
+            let x = add(&mut b, &xy, m);
+            let w = rotate_xor(w, &x, 32);
+            let z = add(&mut b, z, &w);
+            let y = rotate_xor(y, &z, 24);
+            let m = rotate_xor(m, &z, 7);
+            state = [x, y, z, w, m]
+                .iter()
+                .map(|word| {
+                    word.iter()
+                        .map(|bit| b.assign(bit.clone(), None).unwrap())
+                        .collect()
+                })
+                .collect();
+            b.projection_boundary();
+        }
+        b.build()
+    }
+
+    // Weight every gate, left factor and right factor (product weight times
+    // gate weight) straight from the circuit's own forms, then substitute
+    // the derived forms in reverse. No compiled instruction is read.
+    fn direct_walk(c: &BinaryCircuit, g: &[F], l: &[F]) -> (Vec<F>, F) {
+        use super::super::super::{Affine, Wire};
+        fn spread(
+            c: &BinaryCircuit,
+            f: &Affine,
+            w: F,
+            slots: &mut [F],
+            derived: &mut [F],
+            constant: &mut F,
+        ) {
+            if f.constant() {
+                *constant += w;
+            }
+            for wire in c.wires(f) {
+                match wire {
+                    Wire::Witness(i) => slots[i as usize] += w,
+                    Wire::Derived(i) => derived[i as usize] += w,
+                }
+            }
+        }
+        let mut slots = vec![F::ZERO; c.bits];
+        let mut derived = vec![F::ZERO; c.derived.len()];
+        let mut constant = F::ZERO;
+        let mut p = 0;
+        for (i, (gate, factors)) in c.gates_with_products().enumerate() {
+            slots[gate.output as usize] += g[i];
+            spread(
+                c,
+                &gate.linear,
+                g[i],
+                &mut slots,
+                &mut derived,
+                &mut constant,
+            );
+            if let Some([left, right]) = factors {
+                spread(c, left, l[p], &mut slots, &mut derived, &mut constant);
+                spread(
+                    c,
+                    right,
+                    l[p] * g[i],
+                    &mut slots,
+                    &mut derived,
+                    &mut constant,
+                );
+                p += 1;
+            }
+        }
+        for (i, f) in c.derived.iter().enumerate().rev() {
+            let w = derived[i];
+            spread(c, f, w, &mut slots, &mut derived, &mut constant);
+        }
+        (slots, constant)
+    }
+
+    // The gate offset within its block and the length of each merged carry run.
+    fn carry_runs(block: &super::super::Block) -> Vec<(usize, usize)> {
+        let mut runs = Vec::new();
+        let mut i = 0;
+        for page in block.gates.iter() {
+            let mut code = &page[..];
+            while !code.is_empty() {
+                if code[0] == PRODUCT {
+                    runs.push((i, code[1] as usize));
+                    i += code[1] as usize;
+                    code = &code[6..];
+                } else if code[0] & PRODUCT != 0 {
+                    i += 1;
+                    code = &code[4..];
+                } else {
+                    code = &code[1..];
+                    let mut forms = 1;
+                    while forms > 0 {
+                        let header = code[0];
+                        forms += if header & PRODUCT != 0 { 1 } else { -1 };
+                        code = &code[1 + (header & !PRODUCT) as usize..];
+                    }
+                    i += 1;
+                }
+            }
+        }
+        runs
+    }
+
+    #[test]
+    fn grouped_carry_runs_match_the_block_by_block_projection() {
+        let circuit = mixing_blocks(24);
+        let plan = circuit.projection.as_ref().unwrap();
+        let layout = plan.alignment.as_ref().unwrap();
+        let low = 64;
+        let gate_count = circuit.gates.len();
+        let product_count = circuit.products.len();
+        // Every block forms a group, of 16 and of 8. Each grouped block
+        // has merged carry runs; some of their groups of four straddle a
+        // row of the reduced table and some fit inside one.
+        let widths: Vec<_> = layout.positions.iter().map(|p| p.width).collect();
+        assert_eq!(widths.iter().filter(|&&w| w == 16).count(), 16);
+        assert_eq!(widths.iter().filter(|&&w| w == 8).count(), 8);
+        let (mut straddle, mut inside) = (0, 0);
+        for (block, p) in plan.blocks.iter().zip(&layout.positions) {
+            if p.width == 1 {
+                continue;
+            }
+            let runs = carry_runs(block);
+            assert!(runs.iter().any(|&(_, n)| n >= 64 / 2), "{runs:?}");
+            let row = low / p.width;
+            for (offset, n) in runs {
+                for k in (0..n / 4 * 4).step_by(4) {
+                    let index = p.gate / p.width + offset + k;
+                    if index % row + 4 > row {
+                        straddle += 1;
+                    } else {
+                        inside += 1;
+                    }
+                }
+            }
+        }
+        assert!(straddle > 0 && inside > 0, "{straddle} {inside}");
+
+        let [g, l] = plan.permutations().unwrap();
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u128;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(0x2545_f491_4f6c_dd1d)
+                .wrapping_add(0x6a09_e667);
+            F::from_bits(seed ^ (seed << 64))
+        };
+        // Grouping sums the low half over the lane coordinates, so it must
+        // be an equality table. The high half can be any weights.
+        let mut table = |n: usize| {
+            let point: Vec<F> = (0..low.trailing_zeros()).map(|_| next()).collect();
+            let lo: Vec<F> = (0..low)
+                .map(|i| {
+                    (point.iter().enumerate()).fold(F::ONE, |acc, (bit, &r)| {
+                        acc * if i >> bit & 1 == 1 { r } else { F::ONE + r }
+                    })
+                })
+                .collect();
+            let hi: Vec<F> = (0..n.div_ceil(low)).map(|_| next()).collect();
+            (lo, hi)
+        };
+        let gates = table(gate_count);
+        let products = table(product_count);
+        let at = |(lo, hi): &(Vec<F>, Vec<F>), i: usize| Table(lo, hi).at(i);
+        let (expected, constant) = plan.project(
+            |i| at(&gates, g[i] as usize),
+            |i| at(&products, l[i] as usize),
+        );
+        let (actual, value) = plan
+            .aligned_project((&gates.0, &gates.1), (&products.0, &products.1), None)
+            .unwrap();
+        assert_eq!(value, constant);
+        let expected: Vec<F> = expected.ordered().flatten().copied().collect();
+        let actual: Vec<F> = actual.ordered().flatten().copied().collect();
+        assert_eq!(actual.len(), expected.len());
+        if let Some(i) = (0..actual.len()).find(|&i| actual[i] != expected[i]) {
+            panic!("slot {i} differs from the block-by-block projection");
+        }
+        // The block-by-block projection shares the carry loop with the
+        // grouped one, so also compare with a walk of the circuit's forms.
+        let g: Vec<F> = g.iter().map(|&i| at(&gates, i as usize)).collect();
+        let l: Vec<F> = l.iter().map(|&i| at(&products, i as usize)).collect();
+        let (walked, walked_constant) = direct_walk(&circuit, &g, &l);
+        assert_eq!(walked_constant, constant);
+        if let Some(i) = (0..actual.len()).find(|&i| actual[i] != walked[i]) {
+            panic!("slot {i} differs from a direct walk");
+        }
     }
 }
