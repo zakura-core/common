@@ -1,12 +1,16 @@
 //! Specialize Halo 2 gates on the full domain and lookups on the usable rows.
 //! Resolve each copy cycle to a wire, including its fixed and instance endpoints.
 
-use std::collections::{BTreeMap, BTreeSet};
+use alloc::{
+    boxed::Box,
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 
-#[cfg(not(hinoki_device))]
+use crate::multicore::prelude::*;
+#[cfg(feature = "std")]
 use crate::plonk::{Any, Expression, keygen::assembly::Assembled};
 use ff::{Field, PrimeField};
-use maybe_rayon::prelude::*;
 use pasta_curves::pallas::Base as Fp;
 
 use crate::plonk::hinoki::InstanceShape;
@@ -341,7 +345,7 @@ impl CopyAliases {
 }
 
 impl Layout {
-    #[cfg(not(hinoki_device))]
+    #[cfg(feature = "std")]
     pub(super) fn compile(
         data: &Assembled<Fp>,
         instance: Option<&InstanceShape>,
@@ -447,7 +451,7 @@ impl Layout {
                     let (column, row) = current;
                     if column >= copy_columns.len()
                         || row >= active
-                        || std::mem::replace(&mut seen[column * rows + row], true)
+                        || core::mem::replace(&mut seen[column * rows + row], true)
                     {
                         return Err("invalid active copy cycle");
                     }

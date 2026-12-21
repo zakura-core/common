@@ -4,11 +4,13 @@ use crate::multicore::prelude::*;
 use alloc::{vec, vec::Vec};
 
 use crate::multicore::TheBestReduce;
+#[cfg(feature = "std")]
+use crate::plonk::hinoki::circuit::binary_circuit::projection::ProjectedSlots;
 use crate::plonk::hinoki::{
     BinaryCircuit,
     binary_field::{F128 as Gf, ProductSum, equality_table as eq_table, interpolate},
     circuit::{
-        binary_circuit::{Affine, Wire, projection::ProjectedSlots},
+        binary_circuit::{Affine, Wire},
         relation::{BoundBits, SeparatedBinary},
     },
     pcs::{CircuitMasks, Exchange, MaskState, MaskedCircuit, Shape, SumClaimGf},
@@ -294,6 +296,7 @@ impl ProductTables {
 /// the circuit at the terminal point or holds a rescaled projection.
 enum BinaryProjection<'a> {
     Forward(BinaryEvaluation<'a>),
+    #[cfg(feature = "std")]
     Prepared {
         slots: ProjectedSlots<'a>,
         inverse: Gf,
@@ -348,6 +351,7 @@ impl SlotLayout<'_> {
 
     // Split at column boundaries before distributing work. Each fragment
     // borrows the coefficients and row weights for a single column.
+    #[cfg(feature = "std")]
     fn for_each_fragment<'a>(
         &self,
         slots: &'a ProjectedSlots<'_>,
@@ -367,6 +371,7 @@ impl SlotLayout<'_> {
         });
     }
 
+    #[cfg(feature = "std")]
     fn evaluate_slots(
         &self,
         slots: &ProjectedSlots<'_>,
@@ -402,7 +407,7 @@ impl SlotLayout<'_> {
 fn fold_columns(sums: &mut [ProductSum], columns: &[Gf]) -> Gf {
     let mut total = ProductSum::default();
     for (sum, &column) in sums.iter_mut().zip(columns) {
-        total.add(std::mem::take(sum).sum(), column);
+        total.add(core::mem::take(sum).sum(), column);
     }
     total.sum()
 }
@@ -433,6 +438,7 @@ impl BinaryWeights<'_> {
                     });
                 evaluation.evaluate(&slots)
             }
+            #[cfg(feature = "std")]
             BinaryProjection::Prepared { slots, inverse } => {
                 // Restore the slot contribution before adding independent bindings.
                 self.layout.evaluate_slots(slots, rows, columns, &mut sums) * *inverse
@@ -458,6 +464,23 @@ struct BinaryEvaluation<'a> {
 }
 
 impl<'a> BinaryEvaluation<'a> {
+    /// Without `std` a circuit has no plan, so its projection stays forward.
+    #[cfg(not(feature = "std"))]
+    fn deferred(
+        self,
+        start: usize,
+        bindings: Option<BindingWeights<'a>>,
+    ) -> (BinaryWeights<'a>, Gf) {
+        let constant = self.constant();
+        let weights = BinaryWeights {
+            projection: BinaryProjection::Forward(self),
+            layout: SlotLayout { start, bindings },
+            scale: Gf::ONE,
+        };
+        (weights, constant)
+    }
+
+    #[cfg(feature = "std")]
     fn deferred(
         self,
         start: usize,
@@ -898,7 +921,7 @@ fn project<'a>(
     };
     layout.for_each_run(
         binary_coefficients.len(),
-        std::iter::once(binary_coefficients.as_slice()),
+        core::iter::once(binary_coefficients.as_slice()),
         |bit, run| coefficients.copy_run(bit, run),
     );
     drop(binary_coefficients);

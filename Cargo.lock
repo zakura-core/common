@@ -3434,6 +3434,7 @@ dependencies = [
  "rand_core 0.10.1",
  "ruzstd",
  "serde",
+ "spin 0.9.9",
  "tracing",
  "zakura-pasta-curves",
  "zstd",

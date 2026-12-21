@@ -3,5 +3,5 @@
 pub(super) mod binary_circuit;
 pub(super) mod layout;
 pub(super) mod relation;
-#[cfg(not(hinoki_device))]
+#[cfg(feature = "std")]
 pub(super) mod synthesis;

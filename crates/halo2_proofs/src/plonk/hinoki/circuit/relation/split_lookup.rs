@@ -1,9 +1,9 @@
-#[cfg(not(hinoki_device))]
+#[cfg(feature = "std")]
 use super::Compiler;
 use super::{BitProduct, LookupKind, Poly, Step, Value, Var, table_index};
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use ff::Field;
 use pasta_curves::pallas::Base as Fp;
-use std::collections::BTreeMap;
 
 const INDEX_BITS: usize = 10;
 pub(in crate::plonk::hinoki) const SIDE_BITS: usize = 3;
@@ -15,7 +15,7 @@ pub(in crate::plonk::hinoki) const SELECTION_LOG: usize = 2 * SIDE_BITS;
 
 /// Two coordinate equations per query share one fixed coefficient matrix.
 #[cfg_attr(
-    any(feature = "device-key", hinoki_device),
+    any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub(in crate::plonk::hinoki) struct SplitSelection {
@@ -24,7 +24,7 @@ pub(in crate::plonk::hinoki) struct SplitSelection {
 }
 
 #[cfg_attr(
-    any(feature = "device-key", hinoki_device),
+    any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub(in crate::plonk::hinoki) struct SelectionRow {
@@ -129,7 +129,7 @@ fn selection_slots<const N: usize>(
     Ok(slots)
 }
 
-#[cfg(not(hinoki_device))]
+#[cfg(feature = "std")]
 impl Compiler {
     pub(super) fn split_lookup(
         &mut self,
@@ -168,8 +168,8 @@ impl Compiler {
         }
         let coefficients = (0..1 << SELECTION_LOG)
             .map(|lower| {
-                std::array::from_fn(|coordinate| {
-                    std::array::from_fn(|upper| {
+                core::array::from_fn(|coordinate| {
+                    core::array::from_fn(|upper| {
                         table[offset + lower + (upper << SELECTION_LOG)][offset + 1 + coordinate]
                     })
                 })
@@ -201,7 +201,7 @@ impl Compiler {
         } else {
             Value::Constant(Fp::ONE)
         };
-        let bits: [_; INDEX_BITS] = std::array::from_fn(|i| self.bit(index, i));
+        let bits: [_; INDEX_BITS] = core::array::from_fn(|i| self.bit(index, i));
         let (low, rest) = bits.split_at(SIDE_BITS);
         let (middle, high) = rest.split_at(SIDE_BITS);
         Ok([

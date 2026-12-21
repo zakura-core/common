@@ -3,13 +3,14 @@
 //! the final PCS authenticates is linear in the committed words.
 
 use super::{Exchange, F, FOLD_LOG, Shape};
+use alloc::{vec, vec::Vec};
 
 const TRIPLE_WORDS: usize = 6;
 const PRODUCT_CHECKS: usize = 4;
 
 #[derive(Clone, Copy)]
 #[cfg_attr(
-    any(feature = "device-key", hinoki_device),
+    any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub(in crate::plonk::hinoki) struct Layout {
@@ -167,7 +168,7 @@ impl<'a> State<'a> {
         required: &Affine,
     ) -> Option<()> {
         let start = self.layout.product(depth);
-        let [a, b, c, a_alt, b_alt, c_alt] = std::array::from_fn(|i| start + i);
+        let [a, b, c, a_alt, b_alt, c_alt] = core::array::from_fn(|i| start + i);
         let mut product_check = Affine::check(
             left.announced * right.announced,
             [(a, right.announced), (b, left.announced), (c, F::ONE)],

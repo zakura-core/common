@@ -1,8 +1,9 @@
 //! Integer row folds and their product encoding in the binary field.
 
-use std::sync::LazyLock;
+use crate::plonk::hinoki::LazyLock;
+use alloc::{boxed::Box, vec, vec::Vec};
 
-use maybe_rayon::prelude::*;
+use crate::multicore::prelude::*;
 
 use super::super::gkr::Images;
 use super::super::{F, FOLD_LOG, Packed, Shape, SumClaimGf, equality_table};
@@ -50,6 +51,84 @@ pub(super) fn factored_image(
     let split = low.len().trailing_zeros();
     let weight = (low[row & (low.len() - 1)] * high[row >> split]).coordinates();
     powers.word_image(u64::try_from(weight[fold]).expect("fp64 row exponent"))
+}
+
+/// The [`factored_image`]s of the first rows, kept for the GKR's repeated
+/// passes over the rows. Later rows are recomputed on every read.
+///
+/// The images are kept as bits in buffers the build supplies, each holding a
+/// run of rows with fold 0 then fold 1, so a device can lend memory it holds
+/// for something else.
+pub(super) struct ImageCache(Vec<Vec<u128>>);
+
+impl ImageCache {
+    /// Computes both folds' images for as many of the `rows` rows as the
+    /// buffers from [`image_cache_buffers`] hold.
+    pub(super) fn new(powers: &Powers, factors: (&[Fq2], &[Fq2]), rows: usize) -> Self {
+        let mut buffers = image_cache_buffers(rows * 2 * size_of::<u128>());
+        let mut row = 0;
+        for buffer in &mut buffers {
+            while row < rows && buffer.len() + 2 <= buffer.capacity() {
+                buffer.extend([0, 1].map(|fold| factored_image(powers, factors, fold, row).bits()));
+                row += 1;
+            }
+        }
+        Self(buffers)
+    }
+
+    /// The image [`factored_image`] returns, from the cache if it holds the row.
+    pub(super) fn image(
+        &self,
+        powers: &Powers,
+        factors: (&[Fq2], &[Fq2]),
+        fold: usize,
+        row: usize,
+    ) -> F {
+        let mut index = 2 * row + fold;
+        for buffer in &self.0 {
+            match buffer.get(index) {
+                Some(&bits) => return F::from_bits(bits),
+                None => index -= buffer.len(),
+            }
+        }
+        factored_image(powers, factors, fold, row)
+    }
+}
+
+/// Empty buffers for [`ImageCache`], for up to `bytes` of images: on a
+/// device as much as its heap has room for, and otherwise none, so the
+/// prover's measure is its least memory.
+fn image_cache_buffers(bytes: usize) -> Vec<Vec<u128>> {
+    #[cfg(feature = "device-prover")]
+    if let Some(device) = crate::plonk::hinoki::lowmem::device() {
+        return (device.image_cache_buffers)(bytes);
+    }
+    let _ = bytes;
+    #[cfg(all(test, feature = "device-key"))]
+    if let Some(capacities) = TEST_BUFFERS.with(core::cell::Cell::get) {
+        return capacities.iter().map(|&n| Vec::with_capacity(n)).collect();
+    }
+    Vec::new()
+}
+
+#[cfg(all(test, feature = "device-key"))]
+thread_local! {
+    /// Capacities of the buffers [`image_cache_buffers`] lends on this thread.
+    static TEST_BUFFERS: core::cell::Cell<Option<&'static [usize]>> =
+        const { core::cell::Cell::new(None) };
+}
+
+/// Runs `prove` with [`image_cache_buffers`] lending empty buffers of these
+/// capacities on this thread, as a device build lends its own.
+#[cfg(all(test, feature = "device-key"))]
+pub(in crate::plonk::hinoki) fn with_image_cache<T>(
+    capacities: &'static [usize],
+    prove: impl FnOnce() -> T,
+) -> T {
+    TEST_BUFFERS.with(|buffers| buffers.set(Some(capacities)));
+    let result = prove();
+    TEST_BUFFERS.with(|buffers| buffers.set(None));
+    result
 }
 
 /// Split `point` into the low and high halves of its equality table, so
@@ -145,7 +224,7 @@ pub(super) fn integer_folds_prefix<const N: usize>(
                     let addend = weights.each_ref().map(|v| v[first_row + i]);
                     for mask in 0..1 << i {
                         table[mask | (1 << i)] =
-                            std::array::from_fn(|fold| table[mask][fold] + addend[fold]);
+                            core::array::from_fn(|fold| table[mask][fold] + addend[fold]);
                     }
                 }
             }
@@ -205,7 +284,7 @@ fn power_tables<const N: usize>(bits: usize, window_bits: usize) -> [Vec<F>; N] 
     // X generates the multiplicative group of this polynomial field.
     // The test below checks all nine prime factors of its order.
     let mut base = F::from_bits(2);
-    std::array::from_fn(|window| {
+    core::array::from_fn(|window| {
         let width = (bits - window * window_bits).min(window_bits);
         let mut value = F::ONE;
         let table = (0..1 << width)
@@ -223,7 +302,7 @@ fn power_tables<const N: usize>(bits: usize, window_bits: usize) -> [Vec<F>; N] 
 impl Powers {
     pub(super) fn word_image(&self, exponent: u64) -> F {
         let mask = (1 << ROW_POWER_WINDOW) - 1;
-        let [a, b, c, d, e, f]: [F; ROW_POWER_WINDOWS] = std::array::from_fn(|i| {
+        let [a, b, c, d, e, f]: [F; ROW_POWER_WINDOWS] = core::array::from_fn(|i| {
             self.rows[i][((exponent >> (ROW_POWER_WINDOW * i)) & mask) as usize]
         });
         ((a * b) * (c * d)) * (e * f)

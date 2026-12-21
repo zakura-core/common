@@ -1,7 +1,7 @@
 //! Domain-separated BLAKE3 transcripts for the circuit and its opening.
 
 use super::binary_field::F128;
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 
 #[cfg(all(
     target_arch = "aarch64",
