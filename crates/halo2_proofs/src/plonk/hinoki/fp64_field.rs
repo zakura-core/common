@@ -1,6 +1,6 @@
 //! The fp64 field with modulus `2^64 - 59` and its quadratic extension.
 
-use std::ops::{Add, Mul, Sub};
+use core::ops::{Add, Mul, Sub};
 
 use super::transcript::Blake3Transcript;
 

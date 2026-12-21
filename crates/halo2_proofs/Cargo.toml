@@ -21,21 +21,21 @@ bench = false
 
 [dependencies]
 backtrace = { version = "0.3", optional = true }
-blake2b_simd = "1"
-blake3 = { version = "1.8", optional = true }
-ff = { version = "0.14", default-features = false, features = ["std"] }
+blake2b_simd = { version = "1", optional = true }
+blake3 = { version = "1.8", default-features = false, optional = true }
+ff = { version = "0.14", default-features = false, features = ["alloc"] }
 group = "0.14"
-maybe-rayon = { version = "0.1.0", default-features = false }
+maybe-rayon = { version = "0.1.0", default-features = false, optional = true }
 pasta_curves = { workspace = true, features = ["default", "deferred", "glv"] }
 plotters = { version = "0.3.0", optional = true, default-features = false }
-rand = { version = "0.10", features = ["sys_rng"], optional = true, default-features = false }
+rand = { version = "0.10", optional = true, default-features = false }
 rand_core = { version = "0.10", default-features = false }
 # Device-key serialization, for proving on a device without the circuit.
 postcard = { version = "1.1", default-features = false, features = ["alloc"], optional = true }
 # Low-memory device key: zstd frames, encoded on the host and decoded in pure Rust.
 ruzstd = { version = "0.8", default-features = false, optional = true }
 serde = { version = "1", default-features = false, features = ["alloc", "derive", "rc"], optional = true }
-tracing = "0.1"
+tracing = { version = "0.1", optional = true }
 zstd = { version = "0.13", optional = true }
 
 [target.'cfg(all(target_arch = "aarch64", target_family = "unix"))'.dependencies]
@@ -51,12 +51,12 @@ rand = { version = "0.10", features = ["sys_rng", "thread_rng"], default-feature
 rand_core = { version = "0.10", default-features = false }
 
 [features]
-batch = ["dep:rand"]
+batch = ["std", "dep:rand"]
 beta = []
-default = ["batch", "multicore"]
-dev-graph = ["plotters", "tabbycat"]
-gadget-traces = ["backtrace"]
-multicore = ["maybe-rayon/threads", "pasta_curves/multicore", "blake3?/rayon"]
+default = ["batch", "multicore", "std"]
+dev-graph = ["std", "plotters", "tabbycat"]
+gadget-traces = ["std", "backtrace"]
+multicore = ["std", "maybe-rayon/threads", "pasta_curves/multicore", "blake3?/rayon"]
 nightly = ["beta", "unstable-verifier-fingerprint"]
 # The Eisenstein-orbit MSM backend and the prepared fixed-base zero-check
 # (`Params::prepare_zero_checks`, routed through `MSM::eval`). Opt-in
@@ -68,6 +68,15 @@ portable = ["pasta_curves/portable"]
 sanity-checks = []
 # Preserve the former optional-dependency feature for existing consumers.
 # DOT rendering no longer needs the tabbycat crate.
+# Without `std` the crate keeps the circuit API, on `core` and `alloc`.
+std = [
+    "dep:blake2b_simd",
+    "dep:maybe-rayon",
+    "dep:tracing",
+    "blake3?/std",
+    "ff/std",
+    "rand?/sys_rng",
+]
 tabbycat = []
 test-dev-graph = [
     "dev-graph",
@@ -75,20 +84,20 @@ test-dev-graph = [
     "plotters/bitmap_encoder",
     "plotters/ttf",
 ]
-unstable-verifier-fingerprint = []
+unstable-verifier-fingerprint = ["std"]
 x86_64-asm = ["pasta_curves/x86_64-asm"]
 
 # Capture complete selected prover executions for Rust/Lean correspondence fixtures.
-unstable-prover-fingerprint = []
+unstable-prover-fingerprint = ["std"]
 
 # Capture-only circuit and key-generation layout exporters.
-unstable-circuit-fixtures = []
+unstable-circuit-fixtures = ["std"]
 
 # Experimental sumcheck backend over Pallas with BitZ + BEEP openings.
 unstable-hinoki = ["dep:blake3", "dep:rand", "dep:ruzstd"]
 
 # Serialize a low-memory Hinoki key for a device prover.
-device-key = ["unstable-hinoki", "dep:zstd", "dep:serde", "dep:postcard", "pasta_curves/serde"]
+device-key = ["std", "unstable-hinoki", "dep:zstd", "dep:serde", "dep:postcard", "pasta_curves/serde"]
 
 [[example]]
 name = "circuit-layout"

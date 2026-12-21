@@ -4,7 +4,8 @@
 
 mod lookup_selection;
 
-use std::ops::Range;
+use alloc::{vec, vec::Vec};
+use core::ops::Range;
 
 use ff::Field;
 use pasta_curves::pallas::Base as Fp;
@@ -67,7 +68,7 @@ impl ProverTables {
 
     fn fold(&mut self, at: Fp) {
         for table in self.gates.iter_mut().flatten() {
-            *table = fold(std::mem::take(table), at);
+            *table = fold(core::mem::take(table), at);
         }
         for selection in &mut self.selections {
             selection.fold(at);
@@ -279,7 +280,7 @@ impl Layout {
             }
         }
         for selected in &relation.selections {
-            let weights = std::array::from_fn(|_| {
+            let weights = core::array::from_fn(|_| {
                 power *= eta;
                 project(next, power);
                 next += 1;
@@ -294,7 +295,7 @@ impl Layout {
         self.groups
             .iter()
             .map(|group| group.degree)
-            .chain(std::iter::repeat_n(3, self.selections))
+            .chain(core::iter::repeat_n(3, self.selections))
     }
 }
 

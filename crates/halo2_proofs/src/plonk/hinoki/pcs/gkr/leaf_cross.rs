@@ -1,7 +1,8 @@
 //! Reuse cross sums across the first three rounds on the witness leaves.
 
 #[cfg(feature = "multicore")]
-use maybe_rayon::prelude::*;
+use crate::multicore::prelude::*;
+use alloc::vec::Vec;
 
 use super::{BitLinearMap, F, FOLD_LOG, Forest, ProductSum, equality_table};
 use crate::multicore::TheBestReduce;
@@ -23,7 +24,7 @@ impl Accumulator {
         let left = self.left.map(ProductSum::sum);
         let right = self.right.map(ProductSum::sum);
         let cross = self.cross.map(|row| row.map(ProductSum::sum));
-        std::array::from_fn(|i| std::array::from_fn(|j| left[i] + right[j] + cross[i][j]))
+        core::array::from_fn(|i| core::array::from_fn(|j| left[i] + right[j] + cross[i][j]))
     }
 }
 
@@ -46,7 +47,7 @@ impl CrossSums {
                 let mut acc = Accumulator::default();
                 for (i, &row_weight) in row_weights.iter().enumerate() {
                     let row = block * BLOCK_ROWS + i;
-                    let left_rows = std::array::from_fn::<_, CORNERS, _>(|i| row + i * stride);
+                    let left_rows = core::array::from_fn::<_, CORNERS, _>(|i| row + i * stride);
                     let right_rows = left_rows.map(|r| r + CORNERS * stride);
                     let mut left_sums = [F::ZERO; CORNERS];
                     let mut right_sums = [F::ZERO; CORNERS];
