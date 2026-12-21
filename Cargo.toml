@@ -207,3 +207,7 @@ opt-level = 3
 
 [profile.test.package.sha2]
 opt-level = 3
+
+# The v2 Bonsai profile (W375) is unreleased: valargroup/bonsai's branch that adds it.
+[patch.crates-io]
+zpq-blake2-160 = { git = "https://github.com/valargroup/bonsai.git", rev = "629f5ec7a2e60e9c988dbdd405c49d3b88a4c350" }

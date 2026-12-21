@@ -11,8 +11,13 @@ use core::fmt;
 
 #[cfg(feature = "key-switch-device")]
 pub mod device;
+mod join_split;
 #[cfg(any(feature = "recovery-circuit", feature = "key-switch-device"))]
 pub(crate) mod key_switch;
+
+pub use join_split::{
+    JOINSPLIT_SIZES, JoinSplitPublic, JoinSplitWitness, PaymentAuthorization, TreePath,
+};
 
 use crate::{
     keys::{FullViewingKey, SpendingKey},
@@ -43,32 +48,32 @@ pub const BONSAI_PUBLIC_SEED_BYTES: usize = NODE / u8::BITS as usize;
 
 /// The personalization of the BLAKE2b-512 digest whose first 32 bytes are a
 /// Bonsai key's digest.
-const BONSAI_KEY_ID_PERSONALIZATION: &[u8; 16] = b"ZcashBonsaiKeyID";
+pub(crate) const BONSAI_KEY_ID_PERSONALIZATION: &[u8; 16] = b"ZcashBonsaiKeyID";
 /// Bits of a W375 node: an 18-byte public seed, root, chain value or path sibling.
-const NODE: usize = 8 * 18;
+pub(crate) const NODE: usize = 8 * 18;
 /// FORS openings, each a secret and a path of this height.
-const FORS_TREES: usize = 18;
+pub(crate) const FORS_TREES: usize = 18;
 /// See [`FORS_TREES`].
-const FORS_HEIGHT: usize = 10;
+pub(crate) const FORS_HEIGHT: usize = 10;
 /// Hypertree layer heights, bottom first.
-const HEIGHTS: [usize; 2] = [9, 11];
+pub(crate) const HEIGHTS: [usize; 2] = [9, 11];
 /// The height of the whole hypertree.
-const TOTAL_HEIGHT: usize = HEIGHTS[0] + HEIGHTS[1];
+pub(crate) const TOTAL_HEIGHT: usize = HEIGHTS[0] + HEIGHTS[1];
 /// One base-2 chain per bit of a node.
-const CHAINS: usize = NODE;
+pub(crate) const CHAINS: usize = NODE;
 /// Bits of the counter in front of each one-time signature.
-const COUNTER: usize = 32;
+pub(crate) const COUNTER: usize = 32;
 /// Bonsai public key bytes: the public seed and the root.
-const PUBLIC_KEY_BYTES: usize = 2 * NODE / 8;
+pub(crate) const PUBLIC_KEY_BYTES: usize = 2 * NODE / 8;
 /// Bonsai signature bytes: the randomizer, FORS, then a one-time signature and a path
 /// for each layer.
-const SIGNATURE_BYTES: usize = (NODE
+pub(crate) const SIGNATURE_BYTES: usize = (NODE
     + FORS_TREES * (1 + FORS_HEIGHT) * NODE
     + HEIGHTS.len() * (COUNTER + CHAINS * NODE)
     + TOTAL_HEIGHT * NODE)
     / 8;
 /// The signing context of a hardware wallet payment. Not assigned yet.
-const CONTEXT: &[u8] = b"Zcash Ironwood HW spend";
+pub(crate) const CONTEXT: &[u8] = b"Zcash Ironwood HW spend";
 
 /// The commitment `C` to a wallet's keys and to `extra`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

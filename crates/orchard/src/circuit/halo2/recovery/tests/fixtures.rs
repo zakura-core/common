@@ -8,9 +8,10 @@ use crate::backend::halo2_proofs::{dev::MockProver, plonk::Circuit};
 use crate::constants::L_VALUE;
 
 use super::super::{
-    BALANCE_COLUMN, BALANCE_ROW, COMMITMENT_ROW, FIELD_BYTES, Fp, NULLIFIER_ROW, PRIMARY_COLUMN,
-    ROOT_ROW, ROW_LOG, SIGHASH_COLUMN,
+    BALANCE_COLUMN, BALANCE_ROW, FIELD_BYTES, Fp, NULLIFIER_ROW, PINNED_NOTES, PRIMARY_COLUMN,
+    ROOT_ROW, SIGHASH_COLUMN, commitment_row,
     proof::{PROFILE, RecoveryKey},
+    row_log,
 };
 use super::join_split_fixture;
 
@@ -23,7 +24,7 @@ fn stored_join_split_proof_verifies() {
     let circuit = circuit.with_blake2b::<true>();
     let instances = instance.to_halo2_instance();
     let anchor = instance.anchor.root;
-    let fixture = MockProver::run(ROW_LOG, &circuit, instances.clone()).unwrap();
+    let fixture = MockProver::run(row_log(PINNED_NOTES), &circuit, instances.clone()).unwrap();
     if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
         let key = RecoveryKey::compile_for_test(&circuit, PROFILE).unwrap();
         fixture.assert_satisfied();
@@ -90,8 +91,8 @@ fn stored_join_split_proof_verifies() {
         (PRIMARY_COLUMN, ROOT_ROW + 1),
         (PRIMARY_COLUMN, NULLIFIER_ROW),
         (PRIMARY_COLUMN, NULLIFIER_ROW + 1),
-        (PRIMARY_COLUMN, COMMITMENT_ROW),
-        (PRIMARY_COLUMN, COMMITMENT_ROW + 1),
+        (PRIMARY_COLUMN, commitment_row(PINNED_NOTES)),
+        (PRIMARY_COLUMN, commitment_row(PINNED_NOTES) + 1),
         (SIGHASH_COLUMN, 0),
         (SIGHASH_COLUMN, 1),
         (BALANCE_COLUMN, BALANCE_ROW),
