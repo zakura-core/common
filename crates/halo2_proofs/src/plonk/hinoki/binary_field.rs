@@ -46,7 +46,7 @@ impl F128 {
         let high = (self.0 >> 64) as u64;
         let low = carryless(low, low);
         let high = carryless(high, high);
-        Self(reduce_product([low, low ^ high, high]))
+        Self(reduce(low, high))
     }
 
     pub(super) fn inverse(self) -> Self {
@@ -144,12 +144,16 @@ fn product_parts(left: F128, right: F128) -> [u128; 3] {
     unsafe {
         let a: uint64x2_t = transmute(left.0);
         let b: uint64x2_t = transmute(right.0);
-        let ax = veorq_u64(a, vextq_u64::<1>(a, a));
-        let bx = veorq_u64(b, vextq_u64::<1>(b, b));
+        // Swapping one operand gives both cross products directly.
+        // This trades one extra PMULL for fewer lane operations.
+        let swapped = vextq_u64::<1>(b, b);
+        let upper_product =
+            |x, y| vmull_high_p64(vreinterpretq_p64_u64(x), vreinterpretq_p64_u64(y));
         [
             vmull_p64(vgetq_lane_u64::<0>(a), vgetq_lane_u64::<0>(b)),
-            vmull_p64(vgetq_lane_u64::<0>(ax), vgetq_lane_u64::<0>(bx)),
-            vmull_high_p64(transmute(a), transmute(b)),
+            vmull_p64(vgetq_lane_u64::<0>(a), vgetq_lane_u64::<0>(swapped))
+                ^ upper_product(a, swapped),
+            upper_product(a, b),
         ]
     }
 }
@@ -173,14 +177,18 @@ fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
         let middle: uint64x2_t = transmute(middle);
         let high: uint64x2_t = transmute(high);
         let zero = vdupq_n_u64(0);
-        let cross = veor3q_u64(low, middle, high);
-        let low = veorq_u64(low, vextq_u64::<1>(zero, cross));
-        let high = veorq_u64(high, vextq_u64::<1>(cross, zero));
+        // In base t = X^64 the product is low + middle*t + high*t².
+        // Substitute t² = 0x87 in the upper limb of high first. Its
+        // contribution joins middle before folding the remaining t².
         let polynomial = vdupq_n_u64(0x87);
-        let upper: uint64x2_t = transmute(vmull_high_p64(transmute(high), transmute(polynomial)));
-        let low_limb = veorq_u64(high, vextq_u64::<1>(upper, zero));
-        let lower: uint64x2_t = transmute(vmull_p64(vgetq_lane_u64::<0>(low_limb), 0x87));
-        transmute(veor3q_u64(low, lower, vextq_u64::<1>(zero, upper)))
+        let upper: uint64x2_t = transmute(vmull_high_p64(
+            vreinterpretq_p64_u64(high),
+            vreinterpretq_p64_u64(polynomial),
+        ));
+        let mid = veorq_u64(middle, upper);
+        let spill = vgetq_lane_u64::<0>(high) ^ vgetq_lane_u64::<1>(mid);
+        let lower: uint64x2_t = transmute(vmull_p64(spill, 0x87));
+        transmute(veor3q_u64(low, lower, vextq_u64::<1>(zero, mid)))
     }
 }
 
@@ -191,7 +199,8 @@ pub(super) fn independent_products<const N: usize>(a: [F128; N], b: [F128; N]) -
     parts.map(|p| F128(reduce_product(p)))
 }
 
-/// Accumulate the three Karatsuba products before combining and reducing them.
+/// Accumulate the three parts from the active multiplication backend
+/// and reduce once. Each backend combines the middle term differently.
 #[derive(Default)]
 pub(super) struct ProductSum([u128; 3]);
 
@@ -229,11 +238,7 @@ impl ProductSum {
 
 /// Multiply the upper half by X^7 + X^2 + X + 1. Fold the spill
 /// into the lower limb before its carryless multiply.
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    any(test, not(all(target_feature = "sha3", target_endian = "little")))
-))]
+#[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
 #[inline(always)]
 fn reduce(low: u128, high: u128) -> u128 {
     let upper = carryless((high >> 64) as u64, 0x87);
@@ -410,8 +415,8 @@ mod tests {
 
     #[test]
     fn field_products_match_a_bitwise_reference() {
-        // On some targets `reduce` is not the reduction behind `Mul`, `square`
-        // and `ProductSum`. Check those directly, including both folding steps.
+        // Products and squares can use different reductions. Check both
+        // directly, including both folding steps.
         for i in 0..128 {
             let a = 1u128 << i;
             assert_eq!(F128(a).square().0, reference_product(a, a));
