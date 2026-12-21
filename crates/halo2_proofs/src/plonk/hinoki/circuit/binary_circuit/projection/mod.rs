@@ -128,7 +128,9 @@ mod tests {
             block(0..1, 0..1, vec![]),
             block(1..2, 1..2, vec![(0, 2)]),
         ]);
-        assert_eq!(plan.schedule(1).batches.len(), 2);
+        for width in [1, 2] {
+            assert_eq!(plan.schedule(width).batches, [[1], [0]]);
+        }
     }
 
     #[test]
