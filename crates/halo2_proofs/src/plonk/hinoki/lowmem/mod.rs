@@ -14,6 +14,8 @@ pub(in crate::plonk::hinoki) mod compact;
 pub(in crate::plonk::hinoki) use compact::CompactBinary;
 
 use alloc::{string::String, vec, vec::Vec};
+#[cfg(feature = "device-prover")]
+use ff::PrimeField;
 use pasta_curves::pallas::Base as Fp;
 
 #[cfg(any(feature = "std", feature = "device-prover"))]
@@ -29,7 +31,9 @@ use super::{HinokiKey, HinokiProof, binary_field::F128};
 pub struct Device {
     /// Fills a seed from a cryptographically secure generator, or returns
     /// `false` when it can't, which fails the proof instead of proving from
-    /// a weak seed.
+    /// a weak seed. The prover hashes each seed with the witness, so a
+    /// generator that fails without saying so doesn't expose the masks. That
+    /// protects only a witness too large to guess.
     pub fill_random: fn(seed: &mut [u8]) -> bool,
     /// Empty buffers for BitZ's row-image cache, for up to `bytes` of images.
     /// None caches no images, which takes the prover's least memory.
@@ -47,7 +51,18 @@ pub struct Device {
 struct Mode {
     lowmem: bool,
     #[cfg(feature = "device-prover")]
-    device: Option<Device>,
+    device: Option<DeviceProof>,
+}
+
+/// The device a proof runs on, and the state of the proof's seeds.
+#[cfg(feature = "device-prover")]
+#[derive(Clone, Copy)]
+struct DeviceProof {
+    device: Device,
+    /// [`DeviceKey::seed_key`] of the proof.
+    seed_key: [u8; 32],
+    /// Seeds drawn so far.
+    draws: u64,
 }
 
 impl Mode {
@@ -96,7 +111,24 @@ pub(in crate::plonk::hinoki) fn active() -> bool {
 /// The device the current thread proves for, if any.
 #[cfg(feature = "device-prover")]
 pub(in crate::plonk::hinoki) fn device() -> Option<Device> {
-    mode().device
+    mode().device.map(|proof| proof.device)
+}
+
+/// The next seed of this thread's device proof: the device's `random` bytes
+/// and the draw's index, hashed under the proof's seed key. The proof
+/// publishes one of its seeds, so without the hash a generator that repeats
+/// itself would publish the seeds of the masks too.
+#[cfg(feature = "device-prover")]
+pub(in crate::plonk::hinoki) fn device_seed(random: &[u8; 32]) -> [u8; 32] {
+    let mut mode = mode();
+    let proof = mode.device.as_mut().expect("a device proof draws seeds");
+    let seed = blake3::Hasher::new_keyed(&proof.seed_key)
+        .update(&proof.draws.to_le_bytes())
+        .update(random)
+        .finalize();
+    proof.draws += 1;
+    replace_mode(mode);
+    *seed.as_bytes()
 }
 
 /// Keeps this thread proving in low memory until dropped, then restores the
@@ -113,12 +145,17 @@ impl LowMemory {
         }))
     }
 
-    /// Switches this thread to low-memory proving with what `device` lends.
+    /// Switches this thread to low-memory proving with what `device` lends,
+    /// and with seeds hashed under `seed_key`.
     #[cfg(feature = "device-prover")]
-    fn enter_device(device: Device) -> Self {
+    fn enter_device(device: Device, seed_key: [u8; 32]) -> Self {
         Self(replace_mode(Mode {
             lowmem: true,
-            device: Some(device),
+            device: Some(DeviceProof {
+                device,
+                seed_key,
+                draws: 0,
+            }),
         }))
     }
 
@@ -465,8 +502,8 @@ impl DeviceKey {
 
     /// Proves from [`DeviceKey::synthesize`]'s advice with what `device`
     /// lends the prover. The proof is the one
-    /// [`DeviceKey::prove_circuit_with_binary`] makes with the same
-    /// randomness. The advice goes once the prover has built its witness.
+    /// [`DeviceKey::prove_circuit_with_binary`] makes from the same seeds.
+    /// The advice goes once the prover has built its witness.
     #[cfg(feature = "device-prover")]
     pub fn prove_with_device(
         &self,
@@ -475,11 +512,30 @@ impl DeviceKey {
         inputs: &[bool],
         device: Device,
     ) -> Result<HinokiProof, String> {
-        let _mode = LowMemory::enter_device(device);
         let DeviceAdvice { selection, values } = advice;
+        let _mode = LowMemory::enter_device(device, self.seed_key(&values, instance, inputs));
         self.key.prove_with_advice(instance, inputs, move |cell| {
             values[selection.rank(cell).expect("compiled advice read")]
         })
+    }
+
+    /// The secret key that hashes a device proof's seeds. It covers all that
+    /// the proof depends on besides them, since two proofs that shared seeds
+    /// but differed elsewhere would reveal their masks.
+    #[cfg(feature = "device-prover")]
+    fn seed_key(&self, advice: &[Fp], instance: &[&[Fp]], inputs: &[bool]) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new_derive_key("zcash/halo2-hinoki/device-seed/v1");
+        hasher.update(&self.key_digest());
+        for column in instance.iter().chain([&advice]) {
+            hasher.update(&(column.len() as u64).to_le_bytes());
+            for value in *column {
+                hasher.update(&value.to_repr());
+            }
+        }
+        for &input in inputs {
+            hasher.update(&[u8::from(input)]);
+        }
+        *hasher.finalize().as_bytes()
     }
 
     /// Read a key [`DeviceKey::to_bytes`] wrote for the transcript domain
@@ -535,6 +591,8 @@ impl core::fmt::Debug for DeviceAdvice {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "device-prover")]
+    use super::{Device, LowMemory, device_seed};
     use super::{F128, LiveMap, compact::DERIVED};
     use alloc::collections::BTreeMap;
 
@@ -547,6 +605,24 @@ mod tests {
     const OPERATIONS: usize = 20_000;
     /// Peaks the test sizes tables for, from one bucket to four, so they grow.
     const PEAKS: usize = 4;
+
+    // A generator that repeats itself gives a proof distinct seeds, and other
+    // seeds to a proof with another key.
+    #[cfg(feature = "device-prover")]
+    #[test]
+    fn device_seeds_are_distinct_under_a_stuck_generator() {
+        const DEVICE: Device = Device {
+            fill_random: |_| false,
+            image_cache_buffers: |_| Vec::new(),
+            schedule_frame: |_, _| (),
+        };
+        let seeds = [[1; 32], [2; 32]].map(|key| {
+            let _mode = LowMemory::enter_device(DEVICE, key);
+            [device_seed(&[0; 32]), device_seed(&[0; 32])]
+        });
+        let distinct: alloc::collections::BTreeSet<_> = seeds.as_flattened().iter().collect();
+        assert_eq!(distinct.len(), seeds.as_flattened().len());
+    }
 
     // Random adds and takes, then a drain, give each key the sum a plain map
     // keeps for it, and the drain visits each key once.
