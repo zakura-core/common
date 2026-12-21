@@ -7,9 +7,8 @@
 //! A device proves with [`DeviceKey::prove_with_device`], which takes the
 //! proof's randomness, memory for BitZ's row-image cache and the key's
 //! schedule frames from a [`Device`]. Without `std` that is the only
-//! randomness, and a build on a core without carry-less multiply
-//! instructions also links the field products from its firmware (see
-//! `binary_field`).
+//! randomness, and a 32-bit Arm build also links the field products from
+//! its firmware (see `binary_field`).
 
 pub(crate) mod compact;
 pub(crate) use compact::CompactBinary;
