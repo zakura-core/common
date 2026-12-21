@@ -33,8 +33,37 @@ const BONSAI_SECRET_DOMAIN: u8 = 0xf0;
 const BONSAI_PUBLIC_SEED_DOMAIN: u8 = 0xf1;
 /// The byte length of the secret that a Bonsai key is built from.
 pub const BONSAI_SECRET_BYTES: usize = 36;
-/// The byte length of a Bonsai key's public seed.
-pub const BONSAI_PUBLIC_SEED_BYTES: usize = 18;
+/// The byte length of a Bonsai key's public seed: one W375 node.
+pub const BONSAI_PUBLIC_SEED_BYTES: usize = NODE / u8::BITS as usize;
+
+/// The personalization of the BLAKE2b-512 digest whose first 32 bytes are a
+/// Bonsai key's digest.
+const BONSAI_KEY_ID_PERSONALIZATION: &[u8; 16] = b"ZcashBonsaiKeyID";
+/// Bits of a W375 node: an 18-byte public seed, root, chain value or path sibling.
+const NODE: usize = 8 * 18;
+/// FORS openings, each a secret and a path of this height.
+const FORS_TREES: usize = 18;
+/// See [`FORS_TREES`].
+const FORS_HEIGHT: usize = 10;
+/// Hypertree layer heights, bottom first.
+const HEIGHTS: [usize; 2] = [9, 11];
+/// The height of the whole hypertree.
+const TOTAL_HEIGHT: usize = HEIGHTS[0] + HEIGHTS[1];
+/// One base-2 chain per bit of a node.
+const CHAINS: usize = NODE;
+/// Bits of the counter in front of each one-time signature.
+const COUNTER: usize = 32;
+/// Bonsai public key bytes: the public seed and the root.
+const PUBLIC_KEY_BYTES: usize = 2 * NODE / 8;
+/// Bonsai signature bytes: the randomizer, FORS, then a one-time signature and a path
+/// for each layer.
+const SIGNATURE_BYTES: usize = (NODE
+    + FORS_TREES * (1 + FORS_HEIGHT) * NODE
+    + HEIGHTS.len() * (COUNTER + CHAINS * NODE)
+    + TOTAL_HEIGHT * NODE)
+    / 8;
+/// The signing context of a hardware wallet payment. Not assigned yet.
+const CONTEXT: &[u8] = b"Zcash Ironwood HW spend";
 
 /// The commitment `C` to a wallet's keys and to `extra`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,6 +215,42 @@ impl DeviceSecrets {
     }
 }
 
+/// A Bonsai signature format that a hardware wallet signs with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BonsaiProfile {
+    /// The signer crate and version whose signatures these sizes describe.
+    pub name: &'static str,
+    /// The length of a public key.
+    pub public_key_bytes: usize,
+    /// The length of a signature.
+    pub signature_bytes: usize,
+    /// The context that a payment signature is made under.
+    pub context: &'static [u8],
+}
+
+/// The v2 profile of `zpq-blake2-160` (W375).
+pub const BONSAI_V2: BonsaiProfile = BonsaiProfile {
+    name: "zpq-blake2-160 v2 (W375)",
+    public_key_bytes: PUBLIC_KEY_BYTES,
+    signature_bytes: SIGNATURE_BYTES,
+    context: CONTEXT,
+};
+
+impl BonsaiProfile {
+    /// The digest `k` of a Bonsai public key, which a key commitment binds as its
+    /// `extra` bytes: the first half of BLAKE2b-512 under `ZcashBonsaiKeyID`.
+    pub fn key_digest(&self, public_key: &[u8]) -> KeyCommitmentExtra {
+        let digest = blake2b_simd::Params::new()
+            .personal(BONSAI_KEY_ID_PERSONALIZATION)
+            .hash(public_key);
+        KeyCommitmentExtra::from_bytes(
+            digest.as_bytes()[..KEY_COMMITMENT_EXTRA_BYTES]
+                .try_into()
+                .expect("a prefix of a BLAKE2b-512 digest"),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,5 +286,31 @@ mod tests {
             secrets.trapdoor.to_bytes(),
             KeyCommitmentTrapdoor::from_spending_key(&sk).to_bytes()
         );
+    }
+
+    /// A W375 public key and its digest, computed with Python's `hashlib`:
+    ///
+    /// ```python
+    /// public_key = hashlib.blake2b(
+    ///     b"orchard hardware wallet vector bonsai public key", digest_size=36).digest()
+    /// digest = hashlib.blake2b(public_key, digest_size=64,
+    ///     person=b"ZcashBonsaiKeyID").digest()[:32]
+    /// ```
+    const BONSAI_PUBLIC_KEY: [u8; PUBLIC_KEY_BYTES] = [
+        0x65, 0xa6, 0x52, 0x70, 0xc1, 0xe4, 0x0a, 0xc4, 0xaa, 0xd8, 0x72, 0x2a, 0xc2, 0x38, 0x23,
+        0x5c, 0xc3, 0x43, 0x9d, 0xb1, 0x8f, 0x56, 0xf2, 0x96, 0x66, 0x59, 0xa8, 0x6e, 0xd9, 0x4b,
+        0x4a, 0x7c, 0x21, 0x1b, 0x39, 0xfc,
+    ];
+    /// See [`BONSAI_PUBLIC_KEY`].
+    const BONSAI_KEY_DIGEST: [u8; KEY_COMMITMENT_EXTRA_BYTES] = [
+        0x12, 0x44, 0x11, 0x04, 0x39, 0x39, 0x4a, 0x20, 0x49, 0x09, 0x07, 0x5a, 0x80, 0x7b, 0xc9,
+        0xbb, 0xdc, 0x3d, 0xce, 0xe3, 0x1e, 0x94, 0x43, 0xe2, 0x8a, 0xff, 0x75, 0x35, 0x34, 0x91,
+        0x91, 0xe7,
+    ];
+
+    #[test]
+    fn bonsai_key_digest_matches_an_independent_vector() {
+        let digest = BONSAI_V2.key_digest(&BONSAI_PUBLIC_KEY);
+        assert_eq!(digest.to_bytes(), BONSAI_KEY_DIGEST);
     }
 }
