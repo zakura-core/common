@@ -187,6 +187,8 @@ pub struct BinaryCircuit {
     // Only the gates in `products` have factor pairs, in the same order.
     product_factors: Vec<[Affine; 2]>,
     pub(crate) derived: Vec<Affine>,
+    pub(crate) hidden: Vec<(u32, [Affine; 2])>,
+    pub(crate) levels: Vec<(Vec<u32>, Vec<u32>)>,
     // Gate index and inclusive last derived-wire index at each prefix change.
     derivation_steps: Vec<(u32, u32)>,
     wire_offsets: Vec<PackedWireOffset>,
@@ -243,7 +245,12 @@ impl BinaryCircuit {
 
     pub(in crate::plonk::hinoki) fn discard_aligned_gates(&mut self) {
         if self.projection.as_ref().is_some_and(|p| p.is_aligned()) {
+            let mut levels = std::mem::take(&mut self.levels);
+            for (forms, _) in &mut levels {
+                *forms = Vec::new();
+            }
             *self = Self {
+                levels,
                 bits: self.bits,
                 projection: self.projection.take(),
                 ..Self::default()
@@ -393,6 +400,9 @@ impl BinaryCircuit {
             .projection
             .as_ref()
             .is_some_and(|plan| plan.is_aligned());
+        if self.requires_alignment() && self.levels.len() > 2 {
+            return Err("aligned projection does not support nested temporary products");
+        }
         if self.requires_alignment() && !aligned {
             return Err(NO_ALIGNED_GROUP);
         }
@@ -434,6 +444,7 @@ impl BinaryCircuit {
             .bits
             .checked_add(self.derived.len())
             .ok_or("binary witness too large")?;
+        let mut extra = Vec::with_capacity(self.hidden.len());
         let mut bits = Vec::with_capacity(capacity);
         bits.resize(self.bits, false);
         for (&slot, &value) in self.inputs.iter().zip(values) {
@@ -445,7 +456,18 @@ impl BinaryCircuit {
                 addition.evaluate(&mut bits[..self.bits]);
             }
             for affine in &self.derived[bits.len() - self.bits..through] {
-                bits.push(self.evaluate_affine(affine, &bits));
+                let mut value = self.evaluate_affine(affine, &bits);
+                if let Some((idx, [a, b])) = self.hidden.get(extra.len()) {
+                    if *idx as usize == bits.len() - self.bits {
+                        let pair = [
+                            self.evaluate_affine(a, &bits),
+                            self.evaluate_affine(b, &bits),
+                        ];
+                        extra.push(pair);
+                        value ^= pair[0] & pair[1];
+                    }
+                }
+                bits.push(value);
             }
             let product = factors.is_some_and(|[a, b]| {
                 let a = self.evaluate_affine(a, &bits);
@@ -457,6 +479,12 @@ impl BinaryCircuit {
         }
         for addition in additions {
             addition.evaluate(&mut bits[..self.bits]);
+        }
+        if extra.len() != self.hidden.len() {
+            return Err("unevaluated product");
+        }
+        for pair in extra {
+            record(pair);
         }
         bits.truncate(self.bits);
         Ok(bits)
@@ -537,6 +565,19 @@ impl BinaryCircuit {
                 out.extend_from_slice(&index.to_le_bytes());
             }
         };
+        if !self.hidden.is_empty() {
+            hash.update(b"layered-products-v1");
+            hash.update(&(self.hidden.len() as u64).to_le_bytes());
+            for chunk in self.hidden.chunks(4096) {
+                let mut out = Vec::new();
+                for (i, [a, b]) in chunk {
+                    out.extend_from_slice(&i.to_le_bytes());
+                    affine(&mut out, a);
+                    affine(&mut out, b);
+                }
+                hash.update_block(&out);
+            }
+        }
         // Blocks are encoded on the pool and hashed in their order, so the
         // digest is that of one pass over the same bytes.
         const BLOCK: usize = 4096;
@@ -864,6 +905,39 @@ impl BinaryCircuitBuilder {
         })
     }
 
+    /// Derive a temporary bit whose product is checked in a separate masked layer.
+    ///
+    /// Computes `linear XOR (a AND b)` without committing the resulting bit.
+    /// Consume it in a subsequent gate. Use [`Self::assign`] before binding it.
+    /// This opts the circuit into an experimental proof format. Verification
+    /// visits every gate unless depth-one products form aligned groups.
+    /// Nested products always use the dense verifier. Requiring alignment
+    /// rejects them at key generation. Use [`Self::try_build`] to check that
+    /// a gate follows the last temporary.
+    pub fn transient(
+        &mut self,
+        linear: BinaryWire,
+        [a, b]: [BinaryWire; 2],
+    ) -> Result<BinaryWire, &'static str> {
+        self.validate(&linear)?;
+        self.validate(&a)?;
+        self.validate(&b)?;
+        let idx = self
+            .circuit
+            .derived
+            .len()
+            .try_into()
+            .map_err(|_| "too many derivations")?;
+        let value = self.store_affine(linear.value)?;
+        let factors = [self.store_affine(a.value)?, self.store_affine(b.value)?];
+        self.circuit.derived.push(value);
+        self.circuit.hidden.push((idx, factors));
+        Ok(BinaryWire {
+            value: AffineBuilder::bit(Wire::Derived(idx)),
+            owner: Some(self.owner.clone()),
+        })
+    }
+
     /// Allocate a gate computing the AND of two bits or affine expressions.
     pub fn and(
         &mut self,
@@ -994,13 +1068,71 @@ impl BinaryCircuitBuilder {
             .push(projection::Boundary::at(&self.circuit));
     }
 
-    /// Finish construction. All stored indices have already been checked.
+    /// Finish construction.
+    ///
+    /// # Panics
+    /// Panics if a temporary product has no following gate. For a fallible
+    /// builder use [`Self::try_build`].
     pub fn build(self) -> BinaryCircuit {
+        self.try_build().expect("invalid binary circuit")
+    }
+
+    /// Finish construction, returning an error if the final temporary has
+    /// no following gate to schedule its evaluation.
+    pub fn try_build(self) -> Result<BinaryCircuit, &'static str> {
         let mut circuit = self.circuit;
+        if let Some(&(last, _)) = circuit.hidden.last() {
+            if circuit
+                .derivation_steps
+                .last()
+                .is_none_or(|&(_, through)| through < last)
+            {
+                return Err("temporary product requires a subsequent gate");
+            }
+        }
         circuit.alignment = self.alignment;
         drop(self.shared_forms);
-        circuit.projected_constants = circuit.project_constants();
-        if !self.projection_blocks.is_empty() {
+        if circuit.hidden.is_empty() {
+            circuit.projected_constants = circuit.project_constants();
+        } else {
+            let mut depths = Vec::<usize>::with_capacity(circuit.derived.len());
+            let mut next = 0usize;
+            let mut levels = vec![(Vec::new(), Vec::new())];
+            for (i, linear) in circuit.derived.iter().enumerate() {
+                let depth = |a: &Affine| {
+                    circuit
+                        .wires(a)
+                        .map(|w| match w {
+                            Wire::Witness(_) => 0,
+                            Wire::Derived(k) => depths[k as usize],
+                        })
+                        .max()
+                        .unwrap_or(0)
+                };
+                let mut d = depth(linear);
+                if let Some((_, [a, b])) = circuit
+                    .hidden
+                    .get(next)
+                    .filter(|(idx, _)| *idx as usize == i)
+                {
+                    d = 1 + d.max(depth(a)).max(depth(b));
+                    if levels.len() == d {
+                        levels.push((Vec::new(), Vec::new()));
+                    }
+                    levels[d].1.push(next as u32);
+                    next += 1;
+                } else {
+                    levels[d].0.push(i as u32);
+                }
+                depths.push(d);
+            }
+            assert_eq!(next, circuit.hidden.len());
+            circuit.levels = levels;
+        }
+        if (circuit.hidden.is_empty()
+            || (circuit.levels.len() == 2 && self.alignment != Alignment::Off))
+            && !self.projection_blocks.is_empty()
+        {
             circuit.projection =
                 projection::Plan::compile(&circuit, self.projection_blocks).map(|mut plan| {
                     if self.alignment != Alignment::Off {
@@ -1008,6 +1140,19 @@ impl BinaryCircuitBuilder {
                     }
                     Arc::new(plan)
                 });
+        }
+        // Only aligned, depth-one plans can share the seven-component projection.
+        if !circuit.hidden.is_empty() {
+            circuit.projection = circuit.projection.filter(|p| p.is_aligned());
+        }
+        if let Some(plan) = circuit
+            .projection
+            .as_ref()
+            .filter(|_| !circuit.hidden.is_empty())
+        {
+            let order = plan.hidden_order();
+            assert_eq!(order.len(), circuit.hidden.len());
+            circuit.levels[1].1 = order;
         }
         circuit.gates.shrink_to_fit();
         circuit.derived.shrink_to_fit();
@@ -1019,7 +1164,7 @@ impl BinaryCircuitBuilder {
         circuit.inputs.shrink_to_fit();
         circuit.bindings.shrink_to_fit();
         circuit.additions.shrink_to_fit();
-        circuit
+        Ok(circuit)
     }
 }
 

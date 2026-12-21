@@ -103,7 +103,7 @@ pub(in crate::plonk::hinoki::circuit::binary_circuit::projection) struct Shared 
 impl Shared {
     // Packed address = base + width * local_slot + lane. The low row
     // coordinates select the lane for every slot in this group. Contract
-    // those coordinates with each of the three lane scales just once.
+    // those coordinates with each lane scale just once.
     pub(in crate::plonk::hinoki::circuit::binary_circuit::projection) fn evaluate(
         &self,
         plan: &Plan,
@@ -124,7 +124,7 @@ impl Shared {
             let base = address(slots.start);
             // `Plan::slot_order` refuses any layout that breaks this.
             assert_eq!(base % width, 0, "misaligned shared slot group");
-            let mut scales = [F::ZERO; 3];
+            let mut scales = [F::ZERO; 7];
             for (scale, &lane) in t.scales.iter().zip(&lanes) {
                 for (out, &x) in scales.iter_mut().zip(scale) {
                     *out += lane * x;
@@ -136,7 +136,7 @@ impl Shared {
                 let row = pos % high.len();
                 let count = (slots.len() - offset).min(high.len() - row);
                 let mut part = ProductSum::default();
-                let mut terms: [ProductSum; 3] = Default::default();
+                let mut terms: [ProductSum; 7] = Default::default();
                 let coefficients = &t.components[1 + offset..1 + offset + count];
                 for (entry, &weight) in coefficients.iter().zip(&high[row..row + count]) {
                     for (term, x) in terms.iter_mut().zip(entry.0) {
