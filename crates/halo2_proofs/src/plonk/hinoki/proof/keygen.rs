@@ -54,7 +54,13 @@ impl HinokiKey {
         let shape = opening.shape;
         let binary_arity =
             (relation.binary.bits != 0).then(|| arity(relation.binary.products.len()));
-        let binary_masks = BinaryMasks::new(opening, binary_arity);
+        let mut binary_masks = BinaryMasks::new(opening, binary_arity);
+        for (_, nodes) in relation.binary.levels.iter().skip(1) {
+            if binary_arity.is_none() {
+                return Err("temporary products require binary slots".into());
+            }
+            binary_masks.extend_circuit(arity(nodes.len()));
+        }
         let beep = Self::opening_policy(profile, shape, binary_masks.committed_words())?;
         if profile.final_log != 0 && beep.final_log() != profile.final_log {
             return Err("invalid BEEP final message length".into());

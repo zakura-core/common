@@ -60,6 +60,9 @@ struct Block {
     imports: Vec<(usize, usize)>,
     gates: Program,
     definitions: Program,
+    hidden_start: usize,
+    hidden_len: usize,
+    layered: Arc<[u32]>,
 }
 
 // Repeated hash blocks share whole sequences of checked instruction pages.
@@ -119,6 +122,9 @@ mod tests {
             imports,
             gates: Arc::from([]),
             definitions: Arc::from([]),
+            hidden_start: 0,
+            hidden_len: 0,
+            layered: Arc::from([]),
         }
     }
 

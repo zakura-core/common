@@ -206,17 +206,17 @@ impl Coefficient for F {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Components(pub(super) [F; 3]);
+pub(super) struct Components(pub(super) [F; 7]);
 
 impl Coefficient for Components {
     fn gate(x: F) -> Self {
-        Self([x, F::ZERO, F::ZERO])
+        Self([x, F::ZERO, F::ZERO, F::ZERO, F::ZERO, F::ZERO, F::ZERO])
     }
     fn left(x: F) -> Self {
-        Self([F::ZERO, x, F::ZERO])
+        Self([F::ZERO, x, F::ZERO, F::ZERO, F::ZERO, F::ZERO, F::ZERO])
     }
     fn right(x: F) -> Self {
-        Self([F::ZERO, F::ZERO, x])
+        Self([F::ZERO, F::ZERO, x, F::ZERO, F::ZERO, F::ZERO, F::ZERO])
     }
 }
 
@@ -706,7 +706,7 @@ mod tests {
         // and the derived registers after reverse substitution.
         let g = |i: usize| F::from_bits((i + 19) as u128);
         let l = |i: usize| F::from_bits((i * 7 + 11) as u128);
-        let mut together = vec![Components([F::ZERO; 3]); b.work_len()];
+        let mut together = vec![Components([F::ZERO; 7]); b.work_len()];
         b.evaluate_with(
             &mut together,
             &g,
@@ -723,7 +723,7 @@ mod tests {
             let mut scalar = vec![F::ZERO; b.work_len()];
             b.evaluate(&mut scalar, &|i| x * g(i), &|i| y * l(i));
             b.propagate(&mut scalar);
-            for (Components([a, d, c]), expected) in together.iter().copied().zip(scalar) {
+            for (Components([a, d, c, ..]), expected) in together.iter().copied().zip(scalar) {
                 assert_eq!(a * x + d * y + c * x * y, expected);
             }
         }
@@ -815,6 +815,9 @@ mod tests {
                 assert_eq!(&code[..2], &[RUN | 3, 4]);
             }
             let block = Block {
+                hidden_start: 0,
+                hidden_len: 0,
+                layered: Vec::new().into(),
                 slots: 0..17,
                 gate: 0,
                 product: 0,
@@ -848,6 +851,9 @@ mod tests {
                     forms.extend(0..arity - 1);
                 }
                 let block = Block {
+                    hidden_start: 0,
+                    hidden_len: 0,
+                    layered: Vec::new().into(),
                     slots: 0..5,
                     gate: 0,
                     product: 0,
