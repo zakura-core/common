@@ -163,27 +163,43 @@ pub(crate) fn mix<const N: usize>(
 /// Name each bit of `word`, an addend the caller keeps XORing, as one wire.
 /// Without this, `state[b]` and `state[d]` in `mix` gain a wire with every mix
 /// and every later gate carries the whole form. A word addition (`words`)
-/// commits a copy of each operand bit that is not already one slot, so commit
-/// the bit here instead and keep it, which adds no bit. Otherwise derive it,
-/// which commits nothing.
+/// commits each operand bit anyway, so commit it here the same way and keep
+/// it, which adds no bit. Otherwise derive it, which commits nothing.
 fn name_operand<const N: usize>(
     circuit: &mut BinaryCircuitBuilder,
     word: &mut Word<N>,
     words: bool,
 ) -> Result<(), &'static str> {
     for bit in word {
-        if !words {
-            *bit = circuit.derive(core::mem::take(bit))?;
-        } else if bit.constant_value().is_none() && !is_slot(circuit, bit)? {
-            *bit = circuit.assign(core::mem::take(bit), None)?;
-        }
+        let form = core::mem::take(bit);
+        *bit = if words {
+            circuit.commit_word_operand(form)?
+        } else {
+            circuit.derive(form)?
+        };
     }
     Ok(())
 }
 
-/// Whether `bit` is one committed slot, possibly inverted: an operand bit a
-/// word addition takes as it is.
-fn is_slot(circuit: &BinaryCircuitBuilder, bit: &BinaryWire) -> Result<bool, &'static str> {
-    let inverted = bit.clone().xor(&BinaryWire::constant(true))?;
-    Ok(circuit.wire_index(bit).is_ok() || circuit.wire_index(&inverted).is_ok())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// BLAKE3's word width.
+    const WIDTH: usize = u32::BITS as usize;
+
+    /// An addend whose bits all share one XOR form commits that form once,
+    /// named or not.
+    #[test]
+    fn naming_a_repeated_form_adds_no_bit() {
+        let bits = |name| {
+            let mut circuit = BinaryCircuitBuilder::new().with_word_additions(1, 0);
+            let a: Word<WIDTH> = try_word(|_| circuit.input()).unwrap();
+            let (p, q) = (circuit.input().unwrap(), circuit.input().unwrap());
+            let mut b: Word<WIDTH> = try_word(|_| p.clone().xor(&q)).unwrap();
+            add(&mut circuit, &a, &mut b, name).unwrap();
+            circuit.bit_count()
+        };
+        assert_eq!(bits(true), bits(false));
+    }
 }

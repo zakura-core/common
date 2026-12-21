@@ -937,7 +937,7 @@ jobs:
             -p zakura-halo2-gadgets \
             --features "$GADGET_FEATURES" \
             --lib \
-            -- blake2b blake3
+            -- blake2b blake3 binary_arx
 
   sinsemilla-weighted-test:
     name: sinsemilla / Test weighted Merkle evaluator on Linux
