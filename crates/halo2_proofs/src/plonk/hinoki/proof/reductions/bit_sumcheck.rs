@@ -133,7 +133,6 @@ impl BitChunks {
                 ]
             })
             .the_best_reduce(|| [S::SC_ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
-            .unwrap_or([S::SC_ZERO; 2])
     }
 
     fn packed_round<S: PackedField>(
@@ -219,7 +218,6 @@ impl BitChunks {
                 [coefficient * constant, coefficient * quadratic]
             })
             .the_best_reduce(|| [S::SC_ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
-            .unwrap_or([S::SC_ZERO; 2])
     }
 
     fn fold_into<S: PackedField>(

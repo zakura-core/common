@@ -86,8 +86,7 @@ impl CrossSums {
                     }
                     a
                 },
-            )
-            .unwrap();
+            );
         // Include the constant-one component from the full grid, including
         // the omitted lanes. All Boolean equality weights sum to one.
         for value in terms.as_flattened_mut() {

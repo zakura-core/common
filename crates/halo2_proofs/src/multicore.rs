@@ -104,12 +104,13 @@ where
 pub(crate) trait TheBestReduce {
     type Item;
 
-    /// Combines the best of `std::iter` and `rayon` reductions.
+    /// Combines the best of `std::iter` and `rayon` reductions. An empty input
+    /// reduces to the identity with either one.
     fn the_best_reduce(
         self,
         identity: impl Fn() -> Self::Item + Send + Sync,
         op: impl Fn(Self::Item, Self::Item) -> Self::Item + Send + Sync,
-    ) -> Option<Self::Item>;
+    ) -> Self::Item;
 }
 
 #[cfg(all(feature = "unstable-hinoki", feature = "multicore"))]
@@ -123,8 +124,8 @@ where
         self,
         identity: impl Fn() -> Self::Item + Send + Sync,
         op: impl Fn(Self::Item, Self::Item) -> Self::Item + Send + Sync,
-    ) -> Option<Self::Item> {
-        Some(self.reduce(identity, op))
+    ) -> Self::Item {
+        self.reduce(identity, op)
     }
 }
 
@@ -137,9 +138,9 @@ where
 
     fn the_best_reduce(
         self,
-        _: impl Fn() -> Self::Item + Send + Sync,
-        f: impl Fn(Self::Item, Self::Item) -> Self::Item + Send + Sync,
-    ) -> Option<Self::Item> {
-        self.reduce(f)
+        identity: impl Fn() -> Self::Item + Send + Sync,
+        op: impl Fn(Self::Item, Self::Item) -> Self::Item + Send + Sync,
+    ) -> Self::Item {
+        self.fold(identity(), op)
     }
 }

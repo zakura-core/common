@@ -22,7 +22,6 @@ fn product_sum(left: &[Gf], right: &[Gf]) -> Gf {
         .zip(right)
         .filter_map(|(&a, &b)| (a == Gf::ONE).then_some(b))
         .the_best_reduce(|| Gf::ZERO, |a, b| a + b)
-        .unwrap_or(Gf::ZERO)
 }
 
 pub(in crate::plonk::hinoki) fn masked_circuit<'a>(
@@ -167,7 +166,6 @@ impl ProductSource<'_> {
                 || [Gf::ZERO; 3],
                 |a, b| std::array::from_fn(|i| a[i] + b[i]),
             )
-            .unwrap_or([Gf::ZERO; 3])
     }
 }
 
@@ -414,7 +412,6 @@ impl BinaryEvaluation<'_> {
                 self.evaluate_blocks(start..(start + batch_size).min(blocks), slots, &derived)
             })
             .the_best_reduce(|| Gf::ZERO, |a, b| a + b)
-            .unwrap_or(Gf::ZERO)
     }
 
     fn evaluate_blocks(&self, blocks: std::ops::Range<usize>, slots: &[Gf], derived: &[Gf]) -> Gf {

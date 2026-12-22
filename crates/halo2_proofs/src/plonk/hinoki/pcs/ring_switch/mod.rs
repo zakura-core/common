@@ -227,7 +227,6 @@ fn round(values: &[F], weights: &[F]) -> [F; 2] {
             [endpoint.sum(), quadratic.sum()]
         })
         .the_best_reduce(|| [F::ZERO; 2], sum_pair)
-        .unwrap()
 }
 
 fn sum_pair([a, b]: [F; 2], [c, d]: [F; 2]) -> [F; 2] {
@@ -401,7 +400,6 @@ fn tensor_slices(eq: &[F], witness: &Packed) -> [F; LANES] {
                 a
             },
         )
-        .unwrap()
 }
 
 fn set_bits(mut bits: u128) -> impl Iterator<Item = usize> {

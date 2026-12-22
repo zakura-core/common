@@ -418,7 +418,7 @@ impl<'a> Forest<'a> {
             .iter()
             .enumerate()
             .map(|row| round(&mut values, row));
-        let mut coefficients = blocks.the_best_reduce(|| [F::ZERO; 2], add_round).unwrap();
+        let mut coefficients = blocks.the_best_reduce(|| [F::ZERO; 2], add_round);
         coefficients[0] += weights.constant;
         coefficients
     }
@@ -496,7 +496,6 @@ impl<'a> Forest<'a> {
                 result.map(|value| value * row_weight)
             })
             .the_best_reduce(|| [F::ZERO; 2], add_round)
-            .unwrap()
     }
 
     /// Evaluate the first row round on pairs of leaves before allocating
@@ -581,7 +580,6 @@ impl<'a> Forest<'a> {
                 result.map(|value| value * row_weight)
             })
             .the_best_reduce(|| [F::ZERO; 2], add_round)
-            .unwrap()
     }
 
     #[cfg(test)]
@@ -663,7 +661,6 @@ impl<'a> Forest<'a> {
                 result.map(|value| value * row_weight)
             })
             .the_best_reduce(|| [F::ZERO; 2], add_round)
-            .unwrap()
     }
 
     fn leaf_round(&self, tail: &[F], end: usize) -> [F; 2] {
@@ -706,7 +703,6 @@ impl<'a> Forest<'a> {
                 result.map(|value| value * row_weight)
             })
             .the_best_reduce(|| [F::ZERO; 2], add_round)
-            .unwrap()
     }
 }
 
@@ -1190,8 +1186,7 @@ impl RoundWeights {
                     [a[i], a[i + half], b[i], b[i + half]]
                 })
             })
-            .the_best_reduce(|| [F::ZERO; 2], add_round)
-            .unwrap();
+            .the_best_reduce(|| [F::ZERO; 2], add_round);
         coefficients[0] += self.constant;
         coefficients
     }
@@ -1237,8 +1232,7 @@ impl RoundWeights {
                     [a0[i], a1[i], b0[i], b1[i]]
                 })
             })
-            .the_best_reduce(|| [F::ZERO; 2], add_round)
-            .unwrap();
+            .the_best_reduce(|| [F::ZERO; 2], add_round);
         coefficients[0] += self.constant;
         (coefficients, left, right)
     }

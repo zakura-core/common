@@ -192,7 +192,6 @@ pub(in crate::plonk::hinoki::proof) fn dot_round<S: SumcheckField>(
             [a[0] * b[0], (a1 - a[0]) * (b1 - b[0])]
         })
         .the_best_reduce(|| [S::SC_ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
-        .unwrap_or([S::SC_ZERO; 2])
 }
 
 /// Fold both tables in place and accumulate the next round from each
