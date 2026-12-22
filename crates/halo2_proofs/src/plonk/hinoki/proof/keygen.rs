@@ -24,11 +24,15 @@ impl HinokiKey {
     /// arithmetic opening. Keep the word additions in the arithmetic prefix
     /// and check hash bindings as bit equalities in the binary opening.
     /// Pass an empty binary circuit for a circuit with only Pallas constraints.
+    ///
+    /// The instance shape fixes the length of every public column. Native Halo 2
+    /// pads a short column with zeros, but these transcripts absorb the lengths,
+    /// so the key accepts a single encoding of each statement.
     pub fn from_circuit_with_separated_binary<C: Circuit<Fp>>(
         k: u32,
         circuit: &C,
         domain: &'static [u8],
-        instance_shape: Option<InstanceShape>,
+        instance_shape: InstanceShape,
         binary: BinaryCircuit,
         profile: OpeningProfile<'_>,
     ) -> Result<Self, String> {
@@ -133,7 +137,7 @@ fn debug_error(error: impl std::fmt::Debug) -> String {
     format!("{error:?}")
 }
 
-pub(super) fn relation_digest(relation: &Relation) -> [u8; 32] {
+fn relation_digest(relation: &Relation) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new_derive_key("zcash/halo2-bitz/native-pallas-key/v1");
     let mut h = crate::plonk::hinoki::transcript::BufferedHasher::new(&mut hasher);
     let number = |h: &mut crate::plonk::hinoki::transcript::BufferedHasher<'_>, x: usize| {
@@ -189,14 +193,7 @@ pub(super) fn relation_digest(relation: &Relation) -> [u8; 32] {
         number(&mut h, equation);
         h.update(&cell.to_le_bytes());
     }
-    if let Some(instance_shape) = &relation.instance_shape {
-        instance_shape.bind(h.hasher());
-    } else if relation.instance_columns != 0 {
-        // The number of usable rows depends on the original queries, even
-        // those eliminated when specializing an always-disabled gate.
-        h.update(b"BitZ instance row limit v1");
-        number(&mut h, relation.usable_rows_end);
-    }
+    relation.instance_shape.bind(h.hasher());
     if relation.binary.bits != 0 {
         h.update(b"binary circuit placement v1");
         number(&mut h, relation.binary_start);

@@ -3,7 +3,7 @@ use crate::{
     circuit::{Layouter, SimpleFloorPlanner, Value},
     plonk::{
         Advice, Circuit, Column, ConstraintSystem, Error, Instance,
-        hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire},
+        hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, InstanceShape},
     },
 };
 use ff::{Field, PrimeField};
@@ -67,7 +67,7 @@ fn separated_binary_claim_binds_halo2_cells() {
         4,
         &Cells::default(),
         b"test separated binary bindings",
-        None,
+        InstanceShape::unbounded([1]),
         builder.build(),
         OpeningProfile {
             ladder: "beep-mask-pallas-compact:6-8",
@@ -277,7 +277,7 @@ fn separated_binary_gates_bind_words_and_reject_tampering() {
         4,
         &Words::default(),
         b"test separated words",
-        None,
+        InstanceShape::unbounded([1]),
         word_circuit(),
         word_profile("beep-mask-pallas-compact:6-8", Some(16)),
     )
@@ -308,14 +308,17 @@ fn fp64_reserves_bridge_pads_when_the_witness_fills_the_grid() {
         let last = builder.input().unwrap();
         builder.bind((0, 2), &[last]).unwrap();
         let binary = builder.build();
+        let shape = InstanceShape::unbounded([1]);
         let key = if separated {
-            HinokiKey::from_circuit_with_separated_binary(4, &cells, b"grid", None, binary, profile)
-                .unwrap()
+            HinokiKey::from_circuit_with_separated_binary(
+                4, &cells, b"grid", shape, binary, profile,
+            )
+            .unwrap()
         } else {
             let mut cs = ConstraintSystem::default();
             let config = Cells::configure(&mut cs);
             let data = crate::plonk::keygen::assembly::assemble(4, cs, config, &cells).unwrap();
-            let relation = Relation::compile_with_binary(&data, None, binary, false).unwrap();
+            let relation = Relation::compile_with_binary(&data, shape, binary, false).unwrap();
             assert_eq!(relation.bits, 1 << 20);
             HinokiKey::from_relation(relation, b"grid", profile).unwrap()
         };
@@ -351,7 +354,7 @@ fn separated_fp64_sizes_only_the_actual_bridge() {
             4,
             &cells,
             b"grid",
-            None,
+            InstanceShape::unbounded([1]),
             builder.build(),
             profile,
         )
@@ -376,7 +379,7 @@ fn fp64_checks_the_final_message_length_after_sizing() {
             4,
             &cells,
             b"grid",
-            None,
+            InstanceShape::unbounded([1]),
             BinaryCircuit::default(),
             profile,
         )
@@ -406,7 +409,7 @@ fn fp64_rejects_retired_opening_schedules() {
                 4,
                 &Words::default(),
                 b"test words",
-                None,
+                InstanceShape::unbounded([1]),
                 word_circuit(),
                 profile,
             )

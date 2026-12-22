@@ -410,7 +410,7 @@ pub(crate) struct Relation {
     pub(crate) binary_start: usize,
     pub(crate) binary: BinaryCircuit,
     pub(in crate::plonk::hinoki) separated_binary: Option<SeparatedBinary>,
-    pub(crate) instance_shape: Option<InstanceShape>,
+    pub(crate) instance_shape: InstanceShape,
     pub(crate) instance_columns: usize,
     pub(crate) rows: usize,
     pub(crate) usable_rows_end: usize,
@@ -436,7 +436,7 @@ impl Relation {
     #[cfg(test)]
     pub(crate) fn compile(
         data: &Assembled<Fp>,
-        instance_shape: Option<InstanceShape>,
+        instance_shape: InstanceShape,
     ) -> Result<Self, &'static str> {
         if !data.cs.binary_bound_advice.is_empty() {
             return Err("the circuit requires a binary circuit to bind some of its cells");
@@ -447,7 +447,7 @@ impl Relation {
     #[cfg(test)]
     pub(crate) fn compile_with_binary(
         data: &Assembled<Fp>,
-        instance_shape: Option<InstanceShape>,
+        instance_shape: InstanceShape,
         binary: BinaryCircuit,
         eliminate_linear_advice: bool,
     ) -> Result<Self, &'static str> {
@@ -456,13 +456,13 @@ impl Relation {
 
     pub(in crate::plonk::hinoki) fn compile_binary(
         data: &Assembled<Fp>,
-        instance_shape: Option<InstanceShape>,
+        instance_shape: InstanceShape,
         binary: BinaryCircuit,
         eliminate_linear_advice: bool,
         separate_at: Option<usize>,
     ) -> Result<Self, &'static str> {
         let bound: BTreeSet<_> = binary.bindings.iter().map(|binding| binding.cell).collect();
-        let (mut layout, aliases) = Layout::compile(data, instance_shape.as_ref(), &bound)?;
+        let (mut layout, aliases) = Layout::compile(data, &instance_shape, &bound)?;
         let bindings = binary
             .bindings
             .iter()
@@ -592,17 +592,10 @@ impl Relation {
         !self.selections.is_empty()
     }
 
-    /// Check public-input dimensions and any declared lengths and value bounds.
-    /// As in Halo 2, public inputs occupy usable rows only.
+    /// Check the public inputs against their declared lengths and value bounds.
+    /// Compilation checked that the declared columns fit in the usable rows.
     pub(crate) fn accepts_instance(&self, instance: &[&[Fp]]) -> bool {
-        instance.len() == self.instance_columns
-            && instance
-                .iter()
-                .all(|column| column.len() <= self.usable_rows_end)
-            && self
-                .instance_shape
-                .as_ref()
-                .is_none_or(|shape| shape.accepts(instance))
+        self.instance_shape.accepts(instance)
     }
 
     pub(crate) fn public_cell(&self, instance: &[&[Fp]], cell: Cell) -> Fp {
@@ -1364,9 +1357,13 @@ mod tests {
             assembly.enable_selector(|| "first", &q, 0).unwrap();
             let data = assembly.finish(cs);
             for eliminate in [false, true] {
-                let relation =
-                    Relation::compile_with_binary(&data, None, BinaryCircuit::default(), eliminate)
-                        .unwrap();
+                let relation = Relation::compile_with_binary(
+                    &data,
+                    InstanceShape::unbounded([2]),
+                    BinaryCircuit::default(),
+                    eliminate,
+                )
+                .unwrap();
                 let accepts = |a: u64, y: u64| {
                     let column = [Fp::from(2), Fp::from(y)];
                     let instance = [&column[..]];
@@ -1412,8 +1409,13 @@ mod tests {
             let mut assembly = Assembly::new(4, &cs).unwrap();
             assembly.enable_selector(|| "first", &q, 0).unwrap();
             let data = assembly.finish(cs);
-            let relation =
-                Relation::compile_with_binary(&data, None, BinaryCircuit::default(), true).unwrap();
+            let relation = Relation::compile_with_binary(
+                &data,
+                InstanceShape::unbounded([1]),
+                BinaryCircuit::default(),
+                true,
+            )
+            .unwrap();
             for x in 0..4 {
                 assert_eq!(
                     admits_row(&relation, [x]),
@@ -1453,7 +1455,7 @@ mod tests {
                     .unwrap();
             }
         }
-        Relation::compile(&assembly.finish(cs), None).unwrap()
+        Relation::compile(&assembly.finish(cs), InstanceShape::unbounded([N])).unwrap()
     }
 
     #[test]
@@ -1541,7 +1543,7 @@ mod tests {
                     .collect::<Vec<_>>(),
             ),
         ] {
-            let mut relation = Relation::compile(&data, None).unwrap();
+            let mut relation = Relation::compile(&data, InstanceShape::unbounded([])).unwrap();
             relation.factored = true;
             let mut compiler = Compiler {
                 sources: vec![None; relation.advice_len],
@@ -1588,7 +1590,8 @@ mod tests {
         for _ in 0..2 {
             builder.input().unwrap();
         }
-        let mut relation = Relation::compile(&binary_data(false), None).unwrap();
+        let mut relation =
+            Relation::compile(&binary_data(false), InstanceShape::unbounded([])).unwrap();
         relation.binary = builder.build();
         let mut compiler = Compiler {
             sources: vec![None; relation.advice_len],
@@ -1621,7 +1624,8 @@ mod tests {
         for _ in 0..2 * width {
             builder.input().unwrap();
         }
-        let mut relation = Relation::compile(&binary_data(false), None).unwrap();
+        let mut relation =
+            Relation::compile(&binary_data(false), InstanceShape::unbounded([])).unwrap();
         relation.binary = builder.build();
         let mut compiler = Compiler {
             sources: vec![None; relation.advice_len],
@@ -1661,9 +1665,13 @@ mod tests {
         word[0] = x.xor(&BinaryWire::constant(true)).unwrap();
         let one = std::array::from_fn(|i| BinaryWire::constant(i == 0));
         builder.add_words(&[&word, &one]).unwrap();
-        let relation =
-            Relation::compile_with_binary(&binary_data(false), None, builder.build(), false)
-                .unwrap();
+        let relation = Relation::compile_with_binary(
+            &binary_data(false),
+            InstanceShape::unbounded([]),
+            builder.build(),
+            false,
+        )
+        .unwrap();
         let output = WordShape {
             bit: relation.binary_start + relation.binary.additions[0].output as usize,
             width: 32,
@@ -1708,7 +1716,7 @@ mod tests {
         for separate_at in [None, Some(128)] {
             let relation = Relation::compile_binary(
                 &binary_data(false),
-                None,
+                InstanceShape::unbounded([]),
                 binary.clone(),
                 false,
                 separate_at,
@@ -1757,7 +1765,7 @@ mod tests {
                 * meta.query_advice(advice, Rotation::cur())]
         });
         let data = Assembly::new(4, &cs).unwrap().finish(cs);
-        let relation = Relation::compile(&data, None).unwrap();
+        let relation = Relation::compile(&data, InstanceShape::unbounded([1])).unwrap();
 
         // With zero advice, the only violation for input 1 is at row 15.
         for value in [Fp::ZERO, Fp::ONE] {
@@ -1784,7 +1792,7 @@ mod tests {
             .unwrap();
         let data = assembly.finish(cs);
         assert!(matches!(
-            Relation::compile(&data, None),
+            Relation::compile(&data, InstanceShape::unbounded([])),
             Err("gate queries blinded advice")
         ));
     }
@@ -1817,7 +1825,8 @@ mod tests {
                 .enable_selector(|| "lookup", &selector, row)
                 .unwrap();
             let data = assembly.finish(cs.clone());
-            assert_eq!(Relation::compile(&data, None).err(), expected, "row {row}");
+            let shape = InstanceShape::unbounded([data.usable_rows.end]);
+            assert_eq!(Relation::compile(&data, shape).err(), expected, "row {row}");
         }
     }
 
@@ -1825,7 +1834,7 @@ mod tests {
     fn public_zeros_disable_blinded_gate_and_lookup_queries() {
         use crate::plonk::{
             VirtualCells,
-            hinoki::InstanceValue::{Signed, Unsigned},
+            hinoki::InstanceValue::{Field, Signed, Unsigned},
         };
 
         for lookup in [false, true] {
@@ -1851,9 +1860,10 @@ mod tests {
             let data = assembly.finish(cs);
             for column in [vec![], vec![Unsigned(0)], vec![Signed(0)]] {
                 let shape = InstanceShape::new([column]);
-                assert!(Relation::compile(&data, Some(shape)).is_ok());
+                assert!(Relation::compile(&data, shape).is_ok());
             }
-            for shape in [None, Some(InstanceShape::new([[Unsigned(1)]]))] {
+            for cell in [Field, Unsigned(1)] {
+                let shape = InstanceShape::new([[cell]]);
                 assert_eq!(Relation::compile(&data, shape).err(), Some(error));
             }
         }
@@ -1878,7 +1888,7 @@ mod tests {
         assembly.copy(a.into(), 0, p.into(), 0).unwrap();
         assembly.copy(a.into(), 0, p.into(), 1).unwrap();
         let shape = InstanceShape::new([[Unsigned(1), Unsigned(0)]]);
-        let relation = Relation::compile(&assembly.finish(cs), Some(shape)).unwrap();
+        let relation = Relation::compile(&assembly.finish(cs), shape).unwrap();
         let valid = [Fp::ZERO, Fp::ZERO];
         let invalid = [Fp::ONE, Fp::ZERO];
         let (_, values, _) = relation
@@ -1935,9 +1945,14 @@ mod tests {
                 .unwrap();
         }
         let data = assembly.finish(cs);
-        let relation =
-            Relation::compile_binary(&data, None, BinaryCircuit::default(), true, Some(1 << 16))
-                .unwrap();
+        let relation = Relation::compile_binary(
+            &data,
+            InstanceShape::unbounded([]),
+            BinaryCircuit::default(),
+            true,
+            Some(1 << 16),
+        )
+        .unwrap();
         assert!(relation.factored);
         // Unbounded distribution emitted 32,767 products for the first gate.
         assert!(relation.products.len() < 256);
@@ -1995,8 +2010,13 @@ mod tests {
             ]
         });
         let data = assemble_on_usable_rows(cs, enabled);
-        let relation =
-            Relation::compile_with_binary(&data, None, BinaryCircuit::default(), true).unwrap();
+        let relation = Relation::compile_with_binary(
+            &data,
+            InstanceShape::unbounded([]),
+            BinaryCircuit::default(),
+            true,
+        )
+        .unwrap();
         let mut advice = vec![vec![Fp::ONE; data.rows]; 2];
         let (_, values, _) = relation.witness_with_binary(&advice, &[], &[]).unwrap();
         assert!(satisfied(&relation, &values, &[]));
@@ -2013,8 +2033,13 @@ mod tests {
     #[test]
     fn binary_bindings_resolve_aliases_and_require_exact_inputs() {
         let data = binary_data(true);
-        let relation =
-            Relation::compile_with_binary(&data, None, bound_binary(4, (0, 0)), false).unwrap();
+        let relation = Relation::compile_with_binary(
+            &data,
+            InstanceShape::unbounded([1]),
+            bound_binary(4, (0, 0)),
+            false,
+        )
+        .unwrap();
         let advice = vec![vec![Fp::ZERO; data.rows]];
         let public = [Fp::from(13)];
         let instance = [&public[..]];
@@ -2053,7 +2078,13 @@ mod tests {
             (0, usize::MAX),
         ] {
             assert!(
-                Relation::compile_with_binary(&data, None, bound_binary(1, cell), false).is_err()
+                Relation::compile_with_binary(
+                    &data,
+                    InstanceShape::unbounded([]),
+                    bound_binary(1, cell),
+                    false
+                )
+                .is_err()
             );
         }
     }
@@ -2089,21 +2120,24 @@ mod tests {
     fn delegated_cells_require_binary_bindings() {
         let data = delegated_data(&[0, 2, 2]);
         assert_eq!(data.binary_bound_cells, [(0, 0), (0, 2)]);
+        let shape = InstanceShape::unbounded([]);
         // Without a binary circuit, nothing constrains these cells.
-        assert!(Relation::compile(&data, None).is_err());
+        assert!(Relation::compile(&data, shape.clone()).is_err());
         // With one, every assigned cell needs a binding of its own.
         for rows in [&[][..], &[0], &[2], &[0, 1]] {
             let binary = bind_rows(rows);
-            let compiled = Relation::compile_with_binary(&data, None, binary, false);
+            let compiled = Relation::compile_with_binary(&data, shape.clone(), binary, false);
             assert!(compiled.is_err(), "bound rows {rows:?}");
         }
-        assert!(Relation::compile_with_binary(&data, None, bind_rows(&[0, 2]), false).is_ok());
+        assert!(
+            Relation::compile_with_binary(&data, shape.clone(), bind_rows(&[0, 2]), false).is_ok()
+        );
 
         // A column without assignments needs no binding, but still a binary circuit.
         let unassigned = delegated_data(&[]);
-        assert!(Relation::compile(&unassigned, None).is_err());
+        assert!(Relation::compile(&unassigned, shape.clone()).is_err());
         assert!(
-            Relation::compile_with_binary(&unassigned, None, BinaryCircuit::default(), false)
+            Relation::compile_with_binary(&unassigned, shape, BinaryCircuit::default(), false)
                 .is_ok()
         );
     }
@@ -2144,8 +2178,10 @@ mod tests {
             }
             let data = assembly.finish(cs);
             for (eliminate, split) in [(false, None), (true, None), (true, Some(1 << 16))] {
-                let compile =
-                    |rows| Relation::compile_binary(&data, None, bind_rows(rows), eliminate, split);
+                let compile = |rows| {
+                    let shape = InstanceShape::unbounded([1]);
+                    Relation::compile_binary(&data, shape, bind_rows(rows), eliminate, split)
+                };
                 assert_eq!(
                     compile(&[0, 2]).err(),
                     Some("a cell that requires a binary binding has none")
@@ -2166,11 +2202,15 @@ mod tests {
         let mut assembly = Assembly::new(4, &cs).unwrap();
         assembly.copy(advice.into(), 1, fixed.into(), 0).unwrap();
         let data = assembly.finish(cs);
+        let compile = |rows| {
+            let shape = InstanceShape::unbounded([]);
+            Relation::compile_with_binary(&data, shape, bind_rows(rows), true)
+        };
         assert_eq!(
-            Relation::compile_with_binary(&data, None, bind_rows(&[]), true).err(),
+            compile(&[]).err(),
             Some("a cell that requires a binary binding has none")
         );
-        assert!(Relation::compile_with_binary(&data, None, bind_rows(&[1]), true).is_ok());
+        assert!(compile(&[1]).is_ok());
     }
 
     #[test]
@@ -2188,7 +2228,13 @@ mod tests {
             let wires = (0..4).map(|_| builder.input().unwrap()).collect::<Vec<_>>();
             builder.bind((column, 0), &wires).unwrap();
         }
-        let relation = Relation::compile_with_binary(&data, None, builder.build(), false).unwrap();
+        let relation = Relation::compile_with_binary(
+            &data,
+            InstanceShape::unbounded([]),
+            builder.build(),
+            false,
+        )
+        .unwrap();
         let word = relation
             .steps
             .iter()
@@ -2232,11 +2278,12 @@ mod tests {
             .unwrap();
         assembly.copy(advice.into(), 0, fixed.into(), 0).unwrap();
         let data = assembly.finish(cs);
-        assert!(
-            Relation::compile_with_binary(&data, None, bound_binary(4, (0, 0)), false).is_err()
-        );
-        let relation =
-            Relation::compile_with_binary(&data, None, bound_binary(5, (0, 0)), false).unwrap();
+        let compile = |width| {
+            let shape = InstanceShape::unbounded([]);
+            Relation::compile_with_binary(&data, shape, bound_binary(width, (0, 0)), false)
+        };
+        assert!(compile(4).is_err());
+        let relation = compile(5).unwrap();
         let advice = vec![vec![Fp::ZERO; data.rows]];
         let (_, values, _) = relation
             .witness_with_binary(&advice, &[], &[false, false, false, false, true])
@@ -2249,7 +2296,7 @@ mod tests {
         let data = binary_data(false);
         let relation = Relation::compile_with_binary(
             &data,
-            None,
+            InstanceShape::unbounded([]),
             bound_binary(Fp::NUM_BITS as usize, (0, 0)),
             false,
         )
@@ -2274,9 +2321,14 @@ mod tests {
     fn separated_full_width_binding_rejects_modulus_alias() {
         let width = Fp::NUM_BITS as usize;
         let data = binary_data(false);
-        let relation =
-            Relation::compile_binary(&data, None, bound_binary(width, (0, 0)), false, Some(128))
-                .unwrap();
+        let relation = Relation::compile_binary(
+            &data,
+            InstanceShape::unbounded([]),
+            bound_binary(width, (0, 0)),
+            false,
+            Some(128),
+        )
+        .unwrap();
         let placement = relation.separated_binary.as_ref().unwrap();
         let [binding] = placement.bindings.as_slice() else {
             panic!("one binding");

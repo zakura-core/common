@@ -51,13 +51,15 @@ BEEP authenticates the two evaluations against the same commitment.
 
 ### Instance, proof layout, and circuit transcript
 
-The verifier rejects an instance that the key does not accept. The instance
-must have the key's number of columns, and no column may extend past the
-usable rows. A key compiled with an instance shape also requires each column
-to have exactly the declared cells, each within its declared bound: any field
-element, an unsigned integer of at most $n$ bits, or a signed integer in
-$[-2^{n-1}, 2^{n-1})$ with negatives encoded by field negation. A zero-bit
-bound admits only zero. Rows past the end of a column are zero.
+The verifier rejects an instance that does not match the key's instance
+shape. The shape declares the cells of every instance column, and the relation
+digest binds it. Each column must have exactly the declared cells, each within
+its declared bound: any field element, an unsigned integer of at most $n$
+bits, or a signed integer in $[-2^{n-1}, 2^{n-1})$ with negatives encoded by
+field negation. A zero-bit bound admits only zero. No column may be declared
+past the usable rows. The circuit reads the rows after a column as zero, but
+padding the instance with those zeros changes its length and is rejected, so
+each statement has one accepted encoding.
 
 The Pallas base field modulus $p$ satisfies $2^{254} < p < 2^{255}$.
 The signed encoding is therefore injective for $n \le 254$. At $n = 255$,

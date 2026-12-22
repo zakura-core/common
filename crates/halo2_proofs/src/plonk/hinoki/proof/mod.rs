@@ -114,7 +114,8 @@ impl HinokiKey {
         *h.finalize().as_bytes()
     }
 
-    /// Check the shape and encoding of the public inputs for this circuit.
+    /// Check the public inputs against the key's instance shape. Each column
+    /// must have its declared length, even where the missing cells are zero.
     pub fn accepts_instance(&self, instance: &[&[Fp]]) -> bool {
         self.relation.accepts_instance(instance)
     }

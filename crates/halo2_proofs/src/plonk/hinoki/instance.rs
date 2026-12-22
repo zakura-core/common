@@ -22,6 +22,16 @@ impl InstanceShape {
         }
     }
 
+    /// Columns of these lengths whose cells may hold any field element.
+    #[cfg(test)]
+    pub(super) fn unbounded(lengths: impl IntoIterator<Item = usize>) -> Self {
+        Self::new(
+            lengths
+                .into_iter()
+                .map(|len| vec![InstanceValue::Field; len]),
+        )
+    }
+
     pub(super) fn fits(&self, columns: usize, rows: usize) -> bool {
         self.columns.len() == columns && self.columns.iter().all(|c| c.len() <= rows)
     }

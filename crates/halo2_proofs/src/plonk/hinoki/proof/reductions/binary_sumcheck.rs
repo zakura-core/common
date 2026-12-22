@@ -841,7 +841,10 @@ mod tests {
     fn separated_bindings_reject_mismatched_bits() {
         use crate::plonk::{
             Assignment, ConstraintSystem,
-            hinoki::circuit::relation::{Packed, Relation},
+            hinoki::{
+                InstanceShape,
+                circuit::relation::{Packed, Relation},
+            },
             keygen::assembly::Assembly,
         };
         use pasta_curves::pallas::Base as Fp;
@@ -872,7 +875,8 @@ mod tests {
         builder.bind((0, 0), &bits[..8]).unwrap();
         builder.bind((0, 0), &bits[8..12]).unwrap();
         builder.bind((0, 1), &bits[12..]).unwrap();
-        let relation = Relation::compile_binary(&data, None, builder.build(), false, Some(128))
+        let shape = InstanceShape::unbounded([]);
+        let relation = Relation::compile_binary(&data, shape, builder.build(), false, Some(128))
             .expect("separated relation");
         let placement = relation.separated_binary.as_ref().unwrap();
         let BoundBits::Cell(cell) = &placement.bindings[0].bits else {

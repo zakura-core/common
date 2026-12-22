@@ -375,7 +375,7 @@ fn queries_are_valid(data: &Assembled<Fp>) -> bool {
 impl Layout {
     pub(super) fn compile(
         data: &Assembled<Fp>,
-        instance: Option<&InstanceShape>,
+        instance: &InstanceShape,
         bound: &BTreeSet<CellAddress>,
     ) -> Result<(Self, CopyAliases), &'static str> {
         let cs = &data.cs;
@@ -407,7 +407,7 @@ impl Layout {
             return Err(MISSING_BINDING);
         }
         // As in Halo 2, public inputs occupy usable rows only.
-        if instance.is_some_and(|shape| !shape.fits(cs.num_instance_columns, active)) {
+        if !instance.fits(cs.num_instance_columns, active) {
             return Err("unexpected instance layout");
         }
         let advice_len = cs
@@ -425,12 +425,9 @@ impl Layout {
         // including when the cell is reached through a copy cycle.
         let mut widths = vec![Fp::NUM_BITS as u8; cell_count];
         for (column, cells) in widths[advice_len..].chunks_exact_mut(rows).enumerate() {
-            if let Some(shape) = instance {
-                for (row, width) in cells[..active].iter_mut().enumerate() {
-                    *width = shape.width(column, row);
-                }
+            for (row, width) in cells.iter_mut().enumerate() {
+                *width = instance.width(column, row);
             }
-            cells[active..].fill(0);
         }
         let public_cell = |column: usize, row: usize, widths: &[u8]| {
             let index = advice_len + column * rows + row;
@@ -854,7 +851,8 @@ mod query_tests {
         let mut cs = ConstraintSystem::default();
         let fixed = cs.fixed_column();
         cs.create_gate("fixed", |meta| [meta.query_fixed(fixed)]);
-        let error = |data: &_| Layout::compile(data, None, &Default::default()).err();
+        let shape = InstanceShape::unbounded([]);
+        let error = |data: &_| Layout::compile(data, &shape, &Default::default()).err();
         let mut data = Assembly::new(4, &cs).unwrap().finish(cs.clone());
         assert_eq!(error(&data), None);
         // The gate still queries the column that is now missing.

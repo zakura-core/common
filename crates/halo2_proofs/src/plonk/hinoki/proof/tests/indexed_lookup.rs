@@ -1,5 +1,8 @@
 use super::super::{HinokiKey, HinokiProof, OpeningProfile, Relation};
-use crate::plonk::{hinoki::BinaryCircuit, keygen::assembly::assemble};
+use crate::plonk::{
+    hinoki::{BinaryCircuit, InstanceShape},
+    keygen::assembly::assemble,
+};
 use crate::{
     circuit::{Layouter, SimpleFloorPlanner, Value},
     plonk::{Advice, Circuit, Column, ConstraintSystem, Error, Expression, Selector, TableColumn},
@@ -181,9 +184,14 @@ fn split_indexed_tables_round_trip_with_masked_gates() {
         let mut cs = ConstraintSystem::default();
         let config = MixedLookups::configure(&mut cs);
         let data = assemble(11, cs, config, circuit).unwrap();
-        let relation =
-            Relation::compile_binary(&data, None, BinaryCircuit::default(), false, Some(128))
-                .unwrap();
+        let relation = Relation::compile_binary(
+            &data,
+            InstanceShape::unbounded([]),
+            BinaryCircuit::default(),
+            false,
+            Some(128),
+        )
+        .unwrap();
         HinokiKey::from_relation(relation, b"test circuit", profile).unwrap()
     };
     let key = keygen(&circuit.without_witnesses());

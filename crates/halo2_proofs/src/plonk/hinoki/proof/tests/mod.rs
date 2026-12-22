@@ -1,7 +1,7 @@
 mod binary_circuit;
 mod indexed_lookup;
 
-use super::{keygen::relation_digest, *};
+use super::*;
 use crate::{
     circuit::{Layouter, SimpleFloorPlanner, Value as CircuitValue},
     plonk::{
@@ -14,7 +14,7 @@ use crate::{
 fn keygen(
     circuit: &impl Circuit<Fp>,
     domain: &'static [u8],
-    shape: Option<InstanceShape>,
+    shape: InstanceShape,
     profile: OpeningProfile<'_>,
 ) -> Result<HinokiKey, String> {
     HinokiKey::from_circuit_with_separated_binary(
@@ -304,8 +304,9 @@ fn direct_circuit_proof_round_trip_and_invalid_input() {
         query_grinding: 0,
         final_log: 0,
     };
-    let key = keygen(&circuit, b"test circuit", None, profile).unwrap();
-    let other_domain_key = keygen(&circuit, b"other test circuit", None, profile).unwrap();
+    let shape = InstanceShape::unbounded([3]);
+    let key = keygen(&circuit, b"test circuit", shape.clone(), profile).unwrap();
+    let other_domain_key = keygen(&circuit, b"other test circuit", shape.clone(), profile).unwrap();
     assert_eq!(key.circuit_digest(), other_domain_key.circuit_digest());
     assert_ne!(key.key_digest(), other_domain_key.key_digest());
     let proof = key
@@ -319,7 +320,7 @@ fn direct_circuit_proof_round_trip_and_invalid_input() {
     let invalid = [Fp::ZERO, Fp::ZERO, Fp::from(4)];
     assert!(!key.verify(&[&invalid], &proof));
     assert!(
-        key.prove_circuit_with_binary(&circuit, &[&[Fp::from(3)]], &[])
+        key.prove_circuit_with_binary(&circuit, &[&[Fp::from(3), Fp::ZERO, Fp::ZERO]], &[])
             .is_err()
     );
     assert!(
@@ -337,7 +338,7 @@ fn direct_circuit_proof_round_trip_and_invalid_input() {
             4,
             &circuit,
             b"test circuit",
-            None,
+            shape.clone(),
             builder.build(),
             profile,
         )
@@ -376,7 +377,13 @@ fn circuits_without_product_constraints_prove_and_verify() {
     };
     // A product gate that no row enables leaves no witness at all.
     let circuit = NoProductCircuit::<false>(Fp::from(5));
-    let key = keygen(&circuit, b"no products", None, profile).unwrap();
+    let key = keygen(
+        &circuit,
+        b"no products",
+        InstanceShape::unbounded([]),
+        profile,
+    )
+    .unwrap();
     assert!(key.relation.products.is_empty());
     assert_eq!(key.relation.bits, 0);
     let proof = key.prove_circuit_with_binary(&circuit, &[], &[]).unwrap();
@@ -384,7 +391,13 @@ fn circuits_without_product_constraints_prove_and_verify() {
 
     // A linear gate keeps its witness and still constrains it.
     let circuit = NoProductCircuit::<true>(Fp::from(2));
-    let key = keygen(&circuit, b"no products", None, profile).unwrap();
+    let key = keygen(
+        &circuit,
+        b"no products",
+        InstanceShape::unbounded([]),
+        profile,
+    )
+    .unwrap();
     assert!(key.relation.products.is_empty());
     assert_ne!(key.relation.bits, 0);
     let proof = key.prove_circuit_with_binary(&circuit, &[], &[]).unwrap();
@@ -405,7 +418,15 @@ fn key_digest_binds_the_domain_and_opening_parameters() {
         query_grinding: 0,
         final_log: 0,
     };
-    let key = |domain, profile| keygen(&StaticCircuit, domain, None, profile).unwrap();
+    let key = |domain, profile| {
+        keygen(
+            &StaticCircuit,
+            domain,
+            InstanceShape::unbounded([3]),
+            profile,
+        )
+        .unwrap()
+    };
     let pinned = key(b"test circuit", profile);
     assert_eq!(
         pinned.key_digest(),
@@ -467,7 +488,13 @@ fn decoding_and_verification_check_framed_stream_lengths() {
         query_grinding: 0,
         final_log: 0,
     };
-    let key = keygen(&StaticCircuit, b"proof framing", None, profile).unwrap();
+    let key = keygen(
+        &StaticCircuit,
+        b"proof framing",
+        InstanceShape::unbounded([3]),
+        profile,
+    )
+    .unwrap();
     let instance: &[&[Fp]] = &[&[Fp::ZERO, Fp::ZERO, Fp::from(3)]];
     let proof = key
         .prove_circuit_with_binary(&StaticCircuit, instance, &[])
@@ -506,7 +533,13 @@ fn compact_beep_round_trips_and_binds_the_mixer_seed() {
         query_grinding: 0,
         final_log: 0,
     };
-    let key = keygen(&circuit, b"compact BEEP test", None, profile).unwrap();
+    let key = keygen(
+        &circuit,
+        b"compact BEEP test",
+        InstanceShape::unbounded([3]),
+        profile,
+    )
+    .unwrap();
     let bytes = key
         .prove_circuit_with_binary(&circuit, instance, &[])
         .unwrap()
@@ -536,16 +569,17 @@ fn instance_shape_reduces_widths_and_rejects_invalid_inputs() {
         query_grinding: 0,
         final_log: 0,
     };
-    let unshaped = keygen(&circuit, b"test circuit", None, profile).unwrap();
+    let unbounded = keygen(
+        &circuit,
+        b"test circuit",
+        InstanceShape::unbounded([4]),
+        profile,
+    )
+    .unwrap();
     let key = keygen(
         &circuit,
         b"test circuit",
-        Some(InstanceShape::new([[
-            Unsigned(0),
-            Unsigned(2),
-            Field,
-            Signed(64),
-        ]])),
+        InstanceShape::new([[Unsigned(0), Unsigned(2), Field, Signed(64)]]),
         profile,
     )
     .unwrap();
@@ -556,12 +590,12 @@ fn instance_shape_reduces_widths_and_rejects_invalid_inputs() {
             .map(|slot| slot.width)
             .collect::<Vec<_>>()
     };
-    assert_eq!(widths(&unshaped), [Fp::NUM_BITS as usize; 2]);
+    assert_eq!(widths(&unbounded), [Fp::NUM_BITS as usize; 2]);
     let mut narrow = widths(&key);
     narrow.sort_unstable();
     assert_eq!(narrow, [2, 3]);
     assert_eq!(key.relation.bits, 5);
-    assert!(key.relation.bits < unshaped.relation.bits);
+    assert!(key.relation.bits < unbounded.relation.bits);
     assert_eq!(key.relation.products.len(), 1);
 
     let column = [Fp::ZERO, Fp::from(2), -Fp::ONE, -Fp::ONE];
@@ -588,14 +622,9 @@ fn instance_shape_reduces_widths_and_rejects_invalid_inputs() {
         );
         assert!(!key.verify(instance, &proof));
     }
+    // Padding a column with a zero states the same thing, but the transcript
+    // absorbs the length. Only the declared one is accepted.
     let longer = [column[0], column[1], column[2], column[3], Fp::ZERO];
-    assert!(unshaped.accepts_instance(&[&column[..3]]));
-    assert!(unshaped.accepts_instance(&[&longer]));
-    // As in Halo 2, public inputs cannot extend past the usable rows.
-    let usable = unshaped.relation.usable_rows_end;
-    assert!(usable < unshaped.relation.rows);
-    assert!(unshaped.accepts_instance(&[&vec![Fp::ZERO; usable]]));
-    assert!(!unshaped.accepts_instance(&[&vec![Fp::ZERO; usable + 1]]));
     for instance in [&[&column[..3]][..], &[&longer[..]][..], &[][..]] {
         assert!(!key.accepts_instance(instance));
         assert!(
@@ -616,7 +645,13 @@ fn range_checks_bind_public_cells_without_other_readers() {
         query_grinding: 0,
         final_log: 0,
     };
-    let key = keygen(&circuit, b"test circuit", None, profile).unwrap();
+    let key = keygen(
+        &circuit,
+        b"test circuit",
+        InstanceShape::unbounded([2]),
+        profile,
+    )
+    .unwrap();
     let column = [Fp::ONE, Fp::from(3)];
     let instance: &[&[Fp]] = &[&column];
     // The gate and the lookup each leave one public cell with no other
@@ -638,34 +673,6 @@ fn range_checks_bind_public_cells_without_other_readers() {
 }
 
 #[test]
-fn unshaped_digest_binds_the_usable_instance_rows() {
-    use crate::plonk::keygen::assembly::Assembly;
-
-    // Extra rotations in a disabled gate change the blinding rows but
-    // produce no additional equations.
-    let compile = |rotations: i32| {
-        let mut cs = ConstraintSystem::default();
-        cs.instance_column();
-        let a = cs.advice_column();
-        let off = cs.selector();
-        cs.create_gate("disabled", |m| {
-            let q = m.query_selector(off);
-            (0..rotations)
-                .map(|i| q.clone() * m.query_advice(a, Rotation(i)))
-                .collect::<Vec<_>>()
-        });
-        let data = Assembly::new(4, &cs).unwrap().finish(cs);
-        Relation::compile(&data, None).unwrap()
-    };
-    let longer = compile(1);
-    let shorter = compile(6);
-    let column = vec![Fp::ZERO; longer.usable_rows_end];
-    assert!(longer.accepts_instance(&[&column]));
-    assert!(!shorter.accepts_instance(&[&column]));
-    assert_ne!(relation_digest(&longer), relation_digest(&shorter));
-}
-
-#[test]
 fn instance_shape_dimensions_and_descriptor_are_bound_to_key() {
     use crate::plonk::hinoki::InstanceValue::{Field, Signed};
 
@@ -682,32 +689,23 @@ fn instance_shape_dimensions_and_descriptor_are_bound_to_key() {
         InstanceShape::new([[Field], [Field]]),
         InstanceShape::new([vec![Field; 17]]),
     ] {
-        assert!(keygen(&circuit, b"test circuit", Some(shape), profile).is_err());
+        assert!(keygen(&circuit, b"test circuit", shape, profile).is_err());
     }
-    let unshaped = keygen(&circuit, b"test circuit", None, profile).unwrap();
+    let key = |shape| keygen(&circuit, b"test circuit", shape, profile).unwrap();
+    let field = key(InstanceShape::new([[Field, Field]]));
     // A declared column may fill the usable rows but not the rows after them.
-    let usable = unshaped.relation.usable_rows_end;
+    let usable = field.relation.usable_rows_end;
+    assert!(usable < field.relation.rows);
     for (len, accepted) in [(usable, true), (usable + 1, false)] {
         let shape = InstanceShape::new([vec![Field; len]]);
-        let key = keygen(&circuit, b"test circuit", Some(shape), profile);
+        let key = keygen(&circuit, b"test circuit", shape, profile);
         assert_eq!(key.is_ok(), accepted);
     }
-    let field = keygen(
-        &circuit,
-        b"test circuit",
-        Some(InstanceShape::new([[Field, Field]])),
-        profile,
-    )
-    .unwrap();
-    let signed = keygen(
-        &circuit,
-        b"test circuit",
-        Some(InstanceShape::new([[Field, Signed(64)]])),
-        profile,
-    )
-    .unwrap();
-    assert_eq!(field.relation.bits, unshaped.relation.bits);
-    assert_eq!(signed.relation.bits, unshaped.relation.bits);
-    assert_ne!(field.circuit_digest(), unshaped.circuit_digest());
+    // The witness layout is the same, so only the shape separates these keys.
+    let longer = key(InstanceShape::new([[Field, Field, Field]]));
+    let signed = key(InstanceShape::new([[Field, Signed(64)]]));
+    assert_eq!(field.relation.bits, longer.relation.bits);
+    assert_eq!(field.relation.bits, signed.relation.bits);
+    assert_ne!(field.circuit_digest(), longer.circuit_digest());
     assert_ne!(field.circuit_digest(), signed.circuit_digest());
 }
