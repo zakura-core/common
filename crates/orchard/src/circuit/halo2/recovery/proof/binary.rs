@@ -78,6 +78,7 @@ pub(super) fn compile<const N: usize>(
     builder.circuit = builder.circuit.with_word_additions(0, prf_budget);
     let mut hash_bytes = Vec::with_capacity(hashes.len());
     for hash in hashes {
+        builder.circuit.projection_boundary();
         hash.bind(&mut builder.circuit)?;
         hash_bytes.push(hash.message_bytes());
     }
@@ -190,6 +191,8 @@ impl Builder {
         }
         let mut digest = hash_288(&mut self.circuit, &LEAF_TAG, &leaf)?;
         for level in 0..DEPTH {
+            // Marks only speed up verifying. The digest and proofs stay the same.
+            self.circuit.projection_boundary();
             let direction = self.input();
             let sibling: [Word; CV_WORDS] = array::from_fn(|_| self.input_word());
             let pairs: [(Word, Word); CV_WORDS] =
