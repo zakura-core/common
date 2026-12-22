@@ -95,10 +95,11 @@ theorem spareLine [DecidableEq F] (p : Public Data F) (s : Wide F)
 
 -- Along a single column the change depends only on r i. The denominator
 -- in the rank-one update has at most one zero.
-theorem oneColumn [DecidableEq F] (p : Public Data F) (s : Wide F)
-    (ok : fixedOK p s = true) (rank : independent p s 0)
-    (i : Pad) (u v : Scales F) (same : Away p i u v) (base : spans p s u)
-    (x y : F) (hx : ¬spans p s (line u v x)) (hy : ¬spans p s (line u v y)) :
+theorem columnLoss (p : Public Data F) (qs : List (Q F))
+    (i : Pad) (u v : Scales F) (same : Away p i u v)
+    (inc : Contains qs (matrix (setScales p u)) (diffMap (setScales p u) v))
+    (x y : F) (bad : ∀ t, t = x ∨ t = y →
+      ¬Contains qs (matrix (setScales p (line u v t))) (matrix (setScales p u))) :
     x = y := by
   let b := diffMap (setScales p u) v
   let e : Pads F := fun j => if j = i then 1 else 0
@@ -125,25 +126,14 @@ theorem oneColumn [DecidableEq F] (p : Public Data F) (s : Wide F)
     induction q.row with
     | nil => simp only [dot]; grind
     | cons t l ih => cases t; simp only [dot,axpy] at *; grind
-  obtain ⟨z,hz⟩ : ∃ z, ∀ q ∈ freeRows s 0, a z q = b e q := by
-    obtain ⟨c,hc⟩ := changeWithin p s u ok rank e
-    obtain ⟨d,hd⟩ := changeWithin p s v ok rank e
-    obtain ⟨z,hz⟩ := base (axpy 1 c d)
-    refine ⟨z,?_⟩
-    intro q hq
-    have h := hz q hq
-    rw [matrixLinear p] at h
-    simp only [axpy,hc q hq,hd q hq] at h
-    unfold a; rw [h]
-    simp only [b,diffMap,axpy,setScales]; grind
-  have fail (t : F) (ht : ¬spans p s (line u v t)) : 1+t*z i = 0 := by
+  obtain ⟨z,hz⟩ := inc e
+  have fail (t : F) (ht : t = x ∨ t = y) : 1+t*z i = 0 := by
     apply Classical.byContradiction
     intro nz
-    apply ht
+    apply bad t ht
     have eq : matrix (setScales p (line u v t)) = pencil a b t :=
       equation (setScales p u) v t
-    unfold spans; rw [eq]
-    apply compose _ base
+    rw [eq]
     intro r
     let c := t*r i*(1+t*z i)⁻¹
     have algebra : t*(c*z i+r i)+c = 0 := by
@@ -155,12 +145,36 @@ theorem oneColumn [DecidableEq F] (p : Public Data F) (s : Wide F)
     rw [pencil]
     change t*b (axpy c z r) q + a (axpy c z r) q = _
     rw [lin,scalar]
-    simp only [axpy,hz q hq]; grind
-  have fx := fail x hx
-  have fy := fail y hy
+    have h : a z q = b e q := hz q hq
+    simp only [axpy,h]; grind
+  have fx := fail x (.inl rfl)
+  have fy := fail y (.inr rfl)
   have nz : z i ≠ 0 := by intro h; grind
   have := Field.inv_mul_cancel nz
   grind
+
+theorem oneColumn [DecidableEq F] (p : Public Data F) (s : Wide F)
+    (ok : fixedOK p s = true) (rank : independent p s 0)
+    (i : Pad) (u v : Scales F) (same : Away p i u v) (base : spans p s u)
+    (x y : F) (hx : ¬spans p s (line u v x)) (hy : ¬spans p s (line u v y)) :
+    x = y := by
+  apply columnLoss p (freeRows s 0) i u v same _ x y
+  · intro t ht good
+    have h : spans p s (line u v t) := compose good base
+    rcases ht with rfl|rfl
+    · exact hx h
+    · exact hy h
+  · intro e
+    obtain ⟨c,hc⟩ := changeWithin p s u ok rank e
+    obtain ⟨d,hd⟩ := changeWithin p s v ok rank e
+    obtain ⟨z,hz⟩ := base (axpy 1 c d)
+    refine ⟨z,?_⟩
+    intro q hq
+    have h := hz q hq
+    rw [matrixLinear p] at h
+    simp only [axpy,hc q hq,hd q hq] at h
+    rw [h]
+    simp only [diffMap,axpy,setScales]; grind
 
 #print axioms oneColumn
 end Layer.RandomMixer

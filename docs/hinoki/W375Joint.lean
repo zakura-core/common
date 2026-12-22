@@ -81,6 +81,26 @@
     gives 2^-120 conditional on (q - 15) p ≤ 241. Bounding p uniformly
     over payload pairs with a common opening remains necessary for this
     route. The independent sampling model does not certify the Rust XOF.
+    After W375DirectHiding, W375BatchCount and W375ReferenceLimit build
+    W375DirectRank, W375DirectClass, W375DirectBudget, W375ScaleFiber,
+    W375FiberColumn, W375FiberLoss, W375FiberBudget, W375PadQuery and
+    W375DirectSampling.
+    Direct.averaged charges at most 15/(q-1) for the 79 additive weights
+    within covered classes. Direct.scaleBudget groups scales by the
+    extended target vector. Within a supported group the chance of lost
+    coverage is at most 2^-234. Direct.directBudget proves
+      p ≤ 16/(q-15) + fraction of unsupported samples.
+    Support requires a set of moving rows that can vary independently
+    with the fixed rows held constant, with no additional independent
+    response from the payload difference. The chosen rows and fixed
+    disclosures must admit a pad assignment preserving the extended
+    target. For each pad, either its scale changes preserve coverage or
+    a completion exists without it. Direct.queryInvariant handles the
+    first sixteen pads when a first query evaluates at zero.
+    Direct.fromSpanPlan charges 62/q
+    for pin coincidences, 1/q for shuffle stalls and 162/q for other
+    field equalities. The plan proving support elsewhere is missing.
+    These counts do not establish the unconditional numerical target.
 
   What the surrounding protocol must supply
   * An efficient public setup, causal query tree and finish procedure modeling

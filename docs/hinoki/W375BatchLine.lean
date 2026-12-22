@@ -99,23 +99,36 @@ theorem fixedAlong [DecidableEq F] (bits : Nat → F) (d u : Draws F) (x : F) :
     fixed (scheduleAt bits (along d u x)) = fixed (scheduleAt bits d) := by
   rfl
 
-omit [IsCharP F 2] in
-theorem movingAlong [DecidableEq F] (bits : Nat → F) (d u : Draws F) (x : F)
-    (z : Z F) (j : Slot) :
-    dot z (moving (scheduleAt bits (along d u x)) 0 j).row =
-      interp x (dot z (moving (scheduleAt bits (along d u 0)) 0 j).row)
-        (dot z (moving (scheduleAt bits d) 0 j).row) := by
+theorem evalAlong (bits : Nat → F) (d u : Draws F) (x : F) (v : Vec F) (t : F) (r i : Nat) :
+    (weights bits (along d u x) v r i).eval t =
+      interp x ((weights bits (along d u 0) v r i).eval t) ((weights bits d v r i).eval t) := by
+  have same (y : F) (n k : Nat) :
+      (weights bits (along d u y) v n k).slope = (weights bits d v n k).slope := by
+    induction n generalizing k with
+    | zero => rfl
+    | succ n ih =>
+      have fac : factor (along d u y) n 0 = factor d n 0 := by unfold factor; split <;> rfl
+      rw [weights,weights]
+      split <;> simp only [update,fac,ih] <;> rfl
+  simp only [Line.eval,same,intercept bits _ v (fun _ => 0),weightAlong bits d u x,interp]
+  grind
+
+theorem movingAt [DecidableEq F] (bits : Nat → F) (d u : Draws F) (x : F)
+    (v : Vec F) (t : F) (z : Z F) (j : Slot) :
+    dot z (moving (wide bits (along d u x) v) t j).row =
+      interp x (dot z (moving (wide bits (along d u 0) v) t j).row)
+        (dot z (moving (wide bits d v) t j).row) := by
   let r := (roundOf j).val
-  let term := fun (t : Draws F) (i : Nat) =>
-    let w := weights bits t (fun _ => 0) r
+  let term := fun (b : Draws F) (i : Nat) =>
+    let w := weights bits b v r
     let m := msg d r
     (if isQuad j then quadratic else constant)
-      (atPoint 0 ⟨m (2*i),m (2*i+1),w (2*i),w (2*i+1)⟩)
+      (atPoint t ⟨m (2*i),m (2*i+1),w (2*i),w (2*i+1)⟩)
   have one (i : Nat) : dot z (term (along d u x) i) =
       interp x (dot z (term (along d u 0) i)) (dot z (term d i)) := by
     unfold term
-    split <;> simp only [atPoint,constant,quadratic,scaleDot,Line.eval,weightAlong bits d u x,interp] <;> grind
-  simp only [moving,poly,scheduleAt,wide,cellsAt,rows,List.map_map,List.flatMap_map,Function.comp_def]
+    split <;> simp only [atPoint,constant,quadratic,scaleDot,evalAlong bits d u x v t,interp] <;> grind
+  simp only [moving,poly,wide,cellsAt,rows,List.map_map,List.flatMap_map,Function.comp_def]
   change dot z ((List.range (half r)).flatMap (term (along d u x))) =
     interp x (dot z ((List.range (half r)).flatMap (term (along d u 0))))
       (dot z ((List.range (half r)).flatMap (term d)))
@@ -123,6 +136,13 @@ theorem movingAlong [DecidableEq F] (bits : Nat → F) (d u : Draws F) (x : F)
   induction l with
   | nil => simp only [List.flatMap_nil,dot,interp]; grind
   | cons i l ih => simp only [List.flatMap_cons,appendDot,one i,ih,interp]; grind
+
+theorem movingAlong [DecidableEq F] (bits : Nat → F) (d u : Draws F) (x : F)
+    (z : Z F) (j : Slot) :
+    dot z (moving (scheduleAt bits (along d u x)) 0 j).row =
+      interp x (dot z (moving (scheduleAt bits (along d u 0)) 0 j).row)
+        (dot z (moving (scheduleAt bits d) 0 j).row) :=
+  movingAt bits d u x (fun _ => 0) 0 z j
 
 #print axioms movingAlong
 end Layer.BatchLine
