@@ -34,6 +34,12 @@ pub use selected::VerifyingKey;
 pub use selected::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
+/// The tree of key switches.
+#[cfg(feature = "recovery-circuit")]
+pub use selected::{KeySwitchPath, KeySwitchRoot, KeySwitchTree};
+/// The rehashed note commitment tree of ZIP 2005 that an IronwoodJoinSplit spends from.
+#[cfg(feature = "recovery-circuit")]
+pub use selected::{LegacyLeaf, RecoveryAnchor, RecoveryPath, RecoveryTree};
 
 /// Selects which version of the Orchard Action circuit to build.
 ///
