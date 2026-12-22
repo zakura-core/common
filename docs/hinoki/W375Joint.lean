@@ -32,6 +32,8 @@
     two ideal classical oracles. Build them in order after W375Joint.
     W375Replay combines these results after W375Paths, W375Composition
     and W375Validation. Its wideReplay keeps residual joint failures explicit.
+    W375Schedule follows W375Replay. It bounds exceptional batching values
+    for certified wide schedules and charges all unclassified tapes in full.
 
   What the surrounding protocol must supply
   * An efficient public setup, causal query tree and finish procedure modeling
