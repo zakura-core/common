@@ -32,8 +32,8 @@ theorem keyLine (p : Public Data F) (g : Claim Data F) (u v : Scales F)
   rw [eq] at h; grind
 
 omit [IsCharP F 2] [DecidableEq F] in
-theorem keySplice (p : Public Data F) (g : Claim Data F) (i : Pad) (u v : Scales F)
-    (eq : key p g u = key p g v) : key p g (splice p i u v) = key p g v := by
+theorem keySpliceAt (p : Public Data F) (g : Claim Data F) (i : Pad) (u v : Scales F)
+    (eq : key p g u i.val = key p g v i.val) : key p g (splice p i u v) = key p g v := by
   funext k
   let w := if i.val = k then u else v
   have aux (l : List (Data × F)) :
@@ -50,7 +50,14 @@ theorem keySplice (p : Public Data F) (g : Claim Data F) (i : Pad) (u v : Scales
         by_cases hi : i.val = k <;> simp [h,e,hi]
       · simp [h] <;> grind
   exact (aux g.weights).trans (show key p g w k = key p g v k by
-    unfold w; split <;> simp [eq])
+    unfold w; split
+    next h => rw [← h]; exact eq
+    next => rfl)
+
+omit [IsCharP F 2] [DecidableEq F] in
+theorem keySplice (p : Public Data F) (g : Claim Data F) (i : Pad) (u v : Scales F)
+    (eq : key p g u = key p g v) : key p g (splice p i u v) = key p g v :=
+  keySpliceAt p g i u v (congrFun eq i.val)
 
 -- The same width applies after restricting the count to a single
 -- key. Only the accepted endpoints carry probability mass.
