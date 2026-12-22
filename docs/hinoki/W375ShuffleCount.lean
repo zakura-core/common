@@ -76,9 +76,10 @@ theorem stablePut {before : Raw → Prop} (a : Trial before) (r t : Raw)
   rw [s] at eq
   exact ⟨s.symm,by simpa [putWord] using congrFun eq (a.slot r)⟩
 
-theorem encoding (s : Sampling F) {before : Raw → Prop} (a : Trial before)
+theorem encodingBound (s : Sampling F) {before : Raw → Prop} (a : Trial before)
+    (cap : Nat) (small : ∀ r, (a.used r).length ≤ cap)
     (words : List UInt64) (nd : words.Nodup) (codes : List (Fin limit)) (all : ∀ i, i ∈ codes) :
-    count s.raw (collision a) * words.length ≤ count s.raw before * (1264*codes.length) := by
+    count s.raw (collision a) * words.length ≤ count s.raw before * (cap*codes.length) := by
   classical
   let bad := s.raw.filter fun r => decide (collision a r)
   let pre := s.raw.filter fun r => decide (before r)
@@ -107,15 +108,17 @@ theorem encoding (s : Sampling F) {before : Raw → Prop} (a : Trial before)
     refine ⟨List.mem_filter.mpr ⟨s.all _,decide_eq_true b'⟩,Salted.memPairs.mpr ⟨?_,all _⟩⟩
     rw [same]; exact pad
   have bd := Nat.le_trans (inj.length_le_of_subset sub)
-    (Salted.limitPairs pre payload (1264*codes.length) (by
+    (Salted.limitPairs pre payload (cap*codes.length) (by
       intro r
       unfold payload
       rw [Salted.countPairs]
-      exact Nat.mul_le_mul_right _ (a.cap r)))
+      exact Nat.mul_le_mul_right _ (small r)))
   rw [List.length_map,Salted.countPairs] at bd
   exact bd
-theorem oneStep (s : Sampling F) {before : Raw → Prop} (a : Trial before) :
-    17 * count s.raw (collision a) ≤ 12 * count s.raw before := by
+
+theorem wordBound (s : Sampling F) {before : Raw → Prop} (a : Trial before)
+    (cap : Nat) (small : ∀ r, (a.used r).length ≤ cap) :
+    count s.raw (collision a) * 2^64 ≤ count s.raw before * (cap * limit) := by
   let words := (List.range (2^64)).map Nat.toUInt64
   have nd : words.Nodup := by
     apply List.pairwise_map.mpr
@@ -126,8 +129,14 @@ theorem oneStep (s : Sampling F) {before : Raw → Prop} (a : Trial before) :
       Nat.mod_eq_of_lt (List.mem_range.mp h)
     rw [e _ hi,e _ hj] at k
     exact ne k
-  have h := encoding s a words nd (List.finRange limit) (by simp)
-  simp only [words,List.length_map,List.length_range,List.length_finRange,limit] at h
+  have h := encodingBound s a cap small words nd (List.finRange limit) (by simp)
+  simp only [words,List.length_map,List.length_range,List.length_finRange] at h
+  exact h
+
+theorem oneStep (s : Sampling F) {before : Raw → Prop} (a : Trial before) :
+    17 * count s.raw (collision a) ≤ 12 * count s.raw before := by
+  have h := wordBound s a 1264 a.cap
+  unfold limit at h
   omega
 
 -- Each stage may discard runs. Replacing the next raw word must

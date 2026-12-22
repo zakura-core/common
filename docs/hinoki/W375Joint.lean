@@ -130,6 +130,24 @@
     choices may matter. FixedReady for the required draws remains
     open. This finite specification has no runtime bound for BEEP.
 
+  * A separate average bound uses the original shuffle words and
+    accepted nonzero scales. After W375LocalSpan and W375DirectSampling
+    run W375FixedResidual, W375ScaleEquations, W375RowForms,
+    W375DenseResidual, W375SupportPatterns, W375PatternShuffle,
+    W375FixedSampling, W375ShortShuffle, W375ShortCombinations,
+    W375FixedBudget, W375MessageLanes (also needs W375MessageSpan),
+    W375MessageResidual and W375ReadyBound in order.
+    fixedReduction gives FixedReady for every claim outside three
+    events. A zero or one fold costs at most 16 / 2^128. chargedBudget
+    bounds compression and scale cancellation by 2^-242. coveredBound
+    combines those costs for failures outside Remaining. Remaining
+    requires a combination beyond the message span, supported on fewer
+    than 17820 data positions and at most 1251 anchors, vanishing on
+    all but at most one mixer column. Every representation by at most
+    392 rows must also meet the stricter support cutoff in Narrow.
+    Its probability is open. This average bound does not construct
+    the pointwise guesses and scan required by SpanPlan.
+
   What the surrounding protocol must supply
   * An efficient public setup, causal query tree and finish procedure modeling
     the two binding pins, fold coefficients, DEEP and switch evaluations,
