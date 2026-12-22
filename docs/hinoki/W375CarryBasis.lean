@@ -64,6 +64,28 @@ def FreeClaims (bits : Nat → F) (d : Draws F) :=
     (∀ r < 8, dot z (coeff bits d r true) = q r) ∧
     ∀ r < 7, dot z (outgoing bits d r) = t r
 
+omit [IsCharP F 2] in
+theorem silentBatches (bits : Nat → F) (d : Draws F) (z : Z F)
+    (f : Silent (fixed (scheduleAt bits d)) z) : ZeroBatches z bits d := by
+  apply (unpackFixed bits d (fun _ => 0) z _).1
+  intro a ha
+  unfold Holds
+  rw [f a ha]
+  simp only [fixed,block,List.mem_append,List.mem_flatMap,List.mem_ofFn] at ha
+  rcases ha with ((((((⟨i,rfl⟩|⟨i,_,j,rfl⟩)|⟨i,rfl⟩)|⟨i,_,j,rfl⟩)|⟨i,_,j,rfl⟩)|⟨i,rfl⟩)|⟨i,_,j,rfl⟩) <;> rfl
+
+omit [DecidableEq F] in
+theorem incomingZero (bits : Nat → F) (d : Draws F) (z : Z F) (zero : ZeroBatches z bits d) :
+    dot z (incoming bits d 0) = 0 := by
+  have p := sumVan (List.finRange 2) d.pinBatch
+    (fun j => interleaved bits 16 (d.pins j)) (fun j _ => zero.pins j)
+  have val : running bits d (fun _ => 0) 0 0 =
+      fun i => W375Projection.sum (fun j => d.pinBatch j *
+        interleaved bits 16 (d.pins j) i) (List.finRange 2) := by
+    funext i; simp only [running,evalVec,weights,Line.eval]; grind
+  rw [incoming,val]
+  exact p
+
 theorem ofFreeClaims (bits : Nat → F) (d : Draws F) (h : FreeClaims bits d) :
     independentAt bits d := by
   intro y
@@ -72,24 +94,11 @@ theorem ofFreeClaims (bits : Nat → F) (d : Draws F) (h : FreeClaims bits d) :
   let t := fun r : Nat =>
     step (desired d c q r) (c r) (q r) (d.fold ⟨r%8,by omega⟩)
   obtain ⟨z,f,quad,out⟩ := h q t
-  have zero : ZeroBatches z bits d := by
-    apply (unpackFixed bits d (fun _ => 0) z _).1
-    intro a ha
-    unfold Holds
-    rw [f a ha]
-    simp only [fixed,block,List.mem_append,List.mem_flatMap,List.mem_ofFn] at ha
-    rcases ha with ((((((⟨i,rfl⟩|⟨i,_,j,rfl⟩)|⟨i,rfl⟩)|⟨i,_,j,rfl⟩)|⟨i,_,j,rfl⟩)|⟨i,rfl⟩)|⟨i,_,j,rfl⟩) <;> rfl
+  have zero := silentBatches bits d z f
   have inc (r : Nat) (hr : r < 8) : dot z (incoming bits d r) = desired d c q r := by
     cases r with
     | zero =>
-      have p := sumVan (List.finRange 2) d.pinBatch
-        (fun j => interleaved bits 16 (d.pins j)) (fun j _ => zero.pins j)
-      have val : running bits d (fun _ => 0) 0 0 =
-          fun i => W375Projection.sum (fun j => d.pinBatch j *
-            interleaved bits 16 (d.pins j) i) (List.finRange 2) := by
-        funext i; simp only [running,evalVec,weights,Line.eval]; grind
-      rw [incoming,val,desired]
-      exact p
+      exact incomingZero bits d z zero
     | succ r =>
       rw [carry bits d z zero ⟨r,by omega⟩,out r (by omega)]
       rfl

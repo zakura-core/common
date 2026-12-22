@@ -1,8 +1,8 @@
-/- After W375PinException, W375LocalRank and W375Scan. Charge rank loss once for
+/- After W375PinException, W375ResponseWitness and W375Scan. Charge rank loss once for
    the whole batch. The remaining exceptional classes are those for
    which no choice of the new evaluation coefficients passes. -/
 import W375PinException
-import W375LocalRank
+import W375ResponseWitness
 import W375Scan
 namespace Layer.BatchLine
 open Lean.Grind Joint Coverage Opening Schedule Concrete RandomMixer
@@ -80,19 +80,29 @@ theorem obstruction (p : Public Data F) (bits : Nat → F) (s : Sampling F)
 #print axioms rankBounds
 #print axioms obstruction
 
--- A reference may be certified using only the eight local tests.
+-- The same batching bound applies to failure of the corrected
+-- eight witnesses on draws admitting some successful assignment.
+theorem responseLoss (bits : Nat → F) (e : Experiment F) :
+    (2^128-1) * count e.draws (fun d => possible bits d ∧ ¬ResponseRank bits d) ≤
+      15 * count e.draws (possible bits) := by
+  simp only [responseIff]
+  exact batchLoss bits e
+
+#print axioms responseLoss
+
+-- A reference may be certified using only the eight response tests.
 -- This bound does not assume the actual random weights pass those tests.
-theorem fromLocal (p : Public Data F) (bits : Nat → F) (s : Sampling F)
+theorem fromResponses (p : Public Data F) (bits : Nat → F) (s : Sampling F)
     (e : Experiment F) (g : Fin 47 → Guess F)
     (reference : ∀ d, (∀ j, ¬matchesGuess (g j) d) →
-      ∃ u, LocalRank bits (along d u 0))
+      ∃ u, ResponseRank bits (along d u 0))
     (scan : ∀ d, (∀ j, ¬matchesGuess (g j) d) → independentAt bits d →
       ∃ a : Scan, ∀ r, advances a r → Grouped (scheduleAt bits d) r) :
     2^122 * impossible p bits s e ≤ samples s e := by
   apply obstruction p bits s e g _ scan
   intro d clean
   obtain ⟨u,h⟩ := reference d clean
-  exact ⟨u,(concreteIndependence _ _).2 (independentOfLocalRank h)⟩
+  exact ⟨u,(concreteIndependence _ _).2 (independentOfResponseRank h)⟩
 
-#print axioms fromLocal
+#print axioms fromResponses
 end Layer.BatchLine

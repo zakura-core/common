@@ -112,34 +112,58 @@ theorem earlierIff (s : Wide F) (n : Nat) (z : Z F) :
       exact m j (of_decide_eq_true (List.mem_filter.mp hj).2)
     · exact f _ h
 
+-- Construct the message itself. The fallback is unreachable when
+-- independentTest passes, as shown in realizePrefix.
+def realize (s : Wide F) (y : Slot → F) : Nat → Z F
+  | 0 => fun _ => 0
+  | n+1 =>
+    let z := realize s y n
+    if hn : n < 15 then
+      let i : Slot := ⟨n,hn⟩
+      let v := projectRows (earlierRows s n) (unitVec ((pivotAt s i).getD (.inl 0)))
+      let l := (moving s 0 i).row
+      axpy ((y i + dot z l) * (dot v l)⁻¹) v z
+    else z
+
+theorem realizePrefix (s : Wide F) (y : Slot → F) (h : independentTest s = true)
+    (n : Nat) (hn : n ≤ 15) :
+    Silent (fixed s) (realize s y n) ∧
+    ∀ j : Slot, j.val < n → dot (realize s y n) (moving s 0 j).row = y j := by
+  rw [independentTest,List.all_eq_true] at h
+  induction n with
+  | zero => exact ⟨fun _ _ => zeroDot _,fun _ hj => by omega⟩
+  | succ n ih =>
+    let i : Slot := ⟨n,by omega⟩
+    obtain ⟨f,m⟩ := ih (by omega)
+    obtain ⟨a,ha⟩ := Option.isSome_iff_exists.mp (h i (List.mem_finRange i))
+    let v := projectRows (earlierRows s n) (unitVec a)
+    have nz : dot v (moving s 0 i).row ≠ 0 := pivotNonzero ha
+    obtain ⟨vf,vm⟩ := (earlierIff s n v).1 ((projection _).quiet _)
+    let k := (y i + dot (realize s y n) (moving s 0 i).row) * (dot v (moving s 0 i).row)⁻¹
+    have eq : realize s y (n+1) = axpy k v (realize s y n) := by
+      rw [realize,dite_eq_left (show n < 15 by omega)]
+      simp only [i] at ha
+      simp only [ha,Option.getD_some]
+      rfl
+    rw [eq]
+    constructor
+    · intro q hq; rw [dotAdd,vf q hq,f q hq]; grind
+    · intro j hj
+      rw [dotAdd]
+      by_cases lt : j.val < n
+      · rw [vm j lt,m j lt]; grind
+      · have same : j = i := Fin.ext (by change j.val = n; omega)
+        rw [same]
+        have := Field.inv_mul_cancel nz
+        unfold k; grind
+
 theorem testIff (s : Wide F) : independentTest s = true ↔ Moves s := by
-  rw [independentTest,List.all_eq_true]
   constructor
   · intro h y
-    have solve (n : Nat) (hn : n ≤ 15) : ∃ z : Z F, Silent (fixed s) z ∧
-        ∀ j : Slot, j.val < n → dot z (moving s 0 j).row = y j := by
-      induction n with
-      | zero => exact ⟨fun _ => 0,fun _ _ => zeroDot _,fun _ hj => by omega⟩
-      | succ n ih =>
-        let i : Slot := ⟨n,by omega⟩
-        obtain ⟨z,f,m⟩ := ih (by omega)
-        obtain ⟨a,ha⟩ := Option.isSome_iff_exists.mp (h i (List.mem_finRange i))
-        let v := projectRows (earlierRows s n) (unitVec a)
-        have nz : dot v (moving s 0 i).row ≠ 0 := pivotNonzero ha
-        obtain ⟨vf,vm⟩ := (earlierIff s n v).1 ((projection _).quiet _)
-        let k := (y i + dot z (moving s 0 i).row) * (dot v (moving s 0 i).row)⁻¹
-        refine ⟨axpy k v z,fun q hq => ?_,fun j hj => ?_⟩
-        · rw [dotAdd,vf q hq,f q hq]; grind
-        · rw [dotAdd]
-          by_cases lt : j.val < n
-          · rw [vm j lt,m j lt]; grind
-          · have eq : j = i := Fin.ext (by change j.val = n; omega)
-            rw [eq]
-            have := Field.inv_mul_cancel nz
-            unfold k; grind
-    obtain ⟨z,f,m⟩ := solve 15 (by decide)
-    exact ⟨z,f,fun j => m j j.isLt⟩
-  · intro rank i _
+    obtain ⟨f,m⟩ := realizePrefix s y h 15 (by decide)
+    exact ⟨realize s y 15,f,fun j => m j j.isLt⟩
+  · rw [independentTest,List.all_eq_true]
+    intro rank i _
     obtain ⟨z,f,m⟩ := rank (fun j => if j=i then 1 else 0)
     have sil : Silent (earlierRows s i.val) z := by
       apply (earlierIff _ _ _).2

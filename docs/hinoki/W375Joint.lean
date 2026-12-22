@@ -54,14 +54,18 @@
     conditional bound of 2^-122. The full schedule still needs a proof
     of the moving and grouped span conditions outside the exclusions.
     After W375Scan build W375BatchLine, W375BatchRank, W375BatchCount,
-    W375Pivots, W375PinException, W375CarryBasis, W375LocalRank and
-    W375Independence. BatchLine.concreteIndependence gives an exact
+    W375Pivots, W375PinException, W375CarryBasis, W375LocalRank,
+    W375ResponseWitness, W375Independence, W375FirstFold and W375LocalLimit.
+    BatchLine.concreteIndependence gives an exact
     per-draw test. Independence at reference multiplier zero cannot
     hold for every draw, as BatchLine.zeroPins shows. BatchLine.rankBounds
     separates failures caused by random additive weights from classes
-    admitting no successful assignment. BatchLine.fromLocal still needs
-    local witnesses for one reference per nonexcluded class and a scan
-    for the grouped span.
+    admitting no successful assignment. BatchLine.noLocalReference rules
+    out forcing the full first folded message to vanish outside the
+    allowed exceptions. BatchLine.responseIff instead preserves the
+    later answers and constructs witnesses whenever the pivot test passes.
+    BatchLine.fromResponses still needs one passing assignment per
+    nonexcluded class and a scan for the grouped span.
 
   What the surrounding protocol must supply
   * An efficient public setup, causal query tree and finish procedure modeling
