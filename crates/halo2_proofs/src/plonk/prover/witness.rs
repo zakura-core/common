@@ -6,7 +6,11 @@ use std::ops::RangeTo;
 
 use super::super::{
     Error,
-    circuit::{Advice, Any, Assignment, Circuit, Column, Fixed, FloorPlanner, Instance, Selector},
+    assigned::evaluate_columns,
+    circuit::{
+        Advice, Any, Assignment, Circuit, Column, ConstraintSystem, Fixed, FloorPlanner, Instance,
+        Selector,
+    },
 };
 use crate::{circuit::Value, plonk::Assigned};
 
@@ -23,7 +27,8 @@ trait AdviceStorage<F> {
 }
 
 /// Maps the cells read by a compiled relation into a compact advice vector.
-pub(in crate::plonk) struct AdviceSelection {
+#[derive(Debug)]
+pub struct AdviceSelection {
     rows: usize,
     columns: usize,
     masks: Vec<u64>,
@@ -34,11 +39,9 @@ pub(in crate::plonk) struct AdviceSelection {
 impl AdviceSelection {
     const WORD_BITS: usize = u64::BITS as usize;
 
-    pub(in crate::plonk) fn new(
-        rows: usize,
-        cells: usize,
-        reads: impl Iterator<Item = usize>,
-    ) -> Self {
+    /// Selects the advice cells `reads`, given as `column * rows + row`, out of
+    /// `cells` in total.
+    pub fn new(rows: usize, cells: usize, reads: impl Iterator<Item = usize>) -> Self {
         assert!(cells <= u32::MAX as usize);
         let mut masks = vec![0u64; cells.div_ceil(Self::WORD_BITS)];
         for cell in reads {
@@ -64,14 +67,15 @@ impl AdviceSelection {
         }
     }
 
-    pub(in crate::plonk) fn rank(&self, cell: usize) -> Option<usize> {
+    /// Returns the position of a cell among the selected ones.
+    pub fn rank(&self, cell: usize) -> Option<usize> {
         let word = cell / Self::WORD_BITS;
         let mask = *self.masks.get(word)?;
         let bit = 1u64 << (cell % Self::WORD_BITS);
         (mask & bit != 0).then(|| (self.ranks[word] + (mask & (bit - 1)).count_ones()) as usize)
     }
 
-    pub(in crate::plonk) fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.len
     }
 }
@@ -94,25 +98,25 @@ impl<F> AdviceStorage<F> for SelectedAdvice<'_, F> {
     }
 }
 
-pub(in crate::plonk) fn synthesize_selected_advice<'a, F, C>(
-    k: u32,
+/// Synthesizes a circuit with its witness and returns the selected advice values.
+/// The circuit cannot use the rows from `unusable_rows_start` on.
+pub fn synthesize_selected_advice<'a, F, C>(
     circuit: &C,
     instances: &'a [&'a [F]],
-    config: C::Config,
-    constants: Vec<Column<Fixed>>,
-    num_advice_columns: usize,
     unusable_rows_start: usize,
     selection: &AdviceSelection,
-) -> Result<Vec<Assigned<F>>, Error>
+) -> Result<Vec<F>, Error>
 where
     F: Field,
     C: Circuit<F>,
 {
-    if 1usize.checked_shl(k) != Some(selection.rows) || num_advice_columns != selection.columns {
+    let mut cs = ConstraintSystem::default();
+    let config = C::configure(&mut cs);
+    if !selection.rows.is_power_of_two() || cs.num_advice_columns != selection.columns {
         return Err(Error::BoundsFailure);
     }
     let mut witness = WitnessCollection {
-        k,
+        k: selection.rows.trailing_zeros(),
         advice: SelectedAdvice {
             selection,
             values: vec![Assigned::Zero; selection.len()],
@@ -121,8 +125,11 @@ where
         usable_rows: ..unusable_rows_start,
         _marker: std::marker::PhantomData,
     };
-    C::FloorPlanner::synthesize(&mut witness, circuit, config, constants)?;
-    Ok(witness.advice.values)
+    C::FloorPlanner::synthesize(&mut witness, circuit, config, cs.constants)?;
+    let [values] = evaluate_columns(vec![witness.advice.values])
+        .try_into()
+        .expect("one column of selected advice");
+    Ok(values)
 }
 
 impl<'a, F: Field, Storage: AdviceStorage<F>> Assignment<F> for WitnessCollection<'a, F, Storage> {

@@ -126,7 +126,7 @@ The two binding points come from a separate transcript with the domain
 number of occupied message words as 8 bytes, and the mixer seed, then samples
 two elements of $\mathbb{F}_{2^{128}}$.
 
-[Commitment](../../crates/halo2_proofs/src/plonk/hinoki/pcs/commitment.rs) · [Witness binding](../../crates/halo2_proofs/src/plonk/hinoki/pcs/beep/mod.rs) · [Transcript](../../crates/halo2_proofs/src/plonk/hinoki/transcript/mod.rs) · [Proof encoding](../../crates/halo2_proofs/src/plonk/hinoki/proof/proof_encoding.rs) · [Instance shape](../../crates/halo2_proofs/src/plonk/hinoki/instance.rs)
+[Commitment](../../crates/hinoki/src/pcs/commitment.rs) · [Witness binding](../../crates/hinoki/src/pcs/beep/mod.rs) · [Transcript](../../crates/hinoki/src/transcript/mod.rs) · [Proof encoding](../../crates/hinoki/src/proof/proof_encoding.rs) · [Instance shape](../../crates/hinoki/src/instance.rs)
 
 </details>
 
@@ -205,7 +205,7 @@ nonce with the same 10-bit work check.
 After the last round the verifier samples a 32-byte context from the circuit
 transcript. The BitZ reduction and ring switch transcripts absorb it.
 
-[Key generation](../../crates/halo2_proofs/src/plonk/hinoki/proof/keygen.rs) · [Prover](../../crates/halo2_proofs/src/plonk/hinoki/proof/prover.rs) · [Verifier](../../crates/halo2_proofs/src/plonk/hinoki/proof/verifier.rs) · [Lookup key declaration](../../crates/halo2_proofs/src/plonk/circuit.rs) · [Table validation](../../crates/halo2_proofs/src/plonk/hinoki/circuit/relation/mod.rs) · [Factored lookup checks](../../crates/halo2_proofs/src/plonk/hinoki/circuit/relation/split_lookup.rs) · [fp64 bit sumcheck](../../crates/halo2_proofs/src/plonk/hinoki/proof/reductions/fp64_bit_sumcheck.rs) · [Masked Pallas reduction](../../crates/halo2_proofs/src/plonk/hinoki/proof/reductions/masked_pallas.rs) · [Work check](../../crates/halo2_proofs/src/plonk/hinoki/proof/reductions/sumcheck.rs)
+[Key generation](../../crates/hinoki/src/proof/keygen.rs) · [Prover](../../crates/hinoki/src/proof/prover.rs) · [Verifier](../../crates/hinoki/src/proof/verifier.rs) · [Lookup key declaration](../../crates/halo2_proofs/src/plonk/circuit.rs) · [Table validation](../../crates/hinoki/src/circuit/relation/mod.rs) · [Factored lookup checks](../../crates/hinoki/src/circuit/relation/split_lookup.rs) · [fp64 bit sumcheck](../../crates/hinoki/src/proof/reductions/fp64_bit_sumcheck.rs) · [Masked Pallas reduction](../../crates/hinoki/src/proof/reductions/masked_pallas.rs) · [Work check](../../crates/hinoki/src/proof/reductions/sumcheck.rs)
 
 </details>
 
@@ -244,7 +244,7 @@ binary claim with the arithmetic claim, the transcript absorbs the arithmetic
 target and the binary target, then samples one scalar. Neither step has a
 work check.
 
-[Binary circuit](../../crates/halo2_proofs/src/plonk/hinoki/circuit/binary_circuit/mod.rs) · [Separated layout](../../crates/halo2_proofs/src/plonk/hinoki/circuit/relation/separated_binary.rs) · [Binary sumcheck](../../crates/halo2_proofs/src/plonk/hinoki/proof/reductions/binary_sumcheck.rs)
+[Binary circuit](../../crates/hinoki/src/circuit/binary_circuit/mod.rs) · [Separated layout](../../crates/hinoki/src/circuit/relation/separated_binary.rs) · [Binary sumcheck](../../crates/hinoki/src/proof/reductions/binary_sumcheck.rs)
 
 </details>
 
@@ -312,7 +312,7 @@ that joins the children. The verifier rejects $\tau = 0$. A final block
 batches the four mask checks of every layer. The verifier rejects a stream
 with bytes left over.
 
-[BitZ bridge](../../crates/halo2_proofs/src/plonk/hinoki/pcs/bitz/mod.rs) · [Prime fingerprints](../../crates/halo2_proofs/src/plonk/hinoki/pcs/bitz/prime_fingerprints.rs) · [GKR](../../crates/halo2_proofs/src/plonk/hinoki/pcs/gkr/mod.rs) · [Challenge blocks](../../crates/halo2_proofs/src/plonk/hinoki/pcs/mod.rs)
+[BitZ bridge](../../crates/hinoki/src/pcs/bitz/mod.rs) · [Prime fingerprints](../../crates/hinoki/src/pcs/bitz/prime_fingerprints.rs) · [GKR](../../crates/hinoki/src/pcs/gkr/mod.rs) · [Challenge blocks](../../crates/hinoki/src/pcs/mod.rs)
 
 </details>
 
@@ -341,7 +341,7 @@ scalar follows.
 The verifier then samples a 32-byte context from this transcript for BEEP.
 The rest of the opening stream is the BEEP proof.
 
-[Ring switch](../../crates/halo2_proofs/src/plonk/hinoki/pcs/ring_switch/mod.rs) · [Trace packing implementation](../../crates/halo2_proofs/src/plonk/hinoki/pcs/ring_switch/trace_packing.rs) · [Sumcheck bit packing paper](https://opencryptology.org/2026/2770) · [Shared opening](../../crates/halo2_proofs/src/plonk/hinoki/pcs/mod.rs)
+[Ring switch](../../crates/hinoki/src/pcs/ring_switch/mod.rs) · [Trace packing implementation](../../crates/hinoki/src/pcs/ring_switch/trace_packing.rs) · [Sumcheck bit packing paper](https://opencryptology.org/2026/2770) · [Shared opening](../../crates/hinoki/src/pcs/mod.rs)
 
 </details>
 
@@ -389,7 +389,7 @@ target.
   siblings.
 - The verifier rejects a proof with bytes left over.
 
-[BEEP opening](../../crates/halo2_proofs/src/plonk/hinoki/pcs/beep/mod.rs) · [Merkle multiproofs](../../crates/halo2_proofs/src/plonk/hinoki/pcs/commitment.rs)
+[BEEP opening](../../crates/hinoki/src/pcs/beep/mod.rs) · [Merkle multiproofs](../../crates/hinoki/src/pcs/commitment.rs)
 
 </details>
 
@@ -431,6 +431,6 @@ margin for the losses of a composed analysis.
 - BEEP follows the round errors of Theorem 4.6 of its paper, with proof of
   work before each fold, batching and query challenge.
 
-[Compact BEEP mask](../../crates/halo2_proofs/src/plonk/hinoki/pcs/beep/compact_mask.rs) · [GKR masks](../../crates/halo2_proofs/src/plonk/hinoki/pcs/gkr/transcript_masks.rs) · [Trace-packing masks](../../crates/halo2_proofs/src/plonk/hinoki/pcs/ring_switch/trace_packing.rs) · [Pallas masks](../../crates/halo2_proofs/src/plonk/hinoki/proof/reductions/masked_pallas.rs)
+[Compact BEEP mask](../../crates/hinoki/src/pcs/beep/compact_mask.rs) · [GKR masks](../../crates/hinoki/src/pcs/gkr/transcript_masks.rs) · [Trace-packing masks](../../crates/hinoki/src/pcs/ring_switch/trace_packing.rs) · [Pallas masks](../../crates/hinoki/src/proof/reductions/masked_pallas.rs)
 
 </details>

@@ -3398,7 +3398,6 @@ dependencies = [
  "assert_matches",
  "backtrace",
  "blake2b_simd",
- "blake3",
  "clap",
  "criterion 0.5.1",
  "ff",
@@ -3416,6 +3415,14 @@ dependencies = [
 [[package]]
 name = "zakura-hinoki"
 version = "0.1.0"
+dependencies = [
+ "blake3",
+ "ff",
+ "maybe-rayon",
+ "rand 0.10.2",
+ "zakura-halo2-proofs",
+ "zakura-pasta-curves",
+]
 
 [[package]]
 name = "zakura-jubjub"

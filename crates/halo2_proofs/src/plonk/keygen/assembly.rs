@@ -9,16 +9,16 @@ use super::super::{
     Assigned, Error,
     assigned::evaluate_columns,
     circuit::{
-        Advice, Any, Assignment, Circuit, Column, ConstraintSystem, Fixed, FloorPlanner, Instance,
-        Selector,
+        Advice, Any, Assignment, Circuit, Column, ConstraintSystem, Expression, Fixed,
+        FloorPlanner, Instance, Selector,
     },
-    permutation,
+    lookup, permutation,
 };
 use crate::circuit::Value;
 
-/// Assembly to be used in circuit synthesis.
+/// Records the fixed cells, selectors and copies of a circuit during synthesis.
 #[derive(Debug)]
-pub(in crate::plonk) struct Assembly<F: Field> {
+pub struct Assembly<F: Field> {
     pub(super) k: u32,
     pub(super) fixed: Vec<Vec<Assigned<F>>>,
     pub(super) permutation: permutation::keygen::Assembly,
@@ -30,18 +30,66 @@ pub(in crate::plonk) struct Assembly<F: Field> {
     binary_bound_cells: Vec<(usize, usize)>,
 }
 
-pub(in crate::plonk) struct Assembled<F: Field> {
-    pub(in crate::plonk) cs: ConstraintSystem<F>,
-    pub(in crate::plonk) fixed: Vec<Vec<F>>,
-    pub(in crate::plonk) permutation: permutation::keygen::Mapping,
-    pub(in crate::plonk) usable_rows: Range<usize>,
-    pub(in crate::plonk) rows: usize,
-    // The assigned cells, as distinct (column index, row) pairs in order, of the
-    // advice columns that require binary bindings.
-    pub(in crate::plonk) binary_bound_cells: Vec<(usize, usize)>,
+/// A synthesized circuit whose selectors are compressed into fixed columns.
+#[derive(Debug)]
+pub struct Assembled<F: Field> {
+    cs: ConstraintSystem<F>,
+    permutation: permutation::keygen::Mapping,
+    /// The values of the fixed columns, with the compressed selectors last.
+    pub fixed: Vec<Vec<F>>,
+    /// The rows available for assignments and copies.
+    pub usable_rows: Range<usize>,
+    /// The number of rows.
+    pub rows: usize,
+    /// The assigned cells, as distinct (column index, row) pairs in order, of the
+    /// advice columns that require binary bindings.
+    pub binary_bound_cells: Vec<(usize, usize)>,
 }
 
-pub(in crate::plonk) fn assemble<F, ConcreteCircuit>(
+impl<F: Field> Assembled<F> {
+    /// Returns the number of advice columns.
+    pub fn num_advice_columns(&self) -> usize {
+        self.cs.num_advice_columns
+    }
+
+    /// Returns the number of instance columns.
+    pub fn num_instance_columns(&self) -> usize {
+        self.cs.num_instance_columns
+    }
+
+    /// Returns the indices of the advice columns that require binary bindings.
+    pub fn binary_bound_advice(&self) -> impl Iterator<Item = usize> {
+        self.cs.binary_bound_advice.iter().map(Column::index)
+    }
+
+    /// Returns the type and index of each column in the permutation argument.
+    pub fn copy_columns(&self) -> Vec<(Any, usize)> {
+        let columns = self.cs.permutation.get_columns();
+        columns
+            .iter()
+            .map(|column| (*column.column_type(), column.index()))
+            .collect()
+    }
+
+    /// Returns the next cell in the copy cycle of each cell. A cell is a position in
+    /// [`Self::copy_columns`] and a row.
+    pub fn copy_cycles(&self) -> &[Vec<(usize, usize)>] {
+        &self.permutation.0
+    }
+
+    /// Returns the polynomials of all gates, in order.
+    pub fn gate_polynomials(&self) -> impl Iterator<Item = &Expression<F>> {
+        self.cs.gates.iter().flat_map(|gate| gate.polynomials())
+    }
+
+    /// Returns the lookup arguments, in order.
+    pub fn lookups(&self) -> &[lookup::Argument<F>] {
+        &self.cs.lookups
+    }
+}
+
+/// Synthesizes a configured circuit over `2^k` rows without evaluating its witness.
+pub fn assemble<F, ConcreteCircuit>(
     k: u32,
     cs: ConstraintSystem<F>,
     config: ConcreteCircuit::Config,
@@ -65,7 +113,8 @@ where
 }
 
 impl<F: Field> Assembly<F> {
-    pub(in crate::plonk) fn new(k: u32, cs: &ConstraintSystem<F>) -> Result<Self, Error> {
+    /// Creates an empty assembly over `2^k` rows for a configured circuit.
+    pub fn new(k: u32, cs: &ConstraintSystem<F>) -> Result<Self, Error> {
         let rows = 1usize.checked_shl(k).ok_or(Error::BoundsFailure)?;
         if rows < cs.minimum_rows() {
             return Err(Error::not_enough_rows_available(k));
@@ -84,7 +133,9 @@ impl<F: Field> Assembly<F> {
 }
 
 impl<F: Field> Assembly<F> {
-    pub(in crate::plonk) fn finish(self, cs: ConstraintSystem<F>) -> Assembled<F> {
+    /// Compresses the selectors and evaluates the fixed columns. `cs` must be the
+    /// constraint system that this assembly was created for.
+    pub fn finish(self, cs: ConstraintSystem<F>) -> Assembled<F> {
         let rows = 1usize << self.k;
         let mut fixed = evaluate_columns(self.fixed);
         let (cs, selector_polys, _) = cs.compress_selectors(self.selectors);
