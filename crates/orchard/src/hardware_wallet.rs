@@ -1,7 +1,7 @@
 //! The parts of the hardware wallet key switch that need no prover: the key
-//! commitment and its trapdoor. A hardware wallet commits to its keys with these
-//! alone. The statement that opens the commitment is
-//! `circuit::KeySwitchAuthKey`, behind the `recovery-circuit` feature.
+//! commitment and its trapdoor, and the notes of a JoinSplit. A hardware wallet commits
+//! to its keys and checks what it approves with these alone. The statement that opens
+//! the commitment is `circuit::KeySwitchAuthKey`, behind the `recovery-circuit` feature.
 //!
 //! With the `key-switch-device` feature, [`device`] proves key switch authorization on
 //! the device itself, without `std`.
@@ -11,8 +11,11 @@ use core::fmt;
 
 #[cfg(feature = "key-switch-device")]
 pub mod device;
+mod join_split;
 #[cfg(any(feature = "recovery-circuit", feature = "key-switch-device"))]
 pub(crate) mod key_switch;
+
+pub use join_split::JoinSplitNotes;
 
 use crate::{
     keys::{FullViewingKey, SpendingKey},
