@@ -14,6 +14,15 @@ pub(super) struct Blake2sTranscript(blake2s_simd::State);
 // Keep the staging buffer at 12.5 KiB even for large opening weight tables.
 const FIELDS_PER_BATCH: usize = 512;
 
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+mod blake2s_neon;
+
+const WORK_DOMAIN: &str = "Halo2 BitZ opening proof of work v1";
+
 const HEADER_LEN: usize = 1 + size_of::<u64>();
 
 // Each absorbed value starts with the absorb marker and its byte length.
@@ -80,7 +89,7 @@ impl Blake2sTranscript {
     }
 
     fn work_seed(digest: &[u8; 32], bits: u32) -> blake2s_simd::State {
-        let mut seed = crate::plonk::hinoki::suite::domain("Halo2 BitZ opening proof of work v1");
+        let mut seed = crate::plonk::hinoki::suite::domain(WORK_DOMAIN);
         seed.update(digest).update(&bits.to_le_bytes());
         seed
     }
@@ -90,13 +99,28 @@ impl Blake2sTranscript {
         u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap()).leading_zeros() >= bits
     }
 
+    fn first_nonce(digest: &[u8; 32], bits: u32) -> Option<u64> {
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ))]
+        if (12..=32).contains(&bits) {
+            return blake2s_neon::first_nonce(digest, bits);
+        }
+        let seed = Self::work_seed(digest, bits);
+        (0..=u64::MAX).find(|&nonce| Self::valid_work(&seed, nonce, bits))
+    }
+
     pub(super) fn grind(&mut self, bits: u32) -> u64 {
         let digest = self.0.finalize();
-        let seed = Self::work_seed(digest.as_array(), bits);
-        let nonce = (0..=u64::MAX)
-            .find(|&nonce| Self::valid_work(&seed, nonce, bits))
+        let nonce = Self::first_nonce(digest.as_array(), bits)
             .expect("exhausted proof of work nonce space");
-        debug_assert!(Self::valid_work(&seed, nonce, bits));
+        debug_assert!(Self::valid_work(
+            &Self::work_seed(digest.as_array(), bits),
+            nonce,
+            bits
+        ));
         self.absorb_slice(&nonce.to_le_bytes());
         nonce
     }
