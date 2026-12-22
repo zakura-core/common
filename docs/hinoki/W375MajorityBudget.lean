@@ -6,12 +6,16 @@ variable {F : Type} [Field F] [IsCharP F 2] [DecidableEq F]
 set_option maxHeartbeats 1200000
 set_option maxRecDepth 4096
 
-def Unresolved (p : Public Data F) (bits : Nat → F) (d : Draws F) (r : Raw) (v : Scales F) :=
+def UnresolvedWitness (p : Public Data F) (bits : Nat → F) (d : Draws F) (r : Raw) (v : Scales F)
+    (f : Z F → F) :=
   let qs := fixed (wide bits d (fun _ => 0))
-  ∃ f, InRows qs f ∧ (∃ j, coeffAt f j ≠ 0) ∧ (∃ i, Vanishes (base p r) v f i) ∧
+  InRows qs f ∧ (∃ j, coeffAt f j ≠ 0) ∧ (∃ i, Vanishes (base p r) v f i) ∧
     (live f dataSlots).length < 17820 ∧ ¬WideSupport (base p r) f 1252 ∧
     Narrow qs f ∧ ¬InRows (List.ofFn (messages d)) f ∧
     ¬WithQueries bits d f ∧ ∀ i, ¬InRows (firstGroup bits d i) f
+
+def Unresolved (p : Public Data F) (bits : Nat → F) (d : Draws F) (r : Raw) (v : Scales F) :=
+  ∃ f, UnresolvedWitness p bits d r v f
 
 theorem remainingCases (p : Public Data F) (bits : Nat → F) (enc : BinaryWords bits)
     (d : Draws F) (r : Raw) (v : Scales F) (bad : Remaining p bits d r v)

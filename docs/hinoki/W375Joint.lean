@@ -188,10 +188,29 @@
     on three lane pairs leaves at least 19840 live data coordinates.
     jointCovered bounds FixedReady failures outside Unresolved by
     16402 / 2^128 + 2^-242 including the fold exclusions. This exceeds
-    the desired budget. Mixtures such as several first-round points
-    remain open. The experiment uses independent field words and sorted
+    the desired budget. The experiment uses independent field words and sorted
     distinct positions. The Rust transcript and encoding laws remain
     external to Lean.
+
+  * Continue with W375NovelMoments, W375MomentBlocks, W375WordMoments,
+    W375PadCode, W375MomentCount, W375ConcreteMoments, W375MixedSchedule,
+    W375AllLanes, W375IsolatedPoint and W375MixedBudget.
+    The 39 first-stage points are the two pins raised to the 16th power,
+    six round-zero DEEP samples raised to the eighth power and 31 first
+    query positions. For each of 16 lanes, interpolation recovers the
+    functional from the first 39 pad values even when points repeat.
+    Each additional nonzero pad requires a loaded mixer column except
+    for one reserved column. Counting the prefix supports and values
+    retains these simultaneous constraints for every placement.
+    mixedCost bounds cancellation with live data on any selection of
+    at most 16 points by 2^-461. fullCost allows all 39 points when at
+    least eight pads beyond the first 624 survive, at cost 2^-260.
+    Eight live lanes suffice. Outside OuterException these follow from
+    a nonzero pin or DEEP weight separated from the remaining points
+    as in Separated. mixBudget bounds the union by 2^-259.
+    jointMixedCovered bounds FixedReady failures outside StillOpen by
+    16402 / 2^128 + 2^-242 + 2^-259. Sparse mixtures on more than 16
+    points and combinations with later rounds still need bounds.
 
   What the surrounding protocol must supply
   * An efficient public setup, causal query tree and finish procedure modeling

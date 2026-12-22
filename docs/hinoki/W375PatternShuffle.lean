@@ -50,17 +50,17 @@ theorem landsStreak (is : List Pad) (small : is.length ≤ 1264) (js : List Data
     exact .step (ih pr) a (fun r h =>
       ⟨fun k hk => h k (List.mem_append_left _ hk),h j (by simp)⟩)
 
-def subsets : List Pad → List (List Pad)
+def subsets {A : Type} : List A → List (List A)
   | [] => [[]]
   | i::is => subsets is ++ (subsets is).map (i :: ·)
 
-theorem subsetCount (is : List Pad) : (subsets is).length = 2^is.length := by
+theorem subsetCount {A : Type} (is : List A) : (subsets is).length = 2^is.length := by
   induction is with
   | nil => rfl
   | cons i is ih =>
     rw [subsets,List.length_append,List.length_map,ih,List.length_cons,Nat.pow_succ]; omega
 
-theorem filterMem (is : List Pad) (f : Pad → Bool) : is.filter f ∈ subsets is := by
+theorem filterMem {A : Type} (is : List A) (f : A → Bool) : is.filter f ∈ subsets is := by
   induction is with
   | nil => simp [subsets]
   | cons i is ih =>

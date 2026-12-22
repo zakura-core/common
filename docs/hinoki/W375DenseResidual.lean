@@ -76,13 +76,11 @@ private theorem powerDiff (x n : Nat) :
       omega
     · rw [Nat.sub_eq_zero_of_le (by omega : x ≤ n+1)]; simp
 
-omit [DecidableEq F] in
-theorem scaleCost (p : Public Data F) (s : Accepted F) (e : Experiment F)
-    (qs : List (Q F)) (n k : Nat) (cap : n ≤ 1251)
-    (room : k + 128*qs.length + 12 ≤ 128*n) :
-    2^k * count s.values (DenseEvent p qs n) ≤ s.values.length := by
-  have b := denseCount p qs n e.field s e.size
-  let c := (2^128)^qs.length * 2048
+theorem scaleRatio (m n k hits total : Nat) (cap : n ≤ 1251)
+    (room : k + 128*m + 12 ≤ 128*n)
+    (b : (2^128-1)^n * hits ≤ (2^128)^m * (2048 * total)) :
+    2^k * hits ≤ total := by
+  let c := (2^128)^m * 2048
   have factor : 2 * (2^k * c) ≤ (2^128)^n := by
     unfold c
     rw [show (2048:Nat) = 2^11 by rfl,← Nat.pow_mul,← Nat.pow_mul,
@@ -96,8 +94,16 @@ theorem scaleCost (p : Public Data F) (s : Accepted F) (e : Experiment F)
     exact Nat.mul_le_mul_right (2^k*c) (by omega)
   have pos : 0 < c := Nat.mul_pos (Nat.pow_pos (by decide)) (by decide)
   apply Nat.le_of_mul_le_mul_left _ pos
-  rw [← Nat.mul_assoc,Nat.mul_comm c,show c * s.values.length = _ from Nat.mul_assoc _ _ _]
+  rw [← Nat.mul_assoc,Nat.mul_comm c,show c * total = _ from Nat.mul_assoc _ _ _]
   exact Nat.le_trans (Nat.mul_le_mul_right _ ratio) b
+
+omit [DecidableEq F] in
+theorem scaleCost (p : Public Data F) (s : Accepted F) (e : Experiment F)
+    (qs : List (Q F)) (n k : Nat) (cap : n ≤ 1251)
+    (room : k + 128*qs.length + 12 ≤ 128*n) :
+    2^k * count s.values (DenseEvent p qs n) ≤ s.values.length := by
+  have b := denseCount p qs n e.field s e.size
+  exact scaleRatio _ _ _ _ _ cap room b
 
 theorem denseFixed (p : Public Data F) (s : Accepted F) (e : Experiment F)
     (bits : Nat → F) (d : Draws F) :
