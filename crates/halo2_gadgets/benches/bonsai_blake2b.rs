@@ -1,6 +1,9 @@
 //! BLAKE2b portion of the Bonsai Short circuit in valargroup/orchard#31.
 //! The outputs of the BLAKE2s stages are synthetic inputs. This measures
 //! the hash workload alone and does not verify a Bonsai signature.
+//!
+//! Pass `--include-whole` to also build the original whole-message circuit.
+//! Its long chains of XOR expressions can make setup take many minutes.
 
 use std::time::Instant;
 
@@ -59,6 +62,8 @@ fn claim(
 }
 
 fn build(layout: Layout) -> Workload {
+    println!("Building {layout:?}");
+    let start = Instant::now();
     let mut g = Builder::new().with_constant_folding();
     if matches!(layout, Layout::Aligned) {
         g = g.require_aligned_projection();
@@ -156,8 +161,9 @@ fn build(layout: Layout) -> Workload {
     )
     .unwrap();
     println!(
-        "{layout:?} slots={bits} grouped={grouped} packed_words={}",
-        key.packed_words()
+        "{layout:?} slots={bits} grouped={grouped} packed_words={} setup_ms={:.3}",
+        key.packed_words(),
+        start.elapsed().as_secs_f64() * 1000.
     );
     Workload {
         key,
@@ -167,19 +173,18 @@ fn build(layout: Layout) -> Workload {
 }
 
 fn main() {
-    let layouts = [
-        Layout::Whole,
-        Layout::Repeated,
-        Layout::Shared,
-        Layout::Aligned,
-    ];
-    let jobs = layouts.map(build);
+    let mut layouts = vec![Layout::Repeated, Layout::Shared, Layout::Aligned];
+    if std::env::args().any(|arg| arg == "--include-whole") {
+        layouts.push(Layout::Whole);
+    }
+    let jobs: Vec<_> = layouts.iter().copied().map(build).collect();
     for (a, b) in jobs.iter().zip(jobs.iter().skip(1)) {
         assert_eq!(a.claims.0, b.claims.0);
         assert_eq!(a.inputs, b.inputs);
     }
     // Warm each key once, then rotate which layout runs first.
-    for run in 0..=8 {
+    let runs = if jobs.len() == 4 { 8 } else { 9 };
+    for run in 0..=runs {
         for offset in 0..jobs.len() {
             let i = (run + offset) % jobs.len();
             let Workload {
