@@ -58,9 +58,13 @@ struct Block {
     product: usize,
     // Each entry names the block and local register receiving this weight.
     imports: Vec<(usize, usize)>,
-    gates: Vec<Arc<[u32]>>,
-    definitions: Vec<Arc<[u32]>>,
+    gates: Program,
+    definitions: Program,
 }
+
+// Repeated hash blocks share whole sequences of checked instruction pages.
+// Addresses and imports are still specific to each occurrence.
+type Program = Arc<[Arc<[u32]>]>;
 
 // Register zero holds the constant. Gate outputs are in 1..PRODUCT, so
 // the first word of a gate instruction distinguishes three encodings:
