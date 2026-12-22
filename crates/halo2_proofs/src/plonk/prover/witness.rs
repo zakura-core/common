@@ -99,6 +99,8 @@ impl<F> AdviceStorage<F> for SelectedAdvice<'_, F> {
 }
 
 /// Synthesizes a circuit with its witness and returns the selected advice values.
+/// Instance reads past the supplied values of a column return zero up to the
+/// end of the usable rows, matching the padding in the compiled relation.
 /// The circuit cannot use the rows from `unusable_rows_start` on.
 pub fn synthesize_selected_advice<'a, F, C>(
     circuit: &C,
@@ -160,11 +162,11 @@ impl<'a, F: Field, Storage: AdviceStorage<F>> Assignment<F> for WitnessCollectio
             return Err(Error::not_enough_rows_available(self.k));
         }
 
-        self.instances
+        let column = self
+            .instances
             .get(column.index())
-            .and_then(|column| column.get(row))
-            .map(|v| Value::known(*v))
-            .ok_or(Error::BoundsFailure)
+            .ok_or(Error::BoundsFailure)?;
+        Ok(Value::known(column.get(row).copied().unwrap_or(F::ZERO)))
     }
 
     fn assign_advice<V, VR, A, AR>(
@@ -245,6 +247,34 @@ mod tests {
     use pasta_curves::pallas::Base as Fp;
 
     use super::*;
+
+    #[test]
+    fn instance_reads_pad_only_usable_rows_of_supplied_columns() {
+        let selection = AdviceSelection::new(16, 0, std::iter::empty());
+        let witness = WitnessCollection {
+            k: 4,
+            advice: SelectedAdvice {
+                selection: &selection,
+                values: vec![],
+            },
+            instances: &[&[Fp::from(9)], &[]],
+            usable_rows: ..10,
+            _marker: std::marker::PhantomData,
+        };
+        let read = |column, row| {
+            witness
+                .query_instance(Column::new(column, Instance), row)?
+                .assign()
+        };
+        assert_eq!(read(0, 0).unwrap(), Fp::from(9));
+        assert_eq!(read(0, 1).unwrap(), Fp::ZERO);
+        assert_eq!(read(1, 9).unwrap(), Fp::ZERO);
+        assert!(matches!(read(2, 0), Err(Error::BoundsFailure)));
+        assert!(matches!(
+            read(0, 10),
+            Err(Error::NotEnoughRowsAvailable { .. })
+        ));
+    }
 
     #[test]
     fn selected_advice_keeps_the_last_assignment_and_checks_unretained_cells() {
