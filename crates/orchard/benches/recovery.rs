@@ -55,10 +55,17 @@ fn main() {
         unsafe { std::env::set_var("RAYON_NUM_THREADS", DEFAULT_RAYON_THREADS) };
     }
 
-    let fixture = RecoveryBenchmarkFixture::build();
+    let (layout, fixture) = match env::var("HINOKI_SHARED_PARENTS").as_deref() {
+        Err(VarError::NotPresent) | Ok("0") => ("pinned", RecoveryBenchmarkFixture::build()),
+        Ok("1") => (
+            "shared-parents",
+            RecoveryBenchmarkFixture::build_with_shared_parents(),
+        ),
+        _ => panic!("HINOKI_SHARED_PARENTS must be 0 or 1"),
+    };
     let (arithmetic, total) = fixture.opening_columns();
     println!(
-        "fp64 Recovery layout packed_words={} arithmetic_columns={arithmetic}/{total}",
+        "fp64 Recovery layout packed_words={} arithmetic_columns={arithmetic}/{total} blake2b={layout}",
         fixture.packed_words()
     );
     let samples = benchmark_var("HINOKI_MASKED_FP64_SAMPLES", "HINOKI_MASKED_AKITA_SAMPLES")

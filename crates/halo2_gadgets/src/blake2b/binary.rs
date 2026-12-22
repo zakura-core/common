@@ -63,13 +63,47 @@ pub fn hash_288(
     personalization: &[u8; PERSONALIZATION_BYTES],
     message: &[BinaryWire],
 ) -> Result<[[BinaryWire; 32]; DIGEST_288_BYTES / size_of::<u32>()], &'static str> {
-    let initial =
+    hash_288_with_shared_rounds(circuit, personalization, message, 0..0)
+}
+
+/// Compute the same digest as [`hash_288`], assigning selected personalization
+/// bits to constrained slots before the rounds. This lets the verifier reuse
+/// one program for blocks that differ in those bits. Indices are little-endian
+/// within each byte. An empty range keeps the ordinary layout.
+///
+/// # Errors
+///
+/// Returns an error for a range outside the personalization, incomplete bytes,
+/// foreign wires or a full builder.
+pub fn hash_288_with_shared_rounds(
+    circuit: &mut BinaryCircuitBuilder,
+    personalization: &[u8; PERSONALIZATION_BYTES],
+    message: &[BinaryWire],
+    varying: core::ops::Range<usize>,
+) -> Result<[[BinaryWire; 32]; DIGEST_288_BYTES / size_of::<u32>()], &'static str> {
+    if varying.start > varying.end || varying.end > PERSONALIZATION_BYTES * u8::BITS as usize {
+        return Err("invalid BLAKE2b personalization bit range");
+    }
+    let aligned = !varying.is_empty();
+    let mut h =
         initial_state(personalization, DIGEST_288_BYTES as u8).map(constant_word::<WORD_BITS>);
-    let h = hash_blocks(circuit, initial, 0, message, CompressionLayout::Standard)?;
+    if aligned {
+        // Personalization occupies the last two initial-state words.
+        let first = DIGEST_WORDS - PERSONALIZATION_BYTES / size_of::<u64>();
+        for i in varying {
+            let bit = &mut h[first + i / WORD_BITS][i % WORD_BITS];
+            *bit = circuit.assign(core::mem::take(bit), None)?;
+        }
+        circuit.projection_boundary();
+    }
+    let h = hash_blocks(circuit, h, 0, message, CompressionLayout::Standard)?;
     let mut digest = array::from_fn(|_| constant_word(0));
     for (i, output) in digest.iter_mut().enumerate() {
         let half = array::from_fn(|bit| h[i / 2][(i % 2) * 32 + bit].clone());
         *output = commit_word(circuit, half)?;
+    }
+    if aligned {
+        circuit.projection_boundary();
     }
     Ok(digest)
 }

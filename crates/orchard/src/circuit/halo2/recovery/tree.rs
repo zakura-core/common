@@ -95,11 +95,14 @@ const fn personalize(tag: [u8; 8]) -> Personalization {
 pub(super) const LEAF_TAG: Personalization = personalize(*b"IRW1Leaf");
 const EMPTY_TAG: Personalization = personalize(*b"IRW1Empt");
 
+/// Byte carrying the depth in an interior node's personalization.
+pub(super) const LEVEL_BYTE: usize = 7;
+
 pub(super) fn node_tag(level: usize) -> Personalization {
     const _: () = assert!(DEPTH <= 256);
     assert!(level < DEPTH);
     let mut tag = *b"IRW1Nod\0";
-    tag[7] = level as u8;
+    tag[LEVEL_BYTE] = level as u8;
     personalize(tag)
 }
 
