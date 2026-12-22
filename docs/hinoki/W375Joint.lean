@@ -64,8 +64,12 @@
     out forcing the full first folded message to vanish outside the
     allowed exceptions. BatchLine.responseIff instead preserves the
     later answers and constructs witnesses whenever the pivot test passes.
-    BatchLine.fromResponses still needs one passing assignment per
-    nonexcluded class and a scan for the grouped span.
+    Next build W375PinLeaves, W375PinMass, W375Coincidence and
+    W375ReferenceLimit. With distinct field encodings for query positions,
+    BatchLine.noPassingReference and BatchLine.noResponseReference refute
+    the 47-exclusion premises of BatchLine.obstruction and
+    BatchLine.fromResponses. This limits the zero multiplier certificate.
+    The joint hiding bound remains open.
 
   What the surrounding protocol must supply
   * An efficient public setup, causal query tree and finish procedure modeling

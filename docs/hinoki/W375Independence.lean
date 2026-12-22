@@ -40,9 +40,9 @@ theorem rankBounds (bits : Nat → F) (e : Experiment F) :
     rw [Nat.mul_add]
     exact Nat.add_le_add_left (batchLoss bits e) _
 
--- Reserve 16 of the earlier 63 units for batching. Allow 47 guesses and one
--- passing reference assignment per remaining class. Only a scan
--- for draws with independent moving rows is needed.
+-- This split reserves 16 of 63 units for batching. For injective position
+-- encodings, noPassingReference in W375ReferenceLimit
+-- rules out the required reference with the remaining 47 guesses.
 theorem obstruction (p : Public Data F) (bits : Nat → F) (s : Sampling F)
     (e : Experiment F) (g : Fin 47 → Guess F)
     (reference : ∀ d, (∀ j, ¬matchesGuess (g j) d) →
@@ -91,7 +91,7 @@ theorem responseLoss (bits : Nat → F) (e : Experiment F) :
 #print axioms responseLoss
 
 -- A reference may be certified using only the eight response tests.
--- This bound does not assume the actual random weights pass those tests.
+-- The same 47 guesses are insufficient here. See noResponseReference in W375ReferenceLimit.
 theorem fromResponses (p : Public Data F) (bits : Nat → F) (s : Sampling F)
     (e : Experiment F) (g : Fin 47 → Guess F)
     (reference : ∀ d, (∀ j, ¬matchesGuess (g j) d) →
