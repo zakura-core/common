@@ -390,12 +390,80 @@ impl Plan {
         let mut offsets = vec![0; self.blocks.len()];
         let mut updates = Vec::new();
         let mut pending = vec![vec![]; self.blocks.len()];
+        let evaluate = |i: usize, work: &mut [F]| {
+            let b = &self.blocks[i];
+            let p = layout.positions[i];
+            b.evaluate_with(
+                work,
+                &|j| gates.at(p.gate + (j - b.gate)),
+                &|j| products.at(p.product + (j - b.product)),
+                &|j| gates.four(p.gate + (j - b.gate)),
+                &|j| products.four(p.product + (j - b.product)),
+            );
+        };
+        let propagate = |i: usize, work: &mut [F]| {
+            let b = &self.blocks[i];
+            let p = layout.positions[i];
+            let (lo, hi, left, right) = hidden?;
+            b.layer_propagate(work, |k, w| {
+                let q = Table(lo, hi).at(p.hidden + k);
+                [q * left, q * right * w]
+            });
+            Some(())
+        };
+
+        // A later block can still add to a finished witness slot. If it can
+        // change a derived register, substitution must wait for that update.
+        let workers = crate::multicore::current_num_threads().min(super::MAX_BATCH);
+        let mut independent = Vec::new();
+        if workers > 1 && hidden.is_some() {
+            let incoming = self.incoming();
+            independent.extend((0..self.blocks.len()).filter(|&i| {
+                layout.positions[i].width == 1
+                    && self.blocks[i].hidden_len != 0
+                    && incoming[i].derived.is_empty()
+            }));
+        }
+        // Limit live scratch to a batch and reuse it across the reverse walk.
+        let mut scratch = vec![Vec::new(); workers.min(independent.len())];
+        let mut ready = 0;
         let mut constant = F::ZERO;
         for (i, b) in self.blocks.iter().enumerate().rev() {
             let p = layout.positions[i];
             let n = b.slots.len();
             let start = buffer.len();
             offsets[i] = start;
+            if independent.last() == Some(&i) {
+                use maybe_rayon::prelude::*;
+                if ready == 0 {
+                    ready = independent.len().min(scratch.len());
+                    let batch = &independent[independent.len() - ready..];
+                    scratch[..ready]
+                        .par_iter_mut()
+                        .enumerate()
+                        .for_each(|(lane, work)| {
+                            let index = batch[lane];
+                            work.clear();
+                            work.resize(self.blocks[index].work_len(), F::ZERO);
+                            evaluate(index, work);
+                            propagate(index, work).expect("only layered blocks enter a batch");
+                        });
+                }
+                // Publish results in exactly the serial order. Only slot
+                // contributions can be pending for these blocks.
+                independent.pop();
+                ready -= 1;
+                let work = &scratch[ready];
+                constant += work[0];
+                buffer.extend_from_slice(&work[1..1 + n]);
+                for (register, weight) in std::mem::take(&mut pending[i]) {
+                    buffer[start + register - 1] += weight;
+                }
+                for (&(owner, r), &w) in b.imports.iter().zip(&work[b.imports_start()..]) {
+                    pending[owner].push((r, w));
+                }
+                continue;
+            }
             if p.width == 1 {
                 // Register zero holds the constant. Borrow the last finished
                 // slot for it, or shift just the initial block into place.
@@ -403,24 +471,14 @@ impl Plan {
                 buffer.resize(base + b.work_len(), F::ZERO);
                 let work = &mut buffer[base..];
                 let saved = std::mem::replace(&mut work[0], F::ZERO);
-                b.evaluate_with(
-                    work,
-                    &|j| gates.at(p.gate + (j - b.gate)),
-                    &|j| products.at(p.product + (j - b.product)),
-                    &|j| gates.four(p.gate + (j - b.gate)),
-                    &|j| products.four(p.product + (j - b.product)),
-                );
+                evaluate(i, work);
                 if b.hidden_len == 0 {
                     constant += b.finish(i, work, &mut pending);
                 } else {
                     for (reg, w) in std::mem::take(&mut pending[i]) {
                         work[reg] += w;
                     }
-                    let (lo, hi, left, right) = hidden?;
-                    b.layer_propagate(work, |k, w| {
-                        let q = Table(lo, hi).at(p.hidden + k);
-                        [q * left, q * right * w]
-                    });
+                    propagate(i, work)?;
                     for (&(owner, r), &w) in b.imports.iter().zip(&work[b.imports_start()..]) {
                         pending[owner].push((r, w));
                     }
