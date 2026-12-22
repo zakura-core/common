@@ -82,6 +82,10 @@ type State = [Word<WORD_BITS>; DIGEST_WORDS];
 /// starting with a byte count of 128. The prefix is ordinary message data,
 /// not a BLAKE2 key. A Bonsai seed occupies the first 20 bytes of a block
 /// whose remaining bytes are zero.
+///
+/// Finish each suffix with the same builder that created the prefix.
+/// Construction and hashing can add gates before returning an error.
+/// Discard the builder on error if you need a clean circuit.
 #[derive(Debug)]
 pub struct BlockPrefix(State);
 
@@ -1049,7 +1053,12 @@ mod capture_tests {
 }
 
 #[cfg(test)]
+mod digests;
+
+#[cfg(test)]
 mod tests {
+    use super::digests::Digests;
+    use halo2_proofs::plonk::hinoki::{HinokiKey, OpeningProfile};
     use proptest::prelude::*;
 
     use super::*;
@@ -1126,6 +1135,9 @@ mod tests {
         // Eight repeated non-final blocks followed by a partial final block.
         let suffix = vec![derived; 8 * BLOCK_BITS + 8];
         let digest = prefix.hash_aligned(&mut builder, &suffix).unwrap();
+        for (row, word) in digest.iter().enumerate() {
+            builder.bind((0, row), word).unwrap();
+        }
         let slots = digest
             .iter()
             .flatten()
@@ -1150,6 +1162,40 @@ mod tests {
                     .eq(message_bits(expected.as_bytes()))
             );
         }
+
+        // Prove the XOR=true case against the native digest, then change a public word.
+        let mut message = vec![0; BLOCK_BYTES];
+        message.extend(vec![255; suffix.len() / 8]);
+        let expected = blake2b_simd::blake2b(&message);
+        let claims = Digests(
+            expected
+                .as_bytes()
+                .chunks_exact(8)
+                .map(|word| pallas::Base::from(u64::from_le_bytes(word.try_into().unwrap())))
+                .collect(),
+        );
+        let key = HinokiKey::from_circuit_with_separated_binary(
+            7,
+            &claims,
+            b"derived BLAKE2b suffix",
+            None,
+            circuit,
+            OpeningProfile {
+                ladder: "beep-mask-pallas-compact:6-8",
+                row_log: Some(16),
+                recursive_k: 3,
+                query_grinding: 0,
+                final_log: 0,
+            },
+        )
+        .unwrap();
+        let proof = key
+            .prove_circuit_with_binary(&claims, &[&claims.0], &[true, false])
+            .unwrap();
+        assert!(key.verify(&[&claims.0], &proof));
+        let mut changed = claims.0;
+        changed[0] += pallas::Base::from(1);
+        assert!(!key.verify(&[&changed], &proof));
     }
 
     proptest! {

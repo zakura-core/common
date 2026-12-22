@@ -5,16 +5,12 @@
 use std::time::Instant;
 
 use halo2_gadgets::blake2b::binary::{BlockPrefix, hash, message_bits};
-use halo2_proofs::{
-    circuit::{Layouter, SimpleFloorPlanner, Value},
-    plonk::{
-        Advice, Circuit, Column, ConstraintSystem, Error, Instance,
-        hinoki::{
-            BinaryCircuitBuilder as Builder, BinaryWire as Wire, HinokiKey, HinokiProof,
-            OpeningProfile,
-        },
-    },
+use halo2_proofs::plonk::hinoki::{
+    BinaryCircuitBuilder as Builder, BinaryWire as Wire, HinokiKey, HinokiProof, OpeningProfile,
 };
+#[path = "../src/blake2b/binary/digests.rs"]
+mod digests;
+use digests::Digests;
 use pasta_curves::pallas::Base as Fp;
 
 const NODE: usize = 20;
@@ -24,55 +20,11 @@ const INNER: &[u8; 16] = b"ZPQMSGv1\0\0\0\0\0\0\0\0";
 const OUTER: &[u8; 16] = b"ZPQDGSv1\0\0\0\0\0\0\0\0";
 const REGISTRATION: &[u8; 16] = b"IWTestBonsaiReg1";
 
-// Expose the six digests so every timed proof checks the native results.
-#[derive(Clone)]
-struct Digests(Vec<Fp>);
-
-impl Circuit<Fp> for Digests {
-    type Config = (Column<Advice>, Column<Instance>);
-    type FloorPlanner = SimpleFloorPlanner;
-
-    fn without_witnesses(&self) -> Self {
-        Self(vec![Fp::from(0); self.0.len()])
-    }
-
-    fn configure(meta: &mut ConstraintSystem<Fp>) -> Self::Config {
-        let words = meta.advice_column();
-        let public = meta.instance_column();
-        meta.enable_equality(words);
-        meta.enable_equality(public);
-        (words, public)
-    }
-
-    fn synthesize(
-        &self,
-        (words, public): Self::Config,
-        mut layouter: impl Layouter<Fp>,
-    ) -> Result<(), Error> {
-        let cells = layouter.assign_region(
-            || "digest words",
-            |mut region| {
-                self.0
-                    .iter()
-                    .enumerate()
-                    .map(|(i, word)| {
-                        Ok(region
-                            .assign_advice(|| "word", words, i, || Value::known(*word))?
-                            .cell())
-                    })
-                    .collect::<Result<Vec<_>, Error>>()
-            },
-        )?;
-        for (row, cell) in cells.into_iter().enumerate() {
-            layouter.constrain_instance(cell, public, row)?;
-        }
-        Ok(())
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 enum Layout {
-    // Use the same bounded chaining expressions in both unaligned cases.
+    // Hash each complete message as before the prefix API.
+    Whole,
+    // Rebuild the prefix each time to isolate the effect of sharing.
     Repeated,
     Shared,
     Aligned,
@@ -151,13 +103,16 @@ fn build(layout: Layout) -> Workload {
     prefix.resize(BLOCK * 8, Wire::constant(false));
     let mut prefix_bytes = pk[..NODE].to_vec();
     prefix_bytes.resize(BLOCK, 0);
-    let shared = (!matches!(layout, Layout::Repeated))
+    let shared = matches!(layout, Layout::Shared | Layout::Aligned)
         .then(|| BlockPrefix::new(&mut g, &[0; 16], &prefix).unwrap());
     // One FORS root aggregation and two WOTS public key aggregations.
     for nodes in [20, 160, 160] {
         let data = bytes(ADDRESS + nodes * NODE);
         let suffix = input(&mut g, &mut inputs, &data);
         let output = match &shared {
+            None if matches!(layout, Layout::Whole) => {
+                hash(&mut g, &[0; 16], &[prefix.as_slice(), &suffix].concat())
+            }
             None => BlockPrefix::new(&mut g, &[0; 16], &prefix)
                 .unwrap()
                 .hash(&mut g, &suffix),
@@ -212,14 +167,19 @@ fn build(layout: Layout) -> Workload {
 }
 
 fn main() {
-    let layouts = [Layout::Repeated, Layout::Shared, Layout::Aligned];
+    let layouts = [
+        Layout::Whole,
+        Layout::Repeated,
+        Layout::Shared,
+        Layout::Aligned,
+    ];
     let jobs = layouts.map(build);
     for (a, b) in jobs.iter().zip(jobs.iter().skip(1)) {
         assert_eq!(a.claims.0, b.claims.0);
         assert_eq!(a.inputs, b.inputs);
     }
     // Warm each key once, then rotate which layout runs first.
-    for run in 0..=9 {
+    for run in 0..=8 {
         for offset in 0..jobs.len() {
             let i = (run + offset) % jobs.len();
             let Workload {
