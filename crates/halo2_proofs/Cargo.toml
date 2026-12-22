@@ -121,3 +121,8 @@ harness = false
 [[bench]]
 name = "plonk_verifier"
 harness = false
+
+[[bench]]
+name = "w375_fors"
+harness = false
+required-features = ["unstable-hinoki"]
