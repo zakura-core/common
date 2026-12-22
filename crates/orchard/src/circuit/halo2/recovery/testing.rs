@@ -21,36 +21,62 @@ use proptest::{
 };
 
 use super::{
-    Fp, INSTANCE_COLUMNS, InputNote, Instance, IronwoodJoinSplit, NOTES, OutputNote, SIGHASH_BYTES,
+    Fp, INSTANCE_COLUMNS, InputNote, Instance, IronwoodJoinSplit, OutputNote, SIGHASH_BYTES,
     proof::{RecoveryKey, paths},
-    tree::{DEPTH, DIGEST_BYTES, LegacyLeaf, RecoveryPath, RecoveryTree},
+    tree::{LegacyLeaf, RecoveryPath, RecoveryTree},
 };
 
-/// Nonzero input values under the external and internal address scopes.
-pub(super) const FIXTURE_INPUTS: [u64; NOTES] = [9, 5];
-/// Output values whose sum leaves a signed net balance of one.
-pub(super) const FIXTURE_OUTPUTS: [u64; NOTES] = [7, 6];
-/// The difference between the sums of the input and output values.
+/// The JoinSplit size of the stored proof and of the tests that need only one size.
+#[cfg(test)]
+pub(super) const NOTES: usize = 2;
+/// Nonzero input values under the external and internal address scopes in turn. A
+/// fixture of `N` notes takes the first `N`.
+pub(super) const FIXTURE_INPUTS: [u64; 5] = [9, 5, 4, 3, 2];
+/// Output values, taken like the inputs. The balance of all five notes differs from that
+/// of the first two, so a sum that leaves notes out is wrong.
+pub(super) const FIXTURE_OUTPUTS: [u64; 5] = [7, 6, 4, 2, 1];
+/// The difference between the sums of the two-note input and output values.
+#[cfg(test)]
 pub(super) const FIXTURE_BALANCE: i64 = 1;
 /// A fixed digest: the proof binds it through the transcript.
 const FIXTURE_SIGHASH: [u8; SIGHASH_BYTES] = [0x5a; SIGHASH_BYTES];
 
-/// The join-split of the pinned proof, with an input under each address scope.
-pub(super) fn join_split_fixture() -> (IronwoodJoinSplit, Instance) {
-    fixture_with_values(
-        FIXTURE_INPUTS,
-        FIXTURE_OUTPUTS,
-        ValueSum::from_raw(FIXTURE_BALANCE),
-    )
+/// The first `N` of `values`.
+fn first<const N: usize>(values: [u64; 5]) -> [u64; N] {
+    core::array::from_fn(|index| values[index])
+}
+
+/// The join-split of the stored proof, with an input under each address scope.
+#[cfg(test)]
+pub(super) fn join_split_fixture() -> (IronwoodJoinSplit<NOTES>, Instance<NOTES>) {
+    sized_fixture()
+}
+
+/// The join-split of `N` notes that the benchmark proves, with inputs under both
+/// address scopes.
+pub(super) fn sized_fixture<const N: usize>() -> (IronwoodJoinSplit<N>, Instance<N>) {
+    // The statement has each output take the nullifier of the input at its own index.
+    fixture_with_rho_from(core::array::from_fn(|index| index))
+}
+
+/// [`sized_fixture`], except that output `j` takes the nullifier of input `rho_from[j]`.
+pub(super) fn fixture_with_rho_from<const N: usize>(
+    rho_from: [usize; N],
+) -> (IronwoodJoinSplit<N>, Instance<N>) {
+    let [inputs, outputs] = [first(FIXTURE_INPUTS), first(FIXTURE_OUTPUTS)];
+    let [spent, created] = [inputs, outputs].map(|values: [u64; N]| values.iter().sum::<u64>());
+    let balance = ValueSum::from_raw(spent as i64 - created as i64);
+    fixture_with_output_rho(inputs, outputs, balance, rho_from)
 }
 
 /// A join-split with the given note values and signed public balance under one
 /// spending key.
-pub(super) fn fixture_with_values(
-    inputs: [u64; NOTES],
-    outputs: [u64; NOTES],
+#[cfg(test)]
+pub(super) fn fixture_with_values<const N: usize>(
+    inputs: [u64; N],
+    outputs: [u64; N],
     value_balance: ValueSum,
-) -> (IronwoodJoinSplit, Instance) {
+) -> (IronwoodJoinSplit<N>, Instance<N>) {
     // The statement has each output take the nullifier of the input at its own index.
     let rho_from = core::array::from_fn(|index| index);
     fixture_with_output_rho(inputs, outputs, value_balance, rho_from)
@@ -59,12 +85,12 @@ pub(super) fn fixture_with_values(
 /// A join-split as [`fixture_with_values`] builds it, except that output `j` takes
 /// the nullifier of input `rho_from[j]` as its `rho`. Its seed, its commitment and
 /// the public inputs follow from that `rho`.
-pub(super) fn fixture_with_output_rho(
-    inputs: [u64; NOTES],
-    outputs: [u64; NOTES],
+pub(super) fn fixture_with_output_rho<const N: usize>(
+    inputs: [u64; N],
+    outputs: [u64; N],
     value_balance: ValueSum,
-    rho_from: [usize; NOTES],
-) -> (IronwoodJoinSplit, Instance) {
+    rho_from: [usize; N],
+) -> (IronwoodJoinSplit<N>, Instance<N>) {
     // Keep PROPTEST_RNG_ALGORITHM from changing the notes used by the pinned proof.
     let mut runner = TestRunner::new_with_rng(
         Config::default(),
@@ -76,14 +102,15 @@ pub(super) fn fixture_with_output_rho(
             .unwrap()
             .current()
     };
-    let (sk, first, _, _) = base(&mut runner, inputs[0]);
-    let (_, second, _, _) = base(&mut runner, inputs[1]);
+    let bases: [_; N] = core::array::from_fn(|index| base(&mut runner, inputs[index]));
+    // The spending key of the first note, which every input is moved under.
+    let sk = bases[0].0;
     let fvk = FullViewingKey::from(&sk);
-    let scopes = [Scope::External, Scope::Internal];
-    let notes: [Note; NOTES] = core::array::from_fn(|index| {
-        let note = [&first, &second][index];
+    let scope = |index: usize| [Scope::External, Scope::Internal][index % 2];
+    let notes: [Note; N] = core::array::from_fn(|index| {
+        let note = bases[index].1;
         Note::from_parts(
-            fvk.address(note.recipient().diversifier(), scopes[index]),
+            fvk.address(note.recipient().diversifier(), scope(index)),
             note.value(),
             note.rho(),
             *note.rseed(),
@@ -104,11 +131,7 @@ pub(super) fn fixture_with_output_rho(
     let input_notes = core::array::from_fn(|index| {
         let leaf = LegacyLeaf::from(&notes[index]);
         let path = if inputs[index] == 0 {
-            RecoveryPath {
-                position: 0,
-                siblings: [[0; DIGEST_BYTES]; DEPTH],
-                leaf: leaf.encoded(),
-            }
+            RecoveryPath::dummy(leaf)
         } else {
             let position = inputs[..index].iter().filter(|&&value| value != 0).count() as u32;
             tree.path(position, leaf).unwrap()
@@ -117,10 +140,10 @@ pub(super) fn fixture_with_output_rho(
             note: Value::known(notes[index]),
             g_d: Value::known(notes[index].recipient().g_d().to_affine()),
             path: Some(path),
-            scope: Value::known(scopes[index]),
+            scope: Value::known(scope(index)),
         }
     });
-    let notes_out: [Note; NOTES] = core::array::from_fn(|index| {
+    let notes_out: [Note; N] = core::array::from_fn(|index| {
         let (_, note, _, _) = base(&mut runner, outputs[index]);
         let rho = Rho::from_nf_old(nullifiers[rho_from[index]]);
         let seed = RandomSeed::from_bytes(*note.rseed().as_bytes(), &rho).unwrap();
@@ -152,35 +175,35 @@ pub(super) fn fixture_with_output_rho(
     (circuit, instance)
 }
 
-/// The two-input, two-output recovery witness and its compiled key: the same
-/// key, profile and proof as the pinned Recovery proof.
-pub struct RecoveryBenchmarkFixture {
-    circuit: IronwoodJoinSplit<true>,
-    key: RecoveryKey,
+/// A recovery witness with `N` inputs and `N` outputs, where `N` is 2 or 5, and its
+/// compiled key: the pinned key and profile of that size.
+pub struct RecoveryBenchmarkFixture<const N: usize> {
+    circuit: IronwoodJoinSplit<N, true>,
+    key: RecoveryKey<N>,
     instances: [Vec<Fp>; INSTANCE_COLUMNS],
-    paths: [RecoveryPath; NOTES],
+    paths: [RecoveryPath; N],
 }
 
-impl fmt::Debug for RecoveryBenchmarkFixture {
+impl<const N: usize> fmt::Debug for RecoveryBenchmarkFixture<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RecoveryBenchmarkFixture")
             .finish_non_exhaustive()
     }
 }
 
-impl RecoveryBenchmarkFixture {
+impl<const N: usize> RecoveryBenchmarkFixture<N> {
     /// Prepare the compiled key for the Recovery benchmark.
     pub fn build() -> Self {
         Self::build_with_key(RecoveryKey::from_circuit)
     }
 
     fn build_with_key(
-        compile: impl FnOnce(&IronwoodJoinSplit<true>) -> Result<RecoveryKey, String>,
+        compile: impl FnOnce(&IronwoodJoinSplit<N, true>) -> Result<RecoveryKey<N>, String>,
     ) -> Self {
-        let (circuit, instance) = join_split_fixture();
+        let (circuit, instance) = sized_fixture::<N>();
         let circuit = circuit.with_blake2b::<true>();
         let key = compile(&circuit).expect("compile Recovery for Hinoki");
-        let paths = paths(&circuit).expect("membership witness");
+        let paths = paths(&circuit.inputs).expect("membership witness");
         Self {
             circuit,
             key,
@@ -223,7 +246,7 @@ impl RecoveryBenchmarkFixture {
 fn recovery_binds_public_inputs() {
     use crate::backend::ff::Field;
 
-    let fixture = RecoveryBenchmarkFixture::build();
+    let fixture = RecoveryBenchmarkFixture::<NOTES>::build();
     let (arithmetic, total) = fixture.opening_columns();
     assert!(arithmetic < total);
     let bytes = fixture.prove().unwrap().to_bytes();
@@ -247,10 +270,10 @@ fn recovery_binds_the_opening_profile() {
         ladder: "beep-mask-pallas-compact:6-8",
         ..PROFILE
     };
-    let other = RecoveryBenchmarkFixture::build_with_key(|circuit| {
+    let other = RecoveryBenchmarkFixture::<NOTES>::build_with_key(|circuit| {
         RecoveryKey::compile_for_test(circuit, unslacked)
     });
-    let pinned = RecoveryBenchmarkFixture::build();
+    let pinned = RecoveryBenchmarkFixture::<NOTES>::build();
     assert_eq!(other.packed_words(), pinned.packed_words());
     // The pinned digest covers the opening parameters as well as the relation.
     assert_ne!(other.key.key_digest(), pinned.key.key_digest());

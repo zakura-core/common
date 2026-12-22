@@ -46,6 +46,16 @@ impl core::fmt::Debug for RecoveryPath {
 }
 
 impl RecoveryPath {
+    /// The path of a zero-value input, whose root the statement does not compare with
+    /// the anchor. `leaf` is the leaf of the input's own note.
+    pub(super) fn dummy(leaf: LegacyLeaf) -> Self {
+        Self {
+            leaf: leaf.encoded(),
+            siblings: [[0; DIGEST_BYTES]; DEPTH],
+            position: 0,
+        }
+    }
+
     /// Recompute the full BLAKE2b-288 root without reducing it to a field element.
     pub(super) fn native_root(&self) -> Digest {
         let mut digest = leaf_digest(&self.leaf);
