@@ -102,7 +102,8 @@ For a build with `--no-default-features`, select
 `recovery-circuit,zip32-addresses`. The mode uses one Rayon worker by default
 and honors `RAYON_NUM_THREADS`.
 It measures ten proofs after one warm-up. Set `HINOKI_MASKED_FP64_SAMPLES` to
-select the number of measured proofs.
+select the number of measured proofs, and `RECOVERY_NOTES=5` to measure the
+five-note JoinSplit instead of the two-note one.
 
 ## Proving-key generation
 

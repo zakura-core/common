@@ -14,7 +14,7 @@ use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
 use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 
 use super::super::{
-    FIELD_BYTES, Fp, NOTES,
+    FIELD_BYTES, Fp,
     tree::{DEPTH, DIGEST_BYTES, LEAF_TAG, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryPath, node_tag},
 };
 use super::layout::LEAF_FIELDS;
@@ -37,20 +37,20 @@ pub(super) struct Recipe {
     hash_bytes: Vec<usize>,
 }
 
-/// Bind both membership paths to the field circuit, and add every delegated hash,
+/// Bind every membership path to the field circuit, and add every delegated hash,
 /// which the BLAKE2b gadget binds to the cells that it captured.
 ///
 /// The field circuit decides from the note value whether to compare each
 /// computed root with the public anchor. All limbs of every computed root
 /// are bound even when that membership check is disabled.
-pub(super) fn compile(
+pub(super) fn compile<const N: usize>(
     circuit: BinaryCircuitBuilder,
-    leaves: [[CellAddress; LEAF_FIELDS]; NOTES],
-    roots: [[CellAddress; ROOT_LIMBS]; NOTES],
+    leaves: [[CellAddress; LEAF_FIELDS]; N],
+    roots: [[CellAddress; ROOT_LIMBS]; N],
     hashes: &[CapturedHash],
     hash_word_budgets: [usize; 2],
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
-    // Each path must bind its own leaf and root cells. The two notes can
+    // Each path must bind its own leaf and root cells. Two notes can
     // have equal values, so check physical addresses before allocating wires.
     let mut cells = BTreeSet::new();
     if leaves
@@ -92,7 +92,7 @@ impl Recipe {
     /// Encode inputs without rebuilding, pruning, or otherwise changing gates.
     pub(super) fn witness_inputs(
         &self,
-        paths: &[RecoveryPath; NOTES],
+        paths: &[RecoveryPath],
         hash_preimages: &[Vec<u8>],
     ) -> Result<Vec<bool>, &'static str> {
         if hash_preimages.len() != self.hash_bytes.len()
@@ -223,6 +223,7 @@ mod tests {
     use alloc::vec;
     use proptest::prelude::*;
 
+    use super::super::super::testing::NOTES;
     use super::*;
 
     /// A complete depth-32 binary path is expensive; sample two distinct witnesses.
@@ -243,7 +244,7 @@ mod tests {
             siblings in any::<[[[u8; DIGEST_BYTES]; DEPTH]; NOTES]>(),
             positions in any::<[u32; NOTES]>(),
         ) {
-            let paths = array::from_fn(|note| RecoveryPath {
+            let paths: [_; NOTES] = array::from_fn(|note| RecoveryPath {
                 leaf: {
                     let mut encoded = [0; LEAF_FIELDS * FIELD_BYTES];
                     let (coordinates, _) = encoded.as_chunks_mut::<FIELD_BYTES>();
