@@ -2,13 +2,6 @@
 
 use super::binary_field::F128;
 
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "neon",
-    target_endian = "little"
-))]
-pub(super) mod blake3_neon;
-
 pub(super) struct Blake2sTranscript(blake2s_simd::State);
 
 // Keep the staging buffer at 12.5 KiB even for large opening weight tables.
