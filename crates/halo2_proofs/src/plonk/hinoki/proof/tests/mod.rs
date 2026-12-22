@@ -740,6 +740,13 @@ fn private_advice_inlining_keeps_the_public_increment_constraint() {
             .unwrap();
     assert!(key.relation.bits < original.relation.bits);
     assert_ne!(key.key_digest(), original.key_digest());
+    assert_eq!(
+        key.key_digest(),
+        [
+            23, 139, 230, 14, 98, 72, 157, 139, 55, 45, 236, 52, 246, 231, 14, 7, 178, 155, 33, 62,
+            213, 128, 45, 11, 53, 75, 101, 252, 90, 68, 68, 245
+        ]
+    );
 
     // The private value a = p + 1 disappears. The verifier still checks (p + 1) * p = 6.
     let valid = [Fp::ZERO, Fp::from(2)];
@@ -747,6 +754,9 @@ fn private_advice_inlining_keeps_the_public_increment_constraint() {
     let proof = key
         .prove_circuit_with_binary(&circuit, &[&valid], &[])
         .unwrap();
+    let bytes = proof.to_bytes();
+    let proof = HinokiProof::from_bytes(&key, &bytes).unwrap();
+    assert!(HinokiProof::from_bytes(&key, &bytes[..bytes.len() - 1]).is_none());
     assert!(key.verify(&[&valid], &proof));
     assert!(!key.verify(&[&changed], &proof));
     assert!(!original.verify(&[&valid], &proof));
