@@ -1187,15 +1187,23 @@ mod tests {
             let mut x = builder.input().unwrap();
             let y = builder.input().unwrap();
             let flags: Vec<bool> = (0..65).map(|_| rng.r#gen()).collect();
-            for _ in 0..10 {
+            // Eight identical blocks form a group. The remaining unequal
+            // blocks exercise full and partial batches, with later blocks
+            // contributing to the preceding block's last witness slot.
+            for extra in [0; 8].into_iter().chain(1..=11) {
                 builder.projection_boundary();
-                for &flag in &flags {
+                for flag in flags
+                    .iter()
+                    .copied()
+                    .chain(core::iter::repeat_n(false, extra))
+                {
                     let l = x.clone().xor(&BinaryWire::constant(flag)).unwrap();
                     let a = builder.transient(l, [x.clone(), y.clone()]).unwrap();
                     x = builder.assign(a.clone(), Some([a, x])).unwrap();
                 }
             }
             let c = builder.build().unwrap();
+            assert_eq!(c.aligned_projection().unwrap().grouped_blocks, 8);
             let plan = c.projection.as_ref().unwrap();
             let permutations = plan.permutations().unwrap();
             let eta = match seed % 3 {
@@ -1235,20 +1243,32 @@ mod tests {
             let gates = (&g.lo[..], &g.hi[..]);
             let products = (&l.lo[..], &l.hi[..]);
             assert!(plan.aligned_project(gates, products, None).is_none());
-            let (actual, offset) = plan
-                .layer_project(
-                    gates,
-                    products,
-                    None,
-                    Some((&q.lo, &q.hi, scale * rho, rho * rho)),
-                )
-                .unwrap();
-            assert_eq!(offset, constant * scale, "seed {seed}");
-            let actual: Vec<_> = actual.ordered().flatten().copied().collect();
-            assert_eq!(actual.len(), slots.len());
-            for (i, (&value, expected)) in actual.iter().zip(slots).enumerate() {
-                assert_eq!(value, expected * scale, "seed {seed}, slot {i}");
+            let check = || {
+                let (actual, offset) = plan
+                    .layer_project(
+                        gates,
+                        products,
+                        None,
+                        Some((&q.lo, &q.hi, scale * rho, rho * rho)),
+                    )
+                    .unwrap();
+                assert_eq!(offset, constant * scale, "seed {seed}");
+                let actual: Vec<_> = actual.ordered().flatten().copied().collect();
+                assert_eq!(actual.len(), slots.len());
+                for (i, (&value, &expected)) in actual.iter().zip(&slots).enumerate() {
+                    assert_eq!(value, expected * scale, "seed {seed}, slot {i}");
+                }
+            };
+            #[cfg(feature = "multicore")]
+            for workers in [1, 2, 4] {
+                maybe_rayon::ThreadPoolBuilder::new()
+                    .num_threads(workers)
+                    .build()
+                    .unwrap()
+                    .install(check);
             }
+            #[cfg(not(feature = "multicore"))]
+            check();
         }
     }
 
