@@ -320,6 +320,13 @@ fn separated_words_verify_the_pinned_proof() {
     assert!(key.verify(&[&[public]], &proof));
     assert!(!key.verify(&[&[public + Fp::ONE]], &proof));
 
+    // This fixed proof has room for one more sibling within the decoder's
+    // size bounds. Only verification knows the exact paths for these queries.
+    let mut padded = proof;
+    padded.opening.opening.extend_from_slice(&padded.root.0);
+    let decoded = HinokiProof::from_bytes(&key, &padded.to_bytes()).unwrap();
+    assert!(!key.verify(&[&[public]], &decoded));
+
     let mut changed = bytes.to_vec();
     changed[bytes.len() / 2] ^= 1;
     assert!(

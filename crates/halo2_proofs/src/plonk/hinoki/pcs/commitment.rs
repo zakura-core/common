@@ -1,4 +1,4 @@
-//! Interleaved Reed–Solomon encoding on binary subspaces and BLAKE3
+//! Interleaved Reed–Solomon encoding on binary subspaces and BLAKE2b-288
 //! multiproofs. A Merkle leaf contains all lanes at a single evaluation point.
 
 use std::sync::LazyLock;
@@ -7,7 +7,9 @@ use maybe_rayon::prelude::*;
 
 use crate::plonk::hinoki::binary_field::{F128 as F, ProductSum};
 
-pub(in crate::plonk::hinoki) type Hash = [u8; 32];
+pub(in crate::plonk::hinoki) type Hash = [u8; 36];
+/// Salts and secret seeds retain their original width.
+pub(super) type Seed = [u8; blake2s_simd::OUTBYTES];
 
 #[derive(Clone, Copy)]
 pub(super) struct Code {
@@ -54,15 +56,20 @@ impl Code {
 
     /// Hash each coset as it is encoded. Keep the message and salt seed so
     /// sampled rows can be regenerated after the root is bound.
-    pub(super) fn commit_salted(self, message: &[F], seed: Hash) -> Oracle {
+    pub(super) fn commit_salted(self, message: &[F], seed: Seed) -> Oracle {
         assert_eq!(message.len(), 1 << self.message_log);
         let log = self.message_log - self.lanes_log;
         let rows_per_coset = 1 << log;
         let basis = NovelBasis::new(log);
         let twiddles = basis.twiddles(log);
-        let mut leaves = vec![[0; 32]; self.positions()];
-        let scratch = || (vec![F::ZERO; message.len()], vec![[0; 32]; rows_per_coset]);
-        let hash_coset = |(block, salts): &mut (Vec<F>, Vec<Hash>),
+        let mut leaves = vec![[0; size_of::<Hash>()]; self.positions()];
+        let scratch = || {
+            (
+                vec![F::ZERO; message.len()],
+                vec![[0; size_of::<Seed>()]; rows_per_coset],
+            )
+        };
+        let hash_coset = |(block, salts): &mut (Vec<F>, Vec<Seed>),
                           (coset, leaves): (usize, &mut [Hash])| {
             let first_row = coset * rows_per_coset;
             block.copy_from_slice(message);
@@ -74,7 +81,7 @@ impl Code {
             );
 
             let mut stream = crate::plonk::hinoki::suite::salts(&seed);
-            stream.set_position((first_row * size_of::<Hash>()) as u64);
+            stream.set_position((first_row * size_of::<Seed>()) as u64);
             stream.fill(salts.as_flattened_mut());
             hash_salted_leaves(block, salts, self.lanes(), leaves);
         };
@@ -281,37 +288,35 @@ const NODE_DOMAIN: &str = "Halo2 BitZ codeword Merkle node v1";
 #[cfg(test)]
 const LEAF_DOMAIN: &str = "Halo2 BitZ codeword Merkle leaf v1";
 const SALTED_LEAF_DOMAIN: &str = "Halo2 BitZ salted codeword Merkle leaf v1";
-static NODE_HASHER: LazyLock<blake3::Hasher> =
-    LazyLock::new(|| blake3::Hasher::new_derive_key(NODE_DOMAIN));
+
+// Prefix the same length-delimited labels as the transcript, with distinct
+// personalization. A complete parent, including its label, fits in one block.
+const _: () = assert!(
+    size_of::<u64>() + NODE_DOMAIN.len() + 2 * size_of::<Hash>() <= blake2b_simd::BLOCKBYTES
+);
+fn tree_domain(label: &str) -> blake2b_simd::State {
+    let mut state = blake2b_simd::Params::new()
+        .hash_length(size_of::<Hash>())
+        .personal(b"HinokiB1")
+        .to_state();
+    state
+        .update(&(label.len() as u64).to_le_bytes())
+        .update(label.as_bytes());
+    state
+}
+
+static NODE_HASHER: LazyLock<blake2b_simd::State> = LazyLock::new(|| tree_domain(NODE_DOMAIN));
 #[cfg(test)]
-static LEAF_HASHER: LazyLock<blake3::Hasher> =
-    LazyLock::new(|| blake3::Hasher::new_derive_key(LEAF_DOMAIN));
-static SALTED_LEAF_HASHER: LazyLock<blake3::Hasher> =
-    LazyLock::new(|| blake3::Hasher::new_derive_key(SALTED_LEAF_DOMAIN));
+static LEAF_HASHER: LazyLock<blake2b_simd::State> = LazyLock::new(|| tree_domain(LEAF_DOMAIN));
+static SALTED_LEAF_HASHER: LazyLock<blake2b_simd::State> =
+    LazyLock::new(|| tree_domain(SALTED_LEAF_DOMAIN));
 
 #[cfg(test)]
 fn hash_leaves(codeword: &[F], lanes: usize) -> Vec<Hash> {
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    ))]
-    if matches!(lanes, 8 | 16) && codeword.len().is_multiple_of(4 * lanes) {
-        return batch::leaves(codeword, lanes);
-    }
     codeword.par_chunks_exact(lanes).map(hash_leaf).collect()
 }
 
-fn hash_salted_leaves(codeword: &[F], salts: &[Hash], lanes: usize, leaves: &mut [Hash]) {
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    ))]
-    if matches!(lanes, 4 | 8 | 16) && salts.len().is_multiple_of(4) {
-        batch::salted_leaves(codeword, salts, lanes, leaves);
-        return;
-    }
+fn hash_salted_leaves(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut [Hash]) {
     codeword
         .par_chunks_exact(lanes)
         .zip(salts.into_par_iter())
@@ -320,92 +325,21 @@ fn hash_salted_leaves(codeword: &[F], salts: &[Hash], lanes: usize, leaves: &mut
 }
 
 fn hash_parents(children: &[Hash]) -> Vec<Hash> {
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    ))]
-    if children.len().is_multiple_of(8) {
-        return batch::parents(children);
-    }
     children
         .par_chunks_exact(2)
         .map(|pair| hash_node(&pair[0], &pair[1]))
         .collect()
 }
 
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "neon",
-    target_endian = "little"
-))]
-mod batch {
-    #[cfg(test)]
-    use super::LEAF_DOMAIN;
-    use super::{F, Hash, LazyLock, NODE_DOMAIN, SALTED_LEAF_DOMAIN};
-    use crate::plonk::hinoki::transcript::blake3_neon::DerivedKey;
-    use maybe_rayon::prelude::*;
-
-    static NODE_KEY: LazyLock<DerivedKey> = LazyLock::new(|| DerivedKey::new(NODE_DOMAIN));
-    #[cfg(test)]
-    static LEAF_KEY: LazyLock<DerivedKey> = LazyLock::new(|| DerivedKey::new(LEAF_DOMAIN));
-    static SALTED_LEAF_KEY: LazyLock<DerivedKey> =
-        LazyLock::new(|| DerivedKey::new(SALTED_LEAF_DOMAIN));
-
-    #[cfg(test)]
-    pub(super) fn leaves(codeword: &[F], lanes: usize) -> Vec<Hash> {
-        let batches: Vec<_> = codeword
-            .par_chunks_exact(4 * lanes)
-            .map(|rows| {
-                LEAF_KEY.hash_four(lanes / 4, |word| {
-                    std::array::from_fn(|row| rows[row * lanes + word].bits())
-                })
-            })
-            .collect();
-        batches.into_flattened()
-    }
-
-    pub(super) fn salted_leaves(codeword: &[F], salts: &[Hash], lanes: usize, leaves: &mut [Hash]) {
-        codeword
-            .par_chunks_exact(4 * lanes)
-            .zip(salts.par_chunks_exact(4))
-            .zip(leaves.as_chunks_mut::<4>().0.par_iter_mut())
-            .for_each(|((rows, salts), leaves)| {
-                leaves.copy_from_slice(&SALTED_LEAF_KEY.hash_four_words(lanes + 2, |word| {
-                    std::array::from_fn(|row| {
-                        if word < 2 {
-                            let start = 16 * word;
-                            u128::from_le_bytes(salts[row][start..start + 16].try_into().unwrap())
-                        } else {
-                            rows[row * lanes + word - 2].bits()
-                        }
-                    })
-                }));
-            });
-    }
-
-    pub(super) fn parents(children: &[Hash]) -> Vec<Hash> {
-        let batches: Vec<_> = children
-            .par_chunks_exact(8)
-            .map(|pairs| {
-                NODE_KEY.hash_four(1, |word| {
-                    let start = (word % 2) * 16;
-                    std::array::from_fn(|i| {
-                        let child = &pairs[2 * i + word / 2];
-                        u128::from_le_bytes(child[start..start + 16].try_into().unwrap())
-                    })
-                })
-            })
-            .collect();
-        batches.into_flattened()
-    }
-}
-
 fn hash_node(left: &Hash, right: &Hash) -> Hash {
-    let mut block = [0; 64];
-    block[..32].copy_from_slice(left);
-    block[32..].copy_from_slice(right);
-    *NODE_HASHER.clone().update(&block).finalize().as_bytes()
+    NODE_HASHER
+        .clone()
+        .update(left)
+        .update(right)
+        .finalize()
+        .as_bytes()
+        .try_into()
+        .unwrap()
 }
 
 #[cfg(test)]
@@ -413,13 +347,13 @@ fn hash_leaf(row: &[F]) -> Hash {
     hash_row(LEAF_HASHER.clone(), row)
 }
 
-pub(super) fn hash_salted_leaf(row: &[F], salt: &Hash) -> Hash {
+pub(super) fn hash_salted_leaf(row: &[F], salt: &Seed) -> Hash {
     let mut hash = SALTED_LEAF_HASHER.clone();
     hash.update(salt);
     hash_row(hash, row)
 }
 
-fn hash_row(mut hash: blake3::Hasher, row: &[F]) -> Hash {
+fn hash_row(mut hash: blake2b_simd::State, row: &[F]) -> Hash {
     let mut bytes = [0; 256];
     for fields in row.chunks(16) {
         for (&value, dst) in fields.iter().zip(bytes.chunks_exact_mut(16)) {
@@ -427,7 +361,7 @@ fn hash_row(mut hash: blake3::Hasher, row: &[F]) -> Hash {
         }
         hash.update(&bytes[..16 * fields.len()]);
     }
-    *hash.finalize().as_bytes()
+    hash.finalize().as_bytes().try_into().unwrap()
 }
 
 enum RowSource {
@@ -435,7 +369,7 @@ enum RowSource {
     Encoded(Vec<F>),
     Salted {
         message: Vec<F>,
-        seed: Hash,
+        seed: Seed,
     },
 }
 
@@ -476,7 +410,7 @@ impl Oracle {
         }
     }
 
-    pub(super) fn salts(&self, positions: &[usize]) -> Vec<Hash> {
+    pub(super) fn salts(&self, positions: &[usize]) -> Vec<Seed> {
         let seed = match &self.source {
             RowSource::Salted { seed, .. } => seed,
             #[cfg(test)]
@@ -486,8 +420,8 @@ impl Oracle {
         positions
             .iter()
             .map(|&position| {
-                let mut salt = [0; 32];
-                stream.set_position((position * size_of::<Hash>()) as u64);
+                let mut salt = [0; size_of::<Seed>()];
+                stream.set_position((position * size_of::<Seed>()) as u64);
                 stream.fill(&mut salt);
                 salt
             })
@@ -595,6 +529,36 @@ mod tests {
     use crate::plonk::hinoki::binary_field::dot;
 
     #[test]
+    fn merkle_inputs_match_blake2b_288_vectors() {
+        // Python hashlib.blake2b with digest_size=36, person=b"HinokiB1"
+        // and the length-prefixed domain before consecutive input bytes.
+        let left: Hash = std::array::from_fn(|i| i as u8);
+        let right: Hash = std::array::from_fn(|i| (left.len() + i) as u8);
+        let expected = [
+            141, 156, 131, 102, 132, 106, 215, 140, 11, 241, 115, 36, 20, 250, 241, 96, 189, 165,
+            157, 121, 123, 249, 185, 32, 147, 209, 139, 82, 55, 123, 15, 73, 189, 244, 119, 129,
+        ];
+        assert_eq!(hash_node(&left, &right), expected);
+        assert_ne!(hash_node(&right, &left), expected);
+        let mut changed = right;
+        *changed.last_mut().unwrap() ^= 1;
+        assert_ne!(hash_node(&left, &changed), expected);
+        let salt: Seed = std::array::from_fn(|i| i as u8);
+        let row: [F; 2] = std::array::from_fn(|i| {
+            F::from_bytes(std::array::from_fn(|j| {
+                (salt.len() + i * size_of::<F>() + j) as u8
+            }))
+        });
+        assert_eq!(
+            hash_salted_leaf(&row, &salt),
+            [
+                88, 41, 163, 225, 184, 111, 161, 79, 67, 242, 230, 17, 169, 96, 230, 86, 146, 240,
+                23, 117, 43, 128, 143, 168, 68, 37, 185, 43, 22, 37, 49, 17, 202, 156, 77, 45
+            ]
+        );
+    }
+
+    #[test]
     fn sibling_bounds_match_all_small_multiproofs() {
         for leaves in [2, 4, 8] {
             let mut bounds = vec![(usize::MAX, 0); leaves + 1];
@@ -680,7 +644,7 @@ mod tests {
                 let salts: Vec<_> = positions
                     .iter()
                     .map(|_| {
-                        let mut salt = [0; 32];
+                        let mut salt = [0; size_of::<Seed>()];
                         stream.fill(&mut salt);
                         salt
                     })
@@ -718,7 +682,7 @@ mod tests {
 }
 #[test]
 fn batched_merkle_hashes_match_individual_hashes() {
-    let salts: Vec<Hash> = (0u8..16)
+    let salts: Vec<Seed> = (0u8..16)
         .map(|i| std::array::from_fn(|j| i.wrapping_mul(29).wrapping_add(j as u8)))
         .collect();
     for lanes in [4, 8, 16] {
@@ -733,7 +697,7 @@ fn batched_merkle_hashes_match_individual_hashes() {
             .zip(&salts)
             .map(|(row, salt)| hash_salted_leaf(row, salt))
             .collect();
-        let mut actual = vec![[0; 32]; salts.len()];
+        let mut actual = vec![[0; size_of::<Hash>()]; salts.len()];
         hash_salted_leaves(&codeword, &salts, lanes, &mut actual);
         assert_eq!(actual, expected);
         let parents: Vec<_> = leaves
