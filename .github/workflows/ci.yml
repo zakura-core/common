@@ -253,6 +253,7 @@ jobs:
             orchard=true
           fi
           if [[ "$halo2" == true ]]; then
+            hinoki=true
             orchard=true
           fi
           if [[ "$reddsa" == true ]]; then
@@ -613,13 +614,6 @@ jobs:
           --target ${{ matrix.target }}
           --no-default-features
           --features batch,dev-graph,gadget-traces,nightly
-      - name: Build target with the Hinoki backend
-        run: >-
-          cargo +1.97.0 build
-          -p zakura-halo2-proofs
-          --target ${{ matrix.target }}
-          --no-default-features
-          --features batch,unstable-hinoki
 
   docs-build:
     name: API docs / Build with docsrs cfg
@@ -900,13 +894,12 @@ jobs:
               --features x86_64-asm --lib --no-run
           fi
 
-  # `unstable-hinoki` is not part of `nightly`, so only the `halo2-hinoki` jobs
-  # compile or run its tests. This one runs the whole crate, because the feature
-  # also changes the shared constraint system and key generation.
-  halo2-hinoki-test:
-    name: halo2 / Hinoki tests on ${{ matrix.os }}${{ matrix.name_suffix }}
+  # `unstable-hinoki` is not part of `nightly`, so only this job tests halo2 with
+  # it. The feature changes the shared constraint system and key generation.
+  hinoki-test:
+    name: hinoki / Test on ${{ matrix.os }}${{ matrix.name_suffix }}
     needs: changes
-    if: needs.changes.outputs.halo2 == 'true'
+    if: needs.changes.outputs.hinoki == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -915,8 +908,7 @@ jobs:
         # Ubuntu runs the portable field arithmetic and hashing. macOS runs
         # the NEON code.
         os: [ubuntu-latest, macOS-latest]
-        # A dependent crate can enable `unstable-hinoki` on its own, so the
-        # backend also has to build and pass without `multicore`.
+        # `multicore` is optional, so both crates also have to pass without it.
         threads: [multicore, single]
         include:
           - threads: multicore
@@ -933,13 +925,14 @@ jobs:
       - name: Restore Rust build caches
         uses: ./.github/actions/rust-cache
         with:
-          key: halo2-hinoki-${{ matrix.threads }}
-      - name: Run the Hinoki tests
+          key: hinoki-${{ matrix.threads }}
+      - name: Run tests
         shell: bash
         env:
           FEATURES: ${{ matrix.features }}
         run: |
           cargo +stable test --verbose --release \
+            -p zakura-hinoki \
             -p zakura-halo2-proofs \
             --no-default-features \
             --features "$FEATURES"
@@ -949,10 +942,10 @@ jobs:
   # Digests and proofs must not depend on the platform. These runs check the
   # pinned ones with the x86-64 carry-less multiplication that the job above
   # leaves disabled, on Windows, and with 32-bit pointers.
-  halo2-hinoki-platform-test:
-    name: halo2 / Hinoki tests for ${{ matrix.name }}
+  hinoki-platform-test:
+    name: hinoki / Test ${{ matrix.name }}
     needs: changes
-    if: needs.changes.outputs.halo2 == 'true'
+    if: needs.changes.outputs.hinoki == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -981,17 +974,38 @@ jobs:
       - name: Install cross-platform support dependencies
         if: matrix.target == 'i686-unknown-linux-gnu'
         run: sudo apt-get update && sudo apt-get install -y gcc-multilib
-      - name: Run the Hinoki tests
+      - name: Run tests
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
         run: >-
           cargo +1.97.0 test --verbose --release
-          -p zakura-halo2-proofs
+          -p zakura-hinoki
+          --target ${{ matrix.target }}
+
+  hinoki-build:
+    name: hinoki / Build ${{ matrix.target }}
+    needs: changes
+    if: needs.changes.outputs.hinoki == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - wasm32-wasip1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@ca36e3307eb02aaffd8a9268ae90e586fd4f461e # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned 1.97.0; action uses orphan commits
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build target
+        run: >-
+          cargo +1.97.0 build
+          -p zakura-hinoki
           --target ${{ matrix.target }}
           --no-default-features
-          --features batch,multicore,unstable-hinoki
-          --lib
-          -- plonk::hinoki
 
   sinsemilla-weighted-test:
     name: sinsemilla / Test weighted Merkle evaluator on Linux
@@ -2160,11 +2174,12 @@ jobs:
       - docs-build
       - halo2-test
       - halo2-multicore-test
-      - halo2-hinoki-test
-      - halo2-hinoki-platform-test
       - halo2-platform-smoke
       - halo2-test-32-bit
       - halo2-build
+      - hinoki-test
+      - hinoki-platform-test
+      - hinoki-build
       - orchard-test
       - orchard-weighted-test
       - orchard-fingerprint-check
@@ -2215,11 +2230,12 @@ jobs:
             docs-build,
             halo2-test,
             halo2-multicore-test,
-            halo2-hinoki-test,
-            halo2-hinoki-platform-test,
             halo2-platform-smoke,
             halo2-test-32-bit,
             halo2-build,
+            hinoki-test,
+            hinoki-platform-test,
+            hinoki-build,
             orchard-test,
             orchard-weighted-test,
             orchard-fingerprint-check,
