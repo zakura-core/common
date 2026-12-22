@@ -20,7 +20,7 @@ $`\mathbb{F}_{q^2}`$, and the packed witness is committed and opened over $B$.
 | **Switch to packed words** | The binary hash claim joins the GKR claim. A binary sumcheck and ring switching give $\sum_i q_i M_i = t$ over $B$. |
 | **Authenticate** | BEEP checks the packed claim against the witness root. |
 
-[Interactive protocol flow diagram](../../crates/hinoki/hinoki.md#interactive-protocol-flow-diagram)
+[Interactive protocol flow diagram](piop.md#interactive-protocol-flow-diagram)
 
 ## 2. Key generation and witness synthesis
 
@@ -42,7 +42,7 @@ compiled relation reads. Hinoki evaluates the witness recipe, packs the derived
 values and binary trace into one bit array, and pads it to the grid selected by
 the key.
 
-[Advice collection](../../crates/hinoki/src/proof/prover.rs)
+[Advice collection](../src/proof/prover.rs)
 
 ## 3. Packing and commitment
 
@@ -76,7 +76,7 @@ encoder basis. These claims enter the transcript before the circuit challenges
 and are authenticated by [BEEP][beep]. They help pin the candidate message in
 the list-decoding analysis.
 
-[Witness binding](../../crates/hinoki/src/pcs/beep/mod.rs)
+[Witness binding](../src/pcs/beep/mod.rs)
 
 ## 4. Circuit checks
 
@@ -88,13 +88,13 @@ term $-z$. The gate sumcheck reduces batched products to evaluations of their
 factors. The split Sinsemilla lookup is lowered to factored Pallas equations.
 Pallas gate masking also covers the lookup messages.
 
-[Lookup lowering](../../crates/hinoki/src/circuit/relation/mod.rs)
+[Lookup lowering](../src/circuit/relation/mod.rs)
 
 The reduction leaves a claim about a weighted sum of witness-slot values. The
 bit sumcheck of the next section projects the slot weights to bit positions and
 carries mask corrections into the opening.
 
-[Bit sumcheck](../../crates/hinoki/src/proof/reductions/bit_sumcheck.rs)
+[Bit sumcheck](../src/proof/reductions/bit_sumcheck.rs)
 
 ### 4.2 Masked fp64 bit sumcheck
 
@@ -122,7 +122,7 @@ sums** have to reconstruct the Pallas claim. The extension-field **terminal
 claim** has to match the bits under the witness commitment. The verifier
 rejects sums above the cap.
 
-[Masked bit sumcheck](../../crates/hinoki/src/proof/reductions/fp64_bit_sumcheck.rs)
+[Masked bit sumcheck](../src/proof/reductions/fp64_bit_sumcheck.rs)
 
 ### 4.3 Binary hash checks
 
@@ -145,7 +145,7 @@ comparison with the Pallas modulus keeps each 255-bit binding canonical.
 Recovery runs the masked binary gate sumcheck after arithmetic GKR and batches
 both claims before ring switching.
 
-[Separated layout](../../crates/hinoki/src/circuit/relation/separated_binary.rs) · [Shared opening](../../crates/hinoki/src/pcs/mod.rs)
+[Separated layout](../src/circuit/relation/separated_binary.rs) · [Shared opening](../src/pcs/mod.rs)
 
 ## 5. Integer folds, fingerprints, and GKR
 
@@ -177,7 +177,7 @@ all three to pass. The prover sends a masked quotient per prime and one for
 each fp64 coordinate congruence. The latter two check the fp64 endpoint using
 row folds, column weights, and pad corrections.
 
-[Pallas bridge](../../crates/hinoki/src/pcs/bitz/mod.rs)
+[Pallas bridge](../src/pcs/bitz/mod.rs)
 
 Let $g$ generate $B^\times$, of order $2^{128} - 1$. A row fold satisfies
 
@@ -191,7 +191,7 @@ the bridge congruences. [GKR][gkr] batches the roots and uses sumcheck to move
 from parent products to child evaluations. The leaf factors are affine in bits,
 so the endpoint is a binary weighted sum over witness and pad bits.
 
-[fp64 opening and GKR](../../crates/hinoki/src/pcs/bitz/mod.rs)
+[fp64 opening and GKR](../src/pcs/bitz/mod.rs)
 
 ## 6. Binary sumcheck and [ring switching][ring-switching]
 
@@ -218,7 +218,7 @@ traces, samples a fresh challenge, and batches the checks into one packed claim
 $\sum_i q_i M_i = t$. The claim covers the witness words, sumcheck masks, trace
 seeds, and two blinding words.
 
-[Ring switching](../../crates/hinoki/src/pcs/ring_switch/mod.rs)
+[Ring switching](../src/pcs/ring_switch/mod.rs)
 
 ## 7. BEEP authentication
 
@@ -241,7 +241,7 @@ against the committed codewords. The verifier checks Fiat–Shamir challenges,
 proof-of-work messages, and Merkle multiproofs. The public target $t$ is the
 inner product authenticated under $R_0$.
 
-[BEEP §4.2][beep-4-2] · [Opening](../../crates/hinoki/src/pcs/beep/mod.rs)
+[BEEP §4.2][beep-4-2] · [Opening](../src/pcs/beep/mod.rs)
 
 ## 8. Sizes and parameter choices
 
@@ -307,7 +307,7 @@ transcript. Hinoki uses committed multiplication triples for masked products
 and batches the resulting checks into the [BitZ][bitz] and [BEEP][beep]
 opening. A sacrificed triple checks each one, alone or in a batch.
 
-[Longfellow §4](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-longfellow-00#section-4) · [§5](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-longfellow-00#section-5) · [§6.5](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-longfellow-00#section-6.5) · [Hinoki masks](../../crates/hinoki/src/proof/reductions/masked_pallas.rs)
+[Longfellow §4](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-longfellow-00#section-4) · [§5](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-longfellow-00#section-5) · [§6.5](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-longfellow-00#section-6.5) · [Hinoki masks](../src/proof/reductions/masked_pallas.rs)
 
 For the Recovery circuit, Pallas and fp64 sumchecks use additive masks.
 Committed bit pads mask bridge sums, row folds, and quotients. Binary gates,
@@ -315,7 +315,7 @@ GKR, and ring switching carry pad corrections. The BEEP commitment uses the
 compact mask with 2,048 random pad words in a 32,768-word domain and salted
 Merkle leaves.
 
-[Compact BEEP mask](../../crates/hinoki/src/pcs/beep/compact_mask.rs)
+[Compact BEEP mask](../src/pcs/beep/compact_mask.rs)
 
 [BitZ's][bitz-7-3] reported instantiation in §7.3 omits zero knowledge.
 [BEEP §4.2][beep-4-2] adapts [Zook's][zook] folding and code switching without
@@ -347,7 +347,7 @@ residual fits in 280 bits and at most four such primes divide it. A composed
 analysis still needs to establish round-by-round soundness, end-to-end
 classical security in the random-oracle model, and zero knowledge.
 
-[Error budget](../../crates/hinoki/hinoki.md#error-budget) · [Halo 2 PR 1021](https://github.com/zcash/halo2/pull/1021) · [BEEP Theorem 4.6][beep-thm-4-6]
+[Error budget](piop.md#error-budget) · [Halo 2 PR 1021](https://github.com/zcash/halo2/pull/1021) · [BEEP Theorem 4.6][beep-thm-4-6]
 
 ## References
 
