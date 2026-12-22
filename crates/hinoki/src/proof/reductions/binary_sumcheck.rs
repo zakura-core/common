@@ -549,6 +549,7 @@ fn accumulate(
     if affine.constant() { weight } else { Gf::ZERO }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn project<'a>(
     relation: &'a BinaryCircuit,
     start: usize,

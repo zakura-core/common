@@ -57,7 +57,7 @@ impl SplitSelection {
                 .filter(|&(superset, _)| mask & superset == mask)
                 .map(|(superset, &slot)| {
                     let value = value(slot);
-                    if (superset ^ mask).count_ones() % 2 == 0 {
+                    if (superset ^ mask).count_ones().is_multiple_of(2) {
                         value
                     } else {
                         -value
@@ -209,7 +209,7 @@ impl Compiler {
                 }
                 Ok(value)
             }
-            Value::Var(var) if self.relation.slots[var as usize].width as usize > bits => {
+            Value::Var(var) if self.relation.slots[var as usize].width > bits => {
                 self.assign(Poly::value(value), bits).map(Value::Var)
             }
             Value::Var(_) => Ok(value),

@@ -252,14 +252,14 @@ enum RowWitness<'a> {
 impl<'a> RowWitness<'a> {
     fn new(shape: Shape, weights: &[F], witness: &'a Packed) -> Self {
         let mut columns = weights.iter().enumerate().filter(|&(_, &w)| w != F::ZERO);
-        if let Some((column, &coefficient)) = columns.next() {
-            if columns.next().is_none() {
-                let words = shape.rows() / u64::BITS as usize;
-                return Self::Packed {
-                    words: &witness.words[column * words..(column + 1) * words],
-                    coefficient,
-                };
-            }
+        if let Some((column, &coefficient)) = columns.next()
+            && columns.next().is_none()
+        {
+            let words = shape.rows() / u64::BITS as usize;
+            return Self::Packed {
+                words: &witness.words[column * words..(column + 1) * words],
+                coefficient,
+            };
         }
         Self::Dense(combine_columns(shape, weights, witness))
     }

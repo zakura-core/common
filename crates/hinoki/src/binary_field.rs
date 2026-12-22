@@ -149,7 +149,10 @@ fn product_parts(left: F128, right: F128) -> [u128; 3] {
         [
             vmull_p64(vgetq_lane_u64::<0>(a), vgetq_lane_u64::<0>(b)),
             vmull_p64(vgetq_lane_u64::<0>(ax), vgetq_lane_u64::<0>(bx)),
-            vmull_high_p64(transmute(a), transmute(b)),
+            vmull_high_p64(
+                transmute::<uint64x2_t, poly64x2_t>(a),
+                transmute::<uint64x2_t, poly64x2_t>(b),
+            ),
         ]
     }
 }
@@ -177,7 +180,10 @@ fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
         let low = veorq_u64(low, vextq_u64::<1>(zero, cross));
         let high = veorq_u64(high, vextq_u64::<1>(cross, zero));
         let polynomial = vdupq_n_u64(0x87);
-        let upper: uint64x2_t = transmute(vmull_high_p64(transmute(high), transmute(polynomial)));
+        let upper: uint64x2_t = transmute(vmull_high_p64(
+            transmute::<uint64x2_t, poly64x2_t>(high),
+            transmute::<uint64x2_t, poly64x2_t>(polynomial),
+        ));
         let low_limb = veorq_u64(high, vextq_u64::<1>(upper, zero));
         let lower: uint64x2_t = transmute(vmull_p64(vgetq_lane_u64::<0>(low_limb), 0x87));
         transmute(veor3q_u64(low, lower, vextq_u64::<1>(zero, upper)))
@@ -271,10 +277,10 @@ fn carryless_portable(a: u64, b: u64) -> u128 {
     let low = (0..4).fold(0, |product, i| {
         product ^ ((u128::from(b) << i) & 0u128.wrapping_sub(u128::from((a >> i) & 1)))
     });
-    low ^ ((a0 * b0 ^ a1 * b3 ^ a2 * b2 ^ a3 * b1) & LANE)
-        ^ ((a0 * b1 ^ a1 * b0 ^ a2 * b3 ^ a3 * b2) & (LANE << 1))
-        ^ ((a0 * b2 ^ a1 * b1 ^ a2 * b0 ^ a3 * b3) & (LANE << 2))
-        ^ ((a0 * b3 ^ a1 * b2 ^ a2 * b1 ^ a3 * b0) & (LANE << 3))
+    low ^ (((a0 * b0) ^ (a1 * b3) ^ (a2 * b2) ^ (a3 * b1)) & LANE)
+        ^ (((a0 * b1) ^ (a1 * b0) ^ (a2 * b3) ^ (a3 * b2)) & (LANE << 1))
+        ^ (((a0 * b2) ^ (a1 * b1) ^ (a2 * b0) ^ (a3 * b3)) & (LANE << 2))
+        ^ (((a0 * b3) ^ (a1 * b2) ^ (a2 * b1) ^ (a3 * b0)) & (LANE << 3))
 }
 
 #[cfg(not(any(

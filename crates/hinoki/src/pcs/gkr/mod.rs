@@ -74,6 +74,7 @@ impl ActiveLanes {
 }
 
 #[derive(Clone, Copy)]
+#[allow(clippy::large_enum_variant)]
 enum PackedLayer {
     QuarterProducts,
     EighthProducts,
@@ -761,6 +762,7 @@ struct ExtraLanes {
 /// coordinate below the row coordinates, so the packed witness routines still
 /// process an ordinary witness row table. The auxiliary lanes contribute
 /// corrections to each row sumcheck and are materialized after the row folds.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn reduce_witness_with_auxiliary(
     exchange: &mut Exchange<'_>,
     shape: Shape,

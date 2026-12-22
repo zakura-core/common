@@ -144,10 +144,10 @@ impl BinaryWire {
 
     /// XOR two affine expressions without allocating a gate.
     pub fn xor(self, rhs: &Self) -> Result<Self, &'static str> {
-        if let (Some(left), Some(right)) = (&self.owner, &rhs.owner) {
-            if !Arc::ptr_eq(left, right) {
-                return Err("binary wire belongs to another builder");
-            }
+        if let (Some(left), Some(right)) = (&self.owner, &rhs.owner)
+            && !Arc::ptr_eq(left, right)
+        {
+            return Err("binary wire belongs to another builder");
         }
         Ok(Self {
             value: self.value.xor(&rhs.value),
@@ -416,11 +416,11 @@ impl BinaryCircuit {
         self.gates_with_products()
             .enumerate()
             .map(move |(i, (gate, factors))| {
-                if let Some((index, last)) = next {
-                    if index as usize == i {
-                        through = last as usize + 1;
-                        next = schedule.next();
-                    }
+                if let Some((index, last)) = next
+                    && index as usize == i
+                {
+                    through = last as usize + 1;
+                    next = schedule.next();
                 }
                 (gate, factors, through)
             })
@@ -655,10 +655,10 @@ impl BinaryCircuitBuilder {
 
     /// Check that a wire belongs to this builder or is a shared constant.
     pub fn validate(&self, wire: &BinaryWire) -> Result<(), &'static str> {
-        if let Some(owner) = &wire.owner {
-            if !Arc::ptr_eq(owner, &self.owner) {
-                return Err("binary wire belongs to another builder");
-            }
+        if let Some(owner) = &wire.owner
+            && !Arc::ptr_eq(owner, &self.owner)
+        {
+            return Err("binary wire belongs to another builder");
         }
         if wire.value.wires.iter().any(|&wire| match wire {
             Wire::Witness(slot) => slot as usize >= self.circuit.bits,

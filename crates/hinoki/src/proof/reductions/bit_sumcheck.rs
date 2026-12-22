@@ -308,10 +308,6 @@ impl BitChunks {
     }
 }
 
-/// Evaluate the announced claim and the coefficients of its secret round
-/// pads. The incoming claim at each round is multiplied by the challenge,
-/// so the later challenges scale the contribution of each earlier pad.
-
 /// With the low coordinates fixed, a packed group is evaluated
 /// directly from its bits and each word interval from its geometric weights.
 struct ChunkFold<S> {

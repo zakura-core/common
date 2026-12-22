@@ -752,10 +752,10 @@ fn propagate_narrow_words(gates: &[(usize, Expr)], widths: &mut [u8]) {
             .filter(|(_, coeff)| *coeff != Fp::ZERO)
             .map(|(cell, coeff)| small_signed(coeff).map(|c| (cell, c)))
             .collect::<Option<Vec<_>>>();
-        if let Some(terms) = terms {
-            if terms.len() <= 16 {
-                rows.push((c, terms, upper));
-            }
+        if let Some(terms) = terms
+            && terms.len() <= 16
+        {
+            rows.push((c, terms, upper));
         }
     }
     loop {

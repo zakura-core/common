@@ -395,6 +395,9 @@ fn table_index(value: Fp) -> Option<usize> {
         .then(|| usize::from(u16::from_le_bytes([bytes[0], bytes[1]])))
 }
 
+/// The packed bits, the value of every slot, and the operands of every binary product.
+pub(crate) type Witness = (Packed, Vec<Fp>, Vec<[bool; 2]>);
+
 pub(crate) struct Relation {
     pub(crate) equations: Vec<Equation>,
     pub(crate) products: Vec<Product>,
@@ -633,7 +636,7 @@ impl Relation {
         advice: &[Vec<Fp>],
         instance: &[&[Fp]],
         inputs: &[bool],
-    ) -> Result<(Packed, Vec<Fp>, Vec<[bool; 2]>), &'static str> {
+    ) -> Result<Witness, &'static str> {
         if !self.accepts_instance(instance) {
             return Err("wrong instance columns");
         }
@@ -652,7 +655,7 @@ impl Relation {
         instance: &[&[Fp]],
         inputs: &[bool],
         advice: impl Fn(usize) -> Fp,
-    ) -> Result<(Packed, Vec<Fp>, Vec<[bool; 2]>), &'static str> {
+    ) -> Result<Witness, &'static str> {
         if !self.accepts_instance(instance) {
             return Err("wrong instance columns");
         }
@@ -1184,10 +1187,10 @@ impl Compiler {
                         .iter()
                         .zip([XOR_TABLE_BITS, XOR_TABLE_BITS, XOR_TABLE_BITS, 1])
                 {
-                    if let Value::Constant(x) = value {
-                        if usize::from(layout::bits(x)) > width {
-                            return Err("constant outside XOR table");
-                        }
+                    if let Value::Constant(x) = value
+                        && usize::from(layout::bits(x)) > width
+                    {
+                        return Err("constant outside XOR table");
                     }
                 }
                 for i in 0..XOR_TABLE_BITS {

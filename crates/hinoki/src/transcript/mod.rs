@@ -59,25 +59,27 @@ impl Blake3Transcript {
     pub(super) fn grind(&mut self, bits: u32) -> u64 {
         let digest = self.0.finalize();
         let seed = Self::work_seed(digest.as_bytes(), bits);
+        let search = || {
+            (0..)
+                .find(|&nonce| Self::valid_work(&seed, nonce, bits))
+                .unwrap()
+        };
         #[cfg(all(
             target_arch = "aarch64",
             target_feature = "neon",
             target_endian = "little"
         ))]
-        let batched = (12..=32)
-            .contains(&bits)
-            .then(|| blake3_neon::first_nonce(digest.as_bytes(), bits));
+        let nonce = if (12..=32).contains(&bits) {
+            blake3_neon::first_nonce(digest.as_bytes(), bits)
+        } else {
+            search()
+        };
         #[cfg(not(all(
             target_arch = "aarch64",
             target_feature = "neon",
             target_endian = "little"
         )))]
-        let batched = None;
-        let nonce = batched.unwrap_or_else(|| {
-            (0..)
-                .find(|&nonce| Self::valid_work(&seed, nonce, bits))
-                .unwrap()
-        });
+        let nonce = search();
         debug_assert!(Self::valid_work(&seed, nonce, bits));
         self.absorb_slice(&nonce.to_le_bytes());
         nonce
