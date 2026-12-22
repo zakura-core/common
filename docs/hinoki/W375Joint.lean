@@ -24,6 +24,10 @@
     ring switching under explicit wiring and clear sumcheck assumptions.
     W375Coverage.lean bounds the final-message part of the enlarged map.
     The remaining disclosures still need a simultaneous coverage bound.
+    W375Opening.lean proves an exact public check for joint correction
+    over all payloads meeting one opening. W375Paths.lean bounds the
+    final part under independent uniform folds and counts the remaining
+    failures on simulator tapes. Run both after W375Coverage in that order.
 
   What the surrounding protocol must supply
   * An efficient public setup, causal query tree and finish procedure modeling
