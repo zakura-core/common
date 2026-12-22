@@ -77,6 +77,9 @@ unstable-prover-fingerprint = []
 # Capture-only circuit and key-generation layout exporters.
 unstable-circuit-fixtures = []
 
+# Circuit assembly and advice collection that do not prepare univariate polynomials.
+unstable-hinoki = []
+
 [[example]]
 name = "circuit-layout"
 required-features = ["test-dev-graph"]
