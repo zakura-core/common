@@ -183,10 +183,59 @@ impl Plan {
     }
 }
 
+// Every update is a sum of gate, left and right weights. A shared
+// block keeps their coefficients independent until its lane is known.
+pub(super) trait Coefficient:
+    Copy + std::ops::Add<Output = Self> + std::ops::AddAssign
+{
+    fn gate(x: F) -> Self;
+    fn left(x: F) -> Self;
+    fn right(x: F) -> Self;
+}
+
+impl Coefficient for F {
+    fn gate(x: F) -> Self {
+        x
+    }
+    fn left(x: F) -> Self {
+        x
+    }
+    fn right(x: F) -> Self {
+        x
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Components(pub(super) [F; 3]);
+
+impl Coefficient for Components {
+    fn gate(x: F) -> Self {
+        Self([x, F::ZERO, F::ZERO])
+    }
+    fn left(x: F) -> Self {
+        Self([F::ZERO, x, F::ZERO])
+    }
+    fn right(x: F) -> Self {
+        Self([F::ZERO, F::ZERO, x])
+    }
+}
+
+impl std::ops::Add for Components {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
+        Self(std::array::from_fn(|i| self.0[i] + other.0[i]))
+    }
+}
+impl std::ops::AddAssign for Components {
+    fn add_assign(&mut self, other: Self) {
+        *self = *self + other;
+    }
+}
+
 // A form is its length followed by that many destinations. Only a gate's
 // linear form can have the product flag and two additional forms.
 #[inline]
-fn scatter(code: &mut &[u32], work: &mut [F], weight: F) -> bool {
+fn scatter<C: Coefficient>(code: &mut &[u32], work: &mut [C], weight: C) -> bool {
     let header = code[0];
     let (indices, rest) = code[1..].split_at((header & !PRODUCT) as usize);
     *code = rest;
@@ -199,7 +248,8 @@ fn scatter(code: &mut &[u32], work: &mut [F], weight: F) -> bool {
 // Keep the updates in gate order. The two products are independent even
 // when their inputs or outputs contribute to the same register.
 #[inline(always)]
-fn add_compact(work: &mut [F], short: &[u32], g: F, l: F, r: F) {
+fn add_compact<C: Coefficient>(work: &mut [C], short: &[u32], g: F, l: F, r: F) {
+    let (g, l, r) = (C::gate(g), C::left(l), C::right(r));
     work[(short[0] & !PRODUCT) as usize] += g;
     if short[1] & PRODUCT != 0 {
         let (sum, other) = if short[2] & PRODUCT == 0 {
@@ -222,7 +272,8 @@ fn add_compact(work: &mut [F], short: &[u32], g: F, l: F, r: F) {
 // Coefficients of the previous output and the two advancing registers.
 // l names the left factor, r the right. The new output always receives g.
 #[inline(always)]
-fn run_weights(kind: u32, g: F, l: F, r: F) -> [F; 3] {
+fn run_weights<C: Coefficient>(kind: u32, g: F, l: F, r: F) -> [C; 3] {
+    let (g, l, r) = (C::gate(g), C::left(l), C::right(r));
     match kind {
         LEFT_SUM => [l + r, g + r, l],
         LEFT_FEEDBACK => [g + r, l + r, l],
@@ -235,7 +286,11 @@ fn run_weights(kind: u32, g: F, l: F, r: F) -> [F; 3] {
 // Read the current weight only after later definitions have contributed
 // to it, including when the dependency is inside a group of four.
 #[inline(always)]
-fn propagate_fixed<const N: usize>(code: &mut &[u32], j: &mut usize, work: &mut [F]) {
+fn propagate_fixed<const N: usize, C: Coefficient>(
+    code: &mut &[u32],
+    j: &mut usize,
+    work: &mut [C],
+) {
     let stride = N + 1;
     let grouped = code.len() >= 4 * stride && (1..4).all(|k| code[k * stride] == N as u32);
     let count = if grouped { 4 } else { 1 };
@@ -248,6 +303,21 @@ fn propagate_fixed<const N: usize>(code: &mut &[u32], j: &mut usize, work: &mut 
         }
     }
     *code = rest;
+}
+
+// A batch always starts at the same table index as a scalar lookup.
+pub(super) trait Weights {
+    fn at(&self, i: usize) -> F;
+
+    fn four(&self, i: usize) -> [F; 4] {
+        std::array::from_fn(|k| self.at(i + k))
+    }
+}
+
+impl<T: Fn(usize) -> F> Weights for T {
+    fn at(&self, i: usize) -> F {
+        self(i)
+    }
 }
 
 impl Block {
@@ -278,14 +348,25 @@ impl Block {
         work[0]
     }
 
-    pub(super) fn evaluate(
+    pub(super) fn evaluate<C: Coefficient>(
         &self,
-        work: &mut [F],
-        gate: &impl Fn(usize) -> F,
-        product: &impl Fn(usize) -> F,
+        work: &mut [C],
+        gate: &impl Weights,
+        product: &impl Weights,
     ) {
-        let mut p = self.product;
-        let mut i = self.gate;
+        self.evaluate_at(work, gate, product, self.gate, self.product);
+    }
+
+    // A block reads consecutive weights even when its first gate and
+    // product have moved in the aligned tables.
+    pub(super) fn evaluate_at<C: Coefficient>(
+        &self,
+        work: &mut [C],
+        gate: &impl Weights,
+        product: &impl Weights,
+        mut i: usize,
+        mut p: usize,
+    ) {
         for page in self.gates.iter() {
             let mut code = &page[..];
             while !code.is_empty() {
@@ -302,28 +383,28 @@ impl Block {
                     );
                     // Merge each output weight into the next carry update.
                     // The first carry and the final output occur just once.
-                    let mut previous = F::ZERO;
+                    let mut previous = C::gate(F::ZERO);
                     let paired = count / 4 * 4;
                     for base in (0..paired).step_by(4) {
-                        let gs = std::array::from_fn::<_, 4, _>(|k| gate(i + base + k));
-                        let ls = std::array::from_fn(|k| product(p + base + k));
+                        let gs = gate.four(i + base);
+                        let ls = product.four(p + base);
                         let rs = independent_products(gs, ls);
                         for n in 0..4 {
                             let k = base + n;
-                            let [carry, x, s] = run_weights(kind, gs[n], ls[n], rs[n]);
+                            let [carry, x, s] = run_weights::<C>(kind, gs[n], ls[n], rs[n]);
                             work[out - 1 + k] += previous + carry;
-                            previous = gs[n];
+                            previous = C::gate(gs[n]);
                             work[a + k] += x;
                             work[sum + k] += s;
                         }
                     }
                     for k in paired..count {
-                        let g = gate(i + k);
-                        let l = product(p + k);
+                        let g = gate.at(i + k);
+                        let l = product.at(p + k);
                         let r = g * l;
-                        let [carry, x, s] = run_weights(kind, g, l, r);
+                        let [carry, x, s] = run_weights::<C>(kind, g, l, r);
                         work[out - 1 + k] += previous + carry;
-                        previous = g;
+                        previous = C::gate(g);
                         work[a + k] += x;
                         work[sum + k] += s;
                     }
@@ -336,8 +417,8 @@ impl Block {
                 // Only pair single compact instructions. A run or a
                 // generic instruction can also start at the next word.
                 if code.len() >= 8 && code[0] > PRODUCT && code[4] > PRODUCT {
-                    let g = [gate(i), gate(i + 1)];
-                    let l = [product(p), product(p + 1)];
+                    let g = [gate.at(i), gate.at(i + 1)];
+                    let l = [product.at(p), product.at(p + 1)];
                     let r = independent_products(g, l);
                     add_compact(work, &code[..4], g[0], l[0], r[0]);
                     add_compact(work, &code[4..8], g[1], l[1], r[1]);
@@ -346,29 +427,29 @@ impl Block {
                     code = &code[8..];
                     continue;
                 }
-                let g = gate(i);
+                let g = gate.at(i);
                 i += 1;
                 if code[0] & PRODUCT != 0 {
-                    let l = product(p);
+                    let l = product.at(p);
                     p += 1;
                     let (short, rest) = code.split_at(4);
                     add_compact(work, short, g, l, l * g);
                     code = rest;
                     continue;
                 }
-                work[code[0] as usize] += g;
+                work[code[0] as usize] += C::gate(g);
                 code = &code[1..];
-                if scatter(&mut code, work, g) {
-                    let l = product(p);
+                if scatter(&mut code, work, C::gate(g)) {
+                    let l = product.at(p);
                     p += 1;
-                    scatter(&mut code, work, l);
-                    scatter(&mut code, work, l * g);
+                    scatter(&mut code, work, C::left(l));
+                    scatter(&mut code, work, C::right(l * g));
                 }
             }
         }
     }
 
-    pub(super) fn propagate(&self, work: &mut [F]) {
+    pub(super) fn propagate<C: Coefficient>(&self, work: &mut [C]) {
         let mut j = self.imports_start();
         for page in self.definitions.iter() {
             let mut code = &page[..];
@@ -393,10 +474,10 @@ impl Block {
                         j -= count;
                         code = rest;
                     }
-                    2 => propagate_fixed::<2>(&mut code, &mut j, work),
-                    3 => propagate_fixed::<3>(&mut code, &mut j, work),
-                    4 => propagate_fixed::<4>(&mut code, &mut j, work),
-                    6 => propagate_fixed::<6>(&mut code, &mut j, work),
+                    2 => propagate_fixed::<2, _>(&mut code, &mut j, work),
+                    3 => propagate_fixed::<3, _>(&mut code, &mut j, work),
+                    4 => propagate_fixed::<4, _>(&mut code, &mut j, work),
+                    6 => propagate_fixed::<6, _>(&mut code, &mut j, work),
                     _ => {
                         j -= 1;
                         scatter(&mut code, work, work[j]);
@@ -627,6 +708,26 @@ mod tests {
         let b = &plan.blocks[0];
         assert_eq!(&b.gates[0][..2], &[PRODUCT, 64]);
         assert_eq!(&b.gates[1][..2], &[PRODUCT, 3]);
+
+        // Recover each lane from one traversal, including the constant
+        // and the derived registers after reverse substitution.
+        let g = |i: usize| F::from_bits((i + 19) as u128);
+        let l = |i: usize| F::from_bits((i * 7 + 11) as u128);
+        let mut together = vec![Components([F::ZERO; 3]); b.work_len()];
+        b.evaluate(&mut together, &g, &l);
+        b.propagate(&mut together);
+        for (x, y) in [
+            (F::ZERO, F::ONE),
+            (F::ONE, F::ZERO),
+            (F::from_bits(13), F::from_bits(37)),
+        ] {
+            let mut scalar = vec![F::ZERO; b.work_len()];
+            b.evaluate(&mut scalar, &|i| x * g(i), &|i| y * l(i));
+            b.propagate(&mut scalar);
+            for (Components([a, d, c]), expected) in together.iter().copied().zip(scalar) {
+                assert_eq!(a * x + d * y + c * x * y, expected);
+            }
+        }
         let mut actual = vec![F::ONE; b.work_len()];
         let mut expected = actual.clone();
         let g = |i: usize| F::from_bits((i + 17) as u128);
