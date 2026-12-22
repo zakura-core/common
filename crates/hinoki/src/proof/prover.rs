@@ -1,0 +1,144 @@
+//! Synthesize the circuit witness and construct a Hinoki proof.
+
+use pasta_curves::pallas::Base as Fp;
+
+use crate::{
+    circuit::relation::Packed,
+    pcs::{CommittedWitness, bitz::COLUMNS},
+};
+use halo2_proofs::plonk::{Circuit, backend::synthesize_selected_advice};
+
+use super::{
+    HinokiKey, HinokiProof, TRANSCRIPT_TAG, open_claim, opening_weights,
+    reductions::{masked_pallas, sumcheck::grind},
+};
+
+impl HinokiKey {
+    /// Synthesize and prove using the masked fp64 path.
+    ///
+    /// Key generation resolves each copy cycle to one cell, and the prover reads
+    /// only that cell: the fixed value or instance cell if the cycle has one,
+    /// and otherwise one of its advice cells. It does not check that synthesis
+    /// assigned the same value to the rest of the cycle. In particular, advice
+    /// that disagrees with an instance cell it is copied to goes unreported,
+    /// and the prover uses the instance value.
+    ///
+    /// An unsatisfied Pallas equation is reported no later than the fp64
+    /// bridge. A binary gate or cell binding that does not hold is reported
+    /// after it, by the ring switch, which is the first check to read the
+    /// binary claim.
+    pub fn prove_circuit_with_binary<C: Circuit<Fp>>(
+        &self,
+        circuit: &C,
+        instance: &[&[Fp]],
+        inputs: &[bool],
+    ) -> Result<HinokiProof, String> {
+        stage("fp64 synthesis start");
+        let advice = self.circuit_advice(circuit, instance)?;
+        stage("fp64 synthesis");
+        let (mut witness, values, operands) =
+            self.relation
+                .witness_from_advice(instance, inputs, |cell| {
+                    advice[self
+                        .advice_selection
+                        .rank(cell)
+                        .expect("compiled advice read")]
+                })?;
+        drop(advice);
+        stage("fp64 witness");
+        witness.words.resize((1 << self.shape.log_bits()) / 64, 0);
+        let padding = self
+            .opening
+            .pad(&witness)
+            .ok_or("could not allocate fp64 bridge pads")?;
+        let commitment = CommittedWitness::new(&self.beep, &padding.witness, self.binary_masks)
+            .ok_or("could not commit to the masked fp64 witness")?;
+        let root = commitment.root();
+        let binding = commitment.binding(&self.beep);
+        stage("fp64 commit");
+        let mut transcript = self.transcript(instance, root, &binding);
+        transcript.absorb_slice(TRANSCRIPT_TAG);
+        let nonce = grind(&mut transcript);
+        let mut batch = self.batch(instance, &mut transcript);
+        let (pallas, bridge) = masked_pallas::prove(
+            self.pallas,
+            &self.relation,
+            &values,
+            &mut batch,
+            &padding.arithmetic,
+            &mut transcript,
+        )
+        .ok_or("masked Pallas gate and lookup checks failed")?;
+        drop(values);
+        stage("fp64 Pallas reductions");
+        let column_start = self.opening.column_start() / 64;
+        let arithmetic_witness =
+            (self.opening.active_columns() < self.shape.columns()).then(|| {
+                let mut words = witness.words.clone();
+                words[self.opening.active_columns() * self.shape.rows() / 64..].fill(0);
+                Packed { words }
+            });
+        let (bits, terminal) = self
+            .bits
+            .prove(
+                &batch.words,
+                arithmetic_witness.as_ref().unwrap_or(&witness),
+                &padding.witness.words[column_start..column_start + COLUMNS],
+                &padding.rounds,
+                &mut transcript,
+            )
+            .ok_or("masked fp64 bit sumcheck failed")?;
+        drop(batch);
+        drop(arithmetic_witness);
+        stage("fp64 bit sumcheck");
+        let mut context = [0; 32];
+        transcript.fill_sampling_bytes(&mut context);
+        let (rows, columns) = opening_weights(self, &terminal);
+        let claim = open_claim(&bits, &terminal, &bridge, &rows, &columns);
+        let opening = self
+            .opening(root, &binding, context, Some(&operands))
+            .prove(
+                self.opening,
+                &claim,
+                &witness,
+                &padding.witness,
+                &commitment,
+            )?;
+        stage("fp64 opening");
+        Ok(HinokiProof {
+            root,
+            binding,
+            nonce,
+            pallas,
+            bits,
+            opening,
+        })
+    }
+
+    fn circuit_advice<C: Circuit<Fp>>(
+        &self,
+        circuit: &C,
+        instance: &[&[Fp]],
+    ) -> Result<Vec<Fp>, String> {
+        if !self.accepts_instance(instance) {
+            return Err("wrong instance or advice shape".into());
+        }
+        synthesize_selected_advice(
+            circuit,
+            instance,
+            self.relation.usable_rows_end,
+            &self.advice_selection,
+        )
+        .map_err(|err| err.to_string())
+    }
+}
+
+fn stage(name: &str) {
+    if std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some() {
+        let ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("benchmark clock")
+            .as_nanos();
+        eprintln!("full_bitz completed {name} ns={ns}");
+    }
+}
