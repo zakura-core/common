@@ -92,12 +92,19 @@ const FIRST_VALUE: u64 = 9;
 /// The fee of a payment, which Bob's output leaves out.
 const FEE: u64 = 1;
 
-/// A tree with notes of `alice`, then Alice's and Bob's registrations.
+/// Alice's leaf in the key switch tree of [`Chain`].
+const ALICE: u32 = 0;
+/// Bob's leaf in the key switch tree of [`Chain`].
+const BOB: u32 = 1;
+
+/// A note tree with notes of `alice`, and a key switch tree with Alice's and Bob's
+/// key switches.
 struct Chain {
     alice: Wallet,
     bob: Wallet,
     notes: Vec<Note>,
     tree: HardwareTree,
+    key_switches: HardwareTree,
 }
 
 impl Chain {
@@ -113,17 +120,14 @@ impl Chain {
                 alice.note(value, scope, 3 + index as u8)
             })
             .collect();
-        let mut tree = HardwareTree::default();
-        for note in &notes {
-            tree.append(note_leaf(note));
-        }
-        tree.append(registration_leaf(&alice.commitment));
-        tree.append(registration_leaf(&bob.commitment));
+        let tree = HardwareTree::new(TreeKind::Notes, notes.iter().map(note_leaf).collect());
+        let key_switches = [&alice, &bob].map(|wallet| registration_leaf(&wallet.commitment));
         Self {
             alice,
             bob,
             notes,
             tree,
+            key_switches: HardwareTree::new(TreeKind::KeySwitches, key_switches.to_vec()),
         }
     }
 
@@ -170,22 +174,20 @@ fn rejected(proof: Result<Vec<u8>, String>, verify: impl Fn(&[u8]) -> bool) -> b
 }
 
 #[test]
-fn leaf_contexts_differ() {
+fn the_trees_hash_under_their_own_contexts() {
     let chain = Chain::new(PINNED_NOTES);
-    let commitment = chain.alice.commitment.to_bytes();
     assert_ne!(
         registration_leaf(&chain.alice.commitment),
-        note_leaf_of_bytes(&commitment)
+        note_leaf_of_bytes(&chain.alice.commitment.to_bytes())
     );
-    let path = chain.tree.path(2).unwrap();
-    assert_eq!(
-        path.root(registration_leaf(&chain.alice.commitment)),
-        chain.tree.root()
-    );
-    assert_ne!(
-        path.root(note_leaf_of_bytes(&commitment)),
-        chain.tree.root()
-    );
+    // The same leaves, or none, give each tree another root.
+    let leaf = note_leaf(&chain.notes[0]);
+    for leaves in [vec![], vec![leaf], vec![leaf; 3]] {
+        assert_ne!(
+            HardwareTree::new(TreeKind::Notes, leaves.clone()).root(),
+            HardwareTree::new(TreeKind::KeySwitches, leaves).root()
+        );
+    }
 }
 
 #[test]
@@ -229,31 +231,47 @@ fn payment_needs_a_registered_key_and_its_signature() {
     let witness = chain.payment();
     let public = witness.public().unwrap();
     let sighash = bytes(40);
-    let registration = chain.tree.path(2).unwrap();
+    let root = chain.key_switches.root();
+    let registration = chain.key_switches.path(ALICE).unwrap();
     let authorization = wallet.sign(&sighash);
 
     let proof = key
         .prove(
             &witness,
             &wallet.trapdoor,
+            root,
             &registration,
             &sighash,
             &authorization,
         )
         .unwrap();
     std::eprintln!("payment proof: {} bytes", proof.len());
-    assert!(key.verify(&public, &sighash, &proof));
+    assert!(key.verify(&public, root, &sighash, &proof));
     // The transaction changed after signing.
-    assert!(!key.verify(&public, &bytes(41), &proof));
+    assert!(!key.verify(&public, root, &bytes(41), &proof));
     let mut changed = public.clone();
     changed.value_balance += 1;
-    assert!(!key.verify(&changed, &sighash, &proof));
+    assert!(!key.verify(&changed, root, &sighash, &proof));
+    // The key switch tree has another root at the anchor's block, or the node
+    // confuses the two trees.
+    let mut later = chain.key_switches.clone();
+    later.append(registration_leaf(&Wallet::new(9).commitment));
+    for other in [later.root(), chain.tree.root()] {
+        assert!(!key.verify(&public, other, &sighash, &proof));
+    }
 
-    let verify = |proof: &[u8]| key.verify(&public, &sighash, proof);
+    let verify = |proof: &[u8]| key.verify(&public, root, &sighash, proof);
     // A signature over another SigHash.
     let other = wallet.sign(&bytes(41));
     assert!(rejected(
-        key.prove(&witness, &wallet.trapdoor, &registration, &sighash, &other),
+        key.prove(
+            &witness,
+            &wallet.trapdoor,
+            root,
+            &registration,
+            &sighash,
+            &other
+        ),
         verify,
     ));
     // A key that the phone made, which no registered commitment binds.
@@ -262,19 +280,21 @@ fn payment_needs_a_registered_key_and_its_signature() {
         key.prove(
             &witness,
             &wallet.trapdoor,
+            root,
             &registration,
             &sighash,
             &phone.sign(&sighash)
         ),
         verify,
     ));
-    // Bob's registration, and the leaf of a note passed off as a registration.
-    for position in [3, 0] {
+    // Bob's key switch, and a note's path passed off as a key switch's.
+    for path in [chain.key_switches.path(BOB), chain.tree.path(0)] {
         assert!(rejected(
             key.prove(
                 &witness,
                 &wallet.trapdoor,
-                &chain.tree.path(position).unwrap(),
+                root,
+                &path.unwrap(),
                 &sighash,
                 &authorization,
             ),
@@ -284,8 +304,7 @@ fn payment_needs_a_registered_key_and_its_signature() {
 }
 
 #[test]
-fn software_spends_from_the_shared_tree() {
-    // Registration leaves sit in the same tree, and a software wallet still spends.
+fn software_spends_without_the_key_switch_tree() {
     let chain = Chain::new(PINNED_NOTES);
     let alice = SpendingKey::from_bytes(bytes(1)).unwrap();
     let key = SoftwareKey::new(PINNED_NOTES).expect("the pinned Recovery key");
@@ -309,7 +328,8 @@ fn proves_every_statement(notes: usize) {
     let public = witness.public().unwrap();
     assert_eq!(public.nullifiers.len(), notes);
     let sighash = bytes(40);
-    let registration = chain.tree.path(notes as u32).unwrap();
+    let root = chain.key_switches.root();
+    let registration = chain.key_switches.path(ALICE).unwrap();
     let authorization = alice.sign(&sighash);
     let extra = BONSAI_V2.key_digest(&alice.public_key);
     let sk = SpendingKey::from_bytes(bytes(1)).unwrap();
@@ -329,6 +349,7 @@ fn proves_every_statement(notes: usize) {
             .prove(
                 &witness,
                 &alice.trapdoor,
+                root,
                 &registration,
                 &sighash,
                 &authorization,
@@ -339,7 +360,7 @@ fn proves_every_statement(notes: usize) {
     let verify = |public: &JoinSplitPublic| {
         [
             validity.verify(public, &alice.commitment, &sighash, &proofs[0]),
-            payment.verify(public, &sighash, &proofs[1]),
+            payment.verify(public, root, &sighash, &proofs[1]),
             software.verify(public, &sighash, &proofs[2]),
         ]
     };
@@ -363,7 +384,8 @@ fn proves_every_statement(notes: usize) {
             .prove(
                 &other,
                 &alice.trapdoor,
-                &other_chain.tree.path(size as u32).unwrap(),
+                root,
+                &registration,
                 &sighash,
                 &authorization,
             )
@@ -444,7 +466,8 @@ fn measure_joinsplit_sizes() {
         let witness = chain.payment();
         let public = witness.public().unwrap();
         let extra = BONSAI_V2.key_digest(&alice.public_key);
-        let registration = chain.tree.path(notes as u32).unwrap();
+        let root = chain.key_switches.root();
+        let registration = chain.key_switches.path(ALICE).unwrap();
         let authorization = alice.sign(&sighash);
         std::println!("{notes} notes");
 
@@ -469,13 +492,14 @@ fn measure_joinsplit_sizes() {
             let proof = key.prove(
                 &witness,
                 &alice.trapdoor,
+                root,
                 &registration,
                 &sighash,
                 &authorization,
             );
             proof.unwrap()
         });
-        let (valid, verify) = timed(|| key.verify(&public, &sighash, &proof));
+        let (valid, verify) = timed(|| key.verify(&public, root, &sighash, &proof));
         assert!(valid);
         let words = key.key.key.packed_words();
         row(

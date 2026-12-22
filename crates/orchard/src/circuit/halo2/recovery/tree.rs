@@ -101,7 +101,12 @@ pub(super) fn node_context(level: usize) -> String {
 
 /// Hash two child digests in their left-to-right commitment position order.
 pub(super) fn parent(level: usize, left: Digest, right: Digest) -> Digest {
-    let mut hasher = blake3::Hasher::new_derive_key(&node_context(level));
+    parent_in(&node_context(level), left, right)
+}
+
+/// Hash two child digests under the derive-key context of their level.
+pub(super) fn parent_in(context: &str, left: Digest, right: Digest) -> Digest {
+    let mut hasher = blake3::Hasher::new_derive_key(context);
     hasher.update(&left).update(&right);
     *hasher.finalize().as_bytes()
 }
@@ -136,23 +141,32 @@ impl RecoveryTree {
             }
             first.push(leaf_digest(&leaf.encoded()));
         }
-        Self::from_digests(first)
+        Self::from_digests(first, EMPTY_CONTEXT, node_context)
     }
 
-    /// Build the tree over leaf digests that are already hashed, in position order.
-    pub(super) fn from_digests(first: Vec<Digest>) -> Option<Self> {
+    /// Build a tree over leaf digests that are already hashed, in position order,
+    /// under the contexts of its empty leaves and of each level's nodes.
+    pub(super) fn from_digests(
+        first: Vec<Digest>,
+        empty_context: &str,
+        node_context: impl Fn(usize) -> String,
+    ) -> Option<Self> {
         if first.len() as u64 > CAPACITY {
             return None;
         }
         let mut empty = [Digest::default(); DEPTH + 1];
-        empty[0] = blake3::derive_key(EMPTY_CONTEXT, &[]);
+        empty[0] = blake3::derive_key(empty_context, &[]);
         let mut levels = Vec::with_capacity(DEPTH + 1);
         levels.push(first);
         for level in 0..DEPTH {
-            empty[level + 1] = parent(level, empty[level], empty[level]);
+            let context = node_context(level);
+            empty[level + 1] = parent_in(&context, empty[level], empty[level]);
             let nodes = levels[level]
                 .chunks(2)
-                .map(|pair| parent(level, pair[0], pair.get(1).copied().unwrap_or(empty[level])))
+                .map(|pair| {
+                    let right = pair.get(1).copied().unwrap_or(empty[level]);
+                    parent_in(&context, pair[0], right)
+                })
                 .collect();
             levels.push(nodes);
         }

@@ -1737,8 +1737,8 @@ pub use recovery::{
 #[cfg(feature = "recovery-circuit")]
 pub mod hardware_wallet {
     pub use super::recovery::{
-        HardwareTree, PaymentKey, SoftwareKey, ValidityKey, note_leaf, note_leaf_of_bytes,
-        registration_leaf,
+        HardwareTree, PaymentKey, SoftwareKey, TreeKind, ValidityKey, note_leaf,
+        note_leaf_of_bytes, registration_leaf,
     };
     pub use crate::hardware_wallet::{
         BONSAI_V2, BonsaiProfile, DeviceSecrets, JOINSPLIT_SIZES, JoinSplitPublic,

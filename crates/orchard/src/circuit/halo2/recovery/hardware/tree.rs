@@ -1,19 +1,28 @@
-//! The note commitment tree of the demo, which holds note leaves and registration
-//! leaves side by side. Both kinds of leaf hash 64 bytes with BLAKE3, under different
-//! derive-key contexts, and share the interior nodes of the rehashed tree.
+//! The two trees of the demo. The rehashed note commitment tree holds note leaves
+//! only. The key switch tree holds the leaf `H_reg(C)` of every key switch, so
+//! wallets that never switch keys can ignore it. Both have the same depth, and each
+//! hashes its leaves, empty leaves and nodes under its own derive-key contexts.
 
-use alloc::vec::Vec;
+use alloc::{format, string::String, vec::Vec};
 
 use crate::{Note, hardware_wallet::TreePath};
 
 use super::super::{
     key_switch_authorization::KeyCommitment,
-    tree::{Digest, LegacyLeaf, RecoveryTree, leaf_digest, parent},
+    tree::{Digest, EMPTY_CONTEXT, LegacyLeaf, RecoveryTree, leaf_digest, node_context},
 };
 
-/// BLAKE3 derive-key context of a registration leaf `H_reg(C)`. It differs from the
-/// note, empty leaf and interior node contexts.
-pub(super) const REGISTRATION_CONTEXT: &str = "Zcash Ironwood recovery registration leaf v1";
+/// BLAKE3 derive-key context of a key switch leaf `H_reg(C)`.
+pub(super) const REGISTRATION_CONTEXT: &str = "Zcash Ironwood key switch leaf v1";
+/// BLAKE3 derive-key context of an empty leaf of the key switch tree.
+const KEY_SWITCH_EMPTY_CONTEXT: &str = "Zcash Ironwood key switch empty leaf v1";
+/// Prefix of the derive-key context of each level of the key switch tree.
+const KEY_SWITCH_NODE_CONTEXT: &str = "Zcash Ironwood key switch interior node v1";
+
+/// The derive-key context of the key switch tree's nodes at `level`.
+pub(super) fn key_switch_node_context(level: usize) -> String {
+    format!("{KEY_SWITCH_NODE_CONTEXT}, level {level}")
+}
 
 /// The leaf digest of a note: BLAKE3 of its extracted commitment and `rho`, under
 /// the note leaf context.
@@ -21,8 +30,8 @@ pub fn note_leaf(note: &Note) -> [u8; 32] {
     leaf_digest(&LegacyLeaf::from(note).encoded())
 }
 
-/// The registration leaf `H_reg(C)` of a key commitment: BLAKE3 of its 64 bytes,
-/// under the registration context.
+/// The key switch leaf `H_reg(C)` of a key commitment: BLAKE3 of its 64 bytes,
+/// under the key switch leaf context.
 pub fn registration_leaf(commitment: &KeyCommitment) -> [u8; 32] {
     blake3::derive_key(REGISTRATION_CONTEXT, &commitment.to_bytes())
 }
@@ -33,37 +42,26 @@ pub fn note_leaf_of_bytes(bytes: &[u8; 64]) -> [u8; 32] {
     leaf_digest(bytes)
 }
 
-impl TreePath {
-    /// The root that this path gives for the leaf digest `leaf`.
-    pub fn root(&self, leaf: [u8; 32]) -> [u8; 32] {
-        let mut digest = leaf;
-        for (level, sibling) in self.siblings.iter().enumerate() {
-            let (left, right) = if self.position & (1 << level) == 0 {
-                (digest, *sibling)
-            } else {
-                (*sibling, digest)
-            };
-            digest = parent(level, left, right);
-        }
-        digest
-    }
+/// Which tree a [`HardwareTree`] is, which sets the contexts it hashes under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeKind {
+    /// The rehashed note commitment tree.
+    Notes,
+    /// The tree of key switches.
+    KeySwitches,
 }
 
 /// An append-only tree of leaf digests, in position order.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HardwareTree {
+    kind: TreeKind,
     leaves: Vec<Digest>,
 }
 
 impl HardwareTree {
-    /// Rebuild a tree from its leaf digests, as [`Self::leaves`] returns them.
-    pub fn from_leaves(leaves: Vec<[u8; 32]>) -> Self {
-        Self { leaves }
-    }
-
-    /// The leaf digests, in position order.
-    pub fn leaves(&self) -> &[[u8; 32]] {
-        &self.leaves
+    /// The tree of `kind` over leaf digests in position order.
+    pub fn new(kind: TreeKind, leaves: Vec<[u8; 32]>) -> Self {
+        Self { kind, leaves }
     }
 
     /// Append a leaf digest and return its position.
@@ -85,8 +83,17 @@ impl HardwareTree {
         })
     }
 
-    /// Hash every level. The demo tree is small, so this does not cache levels.
+    /// Hash every level. The demo trees are small, so this does not cache levels.
     fn tree(&self) -> RecoveryTree {
-        RecoveryTree::from_digests(self.leaves.clone()).expect("demo tree below capacity")
+        let leaves = self.leaves.clone();
+        match self.kind {
+            TreeKind::Notes => RecoveryTree::from_digests(leaves, EMPTY_CONTEXT, node_context),
+            TreeKind::KeySwitches => RecoveryTree::from_digests(
+                leaves,
+                KEY_SWITCH_EMPTY_CONTEXT,
+                key_switch_node_context,
+            ),
+        }
+        .expect("demo tree below capacity")
     }
 }

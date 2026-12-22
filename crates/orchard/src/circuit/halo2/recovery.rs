@@ -147,7 +147,7 @@ mod testing;
 mod tree;
 
 pub use hardware::{
-    HardwareTree, PaymentKey, SoftwareKey, ValidityKey, note_leaf, note_leaf_of_bytes,
+    HardwareTree, PaymentKey, SoftwareKey, TreeKind, ValidityKey, note_leaf, note_leaf_of_bytes,
     registration_leaf,
 };
 pub use key_switch_authorization::{

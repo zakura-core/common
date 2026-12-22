@@ -5,8 +5,8 @@
 //! `C = BLAKE2b-512("Zcash_ExpandSeed", r || 0xFE || ak || nk || rivk_ext || k)`
 //! from the key words that the field circuit binds. The validity mode binds `C`
 //! to its public words. The payment mode derives `k` from a Bonsai public key,
-//! shows that `H_reg(C)` is a leaf of the tree at the public anchor, and checks a
-//! Bonsai signature over the public `SigHash`.
+//! shows that `H_reg(C)` is a leaf of the key switch tree at its public root, and
+//! checks a Bonsai signature over the public `SigHash`.
 
 use alloc::vec::Vec;
 use core::array;
@@ -19,10 +19,10 @@ use crate::backend::halo2_proofs::plonk::hinoki::{BinaryCircuitBuilder, BinaryWi
 use crate::note::PRF_EXPAND_PERSONALIZATION;
 
 use super::{
-    super::tree::{DEPTH, node_context},
+    super::tree::DEPTH,
     BONSAI_KEY_ID_PERSONALIZATION, COMMITMENT_DOMAIN, KEY_WORDS,
     bonsai::{self, PUBLIC_KEY_BYTES, SIGNATURE_BYTES},
-    tree::REGISTRATION_CONTEXT,
+    tree::{REGISTRATION_CONTEXT, key_switch_node_context},
 };
 
 /// Bits in a 64-bit field word that the field circuit binds.
@@ -84,7 +84,7 @@ pub(super) fn add(
         .collect();
     let commitment = blake2b(circuit, PRF_EXPAND_PERSONALIZATION, &message)?;
 
-    let (anchor, sighash, accepted) = match &bindings.mode {
+    let (key_switches, sighash, accepted) = match &bindings.mode {
         Mode::Validity { commitment: cells } => {
             for (&cell, word) in cells.iter().zip(&commitment) {
                 circuit.bind(cell, word)?;
@@ -92,13 +92,13 @@ pub(super) fn add(
             return Ok(allocated);
         }
         Mode::Payment {
-            anchor,
+            key_switches,
             sighash,
             accepted,
-        } => (anchor, sighash, *accepted),
+        } => (key_switches, sighash, *accepted),
     };
 
-    // `H_reg(C)` and its path to the public anchor.
+    // `H_reg(C)` and its path to the public root of the key switch tree.
     let bits: Vec<_> = commitment.iter().flatten().cloned().collect();
     let leaf =
         array::from_fn(|word| array::from_fn(|bit| bits[word * BLAKE3_WORD_BITS + bit].clone()));
@@ -117,10 +117,10 @@ pub(super) fn add(
                 block[word + node.len()][bit] = circuit.xor(theirs, &swap)?;
             }
         }
-        node = derive_key_block(circuit, &node_context(level), &block)?;
+        node = derive_key_block(circuit, &key_switch_node_context(level), &block)?;
     }
     let root: Vec<_> = node.into_iter().flatten().collect();
-    for (&cell, bits) in anchor.iter().zip(root.chunks_exact(LIMB_BITS)) {
+    for (&cell, bits) in key_switches.iter().zip(root.chunks_exact(LIMB_BITS)) {
         circuit.bind(cell, bits)?;
     }
 
@@ -147,10 +147,11 @@ pub(super) struct Bindings {
 pub(super) enum Mode {
     /// The words of `C` from the public column.
     Validity { commitment: Vec<CellAddress> },
-    /// The anchor and `SigHash` limbs from the public columns, and a constant zero
-    /// that the signature check's failure bit must equal.
+    /// The limbs of the key switch tree's root and of `SigHash` from the public
+    /// columns, and a constant zero that the signature check's failure bit must
+    /// equal.
     Payment {
-        anchor: Vec<CellAddress>,
+        key_switches: Vec<CellAddress>,
         sighash: Vec<CellAddress>,
         accepted: CellAddress,
     },

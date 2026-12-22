@@ -36,11 +36,11 @@ impl TreePath {
     }
 }
 
-/// The public inputs of a hardware-wallet JoinSplit, besides `SigHash` and, for
-/// validity, `C`.
+/// The public inputs of a hardware-wallet JoinSplit, besides `SigHash`, `C` for
+/// validity and the key switch tree's root for a payment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JoinSplitPublic {
-    /// The root of the tree that every nonzero input is in.
+    /// The root of the note tree that every nonzero input is in.
     pub anchor: [u8; 32],
     /// The nullifier of each input.
     pub nullifiers: Vec<[u8; 32]>,

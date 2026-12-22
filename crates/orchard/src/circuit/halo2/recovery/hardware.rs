@@ -9,10 +9,11 @@
 //!
 //! - **Validity**, for the key switch transaction: an IronwoodJoinSplit that pays its
 //!   fee and opens the public `C` with the keys that it spends under. The node then
-//!   appends `H_reg(C)` to the tree.
+//!   appends `H_reg(C)` to the key switch tree.
 //! - **Payment**, for every later transaction: an IronwoodJoinSplit whose keys open a
 //!   private `C`, with `k` the digest of a Bonsai key that signed the public
-//!   `SigHash`, and `H_reg(C)` a leaf of the tree at the public anchor.
+//!   `SigHash`, and `H_reg(C)` a leaf of the key switch tree at its public root. The
+//!   verifier must take that root from the block of the JoinSplit's anchor.
 //!
 //! Both are the recovery statement with `sk` replaced by witnessed `ak`, `nk` and
 //! `rivk_ext`. The field circuit binds the words of those keys, and the public
@@ -22,8 +23,8 @@
 //! # Demo choices
 //!
 //! - The mode is two separate keys, not a public mode bit in one statement.
-//! - `H_reg` is BLAKE3 under its own derive-key context, and registration leaves
-//!   share the rehashed note tree.
+//! - The key switch tree is a second tree of the note tree's depth, with BLAKE3
+//!   derive-key contexts of its own.
 //! - The contexts, transcript domains and `PRF^expand` bytes are working values,
 //!   named like the recovery tree's and not yet assigned by a ZIP.
 //! - The Bonsai check follows the v2 profile of `zpq-blake2-160` ([`BONSAI_V2`],
@@ -56,7 +57,7 @@ use crate::{
 
 use super::{
     Cell, Config, FIELD_BYTES, FIELD_WORDS, Fp, InputNote, Instance, IronwoodJoinSplit, OutputNote,
-    ROOT_LIMBS, ROOT_ROW, SIGHASH_WORDS, Scalar, join_split,
+    ROOT_LIMBS, SIGHASH_WORDS, Scalar, join_split,
     key_switch_authorization::{KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor},
     prf_expand::INTERNAL_RIVK_DOMAIN,
     proof::{
@@ -77,7 +78,7 @@ mod gates;
 mod tests;
 mod tree;
 
-pub use tree::{HardwareTree, note_leaf, note_leaf_of_bytes, registration_leaf};
+pub use tree::{HardwareTree, TreeKind, note_leaf, note_leaf_of_bytes, registration_leaf};
 
 /// `ak`, `nk` and `rivk_ext`, four 64-bit words each.
 const KEY_WORDS: usize = 3 * FIELD_WORDS;
@@ -115,14 +116,14 @@ macro_rules! with_size {
 const _: () = assert!(JOINSPLIT_SIZES.len() == 2);
 
 impl JoinSplitPublic {
-    /// The public columns of a JoinSplit of `notes` inputs and outputs, or `None`
-    /// if it has another size, or a nullifier or commitment does not encode a
-    /// field element.
+    /// The public columns of a JoinSplit of `notes` inputs and outputs, then the
+    /// column `extra` that a hardware-wallet statement adds, or `None` if it has
+    /// another size, or a nullifier or commitment does not encode a field element.
     fn instances(
         &self,
         notes: usize,
         sighash: &[u8; 32],
-        commitment: Option<&KeyCommitment>,
+        extra: Option<Vec<Fp>>,
     ) -> Option<Vec<Vec<Fp>>> {
         if self.nullifiers.len() != notes || self.commitments.len() != notes {
             return None;
@@ -145,19 +146,23 @@ impl JoinSplitPublic {
             value_balance: ValueSum::from_raw(self.value_balance),
         }
         .to_halo2_instance();
-        if let Some(commitment) = commitment {
-            columns.push(
-                commitment
-                    .to_bytes()
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .map(|word| Fp::from(u64::from_le_bytes(*word)))
-                    .collect(),
-            );
-        }
+        columns.extend(extra);
         Some(columns)
     }
+}
+
+/// The public words of `C`, which the validity statement adds.
+fn commitment_column(commitment: &KeyCommitment) -> Vec<Fp> {
+    let bytes = commitment.to_bytes();
+    let words = bytes.as_chunks::<8>().0.iter();
+    words
+        .map(|word| Fp::from(u64::from_le_bytes(*word)))
+        .collect()
+}
+
+/// The public limbs of the key switch tree's root, which the payment statement adds.
+fn key_switch_root_column(root: [u8; 32]) -> Vec<Fp> {
+    RecoveryAnchor { root }.limbs().to_vec()
 }
 
 impl JoinSplitWitness {
@@ -243,7 +248,7 @@ impl ValidityKey {
         let commitment = KeyCommitment::derive(&witness.fvk, extra, trapdoor);
         let instances = witness
             .public()?
-            .instances(self.notes(), sighash, Some(&commitment))
+            .instances(self.notes(), sighash, Some(commitment_column(&commitment)))
             .ok_or("invalid public inputs")?;
         let keys = witness.fvk.to_bytes();
         let gates = gates::Witness {
@@ -269,7 +274,7 @@ impl ValidityKey {
         proof: &[u8],
     ) -> bool {
         public
-            .instances(self.notes(), sighash, Some(commitment))
+            .instances(self.notes(), sighash, Some(commitment_column(commitment)))
             .is_some_and(|instances| self.0.verify(&instances, proof))
     }
 
@@ -307,19 +312,22 @@ impl PaymentKey {
     }
 
     /// Proves the JoinSplit of `witness` over `sighash`, with `authorization` from the
-    /// device whose key commitment, under `trapdoor`, has its registration leaf at
-    /// `registration`. Fails unless the witness has the key's size.
+    /// device whose key commitment, under `trapdoor`, has its leaf at `registration`
+    /// in the key switch tree with the root `key_switch_root`. Fails unless the
+    /// witness has the key's size.
     pub fn prove(
         &self,
         witness: &JoinSplitWitness,
         trapdoor: &KeyCommitmentTrapdoor,
+        key_switch_root: [u8; 32],
         registration: &TreePath,
         sighash: &[u8; 32],
         authorization: &PaymentAuthorization,
     ) -> Result<Vec<u8>, String> {
+        let extra = key_switch_root_column(key_switch_root);
         let instances = witness
             .public()?
-            .instances(self.notes(), sighash, None)
+            .instances(self.notes(), sighash, Some(extra))
             .ok_or("invalid public inputs")?;
         let keys = witness.fvk.to_bytes();
         let gates = gates::Witness {
@@ -339,11 +347,19 @@ impl PaymentKey {
     }
 
     /// Returns whether `proof` proves a JoinSplit with these public inputs, signed
-    /// over `sighash` by a registered Bonsai key. Public inputs of another size are
-    /// rejected.
-    pub fn verify(&self, public: &JoinSplitPublic, sighash: &[u8; 32], proof: &[u8]) -> bool {
+    /// over `sighash` by a Bonsai key in the key switch tree with the root
+    /// `key_switch_root`. The caller must take that root from the block of the
+    /// JoinSplit's anchor. Public inputs of another size are rejected.
+    pub fn verify(
+        &self,
+        public: &JoinSplitPublic,
+        key_switch_root: [u8; 32],
+        sighash: &[u8; 32],
+        proof: &[u8],
+    ) -> bool {
+        let extra = key_switch_root_column(key_switch_root);
         public
-            .instances(self.notes(), sighash, None)
+            .instances(self.notes(), sighash, Some(extra))
             .is_some_and(|instances| self.key.verify(&instances, proof))
     }
 
@@ -471,13 +487,11 @@ impl CompiledKey {
             RECOVERY_HASH_WORD_BUDGETS,
             |circuit| gates::add(circuit, &bindings),
         )?;
-        let mut extra = Vec::new();
-        if !PAYMENT {
-            extra.push(vec![
-                InstanceValue::Unsigned(u64::BITS as u8);
-                COMMITMENT_WORDS
-            ]);
-        }
+        let extra = if PAYMENT {
+            vec![InstanceValue::Unsigned(u128::BITS as u8); ROOT_LIMBS]
+        } else {
+            vec![InstanceValue::Unsigned(u64::BITS as u8); COMMITMENT_WORDS]
+        };
         let key = HinokiKey::from_circuit_with_separated_binary(
             row_log(N),
             &circuit,
@@ -486,7 +500,7 @@ impl CompiledKey {
             } else {
                 VALIDITY_DOMAIN
             },
-            Some(instance_shape_with(N, extra)),
+            Some(instance_shape_with(N, vec![extra])),
             binary,
             PROFILE,
         )?;
@@ -553,10 +567,10 @@ fn split_cells<const PAYMENT: bool>(
     }
     let (keys, rest) = cells.split_at(KEY_WORDS);
     let mode = if PAYMENT {
-        let (anchor, rest) = rest.split_at(ROOT_LIMBS);
+        let (key_switches, rest) = rest.split_at(ROOT_LIMBS);
         let (sighash, accepted) = rest.split_at(SIGHASH_WORDS);
         gates::Mode::Payment {
-            anchor: anchor.to_vec(),
+            key_switches: key_switches.to_vec(),
             sighash: sighash.to_vec(),
             accepted: accepted[0],
         }
@@ -618,8 +632,9 @@ struct HardwareConfig<const N: usize> {
     base: Config<N>,
     /// Every cell of this column is bound to the binary gates.
     bindings: Column<Advice>,
-    /// The words of `C`, in the validity mode.
-    commitment: Option<Column<InstanceColumn>>,
+    /// The words of `C` in the validity mode, and the limbs of the key switch
+    /// tree's root in the payment mode.
+    extra: Column<InstanceColumn>,
 }
 
 impl<const N: usize, const PAYMENT: bool> Circuit<Fp> for HardwareJoinSplit<N, PAYMENT> {
@@ -632,18 +647,15 @@ impl<const N: usize, const PAYMENT: bool> Circuit<Fp> for HardwareJoinSplit<N, P
 
     fn configure(meta: &mut ConstraintSystem<Fp>) -> Self::Config {
         let base = Config::configure::<true>(meta);
-        let commitment = (!PAYMENT).then(|| {
-            let column = meta.instance_column();
-            meta.enable_equality(column);
-            column
-        });
+        let extra = meta.instance_column();
+        meta.enable_equality(extra);
         let bindings = meta.advice_column();
         meta.enable_equality(bindings);
         meta.require_binary_binding(bindings);
         HardwareConfig {
             base,
             bindings,
-            commitment,
+            extra,
         }
     }
 
@@ -665,7 +677,7 @@ impl<const N: usize, const PAYMENT: bool> Circuit<Fp> for HardwareJoinSplit<N, P
             &self.inputs,
             &self.outputs,
         )?;
-        bind_cells(&config, layouter.namespace(|| "hardware bindings"), &keys)
+        bind_cells::<N, PAYMENT>(&config, layouter.namespace(|| "hardware bindings"), &keys)
     }
 }
 
@@ -702,9 +714,10 @@ fn witness_keys<const N: usize>(
 }
 
 /// Assign the cells that the binary gates bind: the key words, then in the
-/// validity mode the words of `C`, and in the payment mode the anchor limbs, the
-/// `SigHash` words and a constant zero for the signature check.
-fn bind_cells<const N: usize>(
+/// validity mode the words of `C`, and in the payment mode the limbs of the key
+/// switch tree's root, the `SigHash` words and a constant zero for the signature
+/// check.
+fn bind_cells<const N: usize, const PAYMENT: bool>(
     config: &HardwareConfig<N>,
     mut layouter: impl Layouter<Fp>,
     keys: &[CheckedWord],
@@ -712,7 +725,7 @@ fn bind_cells<const N: usize>(
     let HardwareConfig {
         base,
         bindings,
-        commitment,
+        extra,
     } = config;
     layouter.assign_region(
         || HARDWARE_REGION,
@@ -722,44 +735,36 @@ fn bind_cells<const N: usize>(
             for word in keys {
                 word.copy_advice(|| "key word", &mut region, *bindings, next())?;
             }
-            match commitment {
-                Some(column) => {
-                    for word in 0..COMMITMENT_WORDS {
-                        region.assign_advice_from_instance(
-                            || "C word",
-                            *column,
-                            word,
-                            *bindings,
-                            next(),
-                        )?;
-                    }
-                }
-                None => {
-                    for limb in 0..ROOT_LIMBS {
-                        region.assign_advice_from_instance(
-                            || "anchor limb",
-                            base.primary,
-                            ROOT_ROW + limb,
-                            *bindings,
-                            next(),
-                        )?;
-                    }
-                    for word in 0..SIGHASH_WORDS {
-                        region.assign_advice_from_instance(
-                            || "SigHash word",
-                            base.sighash,
-                            word,
-                            *bindings,
-                            next(),
-                        )?;
-                    }
-                    region.assign_advice_from_constant(
-                        || "signature accepted",
+            let extra_cells = if PAYMENT {
+                ROOT_LIMBS
+            } else {
+                COMMITMENT_WORDS
+            };
+            for cell in 0..extra_cells {
+                region.assign_advice_from_instance(
+                    || "C word or key switch root limb",
+                    *extra,
+                    cell,
+                    *bindings,
+                    next(),
+                )?;
+            }
+            if PAYMENT {
+                for word in 0..SIGHASH_WORDS {
+                    region.assign_advice_from_instance(
+                        || "SigHash word",
+                        base.sighash,
+                        word,
                         *bindings,
                         next(),
-                        Fp::ZERO,
                     )?;
                 }
+                region.assign_advice_from_constant(
+                    || "signature accepted",
+                    *bindings,
+                    next(),
+                    Fp::ZERO,
+                )?;
             }
             Ok(())
         },
