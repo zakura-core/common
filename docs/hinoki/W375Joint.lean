@@ -28,6 +28,10 @@
     over all payloads meeting one opening. W375Paths.lean bounds the
     final part under independent uniform folds and counts the remaining
     failures on simulator tapes. Run both after W375Coverage in that order.
+    W375Salted and W375Composition prove the authentication bound under
+    two ideal classical oracles. Build them in order after W375Joint.
+    W375Replay combines these results after W375Paths, W375Composition
+    and W375Validation. Its wideReplay keeps residual joint failures explicit.
 
   What the surrounding protocol must supply
   * An efficient public setup, causal query tree and finish procedure modeling
