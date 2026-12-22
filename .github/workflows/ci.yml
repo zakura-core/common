@@ -45,6 +45,7 @@ jobs:
       sinsemilla: ${{ steps.filter.outputs.sinsemilla }}
       librustzcash: ${{ steps.filter.outputs.librustzcash }}
       udon: ${{ steps.filter.outputs.udon }}
+      hinoki: ${{ steps.filter.outputs.hinoki }}
       rust_checks: ${{ steps.filter.outputs.rust_checks }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -103,6 +104,7 @@ jobs:
           sinsemilla=false
           librustzcash=false
           udon=false
+          hinoki=false
           shared=false
 
           # Trip on workspace membership drift so maintainers revisit this
@@ -118,6 +120,7 @@ jobs:
             crates/halo2_gadgets
             crates/halo2_poseidon
             crates/halo2_proofs
+            crates/hinoki
             crates/jubjub
             crates/orchard
             crates/orchard-legacy
@@ -165,6 +168,9 @@ jobs:
                 ;;
               crates/halo2_gadgets/*|crates/halo2_poseidon/*|crates/halo2_proofs/*|.github/fixtures/ironwood-circuits.sha256)
                 halo2=true
+                ;;
+              crates/hinoki/*)
+                hinoki=true
                 ;;
               crates/orchard/*|crates/orchard-legacy/*)
                 orchard=true
@@ -222,6 +228,7 @@ jobs:
             sinsemilla=true
             librustzcash=true
             udon=true
+            hinoki=true
           fi
 
           # Expand changed packages through the workspace's reverse-dependency
@@ -278,7 +285,8 @@ jobs:
             "$sensei" == true ||
             "$sinsemilla" == true ||
             "$librustzcash" == true ||
-            "$udon" == true ]]; then
+            "$udon" == true ||
+            "$hinoki" == true ]]; then
             rust_checks=true
           fi
 
@@ -294,6 +302,7 @@ jobs:
             echo "sinsemilla=$sinsemilla"
             echo "librustzcash=$librustzcash"
             echo "udon=$udon"
+            echo "hinoki=$hinoki"
             echo "rust_checks=$rust_checks"
           } >> "$GITHUB_OUTPUT"
 
@@ -335,6 +344,9 @@ jobs:
           bash .github/scripts/check_rust_group.sh zakura-halo2-gadgets false false
           bash .github/scripts/check_rust_group.sh zakura-halo2-poseidon false false
           bash .github/scripts/check_rust_group.sh zakura-halo2-proofs false false
+      - name: Hinoki / Stable and MSRV checks
+        if: ${{ !cancelled() && matrix.group == 'halo2 and Orchard' && needs.changes.outputs.hinoki == 'true' }}
+        run: bash .github/scripts/check_rust_group.sh zakura-hinoki true true
       - name: orchard / Stable and MSRV checks
         if: ${{ !cancelled() && matrix.group == 'halo2 and Orchard' && needs.changes.outputs.orchard == 'true' }}
         run: bash .github/scripts/check_rust_group.sh zakura-orchard true false
