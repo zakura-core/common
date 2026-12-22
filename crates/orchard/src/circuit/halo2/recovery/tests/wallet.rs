@@ -7,12 +7,19 @@ use rand::{SeedableRng, rngs::StdRng};
 use super::super::{JoinSplitWitness, LegacyLeaf, RecoveryPath, RecoveryTree, SIGHASH_BYTES};
 use crate::{
     NoteVersion,
+    hardware_wallet::{PUBLIC_KEY_BYTES, SIGNATURE_BYTES},
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
     note::{Note, Nullifier, Rho},
     value::NoteValue,
 };
 
-pub const SIGHASH: [u8; SIGHASH_BYTES] = [0x5a; SIGHASH_BYTES];
+/// Each byte differs, so a wrong order of bytes or words fails.
+pub const SIGHASH: [u8; SIGHASH_BYTES] = *b"0123456789ABCDEFGHIJKLMNOPQRSTUV";
+/// A Bonsai public key and its signature over [`SIGHASH`], from the `v2` signer of
+/// `zpq-blake2-160`, which isn't released yet, for the secret key `[1; 36]` and the
+/// public seed `[2; 18]`.
+pub const BONSAI: &[u8; PUBLIC_KEY_BYTES + SIGNATURE_BYTES] =
+    include_bytes!("../../../../circuit_data/bonsai_signature_ironwood_hardware_wallet.bin");
 /// The values of the wallet's notes, in tree order.
 const VALUES: [u64; 2] = [9, 5];
 /// The signed net value that every witness here leaves.

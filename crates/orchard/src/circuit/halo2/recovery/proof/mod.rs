@@ -14,6 +14,9 @@ use super::{
 };
 
 mod binary;
+// The payment statement for hardware wallets will use these gates.
+#[cfg_attr(not(test), expect(dead_code))]
+mod bonsai;
 mod layout;
 mod preimages;
 mod validity;
