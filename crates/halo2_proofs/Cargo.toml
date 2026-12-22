@@ -23,7 +23,6 @@ bench = false
 backtrace = { version = "0.3", optional = true }
 blake2b_simd = "1"
 blake2s_simd = { version = "1", optional = true }
-blake3 = { version = "1.8", optional = true }
 ff = { version = "0.14", default-features = false, features = ["std"] }
 group = "0.14"
 maybe-rayon = { version = "0.1.0", default-features = false }
@@ -51,7 +50,7 @@ beta = []
 default = ["batch", "multicore"]
 dev-graph = ["plotters", "tabbycat"]
 gadget-traces = ["backtrace"]
-multicore = ["maybe-rayon/threads", "pasta_curves/multicore", "blake3?/rayon"]
+multicore = ["maybe-rayon/threads", "pasta_curves/multicore"]
 nightly = ["beta", "unstable-verifier-fingerprint"]
 # The Eisenstein-orbit MSM backend and the prepared fixed-base zero-check
 # (`Params::prepare_zero_checks`, routed through `MSM::eval`). Opt-in
@@ -80,7 +79,7 @@ unstable-prover-fingerprint = []
 unstable-circuit-fixtures = []
 
 # Experimental sumcheck backend over Pallas with BitZ + BEEP openings.
-unstable-hinoki = ["dep:blake2s_simd", "dep:blake3", "dep:rand"]
+unstable-hinoki = ["dep:blake2s_simd", "dep:rand"]
 
 [[example]]
 name = "circuit-layout"

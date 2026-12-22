@@ -297,7 +297,6 @@ dependencies = [
  "cfg-if",
  "constant_time_eq 0.6.2",
  "cpufeatures 0.3.0",
- "rayon-core",
 ]
 
 [[package]]
@@ -3403,7 +3402,6 @@ dependencies = [
  "backtrace",
  "blake2b_simd",
  "blake2s_simd",
- "blake3",
  "clap",
  "criterion 0.5.1",
  "ff",

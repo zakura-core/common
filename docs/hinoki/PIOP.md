@@ -44,7 +44,7 @@ Both parties derive the challenges from the transcript with Fiat–Shamir.
 
 | Prover | Verifier |
 | --- | --- |
-| Packs groups of 128 witness bits into binary-field elements and includes the reduction pads. Applies the compact mask, Reed–Solomon encodes the interleaved message, and builds a salted BLAKE3 Merkle tree. Sends the root, public mixer seed, and two binding evaluations. | Absorbs the public instance, root, and binding data before deriving circuit challenges. Saves the root and evaluations for the final opening. |
+| Packs groups of 128 witness bits into binary-field elements and includes the reduction pads. Applies the compact mask, Reed–Solomon encodes the interleaved message, and builds a salted BLAKE2b-288 Merkle tree. Sends the root, public mixer seed, and two binding evaluations. | Absorbs the public instance, root, and binding data before deriving circuit challenges. Saves the root and evaluations for the final opening. |
 
 The root, opening parameters, and mixer seed determine the binding points.
 BEEP authenticates the two evaluations against the same commitment.
@@ -69,7 +69,7 @@ little-endian.
 
 | Part | Bytes |
 | --- | --- |
-| Merkle root | 32 |
+| Merkle root | 36 |
 | Mixer seed | 32 |
 | Two binding evaluations | 2 × 16 |
 | Proof-of-work nonce | 8 |
@@ -91,8 +91,13 @@ For transcripts, key digests, work checks, and the compact mixer, initialize
 unkeyed BLAKE2s with a 32-byte digest and the eight personalization bytes
 `HinokiS1`. First hash the domain label's byte length as an 8-byte
 little-endian integer, then the label bytes. The relation digest uses
-`zcash/halo2-bitz/native-pallas-key/v1`. The Merkle trees retain their
-BLAKE3 hashes.
+`zcash/halo2-bitz/native-pallas-key/v1`.
+
+For each codeword Merkle leaf and parent, initialize unkeyed BLAKE2b
+with a 36-byte digest and personalization `HinokiB1` padded with eight
+zero bytes. Hash the domain label's byte length as an 8-byte little-endian
+integer, then the label bytes, then the payload described below. All roots
+and siblings carry the full 36-byte digest.
 
 To pin a verifier, use the [full key digest](../../crates/halo2_proofs/src/plonk/hinoki/proof/mod.rs).
 Under `zcash/halo2-hinoki/key/v1`, hash the application domain's byte length
@@ -420,16 +425,18 @@ target.
 - Query positions are the low bits of sampled field elements. Sampling
   repeats until the level has its number of distinct positions, which are
   then used in increasing order.
-- For each level the proof gives the opened rows, the Merkle siblings, and
+- For each level the proof gives the opened rows, the 36-byte siblings, and
   one 32-byte salt per row. At the final level each row omits the first lane
   whose fold weight is nonzero, and the verifier reconstructs it from the
   final message.
-- A leaf is the BLAKE3 hash of the salt and the row under the context
-  `Halo2 BitZ salted codeword Merkle leaf v1`. A node hashes its two children
-  under `Halo2 BitZ codeword Merkle node v1`. The multiproof gives, from the
-  leaves up and in increasing position order, each sibling that is not
-  itself on a queried path. The verifier rejects any other number of
-  siblings.
+- A leaf uses the domain `Halo2 BitZ salted codeword Merkle leaf v1`.
+  Its payload is the 32-byte salt followed by the complete row in lane
+  order, with each field element encoded as 16 little-endian bytes.
+- A parent uses the domain `Halo2 BitZ codeword Merkle node v1`. Its
+  payload is the left child's digest followed by the right child's digest.
+  The multiproof gives, from the leaves up and in increasing position order,
+  each sibling that is not itself on a queried path. The verifier rejects
+  any other number of siblings.
 - The verifier rejects a proof with bytes left over.
 
 [BEEP opening](../../crates/halo2_proofs/src/plonk/hinoki/pcs/beep/mod.rs) · [Merkle multiproofs](../../crates/halo2_proofs/src/plonk/hinoki/pcs/commitment.rs)
