@@ -228,9 +228,26 @@
     covers all first-stage combinations with live data that vanish
     on all but one mixer column. firstStageRows checks the row family.
     jointSparseCovered adds the sparse cost to jointMixedCovered.
-    BeyondFirst still requires a bound for witnesses outside the
-    first-stage span. The earlier draw exclusions still exceed the
-    desired budget.
+
+    W375LaterWindow imports the cancellation bounds beyond this span.
+    OutsideCancel allows arbitrary mixtures with earlier rows. For a
+    fixed draw, laterBudget groups normalized directions by their live
+    data addresses and possible mixer columns. With n addresses, m
+    columns and k directions in a group, the placement factor is at
+    most (m/1792)^n. The scale factor is at most the smaller of 1 and
+    m*k/(2^128 - 1)^(m-1). The sum over groups remains unevaluated.
+
+    Alternatively, laterCancellation bounds the probability by 2^-241
+    plus the probability of smallSpace. This test uses draws and
+    placements alone. It eliminates rows to force zeros outside the
+    selected columns and checks the surviving rank, support and pairs.
+    Fewer than 6000 data addresses can survive. Under Interior at most
+    921 columns and fewer than 4800 data addresses can survive, since
+    each of the 16 lanes must carry enough information.
+    fixedCancellation gives 2^-195 plus the same probability for
+    failure of universal FixedReady under BinaryWords. Bounding
+    smallSpace numerically and paying the earlier draw exclusions
+    within the desired budget remain open.
 
   What the surrounding protocol must supply
   * An efficient public setup, causal query tree and finish procedure modeling
