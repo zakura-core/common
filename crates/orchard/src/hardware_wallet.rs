@@ -131,7 +131,9 @@ impl KeyCommitmentTrapdoor {
     ///
     /// Opening the commitment again needs `r`, so it comes from `sk` rather than
     /// a random source: a wallet restored from its seed recovers it, and a device
-    /// can hand it to the phone it pairs with. It stays as secret as `sk`.
+    /// can hand it to the phone it pairs with. It authorizes nothing, but with the
+    /// viewing keys it shows which commitment is the wallet's, so keep it as private
+    /// as those keys.
     pub fn from_spending_key(sk: &SpendingKey) -> Self {
         let digest = blake2b_simd::Params::new()
             .personal(PRF_EXPAND_PERSONALIZATION)
