@@ -103,7 +103,7 @@ const BYTE: usize = 8;
 /// Two byte operands, their mixed byte, and a full-width field element. Halo2
 /// only copies the mixed byte to the instance. BitZ enforces the gates.
 #[derive(Clone, Default)]
-struct Words {
+pub(super) struct Words {
     x: u8,
     y: u8,
     z: u8,
@@ -160,7 +160,7 @@ fn mix(x: u8, y: u8) -> u8 {
 
 /// Eight product gates with a derived operand, a committed operand and an
 /// affine part that has a constant. Rows 0 to 3 hold `x`, `y`, `z` and `w`.
-fn word_circuit() -> BinaryCircuit {
+pub(super) fn word_circuit() -> BinaryCircuit {
     let mut builder = BinaryCircuitBuilder::new();
     let mut inputs = |count: usize| -> Vec<BinaryWire> {
         (0..count).map(|_| builder.input().unwrap()).collect()
@@ -199,6 +199,18 @@ fn word_inputs(x: u8, y: u8, w: [u8; 32]) -> Vec<bool> {
     .concat()
 }
 
+/// Consistent words with their public output and binary inputs.
+pub(super) fn valid_words() -> (Words, [Fp; 1], Vec<bool>) {
+    let (x, y) = (0xb5, 0x6e);
+    let z = mix(x, y);
+    let w = -Fp::from(7);
+    (
+        Words { x, y, z, w },
+        [Fp::from(u64::from(z))],
+        word_inputs(x, y, w.to_repr()),
+    )
+}
+
 /// The integer `w + p`, which fits in 255 bits and reduces to `w`.
 fn modulus_alias(w: u32) -> [u8; 32] {
     let mut bytes = (-Fp::ONE).to_repr();
@@ -223,16 +235,8 @@ fn check_words(
     prove: impl Fn(&Words, &[Fp], &[bool]) -> Option<Vec<u8>>,
     verify: impl Fn(&[Fp], &[u8]) -> bool,
 ) {
-    let (x, y) = (0xb5, 0x6e);
-    let z = mix(x, y);
-    let cells = Words {
-        x,
-        y,
-        z,
-        w: -Fp::from(7),
-    };
-    let public = [Fp::from(u64::from(z))];
-    let inputs = word_inputs(x, y, cells.w.to_repr());
+    let (cells, public, inputs) = valid_words();
+    let Words { x, y, z, .. } = cells;
     let bytes = prove(&cells, &public, &inputs).expect("consistent words");
     assert!(verify(&public, &bytes));
 

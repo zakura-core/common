@@ -31,7 +31,7 @@ fn tagged(index: u64) -> [Fp; 4] {
 }
 
 #[derive(Clone)]
-struct LookupConfig<const N: usize> {
+pub(super) struct LookupConfig<const N: usize> {
     advice: [Column<Advice>; N],
     table: [TableColumn; N],
     selector: Selector,
@@ -113,11 +113,23 @@ impl<const N: usize> LookupConfig<N> {
 }
 
 #[derive(Clone)]
-struct MixedLookups {
+pub(super) struct MixedLookups {
     plain: Vec<[Fp; 3]>,
     tagged: Vec<[Fp; 4]>,
     table_delta: Fp,
     short: [Fp; 3],
+}
+
+impl MixedLookups {
+    /// Rows that every table accepts, with a repeated and a disabled one.
+    pub(super) fn valid() -> Self {
+        Self {
+            plain: [0, 23, 23, 1023].map(plain).to_vec(),
+            tagged: vec![[Fp::ZERO; 4], tagged(0), tagged(23), tagged(1023)],
+            table_delta: Fp::ZERO,
+            short: plain(23),
+        }
+    }
 }
 
 impl Circuit<Fp> for MixedLookups {
@@ -167,12 +179,7 @@ impl Circuit<Fp> for MixedLookups {
 
 #[test]
 fn split_indexed_tables_round_trip_with_masked_gates() {
-    let circuit = MixedLookups {
-        plain: [0, 23, 23, 1023].map(plain).to_vec(),
-        tagged: vec![[Fp::ZERO; 4], tagged(0), tagged(23), tagged(1023)],
-        table_delta: Fp::ZERO,
-        short: plain(23),
-    };
+    let circuit = MixedLookups::valid();
     let profile = OpeningProfile {
         ladder: "beep-mask-pallas-compact:6-8",
         row_log: Some(16),

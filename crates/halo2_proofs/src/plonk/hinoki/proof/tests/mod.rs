@@ -1,5 +1,6 @@
 mod binary_circuit;
 mod indexed_lookup;
+mod known_answers;
 
 use super::*;
 use crate::{
