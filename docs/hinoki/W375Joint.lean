@@ -209,8 +209,28 @@
     a nonzero pin or DEEP weight separated from the remaining points
     as in Separated. mixBudget bounds the union by 2^-259.
     jointMixedCovered bounds FixedReady failures outside StillOpen by
-    16402 / 2^128 + 2^-242 + 2^-259. Sparse mixtures on more than 16
-    points and combinations with later rounds still need bounds.
+    16402 / 2^128 + 2^-242 + 2^-259.
+  * Continue with W375ParityMoments, W375SilentLane, W375LaneCode,
+    W375LaneLoads, W375LaneCount, W375LowPair and W375SparseBudget.
+    With fewer than eight live data lanes, each parity has a silent
+    lane. At a transformed point outside the first query positions,
+    the pin and DEEP weights on each parity form a geometric sequence.
+    Interpolation on a silent lane kills this sequence unless the
+    point lies in the level-seven subspace. This includes coincidences
+    because the identity holds for the sum of all weights there.
+    Two low outer draws cost at most 2^-236. Otherwise 32 points
+    suffice. In each active lane the first 32 pads determine every
+    coefficient and each of the next three blocks contributes a live
+    pad. Inactive lanes need no encoding since their data vanish and
+    their pads cannot change a column anchored in an active lane.
+    sparseBudget costs at most 2^-196 + 2^-236, including the low draws.
+    firstStageBudget adds at most 2^-259 for the other lanes. This
+    covers all first-stage combinations with live data that vanish
+    on all but one mixer column. firstStageRows checks the row family.
+    jointSparseCovered adds the sparse cost to jointMixedCovered.
+    BeyondFirst still requires a bound for witnesses outside the
+    first-stage span. The earlier draw exclusions still exceed the
+    desired budget.
 
   What the surrounding protocol must supply
   * An efficient public setup, causal query tree and finish procedure modeling

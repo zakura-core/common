@@ -88,17 +88,23 @@ theorem deepMoments (bits : Nat → F) (d : Draws F) (xs : List F)
   exact deepValue bits d j l
 
 omit [IsCharP F 2] in
-theorem firstMoments (bits : Nat → F) (d : Draws F) (xs : List F)
-    (i : Fin 31) (j : Fin 16) (mem : bits (d.first i).val ∈ xs) :
-    LaneMoments bits xs (fun z => dot z ((wide bits d (fun _ => 0)).first i j).row) := by
-  intro l
-  refine ⟨_,atPointMoments xs _ (if l = j then 1 else 0) mem,?_⟩
-  intro k hk
+theorem firstValue (bits : Nat → F) (d : Draws F) (i : Fin 31) (j l : Fin 16)
+    (k : Nat) (hk : k < 4096) :
+    valueAt (fun z => dot z ((wide bits d (fun _ => 0)).first i j).row) l k =
+      novel bits (bits (d.first i).val) 12 k * (if l = j then 1 else 0) := by
   simp only [valueAt,wide,leaf]
   rw [wordGather _ _ _ _ _ j.isLt (by omega) (by decide)]
   simp only [show (16*k+l.val)%16 = l.val by omega,show (16*k+l.val)/16 = k by omega,
     show k < 2^12 from hk,and_true,Fin.ext_iff]
   split <;> grind
+
+omit [IsCharP F 2] in
+theorem firstMoments (bits : Nat → F) (d : Draws F) (xs : List F)
+    (i : Fin 31) (j : Fin 16) (mem : bits (d.first i).val ∈ xs) :
+    LaneMoments bits xs (fun z => dot z ((wide bits d (fun _ => 0)).first i j).row) := by
+  intro l
+  refine ⟨_,atPointMoments xs _ (if l = j then 1 else 0) mem,?_⟩
+  exact firstValue bits d i j l
 
 #print axioms pinMoments
 #print axioms deepMoments
