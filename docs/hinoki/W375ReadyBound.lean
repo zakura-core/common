@@ -59,51 +59,62 @@ noncomputable def coveredTotal (p : Public Data F) (bits : Nat → F)
     (s : Sampling F) (e : Experiment F) :=
   tally e.draws fun d => tally s.raw fun r => count s.scales.values (coveredFailure p bits d r)
 
-theorem coveredBound (p : Public Data F) (bits : Nat → F) (s : Sampling F)
-    (e : Experiment F) :
-    2^242 * coveredTotal p bits s e ≤ (16 * 2^114 + 1) * samples s e := by
+theorem addDrawCost (p : Public Data F) (bits : Nat → F) (s : Sampling F)
+    (e : Experiment F) (exception : Draws F → Prop) (k : Nat)
+    (cost : 2^128 * count e.draws exception ≤ k * e.draws.length)
+    (event : Draws F → Raw → Scales F → Prop)
+    (charge : ∀ d r v, ¬exception d → event d r v → Charged p bits d r v) :
+    2^242 * tally e.draws (fun d => tally s.raw fun r => count s.scales.values (event d r)) ≤
+      (k * 2^114 + 1) * samples s e := by
   classical
   let n := s.raw.length * s.scales.values.length
   have aux (ds : List (Draws F)) :
-      tally ds (fun d => tally s.raw fun r => count s.scales.values (coveredFailure p bits d r)) ≤
-        count ds (fun d => ¬Interior d) * n +
+      tally ds (fun d => tally s.raw fun r => count s.scales.values (event d r)) ≤
+        count ds exception * n +
         tally ds (fun d => tally s.raw fun r => count s.scales.values (Charged p bits d r)) := by
     induction ds with
     | nil => simp [tally,count]
     | cons d ds ih =>
       simp only [tally,List.map_cons,List.sum_cons] at ih ⊢
-      by_cases h : Interior d
+      by_cases h : ¬exception d
       · have a := sumBound s.raw
-          (fun r => count s.scales.values (coveredFailure p bits d r))
+          (fun r => count s.scales.values (event d r))
           (fun r => count s.scales.values (Charged p bits d r)) 1 1 (by
             intro r _
             rw [Nat.one_mul,Nat.one_mul]
             apply monotoneCount
-            rintro v ⟨small,bad⟩
-            exact Classical.byContradiction fun out => bad (fixedReduction p bits d r v h out small))
+            exact fun v bad => charge d r v h bad)
         simp only [Nat.one_mul,tally] at a
-        rw [show count (d::ds) (fun d => ¬Interior d) = count ds (fun d => ¬Interior d)
+        rw [show count (d::ds) exception = count ds exception
           by simp [count,h]]
         omega
       · have a := sumBound s.raw
-          (fun r => count s.scales.values (coveredFailure p bits d r))
+          (fun r => count s.scales.values (event d r))
           (fun _ => s.scales.values.length) 1 1 (by
             intro r _
             rw [Nat.one_mul,Nat.one_mul]
             exact List.length_filter_le _ _)
         simp only [Nat.one_mul,tally,Schedule.sumConst] at a
-        rw [show count (d::ds) (fun d => ¬Interior d) = count ds (fun d => ¬Interior d)+1
-          by simp [count,h],Nat.succ_mul]
+        rw [show count (d::ds) exception = count ds exception+1
+          by simp [count,show exception d from Classical.byContradiction h],Nat.succ_mul]
         unfold n at ih ⊢
         omega
   apply Nat.le_trans (Nat.mul_le_mul_left _ (aux e.draws))
   rw [Nat.mul_add,Nat.add_mul,Nat.one_mul]
   apply Nat.add_le_add _ (chargedBudget p bits s e)
-  have b := Nat.mul_le_mul_left (2^114) (Nat.mul_le_mul_right n (interiorCost e))
+  have b := Nat.mul_le_mul_left (2^114) (Nat.mul_le_mul_right n cost)
   rw [show (2:Nat)^242 = 2^114*2^128 by decide]
   unfold samples
   unfold n at b ⊢
   exact Nat.le_trans (Nat.le_of_eq (by ac_rfl)) (Nat.le_trans b (Nat.le_of_eq (by ac_rfl)))
+
+theorem coveredBound (p : Public Data F) (bits : Nat → F) (s : Sampling F)
+    (e : Experiment F) :
+    2^242 * coveredTotal p bits s e ≤ (16 * 2^114 + 1) * samples s e := by
+  apply addDrawCost p bits s e _ _ (interiorCost e) (coveredFailure p bits)
+  rintro d r v h ⟨small,bad⟩
+  exact Classical.byContradiction fun out =>
+    bad (fixedReduction p bits d r v (Classical.byContradiction h) out small)
 
 #print axioms coveredBound
 

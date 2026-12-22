@@ -167,6 +167,32 @@
     The lower bounds depend on the evaluation combination. Bounding
     how often the remaining combinations satisfy all constraints is open.
 
+  * After W375QuerySupport and W375LocalLimit run W375NovelMass,
+    W375BasisBits, W375PairTest, W375PairSpread, W375OuterProbe,
+    W375OuterMass, W375PairQueries, W375LaterTests, W375QueryMajority,
+    W375QueryPads, W375QueryResidual and W375MajorityBudget.
+    patternMass proves the evaluation-only majority condition holds
+    on every draw with non-Boolean folds. The first lane of a first
+    query has a zero majority in every data block and lies outside the
+    message span. This alone says nothing about column cancellation.
+    BinaryWords assumes injective position encoding, zero and addition
+    of a fresh high bit. regularBits derives the twelve nonzero basis
+    normalizers. Under these laws, queryCharged covers any combination
+    within one first opening, across all 16 lanes, in the mixer budget.
+    For one nonzero binding term or one round-zero DEEP point with
+    nonzero pair response, the pair tests cancel arbitrary later rows.
+    The quadratic tower has at most 2048 roots at level 11 per point.
+    Across two pins and six DEEP points plus two fold equalities,
+    majorityMass costs at most 16386 / 2^128 on interior draws, measured
+    against all draws. Outside that exception, even adding first queries
+    on three lane pairs leaves at least 19840 live data coordinates.
+    jointCovered bounds FixedReady failures outside Unresolved by
+    16402 / 2^128 + 2^-242 including the fold exclusions. This exceeds
+    the desired budget. Mixtures such as several first-round points
+    remain open. The experiment uses independent field words and sorted
+    distinct positions. The Rust transcript and encoding laws remain
+    external to Lean.
+
   What the surrounding protocol must supply
   * An efficient public setup, causal query tree and finish procedure modeling
     the two binding pins, fold coefficients, DEEP and switch evaluations,
