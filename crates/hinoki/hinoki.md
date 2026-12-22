@@ -134,7 +134,7 @@ The two binding points come from a separate transcript with the domain
 number of occupied message words as 8 bytes, and the mixer seed, then samples
 two elements of $\mathbb{F}_{2^{128}}$.
 
-[Commitment](../../crates/hinoki/src/pcs/commitment.rs) · [Witness binding](../../crates/hinoki/src/pcs/beep/mod.rs) · [Transcript](../../crates/hinoki/src/transcript/mod.rs) · [Proof encoding](../../crates/hinoki/src/proof/proof_encoding.rs) · [Instance shape](../../crates/hinoki/src/instance.rs)
+[Commitment](src/pcs/commitment.rs) · [Witness binding](src/pcs/beep/mod.rs) · [Transcript](src/transcript/mod.rs) · [Proof encoding](src/proof/proof_encoding.rs) · [Instance shape](src/instance.rs)
 
 </details>
 
@@ -218,7 +218,7 @@ nonce with the same 10-bit work check.
 After the last round the verifier samples a 32-byte context from the circuit
 transcript. The BitZ reduction and ring switch transcripts absorb it.
 
-[Key generation](../../crates/hinoki/src/proof/keygen.rs) · [Prover](../../crates/hinoki/src/proof/prover.rs) · [Verifier](../../crates/hinoki/src/proof/verifier.rs) · [Lookup key declaration](../../crates/halo2_proofs/src/plonk/circuit.rs) · [Table validation](../../crates/hinoki/src/circuit/relation/mod.rs) · [Factored lookup checks](../../crates/hinoki/src/circuit/relation/split_lookup.rs) · [fp64 bit sumcheck](../../crates/hinoki/src/proof/reductions/fp64_bit_sumcheck.rs) · [Masked Pallas reduction](../../crates/hinoki/src/proof/reductions/masked_pallas.rs) · [Work check](../../crates/hinoki/src/proof/reductions/sumcheck.rs)
+[Key generation](src/proof/keygen.rs) · [Prover](src/proof/prover.rs) · [Verifier](src/proof/verifier.rs) · [Lookup key declaration](../halo2_proofs/src/plonk/circuit.rs) · [Table validation](src/circuit/relation/mod.rs) · [Factored lookup checks](src/circuit/relation/split_lookup.rs) · [fp64 bit sumcheck](src/proof/reductions/fp64_bit_sumcheck.rs) · [Masked Pallas reduction](src/proof/reductions/masked_pallas.rs) · [Work check](src/proof/reductions/sumcheck.rs)
 
 </details>
 
@@ -264,7 +264,7 @@ binary claim with the arithmetic claim, the transcript absorbs the arithmetic
 target and the binary target, then samples one scalar. Neither step has a
 work check.
 
-[Binary circuit](../../crates/hinoki/src/circuit/binary_circuit/mod.rs) · [Separated layout](../../crates/hinoki/src/circuit/relation/separated_binary.rs) · [Binary sumcheck](../../crates/hinoki/src/proof/reductions/binary_sumcheck.rs)
+[Binary circuit](src/circuit/binary_circuit/mod.rs) · [Separated layout](src/circuit/relation/separated_binary.rs) · [Binary sumcheck](src/proof/reductions/binary_sumcheck.rs)
 
 </details>
 
@@ -340,7 +340,7 @@ that joins the children. The verifier rejects $\tau = 0$. A final block
 batches the four mask checks of every layer. The verifier rejects a stream
 with bytes left over.
 
-[BitZ bridge](../../crates/hinoki/src/pcs/bitz/mod.rs) · [Prime fingerprints](../../crates/hinoki/src/pcs/bitz/prime_fingerprints.rs) · [GKR](../../crates/hinoki/src/pcs/gkr/mod.rs) · [Challenge blocks](../../crates/hinoki/src/pcs/mod.rs)
+[BitZ bridge](src/pcs/bitz/mod.rs) · [Prime fingerprints](src/pcs/bitz/prime_fingerprints.rs) · [GKR](src/pcs/gkr/mod.rs) · [Challenge blocks](src/pcs/mod.rs)
 
 </details>
 
@@ -404,7 +404,7 @@ The argument takes the committed message as fixed. Tying that message to the
 Merkle root through the binding evaluations and BEEP belongs to the composed
 argument, which remains open.
 
-[Ring switch](../../crates/hinoki/src/pcs/ring_switch/mod.rs) · [Trace packing implementation](../../crates/hinoki/src/pcs/ring_switch/trace_packing.rs) · [Sumcheck bit packing paper](https://opencryptology.org/2026/2770) · [Shared opening](../../crates/hinoki/src/pcs/mod.rs)
+[Ring switch](src/pcs/ring_switch/mod.rs) · [Trace packing implementation](src/pcs/ring_switch/trace_packing.rs) · [Sumcheck bit packing paper](https://opencryptology.org/2026/2770) · [Shared opening](src/pcs/mod.rs)
 
 </details>
 
@@ -452,7 +452,7 @@ target.
   siblings.
 - The verifier rejects a proof with bytes left over.
 
-[BEEP opening](../../crates/hinoki/src/pcs/beep/mod.rs) · [Merkle multiproofs](../../crates/hinoki/src/pcs/commitment.rs)
+[BEEP opening](src/pcs/beep/mod.rs) · [Merkle multiproofs](src/pcs/commitment.rs)
 
 </details>
 
@@ -537,6 +537,6 @@ needs a bound of its own:
   instead of switching to another code,
 - all proof of work.
 
-[BEEP parameters](../../crates/hinoki/src/pcs/beep/mod.rs) · [BEEP Theorem 4.6](https://opencryptology.org/2026/2930) · [Compact BEEP mask](../../crates/hinoki/src/pcs/beep/compact_mask.rs) · [GKR masks](../../crates/hinoki/src/pcs/gkr/transcript_masks.rs) · [Trace-packing masks](../../crates/hinoki/src/pcs/ring_switch/trace_packing.rs) · [Pallas masks](../../crates/hinoki/src/proof/reductions/masked_pallas.rs)
+[BEEP parameters](src/pcs/beep/mod.rs) · [BEEP Theorem 4.6](https://opencryptology.org/2026/2930) · [Compact BEEP mask](src/pcs/beep/compact_mask.rs) · [GKR masks](src/pcs/gkr/transcript_masks.rs) · [Trace-packing masks](src/pcs/ring_switch/trace_packing.rs) · [Pallas masks](src/proof/reductions/masked_pallas.rs)
 
 </details>
