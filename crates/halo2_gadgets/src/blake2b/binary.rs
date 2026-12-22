@@ -44,33 +44,6 @@ pub fn hash(
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CompressionLayout {
-    Standard,
-    Aligned,
-}
-
-fn hash_with_layout(
-    circuit: &mut BinaryCircuitBuilder,
-    personalization: &[u8; PERSONALIZATION_BYTES],
-    message: &[BinaryWire],
-    layout: CompressionLayout,
-) -> Result<[[BinaryWire; WORD_BITS]; DIGEST_WORDS], &'static str> {
-    let mut h = hash_state(
-        circuit,
-        personalization,
-        message,
-        super::FULL_DIGEST_BYTES,
-        layout,
-    )?;
-    if layout == CompressionLayout::Standard {
-        for word in &mut h {
-            *word = commit_word(circuit, word.clone())?;
-        }
-    }
-    Ok(h)
-}
-
 /// The byte length selected in the BLAKE2b-288 parameter block.
 pub const DIGEST_288_BYTES: usize = 36;
 
@@ -87,13 +60,9 @@ pub fn hash_288(
     personalization: &[u8; PERSONALIZATION_BYTES],
     message: &[BinaryWire],
 ) -> Result<[[BinaryWire; 32]; DIGEST_288_BYTES / size_of::<u32>()], &'static str> {
-    let h = hash_state(
-        circuit,
-        personalization,
-        message,
-        DIGEST_288_BYTES as u8,
-        CompressionLayout::Standard,
-    )?;
+    let initial =
+        initial_state(personalization, DIGEST_288_BYTES as u8).map(constant_word::<WORD_BITS>);
+    let h = hash_blocks(circuit, initial, 0, message, CompressionLayout::Standard)?;
     let mut digest = array::from_fn(|_| constant_word(0));
     for (i, output) in digest.iter_mut().enumerate() {
         let half = array::from_fn(|bit| h[i / 2][(i % 2) * 32 + bit].clone());
@@ -102,14 +71,131 @@ pub fn hash_288(
     Ok(digest)
 }
 
-fn hash_state(
+type State = [Word<WORD_BITS>; DIGEST_WORDS];
+
+/// The constrained chaining value after one non-final BLAKE2b-512 block.
+///
+/// Build this once per shared prefix. Each suffix is hashed independently,
+/// starting with a byte count of 128. The prefix is ordinary message data,
+/// not a BLAKE2 key. A Bonsai seed occupies the first 20 bytes of a block
+/// whose remaining bytes are zero.
+#[derive(Debug)]
+pub struct BlockPrefix(State);
+
+impl BlockPrefix {
+    /// Compress exactly one block in the same bit order as [`hash`].
+    ///
+    /// # Errors
+    ///
+    /// Rejects a prefix other than 128 bytes, foreign wires or builder errors.
+    pub fn new(
+        circuit: &mut BinaryCircuitBuilder,
+        personalization: &[u8; PERSONALIZATION_BYTES],
+        block: &[BinaryWire],
+    ) -> Result<Self, &'static str> {
+        if block.len() != BLOCK_BITS {
+            return Err("BLAKE2b prefix must be one full block");
+        }
+        for bit in block {
+            circuit.validate(bit)?;
+        }
+        let mut h = initial_state(personalization, super::FULL_DIGEST_BYTES)
+            .map(constant_word::<WORD_BITS>);
+        compress(
+            circuit,
+            &mut h,
+            block,
+            BLOCK_BYTES,
+            false,
+            CompressionLayout::Standard,
+        )?;
+        for word in &mut h {
+            *word = commit_word(circuit, word.clone())?;
+        }
+        Ok(Self(h))
+    }
+
+    /// Finish the hash with a non-empty suffix. For a message consisting
+    /// only of the prefix, use [`hash`] so that block carries the final flag.
+    ///
+    /// # Errors
+    ///
+    /// Rejects empty or partial-byte suffixes, foreign wires or builder errors.
+    pub fn hash(
+        &self,
+        circuit: &mut BinaryCircuitBuilder,
+        suffix: &[BinaryWire],
+    ) -> Result<State, &'static str> {
+        self.finish(circuit, suffix, CompressionLayout::Chained)
+    }
+
+    /// Like [`Self::hash`], with full blocks arranged for
+    /// [`BinaryCircuitBuilder::with_aligned_projection`]. Message bits can
+    /// be derived expressions. Disable word additions for interleaved packing.
+    /// This layout needs a separate key and fresh proofs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::hash`].
+    pub fn hash_aligned(
+        &self,
+        circuit: &mut BinaryCircuitBuilder,
+        suffix: &[BinaryWire],
+    ) -> Result<State, &'static str> {
+        self.finish(circuit, suffix, CompressionLayout::Aligned)
+    }
+
+    fn finish(
+        &self,
+        circuit: &mut BinaryCircuitBuilder,
+        suffix: &[BinaryWire],
+        layout: CompressionLayout,
+    ) -> Result<State, &'static str> {
+        if suffix.is_empty() {
+            return Err("BLAKE2b requires data after a non-final prefix");
+        }
+        hash_blocks(circuit, self.0.clone(), BLOCK_BYTES, suffix, layout)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompressionLayout {
+    Standard,
+    Captured,
+    Chained,
+    Aligned,
+}
+
+fn hash_with_layout(
     circuit: &mut BinaryCircuitBuilder,
     personalization: &[u8; PERSONALIZATION_BYTES],
     message: &[BinaryWire],
-    digest_bytes: u8,
     layout: CompressionLayout,
-) -> Result<[Word<WORD_BITS>; DIGEST_WORDS], &'static str> {
-    let aligned = layout == CompressionLayout::Aligned;
+) -> Result<[[BinaryWire; WORD_BITS]; DIGEST_WORDS], &'static str> {
+    let mut h =
+        initial_state(personalization, super::FULL_DIGEST_BYTES).map(constant_word::<WORD_BITS>);
+    if layout == CompressionLayout::Captured {
+        // Give the initial state the same wire shape as a chaining value.
+        for word in &mut h {
+            *word = commit_word(circuit, word.clone())?;
+        }
+    }
+    let mut h = hash_blocks(circuit, h, 0, message, layout)?;
+    if layout == CompressionLayout::Standard {
+        for word in &mut h {
+            *word = commit_word(circuit, word.clone())?;
+        }
+    }
+    Ok(h)
+}
+
+fn hash_blocks(
+    circuit: &mut BinaryCircuitBuilder,
+    mut h: State,
+    prefix_bytes: usize,
+    message: &[BinaryWire],
+    layout: CompressionLayout,
+) -> Result<State, &'static str> {
     if !message.len().is_multiple_of(u8::BITS as usize) {
         return Err("BLAKE2b input must contain whole bytes");
     }
@@ -119,76 +205,95 @@ fn hash_state(
             circuit.validate(wire)?;
         }
     }
-    let mut h = initial_state(personalization, digest_bytes).map(constant_word::<WORD_BITS>);
-    if aligned {
-        // Give the initial state the same wire shape as a chaining value.
-        for word in &mut h {
-            *word = commit_word(circuit, word.clone())?;
-        }
-    }
     // BLAKE2b compresses one final block even when the message is empty.
     let blocks = message.len().div_ceil(BLOCK_BITS).max(1);
     for index in 0..blocks {
         let end = ((index + 1) * BLOCK_BITS).min(message.len());
         let bits = &message[index * BLOCK_BITS..end];
-        let mut block: [Word<WORD_BITS>; BLOCK_WORDS] = array::from_fn(|word| {
-            array::from_fn(|bit| {
-                bits.get(word * WORD_BITS + bit)
-                    .cloned()
-                    .unwrap_or_default()
-            })
-        });
-        let iv = compression_iv(end / u8::BITS as usize, index + 1 == blocks);
-        let mut state: [Word<WORD_BITS>; BLOCK_WORDS] = array::from_fn(|i| {
-            if i < DIGEST_WORDS {
-                h[i].clone()
-            } else {
-                constant_word(iv[i - DIGEST_WORDS])
-            }
-        });
-        if aligned {
-            // Captured message bits already have individual input slots. Constrain
-            // the padding, byte count and final flag outside the repeated rounds.
-            for bit in block.iter_mut().flatten().skip(bits.len()) {
-                *bit = circuit.assign(BinaryWire::constant(false), None)?;
-            }
-            for offset in [COUNTER_WORD, FINAL_FLAG_WORD] {
-                let word = &mut state[DIGEST_WORDS + offset];
-                *word = commit_word(circuit, word.clone())?;
-            }
-            circuit.projection_boundary();
-        }
-        for round in 0..ROUNDS {
-            let order = SIGMA[round % SIGMA.len()];
-            for (positions, [x, y]) in MIX_COLUMNS.into_iter().zip(order.as_chunks::<2>().0) {
-                mix(
-                    circuit,
-                    &mut state,
-                    positions,
-                    &block[*x],
-                    &block[*y],
-                    BLAKE2B_ROTATIONS,
-                )?;
-            }
-        }
-        for (i, word) in h.iter_mut().enumerate() {
-            let next = try_word(|bit| {
-                word[bit]
-                    .clone()
-                    .xor(&state[i][bit])?
-                    .xor(&state[i + DIGEST_WORDS][bit])
-            })?;
-            *word = if aligned {
-                commit_word(circuit, next)?
-            } else {
-                next
-            };
-        }
-        if aligned {
-            circuit.projection_boundary();
-        }
+        let count = prefix_bytes + end / u8::BITS as usize;
+        compress(circuit, &mut h, bits, count, index + 1 == blocks, layout)?;
     }
     Ok(h)
+}
+
+fn compress(
+    circuit: &mut BinaryCircuitBuilder,
+    h: &mut State,
+    bits: &[BinaryWire],
+    count: usize,
+    last: bool,
+    layout: CompressionLayout,
+) -> Result<(), &'static str> {
+    let mut block: [Word<WORD_BITS>; BLOCK_WORDS] = array::from_fn(|word| {
+        array::from_fn(|bit| {
+            bits.get(word * WORD_BITS + bit)
+                .cloned()
+                .unwrap_or_default()
+        })
+    });
+    let iv = compression_iv(count, last);
+    let mut state: [Word<WORD_BITS>; BLOCK_WORDS] = array::from_fn(|i| {
+        if i < DIGEST_WORDS {
+            h[i].clone()
+        } else {
+            constant_word(iv[i - DIGEST_WORDS])
+        }
+    });
+    if layout == CompressionLayout::Aligned && bits.len() == BLOCK_BITS {
+        // Tree nodes may contain expressions from previous gadgets. Copy
+        // every bit through an equality gate before the repeated rounds.
+        for bit in block.iter_mut().flatten() {
+            *bit = circuit.assign(core::mem::take(bit), None)?;
+        }
+        let counter = &mut state[DIGEST_WORDS + COUNTER_WORD];
+        *counter = commit_word(circuit, counter.clone())?;
+        circuit.projection_boundary();
+    } else if layout == CompressionLayout::Captured {
+        // Captured message bits already have individual input slots. Constrain
+        // the padding, byte count and final flag outside the repeated rounds.
+        for bit in block.iter_mut().flatten().skip(bits.len()) {
+            *bit = circuit.assign(BinaryWire::constant(false), None)?;
+        }
+        for offset in [COUNTER_WORD, FINAL_FLAG_WORD] {
+            let word = &mut state[DIGEST_WORDS + offset];
+            *word = commit_word(circuit, word.clone())?;
+        }
+        circuit.projection_boundary();
+    }
+    for round in 0..ROUNDS {
+        let order = SIGMA[round % SIGMA.len()];
+        for (positions, [x, y]) in MIX_COLUMNS.into_iter().zip(order.as_chunks::<2>().0) {
+            mix(
+                circuit,
+                &mut state,
+                positions,
+                &block[*x],
+                &block[*y],
+                BLAKE2B_ROTATIONS,
+            )?;
+        }
+    }
+    for (i, word) in h.iter_mut().enumerate() {
+        let next = try_word(|bit| {
+            word[bit]
+                .clone()
+                .xor(&state[i][bit])?
+                .xor(&state[i + DIGEST_WORDS][bit])
+        })?;
+        *word = match layout {
+            CompressionLayout::Standard => next,
+            // Keep each intermediate bit a single expression when chaining
+            // many blocks, without adding a committed slot for it.
+            CompressionLayout::Chained if !last => {
+                try_word(|bit| circuit.derive(next[bit].clone()))?
+            }
+            _ => commit_word(circuit, next)?,
+        };
+    }
+    if layout != CompressionLayout::Standard {
+        circuit.projection_boundary();
+    }
+    Ok(())
 }
 
 /// The bits of a message, least significant first within each byte. This is the
@@ -263,7 +368,7 @@ impl CapturedHash {
     ///
     /// Returns an error if the builder reaches its capacity or rejects a binding.
     pub fn bind_aligned(&self, circuit: &mut BinaryCircuitBuilder) -> Result<(), &'static str> {
-        self.bind_with_layout(circuit, CompressionLayout::Aligned)
+        self.bind_with_layout(circuit, CompressionLayout::Captured)
             .map(drop)
     }
 
@@ -1042,8 +1147,95 @@ mod tests {
         (0..u8::BITS).map(move |bit| byte >> bit & 1 != 0)
     }
 
+    #[test]
+    fn prefix_rejects_bad_lengths_and_foreign_wires() {
+        let mut builder = BinaryCircuitBuilder::new().with_constant_folding();
+        let mut other = BinaryCircuitBuilder::new();
+        let mut block = vec![BinaryWire::constant(false); BLOCK_BITS];
+        let personal = &[0; PERSONALIZATION_BYTES];
+        assert!(BlockPrefix::new(&mut builder, personal, &block[..BLOCK_BITS - 8]).is_err());
+        block[0] = other.input().unwrap();
+        assert!(BlockPrefix::new(&mut builder, personal, &block).is_err());
+        block[0] = builder.input().unwrap();
+        let prefix = BlockPrefix::new(&mut builder, personal, &block).unwrap();
+        assert!(prefix.hash(&mut builder, &[]).is_err());
+        assert!(prefix.hash_aligned(&mut builder, &block[..7]).is_err());
+        assert!(prefix.hash(&mut other, &block[8..16]).is_err());
+    }
+
+    #[test]
+    fn repeated_blocks_with_derived_inputs_share_one_projection() {
+        let mut builder = BinaryCircuitBuilder::new()
+            .with_constant_folding()
+            .require_aligned_projection();
+        let prefix = BlockPrefix::new(
+            &mut builder,
+            &[0; PERSONALIZATION_BYTES],
+            &vec![BinaryWire::constant(false); BLOCK_BITS],
+        )
+        .unwrap();
+        let left = builder.input().unwrap();
+        let right = builder.input().unwrap();
+        let derived = builder.derive(left.xor(&right).unwrap()).unwrap();
+        // Eight repeated non-final blocks followed by a partial final block.
+        let suffix = vec![derived; 8 * BLOCK_BITS + 8];
+        let digest = prefix.hash_aligned(&mut builder, &suffix).unwrap();
+        let slots = digest
+            .iter()
+            .flatten()
+            .map(|bit| builder.wire_index(bit).unwrap())
+            .collect::<Vec<_>>();
+        let circuit = builder.build().unwrap();
+        let projection = circuit.aligned_projection().unwrap();
+        assert_eq!((projection.groups, projection.grouped_blocks), (1, 8));
+        assert_eq!(circuit.input_count(), 2);
+        for inputs in [[true, false], [true, true]] {
+            let witness = circuit.evaluate(&inputs).unwrap();
+            let mut message = vec![0; BLOCK_BYTES];
+            message.extend(vec![
+                if inputs[0] ^ inputs[1] { 255 } else { 0 };
+                suffix.len() / 8
+            ]);
+            let expected = blake2b_simd::blake2b(&message);
+            assert!(
+                slots
+                    .iter()
+                    .map(|&slot| witness[slot])
+                    .eq(message_bits(expected.as_bytes()))
+            );
+        }
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(HASH_CASES))]
+
+        #[test]
+        fn shared_prefix_matches_independent_native_hashes(
+            block in prop::collection::vec(any::<u8>(), BLOCK_BYTES),
+            data in prop::collection::vec(any::<u8>(), MAX_MESSAGE_BYTES),
+            personal in any::<[u8; PERSONALIZATION_BYTES]>(),
+        ) {
+            let mut builder = BinaryCircuitBuilder::new().with_constant_folding();
+            let inputs: Vec<_> = message_bits(&block).chain(message_bits(&data)).collect();
+            let wires: Vec<_> = inputs.iter().map(|_| builder.input().unwrap()).collect();
+            let prefix = BlockPrefix::new(&mut builder, &personal, &wires[..BLOCK_BITS]).unwrap();
+            let mut checks = vec![];
+            for len in [1, BLOCK_BYTES - 1, BLOCK_BYTES, BLOCK_BYTES + 1, MAX_MESSAGE_BYTES] {
+                let suffix = &wires[BLOCK_BITS..BLOCK_BITS + len * 8];
+                let expected = blake2b_simd::Params::new().personal(&personal).to_state()
+                    .update(&block).update(&data[..len]).finalize();
+                for output in [prefix.hash(&mut builder, suffix).unwrap(), prefix.hash_aligned(&mut builder, suffix).unwrap()] {
+                    let slots = output.iter().flatten().map(|b| builder.wire_index(b).unwrap()).collect::<Vec<_>>();
+                    checks.push((slots, expected));
+                }
+            }
+            let circuit = builder.build().unwrap();
+            prop_assert_eq!(circuit.input_count(), inputs.len());
+            let witness = circuit.evaluate(&inputs).unwrap();
+            for (slots, expected) in checks {
+                prop_assert!(slots.iter().map(|&i| witness[i]).eq(message_bits(expected.as_bytes())));
+            }
+        }
 
         #[test]
         fn personalized_hash_matches_native_for_block_boundaries(
@@ -1059,12 +1251,12 @@ mod tests {
                         (BinaryCircuitBuilder::new(), CompressionLayout::Standard),
                         (folded(), CompressionLayout::Standard),
                         (folded().with_word_additions(usize::MAX, usize::MAX), CompressionLayout::Standard),
-                        (folded().with_aligned_projection(), CompressionLayout::Aligned),
+                        (folded().with_aligned_projection(), CompressionLayout::Captured),
                     ] {
                         let message: Vec<_> = inputs.iter().map(|_| builder.input().unwrap()).collect();
                         let digest = match layout {
                             CompressionLayout::Standard => hash(&mut builder, &personalization, &message),
-                            CompressionLayout::Aligned => hash_with_layout(&mut builder, &personalization, &message, layout),
+                            _ => hash_with_layout(&mut builder, &personalization, &message, layout),
                         }.unwrap();
                         let digest_slots: Vec<_> = digest.iter().flatten().map(|bit| builder.wire_index(bit).unwrap()).collect();
                         let circuit = builder.build().unwrap();
