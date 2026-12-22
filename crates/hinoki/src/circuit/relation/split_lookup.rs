@@ -28,7 +28,7 @@ pub(crate) struct SelectionRow {
 }
 
 impl SplitSelection {
-    pub(crate) fn absorb(&self, h: &mut blake3::Hasher) {
+    pub(crate) fn absorb(&self, h: &mut blake2s_simd::State) {
         h.update(&(self.rows.len() as u64).to_le_bytes());
         for coordinates in self.coefficients.iter() {
             for coefficient in coordinates.iter().flatten() {

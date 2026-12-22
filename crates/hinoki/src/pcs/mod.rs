@@ -18,7 +18,7 @@ use super::{
     binary_field::{F128 as F, dot, equality_table},
     circuit::relation::Packed,
     proof::reductions::binary_sumcheck::BinaryWeights,
-    transcript::Blake3Transcript,
+    transcript::Blake2sTranscript,
 };
 
 /// Each witness column has one integer fold per fp64 extension coordinate.
@@ -283,7 +283,7 @@ impl Opening<'_> {
     }
 
     fn exchange<'a>(&self, domain: &str, wire: Wire<'a>) -> Exchange<'a> {
-        let mut transcript = Blake3Transcript::with_domain(domain);
+        let mut transcript = Blake2sTranscript::with_domain(domain);
         transcript.absorb_slice(&self.context);
         transcript.absorb_slice(&self.root.0);
         self.binding.absorb(&mut transcript);
@@ -431,7 +431,7 @@ impl Wire<'_> {
 }
 
 pub(super) struct Exchange<'a> {
-    pub(super) transcript: Blake3Transcript,
+    pub(super) transcript: Blake2sTranscript,
     wire: Wire<'a>,
     compact_work: bool,
 }
@@ -581,7 +581,7 @@ mod opening_tests {
     #[test]
     fn an_empty_challenge_block_needs_no_work() {
         let mut exchange = Exchange {
-            transcript: Blake3Transcript::with_domain("empty challenge test"),
+            transcript: Blake2sTranscript::with_domain("empty challenge test"),
             wire: Wire::new(),
             compact_work: false,
         };

@@ -7,11 +7,11 @@ use std::cmp::Ordering;
 use ff::{Field, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
-use crate::transcript::Blake3Transcript;
+use crate::transcript::Blake2sTranscript;
 
 pub(crate) const COUNT: usize = 3;
 
-pub(crate) fn sample(transcript: &mut Blake3Transcript) -> [Prime; COUNT] {
+pub(crate) fn sample(transcript: &mut Blake2sTranscript) -> [Prime; COUNT] {
     let mut primes = [0; COUNT];
     for i in 0..COUNT {
         loop {
@@ -231,8 +231,8 @@ mod tests {
     fn samples_distinct_primes_from_the_transcript() {
         assert!(!is_prime(341_550_071_728_321));
         assert!(is_prime(u64::MAX - 58));
-        let mut a = Blake3Transcript::with_domain("test prime sampling");
-        let mut b = Blake3Transcript::with_domain("test prime sampling");
+        let mut a = Blake2sTranscript::with_domain("test prime sampling");
+        let mut b = Blake2sTranscript::with_domain("test prime sampling");
         let primes = sample(&mut a).map(|prime| prime.modulus);
         assert_eq!(primes, sample(&mut b).map(|prime| prime.modulus));
         for (i, &prime) in primes.iter().enumerate() {
@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn montgomery_projection_matches_division() {
-        let mut transcript = Blake3Transcript::with_domain("Montgomery projection test");
+        let mut transcript = Blake2sTranscript::with_domain("Montgomery projection test");
         for prime in sample(&mut transcript) {
             for value in [
                 Canonical::new(Fp::ZERO),

@@ -3412,6 +3412,7 @@ dependencies = [
 name = "zakura-hinoki"
 version = "0.1.0"
 dependencies = [
+ "blake2s_simd",
  "blake3",
  "ff",
  "maybe-rayon",

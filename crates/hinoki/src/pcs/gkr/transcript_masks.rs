@@ -219,7 +219,7 @@ impl<'a> State<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{binary_field::dot, pcs::Wire, transcript::Blake3Transcript};
+    use crate::{binary_field::dot, pcs::Wire, transcript::Blake2sTranscript};
 
     fn accepts(pads: &[F], incorrect_product: bool) -> bool {
         let layout = Layout {
@@ -231,7 +231,7 @@ mod tests {
         let product = left * right + F::from_bits(u128::from(incorrect_product));
         let run = |wire, secrets| {
             let mut exchange = Exchange {
-                transcript: Blake3Transcript::with_domain("GKR mask checks test"),
+                transcript: Blake2sTranscript::with_domain("GKR mask checks test"),
                 wire,
                 compact_work: false,
             };
@@ -272,7 +272,7 @@ mod tests {
 
     fn exchange(wire: Wire<'_>) -> Exchange<'_> {
         Exchange {
-            transcript: Blake3Transcript::with_domain("GKR mask checks test"),
+            transcript: Blake2sTranscript::with_domain("GKR mask checks test"),
             wire,
             compact_work: false,
         }

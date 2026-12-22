@@ -628,7 +628,7 @@ pub(super) fn reduce(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{pcs::Wire, transcript::Blake3Transcript};
+    use crate::{pcs::Wire, transcript::Blake2sTranscript};
 
     #[test]
     fn integer_product_binds_the_masked_quotient() {
@@ -638,7 +638,7 @@ mod tests {
         witness.words[1] = 0x55;
         let terms = [(0, MODULUS - 9), (1, 12)];
         let mut exchange = Exchange {
-            transcript: Blake3Transcript::with_domain("test private congruence"),
+            transcript: Blake2sTranscript::with_domain("test private congruence"),
             wire: Wire::new(),
             compact_work: false,
         };

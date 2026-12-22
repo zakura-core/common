@@ -9,7 +9,7 @@ use rand::{TryRng, rngs::SysRng};
 use super::commitment::{self, Code, Hash, NovelBasis, Oracle};
 use crate::{
     binary_field::{F128 as F, ProductSum, dot, equality_table, interpolate},
-    transcript::Blake3Transcript,
+    transcript::Blake2sTranscript,
 };
 
 mod compact_mask;
@@ -31,7 +31,7 @@ pub(crate) struct Binding {
 }
 
 impl Binding {
-    pub(crate) fn absorb(&self, transcript: &mut Blake3Transcript) {
+    pub(crate) fn absorb(&self, transcript: &mut Blake2sTranscript) {
         transcript.absorb_slice(&self.mixer_seed);
         transcript.absorb_slice(&self.values);
     }
@@ -229,7 +229,7 @@ impl Policy {
         ]
     }
 
-    pub(crate) fn update_key_digest(&self, digest: &mut blake3::Hasher) {
+    pub(crate) fn update_key_digest(&self, digest: &mut blake2s_simd::State) {
         digest.update(&self.frame());
         digest.update(&(TARGET as u64).to_le_bytes());
         digest.update(&(FIELD_BITS as u64).to_le_bytes());
@@ -238,7 +238,7 @@ impl Policy {
         digest.update(&self.slack_logs.unwrap_or([JOHNSON_SLACK_LOG as u8; 2]));
     }
 
-    fn bind_policy(&self, challenger: &mut Blake3Transcript, root: Hash, seed: &Hash) {
+    fn bind_policy(&self, challenger: &mut Blake2sTranscript, root: Hash, seed: &Hash) {
         challenger.absorb_slice(&root);
         challenger.absorb_slice(&self.frame());
         challenger.absorb_slice(&(self.data_words as u64).to_le_bytes());
@@ -246,7 +246,7 @@ impl Policy {
     }
 
     fn binding_points(&self, root: Hash, seed: &Hash) -> Vec<F> {
-        let mut challenger = Blake3Transcript::with_domain("Halo2 BEEP witness binding v1");
+        let mut challenger = Blake2sTranscript::with_domain("Halo2 BEEP witness binding v1");
         self.bind_policy(&mut challenger, root, seed);
         challenger.fields(BINDING_SAMPLES)
     }
@@ -428,11 +428,11 @@ fn random_seed() -> Option<Hash> {
     Some(seed)
 }
 
-fn random_stream() -> Option<blake3::OutputReader> {
-    Some(blake3::Hasher::new_keyed(&random_seed()?).finalize_xof())
+fn random_stream() -> Option<crate::suite::Reader> {
+    Some(crate::suite::masks(&random_seed()?))
 }
 
-fn random_field(stream: &mut blake3::OutputReader) -> F {
+fn random_field(stream: &mut crate::suite::Reader) -> F {
     let mut bytes = [0; size_of::<F>()];
     stream.fill(&mut bytes);
     F::from_bytes(bytes)
@@ -530,7 +530,7 @@ enum Wire<'a> {
 }
 
 struct Transcript<'a> {
-    challenger: Blake3Transcript,
+    challenger: Blake2sTranscript,
     wire: Wire<'a>,
     grinding: Option<[Duration; 3]>,
 }
@@ -544,7 +544,7 @@ enum Work {
 impl<'a> Transcript<'a> {
     fn new(wire: Wire<'a>) -> Self {
         Self {
-            challenger: Blake3Transcript::with_domain("Halo2 BEEP opening v1"),
+            challenger: Blake2sTranscript::with_domain("Halo2 BEEP opening v1"),
             wire,
             grinding: None,
         }

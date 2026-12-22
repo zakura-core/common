@@ -369,20 +369,19 @@ fn aligned_keys_reject_proofs_for_the_ungrouped_circuit() {
     }
 }
 
-// Generated from this circuit on the base of Common #957, with the proof made
-// by the separated key for the first round-trip witness. A change to grouping,
+// The saved proof uses the first separated witness. A change to grouping,
 // interleaving or slot packing changes the key, so it must also update these
 // digests. Keep the proof fixed so a matching change to the prover and
 // verifier cannot hide format drift.
 #[test]
 fn aligned_key_digests_and_proof_are_fixed() {
     let digest = |circuit: &BinaryCircuit| {
-        let mut h = blake3::Hasher::new();
+        let mut h = blake2s_simd::State::new();
         circuit.absorb(&mut h);
         h.finalize().to_hex().to_string()
     };
     let key_digest = |key: &HinokiKey| {
-        blake3::Hash::from_bytes(key.key_digest())
+        blake2s_simd::Hash::from(key.key_digest())
             .to_hex()
             .to_string()
     };
