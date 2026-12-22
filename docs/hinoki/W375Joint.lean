@@ -34,6 +34,12 @@
     and W375Validation. Its wideReplay keeps residual joint failures explicit.
     W375Schedule follows W375Replay. It bounds exceptional batching values
     for certified wide schedules and charges all unclassified tapes in full.
+    For independent field challenges, build W375Concrete, W375Carry,
+    W375Difference, W375Target, W375Uniform, W375Hiding and W375Marginal
+    after W375Schedule, in that order. Concrete.jointHiding compares the
+    two field views on one fixed opening. Concrete.concreteBound counts
+    reference failures on full projections separately. No small bound on
+    their frequency is established here.
 
   What the surrounding protocol must supply
   * An efficient public setup, causal query tree and finish procedure modeling
