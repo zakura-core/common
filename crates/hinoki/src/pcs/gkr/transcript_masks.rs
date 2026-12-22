@@ -52,7 +52,8 @@ impl Layout {
     }
 
     pub(in crate::pcs) fn prepare(self, words: &mut [F]) {
-        for triple in words[self.round_words..self.words()].chunks_exact_mut(TRIPLE_WORDS) {
+        let triples = &mut words[self.round_words..self.words()];
+        for triple in triples.as_chunks_mut::<TRIPLE_WORDS>().0 {
             triple[2] = triple[0] * triple[1];
             triple[5] = triple[3] * triple[4];
         }

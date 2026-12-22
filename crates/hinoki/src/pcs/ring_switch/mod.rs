@@ -72,8 +72,8 @@ pub(super) fn reduce_masked(
 fn sumcheck_mask_weights(point: &[F]) -> Vec<F> {
     let mut weights = vec![F::ZERO; 2 * point.len()];
     let mut tail = F::ONE;
-    for (&x, pair) in point.iter().zip(weights.chunks_exact_mut(2)).rev() {
-        pair.copy_from_slice(&[tail, tail * (x * x + x)]);
+    for (&x, pair) in point.iter().zip(weights.as_chunks_mut().0).rev() {
+        *pair = [tail, tail * (x * x + x)];
         tail *= x;
     }
     weights
@@ -217,7 +217,8 @@ fn round(values: &[F], weights: &[F]) -> [F; 2] {
         .map(|(values, weights)| {
             let mut endpoint = ProductSum::default();
             let mut quadratic = ProductSum::default();
-            for (a, b) in values.chunks_exact(2).zip(weights.chunks_exact(2)) {
+            let (pairs, _) = values.as_chunks::<2>();
+            for (a, b) in pairs.iter().zip(weights.as_chunks::<2>().0) {
                 endpoint.add(a[0], b[0]);
                 quadratic.add(a[0] + a[1], b[0] + b[1]);
             }
@@ -270,9 +271,10 @@ impl<'a> RowWitness<'a> {
                 };
                 let mut endpoint = F::ZERO;
                 let mut quadratic = F::ZERO;
-                for (&bits, weights) in words.iter().zip(weights.chunks_exact(u64::BITS as usize)) {
+                let (blocks, _) = weights.as_chunks::<{ u64::BITS as usize }>();
+                for (&bits, weights) in words.iter().zip(blocks) {
                     let mut bits = bits;
-                    for pair in weights.chunks_exact(2) {
+                    for pair in weights.as_chunks::<2>().0 {
                         endpoint += select(pair[0], bits);
                         quadratic += select(pair[0] + pair[1], bits ^ (bits >> 1));
                         bits >>= 2;
@@ -295,7 +297,7 @@ impl<'a> RowWitness<'a> {
             .zip(weights.chunks_exact(u64::BITS as usize / width))
         {
             let mut bits = word;
-            for pair in weights.chunks_exact(2) {
+            for pair in weights.as_chunks::<2>().0 {
                 let a0 = lookup[usize::from(bits as u8)];
                 let a1 = lookup[usize::from((bits >> width) as u8)];
                 endpoint.add(a0, pair[0]);
@@ -358,7 +360,7 @@ fn folded_rows(shape: Shape, point: &[F], witness: &Packed) -> Vec<F> {
         .words
         .par_chunks_exact(words)
         .map(|column| {
-            column.iter().zip(weights.chunks_exact(64)).fold(
+            column.iter().zip(weights.as_chunks::<64>().0).fold(
                 F::ZERO,
                 |mut sum, (&bits, weights)| {
                     for bit in set_bits(u128::from(bits)) {

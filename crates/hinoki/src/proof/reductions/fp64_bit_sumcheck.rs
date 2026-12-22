@@ -239,7 +239,7 @@ impl Layout {
 fn terminal(value: Fq2, point: Vec<Fq2>, weight: Fq2, mixes: [Fq2; COLUMNS]) -> Terminal {
     let mut round_weights = vec![Fq2::ZERO; 2 * point.len()];
     let mut suffix = Fq2::ONE;
-    for (&at, pair) in point.iter().zip(round_weights.chunks_exact_mut(2)).rev() {
+    for (&at, pair) in point.iter().zip(round_weights.as_chunks_mut::<2>().0).rev() {
         pair[0] = suffix * (Fq2::ONE - at.double());
         pair[1] = suffix * at * (at - Fq2::ONE);
         suffix = suffix * at;

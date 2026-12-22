@@ -80,14 +80,14 @@ impl Layout {
     pub(crate) fn prepare(self, words: &mut [Fp]) {
         for i in 0..self.products {
             let start = self.product_start(i);
-            for triple in words[start..start + self.product_stride()].chunks_exact_mut(TRIPLE_WORDS)
-            {
+            let product = &mut words[start..start + self.product_stride()];
+            for triple in product.as_chunks_mut::<TRIPLE_WORDS>().0 {
                 triple[2] = triple[0] * triple[1];
             }
         }
         if self.batch_products() {
             let start = self.words() - SACRIFICE_WORDS;
-            for triple in words[start..].chunks_exact_mut(TRIPLE_WORDS) {
+            for triple in words[start..].as_chunks_mut::<TRIPLE_WORDS>().0 {
                 triple[2] = triple[0] * triple[1];
             }
         }

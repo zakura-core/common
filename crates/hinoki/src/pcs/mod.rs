@@ -204,10 +204,10 @@ pub(super) struct CommittedWitness {
 
 impl CommittedWitness {
     pub(super) fn new(policy: &Policy, witness: &Packed, mask_layout: BinaryMasks) -> Option<Self> {
-        let mut message: Vec<_> = witness
-            .words
-            .chunks_exact(2)
-            .map(|w| F::from_bits(u128::from(w[0]) | (u128::from(w[1]) << 64)))
+        let (pairs, _) = witness.words.as_chunks::<2>();
+        let mut message: Vec<_> = pairs
+            .iter()
+            .map(|&[lo, hi]| F::from_bits(u128::from(lo) | (u128::from(hi) << 64)))
             .collect();
         if message
             .get(mask_layout.witness_words..)?

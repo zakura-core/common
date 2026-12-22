@@ -422,8 +422,8 @@ pub(super) fn hash_salted_leaf(row: &[F], salt: &Hash) -> Hash {
 fn hash_row(mut hash: blake3::Hasher, row: &[F]) -> Hash {
     let mut bytes = [0; 256];
     for fields in row.chunks(16) {
-        for (&value, dst) in fields.iter().zip(bytes.chunks_exact_mut(16)) {
-            dst.copy_from_slice(&value.to_bytes());
+        for (&value, dst) in fields.iter().zip(bytes.as_chunks_mut().0) {
+            *dst = value.to_bytes();
         }
         hash.update(&bytes[..16 * fields.len()]);
     }
@@ -736,9 +736,10 @@ fn batched_merkle_hashes_match_individual_hashes() {
         let mut actual = vec![[0; 32]; salts.len()];
         hash_salted_leaves(&codeword, &salts, lanes, &mut actual);
         assert_eq!(actual, expected);
-        let parents: Vec<_> = leaves
-            .chunks_exact(2)
-            .map(|pair| hash_node(&pair[0], &pair[1]))
+        let (pairs, _) = leaves.as_chunks::<2>();
+        let parents: Vec<_> = pairs
+            .iter()
+            .map(|[left, right]| hash_node(left, right))
             .collect();
         assert_eq!(hash_parents(&leaves), parents);
     }

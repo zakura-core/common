@@ -154,7 +154,7 @@ impl Layout {
             return None;
         }
         let randomness = beep::random_fields(tail.len() / 2)?;
-        for (slot, pad) in tail.chunks_exact_mut(2).zip(randomness) {
+        for (slot, pad) in tail.as_chunks_mut::<2>().0.iter_mut().zip(randomness) {
             let bytes = pad.to_bytes();
             slot[0] = u64::from_le_bytes(bytes[..8].try_into().unwrap());
             slot[1] = u64::from_le_bytes(bytes[8..].try_into().unwrap());
@@ -176,19 +176,21 @@ impl Layout {
             }
         }
         let random = beep::random_fields(self.pallas.words() * 4)?;
-        let mut arithmetic: Vec<_> = random
-            .chunks_exact(4)
+        let (chunks, _) = random.as_chunks::<4>();
+        let mut arithmetic: Vec<_> = chunks
+            .iter()
             .map(|chunk| {
                 let mut entropy = [0; 64];
-                for (block, field) in entropy.chunks_exact_mut(16).zip(chunk) {
-                    block.copy_from_slice(&field.to_bytes());
+                for (block, field) in entropy.as_chunks_mut().0.iter_mut().zip(chunk) {
+                    *block = field.to_bytes();
                 }
                 Fp::from_uniform_bytes(&entropy)
             })
             .collect();
         self.pallas.prepare(&mut arithmetic);
         let start = self.pallas_start() / 64;
-        for (slot, pad) in witness.words[start..].chunks_exact_mut(4).zip(&arithmetic) {
+        let (slots, _) = witness.words[start..].as_chunks_mut::<4>();
+        for (slot, pad) in slots.iter_mut().zip(&arithmetic) {
             for (word, bytes) in slot.iter_mut().zip(pad.to_repr().as_chunks::<8>().0) {
                 *word = u64::from_le_bytes(*bytes);
             }

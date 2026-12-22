@@ -262,8 +262,8 @@ impl WorkBlock {
 
 fn prefix(digest: &[u8; 32], bits: u32) -> [u32; 9] {
     let mut words = [0; 9];
-    for (slot, bytes) in words.iter_mut().zip(digest.chunks_exact(4)) {
-        *slot = u32::from_le_bytes(bytes.try_into().unwrap());
+    for (slot, &bytes) in words.iter_mut().zip(digest.as_chunks().0) {
+        *slot = u32::from_le_bytes(bytes);
     }
     words[8] = bits;
     words

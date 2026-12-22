@@ -138,7 +138,7 @@ impl<'a> Forest<'a> {
                     let end = (start + 64).min(active_columns);
                     let words = shape.rows() / 64;
                     let columns = &witness.words[start * words..end * words];
-                    for (i, chunk) in rows.chunks_exact_mut(64).enumerate() {
+                    for (i, chunk) in rows.as_chunks_mut::<64>().0.iter_mut().enumerate() {
                         for (word, column) in chunk.iter_mut().zip(columns.chunks_exact(words)) {
                             *word = column[i];
                         }

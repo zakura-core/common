@@ -253,8 +253,8 @@ impl Policy {
     pub(super) fn bind(&self, root: Hash, message: &[F], mixer_seed: Hash) -> Binding {
         let weights = self.binding_weights(root, &NovelBasis::new(self.packed_log), &mixer_seed);
         let mut values = [0; BINDING_BYTES];
-        for (dst, row) in values.chunks_exact_mut(16).zip(weights) {
-            dst.copy_from_slice(&dot(message, &row).to_bytes());
+        for (dst, row) in values.as_chunks_mut().0.iter_mut().zip(weights) {
+            *dst = dot(message, &row).to_bytes();
         }
         Binding { mixer_seed, values }
     }
@@ -511,12 +511,7 @@ impl<'a> Transcript<'a> {
             Wire::Verify(bytes) => {
                 let (prefix, rest) = bytes.split_at_checked(count.checked_mul(N)?)?;
                 *bytes = rest;
-                Some(
-                    prefix
-                        .chunks_exact(N)
-                        .map(|chunk| chunk.try_into().unwrap())
-                        .collect(),
-                )
+                Some(prefix.as_chunks::<N>().0.to_vec())
             }
         }
     }
@@ -559,12 +554,12 @@ impl<'a> Transcript<'a> {
                     bytes.split_at_checked(count * (width - 1) * size_of::<F>())?;
                 *bytes = rest;
                 let inverse = fold_basis[omitted].inverse();
-                let mut fields = encoded.chunks_exact(size_of::<F>());
+                let mut fields = encoded.as_chunks().0.iter();
                 let mut values = vec![F::ZERO; count * width];
                 for (i, row) in values.chunks_exact_mut(width).enumerate() {
                     for (lane, value) in row.iter_mut().enumerate() {
                         if lane != omitted {
-                            *value = F::from_bytes(fields.next()?.try_into().ok()?);
+                            *value = F::from_bytes(*fields.next()?);
                         }
                     }
                     row[omitted] = (expected(i) + dot(row, fold_basis)) * inverse;
@@ -691,11 +686,8 @@ fn prove_or_verify(
     }
     transcript.challenger.absorb_slice(&target.to_bytes());
     let pins = policy.binding_weights(root, &basis, &binding.mixer_seed);
-    let pin_claims: Vec<_> = binding
-        .values
-        .chunks_exact(16)
-        .map(|chunk| F::from_bytes(chunk.try_into().unwrap()))
-        .collect();
+    let (encoded_pins, _) = binding.values.as_chunks();
+    let pin_claims: Vec<_> = encoded_pins.iter().copied().map(F::from_bytes).collect();
     transcript.work(initial.batch_work, Work::Batch)?;
     let gamma = transcript.points(pins.len() + 1);
     let mut claim = gamma[0] * target + dot(&gamma[1..], &pin_claims);
@@ -719,12 +711,12 @@ fn prove_or_verify(
                 })
                 .collect();
             let deep_evaluations = transcript.fields(2 * deep_weights.len(), || {
-                let message = &witness.as_ref().unwrap().message;
+                let (pairs, _) = witness.as_ref().unwrap().message.as_chunks::<2>();
                 deep_weights
                     .iter()
                     .flat_map(|weights_at_point| {
                         let mut sums: [ProductSum; 2] = Default::default();
-                        for (pair, &b) in message.chunks_exact(2).zip(weights_at_point) {
+                        for (pair, &b) in pairs.iter().zip(weights_at_point) {
                             sums[0].add(pair[0], b);
                             sums[1].add(pair[1], b);
                         }
@@ -733,9 +725,9 @@ fn prove_or_verify(
                     .collect()
             })?;
             let polynomial = transcript.fields(2, || {
-                let message = &witness.as_ref().unwrap().message;
+                let (pairs, _) = witness.as_ref().unwrap().message.as_chunks::<2>();
                 let mut coefficients: [ProductSum; 2] = Default::default();
-                for (f, w) in message.chunks_exact(2).zip(weights.chunks_exact(2)) {
+                for (f, w) in pairs.iter().zip(weights.as_chunks::<2>().0) {
                     coefficients[0].add(f[0], w[0]);
                     coefficients[1].add(f[1] + f[0], w[1] + w[0]);
                 }
@@ -763,7 +755,7 @@ fn prove_or_verify(
             transcript.work(security.batch_work, Work::Batch)?;
             let gamma = transcript.points(deep_weights.len() + 1);
             claim *= gamma[0];
-            for (pair, &coeff) in deep_evaluations.chunks_exact(2).zip(&gamma[1..]) {
+            for (pair, &coeff) in deep_evaluations.as_chunks::<2>().0.iter().zip(&gamma[1..]) {
                 claim += coeff * interpolate(pair[0], pair[1], x);
             }
             batch_weights(&mut weights, &gamma, &deep_weights);
