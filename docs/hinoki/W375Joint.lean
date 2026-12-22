@@ -115,6 +115,21 @@
     each selected sumcheck row. The search is exponential and does
     not establish success for every draw required by SpanPlan.
 
+    After W375FixedWitness, build W375FixedPrefix, W375FreshPad,
+    W375NeutralPair, W375PadRoom, W375FixedAssembly, W375FixedLayout,
+    W375FixedConstruction and W375LocalSpan in order. The greedy
+    construction processes pad-only equations first. prefixOnly proves
+    the cutoffs for both pin types, all DEEP rounds, both query types
+    and the first eight message blocks. layoutMem covers all fixed rows.
+    Each step tries the current columns, then one zero-weight address
+    or a pair at an unused anchor. preserved proves that every step
+    keeps the entire extended target. Under FixedReady, jointFixed
+    gives a common correction and fixedRobust handles deletion of
+    each pad or proves invariance. localComplete shows that a missed
+    pivot cannot be supplied by changing only unused anchors. Earlier
+    choices may matter. FixedReady for the required draws remains
+    open. This finite specification has no runtime bound for BEEP.
+
   What the surrounding protocol must supply
   * An efficient public setup, causal query tree and finish procedure modeling
     the two binding pins, fold coefficients, DEEP and switch evaluations,

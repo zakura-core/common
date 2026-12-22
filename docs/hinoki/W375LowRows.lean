@@ -8,29 +8,31 @@ variable {F : Type} [Field F] [IsCharP F 2] [DecidableEq F]
 set_option maxHeartbeats 900000
 set_option maxRecDepth 4096
 
-def Low (bits : Nat → F) (x : F) := subspace (norms bits 7) x = 0
+def Below (bits : Nat → F) (m : Nat) (x : F) := subspace (norms bits m) x = 0
+
+abbrev Low (bits : Nat → F) := Below bits 7
 
 omit [DecidableEq F] [IsCharP F 2] in
-theorem highZero (bits : Nat → F) (x : F) (h : Low bits x) (n : Nat) (hn : 7 ≤ n) :
+theorem highZero (bits : Nat → F) (x : F) {m : Nat} (h : Below bits m x) (n : Nat) (hn : m ≤ n) :
     subspace (norms bits n) x = 0 := by
   induction n with
-  | zero => omega
+  | zero => have : m = 0 := (by omega); subst m; exact h
   | succ n ih =>
-    by_cases he : n+1 = 7
+    by_cases he : n+1 = m
     · rw [he]; exact h
     specialize ih (by omega)
     simp only [norms,subspace,List.foldl_append,List.foldl_cons,List.foldl_nil] at ih ⊢
     rw [ih]; grind
 
 omit [DecidableEq F] [IsCharP F 2] in
-theorem truncate (bits : Nat → F) (x : F) (h : Low bits x) (n j : Nat)
-    (lo : 128 ≤ j) (hi : j < 2^n) : novel bits x n j = 0 := by
+theorem truncate (bits : Nat → F) (x : F) {m : Nat} (h : Below bits m x) (n j : Nat)
+    (lo : 2^m ≤ j) (hi : j < 2^n) : novel bits x n j = 0 := by
   induction n with
-  | zero => simp at hi; omega
+  | zero => have := Nat.two_pow_pos m; simp at hi; omega
   | succ n ih =>
     by_cases a : j < 2^n
     · simp only [novel,Nat.testBit_lt_two_pow a,Bool.false_eq_true,ite_false,ih a]
-    have hn : 7 ≤ n := by
+    have hn : m ≤ n := by
       apply Nat.le_of_not_lt; intro ne
       have e := Nat.pow_le_pow_right (by decide : 0 < 2) ne
       omega
@@ -68,7 +70,7 @@ theorem firstLow (bits : Nat → F) (d : Draws F) (b : Vec F)
   simp only [wide,leaf]; exact aux _ (Nat.le_refl _)
 
 omit [DecidableEq F] [IsCharP F 2] in
-private theorem foldEq (z w : Z F) (e : ∀ i, z (.inl i) = w (.inl i))
+theorem foldEq (z w : Z F) (e : ∀ i, z (.inl i) = w (.inl i))
     (xs : List F) (k : Nat) (lt : (k+1)*2^xs.length ≤ 2048) :
     dot z (xs.foldl foldWords input k) = dot w (xs.foldl foldWords input k) := by
   rw [← List.reverse_reverse xs] at lt ⊢
