@@ -1287,7 +1287,7 @@ mod tests {
         let trees =
             positions.map(|(lane, len)| AuxiliaryTree::new(lane, dense[lane][..len].to_vec()));
         let mut exchange = Exchange {
-            transcript: super::super::Blake3Transcript::with_domain("combined GKR test"),
+            transcript: super::super::Blake2sTranscript::with_domain("combined GKR test"),
             wire: super::super::Wire::new(),
             compact_work: true,
         };

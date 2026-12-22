@@ -196,9 +196,9 @@ impl SeparatedBinary {
         Ok(())
     }
 
-    pub fn absorb(&self, hasher: &mut blake3::Hasher) {
+    pub fn absorb(&self, hasher: &mut blake2s_simd::State) {
         hasher.update(b"separated binary witness v1");
-        let number = |h: &mut blake3::Hasher, n: usize| {
+        let number = |h: &mut blake2s_simd::State, n: usize| {
             h.update(&(n as u64).to_le_bytes());
         };
         number(hasher, self.arithmetic_bits);

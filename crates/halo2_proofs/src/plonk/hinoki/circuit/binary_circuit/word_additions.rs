@@ -20,7 +20,7 @@ impl Bit {
         }
     }
 
-    fn absorb(self, hash: &mut blake3::Hasher) {
+    fn absorb(self, hash: &mut blake2s_simd::State) {
         match self {
             Self::Constant(value) => hash.update(&[u8::from(value)]),
             Self::Witness { slot, inverted } => hash
@@ -64,7 +64,7 @@ impl Addition {
         }
     }
 
-    pub(super) fn absorb(&self, hash: &mut blake3::Hasher) {
+    pub(super) fn absorb(&self, hash: &mut blake2s_simd::State) {
         for x in [
             self.width,
             self.output as usize,

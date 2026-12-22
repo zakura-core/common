@@ -24,7 +24,7 @@ use crate::plonk::{
         pcs::{
             BinaryMasks, Binding, MaskedCircuit, Opening, PairedProof, Policy, Root, Shape, bitz,
         },
-        transcript::Blake3Transcript,
+        transcript::Blake2sTranscript,
     },
     prover::witness::AdviceSelection,
 };
@@ -106,13 +106,13 @@ impl HinokiKey {
     /// A digest of everything verification takes from this key: the domain,
     /// the compiled relation, the witness grid, and the opening parameters.
     pub fn key_digest(&self) -> [u8; 32] {
-        let mut h = blake3::Hasher::new_derive_key("zcash/halo2-hinoki/key/v1");
+        let mut h = crate::plonk::hinoki::suite::domain("zcash/halo2-hinoki/key/v1");
         h.update(&(self.domain.len() as u64).to_le_bytes());
         h.update(self.domain);
         h.update(&self.digest);
         h.update(&[self.shape.log_rows() as u8, self.shape.log_bits() as u8]);
         h.update(&self.beep.frame());
-        *h.finalize().as_bytes()
+        *h.finalize().as_array()
     }
 
     /// Check the shape and encoding of the public inputs for this circuit.
@@ -149,8 +149,8 @@ impl HinokiKey {
         }
     }
 
-    fn transcript(&self, instance: &[&[Fp]], root: Root, binding: &Binding) -> Blake3Transcript {
-        let mut transcript = Blake3Transcript::new();
+    fn transcript(&self, instance: &[&[Fp]], root: Root, binding: &Binding) -> Blake2sTranscript {
+        let mut transcript = Blake2sTranscript::new();
         transcript.absorb_slice(self.domain);
         transcript.absorb_slice(&self.digest);
         transcript.absorb_slice(&(self.shape.log_rows() as u64).to_le_bytes());
@@ -167,7 +167,7 @@ impl HinokiKey {
         transcript
     }
 
-    fn batch(&self, instance: &[&[Fp]], transcript: &mut Blake3Transcript) -> Batch {
+    fn batch(&self, instance: &[&[Fp]], transcript: &mut Blake2sTranscript) -> Batch {
         let relation = &self.relation;
         let (equations, coordinate_mix) = sample_eq(transcript, arity(relation.equations.len()));
         let mut words = vec![Fp::ZERO; relation.slots.len()];

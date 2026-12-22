@@ -14,7 +14,7 @@ use super::{
         sample,
     },
 };
-use crate::plonk::hinoki::{circuit::relation::Relation, transcript::Blake3Transcript};
+use crate::plonk::hinoki::{circuit::relation::Relation, transcript::Blake2sTranscript};
 
 const TRIPLE_WORDS: usize = 3;
 const SACRIFICE_WORDS: usize = 2 * TRIPLE_WORDS;
@@ -154,7 +154,7 @@ enum Wire<'a> {
 }
 
 pub(super) struct Exchange<'a> {
-    transcript: &'a mut Blake3Transcript,
+    transcript: &'a mut Blake2sTranscript,
     wire: Wire<'a>,
     layout: Layout,
     pads: Option<&'a [Fp]>,
@@ -165,7 +165,7 @@ pub(super) struct Exchange<'a> {
 
 impl<'a> Exchange<'a> {
     fn new(
-        transcript: &'a mut Blake3Transcript,
+        transcript: &'a mut Blake2sTranscript,
         layout: Layout,
         wire: Wire<'a>,
         pads: Option<&'a [Fp]>,
@@ -416,7 +416,7 @@ pub(in crate::plonk::hinoki::proof) fn prove(
     values: &[Fp],
     batch: &mut Batch,
     pads: &[Fp],
-    transcript: &mut Blake3Transcript,
+    transcript: &mut Blake2sTranscript,
 ) -> Option<(Vec<u8>, Claim)> {
     if pads.len() != layout.words() {
         return None;
@@ -434,7 +434,7 @@ pub(in crate::plonk::hinoki::proof) fn verify(
     relation: &Relation,
     batch: &mut Batch,
     bytes: &[u8],
-    transcript: &mut Blake3Transcript,
+    transcript: &mut Blake2sTranscript,
 ) -> Option<Claim> {
     let mut exchange = Exchange::new(transcript, layout, Wire::Verify(bytes), None);
     let claim = reduce(relation, None, batch, &mut exchange)?;
@@ -458,7 +458,7 @@ mod tests {
         layout.prepare(&mut pads);
 
         let check = |pads: &[Fp]| {
-            let mut prover_transcript = Blake3Transcript::with_domain("Pallas product batch test");
+            let mut prover_transcript = Blake2sTranscript::with_domain("Pallas product batch test");
             let mut prover = Exchange::new(
                 &mut prover_transcript,
                 layout,
@@ -477,7 +477,7 @@ mod tests {
             };
 
             let mut verifier_transcript =
-                Blake3Transcript::with_domain("Pallas product batch test");
+                Blake2sTranscript::with_domain("Pallas product batch test");
             let mut verifier =
                 Exchange::new(&mut verifier_transcript, layout, Wire::Verify(&bytes), None);
             let mut verified_claim = Affine::public(Fp::ZERO);

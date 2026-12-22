@@ -11,7 +11,7 @@ use crate::plonk::hinoki::{
         relation::{BoundBits, SeparatedBinary},
     },
     pcs::{CircuitMasks, Exchange, MaskState, MaskedCircuit, Shape, SumClaimGf},
-    transcript::Blake3Transcript,
+    transcript::Blake2sTranscript,
 };
 
 use super::sumcheck::{arity, dot_round, fold_dot_round};
@@ -631,7 +631,7 @@ struct BindingWeights<'a> {
 }
 
 impl<'a> BindingWeights<'a> {
-    fn new(placement: &'a SeparatedBinary, transcript: &mut Blake3Transcript) -> Self {
+    fn new(placement: &'a SeparatedBinary, transcript: &mut Blake2sTranscript) -> Self {
         // Draw independent coefficients after the witness commitment.
         transcript.absorb_slice(b"Halo2 BitZ binary cell bindings v1");
         let mut seed = [0; 32];
@@ -643,7 +643,7 @@ impl<'a> BindingWeights<'a> {
     /// constant contribution to the target.
     fn apply(&self, mut add_bit: impl FnMut(usize, Gf)) -> Gf {
         let mut constant = Gf::ZERO;
-        let mut weights = blake3::Hasher::new_keyed(&self.seed).finalize_xof();
+        let mut weights = crate::plonk::hinoki::suite::weights(&self.seed);
         for binding in &self.placement.bindings {
             for i in 0..binding.width {
                 let mut weight = [0; 16];
@@ -714,7 +714,7 @@ fn project<'a>(
     mut target: Gf,
     verifier: bool,
     permutations: Option<&[Vec<u32>; 2]>,
-    separated: Option<(&'a SeparatedBinary, &mut Blake3Transcript)>,
+    separated: Option<(&'a SeparatedBinary, &mut Blake2sTranscript)>,
 ) -> Option<SumClaimGf<'a>> {
     let rows = shape.rows();
     let placement = separated.as_ref().map(|&(placement, _)| placement);
@@ -1102,7 +1102,7 @@ mod tests {
             )
         };
         let digest = |c: &BinaryCircuit| {
-            let mut h = blake3::Hasher::new();
+            let mut h = blake2s_simd::State::new();
             c.absorb(&mut h);
             h.finalize()
         };
@@ -1533,7 +1533,7 @@ mod tests {
         let shape = Shape::new(7, 3).unwrap();
         packed.words.resize((1 << shape.log_bits()) / 64, 0);
         let holds = |packed: &Packed| {
-            let mut transcript = Blake3Transcript::with_domain("separated binding test");
+            let mut transcript = Blake2sTranscript::with_domain("separated binding test");
             project(
                 &relation.binary,
                 relation.binary_start,

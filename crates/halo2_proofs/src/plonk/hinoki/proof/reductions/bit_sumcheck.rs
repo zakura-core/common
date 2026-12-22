@@ -13,7 +13,7 @@ use crate::{
         circuit::relation::{Packed, WordShape},
         fp64_field::Fq2,
         pcs::MAX_WITNESS_LOG,
-        transcript::Blake3Transcript,
+        transcript::Blake2sTranscript,
     },
 };
 
@@ -266,7 +266,7 @@ impl BitChunks {
         coefficients: &[S],
         witness: &Packed,
         mut claim: S,
-        transcript: &mut Blake3Transcript,
+        transcript: &mut Blake2sTranscript,
         masks: &[[S; 2]],
     ) -> Result<Sumcheck<S>, &'static str> {
         assert!(masks.is_empty() || masks.len() == self.log);
