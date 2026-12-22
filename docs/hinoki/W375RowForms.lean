@@ -22,6 +22,29 @@ theorem formCount (a : Alphabet F) (qs : List (Q F)) :
       List.length_cons,Nat.pow_succ]
 
 omit [DecidableEq F] in
+theorem splitHead (q : Q F) (qs : List (Q F)) (f : Z F → F)
+    (h : InRows (q::qs) f) : ∃ c : F, ∀ z, Silent qs z → f z = c * dot z q.row := by
+  by_cases new : ∃ x : Z F, Silent qs x ∧ dot x q.row ≠ 0
+  · obtain ⟨x,hx,nz⟩ := new
+    refine ⟨f x * (dot x q.row)⁻¹,?_⟩
+    intro z hz
+    let k := dot z q.row * (dot x q.row)⁻¹
+    have eq := h.2 (axpy k x z) (by
+      intro t ht; rw [dotAdd]
+      rcases List.mem_cons.mp ht with e | m
+      · subst t; have := Field.inv_mul_cancel nz; unfold k; grind
+      · rw [hx t m,hz t m]; grind)
+    rw [h.1] at eq; unfold k at eq; grind
+  · refine ⟨0,?_⟩
+    intro z hz
+    have e := h.2 z (by
+      intro t ht
+      rcases List.mem_cons.mp ht with e | m
+      · subst t; exact Classical.byContradiction fun ne => new ⟨z,hz,ne⟩
+      · exact hz t m)
+    grind
+
+omit [DecidableEq F] in
 theorem represented (a : Alphabet F) (qs : List (Q F)) (f : Z F → F)
     (h : InRows qs f) : f ∈ forms a qs := by
   induction qs generalizing f with
@@ -29,27 +52,7 @@ theorem represented (a : Alphabet F) (qs : List (Q F)) (f : Z F → F)
     have eq : f = fun _ => 0 := funext fun z => h.2 z (by intro q hq; cases hq)
     simp [forms,eq]
   | cons q qs ih =>
-    have splitForm : ∃ c : F, ∀ z, Silent qs z → f z = c * dot z q.row := by
-      by_cases new : ∃ x : Z F, Silent qs x ∧ dot x q.row ≠ 0
-      · obtain ⟨x,hx,nz⟩ := new
-        refine ⟨f x * (dot x q.row)⁻¹,?_⟩
-        intro z hz
-        let k := dot z q.row * (dot x q.row)⁻¹
-        have eq := h.2 (axpy k x z) (by
-          intro t ht; rw [dotAdd]
-          rcases List.mem_cons.mp ht with e | m
-          · subst t; have := Field.inv_mul_cancel nz; unfold k; grind
-          · rw [hx t m,hz t m]; grind)
-        rw [h.1] at eq; unfold k at eq; grind
-      · refine ⟨0,?_⟩
-        intro z hz
-        have e := h.2 z (by
-          intro t ht
-          rcases List.mem_cons.mp ht with e | m
-          · subst t; exact Classical.byContradiction fun ne => new ⟨z,hz,ne⟩
-          · exact hz t m)
-        grind
-    obtain ⟨c,hc⟩ := splitForm
+    obtain ⟨c,hc⟩ := splitHead q qs f h
     let g := fun z => c * dot z q.row + f z
     have sub : InRows qs g := by
       constructor

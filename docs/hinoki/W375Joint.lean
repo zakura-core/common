@@ -148,6 +148,25 @@
     Its probability is open. This average bound does not construct
     the pointwise guesses and scan required by SpanPlan.
 
+  * After W375ReadyBound run W375EvaluationSplit, W375BlockDistance,
+    W375SupportFloor, W375BlockRigidity, W375PadSupport, W375SparseSupport,
+    W375EvaluationSpread and W375QuerySupport. For folds outside zero
+    and one, splitFixed separates the six evaluation families from the
+    final messages. Divide each data coefficient by its nonzero message
+    weight. In each block a message cancels at most the most frequent
+    ratio. supportFloor and attainFloor prove the sum of the remaining
+    counts is the exact minimum over message adjustments alone.
+    remainingSupport also requires at least one live data address per
+    active pad except the reserved one. After the minimizing adjustment,
+    at most 147 message rows suffice for the difference, including eight
+    pad blocks. remainingSpread forces a strict majority ratio in at
+    least 109 of 248 data blocks. shortSpread allows at most one block
+    without such a majority for representations by at most 16 rows.
+    restrictedSupport covers first queries and initial DEEP halves
+    using up to eight residue classes modulo 16, plus pad-only rows.
+    The lower bounds depend on the evaluation combination. Bounding
+    how often the remaining combinations satisfy all constraints is open.
+
   What the surrounding protocol must supply
   * An efficient public setup, causal query tree and finish procedure modeling
     the two binding pins, fold coefficients, DEEP and switch evaluations,
