@@ -1726,6 +1726,14 @@ mod recovery;
 #[cfg(feature = "recovery-circuit")]
 pub use recovery::RecoveryBenchmarkFixture;
 
+/// The rehashed note commitment tree of ZIP 2005 that an IronwoodJoinSplit spends from.
+#[cfg(feature = "recovery-circuit")]
+pub use recovery::{LegacyLeaf, RecoveryAnchor, RecoveryPath, RecoveryTree};
+
+/// The tree of key switches.
+#[cfg(feature = "recovery-circuit")]
+pub use recovery::{KeySwitchPath, KeySwitchRoot, KeySwitchTree};
+
 /// The experimental key switch authorization ZKP, which a hardware wallet makes.
 #[cfg(feature = "recovery-circuit")]
 pub use recovery::{

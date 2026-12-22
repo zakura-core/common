@@ -128,7 +128,7 @@ use self::{
         note_hash_limbs, qr_preimage, qr_preimage_from_parts,
     },
     payment::Config as PaymentConfig,
-    tree::{ROOT_LIMBS, RecoveryAnchor, RecoveryPath},
+    tree::ROOT_LIMBS,
 };
 use super::gadget::{
     AddInstruction,
@@ -139,6 +139,7 @@ use super::gadget::{
 use crate::hardware_wallet::key_switch::{keys, prf_expand};
 
 mod key_switch_authorization;
+mod key_switch_tree;
 mod note;
 mod payment;
 mod proof;
@@ -148,7 +149,9 @@ mod tree;
 pub use key_switch_authorization::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
+pub use key_switch_tree::{KeySwitchPath, KeySwitchRoot, KeySwitchTree};
 pub use testing::RecoveryBenchmarkFixture;
+pub use tree::{LegacyLeaf, RecoveryAnchor, RecoveryPath, RecoveryTree};
 #[cfg(test)]
 mod tests;
 
