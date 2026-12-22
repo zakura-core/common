@@ -716,3 +716,42 @@ fn instance_shape_dimensions_and_descriptor_are_bound_to_key() {
     assert_ne!(field.circuit_digest(), unshaped.circuit_digest());
     assert_ne!(field.circuit_digest(), signed.circuit_digest());
 }
+
+#[test]
+fn private_advice_inlining_keeps_the_public_increment_constraint() {
+    use crate::plonk::hinoki::BinaryCircuitBuilder;
+
+    let circuit = PublicIncrementCircuit(Fp::from(3));
+    let profile = OpeningProfile {
+        ladder: "beep-mask-pallas-compact:6-8",
+        row_log: Some(16),
+        recursive_k: 3,
+        query_grinding: 0,
+        final_log: 0,
+    };
+    let domain = b"private advice inlining";
+    let original = keygen(&circuit, domain, None, profile).unwrap();
+    let binary = BinaryCircuitBuilder::new()
+        .with_private_advice_inlining()
+        .build()
+        .unwrap();
+    let key =
+        HinokiKey::from_circuit_with_separated_binary(4, &circuit, domain, None, binary, profile)
+            .unwrap();
+    assert!(key.relation.bits < original.relation.bits);
+    assert_ne!(key.key_digest(), original.key_digest());
+
+    // The private value a = p + 1 disappears. The verifier still checks (p + 1) * p = 6.
+    let valid = [Fp::ZERO, Fp::from(2)];
+    let changed = [Fp::ZERO, Fp::from(3)];
+    let proof = key
+        .prove_circuit_with_binary(&circuit, &[&valid], &[])
+        .unwrap();
+    assert!(key.verify(&[&valid], &proof));
+    assert!(!key.verify(&[&changed], &proof));
+    assert!(!original.verify(&[&valid], &proof));
+    assert!(
+        key.prove_circuit_with_binary(&circuit, &[&changed], &[])
+            .is_err()
+    );
+}
