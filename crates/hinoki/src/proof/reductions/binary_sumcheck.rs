@@ -1,8 +1,5 @@
 //! Batch binary gates and project their terminal claims onto the shared witness.
 
-use maybe_rayon::prelude::*;
-
-use crate::multicore::TheBestReduce;
 use crate::{
     BinaryCircuit,
     binary_field::{F128 as Gf, ProductSum, equality_table as eq_table, interpolate},
@@ -10,6 +7,7 @@ use crate::{
         binary_circuit::{Affine, Wire},
         relation::{BoundBits, SeparatedBinary},
     },
+    multicore::{TheBestReduce, prelude::*},
     pcs::{CircuitMasks, Exchange, MaskState, MaskedCircuit, Shape, SumClaimGf},
     transcript::Blake3Transcript,
 };

@@ -2,9 +2,8 @@
 
 use std::sync::LazyLock;
 
-use maybe_rayon::prelude::*;
-
 use super::super::{F, FOLD_LOG, Packed, Shape, SumClaimGf, equality_table};
+use crate::multicore::prelude::*;
 
 pub(super) fn row_images<const N: usize>(powers: &Powers, weights: &[Vec<u128>; N]) -> [Vec<F>; N] {
     weights.each_ref().map(|rows| {

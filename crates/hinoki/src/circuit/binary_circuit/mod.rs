@@ -93,7 +93,7 @@ fn encode_blocks<T: Sync>(
 ) -> Vec<Vec<u8>> {
     #[cfg(feature = "multicore")]
     {
-        use maybe_rayon::prelude::*;
+        use crate::multicore::prelude::*;
         items.par_chunks(block).map(encode).collect()
     }
     #[cfg(not(feature = "multicore"))]

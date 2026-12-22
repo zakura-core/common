@@ -3,14 +3,11 @@
 
 mod trace_packing;
 
-use maybe_rayon::prelude::*;
-
-use crate::multicore::TheBestReduce;
-
 use super::{
     super::binary_field::{ProductSum, dot, equality_table, interpolate},
     BinaryMasks, BitLinearMap, Exchange, F, PACKING_LOG, Packed, Shape, SumClaimGf,
 };
+use crate::multicore::{TheBestReduce, prelude::*};
 
 pub(super) use self::trace_packing::MASK_WORDS;
 

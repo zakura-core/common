@@ -1,10 +1,9 @@
 //! Reuse cross sums across the first three rounds on the witness leaves.
 
-#[cfg(feature = "multicore")]
-use maybe_rayon::prelude::*;
-
 use super::{BitLinearMap, F, FOLD_LOG, Forest, ProductSum, equality_table};
 use crate::multicore::TheBestReduce;
+#[cfg(feature = "multicore")]
+use crate::multicore::prelude::*;
 
 const CORNERS: usize = 8;
 const BLOCK_ROWS: usize = 128;

@@ -1,14 +1,11 @@
 //! Batched GKR for the product trees of the integer folds. Tree tables are
 //! indexed by column, fold, then row, from least to most significant.
 
-use maybe_rayon::prelude::*;
-
-use crate::multicore::TheBestReduce;
-
 use super::{
     super::binary_field::{ProductSum, equality_table, interpolate},
     ARITHMETIC_FOLDS, BitLinearMap, Exchange, F, FOLD_LANES, FOLD_LOG, Packed, Shape,
 };
+use crate::multicore::{TheBestReduce, prelude::*};
 
 struct Forest<'a> {
     shape: Shape,

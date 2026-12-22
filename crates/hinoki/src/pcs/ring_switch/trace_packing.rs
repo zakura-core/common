@@ -7,9 +7,8 @@
 
 use std::sync::LazyLock;
 
-use maybe_rayon::prelude::*;
-
 use super::super::{BitLinearMap, Exchange, F, PACKING_LOG, dot};
+use crate::multicore::prelude::*;
 
 const LANES: usize = 1 << PACKING_LOG;
 pub(in crate::pcs) const MASK_WORDS: usize = LANES + 2;

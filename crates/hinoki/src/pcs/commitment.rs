@@ -3,9 +3,10 @@
 
 use std::sync::LazyLock;
 
-use maybe_rayon::prelude::*;
-
-use crate::binary_field::{F128 as F, ProductSum};
+use crate::{
+    binary_field::{F128 as F, ProductSum},
+    multicore::prelude::*,
+};
 
 pub(crate) type Hash = [u8; 32];
 
@@ -314,8 +315,8 @@ fn hash_salted_leaves(codeword: &[F], salts: &[Hash], lanes: usize, leaves: &mut
     }
     codeword
         .par_chunks_exact(lanes)
-        .zip(salts.into_par_iter())
-        .zip(leaves.par_iter_mut())
+        .zip(salts)
+        .zip(leaves)
         .for_each(|((row, salt), leaf)| *leaf = hash_salted_leaf(row, salt));
 }
 
@@ -343,8 +344,7 @@ mod batch {
     #[cfg(test)]
     use super::LEAF_DOMAIN;
     use super::{F, Hash, LazyLock, NODE_DOMAIN, SALTED_LEAF_DOMAIN};
-    use crate::transcript::blake3_neon::DerivedKey;
-    use maybe_rayon::prelude::*;
+    use crate::{multicore::prelude::*, transcript::blake3_neon::DerivedKey};
 
     static NODE_KEY: LazyLock<DerivedKey> = LazyLock::new(|| DerivedKey::new(NODE_DOMAIN));
     #[cfg(test)]
@@ -369,7 +369,7 @@ mod batch {
         codeword
             .par_chunks_exact(4 * lanes)
             .zip(salts.par_chunks_exact(4))
-            .zip(leaves.as_chunks_mut::<4>().0.par_iter_mut())
+            .zip(leaves.as_chunks_mut::<4>().0)
             .for_each(|((rows, salts), leaves)| {
                 leaves.copy_from_slice(&SALTED_LEAF_KEY.hash_four_words(lanes + 2, |word| {
                     std::array::from_fn(|row| {

@@ -2,7 +2,6 @@
 
 #[cfg(test)]
 use ff::PrimeField;
-use maybe_rayon::prelude::*;
 #[cfg(test)]
 use pasta_curves::pallas::Base as Fp;
 
@@ -10,7 +9,7 @@ use super::sumcheck::{Sumcheck, SumcheckField, eq_table, eval_round, prove_dot_w
 use crate::{
     circuit::relation::{Packed, WordShape},
     fp64_field::Fq2,
-    multicore::TheBestReduce,
+    multicore::{TheBestReduce, prelude::*},
     pcs::MAX_WITNESS_LOG,
     transcript::Blake3Transcript,
 };

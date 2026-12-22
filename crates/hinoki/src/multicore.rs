@@ -1,7 +1,31 @@
-//! Parallel reductions and thread counts with and without `multicore`.
+//! Iteration, reductions and thread counts with and without `multicore`.
 
 #[cfg(feature = "multicore")]
-pub(crate) use maybe_rayon::current_num_threads;
+pub(crate) use maybe_rayon::{current_num_threads, prelude};
+
+// Cargo unifies `maybe-rayon/threads` across the dependency graph. A sibling
+// crate can enable it even in a serial Hinoki build. Keep the iterators here
+// and the reduction below under the same feature flag.
+#[cfg(not(feature = "multicore"))]
+pub(crate) mod prelude {
+    pub(crate) trait IntoParallelIterator: IntoIterator + Sized {
+        fn into_par_iter(self) -> Self::IntoIter {
+            self.into_iter()
+        }
+    }
+
+    impl<I: IntoIterator> IntoParallelIterator for I {}
+
+    pub(crate) trait ParallelSlice<T> {
+        fn par_chunks_exact(&self, size: usize) -> std::slice::ChunksExact<'_, T>;
+    }
+
+    impl<T> ParallelSlice<T> for [T] {
+        fn par_chunks_exact(&self, size: usize) -> std::slice::ChunksExact<'_, T> {
+            self.chunks_exact(size)
+        }
+    }
+}
 
 #[cfg(not(feature = "multicore"))]
 pub(crate) fn current_num_threads() -> usize {

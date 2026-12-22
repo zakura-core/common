@@ -3,11 +3,11 @@
 use std::ops::{Add, Mul, Sub};
 
 use ff::{Field, FromUniformBytes, PrimeField};
-#[cfg(feature = "multicore")]
-use maybe_rayon::prelude::*;
 use pasta_curves::pallas::Base as Fp;
 
 use super::super::proof_encoding::take;
+#[cfg(feature = "multicore")]
+use crate::multicore::prelude::*;
 use crate::{binary_field::F128, multicore::TheBestReduce, transcript::Blake3Transcript};
 
 const WORK_BITS: u32 = 10;

@@ -5,10 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ff::{Field, PrimeField};
 use halo2_proofs::plonk::{Any, Expression, backend::Assembled};
-use maybe_rayon::prelude::*;
 use pasta_curves::pallas::Base as Fp;
 
-use crate::InstanceShape;
+use crate::{InstanceShape, multicore::prelude::*};
 
 pub type Cell = u32;
 /// A fixture cell's advice column and row.

@@ -936,6 +936,11 @@ jobs:
             -p zakura-halo2-proofs \
             --no-default-features \
             --features "$FEATURES"
+      - name: Check serial Hinoki with a multicore Halo 2 dependency
+        if: matrix.os == 'ubuntu-latest' && matrix.threads == 'multicore'
+        run: >-
+          cargo +stable check --locked --release --all-targets
+          -p zakura-hinoki --no-default-features --features halo2_proofs/multicore
       - name: Verify working directory is clean
         run: git diff --exit-code
 
