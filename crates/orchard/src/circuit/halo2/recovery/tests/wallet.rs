@@ -2,17 +2,23 @@
 
 use alloc::{string::String, vec::Vec};
 
+use bonsai_reference::lite::{KeyMode, SigningKey};
 use rand::{SeedableRng, rngs::StdRng};
 
-use super::super::{JoinSplitWitness, LegacyLeaf, RecoveryPath, RecoveryTree, SIGHASH_BYTES};
+use super::super::{
+    HardwareAuthorization, JoinSplitWitness, KeyCommitment, KeySwitchRoot, KeySwitchTree,
+    LegacyLeaf, RecoveryPath, RecoveryTree, SIGHASH_BYTES,
+};
 use crate::{
     NoteVersion,
+    hardware_wallet::{CONTEXT, DeviceSecrets, KeyCommitmentExtra},
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
     note::{Note, Nullifier, Rho},
     value::NoteValue,
 };
 
-pub const SIGHASH: [u8; SIGHASH_BYTES] = [0x5a; SIGHASH_BYTES];
+/// Each byte differs, so a wrong order of bytes or words fails.
+pub const SIGHASH: [u8; SIGHASH_BYTES] = *b"0123456789ABCDEFGHIJKLMNOPQRSTUV";
 /// The values of the wallet's notes, in tree order.
 const VALUES: [u64; 2] = [9, 5];
 /// The signed net value that every witness here leaves.
@@ -56,6 +62,30 @@ impl Wallet {
             tree,
             rng,
         }
+    }
+
+    /// What a hardware wallet with this wallet's keys gives for [`SIGHASH`], and the root
+    /// of a tree that holds its key switch after another one.
+    pub fn hardware(&self) -> (HardwareAuthorization, KeySwitchRoot) {
+        let mut secrets = DeviceSecrets::derive(&self.sk);
+        let key = SigningKey::from_seed(
+            KeyMode::Regular,
+            &mut secrets.bonsai_secret,
+            secrets.bonsai_public_seed,
+        );
+        let public_key = key.public_key();
+        let extra = KeyCommitmentExtra::from_bytes(public_key);
+        let trapdoor = secrets.trapdoor_secret.trapdoor(&extra);
+        let commitment = KeyCommitment::derive(&self.fvk, &extra, &trapdoor);
+        let other = KeyCommitment::from_bytes([1; 64]);
+        let tree = KeySwitchTree::build([other, commitment]).unwrap();
+        let authorization = HardwareAuthorization {
+            trapdoor,
+            path: tree.path(1, &commitment).unwrap(),
+            public_key,
+            signature: key.sign(&SIGHASH, CONTEXT).unwrap(),
+        };
+        (authorization, tree.root())
     }
 
     /// The note at `index` with its path. The other wallet's note is first in the tree.

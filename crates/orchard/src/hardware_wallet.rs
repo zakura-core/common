@@ -58,10 +58,10 @@ const CHAINS: usize = NODE;
 /// Bits of the counter in front of each one-time signature.
 const COUNTER: usize = 32;
 /// Bonsai public key bytes: the public seed and the root.
-const PUBLIC_KEY_BYTES: usize = 2 * NODE / 8;
+pub(crate) const PUBLIC_KEY_BYTES: usize = 2 * NODE / 8;
 /// Bonsai signature bytes: the randomizer, FORS, then a one-time signature and a path
 /// for each layer.
-const SIGNATURE_BYTES: usize = (NODE
+pub(crate) const SIGNATURE_BYTES: usize = (NODE
     + FORS_TREES * (1 + FORS_HEIGHT) * NODE
     + HEIGHTS.len() * (COUNTER + CHAINS * NODE)
     + TOTAL_HEIGHT * NODE)

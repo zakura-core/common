@@ -7,12 +7,9 @@
 
 use alloc::{vec, vec::Vec};
 
-use crate::backend::{ff::PrimeField, halo2_proofs::circuit::Value};
+use crate::backend::halo2_proofs::circuit::Value;
 
 use crate::hardware_wallet::KEY_COMMITMENT_EXTRA_BYTES;
-use crate::keys::{
-    CommitIvkRandomness, NullifierDerivingKey, SpendAuthorizingKey, SpendValidatingKey,
-};
 
 use super::super::{
     FIELD_BYTES, InputNote, IronwoodJoinSplit, JoinSplitWitness, KEY_BYTES, OutputNote, key_bytes,
@@ -81,18 +78,13 @@ pub(super) fn validity_lengths(notes: usize) -> Vec<usize> {
 pub(super) fn capture<const N: usize, const BINARY_BLAKE2B: bool>(
     circuit: &IronwoodJoinSplit<N, BINARY_BLAKE2B>,
 ) -> Result<Vec<Vec<u8>>, &'static str> {
-    let sk = known(circuit.sk.as_ref())?;
+    let sk = known(circuit.authorization.sk.as_ref())?;
     let mut preimages = Vec::with_capacity(calls(N));
     for domain in [ASK_DOMAIN, NK_DOMAIN, LEGACY_RIVK_DOMAIN] {
         preimages.push(prf(sk.to_bytes(), domain, &[]));
     }
 
-    // `SpendAuthorizingKey` normalizes the sign of its validating point, but
-    // not its x-coordinate. These are the same canonical bytes that
-    // `internal_rivk_limbs` obtains from the reduced external rivk, ak and nk.
-    let external_rivk = CommitIvkRandomness::from(sk).inner().to_repr();
-    let ak = SpendValidatingKey::from(&SpendAuthorizingKey::from(sk)).to_bytes();
-    let nk = NullifierDerivingKey::from(sk).to_bytes();
+    let [ak, nk, external_rivk] = known(circuit.keys)?;
     preimages.push(prf(&external_rivk, INTERNAL_RIVK_DOMAIN, &[&ak, &nk]));
     push_note_calls(&mut preimages, &circuit.inputs, &circuit.outputs)?;
 
@@ -150,7 +142,7 @@ fn push_note_calls(
 }
 
 /// Read a proving witness without making a missing value affect the call schedule.
-fn known<T>(value: Value<T>) -> Result<T, &'static str> {
+pub(super) fn known<T>(value: Value<T>) -> Result<T, &'static str> {
     let mut known = None;
     value.map(|value| known = Some(value));
     known.ok_or("missing Orchard BLAKE2b preimage witness")
@@ -167,14 +159,16 @@ fn prf(key: &[u8; KEY_BYTES], domain: u8, inputs: &[&[u8]]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use crate::backend::group::Curve;
-    use crate::backend::halo2_proofs::plonk::Circuit;
+    use crate::backend::{ff::PrimeField, group::Curve, halo2_proofs::plonk::Circuit};
     use proptest::prelude::*;
     use zcash_spec::PrfExpand;
 
     use crate::{
         Note, NoteVersion,
-        keys::{Scope, testing::arb_spending_key},
+        keys::{
+            CommitIvkRandomness, FullViewingKey, NullifierDerivingKey, Scope, SpendAuthorizingKey,
+            SpendValidatingKey, testing::arb_spending_key,
+        },
         note::{PRF_EXPAND_PERSONALIZATION, testing::arb_note},
         spec::{to_base, to_scalar},
         value::{NoteValue, testing::arb_note_value},
@@ -182,6 +176,7 @@ mod tests {
 
     use super::super::super::{
         InputNote, OutputNote,
+        authorization::Authorization,
         testing::{NOTES, join_split_fixture},
     };
     use super::*;
@@ -219,7 +214,11 @@ mod tests {
             // Ownership, membership and balance are irrelevant to extracting the
             // actual witnessed hash inputs. The arithmetic circuit checks them.
             let circuit: IronwoodJoinSplit<NOTES, true> = IronwoodJoinSplit {
-                sk: Value::known(sk),
+                keys: Value::known(key_bytes(&FullViewingKey::from(&sk))),
+                authorization: Authorization {
+                    sk: Value::known(sk),
+                    ..Authorization::unknown()
+                },
                 inputs: inputs.each_ref().map(|note| InputNote {
                     note: Value::known(*note),
                     g_d: Value::known(note.recipient().g_d().to_affine()),
@@ -236,7 +235,7 @@ mod tests {
             };
             let calls = capture(&circuit).unwrap();
             prop_assert_eq!(calls.iter().map(Vec::len).collect::<Vec<_>>(), lengths(NOTES));
-            let sk = known(circuit.sk.as_ref()).unwrap();
+            let sk = known(circuit.authorization.sk.as_ref()).unwrap();
             prop_assert_eq!(digest(&calls[0]), PrfExpand::ORCHARD_ASK.with(sk.to_bytes()));
             prop_assert_eq!(digest(&calls[1]), PrfExpand::ORCHARD_NK.with(sk.to_bytes()));
             prop_assert_eq!(digest(&calls[2]), PrfExpand::ORCHARD_RIVK.with(sk.to_bytes()));
@@ -268,10 +267,14 @@ mod tests {
     #[test]
     fn rejects_each_missing_hash_input() {
         let (mut circuit, _) = join_split_fixture();
-        let sk = circuit.sk;
-        circuit.sk = Value::unknown();
+        let sk = circuit.authorization.sk;
+        circuit.authorization.sk = Value::unknown();
         assert!(capture(&circuit).is_err());
-        circuit.sk = sk;
+        circuit.authorization.sk = sk;
+        let keys = circuit.keys;
+        circuit.keys = Value::unknown();
+        assert!(capture(&circuit).is_err());
+        circuit.keys = keys;
         for index in 0..NOTES {
             let note = circuit.inputs[index].note;
             circuit.inputs[index].note = Value::unknown();
