@@ -69,7 +69,18 @@
     BatchLine.noPassingReference and BatchLine.noResponseReference refute
     the 47-exclusion premises of BatchLine.obstruction and
     BatchLine.fromResponses. This limits the zero multiplier certificate.
-    The joint hiding bound remains open.
+    The numerical joint hiding bound remains open.
+    For a direct bound after W375MixerHiding, build W375Interpolation,
+    W375Direct, W375DirectTest and W375DirectHiding in order. Direct.joint
+    uses one pad correction for the payload difference on the full wire.
+    For each mixer and draw, Direct.dichotomy uses 31 nonzero multipliers
+    to distinguish at most 15 failures from at most 15 successes over
+    the entire field. Neither case assumes row independence. If q = 2^128
+    and p is the fraction of mixer and draw choices with at most 15
+    successes, the advantage is at most 15/q + (1 - 15/q) p. Direct.target
+    gives 2^-120 conditional on (q - 15) p ≤ 241. Bounding p uniformly
+    over payload pairs with a common opening remains necessary for this
+    route. The independent sampling model does not certify the Rust XOF.
 
   What the surrounding protocol must supply
   * An efficient public setup, causal query tree and finish procedure modeling
