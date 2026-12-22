@@ -89,6 +89,7 @@ impl<const N: usize> KeySwitchValidityKey<N> {
             layout.roots,
             &layout.hashes,
             RECOVERY_HASH_WORD_BUDGETS,
+            None,
         )?;
         let mut columns = instance_columns(N);
         columns.push(vec![InstanceValue::Unsigned(u64::BITS as u8); DIGEST_WORDS]);
@@ -175,7 +176,7 @@ impl<const N: usize> KeySwitchValidityKey<N> {
         }
         let inputs = self
             .recipe
-            .witness_inputs(&paths(&circuit.inputs)?, preimages)?;
+            .witness_inputs(&paths(&circuit.inputs)?, preimages, &[])?;
         self.key
             .prove_circuit_with_binary(circuit, &instances, &inputs)
     }
@@ -315,7 +316,7 @@ mod tests {
         let columns = columns(&honest.instance, &honest.commitment);
         let instances = instance_refs(&columns);
         let paths = paths(&honest.circuit.inputs).unwrap();
-        let inputs = key.recipe.witness_inputs(&paths, &honest.preimages);
+        let inputs = key.recipe.witness_inputs(&paths, &honest.preimages, &[]);
         let raw = key
             .key
             .prove_circuit_with_binary(&honest.circuit, &instances, &inputs.unwrap())

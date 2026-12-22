@@ -3,20 +3,22 @@
 use alloc::{string::String, vec, vec::Vec};
 
 use crate::backend::halo2_proofs::plonk::hinoki::{
-    BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, InstanceValue, OpeningProfile,
+    BinaryCircuitBuilder, CellAddress, HinokiKey, HinokiProof, InstanceShape, InstanceValue,
+    OpeningProfile,
 };
 
 use super::{
     BALANCE_COLUMN, BALANCE_ROW, Fp, INSTANCE_COLUMNS, InputNote, Instance, IronwoodJoinSplit,
-    NULLIFIER_ROW, PRIMARY_COLUMN, ROOT_LIMBS, ROOT_ROW, SIGHASH_COLUMN, SIGHASH_WORD_BYTES,
-    SIGHASH_WORDS, commitment_row, primary_len, row_log,
+    NULLIFIER_ROW, PRIMARY_COLUMN, ROOT_LIMBS, ROOT_ROW, SIGHASH_BYTES, SIGHASH_COLUMN,
+    SIGHASH_WORD_BYTES, SIGHASH_WORDS, authorization, commitment_row,
+    key_switch_tree::KeySwitchRoot,
+    primary_len, row_log,
     tree::{ROOT_LIMB_BYTES, RecoveryPath},
 };
 
 mod binary;
-// The payment statement for hardware wallets will use these gates.
-#[cfg_attr(not(test), expect(dead_code))]
 mod bonsai;
+mod hardware;
 mod layout;
 mod preimages;
 mod validity;
@@ -36,6 +38,9 @@ const fn pinned_digest(notes: usize) -> &'static [u8] {
         _ => panic!("a JoinSplit has 2 or 5 inputs and outputs"),
     }
 }
+/// Each limb of a public tree root has 128 bits.
+const ROOT_LIMB: InstanceValue =
+    InstanceValue::Unsigned((ROOT_LIMB_BYTES * u8::BITS as usize) as u8);
 /// The net value leaving the pool uses the complete signed i64 range.
 const BALANCE_BITS: u8 = i64::BITS as u8;
 
@@ -104,6 +109,7 @@ impl<const N: usize> RecoveryKey<N> {
             layout.roots,
             &layout.hashes,
             RECOVERY_HASH_WORD_BUDGETS,
+            Some(hardware_cells(&layout.hardware)?),
         )?;
         let key = HinokiKey::from_circuit_with_separated_binary(
             const { row_log(N) },
@@ -121,30 +127,42 @@ impl<const N: usize> RecoveryKey<N> {
         &self,
         circuit: &IronwoodJoinSplit<N, BINARY_BLAKE2B>,
         instance: &Instance<N>,
+        key_switch_root: &KeySwitchRoot,
     ) -> Result<HinokiProof, String> {
-        let instances = instance.to_halo2_instance();
+        let instances = instance.payment_columns(key_switch_root);
         let paths = paths(&circuit.inputs)?;
-        self.prove_with_paths(circuit, &instance_refs(&instances), &paths)
+        self.prove_with_paths(
+            circuit,
+            &instance.sighash,
+            &instance_refs(&instances),
+            &paths,
+        )
     }
 
     /// Prove with prepared public columns and paths, expanding binary witnesses here.
     pub(super) fn prove_with_paths<const BINARY_BLAKE2B: bool>(
         &self,
         circuit: &IronwoodJoinSplit<N, BINARY_BLAKE2B>,
+        sighash: &[u8; SIGHASH_BYTES],
         instances: &[&[Fp]],
         paths: &[RecoveryPath; N],
     ) -> Result<HinokiProof, String> {
         if !self.check_instance(instances) {
             return Err("invalid Recovery public inputs".into());
         }
-        let inputs = witness_inputs(&self.recipe, circuit, paths)?;
+        let inputs = witness_inputs(&self.recipe, circuit, sighash, paths)?;
         self.key
             .prove_circuit_with_binary(circuit, instances, &inputs)
     }
 
     /// Verify all public inputs, including the anchor encoded in the primary column.
-    pub(super) fn verify(&self, instance: &Instance<N>, proof: &HinokiProof) -> bool {
-        self.verify_instances(&instance.to_halo2_instance(), proof)
+    pub(super) fn verify(
+        &self,
+        instance: &Instance<N>,
+        key_switch_root: &KeySwitchRoot,
+        proof: &HinokiProof,
+    ) -> bool {
+        self.verify_instances(&instance.payment_columns(key_switch_root), proof)
     }
 
     /// Check a wire statement as well, including malformed-column rejection tests.
@@ -202,9 +220,19 @@ fn distinct_nullifiers<const N: usize>(instances: &[&[Fp]]) -> bool {
         .all(|(index, nullifier)| !nullifiers[..index].contains(nullifier))
 }
 
+/// The cells of a hardware wallet's authorization, which the payment statement has.
+fn hardware_cells(
+    cells: &[CellAddress],
+) -> Result<&[CellAddress; authorization::CELLS], &'static str> {
+    cells
+        .try_into()
+        .map_err(|_| "expected every cell of a hardware wallet's authorization")
+}
+
 fn witness_inputs<const N: usize, const BINARY_BLAKE2B: bool>(
     recipe: &binary::Recipe,
     circuit: &IronwoodJoinSplit<N, BINARY_BLAKE2B>,
+    sighash: &[u8; SIGHASH_BYTES],
     paths: &[RecoveryPath; N],
 ) -> Result<Vec<bool>, String> {
     let preimages = if BINARY_BLAKE2B {
@@ -212,8 +240,14 @@ fn witness_inputs<const N: usize, const BINARY_BLAKE2B: bool>(
     } else {
         Vec::new()
     };
+    let wallet = circuit.authorization.wallet.as_ref();
+    let hardware = hardware::witness(
+        &preimages::known(circuit.keys)?,
+        sighash,
+        wallet.ok_or("missing hardware wallet witness")?,
+    );
     recipe
-        .witness_inputs(paths, &preimages)
+        .witness_inputs(paths, &preimages, &hardware)
         .map_err(String::from)
 }
 
@@ -238,16 +272,16 @@ fn instance_refs(instances: &[Vec<Fp>]) -> Vec<&[Fp]> {
 /// Pin the signed statement shape of a JoinSplit of `notes` inputs and outputs,
 /// independently of any particular witness.
 fn instance_shape(notes: usize) -> InstanceShape {
-    InstanceShape::new(instance_columns(notes))
+    let mut columns = instance_columns(notes);
+    columns.push(vec![ROOT_LIMB; ROOT_LIMBS]);
+    InstanceShape::new(columns)
 }
 
 /// The bounds of each public value of that statement, by column.
 fn instance_columns(notes: usize) -> Vec<Vec<InstanceValue>> {
     let mut columns = vec![Vec::new(); INSTANCE_COLUMNS];
     columns[PRIMARY_COLUMN] = vec![InstanceValue::Field; primary_len(notes)];
-    for value in &mut columns[PRIMARY_COLUMN][ROOT_ROW..ROOT_ROW + ROOT_LIMBS] {
-        *value = InstanceValue::Unsigned((ROOT_LIMB_BYTES * u8::BITS as usize) as u8);
-    }
+    columns[PRIMARY_COLUMN][ROOT_ROW..ROOT_ROW + ROOT_LIMBS].fill(ROOT_LIMB);
     debug_assert_eq!(NULLIFIER_ROW, ROOT_ROW + ROOT_LIMBS);
     columns[SIGHASH_COLUMN] =
         vec![
@@ -273,7 +307,8 @@ mod tests {
     use crate::backend::pasta_curves::vesta;
     use crate::{
         circuit::halo2::recovery::testing::{
-            FIXTURE_INPUTS, NOTES, fixture_with_output_rho, join_split_fixture,
+            FIXTURE_INPUTS, NOTES, columns, fixture_with_output_rho, join_split_fixture,
+            key_switch_root,
         },
         value::{NoteValue, ValueSum},
     };
@@ -294,10 +329,10 @@ mod tests {
         instance.nullifiers[1] = instance.nullifiers[0];
         let circuit = circuit.with_blake2b::<true>();
         let key = RecoveryKey::from_circuit(&circuit.without_witnesses()).unwrap();
-        let instances = instance.to_halo2_instance();
+        let instances = columns(&instance);
         let columns = instance_refs(&instances);
         let paths = paths(&circuit.inputs).unwrap();
-        let inputs = witness_inputs(&key.recipe, &circuit, &paths).unwrap();
+        let inputs = witness_inputs(&key.recipe, &circuit, &instance.sighash, &paths).unwrap();
         let proof = key
             .key
             .prove_circuit_with_binary(&circuit, &columns, &inputs)
@@ -305,10 +340,10 @@ mod tests {
         assert!(key.key.verify(&columns, &proof));
 
         assert!(!key.accepts_instance(&instances));
-        assert!(key.prove(&circuit, &instance).is_err());
+        assert!(key.prove(&circuit, &instance, &key_switch_root()).is_err());
         assert!(key.decode_proof(&instances, &proof.to_bytes()).is_none());
         assert!(!key.verify_instances(&instances, &proof));
-        assert!(!key.verify(&instance, &proof));
+        assert!(!key.verify(&instance, &key_switch_root(), &proof));
     }
 
     #[test]
@@ -325,6 +360,7 @@ mod tests {
                 roots,
                 &layout.hashes,
                 RECOVERY_HASH_WORD_BUDGETS,
+                None,
             );
             assert_eq!(result.unwrap_err(), "repeated recovery leaf or root cell");
         };
@@ -369,6 +405,7 @@ mod tests {
         let cells: Vec<_> = leaves
             .map(|&cell| (cell, Fp::NUM_BITS as usize))
             .chain(roots.map(|&cell| (cell, ROOT_LIMB_BYTES * u8::BITS as usize)))
+            .chain(layout.hardware.iter().map(|&cell| (cell, 1)))
             .collect();
         // Halo 2 checks that each cell is bound, and the pinned digest fixes the
         // wires. Free bits can therefore stand in for the two paths here.
@@ -393,8 +430,9 @@ mod tests {
             )
         };
         assert!(compile(&cells).is_ok());
-        // Halo 2 requires a binding for every leaf and root cell, so that no key
-        // leaves a leaf or a root for the prover to choose.
+        // Halo 2 requires a binding for every leaf and root cell, and for every cell of
+        // a hardware wallet's authorization, so that no key leaves one for the prover to
+        // choose.
         for omitted in 0..cells.len() {
             let mut cells = cells.clone();
             cells.remove(omitted);
@@ -427,6 +465,7 @@ mod tests {
                 layout.roots,
                 hashes,
                 RECOVERY_HASH_WORD_BUDGETS,
+                Some(hardware_cells(&layout.hardware).unwrap()),
             )
             .unwrap();
             HinokiKey::from_circuit_with_separated_binary(
@@ -464,12 +503,17 @@ mod tests {
         let (circuit, instance) = join_split_fixture();
         let circuit = circuit.with_blake2b::<true>();
         let key = RecoveryKey::from_circuit(&circuit).unwrap();
-        let instances = instance.to_halo2_instance();
+        let instances = columns(&instance);
         let instances = instance_refs(&instances);
         let paths = paths(&circuit.inputs).unwrap();
         let preimages = preimages::capture(&circuit).unwrap();
+        let wallet = circuit.authorization.wallet.as_ref().unwrap();
+        let hardware = preimages::known(circuit.keys)
+            .map(|keys| hardware::witness(&keys, &instance.sighash, wallet))
+            .unwrap();
         let accepts = |preimages: &[Vec<u8>]| {
-            let inputs = key.recipe.witness_inputs(&paths, preimages).unwrap();
+            let inputs = key.recipe.witness_inputs(&paths, preimages, &hardware);
+            let inputs = inputs.unwrap();
             key.key
                 .prove_circuit_with_binary(&circuit, &instances, &inputs)
                 .is_ok_and(|proof| key.key.verify(&instances, &proof))
@@ -506,7 +550,7 @@ mod tests {
     #[test]
     fn signed_statement_has_exact_lengths_and_bounds() {
         let (_, mut instance) = join_split_fixture();
-        let canonical = instance.to_halo2_instance();
+        let canonical = columns(&instance);
         let shape = instance_shape(NOTES);
         assert!(shape.accepts(&instance_refs(&canonical)));
         for balance in [
@@ -527,11 +571,11 @@ mod tests {
             (negative, -Fp::from(limit + 1)),
         ] {
             instance.value_balance = balance;
-            let changed = instance.to_halo2_instance();
+            let changed = columns(&instance);
             assert_eq!(changed[BALANCE_COLUMN][BALANCE_ROW], expected);
             assert!(!shape.accepts(&instance_refs(&changed)));
         }
-        for column in 0..INSTANCE_COLUMNS {
+        for column in 0..canonical.len() {
             let mut missing = canonical.clone();
             missing[column].pop();
             assert!(!shape.accepts(&instance_refs(&missing)));
