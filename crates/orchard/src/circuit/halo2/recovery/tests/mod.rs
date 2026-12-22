@@ -27,6 +27,7 @@ use super::{
 
 mod fixtures;
 mod roots;
+pub(super) mod wallet;
 
 #[test]
 fn joinsplits_inputs_from_both_address_scopes() {

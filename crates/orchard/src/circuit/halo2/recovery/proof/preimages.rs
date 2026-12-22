@@ -9,12 +9,13 @@ use alloc::{vec, vec::Vec};
 
 use crate::backend::{ff::PrimeField, halo2_proofs::circuit::Value};
 
+use crate::hardware_wallet::KEY_COMMITMENT_EXTRA_BYTES;
 use crate::keys::{
     CommitIvkRandomness, NullifierDerivingKey, SpendAuthorizingKey, SpendValidatingKey,
 };
 
 use super::super::{
-    FIELD_BYTES, InputNote, IronwoodJoinSplit, KEY_BYTES, OutputNote,
+    FIELD_BYTES, InputNote, IronwoodJoinSplit, JoinSplitWitness, KEY_BYTES, OutputNote, key_bytes,
     note::{PREIMAGE_BYTES, qr_preimage, qr_preimage_from_parts},
     prf_expand::{ASK_DOMAIN, INTERNAL_RIVK_DOMAIN, LEGACY_RIVK_DOMAIN, NK_DOMAIN, PSI_DOMAIN},
 };
@@ -23,6 +24,9 @@ use super::super::{
 const DOMAIN_BYTES: usize = 1;
 /// `ask`, `nk`, external `rivk`, and internal `rivk` are shared by all notes.
 const SHARED_KEY_CALLS: usize = 4;
+/// The calls that derive `ask`, `nk` and external `rivk` from `sk`. They come first, and
+/// the key switch validity statement, which witnesses those keys, omits them.
+const SPENDING_KEY_CALLS: usize = SHARED_KEY_CALLS - 1;
 /// Each input and output note derives `psi` and `rcm`.
 const CALLS_PER_NOTE: usize = 2;
 /// Every action has one input and one output note.
@@ -33,6 +37,10 @@ const KEY_PREIMAGE_BYTES: usize = KEY_BYTES + DOMAIN_BYTES;
 const INTERNAL_PREIMAGE_BYTES: usize = KEY_PREIMAGE_BYTES + 2 * FIELD_BYTES;
 /// `psi` absorbs the note's canonical `rho` after the key and domain byte.
 const PSI_PREIMAGE_BYTES: usize = KEY_PREIMAGE_BYTES + FIELD_BYTES;
+
+/// The key commitment absorbs `ak`, `nk`, `rivk_ext` and the `extra` bytes.
+const COMMITMENT_PREIMAGE_BYTES: usize =
+    KEY_PREIMAGE_BYTES + 3 * FIELD_BYTES + KEY_COMMITMENT_EXTRA_BYTES;
 
 /// The number of calls in a JoinSplit of `notes` inputs and outputs. Every call is
 /// present even when an input or output has zero value.
@@ -49,6 +57,14 @@ pub(super) fn lengths(notes: usize) -> Vec<usize> {
         note[0] = PSI_PREIMAGE_BYTES;
         note[1] = PREIMAGE_BYTES;
     }
+    lengths
+}
+
+/// The call lengths of a key switch validity statement of `notes` inputs and outputs:
+/// the JoinSplit's without the calls on `sk`, then the commitment's.
+pub(super) fn validity_lengths(notes: usize) -> Vec<usize> {
+    let mut lengths = lengths(notes).split_off(SPENDING_KEY_CALLS);
+    lengths.push(COMMITMENT_PREIMAGE_BYTES);
     lengths
 }
 
@@ -81,6 +97,20 @@ pub(super) fn capture<const N: usize, const BINARY_BLAKE2B: bool>(
         preimages.iter().map(Vec::len).collect::<Vec<_>>(),
         lengths(N)
     );
+    Ok(preimages)
+}
+
+/// Encode the hash inputs of a key switch validity statement, in the order of its
+/// synthesis. `commitment` is the preimage of its key commitment.
+pub(super) fn capture_validity<const N: usize>(
+    witness: &JoinSplitWitness<N>,
+    commitment: Vec<u8>,
+) -> Result<Vec<Vec<u8>>, &'static str> {
+    let (inputs, outputs) = witness.notes();
+    let [ak, nk, rivk] = key_bytes(witness.viewing_key());
+    let mut preimages = vec![prf(&rivk, INTERNAL_RIVK_DOMAIN, &[&ak, &nk])];
+    push_note_calls(&mut preimages, &inputs, &outputs)?;
+    preimages.push(commitment);
     Ok(preimages)
 }
 

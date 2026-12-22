@@ -102,7 +102,7 @@ use crate::backend::halo2_gadgets::{
     ecc::chip::{CompleteCurveConfig, FixedPoint as _},
     sinsemilla::{CommitDomains, HashDomains},
     utilities::{
-        reduction::{CanonicalWords, CheckedWord, ReductionConfig},
+        reduction::{CanonicalWords, CheckedWord, ReductionConfig, le_words},
         rigidity::{self, Witness},
     },
 };
@@ -116,7 +116,7 @@ use crate::backend::halo2_proofs::{
 use crate::backend::pasta_curves::pallas::{self, Base as Fp, Scalar};
 use crate::{
     constants::{L_ORCHARD_BASE, OrchardCommitDomains, fixed_bases::OrchardBaseFieldBases},
-    keys::{Scope, SpendingKey},
+    keys::{FullViewingKey, Scope, SpendingKey},
     note::{ExtractedNoteCommitment, Note, Nullifier, PRF_EXPAND_PERSONALIZATION, RandomSeed, Rho},
     value::{NoteValue, Sign, ValueSum},
 };
@@ -140,18 +140,22 @@ use crate::hardware_wallet::key_switch::{keys, prf_expand};
 
 mod key_switch_authorization;
 mod key_switch_tree;
+mod key_switch_validity;
 mod note;
 mod payment;
 mod proof;
 mod testing;
 mod tree;
+mod witness;
 
 pub use key_switch_authorization::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
 pub use key_switch_tree::{KeySwitchPath, KeySwitchRoot, KeySwitchTree};
+pub use proof::KeySwitchValidityKey;
 pub use testing::RecoveryBenchmarkFixture;
 pub use tree::{LegacyLeaf, RecoveryAnchor, RecoveryPath, RecoveryTree};
+pub use witness::JoinSplitWitness;
 #[cfg(test)]
 mod tests;
 
@@ -438,6 +442,37 @@ struct KeyWords {
     ak: CanonicalWords<Fp>,
     nk: CanonicalWords<Fp>,
     rivk: CanonicalWords<Scalar>,
+}
+
+impl KeyWords {
+    /// Witness the keys, whose encodings the circuit checks.
+    fn witness(
+        reduction: &ReductionConfig,
+        mut layouter: impl Layouter<Fp>,
+        keys: Value<[[u8; FIELD_BYTES]; 3]>,
+    ) -> Result<Self, Error> {
+        let [ak, nk, rivk] = keys.transpose_array();
+        let ak = reduction.witness_words(&mut layouter, "ak", ak.map(le_words))?;
+        let nk = reduction.witness_words(&mut layouter, "nk", nk.map(le_words))?;
+        let rivk = reduction.witness_words(&mut layouter, "rivk_ext", rivk.map(le_words))?;
+        let ak = reduction.require_canonical_words(layouter.namespace(|| "canonical ak"), ak)?;
+        let nk = reduction.require_canonical_words(layouter.namespace(|| "canonical nk"), nk)?;
+        let rivk =
+            reduction.require_canonical_words(layouter.namespace(|| "canonical rivk"), rivk)?;
+        Ok(Self { ak, nk, rivk })
+    }
+
+    /// The words of each key, in the order of [`key_bytes`].
+    fn words(&self) -> [&[CheckedWord]; 3] {
+        [&self.ak, &self.nk, &self.rivk]
+    }
+}
+
+/// `ak`, `nk` and the external `rivk`, as [`FullViewingKey::to_bytes`] encodes them.
+fn key_bytes(fvk: &FullViewingKey) -> [[u8; FIELD_BYTES]; 3] {
+    let keys = fvk.to_bytes();
+    let (keys, _) = keys.as_chunks::<FIELD_BYTES>();
+    [keys[0], keys[1], keys[2]]
 }
 
 /// Derive the keys that the inputs share from their spending key.
@@ -795,8 +830,8 @@ fn join_split<const N: usize>(
 }
 
 /// Public inputs to the IronwoodJoinSplit circuit with `N` inputs and `N` outputs.
-#[derive(Clone)]
-struct Instance<const N: usize> {
+#[derive(Clone, Debug)]
+pub struct Instance<const N: usize> {
     /// The anchor of the rehashed commitment tree.
     anchor: RecoveryAnchor,
     /// The nullifier of each input.
@@ -810,6 +845,25 @@ struct Instance<const N: usize> {
 }
 
 impl<const N: usize> Instance<N> {
+    /// Constructs an [`Instance`] from its parts. `sighash` is the transaction digest
+    /// that the proof is made over, and `value_balance` the value of the inputs minus
+    /// the value of the outputs.
+    pub fn from_parts(
+        anchor: RecoveryAnchor,
+        nullifiers: [Nullifier; N],
+        commitments: [ExtractedNoteCommitment; N],
+        sighash: [u8; SIGHASH_BYTES],
+        value_balance: i64,
+    ) -> Self {
+        Self {
+            anchor,
+            nullifiers,
+            commitments,
+            sighash,
+            value_balance: ValueSum::from_raw(value_balance),
+        }
+    }
+
     fn to_halo2_instance(&self) -> Vec<Vec<Fp>> {
         let mut primary = self.anchor.limbs().to_vec();
         primary.extend(self.nullifiers.map(|nf| nf.inner()));
