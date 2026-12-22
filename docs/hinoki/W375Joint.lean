@@ -46,6 +46,13 @@
     raw words and accepted scales. RandomMixer.target requires bounds on
     two placement and challenge frequencies. W375Bias after W375Sampling
     compares residue pattern weights with the uniform model.
+    After W375MixerBudget build W375Columns, W375MessageSpan,
+    W375ShuffleCount, W375Obstruction, W375DrawBudget and W375Scan.
+    RandomMixer.exactObstruction characterizes failure without quantifying
+    over accepted scales. RandomMixer.messageCompletion covers the final
+    message alone for all placements. RandomMixer.fromScan gives a
+    conditional bound of 2^-122. The full schedule still needs a proof
+    of the moving and grouped span conditions outside the exclusions.
 
   What the surrounding protocol must supply
   * An efficient public setup, causal query tree and finish procedure modeling
