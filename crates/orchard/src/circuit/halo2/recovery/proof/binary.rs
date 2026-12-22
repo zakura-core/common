@@ -8,17 +8,14 @@ use alloc::{collections::BTreeSet, vec::Vec};
 use core::array;
 
 use crate::backend::ff::PrimeField;
-use crate::backend::halo2_gadgets::{
-    blake2b::binary::{CapturedHash, message_bits},
-    utilities::blake3::binary::derive_key_block,
-};
+use crate::backend::halo2_gadgets::blake2b::binary::{CapturedHash, hash_288, message_bits};
 use crate::backend::halo2_proofs::plonk::hinoki::{
     BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress,
 };
 
 use super::super::{
     FIELD_BYTES, Fp, NOTES,
-    tree::{DEPTH, LEAF_CONTEXT, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryPath, node_context},
+    tree::{DEPTH, DIGEST_BYTES, LEAF_TAG, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryPath, node_tag},
 };
 use super::layout::LEAF_FIELDS;
 
@@ -26,11 +23,11 @@ use super::layout::LEAF_FIELDS;
 const FIELD_BITS: usize = FIELD_BYTES * u8::BITS as usize;
 /// Canonical Pasta field encodings use 255 bits; the final encoding bit is zero.
 const CANONICAL_BITS: usize = Fp::NUM_BITS as usize;
-/// BLAKE3 words have the width specified by the BLAKE3 compression function.
+/// Route siblings in 32-bit groups so each digest has nine whole words.
 const WORD_BITS: usize = u32::BITS as usize;
-/// A BLAKE3 chaining value consists of eight 32-bit words.
-const CV_WORDS: usize = blake3::OUT_LEN / core::mem::size_of::<u32>();
-/// Each root limb contains half of the BLAKE3 digest.
+/// Include every word of the digest in the next hash.
+const CV_WORDS: usize = DIGEST_BYTES / core::mem::size_of::<u32>();
+/// Each root limb contains a third of the BLAKE2b-288 digest.
 const ROOT_LIMB_BITS: usize = ROOT_LIMB_BYTES * u8::BITS as usize;
 
 /// The input count and hash lengths needed to encode binary witnesses.
@@ -44,7 +41,7 @@ pub(super) struct Recipe {
 /// which the BLAKE2b gadget binds to the cells that it captured.
 ///
 /// The field circuit decides from the note value whether to compare each
-/// computed root with the public anchor. Both limbs of every computed root
+/// computed root with the public anchor. All limbs of every computed root
 /// are bound even when that membership check is disabled.
 pub(super) fn compile(
     circuit: BinaryCircuitBuilder,
@@ -181,7 +178,7 @@ impl Builder {
         leaf_cells: [CellAddress; LEAF_FIELDS],
     ) -> Result<[Word; CV_WORDS], &'static str> {
         assert_eq!(FIELD_BITS, CANONICAL_BITS + 1);
-        let mut leaf = Vec::with_capacity(blake3::BLOCK_LEN * u8::BITS as usize);
+        let mut leaf = Vec::with_capacity(LEAF_FIELDS * FIELD_BYTES * u8::BITS as usize);
         for cell in leaf_cells {
             let coordinate: Vec<_> = (0..CANONICAL_BITS).map(|_| self.input()).collect();
             self.circuit.bind(cell, &coordinate)?;
@@ -189,20 +186,15 @@ impl Builder {
             // Hash all 256 encoding bits, but never let the witness choose bit 255.
             leaf.push(self.assign(BinaryWire::constant(false), None));
         }
-        let leaf =
-            array::from_fn(|word| array::from_fn(|bit| leaf[word * WORD_BITS + bit].clone()));
-        let mut digest = derive_key_block(&mut self.circuit, LEAF_CONTEXT, &leaf)?;
+        let mut digest = hash_288(&mut self.circuit, &LEAF_TAG, &leaf)?;
         for level in 0..DEPTH {
             let direction = self.input();
             let sibling: [Word; CV_WORDS] = array::from_fn(|_| self.input_word());
             let pairs: [(Word, Word); CV_WORDS] =
                 array::from_fn(|i| self.children(&direction, &digest[i], &sibling[i]));
-            let mut block = array::from_fn(|_| array::from_fn(|_| BinaryWire::default()));
-            for (i, (left, right)) in pairs.into_iter().enumerate() {
-                block[i] = left;
-                block[i + CV_WORDS] = right;
-            }
-            digest = derive_key_block(&mut self.circuit, &node_context(level), &block)?;
+            let (left, right): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
+            let block: Vec<_> = left.into_iter().chain(right).flatten().collect();
+            digest = hash_288(&mut self.circuit, &node_tag(level), &block)?;
         }
         Ok(digest)
     }
@@ -235,12 +227,12 @@ mod tests {
         #[test]
         fn membership_matches_native_and_rejects_noncanonical_leaves(
             fields in any::<[[[u8; UNIFORM_FIELD_BYTES]; LEAF_FIELDS]; NOTES]>(),
-            siblings in any::<[[[u8; blake3::OUT_LEN]; DEPTH]; NOTES]>(),
+            siblings in any::<[[[u8; DIGEST_BYTES]; DEPTH]; NOTES]>(),
             positions in any::<[u32; NOTES]>(),
         ) {
             let paths = array::from_fn(|note| RecoveryPath {
                 leaf: {
-                    let mut encoded = [0; blake3::BLOCK_LEN];
+                    let mut encoded = [0; LEAF_FIELDS * FIELD_BYTES];
                     for (output, random) in encoded.chunks_exact_mut(FIELD_BYTES).zip(&fields[note]) {
                         output.copy_from_slice(&Fp::from_uniform_bytes(random).to_repr());
                     }
@@ -262,7 +254,7 @@ mod tests {
             }
             let circuit = builder.circuit.build();
             let recipe = Recipe { input_count: circuit.input_count(), hash_bytes: Vec::new() };
-            let expected_inputs = NOTES * (LEAF_FIELDS * CANONICAL_BITS + DEPTH * (1 + blake3::OUT_LEN * u8::BITS as usize));
+            let expected_inputs = NOTES * (LEAF_FIELDS * CANONICAL_BITS + DEPTH * (1 + DIGEST_BYTES * u8::BITS as usize));
             prop_assert_eq!(circuit.input_count(), expected_inputs);
             let inputs = recipe.witness_inputs(&paths, &[]).unwrap();
             let bits = circuit.evaluate(&inputs).unwrap();

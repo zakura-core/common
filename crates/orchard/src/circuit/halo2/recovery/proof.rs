@@ -27,13 +27,12 @@ const KEY_DIGEST: &[u8] =
 /// The net value leaving the pool uses the complete signed i64 range.
 const BALANCE_BITS: u8 = i64::BITS as u8;
 
-/// Budgets for three-operand word additions in BLAKE3 membership and
-/// BLAKE2b PRFexpand. Reserve room for the compact Recovery proof masks
-/// in the 2^22-bit commitment domain.
+/// Budgets for three-operand word additions in BLAKE2b-288 membership and
+/// BLAKE2b PRFexpand. The compact proof also reserves masking words.
 const RECOVERY_HASH_WORD_BUDGETS: [usize; 2] = [3_900, 1_400];
 
 /// BEEP parameters for every Recovery proof: compact masking for zero knowledge,
-/// with Johnson slacks that sample 37 and 28 codeword rows.
+/// with fixed Johnson slacks and 18 bits of query grinding.
 pub(super) const PROFILE: OpeningProfile<'static> = OpeningProfile {
     ladder: "beep-mask-pallas-compact:6-8~14-10",
     recursive_k: 3,

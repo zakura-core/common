@@ -14,6 +14,8 @@ use super::super::{
 };
 use super::join_split_fixture;
 
+// The standard profile fits both paths and masking in 2^23 bits.
+const RECOVERY_PACKED_WORDS: usize = (1 << 23) / u128::BITS as usize;
 const DESCRIPTION_PATH: &str = "src/circuit_data/circuit_description_ironwood_recovery";
 const PROOF_PATH: &str = "src/circuit_data/circuit_proof_test_case_ironwood_recovery.bin";
 
@@ -43,11 +45,16 @@ fn stored_join_split_proof_verifies() {
         }
         case.extend_from_slice(&bytes);
         fs::write(PROOF_PATH, case).expect("write the proof fixture");
-        println!("recovery proof_bytes={}", bytes.len());
+        println!(
+            "recovery proof_bytes={} packed_words={}",
+            bytes.len(),
+            key.packed_words()
+        );
         return;
     }
     drop(fixture);
     let key = RecoveryKey::from_circuit(&circuit).unwrap();
+    assert_eq!(key.packed_words(), RECOVERY_PACKED_WORDS);
     assert_eq!(
         key.key_digest().as_slice(),
         include_bytes!("../../../../circuit_data/circuit_description_ironwood_recovery"),
@@ -75,7 +82,7 @@ fn stored_join_split_proof_verifies() {
     assert_eq!(proof.to_bytes(), encoded_proof);
     assert!(key.verify_instances(&canonical, &proof));
     let mut wrong_anchor = instance;
-    wrong_anchor.anchor.root[0] ^= 1;
+    *wrong_anchor.anchor.root.last_mut().unwrap() ^= 1;
     assert!(!key.verify(&wrong_anchor, &proof));
     assert!(
         key.decode_proof(&canonical, &encoded_proof[..encoded_proof.len() - 1])
@@ -85,17 +92,18 @@ fn stored_join_split_proof_verifies() {
     padded.push(0);
     assert!(key.decode_proof(&canonical, &padded).is_none());
 
-    for (column, row) in [
-        (PRIMARY_COLUMN, ROOT_ROW),
-        (PRIMARY_COLUMN, ROOT_ROW + 1),
-        (PRIMARY_COLUMN, NULLIFIER_ROW),
-        (PRIMARY_COLUMN, NULLIFIER_ROW + 1),
-        (PRIMARY_COLUMN, COMMITMENT_ROW),
-        (PRIMARY_COLUMN, COMMITMENT_ROW + 1),
-        (SIGHASH_COLUMN, 0),
-        (SIGHASH_COLUMN, 1),
-        (BALANCE_COLUMN, BALANCE_ROW),
-    ] {
+    for (column, row) in (ROOT_ROW..NULLIFIER_ROW)
+        .map(|row| (PRIMARY_COLUMN, row))
+        .chain([
+            (PRIMARY_COLUMN, NULLIFIER_ROW),
+            (PRIMARY_COLUMN, NULLIFIER_ROW + 1),
+            (PRIMARY_COLUMN, COMMITMENT_ROW),
+            (PRIMARY_COLUMN, COMMITMENT_ROW + 1),
+            (SIGHASH_COLUMN, 0),
+            (SIGHASH_COLUMN, 1),
+            (BALANCE_COLUMN, BALANCE_ROW),
+        ])
+    {
         let mut changed = canonical.clone();
         changed[column][row] += Fp::ONE;
         assert!(
