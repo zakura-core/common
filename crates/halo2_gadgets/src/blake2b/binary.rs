@@ -13,9 +13,9 @@ use pasta_curves::pallas;
 use crate::utilities::binary_arx::{Word, commit_word, constant_word, mix, try_word};
 
 use super::{
-    BLAKE2B_ROTATIONS, BLOCK_BYTES, BLOCK_WORDS, BinaryCapture, DIGEST_WORDS, MIX_COLUMNS,
-    NIBBLE_BITS, NIBBLES_PER_BYTE, PERSONALIZATION_BYTES, ROUNDS, SIGMA, compression_iv,
-    initial_state,
+    BLAKE2B_ROTATIONS, BLOCK_BYTES, BLOCK_WORDS, BinaryCapture, COUNTER_WORD, DIGEST_WORDS,
+    FINAL_FLAG_WORD, MIX_COLUMNS, NIBBLE_BITS, NIBBLES_PER_BYTE, PERSONALIZATION_BYTES, ROUNDS,
+    SIGMA, compression_iv, initial_state,
 };
 
 const WORD_BITS: usize = u64::BITS as usize;
@@ -36,12 +36,39 @@ pub fn hash(
     personalization: &[u8; PERSONALIZATION_BYTES],
     message: &[BinaryWire],
 ) -> Result<[[BinaryWire; WORD_BITS]; DIGEST_WORDS], &'static str> {
-    let h = hash_state(circuit, personalization, message, super::FULL_DIGEST_BYTES)?;
-    let mut digest = array::from_fn(|_| constant_word(0));
-    for (output, word) in digest.iter_mut().zip(h) {
-        *output = commit_word(circuit, word)?;
+    hash_with_layout(
+        circuit,
+        personalization,
+        message,
+        CompressionLayout::Standard,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompressionLayout {
+    Standard,
+    Aligned,
+}
+
+fn hash_with_layout(
+    circuit: &mut BinaryCircuitBuilder,
+    personalization: &[u8; PERSONALIZATION_BYTES],
+    message: &[BinaryWire],
+    layout: CompressionLayout,
+) -> Result<[[BinaryWire; WORD_BITS]; DIGEST_WORDS], &'static str> {
+    let mut h = hash_state(
+        circuit,
+        personalization,
+        message,
+        super::FULL_DIGEST_BYTES,
+        layout,
+    )?;
+    if layout == CompressionLayout::Standard {
+        for word in &mut h {
+            *word = commit_word(circuit, word.clone())?;
+        }
     }
-    Ok(digest)
+    Ok(h)
 }
 
 /// The byte length selected in the BLAKE2b-288 parameter block.
@@ -60,7 +87,13 @@ pub fn hash_288(
     personalization: &[u8; PERSONALIZATION_BYTES],
     message: &[BinaryWire],
 ) -> Result<[[BinaryWire; 32]; DIGEST_288_BYTES / size_of::<u32>()], &'static str> {
-    let h = hash_state(circuit, personalization, message, DIGEST_288_BYTES as u8)?;
+    let h = hash_state(
+        circuit,
+        personalization,
+        message,
+        DIGEST_288_BYTES as u8,
+        CompressionLayout::Standard,
+    )?;
     let mut digest = array::from_fn(|_| constant_word(0));
     for (i, output) in digest.iter_mut().enumerate() {
         let half = array::from_fn(|bit| h[i / 2][(i % 2) * 32 + bit].clone());
@@ -74,7 +107,9 @@ fn hash_state(
     personalization: &[u8; PERSONALIZATION_BYTES],
     message: &[BinaryWire],
     digest_bytes: u8,
+    layout: CompressionLayout,
 ) -> Result<[Word<WORD_BITS>; DIGEST_WORDS], &'static str> {
+    let aligned = layout == CompressionLayout::Aligned;
     if !message.len().is_multiple_of(u8::BITS as usize) {
         return Err("BLAKE2b input must contain whole bytes");
     }
@@ -85,12 +120,18 @@ fn hash_state(
         }
     }
     let mut h = initial_state(personalization, digest_bytes).map(constant_word::<WORD_BITS>);
+    if aligned {
+        // Give the initial state the same wire shape as a chaining value.
+        for word in &mut h {
+            *word = commit_word(circuit, word.clone())?;
+        }
+    }
     // BLAKE2b compresses one final block even when the message is empty.
     let blocks = message.len().div_ceil(BLOCK_BITS).max(1);
     for index in 0..blocks {
         let end = ((index + 1) * BLOCK_BITS).min(message.len());
         let bits = &message[index * BLOCK_BITS..end];
-        let block: [Word<WORD_BITS>; BLOCK_WORDS] = array::from_fn(|word| {
+        let mut block: [Word<WORD_BITS>; BLOCK_WORDS] = array::from_fn(|word| {
             array::from_fn(|bit| {
                 bits.get(word * WORD_BITS + bit)
                     .cloned()
@@ -105,6 +146,18 @@ fn hash_state(
                 constant_word(iv[i - DIGEST_WORDS])
             }
         });
+        if aligned {
+            // Captured message bits already have individual input slots. Constrain
+            // the padding, byte count and final flag outside the repeated rounds.
+            for bit in block.iter_mut().flatten().skip(bits.len()) {
+                *bit = circuit.assign(BinaryWire::constant(false), None)?;
+            }
+            for offset in [COUNTER_WORD, FINAL_FLAG_WORD] {
+                let word = &mut state[DIGEST_WORDS + offset];
+                *word = commit_word(circuit, word.clone())?;
+            }
+            circuit.projection_boundary();
+        }
         for round in 0..ROUNDS {
             let order = SIGMA[round % SIGMA.len()];
             for (positions, [x, y]) in MIX_COLUMNS.into_iter().zip(order.as_chunks::<2>().0) {
@@ -119,12 +172,20 @@ fn hash_state(
             }
         }
         for (i, word) in h.iter_mut().enumerate() {
-            *word = try_word(|bit| {
+            let next = try_word(|bit| {
                 word[bit]
                     .clone()
                     .xor(&state[i][bit])?
                     .xor(&state[i + DIGEST_WORDS][bit])
             })?;
+            *word = if aligned {
+                commit_word(circuit, next)?
+            } else {
+                next
+            };
+        }
+        if aligned {
+            circuit.projection_boundary();
         }
     }
     Ok(h)
@@ -189,13 +250,35 @@ impl CapturedHash {
         &self,
         circuit: &mut BinaryCircuitBuilder,
     ) -> Result<Vec<BinaryWire>, &'static str> {
+        self.bind_with_layout(circuit, CompressionLayout::Standard)
+    }
+
+    /// Bind as in [`Self::bind`], committing padding, counters, flags and
+    /// chaining values so partial and full blocks can share a projection.
+    /// Enable [`BinaryCircuitBuilder::with_aligned_projection`] and disable
+    /// word additions for these blocks to allow interleaved witness packing.
+    /// This changes the circuit layout and requires a new key and proofs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the builder reaches its capacity or rejects a binding.
+    pub fn bind_aligned(&self, circuit: &mut BinaryCircuitBuilder) -> Result<(), &'static str> {
+        self.bind_with_layout(circuit, CompressionLayout::Aligned)
+            .map(drop)
+    }
+
+    fn bind_with_layout(
+        &self,
+        circuit: &mut BinaryCircuitBuilder,
+        layout: CompressionLayout,
+    ) -> Result<Vec<BinaryWire>, &'static str> {
         let message = (0..self.preimage.len() * NIBBLE_BITS)
             .map(|_| circuit.input())
             .collect::<Result<Vec<_>, _>>()?;
         for (&cell, bits) in self.preimage.iter().zip(message.chunks_exact(NIBBLE_BITS)) {
             circuit.bind_with_context(cell, bits, &self.personalization)?;
         }
-        let digest = hash(circuit, &self.personalization, &message)?;
+        let digest = hash_with_layout(circuit, &self.personalization, &message, layout)?;
         for (&cell, word) in self.digest.iter().zip(&digest) {
             circuit.bind_with_context(cell, word, &self.personalization)?;
         }
@@ -971,14 +1054,18 @@ mod tests {
             for length in lengths {
                 for personalization in [*b"halo2:BLAKE2b-ok", alternate_personalization] {
                     let inputs: Vec<_> = bytes[..length].iter().copied().flat_map(byte_bits).collect();
-                    for mut builder in [
-                        BinaryCircuitBuilder::new(),
-                        BinaryCircuitBuilder::new().with_constant_folding(),
-                        BinaryCircuitBuilder::new().with_constant_folding()
-                            .with_word_additions(usize::MAX, usize::MAX),
+                    let folded = || BinaryCircuitBuilder::new().with_constant_folding();
+                    for (mut builder, layout) in [
+                        (BinaryCircuitBuilder::new(), CompressionLayout::Standard),
+                        (folded(), CompressionLayout::Standard),
+                        (folded().with_word_additions(usize::MAX, usize::MAX), CompressionLayout::Standard),
+                        (folded().with_aligned_projection(), CompressionLayout::Aligned),
                     ] {
                         let message: Vec<_> = inputs.iter().map(|_| builder.input().unwrap()).collect();
-                        let digest = hash(&mut builder, &personalization, &message).unwrap();
+                        let digest = match layout {
+                            CompressionLayout::Standard => hash(&mut builder, &personalization, &message),
+                            CompressionLayout::Aligned => hash_with_layout(&mut builder, &personalization, &message, layout),
+                        }.unwrap();
                         let digest_slots: Vec<_> = digest.iter().flatten().map(|bit| builder.wire_index(bit).unwrap()).collect();
                         let circuit = builder.build().unwrap();
                         let bits = circuit.evaluate(&inputs).unwrap();

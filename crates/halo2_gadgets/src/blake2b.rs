@@ -95,11 +95,15 @@ fn initial_state(
     initial
 }
 
+// Positions in the second half of the compression state (RFC 7693, section 3.2).
+const COUNTER_WORD: usize = 4;
+const FINAL_FLAG_WORD: usize = 6;
+
 fn compression_iv(bytes: usize, last: bool) -> [u64; DIGEST_WORDS] {
     let mut iv = IV;
-    iv[4] ^= bytes as u64;
+    iv[COUNTER_WORD] ^= bytes as u64;
     if last {
-        iv[6] = !iv[6];
+        iv[FINAL_FLAG_WORD] = !iv[FINAL_FLAG_WORD];
     }
     iv
 }

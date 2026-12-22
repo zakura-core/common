@@ -51,7 +51,22 @@ pub(super) struct RecoveryKey {
     recipe: binary::Recipe,
 }
 
+#[derive(Clone, Copy)]
+enum Blake2bLayout {
+    Standard,
+    Aligned,
+}
+
 impl RecoveryKey {
+    pub(super) fn aligned_for_benchmark(circuit: &IronwoodJoinSplit<true>) -> Result<Self, String> {
+        Self::compile_layout(
+            circuit,
+            layout::Layout::from_circuit(circuit)?,
+            PROFILE,
+            Blake2bLayout::Aligned,
+        )
+    }
+
     /// Only the layout with both membership and PRFexpand in the binary circuit
     /// has a pinned Recovery key.
     pub(super) fn from_circuit(circuit: &IronwoodJoinSplit<true>) -> Result<Self, String> {
@@ -62,33 +77,39 @@ impl RecoveryKey {
         circuit: &IronwoodJoinSplit<true>,
         layout: layout::Layout,
     ) -> Result<Self, String> {
-        let key = Self::compile_layout(circuit, layout, PROFILE)?;
+        let key = Self::compile_layout(circuit, layout, PROFILE, Blake2bLayout::Standard)?;
         if key.key_digest() != KEY_DIGEST {
             return Err("compiled Recovery key differs from the pinned digest".into());
         }
         Ok(key)
     }
 
-    /// Only the fixture generator and the opening-profile test use an unpinned key.
+    /// Compile an unpinned standard key for fixture generation and profile tests.
     #[cfg(test)]
     pub(super) fn compile_for_test(
         circuit: &IronwoodJoinSplit<true>,
         profile: OpeningProfile<'_>,
     ) -> Result<Self, String> {
-        Self::compile_layout(circuit, layout::Layout::from_circuit(circuit)?, profile)
+        Self::compile_layout(
+            circuit,
+            layout::Layout::from_circuit(circuit)?,
+            profile,
+            Blake2bLayout::Standard,
+        )
     }
 
     fn compile_layout(
         circuit: &IronwoodJoinSplit<true>,
         layout: layout::Layout,
         profile: OpeningProfile<'_>,
+        blake2b: Blake2bLayout,
     ) -> Result<Self, String> {
         let (binary, recipe) = binary::compile(
             BinaryCircuitBuilder::new().with_constant_folding(),
             layout.leaves,
             layout.roots,
             &layout.hashes,
-            RECOVERY_HASH_WORD_BUDGETS,
+            blake2b,
         )?;
         let key = HinokiKey::from_circuit_with_separated_binary(
             ROW_LOG,
@@ -299,7 +320,7 @@ mod tests {
                 leaves,
                 roots,
                 &layout.hashes,
-                RECOVERY_HASH_WORD_BUDGETS,
+                Blake2bLayout::Standard,
             );
             assert_eq!(result.unwrap_err(), "repeated recovery leaf or root cell");
         };
@@ -401,7 +422,7 @@ mod tests {
                 layout.leaves,
                 layout.roots,
                 hashes,
-                RECOVERY_HASH_WORD_BUDGETS,
+                Blake2bLayout::Standard,
             )
             .unwrap();
             HinokiKey::from_circuit_with_separated_binary(
