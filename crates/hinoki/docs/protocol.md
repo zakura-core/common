@@ -67,7 +67,7 @@ pads and masks the message before encoding.
 The prover interleaves the message into $L$ lanes. Each lane holds a polynomial
 in the additive FFT basis, which the encoder evaluates on the expanded domain.
 At rate $\rho$, a message of $N$ words yields $\frac{N}{\rho}$ field symbols in
-$\frac{N}{\rho L}$ rows. BLAKE3 hashes each row with a salt into a Merkle leaf
+$\frac{N}{\rho L}$ rows. BLAKE2b-288 hashes each row with a salt into a Merkle leaf
 and the prover sends the root $R_0$.
 
 The root and opening profile, including the compact mixer seed, determine two

@@ -10,7 +10,7 @@
 //! pad of every lane. A data word alone in its block would rest on a single
 //! pad, so the words below the first data word in its block are mixed too.
 
-use super::{F, Hash, random_fields};
+use super::{F, Seed, random_fields};
 use std::io::{BufReader, Read};
 
 pub(super) const PAD_WORDS: usize = 2048;
@@ -24,7 +24,7 @@ pub(super) struct Layout {
 impl Layout {
     /// Select distinct pads within each lane and exclude pads in that lane.
     /// Mixing starts at the block boundary at or below the first data word.
-    fn visit(&self, seed: &Hash, mut mix: impl FnMut(usize, usize, F)) -> Option<()> {
+    fn visit(&self, seed: &Seed, mut mix: impl FnMut(usize, usize, F)) -> Option<()> {
         let start = self.words.checked_sub(self.active)?;
         let first_block = start - start % self.final_lanes;
         if first_block < PAD_WORDS {
@@ -60,7 +60,7 @@ impl Layout {
         Some(())
     }
 
-    pub(super) fn mask(&self, words: &[F], seed: &Hash) -> Option<Vec<F>> {
+    pub(super) fn mask(&self, words: &[F], seed: &Seed) -> Option<Vec<F>> {
         let (data, unused) = words.split_at_checked(self.active)?;
         if unused.iter().any(|&word| word != F::ZERO) {
             return None;
@@ -76,7 +76,7 @@ impl Layout {
         Some(message)
     }
 
-    pub(super) fn extend_weights(&self, weights: &[F], seed: &Hash) -> Option<Vec<F>> {
+    pub(super) fn extend_weights(&self, weights: &[F], seed: &Seed) -> Option<Vec<F>> {
         let (weights, unused) = weights.split_at_checked(self.active)?;
         if unused.iter().any(|&weight| weight != F::ZERO) {
             return None;

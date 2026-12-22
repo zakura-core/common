@@ -595,9 +595,9 @@ fn decoding_and_verification_check_framed_stream_lengths() {
     let check = |stream: fn(&mut HinokiProof) -> &mut Vec<u8>| {
         let mut proof = HinokiProof::from_bytes(&key, &bytes).unwrap();
         let len = stream(&mut proof).len();
-        // An extra hash preserves the opening's alignment. Verification
-        // must consume every stream exactly, even after decoding.
-        stream(&mut proof).extend_from_slice(&[0; 32]);
+        // Append a whole digest so the opening stays aligned.
+        let extra_hash = proof.root.0;
+        stream(&mut proof).extend_from_slice(&extra_hash);
         assert!(!key.verify(instance, &proof));
 
         // Re-encode the length with the payload, so the framing and EOF
@@ -642,10 +642,14 @@ fn compact_beep_round_trips_and_binds_the_mixer_seed() {
     let proof = HinokiProof::from_bytes(&key, &bytes).unwrap();
     assert_eq!(proof.to_bytes(), bytes);
     assert!(key.verify(instance, &proof));
-    let mut tampered = proof.to_bytes();
-    tampered[32] ^= 1;
-    let proof = HinokiProof::from_bytes(&key, &tampered).unwrap();
-    assert!(!key.verify(instance, &proof));
+    // Change the last root byte and the first mixer seed byte independently.
+    let seed_start = proof.root.0.len();
+    for position in [seed_start - 1, seed_start] {
+        let mut tampered = bytes.clone();
+        tampered[position] ^= 1;
+        let changed = HinokiProof::from_bytes(&key, &tampered).unwrap();
+        assert!(!key.verify(instance, &changed), "byte {position}");
+    }
 }
 
 #[test]
