@@ -40,6 +40,12 @@
     two field views on one fixed opening. Concrete.concreteBound counts
     reference failures on full projections separately. No small bound on
     their frequency is established here.
+    After W375Marginal build W375MixerLine, W375ScaleCount, W375Sampling,
+    W375MixerAverage, W375MixerHiding, W375Reserve, W375FirstLoss and
+    W375MixerBudget in order. RandomMixer.averagedFailure averages over
+    raw words and accepted scales. RandomMixer.target requires bounds on
+    two placement and challenge frequencies. W375Bias after W375Sampling
+    compares residue pattern weights with the uniform model.
 
   What the surrounding protocol must supply
   * An efficient public setup, causal query tree and finish procedure modeling
