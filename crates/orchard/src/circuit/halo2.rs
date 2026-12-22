@@ -1726,6 +1726,10 @@ mod recovery;
 #[cfg(feature = "recovery-circuit")]
 pub use recovery::RecoveryBenchmarkFixture;
 
+/// The notes of an IronwoodJoinSplit with their paths, and its public values.
+#[cfg(feature = "recovery-circuit")]
+pub use recovery::{Instance as JoinSplitInstance, JoinSplitWitness};
+
 /// The rehashed note commitment tree of ZIP 2005 that an IronwoodJoinSplit spends from.
 #[cfg(feature = "recovery-circuit")]
 pub use recovery::{LegacyLeaf, RecoveryAnchor, RecoveryPath, RecoveryTree};
@@ -1734,10 +1738,12 @@ pub use recovery::{LegacyLeaf, RecoveryAnchor, RecoveryPath, RecoveryTree};
 #[cfg(feature = "recovery-circuit")]
 pub use recovery::{KeySwitchPath, KeySwitchRoot, KeySwitchTree};
 
-/// The experimental key switch authorization ZKP, which a hardware wallet makes.
+/// The experimental key switch ZKPs: authorization, which a hardware wallet makes, and
+/// validity, which the wallet with its viewing keys makes.
 #[cfg(feature = "recovery-circuit")]
 pub use recovery::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
+    KeySwitchValidityKey,
 };
 
 #[cfg(all(test, feature = "prover-fingerprint"))]
