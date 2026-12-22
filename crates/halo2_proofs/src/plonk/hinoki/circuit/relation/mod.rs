@@ -514,12 +514,13 @@ impl Relation {
         drop(aliases);
         layout.propagate_widths();
         if eliminate_linear_advice {
-            layout.eliminate_linear_advice(bindings.iter().filter_map(
-                |&(_, _, atom)| match atom {
+            layout.eliminate_linear_advice(
+                bindings.iter().filter_map(|&(_, _, atom)| match atom {
                     Atom::Cell(cell) => Some(cell),
                     Atom::Const(_) => None,
-                },
-            ));
+                }),
+                binary.inline_private_advice,
+            );
         }
         let tables: Vec<_> = layout.lookups.iter().map(indexed_table).collect();
         let mut c = Compiler {
