@@ -46,6 +46,14 @@ fn benchmark_var(name: &str, legacy_name: &str) -> Result<String, VarError> {
     }
 }
 
+fn enabled(name: &str) -> bool {
+    match env::var(name).as_deref() {
+        Err(VarError::NotPresent) | Ok("0") => false,
+        Ok("1") => true,
+        _ => panic!("{name} must be 0 or 1"),
+    }
+}
+
 fn main() {
     // Rayon reads this when its global pool is first built. Set it before the
     // fixture constructs or proves anything, and honor an explicit override.
@@ -55,13 +63,20 @@ fn main() {
         unsafe { std::env::set_var("RAYON_NUM_THREADS", DEFAULT_RAYON_THREADS) };
     }
 
-    let (layout, fixture) = match env::var("HINOKI_ALIGNED_BLAKE2B").as_deref() {
-        Err(VarError::NotPresent) | Ok("0") => ("pinned", RecoveryBenchmarkFixture::build()),
-        Ok("1") => (
+    let (layout, fixture) = match (
+        enabled("HINOKI_ALIGNED_BLAKE2B"),
+        enabled("HINOKI_SHARED_PARENTS"),
+    ) {
+        (false, false) => ("pinned", RecoveryBenchmarkFixture::build()),
+        (true, false) => (
             "aligned",
             RecoveryBenchmarkFixture::build_with_aligned_blake2b(),
         ),
-        _ => panic!("HINOKI_ALIGNED_BLAKE2B must be 0 or 1"),
+        (false, true) => (
+            "shared-parents",
+            RecoveryBenchmarkFixture::build_with_shared_parents(),
+        ),
+        (true, true) => panic!("Select only one experimental Recovery layout"),
     };
     let (arithmetic, total) = fixture.opening_columns();
     println!(

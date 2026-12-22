@@ -173,6 +173,12 @@ impl RecoveryBenchmarkFixture {
         Self::build_with_key(RecoveryKey::aligned_for_benchmark)
     }
 
+    /// Build the experimental layout that shares BLAKE2b-288 parent rounds.
+    /// Its keys and proofs differ from those of [`Self::build`].
+    pub fn build_with_shared_parents() -> Self {
+        Self::build_with_key(RecoveryKey::shared_for_benchmark)
+    }
+
     fn build_with_key(
         compile: impl FnOnce(&IronwoodJoinSplit<true>) -> Result<RecoveryKey, String>,
     ) -> Self {
@@ -226,6 +232,23 @@ fn aligned_blake2b_proofs_require_their_own_key() {
     assert_ne!(aligned.key.key_digest(), pinned.key.key_digest());
     let bytes = aligned.prove().unwrap().to_bytes();
     assert!(aligned.decode_and_verify(&bytes));
+    assert!(!pinned.decode_and_verify(&bytes));
+}
+
+#[test]
+#[ignore = "generates a full Recovery proof"]
+fn shared_parents_bind_the_native_anchor() {
+    use crate::backend::ff::Field;
+    let mut fixture = RecoveryBenchmarkFixture::build_with_shared_parents();
+    let bytes = fixture.prove().unwrap().to_bytes();
+    assert!(fixture.decode_and_verify(&bytes));
+    for row in super::ROOT_ROW..super::NULLIFIER_ROW {
+        fixture.instances[super::PRIMARY_COLUMN][row] += Fp::ONE;
+        assert!(!fixture.decode_and_verify(&bytes));
+        fixture.instances[super::PRIMARY_COLUMN][row] -= Fp::ONE;
+    }
+    let pinned = RecoveryBenchmarkFixture::build();
+    assert_ne!(fixture.key.key_digest(), pinned.key.key_digest());
     assert!(!pinned.decode_and_verify(&bytes));
 }
 

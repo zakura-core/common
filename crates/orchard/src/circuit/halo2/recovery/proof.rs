@@ -55,6 +55,7 @@ pub(super) struct RecoveryKey {
 enum Blake2bLayout {
     Standard,
     Aligned,
+    SharedParents,
 }
 
 impl RecoveryKey {
@@ -64,6 +65,15 @@ impl RecoveryKey {
             layout::Layout::from_circuit(circuit)?,
             PROFILE,
             Blake2bLayout::Aligned,
+        )
+    }
+
+    pub(super) fn shared_for_benchmark(circuit: &IronwoodJoinSplit<true>) -> Result<Self, String> {
+        Self::compile_layout(
+            circuit,
+            layout::Layout::from_circuit(circuit)?,
+            PROFILE,
+            Blake2bLayout::SharedParents,
         )
     }
 
