@@ -15,10 +15,9 @@ const DESCRIPTION_PATH: &str =
     "src/circuit_data/circuit_description_ironwood_key_switch_authorization";
 const DEVICE_PROOF_PATH: &str =
     "src/circuit_data/circuit_proof_test_case_ironwood_key_switch_authorization_device.bin";
-/// A proof of vector 0 from the low-memory Hinoki prover's device path,
-/// `DeviceKey::prove_with_tape`, which a Keystone build compiles. Setting
-/// `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` proves it again on the host, along
-/// with the key digest.
+/// A proof of vector 0 from the low-memory Hinoki prover, which a Keystone runs.
+/// Setting `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` proves it again on the host,
+/// along with the key digest.
 const DEVICE_PROOF: &[u8] = include_bytes!(
     "../../../../circuit_data/circuit_proof_test_case_ironwood_key_switch_authorization_device.bin"
 );
@@ -269,8 +268,9 @@ fn verifies_a_device_proof() {
         let instance = case.instance();
         let instance = instance_refs(&instance);
         let bits = preimage_bits(&preimages);
-        let tape = device.witness_tape(&circuit, &instance, &bits).unwrap();
-        let proof = device.prove_with_tape(&instance, &bits, tape).unwrap();
+        let proof = device
+            .prove_circuit_with_binary(&circuit, &instance, &bits)
+            .unwrap();
         fs::write(DEVICE_PROOF_PATH, proof.to_bytes()).expect("write the device proof");
         return;
     }

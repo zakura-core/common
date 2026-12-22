@@ -32,7 +32,7 @@ pub(super) type Digest = [u8; blake3::OUT_LEN];
 
 /// A path in the Orchard-owned rehashed commitment tree.
 #[derive(Clone)]
-pub(super) struct RecoveryPath {
+pub struct RecoveryPath {
     /// The canonical encoding of the extracted commitment followed by rho.
     pub(super) leaf: [u8; 2 * FIELD_BYTES],
     /// Siblings from the leaf level up to the root.
@@ -50,23 +50,30 @@ impl core::fmt::Debug for RecoveryPath {
 }
 
 impl RecoveryPath {
+    /// The path of a zero-value input, whose root the statement does not compare with
+    /// the anchor. `leaf` is the leaf of the input's own note.
+    pub fn dummy(leaf: LegacyLeaf) -> Self {
+        Self {
+            leaf: leaf.encoded(),
+            siblings: [Digest::default(); DEPTH],
+            position: 0,
+        }
+    }
+
     /// Recompute the full BLAKE3 root without reducing it to a field element.
     pub(super) fn native_root(&self) -> Digest {
-        let mut digest = leaf_digest(&self.leaf);
-        for (level, sibling) in self.siblings.iter().enumerate() {
-            let (left, right) = if self.position & (1 << level) == 0 {
-                (digest, *sibling)
-            } else {
-                (*sibling, digest)
-            };
-            digest = parent(level, left, right);
-        }
-        digest
+        path_root(
+            leaf_digest(&self.leaf),
+            self.position,
+            &self.siblings,
+            parent,
+        )
     }
 }
 
+/// A leaf of the rehashed tree: a note's extracted commitment and its `rho`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct LegacyLeaf {
+pub struct LegacyLeaf {
     cmx: ExtractedNoteCommitment,
     rho: Rho,
 }
@@ -81,6 +88,12 @@ impl From<&Note> for LegacyLeaf {
 }
 
 impl LegacyLeaf {
+    /// Constructs the leaf of a note from its extracted commitment and `rho`, which
+    /// are public on the chain.
+    pub fn from_parts(cmx: ExtractedNoteCommitment, rho: Rho) -> Self {
+        Self { cmx, rho }
+    }
+
     pub(super) fn encoded(self) -> [u8; 2 * FIELD_BYTES] {
         let mut encoded = [0; 2 * FIELD_BYTES];
         encoded[..FIELD_BYTES].copy_from_slice(&self.cmx.to_bytes());
@@ -101,106 +114,117 @@ pub(super) fn node_context(level: usize) -> String {
 
 /// Hash two child digests in their left-to-right commitment position order.
 pub(super) fn parent(level: usize, left: Digest, right: Digest) -> Digest {
-    parent_in(&node_context(level), left, right)
-}
-
-/// Hash two child digests under the derive-key context of their level.
-pub(super) fn parent_in(context: &str, left: Digest, right: Digest) -> Digest {
-    let mut hasher = blake3::Hasher::new_derive_key(context);
+    let mut hasher = blake3::Hasher::new_derive_key(&node_context(level));
     hasher.update(&left).update(&right);
     *hasher.finalize().as_bytes()
 }
 
 /// The root of the rehashed tree, which the join-split takes as its anchor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct RecoveryAnchor {
+pub struct RecoveryAnchor {
     pub(super) root: Digest,
 }
 
 impl RecoveryAnchor {
-    /// Encode the low and high halves independently, so no root bits are lost.
+    /// Constructs an anchor from the bytes of a tree root.
+    pub fn from_bytes(root: [u8; 32]) -> Self {
+        Self { root }
+    }
+
+    /// Returns the bytes of the root.
+    pub fn to_bytes(&self) -> [u8; 32] {
+        self.root
+    }
+
+    /// The public limbs of the root.
     pub(super) fn limbs(self) -> [Fp; ROOT_LIMBS] {
-        let (limbs, _) = self.root.as_chunks::<ROOT_LIMB_BYTES>();
-        core::array::from_fn(|limb| Fp::from_u128(u128::from_le_bytes(limbs[limb])))
+        root_limbs(&self.root)
     }
 }
 
-/// Retain populated nodes so fixtures can construct Merkle paths.
-pub(super) struct RecoveryTree {
+/// Encode the low and high halves of a root independently, so no bits are lost.
+pub(super) fn root_limbs(root: &Digest) -> [Fp; ROOT_LIMBS] {
+    let (limbs, _) = root.as_chunks::<ROOT_LIMB_BYTES>();
+    core::array::from_fn(|limb| Fp::from_u128(u128::from_le_bytes(limbs[limb])))
+}
+
+/// The root that a path gives for the leaf digest `digest`. `parent` hashes the two
+/// children of a node at each level.
+pub(super) fn path_root(
+    mut digest: Digest,
+    position: u32,
+    siblings: &[Digest; DEPTH],
+    parent: impl Fn(usize, Digest, Digest) -> Digest,
+) -> Digest {
+    for (level, sibling) in siblings.iter().enumerate() {
+        let (left, right) = if position & (1 << level) == 0 {
+            (digest, *sibling)
+        } else {
+            (*sibling, digest)
+        };
+        digest = parent(level, left, right);
+    }
+    digest
+}
+
+/// The populated nodes of a tree of [`DEPTH`] levels, retained to construct Merkle
+/// paths. The caller hashes the leaves and gives the hash of two children at each
+/// level, so that each tree can hash under its own contexts.
+pub(super) struct Nodes {
     levels: Vec<Vec<Digest>>,
     empty: [Digest; DEPTH + 1],
 }
 
-impl RecoveryTree {
-    /// Use the original commitment position order, including dummy outputs.
-    pub(super) fn build(leaves: impl IntoIterator<Item = LegacyLeaf>) -> Option<Self> {
+impl Nodes {
+    /// Hash the tree over leaf digests in position order, with `empty_leaf` after
+    /// them. Returns `None` if there are more leaves than fit.
+    pub(super) fn build(
+        leaves: impl IntoIterator<Item = Digest>,
+        empty_leaf: Digest,
+        parent: impl Fn(usize, Digest, Digest) -> Digest,
+    ) -> Option<Self> {
         let mut first = Vec::new();
         for leaf in leaves {
             if first.len() as u64 == CAPACITY {
                 return None;
             }
-            first.push(leaf_digest(&leaf.encoded()));
+            first.push(leaf);
         }
-        Self::from_digests(first, EMPTY_CONTEXT, node_context)
-    }
 
-    /// Build a tree over leaf digests that are already hashed, in position order,
-    /// under the contexts of its empty leaves and of each level's nodes.
-    pub(super) fn from_digests(
-        first: Vec<Digest>,
-        empty_context: &str,
-        node_context: impl Fn(usize) -> String,
-    ) -> Option<Self> {
-        if first.len() as u64 > CAPACITY {
-            return None;
-        }
-        let mut empty = [Digest::default(); DEPTH + 1];
-        empty[0] = blake3::derive_key(empty_context, &[]);
+        let mut empty = [empty_leaf; DEPTH + 1];
         let mut levels = Vec::with_capacity(DEPTH + 1);
         levels.push(first);
         for level in 0..DEPTH {
-            let context = node_context(level);
-            empty[level + 1] = parent_in(&context, empty[level], empty[level]);
+            empty[level + 1] = parent(level, empty[level], empty[level]);
             let nodes = levels[level]
                 .chunks(2)
-                .map(|pair| {
-                    let right = pair.get(1).copied().unwrap_or(empty[level]);
-                    parent_in(&context, pair[0], right)
-                })
+                .map(|pair| parent(level, pair[0], pair.get(1).copied().unwrap_or(empty[level])))
                 .collect();
             levels.push(nodes);
         }
         Some(Self { levels, empty })
     }
 
-    pub(super) fn anchor(&self) -> RecoveryAnchor {
-        RecoveryAnchor {
-            root: self.levels[DEPTH]
-                .first()
-                .copied()
-                .unwrap_or(self.empty[DEPTH]),
-        }
+    /// The number of leaves.
+    pub(super) fn leaves(&self) -> usize {
+        self.levels[0].len()
     }
 
-    /// Return a path only if the supplied commitment and rho match the stored leaf.
-    pub(super) fn path(&self, position: u32, leaf: LegacyLeaf) -> Option<RecoveryPath> {
-        let stored = self.levels[0].get(position as usize)?;
-        let leaf = leaf.encoded();
-        if leaf_digest(&leaf) != *stored {
+    /// The root over every leaf, with empty leaves after them.
+    pub(super) fn root(&self) -> Digest {
+        self.levels[DEPTH]
+            .first()
+            .copied()
+            .unwrap_or(self.empty[DEPTH])
+    }
+
+    /// The siblings of the leaf at `position`, from the leaf level up, or `None` if
+    /// `leaf` is not the digest there.
+    pub(super) fn siblings(&self, position: u32, leaf: Digest) -> Option<[Digest; DEPTH]> {
+        let index = position as usize;
+        if *self.levels[0].get(index)? != leaf {
             return None;
         }
-        Some(RecoveryPath {
-            leaf,
-            position,
-            siblings: self.siblings(position)?,
-        })
-    }
-
-    /// The siblings of the leaf at `position`, from the leaf level up, whatever
-    /// that leaf hashes.
-    pub(super) fn siblings(&self, position: u32) -> Option<[Digest; DEPTH]> {
-        let index = position as usize;
-        self.levels[0].get(index)?;
         Some(core::array::from_fn(|level| {
             let sibling = (index >> level) ^ 1;
             self.levels[level]
@@ -208,5 +232,43 @@ impl RecoveryTree {
                 .copied()
                 .unwrap_or(self.empty[level])
         }))
+    }
+}
+
+/// The rehashed tree, with its populated nodes retained to construct Merkle paths.
+pub struct RecoveryTree(Nodes);
+
+impl core::fmt::Debug for RecoveryTree {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("RecoveryTree")
+            .field("leaves", &self.0.leaves())
+            .finish_non_exhaustive()
+    }
+}
+
+impl RecoveryTree {
+    /// Hash the tree over `leaves`. Use the original commitment position order,
+    /// including dummy outputs. Returns `None` if there are more leaves than fit.
+    pub fn build(leaves: impl IntoIterator<Item = LegacyLeaf>) -> Option<Self> {
+        let digests = leaves.into_iter().map(|leaf| leaf_digest(&leaf.encoded()));
+        Nodes::build(digests, blake3::derive_key(EMPTY_CONTEXT, &[]), parent).map(Self)
+    }
+
+    /// The root over every leaf, with empty leaves after them.
+    pub fn anchor(&self) -> RecoveryAnchor {
+        RecoveryAnchor {
+            root: self.0.root(),
+        }
+    }
+
+    /// Return a path only if the supplied commitment and rho match the stored leaf.
+    pub fn path(&self, position: u32, leaf: LegacyLeaf) -> Option<RecoveryPath> {
+        let leaf = leaf.encoded();
+        Some(RecoveryPath {
+            siblings: self.0.siblings(position, leaf_digest(&leaf))?,
+            leaf,
+            position,
+        })
     }
 }

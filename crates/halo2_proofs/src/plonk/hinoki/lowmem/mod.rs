@@ -385,56 +385,6 @@ impl DeviceKey {
             .prove_circuit_with_binary(circuit, instance, inputs)
     }
 
-    /// The advice values the prover reads for this circuit, in the order it
-    /// reads them, so a device without the circuit's synthesizer can prove
-    /// from them with [`DeviceKey::prove_with_tape`].
-    #[cfg(feature = "std")]
-    pub fn witness_tape<C: Circuit<Fp>>(
-        &self,
-        circuit: &C,
-        instance: &[&[Fp]],
-        inputs: &[bool],
-    ) -> Result<Vec<Fp>, String> {
-        let advice = self
-            .key
-            .circuit_advice(circuit, instance, &self.key.advice_selection)?;
-        let tape = core::cell::RefCell::new(Vec::new());
-        self.key
-            .relation
-            .witness_from_advice(instance, inputs, |cell| {
-                let value = advice[self
-                    .key
-                    .advice_selection
-                    .rank(cell)
-                    .expect("compiled advice read")];
-                tape.borrow_mut().push(value);
-                value
-            })?;
-        Ok(tape.into_inner())
-    }
-
-    /// Prove from a [`DeviceKey::witness_tape`]. The proof is the one
-    /// [`DeviceKey::prove_circuit_with_binary`] makes with the same randomness.
-    /// A tape with more or fewer values than the key reads is an error.
-    #[cfg(feature = "std")]
-    pub fn prove_with_tape(
-        &self,
-        instance: &[&[Fp]],
-        inputs: &[bool],
-        tape: Vec<Fp>,
-    ) -> Result<HinokiProof, String> {
-        if tape.len() != self.key.relation.advice_cells().count() {
-            return Err("advice tape length differs from the key's advice reads".into());
-        }
-        let next = core::cell::Cell::new(0);
-        let _mode = LowMemory::enter();
-        self.key.prove_with_advice(instance, inputs, move |_| {
-            let value = tape[next.get()];
-            next.set(next.get() + 1);
-            value
-        })
-    }
-
     /// The key as `DeviceKey::from_bytes` reads it: in postcard, the format
     /// version, the transcript domain the key binds with its length, and the
     /// key. [`DeviceKey::into_bytes_and_frames`] writes it with the schedule
@@ -546,7 +496,7 @@ impl DeviceKey {
     /// These checks catch a mismatched or truncated key, not a malicious one.
     /// A device must authenticate the bytes first, for example by checking a
     /// digest pinned in its firmware.
-    #[cfg(any(feature = "device-prover", all(test, feature = "device-key")))]
+    #[cfg(any(feature = "device-key", feature = "device-prover"))]
     pub fn from_bytes(bytes: &[u8], domain: &'static [u8]) -> Option<Self> {
         let (&version, rest) = bytes.split_first()?;
         if version != DEVICE_KEY_VERSION {

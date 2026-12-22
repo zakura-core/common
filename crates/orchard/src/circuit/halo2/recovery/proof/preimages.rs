@@ -7,14 +7,12 @@
 
 use alloc::{vec, vec::Vec};
 
-use crate::backend::{ff::PrimeField, halo2_proofs::circuit::Value};
+use crate::backend::halo2_proofs::circuit::Value;
 
-use crate::keys::{
-    CommitIvkRandomness, NullifierDerivingKey, SpendAuthorizingKey, SpendValidatingKey,
-};
+use crate::hardware_wallet::KEY_COMMITMENT_EXTRA_BYTES;
 
 use super::super::{
-    FIELD_BYTES, InputNote, IronwoodJoinSplit, KEY_BYTES, OutputNote,
+    FIELD_BYTES, InputNote, IronwoodJoinSplit, JoinSplitWitness, KEY_BYTES, OutputNote, key_bytes,
     note::{PREIMAGE_BYTES, qr_preimage, qr_preimage_from_parts},
     prf_expand::{ASK_DOMAIN, INTERNAL_RIVK_DOMAIN, LEGACY_RIVK_DOMAIN, NK_DOMAIN, PSI_DOMAIN},
 };
@@ -23,19 +21,13 @@ use super::super::{
 const DOMAIN_BYTES: usize = 1;
 /// `ask`, `nk`, external `rivk`, and internal `rivk` are shared by all notes.
 const SHARED_KEY_CALLS: usize = 4;
-/// The calls that derive `ask`, `nk` and the external `rivk` from `sk`. They come
-/// first, and the hardware-wallet form, which witnesses those keys, omits them.
-pub(in crate::circuit::halo2::recovery) const SPENDING_KEY_CALLS: usize = SHARED_KEY_CALLS - 1;
+/// The calls that derive `ask`, `nk` and external `rivk` from `sk`. They come first, and
+/// the key switch validity statement, which witnesses those keys, omits them.
+const SPENDING_KEY_CALLS: usize = SHARED_KEY_CALLS - 1;
 /// Each input and output note derives `psi` and `rcm`.
 const CALLS_PER_NOTE: usize = 2;
 /// Every action has one input and one output note.
 const NOTES_PER_ACTION: usize = 2;
-
-/// The number of calls in a JoinSplit of `notes` inputs and outputs. Every call
-/// is present even when an input or output has zero value.
-pub(super) fn calls(notes: usize) -> usize {
-    SHARED_KEY_CALLS + notes * NOTES_PER_ACTION * CALLS_PER_NOTE
-}
 /// The size of the key-only PRF preimages.
 const KEY_PREIMAGE_BYTES: usize = KEY_BYTES + DOMAIN_BYTES;
 /// The internal-rivk PRF additionally absorbs canonical `ak` and `nk`.
@@ -43,15 +35,33 @@ const INTERNAL_PREIMAGE_BYTES: usize = KEY_PREIMAGE_BYTES + 2 * FIELD_BYTES;
 /// `psi` absorbs the note's canonical `rho` after the key and domain byte.
 const PSI_PREIMAGE_BYTES: usize = KEY_PREIMAGE_BYTES + FIELD_BYTES;
 
-/// The exact call lengths of a JoinSplit of `notes` inputs and outputs, in
-/// synthesis order, independent of witness values.
-pub(in crate::circuit::halo2::recovery) fn lengths(notes: usize) -> Vec<usize> {
+/// The key commitment absorbs `ak`, `nk`, `rivk_ext` and the `extra` bytes.
+const COMMITMENT_PREIMAGE_BYTES: usize =
+    KEY_PREIMAGE_BYTES + 3 * FIELD_BYTES + KEY_COMMITMENT_EXTRA_BYTES;
+
+/// The number of calls in a JoinSplit of `notes` inputs and outputs. Every call is
+/// present even when an input or output has zero value.
+pub(super) const fn calls(notes: usize) -> usize {
+    SHARED_KEY_CALLS + notes * NOTES_PER_ACTION * CALLS_PER_NOTE
+}
+
+/// The exact call lengths of a JoinSplit of `notes` inputs and outputs, in synthesis
+/// order, independent of witness values.
+pub(super) fn lengths(notes: usize) -> Vec<usize> {
     let mut lengths = vec![KEY_PREIMAGE_BYTES; calls(notes)];
     lengths[SHARED_KEY_CALLS - 1] = INTERNAL_PREIMAGE_BYTES;
     for note in lengths[SHARED_KEY_CALLS..].chunks_exact_mut(CALLS_PER_NOTE) {
         note[0] = PSI_PREIMAGE_BYTES;
         note[1] = PREIMAGE_BYTES;
     }
+    lengths
+}
+
+/// The call lengths of a key switch validity statement of `notes` inputs and outputs:
+/// the JoinSplit's without the calls on `sk`, then the commitment's.
+pub(super) fn validity_lengths(notes: usize) -> Vec<usize> {
+    let mut lengths = lengths(notes).split_off(SPENDING_KEY_CALLS);
+    lengths.push(COMMITMENT_PREIMAGE_BYTES);
     lengths
 }
 
@@ -65,20 +75,15 @@ pub(in crate::circuit::halo2::recovery) fn lengths(notes: usize) -> Vec<usize> {
 pub(super) fn capture<const N: usize, const BINARY_BLAKE2B: bool>(
     circuit: &IronwoodJoinSplit<N, BINARY_BLAKE2B>,
 ) -> Result<Vec<Vec<u8>>, &'static str> {
-    let sk = known(circuit.sk.as_ref())?;
+    let sk = known(circuit.authorization.sk.as_ref())?;
     let mut preimages = Vec::with_capacity(calls(N));
     for domain in [ASK_DOMAIN, NK_DOMAIN, LEGACY_RIVK_DOMAIN] {
         preimages.push(prf(sk.to_bytes(), domain, &[]));
     }
 
-    // `SpendAuthorizingKey` normalizes the sign of its validating point, but
-    // not its x-coordinate. These are the same canonical bytes that
-    // `internal_rivk_limbs` obtains from the reduced external rivk, ak and nk.
-    let external_rivk = CommitIvkRandomness::from(sk).inner().to_repr();
-    let ak = SpendValidatingKey::from(&SpendAuthorizingKey::from(sk)).to_bytes();
-    let nk = NullifierDerivingKey::from(sk).to_bytes();
+    let [ak, nk, external_rivk] = known(circuit.keys)?;
     preimages.push(prf(&external_rivk, INTERNAL_RIVK_DOMAIN, &[&ak, &nk]));
-    preimages.extend(note_calls(&circuit.inputs, &circuit.outputs)?);
+    push_note_calls(&mut preimages, &circuit.inputs, &circuit.outputs)?;
 
     debug_assert_eq!(
         preimages.iter().map(Vec::len).collect::<Vec<_>>(),
@@ -87,13 +92,26 @@ pub(super) fn capture<const N: usize, const BINARY_BLAKE2B: bool>(
     Ok(preimages)
 }
 
-/// The `psi` and `rcm` preimages of each input and its corresponding output, in
-/// synthesis order. The hardware-wallet form shares these calls.
-pub(in crate::circuit::halo2::recovery) fn note_calls(
+/// Encode the hash inputs of a key switch validity statement, in the order of its
+/// synthesis. `commitment` is the preimage of its key commitment.
+pub(super) fn capture_validity<const N: usize>(
+    witness: &JoinSplitWitness<N>,
+    commitment: Vec<u8>,
+) -> Result<Vec<Vec<u8>>, &'static str> {
+    let (inputs, outputs) = witness.notes();
+    let [ak, nk, rivk] = key_bytes(witness.viewing_key());
+    let mut preimages = vec![prf(&rivk, INTERNAL_RIVK_DOMAIN, &[&ak, &nk])];
+    push_note_calls(&mut preimages, &inputs, &outputs)?;
+    preimages.push(commitment);
+    Ok(preimages)
+}
+
+/// Encode the `psi` and `rcm` calls of each input and its corresponding output.
+fn push_note_calls(
+    preimages: &mut Vec<Vec<u8>>,
     inputs: &[InputNote],
     outputs: &[OutputNote],
-) -> Result<Vec<Vec<u8>>, &'static str> {
-    let mut preimages = Vec::with_capacity(inputs.len() * NOTES_PER_ACTION * CALLS_PER_NOTE);
+) -> Result<(), &'static str> {
     for (input, output) in inputs.iter().zip(outputs) {
         let input = known(input.note.as_ref())?;
         preimages.push(prf(
@@ -117,21 +135,17 @@ pub(in crate::circuit::halo2::recovery) fn note_calls(
             .to_vec(),
         );
     }
-    Ok(preimages)
+    Ok(())
 }
 
 /// Read a proving witness without making a missing value affect the call schedule.
-pub(in crate::circuit::halo2::recovery) fn known<T>(value: Value<T>) -> Result<T, &'static str> {
+pub(super) fn known<T>(value: Value<T>) -> Result<T, &'static str> {
     let mut known = None;
     value.map(|value| known = Some(value));
     known.ok_or("missing Orchard BLAKE2b preimage witness")
 }
 
-pub(in crate::circuit::halo2::recovery) fn prf(
-    key: &[u8; KEY_BYTES],
-    domain: u8,
-    inputs: &[&[u8]],
-) -> Vec<u8> {
+fn prf(key: &[u8; KEY_BYTES], domain: u8, inputs: &[&[u8]]) -> Vec<u8> {
     let mut preimage = key.to_vec();
     preimage.push(domain);
     for input in inputs {
@@ -142,20 +156,26 @@ pub(in crate::circuit::halo2::recovery) fn prf(
 
 #[cfg(test)]
 mod tests {
-    use crate::backend::group::Curve;
-    use crate::backend::halo2_proofs::plonk::Circuit;
+    use crate::backend::{ff::PrimeField, group::Curve, halo2_proofs::plonk::Circuit};
     use proptest::prelude::*;
     use zcash_spec::PrfExpand;
 
     use crate::{
         Note, NoteVersion,
-        keys::{Scope, testing::arb_spending_key},
+        keys::{
+            CommitIvkRandomness, FullViewingKey, NullifierDerivingKey, Scope, SpendAuthorizingKey,
+            SpendValidatingKey, testing::arb_spending_key,
+        },
         note::{PRF_EXPAND_PERSONALIZATION, testing::arb_note},
         spec::{to_base, to_scalar},
         value::{NoteValue, testing::arb_note_value},
     };
 
-    use super::super::super::{InputNote, OutputNote, PINNED_NOTES, testing::join_split_fixture};
+    use super::super::super::{
+        InputNote, OutputNote,
+        authorization::Authorization,
+        testing::{NOTES, join_split_fixture},
+    };
     use super::*;
 
     /// Native-only encoding checks are cheap enough to exercise several witnesses.
@@ -190,8 +210,12 @@ mod tests {
         ) {
             // Ownership, membership and balance are irrelevant to extracting the
             // actual witnessed hash inputs. The arithmetic circuit checks them.
-            let circuit: IronwoodJoinSplit<PINNED_NOTES, true> = IronwoodJoinSplit {
-                sk: Value::known(sk),
+            let circuit: IronwoodJoinSplit<NOTES, true> = IronwoodJoinSplit {
+                keys: Value::known(key_bytes(&FullViewingKey::from(&sk))),
+                authorization: Authorization {
+                    sk: Value::known(sk),
+                    ..Authorization::unknown()
+                },
                 inputs: inputs.each_ref().map(|note| InputNote {
                     note: Value::known(*note),
                     g_d: Value::known(note.recipient().g_d().to_affine()),
@@ -207,8 +231,8 @@ mod tests {
                 }),
             };
             let calls = capture(&circuit).unwrap();
-            prop_assert_eq!(calls.iter().map(Vec::len).collect::<Vec<_>>(), lengths(PINNED_NOTES));
-            let sk = known(circuit.sk.as_ref()).unwrap();
+            prop_assert_eq!(calls.iter().map(Vec::len).collect::<Vec<_>>(), lengths(NOTES));
+            let sk = known(circuit.authorization.sk.as_ref()).unwrap();
             prop_assert_eq!(digest(&calls[0]), PrfExpand::ORCHARD_ASK.with(sk.to_bytes()));
             prop_assert_eq!(digest(&calls[1]), PrfExpand::ORCHARD_NK.with(sk.to_bytes()));
             prop_assert_eq!(digest(&calls[2]), PrfExpand::ORCHARD_RIVK.with(sk.to_bytes()));
@@ -231,7 +255,7 @@ mod tests {
             for output in &mut circuit.outputs {
                 output.value = Value::known(NoteValue::ZERO);
             }
-            prop_assert_eq!(capture(&circuit).unwrap().iter().map(Vec::len).collect::<Vec<_>>(), lengths(PINNED_NOTES));
+            prop_assert_eq!(capture(&circuit).unwrap().iter().map(Vec::len).collect::<Vec<_>>(), lengths(NOTES));
             prop_assert!(capture(&circuit.without_witnesses()).is_err());
         }
     }
@@ -239,11 +263,15 @@ mod tests {
     #[test]
     fn rejects_each_missing_hash_input() {
         let (mut circuit, _) = join_split_fixture();
-        let sk = circuit.sk;
-        circuit.sk = Value::unknown();
+        let sk = circuit.authorization.sk;
+        circuit.authorization.sk = Value::unknown();
         assert!(capture(&circuit).is_err());
-        circuit.sk = sk;
-        for index in 0..PINNED_NOTES {
+        circuit.authorization.sk = sk;
+        let keys = circuit.keys;
+        circuit.keys = Value::unknown();
+        assert!(capture(&circuit).is_err());
+        circuit.keys = keys;
+        for index in 0..NOTES {
             let note = circuit.inputs[index].note;
             circuit.inputs[index].note = Value::unknown();
             assert!(capture(&circuit).is_err());

@@ -18,7 +18,7 @@ leaves that x-coordinate unchanged.
 
 Public inputs: `C : B^Y[64]` and a message `M : B^Y[32]`.
 
-Witness: `sk : B^Y[32]`, `r : B^Y[32]` and `extra : B^Y[32]`.
+Witness: `sk : B^Y[32]`, `r : B^Y[32]` and `extra : B^Y[36]`.
 
 The proof shows that:
 
@@ -35,7 +35,9 @@ it through its transcript, as the JoinSplit binds `SigHash`, which makes the pro
 a signature of knowledge on `M`.
 
 What `extra` and `M` carry belongs to the spend design. A proof made once at
-setup might commit in `extra` to the digest of a key that authorizes later spends.
+setup commits in `extra` to the public key that authorizes later spends, for
+example a 36-byte Bonsai key. It commits to the key itself, so no shorter digest
+of it weakens the binding below.
 A proof made for each spend would sign that spend's `SigHash` as `M` instead.
 
 `C` is eight little-endian 64-bit words in the first instance column. `M` is two
@@ -61,10 +63,12 @@ other column length or a word out of range, so each `(C, M)` has one encoding.
 **Hiding.** `PRF^expand` is a pseudorandom function (§ 4.1.2). Under a uniform,
 secret `r`, `C` reveals nothing about the keys or `extra`. A wallet derives `r`
 as the first 32 bytes of `PRF^expand_sk([0xFD])`
-(`KeyCommitmentTrapdoor::from_spending_key`), so `r` is as secret as `sk` and the
-wallet can recompute it to open `C` again. One `sk` always gives the same `r`, so
-its commitments differ only by `extra`: two with different `extra` can't be
-linked, and the same `extra` gives the same `C`. The proof hides
+(`KeyCommitmentTrapdoor::from_spending_key`), so `r` looks uniform to anyone
+without `sk`, and the wallet can recompute it to open `C` again. The device also
+gives `r` to the phone it pairs with. `r` authorizes nothing, but with the viewing
+keys and `extra` it shows which `C` is the wallet's. One `sk` always gives the same
+`r`, so its commitments differ only by `extra`: two with different `extra` can't be
+linked without `r`, and the same `extra` gives the same `C`. The proof hides
 `sk`, `r` and `extra` only as far as Hinoki's witness masking does, and Halo 2
 still lists a complete zero-knowledge analysis of Hinoki as open.
 
@@ -99,8 +103,8 @@ soundness. Halo 2 still lists a complete soundness analysis of Hinoki as open, f
 both profiles alike.
 
 **Security level.** `C` keeps the full 64-byte output, so it clears a 144-bit
-collision margin. The 128-bit parts are Hinoki's round-by-round target, `M`, and
-`extra` when it carries a 32-byte digest.
+collision margin, and it binds all of `extra`. The 128-bit parts are Hinoki's
+round-by-round target and `M`.
 
 # What a circuit that opens `C` must do
 

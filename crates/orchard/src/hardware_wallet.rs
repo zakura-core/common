@@ -1,7 +1,7 @@
 //! The parts of the hardware wallet key switch that need no prover: the key
-//! commitment and its trapdoor. A hardware wallet commits to its keys with these
-//! alone. The statement that opens the commitment is
-//! `circuit::KeySwitchAuthKey`, behind the `recovery-circuit` feature.
+//! commitment and its trapdoor, and the notes of a JoinSplit. A hardware wallet commits
+//! to its keys and checks what it approves with these alone. The statement that opens
+//! the commitment is `circuit::KeySwitchAuthKey`, behind the `recovery-circuit` feature.
 //!
 //! With the `key-switch-device` feature, [`device`] proves key switch authorization on
 //! the device itself, without `std`.
@@ -15,9 +15,7 @@ mod join_split;
 #[cfg(any(feature = "recovery-circuit", feature = "key-switch-device"))]
 pub(crate) mod key_switch;
 
-pub use join_split::{
-    JOINSPLIT_SIZES, JoinSplitPublic, JoinSplitWitness, PaymentAuthorization, TreePath,
-};
+pub use join_split::JoinSplitNotes;
 
 use crate::{
     keys::{FullViewingKey, SpendingKey},
@@ -32,8 +30,9 @@ pub(crate) const COMMITMENT_DOMAIN: u8 = 0xfe;
 /// The `PRF^expand` domain that derives `r` from `sk`, in
 /// [`KeyCommitmentTrapdoor::from_spending_key`]. Not yet assigned either.
 const TRAPDOOR_DOMAIN: u8 = 0xfd;
-/// The byte length of the data committed beside the keys.
-pub(crate) const KEY_COMMITMENT_EXTRA_BYTES: usize = 32;
+/// The byte length of the data committed beside the keys, which fits a Bonsai v2
+/// public key.
+pub(crate) const KEY_COMMITMENT_EXTRA_BYTES: usize = 36;
 /// The byte length of a key commitment: the whole `PRF^expand` output.
 pub(crate) const KEY_COMMITMENT_BYTES: usize = blake2b_simd::OUTBYTES;
 /// The leading bytes of the `PRF^expand_sk` calls in [`DeviceSecrets::derive`]. No
@@ -46,9 +45,6 @@ pub const BONSAI_SECRET_BYTES: usize = 36;
 /// The byte length of a Bonsai key's public seed: one W375 node.
 pub const BONSAI_PUBLIC_SEED_BYTES: usize = NODE / u8::BITS as usize;
 
-/// The personalization of the BLAKE2b-512 digest whose first 32 bytes are a
-/// Bonsai key's digest.
-pub(crate) const BONSAI_KEY_ID_PERSONALIZATION: &[u8; 16] = b"ZcashBonsaiKeyID";
 /// Bits of a W375 node: an 18-byte public seed, root, chain value or path sibling.
 pub(crate) const NODE: usize = 8 * 18;
 /// FORS openings, each a secret and a path of this height.
@@ -80,8 +76,8 @@ pub(crate) const CONTEXT: &[u8] = b"Zcash Ironwood HW spend";
 pub struct KeyCommitment([u8; KEY_COMMITMENT_BYTES]);
 
 /// The `extra` bytes that a [`KeyCommitment`] binds beside the keys. What they
-/// carry belongs to the spend design, for example the digest of a key that
-/// authorizes later spends.
+/// carry belongs to the spend design, for example the public key that authorizes
+/// later spends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyCommitmentExtra([u8; KEY_COMMITMENT_EXTRA_BYTES]);
 
@@ -143,7 +139,9 @@ impl KeyCommitmentTrapdoor {
     ///
     /// Opening the commitment again needs `r`, so it comes from `sk` rather than
     /// a random source: a wallet restored from its seed recovers it, and a device
-    /// can hand it to the phone it pairs with. It stays as secret as `sk`.
+    /// can hand it to the phone it pairs with. It authorizes nothing, but with the
+    /// viewing keys it shows which commitment is the wallet's, so keep it as private
+    /// as those keys.
     pub fn from_spending_key(sk: &SpendingKey) -> Self {
         let digest = blake2b_simd::Params::new()
             .personal(PRF_EXPAND_PERSONALIZATION)
@@ -238,28 +236,14 @@ pub struct BonsaiProfile {
     pub context: &'static [u8],
 }
 
-/// The v2 profile of `zpq-blake2-160` (W375).
+/// The v2 profile of `zpq-blake2-160` (W375). A key commitment binds its public key as
+/// the `extra` bytes.
 pub const BONSAI_V2: BonsaiProfile = BonsaiProfile {
     name: "zpq-blake2-160 v2 (W375)",
     public_key_bytes: PUBLIC_KEY_BYTES,
     signature_bytes: SIGNATURE_BYTES,
     context: CONTEXT,
 };
-
-impl BonsaiProfile {
-    /// The digest `k` of a Bonsai public key, which a key commitment binds as its
-    /// `extra` bytes: the first half of BLAKE2b-512 under `ZcashBonsaiKeyID`.
-    pub fn key_digest(&self, public_key: &[u8]) -> KeyCommitmentExtra {
-        let digest = blake2b_simd::Params::new()
-            .personal(BONSAI_KEY_ID_PERSONALIZATION)
-            .hash(public_key);
-        KeyCommitmentExtra::from_bytes(
-            digest.as_bytes()[..KEY_COMMITMENT_EXTRA_BYTES]
-                .try_into()
-                .expect("a prefix of a BLAKE2b-512 digest"),
-        )
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -296,31 +280,5 @@ mod tests {
             secrets.trapdoor.to_bytes(),
             KeyCommitmentTrapdoor::from_spending_key(&sk).to_bytes()
         );
-    }
-
-    /// A W375 public key and its digest, computed with Python's `hashlib`:
-    ///
-    /// ```python
-    /// public_key = hashlib.blake2b(
-    ///     b"orchard hardware wallet vector bonsai public key", digest_size=36).digest()
-    /// digest = hashlib.blake2b(public_key, digest_size=64,
-    ///     person=b"ZcashBonsaiKeyID").digest()[:32]
-    /// ```
-    const BONSAI_PUBLIC_KEY: [u8; PUBLIC_KEY_BYTES] = [
-        0x65, 0xa6, 0x52, 0x70, 0xc1, 0xe4, 0x0a, 0xc4, 0xaa, 0xd8, 0x72, 0x2a, 0xc2, 0x38, 0x23,
-        0x5c, 0xc3, 0x43, 0x9d, 0xb1, 0x8f, 0x56, 0xf2, 0x96, 0x66, 0x59, 0xa8, 0x6e, 0xd9, 0x4b,
-        0x4a, 0x7c, 0x21, 0x1b, 0x39, 0xfc,
-    ];
-    /// See [`BONSAI_PUBLIC_KEY`].
-    const BONSAI_KEY_DIGEST: [u8; KEY_COMMITMENT_EXTRA_BYTES] = [
-        0x12, 0x44, 0x11, 0x04, 0x39, 0x39, 0x4a, 0x20, 0x49, 0x09, 0x07, 0x5a, 0x80, 0x7b, 0xc9,
-        0xbb, 0xdc, 0x3d, 0xce, 0xe3, 0x1e, 0x94, 0x43, 0xe2, 0x8a, 0xff, 0x75, 0x35, 0x34, 0x91,
-        0x91, 0xe7,
-    ];
-
-    #[test]
-    fn bonsai_key_digest_matches_an_independent_vector() {
-        let digest = BONSAI_V2.key_digest(&BONSAI_PUBLIC_KEY);
-        assert_eq!(digest.to_bytes(), BONSAI_KEY_DIGEST);
     }
 }

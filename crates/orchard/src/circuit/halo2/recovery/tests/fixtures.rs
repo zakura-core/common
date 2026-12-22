@@ -8,28 +8,29 @@ use crate::backend::halo2_proofs::{dev::MockProver, plonk::Circuit};
 use crate::constants::L_VALUE;
 
 use super::super::{
-    BALANCE_COLUMN, BALANCE_ROW, FIELD_BYTES, Fp, NULLIFIER_ROW, PINNED_NOTES, PRIMARY_COLUMN,
+    BALANCE_COLUMN, BALANCE_ROW, FIELD_BYTES, Fp, IronwoodJoinSplit, NULLIFIER_ROW, PRIMARY_COLUMN,
     ROOT_ROW, SIGHASH_COLUMN, commitment_row,
     proof::{PROFILE, RecoveryKey},
     row_log,
 };
-use super::join_split_fixture;
+use super::{NOTES, columns, join_split_fixture, key_switch_root};
 
 const DESCRIPTION_PATH: &str = "src/circuit_data/circuit_description_ironwood_recovery";
+const FIVE_NOTE_DESCRIPTION_PATH: &str = "src/circuit_data/circuit_description_ironwood_recovery_5";
 const PROOF_PATH: &str = "src/circuit_data/circuit_proof_test_case_ironwood_recovery.bin";
 
 #[test]
 fn stored_join_split_proof_verifies() {
     let (circuit, instance) = join_split_fixture();
     let circuit = circuit.with_blake2b::<true>();
-    let instances = instance.to_halo2_instance();
+    let instances = columns(&instance);
     let anchor = instance.anchor.root;
-    let fixture = MockProver::run(row_log(PINNED_NOTES), &circuit, instances.clone()).unwrap();
+    let fixture = MockProver::run(row_log(NOTES), &circuit, instances.clone()).unwrap();
     if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
         let key = RecoveryKey::compile_for_test(&circuit, PROFILE).unwrap();
         fixture.assert_satisfied();
         let start = Instant::now();
-        let proof = key.prove(&circuit, &instance).unwrap();
+        let proof = key.prove(&circuit, &instance, &key_switch_root()).unwrap();
         println!("join_split proving_ms={}", start.elapsed().as_millis());
         drop(fixture);
         let start = Instant::now();
@@ -37,6 +38,9 @@ fn stored_join_split_proof_verifies() {
         println!("join_split verification_ms={}", start.elapsed().as_millis());
 
         fs::write(DESCRIPTION_PATH, key.key_digest()).expect("write the key digest");
+        let five = IronwoodJoinSplit::<5, true>::unknown();
+        let five = RecoveryKey::compile_for_test(&five, PROFILE).unwrap();
+        fs::write(FIVE_NOTE_DESCRIPTION_PATH, five.key_digest()).expect("write the key digest");
         let bytes = proof.to_bytes();
         let mut case = anchor.to_vec();
         for field in instances.iter().flatten() {
@@ -77,7 +81,7 @@ fn stored_join_split_proof_verifies() {
     assert!(key.verify_instances(&canonical, &proof));
     let mut wrong_anchor = instance;
     wrong_anchor.anchor.root[0] ^= 1;
-    assert!(!key.verify(&wrong_anchor, &proof));
+    assert!(!key.verify(&wrong_anchor, &key_switch_root(), &proof));
     assert!(
         key.decode_proof(&canonical, &encoded_proof[..encoded_proof.len() - 1])
             .is_none()
@@ -91,8 +95,8 @@ fn stored_join_split_proof_verifies() {
         (PRIMARY_COLUMN, ROOT_ROW + 1),
         (PRIMARY_COLUMN, NULLIFIER_ROW),
         (PRIMARY_COLUMN, NULLIFIER_ROW + 1),
-        (PRIMARY_COLUMN, commitment_row(PINNED_NOTES)),
-        (PRIMARY_COLUMN, commitment_row(PINNED_NOTES) + 1),
+        (PRIMARY_COLUMN, commitment_row(NOTES)),
+        (PRIMARY_COLUMN, commitment_row(NOTES) + 1),
         (SIGHASH_COLUMN, 0),
         (SIGHASH_COLUMN, 1),
         (BALANCE_COLUMN, BALANCE_ROW),

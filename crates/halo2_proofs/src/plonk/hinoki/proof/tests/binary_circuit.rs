@@ -395,9 +395,8 @@ impl DeviceKeys {
     }
 
     /// The stock key's proof under fixed randomness, after asserting that
-    /// the device key's and the read-back key's proofs, from the circuit and
-    /// from the advice tape, and the split key's proof from its advice on
-    /// [`TEST_DEVICE`], equal it byte for byte.
+    /// the device key's and the read-back key's proofs, and the split key's
+    /// proof from its advice on [`TEST_DEVICE`], equal it byte for byte.
     pub(super) fn prove<C: Circuit<Fp>>(
         &self,
         circuit: &C,
@@ -413,12 +412,9 @@ impl DeviceKeys {
             self.stock
                 .prove_circuit_with_binary(circuit, instance, inputs)
         });
-        let tape = self.device.witness_tape(circuit, instance, inputs).unwrap();
         for key in [&self.device, &self.read_back] {
-            let direct = fixed(&|| key.prove_circuit_with_binary(circuit, instance, inputs));
-            assert_eq!(direct, expected);
-            let taped = fixed(&|| key.prove_with_tape(instance, inputs, tape.clone()));
-            assert_eq!(taped, expected);
+            let proof = fixed(&|| key.prove_circuit_with_binary(circuit, instance, inputs));
+            assert_eq!(proof, expected);
         }
         #[cfg(feature = "device-prover")]
         {
@@ -498,9 +494,9 @@ fn words_witness_of(x: u8, y: u8) -> (Words, [Fp; 1], Vec<bool>) {
     (words, public, inputs)
 }
 
-// A device key's proofs, from the circuit, from its advice tape and from a
-// copy read back from its bytes, equal the stock key's byte for byte under
-// the same randomness, so they pass the same checks under the stock verifier.
+// A device key's proofs, and those of a copy read back from its bytes, equal
+// the stock key's byte for byte under the same randomness, so they pass the
+// same checks under the stock verifier.
 #[cfg(feature = "device-key")]
 #[test]
 fn device_key_proves_as_the_stock_key() {
@@ -509,20 +505,6 @@ fn device_key_proves_as_the_stock_key() {
         |cells, public, inputs| keys.prove(cells, &[public], inputs),
         |public, bytes| keys.verify(&[public], bytes),
     );
-
-    // A tape of the wrong length is an error rather than a panic.
-    let (words, public, inputs) = words_witness();
-    let tape = keys
-        .device
-        .witness_tape(&words, &[&public], &inputs)
-        .unwrap();
-    for wrong in [&tape[1..], &[&tape[..], &[Fp::ZERO]].concat()[..]] {
-        assert!(
-            keys.device
-                .prove_with_tape(&[&public], &inputs, wrong.to_vec())
-                .is_err()
-        );
-    }
 }
 
 // A device's generator is a device proof's only randomness: without entropy

@@ -2,13 +2,16 @@
 //!
 //! The statement lets a wallet move its Ironwood notes when discrete logarithms on
 //! Pallas are no longer hard to find. A RedPallas signature cannot authorize a spend
-//! then, so the proof itself shows knowledge of the spending key.
+//! then, so the proof itself shows what authorizes the spend: knowledge of the spending
+//! key, or a signature from a hardware wallet that switched keys. It doesn't show which.
 //!
-//! One spending key authorizes every input. The circuit takes as many inputs as
-//! outputs, one of the sizes in `JOINSPLIT_SIZES`, and:
+//! Every input is under the same keys. The circuit has `N` inputs and `N` outputs, where
+//! `N` is 2 or 5, and:
 //!
-//! - derives `ak`, `nk` and both `rivk` from `sk`, and from them the incoming viewing
-//!   key of each scope ([`derive_keys`]);
+//! - witnesses `ak`, `nk` and the external `rivk`, and requires that a spending key or a
+//!   hardware wallet authorizes a spend under them ([`authorization`]);
+//! - derives the internal `rivk` from them, and the incoming viewing key of each scope
+//!   ([`viewing_keys`]);
 //! - for each input, derives `psi` and the quantum-recoverable `rcm` from `rseed` and
 //!   the fields of the note, recomputes the note commitment and the nullifier, and
 //!   checks the path of the note in the rehashed commitment tree to the public anchor
@@ -33,7 +36,9 @@
 //!   the ZIP 2005 derivations on it and encode the fields of a note. `prf_expand` and
 //!   `keys` live in `hardware_wallet::key_switch`, since the key switch statement,
 //!   which a hardware wallet builds without `std`, uses them too;
-//! - `tree` is the rehashed tree, outside the circuit.
+//! - `authorization` ties the shared keys to a spending key or a hardware wallet;
+//! - `tree` is the rehashed tree and `key_switch_tree` the tree of key switches, outside
+//!   the circuit.
 //!
 //! The pinned fixtures are under `src/circuit_data`. The fixed bases, the Sinsemilla
 //! domains, the note and key types, `AddChip` and `assign_free_advice` come from the
@@ -79,8 +84,9 @@
 //! masking for zero knowledge, the hash columns outside the arithmetic
 //! opening, and the masked fp64 bridge.
 //! The Pallas circuit binds the leaf data to the note and exposes it to the
-//! backend, which proves both BLAKE3 paths against the public anchor. Key
-//! generation rejects a binary circuit that leaves a leaf or root cell unbound.
+//! backend, which proves every BLAKE3 path against the public anchor. Key
+//! generation rejects a binary circuit that leaves a leaf or root cell unbound, or a
+//! cell of a hardware wallet's authorization.
 //! The module is compiled only with the experimental
 //! `recovery-circuit` feature. Its tests synthesize the circuit many times over, so run
 //! them in release mode:
@@ -102,7 +108,7 @@ use crate::backend::halo2_gadgets::{
     ecc::chip::{CompleteCurveConfig, FixedPoint as _},
     sinsemilla::{CommitDomains, HashDomains},
     utilities::{
-        reduction::{CanonicalWords, CheckedWord, ReductionConfig},
+        reduction::{CanonicalWords, CheckedWord, ReductionConfig, le_words},
         rigidity::{self, Witness},
     },
 };
@@ -116,19 +122,20 @@ use crate::backend::halo2_proofs::{
 use crate::backend::pasta_curves::pallas::{self, Base as Fp, Scalar};
 use crate::{
     constants::{L_ORCHARD_BASE, OrchardCommitDomains, fixed_bases::OrchardBaseFieldBases},
-    keys::{Scope, SpendingKey},
+    keys::{FullViewingKey, Scope},
     note::{ExtractedNoteCommitment, Note, Nullifier, PRF_EXPAND_PERSONALIZATION, RandomSeed, Rho},
     value::{NoteValue, Sign, ValueSum},
 };
 
 use self::{
+    authorization::Authorization,
     keys::{internal_rivk_limbs, legacy_key_limbs, spend_validating_key_x},
     note::{
         POINT_BITS, PSI_WORD, RHO_WORD, VALUE_WORD, base_bits, bind_point_encoding, note_commit,
         note_hash_limbs, qr_preimage, qr_preimage_from_parts,
     },
     payment::Config as PaymentConfig,
-    tree::{ROOT_LIMBS, RecoveryAnchor, RecoveryPath},
+    tree::ROOT_LIMBS,
 };
 use super::gadget::{
     AddInstruction,
@@ -138,22 +145,28 @@ use super::gadget::{
 // The ZIP 2005 derivations, which the key switch authorization statement shares.
 use crate::hardware_wallet::key_switch::{keys, prf_expand};
 
-mod hardware;
+mod authorization;
+mod join_split;
 mod key_switch_authorization;
+mod key_switch_tree;
+mod key_switch_validity;
 mod note;
 mod payment;
 mod proof;
 mod testing;
 mod tree;
+mod witness;
 
-pub use hardware::{
-    HardwareTree, PaymentKey, SoftwareKey, TreeKind, ValidityKey, note_leaf, note_leaf_of_bytes,
-    registration_leaf,
-};
+pub use authorization::{HardwareAuthorization, SpendAuthorization};
+pub use join_split::JoinSplitKey;
 pub use key_switch_authorization::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
+pub use key_switch_tree::{KeySwitchPath, KeySwitchRoot, KeySwitchTree};
+pub use proof::KeySwitchValidityKey;
 pub use testing::RecoveryBenchmarkFixture;
+pub use tree::{LegacyLeaf, RecoveryAnchor, RecoveryPath, RecoveryTree};
+pub use witness::JoinSplitWitness;
 #[cfg(test)]
 mod tests;
 
@@ -165,23 +178,17 @@ const WORD_BYTES: usize = size_of::<u64>();
 const FIELD_WORDS: usize = FIELD_BYTES / WORD_BYTES;
 const WORD_BITS: usize = u64::BITS as usize;
 
-use crate::hardware_wallet::{JOINSPLIT_SIZES, KEY_BYTES};
-/// The JoinSplit size of the pinned Recovery key, its fixtures and its benchmark.
-const PINNED_NOTES: usize = 2;
+use crate::hardware_wallet::KEY_BYTES;
 
-/// Circuit domain size for the BLAKE2b layout with one lane per note, for each of
-/// `JOINSPLIT_SIZES`. Two notes keep the pinned key's. Five take the smallest that
-/// fits.
-const ROW_LOGS: [u32; JOINSPLIT_SIZES.len()] = [16, 14];
-
-/// The circuit domain size for a JoinSplit of `notes` inputs and outputs, one of
-/// `JOINSPLIT_SIZES`.
-fn row_log(notes: usize) -> u32 {
-    let size = JOINSPLIT_SIZES
-        .iter()
-        .position(|&size| size == notes)
-        .expect("a supported JoinSplit size");
-    ROW_LOGS[size]
+/// Circuit domain size for the BLAKE2b layout with one lane per note, for a JoinSplit
+/// of `notes` inputs and outputs. Using another size fails to compile. The five-note
+/// one fits only with BLAKE2b in the binary circuit, as every proof has it.
+const fn row_log(notes: usize) -> u32 {
+    match notes {
+        2 => 16,
+        5 => 14,
+        _ => panic!("a JoinSplit has 2 or 5 inputs and outputs"),
+    }
 }
 
 // The public inputs, by instance column and row. `Config::configure` creates the
@@ -194,15 +201,13 @@ const PRIMARY_COLUMN: usize = 0;
 const ROOT_ROW: usize = 0;
 const NULLIFIER_ROW: usize = ROOT_ROW + ROOT_LIMBS;
 
-/// The row of the first output commitment, after a nullifier for each of `notes`
-/// inputs.
-fn commitment_row(notes: usize) -> usize {
+/// The row of the first of `notes` output commitments, which follow the nullifiers.
+const fn commitment_row(notes: usize) -> usize {
     NULLIFIER_ROW + notes
 }
 
-/// The length of the primary column, which ends with a commitment for each of
-/// `notes` outputs.
-fn primary_len(notes: usize) -> usize {
+/// The length of the primary column of a JoinSplit of `notes` inputs and outputs.
+const fn primary_len(notes: usize) -> usize {
     commitment_row(notes) + notes
 }
 
@@ -230,8 +235,6 @@ const ROOT_REGION: &str = "BLAKE3 recovery root";
 #[derive(Clone)]
 struct Config<const N: usize> {
     primary: Column<InstanceColumn>,
-    /// The `SigHash` column. No constraint reads it, but the hardware-wallet form
-    /// copies its words into the cells that its binary signature check binds.
     sighash: Column<InstanceColumn>,
     advices: [Column<Advice>; crate::backend::sinsemilla::K],
     /// The leaf and root cells of every path, which only the binary circuit constrains.
@@ -251,8 +254,8 @@ impl<const N: usize> Config<N> {
         // `SIGHASH_COLUMN` and `BALANCE_COLUMN`.
         let primary = meta.instance_column();
         meta.enable_equality(primary);
-        // No constraint reads `SigHash`: the verifier binds it to the proof through the
-        // transcript.
+        // The verifier binds `SigHash` to every proof through the transcript. Only the
+        // payment statement also constrains it, for a hardware wallet's signature.
         let sighash = meta.instance_column();
         meta.enable_equality(sighash);
         let balance = meta.instance_column();
@@ -288,9 +291,8 @@ impl<const N: usize> Config<N> {
         } else {
             first_hash
         };
-        // The first two lanes also run the shared key derivations (see
-        // `key_lanes`). Each output has its own lane for the three additional
-        // BLAKE2b compressions.
+        // The first two input lanes also run the shared key derivations. Each output
+        // has its own lane for the three additional BLAKE2b compressions.
         let input_hashes = core::array::from_fn(|lane| match lane {
             0 => first_hash.clone(),
             _ => first_hash.second_lane(meta),
@@ -309,11 +311,6 @@ impl<const N: usize> Config<N> {
             payment: PaymentConfig::configure(meta, balance, membership),
             root,
         }
-    }
-
-    /// The two lanes that run the shared key derivations: the first two input lanes.
-    fn key_lanes(&self) -> [&Blake2bConfig; 2] {
-        [&self.input_hashes[0], &self.input_hashes[1]]
     }
 
     fn add_chip(&self) -> AddChip {
@@ -408,6 +405,27 @@ impl RootConfig {
             },
         )
     }
+
+    /// Require the cells of each pair to be equal, unless `condition` is zero.
+    fn equal_unless_zero(
+        &self,
+        mut layouter: impl Layouter<Fp>,
+        condition: &Cell,
+        pairs: impl IntoIterator<Item = (Cell, Cell)> + Clone,
+    ) -> Result<(), Error> {
+        layouter.assign_region(
+            || "conditional equality",
+            |mut region| {
+                for (row, (left, right)) in pairs.clone().into_iter().enumerate() {
+                    self.equality.enable(&mut region, row)?;
+                    condition.copy_advice(|| "condition", &mut region, self.value, row)?;
+                    left.copy_advice(|| "left", &mut region, self.root, row)?;
+                    right.copy_advice(|| "right", &mut region, self.anchor, row)?;
+                }
+                Ok(())
+            },
+        )
+    }
 }
 
 /// The private inputs for one input of the join-split.
@@ -437,8 +455,9 @@ struct OutputNote {
 /// The IronwoodJoinSplit circuit with `N` inputs and `N` outputs, with its private
 /// inputs.
 struct IronwoodJoinSplit<const N: usize, const BINARY_BLAKE2B: bool = false> {
-    /// The spending key that every input is under.
-    sk: Value<SpendingKey>,
+    /// The keys that every input is under, from [`key_bytes`].
+    keys: Value<[[u8; FIELD_BYTES]; 3]>,
+    authorization: Authorization,
     inputs: [InputNote; N],
     outputs: [OutputNote; N],
 }
@@ -446,24 +465,62 @@ struct IronwoodJoinSplit<const N: usize, const BINARY_BLAKE2B: bool = false> {
 impl<const N: usize> IronwoodJoinSplit<N> {
     fn with_blake2b<const BINARY_BLAKE2B: bool>(self) -> IronwoodJoinSplit<N, BINARY_BLAKE2B> {
         IronwoodJoinSplit {
-            sk: self.sk,
+            keys: self.keys,
+            authorization: self.authorization,
             inputs: self.inputs,
             outputs: self.outputs,
         }
     }
 }
 
-/// Derive `nk` and the incoming viewing key of each scope from the spending key that
-/// the inputs share.
+/// The canonical words of `ak`, `nk` and the external `rivk`.
+struct KeyWords {
+    ak: CanonicalWords<Fp>,
+    nk: CanonicalWords<Fp>,
+    rivk: CanonicalWords<Scalar>,
+}
+
+impl KeyWords {
+    /// Witness the keys, whose encodings the circuit checks.
+    fn witness(
+        reduction: &ReductionConfig,
+        mut layouter: impl Layouter<Fp>,
+        keys: Value<[[u8; FIELD_BYTES]; 3]>,
+    ) -> Result<Self, Error> {
+        let [ak, nk, rivk] = keys.transpose_array();
+        let ak = reduction.witness_words(&mut layouter, "ak", ak.map(le_words))?;
+        let nk = reduction.witness_words(&mut layouter, "nk", nk.map(le_words))?;
+        let rivk = reduction.witness_words(&mut layouter, "rivk_ext", rivk.map(le_words))?;
+        let ak = reduction.require_canonical_words(layouter.namespace(|| "canonical ak"), ak)?;
+        let nk = reduction.require_canonical_words(layouter.namespace(|| "canonical nk"), nk)?;
+        let rivk =
+            reduction.require_canonical_words(layouter.namespace(|| "canonical rivk"), rivk)?;
+        Ok(Self { ak, nk, rivk })
+    }
+
+    /// The words of each key, in the order of [`key_bytes`].
+    fn words(&self) -> [&[CheckedWord]; 3] {
+        [&self.ak, &self.nk, &self.rivk]
+    }
+}
+
+/// `ak`, `nk` and the external `rivk`, as [`FullViewingKey::to_bytes`] encodes them.
+fn key_bytes(fvk: &FullViewingKey) -> [[u8; FIELD_BYTES]; 3] {
+    let keys = fvk.to_bytes();
+    let (keys, _) = keys.as_chunks::<FIELD_BYTES>();
+    [keys[0], keys[1], keys[2]]
+}
+
+/// Derive the keys of a spending key.
 fn derive_keys<const N: usize>(
     config: &Config<N>,
     mut layouter: impl Layouter<Fp>,
     sk: Value<[u8; KEY_BYTES]>,
-) -> Result<(Cell, [Cell; 2]), Error> {
+) -> Result<KeyWords, Error> {
     let Config {
         reduction, curve, ..
     } = config;
-    let [hash, randomness_hash] = config.key_lanes();
+    let [hash, randomness_hash] = [&config.input_hashes[0], &config.input_hashes[1]];
 
     // Spend authority. `ask`, `nk` and the external `rivk` are `PRF^expand` outputs of
     // `sk`, `ak` is the x-coordinate of `[ask] SpendAuthG`, and the internal `rivk`
@@ -477,37 +534,37 @@ fn derive_keys<const N: usize>(
     )?;
     let ak = spend_validating_key_x(curve, reduction, &mut layouter, &keys.ask)?;
     let ak = reduction.base_words(layouter.namespace(|| "canonical ak"), &ak)?;
-    viewing_keys(config, layouter, &ak, &keys.nk, &keys.external_rivk)
+    Ok(KeyWords {
+        ak,
+        nk: keys.nk,
+        rivk: keys.external_rivk,
+    })
 }
 
-/// Derive `nk` as a field element, and the incoming viewing key of each scope, from
-/// canonical `ak`, `nk` and external `rivk`. The hardware-wallet form witnesses
-/// these keys instead of deriving them from `sk`.
+/// Derive `nk` as a field element, and the incoming viewing key of each scope.
 fn viewing_keys<const N: usize>(
     config: &Config<N>,
     mut layouter: impl Layouter<Fp>,
-    ak: &CanonicalWords<Fp>,
-    nk_words: &CanonicalWords<Fp>,
-    external_rivk: &CanonicalWords<Scalar>,
+    keys: &KeyWords,
 ) -> Result<(Cell, [Cell; 2]), Error> {
     let Config {
         reduction, curve, ..
     } = config;
-    let [_, randomness_hash] = config.key_lanes();
-    let nk = reduction.base_from_words(layouter.namespace(|| "nk"), nk_words)?;
+    let randomness_hash = &config.input_hashes[1];
+    let nk = reduction.base_from_words(layouter.namespace(|| "nk"), &keys.nk)?;
     let internal_rivk = internal_rivk_limbs(
         randomness_hash,
         reduction,
         layouter.namespace(|| "internal rivk"),
-        external_rivk,
-        ak,
-        nk_words,
+        &keys.rivk,
+        &keys.ak,
+        &keys.nk,
     )?;
 
     // `ivk = Commit^ivk_rivk(ak, nk)` for each scope, and neither may be zero. The two
     // commitments share the Sinsemilla hash of `ak` and `nk`.
-    let ak_bits = reduction.limb_bits(layouter.namespace(|| "ak bits"), ak)?;
-    let nk_bits = reduction.limb_bits(layouter.namespace(|| "nk bits"), nk_words)?;
+    let ak_bits = reduction.limb_bits(layouter.namespace(|| "ak bits"), &keys.ak)?;
+    let nk_bits = reduction.limb_bits(layouter.namespace(|| "nk bits"), &keys.nk)?;
     let message = [&ak_bits[..L_ORCHARD_BASE], &nk_bits[..L_ORCHARD_BASE]].concat();
     let (q, r) = commit_bases(OrchardCommitDomains::CommitIvk);
     let ivk_hash = curve.sinsemilla_hash(layouter.namespace(|| "shared IVK hash"), q, &message)?;
@@ -521,12 +578,22 @@ fn viewing_keys<const N: usize>(
         reduction.require_nonzero(layouter.namespace(|| "nonzero ivk"), &ivk)?;
         Ok::<_, Error>(ivk)
     };
-    let external = derive_ivk("external ivk", external_rivk)?;
+    let external = derive_ivk("external ivk", &keys.rivk)?;
     let internal = derive_ivk("internal ivk", &internal_rivk)?;
     Ok((nk, [external, internal]))
 }
 
 impl InputNote {
+    /// An input without witnesses.
+    fn unknown() -> Self {
+        Self {
+            note: Value::unknown(),
+            g_d: Value::unknown(),
+            path: None,
+            scope: Value::unknown(),
+        }
+    }
+
     /// Open the note under one of the shared incoming viewing keys, and return its
     /// nullifier and its value.
     fn open<const N: usize>(
@@ -640,6 +707,17 @@ impl InputNote {
 }
 
 impl OutputNote {
+    /// An output without witnesses.
+    fn unknown() -> Self {
+        Self {
+            g_d: Value::unknown(),
+            pk_d: Value::unknown(),
+            value: Value::unknown(),
+            rho: Value::unknown(),
+            rseed: Value::unknown(),
+        }
+    }
+
     /// Commit to the note, with its `rho` bound to `nullifier`, the nullifier of the
     /// input at the same index. Return its extracted commitment and its value.
     fn commit<const N: usize>(
@@ -707,33 +785,44 @@ impl OutputNote {
     }
 }
 
+impl<const N: usize, const BINARY_BLAKE2B: bool> IronwoodJoinSplit<N, BINARY_BLAKE2B> {
+    /// The circuit without witnesses, which compiles to the same key.
+    fn unknown() -> Self {
+        Self {
+            keys: Value::unknown(),
+            authorization: Authorization::unknown(),
+            inputs: core::array::from_fn(|_| InputNote::unknown()),
+            outputs: core::array::from_fn(|_| OutputNote::unknown()),
+        }
+    }
+}
+
+/// The columns that every JoinSplit has, and the public column of the root of the key
+/// switch tree.
+#[derive(Clone)]
+struct SpendConfig<const N: usize> {
+    join_split: Config<N>,
+    key_switch_root: Column<InstanceColumn>,
+}
+
 impl<const N: usize, const BINARY_BLAKE2B: bool> Circuit<Fp>
     for IronwoodJoinSplit<N, BINARY_BLAKE2B>
 {
-    type Config = Config<N>;
+    type Config = SpendConfig<N>;
     type FloorPlanner = SimpleFloorPlanner;
 
     fn without_witnesses(&self) -> Self {
-        Self {
-            sk: Value::unknown(),
-            inputs: core::array::from_fn(|_| InputNote {
-                note: Value::unknown(),
-                g_d: Value::unknown(),
-                path: None,
-                scope: Value::unknown(),
-            }),
-            outputs: core::array::from_fn(|_| OutputNote {
-                g_d: Value::unknown(),
-                pk_d: Value::unknown(),
-                value: Value::unknown(),
-                rho: Value::unknown(),
-                rseed: Value::unknown(),
-            }),
-        }
+        Self::unknown()
     }
 
     fn configure(meta: &mut ConstraintSystem<Fp>) -> Self::Config {
-        Config::configure::<BINARY_BLAKE2B>(meta)
+        let join_split = Config::configure::<BINARY_BLAKE2B>(meta);
+        let key_switch_root = meta.instance_column();
+        meta.enable_equality(key_switch_root);
+        SpendConfig {
+            join_split,
+            key_switch_root,
+        }
     }
 
     fn synthesize(
@@ -741,10 +830,27 @@ impl<const N: usize, const BINARY_BLAKE2B: bool> Circuit<Fp>
         config: Self::Config,
         mut layouter: impl Layouter<Fp>,
     ) -> Result<(), Error> {
+        let SpendConfig {
+            join_split: config,
+            key_switch_root,
+        } = config;
         config.input_hashes[0].load_table(&mut layouter)?;
         config.curve.load(&mut layouter)?;
-        let sk = self.sk.as_ref().map(|sk| *sk.to_bytes());
-        let (nk, ivks) = derive_keys(&config, layouter.namespace(|| "shared keys"), sk)?;
+        let sk = self.authorization.sk.as_ref().map(|sk| *sk.to_bytes());
+        let derived = derive_keys(&config, layouter.namespace(|| "keys of sk"), sk)?;
+        let keys = KeyWords::witness(
+            &config.reduction,
+            layouter.namespace(|| "shared keys"),
+            self.keys,
+        )?;
+        self.authorization.enforce(
+            &config,
+            key_switch_root,
+            layouter.namespace(|| "authorization"),
+            derived.words(),
+            keys.words(),
+        )?;
+        let (nk, ivks) = viewing_keys(&config, layouter.namespace(|| "viewing keys"), &keys)?;
         join_split(&config, layouter, &nk, &ivks, &self.inputs, &self.outputs)
     }
 }
@@ -790,25 +896,45 @@ fn join_split<const N: usize>(
     )
 }
 
-/// Public inputs to the IronwoodJoinSplit circuit.
-struct Instance {
+/// Public inputs to the IronwoodJoinSplit circuit with `N` inputs and `N` outputs.
+#[derive(Clone, Debug)]
+pub struct Instance<const N: usize> {
     /// The anchor of the rehashed commitment tree.
     anchor: RecoveryAnchor,
     /// The nullifier of each input.
-    nullifiers: Vec<Nullifier>,
-    /// The extracted commitment of each output, as many as there are inputs.
-    commitments: Vec<ExtractedNoteCommitment>,
+    nullifiers: [Nullifier; N],
+    /// The extracted commitment of each output.
+    commitments: [ExtractedNoteCommitment; N],
     /// The transaction digest that the proof is made over.
     sighash: [u8; SIGHASH_BYTES],
     /// The signed net value leaving the pool.
     value_balance: ValueSum,
 }
 
-impl Instance {
+impl<const N: usize> Instance<N> {
+    /// Constructs an [`Instance`] from its parts. `sighash` is the transaction digest
+    /// that the proof is made over, and `value_balance` the value of the inputs minus
+    /// the value of the outputs.
+    pub fn from_parts(
+        anchor: RecoveryAnchor,
+        nullifiers: [Nullifier; N],
+        commitments: [ExtractedNoteCommitment; N],
+        sighash: [u8; SIGHASH_BYTES],
+        value_balance: i64,
+    ) -> Self {
+        Self {
+            anchor,
+            nullifiers,
+            commitments,
+            sighash,
+            value_balance: ValueSum::from_raw(value_balance),
+        }
+    }
+
     fn to_halo2_instance(&self) -> Vec<Vec<Fp>> {
         let mut primary = self.anchor.limbs().to_vec();
-        primary.extend(self.nullifiers.iter().map(|nf| nf.inner()));
-        primary.extend(self.commitments.iter().map(|cmx| cmx.inner()));
+        primary.extend(self.nullifiers.map(|nf| nf.inner()));
+        primary.extend(self.commitments.map(|cmx| cmx.inner()));
 
         let sighash = self
             .sighash
@@ -823,6 +949,14 @@ impl Instance {
         instance[SIGHASH_COLUMN] = sighash;
         instance[BALANCE_COLUMN] = vec![encode_balance(self.value_balance)];
         instance
+    }
+
+    /// The public columns of a payment: the JoinSplit's, then the root of the key switch
+    /// tree.
+    fn payment_columns(&self, key_switch_root: &KeySwitchRoot) -> Vec<Vec<Fp>> {
+        let mut columns = self.to_halo2_instance();
+        columns.push(key_switch_root.limbs().to_vec());
+        columns
     }
 }
 

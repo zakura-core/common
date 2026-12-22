@@ -29,12 +29,26 @@ pub use selected::ProvingKey;
 #[cfg(feature = "recovery-circuit")]
 pub use selected::RecoveryBenchmarkFixture;
 pub use selected::VerifyingKey;
-/// The experimental key switch authorization ZKP, which a hardware wallet makes.
+/// The experimental IronwoodJoinSplit payment statement of ZIP 2005, and what authorizes
+/// a payment.
+#[cfg(feature = "recovery-circuit")]
+pub use selected::{HardwareAuthorization, JoinSplitKey, SpendAuthorization};
+/// The notes of an IronwoodJoinSplit with their paths, and its public values.
+#[cfg(feature = "recovery-circuit")]
+pub use selected::{JoinSplitInstance, JoinSplitWitness};
+/// The experimental key switch ZKPs: authorization, which a hardware wallet makes, and
+/// validity, which the wallet with its viewing keys makes.
 #[cfg(feature = "recovery-circuit")]
 pub use selected::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
-    hardware_wallet,
+    KeySwitchValidityKey,
 };
+/// The tree of key switches.
+#[cfg(feature = "recovery-circuit")]
+pub use selected::{KeySwitchPath, KeySwitchRoot, KeySwitchTree};
+/// The rehashed note commitment tree of ZIP 2005 that an IronwoodJoinSplit spends from.
+#[cfg(feature = "recovery-circuit")]
+pub use selected::{LegacyLeaf, RecoveryAnchor, RecoveryPath, RecoveryTree};
 
 /// Selects which version of the Orchard Action circuit to build.
 ///

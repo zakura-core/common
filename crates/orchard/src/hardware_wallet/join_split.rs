@@ -1,187 +1,209 @@
-//! The notes and public values of a hardware wallet JoinSplit, for the key switch
-//! demo. A device checks a request against these without a prover. The statements that
-//! use them are in `circuit::hardware_wallet`.
+//! The notes of an IronwoodJoinSplit and the public values that they give, without a
+//! prover or `std`. A wallet makes its witness from them, and a hardware wallet rebuilds
+//! them to check what it approves.
 
-use alloc::{string::String, vec::Vec};
+use alloc::vec::Vec;
+use core::fmt;
 
 use crate::{
-    Address, Note, NoteVersion,
-    constants::MERKLE_DEPTH_ORCHARD,
-    keys::{Diversifier, FullViewingKey, Scope},
-    note::{ExtractedNoteCommitment, RandomSeed, Rho},
-    value::NoteValue,
+    Address, NoteVersion,
+    keys::{FullViewingKey, Scope},
+    note::{ExtractedNoteCommitment, Note, Nullifier, RandomSeed, Rho},
+    value::{NoteValue, ValueSum},
 };
 
-/// The supported JoinSplit sizes: each has this many inputs and as many outputs.
-pub const JOINSPLIT_SIZES: [usize; 2] = [2, 5];
-
-/// The path from a leaf to the root: its position and the sibling at each level,
-/// from the leaf level up.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TreePath {
-    /// The position of the leaf.
-    pub position: u32,
-    /// The sibling digest at each level, from the leaf level up.
-    pub siblings: [[u8; 32]; MERKLE_DEPTH_ORCHARD],
+/// The notes of an IronwoodJoinSplit with `N` inputs and `N` outputs, whose inputs are
+/// all under one viewing key.
+pub struct JoinSplitNotes<const N: usize> {
+    pub(crate) inputs: [(Note, Scope); N],
+    nullifiers: [Nullifier; N],
+    outputs: [Note; N],
+    value_balance: ValueSum,
 }
 
-impl TreePath {
-    /// A path of empty siblings at position zero, for a zero-value input, whose
-    /// root the statement does not compare with the anchor.
-    pub fn dummy() -> Self {
-        Self {
-            position: 0,
-            siblings: [[0; 32]; MERKLE_DEPTH_ORCHARD],
-        }
+impl<const N: usize> fmt::Debug for JoinSplitNotes<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JoinSplitNotes").finish_non_exhaustive()
     }
 }
 
-/// The public inputs of a hardware-wallet JoinSplit, besides `SigHash`, `C` for
-/// validity and the key switch tree's root for a payment.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct JoinSplitPublic {
-    /// The root of the note tree that every nonzero input is in.
-    pub anchor: [u8; 32],
-    /// The nullifier of each input.
-    pub nullifiers: Vec<[u8; 32]>,
-    /// The extracted commitment of each output.
-    pub commitments: Vec<[u8; 32]>,
-    /// The value of the inputs minus the value of the outputs.
-    pub value_balance: i64,
-}
-
-/// The notes of a hardware-wallet JoinSplit and the viewing key they are under:
-/// what the phone holds.
-#[derive(Clone, Debug)]
-pub struct JoinSplitWitness {
-    pub(crate) fvk: FullViewingKey,
-    pub(crate) anchor: [u8; 32],
-    pub(crate) inputs: Vec<(Note, TreePath)>,
-    pub(crate) outputs: Vec<Note>,
-}
-
-impl JoinSplitWitness {
-    /// Spends `inputs`, each a note of `fvk` with its path to `anchor`, into a note
-    /// for each of `outputs`: a recipient, a value and an `rseed`. Output `i` takes the
-    /// nullifier of input `i` as its `rho`. A zero-value input may have any path,
-    /// such as the one [`Self::dummy_input`] gives. There must be as many outputs as
-    /// inputs, and that count must be one of [`JOINSPLIT_SIZES`].
+impl<const N: usize> JoinSplitNotes<N> {
+    /// Rebuilds the JoinSplit that spends `inputs`, each an Ironwood note of `fvk`, into
+    /// a note for each recipient, value and `rseed` of `outputs`.
+    ///
+    /// A hardware wallet gets these notes from a phone that it doesn't trust, and
+    /// rebuilds them under its own `fvk`. They are the ones that a JoinSplit of the
+    /// transaction spends and creates only if it has their nullifiers, commitments and
+    /// value balance, and its ciphertexts encrypt [`Self::outputs`]. The device must
+    /// check that for every JoinSplit, and that no nullifier repeats in the
+    /// transaction.
+    ///
+    /// This covers nothing else in the transaction. The device must also account for
+    /// the total value balance as the fee, check every other field, and compute the
+    /// `SigHash` itself. It can't tell whether an input is on the chain. The JoinSplit's
+    /// proof shows that for inputs with value, and the others may be padding.
     pub fn new(
-        fvk: FullViewingKey,
-        anchor: [u8; 32],
-        inputs: Vec<(Note, TreePath)>,
-        outputs: Vec<(Address, u64, [u8; 32])>,
-    ) -> Result<Self, String> {
-        if inputs.len() != outputs.len() {
-            return Err("a JoinSplit has as many outputs as inputs".into());
-        }
-        if !JOINSPLIT_SIZES.contains(&inputs.len()) {
-            return Err(alloc::format!(
-                "no JoinSplit of {} notes; the sizes are {JOINSPLIT_SIZES:?}",
-                inputs.len()
-            ));
-        }
-        for (note, _) in &inputs {
-            if fvk.scope_for_address(&note.recipient()).is_none() {
-                return Err("an input note is not for this viewing key".into());
-            }
-            if note.version() != NoteVersion::V3 {
-                return Err("an input note is not an Ironwood note".into());
-            }
-        }
-        let mut notes = Vec::with_capacity(outputs.len());
-        for ((input, _), (recipient, value, rseed)) in inputs.iter().zip(outputs) {
-            let rho = Rho::from_nf_old(input.nullifier(&fvk));
-            let rseed = Option::from(RandomSeed::from_bytes(rseed, &rho))
-                .ok_or("this rseed gives no note for this rho; pick another")?;
-            let note = Option::from(Note::from_parts(
-                recipient,
-                NoteValue::from_raw(value),
-                rho,
-                rseed,
-                NoteVersion::V3,
-            ))
-            .ok_or("this rseed gives no note for this rho; pick another")?;
-            notes.push(note);
-        }
-        Ok(Self {
-            fvk,
-            anchor,
-            inputs,
-            outputs: notes,
+        fvk: &FullViewingKey,
+        inputs: [Note; N],
+        outputs: [(Address, NoteValue, [u8; 32]); N],
+    ) -> Result<Self, &'static str> {
+        Self::build(fvk, inputs, |index, rho| {
+            let (recipient, value, rseed) = outputs[index];
+            Option::from(RandomSeed::from_bytes(rseed, &rho))
+                .and_then(|rseed| {
+                    Note::from_parts(recipient, value, rho, rseed, NoteVersion::V3).into()
+                })
+                .ok_or("an output's rseed gives no valid note")
         })
     }
 
-    /// The number of inputs, which is also the number of outputs.
-    pub fn notes(&self) -> usize {
-        self.inputs.len()
-    }
-
-    /// A zero-value note to an address of `fvk`, for an unused input. Its
-    /// `rho` comes from `rho`, which must be fresh random bytes so that its nullifier
-    /// is new. Returns `None` for the rare `rseed` that gives no note.
-    pub fn dummy_input(
+    /// Spends `inputs` into the notes that `output` makes, once every input is checked.
+    /// Output `i` takes the nullifier of input `i` as its `rho`.
+    pub(crate) fn build(
         fvk: &FullViewingKey,
-        mut rho: [u8; 32],
-        rseed: [u8; 32],
-    ) -> Option<(Note, TreePath)> {
-        // Clear the top bits, so that the bytes encode a field element.
-        rho[31] &= 0x3f;
-        let rho = Option::<Rho>::from(Rho::from_bytes(&rho))?;
-        let rseed = Option::from(RandomSeed::from_bytes(rseed, &rho))?;
-        let address = fvk.address(Diversifier::from_bytes([0; 11]), Scope::External);
-        let note = Option::from(Note::from_parts(
-            address,
-            NoteValue::ZERO,
-            rho,
-            rseed,
-            NoteVersion::V3,
-        ))?;
-        Some((note, TreePath::dummy()))
-    }
+        inputs: [Note; N],
+        mut output: impl FnMut(usize, Rho) -> Result<Note, &'static str>,
+    ) -> Result<Self, &'static str> {
+        let ivks = [Scope::External, Scope::Internal].map(|scope| (scope, fvk.to_ivk(scope)));
+        let mut scoped = Vec::with_capacity(N);
+        for note in inputs {
+            if note.version() != NoteVersion::V3 {
+                return Err("an input note is not an Ironwood note");
+            }
+            let recipient = note.recipient();
+            let (scope, _) = ivks
+                .iter()
+                .find(|(_, ivk)| ivk.address(recipient.diversifier()) == recipient)
+                .ok_or("an input note is not for this viewing key")?;
+            scoped.push((note, *scope));
+        }
+        let inputs: [_; N] = scoped.try_into().expect("one per input");
 
-    /// The notes that the JoinSplit spends.
-    pub fn input_notes(&self) -> Vec<Note> {
-        self.inputs.iter().map(|(note, _)| *note).collect()
+        let nullifiers = inputs.map(|(note, _)| note.nullifier(fvk));
+        let mut outputs = Vec::with_capacity(N);
+        for (index, nullifier) in nullifiers.into_iter().enumerate() {
+            outputs.push(output(index, Rho::from_nf_old(nullifier))?);
+        }
+        let outputs: [Note; N] = outputs.try_into().expect("one per input");
+
+        let total = |notes: &mut dyn Iterator<Item = &Note>| -> i128 {
+            notes.map(|note| i128::from(note.value().inner())).sum()
+        };
+        let balance = total(&mut inputs.iter().map(|(note, _)| note)) - total(&mut outputs.iter());
+        Ok(Self {
+            inputs,
+            nullifiers,
+            outputs,
+            value_balance: i64::try_from(balance)
+                .map(ValueSum::from_raw)
+                .map_err(|_| "the value balance is out of range")?,
+        })
     }
 
     /// The notes that the JoinSplit creates.
-    pub fn output_notes(&self) -> Vec<Note> {
-        self.outputs.clone()
+    pub fn outputs(&self) -> &[Note; N] {
+        &self.outputs
     }
 
-    /// The public inputs that a proof for this witness has, besides `SigHash` and `C`.
-    pub fn public(&self) -> Result<JoinSplitPublic, String> {
-        let total = |notes: &mut dyn Iterator<Item = &Note>| {
-            notes
-                .map(|note| i128::from(note.value().inner()))
-                .sum::<i128>()
-        };
-        let balance =
-            total(&mut self.inputs.iter().map(|(note, _)| note)) - total(&mut self.outputs.iter());
-        Ok(JoinSplitPublic {
-            anchor: self.anchor,
-            nullifiers: self
-                .inputs
-                .iter()
-                .map(|(note, _)| note.nullifier(&self.fvk).to_bytes())
-                .collect(),
-            commitments: self
-                .outputs
-                .iter()
-                .map(|note| ExtractedNoteCommitment::from(note.commitment()).to_bytes())
-                .collect(),
-            value_balance: i64::try_from(balance).map_err(|_| "value balance out of range")?,
-        })
+    /// The nullifier of each input.
+    pub fn nullifiers(&self) -> [Nullifier; N] {
+        self.nullifiers
+    }
+
+    /// The extracted commitment of each output.
+    pub fn commitments(&self) -> [ExtractedNoteCommitment; N] {
+        self.outputs.each_ref().map(|note| note.commitment().into())
+    }
+
+    /// The value of the inputs minus the value of the outputs, which fits in an `i64`.
+    pub fn value_balance(&self) -> ValueSum {
+        self.value_balance
     }
 }
 
-/// What the device returns for a payment: its Bonsai public key and its signature
-/// over `SigHash`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PaymentAuthorization {
-    /// The Bonsai public key.
-    pub public_key: Vec<u8>,
-    /// The Bonsai signature over `SigHash`, under the profile's context.
-    pub signature: Vec<u8>,
+#[cfg(test)]
+mod tests {
+    use rand::{SeedableRng, rngs::StdRng};
+
+    use super::*;
+    use crate::keys::{Diversifier, SpendingKey};
+
+    /// The recipient, value and `rseed` of an output.
+    type Output = (Address, NoteValue, [u8; 32]);
+
+    /// A wallet's viewing key, two of its notes, worth 9 and 5, and two outputs that
+    /// spend all but 1 of them.
+    fn payment(version: NoteVersion) -> (FullViewingKey, [Note; 2], [Output; 2]) {
+        let mut rng = StdRng::seed_from_u64(7);
+        let fvk = FullViewingKey::from(&SpendingKey::random(&mut rng));
+        let address = |scope| fvk.address(Diversifier::from_bytes([1; 11]), scope);
+        let inputs = [(9, Scope::External), (5, Scope::Internal)].map(|(value, scope)| {
+            let rho = Rho::from_nf_old(Nullifier::dummy(&mut rng));
+            let value = NoteValue::from_raw(value);
+            Note::new(address(scope), value, rho, version, &mut rng)
+        });
+        let outputs = [(10, [3; 32]), (3, [4; 32])]
+            .map(|(value, rseed)| (address(Scope::External), NoteValue::from_raw(value), rseed));
+        (fvk, inputs, outputs)
+    }
+
+    /// The public values that a device compares with the transaction.
+    fn public(notes: &JoinSplitNotes<2>) -> ([[u8; 32]; 2], [[u8; 32]; 2], i64) {
+        (
+            notes.nullifiers().map(|nullifier| nullifier.to_bytes()),
+            notes.commitments().map(|commitment| commitment.to_bytes()),
+            notes.value_balance().try_into().unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_changed_note_changes_the_public_values() {
+        let (fvk, inputs, outputs) = payment(NoteVersion::V3);
+        let rebuild = |inputs, outputs| JoinSplitNotes::new(&fvk, inputs, outputs);
+        let notes = rebuild(inputs, outputs).unwrap();
+        let expected = public(&notes);
+        assert_eq!(expected.2, 1);
+        for (index, output) in notes.outputs().iter().enumerate() {
+            assert_eq!(output.rho().to_bytes(), expected.0[index]);
+        }
+
+        // The phone shows another recipient, or moves value between the outputs.
+        let mut paid = outputs;
+        paid[0].0 = fvk.address(Diversifier::from_bytes([2; 11]), Scope::External);
+        let mut moved = outputs;
+        (moved[0].1, moved[1].1) = (outputs[1].1, outputs[0].1);
+        for changed in [paid, moved] {
+            let (nullifiers, commitments, balance) = public(&rebuild(inputs, changed).unwrap());
+            assert_eq!((nullifiers, balance), (expected.0, expected.2));
+            assert_ne!(commitments, expected.1);
+        }
+
+        // It claims that an input is worth more, and shows the rest as an output.
+        let note = inputs[0];
+        let richer = Note::from_parts(
+            note.recipient(),
+            NoteValue::from_raw(10),
+            note.rho(),
+            *note.rseed(),
+            NoteVersion::V3,
+        )
+        .unwrap();
+        let mut more = outputs;
+        more[1].1 = NoteValue::from_raw(4);
+        let (nullifiers, _, balance) = public(&rebuild([richer, inputs[1]], more).unwrap());
+        assert_eq!(balance, expected.2);
+        assert_ne!(nullifiers[0], expected.0[0]);
+    }
+
+    #[test]
+    fn rejects_notes_that_make_no_joinsplit() {
+        let (fvk, inputs, outputs) = payment(NoteVersion::V3);
+        let (_, old, _) = payment(NoteVersion::V2);
+        let stranger = FullViewingKey::from(&SpendingKey::from_bytes([7; 32]).unwrap());
+        let mut huge = outputs;
+        huge[0].1 = NoteValue::from_raw(u64::MAX);
+        assert!(JoinSplitNotes::new(&stranger, inputs, outputs).is_err());
+        assert!(JoinSplitNotes::new(&fvk, old, outputs).is_err());
+        assert!(JoinSplitNotes::new(&fvk, inputs, huge).is_err());
+    }
 }

@@ -64,9 +64,6 @@ rand = { version = "0.10", features = ["thread_rng"], default-features = false }
 rand_chacha = "0.10"
 rayon = "1"
 shardtree = "0.6"
-# Signs the payments that the demo's payment statement checks. Its v2 profile is
-# unreleased, so the workspace patches it.
-zpq-blake2-160 = { version = "=0.4.0", features = ["v2"] }
 # Compresses the key switch device key the tests pin and write.
 zstd = "0.13"
 
@@ -155,6 +152,10 @@ required-features = ["test-dependencies", "circuit", "zip32-addresses"]
 name = "post_nu6_3_k11_keygen"
 harness = false
 required-features = ["test-dependencies", "circuit", "zip32-addresses"]
+
+[[test]]
+name = "join_split"
+required-features = ["recovery-circuit"]
 
 [[test]]
 name = "composition_api"

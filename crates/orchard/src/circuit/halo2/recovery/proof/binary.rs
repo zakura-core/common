@@ -20,7 +20,7 @@ use super::super::{
     FIELD_BYTES, Fp,
     tree::{DEPTH, LEAF_CONTEXT, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryPath, node_context},
 };
-use super::layout::LEAF_FIELDS;
+use super::{super::authorization, hardware, layout::LEAF_FIELDS};
 
 /// Bit width of a serialized Pasta field element, including its unused high bit.
 const FIELD_BITS: usize = FIELD_BYTES * u8::BITS as usize;
@@ -35,12 +35,9 @@ const ROOT_LIMB_BITS: usize = ROOT_LIMB_BYTES * u8::BITS as usize;
 
 /// The input count and hash lengths needed to encode binary witnesses.
 #[derive(Debug)]
-pub(in crate::circuit::halo2::recovery) struct Recipe {
+pub(super) struct Recipe {
     input_count: usize,
     hash_bytes: Vec<usize>,
-    /// Inputs that an extension allocated after the hash preimages, such as the
-    /// hardware-wallet form's gates.
-    extra_inputs: usize,
 }
 
 /// Bind every membership path to the field circuit, and add every delegated hash,
@@ -55,19 +52,7 @@ pub(super) fn compile<const N: usize>(
     roots: [[CellAddress; ROOT_LIMBS]; N],
     hashes: &[CapturedHash],
     hash_word_budgets: [usize; 2],
-) -> Result<(BinaryCircuit, Recipe), &'static str> {
-    compile_with(circuit, leaves, roots, hashes, hash_word_budgets, |_| Ok(0))
-}
-
-/// [`compile`], then let `extra` add gates, and inputs after the hash preimages.
-/// `extra` returns how many inputs it allocated.
-pub(in crate::circuit::halo2::recovery) fn compile_with<const N: usize>(
-    circuit: BinaryCircuitBuilder,
-    leaves: [[CellAddress; LEAF_FIELDS]; N],
-    roots: [[CellAddress; ROOT_LIMBS]; N],
-    hashes: &[CapturedHash],
-    hash_word_budgets: [usize; 2],
-    extra: impl FnOnce(&mut BinaryCircuitBuilder) -> Result<usize, &'static str>,
+    hardware: Option<&[CellAddress; authorization::CELLS]>,
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
     // Each path must bind its own leaf and root cells. Two notes can
     // have equal values, so check physical addresses before allocating wires.
@@ -97,12 +82,13 @@ pub(in crate::circuit::halo2::recovery) fn compile_with<const N: usize>(
         hash.bind(&mut builder.circuit)?;
         hash_bytes.push(hash.message_bytes());
     }
-    let extra_inputs = extra(&mut builder.circuit)?;
+    if let Some(cells) = hardware {
+        hardware::add(&mut builder.circuit, cells)?;
+    }
     let circuit = builder.circuit.build();
     let recipe = Recipe {
         input_count: circuit.input_count(),
         hash_bytes,
-        extra_inputs,
     };
     Ok((circuit, recipe))
 }
@@ -113,20 +99,8 @@ impl Recipe {
         &self,
         paths: &[RecoveryPath],
         hash_preimages: &[Vec<u8>],
+        hardware: &[bool],
     ) -> Result<Vec<bool>, &'static str> {
-        self.witness_inputs_with(paths, hash_preimages, &[])
-    }
-
-    /// [`Self::witness_inputs`], followed by the inputs of an extension.
-    pub(in crate::circuit::halo2::recovery) fn witness_inputs_with(
-        &self,
-        paths: &[RecoveryPath],
-        hash_preimages: &[Vec<u8>],
-        extra: &[bool],
-    ) -> Result<Vec<bool>, &'static str> {
-        if extra.len() != self.extra_inputs {
-            return Err("extension input length mismatch");
-        }
         if hash_preimages.len() != self.hash_bytes.len()
             || hash_preimages
                 .iter()
@@ -161,7 +135,7 @@ impl Recipe {
                 .iter()
                 .flat_map(|message| message_bits(message)),
         );
-        inputs.extend_from_slice(extra);
+        inputs.extend(hardware);
         if inputs.len() != self.input_count {
             return Err("recovery binary input length mismatch");
         }
@@ -169,15 +143,10 @@ impl Recipe {
     }
 }
 
-type Word = [BinaryWire; WORD_BITS];
+pub(super) type Word = [BinaryWire; WORD_BITS];
 
 struct Builder {
     circuit: BinaryCircuitBuilder,
-}
-
-// Every nonconstant wire in these routines comes from the same checked builder.
-fn xor(left: BinaryWire, right: &BinaryWire) -> BinaryWire {
-    left.xor(right).expect("hash wires belong to one builder")
 }
 
 impl Builder {
@@ -187,25 +156,10 @@ impl Builder {
             .expect("hash circuit slot count fits u32")
     }
 
-    fn input_word(&mut self) -> Word {
-        array::from_fn(|_| self.input())
-    }
-
     fn assign(&mut self, linear: BinaryWire, product: Option<[BinaryWire; 2]>) -> BinaryWire {
         self.circuit
             .assign(linear, product)
             .expect("hash wires and slot count are valid")
-    }
-
-    fn children(&mut self, direction: &BinaryWire, digest: &Word, sibling: &Word) -> (Word, Word) {
-        let swaps: Word = array::from_fn(|i| {
-            let difference = xor(digest[i].clone(), &sibling[i]);
-            self.assign(BinaryWire::default(), Some([difference, direction.clone()]))
-        });
-        (
-            array::from_fn(|i| xor(digest[i].clone(), &swaps[i])),
-            array::from_fn(|i| xor(sibling[i].clone(), &swaps[i])),
-        )
     }
 
     fn path(
@@ -225,19 +179,38 @@ impl Builder {
             array::from_fn(|word| array::from_fn(|bit| leaf[word * WORD_BITS + bit].clone()));
         let mut digest = derive_key_block(&mut self.circuit, LEAF_CONTEXT, &leaf)?;
         for level in 0..DEPTH {
-            let direction = self.input();
-            let sibling: [Word; CV_WORDS] = array::from_fn(|_| self.input_word());
-            let pairs: [(Word, Word); CV_WORDS] =
-                array::from_fn(|i| self.children(&direction, &digest[i], &sibling[i]));
-            let mut block = array::from_fn(|_| array::from_fn(|_| BinaryWire::default()));
-            for (i, (left, right)) in pairs.into_iter().enumerate() {
-                block[i] = left;
-                block[i + CV_WORDS] = right;
-            }
+            let block = children(&mut self.circuit, &digest)?;
             digest = derive_key_block(&mut self.circuit, &node_context(level), &block)?;
         }
         Ok(digest)
     }
+}
+
+/// Allocate a direction and a sibling digest as inputs, and return `digest` and that
+/// sibling in position order.
+pub(super) fn children(
+    circuit: &mut BinaryCircuitBuilder,
+    digest: &[Word; CV_WORDS],
+) -> Result<[Word; 2 * CV_WORDS], &'static str> {
+    let direction = circuit.input()?;
+    let mut sibling: [Word; CV_WORDS] =
+        array::from_fn(|_| array::from_fn(|_| BinaryWire::default()));
+    for bit in sibling.iter_mut().flatten() {
+        *bit = circuit.input()?;
+    }
+    let mut block = array::from_fn(|_| array::from_fn(|_| BinaryWire::default()));
+    for word in 0..CV_WORDS {
+        let mut swaps: Word = array::from_fn(|_| BinaryWire::default());
+        for (bit, swap) in swaps.iter_mut().enumerate() {
+            let difference = circuit.xor(&digest[word][bit], &sibling[word][bit])?;
+            *swap = circuit.assign(BinaryWire::default(), Some([difference, direction.clone()]))?;
+        }
+        for (bit, swap) in swaps.iter().enumerate() {
+            block[word][bit] = circuit.xor(&digest[word][bit], swap)?;
+            block[word + CV_WORDS][bit] = circuit.xor(&sibling[word][bit], swap)?;
+        }
+    }
+    Ok(block)
 }
 
 fn byte_bits(byte: u8) -> impl Iterator<Item = bool> {
@@ -250,7 +223,7 @@ mod tests {
     use alloc::vec;
     use proptest::prelude::*;
 
-    use super::super::super::PINNED_NOTES;
+    use super::super::super::testing::NOTES;
     use super::*;
 
     /// A complete depth-32 binary path is expensive; sample two distinct witnesses.
@@ -267,11 +240,11 @@ mod tests {
 
         #[test]
         fn membership_matches_native_and_rejects_noncanonical_leaves(
-            fields in any::<[[[u8; UNIFORM_FIELD_BYTES]; LEAF_FIELDS]; PINNED_NOTES]>(),
-            siblings in any::<[[[u8; blake3::OUT_LEN]; DEPTH]; PINNED_NOTES]>(),
-            positions in any::<[u32; PINNED_NOTES]>(),
+            fields in any::<[[[u8; UNIFORM_FIELD_BYTES]; LEAF_FIELDS]; NOTES]>(),
+            siblings in any::<[[[u8; blake3::OUT_LEN]; DEPTH]; NOTES]>(),
+            positions in any::<[u32; NOTES]>(),
         ) {
-            let paths: [_; PINNED_NOTES] = array::from_fn(|note| RecoveryPath {
+            let paths: [_; NOTES] = array::from_fn(|note| RecoveryPath {
                 leaf: {
                     let mut encoded = [0; blake3::BLOCK_LEN];
                     for (output, random) in encoded.chunks_exact_mut(FIELD_BYTES).zip(&fields[note]) {
@@ -284,7 +257,7 @@ mod tests {
             });
             let mut builder = Builder { circuit: BinaryCircuitBuilder::new() };
             let mut root_slots = Vec::new();
-            for note in 0..PINNED_NOTES {
+            for note in 0..NOTES {
                 let cells = array::from_fn(|coordinate| (LEAF_COLUMN, note * LEAF_FIELDS + coordinate));
                 let root = builder.path(cells).unwrap();
                 let root: Vec<_> = root.into_iter().flatten().collect();
@@ -294,10 +267,10 @@ mod tests {
                 root_slots.push(root.iter().map(|wire| builder.circuit.wire_index(wire).unwrap()).collect::<Vec<_>>());
             }
             let circuit = builder.circuit.build();
-            let recipe = Recipe { input_count: circuit.input_count(), hash_bytes: Vec::new(), extra_inputs: 0 };
-            let expected_inputs = PINNED_NOTES * (LEAF_FIELDS * CANONICAL_BITS + DEPTH * (1 + blake3::OUT_LEN * u8::BITS as usize));
+            let recipe = Recipe { input_count: circuit.input_count(), hash_bytes: Vec::new() };
+            let expected_inputs = NOTES * (LEAF_FIELDS * CANONICAL_BITS + DEPTH * (1 + blake3::OUT_LEN * u8::BITS as usize));
             prop_assert_eq!(circuit.input_count(), expected_inputs);
-            let inputs = recipe.witness_inputs(&paths, &[]).unwrap();
+            let inputs = recipe.witness_inputs(&paths, &[], &[]).unwrap();
             let bits = circuit.evaluate(&inputs).unwrap();
             for (path, slots) in paths.iter().zip(root_slots) {
                 let actual: Vec<_> = slots.iter().map(|&slot| bits[slot]).collect();
@@ -310,19 +283,19 @@ mod tests {
                 let mut invalid = paths.clone();
                 let high_byte = (coordinate + 1) * FIELD_BYTES - 1;
                 invalid[0].leaf[high_byte] |= 1 << (u8::BITS - 1);
-                prop_assert!(recipe.witness_inputs(&invalid, &[]).is_err());
+                prop_assert!(recipe.witness_inputs(&invalid, &[], &[]).is_err());
 
                 let mut invalid = paths.clone();
                 let mut modulus = (-Fp::from(1)).to_repr();
                 // p - 1 is even, so adding one changes only its low bit.
                 modulus[0] += 1;
                 invalid[0].leaf[coordinate * FIELD_BYTES..(coordinate + 1) * FIELD_BYTES].copy_from_slice(&modulus);
-                prop_assert!(recipe.witness_inputs(&invalid, &[]).is_err());
+                prop_assert!(recipe.witness_inputs(&invalid, &[], &[]).is_err());
             }
-            prop_assert!(recipe.witness_inputs(&paths, &[vec![]]).is_err());
-            let expects_message = Recipe { input_count: recipe.input_count, hash_bytes: vec![1], extra_inputs: 0 };
-            prop_assert!(expects_message.witness_inputs(&paths, &[vec![]]).is_err());
-            prop_assert!(expects_message.witness_inputs(&paths, &[vec![0; 2]]).is_err());
+            prop_assert!(recipe.witness_inputs(&paths, &[vec![]], &[]).is_err());
+            let expects_message = Recipe { input_count: recipe.input_count, hash_bytes: vec![1] };
+            prop_assert!(expects_message.witness_inputs(&paths, &[vec![]], &[]).is_err());
+            prop_assert!(expects_message.witness_inputs(&paths, &[vec![0; 2]], &[]).is_err());
         }
     }
 }

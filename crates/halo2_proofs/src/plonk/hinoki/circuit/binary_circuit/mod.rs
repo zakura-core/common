@@ -139,8 +139,11 @@ impl Affine {
 ///
 /// Wires cannot be constructed from unchecked indices. Constants can be used with
 /// any builder; all other wires can only be used with their original builder.
+///
+/// Wires of one builder are equal if they are the same expression. Two builders' wires
+/// can also compare equal, so compare only wires of one.
 #[cfg(feature = "std")]
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 pub struct BinaryWire {
     value: AffineBuilder,
     owner: Option<Arc<()>>,

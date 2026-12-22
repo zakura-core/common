@@ -1726,25 +1726,30 @@ mod recovery;
 #[cfg(feature = "recovery-circuit")]
 pub use recovery::RecoveryBenchmarkFixture;
 
-/// The experimental key switch authorization ZKP, which a hardware wallet makes.
+/// The experimental IronwoodJoinSplit payment statement of ZIP 2005, and what authorizes
+/// a payment.
+#[cfg(feature = "recovery-circuit")]
+pub use recovery::{HardwareAuthorization, JoinSplitKey, SpendAuthorization};
+
+/// The notes of an IronwoodJoinSplit with their paths, and its public values.
+#[cfg(feature = "recovery-circuit")]
+pub use recovery::{Instance as JoinSplitInstance, JoinSplitWitness};
+
+/// The rehashed note commitment tree of ZIP 2005 that an IronwoodJoinSplit spends from.
+#[cfg(feature = "recovery-circuit")]
+pub use recovery::{LegacyLeaf, RecoveryAnchor, RecoveryPath, RecoveryTree};
+
+/// The tree of key switches.
+#[cfg(feature = "recovery-circuit")]
+pub use recovery::{KeySwitchPath, KeySwitchRoot, KeySwitchTree};
+
+/// The experimental key switch ZKPs: authorization, which a hardware wallet makes, and
+/// validity, which the wallet with its viewing keys makes.
 #[cfg(feature = "recovery-circuit")]
 pub use recovery::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
+    KeySwitchValidityKey,
 };
-
-/// A demo of the hardware wallet JoinSplit: the validity statement of the key switch
-/// transaction and the payment statement that a registered Bonsai key signs.
-#[cfg(feature = "recovery-circuit")]
-pub mod hardware_wallet {
-    pub use super::recovery::{
-        HardwareTree, PaymentKey, SoftwareKey, TreeKind, ValidityKey, note_leaf,
-        note_leaf_of_bytes, registration_leaf,
-    };
-    pub use crate::hardware_wallet::{
-        BONSAI_V2, BonsaiProfile, DeviceSecrets, JOINSPLIT_SIZES, JoinSplitPublic,
-        JoinSplitWitness, PaymentAuthorization, TreePath,
-    };
-}
 
 #[cfg(all(test, feature = "prover-fingerprint"))]
 mod prover_fingerprint;

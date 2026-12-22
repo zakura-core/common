@@ -1,27 +1,22 @@
 //! The Bonsai signature check inside the proof, for the v2 profile of
-//! `zpq-blake2-160` (W375).
+//! `zpq-blake2-160` (W375): FORS, then one-time signatures with one base-2 chain per
+//! message bit under each layer of a hypertree.
 //!
-//! Ported from the v1 check, itself from Roman's ledger-bonsai-hinoki circuit, with
-//! the base-2 one-time signatures of his W375 relation (`joined.rs` and
-//! `w375/host/generator.patch` on `roman/mac/codex/w375-pruned` at `6c4e4fd`): the
-//! chains whose digit is zero move to the front, take one hash each and move back.
-//! `verify_signature` returns a wire that is set when the signature fails, and the
-//! caller binds it to a constant zero.
+//! Only the chains whose digit is zero take a hash, and there is the same number of
+//! those in every valid signature. So the gates move those chains to the front, hash
+//! them and move them back, rather than hash every chain.
 
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
 use core::array::from_fn;
-use std::{cell::RefCell, collections::BTreeMap};
 
 use crate::backend::halo2_proofs::plonk::hinoki::{
     BinaryCircuitBuilder as Builder, BinaryWire as Wire,
 };
-
-use blake2::{State, add, hash, initial, lit as number, seeded};
-
-pub(crate) use crate::hardware_wallet::{
-    CHAINS, CONTEXT, COUNTER, FORS_HEIGHT, FORS_TREES, HEIGHTS, NODE, PUBLIC_KEY_BYTES,
-    SIGNATURE_BYTES, TOTAL_HEIGHT,
+use crate::hardware_wallet::{
+    CHAINS, CONTEXT, COUNTER, FORS_HEIGHT, FORS_TREES, HEIGHTS, NODE, TOTAL_HEIGHT,
 };
+
+use blake2::{Seeded, add, hash, initial, lit as number};
 
 /// Bits of the message digest after the position that must be zero.
 const GRIND_BITS: usize = 6;
@@ -29,12 +24,9 @@ const GRIND_BITS: usize = 6;
 const DIGIT_SUM: usize = 91;
 /// Chains with a zero digit, each of which takes one hash.
 const STEPS: usize = CHAINS - DIGIT_SUM;
+
 type Bits = Vec<Wire>;
 type Index = [Wire; 32];
-
-std::thread_local! {
-    static SHARED: RefCell<BTreeMap<String, [[Wire; 32]; 4]>> = const { RefCell::new(BTreeMap::new()) };
-}
 
 /// The bits of `data`, least significant first in each byte.
 fn bytes(data: &[u8]) -> Bits {
@@ -70,6 +62,7 @@ struct Position {
     tree: Index,
     leaf: Index,
 }
+
 impl Position {
     /// Splits the index of a node in `layer` into its tree and its leaf.
     fn new(layer: u8, index: &Index, height: usize) -> Self {
@@ -85,6 +78,7 @@ impl Position {
             }),
         }
     }
+
     /// The 22-byte hash address: layer, tree, kind, then the leaf (zero for a tree
     /// node), `middle` and `last` as big-endian words.
     fn address(&self, kind: u8, middle: usize, last: &Index) -> Bits {
@@ -176,18 +170,19 @@ fn compact(g: &mut Builder, digits: &[Wire], rows: &mut [Bits], checks: &mut Bit
 
 /// The tree hashes, each started from the public seed padded to one block.
 struct Hashes {
-    short: State<32>,
-    long: State<64>,
+    short: Seeded<32>,
+    long: Seeded<64>,
 }
+
 impl Hashes {
     /// The node that `data` hashes to at `addr`: BLAKE2s for one or two nodes, BLAKE2b
     /// for more, truncated.
-    fn node(&self, g: &mut Builder, mut addr: Bits, data: &[Wire]) -> Bits {
+    fn node(&mut self, g: &mut Builder, mut addr: Bits, data: &[Wire]) -> Bits {
         addr.extend_from_slice(data);
         let mut digest = if data.len() <= 2 * NODE {
-            hash(g, self.short.clone(), 64, &addr)
+            self.short.hash(g, &addr)
         } else {
-            hash(g, self.long.clone(), 128, &addr)
+            self.long.hash(g, &addr)
         };
         digest.truncate(NODE);
         digest
@@ -195,7 +190,7 @@ impl Hashes {
 
     /// The root that `node`, at `index` in its tree, and its sibling `path` give.
     fn path(
-        &self,
+        &mut self,
         g: &mut Builder,
         pos: &Position,
         index: &Index,
@@ -218,7 +213,13 @@ impl Hashes {
     }
 
     /// The FORS public key that the openings in `signature` give for `digest`.
-    fn fors(&self, g: &mut Builder, pos: &Position, digest: &[Wire], signature: &[Wire]) -> Bits {
+    fn fors(
+        &mut self,
+        g: &mut Builder,
+        pos: &Position,
+        digest: &[Wire],
+        signature: &[Wire],
+    ) -> Bits {
         let mut roots = Vec::new();
         for (tree, proof) in signature.chunks_exact((1 + FORS_HEIGHT) * NODE).enumerate() {
             let mut index = extract(digest, FORS_HEIGHT * tree, FORS_HEIGHT);
@@ -233,7 +234,7 @@ impl Hashes {
     /// gives for `message`. A chain whose digit is zero takes one hash and the others
     /// are their own ends.
     fn wots(
-        &self,
+        &mut self,
         g: &mut Builder,
         pos: &Position,
         seed: &[Wire],
@@ -243,7 +244,7 @@ impl Hashes {
     ) -> Bits {
         let address = pos.address(0, 0, &number(0));
         let block = [seed, &address, message, &signature[..COUNTER]].concat();
-        let digits = hash(g, initial::<32>(b"ZPQWOTv1"), 0, &block);
+        let digits = hash(g, &initial::<32>(b"ZPQWOTv1"), &block);
         let mut rows: Vec<Bits> = signature[COUNTER..]
             .chunks_exact(NODE)
             .map(<[Wire]>::to_vec)
@@ -270,16 +271,14 @@ impl Hashes {
 /// Gates that check a Bonsai signature on `tx` under the signing context
 /// [`CONTEXT`], returning a bit set when it fails.
 pub(super) fn verify_signature(g: &mut Builder, tx: &[Wire], pk: &[Wire], sig: &[Wire]) -> Wire {
-    SHARED.with(|s| s.borrow_mut().clear());
     let (seed, root) = pk.split_at(NODE);
     let (r, rest) = sig.split_at(NODE);
     let header = bytes(&[0, CONTEXT.len() as u8]);
     let message = [r, pk, &header, &bytes(CONTEXT), tx].concat();
-    let inner = hash(g, initial::<64>(b"ZPQMSGv1\0\0\0\0\0\0\0\0"), 0, &message);
+    let inner = hash(g, &initial::<64>(b"ZPQMSGv1\0\0\0\0\0\0\0\0"), &message);
     let digest = hash(
         g,
-        initial::<64>(b"ZPQDGSv1\0\0\0\0\0\0\0\0"),
-        0,
+        &initial::<64>(b"ZPQDGSv1\0\0\0\0\0\0\0\0"),
         &[r, seed, &inner].concat(),
     );
     let fors_bits = FORS_TREES * FORS_HEIGHT;
@@ -287,9 +286,9 @@ pub(super) fn verify_signature(g: &mut Builder, tx: &[Wire], pk: &[Wire], sig: &
     let mut checks: Bits = (0..GRIND_BITS)
         .map(|i| digest[(fors_bits + TOTAL_HEIGHT + i) ^ 7].clone())
         .collect();
-    let hashes = Hashes {
-        short: seeded(g, seed),
-        long: seeded(g, seed),
+    let mut hashes = Hashes {
+        short: Seeded::new(g, seed),
+        long: Seeded::new(g, seed),
     };
     let (fors, mut rest) = rest.split_at(FORS_TREES * (1 + FORS_HEIGHT) * NODE);
     let mut node = hashes.fors(g, &Position::new(0, &index, HEIGHTS[0]), &digest, fors);
@@ -306,8 +305,8 @@ pub(super) fn verify_signature(g: &mut Builder, tx: &[Wire], pk: &[Wire], sig: &
     for (a, b) in node.iter().zip(root) {
         checks.push(g.xor(a, b).unwrap());
     }
-    // Boolean OR, not parity. Any wrong root bit, nonzero grinding bit or incorrect
-    // digit sum makes the public zero limb impossible to satisfy.
+    // Boolean OR, not parity: any wrong root bit, nonzero grinding bit or incorrect
+    // digit sum must set the result.
     checks.into_iter().fold(Wire::constant(false), |bad, bit| {
         let delta = g.xor(&bad, &bit).unwrap();
         g.assign(delta, Some([bad, bit])).unwrap()
@@ -316,8 +315,10 @@ pub(super) fn verify_signature(g: &mut Builder, tx: &[Wire], pk: &[Wire], sig: &
 
 /// Full-output BLAKE2s and BLAKE2b. All node truncation happens after compression.
 mod blake2 {
-    use super::{Builder, SHARED, Wire, from_fn};
-    use alloc::{format, vec::Vec};
+    use super::{Builder, Wire, from_fn};
+    use alloc::vec::Vec;
+    use std::collections::HashMap;
+
     const SIGMA: [[u8; 16]; 10] = [
         [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
         [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
@@ -350,23 +351,27 @@ mod blake2 {
         0x1f83d9abfb41bd6b,
         0x5be0cd19137e2179,
     ];
+
     type Word<const W: usize> = [Wire; W];
-    pub type State<const W: usize> = [Word<W>; 8];
+    type State<const W: usize> = [Word<W>; 8];
+    /// The column steps of a first round, by their four state words and two message
+    /// words. Those state words are the same in every hash of one length from one state,
+    /// and hashes of nearby tree nodes start with the same address, so many steps repeat.
+    type FirstSteps<const W: usize> = HashMap<[Word<W>; 6], [Word<W>; 4]>;
 
     pub fn lit<const W: usize>(n: u64) -> Word<W> {
         from_fn(|i| Wire::constant((n >> i) & 1 == 1))
     }
+
     fn iv<const W: usize>() -> State<W> {
         assert!(W == 32 || W == 64);
         IV_B.map(|x| lit(x >> (64 - W)))
     }
+
     pub fn initial<const W: usize>(personal: &[u8]) -> State<W> {
         assert!(personal.is_empty() || personal.len() == W / 4);
         let mut h = iv::<W>();
-        let parameter = 0x01010000 | W as u64;
-        for i in 0..W {
-            h[0][i] = h[0][i].clone().xor(&lit::<W>(parameter)[i]).unwrap();
-        }
+        h[0] = xor(&h[0], &lit(0x01010000 | W as u64), 0);
         for (i, b) in personal.iter().enumerate() {
             for j in 0..8 {
                 let k = i * 8 + j;
@@ -378,6 +383,7 @@ mod blake2 {
         }
         h
     }
+
     /// Ripple-carry addition. Carries whose inputs are all constant, or whose
     /// product has a constant factor, take no slot.
     pub fn add<const W: usize>(g: &mut Builder, a: &Word<W>, b: &Word<W>) -> Word<W> {
@@ -403,21 +409,25 @@ mod blake2 {
             g.derive(sum).unwrap()
         })
     }
+
     fn xor<const W: usize>(a: &Word<W>, b: &Word<W>, r: usize) -> Word<W> {
         from_fn(|i| {
             let j = (i + r) % W;
             a[j].clone().xor(&b[j]).unwrap()
         })
     }
+
     fn is_zero<const W: usize>(w: &Word<W>) -> bool {
         w.iter().all(|b| b.constant_value() == Some(false))
     }
+
     fn compress<const W: usize>(
         g: &mut Builder,
         h: &State<W>,
         bits: &[Wire],
         count: usize,
         last: bool,
+        first_steps: &mut FirstSteps<W>,
     ) -> State<W> {
         assert!(bits.len() <= 16 * W);
         let m: [Word<W>; 16] = from_fn(|i| {
@@ -447,29 +457,16 @@ mod blake2 {
         for round in 0..if W == 32 { 10 } else { 12 } {
             let order = SIGMA[round % 10];
             for (i, [a, b, c, d]) in LANES.into_iter().enumerate() {
-                // First-round column steps read only the chaining value,
-                // constants and two message words: identical inputs give
-                // identical outputs, so build them once.
-                let key = (W == 32 && round == 0 && i < 4).then(|| {
-                    format!(
-                        "{count}{last}{:?}{:?}{:?}{:?}{:?}{:?}",
-                        v[a],
-                        v[b],
-                        v[c],
-                        v[d],
-                        m[order[2 * i] as usize],
-                        m[order[2 * i + 1] as usize]
-                    )
+                let step = (round == 0 && i < 4).then(|| {
+                    let word = |offset| m[order[2 * i + offset] as usize].clone();
+                    let [a, b, c, d] = [a, b, c, d].map(|lane| v[lane].clone());
+                    [a, b, c, d, word(0), word(1)]
                 });
-                if let Some(key) = &key {
-                    if let Some(out) = SHARED.with(|s| s.borrow().get(key).cloned()) {
-                        let [na, nb, nc, nd] = out;
-                        v[a] = from_fn(|k| na[k].clone());
-                        v[b] = from_fn(|k| nb[k].clone());
-                        v[c] = from_fn(|k| nc[k].clone());
-                        v[d] = from_fn(|k| nd[k].clone());
-                        continue;
+                if let Some(built) = step.as_ref().and_then(|step| first_steps.get(step)) {
+                    for (lane, word) in [a, b, c, d].into_iter().zip(built) {
+                        v[lane] = word.clone();
                     }
+                    continue;
                 }
                 for (half, (s, t)) in rotations.into_iter().enumerate() {
                     let ab = add(g, &v[a], &v[b]);
@@ -483,30 +480,53 @@ mod blake2 {
                     v[c] = add(g, &v[c], &v[d]);
                     v[b] = xor(&v[b], &v[c], t);
                 }
-                if let Some(key) = key {
-                    let out: [[Wire; 32]; 4] = [a, b, c, d].map(|x| from_fn(|k| v[x][k].clone()));
-                    SHARED.with(|s| s.borrow_mut().insert(key, out));
+                if let Some(step) = step {
+                    first_steps.insert(step, [a, b, c, d].map(|lane| v[lane].clone()));
                 }
             }
         }
         from_fn(|i| xor(&h[i], &xor(&v[i], &v[i + 8], 0), 0).map(|b| g.derive(b).unwrap()))
     }
-    pub fn seeded<const W: usize>(g: &mut Builder, seed: &[Wire]) -> State<W> {
-        compress(g, &initial(&[]), seed, 2 * W, false)
+
+    /// Hashes that all start with one block, the padded public seed.
+    pub struct Seeded<const W: usize> {
+        state: State<W>,
+        first_steps: FirstSteps<W>,
     }
-    pub fn hash<const W: usize>(
+
+    impl<const W: usize> Seeded<W> {
+        pub fn new(g: &mut Builder, seed: &[Wire]) -> Self {
+            let mut first_steps = FirstSteps::new();
+            let state = compress(g, &initial(&[]), seed, 2 * W, false, &mut first_steps);
+            Self { state, first_steps }
+        }
+
+        /// The digest of the seed's block and then `bits`.
+        pub fn hash(&mut self, g: &mut Builder, bits: &[Wire]) -> Vec<Wire> {
+            blocks(g, &self.state, 2 * W, bits, &mut self.first_steps)
+        }
+    }
+
+    /// The digest of `bits` from the state `h`.
+    pub fn hash<const W: usize>(g: &mut Builder, h: &State<W>, bits: &[Wire]) -> Vec<Wire> {
+        blocks(g, h, 0, bits, &mut FirstSteps::new())
+    }
+
+    /// Hashes `bits` after the `count` bytes that gave the state `h`.
+    fn blocks<const W: usize>(
         g: &mut Builder,
-        mut h: State<W>,
-        prefix: usize,
+        h: &State<W>,
+        mut count: usize,
         bits: &[Wire],
+        first_steps: &mut FirstSteps<W>,
     ) -> Vec<Wire> {
         assert!(!bits.is_empty() && bits.len().is_multiple_of(8));
         let blocks = bits.chunks(16 * W);
         let n = blocks.len();
-        let mut count = prefix;
+        let mut h = h.clone();
         for (i, block) in blocks.enumerate() {
             count += block.len() / 8;
-            h = compress(g, &h, block, count, i + 1 == n);
+            h = compress(g, &h, block, count, i + 1 == n, first_steps);
         }
         h.into_iter().flatten().collect()
     }
@@ -515,85 +535,53 @@ mod blake2 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::halo2_proofs::plonk::hinoki::BinaryCircuitBuilder;
-    use zpq_blake2_160::{KeyMode, v2};
+    use crate::{
+        backend::halo2_gadgets::blake2b::binary::message_bits,
+        circuit::halo2::recovery::tests::wallet::{BONSAI, SIGHASH},
+        hardware_wallet::{PUBLIC_KEY_BYTES, SIGNATURE_BYTES},
+    };
 
-    /// Deterministic test bytes.
-    fn fill(state: &mut u64, out: &mut [u8]) {
-        for b in out {
-            *state ^= *state << 13;
-            *state ^= *state >> 7;
-            *state ^= *state << 17;
-            *b = *state as u8;
-        }
-    }
-
-    fn to_bits(data: &[u8]) -> Vec<bool> {
-        data.iter()
-            .flat_map(|b| (0..8).map(move |i| b >> i & 1 != 0))
-            .collect()
-    }
-
-    /// Build the check, evaluate it on `(tx, pk, sig)` and return the failure bit.
-    fn rejects(tx: &[u8; 32], pk: &[u8], sig: &[u8]) -> bool {
-        let mut g = BinaryCircuitBuilder::new();
-        let txw: Vec<_> = (0..256).map(|_| g.input().unwrap()).collect();
-        let pkw: Vec<_> = (0..8 * PUBLIC_KEY_BYTES)
-            .map(|_| g.input().unwrap())
-            .collect();
-        let sigw: Vec<_> = (0..8 * SIGNATURE_BYTES)
-            .map(|_| g.input().unwrap())
-            .collect();
-        let bad = verify_signature(&mut g, &txw, &pkw, &sigw);
-        let index = g.wire_index(&bad).unwrap();
-        let circuit = g.build();
-        let inputs: Vec<bool> = [to_bits(tx), to_bits(pk), to_bits(sig)].concat();
-        circuit.evaluate(&inputs).unwrap()[index]
-    }
-
-    /// The gates accept real v2 signatures in both signing modes, and reject a
-    /// one-bit change in each part of one and in the message.
+    /// The gates accept a signature from the v2 signer, and reject a one-bit change in
+    /// each part of it, in its key and in the message.
     #[test]
-    fn matches_the_v2_signer() {
-        assert_eq!(PUBLIC_KEY_BYTES, v2::PUBLIC_KEY_BYTES);
-        assert_eq!(SIGNATURE_BYTES, v2::SIGNATURE_BYTES);
-        let mut rng = 0x1234_5678_9abc_def1_u64;
-        for mode in [KeyMode::Regular, KeyMode::Custody] {
-            let mut secret = [0u8; 36];
-            let mut pk_seed = [0u8; 18];
-            fill(&mut rng, &mut secret);
-            fill(&mut rng, &mut pk_seed);
-            let key = v2::SigningKey::from_seed(mode, &mut secret, pk_seed);
-            let pk = key.public_key();
-            let mut tx = [0u8; 32];
-            fill(&mut rng, &mut tx);
-            let sig = key.sign(&tx, CONTEXT).unwrap();
-            assert!(v2::verify(&pk, &tx, CONTEXT, &sig));
-            assert!(!rejects(&tx, &pk, &sig));
-            if mode == KeyMode::Custody {
-                continue;
-            }
-            // Flip one bit in R, a FORS secret, the counter and a chain value of each
-            // layer, and the last path node.
-            let fors = 18 + 18 * 11 * 18;
-            let layer = 4 + 144 * 18;
-            for at in [
-                3,
-                18 + 5,
-                fors + 2,
-                fors + 4 + 77 * 18,
-                fors + layer + 9 * 18 + 1,
-                fors + layer + 9 * 18 + 4 + 143 * 18 + 7,
-                SIGNATURE_BYTES - 1,
-            ] {
-                let mut forged = sig;
-                forged[at] ^= 0x10;
-                assert!(!v2::verify(&pk, &tx, CONTEXT, &forged));
-                assert!(rejects(&tx, &pk, &forged), "forgery accepted at {at}");
-            }
-            let mut other = tx;
-            other[0] ^= 1;
-            assert!(rejects(&other, &pk, &sig));
+    fn accepts_only_the_signed_message() {
+        let mut g = Builder::new();
+        let mut input =
+            |bytes: usize| -> Bits { (0..8 * bytes).map(|_| g.input().unwrap()).collect() };
+        let [tx, pk, sig] = [SIGHASH.len(), PUBLIC_KEY_BYTES, SIGNATURE_BYTES].map(&mut input);
+        let rejected = verify_signature(&mut g, &tx, &pk, &sig);
+        let rejected = g.wire_index(&rejected).unwrap();
+        let circuit = g.build();
+        let rejects = |message: &[u8]| {
+            let inputs: Vec<_> = message_bits(message).collect();
+            circuit.evaluate(&inputs).unwrap()[rejected]
+        };
+
+        let signed = [SIGHASH.as_slice(), BONSAI].concat();
+        assert!(!rejects(&signed));
+        // The message, both halves of the key, the randomizer, a FORS secret, then the
+        // counter, a chain and the last path node of each layer.
+        let node = NODE / 8;
+        let key = SIGHASH.len();
+        let randomizer = key + PUBLIC_KEY_BYTES;
+        let fors = randomizer + node;
+        let layer = |index: usize| {
+            fors + FORS_TREES * (1 + FORS_HEIGHT) * node
+                + HEIGHTS[..index]
+                    .iter()
+                    .map(|height| COUNTER / 8 + (CHAINS + height) * node)
+                    .sum::<usize>()
+        };
+        let mut changes = vec![0, key, key + node, randomizer, fors];
+        for index in 0..HEIGHTS.len() {
+            let chains = layer(index) + COUNTER / 8;
+            changes.extend([layer(index), chains + 77 * node, layer(index + 1) - 1]);
+        }
+        assert_eq!(layer(HEIGHTS.len()), signed.len());
+        for byte in changes {
+            let mut changed = signed.clone();
+            changed[byte] ^= 0x10;
+            assert!(rejects(&changed), "byte {byte}");
         }
     }
 }
