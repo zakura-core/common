@@ -238,6 +238,10 @@ fn reduce(low: u128, high: u128) -> u128 {
         ^ (spill << 7)
 }
 
+// The carry-less multiply is chosen at compile time. A stock x86-64 build
+// takes the portable version, because `pclmulqdq` is not in the baseline
+// target. Pass `-C target-feature=+pclmulqdq`, or a `target-cpu` that has
+// it, to use the instruction. Every version gives the same products.
 #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
 #[allow(unsafe_code)]
 #[inline(always)]

@@ -277,6 +277,10 @@ impl Policy {
             });
         // Retain the conservative DEEP schedule when it covers the new
         // list. Each sample contributes at least FIELD_BITS - half_log bits.
+        // The schedule adds the 2 log2(b + 1) that Theorem 4.6 subtracts, so
+        // at its own threshold it asks for more bits than the theorem needs
+        // and a fold can take an extra sample. An extra sample only lowers
+        // the DEEP error. It costs two field elements.
         let default_sample_bits = TARGET
             + 3 * (FIELD_BITS + ceil_log2(default_list))
             + 2 * ceil_log2(default_bad_positions + 1);
@@ -739,6 +743,11 @@ fn prove_or_verify(
             })?;
             transcript.work(security.fold_work, Work::Fold)?;
             let x = transcript.challenger.field();
+            // At zero the first fold would keep the first word of each pair
+            // and drop the second. Rejecting that challenge spares the
+            // masking argument the case. It is safe: the verifier only
+            // becomes stricter, and an honest prover draws zero with
+            // probability 2^-128.
             if initial_fold && x == F::ZERO {
                 return None;
             }

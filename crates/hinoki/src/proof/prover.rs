@@ -15,6 +15,13 @@ use super::{
 
 impl HinokiKey {
     /// Synthesize and prove using the masked fp64 path.
+    ///
+    /// Key generation resolves each copy cycle to one cell, and the prover reads
+    /// only that cell: the fixed value or instance cell if the cycle has one,
+    /// and otherwise one of its advice cells. It does not check that synthesis
+    /// assigned the same value to the rest of the cycle. In particular, advice
+    /// that disagrees with an instance cell it is copied to goes unreported,
+    /// and the prover uses the instance value.
     pub fn prove_circuit_with_binary<C: Circuit<Fp>>(
         &self,
         circuit: &C,

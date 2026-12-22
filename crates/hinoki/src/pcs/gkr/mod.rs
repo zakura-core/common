@@ -745,10 +745,17 @@ pub(super) use auxiliary::Tree as AuxiliaryTree;
 pub(super) use transcript_masks::Layout as MaskLayout;
 use transcript_masks::{Affine, State as MaskState};
 
+/// Where the reduction takes the products of the packed witness rows from.
 #[derive(Clone, Copy)]
 pub(super) enum WitnessProducts {
+    /// Compute each product layer from the packed rows and keep only the
+    /// smaller parents. No proof uses this mode. The tests check it against
+    /// the same dense evaluation as `Reuse`, and `leaf_round` and
+    /// `leaf_second_round` run only here.
     #[cfg(test)]
     Stream,
+    /// Keep the eighth products from building the tree and use them again in
+    /// the reduction. Every proof uses this mode.
     Reuse,
 }
 
@@ -1119,8 +1126,11 @@ fn add_round([a, b]: [F; 2], [c, d]: [F; 2]) -> [F; 2] {
 }
 
 fn unit_lane_weight(fold_point: &[F], active_folds: usize) -> F {
-    // The upper two of the four fold lanes hold only ones.
-    debug_assert_eq!(active_folds, 2);
+    // The upper two of the four fold lanes hold only ones. With any other
+    // split this weight is wrong and an honest proof fails to verify, so
+    // check the split in release builds too.
+    const { assert!(ARITHMETIC_FOLDS == 2 && FOLD_LANES == 4) };
+    assert_eq!(active_folds, ARITHMETIC_FOLDS);
     fold_point[1]
 }
 

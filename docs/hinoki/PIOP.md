@@ -49,6 +49,14 @@ Both parties derive the challenges from the transcript with Fiat–Shamir.
 The root, opening parameters, and mixer seed determine the binding points.
 BEEP authenticates the two evaluations against the same commitment.
 
+The commitment holds some data that no check reads. The bits between the last
+witness bit and the next 128-bit word boundary are free, and so are the
+committed words between the 2,048 pads and the first data word. A 255-bit
+slot can also hold $x + p$ in place of a small enough $x$, because the Pallas
+equations use only its value modulo $p$. None of this changes the statement.
+The bits of a full-width cell are read only where they are bound to binary
+wires, and there the relation requires the canonical encoding.
+
 ### Instance, proof layout, and circuit transcript
 
 The verifier rejects an instance that does not match the key's instance
@@ -341,6 +349,41 @@ scalar follows.
 The verifier then samples a 32-byte context from this transcript for BEEP.
 The rest of the opening stream is the BEEP proof.
 
+### Soundness of the batch
+
+The sumcheck rounds have no check of their own. The prover sends two
+coefficients in each round and the verifier derives the third from the
+running claim. Apart from the work checks, the trace test is the only check
+between the binary opening sumcheck and BEEP. A false claim that passes it is
+rejected only by BEEP, through the packed claim.
+
+For a fixed committed message, a false claim at the end of the sumcheck
+gives a false packed claim, except with probability $2^{-128}$ in each of
+the two rounds of trace packing. This is Theorem 4.3 of the bit packing
+paper. Hinoki commits to all 128 seeds and adds the sumcheck masks as one
+more linear term, and neither changes the argument.
+
+Write $s_k$ for the committed seeds, $r$ and $b$ for the two blinding words,
+and $Z_k$ for the value that the prover would send for bit $k$ without the
+seed mask $s_k^2 + s_k$. If the claimed evaluation is wrong, some $Z_k$ has
+trace one. The value $U_k$ that the prover sends has trace zero, or the
+verifier rejects, and $s_k^2 + s_k$ always has trace zero. So
+$E_k = U_k + Z_k + s_k^2 + s_k$ has trace one for that $k$ and is nonzero.
+Every $E_k$ is fixed before the batch weights $\delta_k$ are sampled.
+
+Let $A$ be the blinded combination that the prover sends, let
+$D = A + r + \sum_k \delta_k s_k$, and let $\eta$ be the last challenge. The
+packed claim holds exactly when
+$\eta D = \sum_k \delta_k^2 E_k + r^2 + b + D^2$. If $D \neq 0$, a single
+value of $\eta$ satisfies it. If $D = 0$, it reads
+$\sum_k \delta_k^2 E_k = r^2 + b$. Squaring permutes the field, so the
+weights $\delta_k^2$ are uniform and this holds with probability $2^{-128}$.
+The commitment does not have to enforce $b = r^2$.
+
+The argument takes the committed message as fixed. Tying that message to the
+Merkle root through the binding evaluations and BEEP belongs to the composed
+argument, which remains open.
+
 [Ring switch](../../crates/hinoki/src/pcs/ring_switch/mod.rs) · [Trace packing implementation](../../crates/hinoki/src/pcs/ring_switch/trace_packing.rs) · [Sumcheck bit packing paper](https://opencryptology.org/2026/2770) · [Shared opening](../../crates/hinoki/src/pcs/mod.rs)
 
 </details>
@@ -410,12 +453,21 @@ Salted commitments encode one coset at a time and regenerate queried rows
 for the opening.
 
 Proving joint hiding of the full transcript with the compact mask remains
-open. The protocol also needs a composed soundness argument.
+open. The protocol also needs a composed soundness argument. The reductions
+before BEEP carry their claims forward. Their own checks cover encodings,
+ranges, work nonces, nonzero sacrifice challenges, and the trace test, so a
+false claim that passes them is rejected by the opening alone. The composed
+argument has to follow one committed message through every reduction. The
+ring switch section gives its batching step.
 
 ### Error budget
 
 Each challenge aims for a round-by-round error of about $2^{-128}$, with no
-margin for the losses of a composed analysis.
+margin for the losses of a composed analysis. This target counts each bit of
+proof of work before a challenge as one bit of security. Work does not
+reduce a round's statistical error, which can be $2^{w-128}$ for $w$ work
+bits. It makes each new attempt at the challenge cost about $2^w$ hashes. The
+target also bounds each round alone, and the errors of the rounds add up.
 
 - Sumcheck and GKR rounds over $\mathbb{F}_{2^{128}}$ and $\mathbb{F}_{q^2}$
   have statistical error between $2^{-126}$ and $2^{-128}$. They reach the
@@ -428,9 +480,43 @@ margin for the losses of a composed analysis.
 - A nonzero bridge residual is below $2^{280}$ and has at most four prime
   factors above $2^{63}$. About $2^{57.5}$ primes can be sampled, so three
   distinct primes all divide it with probability about $2^{-168}$.
-- BEEP follows the round errors of Theorem 4.6 of its paper, with proof of
-  work before each fold, batching and query challenge.
+- BEEP takes the errors of its DEEP samples, folds, batching, second
+  commitment and queries from Theorem 4.6 of its paper, with list bounds
+  inside the Johnson radius. Proof of work precedes each fold, batching and
+  query challenge.
 
-[Compact BEEP mask](../../crates/hinoki/src/pcs/beep/compact_mask.rs) · [GKR masks](../../crates/hinoki/src/pcs/gkr/transcript_masks.rs) · [Trace-packing masks](../../crates/hinoki/src/pcs/ring_switch/trace_packing.rs) · [Pallas masks](../../crates/hinoki/src/proof/reductions/masked_pallas.rs)
+The opening schedule of the Recovery circuit shows the difference. It has
+$2^{15}$ packed words and the profile `beep-mask-pallas-compact:6-8~14-10`,
+with a second fold of three variables and 18 bits of query work. Its BEEP
+opening has 27 rounds: three for each of the seven folds, two that sample
+binding points, two more that batch claims, and two that sample queries.
+Work precedes 18 of them.
+
+| BEEP error bound | Largest round | Sum of the rounds |
+| --- | --- | --- |
+| Statistical | $2^{-111.0}$ | $2^{-108.2}$ |
+| Counting work bits | $2^{-128.1}$ | $2^{-124.2}$ |
+
+The largest statistical errors are the two query rounds, at $2^{-111.0}$ and
+$2^{-111.5}$, and the four fold challenges of the first level, at
+$2^{-111.1}$. The DEEP and binding samples have no work and stay below
+$2^{-192}$. These figures cover BEEP alone. The reductions before it add
+their own rounds.
+
+Theorem 4.6 covers the rounds of folding and of switching to a new code,
+with independent uniform queries. The paper is a preprint and proves the
+theorem in outline. These parts of the opening are outside it, and each
+needs a bound of its own:
+
+- the two initial binding evaluations, and the challenge that batches them
+  with the packed claim,
+- the DEEP samples of the first fold, which evaluate the interleaved lanes
+  as one polynomial instead of the paper's plain evaluation,
+- distinct query positions in place of independent ones,
+- the final message and its queries, which the verifier checks directly
+  instead of switching to another code,
+- all proof of work.
+
+[BEEP parameters](../../crates/hinoki/src/pcs/beep/mod.rs) · [BEEP Theorem 4.6](https://opencryptology.org/2026/2930) · [Compact BEEP mask](../../crates/hinoki/src/pcs/beep/compact_mask.rs) · [GKR masks](../../crates/hinoki/src/pcs/gkr/transcript_masks.rs) · [Trace-packing masks](../../crates/hinoki/src/pcs/ring_switch/trace_packing.rs) · [Pallas masks](../../crates/hinoki/src/proof/reductions/masked_pallas.rs)
 
 </details>
