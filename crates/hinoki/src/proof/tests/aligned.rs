@@ -392,9 +392,9 @@ fn aligned_key_digests_and_proof_are_fixed() {
             key_digest(&interleaved_key(aligned(true).circuit)),
         ],
         [
-            "1cb89716b283879d3f0391f1539ea65dcbbe99950ce0a14c53a169bc360f1f78",
-            "2d89571c8425e24006f18d8cd984bf455b340067e331c0de7079bd5400a378db",
-            "9e385953678b2334b0c5fd38d13de24569d7e6ef20bc1a76cdc9f95f5c273bb0",
+            "210d5bbc399df74efe886af68b408877dc59e254b060af59c21393cd96245705",
+            "a2bc73b42c050540538df54a484bddf6cb6a71d3fe5877f2af06684c19ff22cf",
+            "f71287a92d29cde2bef58f3c0e672f48bf3e1a347274e36b140478b9392f9566",
         ]
     );
 

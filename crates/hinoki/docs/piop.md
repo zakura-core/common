@@ -104,11 +104,14 @@ little-endian integer, then the label bytes. The relation digest uses
 `zcash/halo2-bitz/native-pallas-key/v1`. The Merkle trees retain their
 BLAKE3 hashes.
 
-To pin a verifier, use the [full key digest](../../crates/halo2_proofs/src/plonk/hinoki/proof/mod.rs).
-Under `zcash/halo2-hinoki/key/v1`, hash the application domain's byte length
+To pin a verifier, use the [full key digest](../src/proof/mod.rs).
+Under `zcash/halo2-hinoki/key/v2`, hash the application domain's byte length
 as 8 little-endian bytes, the application domain, the 32-byte relation
 digest, the base-two logarithms of the row count and total witness grid
-size in bits (one byte each), then the six-byte opening frame. Concatenate
+size in bits (one byte each), then the six-byte opening frame. Append the
+target and field width (8 bytes each), Johnson slack log (4 bytes), binding
+sample count (8 bytes), the two effective slack logs (one byte each), and
+the sumcheck work threshold (4 bytes), with integers in little-endian order. Concatenate
 these fields directly. Only transcript operations use the markers below.
 
 All [BLAKE2Xs](https://www.blake2.net/blake2x.pdf) streams use unknown
@@ -137,11 +140,11 @@ reveals the salts for the opened rows and keeps the salt and mask seeds private.
    first $n$ bytes of its expansion. Hash those bytes directly back into
    the running state without an absorption header.
 
-To check an implementation of the [hash suite](../../crates/halo2_proofs/src/plonk/hinoki/suite.rs),
+To check an implementation of the [hash suite](../src/suite.rs),
 start a fresh circuit transcript and absorb the integers 0 through 512,
 each as a separate 16-byte little-endian message. The first 16 sampled
 bytes, read as a little-endian integer, must equal
-`0x25fec0470a92680735a130244b04c994`. The [transcript test](../../crates/halo2_proofs/src/plonk/hinoki/transcript/mod.rs)
+`0x25fec0470a92680735a130244b04c994`. The [transcript test](../src/transcript/mod.rs)
 checks this value and the next three challenges.
 
 Hinoki chains four transcripts: the circuit transcript, the BitZ reduction

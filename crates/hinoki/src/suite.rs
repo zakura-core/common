@@ -3,9 +3,11 @@
 //! https://www.blake2.net/blake2x.pdf sections 2 and 3.
 use blake2s_simd::{OUTBYTES, Params, State};
 
+pub(super) const PERSONAL: &[u8; 8] = b"HinokiS1";
+
 /// Prefix each context by its length. Personalization versions the entire suite.
 pub(super) fn domain(label: &str) -> State {
-    let mut state = Params::new().personal(b"HinokiS1").to_state();
+    let mut state = Params::new().personal(PERSONAL).to_state();
     state
         .update(&(label.len() as u64).to_le_bytes())
         .update(label.as_bytes());

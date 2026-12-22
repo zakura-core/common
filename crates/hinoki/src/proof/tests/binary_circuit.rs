@@ -313,7 +313,7 @@ fn separated_words_verify_the_pinned_proof() {
     let key = separated_word_key();
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "7548f9bb189152e39829544526f40e82c5f2c646c28faea709a89ae9e22ba000"
+        "51656963cde240f18c38cb425102d31cef3398915f6bb7cd9480291e569bf52e"
     );
 
     let bytes = include_bytes!("words.proof");
