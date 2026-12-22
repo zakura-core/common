@@ -172,9 +172,7 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
     }
     for term in &relation.products {
         number(&mut h, term.equation);
-        if relation.factored {
-            number(&mut h, term.factors.len());
-        }
+        number(&mut h, term.factors.len());
         for form in term.factors.forms() {
             number(&mut h, form.len());
             for (slot, coefficient) in relation.terms(form) {

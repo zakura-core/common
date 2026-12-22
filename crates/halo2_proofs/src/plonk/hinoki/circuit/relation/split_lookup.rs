@@ -14,7 +14,9 @@ pub(in crate::plonk::hinoki) const SELECTION_LOG: usize = 2 * SIDE_BITS;
 /// Two coordinate equations per query share one fixed coefficient matrix.
 pub(in crate::plonk::hinoki) struct SplitSelection {
     pub(in crate::plonk::hinoki) rows: Vec<SelectionRow>,
-    pub(in crate::plonk::hinoki) coefficients: Box<[[[Fp; HIGH_SUBSETS]; 2]]>,
+    /// Both coordinates of all 1,024 points. The size is fixed, so the key
+    /// digest hashes this table without a length.
+    pub(in crate::plonk::hinoki) coefficients: Box<[[[Fp; HIGH_SUBSETS]; 2]; 1 << SELECTION_LOG]>,
 }
 
 pub(in crate::plonk::hinoki) struct SelectionRow {
@@ -28,7 +30,7 @@ pub(in crate::plonk::hinoki) struct SelectionRow {
 impl SplitSelection {
     pub(in crate::plonk::hinoki) fn absorb(&self, h: &mut blake3::Hasher) {
         h.update(&(self.rows.len() as u64).to_le_bytes());
-        for coordinates in &self.coefficients {
+        for coordinates in self.coefficients.iter() {
             for coefficient in coordinates.iter().flatten() {
                 h.update(&ff::PrimeField::to_repr(coefficient));
             }
@@ -163,7 +165,9 @@ impl Compiler {
                     })
                 })
             })
-            .collect();
+            .collect::<Box<[_]>>()
+            .try_into()
+            .expect("one entry for each value of the lower bits");
         self.relation
             .selections
             .push(SplitSelection { rows, coefficients });

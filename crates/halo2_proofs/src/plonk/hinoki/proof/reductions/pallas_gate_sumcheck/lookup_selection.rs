@@ -250,7 +250,9 @@ mod tests {
                         })
                     })
                 })
-                .collect(),
+                .collect::<Box<[_]>>()
+                .try_into()
+                .unwrap(),
         };
         let equation_point = [Fp::from(17), Fp::from(19), Fp::from(23)];
         let equations = eq_table(&equation_point);
