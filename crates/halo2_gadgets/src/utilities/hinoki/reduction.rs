@@ -401,8 +401,8 @@ impl ReductionConfig {
     }
 
     /// Check that four words encode a 256-bit integer below the base modulus, and
-    /// return them as canonical limbs. This checks the input word ranges, then proves
-    /// `r + c = p - 1` for a nonnegative, range-checked complement `c`.
+    /// return them as canonical limbs. This checks the input word ranges, then calls
+    /// [`Self::require_canonical_words`].
     ///
     /// Returns [`Error::Synthesis`] if the slice does not contain exactly four limbs.
     pub fn require_base_words<L: Borrow<Cell>>(
@@ -423,7 +423,20 @@ impl ReductionConfig {
                 Ok(())
             },
         )?;
-        let max = modulus(pallas::Base::char_le_bits())? - 1u8;
+        self.require_canonical_words(layouter, limbs.map(CheckedWord))
+    }
+
+    /// Check that four words encode an integer below the modulus of `P`, and return them
+    /// as canonical limbs. This proves `r + c = p - 1` for a nonnegative, range-checked
+    /// complement `c`.
+    ///
+    /// Returns [`Error::Synthesis`] unless the modulus has 193 to 256 bits.
+    pub fn require_canonical_words<P: PrimeFieldBits>(
+        &self,
+        mut layouter: impl Layouter<pallas::Base>,
+        limbs: [CheckedWord; FIELD_WORDS],
+    ) -> Result<CanonicalWords<P>, Error> {
+        let max = modulus(P::char_le_bits())? - 1u8;
         let number = limbs
             .iter()
             .rev()
@@ -465,7 +478,7 @@ impl ReductionConfig {
             .enumerate()
             .map(|(i, target)| {
                 let mut terms = [None; FIELD_WORDS];
-                terms[0] = Some((1, &limbs[i]));
+                terms[0] = Some((1, &limbs[i].0));
                 Row {
                     terms,
                     addend: Some(&complement[i].0),
@@ -474,7 +487,7 @@ impl ReductionConfig {
             })
             .collect::<Vec<_>>();
         self.enforce_rows(layouter.namespace(|| "canonical base words"), &rows)?;
-        Ok(CanonicalWords::new(limbs.map(CheckedWord)))
+        Ok(CanonicalWords::new(limbs))
     }
 
     /// Expose a little-endian, binary decomposition of the supplied limbs.

@@ -29,10 +29,15 @@ pub use selected::ProvingKey;
 #[cfg(feature = "recovery-circuit")]
 pub use selected::RecoveryBenchmarkFixture;
 pub use selected::VerifyingKey;
-/// The experimental key switch authorization ZKP, which a hardware wallet makes.
+/// The notes of an IronwoodJoinSplit with their paths, and its public values.
+#[cfg(feature = "recovery-circuit")]
+pub use selected::{JoinSplitInstance, JoinSplitWitness};
+/// The experimental key switch ZKPs: authorization, which a hardware wallet makes, and
+/// validity, which the wallet with its viewing keys makes.
 #[cfg(feature = "recovery-circuit")]
 pub use selected::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
+    KeySwitchValidityKey,
 };
 /// The tree of key switches.
 #[cfg(feature = "recovery-circuit")]
