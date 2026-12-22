@@ -990,6 +990,47 @@ mod elimination_tests {
         }
     }
 
+    #[test]
+    fn inlining_updates_earlier_gates_after_chained_substitutions() {
+        // The first gate checks a² = z. Substituting a = b*x introduces its
+        // only use of b, which must then be replaced by x + 1.
+        let mut layout = product_layout(vec![
+            Expr::add(Expr::mul(cell(0), cell(0)), Expr::neg(cell(3))),
+            Expr::add(cell(0), Expr::neg(Expr::mul(cell(1), cell(2)))),
+            Expr::add(
+                cell(1),
+                Expr::neg(Expr::add(cell(2), Expr::constant(Fp::ONE))),
+            ),
+        ]);
+        layout.advice_len = 2;
+        layout.eliminate_linear_advice(std::iter::empty(), true);
+        assert_eq!(layout.gates.len(), 1);
+        let gate = &layout.gates[0].1;
+        gate.visit_cells(&mut |i| assert!(i >= 2));
+        for x in [Fp::ZERO, Fp::ONE, Fp::from(3)] {
+            let z = ((x + Fp::ONE) * x).square();
+            for delta in [Fp::ZERO, Fp::ONE] {
+                assert_eq!(evaluate(gate, &[Fp::ZERO, Fp::ZERO, x, z + delta]), -delta);
+            }
+        }
+    }
+
+    #[test]
+    fn inlining_counts_the_definition_toward_the_twenty_gate_limit() {
+        for (total, remaining) in [(20, 19), (21, 21)] {
+            let mut gates = vec![definition()];
+            gates.extend((1..total).map(|_| Expr::mul(cell(0), cell(3))));
+            let mut layout = product_layout(gates);
+            layout.eliminate_linear_advice(std::iter::empty(), true);
+            assert_eq!(layout.gates.len(), remaining);
+            let mut uses = 0;
+            for (_, gate) in &layout.gates {
+                gate.visit_cells(&mut |i| uses += usize::from(i == 0));
+            }
+            assert_eq!(uses, if total == 20 { 0 } else { 21 });
+        }
+    }
+
     fn evaluate(expr: &Expr, values: &[Fp]) -> Fp {
         match expr {
             Expr::Atom(Atom::Const(value)) => *value,
