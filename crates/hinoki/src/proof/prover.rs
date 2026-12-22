@@ -22,6 +22,11 @@ impl HinokiKey {
     /// assigned the same value to the rest of the cycle. In particular, advice
     /// that disagrees with an instance cell it is copied to goes unreported,
     /// and the prover uses the instance value.
+    ///
+    /// An unsatisfied Pallas equation is reported no later than the fp64
+    /// bridge. A binary gate or cell binding that does not hold is reported
+    /// after it, by the ring switch, which is the first check to read the
+    /// binary claim.
     pub fn prove_circuit_with_binary<C: Circuit<Fp>>(
         &self,
         circuit: &C,
@@ -98,8 +103,7 @@ impl HinokiKey {
                 &witness,
                 &padding.witness,
                 &commitment,
-            )
-            .ok_or("masked fp64 bridge or packed witness opening failed")?;
+            )?;
         stage("fp64 opening");
         Ok(HinokiProof {
             root,

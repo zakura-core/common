@@ -88,11 +88,13 @@ fn separated_binary_claim_binds_halo2_cells() {
     let zero = [Fp::from(0)];
     assert!(!key.verify(&[&zero], &proof));
     // Both witnesses satisfy their own relations, but their bound bits differ.
-    // The opening has no accepting transcript for them, so the prover stops.
+    // The opening has no accepting transcript for them, so the prover stops
+    // at the ring switch, the first check that reads the binary claim.
     // `separated_bindings_reject_mismatched_bits` checks the claim directly.
-    assert!(
+    assert_eq!(
         key.prove_circuit_with_binary(&Cells([true, true, false]), &[&zero], &inputs)
-            .is_err()
+            .unwrap_err(),
+        "ring switch failed, as when a binary gate or cell binding does not hold"
     );
 }
 

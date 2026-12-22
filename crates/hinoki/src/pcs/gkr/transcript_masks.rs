@@ -268,4 +268,73 @@ mod tests {
         pads[5] += F::ONE;
         assert!(!accepts(&pads, true));
     }
+
+    fn exchange(wire: Wire<'_>) -> Exchange<'_> {
+        Exchange {
+            transcript: Blake3Transcript::with_domain("GKR mask checks test"),
+            wire,
+            compact_work: false,
+        }
+    }
+
+    /// A prover can shift the first difference, or hold a triple with a wrong
+    /// product, and still solve the second difference so that the opened
+    /// product holds. Only the equations that link the differences to the
+    /// committed pads then reject.
+    #[test]
+    fn sacrifice_links_the_differences_to_the_pads() {
+        let layout = Layout {
+            round_words: 0,
+            layers: 1,
+        };
+        let left = F::from_bits(19);
+        let right = F::from_bits(37);
+        let value = |check: &Affine, pads: &[F]| {
+            check
+                .coefficients
+                .iter()
+                .fold(check.announced, |sum, &(i, weight)| sum + weight * pads[i])
+        };
+        for (shift, triple_error) in [(5, 0), (0, 1), (5, 1)] {
+            let (shift, triple_error) = (F::from_bits(shift), F::from_bits(triple_error));
+            let mut pads = [7, 13, 0, 23, 31, 0].map(F::from_bits);
+            layout.prepare(&mut pads);
+            pads[2] += triple_error;
+            let [a, _, c, a_alt, b_alt, c_alt] = pads;
+            // With a wrong triple the masked product check passes for a
+            // product that is wrong by the same error.
+            let product = Affine::public(left * right + triple_error);
+
+            let mut prover = exchange(Wire::new());
+            State::new(layout, Some(pads.as_slice()))
+                .children(&mut prover, 0, Some([left, right]))
+                .unwrap();
+            let tau = prover.scalar().unwrap();
+            let d = a + tau * a_alt + shift;
+            // Solve d e + c + tau c_alt + tau e a_alt + d b_alt = 0 for e.
+            let e = (c + tau * c_alt + d * b_alt) * (d + tau * a_alt).inverse();
+            prover.field(|| d).unwrap();
+            prover.field(|| e).unwrap();
+            prover.challenge(PRODUCT_CHECKS).unwrap();
+            let bytes = prover.into_bytes();
+
+            let mut verifier = exchange(Wire::Verify(&bytes));
+            let mut state = State::new(layout, None);
+            let [left, right] = state.children(&mut verifier, 0, None).unwrap();
+            state
+                .product(&mut verifier, 0, &left, &right, &product)
+                .unwrap();
+            let [product_check, first_link, second_link, opened_product] =
+                std::array::from_fn(|i| value(&state.checks[i], &pads));
+            assert_eq!(product_check, F::ZERO);
+            assert_eq!(opened_product, F::ZERO);
+            assert_eq!(first_link, shift);
+            assert_ne!(second_link, F::ZERO);
+            let (target, weights) = state
+                .finish(&mut verifier, Affine::public(F::ZERO))
+                .unwrap();
+            assert!(verifier.remaining().is_empty());
+            assert_ne!(target, dot(&pads, &weights));
+        }
+    }
 }

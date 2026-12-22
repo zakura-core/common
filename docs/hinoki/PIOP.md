@@ -164,6 +164,11 @@ way still receives a slot and its instance equation, even when nothing else
 reads it. A table of all four-bit XOR tuples `(a, b, a ^ b, msb)` is checked
 with bit equations. Any remaining table commits to one selector bit per row.
 
+Every query pays that last cost again. A lookup into a table of $n$ rows
+commits $n$ bits and adds equations with $n$ terms. A lookup into one of the
+indexed tables takes this path too when the circuit does not declare the key
+with `lookup_with_key`, at 1,024 or 1,025 bits for each query.
+
 The compiler splits the ten-bit index into groups of three, three, and four
 bits. It commits to products within each group and uses the factored Pallas
 gate sumcheck to check the selected coordinates. Queries to the same table
@@ -231,6 +236,13 @@ The masked binary hash sumcheck runs after the arithmetic GKR reduction. It
 reduces the hash checks to a claim on committed bits, which is batched with
 the arithmetic claim before ring switching.
 
+This sumcheck has no check of its own. Each round sends two coefficients and
+the verifier derives the third from the running claim, so no round can fail.
+Its product check is the same sacrifice as in GKR and enters the shared
+opening as linear claims on committed mask words. Apart from the rejection
+of a zero sacrifice challenge, a false claim is rejected by the opening
+alone.
+
 ### Transcript and encoding
 
 The binary hash sumcheck runs in the ring switch transcript, after the tag
@@ -282,6 +294,14 @@ congruence per base-field coordinate.
 Masked GKR batches the row-fold products and the auxiliary product checks
 for those congruences. It reduces them to a binary-field weighted sum of
 witness and pad bits for the shared opening.
+
+GKR has no check of its own. The verifier reads the messages, samples the
+challenges, and records the claims. The product and sacrifice checks of each
+layer become linear claims on committed mask words, and a final block of
+challenges batches them into the shared opening with the terminal claim. The
+only comparison before the opening is the rejection of a zero sacrifice
+challenge. A false GKR claim is rejected by the opening alone, so weakening
+the opening weakens every GKR check with it.
 
 ### Transcript and encoding
 

@@ -1204,6 +1204,9 @@ impl Compiler {
                 let b = Poly::value(self.bit(inputs[3], 0));
                 self.emit(a.add(b.scale(-Fp::ONE)))?;
             } else {
+                // Each query commits one selector bit per table row and adds
+                // equations with one term per row. A table in an indexed form
+                // avoids this cost only when the circuit declares its key.
                 let selectors: Vec<_> = (0..length).map(|_| self.allocate(1)).collect();
                 self.emit(Poly {
                     constant: -Fp::ONE,

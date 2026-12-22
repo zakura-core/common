@@ -308,7 +308,7 @@ impl Opening<'_> {
         witness: &Packed,
         padded: &Packed,
         committed: &CommittedWitness,
-    ) -> Option<PairedProof> {
+    ) -> Result<PairedProof, &'static str> {
         let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::new());
         let arithmetic = bitz::reduce(
             &mut reduction,
@@ -319,19 +319,26 @@ impl Opening<'_> {
                 padded,
                 masks: &committed.binary_masks,
             }),
-        )?;
+        )
+        .ok_or("masked fp64 bridge failed")?;
         let reduction = reduction.into_bytes();
         let mut opening = self.exchange("Halo2 BitZ ring switch v1", Wire::new());
         opening.transcript.absorb_slice(&reduction);
-        let binary = self.masked_binary_claim(&mut opening, Some(&committed.binary_masks))?;
+        let binary = self
+            .masked_binary_claim(&mut opening, Some(&committed.binary_masks))
+            .ok_or("masked binary gate sumcheck failed")?;
         let claim = batch(&mut opening, arithmetic, binary);
+        // The trace test is the first check that reads the binary claim. An
+        // honest prover fails it when the claim is false, which a binary gate
+        // or cell binding that does not hold causes.
         let (weights, target) = ring_switch::reduce_masked(
             &mut opening,
             self.shape,
             claim,
             self.binary_masks,
             Some((padded, &committed.binary_masks)),
-        )?;
+        )
+        .ok_or("ring switch failed, as when a binary gate or cell binding does not hold")?;
         let claim = PackedClaim {
             root: self.root.0,
             binding: self.binding,
@@ -339,10 +346,11 @@ impl Opening<'_> {
             weights,
             target,
         };
-        let proof = beep::prove(self.policy, claim, &committed.message, &committed.oracle)?;
+        let proof = beep::prove(self.policy, claim, &committed.message, &committed.oracle)
+            .ok_or("BEEP opening failed")?;
         let mut opening = opening.into_bytes();
         opening.extend_from_slice(&proof);
-        Some(PairedProof { reduction, opening })
+        Ok(PairedProof { reduction, opening })
     }
 
     pub(super) fn verify_reduction(
