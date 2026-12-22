@@ -17,7 +17,7 @@ use super::super::{
     FIELD_BYTES, Fp, NOTES,
     tree::{DEPTH, DIGEST_BYTES, LEAF_TAG, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryPath, node_tag},
 };
-use super::layout::LEAF_FIELDS;
+use super::{Blake2bLayout, RECOVERY_HASH_WORD_BUDGETS, layout::LEAF_FIELDS};
 
 /// Bit width of a serialized Pasta field element, including its unused high bit.
 const FIELD_BITS: usize = FIELD_BYTES * u8::BITS as usize;
@@ -48,7 +48,7 @@ pub(super) fn compile(
     leaves: [[CellAddress; LEAF_FIELDS]; NOTES],
     roots: [[CellAddress; ROOT_LIMBS]; NOTES],
     hashes: &[CapturedHash],
-    hash_word_budgets: [usize; 2],
+    blake2b: Blake2bLayout,
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
     // Each path must bind its own leaf and root cells. The two notes can
     // have equal values, so check physical addresses before allocating wires.
@@ -61,7 +61,7 @@ pub(super) fn compile(
     {
         return Err("repeated recovery leaf or root cell");
     }
-    let [membership_budget, prf_budget] = hash_word_budgets;
+    let [membership_budget, prf_budget] = RECOVERY_HASH_WORD_BUDGETS;
     let mut builder = Builder {
         circuit: circuit.with_word_additions(0, membership_budget),
     };
@@ -72,10 +72,21 @@ pub(super) fn compile(
             builder.circuit.bind(cell, bits)?;
         }
     }
-    builder.circuit = builder.circuit.with_word_additions(0, prf_budget);
+    builder.circuit = match blake2b {
+        Blake2bLayout::Standard => builder.circuit.with_word_additions(0, prf_budget),
+        // Interleaved packing requires every slot in a grouped compression
+        // to be a binary gate output. Membership keeps its usual budget.
+        Blake2bLayout::Aligned => builder
+            .circuit
+            .with_word_additions(0, 0)
+            .require_aligned_projection(),
+    };
     let mut hash_bytes = Vec::with_capacity(hashes.len());
     for hash in hashes {
-        hash.bind(&mut builder.circuit)?;
+        match blake2b {
+            Blake2bLayout::Standard => hash.bind(&mut builder.circuit)?,
+            Blake2bLayout::Aligned => hash.bind_aligned(&mut builder.circuit)?,
+        }
         hash_bytes.push(hash.message_bytes());
     }
     let circuit = builder.circuit.build()?;

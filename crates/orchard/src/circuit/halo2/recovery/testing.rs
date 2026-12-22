@@ -145,8 +145,8 @@ pub(super) fn fixture_with_output_rho(
     (circuit, instance)
 }
 
-/// The two-input, two-output recovery witness and its compiled key: the same
-/// key, profile and proof as the pinned Recovery proof.
+/// The two-input, two-output recovery witness and its compiled key.
+/// [`Self::build`] uses the pinned Recovery layout.
 pub struct RecoveryBenchmarkFixture {
     circuit: IronwoodJoinSplit<true>,
     key: RecoveryKey,
@@ -165,6 +165,12 @@ impl RecoveryBenchmarkFixture {
     /// Prepare the compiled key for the Recovery benchmark.
     pub fn build() -> Self {
         Self::build_with_key(RecoveryKey::from_circuit)
+    }
+
+    /// Build the same join-split with a separate, unpinned key for measuring
+    /// aligned BLAKE2b compressions. Its proofs require this layout to verify.
+    pub fn build_with_aligned_blake2b() -> Self {
+        Self::build_with_key(RecoveryKey::aligned_for_benchmark)
     }
 
     fn build_with_key(
@@ -210,6 +216,17 @@ impl RecoveryBenchmarkFixture {
             .decode_proof(&self.instances, bytes)
             .is_some_and(|proof| self.key.verify_instances(&self.instances, &proof))
     }
+}
+
+#[test]
+fn aligned_blake2b_proofs_require_their_own_key() {
+    let pinned = RecoveryBenchmarkFixture::build();
+    let aligned = RecoveryBenchmarkFixture::build_with_aligned_blake2b();
+    assert_eq!(aligned.instances, pinned.instances);
+    assert_ne!(aligned.key.key_digest(), pinned.key.key_digest());
+    let bytes = aligned.prove().unwrap().to_bytes();
+    assert!(aligned.decode_and_verify(&bytes));
+    assert!(!pinned.decode_and_verify(&bytes));
 }
 
 #[test]
