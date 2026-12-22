@@ -28,6 +28,7 @@ pub(super) struct Layout {
     groups: Vec<usize>,
     gates: usize,
     products: usize,
+    temporary_products: usize,
 }
 
 impl Plan {
@@ -43,6 +44,14 @@ impl Plan {
         self.alignment
             .as_ref()
             .map(|layout| (layout.gates, layout.products))
+    }
+
+    pub(in crate::plonk::hinoki::circuit::binary_circuit) fn aligned_temporary_count(
+        &self,
+    ) -> Option<usize> {
+        self.alignment
+            .as_ref()
+            .map(|layout| layout.temporary_products)
     }
 
     pub(in crate::plonk::hinoki) fn is_aligned(&self) -> bool {
@@ -159,6 +168,7 @@ impl Plan {
             groups,
             gates,
             products,
+            temporary_products: hidden_count,
         });
     }
 

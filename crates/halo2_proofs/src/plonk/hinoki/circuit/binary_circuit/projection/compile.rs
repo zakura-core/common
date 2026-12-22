@@ -316,15 +316,15 @@ impl Plan {
             }
             let hidden_start = c
                 .hidden
-                .partition_point(|(k, _)| (*k as usize) < derived.start);
+                .partition_point(|product| (product.derived_index as usize) < derived.start);
             let stop = c
                 .hidden
-                .partition_point(|(k, _)| (*k as usize) < derived.end);
+                .partition_point(|product| (product.derived_index as usize) < derived.end);
             let mut extra = Vec::new();
             if stop > hidden_start {
                 let mut h = stop;
                 for i in derived.clone().rev() {
-                    let nonlinear = h > hidden_start && c.hidden[h - 1].0 as usize == i;
+                    let nonlinear = h > hidden_start && c.hidden[h - 1].derived_index as usize == i;
                     form(
                         &mut extra,
                         &c.derived[i],
@@ -332,7 +332,7 @@ impl Plan {
                     )?;
                     if nonlinear {
                         h -= 1;
-                        let [a, b] = &c.hidden[h].1;
+                        let [a, b] = &c.hidden[h].factors;
                         form(&mut extra, a, 0)?;
                         form(&mut extra, b, 0)?;
                     }

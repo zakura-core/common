@@ -8,7 +8,9 @@ mod gkr;
 mod ring_switch;
 
 pub(super) use self::beep::{Binding, Policy};
-pub(super) use self::gkr::transcript_masks::{Layout as CircuitMasks, State as MaskState};
+pub(super) use self::gkr::transcript_masks::{
+    Affine as MaskedValue, Layout as CircuitMasks, State as MaskState,
+};
 use self::{
     beep::PackedClaim,
     commitment::{Hash, Oracle, Seed},

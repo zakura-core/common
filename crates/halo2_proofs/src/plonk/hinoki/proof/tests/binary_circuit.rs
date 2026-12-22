@@ -749,7 +749,7 @@ fn both_verifiers_reject_an_incorrect_temporary_product() {
     let mut key = layered_key(circuit, true);
     // Keep the verifier's digest and transcript. Change only the prover's
     // first temporary to use 1 AND 1, then bind the resulting incorrect output.
-    let pair = &mut key.relation.binary.hidden[0].1;
+    let pair = &mut key.relation.binary.hidden[0].factors;
     let original = pair[1].clone();
     pair[1] = pair[0].clone();
     assert_eq!(
@@ -760,7 +760,7 @@ fn both_verifiers_reject_an_incorrect_temporary_product() {
     let proof = key
         .prove_circuit_with_binary(&Cells([true, false, true]), &[&public], &inputs)
         .unwrap();
-    key.relation.binary.hidden[0].1[1] = original;
+    key.relation.binary.hidden[0].factors[1] = original;
     assert!(!key.verify(&[&public], &proof));
     let verifier = key.into_verifier();
     let decoded = verifier.decode_proof(&proof.to_bytes()).unwrap();
@@ -786,4 +786,30 @@ fn trailing_temporary_is_rejected_during_construction() {
         b.build().err(),
         Some("temporary product requires a subsequent gate")
     );
+}
+
+// Captured before separating the layered reduction from the ordinary gates.
+// Only input bits 0 and 2 were set. The final public bit is zero.
+#[test]
+fn layered_products_verify_the_pinned_proof() {
+    let circuit = layered_circuit(BinaryCircuitBuilder::new().require_aligned_projection(), 1);
+    let mut stripped = circuit.clone();
+    stripped.discard_aligned_gates();
+    assert_eq!(stripped.temporary_count(), 650);
+    assert!(stripped.hidden.is_empty());
+    assert!(stripped.levels.is_empty());
+
+    let key = layered_key(circuit, true);
+    assert_eq!(
+        blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
+        "424e40c38c715aed204049059112d2e16198819fcac6343adb67feec09f228d7"
+    );
+    let bytes = include_bytes!("layered.proof");
+    let proof = HinokiProof::from_bytes(&key, bytes).unwrap();
+    assert_eq!(proof.to_bytes().as_slice(), bytes.as_slice());
+    assert!(key.verify(&[&[Fp::ZERO]], &proof));
+    let verifier = key.into_verifier();
+    let decoded = verifier.decode_proof(bytes).unwrap();
+    assert!(verifier.verify(&[&[Fp::ZERO]], &decoded));
+    assert!(!verifier.verify(&[&[Fp::ONE]], &decoded));
 }

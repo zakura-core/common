@@ -175,6 +175,20 @@ pub(crate) struct Binding {
     pub(crate) context: Box<[u8]>,
 }
 
+/// A derived wire whose affine part is stored alongside the other derivations.
+#[derive(Clone, Debug)]
+pub(crate) struct TemporaryProduct {
+    pub(crate) derived_index: u32,
+    pub(crate) factors: [Affine; 2],
+}
+
+/// Indices into the derived wires and temporary products at one dependency depth.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProductLevel {
+    pub(crate) affine_forms: Vec<u32>,
+    pub(crate) products: Vec<u32>,
+}
+
 /// A binary relation and its connections to cells in a field circuit.
 ///
 /// Inputs are supplied in allocation order. Gate outputs occupy the same bit
@@ -187,8 +201,8 @@ pub struct BinaryCircuit {
     // Only the gates in `products` have factor pairs, in the same order.
     product_factors: Vec<[Affine; 2]>,
     pub(crate) derived: Vec<Affine>,
-    pub(crate) hidden: Vec<(u32, [Affine; 2])>,
-    pub(crate) levels: Vec<(Vec<u32>, Vec<u32>)>,
+    pub(crate) hidden: Vec<TemporaryProduct>,
+    pub(crate) levels: Vec<ProductLevel>,
     // Gate index and inclusive last derived-wire index at each prefix change.
     derivation_steps: Vec<(u32, u32)>,
     wire_offsets: Vec<PackedWireOffset>,
@@ -243,14 +257,17 @@ impl BinaryCircuit {
             .unwrap_or((self.gates.len(), self.products.len()))
     }
 
+    // The aligned plan retains the count after the verifier drops all level indices.
+    pub(in crate::plonk::hinoki) fn temporary_count(&self) -> usize {
+        self.projection
+            .as_ref()
+            .and_then(|plan| plan.aligned_temporary_count())
+            .unwrap_or(self.hidden.len())
+    }
+
     pub(in crate::plonk::hinoki) fn discard_aligned_gates(&mut self) {
         if self.projection.as_ref().is_some_and(|p| p.is_aligned()) {
-            let mut levels = std::mem::take(&mut self.levels);
-            for (forms, _) in &mut levels {
-                *forms = Vec::new();
-            }
             *self = Self {
-                levels,
                 bits: self.bits,
                 projection: self.projection.take(),
                 ..Self::default()
@@ -458,7 +475,11 @@ impl BinaryCircuit {
             }
             for affine in &self.derived[bits.len() - self.bits..through] {
                 let mut value = self.evaluate_affine(affine, &bits);
-                if let Some((idx, [a, b])) = self.hidden.get(extra.len()) {
+                if let Some(TemporaryProduct {
+                    derived_index: idx,
+                    factors: [a, b],
+                }) = self.hidden.get(extra.len())
+                {
                     if *idx as usize == bits.len() - self.bits {
                         let pair = [
                             self.evaluate_affine(a, &bits),
@@ -571,7 +592,11 @@ impl BinaryCircuit {
             hash.update(&(self.hidden.len() as u64).to_le_bytes());
             for chunk in self.hidden.chunks(4096) {
                 let mut out = Vec::new();
-                for (i, [a, b]) in chunk {
+                for TemporaryProduct {
+                    derived_index: i,
+                    factors: [a, b],
+                } in chunk
+                {
                     out.extend_from_slice(&i.to_le_bytes());
                     affine(&mut out, a);
                     affine(&mut out, b);
@@ -934,7 +959,10 @@ impl BinaryCircuitBuilder {
         let value = self.store_affine(linear.value)?;
         let factors = [self.store_affine(a.value)?, self.store_affine(b.value)?];
         self.circuit.derived.push(value);
-        self.circuit.hidden.push((idx, factors));
+        self.circuit.hidden.push(TemporaryProduct {
+            derived_index: idx,
+            factors,
+        });
         Ok(BinaryWire {
             value: AffineBuilder::bit(Wire::Derived(idx)),
             owner: Some(self.owner.clone()),
@@ -1075,11 +1103,11 @@ impl BinaryCircuitBuilder {
     /// no following gate to schedule its evaluation.
     pub fn build(self) -> Result<BinaryCircuit, &'static str> {
         let mut circuit = self.circuit;
-        if let Some(&(last, _)) = circuit.hidden.last() {
+        if let Some(last) = circuit.hidden.last() {
             if circuit
                 .derivation_steps
                 .last()
-                .is_none_or(|&(_, through)| through < last)
+                .is_none_or(|&(_, through)| through < last.derived_index)
             {
                 return Err("temporary product requires a subsequent gate");
             }
@@ -1091,7 +1119,7 @@ impl BinaryCircuitBuilder {
         } else {
             let mut depths = Vec::<usize>::with_capacity(circuit.derived.len());
             let mut next = 0usize;
-            let mut levels = vec![(Vec::new(), Vec::new())];
+            let mut levels = vec![ProductLevel::default()];
             for (i, linear) in circuit.derived.iter().enumerate() {
                 let depth = |a: &Affine| {
                     circuit
@@ -1104,19 +1132,20 @@ impl BinaryCircuitBuilder {
                         .unwrap_or(0)
                 };
                 let mut d = depth(linear);
-                if let Some((_, [a, b])) = circuit
+                if let Some(product) = circuit
                     .hidden
                     .get(next)
-                    .filter(|(idx, _)| *idx as usize == i)
+                    .filter(|product| product.derived_index as usize == i)
                 {
+                    let [a, b] = &product.factors;
                     d = 1 + d.max(depth(a)).max(depth(b));
                     if levels.len() == d {
-                        levels.push((Vec::new(), Vec::new()));
+                        levels.push(ProductLevel::default());
                     }
-                    levels[d].1.push(next as u32);
+                    levels[d].products.push(next as u32);
                     next += 1;
                 } else {
-                    levels[d].0.push(i as u32);
+                    levels[d].affine_forms.push(i as u32);
                 }
                 depths.push(d);
             }
@@ -1146,7 +1175,7 @@ impl BinaryCircuitBuilder {
         {
             let order = plan.hidden_order();
             assert_eq!(order.len(), circuit.hidden.len());
-            circuit.levels[1].1 = order;
+            circuit.levels[1].products = order;
         }
         circuit.gates.shrink_to_fit();
         circuit.derived.shrink_to_fit();
