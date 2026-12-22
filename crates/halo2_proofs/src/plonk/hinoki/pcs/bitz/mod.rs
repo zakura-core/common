@@ -467,8 +467,10 @@ pub(super) fn reduce(
     claim: &Claim<'_>,
     prover: Option<Prover<'_>>,
 ) -> Option<SumClaimGf<'static>> {
+    // The verifier runs this too, and must not need a clock.
     let timing = prover.is_some() && std::env::var_os("HALO2_BITZ_OPENING_TIMINGS").is_some();
-    let start = Instant::now();
+    let now = || timing.then(Instant::now);
+    let start = now();
     let powers = &*POWERS;
     let shape = layout.shape;
     let columns = shape.columns();
@@ -507,7 +509,7 @@ pub(super) fn reduce(
             factors,
         });
     }
-    let folded = Instant::now();
+    let folded = now();
     let mut checks = fingerprint_bridge(exchange, layout, powers, claim, padded)?;
     let equation = fp64_equation(layout, claim, &announced);
     for (i, (terms, target)) in equation
@@ -543,7 +545,7 @@ pub(super) fn reduce(
         }
         trees.push(Tree { lane, factors });
     }
-    let prepared = Instant::now();
+    let prepared = now();
     let images = row_images(powers, claim.rows);
     let point = exchange.challenge(shape.columns_log + FOLD_LOG)?;
     let root = equality_table(&point)
@@ -610,7 +612,7 @@ pub(super) fn reduce(
         .terms
         .extend(padding_terms(shape, layout.first_bit, &padding));
     result.mask_weights = mask_weights;
-    if timing {
+    if let (Some(start), Some(folded), Some(prepared)) = (start, folded, prepared) {
         eprintln!(
             "fp64_opening folds_ms={:.3} fingerprints_ms={:.3} gkr_ms={:.3}",
             (folded - start).as_secs_f64() * 1e3,
