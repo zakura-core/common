@@ -352,8 +352,16 @@ impl Plan {
                     output[register - 1] += weight;
                 }
             }
-            for (j, &(owner, r)) in b.imports.iter().enumerate() {
-                pending[owner].push((r, combine(1 + n + j)));
+            // Consecutive imports often all come from the preceding block.
+            // Extend by the whole run so its buffer can grow in one allocation.
+            let mut first = 1 + n;
+            for run in b.imports.chunk_by(|a, b| a.0 == b.0) {
+                pending[run[0].0].extend(
+                    run.iter()
+                        .enumerate()
+                        .map(|(j, &(_, r))| (r, combine(first + j))),
+                );
+                first += run.len();
             }
         }
         assert_eq!(buffer.len(), bits);
@@ -508,6 +516,49 @@ mod tests {
             spread(c, f, w, &mut slots, &mut derived, &mut constant);
         }
         (slots, constant)
+    }
+
+    #[test]
+    fn grouped_imports_can_return_to_an_earlier_block() {
+        use crate::plonk::hinoki::binary_field::equality_table;
+
+        let mut b = BinaryCircuitBuilder::new().require_aligned_projection();
+        let x = b.input().unwrap();
+        let z = b.input().unwrap();
+        b.projection_boundary();
+        let y = b.input().unwrap();
+        b.projection_boundary();
+        for _ in 0..8 {
+            for _ in 0..64 {
+                b.assign(x.clone(), Some([y.clone(), z.clone()])).unwrap();
+            }
+            b.projection_boundary();
+        }
+        let circuit = b.build();
+        let plan = circuit.projection.as_ref().unwrap();
+        assert_eq!(plan.alignment_counts()[1], 8);
+        assert_eq!(
+            plan.blocks.last().unwrap().imports,
+            [(0, 1), (1, 1), (0, 2)]
+        );
+
+        let lanes = equality_table(&[F::from_bits(2); 3]);
+        let gates = equality_table(&[F::from_bits(3); 6]);
+        let products = equality_table(&[F::from_bits(5); 6]);
+        let [g, l] = plan.permutations().unwrap();
+        let expand = |indices: &[u32], high: &[F]| {
+            indices
+                .iter()
+                .map(|&i| Table(&lanes, high).at(i as usize))
+                .collect::<Vec<_>>()
+        };
+        let (expected, constant) =
+            direct_walk(&circuit, &expand(&g, &gates), &expand(&l, &products));
+        let (actual, value) = plan
+            .aligned_project((&lanes, &gates), (&lanes, &products), None)
+            .unwrap();
+        assert_eq!(value, constant);
+        assert!(actual.ordered().flatten().copied().eq(expected));
     }
 
     // The gate offset within its block and the length of each merged carry run.
