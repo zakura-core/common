@@ -13,10 +13,10 @@ use super::super::{
     proof::{PROFILE, RecoveryKey},
     row_log,
 };
-use super::{NOTES, join_split_fixture};
+use super::{NOTES, columns, join_split_fixture, key_switch_root};
 
-// The standard profile fits both paths and masking in 2^23 bits.
-const RECOVERY_PACKED_WORDS: usize = (1 << 23) / u128::BITS as usize;
+// With a hardware wallet's checks, the two-note statement takes 2^24 bits.
+const RECOVERY_PACKED_WORDS: usize = (1 << 24) / u128::BITS as usize;
 const DESCRIPTION_PATH: &str = "src/circuit_data/circuit_description_ironwood_recovery";
 const FIVE_NOTE_DESCRIPTION_PATH: &str = "src/circuit_data/circuit_description_ironwood_recovery_5";
 const PROOF_PATH: &str = "src/circuit_data/circuit_proof_test_case_ironwood_recovery.bin";
@@ -25,14 +25,14 @@ const PROOF_PATH: &str = "src/circuit_data/circuit_proof_test_case_ironwood_reco
 fn stored_join_split_proof_verifies() {
     let (circuit, instance) = join_split_fixture();
     let circuit = circuit.with_blake2b::<true>();
-    let instances = instance.to_halo2_instance();
+    let instances = columns(&instance);
     let anchor = instance.anchor.root;
     let fixture = MockProver::run(row_log(NOTES), &circuit, instances.clone()).unwrap();
     if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
         let key = RecoveryKey::compile_for_test(&circuit, PROFILE).unwrap();
         fixture.assert_satisfied();
         let start = Instant::now();
-        let proof = key.prove(&circuit, &instance).unwrap();
+        let proof = key.prove(&circuit, &instance, &key_switch_root()).unwrap();
         println!("join_split proving_ms={}", start.elapsed().as_millis());
         drop(fixture);
         let start = Instant::now();
@@ -68,6 +68,7 @@ fn stored_join_split_proof_verifies() {
     // A verifier compiles the same key without any witness.
     let verifier_key = RecoveryKey::from_circuit(&circuit.without_witnesses()).unwrap();
     assert_eq!(verifier_key.key_digest(), key.key_digest());
+    let verifier = verifier_key.into_verifier();
     let case =
         include_bytes!("../../../../circuit_data/circuit_proof_test_case_ironwood_recovery.bin");
     let (stored_anchor, case) = case.split_at(anchor.len());
@@ -87,9 +88,10 @@ fn stored_join_split_proof_verifies() {
     let proof = key.decode_proof(&canonical, encoded_proof).unwrap();
     assert_eq!(proof.to_bytes(), encoded_proof);
     assert!(key.verify_instances(&canonical, &proof));
+    assert!(verifier.verify_instances(&canonical, encoded_proof));
     let mut wrong_anchor = instance;
     *wrong_anchor.anchor.root.last_mut().unwrap() ^= 1;
-    assert!(!key.verify(&wrong_anchor, &proof));
+    assert!(!key.verify_instances(&columns(&wrong_anchor), &proof));
     assert!(
         key.decode_proof(&canonical, &encoded_proof[..encoded_proof.len() - 1])
             .is_none()
@@ -138,6 +140,7 @@ fn stored_join_split_proof_verifies() {
     ] {
         assert!(key.decode_proof(&malformed, encoded_proof).is_none());
         assert!(!key.verify_instances(&malformed, &proof));
+        assert!(!verifier.verify_instances(&malformed, encoded_proof));
     }
 
     for balance in [

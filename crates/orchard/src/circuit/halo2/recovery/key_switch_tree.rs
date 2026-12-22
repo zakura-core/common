@@ -3,11 +3,16 @@
 //! assigns them.
 
 use super::{
+    Fp,
     key_switch_authorization::KeyCommitment,
-    tree::{DEPTH, Digest, Nodes, Personalization, level_tag, path_root, tree_hash},
+    tree::{
+        DEPTH, DIGEST_BYTES, Digest, Nodes, Personalization, ROOT_LIMBS, level_tag, path_root,
+        root_limbs, tree_hash,
+    },
 };
 
-const LEAF_TAG: Personalization = *b"IKS1Leaf";
+/// The tag of a key commitment's leaf.
+pub(super) const LEAF_TAG: Personalization = *b"IKS1Leaf";
 const EMPTY_TAG: Personalization = *b"IKS1Empt";
 
 /// Hash the 64 bytes of a key commitment to its leaf.
@@ -16,7 +21,7 @@ fn leaf_digest(commitment: &KeyCommitment) -> Digest {
 }
 
 /// The tag separates internal nodes at every tree level.
-fn node_tag(level: usize) -> Personalization {
+pub(super) fn node_tag(level: usize) -> Personalization {
     level_tag(*b"IKS1Nod\0", level)
 }
 
@@ -39,6 +44,11 @@ impl KeySwitchRoot {
     pub fn to_bytes(&self) -> [u8; 32] {
         self.0
     }
+
+    /// The public limbs of the root, encoded as the anchor's are.
+    pub(super) fn limbs(self) -> [Fp; ROOT_LIMBS] {
+        root_limbs(&self.0)
+    }
 }
 
 /// The path of a key commitment in a [`KeySwitchTree`]. It shows which key switch is
@@ -46,9 +56,9 @@ impl KeySwitchRoot {
 #[derive(Clone)]
 pub struct KeySwitchPath {
     /// Siblings from the leaf level up to the root.
-    siblings: [Digest; DEPTH],
+    pub(super) siblings: [Digest; DEPTH],
     /// The position of the leaf.
-    position: u32,
+    pub(super) position: u32,
 }
 
 impl core::fmt::Debug for KeySwitchPath {
@@ -60,6 +70,14 @@ impl core::fmt::Debug for KeySwitchPath {
 }
 
 impl KeySwitchPath {
+    /// A path that opens nothing, for a payment that doesn't use the tree.
+    pub(super) fn unused() -> Self {
+        Self {
+            siblings: [[0; DIGEST_BYTES]; DEPTH],
+            position: 0,
+        }
+    }
+
     /// The root that this path gives for `commitment`.
     pub fn root(&self, commitment: &KeyCommitment) -> KeySwitchRoot {
         let leaf = leaf_digest(commitment);

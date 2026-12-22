@@ -1726,6 +1726,11 @@ mod recovery;
 #[cfg(feature = "recovery-circuit")]
 pub use recovery::RecoveryBenchmarkFixture;
 
+/// The experimental IronwoodJoinSplit payment statement of ZIP 2005, and what authorizes
+/// a payment.
+#[cfg(feature = "recovery-circuit")]
+pub use recovery::{HardwareAuthorization, JoinSplitKey, JoinSplitVerifier, SpendAuthorization};
+
 /// The notes of an IronwoodJoinSplit with their paths, and its public values.
 #[cfg(feature = "recovery-circuit")]
 pub use recovery::{Instance as JoinSplitInstance, JoinSplitWitness};

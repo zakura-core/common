@@ -110,7 +110,7 @@ circuit-fixtures = ["orchard-legacy?/circuit-fixtures", "circuit"]
 hardware-wallet = []
 # An experimental model of the ZIP 2005 recovery circuit, the IronwoodJoinSplit
 # statement, proved with the Hinoki backend.
-recovery-circuit = ["dep:blake2s_simd", "backend-halo2", "circuit", "dep:hinoki", "hardware-wallet", "orchard-legacy/hinoki", "test-dependencies"]
+recovery-circuit = ["dep:blake2s_simd", "backend-halo2", "circuit", "dep:hinoki", "hardware-wallet", "hinoki/unstable-temporary-products", "orchard-legacy/hinoki", "test-dependencies"]
 # The key switch authorization prover a hardware wallet runs without `std`, with the
 # key it proves from. See `hardware_wallet::device`.
 key-switch-device = ["backend-halo2", "dep:hinoki", "dep:ruzstd", "hardware-wallet", "hinoki/device-prover", "orchard-legacy/device-prover"]
@@ -151,6 +151,10 @@ required-features = ["test-dependencies", "circuit", "zip32-addresses"]
 name = "post_nu6_3_k11_keygen"
 harness = false
 required-features = ["test-dependencies", "circuit", "zip32-addresses"]
+
+[[test]]
+name = "join_split"
+required-features = ["recovery-circuit"]
 
 [[test]]
 name = "composition_api"
