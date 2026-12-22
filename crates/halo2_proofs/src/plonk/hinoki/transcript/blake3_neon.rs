@@ -8,10 +8,6 @@ use core::arch::aarch64::{
     vzip2q_u64,
 };
 
-/// BLAKE3's derive-key context hash for "Halo2 BitZ opening proof of work v1".
-const KEY: [u32; 8] = [
-    0xceb2b879, 0x23a72035, 0xe797b7a3, 0x36abf90d, 0xbdad17f5, 0x41a9541a, 0x360a4b04, 0x6590a607,
-];
 const IV: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
@@ -203,108 +199,6 @@ impl DerivedKey {
             std::array::from_fn(|i| {
                 std::mem::transmute::<[uint32x4_t; 2], [u8; 32]>([low[i], high[i]])
             })
-        }
-    }
-}
-
-struct WorkBlock {
-    state: [uint32x4_t; 16],
-    block: [uint32x4_t; 16],
-}
-
-impl WorkBlock {
-    fn new(prefix: &[u32; 9], nonce_high: u32) -> Self {
-        // SAFETY: the module is compiled only when NEON is enabled.
-        unsafe {
-            let mut block = [vdupq_n_u32(0); 16];
-            for (slot, &word) in block.iter_mut().zip(prefix) {
-                *slot = vdupq_n_u32(word);
-            }
-            block[10] = vdupq_n_u32(nonce_high);
-            let mut state = initial_state(
-                KEY.map(|word| vdupq_n_u32(word)),
-                44,
-                CHUNK_START | CHUNK_END | ROOT | DERIVE_KEY_MATERIAL,
-            );
-            // The low nonce word occurs only in the second half of the
-            // first diagonal mix. Finish the independent steps once.
-            mix_columns::<0>(&mut state, &block);
-            mix_half::<16, 16, 20, 12>(&mut state, [0, 5, 10, 15], block[8]);
-            mix(&mut state, [1, 6, 11, 12], block[10], block[11]);
-            mix(&mut state, [2, 7, 8, 13], block[12], block[13]);
-            mix(&mut state, [3, 4, 9, 14], block[14], block[15]);
-            Self { state, block }
-        }
-    }
-
-    #[inline]
-    fn words(&self, nonce_low: u32) -> [u32; 4] {
-        debug_assert!(nonce_low.is_multiple_of(4));
-        // SAFETY: NEON is enabled, and the lanes are four consecutive
-        // little-endian u32s.
-        unsafe {
-            let mut state = self.state;
-            let mut block = self.block;
-            block[9] = std::mem::transmute::<[u32; 4], uint32x4_t>([
-                nonce_low,
-                nonce_low + 1,
-                nonce_low + 2,
-                nonce_low + 3,
-            ]);
-            mix_half::<24, 8, 25, 7>(&mut state, [0, 5, 10, 15], block[9]);
-            remaining_rounds(&mut state, &block);
-            // The leading-zero count of a little-endian u64 begins with
-            // its upper word.
-            std::mem::transmute(veorq_u32(state[1], state[9]))
-        }
-    }
-}
-
-fn prefix(digest: &[u8; 32], bits: u32) -> [u32; 9] {
-    let mut words = [0; 9];
-    for (slot, bytes) in words.iter_mut().zip(digest.chunks_exact(4)) {
-        *slot = u32::from_le_bytes(bytes.try_into().unwrap());
-    }
-    words[8] = bits;
-    words
-}
-
-pub(super) fn first_nonce(digest: &[u8; 32], bits: u32) -> u64 {
-    debug_assert!(bits <= 32);
-    let prefix = prefix(digest, bits);
-    let ceiling = u32::MAX.checked_shr(bits).unwrap_or(0);
-    for high in 0..=u32::MAX {
-        let block = WorkBlock::new(&prefix, high);
-        for low in (0..=u32::MAX).step_by(4) {
-            if let Some(i) = block.words(low).iter().position(|&w| w <= ceiling) {
-                return (u64::from(high) << 32) | (u64::from(low) + i as u64);
-            }
-        }
-    }
-    panic!("proof of work exists in the nonce domain")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nonce_digest_matches_blake3() {
-        for bits in [0u32, 12, 16, 20, 24, 32] {
-            let digest = blake3::hash(&bits.to_le_bytes());
-            let seed = super::super::Blake3Transcript::work_seed(digest.as_bytes(), bits);
-            let prefix = prefix(digest.as_bytes(), bits);
-            for base in [0, 16, u32::MAX as u64 - 3, 1 << 32, u64::MAX - 3] {
-                let block = WorkBlock::new(&prefix, (base >> 32) as u32);
-                for (offset, word) in block.words(base as u32).into_iter().enumerate() {
-                    let nonce = base + offset as u64;
-                    let hash = seed.clone().update(&nonce.to_le_bytes()).finalize();
-                    assert_eq!(
-                        word,
-                        u32::from_le_bytes(hash.as_bytes()[4..8].try_into().unwrap())
-                    );
-                }
-            }
         }
     }
 }

@@ -516,7 +516,7 @@ impl BinaryCircuit {
             })
     }
 
-    pub(crate) fn absorb(&self, hash: &mut blake3::Hasher) {
+    pub(crate) fn absorb(&self, hash: &mut blake2s_simd::State) {
         let hash = &mut crate::plonk::hinoki::transcript::BufferedHasher::new(hash);
         if let Some(plan) = self.projection.as_ref() {
             plan.absorb_alignment(hash);
@@ -1201,7 +1201,7 @@ mod tests {
         builder.bind((2, 3), &[bit]).unwrap();
         let bound = builder.build();
         let digest = |circuit: &BinaryCircuit| {
-            let mut hash = blake3::Hasher::new();
+            let mut hash = blake2s_simd::State::new();
             circuit.absorb(&mut hash);
             hash.finalize()
         };

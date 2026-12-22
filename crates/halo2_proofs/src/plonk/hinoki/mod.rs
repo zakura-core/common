@@ -10,6 +10,7 @@ mod fp64_field;
 mod instance;
 mod pcs;
 mod proof;
+mod suite;
 mod transcript;
 
 pub use circuit::binary_circuit::{
