@@ -102,6 +102,19 @@
     field equalities. The plan proving support elsewhere is missing.
     These counts do not establish the unconditional numerical target.
 
+    After W375Pivots and W375FiberBudget, build W375PadSolver,
+    W375TargetMoves, W375ColumnExchange, W375SpanSearch, W375LowRows,
+    W375FixedWitness and W375RowStep in order. Direct.Witness.lowWitness
+    handles the first eight message blocks and first queries in the low
+    subspace together at the sampled scales. For the full 1,249 fixed
+    rows, fixedWitness constructs one correction per input if search
+    succeeds. exactSearch proves completeness at the sampled target,
+    including with a reserved pad. Projected coordinate directions
+    suffice because exchange replaces one pad column at a time.
+    stagedSearch requires the same candidate for the fixed rows and
+    each selected sumcheck row. The search is exponential and does
+    not establish success for every draw required by SpanPlan.
+
   What the surrounding protocol must supply
   * An efficient public setup, causal query tree and finish procedure modeling
     the two binding pins, fold coefficients, DEEP and switch evaluations,
