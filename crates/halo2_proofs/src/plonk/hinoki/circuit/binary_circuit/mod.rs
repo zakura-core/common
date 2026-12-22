@@ -200,6 +200,35 @@ pub struct BinaryCircuit {
     // left-factor and right-factor order. Derived from the hashed circuit.
     projected_constants: [Vec<u64>; 3],
     pub(in crate::plonk::hinoki) projection: Option<Arc<projection::Plan>>,
+    // Not part of the digest: it decides only whether a fallback is an error.
+    alignment: Alignment,
+}
+
+/// Why a circuit that required aligned projection cannot build a key.
+pub(in crate::plonk::hinoki) const NO_ALIGNED_GROUP: &str =
+    "aligned projection formed no group of repeated blocks";
+
+/// Whether, and how strictly, the builder asked for aligned projection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Alignment {
+    #[default]
+    Off,
+    Preferred,
+    Required,
+}
+
+/// Repeated blocks grouped by [`BinaryCircuitBuilder::with_aligned_projection`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AlignedProjection {
+    /// Groups of identical blocks interleaved in the sumcheck orders. Zero
+    /// means the circuit kept the ordinary layout.
+    pub groups: usize,
+    /// Blocks in those groups.
+    pub grouped_blocks: usize,
+    /// Witness slots of the grouped blocks. A key with a separated binary
+    /// witness packs these with shared low coordinates unless it falls back,
+    /// which [`BinaryCircuitBuilder::require_aligned_projection`] refuses.
+    pub grouped_slots: usize,
 }
 
 impl BinaryCircuit {
@@ -312,6 +341,43 @@ impl BinaryCircuit {
             };
             sum ^ values[index]
         })
+    }
+
+    /// The groups formed by aligned projection, or `None` if it was not
+    /// requested. Reports only the circuit; slot packing is decided when
+    /// the key is built.
+    pub fn aligned_projection(&self) -> Option<AlignedProjection> {
+        if self.alignment == Alignment::Off {
+            return None;
+        }
+        let [groups, grouped_blocks, grouped_slots] = self
+            .projection
+            .as_ref()
+            .map_or([0; 3], |plan| plan.alignment_counts());
+        Some(AlignedProjection {
+            groups,
+            grouped_blocks,
+            grouped_slots,
+        })
+    }
+
+    /// Whether building the key must fail instead of falling back.
+    pub(in crate::plonk::hinoki) fn requires_alignment(&self) -> bool {
+        self.alignment == Alignment::Required
+    }
+
+    /// Refuse a circuit that required aligned projection but formed no
+    /// group. Checked for every key layout; slot packing is checked later,
+    /// only for a separated witness.
+    pub(in crate::plonk::hinoki) fn check_alignment(&self) -> Result<(), &'static str> {
+        let aligned = self
+            .projection
+            .as_ref()
+            .is_some_and(|plan| plan.is_aligned());
+        if self.requires_alignment() && !aligned {
+            return Err(NO_ALIGNED_GROUP);
+        }
+        Ok(())
     }
 
     /// Start building a binary circuit.
@@ -433,6 +499,9 @@ impl BinaryCircuit {
 
     pub(crate) fn absorb(&self, hash: &mut blake3::Hasher) {
         let hash = &mut crate::plonk::hinoki::transcript::BufferedHasher::new(hash);
+        if let Some(plan) = self.projection.as_ref() {
+            plan.absorb_alignment(hash);
+        }
         let has_derived = !self.derived.is_empty();
         let affine = |out: &mut Vec<u8>, value: &Affine| {
             out.push(u8::from(value.constant()));
@@ -588,6 +657,7 @@ pub struct BinaryCircuitBuilder {
     owner: Arc<()>,
     shared_forms: HashMap<u64, Span, FormBuild>,
     projection_blocks: Vec<projection::Boundary>,
+    alignment: Alignment,
     fold_constants: bool,
     word_addition_budgets: [usize; 2],
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
@@ -597,6 +667,42 @@ impl BinaryCircuitBuilder {
     /// Construct an empty builder.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Group identical projection blocks in the gate and product sumchecks.
+    ///
+    /// Call [`Self::projection_boundary`] around each repeatable block.
+    /// Matching blocks can be grouped even when other blocks separate them.
+    /// A group needs at least eight blocks, each with at least 64 gates,
+    /// 64 products and no incoming derived wires. Interleaving a group
+    /// changes the key digest and requires fresh proofs. The verification
+    /// speedup depends on the fraction of work shared and the worker count.
+    ///
+    /// If no group forms, the circuit keeps its ordinary layout. With a
+    /// separated binary witness, the key also tries to interleave grouped
+    /// slots at the start of the binary-only region so each group shares
+    /// low coordinates in the packed commitment. If packing fails, the
+    /// sumchecks stay grouped and the slots keep their ordinary order.
+    /// Witness evaluation, slot indices and public bindings are unchanged.
+    ///
+    /// [`BinaryCircuit::aligned_projection`] reports the groups formed before
+    /// packing. [`Self::require_aligned_projection`] makes either fallback
+    /// a key construction error.
+    pub fn with_aligned_projection(mut self) -> Self {
+        self.alignment = Alignment::Preferred;
+        self
+    }
+
+    /// Like [`Self::with_aligned_projection`], but building the key fails
+    /// instead of falling back: when no group forms, for any key layout, or
+    /// when a separated binary witness cannot pack the grouped slots because
+    /// a grouped block holds a word-addition slot, a group is wider than the
+    /// opening rows, or a group would start at a misaligned packed address.
+    /// The digest of a key that builds is the same as with
+    /// [`Self::with_aligned_projection`].
+    pub fn require_aligned_projection(mut self) -> Self {
+        self.alignment = Alignment::Required;
+        self
     }
 
     /// Enable constant folding in participating hash gadgets.
@@ -856,13 +962,13 @@ impl BinaryCircuitBuilder {
     ///
     /// Call between repeated subcircuits, such as hash compressions. Smaller
     /// blocks bound temporary storage but can require more cross-block reads.
-    /// With multiple workers the verifier overlaps two batches of up to eight
-    /// blocks. Independent blocks can finish together. Workers gather updates
+    /// Without alignment, multiple workers can overlap two batches of up to
+    /// eight blocks. Independent blocks can finish together. Workers gather updates
     /// to final slots in place once all substitutions have finished. The plan
     /// caches the routing and one schedule per batch width used, up to eight.
     /// Concurrent verifications share this metadata. Each has its own weights.
     /// Building the circuit stores an additional projection plan in memory.
-    /// This does not affect the circuit digest, witness layout or proof bytes.
+    /// Boundaries affect the digest and proof only when alignment forms a group.
     /// Without any calls the verifier retains its ordinary forward evaluation.
     pub fn projection_boundary(&mut self) {
         self.projection_blocks
@@ -872,11 +978,17 @@ impl BinaryCircuitBuilder {
     /// Finish construction. All stored indices have already been checked.
     pub fn build(self) -> BinaryCircuit {
         let mut circuit = self.circuit;
+        circuit.alignment = self.alignment;
         drop(self.shared_forms);
         circuit.projected_constants = circuit.project_constants();
         if !self.projection_blocks.is_empty() {
             circuit.projection =
-                projection::Plan::compile(&circuit, self.projection_blocks).map(Arc::new);
+                projection::Plan::compile(&circuit, self.projection_blocks).map(|mut plan| {
+                    if self.alignment != Alignment::Off {
+                        plan.align(circuit.gates.len(), circuit.products.len());
+                    }
+                    Arc::new(plan)
+                });
         }
         circuit.gates.shrink_to_fit();
         circuit.derived.shrink_to_fit();
