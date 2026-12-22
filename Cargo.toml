@@ -46,6 +46,8 @@
 # - sensei, sensei-artifacts, sensei-macros, sensei-shared: native Orchard
 #   primitives, Ironwood proving, and historical proof verification, also
 #   versioned independently.
+# - hinoki: experimental proof system, versioned independently and not yet
+#   published.
 
 [workspace]
 # Resolver 3 is resolver 2 plus MSRV-aware version selection: `cargo update`
@@ -64,6 +66,7 @@ members = [
     "crates/halo2_gadgets",
     "crates/halo2_poseidon",
     "crates/halo2_proofs",
+    "crates/hinoki",
     "crates/jubjub",
     "crates/orchard",
     "crates/orchard-legacy",
@@ -124,6 +127,7 @@ equihash = { package = "zakura-equihash", version = "8.0.0-alpha.3", path = "cra
 halo2_gadgets = { package = "zakura-halo2-gadgets", version = "8.0.0-alpha.3", path = "crates/halo2_gadgets", default-features = false }
 halo2_poseidon = { package = "zakura-halo2-poseidon", version = "8.0.0-alpha.3", path = "crates/halo2_poseidon", default-features = false }
 halo2_proofs = { package = "zakura-halo2-proofs", version = "8.0.0-alpha.3", path = "crates/halo2_proofs", default-features = false }
+hinoki = { package = "zakura-hinoki", version = "0.1.0", path = "crates/hinoki", default-features = false }
 jubjub = { package = "zakura-jubjub", version = "8.0.0-alpha.3", path = "crates/jubjub", default-features = false }
 orchard-legacy = { package = "zakura-orchard-legacy", version = "8.0.0-alpha.3", path = "crates/orchard-legacy", default-features = false }
 orchard = { package = "zakura-orchard", version = "8.0.0-alpha.3", path = "crates/orchard", default-features = false }

@@ -58,6 +58,9 @@ audit-as-crates-io = false
 [policy.zakura-halo2-proofs]
 audit-as-crates-io = false
 
+[policy.zakura-hinoki]
+audit-as-crates-io = false
+
 [policy.zakura-jubjub]
 audit-as-crates-io = false
 

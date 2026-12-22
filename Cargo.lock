@@ -3390,6 +3390,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "zakura-hinoki"
+version = "0.1.0"
+
+[[package]]
 name = "zakura-jubjub"
 version = "8.0.0-alpha.3"
 dependencies = [
