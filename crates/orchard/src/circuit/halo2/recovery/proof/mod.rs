@@ -16,6 +16,9 @@ use super::{
 mod binary;
 mod layout;
 mod preimages;
+mod validity;
+
+pub use validity::KeySwitchValidityKey;
 
 /// Preserve the domain of the original signed recovery transcript.
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/ironwood-bitz-signed-recovery/native-pallas/v1";
