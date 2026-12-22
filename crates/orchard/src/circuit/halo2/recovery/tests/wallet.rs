@@ -4,10 +4,15 @@ use alloc::{string::String, vec::Vec};
 
 use rand::{SeedableRng, rngs::StdRng};
 
-use super::super::{JoinSplitWitness, LegacyLeaf, RecoveryPath, RecoveryTree, SIGHASH_BYTES};
+use super::super::{
+    HardwareAuthorization, JoinSplitWitness, KeyCommitment, KeySwitchRoot, KeySwitchTree,
+    LegacyLeaf, RecoveryPath, RecoveryTree, SIGHASH_BYTES,
+};
 use crate::{
     NoteVersion,
-    hardware_wallet::{PUBLIC_KEY_BYTES, SIGNATURE_BYTES},
+    hardware_wallet::{
+        KeyCommitmentExtra, KeyCommitmentTrapdoor, PUBLIC_KEY_BYTES, SIGNATURE_BYTES,
+    },
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
     note::{Note, Nullifier, Rho},
     value::NoteValue,
@@ -63,6 +68,28 @@ impl Wallet {
             tree,
             rng,
         }
+    }
+
+    /// What a hardware wallet with this wallet's keys gives for [`SIGHASH`], and the root
+    /// of a tree that holds its key switch after another one.
+    pub fn hardware(&self) -> (HardwareAuthorization, KeySwitchRoot) {
+        let (public_key, signature) = BONSAI.split_at(PUBLIC_KEY_BYTES);
+        let public_key: [u8; PUBLIC_KEY_BYTES] = public_key.try_into().unwrap();
+        let trapdoor = KeyCommitmentTrapdoor::from_spending_key(&self.sk);
+        let commitment = KeyCommitment::derive(
+            &self.fvk,
+            &KeyCommitmentExtra::from_bytes(public_key),
+            &trapdoor,
+        );
+        let other = KeyCommitment::from_bytes([1; 64]);
+        let tree = KeySwitchTree::build([other, commitment]).unwrap();
+        let authorization = HardwareAuthorization {
+            trapdoor,
+            path: tree.path(1, &commitment).unwrap(),
+            public_key,
+            signature: signature.try_into().unwrap(),
+        };
+        (authorization, tree.root())
     }
 
     /// The note at `index` with its path. The other wallet's note is first in the tree.

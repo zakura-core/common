@@ -2,13 +2,16 @@
 //!
 //! The statement lets a wallet move its Ironwood notes when discrete logarithms on
 //! Pallas are no longer hard to find. A RedPallas signature cannot authorize a spend
-//! then, so the proof itself shows knowledge of the spending key.
+//! then, so the proof itself shows what authorizes the spend: knowledge of the spending
+//! key, or a signature from a hardware wallet that switched keys. It doesn't show which.
 //!
-//! One spending key authorizes every input. The circuit has `N` inputs and `N` outputs,
-//! where `N` is 2 or 5, and:
+//! Every input is under the same keys. The circuit has `N` inputs and `N` outputs, where
+//! `N` is 2 or 5, and:
 //!
-//! - derives `ak`, `nk` and both `rivk` from `sk`, and from them the incoming viewing
-//!   key of each scope ([`derive_keys`]);
+//! - witnesses `ak`, `nk` and the external `rivk`, and requires that a spending key or a
+//!   hardware wallet authorizes a spend under them ([`authorization`]);
+//! - derives the internal `rivk` from them, and the incoming viewing key of each scope
+//!   ([`viewing_keys`]);
 //! - for each input, derives `psi` and the quantum-recoverable `rcm` from `rseed` and
 //!   the fields of the note, recomputes the note commitment and the nullifier, and
 //!   checks the path of the note in the rehashed commitment tree to the public anchor
@@ -33,7 +36,9 @@
 //!   the ZIP 2005 derivations on it and encode the fields of a note. `prf_expand` and
 //!   `keys` live in `hardware_wallet::key_switch`, since the key switch statement,
 //!   which a hardware wallet builds without `std`, uses them too;
-//! - `tree` is the rehashed tree, outside the circuit.
+//! - `authorization` ties the shared keys to a spending key or a hardware wallet;
+//! - `tree` is the rehashed tree and `key_switch_tree` the tree of key switches, outside
+//!   the circuit.
 //!
 //! The pinned fixtures are under `src/circuit_data`. The fixed bases, the Sinsemilla
 //! domains, the note and key types, `AddChip` and `assign_free_advice` come from the
@@ -80,7 +85,8 @@
 //! opening, and the masked fp64 bridge.
 //! The Pallas circuit binds the leaf data to the note and exposes it to the
 //! backend, which proves every BLAKE2b-288 path against the public anchor. Key
-//! generation rejects a binary circuit that leaves a leaf or root cell unbound.
+//! generation rejects a binary circuit that leaves a leaf or root cell unbound, or a
+//! cell of a hardware wallet's authorization.
 //! The module is compiled only with the experimental
 //! `recovery-circuit` feature. Its tests synthesize the circuit many times over, so run
 //! them in release mode:
@@ -116,12 +122,13 @@ use crate::backend::halo2_proofs::{
 use crate::backend::pasta_curves::pallas::{self, Base as Fp, Scalar};
 use crate::{
     constants::{L_ORCHARD_BASE, OrchardCommitDomains, fixed_bases::OrchardBaseFieldBases},
-    keys::{FullViewingKey, Scope, SpendingKey},
+    keys::{FullViewingKey, Scope},
     note::{ExtractedNoteCommitment, Note, Nullifier, PRF_EXPAND_PERSONALIZATION, RandomSeed, Rho},
     value::{NoteValue, Sign, ValueSum},
 };
 
 use self::{
+    authorization::Authorization,
     keys::{internal_rivk_limbs, legacy_key_limbs, spend_validating_key_x},
     note::{
         POINT_BITS, PSI_WORD, RHO_WORD, VALUE_WORD, base_bits, bind_point_encoding, note_commit,
@@ -138,6 +145,8 @@ use super::gadget::{
 // The ZIP 2005 derivations, which the key switch authorization statement shares.
 use crate::hardware_wallet::key_switch::{keys, prf_expand};
 
+mod authorization;
+mod join_split;
 mod key_switch_authorization;
 mod key_switch_tree;
 mod key_switch_validity;
@@ -148,6 +157,8 @@ mod testing;
 mod tree;
 mod witness;
 
+pub use authorization::{HardwareAuthorization, SpendAuthorization};
+pub use join_split::JoinSplitKey;
 pub use key_switch_authorization::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
@@ -224,8 +235,10 @@ const ROOT_REGION: &str = "BLAKE2b-288 recovery root";
 #[derive(Clone)]
 struct Config<const N: usize> {
     primary: Column<InstanceColumn>,
+    sighash: Column<InstanceColumn>,
     advices: [Column<Advice>; crate::backend::sinsemilla::K],
-    /// The leaf and root cells of every path, which only the binary circuit constrains.
+    /// The leaf and root cells of every path and the cells of a hardware wallet's
+    /// authorization, which only the binary circuit constrains.
     membership: Column<Advice>,
     input_hashes: [Blake2bConfig; N],
     output_hashes: [Blake2bConfig; N],
@@ -242,8 +255,8 @@ impl<const N: usize> Config<N> {
         // `SIGHASH_COLUMN` and `BALANCE_COLUMN`.
         let primary = meta.instance_column();
         meta.enable_equality(primary);
-        // No constraint reads `SigHash`: the verifier binds it to the proof through the
-        // transcript.
+        // The verifier binds `SigHash` to every proof through the transcript. Only the
+        // payment statement also constrains it, for a hardware wallet's signature.
         let sighash = meta.instance_column();
         meta.enable_equality(sighash);
         let balance = meta.instance_column();
@@ -288,6 +301,7 @@ impl<const N: usize> Config<N> {
         let output_hashes = core::array::from_fn(|_| first_hash.second_lane(meta));
         Self {
             primary,
+            sighash,
             advices,
             membership,
             input_hashes,
@@ -392,6 +406,27 @@ impl RootConfig {
             },
         )
     }
+
+    /// Require the cells of each pair to be equal, unless `condition` is zero.
+    fn equal_unless_zero(
+        &self,
+        mut layouter: impl Layouter<Fp>,
+        condition: &Cell,
+        pairs: impl IntoIterator<Item = (Cell, Cell)> + Clone,
+    ) -> Result<(), Error> {
+        layouter.assign_region(
+            || "conditional equality",
+            |mut region| {
+                for (row, (left, right)) in pairs.clone().into_iter().enumerate() {
+                    self.equality.enable(&mut region, row)?;
+                    condition.copy_advice(|| "condition", &mut region, self.value, row)?;
+                    left.copy_advice(|| "left", &mut region, self.root, row)?;
+                    right.copy_advice(|| "right", &mut region, self.anchor, row)?;
+                }
+                Ok(())
+            },
+        )
+    }
 }
 
 /// The private inputs for one input of the join-split.
@@ -421,8 +456,9 @@ struct OutputNote {
 /// The IronwoodJoinSplit circuit with `N` inputs and `N` outputs, with its private
 /// inputs.
 struct IronwoodJoinSplit<const N: usize, const BINARY_BLAKE2B: bool = false> {
-    /// The spending key that every input is under.
-    sk: Value<SpendingKey>,
+    /// The keys that every input is under, from [`key_bytes`].
+    keys: Value<[[u8; FIELD_BYTES]; 3]>,
+    authorization: Authorization,
     inputs: [InputNote; N],
     outputs: [OutputNote; N],
 }
@@ -430,7 +466,8 @@ struct IronwoodJoinSplit<const N: usize, const BINARY_BLAKE2B: bool = false> {
 impl<const N: usize> IronwoodJoinSplit<N> {
     fn with_blake2b<const BINARY_BLAKE2B: bool>(self) -> IronwoodJoinSplit<N, BINARY_BLAKE2B> {
         IronwoodJoinSplit {
-            sk: self.sk,
+            keys: self.keys,
+            authorization: self.authorization,
             inputs: self.inputs,
             outputs: self.outputs,
         }
@@ -475,7 +512,7 @@ fn key_bytes(fvk: &FullViewingKey) -> [[u8; FIELD_BYTES]; 3] {
     [keys[0], keys[1], keys[2]]
 }
 
-/// Derive the keys that the inputs share from their spending key.
+/// Derive the keys of a spending key.
 fn derive_keys<const N: usize>(
     config: &Config<N>,
     mut layouter: impl Layouter<Fp>,
@@ -753,17 +790,26 @@ impl<const N: usize, const BINARY_BLAKE2B: bool> IronwoodJoinSplit<N, BINARY_BLA
     /// The circuit without witnesses, which compiles to the same key.
     fn unknown() -> Self {
         Self {
-            sk: Value::unknown(),
+            keys: Value::unknown(),
+            authorization: Authorization::unknown(),
             inputs: core::array::from_fn(|_| InputNote::unknown()),
             outputs: core::array::from_fn(|_| OutputNote::unknown()),
         }
     }
 }
 
+/// The columns that every JoinSplit has, and the public column of the root of the key
+/// switch tree.
+#[derive(Clone)]
+struct SpendConfig<const N: usize> {
+    join_split: Config<N>,
+    key_switch_root: Column<InstanceColumn>,
+}
+
 impl<const N: usize, const BINARY_BLAKE2B: bool> Circuit<Fp>
     for IronwoodJoinSplit<N, BINARY_BLAKE2B>
 {
-    type Config = Config<N>;
+    type Config = SpendConfig<N>;
     type FloorPlanner = SimpleFloorPlanner;
 
     fn without_witnesses(&self) -> Self {
@@ -771,7 +817,13 @@ impl<const N: usize, const BINARY_BLAKE2B: bool> Circuit<Fp>
     }
 
     fn configure(meta: &mut ConstraintSystem<Fp>) -> Self::Config {
-        Config::configure::<BINARY_BLAKE2B>(meta)
+        let join_split = Config::configure::<BINARY_BLAKE2B>(meta);
+        let key_switch_root = meta.instance_column();
+        meta.enable_equality(key_switch_root);
+        SpendConfig {
+            join_split,
+            key_switch_root,
+        }
     }
 
     fn synthesize(
@@ -779,10 +831,26 @@ impl<const N: usize, const BINARY_BLAKE2B: bool> Circuit<Fp>
         config: Self::Config,
         mut layouter: impl Layouter<Fp>,
     ) -> Result<(), Error> {
+        let SpendConfig {
+            join_split: config,
+            key_switch_root,
+        } = config;
         config.input_hashes[0].load_table(&mut layouter)?;
         config.curve.load(&mut layouter)?;
-        let sk = self.sk.as_ref().map(|sk| *sk.to_bytes());
-        let keys = derive_keys(&config, layouter.namespace(|| "shared keys"), sk)?;
+        let sk = self.authorization.sk.as_ref().map(|sk| *sk.to_bytes());
+        let derived = derive_keys(&config, layouter.namespace(|| "keys of sk"), sk)?;
+        let keys = KeyWords::witness(
+            &config.reduction,
+            layouter.namespace(|| "shared keys"),
+            self.keys,
+        )?;
+        self.authorization.enforce(
+            &config,
+            key_switch_root,
+            layouter.namespace(|| "authorization"),
+            derived.words(),
+            keys.words(),
+        )?;
         let (nk, ivks) = viewing_keys(&config, layouter.namespace(|| "viewing keys"), &keys)?;
         join_split(&config, layouter, &nk, &ivks, &self.inputs, &self.outputs)
     }
@@ -882,6 +950,14 @@ impl<const N: usize> Instance<N> {
         instance[SIGHASH_COLUMN] = sighash;
         instance[BALANCE_COLUMN] = vec![encode_balance(self.value_balance)];
         instance
+    }
+
+    /// The public columns of a payment: the JoinSplit's, then the root of the key switch
+    /// tree.
+    fn payment_columns(&self, key_switch_root: &KeySwitchRoot) -> Vec<Vec<Fp>> {
+        let mut columns = self.to_halo2_instance();
+        columns.push(key_switch_root.limbs().to_vec());
+        columns
     }
 }
 

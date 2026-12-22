@@ -21,7 +21,10 @@ use proptest::{
 };
 
 use super::{
-    Fp, INSTANCE_COLUMNS, InputNote, Instance, IronwoodJoinSplit, OutputNote, SIGHASH_BYTES,
+    Fp, InputNote, Instance, IronwoodJoinSplit, OutputNote, SIGHASH_BYTES,
+    authorization::{Authorization, SpendAuthorization},
+    key_bytes,
+    key_switch_tree::{KeySwitchRoot, KeySwitchTree},
     proof::{RecoveryKey, paths},
     tree::{LegacyLeaf, RecoveryPath, RecoveryTree},
 };
@@ -40,6 +43,16 @@ pub(super) const FIXTURE_OUTPUTS: [u64; 5] = [7, 6, 4, 2, 1];
 pub(super) const FIXTURE_BALANCE: i64 = 1;
 /// A fixed digest: the proof binds it through the transcript.
 const FIXTURE_SIGHASH: [u8; SIGHASH_BYTES] = [0x5a; SIGHASH_BYTES];
+
+/// The root of an empty key switch tree. A software wallet's proof takes any root.
+pub(super) fn key_switch_root() -> KeySwitchRoot {
+    KeySwitchTree::build([]).expect("an empty tree").root()
+}
+
+/// The public columns of a fixture, with [`key_switch_root`].
+pub(super) fn columns<const N: usize>(instance: &Instance<N>) -> Vec<Vec<Fp>> {
+    instance.payment_columns(&key_switch_root())
+}
 
 /// The first `N` of `values`.
 fn first<const N: usize>(values: [u64; 5]) -> [u64; N] {
@@ -168,7 +181,8 @@ pub(super) fn fixture_with_output_rho<const N: usize>(
         value_balance,
     };
     let circuit = IronwoodJoinSplit {
-        sk: Value::known(sk),
+        keys: Value::known(key_bytes(&fvk)),
+        authorization: Authorization::new(&fvk, SpendAuthorization::SpendingKey(&sk)),
         inputs: input_notes,
         outputs: output_notes,
     };
@@ -180,7 +194,7 @@ pub(super) fn fixture_with_output_rho<const N: usize>(
 pub struct RecoveryBenchmarkFixture<const N: usize> {
     circuit: IronwoodJoinSplit<N, true>,
     key: RecoveryKey<N>,
-    instances: [Vec<Fp>; INSTANCE_COLUMNS],
+    instances: Vec<Vec<Fp>>,
     paths: [RecoveryPath; N],
 }
 
@@ -207,10 +221,7 @@ impl<const N: usize> RecoveryBenchmarkFixture<N> {
         Self {
             circuit,
             key,
-            instances: instance
-                .to_halo2_instance()
-                .try_into()
-                .expect("recovery instance columns"),
+            instances: columns(&instance),
             paths,
         }
     }
@@ -229,7 +240,8 @@ impl<const N: usize> RecoveryBenchmarkFixture<N> {
     pub fn prove(&self) -> Result<HinokiProof, String> {
         self.key.prove_with_paths(
             &self.circuit,
-            &self.instances.each_ref().map(Vec::as_slice),
+            &FIXTURE_SIGHASH,
+            &self.instances.iter().map(Vec::as_slice).collect::<Vec<_>>(),
             &self.paths,
         )
     }
@@ -253,7 +265,7 @@ fn recovery_binds_public_inputs() {
     assert!(fixture.decode_and_verify(&bytes));
     let key = &fixture.key;
     let proof = key.decode_proof(&fixture.instances, &bytes).unwrap();
-    for column in 0..INSTANCE_COLUMNS {
+    for column in 0..fixture.instances.len() {
         let mut changed = fixture.instances.clone();
         changed[column][0] += Fp::ONE;
         assert!(!key.verify_instances(&changed, &proof));

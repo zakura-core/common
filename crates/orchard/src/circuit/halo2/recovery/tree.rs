@@ -167,15 +167,20 @@ impl RecoveryAnchor {
         self.root
     }
 
-    /// Encode the three limbs independently, so no root bits are lost.
+    /// The public limbs of the root.
     pub(super) fn limbs(self) -> [Fp; ROOT_LIMBS] {
-        let (limbs, _) = self.root.as_chunks::<ROOT_LIMB_BYTES>();
-        core::array::from_fn(|limb| {
-            let mut bytes = [0; size_of::<u128>()];
-            bytes[..ROOT_LIMB_BYTES].copy_from_slice(&limbs[limb]);
-            Fp::from_u128(u128::from_le_bytes(bytes))
-        })
+        root_limbs(&self.root)
     }
+}
+
+/// Encode the three limbs of a root independently, so no bits are lost.
+pub(super) fn root_limbs(root: &Digest) -> [Fp; ROOT_LIMBS] {
+    let (limbs, _) = root.as_chunks::<ROOT_LIMB_BYTES>();
+    core::array::from_fn(|limb| {
+        let mut bytes = [0; size_of::<u128>()];
+        bytes[..ROOT_LIMB_BYTES].copy_from_slice(&limbs[limb]);
+        Fp::from_u128(u128::from_le_bytes(bytes))
+    })
 }
 
 /// The root that a path gives for the leaf digest `digest`. `parent` hashes the two
