@@ -63,7 +63,7 @@
 //!
 //! - It covers the keys that derive `rivk` from `sk`. The `qsk` branch of ZIP 2005 is
 //!   not constrained.
-//! - ZIP 2005 leaves the hash of the rehashed tree open. This model uses BLAKE3.
+//! - ZIP 2005 leaves the hash of the rehashed tree open. This model uses BLAKE2b-288.
 //! - The proof binds `SigHash` through the transcript. A transaction validator
 //!   must supply the expected digest and check that the anchor is accepted.
 //! - The circuit permits the same note in both slots. `RecoveryKey` rejects
@@ -76,7 +76,7 @@
 //! masking for zero knowledge, the hash columns outside the arithmetic
 //! opening, and the masked fp64 bridge.
 //! The Pallas circuit binds the leaf data to the note and exposes it to the
-//! backend, which proves both BLAKE3 paths against the public anchor. Key
+//! backend, which proves both BLAKE2b-288 paths against the public anchor. Key
 //! generation rejects a binary circuit that leaves a leaf or root cell unbound.
 //! The module is compiled only with the experimental
 //! `recovery-circuit` feature. Its tests synthesize the circuit many times over, so run
@@ -166,7 +166,7 @@ const INSTANCE_COLUMNS: usize = 3;
 
 /// The column of the anchor, the nullifiers and the output commitments.
 const PRIMARY_COLUMN: usize = 0;
-/// The low and high little-endian 128-bit anchor limbs start at this row.
+/// The three little-endian 96-bit anchor limbs start at this row.
 const ROOT_ROW: usize = 0;
 const NULLIFIER_ROW: usize = ROOT_ROW + ROOT_LIMBS;
 const COMMITMENT_ROW: usize = NULLIFIER_ROW + NOTES;
@@ -188,9 +188,9 @@ fn commit_bases(domain: OrchardCommitDomains) -> (pallas::Affine, pallas::Affine
     (domain.hash_domain().Q(), domain.r().generator())
 }
 
-/// Region containing exactly the computed root's low and high 128-bit limbs.
+/// Region containing exactly the computed root's three 96-bit limbs.
 /// The binary membership circuit binds these advice cells to its hash output.
-const ROOT_REGION: &str = "BLAKE3 recovery root";
+const ROOT_REGION: &str = "BLAKE2b-288 recovery root";
 
 /// Configuration of the IronwoodJoinSplit circuit.
 #[derive(Clone)]
@@ -311,7 +311,7 @@ impl RootConfig {
         }
     }
 
-    /// Bind both computed root limbs to the public anchor for a nonzero input.
+    /// Bind all computed root limbs to the public anchor for a nonzero input.
     /// A zero-value input still computes a root, but need not belong to this tree.
     fn bind(
         &self,
@@ -339,7 +339,7 @@ impl RootConfig {
                         region.witness(|| "computed root limb", self.computed, limb, || *value)
                     })
                     .collect::<Result<Vec<_>, _>>()
-                    .map(|cells| cells.try_into().expect("both root limbs"))
+                    .map(|cells| cells.try_into().expect("all root limbs"))
             },
         )?;
         layouter.assign_region(

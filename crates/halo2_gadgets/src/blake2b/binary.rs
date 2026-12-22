@@ -1,4 +1,4 @@
-//! Personalized BLAKE2b-512 over binary wires, and its binding to the hashes that a
+//! Personalized BLAKE2b over binary wires, and the binding to BLAKE2b-512 hashes that a
 //! lane in capture mode delegates.
 
 use core::array;
@@ -36,6 +36,45 @@ pub fn hash(
     personalization: &[u8; PERSONALIZATION_BYTES],
     message: &[BinaryWire],
 ) -> Result<[[BinaryWire; WORD_BITS]; DIGEST_WORDS], &'static str> {
+    let h = hash_state(circuit, personalization, message, super::FULL_DIGEST_BYTES)?;
+    let mut digest = array::from_fn(|_| constant_word(0));
+    for (output, word) in digest.iter_mut().zip(h) {
+        *output = commit_word(circuit, word)?;
+    }
+    Ok(digest)
+}
+
+/// The byte length selected in the BLAKE2b-288 parameter block.
+pub const DIGEST_288_BYTES: usize = 36;
+
+/// Hash a byte-aligned message with personalized BLAKE2b-288. The nine
+/// committed 32-bit words are in digest order, least significant bit first.
+/// The output length is part of the initial state, so this differs from
+/// taking the first 36 bytes of BLAKE2b-512.
+///
+/// # Errors
+///
+/// Returns an error for incomplete bytes, foreign wires or a full builder.
+pub fn hash_288(
+    circuit: &mut BinaryCircuitBuilder,
+    personalization: &[u8; PERSONALIZATION_BYTES],
+    message: &[BinaryWire],
+) -> Result<[[BinaryWire; 32]; DIGEST_288_BYTES / size_of::<u32>()], &'static str> {
+    let h = hash_state(circuit, personalization, message, DIGEST_288_BYTES as u8)?;
+    let mut digest = array::from_fn(|_| constant_word(0));
+    for (i, output) in digest.iter_mut().enumerate() {
+        let half = array::from_fn(|bit| h[i / 2][(i % 2) * 32 + bit].clone());
+        *output = commit_word(circuit, half)?;
+    }
+    Ok(digest)
+}
+
+fn hash_state(
+    circuit: &mut BinaryCircuitBuilder,
+    personalization: &[u8; PERSONALIZATION_BYTES],
+    message: &[BinaryWire],
+    digest_bytes: u8,
+) -> Result<[Word<WORD_BITS>; DIGEST_WORDS], &'static str> {
     if !message.len().is_multiple_of(u8::BITS as usize) {
         return Err("BLAKE2b input must contain whole bytes");
     }
@@ -45,7 +84,7 @@ pub fn hash(
             circuit.validate(wire)?;
         }
     }
-    let mut h = initial_state(personalization).map(constant_word::<WORD_BITS>);
+    let mut h = initial_state(personalization, digest_bytes).map(constant_word::<WORD_BITS>);
     // BLAKE2b compresses one final block even when the message is empty.
     let blocks = message.len().div_ceil(BLOCK_BITS).max(1);
     for index in 0..blocks {
@@ -88,11 +127,7 @@ pub fn hash(
             })?;
         }
     }
-    let mut digest = array::from_fn(|_| constant_word(0));
-    for (output, word) in digest.iter_mut().zip(h) {
-        *output = commit_word(circuit, word)?;
-    }
-    Ok(digest)
+    Ok(h)
 }
 
 /// The bits of a message, least significant first within each byte. This is the
@@ -888,6 +923,37 @@ mod tests {
     const MAX_MESSAGE_BYTES: usize = 2 * BLOCK_BYTES + 1;
     // Each case tests several message lengths and two personalizations.
     const HASH_CASES: u32 = 2;
+
+    #[test]
+    fn shorter_digest_uses_its_own_parameter_block() {
+        let personal = *b"halo2:BLAKE2b-ok";
+        let bytes = [0xa5; BLOCK_BYTES + 1];
+        for len in [0, 64, 72, BLOCK_BYTES, BLOCK_BYTES + 1] {
+            let mut builder = BinaryCircuitBuilder::new().with_constant_folding();
+            let inputs: Vec<_> = message_bits(&bytes[..len]).collect();
+            let message: Vec<_> = inputs.iter().map(|_| builder.input().unwrap()).collect();
+            let digest = hash_288(&mut builder, &personal, &message).unwrap();
+            let slots = digest
+                .iter()
+                .flatten()
+                .map(|bit| builder.wire_index(bit).unwrap())
+                .collect::<Vec<_>>();
+            let bits = builder.build().evaluate(&inputs).unwrap();
+            let expected = blake2b_simd::Params::new()
+                .hash_length(36)
+                .personal(&personal)
+                .hash(&bytes[..len]);
+            assert!(
+                slots
+                    .into_iter()
+                    .map(|slot| bits[slot])
+                    .eq(message_bits(expected.as_bytes()))
+            );
+        }
+        let mut builder = BinaryCircuitBuilder::new();
+        let bit = builder.input().unwrap();
+        assert!(hash_288(&mut builder, &personal, &[bit]).is_err());
+    }
 
     fn byte_bits(byte: u8) -> impl Iterator<Item = bool> {
         (0..u8::BITS).map(move |bit| byte >> bit & 1 != 0)
