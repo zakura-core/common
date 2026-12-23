@@ -1350,6 +1350,139 @@ mod tests {
     }
 
     #[test]
+    fn blake2s_prefix_matches_native_across_block_boundaries() {
+        let block = [0x5a; Blake2sBlockPrefix::BLOCK_BYTES];
+        let tail: Vec<u8> = (0..=128).collect();
+        for personal in [*b"TestHash", [0; 8]] {
+            let mut g = BinaryCircuitBuilder::new().with_constant_folding();
+            let input: Vec<_> = (0..(block.len() + tail.len()) * 8)
+                .map(|_| g.input().unwrap())
+                .collect();
+            let (seed, data) = input.split_at(block.len() * 8);
+            let prefix = Blake2sBlockPrefix::new(&mut g, &personal, seed).unwrap();
+            let mut expected = Vec::new();
+            // The whole-message path also covers empty input and a final seed block.
+            for len in [0, 64] {
+                let digest = hash_256s(&mut g, &personal, &seed[..8 * len]).unwrap();
+                expected.push((
+                    digest,
+                    blake2s_simd::Params::new()
+                        .personal(&personal)
+                        .hash(&block[..len]),
+                ));
+            }
+            for len in [1, 40, 58, 63, 64, 65, 128, 129] {
+                let suffix = &data[..8 * len];
+                let native = blake2s_simd::Params::new()
+                    .personal(&personal)
+                    .to_state()
+                    .update(&block)
+                    .update(&tail[..len])
+                    .finalize();
+                for digest in [
+                    prefix.hash(&mut g, suffix).unwrap(),
+                    prefix.hash_aligned(&mut g, suffix).unwrap(),
+                    hash_256s(&mut g, &personal, &input[..8 * (block.len() + len)]).unwrap(),
+                ] {
+                    expected.push((digest, native));
+                }
+            }
+            let slots: Vec<_> = expected
+                .iter()
+                .flat_map(|(words, _)| words.as_flattened())
+                .map(|wire| g.wire_index(wire).unwrap())
+                .collect();
+            let inputs = message_bits(&block)
+                .chain(message_bits(&tail))
+                .collect::<Vec<_>>();
+            let witness = g.build().unwrap().evaluate(&inputs).unwrap();
+            assert!(
+                slots.into_iter().map(|i| witness[i]).eq(expected
+                    .iter()
+                    .flat_map(|(_, digest)| message_bits(digest.as_bytes())))
+            );
+        }
+    }
+
+    #[test]
+    fn blake2s_prefix_rejects_bad_lengths_and_foreign_wires() {
+        let mut g = BinaryCircuitBuilder::new().with_constant_folding();
+        let mut other = BinaryCircuitBuilder::new();
+        let mut block = vec![BinaryWire::constant(false); Blake2sBlockPrefix::BLOCK_BYTES * 8];
+        for len in [0, block.len() - 8, block.len() - 1] {
+            assert!(Blake2sBlockPrefix::new(&mut g, &[0; 8], &block[..len]).is_err());
+        }
+        let prefix = Blake2sBlockPrefix::new(&mut g, &[0; 8], &block).unwrap();
+        assert!(prefix.hash(&mut other, &block).is_err());
+        block[0] = other.input().unwrap();
+        assert!(Blake2sBlockPrefix::new(&mut g, &[0; 8], &block).is_err());
+        for suffix in [&block[..0], &block[1..8], &block[..8]] {
+            assert!(prefix.hash(&mut g, suffix).is_err());
+            assert!(prefix.hash_aligned(&mut g, suffix).is_err());
+        }
+    }
+
+    #[test]
+    fn blake2s_prefix_groups_short_derived_messages_and_binds_digests() {
+        let mut g = BinaryCircuitBuilder::new()
+            .with_constant_folding()
+            .require_aligned_projection();
+        let block = [0; Blake2sBlockPrefix::BLOCK_BYTES];
+        let wires = message_bits(&block)
+            .map(BinaryWire::constant)
+            .collect::<Vec<_>>();
+        let prefix = Blake2sBlockPrefix::new(&mut g, &[0; 8], &wires).unwrap();
+        let left = g.input().unwrap();
+        let right = g.input().unwrap();
+        let derived = g.derive(left.xor(&right).unwrap()).unwrap();
+        let mut claims = Digests(Vec::new());
+        for byte in 0..8u8 {
+            let mut data = [0xff; 40];
+            data[0] = byte;
+            let mut suffix = vec![derived.clone(); data.len() * 8];
+            for (wire, bit) in suffix.iter_mut().zip(message_bits(&[byte])) {
+                *wire = BinaryWire::constant(bit);
+            }
+            let digest = prefix.hash_aligned(&mut g, &suffix).unwrap();
+            let native = blake2s_simd::Params::new()
+                .to_state()
+                .update(&block)
+                .update(&data)
+                .finalize();
+            for (word, bytes) in digest.iter().zip(native.as_bytes().chunks_exact(4)) {
+                g.bind((0, claims.0.len()), word).unwrap();
+                claims.0.push(pallas::Base::from(
+                    u32::from_le_bytes(bytes.try_into().unwrap()) as u64,
+                ));
+            }
+        }
+        let circuit = g.build().unwrap();
+        assert_eq!(circuit.aligned_projection().unwrap().grouped_blocks, 8);
+        let key = HinokiKey::from_circuit_with_separated_binary(
+            7,
+            &claims,
+            b"derived BLAKE2s suffix",
+            hinoki::InstanceShape::new([vec![hinoki::InstanceValue::Unsigned(32); claims.0.len()]]),
+            circuit,
+            OpeningProfile {
+                ladder: "beep-mask-pallas-compact:6-8",
+                row_log: Some(16),
+                recursive_k: 3,
+                query_grinding: 0,
+                final_log: 0,
+            },
+        )
+        .unwrap();
+        let proof = key
+            .prove_circuit_with_binary(&claims, &[&claims.0], &[true, false])
+            .unwrap();
+        assert!(key.verify(&[&claims.0], &proof));
+        let mut changed = claims.0;
+        changed[0] += pallas::Base::from(1);
+        assert!(!key.verify(&[&changed], &proof));
+    }
+
+    #[test]
     fn prefix_rejects_bad_lengths_and_foreign_wires() {
         let mut builder = BinaryCircuitBuilder::new().with_constant_folding();
         let mut other = BinaryCircuitBuilder::new();

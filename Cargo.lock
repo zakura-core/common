@@ -3378,6 +3378,7 @@ dependencies = [
  "arrayvec",
  "bitvec",
  "blake2b_simd",
+ "blake2s_simd",
  "blake3",
  "criterion 0.5.1",
  "ff",
