@@ -4,7 +4,6 @@ use std::{num::NonZeroU32, ops::Range};
 
 /// Encode short spans inline and retain wide spans in a side table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Span(NonZeroU32);
 
 impl Span {

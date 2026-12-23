@@ -51,13 +51,9 @@ pub struct OpeningProfile<'a> {
 }
 
 /// Key for masked fp64 proofs with prime fingerprints.
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub struct HinokiKey {
     pub(crate) relation: Relation,
-    #[cfg_attr(feature = "device-key", serde(skip))]
     pub(crate) advice_selection: AdviceSelection,
-    // Static, so carried beside the key rather than in it.
-    #[cfg_attr(feature = "device-key", serde(skip))]
     pub(crate) domain: &'static [u8],
     digest: [u8; 32],
     pub(crate) shape: Shape,
@@ -66,6 +62,52 @@ pub struct HinokiKey {
     pallas: masked_pallas::Layout,
     bits: fp64_bit_sumcheck::Layout,
     pub(crate) opening: bitz::Layout,
+}
+
+/// [`HinokiKey`]'s fields as a device key's bytes hold them. Serde reaches a
+/// key only through [`StoredKey`] and [`LoadedKey`], which only
+/// [`crate::DeviceKey`] uses, so the public type has no serde impls.
+#[cfg(feature = "device-key")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(remote = "HinokiKey")]
+struct KeyFields {
+    relation: Relation,
+    // Proving from a circuit needs it, and whoever reads a key rebuilds it.
+    #[serde(skip)]
+    advice_selection: AdviceSelection,
+    // Static, so carried beside the key rather than in it.
+    #[serde(skip)]
+    domain: &'static [u8],
+    digest: [u8; 32],
+    shape: Shape,
+    beep: Policy,
+    binary_masks: BinaryMasks,
+    pallas: masked_pallas::Layout,
+    bits: fp64_bit_sumcheck::Layout,
+    opening: bitz::Layout,
+}
+
+/// Writes a key's [`KeyFields`].
+#[cfg(feature = "device-key")]
+pub(crate) struct StoredKey<'a>(pub(crate) &'a HinokiKey);
+
+#[cfg(feature = "device-key")]
+impl serde::Serialize for StoredKey<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        KeyFields::serialize(self.0, serializer)
+    }
+}
+
+/// Reads a key's [`KeyFields`]. The key's domain and advice selection are
+/// left empty for the reader to set.
+#[cfg(feature = "device-key")]
+pub(crate) struct LoadedKey(pub(crate) HinokiKey);
+
+#[cfg(feature = "device-key")]
+impl<'de> serde::Deserialize<'de> for LoadedKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        KeyFields::deserialize(deserializer).map(Self)
+    }
 }
 
 /// Masked fp64 proof, including the shared packed witness opening.

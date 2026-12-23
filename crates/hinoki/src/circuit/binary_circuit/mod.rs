@@ -30,7 +30,6 @@ impl Wire {
 /// A relative wire offset with its kind in the high bit.
 #[derive(Clone, Copy, Debug)]
 #[repr(transparent)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 struct PackedWireOffset(u32);
 
 impl PackedWireOffset {
@@ -106,7 +105,6 @@ fn encode_blocks<T: Sync>(
 
 /// An affine form over committed bits and earlier derived forms.
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Affine {
     span: Span,
     bases: [u32; 2],
@@ -161,7 +159,6 @@ impl BinaryWire {
 
 /// In characteristic two the output equals linear + left * right.
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Gate {
     pub(crate) output: u32,
     pub(crate) linear: Affine,
@@ -169,7 +166,6 @@ pub(crate) struct Gate {
 
 /// A contiguous, little-endian group of bits bound to a field cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Binding {
     pub(crate) start: usize,
     pub(crate) bits: usize,
@@ -185,7 +181,6 @@ pub(crate) struct Binding {
 /// vector as inputs, and are evaluated in construction order. Empty circuits and
 /// circuits containing only affine gates are supported.
 #[derive(Clone, Debug, Default)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub struct BinaryCircuit {
     pub(crate) gates: Vec<Gate>,
     pub(crate) products: Vec<u32>,
@@ -195,8 +190,6 @@ pub struct BinaryCircuit {
     // Gate index and inclusive last derived-wire index at each prefix change.
     derivation_steps: Vec<(u32, u32)>,
     wire_offsets: Vec<PackedWireOffset>,
-    // Emptied by `compact`, so a device key never carries it.
-    #[cfg_attr(feature = "device-key", serde(skip))]
     wide_wire_offsets: HashMap<usize, Wire>,
     wide_spans: Vec<Range<usize>>,
     pub(crate) bits: usize,
@@ -206,14 +199,12 @@ pub struct BinaryCircuit {
     // Effective constants after substituting the derived wires, in gate,
     // left-factor and right-factor order. Derived from the hashed circuit.
     projected_constants: [Vec<u64>; 3],
-    // Emptied by `compact` too.
-    #[cfg_attr(feature = "device-key", serde(skip))]
     pub(crate) projection: Option<Arc<projection::Plan>>,
     // Not part of the digest: it decides only whether a fallback is an error.
-    // A device key is never aligned, so it never carries this.
-    #[cfg_attr(feature = "device-key", serde(skip))]
     alignment: Alignment,
-    // Set by `compact`, which empties the gate, derivation, addition and input tables.
+    // Set by `compact`, which empties the gate, derivation, addition and input
+    // tables and the projection plan. A device key's bytes hold a circuit in
+    // this form only, see `stored`.
     pub(crate) compact: Option<Box<crate::lowmem::CompactBinary>>,
 }
 
@@ -1117,6 +1108,61 @@ impl BinaryCircuit {
         for addition in additions {
             visit(Scheduled::Addition(addition));
         }
+    }
+}
+
+/// A compacted circuit as a device key's bytes hold it: its slot count, the
+/// constants its projection adds and its schedule. Serde reaches
+/// [`BinaryCircuit`] only through this module, as the `with` of the relation's
+/// field. So the public type has no serde impls, and a key's bytes can't hold
+/// a circuit that isn't compacted.
+#[cfg(feature = "device-key")]
+pub(crate) mod stored {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::Error};
+
+    use super::BinaryCircuit;
+    use crate::lowmem::CompactBinary;
+
+    /// The stored fields, borrowed to write them and owned to read them.
+    #[derive(Serialize, Deserialize)]
+    struct Fields<Constants, Schedule> {
+        bits: usize,
+        projected_constants: Constants,
+        compact: Schedule,
+    }
+
+    /// Write `circuit`, which must be compacted.
+    pub(crate) fn serialize<S: Serializer>(
+        circuit: &BinaryCircuit,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let compact = circuit
+            .compact
+            .as_deref()
+            .ok_or_else(|| S::Error::custom("a device key's binary circuit is compacted"))?;
+        Fields {
+            bits: circuit.bits,
+            projected_constants: &circuit.projected_constants,
+            compact,
+        }
+        .serialize(serializer)
+    }
+
+    /// Read a compacted circuit.
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BinaryCircuit, D::Error> {
+        let Fields {
+            bits,
+            projected_constants,
+            compact,
+        } = Fields::<[Vec<u64>; 3], Box<CompactBinary>>::deserialize(deserializer)?;
+        Ok(BinaryCircuit {
+            bits,
+            projected_constants,
+            compact: Some(compact),
+            ..BinaryCircuit::default()
+        })
     }
 }
 

@@ -10,8 +10,9 @@ use crate::circuit::binary_circuit::word_additions::Bit;
 #[cfg(feature = "device-key")]
 use crate::circuit::binary_circuit::{Affine, BinaryCircuit, Scheduled, Wire};
 
-/// Steps and wires per chunk. They bound the decoded chunk held during a
-/// walk, except that a single larger step forms its own chunk.
+/// Steps per chunk, and wires plus word addition operand bits per chunk. They
+/// bound the decoded chunk held during a walk, except that a single larger
+/// step forms its own chunk.
 #[cfg(feature = "device-key")]
 const CHUNK_STEPS: usize = 1024;
 #[cfg(feature = "device-key")]
@@ -327,6 +328,9 @@ struct Encoder {
     steps: usize,
     // The chunk's wire list, which the predictor refers to.
     wires: Vec<u32>,
+    // Operand bits of the chunk's word additions, which a walk decodes beside
+    // the wires.
+    bits: usize,
     gate: u32,
     product: u32,
     derived: u32,
@@ -352,6 +356,7 @@ impl Encoder {
         self.predictor = Predictor::default();
         self.steps = 0;
         self.wires.clear();
+        self.bits = 0;
         self.start = (self.gate, self.product, self.derived, self.last_output);
     }
 
@@ -370,20 +375,24 @@ impl Encoder {
     }
 
     fn step(&mut self, circuit: &BinaryCircuit, step: Scheduled<'_>) {
-        let count = match &step {
-            Scheduled::Addition(_) => 0,
-            Scheduled::Derived { affine, .. } => circuit.wires(affine).len(),
-            Scheduled::Gate { gate, factors, .. } => {
+        // The wires or operand bits the step adds to the decoded chunk.
+        let (wires, bits) = match &step {
+            Scheduled::Addition(addition) => (0, addition.inputs().count() * addition.width),
+            Scheduled::Derived { affine, .. } => (circuit.wires(affine).len(), 0),
+            Scheduled::Gate { gate, factors, .. } => (
                 circuit.wires(&gate.linear).len()
                     + factors.map_or(0, |(_, [l, r])| {
                         circuit.wires(l).len() + circuit.wires(r).len()
-                    })
-            }
+                    }),
+                0,
+            ),
         };
-        if self.steps == CHUNK_STEPS || (self.steps > 0 && self.wires.len() + count > CHUNK_WIRES) {
+        let held = self.wires.len() + self.bits;
+        if self.steps == CHUNK_STEPS || (self.steps > 0 && held + wires + bits > CHUNK_WIRES) {
             self.flush();
         }
         self.steps += 1;
+        self.bits += bits;
         let start = self.wires.len();
         match step {
             Scheduled::Addition(addition) => {
@@ -753,5 +762,161 @@ impl CompactBinary {
             }
         });
         Ok(bits)
+    }
+}
+
+#[cfg(all(test, feature = "device-key"))]
+pub(crate) mod tests {
+    use super::{CHUNK_STEPS, CHUNK_WIRES, CompactBinary, PREDICTED_WIRES, Scratch, Step};
+    use crate::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire};
+
+    /// Bits per word of the additions [`schedule`] makes, and their operands.
+    const WORD: usize = u64::BITS as usize;
+    const OPERANDS: usize = 3;
+
+    /// One [`schedule`]: its gates, the wires in each of a gate's forms, the
+    /// gates between two additions (zero for none) and the additions that
+    /// follow the last gate.
+    pub(crate) type Shape = (usize, usize, usize, usize);
+
+    /// Schedules with more than [`CHUNK_STEPS`] steps of few wires, with more
+    /// wires in a step than the predictor holds, with enough wires to close
+    /// chunks before `CHUNK_STEPS`, with additions between gates and with
+    /// enough additions on their own to close chunks on their operand bits.
+    pub(crate) const SHAPES: [Shape; 5] = [
+        (600, 3, 0, 0),
+        (60, 100, 0, 0),
+        (150, 100, 0, 0),
+        (300, 3, 5, 0),
+        (8, 3, 0, 200),
+    ];
+
+    /// XOR `count` wires of `pool`, every `stride`-th from `start`, and a
+    /// constant.
+    fn xor_many(
+        builder: &BinaryCircuitBuilder,
+        pool: &[BinaryWire],
+        start: usize,
+        count: usize,
+        stride: usize,
+    ) -> BinaryWire {
+        (0..count).fold(BinaryWire::constant(start % 2 == 1), |form, i| {
+            builder
+                .xor(&form, &pool[(start + i * stride) % pool.len()])
+                .unwrap()
+        })
+    }
+
+    /// A word of `pool`'s slots from `start`.
+    fn word(pool: &[BinaryWire], start: usize) -> [BinaryWire; WORD] {
+        std::array::from_fn(|bit| pool[(start + bit) % pool.len()].clone())
+    }
+
+    /// A builder with `inputs` input bits and a schedule of `shape` over
+    /// them. Each gate's affine part and factors XOR earlier slots, and its
+    /// left factor is a derived wire. Returns the builder and its slots so
+    /// far: the inputs, then each gate's and addition's outputs.
+    pub(crate) fn schedule(
+        inputs: usize,
+        (gates, width, add_every, additions): Shape,
+    ) -> (BinaryCircuitBuilder, Vec<BinaryWire>) {
+        let mut builder = BinaryCircuitBuilder::new();
+        let mut pool: Vec<_> = (0..inputs).map(|_| builder.input().unwrap()).collect();
+        for gate in 0..gates {
+            if add_every != 0 && gate % add_every == add_every - 1 {
+                let (a, b, c) = (word(&pool, gate), word(&pool, 3 * gate), word(&pool, 0));
+                pool.extend(builder.add_words(&[&a, &b, &c]).unwrap());
+            }
+            let affine = xor_many(&builder, &pool, gate, width, 1);
+            let left = xor_many(&builder, &pool, 2 * gate + 1, width + 3, 2);
+            let left = builder.derive(left).unwrap();
+            let right = xor_many(&builder, &pool, 5 * gate + 2, width / 2 + 1, 3);
+            pool.push(builder.assign(affine, Some([left, right])).unwrap());
+        }
+        // Each addition takes the one before it, so no gate comes between.
+        let (a, b) = (word(&pool, 0), word(&pool, WORD));
+        let mut sum = word(&pool, 2 * WORD);
+        for _ in 0..additions {
+            sum = builder.add_words(&[&sum, &a, &b]).unwrap();
+            pool.extend(sum.iter().cloned());
+        }
+        (builder, pool)
+    }
+
+    /// The circuit of `shape` over as many inputs as its additions read.
+    fn circuit(shape: Shape) -> BinaryCircuit {
+        schedule(OPERANDS * WORD, shape).0.build()
+    }
+
+    // A decoded chunk holds at most `CHUNK_STEPS` steps, and at most
+    // `CHUNK_WIRES` wires and addition operand bits unless it is one step.
+    // The shapes close chunks on each of the three.
+    #[test]
+    fn chunks_keep_their_bounds() {
+        let mut closed_on = [false; 3];
+        for shape in SHAPES {
+            let compact = CompactBinary::new(&circuit(shape));
+            let mut scratch = Scratch::default();
+            let mut wide_steps = false;
+            for chunk in 0..compact.chunks.len() {
+                compact.decode(chunk, &mut scratch);
+                let steps = &scratch.steps;
+                let held = steps.wires.len() + steps.bits.len();
+                assert!(steps.steps.len() <= CHUNK_STEPS, "{shape:?}");
+                assert!(steps.steps.len() == 1 || held <= CHUNK_WIRES, "{shape:?}");
+                wide_steps |= steps.steps.iter().any(|step| match *step {
+                    Step::Gate {
+                        linear, factors, ..
+                    } => {
+                        let factors = factors.map_or(0, |(_, left, right)| left.len + right.len);
+                        (linear.len + factors) as usize > PREDICTED_WIRES
+                    }
+                    Step::Derived { form, .. } => form.len as usize > PREDICTED_WIRES,
+                    Step::Addition { .. } => false,
+                });
+                // A chunk that isn't the last closed on one of its bounds.
+                if chunk + 1 < compact.chunks.len() {
+                    let full = steps.steps.len() == CHUNK_STEPS;
+                    closed_on[0] |= full;
+                    closed_on[1] |= !full && !steps.wires.is_empty();
+                    closed_on[2] |= !full && steps.wires.is_empty();
+                }
+            }
+            assert_eq!(wide_steps, shape.1 >= PREDICTED_WIRES, "{shape:?}");
+        }
+        assert_eq!(closed_on, [true; 3]);
+    }
+
+    // A compacted schedule evaluates to the bits and product operands of the
+    // circuit it compacts, and keeps its product gates.
+    #[test]
+    fn compacted_schedules_evaluate_as_their_circuits() {
+        for shape in SHAPES {
+            let circuit = circuit(shape);
+            let compact = CompactBinary::new(&circuit);
+            let inputs: Vec<_> = (0..circuit.input_count())
+                .map(|i| (i * i + i / 3) % 5 < 2)
+                .collect();
+            let mut expected_operands = Vec::new();
+            let expected = circuit
+                .evaluate_recording_products(&inputs, |pair| expected_operands.push(pair))
+                .unwrap();
+            let mut operands = Vec::new();
+            let bits = compact
+                .evaluate_recording_products(&inputs, |pair| operands.push(pair))
+                .unwrap();
+            assert_eq!(bits, expected, "{shape:?}");
+            assert_eq!(operands, expected_operands, "{shape:?}");
+            assert!(
+                compact
+                    .product_gates()
+                    .eq(circuit.products.iter().map(|&gate| gate as usize)),
+                "{shape:?}"
+            );
+            assert_eq!(
+                compact.evaluate_recording_products(&inputs[1..], |_| ()),
+                Err("binary input length mismatch")
+            );
+        }
     }
 }

@@ -437,20 +437,68 @@ fn device_key_proves_as_the_stock_key() {
 }
 
 // `DeviceKey::from_bytes` reads only bytes of its own format version, for
-// the domain it is given, with nothing after the key.
+// the domain it is given, with nothing after the key or after its digest.
+// The changed keys end with their own digests, so it is these checks that
+// refuse them.
 #[cfg(feature = "device-key")]
 #[test]
 fn device_key_bytes_reject_another_version_domain_or_a_trailing_byte() {
     let device = separated_word_key().into_device();
     let (bytes, domain) = (device.to_bytes(), device.domain());
     assert!(DeviceKey::from_bytes(&bytes, domain).is_some());
+    let digest = DeviceKey::bytes_digest(&bytes).expect("a key's bytes end with their digest");
+    let body = &bytes[..bytes.len() - digest.len()];
+    let sealed = |body: Vec<u8>| crate::lowmem::seal(body);
+    assert_eq!(sealed(body.to_vec()), bytes);
     // The first byte is the format version.
-    let mut version = bytes.clone();
+    let mut version = body.to_vec();
     version[0] = !version[0];
-    assert!(DeviceKey::from_bytes(&version, domain).is_none());
+    assert!(DeviceKey::from_bytes(&sealed(version), domain).is_none());
     assert!(DeviceKey::from_bytes(&bytes, b"another domain").is_none());
+    let trailing = sealed([body, &[0]].concat());
+    assert!(DeviceKey::from_bytes(&trailing, domain).is_none());
     let trailing = [&bytes[..], &[0]].concat();
     assert!(DeviceKey::from_bytes(&trailing, domain).is_none());
+}
+
+/// The corrupted key test flips a bit in every byte this far apart, and in
+/// every byte of the digest.
+#[cfg(feature = "device-key")]
+const FLIPPED_BYTE_STRIDE: usize = 61;
+
+// `DeviceKey::from_bytes` reads no key whose bytes changed after
+// `DeviceKey::to_bytes` wrote them, whether the change is in the version,
+// the key or the digest that ends them, or cut the bytes short.
+#[cfg(feature = "device-key")]
+#[test]
+fn device_key_bytes_reject_a_corrupted_key() {
+    let device = separated_word_key().into_device();
+    let (bytes, domain) = (device.to_bytes(), device.domain());
+    let digest = DeviceKey::bytes_digest(&bytes).expect("a key's bytes end with their digest");
+    let key_end = bytes.len() - digest.len();
+    assert_eq!(digest[..], bytes[key_end..]);
+    for at in (0..key_end)
+        .step_by(FLIPPED_BYTE_STRIDE)
+        .chain(key_end..bytes.len())
+    {
+        let mut flipped = bytes.clone();
+        flipped[at] ^= 1 << (at % 8);
+        assert!(DeviceKey::bytes_digest(&flipped).is_none(), "byte {at}");
+        assert!(
+            DeviceKey::from_bytes(&flipped, domain).is_none(),
+            "byte {at}"
+        );
+    }
+    for len in [0, 1, digest.len(), key_end, bytes.len() - 1] {
+        assert!(
+            DeviceKey::bytes_digest(&bytes[..len]).is_none(),
+            "{len} bytes"
+        );
+        assert!(
+            DeviceKey::from_bytes(&bytes[..len], domain).is_none(),
+            "{len} bytes"
+        );
+    }
 }
 
 /// Bits per word of the word additions in [`chain_circuit`].
@@ -533,6 +581,93 @@ fn device_key_proves_long_schedules_as_the_stock_key() {
             .expect("a chain proof");
         assert!(keys.verify(&[&public], &bytes), "{gates} gates");
     }
+}
+
+/// The circuit of `shape` over `w`'s bits, with eight more gates that are
+/// bound to `z` and an addition after them, so the schedule ends with one.
+/// Returns the circuit and the first slot bound to `z`.
+#[cfg(feature = "device-key")]
+fn shaped_circuit(shape: crate::lowmem::compact::tests::Shape) -> (BinaryCircuit, usize) {
+    let inputs = Fp::NUM_BITS as usize;
+    let (mut builder, pool) = crate::lowmem::compact::tests::schedule(inputs, shape);
+    let last = pool.len() - 1;
+    let z: Vec<_> = (0..BYTE)
+        .map(|i| {
+            let linear = builder.xor(&pool[last - i], &pool[i]).unwrap();
+            let factors = [pool[last - i - BYTE].clone(), pool[i + BYTE].clone()];
+            builder.assign(linear, Some(factors)).unwrap()
+        })
+        .collect();
+    let first = builder.wire_index(&z[0]).unwrap();
+    let word = |start: usize| -> [BinaryWire; WORD32] {
+        std::array::from_fn(|bit| pool[start + bit].clone())
+    };
+    builder.add_words(&[&word(0), &word(WORD32)]).unwrap();
+    builder.bind((0, 2), &z).unwrap();
+    builder.bind((0, 3), &pool[..inputs]).unwrap();
+    (builder.build(), first)
+}
+
+// A device key proves as the stock key, also after a round trip through
+// bytes, whichever bound closes its schedule's chunks: their steps, their
+// wires or their addition operand bits. Some shapes have steps of more wires
+// than the schedule's predictor holds.
+#[cfg(feature = "device-key")]
+#[test]
+fn device_key_proves_every_schedule_shape_as_the_stock_key() {
+    let w = Fp::from(0xfedc_ba98_7654_3210) * Fp::from(0x1234_5678_9abc_def1) + Fp::from(7);
+    // The schedule's only inputs are `w`'s bits, which follow `x` and `y` here.
+    let inputs = word_inputs(0, 0, w.to_repr())[2 * BYTE..].to_vec();
+    for shape in crate::lowmem::compact::tests::SHAPES {
+        let (circuit, first) = shaped_circuit(shape);
+        let bits = circuit.evaluate(&inputs).unwrap();
+        let z = (0..BYTE).fold(0, |z, i| z | (u8::from(bits[first + i]) << i));
+        let words = Words { x: 0, y: 0, z, w };
+        let public = [Fp::from(u64::from(z))];
+        let keys = DeviceKeys::new(|| {
+            HinokiKey::from_circuit_with_separated_binary(
+                4,
+                &Words::default(),
+                b"test shaped schedules",
+                InstanceShape::unbounded([1]),
+                circuit.clone(),
+                word_profile("beep-mask-pallas-compact:6-8", Some(16)),
+            )
+            .unwrap()
+        });
+        let bytes = keys
+            .prove(&words, &[&public], &inputs)
+            .expect("a proof of the schedule");
+        assert!(keys.verify(&[&public], &bytes), "{shape:?}");
+    }
+}
+
+/// Proofs the thread pool test makes at once, every third with the stock key.
+#[cfg(all(feature = "device-key", feature = "multicore"))]
+const POOL_PROOFS: usize = 24;
+
+// Device and stock proofs made on the thread pool each prove in their own
+// mode. A pool thread that waits on one proof's work can make another proof
+// meanwhile, and the mode is read only on the thread that called the prover.
+#[cfg(all(feature = "device-key", feature = "multicore"))]
+#[test]
+fn device_and_stock_proofs_share_the_thread_pool() {
+    use crate::multicore::prelude::*;
+
+    let (stock, device) = (separated_word_key(), separated_word_key().into_device());
+    let (words, public, inputs) = words_witness();
+    let rejected: Vec<_> = (0..POOL_PROOFS)
+        .into_par_iter()
+        .filter(|proof| {
+            let proof = if proof % 3 == 0 {
+                stock.prove_circuit_with_binary(&words, &[&public], &inputs)
+            } else {
+                device.prove_circuit_with_binary(&words, &[&public], &inputs)
+            };
+            !proof.is_ok_and(|proof| stock.verify(&[&public], &proof))
+        })
+        .collect();
+    assert_eq!(rejected, []);
 }
 
 /// [`Words`] that makes and checks a stock proof of the same witness while it

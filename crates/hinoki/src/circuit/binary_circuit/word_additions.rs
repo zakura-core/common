@@ -7,7 +7,6 @@ const WORD32: usize = u32::BITS as usize;
 const WORD_WIDTH: usize = u64::BITS as usize;
 
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) enum Bit {
     Constant(bool),
     Witness { slot: u32, inverted: bool },
@@ -32,7 +31,6 @@ impl Bit {
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Addition {
     inputs: Box<[Bit]>,
     pub(crate) width: usize,

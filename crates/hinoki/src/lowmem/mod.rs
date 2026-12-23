@@ -18,6 +18,11 @@ thread_local! {
 }
 
 /// Whether the current thread is proving with a [`DeviceKey`].
+///
+/// The mode belongs to the thread that called the prover. Read it on that
+/// thread only, never in a closure the thread pool may run: a pool thread has
+/// its own mode, so it would take the stock branch partway through a device
+/// proof.
 pub(crate) fn active() -> bool {
     LOWMEM.with(|flag| flag.get())
 }
@@ -223,6 +228,35 @@ impl LiveMap {
 #[cfg(feature = "device-key")]
 const DEVICE_KEY_VERSION: u8 = 1;
 
+/// Length of the digest that ends a key's bytes.
+#[cfg(feature = "device-key")]
+const DIGEST_BYTES: usize = blake3::OUT_LEN;
+
+/// The digest of `body`, a key's bytes before their digest.
+#[cfg(feature = "device-key")]
+fn digest(body: &[u8]) -> [u8; DIGEST_BYTES] {
+    *blake3::Hasher::new_derive_key("zcash/halo2-hinoki/device-key-bytes/v1")
+        .update(body)
+        .finalize()
+        .as_bytes()
+}
+
+/// Ends `body` with its digest, as [`DeviceKey::to_bytes`] ends a key.
+#[cfg(feature = "device-key")]
+pub(crate) fn seal(mut body: Vec<u8>) -> Vec<u8> {
+    let digest = digest(&body);
+    body.extend_from_slice(&digest);
+    body
+}
+
+/// Splits `bytes` into a body and the digest that ends them, if that is the
+/// body's digest.
+#[cfg(feature = "device-key")]
+fn unseal(bytes: &[u8]) -> Option<(&[u8], [u8; DIGEST_BYTES])> {
+    let (body, ending) = bytes.split_last_chunk::<DIGEST_BYTES>()?;
+    (*ending == digest(body)).then_some((body, *ending))
+}
+
 /// The prover's key in device form.
 pub struct DeviceKey {
     key: HinokiKey,
@@ -270,16 +304,29 @@ impl DeviceKey {
 
     /// The key as `DeviceKey::from_bytes` reads it: in postcard, the format
     /// version, the transcript domain the key binds with its length, and the
-    /// key.
+    /// key, then the BLAKE3 digest of those bytes.
     ///
-    /// `from_bytes` checks the version and the domain and that nothing follows
-    /// the key. That catches a mismatched or truncated key, not a malicious
-    /// one, so a device must authenticate the bytes, for example by checking a
-    /// digest pinned in its firmware.
+    /// `from_bytes` checks the digest, the version and the domain, and that
+    /// nothing follows the key. That catches a corrupted, mismatched or
+    /// truncated key, not a malicious one, whose author can recompute the
+    /// digest. A device must authenticate the bytes, by comparing
+    /// [`DeviceKey::bytes_digest`] with a digest pinned in its firmware.
     #[cfg(feature = "device-key")]
     pub fn to_bytes(&self) -> Vec<u8> {
-        postcard::to_allocvec(&(DEVICE_KEY_VERSION, self.key.domain, &self.key))
-            .expect("the key serializes")
+        let key = crate::proof::StoredKey(&self.key);
+        seal(
+            postcard::to_allocvec(&(DEVICE_KEY_VERSION, self.key.domain, key))
+                .expect("the key serializes"),
+        )
+    }
+
+    /// The digest that ends `bytes`, if it is the digest of the bytes before
+    /// it, as it is for the bytes [`DeviceKey::to_bytes`] writes. A device
+    /// that pins this digest in its firmware and compares it before
+    /// [`DeviceKey::from_bytes`] has authenticated the key.
+    #[cfg(feature = "device-key")]
+    pub fn bytes_digest(bytes: &[u8]) -> Option<[u8; 32]> {
+        unseal(bytes).map(|(_, digest)| digest)
     }
 
     /// The transcript domain the key's proofs bind.
@@ -288,15 +335,18 @@ impl DeviceKey {
     }
 
     /// Read a key [`DeviceKey::to_bytes`] wrote for the transcript domain
-    /// `domain`. Returns `None` if the format version differs, the stored
-    /// domain isn't `domain`, the key doesn't parse or bytes remain after it.
+    /// `domain`. Returns `None` if the bytes don't end with their digest, the
+    /// format version differs, the stored domain isn't `domain`, the key
+    /// doesn't parse or bytes remain after it.
     ///
-    /// These checks catch a mismatched or truncated key, not a malicious one.
-    /// A device must authenticate the bytes first, for example by checking a
-    /// digest pinned in its firmware.
+    /// These checks catch a corrupted, mismatched or truncated key, not a
+    /// malicious one, whose author can recompute the digest. A device must
+    /// authenticate the bytes first, by comparing
+    /// [`DeviceKey::bytes_digest`] with a digest pinned in its firmware.
     #[cfg(feature = "device-key")]
     pub fn from_bytes(bytes: &[u8], domain: &'static [u8]) -> Option<Self> {
-        let (&version, rest) = bytes.split_first()?;
+        let (body, _) = unseal(bytes)?;
+        let (&version, rest) = body.split_first()?;
         if version != DEVICE_KEY_VERSION {
             return None;
         }
@@ -304,7 +354,7 @@ impl DeviceKey {
         if stored != domain {
             return None;
         }
-        let (mut key, rest): (HinokiKey, _) = postcard::take_from_bytes(rest).ok()?;
+        let (crate::proof::LoadedKey(mut key), rest) = postcard::take_from_bytes(rest).ok()?;
         if !rest.is_empty() {
             return None;
         }

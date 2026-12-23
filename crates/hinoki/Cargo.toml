@@ -28,7 +28,7 @@ rand = { version = "0.10", features = ["sys_rng"], default-features = false }
 postcard = { version = "1.1", default-features = false, features = ["alloc"], optional = true }
 # Low-memory device key: zstd frames, encoded on the host and decoded in pure Rust.
 ruzstd = { version = "0.8", default-features = false }
-serde = { version = "1", default-features = false, features = ["alloc", "derive", "rc"], optional = true }
+serde = { version = "1", default-features = false, features = ["alloc", "derive"], optional = true }
 zstd = { version = "0.13", optional = true }
 
 [dev-dependencies]
