@@ -13,14 +13,12 @@ enum Layout {
 }
 
 use crate::backend::ff::{Field, PrimeField};
-use crate::backend::halo2_proofs::plonk::hinoki::{
-    BinaryCircuitBuilder as Builder, BinaryWire as Wire, CellAddress, CircuitLayout,
-};
 use crate::backend::halo2_proofs::{
     circuit::{Layouter, SimpleFloorPlanner},
     plonk::{Advice, Circuit, Column, ConstraintSystem, Error},
 };
 use core::array::from_fn;
+use hinoki::{BinaryCircuitBuilder as Builder, BinaryWire as Wire, CellAddress, CircuitLayout};
 use std::{println, time::Instant};
 mod blake2;
 use blake2::{State, add, hash, initial, lit as number, seeded};
@@ -419,12 +417,11 @@ fn compile(layout: Layout, joined: &Joined) -> RecoveryKey {
     for (leaf, roots) in recovery.leaves.into_iter().zip(recovery.roots) {
         builder.circuit.projection_boundary();
         let digest = builder
-            .path(leaf, Blake2bLayout::SharedTemporary { prf_budget: 378 })
+            .padded_root(leaf, MembershipLayout::SharedTemporary { prf_budget: 378 })
             .unwrap();
-        let digest: Vec<_> = digest.into_iter().flatten().collect();
         for (cell, bits) in roots
             .into_iter()
-            .zip(digest.chunks_exact(super::ROOT_LIMB_BITS))
+            .zip(digest.as_chunks::<{ super::ROOT_LIMB_BITS }>().0)
         {
             builder.circuit.bind(cell, bits).unwrap();
         }
@@ -481,7 +478,7 @@ fn compile(layout: Layout, joined: &Joined) -> RecoveryKey {
         ROW_LOG,
         joined,
         b"Ironwood test only recovery plus Bonsai W375 v1",
-        Some(InstanceShape::new(columns)),
+        InstanceShape::new(columns),
         binary,
         PROFILE,
     )
@@ -529,7 +526,8 @@ fn compare(packet: Option<&[u8]>) {
     let j = Joined {
         base: raw.with_blake2b::<true>(),
     };
-    for (layout, words) in [(Layout::Baseline, 66768), (Layout::Group64, 64405)] {
+    // Both BLAKE2s Recovery layouts fit the same padded commitment domain.
+    for (layout, words) in [(Layout::Baseline, 61_643), (Layout::Group64, 59_318)] {
         let k = compile(layout, &j);
         println!(
             "{layout:?} active={} packed={} digest={:02x?}",
@@ -538,7 +536,7 @@ fn compare(packet: Option<&[u8]>) {
             k.key_digest()
         );
         assert_eq!(k.active_words(), words);
-        assert_eq!(k.packed_words(), 1 << 17);
+        assert_eq!(k.packed_words(), 1 << 16);
         let Some(data) = packet else { continue };
         assert_eq!(data.len(), KEY + 32 + SIG_BYTES);
         let (pk, rest) = data.split_at(KEY);
