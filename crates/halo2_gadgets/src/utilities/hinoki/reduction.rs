@@ -667,13 +667,112 @@ mod tests {
     use ff::FromUniformBytes;
     use halo2_proofs::{
         circuit::SimpleFloorPlanner,
-        dev::MockProver,
+        dev::{MockProver, VerifyFailure},
         plonk::{Circuit, Instance},
     };
 
     use super::*;
 
     const ROW_LOG: u32 = 12;
+
+    enum ReductionCheck {
+        DoubleWord(u64),
+        Bit(u64),
+    }
+
+    impl Circuit<pallas::Base> for ReductionCheck {
+        type Config = ReductionConfig;
+        type FloorPlanner = SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            match self {
+                Self::DoubleWord(_) => Self::DoubleWord(0),
+                Self::Bit(_) => Self::Bit(0),
+            }
+        }
+
+        fn configure(meta: &mut ConstraintSystem<pallas::Base>) -> Self::Config {
+            let constants = meta.fixed_column();
+            meta.enable_constant(constants);
+            ReductionConfig::configure(meta)
+        }
+
+        fn synthesize(
+            &self,
+            config: Self::Config,
+            mut layouter: impl Layouter<pallas::Base>,
+        ) -> Result<(), Error> {
+            match *self {
+                Self::DoubleWord(word) => {
+                    let [word, low] = config.witness_words(
+                        &mut layouter,
+                        "doubling",
+                        Value::known([word, word.wrapping_mul(2)]),
+                    )?;
+                    let mut terms = [None; FIELD_WORDS];
+                    terms[0] = Some((2, &*word));
+                    config.enforce_rows(
+                        layouter,
+                        &[Row {
+                            terms,
+                            addend: None,
+                            target: &low,
+                        }],
+                    )
+                }
+                Self::Bit(value) => layouter.assign_region(
+                    || "booleanity",
+                    |mut region| {
+                        config.bit.enable(&mut region, 0)?;
+                        for (index, column) in config.bits.into_iter().enumerate() {
+                            let bit = if index == 0 { value } else { 0 };
+                            region.assign_advice(
+                                || "bit",
+                                column,
+                                0,
+                                || Value::known(pallas::Base::from(bit)),
+                            )?;
+                        }
+                        Ok(())
+                    },
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn integer_equality_requires_zero_final_carry() {
+        let max_without_carry = u64::MAX / 2;
+        MockProver::run(
+            ROW_LOG,
+            &ReductionCheck::DoubleWord(max_without_carry),
+            vec![],
+        )
+        .unwrap()
+        .assert_satisfied();
+
+        // Doubling the next integer produces a carry of one. The low word and
+        // the range checks still hold, so the zero copy is the only failure.
+        let overflow = ReductionCheck::DoubleWord(max_without_carry + 1);
+        let failures = MockProver::run(ROW_LOG, &overflow, vec![])
+            .unwrap()
+            .verify()
+            .unwrap_err();
+        assert!(
+            failures
+                .iter()
+                .all(|f| matches!(f, VerifyFailure::Permutation { .. })),
+            "{failures:?}",
+        );
+    }
+
+    #[test]
+    fn decomposition_bit_must_be_boolean() {
+        for (value, valid) in [(0, true), (1, true), (2, false)] {
+            let prover = MockProver::run(ROW_LOG, &ReductionCheck::Bit(value), vec![]).unwrap();
+            assert_eq!(prover.verify().is_ok(), valid, "bit {value}");
+        }
+    }
 
     /// Reduces a 512-bit integer modulo both Pallas moduli.
     struct WideCircuit {
@@ -786,7 +885,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "test-dependencies")]
+    #[cfg(feature = "test-rigidity")]
     #[test]
     fn rejects_lies_about_reduction_intermediates() {
         use crate::utilities::hinoki::rigidity;
@@ -797,7 +896,7 @@ mod tests {
         };
         // Only the private wide limbs may change; every computed value is pinned.
         assert_eq!(
-            rigidity::sweep(ROW_LOG, &circuit, &[vec![]], rigidity::LIES_PER_SITE),
+            rigidity::sweep(ROW_LOG, &circuit, &[vec![]], rigidity::MIN_LIES_PER_SITE),
             rigidity::expected(&[
                 ("complement limb", false),
                 ("decomposition bit", false),
@@ -898,7 +997,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "test-dependencies")]
+    #[cfg(feature = "test-rigidity")]
     #[test]
     fn rejects_lie_about_canonical_complement() {
         use crate::utilities::hinoki::rigidity;
@@ -908,7 +1007,7 @@ mod tests {
         };
         // The limbs are fixed, so every computed value is pinned.
         assert_eq!(
-            rigidity::sweep(ROW_LOG, &circuit, &[], rigidity::LIES_PER_SITE),
+            rigidity::sweep(ROW_LOG, &circuit, &[], rigidity::MIN_LIES_PER_SITE),
             rigidity::expected(&[
                 ("complement limb", false),
                 ("decomposition bit", false),

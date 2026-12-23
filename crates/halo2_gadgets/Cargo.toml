@@ -53,6 +53,8 @@ nightly = ["beta", "halo2_proofs/nightly"]
 # Retained for compatibility with the former unused optional dependency.
 proptest = []
 test-dependencies = ["proptest", "sinsemilla/test-dependencies"]
+# Enables witness replacement hooks for circuit tests.
+test-rigidity = []
 test-dev-graph = [
     "halo2_proofs/dev-graph",
     "plotters",

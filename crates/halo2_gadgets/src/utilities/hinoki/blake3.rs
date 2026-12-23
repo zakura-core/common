@@ -152,22 +152,51 @@ mod tests {
     }
 
     #[test]
-    fn matches_blake3_for_full_and_partial_blocks() {
-        // The exact block and a message with a partial final block exercise the
-        // block length and root flags.
+    fn matches_blake3_through_the_chunk_boundary() {
         let block_bytes = BLOCK_NIBBLES / NIBBLES_PER_BYTE;
-        for len in [block_bytes, block_bytes + 1] {
+        for len in [
+            1,
+            block_bytes - 1,
+            block_bytes,
+            block_bytes + 1,
+            2 * block_bytes,
+            ::blake3::CHUNK_LEN,
+        ] {
             let message: Vec<_> = (0..len).map(|i| i as u8).collect();
             let circuit = Hash(message.iter().copied().map(Value::known).collect());
             let hash = ::blake3::derive_key(CONTEXT, &message);
-            let public = hash
+            let mut public: Vec<_> = hash
                 .into_iter()
                 .flat_map(|byte| [byte & 0xf, byte >> NIBBLE_BITS])
                 .map(|nibble| Base::from(u64::from(nibble)))
                 .collect();
-            MockProver::run(ROW_LOG, &circuit, vec![public])
+            // The usual row budget covers two blocks.
+            let block_log = len.div_ceil(block_bytes).next_power_of_two().ilog2();
+            let row_log = ROW_LOG + block_log.saturating_sub(1);
+            MockProver::run(row_log, &circuit, vec![public.clone()])
                 .unwrap()
                 .assert_satisfied();
+
+            if len == block_bytes + 1 {
+                public[0] += Base::one();
+                assert!(
+                    MockProver::run(row_log, &circuit, vec![public])
+                        .unwrap()
+                        .verify()
+                        .is_err()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_empty_and_overlong_inputs() {
+        for len in [0, ::blake3::CHUNK_LEN + 1] {
+            let circuit = Hash(vec![Value::known(0); len]);
+            assert!(matches!(
+                MockProver::run(ROW_LOG, &circuit, vec![vec![]]),
+                Err(Error::Synthesis)
+            ));
         }
     }
 }

@@ -181,6 +181,11 @@ impl Blake2bConfig {
     /// Configure this lane and its subsequent lanes to delegate hashes under
     /// `personalization` to Hinoki.
     ///
+    /// Lanes derived with [`Self::second_lane`] share the capture columns. Use one
+    /// [`Blake2bHasher`] per region across those lanes. Reuse that hasher for multiple
+    /// messages in the region. [`binary::CapturedHashes`] rejects duplicate assignments
+    /// to the capture cells.
+    ///
     /// In capture mode the gadget assigns the digest but does not constrain the
     /// BLAKE2b rounds, nor the 64-bit range of the digest words. A binary circuit
     /// does: [`binary::CapturedHashes`] finds the captured calls of a circuit, and
@@ -829,7 +834,16 @@ mod tests {
 
     #[test]
     fn hashes_like_blake2b() {
-        for len in [ONE_BLOCK, EXACT_BLOCK, TWO_BLOCKS] {
+        for len in [
+            1,
+            ONE_BLOCK,
+            EXACT_BLOCK - 1,
+            EXACT_BLOCK,
+            EXACT_BLOCK + 1,
+            TWO_BLOCKS,
+            2 * EXACT_BLOCK,
+            2 * EXACT_BLOCK + 1,
+        ] {
             let preimage: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
             let expected = blake2b_simd::Params::new()
                 .personal(PERSONALIZATION)
@@ -845,21 +859,28 @@ mod tests {
                 preimage: preimage.into_iter().map(Value::known).collect(),
                 expose_digest: true,
             };
-            MockProver::run(ROW_LOG, &circuit, vec![words.clone()])
-                .unwrap()
+            // The usual row budget covers two blocks.
+            let block_log = len.div_ceil(BLOCK_BYTES).next_power_of_two().ilog2();
+            let row_log = ROW_LOG + block_log.saturating_sub(1);
+            MockProver::run(row_log, &circuit, vec![words.clone()])
+                .unwrap_or_else(|error| {
+                    panic!("BLAKE2b synthesis failed for {len} bytes ({error:?})")
+                })
                 .assert_satisfied();
 
-            words[0] += pallas::Base::ONE;
-            assert!(
-                MockProver::run(ROW_LOG, &circuit, vec![words])
-                    .unwrap()
-                    .verify()
-                    .is_err()
-            );
+            if matches!(len, ONE_BLOCK | EXACT_BLOCK | TWO_BLOCKS) {
+                words[0] += pallas::Base::ONE;
+                assert!(
+                    MockProver::run(row_log, &circuit, vec![words])
+                        .unwrap()
+                        .verify()
+                        .is_err()
+                );
+            }
         }
     }
 
-    #[cfg(feature = "test-dependencies")]
+    #[cfg(feature = "test-rigidity")]
     #[test]
     fn rejects_lies_about_hash_intermediates() {
         use crate::utilities::hinoki::rigidity;
@@ -872,7 +893,7 @@ mod tests {
         };
         // Only the preimage, the circuit's private input, may change; every computed value is pinned.
         assert_eq!(
-            rigidity::sweep(ROW_LOG, &circuit, &[vec![]], rigidity::LIES_PER_SITE),
+            rigidity::sweep(ROW_LOG, &circuit, &[vec![]], rigidity::MIN_LIES_PER_SITE),
             rigidity::expected(&[
                 ("XOR", false),
                 ("high bit", false),

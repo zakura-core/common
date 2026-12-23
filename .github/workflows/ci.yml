@@ -477,7 +477,7 @@ jobs:
           # guard and cover the armed-but-guarded fallback); the 32-bit
           # and platform-smoke jobs run without it and cover the
           # default orbits-off fallback.
-          features=batch,dev-graph,gadget-traces,test-dependencies,orbits
+          features=batch,dev-graph,gadget-traces,test-dependencies,test-rigidity,orbits
           if [[ -n "$STAGE_FEATURE" ]]; then
             features="$features,$STAGE_FEATURE"
           fi

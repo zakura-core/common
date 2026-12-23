@@ -54,6 +54,7 @@ sensei = { workspace = true, optional = true, features = ["aarch64-asm"] }
 
 [dev-dependencies]
 criterion = "0.5"
+halo2_gadgets = { workspace = true, features = ["test-rigidity"] }
 hex = "0.4"
 incrementalmerkletree = { version = "0.8.1", features = ["test-dependencies"] }
 proptest = ">=1.0.0, <1.7.0"

@@ -4,7 +4,7 @@
 //! back from assigned cells. A point or a limb that another chip witnesses for it passes
 //! through [`point`] or [`limbs`].
 //!
-//! With the `test-dependencies` feature, a test can replace the value of one such
+//! With the `test-rigidity` feature, a test can replace the value of one such
 //! assignment with `lie`. The witness generator then computes every later value from the
 //! replacement, as a prover would who lies about one value and follows the rules from
 //! there, and the test checks where the constraints reject the lie. `sites` lists the
@@ -21,18 +21,18 @@ use halo2_proofs::{
 };
 use pasta_curves::pallas;
 
-#[cfg(feature = "test-dependencies")]
+#[cfg(feature = "test-rigidity")]
 pub use self::lies::{Lie, lie, sites};
 
 type Cell = AssignedCell<pallas::Base, pallas::Base>;
 
-/// Pass on a point that a chip is about to witness. With the `test-dependencies`
+/// Pass on a point that a chip is about to witness. With the `test-rigidity`
 /// feature, it counts as one assignment, and its replacement is another point of the
 /// curve, so that the curve equation alone accepts it.
 pub fn point(site: &'static str, value: Value<pallas::Affine>) -> Value<pallas::Affine> {
-    #[cfg(feature = "test-dependencies")]
+    #[cfg(feature = "test-rigidity")]
     return lies::point(site, value);
-    #[cfg(not(feature = "test-dependencies"))]
+    #[cfg(not(feature = "test-rigidity"))]
     {
         let _ = site;
         value
@@ -40,12 +40,12 @@ pub fn point(site: &'static str, value: Value<pallas::Affine>) -> Value<pallas::
 }
 
 /// Pass on the limbs that a range check is about to witness. With the
-/// `test-dependencies` feature, each counts as one assignment, and its replacement has
+/// `test-rigidity` feature, each counts as one assignment, and its replacement has
 /// the same number of bits.
 pub fn limbs<const N: usize>(site: &'static str, limbs: Value<[u64; N]>) -> Value<[u64; N]> {
-    #[cfg(feature = "test-dependencies")]
+    #[cfg(feature = "test-rigidity")]
     return lies::limbs(site, limbs);
-    #[cfg(not(feature = "test-dependencies"))]
+    #[cfg(not(feature = "test-rigidity"))]
     {
         let _ = site;
         limbs
@@ -81,14 +81,14 @@ impl Witness for Region<'_, pallas::Base> {
         A: Fn() -> AR,
         AR: Into<String>,
     {
-        #[cfg(feature = "test-dependencies")]
+        #[cfg(feature = "test-rigidity")]
         return lies::witness(self, annotation, column, offset, to);
-        #[cfg(not(feature = "test-dependencies"))]
+        #[cfg(not(feature = "test-rigidity"))]
         self.assign_advice(annotation, column, offset, to)
     }
 }
 
-#[cfg(feature = "test-dependencies")]
+#[cfg(feature = "test-rigidity")]
 mod lies {
     use std::{cell::RefCell, thread_local};
 
@@ -331,16 +331,16 @@ mod lies {
     }
 }
 
-/// The lies that [`sweep`] tells about each site, at most.
-#[cfg(all(test, feature = "test-dependencies"))]
-pub(crate) const LIES_PER_SITE: usize = 24;
+/// The default minimum number of assignments to test at each site, when available.
+#[cfg(all(test, feature = "test-rigidity"))]
+pub(crate) const MIN_LIES_PER_SITE: usize = 24;
 
 /// Each site of a circuit, and whether the constraints accepted a lie about it.
-#[cfg(all(test, feature = "test-dependencies"))]
+#[cfg(all(test, feature = "test-rigidity"))]
 pub(crate) type Sweep = std::collections::BTreeMap<std::string::String, bool>;
 
 /// The sweep that a test expects, from each site and whether a lie about it is accepted.
-#[cfg(all(test, feature = "test-dependencies"))]
+#[cfg(all(test, feature = "test-rigidity"))]
 pub(crate) fn expected(sites: &[(&str, bool)]) -> Sweep {
     use std::string::ToString;
     sites
@@ -353,20 +353,20 @@ pub(crate) fn expected(sites: &[(&str, bool)]) -> Sweep {
 /// whether the constraints accepted a lie about it.
 ///
 /// A site is the set of assignments that share an annotation. The lies replace the
-/// first and the last assignment of each site, and others between them that follow
-/// no period of a gadget's rows, up to `lies_per_site`. A lie that leaves the
-/// witness generator unable to continue counts as rejected: no prover who follows
-/// the rules from the lie can complete the witness.
+/// first and last assignment of each site and a deterministic sample between them.
+/// The sample covers at least one assignment per 32 occurrences or
+/// `min_lies_per_site`, whichever is larger, up to the size of the site. The sweep
+/// counts a replacement that makes the witness generator return an error as rejected.
 ///
 /// A circuit under this test should expose nothing, so that a lie about one of its
 /// private inputs is accepted, and a lie about a computed value can only be rejected
 /// by a constraint, never by a public input that no longer follows it.
-#[cfg(all(test, feature = "test-dependencies"))]
+#[cfg(all(test, feature = "test-rigidity"))]
 pub(crate) fn sweep<C: halo2_proofs::plonk::Circuit<pallas::Base> + Sync>(
     row_log: u32,
     circuit: &C,
     instances: &[std::vec::Vec<pallas::Base>],
-    lies_per_site: usize,
+    min_lies_per_site: usize,
 ) -> Sweep {
     use halo2_proofs::dev::MockProver;
     use std::{
@@ -387,15 +387,20 @@ pub(crate) fn sweep<C: halo2_proofs::plonk::Circuit<pallas::Base> + Sync>(
     for (assignment, site) in sites.iter().enumerate() {
         assignments.entry(site).or_default().push(assignment);
     }
+    const ASSIGNMENTS_PER_SAMPLE: usize = 32;
     let mut lies = Vec::new();
     for (&site, assignments) in &assignments {
-        let mut picked = BTreeSet::from([0, assignments.len() - 1]);
-        let mut state = assignments.len() as u64;
-        while picked.len() < lies_per_site.min(assignments.len()) {
+        let count = assignments.len();
+        let samples = min_lies_per_site
+            .max(count.div_ceil(ASSIGNMENTS_PER_SAMPLE))
+            .min(count);
+        let mut picked = BTreeSet::from([0, count - 1]);
+        let mut state = count as u64;
+        while picked.len() < samples {
             state = state
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
-            picked.insert((state >> 33) as usize % assignments.len());
+            picked.insert((state >> 33) as usize % count);
         }
         lies.extend(picked.into_iter().map(|index| (site, assignments[index])));
     }
@@ -424,7 +429,7 @@ pub(crate) fn sweep<C: halo2_proofs::plonk::Circuit<pallas::Base> + Sync>(
         .collect()
 }
 
-#[cfg(all(test, feature = "test-dependencies"))]
+#[cfg(all(test, feature = "test-rigidity"))]
 mod tests {
     use halo2_proofs::{
         circuit::{Layouter, SimpleFloorPlanner},
