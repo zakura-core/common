@@ -1317,12 +1317,14 @@ impl<F: Field> ConstraintSystem<F> {
     }
 
     /// Require every cell of `column` to hold an integer below `2^width`, for a
-    /// `width` below the bits of the field. The requirement follows a cell to whatever
-    /// a copy constraint identifies it with.
+    /// `width` of at least one bit and below the bits of the field. The requirement
+    /// follows a cell to whatever a copy constraint identifies it with. Declaring a
+    /// column again with the same width changes nothing. Hinoki's key generation fails
+    /// for any other width and for a second, different width.
     ///
-    /// Hinoki stores such a cell in `width` bits, which is the whole of the check.
-    /// [`keygen_vk`] and [`keygen_pk`] reject the circuit, as they cannot enforce it,
-    /// and [`MockProver`] does not check it.
+    /// Hinoki stores such a cell in at most `width` bits, which is the whole of the
+    /// check. [`keygen_vk`] and [`keygen_pk`] reject the circuit, as they cannot
+    /// enforce it, and [`MockProver`] does not check it.
     ///
     /// [`keygen_vk`]: crate::plonk::keygen_vk
     /// [`keygen_pk`]: crate::plonk::keygen_pk
@@ -1334,9 +1336,11 @@ impl<F: Field> ConstraintSystem<F> {
         F: ff::PrimeField,
     {
         // A cell of as many bits as the field has could hold its value plus the modulus.
-        self.invalid_query |= column.index >= self.num_advice_columns
-            || !(1..F::NUM_BITS as usize).contains(&width)
-            || self.advice_widths.insert(column.index, width).is_some();
+        self.invalid_query |=
+            column.index >= self.num_advice_columns || !(1..F::NUM_BITS as usize).contains(&width);
+        // Record every declaration, so that the other backends reject an invalid one too.
+        let declared = *self.advice_widths.entry(column.index).or_insert(width);
+        self.invalid_query |= declared != width;
     }
 
     #[cfg(feature = "unstable-hinoki")]

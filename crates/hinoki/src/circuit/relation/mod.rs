@@ -557,7 +557,7 @@ impl Relation {
             views: BTreeMap::new(),
             materialized: BTreeMap::new(),
             coefficient_indices: HashMap::new(),
-            packed_public: Vec::new(),
+            packed_public: layout.narrowed_public,
             widths: layout.widths,
             relation: Self {
                 equations: Vec::new(),
@@ -1040,7 +1040,8 @@ impl Compiler {
 
     /// A range check discharged by a slot's width emits no equation. Remember a
     /// public cell, so that the check binds its instance value even when no
-    /// other constraint reads the cell.
+    /// other constraint reads the cell. A declared advice width that reaches a
+    /// public cell is such a check, and starts in this list.
     fn pack_public(&mut self, cell: Cell) {
         if cell as usize >= self.relation.advice_len {
             self.packed_public.push(cell);
@@ -2621,6 +2622,32 @@ mod tests {
         // A fixed cell that a copy identifies with a narrow cell has to fit.
         assert!(assemble(Some(15)).is_ok());
         assert!(assemble(Some(16)).is_err());
+    }
+
+    #[test]
+    fn advice_widths_hold_for_a_public_input_that_nothing_else_reads() {
+        use crate::InstanceValue::Field;
+
+        let mut cs = ConstraintSystem::default();
+        let narrow = cs.advice_column();
+        let public = cs.instance_column();
+        cs.enable_equality(narrow);
+        cs.enable_equality(public);
+        cs.require_advice_width(narrow, 4);
+        let mut assembly = Assembly::new(4, &cs).unwrap();
+        assembly.copy(narrow.into(), 0, public.into(), 0).unwrap();
+        let shape = InstanceShape::new([[Field]]);
+        let relation = Relation::compile(&assembly.finish(cs), shape).unwrap();
+
+        let accepts = |value: u64| {
+            let instance = [Fp::from(value)];
+            assert!(relation.accepts_instance(&[&instance]));
+            relation
+                .witness_from_advice(&[&instance], &[], |_| Fp::ZERO)
+                .is_ok_and(|(_, values, _)| satisfied(&relation, &values, &[&instance]))
+        };
+        assert!(accepts(15));
+        assert!(!accepts(16));
     }
 
     #[test]
