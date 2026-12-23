@@ -226,22 +226,30 @@ impl Hashes {
     }
 
     /// The 22-byte address is the layer, the tree in eight bytes, the kind,
-    /// then the leaf, the height and the index in four bytes each. The
-    /// ten-byte address is the kind and the layer in one byte, the tree and
-    /// the leaf in two bytes each, the height, then the index in four.
-    fn address(&self, pos: &Position, kind: u8, leaf: &Index, height: usize, last: &Index) -> Bits {
+    /// then three fields of four bytes each: the leaf, a height or a chain
+    /// number, and an index. The ten-byte address is the kind and the layer
+    /// in one byte, the tree and the leaf in two bytes each, the middle field
+    /// in one byte, then the index in four.
+    fn address(
+        &self,
+        pos: &Position,
+        kind: u8,
+        leaf: &Index,
+        middle: &Index,
+        last: &Index,
+    ) -> Bits {
         let mut v;
         if self.layout.address == 22 {
             v = bytes(&[pos.layer, 0, 0, 0, 0]);
             v.extend(big(&pos.tree, 4));
             v.extend(bytes(&[kind]));
             v.extend(big(leaf, 4));
-            v.extend(bytes(&(height as u32).to_be_bytes()));
+            v.extend(big(middle, 4));
         } else {
             v = bytes(&[kind << 4 | pos.layer]);
             v.extend(big(&pos.tree, 2));
             v.extend(big(leaf, 2));
-            v.extend(bytes(&[height as u8]));
+            v.extend(big(middle, 1));
         }
         v.extend(big(last, 4));
         assert_eq!(v.len(), self.layout.address * 8);
@@ -300,7 +308,13 @@ impl Hashes {
                 pair[i] = g.xor(&node[i], &swap).unwrap();
                 pair[i + NODE] = g.xor(&other[i], &swap).unwrap();
             }
-            let address = self.address(pos, kind, leaf, level + 1, &shift(index, level + 1));
+            let address = self.address(
+                pos,
+                kind,
+                leaf,
+                &number(level + 1),
+                &shift(index, level + 1),
+            );
             node = self.short(g, address, &pair);
         }
         node
@@ -318,7 +332,7 @@ impl Hashes {
         let height = self.layout.leaf_bits;
         let mut index = leaf.clone();
         index[height..].clone_from_slice(&number::<32>(tree)[..32 - height]);
-        let address = self.address(pos, TREE, &pos.leaf, 0, &index);
+        let address = self.address(pos, TREE, &pos.leaf, &number(0), &index);
         let node = self.short(g, address, &opening[..NODE]);
         self.path(g, pos, TREE, &pos.leaf, &index, node, &opening[NODE..])
     }
@@ -342,7 +356,7 @@ impl Hashes {
             index
         };
         let mut place: Bits = leaf[..l.leaf_bits].to_vec();
-        let address = self.address(pos, TREE, &pos.leaf, 0, &numbered(&place));
+        let address = self.address(pos, TREE, &pos.leaf, &number(0), &numbered(&place));
         let mut node = self.short(g, address, &opening[..NODE]);
         for (level, others) in opening[NODE..].chunks_exact(2 * NODE).enumerate() {
             let [is_one, is_two] = if level + 1 < l.levels {
@@ -366,7 +380,7 @@ impl Hashes {
                 group[i + NODE] = xor(&xor(&node[i], &first), &last);
                 group[i + 2 * NODE] = xor(&others[i + NODE], &last);
             }
-            let address = self.address(pos, TREE, &pos.leaf, level + 1, &numbered(&place));
+            let address = self.address(pos, TREE, &pos.leaf, &number(level + 1), &numbered(&place));
             node = self.short(g, address, &group);
         }
         node
@@ -383,7 +397,7 @@ impl Hashes {
                 self.three_child_tree(g, pos, tree, &leaf, opening)
             });
         }
-        let address = self.address(pos, ROOTS, &pos.leaf, 0, &number(0));
+        let address = self.address(pos, ROOTS, &pos.leaf, &number(0), &number(0));
         self.list(g, address, &roots)
     }
 
@@ -392,7 +406,7 @@ impl Hashes {
     fn chains(&self, g: &mut Builder, pos: &Position, values: &[Wire], chains: &[Wire]) -> Bits {
         let mut ends = Vec::new();
         for (value, chain) in values.chunks_exact(NODE).zip(chains.chunks_exact(8)) {
-            let address = self.address(pos, CHAIN, &pos.leaf, 0, &widen(chain));
+            let address = self.address(pos, CHAIN, &pos.leaf, &widen(chain), &number(0));
             ends.extend(self.short(g, address, value));
         }
         ends
@@ -400,7 +414,7 @@ impl Hashes {
 
     fn public_key(&self, g: &mut Builder, pos: &Position, ends: &[Wire]) -> Bits {
         assert_eq!(ends.len(), CHAINS * NODE);
-        let address = self.address(pos, LIST, &pos.leaf, 0, &number(0));
+        let address = self.address(pos, LIST, &pos.leaf, &number(0), &number(0));
         self.list(g, address, ends)
     }
 }

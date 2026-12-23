@@ -144,7 +144,7 @@ pub(super) fn root(layout: &Layout, input: &[u8]) -> Node {
         rest = tail;
         let mut ends = Vec::new();
         for (value, chain) in values.chunks_exact(BYTES).zip(chains) {
-            let address = hashes.address(layer, CHAIN, leaf, 0, u32::from(*chain));
+            let address = hashes.address(layer, CHAIN, leaf, u32::from(*chain), 0);
             ends.extend(hashes.short(&address, value));
         }
         ends.extend_from_slice(direct);
