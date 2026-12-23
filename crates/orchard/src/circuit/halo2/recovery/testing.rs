@@ -152,8 +152,8 @@ pub(super) fn fixture_with_output_rho(
     (circuit, instance)
 }
 
-/// The two-input, two-output recovery witness and its compiled key.
-/// [`Self::build`] uses the pinned Recovery layout.
+/// The two-input, two-output recovery witness and its compiled key: the same
+/// key, profile and proof as the pinned Recovery proof.
 pub struct RecoveryBenchmarkFixture {
     circuit: IronwoodJoinSplit<true>,
     key: RecoveryKey,
@@ -172,12 +172,6 @@ impl RecoveryBenchmarkFixture {
     /// Prepare the compiled key for the Recovery benchmark.
     pub fn build() -> Self {
         Self::build_with_key(RecoveryKey::from_circuit)
-    }
-
-    /// Build the experimental layout that shares BLAKE2s-256 parent rounds.
-    /// Its keys and proofs differ from those of [`Self::build`].
-    pub fn build_with_shared_parents() -> Self {
-        Self::build_with_key(RecoveryKey::shared_for_benchmark)
     }
 
     fn build_with_key(
@@ -223,24 +217,6 @@ impl RecoveryBenchmarkFixture {
             .decode_proof(&self.instances, bytes)
             .is_some_and(|proof| self.key.verify_instances(&self.instances, &proof))
     }
-}
-
-#[test]
-#[ignore = "generates a full Recovery proof"]
-fn shared_parents_bind_the_native_anchor() {
-    use crate::backend::ff::Field;
-    let mut fixture = RecoveryBenchmarkFixture::build_with_shared_parents();
-    let bytes = fixture.prove().unwrap().to_bytes();
-    assert!(fixture.decode_and_verify(&bytes));
-    for row in super::ROOT_ROW..super::NULLIFIER_ROW {
-        fixture.instances[super::PRIMARY_COLUMN][row] += Fp::ONE;
-        assert!(!fixture.decode_and_verify(&bytes));
-        fixture.instances[super::PRIMARY_COLUMN][row] -= Fp::ONE;
-    }
-    let pinned = RecoveryBenchmarkFixture::build();
-    assert_eq!(fixture.instances, pinned.instances);
-    assert_ne!(fixture.key.key_digest(), pinned.key.key_digest());
-    assert!(!pinned.decode_and_verify(&bytes));
 }
 
 #[test]
