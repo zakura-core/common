@@ -185,6 +185,7 @@ pub(crate) fn membership_mix(
     [a, b, c, d]: [usize; 4],
     message: [&Word<64>; 2],
     rotations: [usize; 4],
+    terminal: bool,
 ) -> Result<(), &'static str> {
     for (half, m) in message.into_iter().enumerate() {
         state[a] = if !(circuit.folds_constants() && is_zero(m)) && circuit.use_word_addition(3) {
@@ -198,8 +199,8 @@ pub(crate) fn membership_mix(
         let rotation = rotations[2 * half + 1];
         state[b] = xor_rotated_right(&state[b], &state[c], rotation)?;
         // An odd rotation moves temporary-dependent bits into even positions.
-        // Materialize those positions before the next mixture.
-        if rotation % 2 == 1 {
+        // Only a subsequent mixture needs those positions materialized.
+        if rotation % 2 == 1 && !(terminal && half == 1) {
             for bit in state[b].iter_mut().step_by(2) {
                 *bit = circuit.assign(core::mem::take(bit), None)?;
             }
