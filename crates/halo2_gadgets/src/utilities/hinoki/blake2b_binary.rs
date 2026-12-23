@@ -916,26 +916,31 @@ mod tests {
         let personal = *b"halo2:BLAKE2b-ok";
         let bytes = [0xa5; BLOCK_BYTES + 1];
         for len in [0, 64, 72, BLOCK_BYTES, BLOCK_BYTES + 1] {
-            let mut builder = BinaryCircuitBuilder::new().with_constant_folding();
-            let inputs: Vec<_> = message_bits(&bytes[..len]).collect();
-            let message: Vec<_> = inputs.iter().map(|_| builder.input().unwrap()).collect();
-            let digest = hash_288(&mut builder, &personal, &message).unwrap();
-            let slots = digest
-                .iter()
-                .flatten()
-                .map(|bit| builder.wire_index(bit).unwrap())
-                .collect::<Vec<_>>();
-            let bits = builder.build().unwrap().evaluate(&inputs).unwrap();
-            let expected = blake2b_simd::Params::new()
-                .hash_length(36)
-                .personal(&personal)
-                .hash(&bytes[..len]);
-            assert!(
-                slots
-                    .into_iter()
-                    .map(|slot| bits[slot])
-                    .eq(message_bits(expected.as_bytes()))
-            );
+            for temporary in [false, true] {
+                let mut builder = BinaryCircuitBuilder::new().with_constant_folding();
+                if temporary {
+                    builder = builder.with_temporary_carries();
+                }
+                let inputs: Vec<_> = message_bits(&bytes[..len]).collect();
+                let message: Vec<_> = inputs.iter().map(|_| builder.input().unwrap()).collect();
+                let digest = hash_288(&mut builder, &personal, &message).unwrap();
+                let slots = digest
+                    .iter()
+                    .flatten()
+                    .map(|bit| builder.wire_index(bit).unwrap())
+                    .collect::<Vec<_>>();
+                let bits = builder.build().unwrap().evaluate(&inputs).unwrap();
+                let expected = blake2b_simd::Params::new()
+                    .hash_length(36)
+                    .personal(&personal)
+                    .hash(&bytes[..len]);
+                assert!(
+                    slots
+                        .into_iter()
+                        .map(|slot| bits[slot])
+                        .eq(message_bits(expected.as_bytes()))
+                );
+            }
         }
         let mut builder = BinaryCircuitBuilder::new();
         let bit = builder.input().unwrap();
@@ -963,6 +968,8 @@ mod tests {
                         BinaryCircuitBuilder::new().with_constant_folding(),
                         BinaryCircuitBuilder::new().with_constant_folding()
                             .with_word_additions(usize::MAX, usize::MAX),
+                        BinaryCircuitBuilder::new().with_temporary_carries(),
+                        BinaryCircuitBuilder::new().with_constant_folding().with_temporary_carries(),
                     ] {
                         let message: Vec<_> = inputs.iter().map(|_| builder.input().unwrap()).collect();
                         let digest = hash(&mut builder, &personalization, &message).unwrap();

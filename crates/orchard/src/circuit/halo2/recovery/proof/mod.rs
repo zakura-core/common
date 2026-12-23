@@ -102,11 +102,14 @@ impl<const N: usize> RecoveryKey<N> {
         profile: OpeningProfile<'_>,
     ) -> Result<Self, String> {
         let (binary, recipe) = binary::compile(
-            BinaryCircuitBuilder::new().with_constant_folding(),
+            BinaryCircuitBuilder::new()
+                .with_constant_folding()
+                .with_temporary_carries(),
             layout.leaves,
             layout.roots,
             &layout.hashes,
-            RECOVERY_HASH_WORD_BUDGETS,
+            // Word additions cost more than temporary carries.
+            [0, 0],
             Some(hardware_cells(&layout.hardware)?),
         )?;
         let key = HinokiKey::from_circuit_with_separated_binary(
@@ -151,6 +154,12 @@ impl<const N: usize> RecoveryKey<N> {
         let inputs = witness_inputs(&self.recipe, circuit, sighash, paths)?;
         self.key
             .prove_circuit_with_binary(circuit, instances, &inputs)
+    }
+
+    /// The stripped verifier, for timing only.
+    #[cfg(test)]
+    pub(super) fn stripped(self) -> hinoki::HinokiVerifier {
+        self.key.into_verifier()
     }
 
     /// Verify the public columns of a payment, which can be malformed.

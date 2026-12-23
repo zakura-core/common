@@ -371,6 +371,51 @@ mod blake2 {
         })
     }
 
+    /// maj(a, b, c), as a temporary product unless a constant makes it affine.
+    fn majority(g: &mut Builder, a: &Wire, b: &Wire, c: &Wire) -> Wire {
+        let p = g.xor(a, b).unwrap();
+        let q = g.xor(a, c).unwrap();
+        match (p.constant_value(), q.constant_value()) {
+            (Some(false), _) | (_, Some(false)) => a.clone(),
+            (Some(true), _) => g.derive(g.xor(a, &q).unwrap()).unwrap(),
+            (_, Some(true)) => g.derive(g.xor(a, &p).unwrap()).unwrap(),
+            (None, None) => g.transient(a.clone(), [p, q]).unwrap(),
+        }
+    }
+
+    /// a + b + c with temporary majorities and committed sum bits.
+    fn add_three_temporary<const W: usize>(
+        g: &mut Builder,
+        a: &Word<W>,
+        b: &Word<W>,
+        c: &Word<W>,
+    ) -> Word<W> {
+        let parity: Word<W> = xor(&xor(a, b, 0), c, 0);
+        let shifted: Word<W> = from_fn(|i| {
+            if i == 0 {
+                Wire::constant(false)
+            } else {
+                majority(g, &a[i - 1], &b[i - 1], &c[i - 1])
+            }
+        });
+        let mut carry = Wire::constant(false);
+        from_fn(|i| {
+            let half = g.xor(&parity[i], &shifted[i]).unwrap();
+            if i == 0 {
+                return g.derive(half).unwrap();
+            }
+            let (y, z) = (&parity[i - 1], &shifted[i - 1]);
+            let p = g.xor(&carry, y).unwrap();
+            let q = g.xor(&carry, z).unwrap();
+            // Commit every sum bit, so no output depends on a temporary product.
+            let sum = g
+                .assign(g.xor(&half, &carry).unwrap(), Some([p, q]))
+                .unwrap();
+            carry = g.xor(&sum, &half).unwrap();
+            sum
+        })
+    }
+
     fn xor<const W: usize>(a: &Word<W>, b: &Word<W>, r: usize) -> Word<W> {
         from_fn(|i| {
             let j = (i + r) % W;
@@ -432,9 +477,15 @@ mod blake2 {
                     continue;
                 }
                 for (half, (s, t)) in rotations.into_iter().enumerate() {
-                    let ab = add(g, &v[a], &v[b]);
                     let word = &m[order[2 * i + half]];
-                    v[a] = if is_zero(word) { ab } else { add(g, &ab, word) };
+                    v[a] = if is_zero(word) {
+                        add(g, &v[a], &v[b])
+                    } else if g.temporary_carries() {
+                        add_three_temporary(g, &v[a], &v[b], word)
+                    } else {
+                        let ab = add(g, &v[a], &v[b]);
+                        add(g, &ab, word)
+                    };
                     v[d] = xor(&v[d], &v[a], s);
                     v[c] = add(g, &v[c], &v[d]);
                     v[b] = xor(&v[b], &v[c], t);
@@ -504,7 +555,12 @@ mod tests {
     /// each part of it, in its key and in the message.
     #[test]
     fn accepts_only_the_signed_message() {
-        let mut g = Builder::new();
+        for g in [Builder::new(), Builder::new().with_temporary_carries()] {
+            accepts_only_the_signed_message_with(g);
+        }
+    }
+
+    fn accepts_only_the_signed_message_with(mut g: Builder) {
         let mut input =
             |bytes: usize| -> Bits { (0..8 * bytes).map(|_| g.input().unwrap()).collect() };
         let [tx, pk, sig] = [SIGHASH.len(), PUBLIC_KEY_BYTES, SIGNATURE_BYTES].map(&mut input);

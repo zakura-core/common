@@ -101,6 +101,9 @@ impl HinokiKey {
         shape: Shape,
         active_words: usize,
     ) -> Result<Policy, String> {
+        if std::env::var_os("HINOKI_SIZES").is_some() {
+            eprintln!("TMPW log={} active={active_words}", shape.log_packed_len());
+        }
         let rates = profile
             .ladder
             .strip_prefix("beep-mask-pallas-compact:")

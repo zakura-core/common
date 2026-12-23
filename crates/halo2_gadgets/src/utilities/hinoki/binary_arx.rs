@@ -51,6 +51,16 @@ fn carry(
     b: &BinaryWire,
     c: &BinaryWire,
 ) -> Result<BinaryWire, &'static str> {
+    carry_with(circuit, a, b, c, false)
+}
+
+fn carry_with(
+    circuit: &mut BinaryCircuitBuilder,
+    a: &BinaryWire,
+    b: &BinaryWire,
+    c: &BinaryWire,
+    temporary: bool,
+) -> Result<BinaryWire, &'static str> {
     if circuit.folds_constants() {
         let fixed = |x, y, remaining: &BinaryWire| {
             if x == y {
@@ -67,7 +77,32 @@ fn carry(
         }
     }
     // In characteristic two, (a+b)(a+c)+a is the majority bit ab+ac+bc.
-    circuit.assign(a.clone(), Some([a.clone().xor(b)?, a.clone().xor(c)?]))
+    let factors = [a.clone().xor(b)?, a.clone().xor(c)?];
+    if temporary {
+        circuit.transient(a.clone(), factors)
+    } else {
+        circuit.assign(a.clone(), Some(factors))
+    }
+}
+
+/// Return `a + b`, committing the sum bits, so the carries are linear in them
+/// and no output depends on a temporary product in `b`.
+fn add_committed_sum<const N: usize>(
+    circuit: &mut BinaryCircuitBuilder,
+    a: &Word<N>,
+    b: &Word<N>,
+) -> Result<Word<N>, &'static str> {
+    let mut carry_in = BinaryWire::default();
+    let mut sum: Word<N> = array::from_fn(|_| BinaryWire::default());
+    sum[0] = circuit.derive(a[0].clone().xor(&b[0])?)?;
+    for i in 1..N {
+        let (x, y, z) = (&carry_in, &a[i - 1], &b[i - 1]);
+        let linear = x.clone().xor(&a[i])?.xor(&b[i])?;
+        let factors = [x.clone().xor(y)?, x.clone().xor(z)?];
+        sum[i] = circuit.assign(linear, Some(factors))?;
+        carry_in = sum[i].clone().xor(&a[i])?.xor(&b[i])?;
+    }
+    Ok(sum)
 }
 
 /// Return `a + b`, first naming `b` in place if `name` is set (see `name_operand`).
@@ -126,14 +161,18 @@ fn add_three<const N: usize>(
         return circuit.add_words(&[a, b, c]);
     }
     // Carry-save addition writes a+b+c as parity + 2*majority.
+    let temporary = circuit.temporary_carries();
     let parity = try_word::<N>(|i| a[i].clone().xor(&b[i])?.xor(&c[i]))?;
     let mut shifted = try_word(|i| {
         if i == 0 {
             Ok(BinaryWire::default())
         } else {
-            carry(circuit, &a[i - 1], &b[i - 1], &c[i - 1])
+            carry_with(circuit, &a[i - 1], &b[i - 1], &c[i - 1], temporary)
         }
     })?;
+    if temporary {
+        return add_committed_sum(circuit, &parity, &shifted);
+    }
     add(circuit, &parity, &mut shifted, false)
 }
 

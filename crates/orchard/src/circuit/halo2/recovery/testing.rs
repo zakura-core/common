@@ -298,3 +298,60 @@ fn recovery_binds_the_opening_profile() {
     *pinned_bytes.last_mut().unwrap() ^= 1;
     assert!(!pinned.decode_and_verify(&pinned_bytes));
 }
+
+#[test]
+#[ignore = "times proofs"]
+fn tmp_time() {
+    fn run<const N: usize>() {
+        use crate::backend::halo2_proofs::plonk::Circuit;
+        let fixture = RecoveryBenchmarkFixture::<N>::build_with_key(|c| {
+            RecoveryKey::compile_for_test(c, crate::circuit::halo2::recovery::proof::PROFILE)
+        });
+        let mut prove = Vec::new();
+        let mut bytes = Vec::new();
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            bytes = fixture.prove().unwrap().to_bytes();
+            prove.push(start.elapsed().as_secs_f64());
+        }
+        let mut verify = Vec::new();
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            assert!(fixture.decode_and_verify(&bytes));
+            verify.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        let verifier = RecoveryKey::compile_for_test(
+            &fixture.circuit.without_witnesses(),
+            crate::circuit::halo2::recovery::proof::PROFILE,
+        )
+        .unwrap()
+        .stripped();
+        let refs: Vec<&[Fp]> = fixture.instances.iter().map(Vec::as_slice).collect();
+        let mut stripped = Vec::new();
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            let proof = verifier.decode_proof(&bytes).unwrap();
+            assert!(verifier.verify(&refs, &proof));
+            stripped.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        stripped.sort_by(f64::total_cmp);
+        prove.sort_by(f64::total_cmp);
+        verify.sort_by(f64::total_cmp);
+        std::println!(
+            "TIME n={N} stripped_verify={:.1}ms words={}",
+            stripped[2],
+            fixture.packed_words()
+        );
+        std::println!(
+            "TIME n={N} prove={:.2}s verify={:.1}ms bytes={}",
+            prove[1],
+            verify[2],
+            bytes.len()
+        );
+    }
+    if std::env::var_os("FIVE").is_some() {
+        run::<5>();
+    } else {
+        run::<2>();
+    }
+}

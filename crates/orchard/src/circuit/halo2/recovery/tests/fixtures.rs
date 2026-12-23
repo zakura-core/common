@@ -164,3 +164,19 @@ fn stored_join_split_proof_verifies() {
         assert!(!key.verify_instances(&malformed, &proof));
     }
 }
+
+#[test]
+#[ignore = "prints sizes"]
+fn tmp_size() {
+    let five =
+        RecoveryKey::compile_for_test(&IronwoodJoinSplit::<5, true>::unknown(), PROFILE).unwrap();
+    let two =
+        RecoveryKey::compile_for_test(&IronwoodJoinSplit::<2, true>::unknown(), PROFILE).unwrap();
+    println!("TMPR5 {}", five.packed_words());
+    println!("TMPR2 {}", two.packed_words());
+    if std::env::var_os("WRITE_DIGESTS").is_some() {
+        let dir = "src/circuit_data/circuit_description_ironwood_recovery";
+        std::fs::write(format!("{dir}_5"), five.key_digest()).unwrap();
+        std::fs::write(dir, two.key_digest()).unwrap();
+    }
+}

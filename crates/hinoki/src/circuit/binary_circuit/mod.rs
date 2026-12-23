@@ -780,6 +780,7 @@ pub struct BinaryCircuitBuilder {
     projection_blocks: Vec<projection::Boundary>,
     alignment: Alignment,
     fold_constants: bool,
+    temporary_carries: bool,
     word_addition_budgets: [usize; 2],
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
 }
@@ -838,6 +839,21 @@ impl BinaryCircuitBuilder {
     /// Whether participating hash gadgets should fold constant inputs.
     pub fn folds_constants(&self) -> bool {
         self.fold_constants
+    }
+
+    /// Let participating hash gadgets check the carries of three-operand
+    /// additions as temporary products (see [`Self::transient`]).
+    ///
+    /// This opts the circuit into the experimental proof format and changes
+    /// the circuit digest.
+    pub fn with_temporary_carries(mut self) -> Self {
+        self.temporary_carries = true;
+        self
+    }
+
+    /// Whether participating hash gadgets should use temporary carries.
+    pub fn temporary_carries(&self) -> bool {
+        self.temporary_carries
     }
 
     fn store_affine(&mut self, mut expression: AffineBuilder) -> Result<Affine, &'static str> {

@@ -87,9 +87,13 @@ pub(super) fn compile<const N: usize>(
         hash_bytes.push(hash.message_bytes());
     }
     if let Some(cells) = hardware {
-        builder.circuit = builder
-            .circuit
-            .with_word_additions(0, hardware::HASH_WORD_BUDGET);
+        // Word additions cost more than temporary carries.
+        let hardware_budget = if builder.circuit.temporary_carries() {
+            0
+        } else {
+            hardware::HASH_WORD_BUDGET
+        };
+        builder.circuit = builder.circuit.with_word_additions(0, hardware_budget);
         hardware::add(&mut builder.circuit, cells)?;
     }
     let circuit = builder.circuit.build()?;
