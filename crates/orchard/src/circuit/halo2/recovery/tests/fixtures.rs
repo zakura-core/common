@@ -10,7 +10,7 @@ use crate::constants::L_VALUE;
 use super::super::{
     BALANCE_COLUMN, BALANCE_ROW, COMMITMENT_ROW, FIELD_BYTES, Fp, NULLIFIER_ROW, PRIMARY_COLUMN,
     ROOT_ROW, ROW_LOG, SIGHASH_COLUMN,
-    hinoki::{PROFILE, RecoveryKey},
+    proof::{PROFILE, RecoveryKey},
 };
 use super::join_split_fixture;
 

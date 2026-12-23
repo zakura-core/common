@@ -2,7 +2,7 @@
 
 use alloc::{string::String, vec, vec::Vec};
 
-use ::hinoki::{
+use hinoki::{
     BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, InstanceValue, OpeningProfile,
 };
 
@@ -248,7 +248,7 @@ mod tests {
         },
         value::{NoteValue, ValueSum},
     };
-    use ::hinoki::{BinaryCircuit, CellAddress};
+    use hinoki::{BinaryCircuit, CellAddress};
 
     #[test]
     fn rejects_a_valid_raw_proof_with_a_repeated_nullifier() {

@@ -18,7 +18,7 @@ use crate::{
 use super::{
     Fp, Instance, IronwoodJoinSplit, KEY_BYTES, NOTES, NULLIFIER_ROW, PRIMARY_COLUMN, PRIMARY_LEN,
     ROW_LOG,
-    hinoki::RecoveryKey,
+    proof::RecoveryKey,
     testing::{
         FIXTURE_BALANCE, FIXTURE_INPUTS, FIXTURE_OUTPUTS, fixture_with_output_rho,
         fixture_with_values, join_split_fixture,

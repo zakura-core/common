@@ -12,9 +12,9 @@ use crate::{
     note::{RandomSeed, Rho},
     value::{NoteValue, ValueSum},
 };
-use ::hinoki::HinokiProof;
+use hinoki::HinokiProof;
 #[cfg(test)]
-use ::hinoki::OpeningProfile;
+use hinoki::OpeningProfile;
 use proptest::{
     strategy::{Strategy, ValueTree},
     test_runner::TestRunner,
@@ -23,7 +23,7 @@ use proptest::{
 use super::{
     FIELD_BYTES, Fp, INSTANCE_COLUMNS, InputNote, Instance, IronwoodJoinSplit, NOTES, OutputNote,
     SIGHASH_BYTES,
-    hinoki::{RecoveryKey, paths},
+    proof::{RecoveryKey, paths},
     tree::{DEPTH, LegacyLeaf, RecoveryPath, RecoveryTree},
 };
 
@@ -237,7 +237,7 @@ fn recovery_binds_public_inputs() {
 
 #[test]
 fn recovery_binds_the_opening_profile() {
-    use super::hinoki::PROFILE;
+    use super::proof::PROFILE;
 
     // The same commitment geometry without the Johnson slacks, which samples more rows.
     let unslacked = OpeningProfile {

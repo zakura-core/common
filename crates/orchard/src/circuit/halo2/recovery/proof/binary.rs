@@ -12,7 +12,7 @@ use crate::backend::halo2_gadgets::utilities::hinoki::{
     blake2b::binary::{CapturedHash, message_bits},
     blake3::binary::derive_key_block,
 };
-use ::hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
+use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 
 use super::super::{
     FIELD_BYTES, Fp, NOTES,

@@ -257,7 +257,7 @@ fn copy_or_zero(
 #[cfg(test)]
 mod tests {
     use super::super::encode_balance;
-    use super::super::hinoki::PROFILE;
+    use super::super::proof::PROFILE;
     use super::*;
     use crate::backend::ff::PrimeField;
     use crate::backend::halo2_proofs::{
@@ -266,8 +266,8 @@ mod tests {
         plonk::Circuit,
     };
     use crate::value::{NoteValue, ValueSum};
-    use ::hinoki::{BinaryCircuit, HinokiKey, InstanceShape, InstanceValue};
     use alloc::vec::Vec;
+    use hinoki::{BinaryCircuit, HinokiKey, InstanceShape, InstanceValue};
 
     const ROW_LOG: u32 = 9;
     const INPUT_AMOUNT: u64 = 9;
