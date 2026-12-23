@@ -16,7 +16,9 @@ name = "hinoki"
 
 [dependencies]
 blake2s_simd = "1"
-blake3 = "1.8"
+blake2b_simd = "1"
+# The device-key encoding uses BLAKE3 for its integrity digest.
+blake3 = { version = "1.8", optional = true }
 ff = { version = "0.14", default-features = false, features = ["std"] }
 halo2_proofs = { workspace = true, features = ["unstable-hinoki"] }
 maybe-rayon = { version = "0.1.0", optional = true, default-features = false }
@@ -34,7 +36,7 @@ proptest = "1"
 
 [features]
 default = ["multicore"]
-multicore = ["blake3/rayon", "halo2_proofs/multicore", "dep:maybe-rayon", "maybe-rayon/threads"]
+multicore = ["halo2_proofs/multicore", "dep:maybe-rayon", "maybe-rayon/threads"]
 
 # Serialize a low-memory key for a device prover.
-device-key = ["dep:zstd", "dep:serde", "dep:postcard", "pasta_curves/serde"]
+device-key = ["dep:blake3", "dep:zstd", "dep:serde", "dep:postcard", "pasta_curves/serde"]

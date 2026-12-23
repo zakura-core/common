@@ -13,7 +13,7 @@ pub(super) use self::beep::{Binding, Policy};
 pub(super) use self::gkr::transcript_masks::{Layout as CircuitMasks, State as MaskState};
 use self::{
     beep::PackedClaim,
-    commitment::{Hash, Oracle},
+    commitment::{Hash, Oracle, Seed},
 };
 
 use super::{
@@ -246,7 +246,7 @@ impl BinaryMasks {
 pub(super) struct CommittedWitness {
     message: Vec<F>,
     oracle: Oracle,
-    mixer_seed: Hash,
+    mixer_seed: Seed,
     binary_masks: Vec<F>,
 }
 
