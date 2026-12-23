@@ -10,6 +10,14 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.4] - 2026-12-23
+
+### Added
+
+- Added `Builder::enable_ironwood_opaque_payloads` for version 7 transactions.
+  The builder includes payload fees and requires ordinary note encryption
+  for coinbase rewards ([#948](https://github.com/zakura-core/common/pull/948)).
+
 ## [8.0.0-alpha.3] - 2026-12-21
 
 ### Added

@@ -10,6 +10,45 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.4] - 2026-12-23
+
+### Added
+
+- Added `ecc::chip::{CompleteAddChip, CompleteAddConfig}` for witnessing and
+  adding Pallas points with a degree-6 complete addition gate, which
+  represents the identity as `(0, 0)`
+  ([#951](https://github.com/zakura-core/common/pull/951)).
+- Added `ecc::chip::CompleteCurveConfig`, for Sinsemilla hashes and
+  commitments and for fixed- and variable-base scalar multiplication, with
+  soundness that does not assume discrete logarithms are hard
+  ([#951](https://github.com/zakura-core/common/pull/951)).
+- Added `utilities::hinoki::blake2b`, a BLAKE2b-512 chip over the Pallas base
+  field that takes its personalization as a parameter, and
+  `utilities::hinoki::blake3`, a single-chunk BLAKE3 derive-key gadget over the
+  same lanes
+  ([#951](https://github.com/zakura-core/common/pull/951)).
+- Added `utilities::hinoki::reduction`, which reduces 512-bit integers modulo
+  the Pallas base or scalar field and encodes field elements as checked limbs
+  and bits ([#951](https://github.com/zakura-core/common/pull/951)).
+- Added `utilities::hinoki::rigidity`, through which these chips assign the
+  values they compute. With the `test-rigidity` feature, a test can replace
+  one assigned value to check that the constraints reject it
+  ([#951](https://github.com/zakura-core/common/pull/951)).
+- Added the `unstable-hinoki` feature, which adds binary BLAKE2b-512 and
+  BLAKE3 circuits for the Hinoki backend and a capture mode in which a
+  BLAKE2b lane delegates its hashes to them
+  ([#951](https://github.com/zakura-core/common/pull/951)).
+
+### Changed
+
+- Marked the generator index as the key of the Sinsemilla lookup table. The
+  constraints, verifying keys and proofs do not change
+  ([#1003](https://github.com/zakura-core/common/pull/1003)).
+- The crate now depends on `bitvec`, `blake3` and
+  `num-bigint`, and enables the `bits` feature of `ff` and
+  `zakura-pasta-curves`
+  ([#951](https://github.com/zakura-core/common/pull/951)).
+
 ## [5.2.0] - 2026-11-04
 
 ### Changed
