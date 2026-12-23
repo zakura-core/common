@@ -153,6 +153,24 @@ impl BinaryCircuitBuilder {
         Ok(core::array::from_fn(|i| self.wire(output + i as u32)))
     }
 
+    /// Commit `wire` as [`Self::add_words`] would commit it as an operand, and
+    /// return the committed bit for the caller to keep using.
+    ///
+    /// A constant or a single slot, possibly inverted, is returned unchanged.
+    /// Any other form shares one slot with every operand of the same form,
+    /// here and in [`Self::add_words`], so committing it ahead of an addition
+    /// adds no bit.
+    pub fn commit_word_operand(&mut self, wire: BinaryWire) -> Result<BinaryWire, &'static str> {
+        self.validate(&wire)?;
+        Ok(match self.word_operand(&wire)? {
+            Bit::Witness {
+                slot,
+                inverted: false,
+            } => self.wire(slot),
+            _ => wire,
+        })
+    }
+
     fn word_operand(&mut self, wire: &BinaryWire) -> Result<Bit, &'static str> {
         let form = &wire.value;
         match form.wires.as_slice() {
