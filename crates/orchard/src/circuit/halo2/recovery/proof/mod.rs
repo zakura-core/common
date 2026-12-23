@@ -22,7 +22,7 @@ const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/ironwood-bitz-signed-recovery/native-pa
 /// Pin the transcript domain, compiled relation with all binary bindings, witness
 /// grid, opening policy and security constants, and sumcheck work threshold.
 const KEY_DIGEST: &[u8] =
-    include_bytes!("../../../circuit_data/circuit_description_ironwood_recovery");
+    include_bytes!("../../../../circuit_data/circuit_description_ironwood_recovery");
 /// The net value leaving the pool uses the complete signed i64 range.
 const BALANCE_BITS: u8 = i64::BITS as u8;
 

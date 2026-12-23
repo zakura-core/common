@@ -4,6 +4,14 @@ All notable public API changes to this support crate will be documented here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.4] - 2026-12-23
+
+### Added
+
+- Added the `hinoki` feature, which enables the experimental Hinoki backend
+  and the gadgets that delegate hashes to it
+  ([#952](https://github.com/zakura-core/common/pull/952)).
+
 ## [5.2.0] - 2026-11-04
 
 ### Changed

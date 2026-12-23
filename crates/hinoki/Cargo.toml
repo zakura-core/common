@@ -10,9 +10,6 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme.workspace = true
-# The release workflow uploads every publishable member. Remove this once the
-# crate's crates.io Trusted Publisher is configured.
-publish = false
 
 [lib]
 name = "hinoki"

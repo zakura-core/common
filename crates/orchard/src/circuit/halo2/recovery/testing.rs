@@ -17,7 +17,7 @@ use hinoki::HinokiProof;
 use hinoki::OpeningProfile;
 use proptest::{
     strategy::{Strategy, ValueTree},
-    test_runner::TestRunner,
+    test_runner::{Config, RngAlgorithm, TestRng, TestRunner},
 };
 
 use super::{
@@ -66,7 +66,11 @@ pub(super) fn fixture_with_output_rho(
     value_balance: ValueSum,
     rho_from: [usize; NOTES],
 ) -> (IronwoodJoinSplit, Instance) {
-    let mut runner = TestRunner::deterministic();
+    // Keep PROPTEST_RNG_ALGORITHM from changing the notes used by the pinned proof.
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::deterministic_rng(RngAlgorithm::ChaCha),
+    );
     let base = |runner: &mut TestRunner, amount| {
         arb_spendable_note(NoteValue::from_raw(amount), NoteVersion::V3)
             .new_tree(runner)

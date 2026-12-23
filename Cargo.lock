@@ -3279,7 +3279,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-address"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "assert_matches",
  "bech32",
@@ -3294,7 +3294,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-bellman"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "blake2s_simd",
  "criterion 0.5.1",
@@ -3343,7 +3343,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-bls12-381"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "criterion 0.5.1",
  "digest 0.10.7",
@@ -3362,7 +3362,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-equihash"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "blake2b_simd",
  "corez",
@@ -3374,7 +3374,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-halo2-gadgets"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "arrayvec",
  "bitvec",
@@ -3398,7 +3398,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-halo2-poseidon"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "ff",
  "group",
@@ -3407,7 +3407,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-halo2-proofs"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "assert_matches",
  "backtrace",
@@ -3445,7 +3445,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-jubjub"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "criterion 0.5.1",
  "ff",
@@ -3458,7 +3458,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-keys"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "assert_matches",
  "bech32",
@@ -3489,7 +3489,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-note-encryption"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "chacha20",
  "chacha20poly1305",
@@ -3500,7 +3500,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-orchard"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "aes",
  "blake2b_simd",
@@ -3526,7 +3526,6 @@ dependencies = [
  "subtle",
  "tracing",
  "visibility",
- "zakura-halo2-gadgets",
  "zakura-hinoki",
  "zakura-note-encryption",
  "zakura-orchard-legacy",
@@ -3538,7 +3537,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-orchard-legacy"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "ff",
  "group",
@@ -3552,14 +3551,14 @@ dependencies = [
 
 [[package]]
 name = "zakura-pairing"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "group",
 ]
 
 [[package]]
 name = "zakura-pasta-curves"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "bincode",
  "blake2b_simd",
@@ -3582,7 +3581,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-primitives"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "assert_matches",
  "blake2b_simd",
@@ -3615,7 +3614,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-proofs"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "blake2b_simd",
  "byteorder",
@@ -3636,7 +3635,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-protocol"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "corez",
  "hex",
@@ -3647,7 +3646,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-reddsa"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "bincode",
  "blake2b_simd",
@@ -3670,7 +3669,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-reddsa-frost"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "blake2b_simd",
  "criterion 0.6.0",
@@ -3687,7 +3686,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-redjubjub"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "bincode",
  "criterion 0.5.1",
@@ -3703,7 +3702,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-sapling-crypto"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "aes",
  "blake2b_simd",
@@ -3784,7 +3783,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-sinsemilla"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "criterion 0.5.1",
  "group",
@@ -3795,7 +3794,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-transparent"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "bip32",
  "blake2b_simd",
@@ -3851,7 +3850,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-zip321"
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 dependencies = [
  "base64",
  "nom",
