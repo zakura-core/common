@@ -253,6 +253,83 @@ mod tests {
     };
     use hinoki::{BinaryCircuit, CellAddress};
 
+    /// Run in release mode with one Rayon worker. Compare the same witness and
+    /// opening policy with each change alone and both together.
+    #[test]
+    #[ignore = "compiles four Recovery layouts and measures full proofs"]
+    fn compare_recovery_advice_inlining() {
+        use std::{println, time::Instant};
+
+        // This budget fits the inlined arithmetic witness in one fewer column.
+        const SMALLER_MEMBERSHIP_BUDGET: usize = 3_500;
+        const WARM_SAMPLES: usize = 4;
+        let (circuit, instance) = join_split_fixture();
+        let circuit = circuit.with_blake2b::<true>();
+        let instances = instance.to_halo2_instance();
+        let columns = instance_refs(&instances);
+        let paths = paths(&circuit).unwrap();
+        let [membership, prf] = RECOVERY_HASH_WORD_BUDGETS;
+
+        for budget in [membership, SMALLER_MEMBERSHIP_BUDGET] {
+            for inline in [false, true] {
+                let mut builder = BinaryCircuitBuilder::new().with_constant_folding();
+                if inline {
+                    builder = builder.with_private_advice_inlining();
+                }
+                let layout = layout::Layout::from_circuit(&circuit).unwrap();
+                let (binary, recipe) = binary::compile(
+                    builder,
+                    layout.leaves,
+                    layout.roots,
+                    &layout.hashes,
+                    [budget, prf],
+                )
+                .unwrap();
+                let key = HinokiKey::from_circuit_with_separated_binary(
+                    ROW_LOG,
+                    &circuit,
+                    TRANSCRIPT_DOMAIN,
+                    instance_shape(),
+                    binary,
+                    PROFILE,
+                )
+                .unwrap();
+                let key = RecoveryKey { key, recipe };
+                if !inline && budget == membership {
+                    assert_eq!(key.key_digest(), KEY_DIGEST);
+                }
+                println!(
+                    "inline={inline} membership={budget} active={} packed={} columns={:?}",
+                    key.key.active_words(),
+                    key.packed_words(),
+                    key.opening_columns()
+                );
+                for run in 0..=WARM_SAMPLES {
+                    let start = Instant::now();
+                    let bytes = key
+                        .prove_with_paths(&circuit, &columns, &paths)
+                        .unwrap()
+                        .to_bytes();
+                    let prove = start.elapsed();
+                    let start = Instant::now();
+                    let proof = key.decode_proof(&instances, &bytes).unwrap();
+                    assert!(key.verify_instances(&instances, &proof));
+                    let verify = start.elapsed();
+                    if run == 0 {
+                        let mut changed = instances.clone();
+                        changed[PRIMARY_COLUMN][ROOT_ROW] += Fp::ONE;
+                        assert!(!key.verify_instances(&changed, &proof));
+                    } else {
+                        println!(
+                            "run={run} bytes={} prove={prove:?} decode_verify={verify:?}",
+                            bytes.len()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn rejects_a_valid_raw_proof_with_a_repeated_nullifier() {
         // Authenticate just one note. Spend it twice and derive both output

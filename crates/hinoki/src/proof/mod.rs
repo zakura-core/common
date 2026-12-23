@@ -164,6 +164,11 @@ impl HinokiKey {
         self.relation.accepts_instance(instance)
     }
 
+    /// Words used by the witness and proof machinery before BEEP padding and rounding.
+    pub fn active_words(&self) -> usize {
+        self.binary_masks.committed_words()
+    }
+
     /// Number of packed words in the masked BEEP commitment domain.
     pub fn packed_words(&self) -> usize {
         self.beep.packed_words()
