@@ -10,6 +10,33 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.4] - 2026-12-23
+
+### Added
+
+- Added `ConstraintSystem::lookup_with_key`, which marks the entries of a
+  lookup that form its table key. It needs no feature, and the native lookup
+  argument ignores the key
+  ([#1003](https://github.com/zakura-core/common/pull/1003)).
+- Added the experimental `unstable-hinoki` feature for circuit assembly and
+  advice collection without preparing univariate polynomials
+  ([#1003](https://github.com/zakura-core/common/pull/1003)).
+- Added the `plonk::backend` module under `unstable-hinoki` to pass a synthesized
+  circuit and its witness to `zakura-hinoki`
+  ([#950](https://github.com/zakura-core/common/pull/950)).
+- Added `ConstraintSystem::require_binary_binding` and the
+  `Error::BinaryBindingRequired` variant under `unstable-hinoki`. With the
+  feature, `keygen_vk` and `keygen_pk` reject a circuit that requires binary
+  bindings ([#950](https://github.com/zakura-core/common/pull/950)).
+- Added `ConstraintSystem::require_binary_binding_with_context` under
+  `unstable-hinoki`. It pairs with `BinaryCircuitBuilder::bind_with_context`
+  in `zakura-hinoki`. Key generation rejects a missing or mismatched context
+  ([#951](https://github.com/zakura-core/common/pull/951)).
+- Added `ConstraintSystem::require_exact_binary_bindings` under
+  `unstable-hinoki`, which requires one binding of the given width per
+  assigned cell and rejects bindings to unassigned cells of the column
+  ([#951](https://github.com/zakura-core/common/pull/951)).
+
 ## [5.4.0] - 2026-11-10
 
 ### Changed

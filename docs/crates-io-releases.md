@@ -113,6 +113,7 @@ selection is listed below; this list is documentation, not the workflow's input.
 - `zakura-zip321`
 - `zakura-bellman`
 - `zakura-jubjub`
+- `zakura-hinoki`
 - `zakura-halo2-gadgets`
 - `zakura-reddsa`
 - `zakura-orchard-legacy`
@@ -124,11 +125,12 @@ selection is listed below; this list is documentation, not the workflow's input.
 - `zakura-primitives`
 - `zakura-proofs`
 
-Cargo metadata currently selects 33 of the 34 workspace members; `zakura-hinoki`
-sets `publish = false` until its Trusted Publisher is configured. Sensei, Udon,
-Bento, and their implementation crates retain independent versions (Udon is
-`0.2.0`, the rest `0.1.0`), as does Zcash Script (`0.0.1`), separate from the
-coordinated Common release.
+Cargo metadata selects all 34 workspace members. Hinoki, Sensei, Udon,
+Bento, their implementation crates and Zcash Script keep independent versions
+outside the coordinated Common release. Hinoki must be available before
+Halo 2 Gadgets and Orchard can be published, even when their experimental
+features are disabled.
+
 New members and publishing policy changes are discovered automatically. Local
 dependencies must also allow crates.io publication; optional, target-specific,
 build, and development edges all participate in the dependency order. A cycle
