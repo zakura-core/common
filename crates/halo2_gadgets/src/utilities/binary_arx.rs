@@ -146,3 +146,64 @@ pub(crate) fn mix<const N: usize>(
     state[b] = xor_rotated_right(&state[b], &state[c], rotations[3])?;
     Ok(())
 }
+
+/// A carry produced at an even index feeds an odd bit.
+/// Commit the following carry so no product consumes a temporary product.
+fn ripple(
+    circuit: &mut BinaryCircuitBuilder,
+    a: &Word<64>,
+    b: &Word<64>,
+) -> Result<Word<64>, &'static str> {
+    if circuit.folds_constants() {
+        if is_zero(a) {
+            return Ok(b.clone());
+        }
+        if is_zero(b) {
+            return Ok(a.clone());
+        }
+    }
+    let mut incoming = BinaryWire::default();
+    try_word(|i| {
+        let p = a[i].clone().xor(&b[i])?;
+        let sum = p.clone().xor(&incoming)?;
+        if i < 63 {
+            let pair = [p, a[i].clone().xor(&incoming)?];
+            incoming = if i % 2 == 0 {
+                circuit.transient(a[i].clone(), pair)?
+            } else {
+                circuit.assign(a[i].clone(), Some(pair))?
+            };
+        }
+        circuit.derive(sum)
+    })
+}
+
+/// Same BLAKE2b G, using successive additions when the word budget runs out.
+pub(crate) fn membership_mix(
+    circuit: &mut BinaryCircuitBuilder,
+    state: &mut [Word<64>],
+    [a, b, c, d]: [usize; 4],
+    message: [&Word<64>; 2],
+    rotations: [usize; 4],
+) -> Result<(), &'static str> {
+    for (half, m) in message.into_iter().enumerate() {
+        state[a] = if !(circuit.folds_constants() && is_zero(m)) && circuit.use_word_addition(3) {
+            circuit.add_words(&[&state[a], &state[b], m])?
+        } else {
+            let ab = ripple(circuit, &state[a], &state[b])?;
+            ripple(circuit, &ab, m)?
+        };
+        state[d] = xor_rotated_right(&state[d], &state[a], rotations[2 * half])?;
+        state[c] = ripple(circuit, &state[c], &state[d])?;
+        let rotation = rotations[2 * half + 1];
+        state[b] = xor_rotated_right(&state[b], &state[c], rotation)?;
+        // An odd rotation moves temporary-dependent bits into even positions.
+        // Materialize those positions before the next mixture.
+        if rotation % 2 == 1 {
+            for bit in state[b].iter_mut().step_by(2) {
+                *bit = circuit.assign(core::mem::take(bit), None)?;
+            }
+        }
+    }
+    Ok(())
+}
