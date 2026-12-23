@@ -78,7 +78,30 @@ fn carry(
         }
     }
     // In characteristic two, (a+b)(a+c)+a is the majority bit ab+ac+bc.
-    circuit.assign(a.clone(), Some([a.clone().xor(b)?, a.clone().xor(c)?]))
+    circuit.assign_carry(a.clone(), [a.clone().xor(b)?, a.clone().xor(c)?])
+}
+
+/// Return `a + b`, committing the sum bits instead of the carries, which are linear in
+/// them. No output then depends on a temporary carry in `b`, so they never nest.
+fn add_committed_sum<const N: usize>(
+    circuit: &mut BinaryCircuitBuilder,
+    a: &Word<N>,
+    b: &Word<N>,
+) -> Result<Word<N>, &'static str> {
+    let mut carry_in = BinaryWire::default();
+    try_word(|i| {
+        let half = a[i].clone().xor(&b[i])?;
+        if i == 0 {
+            return circuit.derive(half);
+        }
+        let factors = [
+            carry_in.clone().xor(&a[i - 1])?,
+            carry_in.clone().xor(&b[i - 1])?,
+        ];
+        let sum = circuit.assign(half.clone().xor(&carry_in)?, Some(factors))?;
+        carry_in = sum.clone().xor(&half)?;
+        Ok(sum)
+    })
 }
 
 /// Return `a + b`, first naming `b` in place if `name` is set (see `name_operand`).
@@ -102,6 +125,9 @@ pub(crate) fn add<const N: usize>(
     }
     if words {
         return circuit.add_words(&[a, b]);
+    }
+    if circuit.temporary_carries() {
+        return add_committed_sum(circuit, a, b);
     }
     let mut carry_in = BinaryWire::default();
     try_word(|i| {

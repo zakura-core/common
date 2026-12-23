@@ -114,7 +114,9 @@ impl Plan {
                 rest = &rest[width..];
             }
         }
-        if runs.is_empty() {
+        // Without a group, temporary products still need this layout. A verifier-only
+        // key has no other way to skip the dense check.
+        if runs.is_empty() && hidden_count == 0 {
             return;
         }
         // Descending powers of two make every base a multiple of its width.
