@@ -10,7 +10,7 @@ use super::{
     BALANCE_COLUMN, BALANCE_ROW, COMMITMENT_ROW, Fp, INSTANCE_COLUMNS, Instance, IronwoodJoinSplit,
     NOTES, NULLIFIER_ROW, PRIMARY_COLUMN, PRIMARY_LEN, ROOT_LIMBS, ROOT_ROW, ROW_LOG,
     SIGHASH_COLUMN, SIGHASH_WORD_BYTES, SIGHASH_WORDS,
-    tree::{ROOT_LIMB_BYTES, RecoveryPath},
+    tree::{DIGEST_BYTES, ROOT_LIMB_BYTES, RecoveryPath},
 };
 
 mod binary;
@@ -217,8 +217,12 @@ fn instance_refs(instances: &[Vec<Fp>]) -> Vec<&[Fp]> {
 fn instance_shape() -> InstanceShape {
     let mut columns = vec![Vec::new(); INSTANCE_COLUMNS];
     columns[PRIMARY_COLUMN] = vec![InstanceValue::Field; PRIMARY_LEN];
-    for value in &mut columns[PRIMARY_COLUMN][ROOT_ROW..ROOT_ROW + ROOT_LIMBS] {
-        *value = InstanceValue::Unsigned((ROOT_LIMB_BYTES * u8::BITS as usize) as u8);
+    for (limb, value) in columns[PRIMARY_COLUMN][ROOT_ROW..ROOT_ROW + ROOT_LIMBS]
+        .iter_mut()
+        .enumerate()
+    {
+        let bytes = (DIGEST_BYTES - limb * ROOT_LIMB_BYTES).min(ROOT_LIMB_BYTES);
+        *value = InstanceValue::Unsigned((bytes * u8::BITS as usize) as u8);
     }
     debug_assert_eq!(NULLIFIER_ROW, ROOT_ROW + ROOT_LIMBS);
     debug_assert_eq!(COMMITMENT_ROW, NULLIFIER_ROW + NOTES);
@@ -510,6 +514,14 @@ mod tests {
             extra[column].push(Fp::ZERO);
             assert!(!shape.accepts(&instance_refs(&extra)));
         }
+        // Only eight bytes of the 32-byte anchor remain after two 12-byte limbs.
+        let mut changed = canonical.clone();
+        let last = ROOT_ROW + ROOT_LIMBS - 1;
+        changed[PRIMARY_COLUMN][last] = Fp::from(u64::MAX);
+        assert!(shape.accepts(&instance_refs(&changed)));
+        changed[PRIMARY_COLUMN][last] += Fp::ONE;
+        assert!(!shape.accepts(&instance_refs(&changed)));
+
         for (column, row, bytes) in (ROOT_ROW..NULLIFIER_ROW)
             .map(|row| (PRIMARY_COLUMN, row, ROOT_LIMB_BYTES))
             .chain((0..SIGHASH_WORDS).map(|row| (SIGHASH_COLUMN, row, SIGHASH_WORD_BYTES)))
