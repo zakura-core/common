@@ -86,7 +86,11 @@ impl OpaquePayloads {
     }
     /// Iterates in Action order.
     pub fn payloads(&self) -> impl ExactSizeIterator<Item = &[u8]> + DoubleEndedIterator + Clone {
-        self.0.chunks_exact(OPAQUE_PAYLOAD_LEN)
+        self.0
+            .as_chunks::<OPAQUE_PAYLOAD_LEN>()
+            .0
+            .iter()
+            .map(|entry| entry.as_slice())
     }
     /// Returns the payload at the given Action index.
     pub fn payload(&self, index: usize) -> Option<&[u8]> {
