@@ -72,3 +72,8 @@ harness = false
 [[bench]]
 name = "primitives"
 harness = false
+
+[[bench]]
+name = "bonsai_blake2b"
+harness = false
+required-features = ["unstable-hinoki"]

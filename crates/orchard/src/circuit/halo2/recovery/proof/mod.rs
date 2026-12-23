@@ -68,7 +68,7 @@ impl RecoveryKey {
         Ok(key)
     }
 
-    /// Only the fixture generator and the opening-profile test use an unpinned key.
+    /// Compile without enforcing the pinned digest so tests can inspect the result.
     #[cfg(test)]
     pub(super) fn compile_for_test(
         circuit: &IronwoodJoinSplit<true>,
@@ -252,6 +252,23 @@ mod tests {
         value::{NoteValue, ValueSum},
     };
     use hinoki::{BinaryCircuit, CellAddress};
+
+    #[test]
+    fn recovery_circuit_and_verifying_key_are_pinned() {
+        // Pin the compiled relation separately from the domain and opening parameters.
+        // This covers the standard BLAKE2s-256 path and the captured BLAKE2b-512 calls.
+        const CIRCUIT_DIGEST: [u8; 32] = [
+            0x88, 0x4c, 0x8f, 0xe5, 0x79, 0x8e, 0xb0, 0x89, 0xcf, 0x9d, 0x09, 0x46, 0xae, 0x55,
+            0x63, 0x17, 0x43, 0x31, 0xec, 0x80, 0x47, 0x1f, 0x54, 0xb1, 0x7f, 0x14, 0x39, 0x1c,
+            0xa6, 0x63, 0x95, 0x4e,
+        ];
+        let (circuit, _) = join_split_fixture();
+        let circuit = circuit.with_blake2b::<true>().without_witnesses();
+        let key = RecoveryKey::compile_for_test(&circuit, PROFILE).unwrap();
+        let verifier = key.key.into_verifier();
+        assert_eq!(verifier.circuit_digest(), CIRCUIT_DIGEST);
+        assert_eq!(verifier.key_digest().as_slice(), KEY_DIGEST);
+    }
 
     #[test]
     fn rejects_a_valid_raw_proof_with_a_repeated_nullifier() {

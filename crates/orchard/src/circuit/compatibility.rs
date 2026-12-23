@@ -72,9 +72,8 @@ fn read_test_case<R: std::io::Read>(
     Ok((instance, proof))
 }
 
-/// Fingerprints of the three pinned circuit descriptions. Computed as
-/// BLAKE2b-256(person="Orchard-VkFprint") over the fixture files; a change here
-/// means the verifying key changed.
+/// Check the complete pinned key description as well as its Orchard-VkFprint digest.
+/// Both pools use the same Action circuit from NU6.3 onward.
 #[test]
 fn verifying_key_fingerprints_are_pinned() {
     let expect = |hex: &str| -> [u8; 32] {
@@ -84,22 +83,34 @@ fn verifying_key_fingerprints_are_pinned() {
         }
         out
     };
-    for (version, hex) in [
+    assert_eq!(
+        BundleVersion::ironwood_v3().circuit_version(),
+        BundleVersion::orchard_v3().circuit_version(),
+    );
+    for (bundle, description, hex) in [
         (
-            OrchardCircuitVersion::InsecurePreNu6_2,
+            BundleVersion::orchard_insecure_v1(),
+            include_str!("../circuit_data/circuit_description_insecure"),
             "6e6df0842e34ccdf251813ce52e1db353e03b0330ccb64ce8fa1cf9b3cfef6ce",
         ),
         (
-            OrchardCircuitVersion::FixedPostNu6_2,
+            BundleVersion::orchard_v2(),
+            include_str!("../circuit_data/circuit_description_fixed"),
             "1bee049ad3ff027c8d448e64b4413b3c4a483a743b5f39bcfbb6102f626591fb",
         ),
         (
-            OrchardCircuitVersion::PostNu6_3,
+            BundleVersion::orchard_v3(),
+            include_str!("../circuit_data/circuit_description_post_nu6_3"),
             "3409b1d4c3e45906d283bdf402fdc61a3eb22b2ff72b25943a738d0e4558ab72",
         ),
     ] {
-        let vk = VerifyingKey::build(version);
-        assert_eq!(vk.fingerprint(), expect(hex), "{version:?}");
+        let vk = VerifyingKey::build(bundle.circuit_version());
+        assert_eq!(vk.fingerprint(), expect(hex), "{bundle:?}");
+        // Match the canonical LF representation even on a CRLF checkout.
+        assert!(
+            vk.pinned_description().as_bytes() == description.replace("\r\n", "\n").as_bytes(),
+            "verifying key bytes changed for {bundle:?}",
+        );
     }
 }
 
