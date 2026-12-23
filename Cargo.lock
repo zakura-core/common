@@ -3365,7 +3365,7 @@ dependencies = [
  "criterion 0.5.1",
  "ff",
  "group",
- "num-bigint 0.4.8",
+ "num-bigint 0.5.1",
  "plotters",
  "pprof",
  "proptest",
