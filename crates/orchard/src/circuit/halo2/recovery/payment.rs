@@ -9,7 +9,7 @@ use crate::backend::halo2_gadgets::{
     utilities::{
         cond_swap::{CondSwapChip, CondSwapConfig, CondSwapInstructions},
         decompose_running_sum::RunningSumConfig,
-        rigidity::Witness,
+        hinoki::rigidity::Witness,
     },
 };
 use crate::backend::halo2_proofs::{
@@ -260,9 +260,6 @@ mod tests {
     use super::super::proof::PROFILE;
     use super::*;
     use crate::backend::ff::PrimeField;
-    use crate::backend::halo2_proofs::plonk::hinoki::{
-        BinaryCircuit, HinokiKey, InstanceShape, InstanceValue,
-    };
     use crate::backend::halo2_proofs::{
         circuit::{SimpleFloorPlanner, Value},
         dev::MockProver,
@@ -270,6 +267,7 @@ mod tests {
     };
     use crate::value::{NoteValue, ValueSum};
     use alloc::vec::Vec;
+    use hinoki::{BinaryCircuit, HinokiKey, InstanceShape, InstanceValue};
 
     const ROW_LOG: u32 = 9;
     const INPUT_AMOUNT: u64 = 9;
@@ -356,9 +354,7 @@ mod tests {
             ROW_LOG,
             &empty_shape,
             BALANCE_TEST_DOMAIN,
-            Some(InstanceShape::new([[InstanceValue::Signed(
-                i64::BITS as u8,
-            )]])),
+            InstanceShape::new([[InstanceValue::Signed(i64::BITS as u8)]]),
             BinaryCircuit::default(),
             PROFILE,
         )

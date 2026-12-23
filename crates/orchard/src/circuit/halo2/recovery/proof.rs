@@ -2,7 +2,7 @@
 
 use alloc::{string::String, vec, vec::Vec};
 
-use crate::backend::halo2_proofs::plonk::hinoki::{
+use hinoki::{
     BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, InstanceValue, OpeningProfile,
 };
 
@@ -19,9 +19,8 @@ mod preimages;
 
 /// Preserve the domain of the original signed recovery transcript.
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/ironwood-bitz-signed-recovery/native-pallas/v1";
-/// Pin everything that verification takes from the key: the transcript domain,
-/// the compiled relation with the addresses and order of all binary bindings,
-/// the witness grid, and the opening parameters.
+/// Pin the transcript domain, compiled relation with all binary bindings, witness
+/// grid, opening policy and security constants, and sumcheck work threshold.
 const KEY_DIGEST: &[u8] =
     include_bytes!("../../../circuit_data/circuit_description_ironwood_recovery");
 /// The net value leaving the pool uses the complete signed i64 range.
@@ -95,7 +94,7 @@ impl RecoveryKey {
             ROW_LOG,
             circuit,
             TRANSCRIPT_DOMAIN,
-            Some(instance_shape()),
+            instance_shape(),
             binary,
             profile,
         )?;
@@ -238,11 +237,7 @@ mod tests {
     use super::*;
     use crate::backend::ff::{Field, PrimeField};
     use crate::backend::halo2_proofs::{
-        plonk::{
-            Circuit, Error,
-            hinoki::{BinaryCircuit, CellAddress},
-            keygen_vk,
-        },
+        plonk::{Circuit, Error, keygen_vk},
         poly::commitment::Params,
     };
     use crate::backend::pasta_curves::vesta;
@@ -253,6 +248,7 @@ mod tests {
         },
         value::{NoteValue, ValueSum},
     };
+    use hinoki::{BinaryCircuit, CellAddress};
 
     #[test]
     fn rejects_a_valid_raw_proof_with_a_repeated_nullifier() {
@@ -363,7 +359,7 @@ mod tests {
                 ROW_LOG,
                 &circuit,
                 TRANSCRIPT_DOMAIN,
-                Some(instance_shape()),
+                instance_shape(),
                 binary.build(),
                 PROFILE,
             )
@@ -409,7 +405,7 @@ mod tests {
                 ROW_LOG,
                 &circuit,
                 TRANSCRIPT_DOMAIN,
-                Some(instance_shape()),
+                instance_shape(),
                 binary,
                 PROFILE,
             )
@@ -427,7 +423,7 @@ mod tests {
                 ROW_LOG,
                 &circuit,
                 TRANSCRIPT_DOMAIN,
-                Some(instance_shape()),
+                instance_shape(),
                 BinaryCircuit::default(),
                 PROFILE,
             )

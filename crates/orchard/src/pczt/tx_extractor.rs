@@ -147,6 +147,9 @@ pub enum TxExtractorError {
     },
     /// The bundle's flags cannot be encoded under its value pool and protocol version.
     UnrepresentableFlags,
+    /// The bundle's opaque payloads were refused. PCZTs carry no opaque payloads, so the
+    /// extractor never attaches any; this exists so that a bundle error is never a panic.
+    InvalidOpaquePayloads(crate::bundle::BundleError),
 }
 
 impl From<crate::ActionFromPartsError> for TxExtractorError {
@@ -166,6 +169,11 @@ impl From<crate::bundle::BundleError> for TxExtractorError {
             }
             crate::bundle::BundleError::UnrepresentableFlags => {
                 TxExtractorError::UnrepresentableFlags
+            }
+            e @ (crate::bundle::BundleError::OpaquePayloadsNotSupported
+            | crate::bundle::BundleError::PayloadCountMismatch { .. }
+            | crate::bundle::BundleError::OpaquePayloadsAlreadySet) => {
+                TxExtractorError::InvalidOpaquePayloads(e)
             }
         }
     }
@@ -203,6 +211,9 @@ impl fmt::Display for TxExtractorError {
                 f,
                 "Orchard bundle flags are not representable under its value pool and protocol version",
             ),
+            TxExtractorError::InvalidOpaquePayloads(e) => {
+                write!(f, "invalid Ironwood opaque payloads: {e}")
+            }
         }
     }
 }

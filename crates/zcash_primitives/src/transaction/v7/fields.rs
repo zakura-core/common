@@ -65,6 +65,8 @@ pub(crate) struct ShieldedBalances {
     pub(crate) sapling: ZatBalance,
     pub(crate) orchard: ZatBalance,
     pub(crate) ironwood: ZatBalance,
+    /// The identifier of the Ironwood bundle, whose variant its delta entry carries.
+    pub(crate) ironwood_bundle: BundleId,
 }
 
 impl Default for ShieldedBalances {
@@ -73,6 +75,7 @@ impl Default for ShieldedBalances {
             sapling: ZatBalance::zero(),
             orchard: ZatBalance::zero(),
             ironwood: ZatBalance::zero(),
+            ironwood_bundle: BundleId::IRONWOOD,
         }
     }
 }
@@ -87,7 +90,7 @@ pub(crate) fn value_pool_deltas(
         (BundleId::COINBASE, value_deltas.coinbase),
         (BundleId::SAPLING, shielded.sapling),
         (BundleId::ORCHARD, shielded.orchard),
-        (BundleId::IRONWOOD, shielded.ironwood),
+        (shielded.ironwood_bundle, shielded.ironwood),
         (BundleId::FEE, value_deltas.fee),
         (BundleId::NSM, value_deltas.nsm),
     ]
