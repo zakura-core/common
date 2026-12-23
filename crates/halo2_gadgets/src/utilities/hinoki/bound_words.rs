@@ -26,11 +26,6 @@ impl BoundWordsConfig {
         Self { column }
     }
 
-    /// The column whose cells the binary circuit binds.
-    pub fn column(&self) -> Column<Advice> {
-        self.column
-    }
-
     /// Witness words on the first rows of a region named `region`.
     pub fn witness<const N: usize>(
         &self,
