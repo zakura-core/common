@@ -252,6 +252,9 @@ fn byte_bits(byte: u8) -> impl Iterator<Item = bool> {
 }
 
 #[cfg(test)]
+mod w375;
+
+#[cfg(test)]
 mod tests {
     use crate::backend::ff::FromUniformBytes;
     use alloc::vec;
