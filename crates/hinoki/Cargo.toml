@@ -34,6 +34,8 @@ zstd = { version = "0.13", optional = true }
 proptest = "1"
 
 [features]
+# Use PCLMULQDQ for binary field products when the x86-64 CPU supports it.
+runtime-pclmul = []
 default = ["multicore"]
 multicore = ["halo2_proofs/multicore", "dep:maybe-rayon", "maybe-rayon/threads"]
 

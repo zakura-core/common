@@ -262,10 +262,6 @@ fn reduce(low: u128, high: u128) -> u128 {
         ^ (spill << 7)
 }
 
-// The carry-less multiply is chosen at compile time. A stock x86-64 build
-// takes the portable version, because `pclmulqdq` is not in the baseline
-// target. Pass `-C target-feature=+pclmulqdq`, or a `target-cpu` that has
-// it, to use the instruction. Every version gives the same products.
 #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
 #[allow(unsafe_code)]
 #[inline(always)]
@@ -274,16 +270,42 @@ fn carryless(a: u64, b: u64) -> u128 {
     unsafe { core::arch::aarch64::vmull_p64(a, b) }
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "pclmulqdq"))]
+#[cfg(all(
+    target_arch = "x86_64",
+    any(feature = "runtime-pclmul", target_feature = "pclmulqdq")
+))]
 #[allow(unsafe_code)]
-#[inline(always)]
-fn carryless(a: u64, b: u64) -> u128 {
+#[cfg_attr(target_feature = "pclmulqdq", inline(always))]
+#[cfg_attr(
+    not(target_feature = "pclmulqdq"),
+    target_feature(enable = "pclmulqdq")
+)]
+fn carryless_x86(a: u64, b: u64) -> u128 {
     use core::arch::x86_64::{_mm_clmulepi64_si128, _mm_cvtsi64_si128};
     // SAFETY: x86_64 provides SSE2 and pclmulqdq is enabled above.
     unsafe {
         let product =
             _mm_clmulepi64_si128::<0>(_mm_cvtsi64_si128(a as i64), _mm_cvtsi64_si128(b as i64));
         std::mem::transmute::<_, u128>(product)
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "pclmulqdq"))]
+use carryless_x86 as carryless;
+
+#[cfg(all(
+    target_arch = "x86_64",
+    feature = "runtime-pclmul",
+    not(target_feature = "pclmulqdq")
+))]
+#[inline]
+#[allow(unsafe_code)]
+fn carryless(a: u64, b: u64) -> u128 {
+    if is_x86_feature_detected!("pclmulqdq") {
+        // SAFETY: The CPU supports PCLMULQDQ.
+        unsafe { carryless_x86(a, b) }
+    } else {
+        carryless_portable(a, b)
     }
 }
 
@@ -313,7 +335,10 @@ fn carryless_portable(a: u64, b: u64) -> u128 {
 
 #[cfg(not(any(
     all(target_arch = "aarch64", target_feature = "aes"),
-    all(target_arch = "x86_64", target_feature = "pclmulqdq")
+    all(
+        target_arch = "x86_64",
+        any(feature = "runtime-pclmul", target_feature = "pclmulqdq")
+    )
 )))]
 use carryless_portable as carryless;
 

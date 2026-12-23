@@ -3,6 +3,10 @@
 //! The prover checks the compiled relation with sumcheck and opens the packed witness
 //! using the BitZ GKR reduction and BEEP. This implementation is experimental
 //! and needs a complete soundness and zero-knowledge analysis.
+//!
+//! On x86-64, enable `runtime-pclmul` to use hardware carryless multiplication
+//! when the CPU supports PCLMULQDQ. Other CPUs keep the portable implementation.
+//! Builds that target `+pclmulqdq` use the instruction directly.
 
 #![deny(missing_debug_implementations)]
 #![deny(missing_docs)]
