@@ -1146,12 +1146,17 @@ mod tests {
         assert_eq!((first.queries, second.queries), (37, 28));
         // The opening carries 1,134 fields, 18 nonces, one new root and
         // 65 salts. The two trees need 15..=434 and 12..=312 siblings.
-        let fixed = 1_134 * 16 + 18 * 8 + 36 + 65 * 32;
-        let min = fixed + (15 + 12) * 36;
-        let max = fixed + (434 + 312) * 36;
+        let fixed = 1_134 * 16 + 18 * 8 + size_of::<Hash>() + 65 * 32;
+        let min = fixed + (15 + 12) * size_of::<Hash>();
+        let max = fixed + (434 + 312) * size_of::<Hash>();
         assert!(smaller.accepts_proof_len(min));
         assert!(smaller.accepts_proof_len(max));
-        for bad_len in [min - 36, min + 1, max - 1, max + 36] {
+        for bad_len in [
+            min - size_of::<Hash>(),
+            min + 1,
+            max - 1,
+            max + size_of::<Hash>(),
+        ] {
             assert!(!smaller.accepts_proof_len(bad_len));
         }
         assert_eq!((first.list, second.list), (4780, 430));

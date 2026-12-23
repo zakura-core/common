@@ -67,7 +67,7 @@ pads and masks the message before encoding.
 The prover interleaves the message into $L$ lanes. Each lane holds a polynomial
 in the additive FFT basis, which the encoder evaluates on the expanded domain.
 At rate $\rho$, a message of $N$ words yields $\frac{N}{\rho}$ field symbols in
-$\frac{N}{\rho L}$ rows. BLAKE2b-288 hashes each row with a salt into a Merkle leaf
+$\frac{N}{\rho L}$ rows. BLAKE2s-256 hashes each row with a salt into a Merkle leaf
 and the prover sends the root $R_0$.
 
 The root and opening profile, including the compact mixer seed, determine two
@@ -129,7 +129,7 @@ rejects sums above the cap.
 The application supplies binary gates and binds bit intervals to Halo 2 cells
 at key generation. The Pallas circuit recomputes the note commitment coordinate
 `cmx` and uses the note's `rho`. The binary circuit hashes `cmx || rho` and
-follows the supplied BLAKE2b-288 Merkle path. It also checks the delegated BLAKE2b
+follows the supplied BLAKE2s-256 Merkle path. It also checks the delegated BLAKE2b
 calls. The circuit constrains the computed root to the public anchor for a
 nonzero input. The note-tree anchor and the witness commitment $R_0$
 authenticate different objects.

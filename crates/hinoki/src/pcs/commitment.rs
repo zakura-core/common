@@ -1,4 +1,4 @@
-//! Interleaved Reed–Solomon encoding on binary subspaces and BLAKE2b-288
+//! Interleaved Reed–Solomon encoding on binary subspaces and BLAKE2s-256
 //! multiproofs. A Merkle leaf contains all lanes at a single evaluation point.
 
 use std::sync::LazyLock;
@@ -8,7 +8,7 @@ use crate::{
     multicore::prelude::*,
 };
 
-pub(crate) type Hash = [u8; 36];
+pub(crate) type Hash = [u8; blake2s_simd::OUTBYTES];
 /// Salts and secret seeds retain their original width.
 pub(super) type Seed = [u8; blake2s_simd::OUTBYTES];
 
@@ -322,12 +322,9 @@ const LEAF_DOMAIN: &str = "Halo2 BitZ codeword Merkle leaf v1";
 const SALTED_LEAF_DOMAIN: &str = "Halo2 BitZ salted codeword Merkle leaf v1";
 
 // Prefix the same length-delimited labels as the transcript, with distinct
-// personalization. A complete parent, including its label, fits in one block.
-const _: () = assert!(
-    size_of::<u64>() + NODE_DOMAIN.len() + 2 * size_of::<Hash>() <= blake2b_simd::BLOCKBYTES
-);
-fn tree_domain(label: &str) -> blake2b_simd::State {
-    let mut state = blake2b_simd::Params::new()
+// personalization. BLAKE2s handles the parent payload across its two blocks.
+fn tree_domain(label: &str) -> blake2s_simd::State {
+    let mut state = blake2s_simd::Params::new()
         .hash_length(size_of::<Hash>())
         .personal(b"HinokiB1")
         .to_state();
@@ -337,10 +334,10 @@ fn tree_domain(label: &str) -> blake2b_simd::State {
     state
 }
 
-static NODE_HASHER: LazyLock<blake2b_simd::State> = LazyLock::new(|| tree_domain(NODE_DOMAIN));
+static NODE_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(NODE_DOMAIN));
 #[cfg(test)]
-static LEAF_HASHER: LazyLock<blake2b_simd::State> = LazyLock::new(|| tree_domain(LEAF_DOMAIN));
-static SALTED_LEAF_HASHER: LazyLock<blake2b_simd::State> =
+static LEAF_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(LEAF_DOMAIN));
+static SALTED_LEAF_HASHER: LazyLock<blake2s_simd::State> =
     LazyLock::new(|| tree_domain(SALTED_LEAF_DOMAIN));
 
 #[cfg(test)]
@@ -385,7 +382,7 @@ pub(super) fn hash_salted_leaf(row: &[F], salt: &Seed) -> Hash {
     hash_row(hash, row)
 }
 
-fn hash_row(mut hash: blake2b_simd::State, row: &[F]) -> Hash {
+fn hash_row(mut hash: blake2s_simd::State, row: &[F]) -> Hash {
     let mut bytes = [0; 256];
     for fields in row.chunks(16) {
         for (&value, dst) in fields.iter().zip(bytes.as_chunks_mut().0) {
@@ -657,14 +654,14 @@ mod tests {
     use crate::binary_field::dot;
 
     #[test]
-    fn merkle_inputs_match_blake2b_288_vectors() {
-        // Python hashlib.blake2b with digest_size=36, person=b"HinokiB1"
+    fn merkle_inputs_match_blake2s_256_vectors() {
+        // Python hashlib.blake2s with digest_size=32, person=b"HinokiB1"
         // and the length-prefixed domain before consecutive input bytes.
         let left: Hash = std::array::from_fn(|i| i as u8);
         let right: Hash = std::array::from_fn(|i| (left.len() + i) as u8);
         let expected = [
-            141, 156, 131, 102, 132, 106, 215, 140, 11, 241, 115, 36, 20, 250, 241, 96, 189, 165,
-            157, 121, 123, 249, 185, 32, 147, 209, 139, 82, 55, 123, 15, 73, 189, 244, 119, 129,
+            87, 27, 69, 110, 43, 64, 241, 143, 126, 141, 77, 16, 144, 132, 36, 44, 21, 229, 150,
+            230, 87, 51, 197, 179, 114, 93, 177, 10, 38, 173, 188, 139,
         ];
         assert_eq!(hash_node(&left, &right), expected);
         assert_ne!(hash_node(&right, &left), expected);
@@ -680,8 +677,8 @@ mod tests {
         assert_eq!(
             hash_salted_leaf(&row, &salt),
             [
-                88, 41, 163, 225, 184, 111, 161, 79, 67, 242, 230, 17, 169, 96, 230, 86, 146, 240,
-                23, 117, 43, 128, 143, 168, 68, 37, 185, 43, 22, 37, 49, 17, 202, 156, 77, 45
+                136, 178, 144, 210, 248, 207, 12, 180, 45, 144, 72, 151, 4, 165, 198, 95, 57, 51,
+                244, 193, 248, 57, 47, 13, 161, 187, 38, 104, 46, 249, 149, 68,
             ]
         );
     }

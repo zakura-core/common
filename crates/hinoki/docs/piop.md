@@ -44,7 +44,7 @@ Both parties derive the challenges from the transcript with Fiat–Shamir.
 
 | Prover | Verifier |
 | --- | --- |
-| Packs groups of 128 witness bits into binary-field elements and includes the reduction pads. Applies the compact mask, Reed–Solomon encodes the interleaved message, and builds a salted BLAKE2b-288 Merkle tree. Sends the root, public mixer seed, and two binding evaluations. | Absorbs the public instance, root, and binding data before deriving circuit challenges. Saves the root and evaluations for the final opening. |
+| Packs groups of 128 witness bits into binary-field elements and includes the reduction pads. Applies the compact mask, Reed–Solomon encodes the interleaved message, and builds a salted BLAKE2s-256 Merkle tree. Sends the root, public mixer seed, and two binding evaluations. | Absorbs the public instance, root, and binding data before deriving circuit challenges. Saves the root and evaluations for the final opening. |
 
 The root, opening parameters, and mixer seed determine the binding points.
 BEEP authenticates the two evaluations against the same commitment.
@@ -79,7 +79,7 @@ little-endian.
 
 | Part | Bytes |
 | --- | --- |
-| Merkle root | 36 |
+| Merkle root | 32 |
 | Mixer seed | 32 |
 | Two binding evaluations | 2 × 16 |
 | Proof-of-work nonce | 8 |
@@ -103,11 +103,10 @@ unkeyed BLAKE2s with a 32-byte digest and the eight personalization bytes
 little-endian integer, then the label bytes. The relation digest uses
 `zcash/halo2-bitz/native-pallas-key/v1`.
 
-For each codeword Merkle leaf and parent, initialize unkeyed BLAKE2b
-with a 36-byte digest and personalization `HinokiB1` padded with eight
-zero bytes. Hash the domain label's byte length as an 8-byte little-endian
+For each codeword Merkle leaf and parent, initialize unkeyed BLAKE2s
+with a 32-byte digest and personalization `HinokiB1`. Hash the domain label's byte length as an 8-byte little-endian
 integer, then the label bytes, then the payload described below. All roots
-and siblings carry the full 36-byte digest.
+and siblings carry the full 32-byte digest.
 
 To pin a verifier, use the [full key digest](../src/proof/mod.rs).
 Under `zcash/halo2-hinoki/key/v2`, hash the application domain's byte length
@@ -493,7 +492,7 @@ target.
 - Query positions are the low bits of sampled field elements. Sampling
   repeats until the level has its number of distinct positions, which are
   then used in increasing order.
-- For each level the proof gives the opened rows, the 36-byte siblings, and
+- For each level the proof gives the opened rows, the 32-byte siblings, and
   one 32-byte salt per row. At the final level each row omits the first lane
   whose fold weight is nonzero, and the verifier reconstructs it from the
   final message.
