@@ -90,6 +90,10 @@ RAYON_NUM_THREADS=10 IRONWOOD_K11_PROVER_THREADS=10 \
 
 ## Recovery
 
+For comparisons between commits or iPhone proving with Mac verification,
+use the [cross-device Recovery benchmark](../../../scripts/recovery-bench/README.md).
+Its prover timer stops before serialization.
+
 The circuit benchmark has a Recovery mode for measuring synthesis plus proving,
 decoding plus verification, proof bytes, and peak process RSS on macOS and Linux.
 
