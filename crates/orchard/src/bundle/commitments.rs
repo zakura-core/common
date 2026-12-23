@@ -313,15 +313,20 @@ fn hash_payload_list(payload_hashes: impl Iterator<Item = OpaquePayloadHash>) ->
     h.finalize()
 }
 
+/// `payload_hash`: the digest of one opaque payload (`ZTxIdIrnPaylLeaf`).
+pub fn opaque_payload_leaf_hash(entry: &[u8]) -> Blake2bHash {
+    hasher(ZCASH_IRONWOOD_OPAQUE_PAYLOAD_HASH_PERSONALIZATION)
+        .update(entry)
+        .finalize()
+}
+
 /// Computes the hash of one validated payload for [`hash_opaque_payload_hashes`].
 pub fn hash_ironwood_opaque_payload(entry: &OpaquePayload) -> OpaquePayloadHash {
     payload_hash(entry.as_bytes())
 }
 
 fn payload_hash(entry: &[u8]) -> OpaquePayloadHash {
-    let hash = hasher(ZCASH_IRONWOOD_OPAQUE_PAYLOAD_HASH_PERSONALIZATION)
-        .update(entry)
-        .finalize();
+    let hash = opaque_payload_leaf_hash(entry);
     OpaquePayloadHash::from_bytes(hash.as_bytes()).expect("the payload hash is 32 bytes")
 }
 

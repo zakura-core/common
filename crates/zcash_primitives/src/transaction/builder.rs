@@ -1803,6 +1803,76 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             .map_err(Error::IronwoodRecipient)
     }
 
+    /// Adds an Ironwood recipient whose `encCiphertext` and `outCiphertext` are
+    /// encrypted under hybrid keys bound to its action's opaque payload, `contribution`,
+    /// and `context`.
+    ///
+    /// The caller must also call [`Self::enable_ironwood_opaque_payloads`] supplying the
+    /// corresponding opaque payload at this output's insertion index (before change
+    /// outputs).
+    ///
+    /// Coinbase outputs always use the all-zero outgoing viewing key required by ZIP 213.
+    pub fn add_ironwood_hybrid_output<FE>(
+        &mut self,
+        ovk: Option<orchard::keys::OutgoingViewingKey>,
+        recipient: orchard::Address,
+        value: Zatoshis,
+        memo: MemoBytes,
+        contribution: orchard::note_encryption::HybridContribution,
+        context: orchard::note_encryption::HybridContext,
+    ) -> Result<(), Error<FE>> {
+        let ovk = if self.build_config.is_coinbase() {
+            Some(orchard::keys::OutgoingViewingKey::from([0; 32]))
+        } else {
+            ovk
+        };
+        self.ironwood_builder
+            .as_mut()
+            .ok_or(Error::IronwoodBuilderNotAvailable)?
+            .add_hybrid_output(
+                ovk,
+                recipient,
+                orchard::value::NoteValue::from_raw(value.into()),
+                memo.into_bytes(),
+                contribution,
+                context,
+            )
+            .map_err(Error::IronwoodRecipient)
+    }
+
+    /// Adds a wallet-controlled Ironwood change output whose `encCiphertext` and
+    /// `outCiphertext` are encrypted under hybrid keys bound to its action's opaque
+    /// payload, `contribution`, and `context`.
+    ///
+    /// The caller must also call [`Self::enable_ironwood_opaque_payloads`] supplying the
+    /// corresponding opaque payload at this change output's insertion index (after plain
+    /// outputs).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_ironwood_hybrid_change_output<FE>(
+        &mut self,
+        fvk: orchard::keys::FullViewingKey,
+        ovk: Option<orchard::keys::OutgoingViewingKey>,
+        recipient: orchard::Address,
+        value: Zatoshis,
+        memo: MemoBytes,
+        contribution: orchard::note_encryption::HybridContribution,
+        context: orchard::note_encryption::HybridContext,
+    ) -> Result<(), Error<FE>> {
+        self.ironwood_builder
+            .as_mut()
+            .ok_or(Error::IronwoodBuilderNotAvailable)?
+            .add_hybrid_change_output(
+                fvk,
+                ovk,
+                recipient,
+                orchard::value::NoteValue::from_raw(value.into()),
+                memo.into_bytes(),
+                contribution,
+                context,
+            )
+            .map_err(Error::IronwoodRecipient)
+    }
+
     /// Enables Ironwood variant 2 in a v7 transaction ([ZIP 248] bundle type 4).
     /// [`orchard::builder::opaque_payloads::OutputPayloads`] assigns caller-supplied
     /// payloads to requested outputs and fills the remaining actions.

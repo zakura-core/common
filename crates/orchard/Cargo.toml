@@ -30,6 +30,11 @@ plotters = { version = "0.3.0", optional = true }
 aes = { version = "0.9", optional = true }
 blake2b_simd = { version = "1", default-features = false }
 blake2s_simd = { version = "1", default-features = false, optional = true }
+blake3 = { version = "1.8", optional = true }
+chacha20 = { version = "0.10", default-features = false, features = ["cipher"] }
+chacha20poly1305.workspace = true
+# Clear the stream wrapper's cached keystream as well as ChaCha's core state.
+cipher = { version = "0.5", default-features = false, features = ["zeroize"] }
 corez = { version = "0.1.1", features = ["alloc"], default-features = false }
 fpe = { version = "0.7", features = ["alloc"], default-features = false, optional = true }
 getset = "0.1"
@@ -60,6 +65,7 @@ chacha20poly1305.workspace = true
 criterion = "0.5"
 hex = "0.4"
 incrementalmerkletree = { version = "0.8.1", features = ["test-dependencies"] }
+libcrux-ml-kem = { version = "=0.0.12", default-features = false, features = ["mlkem1024"] }
 proptest = ">=1.0.0, <1.7.0"
 rand = { version = "0.10", features = ["thread_rng"], default-features = false }
 rand_chacha = "0.10"
@@ -73,8 +79,9 @@ libc = "0.2"
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [features]
-# Encrypts IronwoodJoinSplit outputs, whose opaque payloads are ML-KEM-1024
-# ciphertexts. Decrypting them does not need it.
+# Encrypts IronwoodJoinSplit outputs and hybrid ML-KEM-1024 note encryption
+# helpers backed by `libcrux-ml-kem`. Decrypting JoinSplit outputs does not
+# need it.
 mlkem1024 = ["dep:libcrux-ml-kem"]
 backend-halo2 = ["dep:orchard-legacy"]
 backend-sensei = ["dep:sensei"]
