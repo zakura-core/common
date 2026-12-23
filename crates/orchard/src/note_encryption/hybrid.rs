@@ -259,26 +259,65 @@ pub fn validate_mlkem1024_ek(
     Ok(ek_arr)
 }
 
+/// Zeroizing fixed-size secret byte wrapper whose [`fmt::Debug`] output is redacted.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RedactedSecretBytes<const N: usize>(Zeroizing<[u8; N]>);
+
+impl<const N: usize> RedactedSecretBytes<N> {
+    /// Wraps secret bytes in a zeroizing, Debug-redacted container.
+    pub fn new(bytes: [u8; N]) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+}
+
+impl<const N: usize> core::ops::Deref for RedactedSecretBytes<N> {
+    type Target = [u8; N];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<const N: usize> AsRef<[u8; N]> for RedactedSecretBytes<N> {
+    fn as_ref(&self) -> &[u8; N] {
+        &self.0
+    }
+}
+
+impl<const N: usize> AsRef<[u8]> for RedactedSecretBytes<N> {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_ref()
+    }
+}
+
+impl<const N: usize> ZeroizeOnDrop for RedactedSecretBytes<N> {}
+
+impl<const N: usize> fmt::Debug for RedactedSecretBytes<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("RedactedSecretBytes").field(&"..").finish()
+    }
+}
+
 /// Derives `d || z = BLAKE2b-512("ZakuraIwHybKemSd", sk_hybrid)` for ML-KEM-1024 key generation.
-pub fn derive_kem_seed(sk_hybrid: &[u8; 32]) -> Zeroizing<[u8; MLKEM1024_SEED_LEN]> {
+pub fn derive_kem_seed(sk_hybrid: &[u8; 32]) -> RedactedSecretBytes<MLKEM1024_SEED_LEN> {
     let digest = Params::new()
         .hash_length(MLKEM1024_SEED_LEN)
         .personal(PERSONAL_KEM_SEED)
         .hash(sk_hybrid);
     let mut out = Zeroizing::new([0u8; MLKEM1024_SEED_LEN]);
     out.copy_from_slice(digest.as_bytes());
-    out
+    RedactedSecretBytes(out)
 }
 
 /// Derives `ovk_hybrid = BLAKE2b-256("ZakuraIwHybOvk__", sk_hybrid)`.
-pub fn derive_ovk_hybrid(sk_hybrid: &[u8; 32]) -> Zeroizing<[u8; KEY_SIZE]> {
+pub fn derive_ovk_hybrid(sk_hybrid: &[u8; 32]) -> RedactedSecretBytes<KEY_SIZE> {
     let digest = Params::new()
         .hash_length(KEY_SIZE)
         .personal(PERSONAL_OVK_HYBRID)
         .hash(sk_hybrid);
     let mut out = Zeroizing::new([0u8; KEY_SIZE]);
     out.copy_from_slice(digest.as_bytes());
-    out
+    RedactedSecretBytes(out)
 }
 
 /// Error returned when decoding a tagged raw Ironwood receiver.
@@ -2070,6 +2109,48 @@ mod tests {
                 hex::encode(ek_digest.as_bytes()),
                 "1f877ecf24d9d9ffee232294a09bed6940dff448e6e9f2b67ba0fc3e5734be1e"
             );
+        }
+    }
+
+    #[test]
+    fn secret_types_redact_debug_output() {
+        let sk_bytes = [
+            0x7e, 0x74, 0x69, 0xfd, 0x91, 0x27, 0x94, 0xc3, 0xf0, 0x0b, 0x02, 0xdb, 0x2d, 0xad,
+            0x2a, 0x6c, 0x67, 0xd1, 0x1c, 0x40, 0xe6, 0xe0, 0xba, 0x58, 0xc4, 0x84, 0x97, 0x73,
+            0x0b, 0xe6, 0x31, 0x1b,
+        ];
+        let sk = crate::keys::SpendingKey::from_bytes(sk_bytes).unwrap();
+        let kem_seed = super::derive_kem_seed(&sk_bytes);
+        let ovk_bytes = super::derive_ovk_hybrid(&sk_bytes);
+        let ovk = crate::keys::OutgoingViewingKey::from(*ovk_bytes);
+        let contrib = super::HybridContribution::from_bytes([0xab; 32]);
+
+        let assert_no_leak = |dbg: &str, secret: &[u8]| {
+            for win in secret.windows(4) {
+                let hex_lower = hex::encode(win);
+                let hex_upper = hex_lower.to_ascii_uppercase();
+                let dec = format!("{}, {}, {}, {}", win[0], win[1], win[2], win[3]);
+                assert!(
+                    !dbg.contains(&hex_lower),
+                    "Debug leaked hex window {hex_lower}: {dbg}"
+                );
+                assert!(
+                    !dbg.contains(&hex_upper),
+                    "Debug leaked HEX window {hex_upper}: {dbg}"
+                );
+                assert!(!dbg.contains(&dec), "Debug leaked dec window {dec}: {dbg}");
+            }
+        };
+
+        assert_no_leak(&format!("{sk:?}"), &sk_bytes);
+        assert_no_leak(&format!("{kem_seed:?}"), kem_seed.as_ref());
+        assert_no_leak(&format!("{ovk_bytes:?}"), ovk_bytes.as_ref());
+        assert_no_leak(&format!("{ovk:?}"), ovk_bytes.as_ref());
+        assert_no_leak(&format!("{contrib:?}"), &contrib.0);
+        #[cfg(feature = "mlkem1024")]
+        {
+            let kp = super::MlKem1024KeyPair::from_hybrid_spending_key(&sk_bytes);
+            assert_no_leak(&format!("{kp:?}"), kem_seed.as_ref());
         }
     }
 }

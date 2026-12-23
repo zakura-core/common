@@ -13,11 +13,11 @@ pub use hybrid::{
     MAX_HYBRID_CONTEXT_LEN, MLKEM1024_CT_LEN, MLKEM1024_EK_LEN, MLKEM1024_EK_POLY_BYTES,
     MLKEM1024_K, MLKEM1024_MODULUS_Q, MLKEM1024_POLY_COEFFS, MLKEM1024_SEED_LEN, MLKEM1024_SS_LEN,
     NOTE_KEY_PERSONALIZATION, OCK_PERSONALIZATION, PERSONAL_KEM_SEED, PERSONAL_OVK_HYBRID,
-    ReceiverDecodeError, classify_hybrid_receipt, decode_receiver, default_hybrid_context,
-    derive_kem_seed, derive_ovk_hybrid, encode_ecdh_only_receiver, encode_hybrid_receiver,
-    pack_hybrid_payload, split_hybrid_payload, try_compact_hybrid_note_decryption,
-    try_compact_hybrid_or_ecdh_note_decryption, try_hybrid_note_decryption,
-    try_hybrid_or_ecdh_note_decryption, try_hybrid_output_recovery,
+    ReceiverDecodeError, RedactedSecretBytes, classify_hybrid_receipt, decode_receiver,
+    default_hybrid_context, derive_kem_seed, derive_ovk_hybrid, encode_ecdh_only_receiver,
+    encode_hybrid_receiver, pack_hybrid_payload, split_hybrid_payload,
+    try_compact_hybrid_note_decryption, try_compact_hybrid_or_ecdh_note_decryption,
+    try_hybrid_note_decryption, try_hybrid_or_ecdh_note_decryption, try_hybrid_output_recovery,
     try_hybrid_output_recovery_with_leaf_hash, validate_mlkem1024_ek,
 };
 #[cfg(feature = "wallet")]
