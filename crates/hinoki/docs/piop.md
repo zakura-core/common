@@ -103,10 +103,9 @@ unkeyed BLAKE2s with a 32-byte digest and the eight personalization bytes
 little-endian integer, then the label bytes. The relation digest uses
 `zcash/halo2-bitz/native-pallas-key/v1`.
 
-For each codeword Merkle leaf and parent, initialize unkeyed BLAKE2s
-with a 32-byte digest and personalization `HinokiB1`. Hash the domain label's byte length as an 8-byte little-endian
-integer, then the label bytes, then the payload described below. All roots
-and siblings carry the full 32-byte digest.
+For codeword Merkle hashes use unkeyed BLAKE2s-256. Set the eight-byte
+personalization field directly as specified below. Hash only the payload,
+without a label or length prefix. Roots and siblings carry the full digest.
 
 To pin a verifier, use the [full key digest](../src/proof/mod.rs).
 Under `zcash/halo2-hinoki/key/v2`, hash the application domain's byte length
@@ -496,11 +495,12 @@ target.
   one 32-byte salt per row. At the final level each row omits the first lane
   whose fold weight is nonzero, and the verifier reconstructs it from the
   final message.
-- A leaf uses the domain `Halo2 BitZ salted codeword Merkle leaf v1`.
+- A leaf uses personalization `HinokiA1`.
   Its payload is the 32-byte salt followed by the complete row in lane
   order, with each field element encoded as 16 little-endian bytes.
-- A parent uses the domain `Halo2 BitZ codeword Merkle node v1`. Its
+- A parent uses personalization `HinokiN1`. Its
   payload is the left child's digest followed by the right child's digest.
+  These 64 bytes fill one compression block.
   The multiproof gives, from the leaves up and in increasing position order,
   each sibling that is not itself on a queried path. The verifier rejects
   any other number of siblings.

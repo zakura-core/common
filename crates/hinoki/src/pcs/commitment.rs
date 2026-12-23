@@ -316,29 +316,18 @@ impl NovelBasis {
     }
 }
 
-const NODE_DOMAIN: &str = "Halo2 BitZ codeword Merkle node v1";
-#[cfg(test)]
-const LEAF_DOMAIN: &str = "Halo2 BitZ codeword Merkle leaf v1";
-const SALTED_LEAF_DOMAIN: &str = "Halo2 BitZ salted codeword Merkle leaf v1";
+// Personalization occupies the parameter block, leaving exactly one block for both children.
+const _: () = assert!(2 * size_of::<Hash>() == blake2s_simd::BLOCKBYTES);
 
-// Prefix the same length-delimited labels as the transcript, with distinct
-// personalization. BLAKE2s handles the parent payload across its two blocks.
-fn tree_domain(label: &str) -> blake2s_simd::State {
-    let mut state = blake2s_simd::Params::new()
-        .hash_length(size_of::<Hash>())
-        .personal(b"HinokiB1")
-        .to_state();
-    state
-        .update(&(label.len() as u64).to_le_bytes())
-        .update(label.as_bytes());
-    state
+fn tree_domain(personal: &[u8; blake2s_simd::PERSONALBYTES]) -> blake2s_simd::State {
+    blake2s_simd::Params::new().personal(personal).to_state()
 }
 
-static NODE_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(NODE_DOMAIN));
+static NODE_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(b"HinokiN1"));
 #[cfg(test)]
-static LEAF_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(LEAF_DOMAIN));
+static LEAF_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(b"HinokiL1"));
 static SALTED_LEAF_HASHER: LazyLock<blake2s_simd::State> =
-    LazyLock::new(|| tree_domain(SALTED_LEAF_DOMAIN));
+    LazyLock::new(|| tree_domain(b"HinokiA1"));
 
 #[cfg(test)]
 fn hash_leaves(codeword: &[F], lanes: usize) -> Vec<Hash> {
@@ -655,13 +644,12 @@ mod tests {
 
     #[test]
     fn merkle_inputs_match_blake2s_256_vectors() {
-        // Python hashlib.blake2s with digest_size=32, person=b"HinokiB1"
-        // and the length-prefixed domain before consecutive input bytes.
+        // hashlib.blake2s(bytes(range(64)), person=tag) for HinokiN1 and HinokiA1.
         let left: Hash = std::array::from_fn(|i| i as u8);
         let right: Hash = std::array::from_fn(|i| (left.len() + i) as u8);
         let expected = [
-            87, 27, 69, 110, 43, 64, 241, 143, 126, 141, 77, 16, 144, 132, 36, 44, 21, 229, 150,
-            230, 87, 51, 197, 179, 114, 93, 177, 10, 38, 173, 188, 139,
+            85, 121, 215, 88, 248, 205, 31, 29, 248, 45, 239, 177, 237, 27, 108, 220, 208, 40, 241,
+            34, 150, 58, 95, 245, 69, 115, 162, 1, 179, 254, 77, 136,
         ];
         assert_eq!(hash_node(&left, &right), expected);
         assert_ne!(hash_node(&right, &left), expected);
@@ -677,8 +665,8 @@ mod tests {
         assert_eq!(
             hash_salted_leaf(&row, &salt),
             [
-                136, 178, 144, 210, 248, 207, 12, 180, 45, 144, 72, 151, 4, 165, 198, 95, 57, 51,
-                244, 193, 248, 57, 47, 13, 161, 187, 38, 104, 46, 249, 149, 68,
+                231, 206, 191, 156, 40, 68, 126, 228, 152, 96, 44, 117, 80, 105, 234, 164, 159, 73,
+                112, 149, 244, 49, 108, 187, 37, 56, 11, 69, 169, 223, 88, 81
             ]
         );
     }
