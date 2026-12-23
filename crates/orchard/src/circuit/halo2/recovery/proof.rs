@@ -19,9 +19,8 @@ mod preimages;
 
 /// Preserve the domain of the original signed recovery transcript.
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/ironwood-bitz-signed-recovery/native-pallas/v1";
-/// Pin everything that verification takes from the key: the transcript domain,
-/// the compiled relation with the addresses and order of all binary bindings,
-/// the witness grid, and the opening parameters.
+/// Pin the transcript domain, compiled relation with all binary bindings, witness
+/// grid, opening policy and security constants, and sumcheck work threshold.
 const KEY_DIGEST: &[u8] =
     include_bytes!("../../../circuit_data/circuit_description_ironwood_recovery");
 /// The net value leaving the pool uses the complete signed i64 range.

@@ -418,6 +418,8 @@ pub(crate) struct Relation {
     pub(crate) rows: usize,
     pub(crate) usable_rows_end: usize,
     pub(crate) advice_len: usize,
+    #[cfg(debug_assertions)]
+    copy_checks: Vec<(Cell, Atom)>,
     steps: Vec<Step>,
     // Keep the larger payloads out of the common read and bit-product steps.
     witness_polys: Vec<Poly>,
@@ -499,6 +501,8 @@ impl Relation {
                 Ok((binding.start, binding.bits, atom))
             })
             .collect::<Result<Vec<_>, &'static str>>()?;
+        #[cfg(debug_assertions)]
+        let copy_checks = aliases.checks();
         drop(aliases);
         layout.propagate_widths();
         if eliminate_linear_advice {
@@ -536,6 +540,8 @@ impl Relation {
                 rows: layout.rows,
                 usable_rows_end: layout.active,
                 advice_len: layout.advice_len,
+                #[cfg(debug_assertions)]
+                copy_checks,
                 steps: Vec::new(),
                 witness_polys: Vec::new(),
                 witness_selections: Vec::new(),
@@ -646,12 +652,45 @@ impl Relation {
             .map(|&(var, coefficient)| (var, self.coefficient(coefficient)))
     }
 
-    /// Physical advice cells read by the compiled witness program.
+    /// Physical advice cells read by the witness program and debug checks.
     pub(crate) fn advice_cells(&self) -> impl Iterator<Item = usize> + '_ {
-        self.steps.iter().filter_map(|step| match step {
+        let reads = self.steps.iter().filter_map(|step| match step {
             Step::Read(_, cell) if (*cell as usize) < self.advice_len => Some(*cell as usize),
             _ => None,
-        })
+        });
+        #[cfg(debug_assertions)]
+        let reads = reads.chain(self.copy_checks.iter().flat_map(|&(cell, head)| {
+            let head = match head {
+                Atom::Cell(head) if (head as usize) < self.advice_len => Some(head as usize),
+                _ => None,
+            };
+            std::iter::once(cell as usize).chain(head)
+        }));
+        reads
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn check_copy_advice(
+        &self,
+        instance: &[&[Fp]],
+        advice: impl Fn(usize) -> Fp,
+    ) -> Result<(), String> {
+        for &(cell, head) in &self.copy_checks {
+            let expected = match head {
+                Atom::Const(value) => value,
+                Atom::Cell(head) if (head as usize) < self.advice_len => advice(head as usize),
+                Atom::Cell(head) => self.public_cell(instance, head),
+            };
+            let cell = cell as usize;
+            if advice(cell) != expected {
+                return Err(format!(
+                    "inconsistent copy-constrained advice at column {}, row {}",
+                    cell / self.rows,
+                    cell % self.rows,
+                ));
+            }
+        }
+        Ok(())
     }
 
     #[cfg(test)]

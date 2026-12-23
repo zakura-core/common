@@ -26,7 +26,7 @@ use halo2_proofs::plonk::backend::AdviceSelection;
 
 use self::reductions::{
     fp64_bit_sumcheck, masked_pallas,
-    sumcheck::{arity, eq_table, sample_eq},
+    sumcheck::{WORK_BITS, arity, eq_table, sample_eq},
 };
 
 // This tag is part of the transcript of existing fp64 proofs.
@@ -98,15 +98,16 @@ impl HinokiKey {
         self.digest
     }
 
-    /// A digest of everything verification takes from this key: the domain,
-    /// the compiled relation, the witness grid, and the opening parameters.
+    /// Pin the domain, compiled relation, witness grid, BEEP opening policy
+    /// and its security constants, and the sumcheck proof-of-work threshold.
     pub fn key_digest(&self) -> [u8; 32] {
-        let mut h = blake3::Hasher::new_derive_key("zcash/halo2-hinoki/key/v1");
+        let mut h = blake3::Hasher::new_derive_key("zcash/halo2-hinoki/key/v2");
         h.update(&(self.domain.len() as u64).to_le_bytes());
         h.update(self.domain);
         h.update(&self.digest);
         h.update(&[self.shape.log_rows() as u8, self.shape.log_bits() as u8]);
-        h.update(&self.beep.frame());
+        self.beep.update_key_digest(&mut h);
+        h.update(&WORK_BITS.to_le_bytes());
         *h.finalize().as_bytes()
     }
 

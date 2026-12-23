@@ -16,12 +16,10 @@ use super::{
 impl HinokiKey {
     /// Synthesize and prove using the masked fp64 path.
     ///
-    /// Key generation resolves each copy cycle to one cell, and the prover reads
-    /// only that cell: the fixed value or instance cell if the cycle has one,
-    /// and otherwise one of its advice cells. It does not check that synthesis
-    /// assigned the same value to the rest of the cycle. In particular, advice
-    /// that disagrees with an instance cell it is copied to goes unreported,
-    /// and the prover uses the instance value.
+    /// Key generation resolves each copy cycle to a representative: the fixed
+    /// value or instance cell if the cycle has one, and otherwise one of its
+    /// advice cells. Builds with debug assertions also check that every advice
+    /// assignment in the cycle agrees with its representative.
     ///
     /// An unsatisfied Pallas equation is reported no later than the fp64
     /// bridge. A binary gate or cell binding that does not hold is reported
@@ -36,14 +34,17 @@ impl HinokiKey {
         stage("fp64 synthesis start");
         let advice = self.circuit_advice(circuit, instance)?;
         stage("fp64 synthesis");
+        let read_advice = |cell| {
+            advice[self
+                .advice_selection
+                .rank(cell)
+                .expect("selected advice cell")]
+        };
+        #[cfg(debug_assertions)]
+        self.relation.check_copy_advice(instance, read_advice)?;
         let (mut witness, values, operands) =
             self.relation
-                .witness_from_advice(instance, inputs, |cell| {
-                    advice[self
-                        .advice_selection
-                        .rank(cell)
-                        .expect("compiled advice read")]
-                })?;
+                .witness_from_advice(instance, inputs, read_advice)?;
         drop(advice);
         stage("fp64 witness");
         witness.words.resize((1 << self.shape.log_bits()) / 64, 0);

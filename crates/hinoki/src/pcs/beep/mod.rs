@@ -229,6 +229,15 @@ impl Policy {
         ]
     }
 
+    pub(crate) fn update_key_digest(&self, digest: &mut blake3::Hasher) {
+        digest.update(&self.frame());
+        digest.update(&(TARGET as u64).to_le_bytes());
+        digest.update(&(FIELD_BITS as u64).to_le_bytes());
+        digest.update(&JOHNSON_SLACK_LOG.to_le_bytes());
+        digest.update(&(BINDING_SAMPLES as u64).to_le_bytes());
+        digest.update(&self.slack_logs.unwrap_or([JOHNSON_SLACK_LOG as u8; 2]));
+    }
+
     fn bind_policy(&self, challenger: &mut Blake3Transcript, root: Hash, seed: &Hash) {
         challenger.absorb_slice(&root);
         challenger.absorb_slice(&self.frame());

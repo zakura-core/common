@@ -10,7 +10,7 @@ use super::super::proof_encoding::take;
 use crate::multicore::prelude::*;
 use crate::{binary_field::F128, multicore::TheBestReduce, transcript::Blake3Transcript};
 
-const WORK_BITS: u32 = 10;
+pub(in crate::proof) const WORK_BITS: u32 = 10;
 
 pub(in crate::proof) fn arity(len: usize) -> usize {
     len.next_power_of_two().ilog2() as usize
