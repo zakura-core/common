@@ -9,6 +9,8 @@
 #![deny(rustdoc::broken_intra_doc_links)]
 #![deny(unsafe_code)]
 
+extern crate alloc;
+
 mod binary_field;
 mod circuit;
 mod fp64_field;

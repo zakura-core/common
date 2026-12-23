@@ -11,6 +11,7 @@
 //! pad, so the words below the first data word in its block are mixed too.
 
 use super::{F, Seed, random_fields};
+use alloc::{vec, vec::Vec};
 use std::io::{BufReader, Read};
 
 pub(super) const PAD_WORDS: usize = 2048;
@@ -152,7 +153,7 @@ mod tests {
                 let lane = pos % layout.final_lanes;
                 assert_ne!(pad % layout.final_lanes, lane);
                 assert_ne!(scale, F::ZERO);
-                assert!(!std::mem::replace(&mut seen[lane][pad], true));
+                assert!(!core::mem::replace(&mut seen[lane][pad], true));
             })
             .unwrap();
         let values: Vec<_> = (0..layout.active)
@@ -183,7 +184,7 @@ mod tests {
         let mut mixed = vec![false; layout.words];
         layout
             .visit(&seed, |pos, _, _| {
-                assert!(!std::mem::replace(&mut mixed[pos], true));
+                assert!(!core::mem::replace(&mut mixed[pos], true));
             })
             .unwrap();
         for (pos, &mixed) in mixed.iter().enumerate() {
