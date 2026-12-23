@@ -21,6 +21,8 @@ const ROUNDS: usize = 7;
 const CHUNK_START: u32 = 1 << 0;
 const CHUNK_END: u32 = 1 << 1;
 const ROOT: u32 = 1 << 3;
+#[cfg(feature = "unstable-hinoki")]
+const KEYED_HASH: u32 = 1 << 4;
 const DERIVE_KEY_MATERIAL: u32 = 1 << 6;
 
 /// Number of nibbles in a 32-byte BLAKE3 digest.
