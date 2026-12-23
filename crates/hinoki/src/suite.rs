@@ -117,7 +117,7 @@ mod tests {
             let mut bytes = [0; 2 * OUTBYTES];
             stream.fill(&mut bytes[..1]);
             stream.fill(&mut bytes[1..]);
-            for (byte, pair) in bytes.iter().zip(expected.as_bytes().chunks_exact(2)) {
+            for (byte, pair) in bytes.iter().zip(expected.as_bytes().as_chunks::<2>().0) {
                 assert_eq!(
                     *byte,
                     u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()

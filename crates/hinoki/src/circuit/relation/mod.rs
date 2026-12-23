@@ -8,7 +8,6 @@ pub(crate) use separated_binary::{BoundBits, SeparatedBinary};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     ops::Range,
-    sync::Arc,
 };
 
 use ff::{Field, PrimeField};
@@ -101,6 +100,7 @@ impl Packed {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) enum Value {
     Constant(Fp),
     Var(Var),
@@ -116,6 +116,7 @@ impl Value {
 }
 
 #[derive(Clone, Default)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 struct Poly {
     constant: Fp,
     linear: Vec<(Var, Fp)>,
@@ -125,6 +126,7 @@ struct Poly {
 type LinearForm = Vec<(Var, Fp)>;
 
 #[derive(Clone)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct FactoredProduct<Form, Scalar> {
     left: Form,
     right: Form,
@@ -263,6 +265,7 @@ impl Poly {
 // Each slot denotes the integer encoded by these bits, reduced into
 // Pallas. Bit views can refer to an interval already allocated.
 #[derive(Clone, Copy)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Slot {
     pub(crate) bit: usize,
     pub(crate) width: usize,
@@ -298,6 +301,7 @@ impl Slot {
     }
 }
 
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 enum Step {
     Read(Var, Cell),
     Evaluate(Var, u32),
@@ -306,13 +310,16 @@ enum Step {
     Select(u32),
 }
 
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 struct SelectionWitness {
     inputs: Vec<Value>,
-    table: Arc<[Vec<Fp>]>,
+    // The table's index in `Relation::witness_tables`.
+    table: u32,
     selectors: Vec<Var>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Coefficient(usize);
 
 impl Coefficient {
@@ -330,11 +337,13 @@ impl Coefficient {
     }
 }
 
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Equation {
     pub(crate) constant: Coefficient,
     pub(crate) linear: Range<usize>,
 }
 
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Product {
     pub(crate) equation: usize,
     pub(crate) factors: FactoredProduct<Range<usize>, Coefficient>,
@@ -342,6 +351,7 @@ pub(crate) struct Product {
 
 /// A Boolean multiplication equation, kept in operand order for the
 /// quadratic gate sumcheck to combine terms with a shared right factor.
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct BitProduct {
     pub(crate) equation: usize,
     pub(crate) output: Var,
@@ -413,6 +423,7 @@ fn table_index(value: Fp) -> Option<usize> {
 /// The packed bits, the value of every slot, and the operands of every binary product.
 pub(crate) type Witness = (Packed, Vec<Fp>, Vec<[bool; 2]>);
 
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Relation {
     pub(crate) equations: Vec<Equation>,
     pub(crate) products: Vec<Product>,
@@ -426,19 +437,29 @@ pub(crate) struct Relation {
     pub(crate) public: Vec<(usize, Cell)>,
     pub(crate) bits: usize,
     pub(crate) binary_start: usize,
+    #[cfg_attr(
+        feature = "device-key",
+        serde(with = "crate::circuit::binary_circuit::stored")
+    )]
     pub(crate) binary: BinaryCircuit,
     pub(crate) separated_binary: Option<SeparatedBinary>,
+    #[cfg_attr(feature = "device-key", serde(with = "crate::instance::stored"))]
     pub(crate) instance_shape: InstanceShape,
     pub(crate) instance_columns: usize,
     pub(crate) rows: usize,
     pub(crate) usable_rows_end: usize,
     pub(crate) advice_len: usize,
+    // Skipped, so debug and release builds read and write the same device keys.
     #[cfg(debug_assertions)]
+    #[cfg_attr(feature = "device-key", serde(skip))]
     copy_checks: Vec<(Cell, Atom)>,
     steps: Vec<Step>,
     // Keep the larger payloads out of the common read and bit-product steps.
     witness_polys: Vec<Poly>,
     witness_selections: Vec<SelectionWitness>,
+    // Each selected table once, however many queries select from it, so a
+    // serialized key holds one copy too.
+    witness_tables: Vec<Vec<Vec<Fp>>>,
 }
 
 struct Compiler {
@@ -561,6 +582,7 @@ impl Relation {
                 steps: Vec::new(),
                 witness_polys: Vec::new(),
                 witness_selections: Vec::new(),
+                witness_tables: Vec::new(),
             },
         };
         for (_, gate) in layout.gates {
@@ -626,6 +648,7 @@ impl Relation {
         c.relation.steps.shrink_to_fit();
         c.relation.witness_polys.shrink_to_fit();
         c.relation.witness_selections.shrink_to_fit();
+        c.relation.witness_tables.shrink_to_fit();
         c.relation.equations.shrink_to_fit();
         c.relation.products.shrink_to_fit();
         c.relation.terms.shrink_to_fit();
@@ -693,6 +716,7 @@ impl Relation {
         self.steps = Vec::new();
         self.witness_polys = Vec::new();
         self.witness_selections = Vec::new();
+        self.witness_tables = Vec::new();
         self.binary.discard_aligned_gates();
     }
 
@@ -767,7 +791,7 @@ impl Relation {
             return Err("wrong instance columns");
         }
         let mut packed = Packed::new(self.bits);
-        let mut binary_operands = Vec::with_capacity(self.binary.products.len());
+        let mut binary_operands = Vec::with_capacity(self.binary.product_count());
         let binary_bits = self
             .binary
             .evaluate_recording_products(inputs, |pair| binary_operands.push(pair))?;
@@ -828,6 +852,7 @@ impl Relation {
                         table,
                         selectors,
                     } = &self.witness_selections[*selection as usize];
+                    let table = &self.witness_tables[*table as usize];
                     let candidate: Vec<_> =
                         inputs.iter().map(|value| value.evaluate(&values)).collect();
                     let chosen = table
@@ -1250,7 +1275,7 @@ impl Compiler {
                 .collect::<Result<_, _>>()?;
             return self.split_lookup(kind, &table, inputs);
         }
-        let table: Arc<[Vec<Fp>]> = lookup.table.into();
+        let table = lookup.table;
         let arity = widths.len();
         let length = table.len();
         if arity == 1
@@ -1293,6 +1318,11 @@ impl Compiler {
                     && c == a ^ b
                     && msb == c >> (XOR_TABLE_BITS - 1)
             });
+        // The relation keeps the table once, for all the queries that select
+        // from it.
+        let table_index = u32::try_from(self.relation.witness_tables.len())
+            .map_err(|_| "too many witness tables")?;
+        let mut queried = false;
         for row in lookup.inputs {
             let inputs = self.lookup_inputs(row, &widths)?;
             if xor_table {
@@ -1342,11 +1372,15 @@ impl Compiler {
                     .map_err(|_| "too many witness selections")?;
                 self.relation.witness_selections.push(SelectionWitness {
                     inputs,
-                    table: Arc::clone(&table),
+                    table: table_index,
                     selectors,
                 });
                 self.relation.steps.push(Step::Select(index));
+                queried = true;
             }
+        }
+        if queried {
+            self.relation.witness_tables.push(table);
         }
         Ok(())
     }
@@ -1667,6 +1701,69 @@ mod tests {
                 "row {row:?}"
             );
         }
+    }
+
+    /// [`LoadTable`] with its selector enabled on the first rows.
+    struct QueryRows<const N: usize>(LoadTable<N>, usize);
+
+    impl<const N: usize> Circuit<Fp> for QueryRows<N> {
+        type Config = (Selector, [TableColumn; N]);
+        type FloorPlanner = SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            Self(self.0.without_witnesses(), self.1)
+        }
+
+        fn configure(_: &mut ConstraintSystem<Fp>) -> Self::Config {
+            unreachable!()
+        }
+
+        fn synthesize(
+            &self,
+            config: Self::Config,
+            mut layouter: impl Layouter<Fp>,
+        ) -> Result<(), Error> {
+            layouter.assign_region(
+                || "queried rows",
+                |mut region| (0..self.1).try_for_each(|row| config.0.enable(&mut region, row)),
+            )?;
+            self.0.synthesize(config, layouter)
+        }
+    }
+
+    // Every query of a table selects from the one copy the relation keeps,
+    // so a serialized key holds a table once however many rows look it up.
+    #[test]
+    fn queries_of_a_table_share_one_copy() {
+        const QUERIES: usize = 3;
+        let mut cs = ConstraintSystem::default();
+        let public = cs.instance_column();
+        let q = cs.complex_selector();
+        let column = cs.lookup_table_column();
+        cs.lookup(|meta| {
+            let input = meta.query_instance(public, Rotation::cur());
+            vec![(meta.query_selector(q) * input, column)]
+        });
+        // The table isn't a full range, so each query selects one of its rows.
+        let table = LoadTable(vec![[0], [3]]);
+        let data = assemble(9, cs, (q, [column]), &QueryRows(table, QUERIES)).unwrap();
+        let relation = Relation::compile(&data, InstanceShape::unbounded([QUERIES])).unwrap();
+        assert_eq!(relation.witness_selections.len(), QUERIES);
+        assert_eq!(relation.witness_tables.len(), 1);
+        assert!(relation.witness_selections.iter().all(|s| s.table == 0));
+
+        let instance = [0, 3, 3].map(Fp::from);
+        let (packed, ..) = relation
+            .witness_with_binary(&[], &[&instance], &[])
+            .unwrap();
+        assert!(packed_satisfied(&relation, &packed, &[&instance]));
+        let absent = [0, 3, 2].map(Fp::from);
+        assert_eq!(
+            relation
+                .witness_with_binary(&[], &[&absent], &[])
+                .map(|_| ()),
+            Err("lookup fails")
+        );
     }
 
     #[test]

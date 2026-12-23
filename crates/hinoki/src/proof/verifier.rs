@@ -91,7 +91,7 @@ impl HinokiKey {
         transcript.fill_sampling_bytes(&mut context);
         let opening = self.opening(proof.root, &proof.binding, context, None);
         let arithmetic = {
-            let (rows, columns) = opening_weights(self, &terminal);
+            let (rows, columns) = opening_weights(self, &terminal, true);
             let claim = open_claim(&proof.bits, &terminal, &bridge, &rows, &columns);
             opening.verify_reduction(self.opening, &claim, &proof.opening)?
         };

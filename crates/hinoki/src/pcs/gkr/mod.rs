@@ -7,10 +7,37 @@ use super::{
 };
 use crate::multicore::{TheBestReduce, prelude::*};
 
+/// The row images of the integer folds, by fold and row.
+#[derive(Clone, Copy)]
+pub(super) enum Images<'a> {
+    Stored(&'a [Vec<F>]),
+    /// Recomputed on each read: `(folds, image)`. The low-memory prover
+    /// trades the two row tables for these products.
+    Computed(usize, &'a (dyn Fn(usize, usize) -> F + Sync)),
+}
+
+impl Images<'_> {
+    pub(super) fn len(self) -> usize {
+        match self {
+            Self::Stored(images) => images.len(),
+            Self::Computed(folds, _) => folds,
+        }
+    }
+
+    /// The image of `fold` at `row`.
+    #[inline]
+    pub(super) fn at(self, fold: usize, row: usize) -> F {
+        match self {
+            Self::Stored(images) => images[fold][row],
+            Self::Computed(_, image) => image(fold, row),
+        }
+    }
+}
+
 struct Forest<'a> {
     shape: Shape,
     lanes: ActiveLanes,
-    images: &'a [Vec<F>],
+    images: Images<'a>,
     witness: &'a Packed,
     columns: Vec<Vec<u64>>,
     internal: Vec<Vec<F>>,
@@ -118,7 +145,7 @@ impl PackedLayer {
 impl<'a> Forest<'a> {
     fn new(
         shape: Shape,
-        images: &'a [Vec<F>],
+        images: Images<'a>,
         witness: &'a Packed,
         active_columns: usize,
         products: WitnessProducts,
@@ -218,9 +245,11 @@ impl<'a> Forest<'a> {
         debug_assert!(ROWS <= 4 && CASES == 1 << ROWS);
         let width = self.lanes.columns;
         let cases: [[F; CASES]; ARITHMETIC_FOLDS] = std::array::from_fn(|i| {
-            self.images
-                .get(i)
-                .map_or([F::ONE; CASES], |images| cases(rows.map(|row| images[row])))
+            if i < self.images.len() {
+                cases(rows.map(|row| self.images.at(i, row)))
+            } else {
+                [F::ONE; CASES]
+            }
         });
         for block in 0..width.div_ceil(64) {
             let masks = rows.map(|row| self.mask(row, block));
@@ -454,12 +483,13 @@ impl<'a> Forest<'a> {
             .enumerate()
             .map(|(row, &row_weight)| {
                 let cases: [[[F; 4]; 4]; ARITHMETIC_FOLDS] = std::array::from_fn(|fold| {
-                    self.images.get(fold).map_or([[F::ONE; 4]; 4], |images| {
-                        std::array::from_fn(|i| {
-                            let left = images[row + i * octant];
-                            let right = images[row + (i + 4) * octant];
-                            [F::ONE, left, right, left * right]
-                        })
+                    if fold >= self.images.len() {
+                        return [[F::ONE; 4]; 4];
+                    }
+                    std::array::from_fn(|i| {
+                        let left = self.images.at(fold, row + i * octant);
+                        let right = self.images.at(fold, row + (i + 4) * octant);
+                        [F::ONE, left, right, left * right]
                     })
                 });
                 let mut terms: [[ProductSum; 2]; ARITHMETIC_FOLDS] = Default::default();
@@ -544,9 +574,10 @@ impl<'a> Forest<'a> {
                 // The ones cancel in the quadratic term. Both coefficients
                 // use the same weighted intersections for all integer folds.
                 let mut result = [unit_lane_weight(fold_point, self.images.len()), F::ZERO];
-                for (&fold_weight, images) in fold_weights.iter().zip(self.images.iter()) {
+                for (fold, &fold_weight) in fold_weights.iter().enumerate().take(self.images.len())
+                {
                     let [left, left_other, right, right_other] = pairs.map(|rows| {
-                        let [a, b] = rows.map(|row| images[row] + F::ONE);
+                        let [a, b] = rows.map(|row| self.images.at(fold, row) + F::ONE);
                         [a, b, a * b]
                     });
                     let mut endpoint = ProductSum::default();
@@ -632,10 +663,11 @@ impl<'a> Forest<'a> {
                 }
 
                 let mut result = [unit_lane_weight(fold_point, self.images.len()), F::ZERO];
-                for (&fold_weight, images) in fold_weights.iter().zip(self.images.iter()) {
+                for (fold, &fold_weight) in fold_weights.iter().enumerate().take(self.images.len())
+                {
                     let coefficients = |rows: [usize; 4]| {
                         std::array::from_fn::<_, 4, _>(|i| {
-                            first_weights[i] * (images[rows[i]] + F::ONE)
+                            first_weights[i] * (self.images.at(fold, rows[i]) + F::ONE)
                         })
                     };
                     let left = coefficients(left_rows);
@@ -690,8 +722,9 @@ impl<'a> Forest<'a> {
                 let [left, right, ac, ad, bc, bd] = column_sums;
                 let endpoint_intersection = if end == 0 { ac } else { bd };
                 let mut result = [unit_lane_weight(fold_point, self.images.len()), F::ZERO];
-                for (&fold_weight, images) in fold_weights.iter().zip(self.images.iter()) {
-                    let [a, b, c, d] = rows.map(|r| images[r] + F::ONE);
+                for (fold, &fold_weight) in fold_weights.iter().enumerate().take(self.images.len())
+                {
+                    let [a, b, c, d] = rows.map(|r| self.images.at(fold, r) + F::ONE);
                     let (l, r) = if end == 0 { (a, c) } else { (b, d) };
                     let endpoint = F::ONE + left * l + right * r + endpoint_intersection * (l * r);
                     let quadratic = a * (ac * c + ad * d) + b * (bc * c + bd * d);
@@ -746,19 +779,16 @@ use transcript_masks::{Affine, State as MaskState};
 #[derive(Clone, Copy)]
 pub(super) enum WitnessProducts {
     /// Compute each product layer from the packed rows and keep only the
-    /// smaller parents. No proof uses this mode. The tests check it against
-    /// the same dense evaluation as `Reuse`, and `leaf_round` and
-    /// `leaf_second_round` run only here.
-    #[cfg(test)]
+    /// smaller parents. The low-memory prover uses this mode.
     Stream,
     /// Keep the eighth products from building the tree and use them again in
-    /// the reduction. Every proof uses this mode.
+    /// the reduction. The ordinary prover uses this mode.
     Reuse,
 }
 
-struct ExtraLanes {
+struct ExtraLanes<'a> {
     coordinate: F,
-    trees: Option<Vec<AuxiliaryTree>>,
+    trees: Option<Vec<AuxiliaryTree<'a>>>,
     witness_products: WitnessProducts,
 }
 
@@ -771,8 +801,8 @@ pub(super) fn reduce_witness_with_auxiliary(
     exchange: &mut Exchange<'_>,
     shape: Shape,
     active_columns: usize,
-    images: &[Vec<F>],
-    prover: Option<(&Packed, Vec<AuxiliaryTree>)>,
+    images: Images<'_>,
+    prover: Option<(&Packed, Vec<AuxiliaryTree<'_>>)>,
     mut point: Vec<F>,
     mut claim: Affine,
     masks: &mut MaskState<'_>,
@@ -825,7 +855,7 @@ fn reduce_forest(
     mut point: Vec<F>,
     mut claim: Affine,
     masks: &mut MaskState<'_>,
-    extra: &mut ExtraLanes,
+    extra: &mut ExtraLanes<'_>,
 ) -> Option<(Vec<F>, Affine)> {
     let column_and_fold = shape.columns_log + FOLD_LOG;
     // The omitted lanes all have constant-one leaves. Only the prover
@@ -1316,7 +1346,7 @@ mod tests {
             &mut exchange,
             shape,
             active_columns,
-            &images,
+            Images::Stored(&images),
             Some((&witness, trees.into())),
             challenge,
             Affine::public(root),
@@ -1390,7 +1420,7 @@ mod tests {
             });
             let forest = Forest::new(
                 shape,
-                &images,
+                Images::Stored(&images),
                 &witness,
                 shape.columns(),
                 WitnessProducts::Stream,

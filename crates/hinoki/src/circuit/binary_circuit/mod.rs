@@ -9,7 +9,7 @@ use super::layout::CellAddress;
 
 pub(crate) mod projection;
 mod span;
-pub(super) mod word_additions;
+pub(crate) mod word_additions;
 use span::Span;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -202,6 +202,10 @@ pub struct BinaryCircuit {
     pub(crate) projection: Option<Arc<projection::Plan>>,
     // Not part of the digest: it decides only whether a fallback is an error.
     alignment: Alignment,
+    // Set by `compact`, which empties the gate, derivation, addition and input
+    // tables and the projection plan. A device key's bytes hold a circuit in
+    // this form only, see `stored`.
+    pub(crate) compact: Option<Box<crate::lowmem::CompactBinary>>,
 }
 
 /// Why a circuit that required aligned projection cannot build a key.
@@ -237,7 +241,7 @@ impl BinaryCircuit {
         self.projection
             .as_ref()
             .and_then(|p| p.aligned_counts())
-            .unwrap_or((self.gates.len(), self.products.len()))
+            .unwrap_or((self.gate_count(), self.product_count()))
     }
 
     pub(crate) fn discard_aligned_gates(&mut self) {
@@ -424,6 +428,9 @@ impl BinaryCircuit {
         values: &[bool],
         mut record: impl FnMut([bool; 2]),
     ) -> Result<Vec<bool>, &'static str> {
+        if let Some(compact) = &self.compact {
+            return compact.evaluate_recording_products(values, record);
+        }
         if values.len() != self.inputs.len() {
             return Err("binary input length mismatch");
         }
@@ -1019,6 +1026,143 @@ impl BinaryCircuitBuilder {
         circuit.bindings.shrink_to_fit();
         circuit.additions.shrink_to_fit();
         circuit
+    }
+}
+
+/// One step of the evaluation schedule, as [`BinaryCircuit::walk_forward`] visits it.
+#[cfg(feature = "device-key")]
+pub(crate) enum Scheduled<'a> {
+    /// A gate with its product index and factors, if it has a product.
+    Gate {
+        index: usize,
+        gate: &'a Gate,
+        factors: Option<(usize, &'a [Affine; 2])>,
+    },
+    /// A derived wire's definition, scheduled before the first gate that may use it.
+    Derived { index: usize, affine: &'a Affine },
+    /// A word addition writing its output and carry slots.
+    Addition(&'a word_additions::Addition),
+}
+
+impl BinaryCircuit {
+    /// Number of gates, also after `compact`.
+    pub(crate) fn gate_count(&self) -> usize {
+        self.compact.as_ref().map_or(self.gates.len(), |c| c.gates)
+    }
+
+    /// Number of product gates, also after `compact`.
+    pub(crate) fn product_count(&self) -> usize {
+        self.compact
+            .as_ref()
+            .map_or(self.products.len(), |c| c.products)
+    }
+
+    /// Replace the evaluation schedule by its compressed form. Proving reads
+    /// it through the compressed form; verifying needs the uncompacted circuit.
+    #[cfg(feature = "device-key")]
+    pub(crate) fn compact(&mut self) {
+        let compact = crate::lowmem::CompactBinary::new(self);
+        self.gates = Vec::new();
+        self.products = Vec::new();
+        self.product_factors = Vec::new();
+        self.derived = Vec::new();
+        self.derivation_steps = Vec::new();
+        self.wire_offsets = Vec::new();
+        self.wide_wire_offsets = HashMap::new();
+        self.wide_spans = Vec::new();
+        self.inputs = Vec::new();
+        self.additions = Vec::new();
+        // Only a verifier projects through the plan.
+        self.projection = None;
+        self.compact = Some(Box::new(compact));
+    }
+
+    /// Visit the evaluation schedule of `evaluate_recording_products` in order.
+    #[cfg(feature = "device-key")]
+    pub(crate) fn walk_forward<'a>(&'a self, mut visit: impl FnMut(Scheduled<'a>)) {
+        let mut additions = self.additions.iter().peekable();
+        let mut steps = self.derivation_steps.iter().peekable();
+        let mut next_derived = 0;
+        let mut product = 0;
+        for (index, gate) in self.gates.iter().enumerate() {
+            while let Some(addition) = additions.next_if(|add| add.before_gate == index) {
+                visit(Scheduled::Addition(addition));
+            }
+            if let Some(&(_, last)) = steps.next_if(|step| step.0 as usize == index) {
+                let end = last as usize + 1;
+                for (index, affine) in (next_derived..).zip(&self.derived[next_derived..end]) {
+                    visit(Scheduled::Derived { index, affine });
+                }
+                next_derived = end;
+            }
+            let factors = (self.products.get(product) == Some(&(index as u32))).then(|| {
+                product += 1;
+                (product - 1, &self.product_factors[product - 1])
+            });
+            visit(Scheduled::Gate {
+                index,
+                gate,
+                factors,
+            });
+        }
+        for addition in additions {
+            visit(Scheduled::Addition(addition));
+        }
+    }
+}
+
+/// A compacted circuit as a device key's bytes hold it: its slot count, the
+/// constants its projection adds and its schedule. Serde reaches
+/// [`BinaryCircuit`] only through this module, as the `with` of the relation's
+/// field. So the public type has no serde impls, and a key's bytes can't hold
+/// a circuit that isn't compacted.
+#[cfg(feature = "device-key")]
+pub(crate) mod stored {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::Error};
+
+    use super::BinaryCircuit;
+    use crate::lowmem::CompactBinary;
+
+    /// The stored fields, borrowed to write them and owned to read them.
+    #[derive(Serialize, Deserialize)]
+    struct Fields<Constants, Schedule> {
+        bits: usize,
+        projected_constants: Constants,
+        compact: Schedule,
+    }
+
+    /// Write `circuit`, which must be compacted.
+    pub(crate) fn serialize<S: Serializer>(
+        circuit: &BinaryCircuit,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let compact = circuit
+            .compact
+            .as_deref()
+            .ok_or_else(|| S::Error::custom("a device key's binary circuit is compacted"))?;
+        Fields {
+            bits: circuit.bits,
+            projected_constants: &circuit.projected_constants,
+            compact,
+        }
+        .serialize(serializer)
+    }
+
+    /// Read a compacted circuit.
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BinaryCircuit, D::Error> {
+        let Fields {
+            bits,
+            projected_constants,
+            compact,
+        } = Fields::<[Vec<u64>; 3], Box<CompactBinary>>::deserialize(deserializer)?;
+        Ok(BinaryCircuit {
+            bits,
+            projected_constants,
+            compact: Some(compact),
+            ..BinaryCircuit::default()
+        })
     }
 }
 

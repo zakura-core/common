@@ -12,13 +12,42 @@ pub(crate) const HIGH_SUBSETS: usize = 1 << HIGH_BITS;
 pub(crate) const SELECTION_LOG: usize = 2 * SIDE_BITS;
 
 /// Two coordinate equations per query share one fixed coefficient matrix.
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct SplitSelection {
     pub(crate) rows: Vec<SelectionRow>,
     /// Both coordinates of all 1,024 points. The size is fixed, so the key
     /// digest hashes this table without a length.
-    pub(crate) coefficients: Box<[[[Fp; HIGH_SUBSETS]; 2]; 1 << SELECTION_LOG]>,
+    #[cfg_attr(feature = "device-key", serde(with = "coefficient_table"))]
+    pub(crate) coefficients: Box<CoefficientTable>,
 }
 
+type CoefficientTable = [[[Fp; HIGH_SUBSETS]; 2]; 1 << SELECTION_LOG];
+
+/// Serde stops at arrays of 32 entries, so the table travels as a slice.
+#[cfg(feature = "device-key")]
+mod coefficient_table {
+    use super::CoefficientTable;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
+    /// Write the entries with their count.
+    pub(super) fn serialize<S: Serializer>(
+        table: &CoefficientTable,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        table.as_slice().serialize(serializer)
+    }
+
+    /// Read the entries, and refuse any other count.
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Box<CoefficientTable>, D::Error> {
+        Box::<[_]>::deserialize(deserializer)?
+            .try_into()
+            .map_err(|_| D::Error::custom("wrong number of lookup coefficients"))
+    }
+}
+
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct SelectionRow {
     /// The x equation has an even index. The y equation follows it.
     pub(crate) equation: usize,

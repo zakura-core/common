@@ -20,6 +20,7 @@ const TRIPLE_WORDS: usize = 3;
 const SACRIFICE_WORDS: usize = 2 * TRIPLE_WORDS;
 
 #[derive(Clone, Copy)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Layout {
     messages: usize,
     products: usize,

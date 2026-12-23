@@ -17,11 +17,19 @@ name = "hinoki"
 [dependencies]
 blake2s_simd = "1"
 blake2b_simd = "1"
+# The device-key encoding uses BLAKE3 for its integrity digest.
+blake3 = { version = "1.8", optional = true }
 ff = { version = "0.14", default-features = false, features = ["std"] }
 halo2_proofs = { workspace = true, features = ["unstable-hinoki"] }
 maybe-rayon = { version = "0.1.0", optional = true, default-features = false }
 pasta_curves = { workspace = true, features = ["default"] }
 rand = { version = "0.10", features = ["sys_rng"], default-features = false }
+# Device-key serialization, for proving on a device without the circuit.
+postcard = { version = "1.1", default-features = false, features = ["alloc"], optional = true }
+# Low-memory device key: zstd frames, encoded on the host and decoded in pure Rust.
+ruzstd = { version = "0.8", default-features = false }
+serde = { version = "1", default-features = false, features = ["alloc", "derive"], optional = true }
+zstd = { version = "0.13", optional = true }
 
 [dev-dependencies]
 proptest = "1"
@@ -29,3 +37,6 @@ proptest = "1"
 [features]
 default = ["multicore"]
 multicore = ["halo2_proofs/multicore", "dep:maybe-rayon", "maybe-rayon/threads"]
+
+# Serialize a low-memory key for a device prover.
+device-key = ["dep:blake3", "dep:zstd", "dep:serde", "dep:postcard", "pasta_curves/serde"]

@@ -8,6 +8,7 @@ const TRIPLE_WORDS: usize = 6;
 const PRODUCT_CHECKS: usize = 4;
 
 #[derive(Clone, Copy)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Layout {
     round_words: usize,
     layers: usize,

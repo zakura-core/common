@@ -416,3 +416,12 @@ fn aligned_key_digests_and_proof_are_fixed() {
         bytes
     ));
 }
+
+// A device key keeps only the ordinary sumcheck order, so it refuses a key
+// that reordered them.
+#[cfg(feature = "device-key")]
+#[test]
+#[should_panic(expected = "a device key can't use aligned projection")]
+fn aligned_keys_have_no_device_form() {
+    separated_key(aligned(true).circuit).into_device();
+}
