@@ -87,11 +87,14 @@ type Personalization = [u8; blake2s_simd::PERSONALBYTES];
 pub(super) const LEAF_TAG: Personalization = *b"IRW1Leaf";
 const EMPTY_TAG: Personalization = *b"IRW1Empt";
 
+/// Byte carrying the depth in an interior node's personalization.
+pub(super) const LEVEL_BYTE: usize = blake2s_simd::PERSONALBYTES - 1;
+
 pub(super) fn node_tag(level: usize) -> Personalization {
     const _: () = assert!(DEPTH <= 256);
     assert!(level < DEPTH);
     let mut tag = *b"IRW1Nod\0";
-    tag[7] = level as u8;
+    tag[LEVEL_BYTE] = level as u8;
     tag
 }
 

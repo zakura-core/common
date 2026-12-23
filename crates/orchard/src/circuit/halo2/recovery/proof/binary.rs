@@ -9,13 +9,16 @@ use core::array;
 
 use crate::backend::ff::PrimeField;
 use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
-    CapturedHash, hash_256s, message_bits,
+    CapturedHash, hash_256s, hash_256s_with_shared_rounds, message_bits,
 };
 use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 
 use super::super::{
     FIELD_BYTES, Fp, NOTES,
-    tree::{DEPTH, DIGEST_BYTES, LEAF_TAG, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryPath, node_tag},
+    tree::{
+        DEPTH, DIGEST_BYTES, LEAF_TAG, LEVEL_BYTE, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryPath,
+        node_tag,
+    },
 };
 use super::layout::LEAF_FIELDS;
 
@@ -48,7 +51,7 @@ pub(super) fn compile(
     leaves: [[CellAddress; LEAF_FIELDS]; NOTES],
     roots: [[CellAddress; ROOT_LIMBS]; NOTES],
     hashes: &[CapturedHash],
-    hash_word_budgets: [usize; 2],
+    prf_budget: usize,
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
     // Each path must bind its own leaf and root cells. The two notes can
     // have equal values, so check physical addresses before allocating wires.
@@ -61,9 +64,12 @@ pub(super) fn compile(
     {
         return Err("repeated recovery leaf or root cell");
     }
-    let [membership_budget, prf_budget] = hash_word_budgets;
+    // Shared parent rounds need binary gates for every addition. Restore the
+    // word-addition budget only after both membership paths are complete.
     let mut builder = Builder {
-        circuit: circuit.with_word_additions(0, membership_budget),
+        circuit: circuit
+            .require_aligned_projection()
+            .with_word_additions(0, 0),
     };
     for (leaf, roots) in leaves.into_iter().zip(roots) {
         let digest = builder.padded_root(leaf)?;
@@ -207,7 +213,16 @@ impl Builder {
                 array::from_fn(|i| self.children(&direction, &digest[i], &sibling[i]));
             let (left, right): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
             let block: Vec<_> = left.into_iter().chain(right).flatten().collect();
-            digest = hash_256s(&mut self.circuit, &node_tag(level), &block)?;
+            // Only the low bits of the level byte vary across parent tags.
+            const LEVEL_START: usize = LEVEL_BYTE * u8::BITS as usize;
+            const LEVEL_BITS: usize = DEPTH.ilog2() as usize;
+            const _: () = assert!(DEPTH.is_power_of_two());
+            digest = hash_256s_with_shared_rounds(
+                &mut self.circuit,
+                &node_tag(level),
+                &block,
+                LEVEL_START..LEVEL_START + LEVEL_BITS,
+            )?;
         }
         Ok(digest)
     }
@@ -255,7 +270,9 @@ mod tests {
                 siblings: siblings[note],
                 position: positions[note],
             });
-            let mut builder = Builder { circuit: BinaryCircuitBuilder::new() };
+            let mut builder = Builder {
+                circuit: BinaryCircuitBuilder::new().with_constant_folding().require_aligned_projection(),
+            };
             let mut root_slots = Vec::new();
             for note in 0..NOTES {
                 let cells = array::from_fn(|coordinate| (LEAF_COLUMN, note * LEAF_FIELDS + coordinate));
@@ -266,6 +283,8 @@ mod tests {
                 root_slots.push(root.iter().map(|wire| builder.circuit.wire_index(wire).unwrap()).collect::<Vec<_>>());
             }
             let circuit = builder.circuit.build().unwrap();
+            let layout = circuit.aligned_projection().unwrap();
+            prop_assert!(layout.grouped_blocks >= NOTES * DEPTH);
             let recipe = Recipe { input_count: circuit.input_count(), hash_bytes: Vec::new() };
             let expected_inputs = NOTES * (LEAF_FIELDS * CANONICAL_BITS + DEPTH * (1 + DIGEST_BYTES * u8::BITS as usize));
             prop_assert_eq!(circuit.input_count(), expected_inputs);

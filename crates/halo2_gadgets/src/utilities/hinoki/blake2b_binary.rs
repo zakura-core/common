@@ -81,6 +81,27 @@ pub fn hash_256s(
     personalization: &[u8; 8],
     message: &[BinaryWire],
 ) -> Result<[[BinaryWire; 32]; 8], &'static str> {
+    hash_256s_with_shared_rounds(circuit, personalization, message, 0..0)
+}
+
+/// Constrain selected BLAKE2s personalization bits before the compression rounds.
+/// This lets the verifier reuse one program across levels of a Recovery path.
+/// Bit indices are little-endian within each byte. An empty range keeps the
+/// ordinary layout without extra projection boundaries.
+///
+/// # Errors
+///
+/// Rejects invalid personalization ranges, incomplete bytes, foreign wires or
+/// a full builder.
+pub fn hash_256s_with_shared_rounds(
+    circuit: &mut BinaryCircuitBuilder,
+    personalization: &[u8; 8],
+    message: &[BinaryWire],
+    varying: core::ops::Range<usize>,
+) -> Result<[[BinaryWire; 32]; 8], &'static str> {
+    if varying.start > varying.end || varying.end > personalization.len() * u8::BITS as usize {
+        return Err("invalid BLAKE2s personalization bit range");
+    }
     if !message.len().is_multiple_of(u8::BITS as usize) {
         return Err("BLAKE2s input must contain whole bytes");
     }
@@ -109,6 +130,16 @@ pub fn hash_256s(
         }
         constant_word(u64::from(value))
     });
+    let aligned = !varying.is_empty();
+    if aligned {
+        // The last two 32-bit words already include the tag XORed with the IV.
+        let personal = &mut h[6..];
+        for i in varying {
+            let bit = &mut personal[i / u32::BITS as usize][i % u32::BITS as usize];
+            *bit = circuit.assign(core::mem::take(bit), None)?;
+        }
+        circuit.projection_boundary();
+    }
     let blocks = message.len().div_ceil(BLOCK_BITS_S).max(1);
     for index in 0..blocks {
         let end = ((index + 1) * BLOCK_BITS_S).min(message.len());
@@ -155,6 +186,9 @@ pub fn hash_256s(
     let mut digest = array::from_fn(|_| constant_word(0));
     for (output, word) in digest.iter_mut().zip(h) {
         *output = commit_word(circuit, word)?;
+    }
+    if aligned {
+        circuit.projection_boundary();
     }
     Ok(digest)
 }
@@ -1146,6 +1180,16 @@ mod tests {
     const MAX_MESSAGE_BYTES: usize = 2 * BLOCK_BYTES + 1;
     // Each case tests several message lengths and two personalizations.
     const HASH_CASES: u32 = 2;
+
+    #[test]
+    fn shared_rounds_reject_invalid_personalization_bits() {
+        let tag = [0; 8];
+        let end = tag.len() * u8::BITS as usize;
+        for range in [end..end + 1, end..0] {
+            let mut builder = BinaryCircuitBuilder::new();
+            assert!(hash_256s_with_shared_rounds(&mut builder, &tag, &[], range).is_err());
+        }
+    }
 
     #[test]
     fn shorter_digest_uses_its_own_parameter_block() {

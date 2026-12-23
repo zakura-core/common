@@ -26,9 +26,8 @@ const KEY_DIGEST: &[u8] =
 /// The net value leaving the pool uses the complete signed i64 range.
 const BALANCE_BITS: u8 = i64::BITS as u8;
 
-/// Budgets for three-operand word additions in BLAKE2s-256 membership and
-/// BLAKE2b PRFexpand. The compact proof also reserves masking words.
-const RECOVERY_HASH_WORD_BUDGETS: [usize; 2] = [3_900, 1_400];
+/// Three-operand word additions for delegated BLAKE2b PRFexpand calls.
+const PRF_WORD_BUDGET: usize = 1_400;
 
 /// BEEP parameters for every Recovery proof: compact masking for zero knowledge,
 /// with fixed Johnson slacks and 18 bits of query grinding.
@@ -87,7 +86,7 @@ impl RecoveryKey {
             layout.leaves,
             layout.roots,
             &layout.hashes,
-            RECOVERY_HASH_WORD_BUDGETS,
+            PRF_WORD_BUDGET,
         )?;
         let key = HinokiKey::from_circuit_with_separated_binary(
             ROW_LOG,
@@ -256,11 +255,11 @@ mod tests {
     #[test]
     fn recovery_circuit_and_verifying_key_are_pinned() {
         // Pin the compiled relation separately from the domain and opening parameters.
-        // This covers the standard BLAKE2s-256 path and the captured BLAKE2b-512 calls.
+        // This covers the shared BLAKE2s-256 parent rounds and the captured BLAKE2b-512 calls.
         const CIRCUIT_DIGEST: [u8; 32] = [
-            0x88, 0x4c, 0x8f, 0xe5, 0x79, 0x8e, 0xb0, 0x89, 0xcf, 0x9d, 0x09, 0x46, 0xae, 0x55,
-            0x63, 0x17, 0x43, 0x31, 0xec, 0x80, 0x47, 0x1f, 0x54, 0xb1, 0x7f, 0x14, 0x39, 0x1c,
-            0xa6, 0x63, 0x95, 0x4e,
+            0x64, 0x9c, 0x5f, 0x47, 0x34, 0x6c, 0x2d, 0xb3, 0x4a, 0x43, 0xe7, 0x8c, 0xb2, 0x33,
+            0x03, 0x95, 0x50, 0xba, 0xc3, 0xe1, 0x38, 0xfc, 0x15, 0xf6, 0xb7, 0xaa, 0xd9, 0x9b,
+            0x1a, 0xe4, 0x8c, 0x43,
         ];
         let (circuit, _) = join_split_fixture();
         let circuit = circuit.with_blake2b::<true>().without_witnesses();
@@ -316,7 +315,7 @@ mod tests {
                 leaves,
                 roots,
                 &layout.hashes,
-                RECOVERY_HASH_WORD_BUDGETS,
+                PRF_WORD_BUDGET,
             );
             assert_eq!(result.unwrap_err(), "repeated recovery leaf or root cell");
         };
@@ -367,7 +366,7 @@ mod tests {
         let compile = |cells: &[(CellAddress, usize)]| {
             let mut binary = BinaryCircuitBuilder::new()
                 .with_constant_folding()
-                .with_word_additions(0, RECOVERY_HASH_WORD_BUDGETS[1]);
+                .with_word_additions(0, PRF_WORD_BUDGET);
             for &(cell, bits) in cells {
                 let wires: Vec<_> = (0..bits).map(|_| binary.input().unwrap()).collect();
                 binary.bind(cell, &wires).unwrap();
@@ -418,7 +417,7 @@ mod tests {
                 layout.leaves,
                 layout.roots,
                 hashes,
-                RECOVERY_HASH_WORD_BUDGETS,
+                PRF_WORD_BUDGET,
             )
             .unwrap();
             HinokiKey::from_circuit_with_separated_binary(
