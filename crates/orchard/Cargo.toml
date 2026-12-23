@@ -130,11 +130,6 @@ harness = false
 required-features = ["test-dependencies"]
 
 [[bench]]
-name = "recovery"
-harness = false
-required-features = ["recovery-circuit"]
-
-[[bench]]
 name = "ironwood_k11_prover"
 harness = false
 required-features = ["test-dependencies", "circuit", "zip32-addresses"]
