@@ -636,10 +636,10 @@ impl InputNote {
         )?;
         config.root.bind(
             layouter.namespace(|| "recovery root"),
-            self.path
-                .as_ref()
-                .map(|path| Value::known(path.native_root()))
-                .unwrap_or_else(Value::unknown),
+            match &self.path {
+                Some(path) => Value::known(path.native_root().ok_or(Error::Synthesis)?),
+                None => Value::unknown(),
+            },
             &value,
         )?;
         Ok((nullifier, value))
