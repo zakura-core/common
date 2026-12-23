@@ -40,7 +40,7 @@ fn key(
 }
 
 fn check_digests(key: &HinokiKey, circuit_digest: &str, key_digest: &str) {
-    let hex = |digest| blake3::Hash::from_bytes(digest).to_hex();
+    let hex = |digest| blake2s_simd::Hash::from(digest).to_hex();
     assert_eq!(hex(key.circuit_digest()).as_str(), circuit_digest);
     assert_eq!(hex(key.key_digest()).as_str(), key_digest);
 }
@@ -68,8 +68,8 @@ fn product_gate_digests_are_pinned() {
     let key = key(4, &StaticCircuit, shape, BinaryCircuit::default());
     check_digests(
         &key,
-        "7e9b9e6122b5f810253645e3d80cefeba2d83ef82f782d5befefd544e0530fc8",
-        "6152a05b21a1e1ab275d4a31331fd7c9f1a6e042a92c632d64240ccef6f1398e",
+        "e2c785652287add84c7822b8df0131d318c05e4442edd1b65b515c480e9db157",
+        "b4d7fd9a6daa3383ff0a3a8f9be385f3cddeb7d5506fdd7fcc74fc657dd3c39d",
     );
 }
 
@@ -81,8 +81,8 @@ fn indexed_lookup_answers_are_pinned() {
     let key = key(11, &circuit, shape, BinaryCircuit::default());
     check_digests(
         &key,
-        "f6c9316967fd2c6805604b857fb11ad27e686291ad8774aae340e948cef19036",
-        "7bad97c71fdb6ba430bb7a6954dbc62106a3fed8953aaa41b6c85cdc178675a8",
+        "af80493b780c65b96cf0214cc13a7810ab673c91315e2beb6ad1f74fce3a301d",
+        "4afd4176f8a7a93385542557c4159a6dbf715f39d6bd6fa7120ddd217200ed92",
     );
     check_stored_proof(&key, "indexed_lookup_proof.bin", &[], || {
         key.prove_circuit_with_binary(&circuit, &[], &[])
@@ -97,8 +97,8 @@ fn binary_circuit_answers_are_pinned() {
     let key = key(4, &cells, shape, word_circuit());
     check_digests(
         &key,
-        "cbd590e415933e38a5564d37866cd8c75ae685687c739b96f977404ee0c8e175",
-        "3951ef47c3ee4d1675e40781a60f83beb41a2c01d94efbfb9f7bdbf7a722c1d8",
+        "329370f4b2f7a5e7959d7a2ce807b64e84eb128e0ee0298cb9b74a4bf43b977a",
+        "094a416db98035e29fb6071f9b0dd91442cdb3704f9c93664f2490fb8e0360b1",
     );
     check_stored_proof(&key, "binary_circuit_proof.bin", &[&public], || {
         key.prove_circuit_with_binary(&cells, &[&public], &inputs)

@@ -21,7 +21,7 @@ use crate::{
         Shape,
         bitz::{self, COLUMNS, LIMB_BITS, LIMBS},
     },
-    transcript::Blake3Transcript,
+    transcript::Blake2sTranscript,
 };
 
 const LIMB_MASK: u64 = (1 << LIMB_BITS) - 1;
@@ -39,7 +39,7 @@ impl SumcheckField for Fq2 {
         Self::from_bytes(&take(bytes)?)
     }
 
-    fn challenge(transcript: &mut Blake3Transcript) -> Self {
+    fn challenge(transcript: &mut Blake2sTranscript) -> Self {
         Self::sample(transcript)
     }
 }
@@ -150,7 +150,7 @@ impl Layout {
     fn mixes(
         &self,
         columns: &[u64; COLUMNS],
-        transcript: &mut Blake3Transcript,
+        transcript: &mut Blake2sTranscript,
     ) -> Option<[Fq2; COLUMNS]> {
         if columns
             .iter()
@@ -170,7 +170,7 @@ impl Layout {
         witness: &Packed,
         column_pads: &[u64],
         masks: &[[Fq2; 2]],
-        transcript: &mut Blake3Transcript,
+        transcript: &mut Blake2sTranscript,
     ) -> Option<(Proof, Terminal)> {
         let digit_table: Vec<_> = pallas_weights.iter().copied().map(digits).collect();
         let clear = self.column_sums(&digit_table, witness);
@@ -201,7 +201,7 @@ impl Layout {
         pallas_weights: &[Fp],
         log_bits: usize,
         proof: &Proof,
-        transcript: &mut Blake3Transcript,
+        transcript: &mut Blake2sTranscript,
     ) -> Option<Terminal> {
         let mixes = self.mixes(&proof.columns, transcript)?;
         let initial = combine_columns(&proof.columns, &mixes);

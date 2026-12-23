@@ -44,7 +44,7 @@ Both parties derive the challenges from the transcript with Fiat–Shamir.
 
 | Prover | Verifier |
 | --- | --- |
-| Packs groups of 128 witness bits into binary-field elements and includes the reduction pads. Applies the compact mask, Reed–Solomon encodes the interleaved message, and builds a salted BLAKE3 Merkle tree. Sends the root, public mixer seed, and two binding evaluations. | Absorbs the public instance, root, and binding data before deriving circuit challenges. Saves the root and evaluations for the final opening. |
+| Packs groups of 128 witness bits into binary-field elements and includes the reduction pads. Applies the compact mask, Reed–Solomon encodes the interleaved message, and builds a salted BLAKE2b-288 Merkle tree. Sends the root, public mixer seed, and two binding evaluations. | Absorbs the public instance, root, and binding data before deriving circuit challenges. Saves the root and evaluations for the final opening. |
 
 The root, opening parameters, and mixer seed determine the binding points.
 BEEP authenticates the two evaluations against the same commitment.
@@ -79,7 +79,7 @@ little-endian.
 
 | Part | Bytes |
 | --- | --- |
-| Merkle root | 32 |
+| Merkle root | 36 |
 | Mixer seed | 32 |
 | Two binding evaluations | 2 × 16 |
 | Proof-of-work nonce | 8 |
@@ -95,12 +95,62 @@ Its length can vary only in the number of Merkle siblings, which must lie
 between the smallest and largest multiproof for the key's query counts.
 Verification consumes every stream exactly and rejects otherwise.
 
-A transcript is a BLAKE3 hasher in key-derivation mode with a domain string
-as its context. To absorb a message it hashes a zero byte, the message length
-as 8 bytes, and the message. To sample $n$ bytes it hashes a one byte and $n$
-as 8 bytes, reads $n$ bytes of extended output, and hashes those bytes back
-in. Each tag, hash, integer, nonce, and field element is its own message
-unless stated otherwise.
+### Hash domains and byte streams
+
+For transcripts, key digests, work checks, and the compact mixer, initialize
+unkeyed BLAKE2s with a 32-byte digest and the eight personalization bytes
+`HinokiS1`. First hash the domain label's byte length as an 8-byte
+little-endian integer, then the label bytes. The relation digest uses
+`zcash/halo2-bitz/native-pallas-key/v1`.
+
+For each codeword Merkle leaf and parent, initialize unkeyed BLAKE2b
+with a 36-byte digest and personalization `HinokiB1` padded with eight
+zero bytes. Hash the domain label's byte length as an 8-byte little-endian
+integer, then the label bytes, then the payload described below. All roots
+and siblings carry the full 36-byte digest.
+
+To pin a verifier, use the [full key digest](../src/proof/mod.rs).
+Under `zcash/halo2-hinoki/key/v2`, hash the application domain's byte length
+as 8 little-endian bytes, the application domain, the 32-byte relation
+digest, the base-two logarithms of the row count and total witness grid
+size in bits (one byte each), then the six-byte opening frame. Append the
+target and field width (8 bytes each), Johnson slack log (4 bytes), binding
+sample count (8 bytes), the two effective slack logs (one byte each), and
+the sumcheck work threshold (4 bytes), with integers in little-endian order. Concatenate
+these fields directly. Only transcript operations use the markers below.
+
+All [BLAKE2Xs](https://www.blake2.net/blake2x.pdf) streams use unknown
+output length (`0xffff`), even for a short read. To expand a BLAKE2s digest,
+use its 32 bytes as the entire message of an unkeyed BLAKE2Xs stream.
+
+The prover also uses three keyed BLAKE2Xs streams. Each takes a 32-byte
+seed as the key and the literal label bytes as the entire message.
+
+| Purpose | Message | Seed | Output order |
+| --- | --- | --- | --- |
+| Row salts | `Hinoki/S1/row-salts` | Fresh random seed per commitment | Row $i$ reads 32 bytes at offset $32i$ |
+| Field masks | `Hinoki/S1/field-masks` | Fresh random seed per batch | 16 bytes per field element |
+| Binary weights | `Hinoki/S1/binary-weights` | Transcript sample | 16 bytes per bound bit |
+
+The verifier reproduces the binary weights from the transcript. The prover
+reveals the salts for the opened rows and keeps the salt and mask seeds private.
+
+### Transcript operations
+
+1. To absorb a message, hash `0x00`, the message length in bytes as an 8-byte
+   little-endian integer, then the message. Each tag, hash, integer, nonce,
+   and field element is a separate message unless stated otherwise.
+2. To sample $n$ bytes, hash the byte `0x01` and $n$ as an 8-byte
+   little-endian integer. Take a digest of the current state and read the
+   first $n$ bytes of its expansion. Hash those bytes directly back into
+   the running state without an absorption header.
+
+To check an implementation of the [hash suite](../src/suite.rs),
+start a fresh circuit transcript and absorb the integers 0 through 512,
+each as a separate 16-byte little-endian message. The first 16 sampled
+bytes, read as a little-endian integer, must equal
+`0x25fec0470a92680735a130244b04c994`. The [transcript test](../src/transcript/mod.rs)
+checks this value and the next three challenges.
 
 Hinoki chains four transcripts: the circuit transcript, the BitZ reduction
 transcript, the ring switch transcript, and the BEEP transcript. Each later
@@ -193,10 +243,11 @@ equations. The masked gate reduction then absorbs the tag
 - A Pallas message is a canonical 32-byte encoding. The verifier rejects any
   other encoding and absorbs each message as it reads it.
 - A Pallas challenge reduces 64 sampled bytes modulo the field order.
-- A work check samples a 32-byte seed from the transcript and hashes it with
-  an 8-byte nonce under the BLAKE3 context `zcash/halo2-blake3-bitz/work/v1`.
-  The first four digest bytes, read as an integer, must be below $2^{22}$,
-  which is 10 bits of work. The transcript then absorbs the nonce.
+- A work check samples a 32-byte seed from the transcript. Under the BLAKE2s
+  domain `zcash/halo2-blake2s-bitz/work/v1`, hash the seed followed by the
+  8-byte little-endian nonce. The first four digest bytes, read as a
+  little-endian integer, must be below $2^{22}$ for 10 bits of work.
+  The transcript then absorbs the nonce.
 - A work check precedes the challenge of each gate sumcheck round, the
   projection challenge, and the final challenge that batches the mask checks.
   The sacrifice challenges and the challenges of the batched product check
@@ -258,8 +309,9 @@ children with the linear term, and a final block of four challenges batches
 the mask checks.
 
 For the separated cell bindings the transcript absorbs the tag
-`Halo2 BitZ binary cell bindings v1` and samples a 32-byte seed. Keyed BLAKE3
-expands the seed into one 16-byte weight for each bound bit. To batch the
+`Halo2 BitZ binary cell bindings v1` and samples a 32-byte seed. Both sides
+use it as the key for the binary weights stream. Read one 16-byte weight
+per bit in binding order, starting at bit zero of each binding. To batch the
 binary claim with the arithmetic claim, the transcript absorbs the arithmetic
 target and the binary target, then samples one scalar. Neither step has a
 work check.
@@ -322,11 +374,12 @@ relation has factored lookup checks, then `masked binary reduction v1` and
   The transcript keeps a candidate that is prime and differs from the
   earlier primes, and absorbs it. The primes have no work check.
 - A block of $k$ challenges carries $\lceil \log_2 3k \rceil$ bits of work.
-  The check hashes the transcript's current 32-byte digest, the bit count as
-  4 bytes, and the nonce as 8 bytes under the BLAKE3 context
-  `Halo2 BitZ opening proof of work v1`. The first eight digest bytes, read
-  as an integer, must have at least that many leading zero bits. The
-  transcript then absorbs the nonce as 8 bytes.
+  Under the BLAKE2s domain `Halo2 BitZ opening proof of work v1`, hash the
+  transcript's current 32-byte digest, the bit count as 4 bytes, and the
+  nonce as 8 bytes, in that order. Both integers are little-endian. The
+  first eight digest bytes, read as a little-endian integer, must have at
+  least that many leading zero bits. The transcript then absorbs the
+  nonce as 8 bytes.
 - On the wire a nonce takes 2 bytes when the relation has factored lookup
   checks and 8 bytes otherwise.
 
@@ -440,16 +493,18 @@ target.
 - Query positions are the low bits of sampled field elements. Sampling
   repeats until the level has its number of distinct positions, which are
   then used in increasing order.
-- For each level the proof gives the opened rows, the Merkle siblings, and
+- For each level the proof gives the opened rows, the 36-byte siblings, and
   one 32-byte salt per row. At the final level each row omits the first lane
   whose fold weight is nonzero, and the verifier reconstructs it from the
   final message.
-- A leaf is the BLAKE3 hash of the salt and the row under the context
-  `Halo2 BitZ salted codeword Merkle leaf v1`. A node hashes its two children
-  under `Halo2 BitZ codeword Merkle node v1`. The multiproof gives, from the
-  leaves up and in increasing position order, each sibling that is not
-  itself on a queried path. The verifier rejects any other number of
-  siblings.
+- A leaf uses the domain `Halo2 BitZ salted codeword Merkle leaf v1`.
+  Its payload is the 32-byte salt followed by the complete row in lane
+  order, with each field element encoded as 16 little-endian bytes.
+- A parent uses the domain `Halo2 BitZ codeword Merkle node v1`. Its
+  payload is the left child's digest followed by the right child's digest.
+  The multiproof gives, from the leaves up and in increasing position order,
+  each sibling that is not itself on a queried path. The verifier rejects
+  any other number of siblings.
 - The verifier rejects a proof with bytes left over.
 
 [BEEP opening](../src/pcs/beep/mod.rs) · [Merkle multiproofs](../src/pcs/commitment.rs)
@@ -469,6 +524,10 @@ each of the 2,048 random pads at an anchor in the same message. The mixer
 spreads the pads across the final-fold blocks that hold data. The verifier
 extends the opening weights to cancel the pad contributions. The public
 mixer seed is bound into the transcript before the circuit reductions.
+Both sides hash the public seed under the BLAKE2s domain
+`Halo2 BEEP compact mixer v1` and expand the digest with unkeyed BLAKE2Xs.
+They consume the same stream across lanes, reading 8 bytes for each pad
+selection and 16 bytes per scale, drawing another scale if it is zero.
 Salted commitments encode one coset at a time and regenerate queried rows
 for the opening.
 

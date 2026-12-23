@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 
 use rand::{TryRng, rngs::SysRng};
 
-use super::commitment::{self, Code, Hash, NovelBasis, Oracle};
+use super::commitment::{self, Code, Hash, NovelBasis, Oracle, Seed};
 use crate::{
     binary_field::{F128 as F, ProductSum, dot, equality_table, interpolate},
-    transcript::Blake3Transcript,
+    transcript::Blake2sTranscript,
 };
 
 mod compact_mask;
@@ -26,12 +26,12 @@ const COMPACT_MASK_FLAGS: u8 = 0b1100_0000;
 const BINDING_SAMPLES: usize = 2;
 const BINDING_BYTES: usize = BINDING_SAMPLES * size_of::<F>();
 pub(crate) struct Binding {
-    pub(crate) mixer_seed: Hash,
+    pub(crate) mixer_seed: Seed,
     pub(crate) values: [u8; BINDING_BYTES],
 }
 
 impl Binding {
-    pub(crate) fn absorb(&self, transcript: &mut Blake3Transcript) {
+    pub(crate) fn absorb(&self, transcript: &mut Blake2sTranscript) {
         transcript.absorb_slice(&self.mixer_seed);
         transcript.absorb_slice(&self.values);
     }
@@ -161,16 +161,9 @@ impl Policy {
         let fields = self.view_count() - BINDING_SAMPLES;
         let levels = self.levels.len();
         let folds = self.packed_log - self.final_log();
-        let fixed = fields * size_of::<F>()
+        let mut fixed = fields * size_of::<F>()
             + 2 * (folds + levels) * size_of::<u64>()
             + (levels - 1) * size_of::<Hash>();
-        let Some(hashes) = len.checked_sub(fixed) else {
-            return false;
-        };
-        if !hashes.is_multiple_of(size_of::<Hash>()) {
-            return false;
-        }
-
         // Each queried row carries a salt. Only the multiproof sibling
         // count depends on the transcript and is checked exactly in verify.
         let mut min = 0;
@@ -179,10 +172,18 @@ impl Policy {
         for (level, geometry) in self.levels.iter().enumerate() {
             let security = self.security(&self.params(level, log), level);
             let (lo, hi) = commitment::sibling_bounds(security.queries, security.positions);
-            min += security.queries + lo;
-            max += security.queries + hi;
+            fixed += security.queries * size_of::<Seed>();
+            min += lo;
+            max += hi;
             log -= geometry.lanes_log;
         }
+        let Some(hashes) = len.checked_sub(fixed) else {
+            return false;
+        };
+        if !hashes.is_multiple_of(size_of::<Hash>()) {
+            return false;
+        }
+
         (min..=max).contains(&(hashes / size_of::<Hash>()))
     }
 
@@ -207,7 +208,7 @@ impl Policy {
                 .sum::<usize>()
     }
 
-    pub(super) fn prepare_message(&self, words: &[F]) -> Option<(Vec<F>, Hash)> {
+    pub(super) fn prepare_message(&self, words: &[F]) -> Option<(Vec<F>, Seed)> {
         let seed = random_seed()?;
         Some((self.mask_layout().mask(words, &seed)?, seed))
     }
@@ -231,7 +232,7 @@ impl Policy {
         ]
     }
 
-    pub(crate) fn update_key_digest(&self, digest: &mut blake3::Hasher) {
+    pub(crate) fn update_key_digest(&self, digest: &mut blake2s_simd::State) {
         digest.update(&self.frame());
         digest.update(&(TARGET as u64).to_le_bytes());
         digest.update(&(FIELD_BITS as u64).to_le_bytes());
@@ -240,20 +241,20 @@ impl Policy {
         digest.update(&self.slack_logs.unwrap_or([JOHNSON_SLACK_LOG as u8; 2]));
     }
 
-    fn bind_policy(&self, challenger: &mut Blake3Transcript, root: Hash, seed: &Hash) {
+    fn bind_policy(&self, challenger: &mut Blake2sTranscript, root: Hash, seed: &Seed) {
         challenger.absorb_slice(&root);
         challenger.absorb_slice(&self.frame());
         challenger.absorb_slice(&(self.data_words as u64).to_le_bytes());
         challenger.absorb_slice(seed);
     }
 
-    fn binding_points(&self, root: Hash, seed: &Hash) -> Vec<F> {
-        let mut challenger = Blake3Transcript::with_domain("Halo2 BEEP witness binding v1");
+    fn binding_points(&self, root: Hash, seed: &Seed) -> Vec<F> {
+        let mut challenger = Blake2sTranscript::with_domain("Halo2 BEEP witness binding v1");
         self.bind_policy(&mut challenger, root, seed);
         challenger.fields(BINDING_SAMPLES)
     }
 
-    fn binding_weights(&self, root: Hash, basis: &NovelBasis, seed: &Hash) -> Vec<Vec<F>> {
+    fn binding_weights(&self, root: Hash, basis: &NovelBasis, seed: &Seed) -> Vec<Vec<F>> {
         self.binding_points(root, seed)
             .into_iter()
             .map(|z| {
@@ -264,7 +265,7 @@ impl Policy {
 
     /// Openings must authenticate these samples. Absorb them before the
     /// first circuit challenge so that the circuit uses one list candidate.
-    pub(super) fn bind(&self, root: Hash, message: &[F], mixer_seed: Hash) -> Binding {
+    pub(super) fn bind(&self, root: Hash, message: &[F], mixer_seed: Seed) -> Binding {
         let weights = self.binding_weights(root, &NovelBasis::new(self.packed_log), &mixer_seed);
         let mut values = [0; BINDING_BYTES];
         for (dst, row) in values.as_chunks_mut().0.iter_mut().zip(weights) {
@@ -427,21 +428,21 @@ pub(super) fn commit(params: Code, message: &[F]) -> Option<Oracle> {
 #[cfg(all(test, feature = "device-key"))]
 thread_local! {
     /// A key and counter that replace the system generator on this thread.
-    static FIXED_RANDOMNESS: std::cell::Cell<Option<(Hash, u64)>> =
+    static FIXED_RANDOMNESS: std::cell::Cell<Option<(Seed, u64)>> =
         const { std::cell::Cell::new(None) };
 }
 
 /// Runs `prove` with every seed this thread draws derived from `key` and a
 /// counter, so a test can compare two provers byte for byte.
 #[cfg(all(test, feature = "device-key"))]
-pub(crate) fn with_fixed_randomness<T>(key: Hash, prove: impl FnOnce() -> T) -> T {
+pub(crate) fn with_fixed_randomness<T>(key: Seed, prove: impl FnOnce() -> T) -> T {
     FIXED_RANDOMNESS.with(|fixed| fixed.set(Some((key, 0))));
     let result = prove();
     FIXED_RANDOMNESS.with(|fixed| fixed.set(None));
     result
 }
 
-fn random_seed() -> Option<Hash> {
+fn random_seed() -> Option<Seed> {
     #[cfg(all(test, feature = "device-key"))]
     if let Some((key, counter)) = FIXED_RANDOMNESS.with(|fixed| fixed.get()) {
         FIXED_RANDOMNESS.with(|fixed| fixed.set(Some((key, counter + 1))));
@@ -450,16 +451,16 @@ fn random_seed() -> Option<Hash> {
             .finalize();
         return Some(*seed.as_bytes());
     }
-    let mut seed = [0; 32];
+    let mut seed = Seed::default();
     SysRng.try_fill_bytes(&mut seed).ok()?;
     Some(seed)
 }
 
-fn random_stream() -> Option<blake3::OutputReader> {
-    Some(blake3::Hasher::new_keyed(&random_seed()?).finalize_xof())
+fn random_stream() -> Option<crate::suite::Reader> {
+    Some(crate::suite::masks(&random_seed()?))
 }
 
-fn random_field(stream: &mut blake3::OutputReader) -> F {
+fn random_field(stream: &mut crate::suite::Reader) -> F {
     let mut bytes = [0; size_of::<F>()];
     stream.fill(&mut bytes);
     F::from_bytes(bytes)
@@ -557,7 +558,7 @@ enum Wire<'a> {
 }
 
 struct Transcript<'a> {
-    challenger: Blake3Transcript,
+    challenger: Blake2sTranscript,
     wire: Wire<'a>,
     grinding: Option<[Duration; 3]>,
 }
@@ -571,7 +572,7 @@ enum Work {
 impl<'a> Transcript<'a> {
     fn new(wire: Wire<'a>) -> Self {
         Self {
-            challenger: Blake3Transcript::with_domain("Halo2 BEEP opening v1"),
+            challenger: Blake2sTranscript::with_domain("Halo2 BEEP opening v1"),
             wire,
             grinding: None,
         }
@@ -652,7 +653,11 @@ impl<'a> Transcript<'a> {
         Some(values)
     }
 
-    fn hashes(&mut self, len: usize, produce: impl FnOnce() -> Vec<Hash>) -> Option<Vec<Hash>> {
+    fn framed_bytes<const N: usize>(
+        &mut self,
+        len: usize,
+        produce: impl FnOnce() -> Vec<[u8; N]>,
+    ) -> Option<Vec<[u8; N]>> {
         let hashes = self.fixed(len, produce)?;
         for root in &hashes {
             self.challenger.absorb_slice(root);
@@ -882,7 +887,8 @@ fn prove_or_verify(
                 Some(state) => Some(commit(new_params, &state.message)?),
                 None => None,
             };
-            let new_root = transcript.hashes(1, || vec![new_oracle.as_ref().unwrap().root()])?[0];
+            let new_root =
+                transcript.framed_bytes(1, || vec![new_oracle.as_ref().unwrap().root()])?[0];
             let pins: Vec<_> = transcript
                 .points(new_security.binding_samples(log))
                 .into_iter()
@@ -918,10 +924,10 @@ fn prove_or_verify(
             transcript.fields(security.queries * width, query_values)?
         };
         let hash_count = commitment::sibling_count(&indices, security.positions);
-        let siblings = transcript.hashes(hash_count, || {
+        let siblings = transcript.framed_bytes(hash_count, || {
             witness.as_ref().unwrap().oracle().open(&indices)
         })?;
-        let salts = transcript.hashes(indices.len(), || {
+        let salts = transcript.framed_bytes(indices.len(), || {
             witness.as_ref().unwrap().oracle().salts(&indices)
         })?;
         let leaf_hashes: Vec<_> = opened
@@ -1097,7 +1103,7 @@ mod tests {
             values: [2; BINDING_BYTES],
         };
         let claim = |weights: Vec<F>| PackedClaim {
-            root: [3; 32],
+            root: [3; size_of::<Hash>()],
             binding: &binding,
             context: [4; 32],
             weights,
@@ -1140,12 +1146,12 @@ mod tests {
         assert_eq!((first.queries, second.queries), (37, 28));
         // The opening carries 1,134 fields, 18 nonces, one new root and
         // 65 salts. The two trees need 15..=434 and 12..=312 siblings.
-        let fixed = 1_134 * 16 + 18 * 8 + (1 + 65) * 32;
-        let min = fixed + (15 + 12) * 32;
-        let max = fixed + (434 + 312) * 32;
+        let fixed = 1_134 * 16 + 18 * 8 + 36 + 65 * 32;
+        let min = fixed + (15 + 12) * 36;
+        let max = fixed + (434 + 312) * 36;
         assert!(smaller.accepts_proof_len(min));
         assert!(smaller.accepts_proof_len(max));
-        for bad_len in [min - 32, min + 1, max - 1, max + 32] {
+        for bad_len in [min - 36, min + 1, max - 1, max + 36] {
             assert!(!smaller.accepts_proof_len(bad_len));
         }
         assert_eq!((first.list, second.list), (4780, 430));

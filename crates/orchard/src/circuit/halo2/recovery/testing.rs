@@ -21,10 +21,9 @@ use proptest::{
 };
 
 use super::{
-    FIELD_BYTES, Fp, INSTANCE_COLUMNS, InputNote, Instance, IronwoodJoinSplit, NOTES, OutputNote,
-    SIGHASH_BYTES,
+    Fp, INSTANCE_COLUMNS, InputNote, Instance, IronwoodJoinSplit, NOTES, OutputNote, SIGHASH_BYTES,
     proof::{RecoveryKey, paths},
-    tree::{DEPTH, LegacyLeaf, RecoveryPath, RecoveryTree},
+    tree::{DEPTH, DIGEST_BYTES, LegacyLeaf, RecoveryPath, RecoveryTree},
 };
 
 /// Nonzero input values under the external and internal address scopes.
@@ -107,7 +106,7 @@ pub(super) fn fixture_with_output_rho(
         let path = if inputs[index] == 0 {
             RecoveryPath {
                 position: 0,
-                siblings: [[0; FIELD_BYTES]; DEPTH],
+                siblings: [[0; DIGEST_BYTES]; DEPTH],
                 leaf: leaf.encoded(),
             }
         } else {
@@ -212,7 +211,7 @@ impl RecoveryBenchmarkFixture {
         )
     }
 
-    /// Decode a proof and verify it against the public inputs and BLAKE3 anchor.
+    /// Decode a proof and verify it against the public inputs and BLAKE2b-288 anchor.
     pub fn decode_and_verify(&self, bytes: &[u8]) -> bool {
         self.key
             .decode_proof(&self.instances, bytes)

@@ -76,18 +76,18 @@ const BLOCK_WORDS: usize = 16;
 const BLOCK_BYTES: usize = BLOCK_WORDS * WORD_BYTES;
 /// The number of 64-bit words in a BLAKE2b-512 digest.
 pub const DIGEST_WORDS: usize = IV.len();
-/// Fanout 1, depth 1 and no key. The low byte takes the digest length in bytes.
+// Fanout 1, depth 1, no key. The low byte selects the digest length.
 const PARAMETER_WORD: u64 = 0x0101_0000;
+const FULL_DIGEST_BYTES: u8 = (DIGEST_WORDS * WORD_BYTES) as u8;
 /// The personalization fills the last two words of the parameter block.
 pub const PERSONALIZATION_BYTES: usize = 2 * WORD_BYTES;
 
-/// The chaining value before the first block of a hash with `digest_words` words of output.
 fn initial_state(
     personalization: &[u8; PERSONALIZATION_BYTES],
-    digest_words: usize,
+    digest_bytes: u8,
 ) -> [u64; DIGEST_WORDS] {
     let mut initial = IV;
-    initial[0] ^= PARAMETER_WORD | (digest_words * WORD_BYTES) as u64;
+    initial[0] ^= PARAMETER_WORD | u64::from(digest_bytes);
     for (word, personal) in initial[6..]
         .iter_mut()
         .zip(personalization.as_chunks::<WORD_BYTES>().0)
@@ -748,7 +748,7 @@ impl<'r, 'a> Blake2bHasher<'r, 'a> {
         message.resize(word_count * NIBBLES, self.constants[0].clone());
         let message = message.as_chunks::<NIBBLES>().0;
         let mut h =
-            initial_state(personalization, DIGEST_WORDS).map(|word| self.constant_word(word));
+            initial_state(personalization, FULL_DIGEST_BYTES).map(|word| self.constant_word(word));
         let blocks = message.as_chunks::<BLOCK_WORDS>().0;
         let last = blocks.len() - 1;
         for (index, block) in blocks.iter().enumerate() {

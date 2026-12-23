@@ -2,7 +2,7 @@
 
 use std::ops::{Add, Mul, Sub};
 
-use super::transcript::Blake3Transcript;
+use super::transcript::Blake2sTranscript;
 
 pub(crate) const MODULUS: u64 = u64::MAX - 58;
 const RADIX_RESIDUE: u64 = MODULUS.wrapping_neg();
@@ -121,7 +121,7 @@ impl Fq2 {
         ]))
     }
 
-    pub(crate) fn sample(transcript: &mut Blake3Transcript) -> Self {
+    pub(crate) fn sample(transcript: &mut Blake2sTranscript) -> Self {
         loop {
             let mut candidate = [0; 16];
             transcript.fill_sampling_bytes(&mut candidate);
@@ -219,8 +219,8 @@ mod tests {
             invalid[coordinate..coordinate + 8].copy_from_slice(&MODULUS.to_le_bytes());
             assert_eq!(Fq2::from_bytes(&invalid), None);
         }
-        let mut prover = Blake3Transcript::with_domain("Halo2 fp64 field test");
-        let mut verifier = Blake3Transcript::with_domain("Halo2 fp64 field test");
+        let mut prover = Blake2sTranscript::with_domain("Halo2 fp64 field test");
+        let mut verifier = Blake2sTranscript::with_domain("Halo2 fp64 field test");
         for _ in 0..32 {
             let sampled = Fq2::sample(&mut prover);
             assert_eq!(Fq2::sample(&mut verifier), sampled);

@@ -297,7 +297,6 @@ dependencies = [
  "cfg-if",
  "constant_time_eq",
  "cpufeatures 0.3.0",
- "rayon-core",
 ]
 
 [[package]]
@@ -3430,6 +3429,8 @@ dependencies = [
 name = "zakura-hinoki"
 version = "0.1.0"
 dependencies = [
+ "blake2b_simd",
+ "blake2s_simd",
  "blake3",
  "ff",
  "maybe-rayon",
@@ -3504,7 +3505,6 @@ version = "8.0.0-alpha.4"
 dependencies = [
  "aes",
  "blake2b_simd",
- "blake3",
  "corez",
  "criterion 0.5.1",
  "fpe",

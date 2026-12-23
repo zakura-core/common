@@ -10,7 +10,7 @@
 //! pad of every lane. A data word alone in its block would rest on a single
 //! pad, so the words below the first data word in its block are mixed too.
 
-use super::{F, Hash, random_fields};
+use super::{F, Seed, random_fields};
 use std::io::{BufReader, Read};
 
 pub(super) const PAD_WORDS: usize = 2048;
@@ -24,17 +24,17 @@ pub(super) struct Layout {
 impl Layout {
     /// Select distinct pads within each lane and exclude pads in that lane.
     /// Mixing starts at the block boundary at or below the first data word.
-    fn visit(&self, seed: &Hash, mut mix: impl FnMut(usize, usize, F)) -> Option<()> {
+    fn visit(&self, seed: &Seed, mut mix: impl FnMut(usize, usize, F)) -> Option<()> {
         let start = self.words.checked_sub(self.active)?;
         let first_block = start - start % self.final_lanes;
         if first_block < PAD_WORDS {
             return None;
         }
-        let mut hash = blake3::Hasher::new_derive_key("Halo2 BEEP compact mixer v1");
+        let mut hash = crate::suite::domain("Halo2 BEEP compact mixer v1");
         hash.update(seed);
         // Read the same byte stream in large chunks so the XOF can fill multiple
         // blocks at once. Keep any unused bytes across lanes and scale retries.
-        let mut stream = BufReader::new(hash.finalize_xof());
+        let mut stream = BufReader::new(crate::suite::expand(&hash));
         let mut available = Vec::with_capacity(PAD_WORDS);
         for lane in 0..self.final_lanes {
             available.clear();
@@ -60,7 +60,7 @@ impl Layout {
         Some(())
     }
 
-    pub(super) fn mask(&self, words: &[F], seed: &Hash) -> Option<Vec<F>> {
+    pub(super) fn mask(&self, words: &[F], seed: &Seed) -> Option<Vec<F>> {
         let (data, unused) = words.split_at_checked(self.active)?;
         if unused.iter().any(|&word| word != F::ZERO) {
             return None;
@@ -76,7 +76,7 @@ impl Layout {
         Some(message)
     }
 
-    pub(super) fn extend_weights(&self, weights: &[F], seed: &Hash) -> Option<Vec<F>> {
+    pub(super) fn extend_weights(&self, weights: &[F], seed: &Seed) -> Option<Vec<F>> {
         let (weights, unused) = weights.split_at_checked(self.active)?;
         if unused.iter().any(|&weight| weight != F::ZERO) {
             return None;
@@ -113,9 +113,9 @@ mod tests {
 
         // Replay the original small reads independently of the buffered
         // visitor. Each lane ends partway through a buffer for this layout.
-        let mut hash = blake3::Hasher::new_derive_key("Halo2 BEEP compact mixer v1");
+        let mut hash = crate::suite::domain("Halo2 BEEP compact mixer v1");
         hash.update(&seed);
-        let mut stream = hash.finalize_xof();
+        let mut stream = crate::suite::expand(&hash);
         let mut visits = visits.into_iter();
         let first_block = (layout.words - layout.active) / layout.final_lanes;
         for lane in 0..layout.final_lanes {
