@@ -28,6 +28,7 @@ maybe-rayon = { version = "0.1.0", default-features = false, optional = true }
 plotters = { version = "0.3.0", optional = true }
 aes = { version = "0.9", optional = true }
 blake2b_simd = { version = "1", default-features = false }
+blake2s_simd = { version = "1", default-features = false, optional = true }
 corez = { version = "0.1.1", features = ["alloc"], default-features = false }
 fpe = { version = "0.7", features = ["alloc"], default-features = false, optional = true }
 getset = "0.1"
@@ -99,7 +100,7 @@ prover-fingerprint = ["orchard-legacy?/prover-fingerprint", "zip32-addresses", "
 circuit-fixtures = ["orchard-legacy?/circuit-fixtures", "circuit"]
 # An experimental model of the ZIP 2005 recovery circuit, the IronwoodJoinSplit
 # statement, proved with the Hinoki backend.
-recovery-circuit = ["backend-halo2", "circuit", "dep:hinoki", "orchard-legacy/hinoki", "test-dependencies"]
+recovery-circuit = ["dep:blake2s_simd", "backend-halo2", "circuit", "dep:hinoki", "orchard-legacy/hinoki", "test-dependencies"]
 weighted-merkle = []
 x86_64-asm = ["sensei?/x86_64-asm", "orchard-legacy?/x86_64-asm"]
 aarch64-asm = ["sensei?/aarch64-asm", "orchard-legacy?/aarch64-asm"]

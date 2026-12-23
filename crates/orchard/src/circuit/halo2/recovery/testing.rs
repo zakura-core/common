@@ -211,7 +211,7 @@ impl RecoveryBenchmarkFixture {
         )
     }
 
-    /// Decode a proof and verify it against the public inputs and BLAKE2b-288 anchor.
+    /// Decode a proof and verify it against the public inputs and BLAKE2s-256 anchor.
     pub fn decode_and_verify(&self, bytes: &[u8]) -> bool {
         self.key
             .decode_proof(&self.instances, bytes)

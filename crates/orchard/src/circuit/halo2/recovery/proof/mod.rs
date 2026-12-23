@@ -26,7 +26,7 @@ const KEY_DIGEST: &[u8] =
 /// The net value leaving the pool uses the complete signed i64 range.
 const BALANCE_BITS: u8 = i64::BITS as u8;
 
-/// Budgets for three-operand word additions in BLAKE2b-288 membership and
+/// Budgets for three-operand word additions in BLAKE2s-256 membership and
 /// BLAKE2b PRFexpand. The compact proof also reserves masking words.
 const RECOVERY_HASH_WORD_BUDGETS: [usize; 2] = [3_900, 1_400];
 
