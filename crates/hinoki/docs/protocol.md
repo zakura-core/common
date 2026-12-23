@@ -130,7 +130,14 @@ rejects sums above the cap.
 The application supplies binary gates and binds bit intervals to Halo 2 cells
 at key generation. The Pallas circuit recomputes the note commitment coordinate
 `cmx` and uses the note's `rho`. The binary circuit hashes `cmx || rho` and
-follows the supplied BLAKE2b-288 Merkle path. It also checks the delegated BLAKE2b
+follows the supplied BLAKE2s-256 Merkle path. The recovery tree uses the BLAKE2s
+personalization field: `IRW1Leaf` for the 64-byte leaf, `IRW1Empt` for the
+empty message at an unused leaf, and `IRW1Nod` followed by one raw level
+byte (0 just above the leaves through 31 at the root) for parents. Hashing
+the left and right 32-byte digests in order takes one compression. The
+public anchor uses three little-endian 96-bit limbs, low limb first. The
+last limb holds 64 digest bits followed by 32 constrained zero bits.
+The binary circuit also checks the delegated BLAKE2b
 calls. The circuit constrains the computed root to the public anchor for a
 nonzero input. The note-tree anchor and the witness commitment $R_0$
 authenticate different objects.

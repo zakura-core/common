@@ -3504,6 +3504,7 @@ version = "8.0.0-alpha.4"
 dependencies = [
  "aes",
  "blake2b_simd",
+ "blake2s_simd",
  "corez",
  "criterion 0.5.1",
  "fpe",

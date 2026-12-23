@@ -1,4 +1,4 @@
-//! Personalized BLAKE2b over binary wires, and the binding to BLAKE2b-512 hashes that a
+//! Personalized BLAKE2b and BLAKE2s over binary wires, and the binding to BLAKE2b-512 hashes that a
 //! lane in capture mode delegates.
 
 use core::array;
@@ -65,6 +65,93 @@ pub fn hash_288(
     for (i, output) in digest.iter_mut().enumerate() {
         let half = array::from_fn(|bit| h[i / 2][(i % 2) * 32 + bit].clone());
         *output = commit_word(circuit, half)?;
+    }
+    Ok(digest)
+}
+
+/// Hash a byte-aligned message with unkeyed, personalized BLAKE2s-256.
+///
+/// BLAKE2s uses eight 32-bit digest words and an eight-byte personalization.
+/// The output words are in digest order, least-significant bit first.
+pub fn hash_256s(
+    circuit: &mut BinaryCircuitBuilder,
+    personalization: &[u8; 8],
+    message: &[BinaryWire],
+) -> Result<[[BinaryWire; 32]; 8], &'static str> {
+    if !message.len().is_multiple_of(u8::BITS as usize) {
+        return Err("BLAKE2s input must contain whole bytes");
+    }
+    if circuit.folds_constants() {
+        for wire in message {
+            circuit.validate(wire)?;
+        }
+    }
+    const IV: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    const ROTATIONS: [usize; 4] = [16, 12, 8, 7];
+    const BLOCK_WORDS_S: usize = 16;
+    const BLOCK_BITS_S: usize = 64 * u8::BITS as usize;
+    const PARAMETER_WORD: u32 = 0x0101_0000 | 32;
+
+    let mut h: [Word<32>; 8] = array::from_fn(|i| {
+        let mut value = IV[i];
+        if i == 0 {
+            value ^= PARAMETER_WORD;
+        } else if i == 6 {
+            value ^= u32::from_le_bytes(personalization[..4].try_into().unwrap());
+        } else if i == 7 {
+            value ^= u32::from_le_bytes(personalization[4..].try_into().unwrap());
+        }
+        constant_word(u64::from(value))
+    });
+    let blocks = message.len().div_ceil(BLOCK_BITS_S).max(1);
+    for index in 0..blocks {
+        let end = ((index + 1) * BLOCK_BITS_S).min(message.len());
+        let bits = &message[index * BLOCK_BITS_S..end];
+        let block: [Word<32>; BLOCK_WORDS_S] = array::from_fn(|word| {
+            array::from_fn(|bit| bits.get(word * 32 + bit).cloned().unwrap_or_default())
+        });
+        let mut iv = IV;
+        let count = (end / u8::BITS as usize) as u64;
+        iv[4] ^= count as u32;
+        iv[5] ^= (count >> 32) as u32;
+        if index + 1 == blocks {
+            iv[6] = !iv[6];
+        }
+        let mut state: [Word<32>; BLOCK_WORDS_S] = array::from_fn(|i| {
+            if i < 8 {
+                h[i].clone()
+            } else {
+                constant_word(u64::from(iv[i - 8]))
+            }
+        });
+        for order in SIGMA {
+            for (positions, words) in MIX_COLUMNS.into_iter().zip(order.as_chunks::<2>().0) {
+                mix(
+                    circuit,
+                    &mut state,
+                    positions,
+                    &block[words[0]],
+                    &block[words[1]],
+                    ROTATIONS,
+                )?;
+            }
+        }
+        for i in 0..8 {
+            let previous = h[i].clone();
+            h[i] = try_word(|bit| {
+                previous[bit]
+                    .clone()
+                    .xor(&state[i][bit])?
+                    .xor(&state[i + 8][bit])
+            })?;
+        }
+    }
+    let mut digest = array::from_fn(|_| constant_word(0));
+    for (output, word) in digest.iter_mut().zip(h) {
+        *output = commit_word(circuit, word)?;
     }
     Ok(digest)
 }

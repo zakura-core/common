@@ -63,7 +63,7 @@
 //!
 //! - It covers the keys that derive `rivk` from `sk`. The `qsk` branch of ZIP 2005 is
 //!   not constrained.
-//! - ZIP 2005 leaves the hash of the rehashed tree open. This model uses BLAKE2b-288.
+//! - ZIP 2005 leaves the hash of the rehashed tree open. This model uses BLAKE2s-256.
 //! - The proof binds `SigHash` through the transcript. A transaction validator
 //!   must supply the expected digest and check that the anchor is accepted.
 //! - The circuit permits the same note in both slots. `RecoveryKey` rejects
@@ -76,7 +76,7 @@
 //! masking for zero knowledge, the hash columns outside the arithmetic
 //! opening, and the masked fp64 bridge.
 //! The Pallas circuit binds the leaf data to the note and exposes it to the
-//! backend, which proves both BLAKE2b-288 paths against the public anchor. Key
+//! backend, which proves both BLAKE2s-256 paths against the public anchor. Key
 //! generation rejects a binary circuit that leaves a leaf or root cell unbound.
 //! The module is compiled only with the experimental
 //! `recovery-circuit` feature. Its tests synthesize the circuit many times over, so run
@@ -190,7 +190,7 @@ fn commit_bases(domain: OrchardCommitDomains) -> (pallas::Affine, pallas::Affine
 
 /// Region containing exactly the computed root's three 96-bit limbs.
 /// The binary membership circuit binds these advice cells to its hash output.
-const ROOT_REGION: &str = "BLAKE2b-288 recovery root";
+const ROOT_REGION: &str = "BLAKE2s-256 recovery root";
 
 /// Configuration of the IronwoodJoinSplit circuit.
 #[derive(Clone)]
