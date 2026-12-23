@@ -450,14 +450,13 @@ impl BinaryCircuit {
     /// group. Checked for every key layout; slot packing is checked later,
     /// only for a separated witness.
     pub(crate) fn check_alignment(&self) -> Result<(), &'static str> {
-        let aligned = self
-            .projection
-            .as_ref()
-            .is_some_and(|plan| plan.is_aligned());
+        let grouped = self
+            .aligned_projection()
+            .is_some_and(|projection| projection.groups != 0);
         if self.requires_alignment() && self.levels.len() > 2 {
             return Err("aligned projection does not support nested temporary products");
         }
-        if self.requires_alignment() && !aligned {
+        if self.requires_alignment() && !grouped {
             return Err(NO_ALIGNED_GROUP);
         }
         Ok(())
@@ -787,6 +786,7 @@ pub struct BinaryCircuitBuilder {
     projection_blocks: Vec<projection::Boundary>,
     alignment: Alignment,
     fold_constants: bool,
+    temporary_carries: bool,
     word_addition_budgets: [usize; 2],
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
 }
@@ -807,7 +807,8 @@ impl BinaryCircuitBuilder {
     /// changes the key digest and requires fresh proofs. The verification
     /// speedup depends on the fraction of work shared and the worker count.
     ///
-    /// If no group forms, the circuit keeps its ordinary layout. With a
+    /// If no group forms, the circuit keeps its ordinary layout, unless it has
+    /// temporary products (see [`Self::transient`]). With a
     /// separated binary witness, the key also tries to interleave grouped
     /// slots at the start of the binary-only region so each group shares
     /// low coordinates in the packed commitment. If packing fails, the
@@ -855,6 +856,38 @@ impl BinaryCircuitBuilder {
     /// Whether participating hash gadgets should fold constant inputs.
     pub fn folds_constants(&self) -> bool {
         self.fold_constants
+    }
+
+    /// Set whether participating hash gadgets, from here on, check the carries of
+    /// three-operand additions as temporary products (see [`Self::transient`]).
+    ///
+    /// This opts the circuit into the experimental proof format and changes
+    /// the circuit digest. Requires the `unstable-temporary-products` feature.
+    #[cfg(any(test, feature = "unstable-temporary-products"))]
+    pub fn with_temporary_carries(mut self, enabled: bool) -> Self {
+        self.temporary_carries = enabled;
+        self
+    }
+
+    /// Whether participating hash gadgets should use temporary carries.
+    pub fn temporary_carries(&self) -> bool {
+        self.temporary_carries
+    }
+
+    /// Compute the carry `linear XOR (a AND b)` of a participating hash gadget.
+    ///
+    /// The bit is a temporary if [`Self::temporary_carries`], and allocated
+    /// like [`Self::assign`]'s otherwise.
+    pub fn assign_carry(
+        &mut self,
+        linear: BinaryWire,
+        factors: [BinaryWire; 2],
+    ) -> Result<BinaryWire, &'static str> {
+        #[cfg(any(test, feature = "unstable-temporary-products"))]
+        if self.temporary_carries {
+            return self.transient(linear, factors);
+        }
+        self.assign(linear, Some(factors))
     }
 
     fn store_affine(&mut self, mut expression: AffineBuilder) -> Result<Affine, &'static str> {
@@ -1151,7 +1184,8 @@ impl BinaryCircuitBuilder {
     /// caches the routing and one schedule per batch width used, up to eight.
     /// Concurrent verifications share this metadata. Each has its own weights.
     /// Building the circuit stores an additional projection plan in memory.
-    /// Boundaries affect the digest and proof only when alignment forms a group.
+    /// Boundaries affect the digest and proof only when alignment forms a group
+    /// or orders temporary products.
     /// Without any calls the verifier retains its ordinary forward evaluation.
     pub fn projection_boundary(&mut self) {
         self.projection_blocks
