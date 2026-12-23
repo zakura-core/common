@@ -80,7 +80,7 @@ pub(super) fn compile(
         hash.bind(&mut builder.circuit)?;
         hash_bytes.push(hash.message_bytes());
     }
-    let circuit = builder.circuit.build();
+    let circuit = builder.circuit.build()?;
     let recipe = Recipe {
         input_count: circuit.input_count(),
         hash_bytes,
@@ -265,7 +265,7 @@ mod tests {
                 }
                 root_slots.push(root.iter().map(|wire| builder.circuit.wire_index(wire).unwrap()).collect::<Vec<_>>());
             }
-            let circuit = builder.circuit.build();
+            let circuit = builder.circuit.build().unwrap();
             let recipe = Recipe { input_count: circuit.input_count(), hash_bytes: Vec::new() };
             let expected_inputs = NOTES * (LEAF_FIELDS * CANONICAL_BITS + DEPTH * (1 + DIGEST_BYTES * u8::BITS as usize));
             prop_assert_eq!(circuit.input_count(), expected_inputs);

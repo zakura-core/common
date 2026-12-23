@@ -19,6 +19,7 @@ struct Position {
     width: usize,
     lane: usize,
     group: usize,
+    hidden: usize,
 }
 
 #[derive(Debug)]
@@ -27,6 +28,7 @@ pub(super) struct Layout {
     groups: Vec<usize>,
     gates: usize,
     products: usize,
+    temporary_products: usize,
 }
 
 impl Plan {
@@ -40,6 +42,12 @@ impl Plan {
         self.alignment
             .as_ref()
             .map(|layout| (layout.gates, layout.products))
+    }
+
+    pub(in crate::circuit::binary_circuit) fn aligned_temporary_count(&self) -> Option<usize> {
+        self.alignment
+            .as_ref()
+            .map(|layout| layout.temporary_products)
     }
 
     pub(crate) fn is_aligned(&self) -> bool {
@@ -80,16 +88,28 @@ impl Plan {
                 b.slots.len(),
                 b.derived.len(),
                 b.imports.len(),
+                b.layered.as_ptr(),
                 b.gates.as_ptr(),
                 b.definitions.as_ptr(),
             );
             candidates.entry(key).or_default().push(i);
         }
+        let hidden_count: usize = self.blocks.iter().map(|b| b.hidden_len).sum();
         let mut runs = vec![];
         for members in candidates.values() {
             let mut rest = &members[..];
-            while rest.len() >= 8 {
-                let width = 1 << rest.len().min(64).ilog2();
+            // A lane must fit the low half of each factored equality table.
+            // Keep the original layout for circuits without temporary products.
+            let limit = if self.blocks[members[0]].hidden_len == 0 {
+                64
+            } else {
+                let low = |n: usize| 1usize << n.next_power_of_two().ilog2().div_ceil(2);
+                256.min(low(gates))
+                    .min(low(products))
+                    .min(low(hidden_count))
+            };
+            while rest.len() >= 8 && limit >= 8 {
+                let width = 1 << rest.len().min(limit).ilog2();
                 runs.push(&rest[..width]);
                 rest = &rest[width..];
             }
@@ -102,6 +122,7 @@ impl Plan {
         let mut positions = vec![Position::default(); self.blocks.len()];
         let mut groups = vec![];
         let (mut gate, mut product) = (0, 0);
+        let mut hidden = 0usize;
         let mut place = |ids: &[usize], group: usize, positions: &mut [Position]| {
             let first = ids[0];
             let b = &self.blocks[first];
@@ -114,8 +135,10 @@ impl Plan {
                     width,
                     lane,
                     group,
+                    hidden,
                 };
             }
+            hidden += width * b.hidden_len;
             gate += width * (end.map_or(gates, |b| b.gate) - b.gate);
             product += width * (end.map_or(products, |b| b.product) - b.product);
         };
@@ -137,6 +160,7 @@ impl Plan {
             groups,
             gates,
             products,
+            temporary_products: hidden_count,
         });
     }
 
@@ -148,6 +172,12 @@ impl Plan {
             hash.update(b"hinoki-interleaved-projections-v1");
             hash.update(&(self.blocks.len() as u64).to_le_bytes());
             for (b, p) in self.blocks.iter().zip(&layout.positions) {
+                if b.hidden_len != 0 {
+                    hash.update(b"hidden-order-v1");
+                    for x in [p.hidden, b.hidden_start, b.hidden_len] {
+                        hash.update(&(x as u64).to_le_bytes());
+                    }
+                }
                 for value in [b.gate, b.product, p.gate, p.product, p.width, p.lane] {
                     hash.update(&(value as u64).to_le_bytes());
                 }
@@ -155,8 +185,9 @@ impl Plan {
         }
     }
 
-    // Only the prover needs dense maps, from construction order to
-    // sumcheck order. The verifier uses the compact positions directly.
+    // The prover and full-key verifier for temporary products use dense maps
+    // from construction order to sumcheck order. An aligned verifier-only key
+    // uses the compact positions directly.
     pub(crate) fn permutations(&self) -> Option<[Vec<u32>; 2]> {
         let layout = self.alignment.as_ref()?;
         let mut g = Vec::with_capacity(layout.gates);
@@ -224,9 +255,14 @@ impl Table<'_> {
     }
 }
 
-struct Template {
-    components: Vec<Components>,
-    scales: Vec<[F; 3]>,
+struct Template<const N: usize> {
+    components: Vec<Components<N>>,
+    scales: Vec<[F; N]>,
+}
+
+enum Templates {
+    Ordinary(Vec<Template<3>>),
+    Layered(Vec<Template<7>>),
 }
 
 impl Plan {
@@ -235,6 +271,45 @@ impl Plan {
         g: (&[F], &[F]),
         l: (&[F], &[F]),
         order: Option<&slots::SlotOrder>,
+    ) -> Option<(ProjectedSlots<'_>, F)> {
+        self.layer_project(g, l, order, None)
+    }
+
+    pub(crate) fn hidden_order(&self) -> Vec<u32> {
+        let layout = self.alignment.as_ref().unwrap();
+        let mut order = vec![u32::MAX; self.blocks.iter().map(|b| b.hidden_len).sum()];
+        for (b, p) in self.blocks.iter().zip(&layout.positions) {
+            for i in 0..b.hidden_len {
+                let dst = &mut order[p.hidden + p.lane + i * p.width];
+                assert_eq!(*dst, u32::MAX);
+                *dst = (b.hidden_start + i) as u32;
+            }
+        }
+        order
+    }
+
+    pub(crate) fn layer_project(
+        &self,
+        g: (&[F], &[F]),
+        l: (&[F], &[F]),
+        order: Option<&slots::SlotOrder>,
+        hidden: Option<(&[F], &[F], F, F)>,
+    ) -> Option<(ProjectedSlots<'_>, F)> {
+        // Choose the width once per proof. Ordinary circuits never allocate
+        // or evaluate the four additional terms for temporary products.
+        match hidden {
+            None => self.project_with(g, l, order, None, Templates::Ordinary),
+            Some(_) => self.project_with(g, l, order, hidden, Templates::Layered),
+        }
+    }
+
+    fn project_with<const N: usize>(
+        &self,
+        g: (&[F], &[F]),
+        l: (&[F], &[F]),
+        order: Option<&slots::SlotOrder>,
+        hidden: Option<(&[F], &[F], F, F)>,
+        store: fn(Vec<Template<N>>) -> Templates,
     ) -> Option<(ProjectedSlots<'_>, F)> {
         let layout = self.alignment.as_ref()?;
         let gates = Table(g.0, g.1);
@@ -247,10 +322,28 @@ impl Plan {
                 let p = layout.positions[i];
                 let (gs, gl) = gates.split(p.width);
                 let (ls, ll) = products.split(p.width);
-                let scales = gs.into_iter().zip(ls).map(|(x, y)| [x, y, x * y]).collect();
-                // Each register is linear in the three lane scales x, y
-                // and x*y. Route all three coefficients in one traversal.
-                let mut work = vec![Components([F::ZERO; 3]); b.work_len()];
+                let (hs, hl) = if b.hidden_len > 0 {
+                    let (lo, hi, _, _) = hidden?;
+                    Table(lo, hi).split(p.width)
+                } else {
+                    (vec![], vec![])
+                };
+                let scales = gs
+                    .into_iter()
+                    .zip(ls)
+                    .enumerate()
+                    .map(|(lane, (x, y))| {
+                        let mut scales = [F::ZERO; N];
+                        scales[..3].copy_from_slice(&[x, y, x * y]);
+                        if let Some(&z) = hs.get(lane) {
+                            scales[3..].copy_from_slice(&[z, z * x, z * y, z * x * y]);
+                        }
+                        scales
+                    })
+                    .collect();
+                // Gates seed x, y and x*y. A single layer of products adds
+                // z and its products with each of those three scales.
+                let mut work = vec![Components([F::ZERO; N]); b.work_len()];
                 b.evaluate_at(
                     &mut work,
                     &Table(&gl, g.1),
@@ -258,15 +351,30 @@ impl Plan {
                     p.gate / p.width,
                     p.product / p.width,
                 );
-                b.propagate(&mut work);
+                if b.hidden_len == 0 {
+                    b.propagate(&mut work);
+                } else {
+                    let (_, hi, left, right) = hidden?;
+                    b.layer_propagate(&mut work, |k, w| {
+                        let q = Table(&hl, hi).at(p.hidden / p.width + k);
+                        let mut a = [F::ZERO; N];
+                        let mut b = [F::ZERO; N];
+                        a[3] = q * left;
+                        let scale = q * right;
+                        for (out, &term) in b[4..].iter_mut().zip(&w.0[..3]) {
+                            *out = term * scale;
+                        }
+                        [Components(a), Components(b)]
+                    });
+                }
                 work.copy_within(b.imports_start().., 1 + b.slots.len());
                 work.truncate(1 + b.slots.len() + b.imports.len());
-                Template {
+                Some(Template {
                     components: work,
                     scales,
-                }
+                })
             })
-            .collect();
+            .collect::<Option<_>>()?;
 
         let prefix = order.map_or(0, |o| o.prefix);
         let bits = self.blocks.last()?.slots.end - prefix;
@@ -286,7 +394,23 @@ impl Plan {
             if p.width == 1 {
                 let mut evaluate = |work: &mut [F]| {
                     b.evaluate_at(work, &gates, &products, p.gate, p.product);
-                    constant += b.finish(i, work, &mut pending);
+                    if b.hidden_len == 0 {
+                        constant += b.finish(i, work, &mut pending);
+                    } else {
+                        for (reg, w) in std::mem::take(&mut pending[i]) {
+                            work[reg] += w;
+                        }
+                        let (lo, hi, left, right) = hidden?;
+                        b.layer_propagate(work, |k, w| {
+                            let q = Table(lo, hi).at(p.hidden + k);
+                            [q * left, q * right * w]
+                        });
+                        for (&(owner, r), &w) in b.imports.iter().zip(&work[b.imports_start()..]) {
+                            pending[owner].push((r, w));
+                        }
+                        constant += work[0];
+                    }
+                    Some(())
                 };
                 // Keep the returned buffer sized for outputs. Only blocks that
                 // outgrow its unfinished tail need separate temporary storage.
@@ -298,7 +422,7 @@ impl Plan {
                     {
                         storage.scratch = true;
                     }
-                    evaluate(&mut scratch);
+                    evaluate(&mut scratch)?;
                     buffer.extend_from_slice(&scratch[1..1 + n]);
                     continue;
                 }
@@ -312,7 +436,7 @@ impl Plan {
                 {
                     storage.in_place = true;
                 }
-                evaluate(work);
+                evaluate(work)?;
                 if start == 0 {
                     work.copy_within(1..1 + n, 0);
                 } else {
@@ -322,13 +446,12 @@ impl Plan {
                 continue;
             }
             let t = &templates[p.group];
-            let [x, y, z] = t.scales[p.lane];
+            let factors = t.scales[p.lane];
             let combine = |j: usize| {
                 let mut sum = ProductSum::default();
-                let [a, d, c] = t.components[j].0;
-                sum.add(a, x);
-                sum.add(d, y);
-                sum.add(c, z);
+                for (v, s) in t.components[j].0.into_iter().zip(factors) {
+                    sum.add(v, s);
+                }
                 sum.sum()
             };
             constant += combine(0);
@@ -365,7 +488,7 @@ impl Plan {
                 buffer,
                 offsets: Some(std::borrow::Cow::Owned(offsets)),
                 shared: order.map(|_| slots::Shared {
-                    templates,
+                    templates: store(templates),
                     updates,
                     #[cfg(test)]
                     storage,
@@ -373,6 +496,36 @@ impl Plan {
             },
             constant,
         ))
+    }
+}
+
+impl super::Block {
+    fn layer_propagate<C: super::execute::Coefficient>(
+        &self,
+        work: &mut [C],
+        weights: impl Fn(usize, C) -> [C; 2],
+    ) {
+        let mut code = &*self.layered;
+        let mut cursor = self.hidden_len;
+        for j in (1 + self.slots.len()..self.imports_start()).rev() {
+            let w = work[j];
+            let nonlinear = code[0] & super::PRODUCT != 0;
+            let mut send = |v: C| {
+                let n = (code[0] & !super::PRODUCT) as usize;
+                for &idx in &code[1..1 + n] {
+                    work[idx as usize] += v;
+                }
+                code = &code[1 + n..];
+            };
+            send(w);
+            if nonlinear {
+                cursor -= 1;
+                for v in weights(cursor, w) {
+                    send(v);
+                }
+            }
+        }
+        assert!(code.is_empty() && cursor == 0);
     }
 }
 
@@ -452,7 +605,7 @@ mod tests {
                 .collect();
             b.projection_boundary();
         }
-        b.build()
+        b.build().unwrap()
     }
 
     // Weight every gate, left factor and right factor (product weight times
@@ -528,7 +681,7 @@ mod tests {
             }
             b.projection_boundary();
         }
-        let circuit = b.build();
+        let circuit = b.build().unwrap();
         let plan = circuit.projection.as_ref().unwrap();
         assert_eq!(plan.alignment_counts()[1], 8);
         assert_eq!(
@@ -657,6 +810,20 @@ mod tests {
         };
         let gates = table(gate_count);
         let products = table(product_count);
+        // Packing ordinary blocks must not reserve the extra coefficients
+        // used to check temporary products.
+        let order = plan.slot_order(low, 0, |_| true).unwrap();
+        let (packed, _) = plan
+            .aligned_project(
+                (&gates.0, &gates.1),
+                (&products.0, &products.1),
+                Some(&order),
+            )
+            .unwrap();
+        assert!(matches!(
+            packed.shared.unwrap().templates,
+            Templates::Ordinary(_)
+        ));
         let at = |(lo, hi): &(Vec<F>, Vec<F>), i: usize| Table(lo, hi).at(i);
         let (expected, constant) = plan.project(
             |i| at(&gates, g[i] as usize),

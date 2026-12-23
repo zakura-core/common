@@ -1,6 +1,6 @@
 //! Put the repeated, binary-only slots first. All remaining slots retain
 //! their relative order, including every arithmetic word-addition interval.
-use super::{F, Plan, ProductSum, Table, Template, Weights};
+use super::{F, Plan, ProductSum, Table, Template, Templates, Weights};
 use crate::circuit::binary_circuit::NO_ALIGNED_GROUP;
 use std::ops::Range;
 
@@ -96,16 +96,30 @@ impl SlotOrder {
 pub(in crate::circuit::binary_circuit::projection) struct Shared {
     #[cfg(test)]
     pub(super) storage: super::tests::StoragePaths,
-    pub(super) templates: Vec<Template>,
+    pub(super) templates: Templates,
     pub(super) updates: Vec<(usize, Vec<(usize, F)>)>,
 }
 
 impl Shared {
     // Packed address = base + width * local_slot + lane. The low row
     // coordinates select the lane for every slot in this group. Contract
-    // those coordinates with each of the three lane scales just once.
+    // those coordinates with each lane scale just once.
     pub(in crate::circuit::binary_circuit::projection) fn evaluate(
         &self,
+        plan: &Plan,
+        rows: &[F],
+        columns: &[F],
+        address: impl Fn(usize) -> usize,
+    ) -> F {
+        match &self.templates {
+            Templates::Ordinary(t) => self.evaluate_templates(t, plan, rows, columns, address),
+            Templates::Layered(t) => self.evaluate_templates(t, plan, rows, columns, address),
+        }
+    }
+
+    fn evaluate_templates<const N: usize>(
+        &self,
+        templates: &[Template<N>],
         plan: &Plan,
         rows: &[F],
         columns: &[F],
@@ -115,7 +129,7 @@ impl Shared {
         let mut result = ProductSum::default();
         let mut lanes = vec![];
         let mut high = vec![];
-        for (&id, t) in layout.groups.iter().zip(&self.templates) {
+        for (&id, t) in layout.groups.iter().zip(templates) {
             let slots = &plan.blocks[id].slots;
             let width = t.scales.len();
             if lanes.len() != width {
@@ -124,7 +138,7 @@ impl Shared {
             let base = address(slots.start);
             // `Plan::slot_order` refuses any layout that breaks this.
             assert_eq!(base % width, 0, "misaligned shared slot group");
-            let mut scales = [F::ZERO; 3];
+            let mut scales = [F::ZERO; N];
             for (scale, &lane) in t.scales.iter().zip(&lanes) {
                 for (out, &x) in scales.iter_mut().zip(scale) {
                     *out += lane * x;
@@ -136,7 +150,7 @@ impl Shared {
                 let row = pos % high.len();
                 let count = (slots.len() - offset).min(high.len() - row);
                 let mut part = ProductSum::default();
-                let mut terms: [ProductSum; 3] = Default::default();
+                let mut terms: [ProductSum; N] = std::array::from_fn(|_| ProductSum::default());
                 let coefficients = &t.components[1 + offset..1 + offset + count];
                 for (entry, &weight) in coefficients.iter().zip(&high[row..row + count]) {
                     for (term, x) in terms.iter_mut().zip(entry.0) {

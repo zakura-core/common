@@ -35,6 +35,22 @@ impl Layout {
         self.round_words + TRIPLE_WORDS * self.layers
     }
 
+    pub(in crate::pcs) fn extend_circuit(&mut self, arity: usize) {
+        self.round_words += 1 + 2 * arity;
+        self.layers += 1;
+    }
+
+    /// Coordinates of the challenge that batches every product check.
+    pub(in crate::pcs) fn checks(self) -> usize {
+        PRODUCT_CHECKS * self.layers
+    }
+
+    // Each circuit layer starts with a scalar without a nonce. The generic
+    // layout pairs round messages across layers, so undo its extra pairs.
+    pub(in crate::pcs) fn circuit_proof_len(self, work_bytes: usize) -> usize {
+        self.proof_len(work_bytes) - (self.layers / 2) * work_bytes
+    }
+
     pub(in crate::pcs) fn proof_len(self, work_bytes: usize) -> usize {
         // Each layer sends two children and two sacrifice differences.
         // Each pair of round fields costs one nonce. The circuit's initial
@@ -200,9 +216,7 @@ impl<'a> State<'a> {
         mut claim: Affine,
     ) -> Option<(F, Vec<F>)> {
         let layout = self.layout;
-        if self.next_word != layout.round_words
-            || self.checks.len() != PRODUCT_CHECKS * layout.layers
-        {
+        if self.next_word != layout.round_words || self.checks.len() != layout.checks() {
             return None;
         }
         let batch = exchange.challenge(self.checks.len())?;

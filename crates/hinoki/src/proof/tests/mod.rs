@@ -341,7 +341,7 @@ fn direct_circuit_proof_round_trip_and_invalid_input() {
             &circuit,
             b"test circuit",
             shape.clone(),
-            builder.build(),
+            builder.build().unwrap(),
             profile,
         )
         .unwrap();

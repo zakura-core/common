@@ -39,3 +39,7 @@ multicore = ["halo2_proofs/multicore", "dep:maybe-rayon", "maybe-rayon/threads"]
 
 # Serialize a low-memory key for a device prover.
 device-key = ["dep:blake3", "dep:zstd", "dep:serde", "dep:postcard", "pasta_curves/serde"]
+
+# Temporary binary products checked in an experimental masked layer. Using one
+# changes a circuit's key and proof format, so the circuit's crate has to opt in.
+unstable-temporary-products = []
