@@ -63,9 +63,10 @@ fn stored_join_split_proof_verifies() {
 
     let public_len = instances.iter().map(Vec::len).sum::<usize>() * FIELD_BYTES;
     let (public, encoded_proof) = case.split_at(public_len);
-    let mut fields = public.chunks_exact(FIELD_BYTES).map(|bytes| {
-        Fp::from_repr_vartime(bytes.try_into().unwrap()).expect("canonical public input")
-    });
+    let (encodings, _) = public.as_chunks::<FIELD_BYTES>();
+    let mut fields = encodings
+        .iter()
+        .map(|bytes| Fp::from_repr_vartime(*bytes).expect("canonical public input"));
     let canonical: Vec<Vec<Fp>> = instances
         .iter()
         .map(|column| fields.by_ref().take(column.len()).collect())

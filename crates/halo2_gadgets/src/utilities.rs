@@ -8,14 +8,10 @@ use halo2_proofs::{
 
 use std::{any::Any, marker::PhantomData, ops::Range};
 
-#[cfg(feature = "unstable-hinoki")]
-pub(crate) mod binary_arx;
-pub mod blake3;
 pub mod cond_swap;
 pub mod decompose_running_sum;
+pub mod hinoki;
 pub mod lookup_range_check;
-pub mod reduction;
-pub mod rigidity;
 
 fn inverse_power_of_two<F: PrimeField>(exponent: usize) -> F {
     let exponent = u64::try_from(exponent).expect("the exponent fits into u64");

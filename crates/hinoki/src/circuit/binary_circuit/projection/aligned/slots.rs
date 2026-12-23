@@ -1,0 +1,166 @@
+//! Put the repeated, binary-only slots first. All remaining slots retain
+//! their relative order, including every arithmetic word-addition interval.
+use super::{F, Plan, ProductSum, Table, Template, Weights};
+use crate::circuit::binary_circuit::NO_ALIGNED_GROUP;
+use std::ops::Range;
+
+struct Segment {
+    source: Range<usize>,
+    first: usize,
+    stride: usize,
+}
+
+pub(crate) struct SlotOrder {
+    segments: Vec<Segment>,
+    pub(crate) prefix: usize,
+}
+
+impl Plan {
+    /// Pack grouped slots first, interleaved, from packed address `base`.
+    /// Returns why the packing does not apply, so the caller can fall back
+    /// to the original slot order or report the reason.
+    ///
+    /// The factored terminal evaluation splits each group's addresses into
+    /// a lane and a slot index. That needs every group's first address to
+    /// be a multiple of its width, and the width to fit within `rows`.
+    pub(crate) fn slot_order(
+        &self,
+        rows: usize,
+        base: usize,
+        binary_only: impl Fn(Range<usize>) -> bool,
+    ) -> Result<SlotOrder, &'static str> {
+        let layout = self.alignment.as_ref().ok_or(NO_ALIGNED_GROUP)?;
+        let mut prefix = 0;
+        let mut starts = Vec::new();
+        for &id in &layout.groups {
+            let width = layout.positions[id].width;
+            if width > rows {
+                return Err("aligned projection group is wider than the packed rows");
+            }
+            if (base + prefix) % width != 0 {
+                return Err("aligned projection group starts at a misaligned packed address");
+            }
+            starts.push(prefix);
+            prefix += width * self.blocks[id].slots.len();
+        }
+        let mut next = prefix;
+        let mut segments = Vec::new();
+        for (b, p) in self.blocks.iter().zip(&layout.positions) {
+            if b.slots.is_empty() {
+                continue;
+            }
+            let first = if p.width == 1 {
+                let start = next;
+                next += b.slots.len();
+                start
+            } else {
+                if !binary_only(b.slots.clone()) {
+                    return Err("aligned projection group contains a word-addition slot");
+                }
+                starts[p.group] + p.lane
+            };
+            segments.push(Segment {
+                source: b.slots.clone(),
+                first,
+                stride: p.width,
+            });
+        }
+        let end = self.blocks.last().map_or(0, |b| b.slots.end);
+        assert_eq!(next, end);
+        Ok(SlotOrder { segments, prefix })
+    }
+}
+
+impl SlotOrder {
+    pub(crate) fn index(&self, i: usize) -> usize {
+        let seg = &self.segments[self.segments.partition_point(|s| s.source.end <= i)];
+        seg.first + (i - seg.source.start) * seg.stride
+    }
+
+    pub(crate) fn reorder<T: Copy + Default>(&self, input: &[T]) -> Vec<T> {
+        let mut dst = vec![T::default(); input.len()];
+        for s in &self.segments {
+            let src = &input[s.source.clone()];
+            if s.stride == 1 {
+                dst[s.first..s.first + src.len()].copy_from_slice(src);
+            } else {
+                for (i, &x) in src.iter().enumerate() {
+                    dst[s.first + i * s.stride] = x;
+                }
+            }
+        }
+        dst
+    }
+}
+
+pub(in crate::circuit::binary_circuit::projection) struct Shared {
+    #[cfg(test)]
+    pub(super) storage: super::tests::StoragePaths,
+    pub(super) templates: Vec<Template>,
+    pub(super) updates: Vec<(usize, Vec<(usize, F)>)>,
+}
+
+impl Shared {
+    // Packed address = base + width * local_slot + lane. The low row
+    // coordinates select the lane for every slot in this group. Contract
+    // those coordinates with each of the three lane scales just once.
+    pub(in crate::circuit::binary_circuit::projection) fn evaluate(
+        &self,
+        plan: &Plan,
+        rows: &[F],
+        columns: &[F],
+        address: impl Fn(usize) -> usize,
+    ) -> F {
+        let layout = plan.alignment.as_ref().unwrap();
+        let mut result = ProductSum::default();
+        let mut lanes = vec![];
+        let mut high = vec![];
+        for (&id, t) in layout.groups.iter().zip(&self.templates) {
+            let slots = &plan.blocks[id].slots;
+            let width = t.scales.len();
+            if lanes.len() != width {
+                (lanes, high) = Table(rows, columns).split(width);
+            }
+            let base = address(slots.start);
+            // `Plan::slot_order` refuses any layout that breaks this.
+            assert_eq!(base % width, 0, "misaligned shared slot group");
+            let mut scales = [F::ZERO; 3];
+            for (scale, &lane) in t.scales.iter().zip(&lanes) {
+                for (out, &x) in scales.iter_mut().zip(scale) {
+                    *out += lane * x;
+                }
+            }
+            let mut pos = base / width;
+            let mut offset = 0;
+            while offset < slots.len() {
+                let row = pos % high.len();
+                let count = (slots.len() - offset).min(high.len() - row);
+                let mut part = ProductSum::default();
+                let mut terms: [ProductSum; 3] = Default::default();
+                let coefficients = &t.components[1 + offset..1 + offset + count];
+                for (entry, &weight) in coefficients.iter().zip(&high[row..row + count]) {
+                    for (term, x) in terms.iter_mut().zip(entry.0) {
+                        term.add(x, weight);
+                    }
+                }
+                for (term, scale) in terms.into_iter().zip(scales) {
+                    part.add(term.sum(), scale);
+                }
+                result.add(part.sum(), columns[pos / high.len()]);
+                offset += count;
+                pos += count;
+            }
+        }
+        for (id, updates) in &self.updates {
+            let first = address(plan.blocks[*id].slots.start);
+            let stride = layout.positions[*id].width;
+            for &(register, weight) in updates {
+                result.add(
+                    weight,
+                    Table(rows, columns).at(first + (register - 1) * stride),
+                );
+            }
+        }
+        result.sum()
+    }
+}

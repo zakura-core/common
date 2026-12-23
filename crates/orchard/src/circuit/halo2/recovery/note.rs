@@ -20,9 +20,11 @@ use crate::{
 };
 
 use crate::backend::halo2_gadgets::{
-    blake2b::{Blake2bConfig, Blake2bHasher, NIBBLES},
     ecc::chip::{CompleteCurveConfig, EccPoint},
-    utilities::reduction::{CanonicalWords, CheckedBit, CheckedWord, ReductionConfig},
+    utilities::hinoki::{
+        blake2b::{Blake2bConfig, Blake2bHasher, NIBBLES},
+        reduction::{CanonicalWords, CheckedBit, CheckedWord, ReductionConfig},
+    },
 };
 
 use super::{
@@ -218,7 +220,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::backend::halo2_gadgets::utilities::reduction::le_words;
+    use crate::backend::halo2_gadgets::utilities::hinoki::reduction::le_words;
     use crate::{
         NoteVersion, builder::testing::arb_spendable_note, note::PRF_EXPAND_PERSONALIZATION,
         spec::to_scalar,

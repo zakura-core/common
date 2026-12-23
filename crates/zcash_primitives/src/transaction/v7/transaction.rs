@@ -83,7 +83,7 @@ fn from_envelope(
             BundleId::COINBASE => &mut value_deltas.coinbase,
             BundleId::SAPLING => &mut shielded.sapling,
             BundleId::ORCHARD => &mut shielded.orchard,
-            BundleId::IRONWOOD => &mut shielded.ironwood,
+            BundleId::IRONWOOD | BundleId::IRONWOOD_OPAQUE_PAYLOADS => &mut shielded.ironwood,
             BundleId::FEE => &mut value_deltas.fee,
             BundleId::NSM => &mut value_deltas.nsm,
             _ => unreachable!("check_registered accepts only registered pairs"),
@@ -200,6 +200,7 @@ fn shielded_bundle<B>(
     }
 }
 
+/// Decodes an Orchard or Ironwood bundle using the variant in its effecting entry.
 fn orchard_protocol_bundle(
     bundle_type: BundleType,
     consensus_branch_id: BranchId,
@@ -218,7 +219,8 @@ fn orchard_protocol_bundle(
                 orchard_pool(bundle_type),
             )
             .ok_or_else(|| invalid("the Orchard-protocol pool is not active in this branch"))?;
-            let effects = effect.decode(|r| orchard_serialization::V7Effects::read(r))?;
+            let effects =
+                effect.decode(|r| orchard_serialization::V7Effects::read_for(effect.bundle, r))?;
             let auth = auth.decode(|r| effects.read_auth(r))?;
             effects.into_bundle(auth, value_balance, bundle_version)
         },
@@ -266,7 +268,7 @@ fn to_envelope(tx: &TransactionData<Authorized>) -> io::Result<Envelope> {
     }
     for (id, bundle) in [
         (BundleId::ORCHARD, &tx.orchard_bundle),
-        (BundleId::IRONWOOD, &tx.ironwood_bundle),
+        (shielded.ironwood_bundle, &tx.ironwood_bundle),
     ] {
         // Decoding derives the bundle version from the pool and branch, and every
         // transaction's bundles have that version, so the bundle round-trips.

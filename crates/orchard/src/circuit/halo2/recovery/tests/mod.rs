@@ -2,7 +2,7 @@
 
 use crate::backend::ff::{Field, PrimeField};
 use crate::backend::group::Curve;
-use crate::backend::halo2_gadgets::utilities::rigidity::{self, Lie};
+use crate::backend::halo2_gadgets::utilities::hinoki::rigidity::{self, Lie};
 use crate::backend::halo2_proofs::{
     circuit::Value,
     dev::{FailureLocation, MockProver, VerifyFailure},
