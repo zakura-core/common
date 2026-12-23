@@ -1,7 +1,7 @@
 //! Opaque bytes for requested Ironwood outputs and for actions added by the builder.
 //! Payloads are public. Distinctive padding can reveal which outputs are payments.
 
-use crate::bundle::opaque_payloads::{OpaquePayload, OpaquePayloadError, OpaquePayloadLen};
+use crate::bundle::opaque_payloads::OpaquePayload;
 use alloc::{sync::Arc, vec::Vec};
 use core::fmt;
 
@@ -20,8 +20,7 @@ pub enum FillerPayload {
     Random,
     /// Generate a fresh payload for each Action without a requested output.
     /// The wallet should match the format of its real payloads, including any
-    /// public metadata. The builder supplies its RNG and checks each result
-    /// against the length declared in [`OutputPayloads::new`].
+    /// public metadata. The builder supplies its RNG.
     Generator(Arc<FillerGenerator>),
 }
 
@@ -39,51 +38,26 @@ impl fmt::Debug for FillerPayload {
 /// The caller chooses how to fill the remaining actions. Note encryption is unchanged.
 #[derive(Clone, Debug)]
 pub struct OutputPayloads {
-    pub(super) payload_len: OpaquePayloadLen,
     pub(super) requested_outputs: Vec<OpaquePayload>,
     filler: FillerPayload,
 }
 
 impl OutputPayloads {
     /// Assigns `requested_outputs` to payments and then change in insertion order.
-    /// Actions without a requested output use `filler`. All payloads are `payload_len` bytes long.
-    ///
-    /// Returns [`OpaquePayloadError::LengthMismatch`] for the first requested payload, or fixed
-    /// filler, of another length. The number of payloads must match the number of requested outputs at build time.
-    pub fn new(
-        payload_len: OpaquePayloadLen,
-        requested_outputs: Vec<OpaquePayload>,
-        filler: FillerPayload,
-    ) -> Result<Self, OpaquePayloadError> {
-        let fixed_filler = match &filler {
-            FillerPayload::Fixed(payload) => Some(payload),
-            FillerPayload::Random | FillerPayload::Generator(_) => None,
-        };
-        if let Some(found) = requested_outputs
-            .iter()
-            .chain(fixed_filler)
-            .map(OpaquePayload::payload_len)
-            .find(|found| *found != payload_len)
-        {
-            return Err(OpaquePayloadError::LengthMismatch {
-                expected: payload_len,
-                found,
-            });
-        }
-        Ok(Self {
-            payload_len,
+    /// Actions without a requested output use `filler`.
+    pub fn new(requested_outputs: Vec<OpaquePayload>, filler: FillerPayload) -> Self {
+        Self {
             requested_outputs,
             filler,
-        })
+        }
     }
-
     #[cfg(feature = "prover")]
     pub(super) fn in_action_order(
         self,
         count: usize,
         metadata: &super::BundleMetadata,
         rng: &mut impl rand::Rng,
-    ) -> Result<super::OpaquePayloads, OpaquePayloadError> {
+    ) -> super::OpaquePayloads {
         let mut entries = alloc::vec![None; count];
         for (index, payload) in self.requested_outputs.into_iter().enumerate() {
             entries[metadata.output_indices[index]] = Some(payload);
@@ -91,26 +65,17 @@ impl OutputPayloads {
         let entries = entries
             .into_iter()
             .map(|entry| match (entry, &self.filler) {
-                (Some(payload), _) => Ok(payload),
-                (None, FillerPayload::Fixed(payload)) => Ok(payload.clone()),
+                (Some(payload), _) => payload,
+                (None, FillerPayload::Fixed(payload)) => payload.clone(),
                 (None, FillerPayload::Random) => {
-                    let mut bytes = alloc::vec![0; self.payload_len.get()];
+                    let mut bytes =
+                        alloc::vec![0; crate::bundle::opaque_payloads::OPAQUE_PAYLOAD_LEN];
                     rng.fill_bytes(&mut bytes);
-                    OpaquePayload::from_bytes(bytes)
+                    OpaquePayload::from_bytes(bytes).expect("fixed payload size")
                 }
-                (None, FillerPayload::Generator(generate)) => {
-                    let payload = generate(rng);
-                    let found = payload.payload_len();
-                    if found != self.payload_len {
-                        return Err(OpaquePayloadError::LengthMismatch {
-                            expected: self.payload_len,
-                            found,
-                        });
-                    }
-                    Ok(payload)
-                }
+                (None, FillerPayload::Generator(generate)) => generate(rng),
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect();
         super::OpaquePayloads::from_payloads(
             nonempty::NonEmpty::from_vec(entries).expect("a built bundle contains actions"),
         )
@@ -123,10 +88,7 @@ mod tests {
     use crate::{
         Address,
         builder::{BuildError, Builder, BundleType},
-        bundle::{
-            BundleVersion, Flags,
-            opaque_payloads::{OpaquePayload, OpaquePayloadError, OpaquePayloadLen},
-        },
+        bundle::{BundleVersion, Flags, opaque_payloads::OpaquePayload},
         keys::{FullViewingKey, PreparedIncomingViewingKey, Scope, SpendingKey},
         note_encryption::IronwoodDomain,
         tree::Anchor,
@@ -157,16 +119,11 @@ mod tests {
     }
 
     fn payload(byte: u8) -> OpaquePayload {
-        OpaquePayload::from_bytes(vec![byte]).unwrap()
+        OpaquePayload::from_bytes(vec![byte; 1600]).unwrap()
     }
 
     fn with_padding(requested_outputs: Vec<OpaquePayload>) -> OutputPayloads {
-        OutputPayloads::new(
-            OpaquePayloadLen::new(1).unwrap(),
-            requested_outputs,
-            FillerPayload::Fixed(payload(0)),
-        )
-        .unwrap()
+        OutputPayloads::new(requested_outputs, FillerPayload::Fixed(payload(0)))
     }
 
     /// With more spends than requested outputs, the requested outputs, change included,
@@ -216,7 +173,7 @@ mod tests {
         let filler = FillerPayload::Generator(Arc::new(move |_| {
             fillers[counter.fetch_add(1, Ordering::Relaxed)].clone()
         }));
-        let payloads = OutputPayloads::new(requested[0].payload_len(), requested, filler).unwrap();
+        let payloads = OutputPayloads::new(requested, filler);
         builder.enable_opaque_payloads(payloads).unwrap();
         let (bundle, meta) = builder.build::<i64>(rng()).unwrap().unwrap();
         assert_eq!(calls.load(Ordering::Relaxed), 2);
@@ -224,14 +181,14 @@ mod tests {
         assert_eq!(entries.payload_count(), 4);
         let paid = meta.output_action_index(0).unwrap();
         let change = meta.output_action_index(1).unwrap();
-        assert_eq!(entries.payload(paid).unwrap(), &[1]);
-        assert_eq!(entries.payload(change).unwrap(), &[2]);
+        assert_eq!(entries.payload(paid).unwrap(), &[1; 1600]);
+        assert_eq!(entries.payload(change).unwrap(), &[2; 1600]);
         let padding: Vec<_> = entries
             .payloads()
             .enumerate()
             .filter_map(|(i, bytes)| (i != paid && i != change).then_some(bytes))
             .collect();
-        assert_eq!(padding, [&[3], &[4]]);
+        assert_eq!(padding, [&[3; 1600], &[4; 1600]]);
         assert_eq!(
             bundle.clone().with_opaque_payloads(entries.clone()).err(),
             Some(crate::bundle::BundleError::OpaquePayloadsAlreadySet)
@@ -273,39 +230,14 @@ mod tests {
         let entries = bundle.opaque_payloads().unwrap();
         let change = meta.output_action_index(0).unwrap();
         let paired = meta.spend_action_index(0).unwrap();
-        assert_eq!(entries.payload(change).unwrap(), &[1]);
-        assert_eq!(entries.payload(paired).unwrap(), &[0]);
+        assert_eq!(entries.payload(change).unwrap(), &[1; 1600]);
+        assert_eq!(entries.payload(paired).unwrap(), &[0; 1600]);
         let internal = PreparedIncomingViewingKey::new(&owner.to_ivk(Scope::Internal));
         let action = &bundle.actions()[change];
         let (note, address, _) =
             try_note_decryption(&IronwoodDomain::for_action(action), &internal, action).unwrap();
         assert_eq!(address, change_address);
         assert_eq!(note.value(), NoteValue::from_raw(PAID_VALUE));
-    }
-
-    #[test]
-    fn generated_filler_must_match_declared_length_even_without_payments() {
-        let version = BundleVersion::ironwood_v3();
-        let mut builder = Builder::new(
-            BundleType::Transactional {
-                bundle_required: true,
-                pad_to_minimum: None,
-            },
-            version,
-            version.default_flags(),
-            Anchor::empty_tree(),
-        )
-        .unwrap();
-        let filler = FillerPayload::Generator(Arc::new(|_| payload(1)));
-        let declared = OpaquePayloadLen::MIN;
-        builder
-            .enable_opaque_payloads(OutputPayloads::new(declared, vec![], filler).unwrap())
-            .unwrap();
-        assert!(matches!(
-            builder.build::<i64>(rng()),
-            Err(BuildError::InvalidFillerPayload(OpaquePayloadError::LengthMismatch {expected, found}))
-                if expected == declared && found == payload(1).payload_len()
-        ));
     }
 
     #[test]
@@ -327,34 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn fixed_entries_have_the_declared_length() {
-        const LEN: usize = 24;
-        const FILL: u8 = 0x5c;
-        let len = OpaquePayloadLen::new(LEN).unwrap();
-        let payload = |len| OpaquePayload::from_bytes(vec![FILL; len]).unwrap();
-        let mismatch = Some(OpaquePayloadError::LengthMismatch {
-            expected: len,
-            found: OpaquePayloadLen::new(LEN + 1).unwrap(),
-        });
-        assert_eq!(
-            OutputPayloads::new(
-                len,
-                vec![payload(LEN), payload(LEN + 1)],
-                FillerPayload::Random
-            )
-            .err(),
-            mismatch
-        );
-        assert_eq!(
-            OutputPayloads::new(
-                len,
-                vec![payload(LEN)],
-                FillerPayload::Fixed(payload(LEN + 1))
-            )
-            .err(),
-            mismatch
-        );
-
+    fn random_padding_preserves_requested_entries() {
         let mut builder = ironwood_builder(
             BundleVersion::ironwood_v3().default_flags(),
             Anchor::empty_tree(),
@@ -371,20 +276,16 @@ mod tests {
             )
             .unwrap();
         builder
-            .enable_opaque_payloads(
-                OutputPayloads::new(len, vec![payload(LEN)], FillerPayload::Random).unwrap(),
-            )
+            .enable_opaque_payloads(OutputPayloads::new(vec![payload(9)], FillerPayload::Random))
             .unwrap();
-        assert_eq!(builder.opaque_payload_len(), Some(len));
         let (bundle, meta) = builder.build::<i64>(rng()).unwrap().unwrap();
         let opaque_payloads = bundle.opaque_payloads().unwrap();
-        assert_eq!(opaque_payloads.payload_len(), len);
         let paid = meta.output_action_index(0).unwrap();
         for (index, bytes) in opaque_payloads.payloads().enumerate() {
             if index == paid {
-                assert_eq!(bytes, payload(LEN).as_bytes());
+                assert_eq!(bytes, payload(9).as_bytes());
             } else {
-                assert_ne!(bytes, payload(LEN).as_bytes(), "action {index}");
+                assert_ne!(bytes, payload(9).as_bytes(), "action {index}");
             }
         }
     }

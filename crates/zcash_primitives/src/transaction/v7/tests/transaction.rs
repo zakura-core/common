@@ -427,8 +427,7 @@ pub(super) fn shaped_tx(parts: &VectorParts, shape: Shape) -> (Transaction, Spen
     shaped_tx_with_ironwood_actions(parts, shape, 2)
 }
 
-/// Use a single Action as well as the usual two to check that empty payloads
-/// commit to the number of Actions, even though both encode as one zero byte.
+/// Generate vectors with one or two Ironwood Actions.
 pub(super) fn shaped_tx_with_ironwood_actions(
     parts: &VectorParts,
     shape: Shape,
