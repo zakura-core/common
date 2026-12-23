@@ -1158,6 +1158,10 @@ pub struct ConstraintSystem<F: Field> {
     #[cfg(feature = "unstable-hinoki")]
     pub(crate) binary_bound_advice: std::collections::BTreeMap<usize, BinaryBindingRequirement>,
 
+    // Advice columns whose cells hold at most this many bits.
+    #[cfg(feature = "unstable-hinoki")]
+    pub(crate) advice_widths: std::collections::BTreeMap<usize, usize>,
+
     // Configuration is infallible. Remember an invalid binding request until
     // Hinoki key generation can return an error.
     #[cfg(feature = "unstable-hinoki")]
@@ -1211,6 +1215,8 @@ impl<F: Field> Default for ConstraintSystem<F> {
             minimum_degree: None,
             #[cfg(feature = "unstable-hinoki")]
             binary_bound_advice: Default::default(),
+            #[cfg(feature = "unstable-hinoki")]
+            advice_widths: Default::default(),
             #[cfg(feature = "unstable-hinoki")]
             invalid_query: false,
         }
@@ -1308,6 +1314,29 @@ impl<F: Field> ConstraintSystem<F> {
     {
         self.invalid_query |= !(1..=F::NUM_BITS as usize).contains(&width);
         self.register_binary_binding(column, context, Some(width));
+    }
+
+    /// Require every cell of `column` to hold an integer below `2^width`, for a
+    /// `width` below the bits of the field. The requirement follows a cell to whatever
+    /// a copy constraint identifies it with.
+    ///
+    /// Hinoki stores such a cell in `width` bits, which is the whole of the check.
+    /// [`keygen_vk`] and [`keygen_pk`] reject the circuit, as they cannot enforce it,
+    /// and [`MockProver`] does not check it.
+    ///
+    /// [`keygen_vk`]: crate::plonk::keygen_vk
+    /// [`keygen_pk`]: crate::plonk::keygen_pk
+    /// [`MockProver`]: crate::dev::MockProver
+    #[cfg(feature = "unstable-hinoki")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-hinoki")))]
+    pub fn require_advice_width(&mut self, column: Column<Advice>, width: usize)
+    where
+        F: ff::PrimeField,
+    {
+        // A cell of as many bits as the field has could hold its value plus the modulus.
+        self.invalid_query |= column.index >= self.num_advice_columns
+            || !(1..F::NUM_BITS as usize).contains(&width)
+            || self.advice_widths.insert(column.index, width).is_some();
     }
 
     #[cfg(feature = "unstable-hinoki")]

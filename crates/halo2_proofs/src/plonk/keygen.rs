@@ -106,14 +106,16 @@ where
     (domain, cs, config)
 }
 
-/// This backend has no binary circuit, so it cannot check the bindings that a
-/// circuit requires.
+/// This backend has no binary circuit and stores every cell as a field element, so it
+/// cannot check the bindings or the cell widths that a circuit requires.
 #[cfg(feature = "unstable-hinoki")]
 fn reject_binary_bindings<F: Field>(cs: &ConstraintSystem<F>) -> Result<(), Error> {
-    if cs.binary_bound_advice.is_empty() {
-        Ok(())
-    } else {
+    if !cs.binary_bound_advice.is_empty() {
         Err(Error::BinaryBindingRequired)
+    } else if !cs.advice_widths.is_empty() {
+        Err(Error::AdviceWidthRequired)
+    } else {
+        Ok(())
     }
 }
 
@@ -918,10 +920,12 @@ mod binary_binding_tests {
     };
 
     /// Assigns one cell of a column that, when `DELEGATED`, only a binary circuit
-    /// constrains.
-    struct Delegated<const DELEGATED: bool>;
+    /// constrains, and that, when `NARROW`, has a required width.
+    struct Delegated<const DELEGATED: bool, const NARROW: bool = false>;
 
-    impl<const DELEGATED: bool> Circuit<pallas::Base> for Delegated<DELEGATED> {
+    impl<const DELEGATED: bool, const NARROW: bool> Circuit<pallas::Base>
+        for Delegated<DELEGATED, NARROW>
+    {
         type Config = Column<Advice>;
         type FloorPlanner = SimpleFloorPlanner;
 
@@ -933,6 +937,9 @@ mod binary_binding_tests {
             let column = meta.advice_column();
             if DELEGATED {
                 meta.require_binary_binding(column);
+            }
+            if NARROW {
+                meta.require_advice_width(column, 4);
             }
             column
         }
@@ -968,6 +975,20 @@ mod binary_binding_tests {
         assert!(matches!(
             keygen_pk(&params, vk, &Delegated::<true>),
             Err(Error::BinaryBindingRequired)
+        ));
+    }
+
+    #[test]
+    fn native_keygen_rejects_cells_that_require_a_width() {
+        let params = Params::<vesta::Affine>::new(4);
+        assert!(matches!(
+            keygen_vk(&params, &Delegated::<false, true>),
+            Err(Error::AdviceWidthRequired)
+        ));
+        let vk = keygen_vk(&params, &Delegated::<false>).unwrap();
+        assert!(matches!(
+            keygen_pk(&params, vk, &Delegated::<false, true>),
+            Err(Error::AdviceWidthRequired)
         ));
     }
 }

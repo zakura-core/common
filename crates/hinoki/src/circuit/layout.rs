@@ -543,6 +543,25 @@ impl Layout {
             }
         }
 
+        // A declared width holds for every cell of the column, assigned or not,
+        // and for whatever a copy replaces the cell by.
+        for (column, width) in data.advice_widths() {
+            if column >= data.num_advice_columns() {
+                return Err(INCONSISTENT_QUERIES);
+            }
+            for row in 0..rows {
+                match aliases.get(column * rows + row) {
+                    Atom::Cell(cell) => {
+                        widths[cell as usize] = widths[cell as usize].min(width as u8)
+                    }
+                    Atom::Const(value) if usize::from(bits(value)) > width => {
+                        return Err("a constant exceeds the width of its advice column");
+                    }
+                    Atom::Const(_) => {}
+                }
+            }
+        }
+
         // A fixed factor disables most gates on most rows. A product whose
         // left factor is zero is zero without specializing the right one.
         fn specialize_with(expr: &Expression<Fp>, leaf: &impl Fn(&Expression<Fp>) -> Expr) -> Expr {
