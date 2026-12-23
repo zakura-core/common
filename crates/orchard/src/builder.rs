@@ -10,7 +10,9 @@ use core::iter;
 
 use crate::backend::pallas;
 use rand::{CryptoRng, Rng, prelude::SliceRandom};
-use zcash_note_encryption::ENC_CIPHERTEXT_SIZE;
+#[cfg(feature = "prover")]
+use zcash_note_encryption::OUT_CIPHERTEXT_SIZE;
+use zcash_note_encryption::{Domain, ENC_CIPHERTEXT_SIZE};
 
 pub mod opaque_payloads;
 use crate::bundle::{BundleError, opaque_payloads::OpaquePayloads};
@@ -28,7 +30,7 @@ use crate::{
         SpendValidatingKey, SpendingKey,
     },
     note::{ExtractedNoteCommitment, Note, NoteVersion, Nullifier, Rho, TransmittedNoteCiphertext},
-    note_encryption::OrchardNoteEncryption,
+    note_encryption::{HybridContext, HybridContribution, OrchardNoteEncryption},
     primitives::redpallas::{self, Binding, SpendAuth},
     tree::{Anchor, MerklePath},
     value::{self, BalanceError, NoteValue, ValueCommitTrapdoor, ValueCommitment, ValueSum},
@@ -249,6 +251,8 @@ pub enum BuildError {
         /// Number of supplied payloads.
         payloads: usize,
     },
+    /// A hybrid-encrypted output requires opaque payloads to be enabled on the bundle.
+    HybridOutputRequiresOpaquePayloads,
 }
 
 impl fmt::Display for BuildError {
@@ -317,6 +321,9 @@ impl fmt::Display for BuildError {
             PayloadCountMismatch { outputs, payloads } => write!(
                 f,
                 "Received {payloads} payloads for {outputs} requested outputs."
+            ),
+            HybridOutputRequiresOpaquePayloads => f.write_str(
+                "Hybrid-encrypted Ironwood outputs require opaque payloads to be enabled.",
             ),
         }
     }
@@ -389,6 +396,8 @@ pub enum OutputError {
     CrossAddressDisabled,
     /// The full viewing key provided does not own the recipient address.
     RecipientNotOwned,
+    /// Hybrid note encryption is only supported for Ironwood bundles.
+    HybridNotSupported,
 }
 
 impl fmt::Display for OutputError {
@@ -402,6 +411,7 @@ impl fmt::Display for OutputError {
                  add_change_output for wallet-controlled change"
             }
             RecipientNotOwned => "FullViewingKey does not own the recipient address",
+            HybridNotSupported => "Hybrid note encryption is only supported for Ironwood bundles",
         })
     }
 }
@@ -565,6 +575,17 @@ pub struct OutputInfo {
     /// value, and classifies it as a dummy output it tolerates -- rather than reconstructing the
     /// expected ciphertext and rejecting the mismatch.
     randomized_ciphertext: bool,
+    /// Optional hybrid encryption parameters bound to the action's opaque payload.
+    hybrid: Option<OutputHybridEncryption>,
+}
+
+/// Hybrid encryption parameters stored on an [`OutputInfo`].
+///
+/// The contribution is redacted in `Debug` output and cleared on drop.
+#[derive(Debug)]
+struct OutputHybridEncryption {
+    contribution: HybridContribution,
+    context: HybridContext,
 }
 
 impl OutputInfo {
@@ -583,6 +604,7 @@ impl OutputInfo {
             memo,
             note_version,
             randomized_ciphertext: false,
+            hybrid: None,
         }
     }
 
@@ -605,6 +627,7 @@ impl OutputInfo {
             memo: [0u8; 512],
             note_version,
             randomized_ciphertext: matches!(spent_scope, Scope::External),
+            hybrid: None,
         }
     }
 
@@ -630,12 +653,66 @@ impl OutputInfo {
         &self,
         cv_net: &ValueCommitment,
         nf_old: Nullifier,
+        opaque_payload: Option<&[u8]>,
         mut rng: impl Rng,
     ) -> (Note, ExtractedNoteCommitment, TransmittedNoteCiphertext) {
         let rho = Rho::from_nf_old(nf_old);
         let note = Note::new(self.recipient, self.value, rho, self.note_version, &mut rng);
         let cm_new = note.commitment();
         let cmx = cm_new.into();
+
+        if let Some(hybrid) = &self.hybrid {
+            let payload = opaque_payload
+                .expect("Builder::build ensures opaque payloads are present for hybrid outputs");
+            let esk = crate::note_encryption::IronwoodDomain::derive_esk(&note)
+                .expect("Ironwood notes always have an ephemeral secret key");
+            let ephemeral_key = crate::note_encryption::IronwoodDomain::epk_bytes(
+                &crate::note_encryption::IronwoodDomain::ka_derive_public(&note, &esk),
+            );
+            let binding = crate::note_encryption::hybrid::Binding::new(payload, &hybrid.context);
+            let (enc_ciphertext, key) = crate::note_encryption::hybrid::encrypt_note(
+                &note,
+                &self.memo,
+                &esk,
+                &ephemeral_key,
+                &cmx,
+                &hybrid.contribution,
+                &binding,
+            );
+            #[cfg(feature = "prover")]
+            let out_ciphertext = match &self.ovk {
+                Some(ovk) => crate::note_encryption::hybrid::encrypt_outgoing(
+                    ovk,
+                    cv_net,
+                    &cmx,
+                    &ephemeral_key,
+                    &note.recipient(),
+                    &key,
+                    &binding,
+                ),
+                None => {
+                    let mut bytes = [0u8; OUT_CIPHERTEXT_SIZE];
+                    rng.fill_bytes(&mut bytes);
+                    bytes
+                }
+            };
+            #[cfg(not(feature = "prover"))]
+            let out_ciphertext = {
+                let mut bytes = [0u8; 80];
+                rng.fill_bytes(&mut bytes);
+                let _ = (cv_net, key, binding);
+                bytes
+            };
+            return (
+                note,
+                cmx,
+                TransmittedNoteCiphertext {
+                    epk_bytes: ephemeral_key.0,
+                    enc_ciphertext,
+                    out_ciphertext,
+                },
+            );
+        }
 
         // The Orchard and Ironwood encryptor aliases share encryption behavior;
         // `Note::version()` selects the note plaintext lead byte.
@@ -672,7 +749,7 @@ impl OutputInfo {
         nf_old: Nullifier,
         rng: impl Rng,
     ) -> crate::pczt::Output {
-        let (note, cmx, encrypted_note) = self.build(cv_net, nf_old, rng);
+        let (note, cmx, encrypted_note) = self.build(cv_net, nf_old, None, rng);
 
         crate::pczt::Output {
             cmx,
@@ -770,12 +847,17 @@ impl ActionInfo {
     ///
     /// [orchardsend]: https://zips.z.cash/protocol/nu5.pdf#orchardsend
     #[cfg(feature = "prover")]
-    fn build(self, mut rng: impl Rng) -> (Action<SigningMetadata>, Circuit) {
+    fn build(
+        self,
+        opaque_payload: Option<&[u8]>,
+        mut rng: impl Rng,
+    ) -> (Action<SigningMetadata>, Circuit) {
         let v_net = self.value_sum();
         let cv_net = ValueCommitment::derive(v_net, self.rcv.clone());
 
         let (nf_old, ak, alpha, rk) = self.spend.build(&mut rng);
-        let (note, cmx, encrypted_note) = self.output.build(&cv_net, nf_old, &mut rng);
+        let (note, cmx, encrypted_note) =
+            self.output.build(&cv_net, nf_old, opaque_payload, &mut rng);
 
         (
             Action::from_parts(
@@ -1012,6 +1094,12 @@ impl Builder {
         self.opaque_payloads.is_some()
     }
 
+    /// Returns whether any requested output or change output uses hybrid note encryption.
+    pub fn has_hybrid_outputs(&self) -> bool {
+        self.outputs.iter().any(|o| o.hybrid.is_some())
+            || self.changes.iter().any(|c| c.output.hybrid.is_some())
+    }
+
     /// Returns the padded number of actions for the spends, outputs, and change added so far.
     pub fn num_actions(&self) -> Result<usize, &'static str> {
         let outputs = self
@@ -1134,6 +1222,41 @@ impl Builder {
         Ok(())
     }
 
+    /// Adds an Ironwood recipient whose `encCiphertext` and `outCiphertext` will be
+    /// encrypted under hybrid keys bound to its action's opaque payload, `contribution`,
+    /// and `context`.
+    ///
+    /// The caller must also call [`Self::enable_opaque_payloads`] supplying the
+    /// corresponding opaque payload at this output's insertion index.
+    pub fn add_hybrid_output(
+        &mut self,
+        ovk: Option<OutgoingViewingKey>,
+        recipient: Address,
+        value: NoteValue,
+        memo: [u8; 512],
+        contribution: HybridContribution,
+        context: HybridContext,
+    ) -> Result<(), OutputError> {
+        if self.bundle_version.value_pool() != ValuePool::Ironwood {
+            return Err(OutputError::HybridNotSupported);
+        }
+        if !self.flags.outputs_enabled() {
+            return Err(OutputError::OutputsDisabled);
+        }
+        if !self.flags.cross_address_enabled() {
+            return Err(OutputError::CrossAddressDisabled);
+        }
+
+        let mut output = OutputInfo::new(ovk, recipient, value, self.note_version(), memo);
+        output.hybrid = Some(OutputHybridEncryption {
+            contribution,
+            context,
+        });
+        self.outputs.push(output);
+
+        Ok(())
+    }
+
     /// Adds a wallet-controlled change output, to an address owned by `fvk`.
     ///
     /// This is the only way to retain shielded value in a bundle that disables
@@ -1177,6 +1300,44 @@ impl Builder {
         }
 
         let change = ChangeInfo::new(fvk, ovk, recipient, value, self.note_version(), memo)?;
+        self.changes.push(change);
+
+        Ok(())
+    }
+
+    /// Adds a wallet-controlled Ironwood change output whose `encCiphertext` and
+    /// `outCiphertext` will be encrypted under hybrid keys bound to its action's opaque
+    /// payload, `contribution`, and `context`.
+    ///
+    /// The caller must also call [`Self::enable_opaque_payloads`] supplying the
+    /// corresponding opaque payload at this change output's insertion index (after plain
+    /// outputs).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_hybrid_change_output(
+        &mut self,
+        fvk: FullViewingKey,
+        ovk: Option<OutgoingViewingKey>,
+        recipient: Address,
+        value: NoteValue,
+        memo: [u8; 512],
+        contribution: HybridContribution,
+        context: HybridContext,
+    ) -> Result<(), OutputError> {
+        if self.bundle_version.value_pool() != ValuePool::Ironwood {
+            return Err(OutputError::HybridNotSupported);
+        }
+        if !self.flags.outputs_enabled() {
+            return Err(OutputError::OutputsDisabled);
+        }
+        if !self.flags.cross_address_enabled() && !self.flags.spends_enabled() {
+            return Err(OutputError::SpendsDisabled);
+        }
+
+        let mut change = ChangeInfo::new(fvk, ovk, recipient, value, self.note_version(), memo)?;
+        change.output.hybrid = Some(OutputHybridEncryption {
+            contribution,
+            context,
+        });
         self.changes.push(change);
 
         Ok(())
@@ -1241,7 +1402,7 @@ impl Builder {
     #[cfg(feature = "prover")]
     pub fn build<V: TryFrom<i64>>(
         self,
-        mut rng: impl Rng,
+        rng: impl Rng,
     ) -> Result<Option<(UnauthorizedBundle<V>, BundleMetadata)>, BuildError> {
         // An in-memory bundle proves against its anchor immediately; a deferred-anchor
         // bundle has none, so it can only be built for a PCZT.
@@ -1249,6 +1410,9 @@ impl Builder {
             BuilderAnchor::Fixed(anchor) => anchor,
             BuilderAnchor::Deferred => return Err(BuildError::AnchorRequired),
         };
+        if self.has_hybrid_outputs() && self.opaque_payloads.is_none() {
+            return Err(BuildError::HybridOutputRequiresOpaquePayloads);
+        }
         if let Some(payloads) = &self.opaque_payloads {
             let outputs = self.outputs.len() + self.changes.len();
             if payloads.requested_outputs.len() != outputs {
@@ -1258,30 +1422,30 @@ impl Builder {
                 });
             }
         }
-        let built = bundle(
-            &mut rng,
-            self.bundle_type,
-            self.bundle_version,
+        let bundle_version = self.bundle_version;
+        let opaque_payloads = self.opaque_payloads;
+        build_bundle(
+            rng,
+            bundle_version,
             self.flags,
             anchor,
+            self.bundle_type,
             self.spends,
             self.outputs,
             self.changes,
-        )?;
-        let Some((bundle, metadata)) = built else {
-            return Ok(None);
-        };
-        // Apply the final output permutation after normal note encryption and padding.
-        let bundle = match self.opaque_payloads {
-            None => bundle,
-            Some(payloads) => {
-                let ordered = payloads.in_action_order(bundle.actions().len(), &metadata, &mut rng);
-                bundle
-                    .with_opaque_payloads(ordered)
-                    .expect("fresh Ironwood bundle with one payload per action")
-            }
-        };
-        Ok(Some((bundle, metadata)))
+            |pre_actions, flags, value_balance, bundle_meta, rng| {
+                finish_unauthorized_bundle_with_payloads(
+                    pre_actions,
+                    flags,
+                    value_balance,
+                    bundle_meta,
+                    rng,
+                    anchor,
+                    bundle_version,
+                    opaque_payloads,
+                )
+            },
+        )
     }
 
     /// Builds a bundle containing the given spent notes and outputs along with their
@@ -1291,7 +1455,7 @@ impl Builder {
         self,
         rng: impl Rng,
     ) -> Result<(crate::pczt::Bundle, BundleMetadata), BuildError> {
-        if self.opaque_payloads.is_some() {
+        if self.opaque_payloads.is_some() || self.has_hybrid_outputs() {
             return Err(BuildError::OpaquePayloadsInPczt);
         }
         // The PCZT bundle's `anchor` field is required (public API), so a deferred-anchor
@@ -1392,9 +1556,33 @@ fn finish_unauthorized_bundle<V: TryFrom<i64>, R: Rng>(
     flags: Flags,
     value_balance: ValueSum,
     bundle_meta: BundleMetadata,
+    rng: R,
+    anchor: Anchor,
+    bundle_version: BundleVersion,
+) -> Result<Option<(UnauthorizedBundle<V>, BundleMetadata)>, BuildError> {
+    finish_unauthorized_bundle_with_payloads(
+        pre_actions,
+        flags,
+        value_balance,
+        bundle_meta,
+        rng,
+        anchor,
+        bundle_version,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg(feature = "prover")]
+fn finish_unauthorized_bundle_with_payloads<V: TryFrom<i64>, R: Rng>(
+    pre_actions: Vec<ActionInfo>,
+    flags: Flags,
+    value_balance: ValueSum,
+    bundle_meta: BundleMetadata,
     mut rng: R,
     anchor: Anchor,
     bundle_version: BundleVersion,
+    opaque_payloads: Option<OutputPayloads>,
 ) -> Result<Option<(UnauthorizedBundle<V>, BundleMetadata)>, BuildError> {
     require_proving(bundle_version)?;
     let circuit_version = bundle_version.circuit_version();
@@ -1404,6 +1592,15 @@ fn finish_unauthorized_bundle<V: TryFrom<i64>, R: Rng>(
             V::try_from(i).map_err(|_| BuildError::ValueSum(value::BalanceError::Overflow))
         })?;
 
+    if pre_actions.is_empty() {
+        return Ok(None);
+    }
+
+    // Resolve opaque payloads in final action order before building actions so any
+    // hybrid-encrypted output binds directly to the payload emitted at its action index.
+    let ordered_payloads = opaque_payloads
+        .map(|payloads| payloads.in_action_order(pre_actions.len(), &bundle_meta, &mut rng));
+
     // Compute the transaction binding signing key.
     let bsk = pre_actions
         .iter()
@@ -1412,8 +1609,16 @@ fn finish_unauthorized_bundle<V: TryFrom<i64>, R: Rng>(
         .into_bsk();
 
     // Create the actions.
-    let (actions, circuits): (Vec<_>, Vec<_>) =
-        pre_actions.into_iter().map(|a| a.build(&mut rng)).unzip();
+    let (actions, circuits): (Vec<_>, Vec<_>) = pre_actions
+        .into_iter()
+        .enumerate()
+        .map(|(index, a)| {
+            let payload = ordered_payloads
+                .as_ref()
+                .and_then(|payloads| payloads.payload(index));
+            a.build(payload, &mut rng)
+        })
+        .unzip();
 
     // Verify that bsk and bvk are consistent.
     let bvk = (actions.iter().map(|a| a.cv_net()).sum::<ValueCommitment>()
@@ -1421,25 +1626,27 @@ fn finish_unauthorized_bundle<V: TryFrom<i64>, R: Rng>(
     .into_bvk();
     assert_eq!(redpallas::VerificationKey::from(&bsk), bvk);
 
-    Ok(NonEmpty::from_vec(actions).map(|actions| {
-        (
-            Bundle::from_parts_unchecked(
-                actions,
-                flags,
-                result_value_balance,
-                anchor,
-                InProgress {
-                    proof: Unproven {
-                        circuits,
-                        circuit_version,
-                    },
-                    sigs: Unauthorized { bsk },
-                },
-                bundle_version,
-            ),
-            bundle_meta,
-        )
-    }))
+    let bundle = Bundle::from_parts_unchecked(
+        NonEmpty::from_vec(actions).expect("checked pre_actions is nonempty"),
+        flags,
+        result_value_balance,
+        anchor,
+        InProgress {
+            proof: Unproven {
+                circuits,
+                circuit_version,
+            },
+            sigs: Unauthorized { bsk },
+        },
+        bundle_version,
+    );
+    let bundle = match ordered_payloads {
+        None => bundle,
+        Some(ordered) => bundle
+            .with_opaque_payloads(ordered)
+            .expect("fresh Ironwood bundle with one payload per action"),
+    };
+    Ok(Some((bundle, bundle_meta)))
 }
 
 #[allow(clippy::too_many_arguments)]
