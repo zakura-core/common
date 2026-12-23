@@ -2,6 +2,7 @@
 
 use crate::backend::ff::{Field, PrimeField};
 use crate::backend::group::Curve;
+#[cfg(feature = "test-rigidity")]
 use crate::backend::halo2_gadgets::utilities::hinoki::rigidity::{self, Lie};
 use crate::backend::halo2_proofs::{
     circuit::Value,
@@ -75,6 +76,7 @@ fn rejects_the_membership_path_of_another_note() {
     assert!(hinoki_rejects(&key, &circuit, &instance));
 }
 
+#[cfg(feature = "test-rigidity")]
 #[test]
 fn rejects_a_root_that_the_membership_path_does_not_compute() {
     // Input 1 has no value, so only the root of input 0 must equal the anchor.
@@ -111,6 +113,7 @@ fn hinoki_rejects(
 }
 
 /// The index of the `nth` assignment named `site`, in the order that `rigidity` counts.
+#[cfg(feature = "test-rigidity")]
 fn assignment(
     circuit: &IronwoodJoinSplit<true>,
     instance: &Instance,
@@ -132,6 +135,7 @@ fn assignment(
 /// Replace one assignment, and require that the Pallas constraints accept the lie
 /// while Hinoki rejects it, so that only a binding to the binary trace can reject
 /// it. Return the value told.
+#[cfg(feature = "test-rigidity")]
 fn only_hinoki_rejects_lie(
     key: &RecoveryKey,
     circuit: &IronwoodJoinSplit<true>,
@@ -292,6 +296,7 @@ fn rejects_an_output_value_that_does_not_match_its_commitment() {
     }
 }
 
+#[cfg(feature = "test-rigidity")]
 #[test]
 fn rejects_an_rcm_that_the_binary_trace_does_not_compute() {
     use super::note::qr_preimage_from_parts;

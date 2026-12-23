@@ -54,7 +54,6 @@ sensei = { workspace = true, optional = true, features = ["aarch64-asm"] }
 
 [dev-dependencies]
 criterion = "0.5"
-halo2_gadgets = { workspace = true, features = ["test-rigidity"] }
 hex = "0.4"
 incrementalmerkletree = { version = "0.8.1", features = ["test-dependencies"] }
 proptest = ">=1.0.0, <1.7.0"
@@ -89,6 +88,8 @@ orbits = ["orchard-legacy?/orbits"]
 portable = ["sensei?/portable", "orchard-legacy?/portable"]
 std = ["corez/std", "sensei?/std", "orchard-legacy?/std"]
 test-dependencies = ["wallet", "sensei?/test-dependencies", "orchard-legacy?/test-dependencies", "proptest", "rand/std", "rand/std_rng"]
+# Enables witness replacement in the Recovery circuit tests.
+test-rigidity = ["orchard-legacy?/test-rigidity"]
 # Backend-specific components and typed witnesses for external circuit composition.
 circuit-composition = ["backend-halo2", "prover"]
 unstable-frost = ["dep:visibility"]
