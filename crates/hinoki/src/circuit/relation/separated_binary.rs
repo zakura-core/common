@@ -1,5 +1,6 @@
 //! Place the arithmetic witness in a prefix of the packed commitment.
 
+use crate::circuit::binary_circuit::{NO_ALIGNED_GROUP, projection::SlotOrder};
 use std::collections::BTreeSet;
 
 use super::{Atom, Compiler, Fp, Packed, PrimeField, Slot, Value, WordShape, word_from_bits};
@@ -99,7 +100,12 @@ impl BinaryAddresses {
             .chunks(ADDRESS_BLOCK)
             .map(|chunk| {
                 let word_additions = chunk.iter().enumerate().fold(0, |mask, (i, &region)| {
-                    debug_assert!(matches!(usize::from(region), WORD_ADDITION | BINARY_ONLY));
+                    // Any other class would be placed as binary-only. This
+                    // runs once, while the key is built.
+                    assert!(
+                        matches!(usize::from(region), WORD_ADDITION | BINARY_ONLY),
+                        "binary slot outside the two binary regions"
+                    );
                     mask | (u64::from(usize::from(region) == WORD_ADDITION) << i)
                 });
                 let block = AddressBlock {
@@ -145,6 +151,7 @@ impl BinaryAddresses {
 
 pub(crate) struct SeparatedBinary {
     addresses: BinaryAddresses,
+    pub order: Option<SlotOrder>,
     pub arithmetic_bits: usize,
     pub projection_start: usize,
     pub end: usize,
@@ -153,12 +160,23 @@ pub(crate) struct SeparatedBinary {
 
 impl SeparatedBinary {
     pub fn address(&self, binary_slot: usize) -> usize {
-        self.addresses.address(binary_slot) as usize
+        self.addresses.address(
+            self.order
+                .as_ref()
+                .map_or(binary_slot, |o| o.index(binary_slot)),
+        ) as usize
     }
 
-    /// Contiguous packed address ranges in binary slot order.
-    pub(crate) fn address_runs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        self.addresses.runs()
+    /// Contiguous packed address ranges in packing order. When the prefix
+    /// is evaluated in factored form, visit just the remaining slots.
+    pub(crate) fn address_runs(&self, len: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let mut skip = self.addresses.len - len;
+        assert!(skip == 0 || self.order.as_ref().is_some_and(|o| skip == o.prefix));
+        self.addresses.runs().filter_map(move |(bit, n)| {
+            let omitted = skip.min(n);
+            skip -= omitted;
+            (omitted < n).then_some((bit + omitted, n - omitted))
+        })
     }
 
     pub(super) fn pack_witness(
@@ -167,6 +185,8 @@ impl SeparatedBinary {
         packed: &mut Packed,
     ) -> Result<(), &'static str> {
         assert_eq!(bits.len(), self.addresses.len);
+        let reordered = self.order.as_ref().map(|o| o.reorder(bits));
+        let bits = reordered.as_deref().unwrap_or(bits);
         for (block, bits) in self.addresses.blocks.iter().zip(bits.chunks(ADDRESS_BLOCK)) {
             block.pack(bits, packed)?;
         }
@@ -183,7 +203,7 @@ impl SeparatedBinary {
         number(hasher, self.end);
         number(hasher, self.addresses.len);
         for slot in 0..self.addresses.len {
-            hasher.update(&self.addresses.address(slot).to_le_bytes());
+            hasher.update(&(self.address(slot) as u32).to_le_bytes());
         }
         number(hasher, self.bindings.len());
         for binding in &self.bindings {
@@ -273,8 +293,27 @@ impl Compiler {
             .ok_or("binary witness too large")?;
         // The bound cells were allocated in the original Pallas prefix. The
         // remaining slots have only the two binary placement classes.
-        let binary_addresses =
-            BinaryAddresses::from_regions(&region[offset..], binary_start, arithmetic_bits);
+        let classes = &region[offset..];
+        // Binary-only slots are addressed from `arithmetic_bits`, and the
+        // grouped slots come first among them.
+        let order = match self.relation.binary.projection.as_deref() {
+            Some(plan) => plan.slot_order(rows, arithmetic_bits, |range| {
+                classes[range].iter().all(|&c| c == BINARY_ONLY as u8)
+            }),
+            None => Err(NO_ALIGNED_GROUP),
+        };
+        let order = match order {
+            Ok(order) => Some(order),
+            Err(reason) if self.relation.binary.requires_alignment() => return Err(reason),
+            // Ordinary packing keeps every slot in construction order.
+            Err(_) => None,
+        };
+        let reordered = order.as_ref().map(|o| o.reorder(classes));
+        let binary_addresses = BinaryAddresses::from_regions(
+            reordered.as_deref().unwrap_or(classes),
+            binary_start,
+            arithmetic_bits,
+        );
         if std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some() {
             eprintln!(
                 "separated binary witness arithmetic_bits={live_arithmetic} arithmetic_padding={} word_addition_bits={} binary_only_bits={}",
@@ -326,6 +365,7 @@ impl Compiler {
         self.relation.binary_start = binary_start;
         self.relation.separated_binary = Some(SeparatedBinary {
             addresses: binary_addresses,
+            order,
             arithmetic_bits,
             projection_start,
             end,
@@ -338,6 +378,12 @@ impl Compiler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "binary slot outside the two binary regions")]
+    fn address_map_refuses_an_unknown_region() {
+        BinaryAddresses::from_regions(&[BINARY_ONLY as u8, 1], 0, 0);
+    }
 
     #[test]
     fn packs_every_byte_in_little_endian_order() {

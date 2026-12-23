@@ -46,7 +46,7 @@ impl F128 {
         let high = (self.0 >> 64) as u64;
         let low = carryless(low, low);
         let high = carryless(high, high);
-        Self(reduce_product([low, low ^ high, high]))
+        Self(reduce(low, high))
     }
 
     pub(super) fn inverse(self) -> Self {
@@ -144,15 +144,16 @@ fn product_parts(left: F128, right: F128) -> [u128; 3] {
     unsafe {
         let a: uint64x2_t = transmute(left.0);
         let b: uint64x2_t = transmute(right.0);
-        let ax = veorq_u64(a, vextq_u64::<1>(a, a));
-        let bx = veorq_u64(b, vextq_u64::<1>(b, b));
+        // Swapping one operand gives both cross products directly.
+        // This trades one extra PMULL for fewer lane operations.
+        let swapped = vextq_u64::<1>(b, b);
+        let upper_product =
+            |x, y| vmull_high_p64(vreinterpretq_p64_u64(x), vreinterpretq_p64_u64(y));
         [
             vmull_p64(vgetq_lane_u64::<0>(a), vgetq_lane_u64::<0>(b)),
-            vmull_p64(vgetq_lane_u64::<0>(ax), vgetq_lane_u64::<0>(bx)),
-            vmull_high_p64(
-                transmute::<uint64x2_t, poly64x2_t>(a),
-                transmute::<uint64x2_t, poly64x2_t>(b),
-            ),
+            vmull_p64(vgetq_lane_u64::<0>(a), vgetq_lane_u64::<0>(swapped))
+                ^ upper_product(a, swapped),
+            upper_product(a, b),
         ]
     }
 }
@@ -176,25 +177,52 @@ fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
         let middle: uint64x2_t = transmute(middle);
         let high: uint64x2_t = transmute(high);
         let zero = vdupq_n_u64(0);
-        let cross = veor3q_u64(low, middle, high);
-        let low = veorq_u64(low, vextq_u64::<1>(zero, cross));
-        let high = veorq_u64(high, vextq_u64::<1>(cross, zero));
+        // In base t = X^64 the product is low + middle*t + high*t².
+        // Substitute t² = 0x87 in the upper limb of high first. Its
+        // contribution joins middle before folding the remaining t².
         let polynomial = vdupq_n_u64(0x87);
         let upper: uint64x2_t = transmute(vmull_high_p64(
-            transmute::<uint64x2_t, poly64x2_t>(high),
-            transmute::<uint64x2_t, poly64x2_t>(polynomial),
+            vreinterpretq_p64_u64(high),
+            vreinterpretq_p64_u64(polynomial),
         ));
-        let low_limb = veorq_u64(high, vextq_u64::<1>(upper, zero));
-        let lower: uint64x2_t = transmute(vmull_p64(vgetq_lane_u64::<0>(low_limb), 0x87));
-        transmute(veor3q_u64(low, lower, vextq_u64::<1>(zero, upper)))
+        let mid = veorq_u64(middle, upper);
+        let spill = vgetq_lane_u64::<0>(high) ^ vgetq_lane_u64::<1>(mid);
+        let lower: uint64x2_t = transmute(vmull_p64(spill, 0x87));
+        transmute(veor3q_u64(low, lower, vextq_u64::<1>(zero, mid)))
     }
 }
 
-/// Accumulate the three Karatsuba products before combining and reducing them.
+/// Expose independent carryless products before the dependent reductions.
+#[inline(always)]
+pub(super) fn independent_products<const N: usize>(a: [F128; N], b: [F128; N]) -> [F128; N] {
+    let parts: [[u128; 3]; N] = std::array::from_fn(|i| product_parts(a[i], b[i]));
+    parts.map(|p| F128(reduce_product(p)))
+}
+
+/// Accumulate the three parts from the active multiplication backend
+/// and reduce once. Each backend combines the middle term differently.
 #[derive(Default)]
 pub(super) struct ProductSum([u128; 3]);
 
 impl ProductSum {
+    /// Two products share one vector XOR into each of the three accumulators.
+    #[inline]
+    pub(super) fn add_pairs(&mut self, a: &[F128], b: &[F128]) {
+        assert_eq!(a.len(), b.len());
+        let (left, tail_a) = a.as_chunks::<2>();
+        let (right, tail_b) = b.as_chunks::<2>();
+        for (x, y) in left.iter().zip(right) {
+            let p = product_parts(x[0], y[0]);
+            let q = product_parts(x[1], y[1]);
+            for j in 0..3 {
+                self.0[j] ^= p[j] ^ q[j];
+            }
+        }
+        if !tail_a.is_empty() {
+            self.add(tail_a[0], tail_b[0]);
+        }
+    }
+
     #[inline(always)]
     pub(super) fn add(&mut self, left: F128, right: F128) {
         for (sum, product) in self.0.iter_mut().zip(product_parts(left, right)) {
@@ -210,11 +238,7 @@ impl ProductSum {
 
 /// Multiply the upper half by X^7 + X^2 + X + 1. Fold the spill
 /// into the lower limb before its carryless multiply.
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    any(test, not(all(target_feature = "sha3", target_endian = "little")))
-))]
+#[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
 #[inline(always)]
 fn reduce(low: u128, high: u128) -> u128 {
     let upper = carryless((high >> 64) as u64, 0x87);
@@ -294,7 +318,8 @@ fn carryless_portable(a: u64, b: u64) -> u128 {
 use carryless_portable as carryless;
 
 pub(super) fn dot(left: &[F128], right: &[F128]) -> F128 {
-    debug_assert_eq!(left.len(), right.len());
+    // `zip` would silently ignore the tail of the longer side.
+    assert_eq!(left.len(), right.len(), "dot product of unequal lengths");
     let mut sum = ProductSum::default();
     for (&a, &b) in left.iter().zip(right) {
         sum.add(a, b);
@@ -322,6 +347,33 @@ pub(super) fn equality_table(point: &[F128]) -> Vec<F128> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "dot product of unequal lengths")]
+    fn dot_refuses_unequal_lengths() {
+        dot(&[F128::ONE; 3], &[F128::ONE; 2]);
+    }
+
+    #[test]
+    fn independent_lanes_and_paired_sums_match_reference() {
+        let a = [F128::ZERO, F128::ONE, F128(u128::MAX), F128(1 << 127)];
+        let b = [F128(37), F128(1 << 124), F128(77), F128(u128::MAX)];
+        let expected: [F128; 4] = std::array::from_fn(|i| F128(reference_product(a[i].0, b[i].0)));
+        assert_eq!(independent_products(a, b), expected);
+        assert_eq!(
+            independent_products([a[2], a[3]], [b[2], b[3]]),
+            expected[2..]
+        );
+        for n in 0..=4 {
+            let mut sum = ProductSum::default();
+            sum.add(F128::ONE, F128(31));
+            sum.add_pairs(&a[..n], &b[..n]);
+            assert_eq!(
+                sum.sum(),
+                expected[..n].iter().copied().fold(F128(31), |x, y| x + y)
+            );
+        }
+    }
 
     #[test]
     fn reduction_matches_each_high_monomial() {
@@ -374,8 +426,8 @@ mod tests {
 
     #[test]
     fn field_products_match_a_bitwise_reference() {
-        // On some targets `reduce` is not the reduction behind `Mul`, `square`
-        // and `ProductSum`. Check those directly, including both folding steps.
+        // Products and squares can use different reductions. Check both
+        // directly, including both folding steps.
         for i in 0..128 {
             let a = 1u128 << i;
             assert_eq!(F128(a).square().0, reference_product(a, a));

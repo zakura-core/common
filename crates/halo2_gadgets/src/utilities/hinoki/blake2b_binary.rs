@@ -135,6 +135,23 @@ impl CapturedHash {
     ///
     /// Returns an error if the builder reaches its capacity or rejects a binding.
     pub fn bind(&self, circuit: &mut BinaryCircuitBuilder) -> Result<(), &'static str> {
+        self.bind_and_return_input(circuit).map(drop)
+    }
+
+    /// Bind the hash as in [`Self::bind`] and return the exact input wires used to hash
+    /// the message. Another check in the same builder can reuse these wires.
+    ///
+    /// The wires follow [`message_bits`] order, least significant bit first within
+    /// each byte. They belong to `circuit` and cannot be used with another builder.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the builder reaches its capacity or rejects a binding.
+    /// An error can leave the builder partially updated.
+    pub fn bind_and_return_input(
+        &self,
+        circuit: &mut BinaryCircuitBuilder,
+    ) -> Result<Vec<BinaryWire>, &'static str> {
         let message = (0..self.preimage.len() * NIBBLE_BITS)
             .map(|_| circuit.input())
             .collect::<Result<Vec<_>, _>>()?;
@@ -145,7 +162,7 @@ impl CapturedHash {
         for (&cell, word) in self.digest.iter().zip(&digest) {
             circuit.bind_with_context(cell, word, &self.personalization)?;
         }
-        Ok(())
+        Ok(message)
     }
 }
 
@@ -563,6 +580,46 @@ mod capture_tests {
             other[call * DIGEST_WORDS + call] += pallas::Base::ONE;
             assert!(!key.verify(&[&other], &proof), "call {call}");
         }
+    }
+
+    #[test]
+    fn binding_can_return_the_message_inputs_in_bit_order() {
+        let circuit = Captured {
+            regions: vec![(0, vec![b"abc".to_vec(), b"de".to_vec()])],
+            forged: None,
+        };
+        let hashes = captured(&circuit);
+        let mut builder = BinaryCircuitBuilder::new()
+            .with_constant_folding()
+            .with_word_additions(usize::MAX, usize::MAX);
+        let mut slots = Vec::new();
+        for hash in &hashes {
+            let first_input = builder.bit_count();
+            let message = hash.bind_and_return_input(&mut builder).unwrap();
+            assert_eq!(message.len(), hash.message_bytes() * u8::BITS as usize);
+            for (offset, wire) in message.iter().enumerate() {
+                let slot = builder.wire_index(wire).unwrap();
+                assert_eq!(slot, first_input + offset);
+                slots.push(slot);
+            }
+        }
+        let returned = builder.build();
+
+        // Both entry points allocate the same number of inputs and witness bits.
+        let bound = bind(&hashes);
+        assert_eq!(returned.input_count(), bound.input_count());
+        assert_eq!(returned.bit_count(), bound.bit_count());
+        let inputs = circuit.inputs();
+        let bits = returned.evaluate(&inputs).unwrap();
+        assert_eq!(bits, bound.evaluate(&inputs).unwrap());
+        // The returned wires are the message inputs, in the order of `message_bits`.
+        assert_eq!(slots.len(), inputs.len());
+        assert!(
+            slots
+                .iter()
+                .map(|&slot| bits[slot])
+                .eq(inputs.iter().copied())
+        );
     }
 
     #[test]

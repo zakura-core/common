@@ -312,8 +312,23 @@ struct SelectionWitness {
     selectors: Vec<Var>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Coefficient(usize);
+
+impl Coefficient {
+    // Reserve indices for common public coefficients without enlarging a term.
+    const ZERO: Self = Self(0);
+    const ONE: Self = Self(1);
+    const NEG_ONE: Self = Self(2);
+
+    fn special() -> [(Self, Fp); 3] {
+        [
+            (Self::ZERO, Fp::ZERO),
+            (Self::ONE, Fp::ONE),
+            (Self::NEG_ONE, -Fp::ONE),
+        ]
+    }
+}
 
 pub(crate) struct Equation {
     pub(crate) constant: Coefficient,
@@ -466,6 +481,7 @@ impl Relation {
         eliminate_linear_advice: bool,
         separate_at: Option<usize>,
     ) -> Result<Self, &'static str> {
+        binary.check_alignment()?;
         // Check physical addresses before copy aliases can merge them. Layout
         // compilation checks the other direction, including any missing cells.
         let mut bound = BTreeSet::new();
@@ -643,6 +659,27 @@ impl Relation {
         self.coefficients[index.0]
     }
 
+    pub(crate) fn scaled_coefficient(&self, index: Coefficient, value: Fp) -> Fp {
+        match index {
+            Coefficient::ZERO => Fp::ZERO,
+            Coefficient::ONE => value,
+            Coefficient::NEG_ONE => -value,
+            _ => value * self.coefficient(index),
+        }
+    }
+
+    pub(crate) fn add_scaled_terms(&self, words: &mut [Fp], range: &Range<usize>, weight: Fp) {
+        for &(slot, coefficient) in &self.terms[range.clone()] {
+            let word = &mut words[slot as usize];
+            match coefficient {
+                Coefficient::ZERO => (),
+                Coefficient::ONE => *word += weight,
+                Coefficient::NEG_ONE => *word -= weight,
+                _ => *word += weight * self.coefficient(coefficient),
+            }
+        }
+    }
+
     pub(crate) fn terms(
         &self,
         range: &Range<usize>,
@@ -650,6 +687,13 @@ impl Relation {
         self.terms[range.clone()]
             .iter()
             .map(|&(var, coefficient)| (var, self.coefficient(coefficient)))
+    }
+
+    pub(crate) fn discard_witness_program(&mut self) {
+        self.steps = Vec::new();
+        self.witness_polys = Vec::new();
+        self.witness_selections = Vec::new();
+        self.binary.discard_aligned_gates();
     }
 
     /// Physical advice cells read by the witness program and debug checks.
@@ -1143,6 +1187,13 @@ impl Compiler {
 
     fn intern_coefficient(&mut self, value: Fp) -> Coefficient {
         let coefficients = &mut self.relation.coefficients;
+        if coefficients.is_empty() {
+            for (index, special) in Coefficient::special() {
+                assert_eq!(index.0, coefficients.len());
+                self.coefficient_indices.insert(special.to_repr(), index);
+                coefficients.push(special);
+            }
+        }
         *self
             .coefficient_indices
             .entry(value.to_repr())
@@ -1439,6 +1490,42 @@ mod tests {
             .any(|word| packed_satisfied(relation, &Packed { words: vec![word] }, &instance))
     }
 
+    fn test_compiler(relation: Relation, width: u8) -> Compiler {
+        Compiler {
+            widths: vec![width; relation.advice_len],
+            sources: vec![None; relation.advice_len],
+            views: BTreeMap::new(),
+            materialized: BTreeMap::new(),
+            coefficient_indices: HashMap::new(),
+            packed_public: Vec::new(),
+            relation,
+        }
+    }
+
+    #[test]
+    fn coefficient_shortcuts_match_field_multiplication() {
+        let relation =
+            Relation::compile(&binary_data(false), InstanceShape::unbounded([])).unwrap();
+        let mut compiler = test_compiler(relation, Fp::NUM_BITS as u8);
+        // Encounter an ordinary coefficient before any of the reserved values.
+        let coefficients = [Fp::from(7), Fp::ZERO, Fp::ONE, -Fp::ONE, -Fp::from(13)];
+        let terms = compiler.store_terms((0..).zip(coefficients).collect());
+        let relation = &compiler.relation;
+        for weight in [Fp::ZERO, Fp::ONE, -Fp::from(11)] {
+            for &(slot, index) in &relation.terms[terms.clone()] {
+                assert_eq!(
+                    relation.scaled_coefficient(index, weight),
+                    weight * coefficients[slot as usize]
+                );
+            }
+
+            let initial = Fp::from(3);
+            let mut words = coefficients.map(|_| initial);
+            relation.add_scaled_terms(&mut words, &terms, weight);
+            assert_eq!(words, coefficients.map(|c| initial + weight * c));
+        }
+    }
+
     #[test]
     fn elimination_preserves_offsets_and_products() {
         use halo2_proofs::plonk::Expression;
@@ -1642,15 +1729,7 @@ mod tests {
         ] {
             let mut relation = Relation::compile(&data, InstanceShape::unbounded([])).unwrap();
             relation.factored = true;
-            let mut compiler = Compiler {
-                sources: vec![None; relation.advice_len],
-                widths: vec![Fp::NUM_BITS as u8; relation.advice_len],
-                views: BTreeMap::new(),
-                materialized: BTreeMap::new(),
-                coefficient_indices: HashMap::new(),
-                packed_public: Vec::new(),
-                relation,
-            };
+            let mut compiler = test_compiler(relation, Fp::NUM_BITS as u8);
             let inputs = std::array::from_fn(|i| {
                 let cell = (i * data.rows) as Cell;
                 compiler.read(Atom::Cell(cell)).unwrap()
@@ -1690,15 +1769,7 @@ mod tests {
         let mut relation =
             Relation::compile(&binary_data(false), InstanceShape::unbounded([])).unwrap();
         relation.binary = builder.build();
-        let mut compiler = Compiler {
-            sources: vec![None; relation.advice_len],
-            widths: vec![1; relation.advice_len],
-            views: BTreeMap::new(),
-            materialized: BTreeMap::new(),
-            coefficient_indices: HashMap::new(),
-            packed_public: Vec::new(),
-            relation,
-        };
+        let mut compiler = test_compiler(relation, 1);
         // Four one-bit cells occupy consecutive bits. Binding the second and
         // fourth moves them behind the other two.
         for cell in 0..4 {
@@ -1724,15 +1795,7 @@ mod tests {
         let mut relation =
             Relation::compile(&binary_data(false), InstanceShape::unbounded([])).unwrap();
         relation.binary = builder.build();
-        let mut compiler = Compiler {
-            sources: vec![None; relation.advice_len],
-            widths: vec![Fp::NUM_BITS as u8; relation.advice_len],
-            views: BTreeMap::new(),
-            materialized: BTreeMap::new(),
-            coefficient_indices: HashMap::new(),
-            packed_public: Vec::new(),
-            relation,
-        };
+        let mut compiler = test_compiler(relation, Fp::NUM_BITS as u8);
         // The canonical check of each full-width cell caches a view of each of its
         // bits. Both cells then move behind the arithmetic bits of those checks,
         // which puts the first where the second was.

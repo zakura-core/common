@@ -10,6 +10,7 @@ pub(super) mod reductions;
 #[cfg(test)]
 mod tests;
 mod verifier;
+pub use verifier::HinokiVerifier;
 
 use std::fmt;
 
@@ -170,19 +171,8 @@ impl HinokiKey {
         let mut words = vec![Fp::ZERO; relation.slots.len()];
         let mut constant = Fp::ZERO;
         for (equation, &weight) in relation.equations.iter().zip(&equations) {
-            let value = relation.coefficient(equation.constant);
-            if value != Fp::ZERO {
-                constant += weight * value;
-            }
-            for (slot, coefficient) in relation.terms(&equation.linear) {
-                if coefficient == Fp::ONE {
-                    words[slot as usize] += weight;
-                } else if coefficient == -Fp::ONE {
-                    words[slot as usize] -= weight;
-                } else {
-                    words[slot as usize] += weight * coefficient;
-                }
-            }
+            constant += relation.scaled_coefficient(equation.constant, weight);
+            relation.add_scaled_terms(&mut words, &equation.linear, weight);
         }
         for product in &relation.bit_products {
             words[product.output as usize] -= equations[product.equation];

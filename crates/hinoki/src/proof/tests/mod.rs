@@ -1,3 +1,4 @@
+mod aligned;
 mod binary_circuit;
 mod indexed_lookup;
 mod known_answers;

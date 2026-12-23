@@ -1,7 +1,7 @@
 //! Iteration, reductions and thread counts with and without `multicore`.
 
 #[cfg(feature = "multicore")]
-pub(crate) use maybe_rayon::{current_num_threads, prelude};
+pub(crate) use maybe_rayon::{current_num_threads, join, prelude};
 
 // Cargo unifies `maybe-rayon/threads` across the dependency graph. A sibling
 // crate can enable it even in a serial Hinoki build. Keep the iterators here
@@ -30,6 +30,12 @@ pub(crate) mod prelude {
 #[cfg(not(feature = "multicore"))]
 pub(crate) fn current_num_threads() -> usize {
     1
+}
+
+/// Runs `a` and then `b`, where the parallel version may run both at once.
+#[cfg(not(feature = "multicore"))]
+pub(crate) fn join<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
+    (a(), b())
 }
 
 /// Reduces with `rayon` when the `multicore` feature is enabled, and with

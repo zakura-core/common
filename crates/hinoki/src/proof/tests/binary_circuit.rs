@@ -161,6 +161,10 @@ fn mix(x: u8, y: u8) -> u8 {
 /// Eight product gates with a derived operand, a committed operand and an
 /// affine part that has a constant. Rows 0 to 3 hold `x`, `y`, `z` and `w`.
 pub(super) fn word_circuit() -> BinaryCircuit {
+    word_builder(false).build()
+}
+
+fn word_builder(prepare: bool) -> BinaryCircuitBuilder {
     let mut builder = BinaryCircuitBuilder::new();
     let mut inputs = |count: usize| -> Vec<BinaryWire> {
         (0..count).map(|_| builder.input().unwrap()).collect()
@@ -170,8 +174,16 @@ pub(super) fn word_circuit() -> BinaryCircuit {
     let w = inputs(Fp::NUM_BITS as usize);
     let z: Vec<_> = (0..BYTE)
         .map(|i| {
+            // Split the packed binding run inside a word, including a
+            // block whose only work is to define a derived operand.
+            if prepare && i == 3 {
+                builder.projection_boundary();
+            }
             let parity = builder.xor(&x[i], &y[(i + 3) % BYTE]).unwrap();
             let left = builder.derive(parity).unwrap();
+            if prepare && i == 3 {
+                builder.projection_boundary();
+            }
             let linear = builder
                 .xor(&x[(i + 1) % BYTE], &BinaryWire::constant(true))
                 .unwrap();
@@ -181,7 +193,7 @@ pub(super) fn word_circuit() -> BinaryCircuit {
     for (row, bits) in [&x, &y, &z, &w].into_iter().enumerate() {
         builder.bind((0, row), bits).unwrap();
     }
-    builder.build()
+    builder
 }
 
 /// The binary inputs in allocation order, with `w` as a 255-bit integer.
@@ -240,7 +252,7 @@ fn check_words(
     let bytes = prove(&cells, &public, &inputs).expect("consistent words");
     assert!(verify(&public, &bytes));
 
-    // A different public output and every changed proof byte are rejected.
+    // Reject a different public output, truncation and flips at sampled byte positions.
     assert!(!verify(&[public[0] + Fp::ONE], &bytes));
     assert!(!verify(&public, &bytes[..bytes.len() - 1]));
     let last = bytes.len() - 1;
@@ -275,9 +287,8 @@ fn check_words(
     assert!(prove(&small, &public, &alias).is_none());
 }
 
-#[test]
-fn separated_binary_gates_bind_words_and_reject_tampering() {
-    let key = HinokiKey::from_circuit_with_separated_binary(
+fn separated_word_key() -> HinokiKey {
+    HinokiKey::from_circuit_with_separated_binary(
         4,
         &Words::default(),
         b"test separated words",
@@ -285,7 +296,45 @@ fn separated_binary_gates_bind_words_and_reject_tampering() {
         word_circuit(),
         word_profile("beep-mask-pallas-compact:6-8", Some(16)),
     )
-    .unwrap();
+    .unwrap()
+}
+
+// Generated once by the prover before batching, on the base of Common #957,
+// with the first check_words witness (x = 0xb5, y = 0x6e, w = -7). Keep the proof fixed
+// so a matching change to the prover and verifier cannot hide format drift.
+#[test]
+fn separated_words_verify_the_original_proof() {
+    let mut circuit = blake3::Hasher::new();
+    word_circuit().absorb(&mut circuit);
+    assert_eq!(
+        circuit.finalize().to_hex().as_str(),
+        "97bc737fddb1b678503b081e4bc9d3692e452a7071d9af4c3ab048087914dc61"
+    );
+
+    let key = separated_word_key();
+    assert_eq!(
+        blake3::Hash::from_bytes(key.key_digest()).to_hex().as_str(),
+        "7548f9bb189152e39829544526f40e82c5f2c646c28faea709a89ae9e22ba000"
+    );
+
+    let bytes = include_bytes!("words.proof");
+    let proof = HinokiProof::from_bytes(&key, bytes).unwrap();
+    assert_eq!(proof.to_bytes().as_slice(), bytes.as_slice());
+    let public = Fp::from(77);
+    assert!(key.verify(&[&[public]], &proof));
+    assert!(!key.verify(&[&[public + Fp::ONE]], &proof));
+
+    let mut changed = bytes.to_vec();
+    changed[bytes.len() / 2] ^= 1;
+    assert!(
+        !HinokiProof::from_bytes(&key, &changed)
+            .is_some_and(|proof| key.verify(&[&[public]], &proof))
+    );
+}
+
+#[test]
+fn separated_binary_gates_bind_words_and_reject_tampering() {
+    let key = separated_word_key();
     check_words(
         |cells, public, inputs| {
             let proof = key.prove_circuit_with_binary(cells, &[public], inputs);
@@ -295,6 +344,90 @@ fn separated_binary_gates_bind_words_and_reject_tampering() {
             HinokiProof::from_bytes(&key, bytes).is_some_and(|proof| key.verify(&[public], &proof))
         },
     );
+}
+
+#[test]
+fn prepared_verifier_accepts_original_proofs_and_rejects_changed_inputs() {
+    let key = |circuit| {
+        HinokiKey::from_circuit_with_separated_binary(
+            4,
+            &Words::default(),
+            b"test separated words",
+            InstanceShape::unbounded([1]),
+            circuit,
+            word_profile("beep-mask-pallas-compact:6-8", Some(16)),
+        )
+        .unwrap()
+    };
+    let prover = key(word_circuit());
+    let verifier = key(word_builder(true).build());
+    assert!(verifier.relation.binary.projection.is_some());
+    let saved = HinokiProof::from_bytes(&verifier, include_bytes!("words.proof")).unwrap();
+    assert!(verifier.verify(&[&[Fp::from(77)]], &saved));
+
+    check_words(
+        |cells, public, inputs| {
+            prover
+                .prove_circuit_with_binary(cells, &[public], inputs)
+                .ok()
+                .map(|proof| proof.to_bytes())
+        },
+        |public, bytes| {
+            HinokiProof::from_bytes(&verifier, bytes)
+                .is_some_and(|proof| verifier.verify(&[public], &proof))
+        },
+    );
+}
+
+#[test]
+fn prepared_projection_binds_interleaved_word_and_binary_slots() {
+    let key = |prepare: bool| {
+        let mut builder = BinaryCircuitBuilder::new();
+        let x = builder.input().unwrap();
+        let y = builder.input().unwrap();
+        // The word is MAX - 1 + y. Adding one wraps exactly when y is set.
+        let mut word: [_; 32] = std::array::from_fn(|_| BinaryWire::constant(true));
+        word[0] = y.clone();
+        let one = std::array::from_fn(|i| BinaryWire::constant(i == 0));
+        let sum = builder.add_words(&[&word, &one]).unwrap();
+        if prepare {
+            builder.projection_boundary();
+        }
+        let output = builder.and(&x, &sum[1]).unwrap();
+        for (row, bit) in [x, y, output].into_iter().enumerate() {
+            builder.bind((0, row), &[bit]).unwrap();
+        }
+        HinokiKey::from_circuit_with_separated_binary(
+            4,
+            &Cells::default(),
+            b"interleaved word and binary slots",
+            InstanceShape::unbounded([1]),
+            builder.build(),
+            word_profile("beep-mask-pallas-compact:6-8", Some(16)),
+        )
+        .unwrap()
+    };
+    let prover = key(false);
+    let verifier = key(true);
+    assert!(prover.relation.binary.projection.is_none());
+    assert!(verifier.relation.binary.projection.is_some());
+    assert_eq!(prover.key_digest(), verifier.key_digest());
+    let placement = verifier.relation.separated_binary.as_ref().unwrap();
+    // x and the gate output surround the word slots in allocation order.
+    assert!(placement.address(0) >= placement.arithmetic_bits);
+    assert!(placement.address(1) < placement.arithmetic_bits);
+    let output = verifier.relation.binary.bit_count() - 1;
+    assert!(placement.address(output) >= placement.arithmetic_bits);
+
+    for y in [false, true] {
+        let public = [Fp::from(u64::from(!y))];
+        let proof = prover
+            .prove_circuit_with_binary(&Cells([true, y, !y]), &[&public], &[true, y])
+            .unwrap();
+        let proof = HinokiProof::from_bytes(&verifier, &proof.to_bytes()).unwrap();
+        assert!(verifier.verify(&[&public], &proof));
+        assert!(!verifier.verify(&[&[Fp::ONE - public[0]]], &proof));
+    }
 }
 
 #[test]
@@ -419,6 +552,69 @@ fn fp64_rejects_retired_opening_schedules() {
             )
             .unwrap_err(),
             "fp64 requires the compact masked BEEP schedule",
+        );
+    }
+}
+
+#[test]
+fn verifier_only_key_preserves_aligned_proofs_and_fallbacks() {
+    for mode in 0..3 {
+        let mut builder = BinaryCircuitBuilder::new();
+        if mode == 2 {
+            builder = builder.with_aligned_projection();
+        }
+        let x = builder.input().unwrap();
+        let y = builder.input().unwrap();
+        let mut output = x.clone();
+        for _ in 0..10 {
+            if mode != 0 {
+                builder.projection_boundary();
+            }
+            for _ in 0..65 {
+                output = builder.and(&output, &y).unwrap();
+            }
+        }
+        for (row, bit) in [x, y, output].into_iter().enumerate() {
+            builder.bind((0, row), &[bit]).unwrap();
+        }
+        let key = HinokiKey::from_circuit_with_separated_binary(
+            4,
+            &Cells::default(),
+            b"verification only",
+            InstanceShape::unbounded([1]),
+            builder.build(),
+            word_profile("beep-mask-pallas-compact:6-8", Some(16)),
+        )
+        .unwrap();
+        let binary = &key.relation.binary;
+        assert_eq!(
+            binary.projection.as_ref().is_some_and(|p| p.is_aligned()),
+            mode == 2
+        );
+        let mut stripped = binary.clone();
+        stripped.discard_aligned_gates();
+        assert_eq!(stripped.gates.is_empty(), mode == 2);
+        assert_eq!(stripped.sumcheck_counts(), (650, 650));
+        let public = [Fp::ONE];
+        let proof = key
+            .prove_circuit_with_binary(&Cells([true; 3]), &[&public], &[true; 2])
+            .unwrap();
+        let bytes = proof.to_bytes();
+        let digest = key.key_digest();
+        assert!(key.verify(&[&public], &proof));
+        let verifier = key.into_verifier();
+        assert_eq!(verifier.key_digest(), digest);
+        let decoded = verifier.decode_proof(&bytes).unwrap();
+        assert_eq!(decoded.to_bytes(), bytes);
+        assert!(verifier.verify(&[&public], &decoded));
+        assert!(!verifier.verify(&[&[Fp::ZERO]], &decoded));
+        assert!(verifier.decode_proof(&bytes[1..]).is_none());
+        let mut changed = bytes;
+        changed[0] ^= 1;
+        assert!(
+            !verifier
+                .decode_proof(&changed)
+                .is_some_and(|p| verifier.verify(&[&public], &p))
         );
     }
 }

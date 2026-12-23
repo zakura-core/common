@@ -30,7 +30,9 @@ impl TraceBasis {
                 power *= power;
                 sum += power;
             }
-            debug_assert!(sum == F::ZERO || sum == F::ONE);
+            // Any other value would set stray bits in the trace mask. This
+            // runs once, when the basis is first used.
+            assert!(sum == F::ZERO || sum == F::ONE, "trace outside GF(2)");
             trace |= sum.bits() << i;
         }
         let basis = std::array::from_fn::<_, LANES, _>(|i| F::from_bits(1 << i));
