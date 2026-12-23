@@ -4,9 +4,12 @@ use ff::Field;
 pub(crate) mod prover;
 pub(crate) mod verifier;
 
+/// A lookup of input expressions in a table with one expression for each input.
 #[derive(Clone)]
-pub(crate) struct Argument<F: Field> {
+pub struct Argument<F: Field> {
+    /// The looked-up expressions.
     pub input_expressions: Vec<Expression<F>>,
+    /// The table expressions, in the order of the inputs.
     pub table_expressions: Vec<Expression<F>>,
     /// Entry positions marked as keys in this lookup, in input order.
     #[allow(dead_code)] // Native proving does not consume key metadata.

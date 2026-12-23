@@ -185,6 +185,9 @@ pub struct Block {
 impl Block {
     /// Parses a block from bytes.
     ///
+    /// Checks the transactions against the branch for the height claimed by the
+    /// coinbase. This does not establish the block's actual height or validity.
+    ///
     /// Limitation: currently this method returns an error if given a genesis block.
     pub fn read<R: Read, P: consensus::Parameters>(mut reader: R, params: &P) -> io::Result<Self> {
         let header = BlockHeader::read(&mut reader)?;
@@ -277,9 +280,10 @@ impl Block {
             }
         };
 
-        // Now parse the rest of the transactions with the expected consensus branch ID.
+        // From v5, ordinary transaction decoding uses the branch in the header.
+        // Require the block's branch so a later upgrade cannot be used early.
         let mut non_coinbase = Array::read(&mut reader, n_tx - 1, |r| {
-            Transaction::read(r, consensus_branch_id)
+            Transaction::read_for_branch(r, consensus_branch_id.into())
         })?;
 
         // Verify some simple structural consensus rules on the non-coinbase transactions.
@@ -508,18 +512,11 @@ mod tests {
         assert_eq!(header_mainnet_415000, &encoded[..]);
     }
 
-    /// A block whose coinbase is a v7 transaction states its height in the coinbase
-    /// bundle, and no other transaction may have one.
-    #[test]
-    fn block_read_finds_v7_coinbase_height() {
-        use crate::transaction::{Transaction, v7::tests::vectors::TEST_VECTORS};
-        use zcash_protocol::{
-            consensus::{BlockHeight, BranchId},
-            local_consensus::LocalNetwork,
-        };
+    fn nu8_network() -> zcash_protocol::local_consensus::LocalNetwork {
+        use zcash_protocol::{consensus::BlockHeight, local_consensus::LocalNetwork};
 
         let at_genesis = Some(BlockHeight::from_u32(1));
-        let network = LocalNetwork {
+        LocalNetwork {
             overwinter: at_genesis,
             sapling: at_genesis,
             blossom: at_genesis,
@@ -533,7 +530,79 @@ mod tests {
             nu7: at_genesis,
             nu8: at_genesis,
             nu9: None,
+        }
+    }
+
+    #[test]
+    fn block_read_checks_ironwood_opaque_payloads_at_the_claimed_height() {
+        use crate::transaction::{
+            TransactionData,
+            v7::{CoinbaseBundle, V7Fields, tests::opaque_payload_vectors::TEST_VECTORS},
         };
+        use zcash_protocol::{
+            consensus::{BlockHeight, BranchId},
+            value::Zatoshis,
+        };
+
+        let activation = BlockHeight::from_u32(14);
+        let mut scheduled = nu8_network();
+        scheduled.nu9 = Some(activation);
+
+        // Use the correct coinbase branch in every case. Only the second transaction
+        // claims NU9 before activation, including when all its payloads are empty.
+        for (network, height, active) in [
+            (nu8_network(), activation, false),
+            (scheduled, activation - 1, false),
+            (scheduled, activation, true),
+            (scheduled, activation + 1, true),
+        ] {
+            let fields = V7Fields {
+                coinbase_bundle: Some(
+                    CoinbaseBundle::new(height, Zatoshis::ZERO, Vec::new(), Vec::new(), None)
+                        .unwrap(),
+                ),
+                ..Default::default()
+            };
+            let coinbase = TransactionData::from_parts_v7(
+                BranchId::for_height(&network, height),
+                0,
+                height,
+                None,
+                None,
+                None,
+                None,
+                fields,
+            )
+            .unwrap()
+            .freeze()
+            .unwrap();
+            let mut prefix = BLOCK_MAINNET_415000[..1487].to_vec();
+            prefix.push(2);
+            coinbase.write(&mut prefix).unwrap();
+            for vector in TEST_VECTORS {
+                let mut block = prefix.clone();
+                block.extend_from_slice(&hex::decode(vector.tx).unwrap());
+                let parsed = Block::read(&block[..], &network);
+                if active {
+                    assert_eq!(parsed.unwrap().claimed_height(), height);
+                } else {
+                    assert_eq!(
+                        parsed.unwrap_err().kind(),
+                        corez::io::ErrorKind::InvalidData
+                    );
+                }
+            }
+        }
+    }
+
+    /// A block whose coinbase is a v7 transaction states its height in the coinbase
+    /// bundle, and no other transaction may have one.
+    #[test]
+    fn block_read_finds_v7_coinbase_height() {
+        use crate::transaction::{Transaction, v7::tests::vectors::TEST_VECTORS};
+        use zcash_protocol::consensus::BranchId;
+
+        let network = nu8_network();
         let coinbase = TEST_VECTORS
             .iter()
             .map(|tv| hex::decode(tv.tx.as_bytes()).unwrap())
@@ -562,6 +631,25 @@ mod tests {
         block.extend_from_slice(&coinbase);
         block.extend_from_slice(&coinbase);
         assert!(Block::read(&block[..], &network).is_err());
+
+        // Earlier formats that carry their own branch must also match the block.
+        for version in [super::TxVersion::V5, super::TxVersion::V6] {
+            for branch in [BranchId::Nu8, BranchId::Nu9] {
+                let tx = crate::transaction::TransactionData::from_parts(
+                    version, branch, 0, height, None, None, None, None,
+                )
+                .freeze()
+                .unwrap();
+                let mut block = BLOCK_MAINNET_415000[..1487].to_vec();
+                block.push(2);
+                block.extend_from_slice(&coinbase);
+                tx.write(&mut block).unwrap();
+                assert_eq!(
+                    Block::read(&block[..], &network).is_ok(),
+                    branch == BranchId::Nu8
+                );
+            }
+        }
 
         // A v7 transaction without a coinbase bundle is not a coinbase transaction, even
         // if its only input has a null previous output and a scriptSig that pushes a
@@ -625,6 +713,42 @@ mod tests {
             block.extend_from_slice(&coinbase);
             spend.write(&mut block).unwrap();
             assert_eq!(Block::read(&block[..], &network).is_ok(), valid);
+        }
+    }
+
+    #[test]
+    fn legacy_transactions_inherit_the_block_branch() {
+        use crate::transaction::{TransactionData, TxVersion};
+        use zcash_protocol::consensus::BranchId;
+
+        // This Overwinter block has a single coinbase. Append a transaction without
+        // an encoded branch and check the version against the historical schedule.
+        for version in [TxVersion::V3, TxVersion::V4] {
+            let mut block = BLOCK_MAINNET_415000.to_vec();
+            block[1487] = 2;
+            TransactionData::from_parts(
+                version,
+                BranchId::Overwinter,
+                0,
+                415_001.into(),
+                None,
+                None,
+                None,
+                None,
+            )
+            .freeze()
+            .unwrap()
+            .write(&mut block)
+            .unwrap();
+            let parsed = Block::read(&block[..], &MAIN_NETWORK);
+            if version == TxVersion::V3 {
+                assert_eq!(
+                    parsed.unwrap().vtx().last().consensus_branch_id(),
+                    BranchId::Overwinter
+                );
+            } else {
+                assert!(parsed.is_err());
+            }
         }
     }
 

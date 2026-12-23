@@ -3,13 +3,13 @@
 //! `PRF^expand_key(t) = BLAKE2b-512("Zcash_ExpandSeed", key || t)`, as defined in
 //! [Zcash Protocol Spec § 5.4.2: Pseudo Random Functions][concreteprfs]. This module
 //! holds the Zcash side of the derivations that the circuit constrains: the
-//! personalization and the domain separators. `crate::backend::halo2_gadgets::blake2b` holds the hash.
+//! personalization and the domain separators. The hash lives in the BLAKE2b gadget.
 //!
 //! [concreteprfs]: https://zips.z.cash/protocol/protocol.pdf#concreteprfs
 
-use crate::backend::halo2_gadgets::{
+use crate::backend::halo2_gadgets::utilities::hinoki::{
     blake2b::{Blake2bHasher, CheckedNibble, DIGEST_WORDS, NIBBLES_PER_BYTE},
-    utilities::reduction::CheckedWord,
+    reduction::CheckedWord,
 };
 use crate::backend::halo2_proofs::plonk::Error;
 
