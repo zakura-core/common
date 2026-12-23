@@ -64,6 +64,11 @@ impl HinokiKey {
             }
             binary_masks.extend_circuit(arity(level.products.len()));
         }
+        // A compact opening stores each work nonce in sixteen bits. Refuse a
+        // nesting depth whose batched checks would often need a longer one.
+        if relation.compact_opening_work() && !binary_masks.fits_compact_work() {
+            return Err("temporary products nest too deeply for compact opening work".into());
+        }
         let beep = Self::opening_policy(profile, shape, binary_masks.committed_words())?;
         if profile.final_log != 0 && beep.final_log() != profile.final_log {
             return Err("invalid BEEP final message length".into());
