@@ -340,7 +340,6 @@ mod tests {
     use pasta_curves::arithmetic::{CurveAffine, CurveExt};
 
     const ROW_LOG: u32 = 10;
-    #[cfg(feature = "unstable-hinoki")]
     const DOMAIN: &str = "z.cash:test";
 
     /// Maps `u` to the curve and to the twist, with both coordinates and the x-coordinate
@@ -414,7 +413,6 @@ mod tests {
             .into()
     }
 
-    #[cfg(feature = "unstable-hinoki")]
     #[test]
     fn matches_the_native_group_hash() {
         use crate::utilities::hinoki::hash_to_field::integers;
