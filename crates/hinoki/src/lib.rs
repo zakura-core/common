@@ -17,6 +17,7 @@ mod lowmem;
 mod multicore;
 mod pcs;
 mod proof;
+mod suite;
 mod transcript;
 
 pub use circuit::binary_circuit::{

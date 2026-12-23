@@ -303,22 +303,21 @@ fn separated_word_key() -> HinokiKey {
     .unwrap()
 }
 
-// Generated once by the prover before batching, on the base of Common #957,
-// with the first check_words witness (x = 0xb5, y = 0x6e, w = -7). Keep the proof fixed
+// Keep the proof for the first word witness fixed
 // so a matching change to the prover and verifier cannot hide format drift.
 #[test]
-fn separated_words_verify_the_original_proof() {
-    let mut circuit = blake3::Hasher::new();
+fn separated_words_verify_the_pinned_proof() {
+    let mut circuit = blake2s_simd::State::new();
     word_circuit().absorb(&mut circuit);
     assert_eq!(
         circuit.finalize().to_hex().as_str(),
-        "97bc737fddb1b678503b081e4bc9d3692e452a7071d9af4c3ab048087914dc61"
+        "c31505b4297e70b454c87e20c166643abf48a899dfa9a46af4703204a6d7c3f1"
     );
 
     let key = separated_word_key();
     assert_eq!(
-        blake3::Hash::from_bytes(key.key_digest()).to_hex().as_str(),
-        "7548f9bb189152e39829544526f40e82c5f2c646c28faea709a89ae9e22ba000"
+        blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
+        "51656963cde240f18c38cb425102d31cef3398915f6bb7cd9480291e569bf52e"
     );
 
     let bytes = include_bytes!("words.proof");

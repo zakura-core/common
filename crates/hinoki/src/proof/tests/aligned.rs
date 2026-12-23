@@ -369,20 +369,19 @@ fn aligned_keys_reject_proofs_for_the_ungrouped_circuit() {
     }
 }
 
-// Generated from this circuit on the base of Common #957, with the proof made
-// by the separated key for the first round-trip witness. A change to grouping,
+// The saved proof uses the first separated witness. A change to grouping,
 // interleaving or slot packing changes the key, so it must also update these
 // digests. Keep the proof fixed so a matching change to the prover and
 // verifier cannot hide format drift.
 #[test]
 fn aligned_key_digests_and_proof_are_fixed() {
     let digest = |circuit: &BinaryCircuit| {
-        let mut h = blake3::Hasher::new();
+        let mut h = blake2s_simd::State::new();
         circuit.absorb(&mut h);
         h.finalize().to_hex().to_string()
     };
     let key_digest = |key: &HinokiKey| {
-        blake3::Hash::from_bytes(key.key_digest())
+        blake2s_simd::Hash::from(key.key_digest())
             .to_hex()
             .to_string()
     };
@@ -393,9 +392,9 @@ fn aligned_key_digests_and_proof_are_fixed() {
             key_digest(&interleaved_key(aligned(true).circuit)),
         ],
         [
-            "1cb89716b283879d3f0391f1539ea65dcbbe99950ce0a14c53a169bc360f1f78",
-            "2d89571c8425e24006f18d8cd984bf455b340067e331c0de7079bd5400a378db",
-            "9e385953678b2334b0c5fd38d13de24569d7e6ef20bc1a76cdc9f95f5c273bb0",
+            "210d5bbc399df74efe886af68b408877dc59e254b060af59c21393cd96245705",
+            "a2bc73b42c050540538df54a484bddf6cb6a71d3fe5877f2af06684c19ff22cf",
+            "f71287a92d29cde2bef58f3c0e672f48bf3e1a347274e36b140478b9392f9566",
         ]
     );
 

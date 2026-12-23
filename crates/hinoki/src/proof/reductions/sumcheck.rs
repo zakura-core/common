@@ -8,7 +8,7 @@ use pasta_curves::pallas::Base as Fp;
 use super::super::proof_encoding::take;
 #[cfg(feature = "multicore")]
 use crate::multicore::prelude::*;
-use crate::{binary_field::F128, multicore::TheBestReduce, transcript::Blake3Transcript};
+use crate::{binary_field::F128, multicore::TheBestReduce, transcript::Blake2sTranscript};
 
 pub(in crate::proof) const WORK_BITS: u32 = 10;
 
@@ -16,7 +16,7 @@ pub(in crate::proof) fn arity(len: usize) -> usize {
     len.next_power_of_two().ilog2() as usize
 }
 
-pub(in crate::proof) fn sample(transcript: &mut Blake3Transcript) -> Fp {
+pub(in crate::proof) fn sample(transcript: &mut Blake2sTranscript) -> Fp {
     let mut bytes = [0; 64];
     transcript.fill_sampling_bytes(&mut bytes);
     Fp::from_uniform_bytes(&bytes)
@@ -36,33 +36,33 @@ pub(in crate::proof) fn eq_table<S: SumcheckField>(point: &[S]) -> Vec<S> {
     table
 }
 
-pub(in crate::proof) fn sample_eq(transcript: &mut Blake3Transcript, log: usize) -> (Vec<Fp>, Fp) {
+pub(in crate::proof) fn sample_eq(transcript: &mut Blake2sTranscript, log: usize) -> (Vec<Fp>, Fp) {
     let point = (0..log).map(|_| sample(transcript)).collect::<Vec<_>>();
     let low = point.first().copied().unwrap_or(Fp::ZERO);
     (eq_table(&point), low)
 }
 
-fn work(transcript: &mut Blake3Transcript) -> blake3::Hasher {
+fn work(transcript: &mut Blake2sTranscript) -> blake2s_simd::State {
     let mut seed = [0; 32];
     transcript.fill_sampling_bytes(&mut seed);
-    let mut work = blake3::Hasher::new_derive_key("zcash/halo2-blake3-bitz/work/v1");
+    let mut work = crate::suite::domain("zcash/halo2-blake2s-bitz/work/v1");
     work.update(&seed);
     work
 }
 
-fn valid_work(work: &blake3::Hasher, nonce: u64) -> bool {
+fn valid_work(work: &blake2s_simd::State, nonce: u64) -> bool {
     let digest = work.clone().update(&nonce.to_le_bytes()).finalize();
     u32::from_le_bytes(digest.as_bytes()[..4].try_into().unwrap()).leading_zeros() >= WORK_BITS
 }
 
-pub(in crate::proof) fn grind(transcript: &mut Blake3Transcript) -> u64 {
+pub(in crate::proof) fn grind(transcript: &mut Blake2sTranscript) -> u64 {
     let work = work(transcript);
     let nonce = (0..).find(|&n| valid_work(&work, n)).unwrap();
     transcript.absorb_slice(&nonce.to_le_bytes());
     nonce
 }
 
-pub(in crate::proof) fn check_work(transcript: &mut Blake3Transcript, nonce: u64) -> Option<()> {
+pub(in crate::proof) fn check_work(transcript: &mut Blake2sTranscript, nonce: u64) -> Option<()> {
     if !valid_work(&work(transcript), nonce) {
         return None;
     }
@@ -79,7 +79,7 @@ pub(in crate::proof) trait SumcheckField:
 
     fn encode(self) -> Self::Bytes;
     fn decode(bytes: &mut &[u8]) -> Option<Self>;
-    fn challenge(transcript: &mut Blake3Transcript) -> Self;
+    fn challenge(transcript: &mut Blake2sTranscript) -> Self;
 }
 
 impl SumcheckField for Fp {
@@ -95,7 +95,7 @@ impl SumcheckField for Fp {
         Self::from_repr(take(bytes)?).into()
     }
 
-    fn challenge(transcript: &mut Blake3Transcript) -> Self {
+    fn challenge(transcript: &mut Blake2sTranscript) -> Self {
         sample(transcript)
     }
 }
@@ -113,14 +113,14 @@ impl SumcheckField for F128 {
         Some(Self::from_bytes(take(bytes)?))
     }
 
-    fn challenge(transcript: &mut Blake3Transcript) -> Self {
+    fn challenge(transcript: &mut Blake2sTranscript) -> Self {
         let mut bytes = [0; 16];
         transcript.fill_sampling_bytes(&mut bytes);
         Self::from_bytes(bytes)
     }
 }
 
-pub(in crate::proof) fn absorb<S: SumcheckField>(transcript: &mut Blake3Transcript, value: S) {
+pub(in crate::proof) fn absorb<S: SumcheckField>(transcript: &mut Blake2sTranscript, value: S) {
     transcript.absorb_slice(value.encode().as_ref());
 }
 
@@ -136,7 +136,7 @@ pub(in crate::proof) fn eval_round<S: SumcheckField>(claim: S, [c0, c2]: [S; 2],
 
 pub(in crate::proof) fn prove_round<S: SumcheckField>(
     coefficients: [S; 2],
-    transcript: &mut Blake3Transcript,
+    transcript: &mut Blake2sTranscript,
 ) -> (Round<S>, S) {
     coefficients.iter().for_each(|&x| absorb(transcript, x));
     let nonce = grind(transcript);
@@ -232,7 +232,7 @@ pub(in crate::proof) fn prove_dot_with<S: SumcheckField>(
     mut left: Vec<S>,
     mut right: Vec<S>,
     mut claim: S,
-    transcript: &mut Blake3Transcript,
+    transcript: &mut Blake2sTranscript,
     mut message: impl FnMut(usize, [S; 2]) -> [S; 2],
 ) -> Result<Sumcheck<S>, &'static str> {
     let mut rounds = Vec::new();
@@ -264,7 +264,7 @@ pub(in crate::proof) fn replay<S: SumcheckField>(
     rounds: &[Round<S>],
     log: usize,
     mut claim: S,
-    transcript: &mut Blake3Transcript,
+    transcript: &mut Blake2sTranscript,
 ) -> Option<(S, Vec<S>)> {
     if rounds.len() != log {
         return None;
@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn dot_sumcheck_accepts_only_a_zero_claim_for_empty_tables() {
         let prove = |claim| {
-            let mut transcript = Blake3Transcript::with_domain("empty dot sumcheck test");
+            let mut transcript = Blake2sTranscript::with_domain("empty dot sumcheck test");
             prove_dot_with(vec![], vec![], claim, &mut transcript, |_, message| message)
         };
         let (rounds, point, terminal) = prove(Fp::ZERO).unwrap();

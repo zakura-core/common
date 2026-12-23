@@ -30,11 +30,11 @@ impl Layout {
         if first_block < PAD_WORDS {
             return None;
         }
-        let mut hash = blake3::Hasher::new_derive_key("Halo2 BEEP compact mixer v1");
+        let mut hash = crate::suite::domain("Halo2 BEEP compact mixer v1");
         hash.update(seed);
         // Read the same byte stream in large chunks so the XOF can fill multiple
         // blocks at once. Keep any unused bytes across lanes and scale retries.
-        let mut stream = BufReader::new(hash.finalize_xof());
+        let mut stream = BufReader::new(crate::suite::expand(&hash));
         let mut available = Vec::with_capacity(PAD_WORDS);
         for lane in 0..self.final_lanes {
             available.clear();
@@ -113,9 +113,9 @@ mod tests {
 
         // Replay the original small reads independently of the buffered
         // visitor. Each lane ends partway through a buffer for this layout.
-        let mut hash = blake3::Hasher::new_derive_key("Halo2 BEEP compact mixer v1");
+        let mut hash = crate::suite::domain("Halo2 BEEP compact mixer v1");
         hash.update(&seed);
-        let mut stream = hash.finalize_xof();
+        let mut stream = crate::suite::expand(&hash);
         let mut visits = visits.into_iter();
         let first_block = (layout.words - layout.active) / layout.final_lanes;
         for lane in 0..layout.final_lanes {

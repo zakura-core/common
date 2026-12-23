@@ -77,7 +77,7 @@ impl Code {
                 &twiddles,
             );
 
-            let mut stream = blake3::Hasher::new_keyed(&seed).finalize_xof();
+            let mut stream = crate::suite::salts(&seed);
             stream.set_position((first_row * size_of::<Hash>()) as u64);
             stream.fill(salts.as_flattened_mut());
             hash_salted_leaves(block, salts, self.lanes(), leaves);
@@ -501,7 +501,7 @@ fn coset_subtree(code: Code, source: &RowSource, coset: usize) -> (Vec<F>, Vec<V
         &twiddles,
     );
     let mut salts = vec![[0; 32]; rows_per_coset];
-    let mut stream = blake3::Hasher::new_keyed(seed).finalize_xof();
+    let mut stream = crate::suite::salts(seed);
     stream.set_position((first_row * size_of::<Hash>()) as u64);
     stream.fill(salts.as_flattened_mut());
     let mut leaves = vec![[0; 32]; rows_per_coset];
@@ -602,7 +602,7 @@ impl Oracle {
             #[cfg(test)]
             RowSource::Encoded(_) => unreachable!("salted commitment"),
         };
-        let mut stream = blake3::Hasher::new_keyed(seed).finalize_xof();
+        let mut stream = crate::suite::salts(seed);
         positions
             .iter()
             .map(|&position| {
@@ -803,7 +803,7 @@ mod tests {
                     .collect();
                 let encoded = code.commit(&message).rows(&positions);
                 let seed = [0x49; 32];
-                let mut stream = blake3::Hasher::new_keyed(&seed).finalize_xof();
+                let mut stream = crate::suite::salts(&seed);
                 let salts: Vec<_> = positions
                     .iter()
                     .map(|_| {

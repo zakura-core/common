@@ -62,7 +62,7 @@ impl InstanceShape {
             })
     }
 
-    pub(super) fn bind(&self, h: &mut blake3::Hasher) {
+    pub(super) fn bind(&self, h: &mut blake2s_simd::State) {
         h.update(b"BitZ instance shape v1");
         h.update(&(self.columns.len() as u64).to_le_bytes());
         for column in &self.columns {

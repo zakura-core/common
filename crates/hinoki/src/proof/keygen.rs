@@ -137,7 +137,7 @@ fn debug_error(error: impl std::fmt::Debug) -> String {
 }
 
 fn relation_digest(relation: &Relation) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new_derive_key("zcash/halo2-bitz/native-pallas-key/v1");
+    let mut hasher = crate::suite::domain("zcash/halo2-bitz/native-pallas-key/v1");
     let mut h = crate::transcript::BufferedHasher::new(&mut hasher);
     let number = |h: &mut crate::transcript::BufferedHasher<'_>, x: usize| {
         h.update(&(x as u64).to_le_bytes());
@@ -217,5 +217,5 @@ fn relation_digest(relation: &Relation) -> [u8; 32] {
         }
     }
     drop(h);
-    *hasher.finalize().as_bytes()
+    *hasher.finalize().as_array()
 }
