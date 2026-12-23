@@ -133,11 +133,11 @@ use super::gadget::{
     assign_free_advice,
 };
 
+mod hinoki;
 mod keys;
 mod note;
 mod payment;
 mod prf_expand;
-mod proof;
 mod testing;
 mod tree;
 
