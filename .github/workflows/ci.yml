@@ -779,7 +779,7 @@ jobs:
   orchard-recovery-test:
     name: orchard / Recovery circuit tests
     needs: changes
-    if: needs.changes.outputs.orchard == 'true'
+    if: needs.changes.outputs.orchard == 'true' || needs.changes.outputs.hinoki == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
