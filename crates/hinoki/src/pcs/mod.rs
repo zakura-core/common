@@ -192,6 +192,14 @@ impl BinaryMasks {
         self.circuit.as_mut().unwrap().extend_circuit(arity);
     }
 
+    /// Whether the binary circuit's largest challenge keeps its work nonce
+    /// within a compact opening's sixteen bits. Only nested temporary
+    /// products grow that challenge, which batches four checks per layer.
+    pub(super) fn fits_compact_work(self) -> bool {
+        self.circuit
+            .is_none_or(|circuit| work_bits(circuit.checks()) <= COMPACT_WORK_BITS)
+    }
+
     pub(super) fn new(layout: bitz::Layout, binary_arity: Option<usize>) -> Self {
         Self {
             witness_words: layout.end_word(),
@@ -477,6 +485,17 @@ fn batch<'a>(
     arithmetic
 }
 
+// A compact nonce has sixteen bits. The first nonce with b bits of work
+// exceeds them with probability about exp(-2^(16 - b)), or exp(-32) at
+// eleven bits.
+const COMPACT_WORK_BITS: u32 = 11;
+
+/// Grind ceil(log2(3k)) bits for a block of k coordinates, where k is at
+/// least one. The optimistic algebraic term is bounded by 3k / 2^128.
+fn work_bits(coordinates: usize) -> u32 {
+    (3 * coordinates - 1).ilog2() + 1
+}
+
 enum Wire<'a> {
     Prove(Vec<u8>),
     Verify(&'a [u8]),
@@ -544,9 +563,7 @@ impl Exchange<'_> {
         if coordinates == 0 {
             return Some(Vec::new());
         }
-        // Grind ceil(log2(3k)) bits for a block of k coordinates. The
-        // optimistic algebraic term is bounded by 3k / 2^128.
-        let bits = (3 * coordinates - 1).ilog2() + 1;
+        let bits = work_bits(coordinates);
         match &mut self.wire {
             Wire::Prove(bytes) => {
                 let nonce = self.transcript.grind(bits);

@@ -1101,6 +1101,107 @@ fn layered_products_round_trip_with_dense_and_grouped_verifiers() {
     }
 }
 
+/// Temporaries beside chains of derived wires, with a constant factor on odd
+/// lanes and one temporary read across a block boundary. When `nested`, a
+/// second temporary in each lane reads the first.
+fn derived_layered_circuit(mut builder: BinaryCircuitBuilder, nested: bool) -> BinaryCircuit {
+    let x = builder.input().unwrap();
+    let y = builder.input().unwrap();
+    let mut output = x.clone();
+    let mut last = None;
+    for _ in 0..10 {
+        builder.projection_boundary();
+        for lane in 0..65 {
+            let a = builder.input().unwrap();
+            // A temporary reads the second of two chained derived wires.
+            let d = builder.derive(output.clone().xor(&a).unwrap()).unwrap();
+            let d = builder.derive(d.xor(&y).unwrap()).unwrap();
+            let right = if lane % 2 == 0 {
+                y.clone()
+            } else {
+                BinaryWire::constant(true)
+            };
+            let mut t = builder.transient(a.clone(), [d, right]).unwrap();
+            if nested {
+                t = builder.transient(t.clone(), [t, a.clone()]).unwrap();
+            }
+            // The gate reads the temporary directly and through another chain.
+            let e = builder.derive(t.clone().xor(&output).unwrap()).unwrap();
+            let e = builder.derive(e.xor(&a).unwrap()).unwrap();
+            output = builder.assign(t.clone(), Some([t.clone(), e])).unwrap();
+            last = Some(t);
+        }
+    }
+    builder.projection_boundary();
+    let output = builder
+        .assign(output.xor(&last.unwrap()).unwrap(), None)
+        .unwrap();
+    for (row, bit) in [x, y, output].into_iter().enumerate() {
+        builder.bind((0, row), &[bit]).unwrap();
+    }
+    builder.build().unwrap()
+}
+
+// The prover and both verifiers substitute derived wires around each layer
+// of temporaries: before it where they read a temporary, after it where a
+// temporary reads them, and last first where one derived wire reads another.
+#[test]
+fn temporaries_round_trip_beside_derived_wires() {
+    use proptest::{
+        prelude::Rng,
+        test_runner::{RngAlgorithm, TestRng},
+    };
+
+    for (nested, aligned, separated) in [
+        (false, true, true),
+        (false, true, false),
+        (false, false, true),
+        (true, false, true),
+    ] {
+        let builder = BinaryCircuitBuilder::new();
+        let circuit = derived_layered_circuit(
+            if aligned {
+                builder.require_aligned_projection()
+            } else if nested {
+                builder.with_aligned_projection()
+            } else {
+                builder
+            },
+            nested,
+        );
+        assert_eq!(circuit.levels.len(), if nested { 3 } else { 2 });
+        assert_eq!(circuit.levels[0].affine_forms.len(), 1300);
+        assert_eq!(circuit.levels.last().unwrap().affine_forms.len(), 1300);
+        assert_eq!(
+            circuit.projection.as_ref().is_some_and(|p| p.is_aligned()),
+            aligned
+        );
+        let mut rng = TestRng::from_seed(RngAlgorithm::ChaCha, &[u8::from(nested); 32]);
+        let inputs: Vec<bool> = (0..circuit.input_count()).map(|_| rng.r#gen()).collect();
+        let (mut out, mut last) = (inputs[0], false);
+        for (step, &a) in inputs[2..].iter().enumerate() {
+            let right = step % 65 % 2 == 1 || inputs[1];
+            let mut t = a ^ ((out ^ a ^ inputs[1]) & right);
+            if nested {
+                t ^= t & a;
+            }
+            out = t ^ (t & (t ^ out ^ a));
+            last = t;
+        }
+        out ^= last;
+        let key = layered_key(circuit, separated);
+        let public = [Fp::from(u64::from(out))];
+        let proof = key
+            .prove_circuit_with_binary(&Cells([inputs[0], inputs[1], out]), &[&public], &inputs)
+            .unwrap();
+        assert!(key.verify(&[&public], &proof));
+        let verifier = key.into_verifier();
+        let decoded = verifier.decode_proof(&proof.to_bytes()).unwrap();
+        assert!(verifier.verify(&[&public], &decoded));
+        assert!(!verifier.verify(&[&[Fp::from(u64::from(!out))]], &decoded));
+    }
+}
+
 #[test]
 fn one_temporary_product_needs_no_ordinary_product_gate() {
     let mut builder = BinaryCircuitBuilder::new();
