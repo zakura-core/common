@@ -2,7 +2,7 @@
 
 use core::array;
 
-use halo2_proofs::plonk::hinoki::{BinaryCircuitBuilder, BinaryWire};
+use hinoki::{BinaryCircuitBuilder, BinaryWire};
 
 pub(crate) type Word<const N: usize> = [BinaryWire; N];
 

@@ -2,7 +2,7 @@
 
 use alloc::{string::String, vec, vec::Vec};
 
-use crate::backend::halo2_proofs::plonk::hinoki::{
+use hinoki::{
     BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, InstanceValue, OpeningProfile,
 };
 
@@ -95,7 +95,7 @@ impl RecoveryKey {
             ROW_LOG,
             circuit,
             TRANSCRIPT_DOMAIN,
-            Some(instance_shape()),
+            instance_shape(),
             binary,
             profile,
         )?;
@@ -238,11 +238,7 @@ mod tests {
     use super::*;
     use crate::backend::ff::{Field, PrimeField};
     use crate::backend::halo2_proofs::{
-        plonk::{
-            Circuit, Error,
-            hinoki::{BinaryCircuit, CellAddress},
-            keygen_vk,
-        },
+        plonk::{Circuit, Error, keygen_vk},
         poly::commitment::Params,
     };
     use crate::backend::pasta_curves::vesta;
@@ -253,6 +249,7 @@ mod tests {
         },
         value::{NoteValue, ValueSum},
     };
+    use hinoki::{BinaryCircuit, CellAddress};
 
     #[test]
     fn rejects_a_valid_raw_proof_with_a_repeated_nullifier() {
@@ -363,7 +360,7 @@ mod tests {
                 ROW_LOG,
                 &circuit,
                 TRANSCRIPT_DOMAIN,
-                Some(instance_shape()),
+                instance_shape(),
                 binary.build(),
                 PROFILE,
             )
@@ -409,7 +406,7 @@ mod tests {
                 ROW_LOG,
                 &circuit,
                 TRANSCRIPT_DOMAIN,
-                Some(instance_shape()),
+                instance_shape(),
                 binary,
                 PROFILE,
             )
@@ -427,7 +424,7 @@ mod tests {
                 ROW_LOG,
                 &circuit,
                 TRANSCRIPT_DOMAIN,
-                Some(instance_shape()),
+                instance_shape(),
                 BinaryCircuit::default(),
                 PROFILE,
             )

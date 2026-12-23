@@ -4,7 +4,7 @@ use alloc::{string::String, vec::Vec};
 use core::fmt;
 
 use crate::backend::group::Curve;
-use crate::backend::halo2_proofs::{circuit::Value, plonk::hinoki::HinokiProof};
+use crate::backend::halo2_proofs::circuit::Value;
 use crate::{
     Note, NoteVersion,
     builder::testing::arb_spendable_note,
@@ -12,6 +12,9 @@ use crate::{
     note::{RandomSeed, Rho},
     value::{NoteValue, ValueSum},
 };
+use hinoki::HinokiProof;
+#[cfg(test)]
+use hinoki::OpeningProfile;
 use proptest::{
     strategy::{Strategy, ValueTree},
     test_runner::TestRunner,
@@ -237,7 +240,7 @@ fn recovery_binds_the_opening_profile() {
     use super::proof::PROFILE;
 
     // The same commitment geometry without the Johnson slacks, which samples more rows.
-    let unslacked = crate::backend::halo2_proofs::plonk::hinoki::OpeningProfile {
+    let unslacked = OpeningProfile {
         ladder: "beep-mask-pallas-compact:6-8",
         ..PROFILE
     };

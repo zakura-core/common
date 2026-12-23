@@ -196,9 +196,9 @@ impl Blake2bConfig {
     /// cannot be built.
     /// [`MockProver`] checks only this relation, so it accepts any digest.
     ///
-    /// [`BinaryCircuitBuilder`]: halo2_proofs::plonk::hinoki::BinaryCircuitBuilder
+    /// [`BinaryCircuitBuilder`]: hinoki::BinaryCircuitBuilder
     /// [`HinokiKey::from_circuit_with_separated_binary`]:
-    ///     halo2_proofs::plonk::hinoki::HinokiKey::from_circuit_with_separated_binary
+    ///     hinoki::HinokiKey::from_circuit_with_separated_binary
     /// [`MockProver`]: halo2_proofs::dev::MockProver
     #[cfg(feature = "unstable-hinoki")]
     pub fn with_binary_capture(

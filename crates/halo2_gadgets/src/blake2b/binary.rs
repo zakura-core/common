@@ -4,10 +4,8 @@
 use core::array;
 use std::collections::BTreeMap;
 
-use halo2_proofs::plonk::{
-    Circuit,
-    hinoki::{BinaryCircuitBuilder, BinaryWire, CellAddress, CircuitLayout, advice_column_index},
-};
+use halo2_proofs::plonk::Circuit;
+use hinoki::{BinaryCircuitBuilder, BinaryWire, CellAddress, CircuitLayout, advice_column_index};
 use pasta_curves::pallas;
 
 use crate::utilities::binary_arx::{Word, commit_word, constant_word, mix, try_word};
@@ -259,13 +257,10 @@ mod capture_tests {
     use halo2_proofs::{
         circuit::{Layouter, SimpleFloorPlanner, Value},
         dev::MockProver,
-        plonk::{
-            Column, ConstraintSystem, Error, Instance,
-            hinoki::{BinaryCircuit, HinokiKey, OpeningProfile},
-            keygen_vk,
-        },
+        plonk::{Column, ConstraintSystem, Error, Instance, keygen_vk},
         poly::commitment::Params,
     };
+    use hinoki::{BinaryCircuit, HinokiKey, InstanceShape, InstanceValue, OpeningProfile};
     use pasta_curves::vesta;
 
     use super::*;
@@ -513,15 +508,12 @@ mod capture_tests {
         builder.build()
     }
 
-    fn key(
-        circuit: &impl Circuit<pallas::Base>,
-        hashes: &[CapturedHash],
-    ) -> Result<HinokiKey, String> {
+    fn key(circuit: &impl Claims, hashes: &[CapturedHash]) -> Result<HinokiKey, String> {
         HinokiKey::from_circuit_with_separated_binary(
             ROW_LOG,
             circuit,
             DOMAIN,
-            None,
+            InstanceShape::new([vec![InstanceValue::Field; circuit.instance().len()]]),
             bind(hashes),
             PROFILE,
         )

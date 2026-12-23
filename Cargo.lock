@@ -3373,6 +3373,7 @@ dependencies = [
  "subtle",
  "zakura-halo2-poseidon",
  "zakura-halo2-proofs",
+ "zakura-hinoki",
  "zakura-pasta-curves",
  "zakura-sinsemilla",
 ]
@@ -3502,6 +3503,7 @@ dependencies = [
  "subtle",
  "tracing",
  "visibility",
+ "zakura-hinoki",
  "zakura-note-encryption",
  "zakura-orchard-legacy",
  "zakura-sensei",

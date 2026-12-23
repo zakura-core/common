@@ -2,7 +2,7 @@
 
 use core::array;
 
-use halo2_proofs::plonk::hinoki::{BinaryCircuitBuilder, BinaryWire};
+use hinoki::{BinaryCircuitBuilder, BinaryWire};
 
 use crate::{
     blake2b::MIX_COLUMNS,
