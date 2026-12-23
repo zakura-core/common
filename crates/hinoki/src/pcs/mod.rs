@@ -3,7 +3,7 @@
 
 mod beep;
 #[cfg(all(test, feature = "device-key"))]
-pub(crate) use beep::with_fixed_randomness;
+pub(crate) use {beep::with_fixed_randomness, bitz::with_image_cache};
 pub(super) mod bitz;
 mod commitment;
 mod gkr;
@@ -17,6 +17,7 @@ use self::{
     beep::PackedClaim,
     commitment::{Hash, Oracle, Seed},
 };
+use alloc::{boxed::Box, vec, vec::Vec};
 
 use super::{
     binary_field::{F128 as F, dot, equality_table},
@@ -35,7 +36,10 @@ pub(super) const MAX_WITNESS_LOG: usize = 25;
 const FP64_REDUCTION_DOMAIN: &str = "Halo2 BitZ Akita reduction v1";
 
 #[derive(Clone, Copy)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(super) struct Shape {
     rows_log: usize,
     columns_log: usize,
@@ -179,7 +183,10 @@ pub(super) struct PairedProof {
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(super) struct BinaryMasks {
     witness_words: usize,
     rounds: usize,
@@ -319,6 +326,7 @@ pub(super) struct MaskedCircuit<'a> {
 }
 
 impl Opening<'_> {
+    #[inline(never)]
     fn masked_binary_claim(
         &self,
         exchange: &mut Exchange<'_>,
@@ -450,6 +458,7 @@ impl Opening<'_> {
 
 /// Each term is a factored row-by-column coefficient table. All weights are
 /// derived from earlier challenges, public inputs and already bound messages.
+#[inline(never)]
 fn batch<'a>(
     exchange: &mut Exchange<'_>,
     mut arithmetic: SumClaimGf<'a>,

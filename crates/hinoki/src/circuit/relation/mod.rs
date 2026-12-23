@@ -5,12 +5,19 @@ mod split_lookup;
 
 pub(crate) use separated_binary::{BoundBits, SeparatedBinary};
 
-use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
-    ops::Range,
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec,
+    vec::Vec,
 };
+#[cfg(debug_assertions)]
+use alloc::{format, string::String};
+use core::ops::Range;
+#[cfg(feature = "std")]
+use std::collections::HashMap;
 
 use ff::{Field, PrimeField};
+#[cfg(feature = "std")]
 use halo2_proofs::plonk::backend::Assembled;
 use pasta_curves::pallas::Base as Fp;
 
@@ -100,7 +107,10 @@ impl Packed {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) enum Value {
     Constant(Fp),
     Var(Var),
@@ -116,7 +126,10 @@ impl Value {
 }
 
 #[derive(Clone, Default)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 struct Poly {
     constant: Fp,
     linear: Vec<(Var, Fp)>,
@@ -126,7 +139,10 @@ struct Poly {
 type LinearForm = Vec<(Var, Fp)>;
 
 #[derive(Clone)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct FactoredProduct<Form, Scalar> {
     left: Form,
     right: Form,
@@ -265,7 +281,10 @@ impl Poly {
 // Each slot denotes the integer encoded by these bits, reduced into
 // Pallas. Bit views can refer to an interval already allocated.
 #[derive(Clone, Copy)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct Slot {
     pub(crate) bit: usize,
     pub(crate) width: usize,
@@ -301,7 +320,10 @@ impl Slot {
     }
 }
 
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 enum Step {
     Read(Var, Cell),
     Evaluate(Var, u32),
@@ -310,7 +332,10 @@ enum Step {
     Select(u32),
 }
 
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 struct SelectionWitness {
     inputs: Vec<Value>,
     // The table's index in `Relation::witness_tables`.
@@ -319,7 +344,10 @@ struct SelectionWitness {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct Coefficient(usize);
 
 impl Coefficient {
@@ -337,13 +365,19 @@ impl Coefficient {
     }
 }
 
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct Equation {
     pub(crate) constant: Coefficient,
     pub(crate) linear: Range<usize>,
 }
 
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct Product {
     pub(crate) equation: usize,
     pub(crate) factors: FactoredProduct<Range<usize>, Coefficient>,
@@ -351,7 +385,10 @@ pub(crate) struct Product {
 
 /// A Boolean multiplication equation, kept in operand order for the
 /// quadratic gate sumcheck to combine terms with a shared right factor.
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct BitProduct {
     pub(crate) equation: usize,
     pub(crate) output: Var,
@@ -423,7 +460,10 @@ fn table_index(value: Fp) -> Option<usize> {
 /// The packed bits, the value of every slot, and the operands of every binary product.
 pub(crate) type Witness = (Packed, Vec<Fp>, Vec<[bool; 2]>);
 
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct Relation {
     pub(crate) equations: Vec<Equation>,
     pub(crate) products: Vec<Product>,
@@ -438,12 +478,15 @@ pub(crate) struct Relation {
     pub(crate) bits: usize,
     pub(crate) binary_start: usize,
     #[cfg_attr(
-        feature = "device-key",
+        any(feature = "device-key", feature = "device-prover"),
         serde(with = "crate::circuit::binary_circuit::stored")
     )]
     pub(crate) binary: BinaryCircuit,
     pub(crate) separated_binary: Option<SeparatedBinary>,
-    #[cfg_attr(feature = "device-key", serde(with = "crate::instance::stored"))]
+    #[cfg_attr(
+        any(feature = "device-key", feature = "device-prover"),
+        serde(with = "crate::instance::stored")
+    )]
     pub(crate) instance_shape: InstanceShape,
     pub(crate) instance_columns: usize,
     pub(crate) rows: usize,
@@ -451,7 +494,7 @@ pub(crate) struct Relation {
     pub(crate) advice_len: usize,
     // Skipped, so debug and release builds read and write the same device keys.
     #[cfg(debug_assertions)]
-    #[cfg_attr(feature = "device-key", serde(skip))]
+    #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
     copy_checks: Vec<(Cell, Atom)>,
     steps: Vec<Step>,
     // Keep the larger payloads out of the common read and bit-product steps.
@@ -462,6 +505,7 @@ pub(crate) struct Relation {
     witness_tables: Vec<Vec<Vec<Fp>>>,
 }
 
+#[cfg(feature = "std")]
 struct Compiler {
     relation: Relation,
     widths: Vec<u8>,
@@ -495,6 +539,7 @@ impl Relation {
         Self::compile_binary(data, instance_shape, binary, eliminate_linear_advice, None)
     }
 
+    #[cfg(feature = "std")]
     pub(crate) fn compile_binary(
         data: &Assembled<Fp>,
         instance_shape: InstanceShape,
@@ -639,6 +684,7 @@ impl Relation {
         c.relation
             .bit_products
             .sort_unstable_by_key(|p| (p.right, p.equation));
+        #[cfg(feature = "std")]
         if std::env::var_os("HALO2_FULL_BITZ_CENSUS").is_some() {
             println!(
                 "layout active_rows={} materialized_fields={}",
@@ -713,6 +759,7 @@ impl Relation {
             .map(|&(var, coefficient)| (var, self.coefficient(coefficient)))
     }
 
+    #[cfg(feature = "std")]
     pub(crate) fn discard_witness_program(&mut self) {
         self.steps = Vec::new();
         self.witness_polys = Vec::new();
@@ -733,7 +780,7 @@ impl Relation {
                 Atom::Cell(head) if (head as usize) < self.advice_len => Some(head as usize),
                 _ => None,
             };
-            std::iter::once(cell as usize).chain(head)
+            core::iter::once(cell as usize).chain(head)
         }));
         reads
     }
@@ -874,6 +921,7 @@ impl Relation {
     }
 }
 
+#[cfg(feature = "std")]
 impl Compiler {
     fn bind_binary(&mut self, bindings: Vec<(usize, usize, Atom)>) -> Result<(), &'static str> {
         let offset = self.relation.bits;
@@ -902,7 +950,7 @@ impl Compiler {
 
     fn bind_word_additions(&mut self, offset: usize) -> Result<(), &'static str> {
         // Word outputs and their inputs share the preceding binary allocation.
-        let additions = std::mem::take(&mut self.relation.binary.additions);
+        let additions = core::mem::take(&mut self.relation.binary.additions);
         let mut words = BTreeMap::new();
         for add in &additions {
             self.emit_word_addition(offset, add, &mut words)?;
@@ -1050,7 +1098,7 @@ impl Compiler {
     /// Give each remembered public cell its slot and instance equation. Doing
     /// this after the gates and lookups keeps every slot they read in place.
     fn bind_packed_public(&mut self) -> Result<(), &'static str> {
-        for cell in std::mem::take(&mut self.packed_public) {
+        for cell in core::mem::take(&mut self.packed_public) {
             self.read(Atom::Cell(cell))?;
         }
         Ok(())
@@ -1119,7 +1167,7 @@ impl Compiler {
         {
             for poly in [&mut a, &mut b] {
                 if !poly.products.is_empty() {
-                    *poly = self.materialize(std::mem::take(poly))?;
+                    *poly = self.materialize(core::mem::take(poly))?;
                 }
             }
         }
@@ -1663,7 +1711,7 @@ mod tests {
         let mut cs = ConstraintSystem::default();
         let public = cs.instance_column();
         let q = cs.complex_selector();
-        let columns: [_; N] = std::array::from_fn(|_| cs.lookup_table_column());
+        let columns: [_; N] = core::array::from_fn(|_| cs.lookup_table_column());
         cs.lookup(|meta| {
             columns
                 .iter()
@@ -1696,7 +1744,7 @@ mod tests {
         let table = [[0; 4], [1, 0, 0, 1], [0, 1, 1, 0]];
         let relation = public_lookup(&table);
         for bits in 0..16u64 {
-            let row = std::array::from_fn(|i| (bits >> i) & 1);
+            let row = core::array::from_fn(|i| (bits >> i) & 1);
             assert_eq!(
                 admits_row(&relation, row),
                 table.contains(&row),
@@ -1821,7 +1869,7 @@ mod tests {
             ),
             (
                 LookupKind::Tagged,
-                std::iter::once([Fp::ZERO; 4])
+                core::iter::once([Fp::ZERO; 4])
                     .chain(table.iter().copied())
                     .collect::<Vec<_>>(),
             ),
@@ -1829,7 +1877,7 @@ mod tests {
             let mut relation = Relation::compile(&data, InstanceShape::unbounded([])).unwrap();
             relation.factored = true;
             let mut compiler = test_compiler(relation, Fp::NUM_BITS as u8);
-            let inputs = std::array::from_fn(|i| {
+            let inputs = core::array::from_fn(|i| {
                 let cell = (i * data.rows) as Cell;
                 compiler.read(Atom::Cell(cell)).unwrap()
             });
@@ -1920,9 +1968,9 @@ mod tests {
 
         let mut builder = BinaryCircuit::builder();
         let x = builder.input().unwrap();
-        let mut word: [_; 32] = std::array::from_fn(|_| BinaryWire::constant(false));
+        let mut word: [_; 32] = core::array::from_fn(|_| BinaryWire::constant(false));
         word[0] = x.xor(&BinaryWire::constant(true)).unwrap();
-        let one = std::array::from_fn(|i| BinaryWire::constant(i == 0));
+        let one = core::array::from_fn(|i| BinaryWire::constant(i == 0));
         builder.add_words(&[&word, &one]).unwrap();
         let relation = Relation::compile_with_binary(
             &binary_data(false),
@@ -1959,13 +2007,13 @@ mod tests {
         let _binary_only = builder.input().unwrap();
         let inputs = [u64::MAX, u64::MAX, 2];
         let words: [[crate::BinaryWire; WORD_BITS]; 3] =
-            std::array::from_fn(|_| std::array::from_fn(|_| builder.input().unwrap()));
+            core::array::from_fn(|_| core::array::from_fn(|_| builder.input().unwrap()));
         builder
             .add_words(&[&words[0], &words[1], &words[2]])
             .unwrap();
         let binary = builder.build().unwrap();
         let overflow = binary.additions[0].carry();
-        let bits: Vec<_> = std::iter::once(true)
+        let bits: Vec<_> = core::iter::once(true)
             .chain(
                 inputs
                     .into_iter()
@@ -2645,7 +2693,7 @@ mod tests {
             })
             .unwrap();
         let limbs = |bytes: [u8; 32]| -> [u64; 4] {
-            std::array::from_fn(|i| u64::from_le_bytes(bytes[8 * i..][..8].try_into().unwrap()))
+            core::array::from_fn(|i| u64::from_le_bytes(bytes[8 * i..][..8].try_into().unwrap()))
         };
         let mut modulus = (-Fp::ONE).to_repr();
         modulus[0] += 1;

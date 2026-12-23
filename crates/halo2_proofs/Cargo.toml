@@ -59,7 +59,8 @@ orbits = ["pasta_curves/orbits"]
 # Disable automatic x86-64 assembly selection in `pasta_curves`.
 portable = ["pasta_curves/portable"]
 sanity-checks = []
-# Without `std` the crate keeps the circuit API, on `core` and `alloc`.
+# Without `std` the crate keeps the circuit API, and with `unstable-hinoki`
+# witness synthesis, on `core` and `alloc`.
 std = [
     "dep:blake2b_simd",
     "dep:maybe-rayon",
@@ -86,7 +87,7 @@ unstable-prover-fingerprint = ["std"]
 unstable-circuit-fixtures = ["std"]
 
 # Circuit data and binary bindings for the experimental `zakura-hinoki` crate.
-unstable-hinoki = ["std"]
+unstable-hinoki = []
 
 [[example]]
 name = "circuit-layout"

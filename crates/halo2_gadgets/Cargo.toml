@@ -60,6 +60,7 @@ std = [
     "blake3/std",
     "ff/std",
     "halo2_proofs/std",
+    "hinoki?/std",
     "num-bigint/std",
 ]
 test-dependencies = ["std", "proptest", "sinsemilla/test-dependencies"]

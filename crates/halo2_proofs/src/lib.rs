@@ -1,7 +1,7 @@
 //! # halo2_proofs
 //!
 //! Without the default `std` feature the crate builds on `core` and `alloc`
-//! with the circuit API.
+//! with the circuit API, and with `unstable-hinoki` witness synthesis.
 //!
 //! # Timing
 //!

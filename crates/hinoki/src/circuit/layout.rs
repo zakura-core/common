@@ -1,9 +1,14 @@
 //! Specialize Halo 2 gates on the full domain and lookups on the usable rows.
 //! Resolve each copy cycle to a wire, including its fixed and instance endpoints.
 
-use std::collections::{BTreeMap, BTreeSet};
+use alloc::{
+    boxed::Box,
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 
 use ff::{Field, PrimeField};
+#[cfg(feature = "std")]
 use halo2_proofs::plonk::{Any, Expression, backend::Assembled};
 use pasta_curves::pallas::Base as Fp;
 
@@ -360,6 +365,7 @@ impl CopyAliases {
     }
 }
 
+#[cfg(feature = "std")]
 /// Check that every query names an existing column and that no selector remains.
 /// A circuit can cache an expression from another constraint system, and
 /// specialization indexes the columns without further checks.
@@ -394,6 +400,7 @@ fn queries_are_valid(data: &Assembled<Fp>) -> bool {
 }
 
 impl Layout {
+    #[cfg(feature = "std")]
     pub(super) fn compile(
         data: &Assembled<Fp>,
         instance: &InstanceShape,
@@ -494,7 +501,7 @@ impl Layout {
                     let (column, row) = current;
                     if column >= copy_columns.len()
                         || row >= active
-                        || std::mem::replace(&mut seen[column * rows + row], true)
+                        || core::mem::replace(&mut seen[column * rows + row], true)
                     {
                         return Err("invalid active copy cycle");
                     }

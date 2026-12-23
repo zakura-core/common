@@ -12,9 +12,28 @@
 
 use super::{F, Seed, random_fields};
 use alloc::{vec, vec::Vec};
+#[cfg(feature = "std")]
 use std::io::{BufReader, Read};
 
 pub(super) const PAD_WORDS: usize = 2048;
+
+/// Reads the XOF without a buffer in builds without `std`, for the same bytes.
+#[cfg(not(feature = "std"))]
+struct BufReader(crate::suite::Reader);
+
+#[cfg(not(feature = "std"))]
+impl BufReader {
+    /// Starts at the reader's position.
+    fn new(stream: crate::suite::Reader) -> Self {
+        Self(stream)
+    }
+
+    /// Fills `bytes`, which never fails.
+    fn read_exact(&mut self, bytes: &mut [u8]) -> Result<(), core::convert::Infallible> {
+        self.0.fill(bytes);
+        Ok(())
+    }
+}
 
 pub(super) struct Layout {
     pub(super) active: usize,
