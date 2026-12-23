@@ -145,7 +145,7 @@ fn mixing_circuit(mut b: BinaryCircuitBuilder, add_words: bool) -> Aligned {
         .collect();
     bind(&mut b, 3, &output);
     Aligned {
-        circuit: b.build(),
+        circuit: b.build().unwrap(),
         bound,
     }
 }
@@ -415,6 +415,10 @@ fn aligned_key_digests_and_proof_are_fixed() {
         public,
         bytes
     ));
+    let verifier = key.into_verifier();
+    let decoded = verifier.decode_proof(bytes).unwrap();
+    assert!(verifier.verify(&[&[public]], &decoded));
+    assert!(!verifier.verify(&[&[public + Fp::ONE]], &decoded));
 }
 
 // A device key keeps only the ordinary sumcheck order, so it refuses a key

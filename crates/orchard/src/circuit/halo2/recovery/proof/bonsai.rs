@@ -510,7 +510,7 @@ mod tests {
         let [tx, pk, sig] = [SIGHASH.len(), PUBLIC_KEY_BYTES, SIGNATURE_BYTES].map(&mut input);
         let rejected = verify_signature(&mut g, &tx, &pk, &sig);
         let rejected = g.wire_index(&rejected).unwrap();
-        let circuit = g.build();
+        let circuit = g.build().unwrap();
         let rejects = |message: &[u8]| {
             let inputs: Vec<_> = message_bits(message).collect();
             circuit.evaluate(&inputs).unwrap()[rejected]

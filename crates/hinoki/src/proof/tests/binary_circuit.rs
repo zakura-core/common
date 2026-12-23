@@ -73,7 +73,7 @@ fn separated_binary_claim_binds_halo2_cells() {
         &Cells::default(),
         b"test separated binary bindings",
         InstanceShape::unbounded([1]),
-        builder.build(),
+        builder.build().unwrap(),
         OpeningProfile {
             ladder: "beep-mask-pallas-compact:6-8",
             row_log: Some(16),
@@ -168,7 +168,7 @@ fn mix(x: u8, y: u8) -> u8 {
 /// Eight product gates with a derived operand, a committed operand and an
 /// affine part that has a constant. Rows 0 to 3 hold `x`, `y`, `z` and `w`.
 pub(super) fn word_circuit() -> BinaryCircuit {
-    word_builder(false).build()
+    word_builder(false).build().unwrap()
 }
 
 fn word_builder(prepare: bool) -> BinaryCircuitBuilder {
@@ -699,7 +699,7 @@ fn chain_circuit(gates: usize) -> BinaryCircuit {
     for (row, bits) in [(1, &t[..BYTE]), (2, &s[..BYTE]), (3, &w[..])] {
         builder.bind((0, row), bits).unwrap();
     }
-    builder.build()
+    builder.build().unwrap()
 }
 
 // A device key whose schedule spans several zstd frames and holds word
@@ -759,7 +759,7 @@ fn shaped_circuit(shape: crate::lowmem::compact::tests::Shape) -> (BinaryCircuit
     builder.add_words(&[&word(0), &word(WORD32)]).unwrap();
     builder.bind((0, 2), &z).unwrap();
     builder.bind((0, 3), &pool[..inputs]).unwrap();
-    (builder.build(), first)
+    (builder.build().unwrap(), first)
 }
 
 // A device key proves as the stock key, also after a round trip through
@@ -893,7 +893,7 @@ fn prepared_verifier_accepts_original_proofs_and_rejects_changed_inputs() {
         .unwrap()
     };
     let prover = key(word_circuit());
-    let verifier = key(word_builder(true).build());
+    let verifier = key(word_builder(true).build().unwrap());
     assert!(verifier.relation.binary.projection.is_some());
     let saved = HinokiProof::from_bytes(&verifier, include_bytes!("words.proof")).unwrap();
     assert!(verifier.verify(&[&[Fp::from(77)]], &saved));
@@ -935,7 +935,7 @@ fn prepared_projection_binds_interleaved_word_and_binary_slots() {
             &Cells::default(),
             b"interleaved word and binary slots",
             InstanceShape::unbounded([1]),
-            builder.build(),
+            builder.build().unwrap(),
             word_profile("beep-mask-pallas-compact:6-8", Some(16)),
         )
         .unwrap()
@@ -977,7 +977,7 @@ fn fp64_reserves_bridge_pads_when_the_witness_fills_the_grid() {
         }
         let last = builder.input().unwrap();
         builder.bind((0, 2), &[last]).unwrap();
-        let binary = builder.build();
+        let binary = builder.build().unwrap();
         let shape = InstanceShape::unbounded([1]);
         let key = if separated {
             HinokiKey::from_circuit_with_separated_binary(
@@ -1025,7 +1025,7 @@ fn separated_fp64_sizes_only_the_actual_bridge() {
             &cells,
             b"grid",
             InstanceShape::unbounded([1]),
-            builder.build(),
+            builder.build().unwrap(),
             profile,
         )
     };
@@ -1115,7 +1115,7 @@ fn verifier_only_key_preserves_aligned_proofs_and_fallbacks() {
             &Cells::default(),
             b"verification only",
             InstanceShape::unbounded([1]),
-            builder.build(),
+            builder.build().unwrap(),
             word_profile("beep-mask-pallas-compact:6-8", Some(16)),
         )
         .unwrap();
@@ -1150,4 +1150,204 @@ fn verifier_only_key_preserves_aligned_proofs_and_fallbacks() {
                 .is_some_and(|p| verifier.verify(&[&public], &p))
         );
     }
+}
+
+fn layered_circuit(builder: BinaryCircuitBuilder, depth: usize) -> BinaryCircuit {
+    let mut builder = builder;
+    let x = builder.input().unwrap();
+    let y = builder.input().unwrap();
+    let mut output = x.clone();
+    // Eight grouped blocks, a scalar tail and a dependency across each boundary.
+    for _ in 0..10 {
+        builder.projection_boundary();
+        for _ in 0..65 {
+            let a = builder.input().unwrap();
+            let b = builder.input().unwrap();
+            let mut carry = output.clone();
+            for _ in 0..depth {
+                carry = builder.transient(a.clone(), [carry, b.clone()]).unwrap();
+            }
+            output = builder.assign(output, Some([a, carry])).unwrap();
+        }
+    }
+    for (row, bit) in [x, y, output].into_iter().enumerate() {
+        builder.bind((0, row), &[bit]).unwrap();
+    }
+    builder.build().unwrap()
+}
+
+fn layered_key(circuit: BinaryCircuit, separated: bool) -> HinokiKey {
+    let profile = word_profile("beep-mask-pallas-compact:6-8", Some(16));
+    let mut cs = ConstraintSystem::default();
+    let config = Cells::configure(&mut cs);
+    let data = halo2_proofs::plonk::backend::assemble(4, cs, config, &Cells::default()).unwrap();
+    let relation = Relation::compile_binary(
+        &data,
+        InstanceShape::unbounded([1]),
+        circuit,
+        false,
+        separated.then_some(1 << 16),
+    )
+    .unwrap();
+    HinokiKey::from_relation(relation, b"layered products", profile).unwrap()
+}
+
+#[test]
+fn layered_products_round_trip_with_dense_and_grouped_verifiers() {
+    use proptest::{
+        prelude::Rng,
+        test_runner::{RngAlgorithm, TestRng},
+    };
+
+    for (depth, aligned, separated) in [
+        (1, true, true),
+        (1, true, false),
+        (1, false, true),
+        (3, false, true),
+    ] {
+        let builder = BinaryCircuitBuilder::new();
+        let circuit = layered_circuit(
+            if aligned {
+                builder.require_aligned_projection()
+            } else if depth > 1 {
+                builder.with_aligned_projection()
+            } else {
+                builder
+            },
+            depth,
+        );
+        assert_eq!(circuit.levels.len(), depth + 1);
+        assert_eq!(circuit.hidden.len(), 650 * depth);
+        assert_eq!(
+            circuit.projection.as_ref().is_some_and(|p| p.is_aligned()),
+            aligned
+        );
+        let mut rng = TestRng::from_seed(RngAlgorithm::ChaCha, &[depth as u8; 32]);
+        let inputs: Vec<bool> = (0..circuit.input_count()).map(|_| rng.r#gen()).collect();
+        let mut out = inputs[0];
+        for pair in inputs[2..].as_chunks::<2>().0 {
+            let mut carry = out;
+            for _ in 0..depth {
+                carry = pair[0] ^ (carry & pair[1]);
+            }
+            out ^= pair[0] & carry;
+        }
+        let key = layered_key(circuit, separated);
+        let public = [Fp::from(u64::from(out))];
+        let proof = key
+            .prove_circuit_with_binary(&Cells([inputs[0], inputs[1], out]), &[&public], &inputs)
+            .unwrap();
+        assert!(key.verify(&[&public], &proof));
+        let bytes = proof.to_bytes();
+        let digest = key.key_digest();
+        let verifier = key.into_verifier();
+        assert_eq!(verifier.key_digest(), digest);
+        let decoded = verifier.decode_proof(&bytes).unwrap();
+        assert!(verifier.verify(&[&public], &decoded));
+        assert!(!verifier.verify(&[&[Fp::from(u64::from(!out))]], &decoded));
+        assert!(verifier.decode_proof(&bytes[..bytes.len() - 1]).is_none());
+    }
+}
+
+#[test]
+fn one_temporary_product_needs_no_ordinary_product_gate() {
+    let mut builder = BinaryCircuitBuilder::new();
+    let left = builder.input().unwrap();
+    let right = builder.input().unwrap();
+    let temporary = builder
+        .transient(BinaryWire::constant(false), [left.clone(), right.clone()])
+        .unwrap();
+    assert!(builder.wire_index(&temporary).is_err());
+    let output = builder.assign(temporary, None).unwrap();
+    for (row, bit) in [left, right, output].into_iter().enumerate() {
+        builder.bind((0, row), &[bit]).unwrap();
+    }
+    let circuit = builder.build().unwrap();
+    assert_eq!(circuit.bit_count(), 3);
+    assert!(circuit.products.is_empty());
+    let key = layered_key(circuit, true);
+    let proof = key
+        .prove_circuit_with_binary(&Cells([true; 3]), &[&[Fp::ONE]], &[true; 2])
+        .unwrap();
+    assert!(key.verify(&[&[Fp::ONE]], &proof));
+    let verifier = key.into_verifier();
+    let decoded = verifier.decode_proof(&proof.to_bytes()).unwrap();
+    assert!(verifier.verify(&[&[Fp::ONE]], &decoded));
+    assert!(!verifier.verify(&[&[Fp::ZERO]], &decoded));
+}
+
+#[test]
+fn both_verifiers_reject_an_incorrect_temporary_product() {
+    let circuit = layered_circuit(BinaryCircuitBuilder::new().require_aligned_projection(), 1);
+    let mut inputs = vec![false; circuit.input_count()];
+    inputs[0] = true;
+    inputs[2] = true;
+    // The first temporary uses 1 AND 0. All subsequent gates copy its output.
+    assert_eq!(circuit.evaluate(&inputs).unwrap().last(), Some(&false));
+    let mut key = layered_key(circuit, true);
+    // Keep the verifier's digest and transcript. Change only the prover's
+    // first temporary to use 1 AND 1, then bind the resulting incorrect output.
+    let pair = &mut key.relation.binary.hidden[0].factors;
+    let original = pair[1].clone();
+    pair[1] = pair[0].clone();
+    assert_eq!(
+        key.relation.binary.evaluate(&inputs).unwrap().last(),
+        Some(&true)
+    );
+    let public = [Fp::ONE];
+    let proof = key
+        .prove_circuit_with_binary(&Cells([true, false, true]), &[&public], &inputs)
+        .unwrap();
+    key.relation.binary.hidden[0].factors[1] = original;
+    assert!(!key.verify(&[&public], &proof));
+    let verifier = key.into_verifier();
+    let decoded = verifier.decode_proof(&proof.to_bytes()).unwrap();
+    assert!(!verifier.verify(&[&public], &decoded));
+}
+
+#[test]
+fn nested_temporaries_explain_required_alignment_failure() {
+    let circuit = layered_circuit(BinaryCircuitBuilder::new().require_aligned_projection(), 3);
+    assert_eq!(
+        circuit.check_alignment(),
+        Err("aligned projection does not support nested temporary products")
+    );
+}
+
+#[test]
+fn trailing_temporary_is_rejected_during_construction() {
+    let mut b = BinaryCircuitBuilder::new();
+    let x = b.input().unwrap();
+    let y = b.assign(x.clone(), None).unwrap();
+    b.transient(BinaryWire::constant(false), [x, y]).unwrap();
+    assert_eq!(
+        b.build().err(),
+        Some("temporary product requires a subsequent gate")
+    );
+}
+
+// Captured before separating the layered reduction from the ordinary gates.
+// Only input bits 0 and 2 were set. The final public bit is zero.
+#[test]
+fn layered_products_verify_the_pinned_proof() {
+    let circuit = layered_circuit(BinaryCircuitBuilder::new().require_aligned_projection(), 1);
+    let mut stripped = circuit.clone();
+    stripped.discard_aligned_gates();
+    assert_eq!(stripped.temporary_count(), 650);
+    assert!(stripped.hidden.is_empty());
+    assert!(stripped.levels.is_empty());
+
+    let key = layered_key(circuit, true);
+    assert_eq!(
+        blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
+        "746d4f3e990961be1acfec23652d6d346b90dbc9f13976ac9eba0e6f966ac803"
+    );
+    let bytes = include_bytes!("layered.proof");
+    let proof = HinokiProof::from_bytes(&key, bytes).unwrap();
+    assert_eq!(proof.to_bytes().as_slice(), bytes.as_slice());
+    assert!(key.verify(&[&[Fp::ZERO]], &proof));
+    let verifier = key.into_verifier();
+    let decoded = verifier.decode_proof(bytes).unwrap();
+    assert!(verifier.verify(&[&[Fp::ZERO]], &decoded));
+    assert!(!verifier.verify(&[&[Fp::ONE]], &decoded));
 }

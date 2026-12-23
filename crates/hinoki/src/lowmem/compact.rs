@@ -891,7 +891,7 @@ pub(crate) mod tests {
 
     /// The circuit of `shape` over as many inputs as its additions read.
     fn circuit(shape: Shape) -> BinaryCircuit {
-        schedule(OPERANDS * WORD, shape).0.build()
+        schedule(OPERANDS * WORD, shape).0.build().unwrap()
     }
 
     // A decoded chunk holds at most `CHUNK_STEPS` steps, and at most

@@ -175,8 +175,8 @@ impl Circuit<Fp> for MixedLookups {
     }
 }
 
-/// The key of `circuit`'s tables, with masked gates.
-fn mixed_lookups_key(circuit: &MixedLookups) -> HinokiKey {
+/// The key of `circuit`'s tables, with masked gates and the binary circuit `binary`.
+fn mixed_lookups_key(circuit: &MixedLookups, binary: BinaryCircuit) -> HinokiKey {
     let profile = OpeningProfile {
         ladder: "beep-mask-pallas-compact:6-8",
         row_log: Some(16),
@@ -190,7 +190,7 @@ fn mixed_lookups_key(circuit: &MixedLookups) -> HinokiKey {
     let relation = Relation::compile_binary(
         &data,
         InstanceShape::unbounded([]),
-        BinaryCircuit::default(),
+        binary,
         false,
         Some(128),
     )
@@ -201,7 +201,7 @@ fn mixed_lookups_key(circuit: &MixedLookups) -> HinokiKey {
 #[test]
 fn split_indexed_tables_round_trip_with_masked_gates() {
     let circuit = MixedLookups::valid();
-    let key = mixed_lookups_key(&circuit.without_witnesses());
+    let key = mixed_lookups_key(&circuit.without_witnesses(), BinaryCircuit::default());
     // Each indexed table lowers to one selection shared by its queries.
     assert_eq!(key.relation.selections.len(), 2);
 
@@ -212,7 +212,7 @@ fn split_indexed_tables_round_trip_with_masked_gates() {
 
     let mut changed_table = circuit.clone();
     changed_table.table_delta = Fp::ONE;
-    let other_key = mixed_lookups_key(&changed_table);
+    let other_key = mixed_lookups_key(&changed_table, BinaryCircuit::default());
     assert_ne!(key.circuit_digest(), other_key.circuit_digest());
     assert!(!other_key.verify(&[], &proof));
 
@@ -243,8 +243,34 @@ fn split_indexed_tables_round_trip_with_masked_gates() {
 #[test]
 fn device_key_proves_lookups_as_the_stock_key() {
     let circuit = MixedLookups::valid();
-    let keys =
-        super::binary_circuit::DeviceKeys::new(|| mixed_lookups_key(&circuit.without_witnesses()));
+    let keys = super::binary_circuit::DeviceKeys::new(|| {
+        mixed_lookups_key(&circuit.without_witnesses(), BinaryCircuit::default())
+    });
     let bytes = keys.prove(&circuit, &[], &[]).expect("a lookup proof");
     assert!(keys.verify(&[], &bytes));
+}
+
+#[test]
+fn temporary_products_round_trip_with_compact_opening_work() {
+    let circuit = MixedLookups::valid();
+    // Indexed tables select compact opening nonces. Exercise their byte count
+    // with the extra initial field and a round of temporary products.
+    let mut builder = BinaryCircuit::builder();
+    let a = builder.input().unwrap();
+    let b = builder.input().unwrap();
+    let x = builder
+        .transient(a.clone(), [a.clone(), b.clone()])
+        .unwrap();
+    let y = builder.transient(b.clone(), [a, b]).unwrap();
+    builder.and(&x, &y).unwrap();
+    let layered = mixed_lookups_key(&circuit.without_witnesses(), builder.build().unwrap());
+    assert!(layered.relation.compact_opening_work());
+    let proof = layered
+        .prove_circuit_with_binary(&circuit, &[], &[true, false])
+        .unwrap();
+    let bytes = proof.to_bytes();
+    let verifier = layered.into_verifier();
+    let decoded = verifier.decode_proof(&bytes).unwrap();
+    assert!(verifier.verify(&[], &decoded));
+    assert!(verifier.decode_proof(&bytes[..bytes.len() - 1]).is_none());
 }

@@ -216,7 +216,7 @@ fn binary_circuit(hashes: &[CapturedHash]) -> Result<BinaryCircuit, String> {
     for hash in hashes {
         hash.bind(&mut binary)?;
     }
-    Ok(binary.build())
+    Ok(binary.build()?)
 }
 
 /// Compiles the statement under `profile`, without checking the pinned digest.

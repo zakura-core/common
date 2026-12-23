@@ -10,7 +10,9 @@ mod gkr;
 mod ring_switch;
 
 pub(super) use self::beep::{Binding, Policy};
-pub(super) use self::gkr::transcript_masks::{Layout as CircuitMasks, State as MaskState};
+pub(super) use self::gkr::transcript_masks::{
+    Affine as MaskedValue, Layout as CircuitMasks, State as MaskState,
+};
 use self::{
     beep::PackedClaim,
     commitment::{Hash, Oracle, Seed},
@@ -168,6 +170,10 @@ pub(super) struct BinaryMasks {
 }
 
 impl BinaryMasks {
+    pub(super) fn extend_circuit(&mut self, arity: usize) {
+        self.circuit.as_mut().unwrap().extend_circuit(arity);
+    }
+
     pub(super) fn new(layout: bitz::Layout, binary_arity: Option<usize>) -> Self {
         Self {
             witness_words: layout.end_word(),
@@ -197,7 +203,7 @@ impl BinaryMasks {
         // challenge has coordinates only when batching multiple gates.
         let reduction = layout.integer_bytes() + work_bytes + self.gkr.proof_len(work_bytes);
         let binary = self.circuit.map_or(0, |circuit| {
-            usize::from(binary_gates > 1) * work_bytes + circuit.proof_len(work_bytes)
+            usize::from(binary_gates > 1) * work_bytes + circuit.circuit_proof_len(work_bytes)
         });
         (
             reduction,

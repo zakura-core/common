@@ -96,6 +96,7 @@ mod tests {
             .collect();
         let bits = builder
             .build()
+            .unwrap()
             .evaluate(&input.collect::<Vec<_>>())
             .unwrap();
         let actual: Vec<_> = output

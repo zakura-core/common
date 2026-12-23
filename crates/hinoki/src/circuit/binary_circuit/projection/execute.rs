@@ -206,27 +206,33 @@ impl Coefficient for F {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Components(pub(super) [F; 3]);
+pub(super) struct Components<const N: usize>(pub(super) [F; N]);
 
-impl Coefficient for Components {
+impl<const N: usize> Coefficient for Components<N> {
     fn gate(x: F) -> Self {
-        Self([x, F::ZERO, F::ZERO])
+        let mut terms = [F::ZERO; N];
+        terms[0] = x;
+        Self(terms)
     }
     fn left(x: F) -> Self {
-        Self([F::ZERO, x, F::ZERO])
+        let mut terms = [F::ZERO; N];
+        terms[1] = x;
+        Self(terms)
     }
     fn right(x: F) -> Self {
-        Self([F::ZERO, F::ZERO, x])
+        let mut terms = [F::ZERO; N];
+        terms[2] = x;
+        Self(terms)
     }
 }
 
-impl std::ops::Add for Components {
+impl<const N: usize> std::ops::Add for Components<N> {
     type Output = Self;
     fn add(self, other: Self) -> Self {
         Self(std::array::from_fn(|i| self.0[i] + other.0[i]))
     }
 }
-impl std::ops::AddAssign for Components {
+impl<const N: usize> std::ops::AddAssign for Components<N> {
     fn add_assign(&mut self, other: Self) {
         *self = *self + other;
     }
@@ -507,7 +513,7 @@ mod tests {
                 state = builder.and(&bit, &y).unwrap();
             }
         }
-        let circuit = builder.build();
+        let circuit = builder.build().unwrap();
         let plan = circuit.projection.as_ref().unwrap();
         assert!(plan.is_aligned());
         let first = &plan.blocks[1];
@@ -538,7 +544,7 @@ mod tests {
         builder.assign(x.clone(), None).unwrap();
         builder.projection_boundary();
         builder.assign(x, None).unwrap();
-        let circuit = builder.build();
+        let circuit = builder.build().unwrap();
         let plan = circuit.projection.as_ref().unwrap();
 
         // Force a short final batch even in a build with only one worker.
@@ -569,7 +575,7 @@ mod tests {
         builder.projection_boundary();
         builder.assign(xy, None).unwrap();
 
-        let circuit = builder.build();
+        let circuit = builder.build().unwrap();
         let plan = circuit.projection.as_ref().unwrap();
         // The input and both gate blocks can finish together. The derived
         // block must follow them, even when there is room in the first batch.
@@ -597,7 +603,7 @@ mod tests {
             builder.assign(sum.clone(), None).unwrap();
             previous = sum;
         }
-        let circuit = builder.build();
+        let circuit = builder.build().unwrap();
         let plan = circuit.projection.as_ref().unwrap();
         let run = |width, seed: u128| {
             let gate = |i: usize| F::from_bits(seed + i as u128);
@@ -635,7 +641,7 @@ mod tests {
             }
             builder.projection_boundary();
         }
-        let circuit = builder.build();
+        let circuit = builder.build().unwrap();
         let plan = circuit.projection.as_ref().unwrap();
         for width in [2, 3, 4, 8] {
             let (slots, constant) =
@@ -671,7 +677,7 @@ mod tests {
         let sum = builder.derive(left.xor(&xs[11]).unwrap()).unwrap();
         builder.assign(sum, None).unwrap();
         builder.projection_boundary();
-        let circuit = builder.build();
+        let circuit = builder.build().unwrap();
         let plan = circuit.projection.as_ref().unwrap();
         let b = &plan.blocks[0];
         assert_ne!(b.gates[0][1] & PRODUCT, 0);
@@ -703,7 +709,7 @@ mod tests {
         }
         builder.assign(carry, None).unwrap();
         builder.projection_boundary();
-        let circuit = builder.build();
+        let circuit = builder.build().unwrap();
         let plan = circuit.projection.as_ref().unwrap();
         let b = &plan.blocks[0];
         assert_eq!(&b.gates[0][..2], &[PRODUCT, 64]);
@@ -758,7 +764,7 @@ mod tests {
             .unwrap();
         builder.assign(a, Some([lhs, rhs])).unwrap();
         builder.projection_boundary();
-        let circuit = builder.build();
+        let circuit = builder.build().unwrap();
         let plan = circuit.projection.as_ref().unwrap();
         assert_eq!(plan.blocks[0].gates[0].len(), 4);
         let (slots, constant) = plan.project(|_| F::from_bits(2), |_| F::from_bits(4));
@@ -785,7 +791,7 @@ mod tests {
             .unwrap();
         builder.assign(a.clone(), Some([rhs, a])).unwrap();
         builder.projection_boundary();
-        let circuit = builder.build();
+        let circuit = builder.build().unwrap();
         let plan = circuit.projection.as_ref().unwrap();
         let code = &plan.blocks[0].gates[0];
         assert_eq!(code.len(), 8);
@@ -816,6 +822,9 @@ mod tests {
                 assert_eq!(&code[..2], &[RUN | 3, 4]);
             }
             let block = Block {
+                hidden_start: 0,
+                hidden_len: 0,
+                layered: Vec::new().into(),
                 slots: 0..17,
                 gate: 0,
                 product: 0,
@@ -849,6 +858,9 @@ mod tests {
                     forms.extend(0..arity - 1);
                 }
                 let block = Block {
+                    hidden_start: 0,
+                    hidden_len: 0,
+                    layered: Vec::new().into(),
                     slots: 0..5,
                     gate: 0,
                     product: 0,
@@ -917,7 +929,7 @@ mod tests {
                     previous = i + 4;
                 }
                 builder.projection_boundary();
-                let circuit = builder.build();
+                let circuit = builder.build().unwrap();
                 let block = &circuit.projection.as_ref().unwrap().blocks[0];
                 assert_ne!(block.gates[0][0] & PRODUCT, 0);
                 let mut actual = vec![F::ZERO; block.work_len()];
@@ -947,7 +959,7 @@ mod tests {
             }
             builder.projection_boundary();
         }
-        let circuit = builder.build();
+        let circuit = builder.build().unwrap();
         let plan = circuit.projection.as_ref().unwrap();
         let gate = |i: usize| F::from_bits(19 * i as u128 + 1);
         let product = |i: usize| F::from_bits(u128::MAX - i as u128);
