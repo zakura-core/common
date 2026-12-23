@@ -30,7 +30,9 @@ use crate::{
         SpendValidatingKey, SpendingKey,
     },
     note::{ExtractedNoteCommitment, Note, NoteVersion, Nullifier, Rho, TransmittedNoteCiphertext},
-    note_encryption::{HybridContext, HybridContribution, OrchardNoteEncryption},
+    note_encryption::{
+        HybridContext, HybridContribution, HybridOutputPayload, OrchardNoteEncryption,
+    },
     primitives::redpallas::{self, Binding, SpendAuth},
     tree::{Anchor, MerklePath},
     value::{self, BalanceError, NoteValue, ValueCommitTrapdoor, ValueCommitment, ValueSum},
@@ -253,6 +255,13 @@ pub enum BuildError {
     },
     /// A hybrid-encrypted output requires opaque payloads to be enabled on the bundle.
     HybridOutputRequiresOpaquePayloads,
+    /// A bundle containing hybrid-encrypted outputs requires `FillerPayload::Generator`.
+    HybridRequiresGeneratorFiller,
+    /// A supplied positional opaque payload did not match the hybrid output's bound payload.
+    HybridPayloadMismatch {
+        /// Requested output index (plain outputs followed by change outputs).
+        output_index: usize,
+    },
 }
 
 impl fmt::Display for BuildError {
@@ -324,6 +333,13 @@ impl fmt::Display for BuildError {
             ),
             HybridOutputRequiresOpaquePayloads => f.write_str(
                 "Hybrid-encrypted Ironwood outputs require opaque payloads to be enabled.",
+            ),
+            HybridRequiresGeneratorFiller => f.write_str(
+                "Hybrid-encrypted Ironwood bundles require FillerPayload::Generator for filler actions.",
+            ),
+            HybridPayloadMismatch { output_index } => write!(
+                f,
+                "Opaque payload at output index {output_index} does not match the hybrid output's bound payload."
             ),
         }
     }
@@ -584,6 +600,7 @@ pub struct OutputInfo {
 /// The contribution is redacted in `Debug` output and cleared on drop.
 #[derive(Debug)]
 struct OutputHybridEncryption {
+    payload: crate::bundle::opaque_payloads::OpaquePayload,
     contribution: HybridContribution,
     context: HybridContext,
 }
@@ -662,8 +679,7 @@ impl OutputInfo {
         let cmx = cm_new.into();
 
         if let Some(hybrid) = &self.hybrid {
-            let payload = opaque_payload
-                .expect("Builder::build ensures opaque payloads are present for hybrid outputs");
+            let payload = opaque_payload.unwrap_or_else(|| hybrid.payload.as_bytes());
             let esk = crate::note_encryption::IronwoodDomain::derive_esk(&note)
                 .expect("Ironwood notes always have an ephemeral secret key");
             let ephemeral_key = crate::note_encryption::IronwoodDomain::epk_bytes(
@@ -1223,19 +1239,18 @@ impl Builder {
     }
 
     /// Adds an Ironwood recipient whose `encCiphertext` and `outCiphertext` will be
-    /// encrypted under hybrid keys bound to its action's opaque payload, `contribution`,
-    /// and `context`.
+    /// encrypted under hybrid keys bound to `hybrid_payload`.
     ///
-    /// The caller must also call [`Self::enable_opaque_payloads`] supplying the
-    /// corresponding opaque payload at this output's insertion index.
+    /// The caller must also call [`Self::enable_opaque_payloads`] with a
+    /// [`FillerPayload::Generator`] (either [`OutputPayloads::filler_only`] or a matching
+    /// full output list).
     pub fn add_hybrid_output(
         &mut self,
         ovk: Option<OutgoingViewingKey>,
         recipient: Address,
         value: NoteValue,
         memo: [u8; 512],
-        contribution: HybridContribution,
-        context: HybridContext,
+        hybrid_payload: HybridOutputPayload,
     ) -> Result<(), OutputError> {
         if self.bundle_version.value_pool() != ValuePool::Ironwood {
             return Err(OutputError::HybridNotSupported);
@@ -1247,8 +1262,10 @@ impl Builder {
             return Err(OutputError::CrossAddressDisabled);
         }
 
+        let (payload, contribution, context) = hybrid_payload.into_parts();
         let mut output = OutputInfo::new(ovk, recipient, value, self.note_version(), memo);
         output.hybrid = Some(OutputHybridEncryption {
+            payload,
             contribution,
             context,
         });
@@ -1306,13 +1323,11 @@ impl Builder {
     }
 
     /// Adds a wallet-controlled Ironwood change output whose `encCiphertext` and
-    /// `outCiphertext` will be encrypted under hybrid keys bound to its action's opaque
-    /// payload, `contribution`, and `context`.
+    /// `outCiphertext` will be encrypted under hybrid keys bound to `hybrid_payload`.
     ///
-    /// The caller must also call [`Self::enable_opaque_payloads`] supplying the
-    /// corresponding opaque payload at this change output's insertion index (after plain
-    /// outputs).
-    #[allow(clippy::too_many_arguments)]
+    /// The caller must also call [`Self::enable_opaque_payloads`] with a
+    /// [`FillerPayload::Generator`] (either [`OutputPayloads::filler_only`] or a matching
+    /// full output list).
     pub fn add_hybrid_change_output(
         &mut self,
         fvk: FullViewingKey,
@@ -1320,8 +1335,7 @@ impl Builder {
         recipient: Address,
         value: NoteValue,
         memo: [u8; 512],
-        contribution: HybridContribution,
-        context: HybridContext,
+        hybrid_payload: HybridOutputPayload,
     ) -> Result<(), OutputError> {
         if self.bundle_version.value_pool() != ValuePool::Ironwood {
             return Err(OutputError::HybridNotSupported);
@@ -1333,8 +1347,10 @@ impl Builder {
             return Err(OutputError::SpendsDisabled);
         }
 
+        let (payload, contribution, context) = hybrid_payload.into_parts();
         let mut change = ChangeInfo::new(fvk, ovk, recipient, value, self.note_version(), memo)?;
         change.output.hybrid = Some(OutputHybridEncryption {
+            payload,
             contribution,
             context,
         });
@@ -1410,15 +1426,42 @@ impl Builder {
             BuilderAnchor::Fixed(anchor) => anchor,
             BuilderAnchor::Deferred => return Err(BuildError::AnchorRequired),
         };
-        if self.has_hybrid_outputs() && self.opaque_payloads.is_none() {
+        let has_hybrid = self.has_hybrid_outputs();
+        if has_hybrid && self.opaque_payloads.is_none() {
             return Err(BuildError::HybridOutputRequiresOpaquePayloads);
         }
         if let Some(payloads) = &self.opaque_payloads {
             let outputs = self.outputs.len() + self.changes.len();
-            if payloads.requested_outputs.len() != outputs {
+            let requested = payloads.requested_outputs();
+            if has_hybrid {
+                if !payloads.is_generator() {
+                    return Err(BuildError::HybridRequiresGeneratorFiller);
+                }
+                if !requested.is_empty() && requested.len() != outputs {
+                    return Err(BuildError::PayloadCountMismatch {
+                        outputs,
+                        payloads: requested.len(),
+                    });
+                }
+                if !requested.is_empty() {
+                    for (output_index, hybrid) in self
+                        .outputs
+                        .iter()
+                        .map(|o| o.hybrid.as_ref())
+                        .chain(self.changes.iter().map(|c| c.output.hybrid.as_ref()))
+                        .enumerate()
+                    {
+                        if let Some(hybrid) = hybrid
+                            && requested[output_index] != hybrid.payload
+                        {
+                            return Err(BuildError::HybridPayloadMismatch { output_index });
+                        }
+                    }
+                }
+            } else if requested.len() != outputs {
                 return Err(BuildError::PayloadCountMismatch {
                     outputs,
-                    payloads: payloads.requested_outputs.len(),
+                    payloads: requested.len(),
                 });
             }
         }
@@ -1597,9 +1640,14 @@ fn finish_unauthorized_bundle_with_payloads<V: TryFrom<i64>, R: Rng>(
     }
 
     // Resolve opaque payloads in final action order before building actions so any
-    // hybrid-encrypted output binds directly to the payload emitted at its action index.
-    let ordered_payloads = opaque_payloads
-        .map(|payloads| payloads.in_action_order(pre_actions.len(), &bundle_meta, &mut rng));
+    // hybrid-encrypted output binds directly to the payload carried by its ActionInfo.
+    let bound_payloads: Vec<_> = pre_actions
+        .iter()
+        .map(|a| a.output.hybrid.as_ref().map(|h| h.payload.clone()))
+        .collect();
+    let ordered_payloads = opaque_payloads.map(|payloads| {
+        payloads.in_action_order(pre_actions.len(), &bundle_meta, &bound_payloads, &mut rng)
+    });
 
     // Compute the transaction binding signing key.
     let bsk = pre_actions

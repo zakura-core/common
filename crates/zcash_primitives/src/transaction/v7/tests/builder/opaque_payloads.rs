@@ -862,9 +862,13 @@ fn hybrid_v7_ironwood_transaction_builds_signs_decrypts_and_recovers() {
     // Requested outputs order: plain outputs (bob, carol), then change (change_owner).
     let filler_calls = alloc::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
     let filler_calls_clone = alloc::sync::Arc::clone(&filler_calls);
+    let inner_filler = match ::orchard::note_encryption::throwaway_mlkem1024_filler() {
+        FillerPayload::Generator(g) => g,
+        _ => unreachable!(),
+    };
     let filler = alloc::sync::Arc::new(move |rng: &mut dyn rand::Rng| {
         filler_calls_clone.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        OpaquePayload::from_bytes(throwaway_mlkem1024_payload(rng).to_vec()).unwrap()
+        inner_filler(rng)
     });
     let output_payloads = OutputPayloads::new(
         vec![
@@ -898,8 +902,11 @@ fn hybrid_v7_ironwood_transaction_builds_signs_decrypts_and_recovers() {
             bob.address,
             PAYMENT,
             bob_memo.clone(),
-            bob_ss,
-            ctx.clone(),
+            ::orchard::note_encryption::HybridOutputPayload::new(
+                bob_payload.clone(),
+                bob_ss,
+                ctx.clone(),
+            ),
         )
         .unwrap();
     // 1: non-hybrid payment to Carol (keeps throwaway ML-KEM-1024 payload)
@@ -919,8 +926,11 @@ fn hybrid_v7_ironwood_transaction_builds_signs_decrypts_and_recovers() {
             change_addr,
             PAYMENT,
             change_memo.clone(),
-            change_ss,
-            ctx.clone(),
+            ::orchard::note_encryption::HybridOutputPayload::new(
+                change_payload.clone(),
+                change_ss,
+                ctx.clone(),
+            ),
         )
         .unwrap();
 
@@ -1066,4 +1076,232 @@ fn hybrid_v7_ironwood_transaction_builds_signs_decrypts_and_recovers() {
     for idx in 0..usize::from(PADDED_ACTIONS) {
         assert_eq!(payloads.payload(idx).unwrap().len(), OPAQUE_PAYLOAD_LEN);
     }
+}
+
+#[test]
+fn coinbase_builder_rejects_hybrid_outputs() {
+    use ::orchard::note_encryption::{HYBRID_AUX_LEN, HybridOutputPayload, MlKem1024KeyPair};
+
+    let bob = Recipient::new(1);
+    let mut rng = thread_rng();
+    let bob_kp = MlKem1024KeyPair::from_hybrid_spending_key(&[0x11u8; 32]);
+    let hybrid_payload = HybridOutputPayload::encapsulate_mlkem1024(
+        bob_kp.ek_bytes(),
+        &[0xa1u8; HYBRID_AUX_LEN],
+        &mut rng,
+    )
+    .unwrap();
+    let mut builder = Builder::new(
+        nu9_network(),
+        NU9.into(),
+        BuildConfig::V7Coinbase(V7CoinbaseConfig::new(PAYMENT, vec![], Zatoshis::ZERO)),
+    );
+    let err = builder
+        .add_ironwood_hybrid_output::<Infallible>(
+            None,
+            bob.address,
+            PAYMENT,
+            MemoBytes::empty(),
+            hybrid_payload,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        Error::IronwoodRecipient(::orchard::builder::OutputError::HybridNotSupported)
+    ));
+}
+
+#[test]
+fn hybrid_change_recovers_from_seed_alone() {
+    use ::orchard::note_encryption::{
+        HYBRID_AUX_LEN, HybridOutputPayload, MlKem1024KeyPair, derive_hybrid_spending_key,
+        derive_ovk_hybrid, throwaway_mlkem1024_filler, try_hybrid_note_decryption,
+        try_hybrid_output_recovery,
+    };
+
+    let seed = [0x42u8; 32];
+    let coin_type = 133;
+    let account = 0;
+    let mut rng = thread_rng();
+    let vk = VerifyingKey::build(circuit_version());
+
+    let change_addr;
+    let change_memo = MemoBytes::from_bytes(b"seed-restorable change").unwrap();
+    let tx = {
+        let sk = derive_hybrid_spending_key(&seed, coin_type, account).unwrap();
+        let fvk = FullViewingKey::from(&sk);
+        let ovk = OutgoingViewingKey::from(*derive_ovk_hybrid(sk.to_bytes()));
+        let kp = MlKem1024KeyPair::from_hybrid_spending_key(sk.to_bytes());
+        change_addr = fvk.address_at(0u32, Scope::Internal);
+        let change_hp = HybridOutputPayload::encapsulate_mlkem1024(
+            kp.ek_bytes(),
+            &[0xc1u8; HYBRID_AUX_LEN],
+            &mut rng,
+        )
+        .unwrap();
+
+        let mut builder = nu9_builder();
+        builder
+            .enable_ironwood_opaque_payloads::<Infallible>(OutputPayloads::filler_only(
+                throwaway_mlkem1024_filler(),
+            ))
+            .unwrap();
+        let mut signing_set = TransparentSigningSet::new();
+        let tsk = AccountPrivKey::from_seed(&nu9_network(), &[0u8; 32], AccountId::ZERO).unwrap();
+        let pubkey = signing_set.add_key(
+            tsk.derive_external_secret_key(NonHardenedChildIndex::ZERO)
+                .unwrap(),
+        );
+        let taddr = TransparentAddress::from_pubkey(&pubkey);
+        let coin = TxOut::new(FUNDING, taddr.script().into());
+        builder
+            .add_transparent_p2pkh_input(pubkey, OutPoint::fake(), coin.clone())
+            .unwrap();
+        builder
+            .add_ironwood_hybrid_change_output::<Infallible>(
+                fvk,
+                Some(ovk),
+                change_addr,
+                PAYMENT,
+                change_memo.clone(),
+                change_hp,
+            )
+            .unwrap();
+        let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+        let rest = ((FUNDING - PAYMENT).unwrap() - fee).unwrap();
+        builder.add_transparent_output(&taddr, rest).unwrap();
+        let built = builder
+            .mock_build(&signing_set, &[], &[], thread_rng())
+            .unwrap();
+        assert_full_node_accepts(built.transaction(), &[coin], &vk)
+    };
+
+    // Re-derive everything solely from (seed, coin_type, account) after dropping sender state.
+    let restored_sk = derive_hybrid_spending_key(&seed, coin_type, account).unwrap();
+    let restored_fvk = FullViewingKey::from(&restored_sk);
+    let restored_ivk = PreparedIncomingViewingKey::new(&restored_fvk.to_ivk(Scope::Internal));
+    let restored_ovk = OutgoingViewingKey::from(*derive_ovk_hybrid(restored_sk.to_bytes()));
+    let restored_kp = MlKem1024KeyPair::from_hybrid_spending_key(restored_sk.to_bytes());
+    let ctx = ::orchard::note_encryption::default_hybrid_context();
+
+    let bundle = tx.ironwood_bundle().unwrap();
+    let payloads = bundle.opaque_payloads().unwrap();
+    let mut recovered = 0usize;
+    for (idx, action) in bundle.actions().iter().enumerate() {
+        let payload = payloads.payload(idx).unwrap();
+        let ss = restored_kp.decapsulate_payload(payload.try_into().unwrap());
+        if let Some((note, addr, memo)) =
+            try_hybrid_note_decryption(&restored_ivk, action, payload, &ss, &ctx)
+        {
+            assert_eq!(addr, change_addr);
+            assert_eq!(note.value().inner(), u64::from(PAYMENT));
+            assert_eq!(&memo[..], change_memo.as_array());
+            assert_eq!(
+                try_hybrid_output_recovery(&restored_ovk, action, payload, &ctx),
+                Some((note, addr, memo))
+            );
+            recovered += 1;
+        }
+    }
+    assert_eq!(recovered, 1);
+}
+
+#[test]
+fn hybrid_builder_rejects_non_generator_filler_and_mismatched_payload_list() {
+    use ::orchard::note_encryption::{
+        HYBRID_AUX_LEN, HybridOutputPayload, MlKem1024KeyPair, throwaway_mlkem1024_filler,
+    };
+
+    let bob = Recipient::new(1);
+    let mut rng = thread_rng();
+    let bob_kp = MlKem1024KeyPair::from_hybrid_spending_key(&[0x11u8; 32]);
+    let mk_hp = |rng: &mut _| {
+        HybridOutputPayload::encapsulate_mlkem1024(
+            bob_kp.ek_bytes(),
+            &[0xa1u8; HYBRID_AUX_LEN],
+            rng,
+        )
+        .unwrap()
+    };
+
+    for bad_filler in [FillerPayload::Random, FillerPayload::Fixed(payload(0xaa))] {
+        let mut builder = nu9_builder();
+        builder
+            .enable_ironwood_opaque_payloads::<Infallible>(OutputPayloads::filler_only(bad_filler))
+            .unwrap();
+        let mut signing_set = TransparentSigningSet::new();
+        let tsk = AccountPrivKey::from_seed(&nu9_network(), &[0u8; 32], AccountId::ZERO).unwrap();
+        let pubkey = signing_set.add_key(
+            tsk.derive_external_secret_key(NonHardenedChildIndex::ZERO)
+                .unwrap(),
+        );
+        let taddr = TransparentAddress::from_pubkey(&pubkey);
+        let coin = TxOut::new(FUNDING, taddr.script().into());
+        builder
+            .add_transparent_p2pkh_input(pubkey, OutPoint::fake(), coin)
+            .unwrap();
+        builder
+            .add_ironwood_hybrid_output::<Infallible>(
+                None,
+                bob.address,
+                PAYMENT,
+                MemoBytes::empty(),
+                mk_hp(&mut rng),
+            )
+            .unwrap();
+        let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+        let rest = ((FUNDING - PAYMENT).unwrap() - fee).unwrap();
+        builder.add_transparent_output(&taddr, rest).unwrap();
+        let err = builder.mock_build(&signing_set, &[], &[], thread_rng());
+        assert!(
+            matches!(
+                err,
+                Err(Error::IronwoodBuild(
+                    BuildError::HybridRequiresGeneratorFiller
+                ))
+            ),
+            "unexpected result: {err:?}"
+        );
+    }
+
+    let mut builder = nu9_builder();
+    builder
+        .enable_ironwood_opaque_payloads::<Infallible>(OutputPayloads::new(
+            vec![payload(0xbb)],
+            throwaway_mlkem1024_filler(),
+        ))
+        .unwrap();
+    let mut signing_set = TransparentSigningSet::new();
+    let tsk = AccountPrivKey::from_seed(&nu9_network(), &[0u8; 32], AccountId::ZERO).unwrap();
+    let pubkey = signing_set.add_key(
+        tsk.derive_external_secret_key(NonHardenedChildIndex::ZERO)
+            .unwrap(),
+    );
+    let taddr = TransparentAddress::from_pubkey(&pubkey);
+    let coin = TxOut::new(FUNDING, taddr.script().into());
+    builder
+        .add_transparent_p2pkh_input(pubkey, OutPoint::fake(), coin)
+        .unwrap();
+    builder
+        .add_ironwood_hybrid_output::<Infallible>(
+            None,
+            bob.address,
+            PAYMENT,
+            MemoBytes::empty(),
+            mk_hp(&mut rng),
+        )
+        .unwrap();
+    let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
+    let rest = ((FUNDING - PAYMENT).unwrap() - fee).unwrap();
+    builder.add_transparent_output(&taddr, rest).unwrap();
+    let err = builder.mock_build(&signing_set, &[], &[], thread_rng());
+    assert!(
+        matches!(
+            err,
+            Err(Error::IronwoodBuild(BuildError::HybridPayloadMismatch {
+                output_index: 0
+            }))
+        ),
+        "unexpected result: {err:?}"
+    );
 }
