@@ -5,15 +5,12 @@
 //! blocks form one group. The ninth matches them but is left alone.
 
 use super::super::{HinokiKey, HinokiProof, OpeningProfile, Relation};
-use crate::{
-    circuit::{Layouter, SimpleFloorPlanner, Value},
-    plonk::{
-        Advice, Circuit, Column, ConstraintSystem, Error, Instance,
-        hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire},
-        keygen::assembly::assemble,
-    },
-};
+use crate::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, InstanceShape};
 use ff::Field;
+use halo2_proofs::{
+    circuit::{Layouter, SimpleFloorPlanner, Value},
+    plonk::{Advice, Circuit, Column, ConstraintSystem, Error, Instance, backend::assemble},
+};
 use pasta_curves::pallas::Base as Fp;
 use std::ops::Range;
 
@@ -208,7 +205,7 @@ fn try_separated_key(circuit: BinaryCircuit) -> Result<HinokiKey, String> {
         4,
         &Cells(vec![Fp::ZERO; 4]),
         DOMAIN,
-        None,
+        InstanceShape::unbounded([1]),
         circuit,
         profile(),
     )
@@ -219,7 +216,8 @@ fn interleaved_key(circuit: BinaryCircuit) -> HinokiKey {
     let mut cs = ConstraintSystem::default();
     let config = Cells::configure(&mut cs);
     let data = assemble(4, cs, config, &Cells(vec![Fp::ZERO; 4])).unwrap();
-    let relation = Relation::compile_with_binary(&data, None, circuit, false).unwrap();
+    let shape = InstanceShape::unbounded([1]);
+    let relation = Relation::compile_with_binary(&data, shape, circuit, false).unwrap();
     HinokiKey::from_relation(relation, DOMAIN, profile()).unwrap()
 }
 

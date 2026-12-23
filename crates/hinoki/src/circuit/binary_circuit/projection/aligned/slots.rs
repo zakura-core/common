@@ -37,7 +37,7 @@ impl Plan {
             if width > rows {
                 return Err("aligned projection group is wider than the packed rows");
             }
-            if (base + prefix) % width != 0 {
+            if !(base + prefix).is_multiple_of(width) {
                 return Err("aligned projection group starts at a misaligned packed address");
             }
             starts.push(prefix);

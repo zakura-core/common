@@ -104,7 +104,7 @@ impl Plan {
         product: &(impl Fn(usize) -> F + Sync),
         workers: usize,
     ) -> (ProjectedSlots<'_>, F) {
-        use maybe_rayon::prelude::*;
+        use crate::multicore::prelude::*;
         // Bound scratch space for the two overlapping batches.
         let width = workers.min(MAX_BATCH).min(self.blocks.len());
         let schedule = self.schedule(width);
@@ -826,7 +826,7 @@ mod tests {
             };
             let mut expected: Vec<_> = (0..end + count).map(|i| F::from_bits(1 << i)).collect();
             let mut actual = expected.clone();
-            for (k, row) in raw.chunks_exact(4).enumerate() {
+            for (k, row) in raw.as_chunks::<4>().0.iter().enumerate() {
                 let weight = expected[end as usize - k - 1];
                 for &dst in &row[1..] {
                     expected[dst as usize] += weight;

@@ -233,12 +233,12 @@ impl Layout {
                 let weight = limb_weight(&digits, &coordinates, digit);
                 let mut bit = word.bit;
                 let mut remaining = usize::from(word.width);
-                if remaining == LIMB_BITS {
-                    if let Some(&interval) = full.get(bit % low.len()) {
-                        let row = &mut rows[bit / low.len()];
-                        *row = *row + weight * interval;
-                        continue;
-                    }
+                if remaining == LIMB_BITS
+                    && let Some(&interval) = full.get(bit % low.len())
+                {
+                    let row = &mut rows[bit / low.len()];
+                    *row = *row + weight * interval;
+                    continue;
                 }
                 let mut offset = 0;
                 while remaining != 0 {

@@ -353,7 +353,7 @@ fn prepared_verifier_accepts_original_proofs_and_rejects_changed_inputs() {
             4,
             &Words::default(),
             b"test separated words",
-            None,
+            InstanceShape::unbounded([1]),
             circuit,
             word_profile("beep-mask-pallas-compact:6-8", Some(16)),
         )
@@ -401,7 +401,7 @@ fn prepared_projection_binds_interleaved_word_and_binary_slots() {
             4,
             &Cells::default(),
             b"interleaved word and binary slots",
-            None,
+            InstanceShape::unbounded([1]),
             builder.build(),
             word_profile("beep-mask-pallas-compact:6-8", Some(16)),
         )
@@ -581,7 +581,7 @@ fn verifier_only_key_preserves_aligned_proofs_and_fallbacks() {
             4,
             &Cells::default(),
             b"verification only",
-            None,
+            InstanceShape::unbounded([1]),
             builder.build(),
             word_profile("beep-mask-pallas-compact:6-8", Some(16)),
         )

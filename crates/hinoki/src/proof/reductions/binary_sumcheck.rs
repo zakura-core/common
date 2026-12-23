@@ -1065,13 +1065,13 @@ mod tests {
         binary: BinaryCircuit,
         rows: Option<usize>,
     ) -> Result<crate::circuit::relation::Relation, String> {
-        use crate::plonk::{
-            ConstraintSystem, hinoki::circuit::relation::Relation, keygen::assembly::Assembly,
-        };
+        use crate::{InstanceShape, circuit::relation::Relation};
+        use halo2_proofs::plonk::{ConstraintSystem, backend::Assembly};
         let mut cs = ConstraintSystem::<pasta_curves::pallas::Base>::default();
         cs.advice_column();
         let data = Assembly::new(4, &cs).unwrap().finish(cs);
-        Relation::compile_binary(&data, None, binary, false, rows).map_err(|e| e.to_string())
+        let shape = InstanceShape::unbounded([]);
+        Relation::compile_binary(&data, shape, binary, false, rows).map_err(|e| e.to_string())
     }
 
     /// Compile with a separated binary witness of `rows` packed rows, and

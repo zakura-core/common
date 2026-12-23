@@ -1504,7 +1504,8 @@ mod tests {
 
     #[test]
     fn coefficient_shortcuts_match_field_multiplication() {
-        let relation = Relation::compile(&binary_data(false), None).unwrap();
+        let relation =
+            Relation::compile(&binary_data(false), InstanceShape::unbounded([])).unwrap();
         let mut compiler = test_compiler(relation, Fp::NUM_BITS as u8);
         // Encounter an ordinary coefficient before any of the reserved values.
         let coefficients = [Fp::from(7), Fp::ZERO, Fp::ONE, -Fp::ONE, -Fp::from(13)];
