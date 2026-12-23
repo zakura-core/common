@@ -45,11 +45,11 @@
 #define AARCH64_VALID_CALL_TARGET
 #endif
 
-.globl C_SYMBOL(pasta_curves_from_mont_pasta)
-PRIVATE_SYMBOL(pasta_curves_from_mont_pasta)
+.globl C_SYMBOL(zakura_v8_pasta_curves_from_mont_pasta)
+PRIVATE_SYMBOL(zakura_v8_pasta_curves_from_mont_pasta)
 
 .align 5
-C_SYMBOL(pasta_curves_from_mont_pasta):
+C_SYMBOL(zakura_v8_pasta_curves_from_mont_pasta):
     // `paciasp` is also a BTI-compatible call landing pad.
     .long 3573752639        // `paciasp`: sign LR with the entry stack pointer.
     stp x29,x30,[sp,#-16]! // Allocate frame; save frame pointer and signed LR.
@@ -176,8 +176,8 @@ L$pasta_curves_mul_by_1_mont_pasta:
 
     ret                     // Return to from_mont through x30.
 
-.globl C_SYMBOL(pasta_curves_sqr_n_mul_mont_pasta)
-PRIVATE_SYMBOL(pasta_curves_sqr_n_mul_mont_pasta)
+.globl C_SYMBOL(zakura_v8_pasta_curves_sqr_n_mul_mont_pasta)
+PRIVATE_SYMBOL(zakura_v8_pasta_curves_sqr_n_mul_mont_pasta)
 
 // Squares the input `count` times (count must be at least 1), then multiplies
 // by `rhs`, keeping the accumulator in registers throughout. Intermediate
@@ -192,7 +192,7 @@ PRIVATE_SYMBOL(pasta_curves_sqr_n_mul_mont_pasta)
 // wrap; callers must pass at least 1.
 
 .align 5
-C_SYMBOL(pasta_curves_sqr_n_mul_mont_pasta):
+C_SYMBOL(zakura_v8_pasta_curves_sqr_n_mul_mont_pasta):
     AARCH64_VALID_CALL_TARGET // `bti c` for ELF indirect-call targets.
     stp x29,x30,[sp,#-80]! // Allocate frame; save frame pointer and LR.
     add x29,sp,#0           // Set the frame pointer to the new stack top.
@@ -206,7 +206,7 @@ C_SYMBOL(pasta_curves_sqr_n_mul_mont_pasta):
     ldp x23,x24,[x4]        // Keep p[0] and p[1] resident across the loop.
     // p[2] = 0 and p[3] = 2^62 are implicit throughout.
 
-L$pasta_curves_sqr_n_mul_loop:
+L$zakura_v8_pasta_curves_sqr_n_mul_loop:
     sub x2,x2,#1            // Consume one squaring from the count.
 
     // Square a (in x6..x9) exactly as the inline `square` in
@@ -354,7 +354,7 @@ L$pasta_curves_sqr_n_mul_loop:
     adcs x8,x12,x16         // Next-iteration a[2].
     adc x9,x13,x17          // Next-iteration a[3].
 
-    cbnz x2,L$pasta_curves_sqr_n_mul_loop // Square again if count remains.
+    cbnz x2,L$zakura_v8_pasta_curves_sqr_n_mul_loop // Square again if count remains.
 
     // Multiply the accumulator (x6..x9) by rhs, as the inline `mul` in
     // src/fields/aarch64_asm.rs does, but
@@ -522,7 +522,7 @@ L$pasta_curves_sqr_n_mul_loop:
     adcs x12,x13,xzr        // Final candidate limb 2.
     adc x13,x14,x22         // Final candidate limb 3.
 
-L$pasta_curves_sqr_n_canonicalize:
+L$zakura_v8_pasta_curves_sqr_n_canonicalize:
     // Subtract p = [p0,p1,0,2^62]; the upper limbs are materialized inline.
     subs x19,x10,x23        // Tentative result limb 0 = candidate - p[0].
     mov x22,#1<<62          // Materialize p[3] = 2^62.
@@ -545,8 +545,8 @@ L$pasta_curves_sqr_n_canonicalize:
     ldr x29,[sp],#80        // Restore frame pointer and release the frame.
     ret                     // Return; x30 still holds the caller's address.
 
-.globl C_SYMBOL(pasta_curves_sqr_n_mont_pasta)
-PRIVATE_SYMBOL(pasta_curves_sqr_n_mont_pasta)
+.globl C_SYMBOL(zakura_v8_pasta_curves_sqr_n_mont_pasta)
+PRIVATE_SYMBOL(zakura_v8_pasta_curves_sqr_n_mont_pasta)
 
 // Squares the input `count` times (count must be at least 1), retaining the
 // lazy accumulator in registers across the entire chain and canonicalizing
@@ -554,7 +554,7 @@ PRIVATE_SYMBOL(pasta_curves_sqr_n_mont_pasta)
 // square-and-multiply path remains instruction-for-instruction unchanged.
 
 .align 5
-C_SYMBOL(pasta_curves_sqr_n_mont_pasta):
+C_SYMBOL(zakura_v8_pasta_curves_sqr_n_mont_pasta):
     AARCH64_VALID_CALL_TARGET // `bti c` for ELF indirect-call targets.
     stp x29,x30,[sp,#-80]! // Allocate frame; save frame pointer and LR.
     add x29,sp,#0           // Set the frame pointer to the new stack top.
@@ -571,7 +571,7 @@ C_SYMBOL(pasta_curves_sqr_n_mont_pasta):
     ldp x23,x24,[x4]        // Keep p[0] and p[1] resident across the loop.
     // p[2] = 0 and p[3] = 2^62 are implicit throughout.
 
-L$pasta_curves_sqr_n_loop:
+L$zakura_v8_pasta_curves_sqr_n_loop:
     sub x2,x2,#1            // Consume one squaring from the count.
 
     // Square a (in x6..x9) exactly as the inline `square` in
@@ -719,7 +719,7 @@ L$pasta_curves_sqr_n_loop:
     adcs x8,x12,x16         // Next-iteration a[2].
     adc x9,x13,x17          // Next-iteration a[3].
 
-    cbnz x2,L$pasta_curves_sqr_n_loop // Square again if count remains.
+    cbnz x2,L$zakura_v8_pasta_curves_sqr_n_loop // Square again if count remains.
 
     // The loop leaves the lazy accumulator in x6..x9. Move it into the
     // shared canonicalization/output registers without a dummy multiply.
@@ -727,7 +727,7 @@ L$pasta_curves_sqr_n_loop:
     mov x11,x7
     mov x12,x8
     mov x13,x9
-    b L$pasta_curves_sqr_n_canonicalize
+    b L$zakura_v8_pasta_curves_sqr_n_canonicalize
 
 #ifdef __ELF__
 // Mark the stack non-executable and preserve BTI marking when this object is
