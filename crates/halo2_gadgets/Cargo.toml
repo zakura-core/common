@@ -21,15 +21,21 @@ bench = false
 
 [dependencies]
 arrayvec = "0.7.0"
-ff = { version = "0.14", default-features = false, features = ["std"] }
+bitvec = "1"
+blake2b_simd = { version = "1", optional = true }
+blake3 = "1.8"
+ff = { version = "0.14", default-features = false, features = ["bits", "std"] }
 group = "0.14"
 halo2_poseidon = { workspace = true }
 halo2_proofs = { workspace = true }
-pasta_curves = { workspace = true, features = ["default"] }
+hinoki = { workspace = true, optional = true }
+num-bigint = "0.5"
+pasta_curves = { workspace = true, features = ["bits", "default"] }
 plotters = { version = "0.3.0", optional = true, default-features = false }
 sinsemilla = { workspace = true }
 
 [dev-dependencies]
+blake2b_simd = "1"
 criterion = "0.5"
 halo2_proofs = { workspace = true, features = ["unstable-circuit-fixtures"] }
 halo2_poseidon = { workspace = true, features = ["test-dependencies"] }
@@ -47,6 +53,8 @@ nightly = ["beta", "halo2_proofs/nightly"]
 # Retained for compatibility with the former unused optional dependency.
 proptest = []
 test-dependencies = ["proptest", "sinsemilla/test-dependencies"]
+# Enables witness replacement hooks for circuit tests.
+test-rigidity = []
 test-dev-graph = [
     "halo2_proofs/dev-graph",
     "plotters",
@@ -54,6 +62,8 @@ test-dev-graph = [
     "plotters/bitmap_encoder",
     "plotters/ttf",
 ]
+# Gadgets that delegate hashes to binary circuits in the experimental Hinoki backend.
+unstable-hinoki = ["dep:blake2b_simd", "dep:hinoki", "halo2_proofs/unstable-hinoki"]
 
 [[bench]]
 name = "poseidon"

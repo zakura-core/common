@@ -418,6 +418,8 @@ pub(crate) struct Relation {
     pub(crate) rows: usize,
     pub(crate) usable_rows_end: usize,
     pub(crate) advice_len: usize,
+    #[cfg(debug_assertions)]
+    copy_checks: Vec<(Cell, Atom)>,
     steps: Vec<Step>,
     // Keep the larger payloads out of the common read and bit-product steps.
     witness_polys: Vec<Poly>,
@@ -464,7 +466,31 @@ impl Relation {
         eliminate_linear_advice: bool,
         separate_at: Option<usize>,
     ) -> Result<Self, &'static str> {
-        let bound: BTreeSet<_> = binary.bindings.iter().map(|binding| binding.cell).collect();
+        // Check physical addresses before copy aliases can merge them. Layout
+        // compilation checks the other direction, including any missing cells.
+        let mut bound = BTreeSet::new();
+        for binding in &binary.bindings {
+            let first = bound.insert(binding.cell);
+            let context = data
+                .binary_binding_context(binding.cell.0)
+                .unwrap_or_default();
+            if binding.context.as_ref() != context {
+                return Err("binary binding context differs from the configured advice column");
+            }
+            if let Some(width) = data.binary_binding_exact_width(binding.cell.0) {
+                if binding.bits != width {
+                    return Err("binary binding width differs from the configured advice column");
+                }
+                if !first
+                    || data
+                        .binary_bound_cells
+                        .binary_search(&binding.cell)
+                        .is_err()
+                {
+                    return Err("unexpected binary binding for an advice column");
+                }
+            }
+        }
         let (mut layout, aliases) = Layout::compile(data, &instance_shape, &bound)?;
         let bindings = binary
             .bindings
@@ -475,6 +501,8 @@ impl Relation {
                 Ok((binding.start, binding.bits, atom))
             })
             .collect::<Result<Vec<_>, &'static str>>()?;
+        #[cfg(debug_assertions)]
+        let copy_checks = aliases.checks();
         drop(aliases);
         layout.propagate_widths();
         if eliminate_linear_advice {
@@ -512,6 +540,8 @@ impl Relation {
                 rows: layout.rows,
                 usable_rows_end: layout.active,
                 advice_len: layout.advice_len,
+                #[cfg(debug_assertions)]
+                copy_checks,
                 steps: Vec::new(),
                 witness_polys: Vec::new(),
                 witness_selections: Vec::new(),
@@ -622,12 +652,45 @@ impl Relation {
             .map(|&(var, coefficient)| (var, self.coefficient(coefficient)))
     }
 
-    /// Physical advice cells read by the compiled witness program.
+    /// Physical advice cells read by the witness program and debug checks.
     pub(crate) fn advice_cells(&self) -> impl Iterator<Item = usize> + '_ {
-        self.steps.iter().filter_map(|step| match step {
+        let reads = self.steps.iter().filter_map(|step| match step {
             Step::Read(_, cell) if (*cell as usize) < self.advice_len => Some(*cell as usize),
             _ => None,
-        })
+        });
+        #[cfg(debug_assertions)]
+        let reads = reads.chain(self.copy_checks.iter().flat_map(|&(cell, head)| {
+            let head = match head {
+                Atom::Cell(head) if (head as usize) < self.advice_len => Some(head as usize),
+                _ => None,
+            };
+            std::iter::once(cell as usize).chain(head)
+        }));
+        reads
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn check_copy_advice(
+        &self,
+        instance: &[&[Fp]],
+        advice: impl Fn(usize) -> Fp,
+    ) -> Result<(), String> {
+        for &(cell, head) in &self.copy_checks {
+            let expected = match head {
+                Atom::Const(value) => value,
+                Atom::Cell(head) if (head as usize) < self.advice_len => advice(head as usize),
+                Atom::Cell(head) => self.public_cell(instance, head),
+            };
+            let cell = cell as usize;
+            if advice(cell) != expected {
+                return Err(format!(
+                    "inconsistent copy-constrained advice at column {}, row {}",
+                    cell / self.rows,
+                    cell % self.rows,
+                ));
+            }
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -2161,6 +2224,60 @@ mod tests {
             Relation::compile_with_binary(&unassigned, shape, BinaryCircuit::default(), false)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn exact_binary_bindings_check_addresses_multiplicity_and_width() {
+        use halo2_proofs::circuit::Value;
+
+        let mut cs = ConstraintSystem::default();
+        let column = cs.advice_column();
+        cs.require_exact_binary_bindings(column, 1, &[]);
+        let mut assembly = Assembly::new(4, &cs).unwrap();
+        assembly
+            .assign_advice(|| "delegated", column, 0, Value::<Fp>::unknown)
+            .unwrap();
+        let data = assembly.finish(cs);
+        let compile = |binary| {
+            Relation::compile_with_binary(&data, InstanceShape::unbounded([]), binary, false)
+        };
+        assert!(compile(bind_rows(&[0])).is_ok());
+        assert!(compile(bind_rows(&[])).is_err());
+        assert!(compile(bind_rows(&[0, 0])).is_err());
+        assert!(compile(bind_rows(&[0, 1])).is_err());
+        assert!(compile(bound_binary(2, (0, 0))).is_err());
+    }
+
+    #[test]
+    fn binary_binding_contexts_must_match_each_configured_cell() {
+        use halo2_proofs::circuit::Value;
+
+        let mut cs = ConstraintSystem::default();
+        let column = cs.advice_column();
+        cs.require_binary_binding_with_context(column, b"first");
+        let mut assembly = Assembly::new(4, &cs).unwrap();
+        for row in 0..2 {
+            assembly
+                .assign_advice(|| "delegated", column, row, Value::<Fp>::unknown)
+                .unwrap();
+        }
+        let data = assembly.finish(cs);
+        let compile = |context: &[u8]| {
+            let mut builder = BinaryCircuit::builder();
+            for (row, tag) in [b"first".as_slice(), context].into_iter().enumerate() {
+                let bit = builder.input().unwrap();
+                builder.bind_with_context((0, row), &[bit], tag).unwrap();
+            }
+            Relation::compile_with_binary(
+                &data,
+                InstanceShape::unbounded([]),
+                builder.build(),
+                false,
+            )
+        };
+        assert!(compile(b"first").is_ok());
+        assert!(compile(b"second").is_err());
+        assert!(compile(&[]).is_err());
     }
 
     #[test]

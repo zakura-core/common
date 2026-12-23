@@ -336,6 +336,16 @@ impl CopyAliases {
             Atom::Const(self.constants[(entry - Self::CONSTANT_TAG) as usize])
         }
     }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn checks(&self) -> Vec<(Cell, Atom)> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|&(cell, &entry)| cell as u64 != entry)
+            .map(|(cell, _)| (cell as Cell, self.get(cell)))
+            .collect()
+    }
 }
 
 /// Check that every query names an existing column and that no selector remains.

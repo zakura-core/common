@@ -367,6 +367,95 @@ fn direct_circuit_proof_round_trip_and_invalid_input() {
     assert!(HinokiProof::from_bytes(&key, &extra).is_none());
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn debug_checks_copy_constrained_advice() {
+    struct CopyWitness([u64; 5]);
+
+    impl Circuit<Fp> for CopyWitness {
+        type Config = (Column<Advice>, Column<Instance>);
+        type FloorPlanner = SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            Self([0; 5])
+        }
+
+        fn configure(cs: &mut ConstraintSystem<Fp>) -> Self::Config {
+            let advice = cs.advice_column();
+            let instance = cs.instance_column();
+            let fixed = cs.fixed_column();
+            cs.enable_equality(advice);
+            cs.enable_equality(instance);
+            cs.enable_constant(fixed);
+            (advice, instance)
+        }
+
+        fn synthesize(
+            &self,
+            (advice, instance): Self::Config,
+            mut layouter: impl Layouter<Fp>,
+        ) -> Result<(), Error> {
+            let (public, padding) = layouter.assign_region(
+                || "copy-constrained assignments",
+                |mut region| {
+                    let mut cells = Vec::new();
+                    for (row, &value) in self.0.iter().enumerate() {
+                        cells.push(
+                            region
+                                .assign_advice(
+                                    || "witness",
+                                    advice,
+                                    row,
+                                    || CircuitValue::known(Fp::from(value)),
+                                )?
+                                .cell(),
+                        );
+                    }
+                    region.constrain_equal(cells[0], cells[1])?;
+                    region.constrain_constant(cells[2], Fp::from(5))?;
+                    Ok((cells[3], cells[4]))
+                },
+            )?;
+            layouter.constrain_instance(public, instance, 0)?;
+            layouter.constrain_instance(padding, instance, 1)
+        }
+    }
+
+    let profile = OpeningProfile {
+        ladder: "beep-mask-pallas-compact:6-8",
+        row_log: Some(16),
+        recursive_k: 3,
+        query_grinding: 0,
+        final_log: 0,
+    };
+    let assignments = [3, 3, 5, 7, 0];
+    let circuit = CopyWitness(assignments);
+    let key = keygen(
+        &circuit.without_witnesses(),
+        b"copy checks",
+        InstanceShape::unbounded([1]),
+        profile,
+    )
+    .unwrap();
+    let instance: &[&[Fp]] = &[&[Fp::from(7)]];
+    let proof = key
+        .prove_circuit_with_binary(&circuit, instance, &[])
+        .unwrap();
+    assert!(key.verify(instance, &proof));
+
+    for row in 1..assignments.len() {
+        let mut assignments = assignments;
+        assignments[row] += 1;
+        let err = key
+            .prove_circuit_with_binary(&CopyWitness(assignments), instance, &[])
+            .unwrap_err();
+        assert_eq!(
+            err,
+            format!("inconsistent copy-constrained advice at column 0, row {row}"),
+        );
+    }
+}
+
 #[test]
 fn circuits_without_product_constraints_prove_and_verify() {
     let profile = OpeningProfile {

@@ -10,6 +10,7 @@ use std::{any::Any, marker::PhantomData, ops::Range};
 
 pub mod cond_swap;
 pub mod decompose_running_sum;
+pub mod hinoki;
 pub mod lookup_range_check;
 
 fn inverse_power_of_two<F: PrimeField>(exponent: usize) -> F {
