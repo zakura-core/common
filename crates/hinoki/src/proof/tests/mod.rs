@@ -804,3 +804,56 @@ fn instance_shape_dimensions_and_descriptor_are_bound_to_key() {
     assert_ne!(field.circuit_digest(), longer.circuit_digest());
     assert_ne!(field.circuit_digest(), signed.circuit_digest());
 }
+
+#[test]
+fn private_advice_inlining_keeps_the_public_increment_constraint() {
+    use crate::BinaryCircuitBuilder;
+
+    let circuit = PublicIncrementCircuit(Fp::from(3));
+    let profile = OpeningProfile {
+        ladder: "beep-mask-pallas-compact:6-8",
+        row_log: Some(16),
+        recursive_k: 3,
+        query_grinding: 0,
+        final_log: 0,
+    };
+    let domain = b"private advice inlining";
+    let original = keygen(&circuit, domain, InstanceShape::unbounded([2]), profile).unwrap();
+    let binary = BinaryCircuitBuilder::new()
+        .with_private_advice_inlining()
+        .build();
+    let key = HinokiKey::from_circuit_with_separated_binary(
+        4,
+        &circuit,
+        domain,
+        InstanceShape::unbounded([2]),
+        binary,
+        profile,
+    )
+    .unwrap();
+    assert!(key.relation.bits < original.relation.bits);
+    assert_ne!(key.key_digest(), original.key_digest());
+    assert_eq!(
+        key.key_digest(),
+        [
+            27, 188, 156, 208, 25, 111, 190, 247, 131, 144, 122, 248, 31, 211, 33, 157, 228, 216,
+            154, 174, 30, 250, 20, 66, 145, 134, 139, 6, 113, 211, 33, 101
+        ]
+    );
+    // The private value a = p + 1 disappears. The verifier still checks (p + 1) * p = 6.
+    let valid = [Fp::ZERO, Fp::from(2)];
+    let changed = [Fp::ZERO, Fp::from(3)];
+    let proof = key
+        .prove_circuit_with_binary(&circuit, &[&valid], &[])
+        .unwrap();
+    let bytes = proof.to_bytes();
+    let proof = HinokiProof::from_bytes(&key, &bytes).unwrap();
+    assert!(HinokiProof::from_bytes(&key, &bytes[..bytes.len() - 1]).is_none());
+    assert!(key.verify(&[&valid], &proof));
+    assert!(!key.verify(&[&changed], &proof));
+    assert!(!original.verify(&[&valid], &proof));
+    assert!(
+        key.prove_circuit_with_binary(&circuit, &[&changed], &[])
+            .is_err()
+    );
+}

@@ -200,6 +200,8 @@ pub struct BinaryCircuit {
     // left-factor and right-factor order. Derived from the hashed circuit.
     projected_constants: [Vec<u64>; 3],
     pub(crate) projection: Option<Arc<projection::Plan>>,
+    // The digest binds the resulting arithmetic relation.
+    pub(super) inline_private_advice: bool,
     // Not part of the digest: it decides only whether a fallback is an error.
     alignment: Alignment,
     // Set by `compact`, which empties the gate, derivation, addition and input
@@ -727,6 +729,16 @@ impl BinaryCircuitBuilder {
     /// [`Self::with_aligned_projection`].
     pub fn require_aligned_projection(mut self) -> Self {
         self.alignment = Alignment::Required;
+        self
+    }
+
+    /// Experimentally inline private arithmetic cells during separated binary
+    /// key generation. Rewritten gates have degree at most six and at most
+    /// 64 expanded terms. This can change the key digest and require new proofs.
+    /// Public inputs, lookup inputs, width restrictions and binary bindings
+    /// are preserved. Disabled by default.
+    pub fn with_private_advice_inlining(mut self) -> Self {
+        self.circuit.inline_private_advice = true;
         self
     }
 
