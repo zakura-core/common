@@ -177,6 +177,13 @@ impl Circuit<Fp> for MixedLookups {
 
 /// The key of `circuit`'s tables, with masked gates and the binary circuit `binary`.
 fn mixed_lookups_key(circuit: &MixedLookups, binary: BinaryCircuit) -> HinokiKey {
+    try_mixed_lookups_key(circuit, binary).unwrap()
+}
+
+fn try_mixed_lookups_key(
+    circuit: &MixedLookups,
+    binary: BinaryCircuit,
+) -> Result<HinokiKey, String> {
     let profile = OpeningProfile {
         ladder: "beep-mask-pallas-compact:6-8",
         row_log: Some(16),
@@ -195,7 +202,7 @@ fn mixed_lookups_key(circuit: &MixedLookups, binary: BinaryCircuit) -> HinokiKey
         Some(128),
     )
     .unwrap();
-    HinokiKey::from_relation(relation, b"test circuit", profile).unwrap()
+    HinokiKey::from_relation(relation, b"test circuit", profile)
 }
 
 #[test]
@@ -273,6 +280,35 @@ fn temporary_products_round_trip_with_compact_opening_work() {
     let decoded = verifier.decode_proof(&bytes).unwrap();
     assert!(verifier.verify(&[], &decoded));
     assert!(verifier.decode_proof(&bytes[..bytes.len() - 1]).is_none());
+}
+
+// A compact opening keeps each work nonce in sixteen bits. The challenge that
+// batches the product checks grows by four coordinates with every nested
+// level, so key generation stops before its nonce would often need more.
+#[test]
+fn compact_opening_work_bounds_nested_temporaries() {
+    let circuit = MixedLookups::valid();
+    let chain = |levels: usize| {
+        let mut builder = BinaryCircuit::builder();
+        let a = builder.input().unwrap();
+        let b = builder.input().unwrap();
+        let mut carry = a.clone();
+        for _ in 0..levels {
+            carry = builder.transient(a.clone(), [carry, b.clone()]).unwrap();
+        }
+        builder.assign(carry, None).unwrap();
+        try_mixed_lookups_key(&circuit.without_witnesses(), builder.build().unwrap())
+    };
+    let key = chain(169).unwrap();
+    assert!(key.relation.compact_opening_work());
+    let proof = key
+        .prove_circuit_with_binary(&circuit, &[], &[true, false])
+        .unwrap();
+    assert!(key.verify(&[], &proof));
+    assert_eq!(
+        chain(170).unwrap_err(),
+        "temporary products nest too deeply for compact opening work"
+    );
 }
 
 #[derive(Clone)]

@@ -20,7 +20,7 @@ use super::super::{
         node_tag,
     },
 };
-use super::{MembershipLayout, RECOVERY_HASH_WORD_BUDGETS, layout::LEAF_FIELDS};
+use super::layout::LEAF_FIELDS;
 
 /// Bit width of a serialized Pasta field element, including its unused high bit.
 const FIELD_BITS: usize = FIELD_BYTES * u8::BITS as usize;
@@ -51,7 +51,7 @@ pub(super) fn compile(
     leaves: [[CellAddress; LEAF_FIELDS]; NOTES],
     roots: [[CellAddress; ROOT_LIMBS]; NOTES],
     hashes: &[CapturedHash],
-    membership: MembershipLayout,
+    prf_budget: usize,
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
     // Each path must bind its own leaf and root cells. The two notes can
     // have equal values, so check physical addresses before allocating wires.
@@ -64,18 +64,15 @@ pub(super) fn compile(
     {
         return Err("repeated recovery leaf or root cell");
     }
-    let [membership_budget, prf_budget] = RECOVERY_HASH_WORD_BUDGETS;
-    // Shared blocks require binary gate outputs. Keep the delegated
-    // PRF budget unchanged after both membership paths.
-    let circuit = match membership {
-        MembershipLayout::Standard => circuit.with_word_additions(0, membership_budget),
-        MembershipLayout::SharedParents => circuit
+    // Shared parent rounds need binary gates for every addition. Restore the
+    // word-addition budget only after both membership paths are complete.
+    let mut builder = Builder {
+        circuit: circuit
             .require_aligned_projection()
             .with_word_additions(0, 0),
     };
-    let mut builder = Builder { circuit };
     for (leaf, roots) in leaves.into_iter().zip(roots) {
-        let digest = builder.padded_root(leaf, membership)?;
+        let digest = builder.padded_root(leaf)?;
         for (cell, bits) in roots
             .into_iter()
             .zip(digest.as_chunks::<ROOT_LIMB_BITS>().0)
@@ -187,9 +184,8 @@ impl Builder {
     fn padded_root(
         &mut self,
         leaf: [CellAddress; LEAF_FIELDS],
-        parents: MembershipLayout,
     ) -> Result<Vec<BinaryWire>, &'static str> {
-        let mut bits: Vec<_> = self.path(leaf, parents)?.into_iter().flatten().collect();
+        let mut bits: Vec<_> = self.path(leaf)?.into_iter().flatten().collect();
         for _ in bits.len()..ROOT_LIMBS * ROOT_LIMB_BITS {
             bits.push(self.circuit.assign(BinaryWire::constant(false), None)?);
         }
@@ -199,7 +195,6 @@ impl Builder {
     fn path(
         &mut self,
         leaf_cells: [CellAddress; LEAF_FIELDS],
-        parents: MembershipLayout,
     ) -> Result<[Word; CV_WORDS], &'static str> {
         assert_eq!(FIELD_BITS, CANONICAL_BITS + 1);
         let mut leaf = Vec::with_capacity(LEAF_FIELDS * FIELD_BYTES * u8::BITS as usize);
@@ -218,21 +213,16 @@ impl Builder {
                 array::from_fn(|i| self.children(&direction, &digest[i], &sibling[i]));
             let (left, right): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
             let block: Vec<_> = left.into_iter().chain(right).flatten().collect();
-            let tag = node_tag(level);
-            digest = match parents {
-                MembershipLayout::Standard => hash_256s(&mut self.circuit, &tag, &block)?,
-                MembershipLayout::SharedParents => {
-                    const START: usize = LEVEL_BYTE * u8::BITS as usize;
-                    const WIDTH: usize = DEPTH.ilog2() as usize;
-                    const _: () = assert!(DEPTH.is_power_of_two());
-                    hash_256s_with_shared_rounds(
-                        &mut self.circuit,
-                        &tag,
-                        &block,
-                        START..START + WIDTH,
-                    )?
-                }
-            };
+            // Only the low bits of the level byte vary across parent tags.
+            const LEVEL_START: usize = LEVEL_BYTE * u8::BITS as usize;
+            const LEVEL_BITS: usize = DEPTH.ilog2() as usize;
+            const _: () = assert!(DEPTH.is_power_of_two());
+            digest = hash_256s_with_shared_rounds(
+                &mut self.circuit,
+                &node_tag(level),
+                &block,
+                LEVEL_START..LEVEL_START + LEVEL_BITS,
+            )?;
         }
         Ok(digest)
     }
@@ -280,39 +270,33 @@ mod tests {
                 siblings: siblings[note],
                 position: positions[note],
             });
-            let expected_inputs = NOTES * (LEAF_FIELDS * CANONICAL_BITS + DEPTH * (1 + DIGEST_BYTES * u8::BITS as usize));
-            let recipe = Recipe { input_count: expected_inputs, hash_bytes: Vec::new() };
-            for parents in [MembershipLayout::Standard, MembershipLayout::SharedParents] {
-                let circuit = BinaryCircuitBuilder::new().with_constant_folding();
-                let mut builder = Builder { circuit: match parents {
-                    MembershipLayout::Standard => circuit,
-                    MembershipLayout::SharedParents => circuit.require_aligned_projection(),
-                } };
-                let mut root_slots = Vec::new();
-                for note in 0..NOTES {
-                    let cells = array::from_fn(|coordinate| (LEAF_COLUMN, note * LEAF_FIELDS + coordinate));
-                    let root = builder.padded_root(cells, parents).unwrap();
-                    for (limb, bits) in root.as_chunks::<ROOT_LIMB_BITS>().0.iter().enumerate() {
-                        builder.circuit.bind((ROOT_COLUMN, note * ROOT_LIMBS + limb), bits).unwrap();
-                    }
-                    root_slots.push(root.iter().map(|wire| builder.circuit.wire_index(wire).unwrap()).collect::<Vec<_>>());
+            let mut builder = Builder {
+                circuit: BinaryCircuitBuilder::new().with_constant_folding().require_aligned_projection(),
+            };
+            let mut root_slots = Vec::new();
+            for note in 0..NOTES {
+                let cells = array::from_fn(|coordinate| (LEAF_COLUMN, note * LEAF_FIELDS + coordinate));
+                let root = builder.padded_root(cells).unwrap();
+                for (limb, bits) in root.as_chunks::<ROOT_LIMB_BITS>().0.iter().enumerate() {
+                    builder.circuit.bind((ROOT_COLUMN, note * ROOT_LIMBS + limb), bits).unwrap();
                 }
-                let circuit = builder.circuit.build().unwrap();
-                if matches!(parents, MembershipLayout::SharedParents) {
-                    let layout = circuit.aligned_projection().unwrap();
-                    prop_assert!(layout.grouped_blocks >= NOTES * DEPTH);
-                }
-                prop_assert_eq!(circuit.input_count(), expected_inputs);
-                let inputs = recipe.witness_inputs(&paths, &[]).unwrap();
-                let bits = circuit.evaluate(&inputs).unwrap();
-                for (path, slots) in paths.iter().zip(root_slots) {
-                    let actual: Vec<_> = slots.iter().map(|&slot| bits[slot]).collect();
-                    let mut expected: Vec<_> = path.native_root().into_iter().flat_map(byte_bits).collect();
-                    expected.resize(ROOT_LIMBS * ROOT_LIMB_BITS, false);
-                    prop_assert_eq!(actual, expected);
-                }
-                prop_assert!(circuit.evaluate(&inputs[..inputs.len() - 1]).is_err());
+                root_slots.push(root.iter().map(|wire| builder.circuit.wire_index(wire).unwrap()).collect::<Vec<_>>());
             }
+            let circuit = builder.circuit.build().unwrap();
+            let layout = circuit.aligned_projection().unwrap();
+            prop_assert!(layout.grouped_blocks >= NOTES * DEPTH);
+            let recipe = Recipe { input_count: circuit.input_count(), hash_bytes: Vec::new() };
+            let expected_inputs = NOTES * (LEAF_FIELDS * CANONICAL_BITS + DEPTH * (1 + DIGEST_BYTES * u8::BITS as usize));
+            prop_assert_eq!(circuit.input_count(), expected_inputs);
+            let inputs = recipe.witness_inputs(&paths, &[]).unwrap();
+            let bits = circuit.evaluate(&inputs).unwrap();
+            for (path, slots) in paths.iter().zip(root_slots) {
+                let actual: Vec<_> = slots.iter().map(|&slot| bits[slot]).collect();
+                let mut expected: Vec<_> = path.native_root().into_iter().flat_map(byte_bits).collect();
+                expected.resize(ROOT_LIMBS * ROOT_LIMB_BITS, false);
+                prop_assert_eq!(actual, expected);
+            }
+            prop_assert!(circuit.evaluate(&inputs[..inputs.len() - 1]).is_err());
 
             for coordinate in 0..LEAF_FIELDS {
                 let mut invalid = paths.clone();

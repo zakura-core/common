@@ -957,8 +957,14 @@ impl BinaryCircuitBuilder {
     /// aligned groups of depth-one products. Nested products always use the
     /// dense verifier and fail key generation if alignment is required.
     /// [`Self::build`] returns an error if no gate follows the last temporary.
+    /// Key generation refuses more than 169 nested levels when indexed lookup
+    /// tables give the opening its compact work nonces.
+    ///
+    /// Requires the `unstable-temporary-products` feature, so that no circuit
+    /// adopts this layer unless its crate opts in.
     ///
     /// [`HinokiKey::into_verifier`]: crate::HinokiKey::into_verifier
+    #[cfg(any(test, feature = "unstable-temporary-products"))]
     pub fn transient(
         &mut self,
         linear: BinaryWire,

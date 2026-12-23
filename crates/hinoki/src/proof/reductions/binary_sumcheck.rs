@@ -1432,15 +1432,39 @@ mod tests {
             let mut x = builder.input().unwrap();
             let y = builder.input().unwrap();
             let flags: Vec<bool> = (0..65).map(|_| rng.r#gen()).collect();
-            for _ in 0..10 {
+            // Odd seeds form a group of sixteen lanes.
+            let blocks = if seed % 2 == 0 { 10 } else { 18 };
+            let mut last = None;
+            for _ in 0..blocks {
                 builder.projection_boundary();
                 for &flag in &flags {
                     let l = x.clone().xor(&BinaryWire::constant(flag)).unwrap();
-                    let a = builder.transient(l, [x.clone(), y.clone()]).unwrap();
-                    x = builder.assign(a.clone(), Some([a, x])).unwrap();
+                    // One factor is a derived wire. The other is a constant
+                    // on some lanes.
+                    let d = builder.derive(x.clone().xor(&y).unwrap()).unwrap();
+                    let right = if flag {
+                        y.clone()
+                    } else {
+                        BinaryWire::constant(true)
+                    };
+                    let a = builder.transient(l, [d, right]).unwrap();
+                    // The gate reads the temporary in its affine part, as
+                    // its left factor and, through a second derived wire, in
+                    // its right factor. Each use has its own lane scale.
+                    let e = builder.derive(a.clone().xor(&x).unwrap()).unwrap();
+                    x = builder.assign(a.clone(), Some([a.clone(), e])).unwrap();
+                    last = Some(a);
                 }
             }
+            // Reading the final temporary across a boundary keeps its block
+            // out of the group.
+            builder.projection_boundary();
+            builder.assign(last.unwrap(), None).unwrap();
             let c = builder.build().unwrap();
+            assert_eq!(
+                c.aligned_projection().unwrap().grouped_blocks,
+                if seed % 2 == 0 { 8 } else { 16 }
+            );
             let plan = c.projection.as_ref().unwrap();
             let permutations = plan.permutations().unwrap();
             let eta = match seed % 3 {
@@ -1465,16 +1489,25 @@ mod tests {
             }
             let (mut slots, mut derived, mut constant) =
                 gate_coefficients(&c, &g, &l, eta, Some(&permutations));
+            // Substitute every definition once, last first. A single layer
+            // of temporaries needs no level program in this order.
+            let mut position = vec![0; c.hidden.len()];
             for (i, &node) in c.levels[1].products.iter().enumerate() {
-                let product = &c.hidden[node as usize];
-                let [left, right] = &product.factors;
-                let idx = product.derived_index as usize;
+                position[node as usize] = i;
+            }
+            let mut node = c.hidden.len();
+            for idx in (0..c.derived.len()).rev() {
                 let w = derived[idx];
                 constant += accumulate(&c, &mut slots, &mut derived, &c.derived[idx], w);
-                constant += accumulate(&c, &mut slots, &mut derived, left, q.at(i) * rho);
-                constant +=
-                    accumulate(&c, &mut slots, &mut derived, right, q.at(i) * rho * rho * w);
+                if node > 0 && c.hidden[node - 1].derived_index as usize == idx {
+                    node -= 1;
+                    let [left, right] = &c.hidden[node].factors;
+                    let at = q.at(position[node]);
+                    constant += accumulate(&c, &mut slots, &mut derived, left, at * rho);
+                    constant += accumulate(&c, &mut slots, &mut derived, right, at * rho * rho * w);
+                }
             }
+            assert_eq!(node, 0);
             let scale = if eta == Gf::ZERO { Gf::ONE } else { eta };
             for high in g.hi.iter_mut().chain(&mut l.hi) {
                 *high *= scale;

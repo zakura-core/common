@@ -87,7 +87,7 @@ pub fn hash_256s(
 /// Constrain selected BLAKE2s personalization bits before the compression rounds.
 /// This lets the verifier reuse one program across levels of a Recovery path.
 /// Bit indices are little-endian within each byte. An empty range keeps the
-/// ordinary layout and its pinned key.
+/// ordinary layout without extra projection boundaries.
 ///
 /// # Errors
 ///
