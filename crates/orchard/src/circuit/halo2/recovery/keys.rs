@@ -3,9 +3,11 @@
 use crate::constants::fixed_bases::spend_auth_g::generator as spend_auth_generator;
 
 use crate::backend::halo2_gadgets::{
-    blake2b::{Blake2bConfig, Blake2bHasher},
     ecc::chip::CompleteCurveConfig,
-    utilities::reduction::{CanonicalWords, CheckedWord, ReductionConfig},
+    utilities::hinoki::{
+        blake2b::{Blake2bConfig, Blake2bHasher},
+        reduction::{CanonicalWords, CheckedWord, ReductionConfig},
+    },
 };
 
 use super::{
@@ -109,7 +111,7 @@ mod tests {
     use super::super::FIELD_WORDS;
     use super::*;
     use crate::backend::ff::{Field, PrimeField};
-    use crate::backend::halo2_gadgets::utilities::reduction::le_words;
+    use crate::backend::halo2_gadgets::utilities::hinoki::reduction::le_words;
     use crate::backend::halo2_proofs::{
         circuit::SimpleFloorPlanner,
         dev::MockProver,

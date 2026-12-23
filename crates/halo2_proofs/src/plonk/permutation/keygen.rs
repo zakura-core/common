@@ -21,6 +21,7 @@ use crate::{
 };
 /// Copy cycles after synthesis, without the scratch space used to merge them.
 #[cfg(feature = "unstable-hinoki")]
+#[derive(Debug)]
 pub(crate) struct Mapping(pub(crate) Vec<Vec<(usize, usize)>>);
 
 #[derive(Debug)]

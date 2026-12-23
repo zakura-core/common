@@ -12,7 +12,9 @@ use crate::{
 
 use super::{FIELD_BYTES, Fp};
 use crate::backend::ff::PrimeField;
-use crate::backend::halo2_gadgets::blake2b::{PERSONALIZATION_BYTES, binary::DIGEST_288_BYTES};
+use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::{
+    PERSONALIZATION_BYTES, binary::DIGEST_288_BYTES,
+};
 
 /// The rehashed tree has the depth of the Orchard note commitment tree.
 pub(super) const DEPTH: usize = MERKLE_DEPTH_ORCHARD;

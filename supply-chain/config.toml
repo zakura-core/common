@@ -58,6 +58,9 @@ audit-as-crates-io = false
 [policy.zakura-halo2-proofs]
 audit-as-crates-io = false
 
+[policy.zakura-hinoki]
+audit-as-crates-io = false
+
 [policy.zakura-jubjub]
 audit-as-crates-io = false
 
@@ -228,7 +231,7 @@ version = "1.0.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.blake3]]
-version = "1.8.9"
+version = "1.8.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.block-buffer]]
@@ -303,10 +306,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.constant_time_eq]]
 version = "0.4.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.constant_time_eq]]
-version = "0.6.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.core-graphics]]
@@ -631,6 +630,10 @@ criteria = "safe-to-deploy"
 version = "1.0.18"
 criteria = "safe-to-deploy"
 
+[[exemptions.jobserver]]
+version = "0.1.36"
+criteria = "safe-to-deploy"
+
 [[exemptions.jpeg-decoder]]
 version = "0.2.6"
 criteria = "safe-to-deploy"
@@ -941,6 +944,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.rusty-fork]]
 version = "0.3.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.ruzstd]]
+version = "0.8.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.same-file]]
@@ -1329,6 +1336,18 @@ criteria = "safe-to-deploy"
 
 [[exemptions.zpq-blake2-160]]
 version = "0.4.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.zstd]]
+version = "0.13.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.zstd-safe]]
+version = "7.4.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.zstd-sys]]
+version = "2.2.0+zstd.1.6.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zune-inflate]]

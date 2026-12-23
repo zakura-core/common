@@ -8,10 +8,10 @@ use alloc::{collections::BTreeSet, vec::Vec};
 use core::array;
 
 use crate::backend::ff::PrimeField;
-use crate::backend::halo2_gadgets::blake2b::binary::{CapturedHash, hash_288, message_bits};
-use crate::backend::halo2_proofs::plonk::hinoki::{
-    BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress,
+use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
+    CapturedHash, hash_288, message_bits,
 };
+use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 
 use super::super::{
     FIELD_BYTES, Fp, NOTES,
@@ -68,7 +68,10 @@ pub(super) fn compile(
     for (leaf, roots) in leaves.into_iter().zip(roots) {
         let digest = builder.path(leaf)?;
         let digest: Vec<_> = digest.into_iter().flatten().collect();
-        for (cell, bits) in roots.into_iter().zip(digest.chunks_exact(ROOT_LIMB_BITS)) {
+        for (cell, bits) in roots
+            .into_iter()
+            .zip(digest.as_chunks::<ROOT_LIMB_BITS>().0)
+        {
             builder.circuit.bind(cell, bits)?;
         }
     }
@@ -103,9 +106,8 @@ impl Recipe {
         }
         let mut inputs = Vec::with_capacity(self.input_count);
         for path in paths {
-            for coordinate in path.leaf.chunks_exact(FIELD_BYTES) {
-                let bytes = coordinate.try_into().expect("one encoded Pasta field");
-                if !bool::from(Fp::from_repr(bytes).is_some()) {
+            for coordinate in path.leaf.as_chunks::<FIELD_BYTES>().0 {
+                if !bool::from(Fp::from_repr(*coordinate).is_some()) {
                     return Err("noncanonical recovery leaf field");
                 }
                 // The remaining encoding bit is a constant-zero gate, not an input.
@@ -233,8 +235,9 @@ mod tests {
             let paths = array::from_fn(|note| RecoveryPath {
                 leaf: {
                     let mut encoded = [0; LEAF_FIELDS * FIELD_BYTES];
-                    for (output, random) in encoded.chunks_exact_mut(FIELD_BYTES).zip(&fields[note]) {
-                        output.copy_from_slice(&Fp::from_uniform_bytes(random).to_repr());
+                    let (coordinates, _) = encoded.as_chunks_mut::<FIELD_BYTES>();
+                    for (output, random) in coordinates.iter_mut().zip(&fields[note]) {
+                        *output = Fp::from_uniform_bytes(random).to_repr();
                     }
                     encoded
                 },
@@ -247,7 +250,7 @@ mod tests {
                 let cells = array::from_fn(|coordinate| (LEAF_COLUMN, note * LEAF_FIELDS + coordinate));
                 let root = builder.path(cells).unwrap();
                 let root: Vec<_> = root.into_iter().flatten().collect();
-                for (limb, bits) in root.chunks_exact(ROOT_LIMB_BITS).enumerate() {
+                for (limb, bits) in root.as_chunks::<ROOT_LIMB_BITS>().0.iter().enumerate() {
                     builder.circuit.bind((ROOT_COLUMN, note * ROOT_LIMBS + limb), bits).unwrap();
                 }
                 root_slots.push(root.iter().map(|wire| builder.circuit.wire_index(wire).unwrap()).collect::<Vec<_>>());
