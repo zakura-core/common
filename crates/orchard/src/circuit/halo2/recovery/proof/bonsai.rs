@@ -9,6 +9,7 @@
 use alloc::{vec, vec::Vec};
 use core::array::from_fn;
 
+use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::Blake2sBlockPrefix;
 use crate::hardware_wallet::{
     CHAINS, CONTEXT, COUNTER, FORS_HEIGHT, FORS_TREES, HEIGHTS, NODE, TOTAL_HEIGHT,
 };
@@ -160,9 +161,45 @@ fn compact(g: &mut Builder, digits: &[Wire], rows: &mut [Bits], checks: &mut Bit
     switches
 }
 
+/// The ordinary layout shares the first steps of nearby nodes. The aligned
+/// layout spends more slots on the inputs so entire rounds can be grouped.
+enum ShortHashes {
+    Cached(Seeded<32>),
+    Aligned(Blake2sBlockPrefix),
+}
+
+impl ShortHashes {
+    fn new(g: &mut Builder, seed: &[Wire]) -> Self {
+        if !g.aligned_projection_enabled() {
+            return Self::Cached(Seeded::new(g, seed));
+        }
+        let mut block = seed.to_vec();
+        block.resize(
+            Blake2sBlockPrefix::BLOCK_BYTES * u8::BITS as usize,
+            Wire::constant(false),
+        );
+        Self::Aligned(
+            Blake2sBlockPrefix::new(g, &[0; 8], &block)
+                .expect("the public seed fills one padded block in this circuit"),
+        )
+    }
+
+    fn hash(&mut self, g: &mut Builder, suffix: &[Wire]) -> Bits {
+        match self {
+            Self::Cached(prefix) => prefix.hash(g, suffix),
+            Self::Aligned(prefix) => prefix
+                .hash_aligned(g, suffix)
+                .expect("a node has an address and one or two whole nodes")
+                .into_iter()
+                .flatten()
+                .collect(),
+        }
+    }
+}
+
 /// The tree hashes, each started from the public seed padded to one block.
 struct Hashes {
-    short: Seeded<32>,
+    short: ShortHashes,
     long: Seeded<64>,
 }
 
@@ -282,7 +319,7 @@ pub(super) fn verify_signature(g: &mut Builder, tx: &[Wire], pk: &[Wire], sig: &
         .map(|i| digest[(fors_bits + TOTAL_HEIGHT + i) ^ 7].clone())
         .collect();
     let mut hashes = Hashes {
-        short: Seeded::new(g, seed),
+        short: ShortHashes::new(g, seed),
         long: Seeded::new(g, seed),
     };
     let (fors, mut rest) = rest.split_at(FORS_TREES * (1 + FORS_HEIGHT) * NODE);
@@ -504,13 +541,33 @@ mod tests {
     /// each part of it, in its key and in the message.
     #[test]
     fn accepts_only_the_signed_message() {
-        let mut g = Builder::new();
+        check_signature(Builder::new(), false);
+    }
+
+    #[test]
+    fn aligned_short_hashes_accept_only_the_signed_message() {
+        check_signature(
+            Builder::new()
+                .with_constant_folding()
+                .require_aligned_projection(),
+            true,
+        );
+    }
+
+    fn check_signature(mut g: Builder, aligned: bool) {
         let mut input =
             |bytes: usize| -> Bits { (0..8 * bytes).map(|_| g.input().unwrap()).collect() };
         let [tx, pk, sig] = [SIGHASH.len(), PUBLIC_KEY_BYTES, SIGNATURE_BYTES].map(&mut input);
         let rejected = verify_signature(&mut g, &tx, &pk, &sig);
         let rejected = g.wire_index(&rejected).unwrap();
         let circuit = g.build();
+        if aligned {
+            let projection = circuit.aligned_projection().unwrap();
+            // Cover both one-node chains and two-node tree parents.
+            assert!(projection.grouped_blocks > FORS_TREES * FORS_HEIGHT + TOTAL_HEIGHT);
+        } else {
+            assert!(circuit.aligned_projection().is_none());
+        }
         let rejects = |message: &[u8]| {
             let inputs: Vec<_> = message_bits(message).collect();
             circuit.evaluate(&inputs).unwrap()[rejected]

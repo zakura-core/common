@@ -761,6 +761,13 @@ impl BinaryCircuitBuilder {
         self
     }
 
+    /// Whether the caller requested grouping of repeated projection blocks.
+    /// Gadgets can use this to avoid allocating alignment gates in the ordinary layout.
+    /// This does not guarantee that a group will form.
+    pub fn aligned_projection_enabled(&self) -> bool {
+        self.alignment != Alignment::Off
+    }
+
     /// Enable constant folding in participating hash gadgets.
     ///
     /// This can change the allocated wire layout and the resulting circuit digest.
