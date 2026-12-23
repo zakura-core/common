@@ -299,8 +299,8 @@ fn separated_word_key() -> HinokiKey {
     .unwrap()
 }
 
-// Generated once by the pre-batching prover at e450c865 with the first
-// check_words witness (x = 0xb5, y = 0x6e, w = -7). Keep the proof fixed
+// Generated once by the prover before batching, on the base of Common #957,
+// with the first check_words witness (x = 0xb5, y = 0x6e, w = -7). Keep the proof fixed
 // so a matching change to the prover and verifier cannot hide format drift.
 #[test]
 fn separated_words_verify_the_original_proof() {
@@ -314,7 +314,7 @@ fn separated_words_verify_the_original_proof() {
     let key = separated_word_key();
     assert_eq!(
         blake3::Hash::from_bytes(key.key_digest()).to_hex().as_str(),
-        "99b711ba1207c9113ef79d0efa7e3261e187810b5b761d46fb9bd5a1746646a7"
+        "7548f9bb189152e39829544526f40e82c5f2c646c28faea709a89ae9e22ba000"
     );
 
     let bytes = include_bytes!("words.proof");

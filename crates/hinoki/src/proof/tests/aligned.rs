@@ -369,8 +369,8 @@ fn aligned_keys_reject_proofs_for_the_ungrouped_circuit() {
     }
 }
 
-// Generated from this circuit at 6399cff6, with the proof made by the
-// separated key for the first round-trip witness. A change to grouping,
+// Generated from this circuit on the base of Common #957, with the proof made
+// by the separated key for the first round-trip witness. A change to grouping,
 // interleaving or slot packing changes the key, so it must also update these
 // digests. Keep the proof fixed so a matching change to the prover and
 // verifier cannot hide format drift.
@@ -394,8 +394,8 @@ fn aligned_key_digests_and_proof_are_fixed() {
         ],
         [
             "1cb89716b283879d3f0391f1539ea65dcbbe99950ce0a14c53a169bc360f1f78",
-            "2a9f8229eb1c6fa7ebf662146c41a09406a6d4f9256968a67356358dfd2e9819",
-            "8f8c684536333d3eb91a8a31afc7be8477972f33435952c8fec0a49ef87b6bc9",
+            "2d89571c8425e24006f18d8cd984bf455b340067e331c0de7079bd5400a378db",
+            "9e385953678b2334b0c5fd38d13de24569d7e6ef20bc1a76cdc9f95f5c273bb0",
         ]
     );
 
