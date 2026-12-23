@@ -67,8 +67,9 @@ pads and masks the message before encoding.
 The prover interleaves the message into $L$ lanes. Each lane holds a polynomial
 in the additive FFT basis, which the encoder evaluates on the expanded domain.
 At rate $\rho$, a message of $N$ words yields $\frac{N}{\rho}$ field symbols in
-$\frac{N}{\rho L}$ rows. BLAKE2b-288 hashes each row with a salt into a Merkle leaf
-and the prover sends the root $R_0$.
+$\frac{N}{\rho L}$ rows. BLAKE2s-256 hashes each row with a salt into a Merkle leaf
+and the prover sends the root $R_0$. The [Merkle hash domains](piop.md#hash-domains-and-byte-streams)
+use native personalization so two child digests fit in one BLAKE2s block.
 
 The root and opening profile, including the compact mixer seed, determine two
 evaluation points. The prover sends the seed and both evaluations in the
