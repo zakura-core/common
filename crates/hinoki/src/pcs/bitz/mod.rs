@@ -40,6 +40,7 @@ const QUOTIENT_LIMIT: u64 = 1 << QUOTIENT_BITS;
 const QUOTIENT_BYTES: usize = QUOTIENT_BITS.div_ceil(8);
 
 #[derive(Clone, Copy)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Layout {
     pub(crate) shape: Shape,
     first_bit: usize,
@@ -211,6 +212,9 @@ pub(crate) struct Padding {
 
 pub(crate) struct Claim<'a> {
     pub(crate) rows: &'a [Vec<u128>; COORDINATES],
+    /// The low-memory prover's row weights as the low and high factors of
+    /// their equality table, in place of `rows`.
+    pub(crate) row_factors: Option<(&'a [Fq2], &'a [Fq2])>,
     pub(crate) columns: &'a [Fq2],
     pub(crate) terminal: Fq2,
     pub(crate) round_weights: &'a [Fq2],
@@ -478,9 +482,26 @@ pub(super) fn reduce(
     let columns = shape.columns();
     let active_columns = layout.active_columns;
     let width = columns * FOLD_LANES;
-    let folds = prover
-        .as_ref()
-        .map(|p| integer_folds_prefix(p.data, shape, claim.rows, active_columns));
+    let (folds, row_factors) = match (claim.row_factors, prover.as_ref()) {
+        (Some(factors), Some(p)) => (
+            Some(integer_folds::factored_folds(
+                p.data,
+                shape,
+                factors,
+                active_columns,
+            )),
+            Some(factors),
+        ),
+        _ => (
+            prover
+                .as_ref()
+                .map(|p| integer_folds_prefix(p.data, shape, claim.rows, active_columns)),
+            None,
+        ),
+    };
+    // Only the low-memory prover passes row factors, so the verifier never
+    // takes a low-memory branch.
+    let lowmem = row_factors.is_some();
     let padded = prover.as_ref().map(|p| p.padded);
     let mut announced = Vec::with_capacity(layout.folds());
     let mut trees = Vec::with_capacity(layout.folds() + 2 * CONGRUENCES);
@@ -531,6 +552,7 @@ pub(super) fn reduce(
             padded,
         )?);
     }
+    drop(equation);
     // The third data lane has unit images. Use five of its columns for
     // the congruences, with both branches available for long checks.
     for (i, mut factors) in checks.into_iter().enumerate() {
@@ -548,7 +570,20 @@ pub(super) fn reduce(
         trees.push(Tree { lane, factors });
     }
     let prepared = now();
-    let images = row_images(powers, claim.rows);
+    let stored;
+    let computed;
+    let images = match row_factors {
+        Some(factors) => {
+            computed = move |fold: usize, row: usize| {
+                integer_folds::factored_image(powers, factors, fold, row)
+            };
+            gkr::Images::Computed(2, &computed)
+        }
+        None => {
+            stored = row_images(powers, claim.rows);
+            gkr::Images::Stored(&stored)
+        }
+    };
     let point = exchange.challenge(shape.columns_log + FOLD_LOG)?;
     let root = equality_table(&point)
         .into_iter()
@@ -559,10 +594,25 @@ pub(super) fn reduce(
                 .map_or(F::ONE, |index| powers.at(announced[index]));
             sum + weight * value
         });
+    let sources: Vec<Box<dyn Fn(usize) -> F + Sync + '_>> = match (&prover, lowmem) {
+        (Some(p), true) => trees
+            .iter()
+            .map(|tree| {
+                let padded = p.padded;
+                Box::new(move |i: usize| tree.factors[i].value(padded))
+                    as Box<dyn Fn(usize) -> F + Sync>
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
     let aux = prover.as_ref().map(|p| {
         let trees = trees
             .iter()
-            .map(|tree| {
+            .enumerate()
+            .map(|(i, tree)| {
+                if lowmem {
+                    return gkr::AuxiliaryTree::lazy(tree.lane, tree.factors.len(), &*sources[i]);
+                }
                 let leaves = tree
                     .factors
                     .iter()
@@ -579,40 +629,90 @@ pub(super) fn reduce(
         exchange,
         shape,
         active_columns,
-        &images,
+        images,
         aux,
         point,
         gkr::transcript_masks::Affine::public(root),
         &mut masks,
-        gkr::WitnessProducts::Reuse,
+        if lowmem {
+            gkr::WitnessProducts::Stream
+        } else {
+            gkr::WitnessProducts::Reuse
+        },
     )?;
     let (mut target, mask_weights) = masks.finish(exchange, terminal)?;
+    drop(sources);
     let (lane_point, row_point) = data_point.split_at(shape.columns_log + FOLD_LOG);
     let lanes = equality_table(lane_point);
-    let rows = equality_table(row_point);
+    // The low-memory prover keeps the row weights as two factors.
+    let (row_low, row_high, row_split) = if lowmem {
+        integer_folds::split_equality(row_point)
+    } else {
+        (equality_table(row_point), Vec::new(), 0)
+    };
+    let row_weight = |i: usize| {
+        if lowmem {
+            row_low[i & (row_low.len() - 1)] * row_high[i >> row_split]
+        } else {
+            row_low[i]
+        }
+    };
     let branches = [F::ONE + branch, branch];
     let mut padding = vec![F::ZERO; layout.end_word() * WORD_BITS - layout.first_bit];
     for tree in trees {
         let scale = branches[tree.lane / width] * lanes[tree.lane % width];
-        for (factor, &weight) in tree.factors.into_iter().zip(&rows) {
-            target += project_factor(factor, scale * weight, layout.first_bit, &mut padding);
+        let rows = if lowmem {
+            tree.factors.len()
+        } else {
+            row_low.len()
+        };
+        for (i, factor) in tree.factors.into_iter().enumerate().take(rows) {
+            target += project_factor(
+                factor,
+                scale * row_weight(i),
+                layout.first_bit,
+                &mut padding,
+            );
         }
     }
-    let mut result = row_claim(shape, &images, &data_point, target)?;
-    let [(rows, columns)] = result.terms.as_mut_slice() else {
-        unreachable!()
+    drop(row_low);
+    let mut result = if let Some(factors) = row_factors {
+        integer_folds::factored_row_claim(
+            shape,
+            factors,
+            powers,
+            &data_point,
+            target,
+            active_columns,
+            branches[0],
+        )
+    } else {
+        let mut result = row_claim(shape, images, &data_point, target)?;
+        let [(rows, columns)] = result.terms.as_mut_slice() else {
+            unreachable!()
+        };
+        columns[active_columns..].fill(F::ZERO);
+        rows.iter_mut().for_each(|row| *row *= branches[0]);
+        result
     };
-    columns[active_columns..].fill(F::ZERO);
-    rows.iter_mut().for_each(|row| *row *= branches[0]);
     // The data forest sees zeroes at pad addresses. Remove its weights
     // there before opening the actual padded witness.
     for (offset, weight) in padding.iter_mut().enumerate() {
         let bit = layout.first_bit + offset;
-        *weight += rows[bit % shape.rows()] * columns[bit / shape.rows()];
+        let (row, column) = (bit % shape.rows(), bit / shape.rows());
+        *weight += match (&result.row_term, result.terms.first()) {
+            (Some((rows, columns)), _) => rows(row) * columns[column],
+            (None, Some((rows, columns))) => rows[row] * columns[column],
+            (None, None) => unreachable!("one row claim term"),
+        };
     }
-    result
-        .terms
-        .extend(padding_terms(shape, layout.first_bit, &padding));
+    if lowmem {
+        result.sparse = (layout.first_bit, padding);
+    } else {
+        result
+            .terms
+            .extend(padding_terms(shape, layout.first_bit, &padding));
+    }
     result.mask_weights = mask_weights;
     if let (Some(start), Some(folded), Some(prepared)) = (start, folded, prepared) {
         eprintln!(

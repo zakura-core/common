@@ -2,7 +2,9 @@
 
 use std::sync::LazyLock;
 
+use super::super::gkr::Images;
 use super::super::{F, FOLD_LOG, Packed, Shape, SumClaimGf, equality_table};
+use crate::fp64_field::Fq2;
 use crate::multicore::prelude::*;
 
 pub(super) fn row_images<const N: usize>(powers: &Powers, weights: &[Vec<u128>; N]) -> [Vec<F>; N] {
@@ -13,9 +15,87 @@ pub(super) fn row_images<const N: usize>(powers: &Powers, weights: &[Vec<u128>; 
     })
 }
 
+/// [`integer_folds_prefix`] for row weights given as the two factors of
+/// their equality table, without the weight tables.
+pub(super) fn factored_folds(
+    witness: &Packed,
+    shape: Shape,
+    (low, high): (&[Fq2], &[Fq2]),
+    columns: usize,
+) -> Vec<[u128; 2]> {
+    let words = shape.rows() / 64;
+    let split = low.len().trailing_zeros();
+    let mut sums = vec![[0u128; 2]; columns];
+    for row in 0..shape.rows() {
+        let weight = (low[row & (low.len() - 1)] * high[row >> split]).coordinates();
+        for (column, sum) in sums.iter_mut().enumerate() {
+            if (witness.words[column * words + row / 64] >> (row % 64)) & 1 != 0 {
+                sum[0] += weight[0];
+                sum[1] += weight[1];
+            }
+        }
+    }
+    sums
+}
+
+/// One entry of [`row_images`] for row weights given as the two factors of
+/// their equality table.
+pub(super) fn factored_image(
+    powers: &Powers,
+    (low, high): (&[Fq2], &[Fq2]),
+    fold: usize,
+    row: usize,
+) -> F {
+    let split = low.len().trailing_zeros();
+    let weight = (low[row & (low.len() - 1)] * high[row >> split]).coordinates();
+    powers.word_image(u64::try_from(weight[fold]).expect("fp64 row exponent"))
+}
+
+/// Split `point` into the low and high halves of its equality table, so
+/// that entry `i` is `low[i & (low.len() - 1)] * high[i >> split]`.
+pub(super) fn split_equality(point: &[F]) -> (Vec<F>, Vec<F>, usize) {
+    let split = point.len().div_ceil(2);
+    let (low, high) = point.split_at(split);
+    (equality_table(low), equality_table(high), split)
+}
+
+/// [`row_claim`] for the opening row weights given as two factors, with the
+/// columns past `active_columns` cleared and every row scaled by `scale`.
+/// Each row weight is recomputed when read, instead of a table of rows.
+pub(super) fn factored_row_claim(
+    shape: Shape,
+    (low, high): (&[Fq2], &[Fq2]),
+    powers: &'static Powers,
+    point: &[F],
+    target: F,
+    active_columns: usize,
+    scale: F,
+) -> SumClaimGf<'static> {
+    let (column_point, rest) = point.split_at(shape.columns_log);
+    let (fold_point, row_point) = rest.split_at(FOLD_LOG);
+    let fold_weights = equality_table(fold_point);
+    let (eq_low, eq_high, split) = split_equality(row_point);
+    let (low, high) = (low.to_vec(), high.to_vec());
+    let rows = move |row: usize| {
+        // Only the two coordinate folds have images, as in `row_claim`.
+        let coefficient =
+            fold_weights
+                .iter()
+                .enumerate()
+                .take(2)
+                .fold(F::ZERO, |sum, (fold, &alpha)| {
+                    sum + alpha * (factored_image(powers, (&low, &high), fold, row) + F::ONE)
+                });
+        eq_low[row & (eq_low.len() - 1)] * eq_high[row >> split] * coefficient * scale
+    };
+    let mut columns = equality_table(column_point);
+    columns[active_columns..].fill(F::ZERO);
+    SumClaimGf::computed_rows(Box::new(rows), columns, target + F::ONE)
+}
+
 pub(super) fn row_claim(
     shape: Shape,
-    images: &[Vec<F>],
+    images: Images<'_>,
     point: &[F],
     target: F,
 ) -> Option<SumClaimGf<'static>> {
@@ -28,11 +108,12 @@ pub(super) fn row_claim(
         .into_iter()
         .enumerate()
         .map(|(row, weight)| {
-            let coefficient = images
+            let coefficient = fold_weights
                 .iter()
-                .zip(&fold_weights)
-                .fold(F::ZERO, |sum, (values, &alpha)| {
-                    sum + alpha * (values[row] + F::ONE)
+                .enumerate()
+                .take(images.len())
+                .fold(F::ZERO, |sum, (fold, &alpha)| {
+                    sum + alpha * (images.at(fold, row) + F::ONE)
                 });
             weight * coefficient
         })
@@ -100,9 +181,12 @@ pub(super) fn integer_folds_prefix<const N: usize>(
         .collect()
 }
 
-const ROW_POWER_WINDOW: usize = 12;
 const ROW_IMAGE_BITS: usize = u64::BITS as usize;
-const ROW_POWER_WINDOWS: usize = ROW_IMAGE_BITS.div_ceil(ROW_POWER_WINDOW);
+/// Table lookups per row image, joined by five products.
+const ROW_POWER_WINDOWS: usize = 6;
+/// The narrowest windows that cover a row exponent in `ROW_POWER_WINDOWS`
+/// lookups, 11 bits, so the row tables take 172 KB.
+const ROW_POWER_WINDOW: usize = ROW_IMAGE_BITS.div_ceil(ROW_POWER_WINDOWS);
 
 /// Use wider windows for frequent row exponents and bytes for full-width
 /// exponents. Build both tables directly on the heap, even on first use.

@@ -52,8 +52,31 @@ pub struct OpeningProfile<'a> {
 
 /// Key for masked fp64 proofs with prime fingerprints.
 pub struct HinokiKey {
+    pub(crate) relation: Relation,
+    pub(crate) advice_selection: AdviceSelection,
+    pub(crate) domain: &'static [u8],
+    digest: [u8; 32],
+    pub(crate) shape: Shape,
+    pub(crate) beep: Policy,
+    pub(crate) binary_masks: BinaryMasks,
+    pallas: masked_pallas::Layout,
+    bits: fp64_bit_sumcheck::Layout,
+    pub(crate) opening: bitz::Layout,
+}
+
+/// [`HinokiKey`]'s fields as a device key's bytes hold them. Serde reaches a
+/// key only through [`StoredKey`] and [`LoadedKey`], which only
+/// [`crate::DeviceKey`] uses, so the public type has no serde impls.
+#[cfg(feature = "device-key")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(remote = "HinokiKey")]
+struct KeyFields {
     relation: Relation,
+    // Proving from a circuit needs it, and whoever reads a key rebuilds it.
+    #[serde(skip)]
     advice_selection: AdviceSelection,
+    // Static, so carried beside the key rather than in it.
+    #[serde(skip)]
     domain: &'static [u8],
     digest: [u8; 32],
     shape: Shape,
@@ -62,6 +85,29 @@ pub struct HinokiKey {
     pallas: masked_pallas::Layout,
     bits: fp64_bit_sumcheck::Layout,
     opening: bitz::Layout,
+}
+
+/// Writes a key's [`KeyFields`].
+#[cfg(feature = "device-key")]
+pub(crate) struct StoredKey<'a>(pub(crate) &'a HinokiKey);
+
+#[cfg(feature = "device-key")]
+impl serde::Serialize for StoredKey<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        KeyFields::serialize(self.0, serializer)
+    }
+}
+
+/// Reads a key's [`KeyFields`]. The key's domain and advice selection are
+/// left empty for the reader to set.
+#[cfg(feature = "device-key")]
+pub(crate) struct LoadedKey(pub(crate) HinokiKey);
+
+#[cfg(feature = "device-key")]
+impl<'de> serde::Deserialize<'de> for LoadedKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        KeyFields::deserialize(deserializer).map(Self)
+    }
 }
 
 /// Masked fp64 proof, including the shared packed witness opening.
@@ -201,12 +247,29 @@ impl HinokiKey {
     }
 }
 
+/// The low and high factors of the opening's row equality table.
+fn opening_row_factors(
+    key: &HinokiKey,
+    terminal: &fp64_bit_sumcheck::Terminal,
+) -> (Vec<Fq2>, Vec<Fq2>) {
+    let (row, _) = terminal.point.split_at(key.shape.log_rows());
+    let (low, high) = row.split_at(row.len() / 2);
+    (eq_table(low), eq_table(high))
+}
+
+/// The opening's row weights as tables of their two coordinates, empty
+/// unless `row_tables`, and its column weights scaled by the terminal weight.
 fn opening_weights(
     key: &HinokiKey,
     terminal: &fp64_bit_sumcheck::Terminal,
+    row_tables: bool,
 ) -> ([Vec<u128>; 2], Vec<Fq2>) {
     let (row, col) = terminal.point.split_at(key.shape.log_rows());
-    let row = eq_table(row);
+    let row = if row_tables {
+        eq_table(row)
+    } else {
+        Vec::new()
+    };
     let columns = eq_table(col)
         .into_iter()
         .map(|w| w * terminal.weight)
@@ -227,6 +290,7 @@ fn open_claim<'a>(
 ) -> bitz::Claim<'a> {
     bitz::Claim {
         rows,
+        row_factors: None,
         columns,
         terminal: terminal.value,
         round_weights: &terminal.round_weights,

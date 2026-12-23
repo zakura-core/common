@@ -27,7 +27,7 @@ trait AdviceStorage<F> {
 }
 
 /// Maps the cells read by a compiled relation into a compact advice vector.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct AdviceSelection {
     rows: usize,
     columns: usize,

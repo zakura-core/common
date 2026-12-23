@@ -2,6 +2,8 @@
 //! arithmetic and binary circuit claims share one BEEP opening.
 
 mod beep;
+#[cfg(all(test, feature = "device-key"))]
+pub(crate) use beep::with_fixed_randomness;
 pub(super) mod bitz;
 mod commitment;
 mod gkr;
@@ -17,7 +19,7 @@ use self::{
 use super::{
     binary_field::{F128 as F, dot, equality_table},
     circuit::relation::Packed,
-    proof::reductions::binary_sumcheck::BinaryWeights,
+    proof::reductions::binary_sumcheck::{BinaryWeights, StreamedProjection},
     transcript::Blake3Transcript,
 };
 
@@ -31,6 +33,7 @@ pub(super) const MAX_WITNESS_LOG: usize = 25;
 const FP64_REDUCTION_DOMAIN: &str = "Halo2 BitZ Akita reduction v1";
 
 #[derive(Clone, Copy)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Shape {
     rows_log: usize,
     columns_log: usize,
@@ -76,9 +79,18 @@ impl Shape {
 pub(super) struct Root(pub(super) Hash);
 
 type Weights = (Vec<F>, Vec<F>);
+/// Row weights computed on each read, with the column weights they multiply.
+type RowTerm<'a> = (Box<dyn Fn(usize) -> F + Sync + 'a>, Vec<F>);
 pub(super) struct SumClaimGf<'a> {
     terms: Vec<Weights>,
     binary: Option<BinaryWeights<'a>>,
+    streamed: Option<StreamedProjection<'a>>,
+    /// Weights of consecutive packed addresses from a first address, used
+    /// by the low-memory prover.
+    pub(super) sparse: (usize, Vec<F>),
+    /// A term whose row weights are computed on each read, with its column
+    /// weights, used by the low-memory prover.
+    pub(super) row_term: Option<RowTerm<'a>>,
     target: F,
     pub(super) mask_weights: Vec<F>,
 }
@@ -92,15 +104,50 @@ impl<'a> SumClaimGf<'a> {
         .then_some(Self {
             terms,
             binary: None,
+            streamed: None,
+            sparse: (0, Vec::new()),
+            row_term: None,
             target,
             mask_weights: Vec::new(),
         })
+    }
+
+    /// A claim with one term whose row weights are computed by `rows`.
+    pub(super) fn computed_rows(
+        rows: Box<dyn Fn(usize) -> F + Sync + 'a>,
+        columns: Vec<F>,
+        target: F,
+    ) -> Self {
+        Self {
+            terms: Vec::new(),
+            binary: None,
+            streamed: None,
+            sparse: (0, Vec::new()),
+            row_term: Some((rows, columns)),
+            target,
+            mask_weights: Vec::new(),
+        }
+    }
+
+    pub(super) fn streamed(projection: StreamedProjection<'a>, target: F) -> Self {
+        Self {
+            terms: Vec::new(),
+            binary: None,
+            streamed: Some(projection),
+            sparse: (0, Vec::new()),
+            row_term: None,
+            target,
+            mask_weights: Vec::new(),
+        }
     }
 
     pub(super) fn deferred(binary: BinaryWeights<'a>, target: F) -> Self {
         Self {
             terms: Vec::new(),
             binary: Some(binary),
+            streamed: None,
+            sparse: (0, Vec::new()),
+            row_term: None,
             target,
             mask_weights: Vec::new(),
         }
@@ -130,6 +177,7 @@ pub(super) struct PairedProof {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct BinaryMasks {
     witness_words: usize,
     rounds: usize,
@@ -414,6 +462,10 @@ fn batch<'a>(
         if let Some(mut weights) = binary.binary {
             weights.scale(beta);
             arithmetic.binary = Some(weights);
+        }
+        if let Some(mut projection) = binary.streamed {
+            projection.scale(beta);
+            arithmetic.streamed = Some(projection);
         }
     }
     arithmetic

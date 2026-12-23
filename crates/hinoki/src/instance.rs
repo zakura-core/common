@@ -94,6 +94,59 @@ pub enum InstanceValue {
     Signed(u8),
 }
 
+/// An [`InstanceShape`] as a device key's bytes hold it. Serde reaches the
+/// shape only through this module, as the `with` of the relation's field, so
+/// the public types have no serde impls.
+#[cfg(feature = "device-key")]
+pub(crate) mod stored {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{InstanceShape, InstanceValue};
+
+    /// [`InstanceValue`] with the serde impls the public type lacks.
+    #[derive(Serialize, Deserialize)]
+    enum Cell {
+        Field,
+        Unsigned(u8),
+        Signed(u8),
+    }
+
+    /// Write the shape's columns of cells.
+    pub(crate) fn serialize<S: Serializer>(
+        shape: &InstanceShape,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let cell = |value: &InstanceValue| match *value {
+            InstanceValue::Field => Cell::Field,
+            InstanceValue::Unsigned(bits) => Cell::Unsigned(bits),
+            InstanceValue::Signed(bits) => Cell::Signed(bits),
+        };
+        let columns: Vec<Vec<Cell>> = shape
+            .columns
+            .iter()
+            .map(|column| column.iter().map(cell).collect())
+            .collect();
+        columns.serialize(serializer)
+    }
+
+    /// Read the shape's columns of cells.
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<InstanceShape, D::Error> {
+        let value = |cell| match cell {
+            Cell::Field => InstanceValue::Field,
+            Cell::Unsigned(bits) => InstanceValue::Unsigned(bits),
+            Cell::Signed(bits) => InstanceValue::Signed(bits),
+        };
+        let columns = Vec::<Vec<Cell>>::deserialize(deserializer)?;
+        Ok(InstanceShape::new(
+            columns
+                .into_iter()
+                .map(|column| column.into_iter().map(value)),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

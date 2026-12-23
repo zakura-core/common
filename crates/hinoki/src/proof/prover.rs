@@ -9,7 +9,7 @@ use crate::{
 use halo2_proofs::plonk::{Circuit, backend::synthesize_selected_advice};
 
 use super::{
-    HinokiKey, HinokiProof, TRANSCRIPT_TAG, open_claim, opening_weights,
+    HinokiKey, HinokiProof, TRANSCRIPT_TAG, open_claim, opening_row_factors, opening_weights,
     reductions::{masked_pallas, sumcheck::grind},
 };
 
@@ -31,6 +31,10 @@ impl HinokiKey {
         instance: &[&[Fp]],
         inputs: &[bool],
     ) -> Result<HinokiProof, String> {
+        // A stock proof can run while its thread is making a device proof, for
+        // example from that proof's circuit.
+        let stock = self.relation.binary.compact.is_none();
+        let _mode = stock.then(crate::lowmem::LowMemory::leave);
         stage("fp64 synthesis start");
         let advice = self.circuit_advice(circuit, instance)?;
         stage("fp64 synthesis");
@@ -94,8 +98,14 @@ impl HinokiKey {
         stage("fp64 bit sumcheck");
         let mut context = [0; 32];
         transcript.fill_sampling_bytes(&mut context);
-        let (rows, columns) = opening_weights(self, &terminal);
-        let claim = open_claim(&bits, &terminal, &bridge, &rows, &columns);
+        // The low-memory prover keeps the row weights as factors instead.
+        let lowmem = crate::lowmem::active();
+        let (rows, columns) = opening_weights(self, &terminal, !lowmem);
+        let row_factors = lowmem.then(|| opening_row_factors(self, &terminal));
+        let mut claim = open_claim(&bits, &terminal, &bridge, &rows, &columns);
+        claim.row_factors = row_factors
+            .as_ref()
+            .map(|(low, high)| (low.as_slice(), high.as_slice()));
         let opening = self
             .opening(root, &binding, context, Some(&operands))
             .prove(

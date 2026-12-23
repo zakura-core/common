@@ -938,13 +938,15 @@ jobs:
         # `multicore` is optional, so both crates also have to pass without it.
         threads: [multicore, single]
         include:
+          # Both run the `device-key` tests. A device proves single-threaded,
+          # and its low-memory mode has to hold on a thread pool too.
           - threads: multicore
             name_suffix: ""
-            features: batch,multicore,unstable-hinoki
+            features: batch,multicore,unstable-hinoki,device-key
             gadget_features: unstable-hinoki,hinoki/multicore
           - threads: single
             name_suffix: " without multicore"
-            features: batch,unstable-hinoki
+            features: batch,unstable-hinoki,device-key
             gadget_features: unstable-hinoki
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1004,10 +1006,12 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             rustflags: ""
+          # A device has 32-bit pointers, so this run also tests its key.
           - name: i686
             os: ubuntu-latest
             target: i686-unknown-linux-gnu
             rustflags: ""
+            features: --features device-key
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1025,6 +1029,7 @@ jobs:
           cargo +1.97.0 test --verbose --release
           -p zakura-hinoki
           --target ${{ matrix.target }}
+          ${{ matrix.features }}
 
   hinoki-build:
     name: hinoki / Build ${{ matrix.target }}

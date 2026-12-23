@@ -62,10 +62,10 @@ impl CrossSums {
                             }
                         }
                     }
-                    for (images, &fold_weight) in forest.images.iter().zip(&folds) {
+                    for (fold, &fold_weight) in folds.iter().enumerate().take(forest.images.len()) {
                         let scale = row_weight * fold_weight;
-                        let left = left_rows.map(|r| (F::ONE + images[r]) * scale);
-                        let right = right_rows.map(|r| F::ONE + images[r]);
+                        let left = left_rows.map(|r| (F::ONE + forest.images.at(fold, r)) * scale);
+                        let right = right_rows.map(|r| F::ONE + forest.images.at(fold, r));
                         for i in 0..CORNERS {
                             acc.left[i].add(left[i], left_sums[i]);
                             acc.right[i].add(scale * right[i], right_sums[i]);
@@ -147,7 +147,7 @@ mod tests {
                 .collect();
             let forest = Forest::new(
                 shape,
-                &images,
+                super::super::Images::Stored(&images),
                 &witness,
                 active_columns,
                 super::super::WitnessProducts::Stream,
