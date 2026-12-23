@@ -10,6 +10,33 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.4] - 2026-12-23
+
+### Added
+
+- Added the `recovery-circuit` feature, which gates an experimental model of
+  the ZIP 2005 recovery circuit, the IronwoodJoinSplit statement, proved with
+  the Hinoki backend. It also adds `circuit::RecoveryBenchmarkFixture` for
+  the benchmark of that prover
+  ([#952](https://github.com/zakura-core/common/pull/952)).
+
+- Added the `test-rigidity` feature for the Recovery witness-replacement
+  tests. Run them with `recovery-circuit,test-rigidity`
+  ([#951](https://github.com/zakura-core/common/pull/951)).
+
+## [8.0.0-alpha.3] - 2026-12-21
+
+### Added
+
+- Added `OpaquePayloads` to encode one equal-length payload per Ironwood
+  Action and compute the variant 2 effects digest, including a hash per
+  Action for empty payloads ([#943](https://github.com/zakura-core/common/pull/943)).
+- Added reading and preserving Ironwood opaque payloads on bundles
+  ([#945](https://github.com/zakura-core/common/pull/945)).
+- The Ironwood builder keeps each opaque payload with its output when it
+  shuffles actions and adds padding. Wallets can generate a fresh payload in
+  their own format for each padding action ([#947](https://github.com/zakura-core/common/pull/947)).
+
 ## [7.0.0] - 2026-12-14
 
 ### Changed

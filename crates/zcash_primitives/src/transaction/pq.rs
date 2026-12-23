@@ -671,7 +671,7 @@ pub fn zip317_pq_inputs_fee(
         0,
         0,
         0,
-        0,
+        super::fees::IronwoodFeeInputs::default(),
     )
 }
 
@@ -783,6 +783,6 @@ pub fn zip317_shared_pq_inputs_fee(
         0,
         0,
         0,
-        0,
+        super::fees::IronwoodFeeInputs::default(),
     )
 }

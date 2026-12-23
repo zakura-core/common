@@ -40,7 +40,10 @@ const PSI_PREIMAGE_BYTES: usize = KEY_PREIMAGE_BYTES + FIELD_BYTES;
 pub(super) fn lengths() -> [usize; CALLS] {
     let mut lengths = [KEY_PREIMAGE_BYTES; CALLS];
     lengths[SHARED_KEY_CALLS - 1] = INTERNAL_PREIMAGE_BYTES;
-    for note in lengths[SHARED_KEY_CALLS..].chunks_exact_mut(CALLS_PER_NOTE) {
+    for note in lengths[SHARED_KEY_CALLS..]
+        .as_chunks_mut::<CALLS_PER_NOTE>()
+        .0
+    {
         note[0] = PSI_PREIMAGE_BYTES;
         note[1] = PREIMAGE_BYTES;
     }
@@ -197,7 +200,8 @@ mod tests {
                 digest(&calls[SHARED_KEY_CALLS - 1]),
                 PrfExpand::ORCHARD_RIVK_INTERNAL.with(&external_rivk, &ak, &nk)
             );
-            let mut calls = calls[SHARED_KEY_CALLS..].chunks_exact(CALLS_PER_NOTE);
+            let (note_calls, _) = calls[SHARED_KEY_CALLS..].as_chunks::<CALLS_PER_NOTE>();
+            let mut calls = note_calls.iter();
             for (input, output) in inputs.iter().zip(&outputs) {
                 check_note(calls.next().unwrap(), input);
                 check_note(calls.next().unwrap(), output);
