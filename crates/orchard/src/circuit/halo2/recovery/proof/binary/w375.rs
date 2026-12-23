@@ -523,7 +523,7 @@ fn compare(packet: Option<&[u8]>) {
     let j = Joined {
         base: raw.with_blake2b::<true>(),
     };
-    for (layout, words) in [(Layout::Baseline, 66834), (Layout::Group64, 64932)] {
+    for (layout, words) in [(Layout::Baseline, 66768), (Layout::Group64, 64866)] {
         let k = compile(layout, &j);
         println!(
             "{layout:?} active={} packed={} digest={:02x?}",

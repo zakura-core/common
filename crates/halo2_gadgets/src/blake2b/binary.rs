@@ -335,7 +335,11 @@ fn compress(
     }
     for round in 0..ROUNDS {
         let order = SIGMA[round % SIGMA.len()];
-        for (positions, [x, y]) in MIX_COLUMNS.into_iter().zip(order.as_chunks::<2>().0) {
+        for (lane, (positions, [x, y])) in MIX_COLUMNS
+            .into_iter()
+            .zip(order.as_chunks::<2>().0)
+            .enumerate()
+        {
             if layout == CompressionLayout::Membership {
                 crate::utilities::binary_arx::membership_mix(
                     circuit,
@@ -343,6 +347,8 @@ fn compress(
                     positions,
                     [&block[*x], &block[*y]],
                     BLAKE2B_ROTATIONS,
+                    // Final diagonal lanes are disjoint and only feed digest XORs.
+                    last && round + 1 == ROUNDS && lane >= MIX_COLUMNS.len() / 2,
                 )?;
                 continue;
             }
