@@ -10,9 +10,7 @@ use super::super::{
 };
 use crate::{
     NoteVersion,
-    hardware_wallet::{
-        KeyCommitmentExtra, KeyCommitmentTrapdoor, PUBLIC_KEY_BYTES, SIGNATURE_BYTES,
-    },
+    hardware_wallet::{KeyCommitmentExtra, PUBLIC_KEY_BYTES, SIGNATURE_BYTES, TrapdoorSecret},
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
     note::{Note, Nullifier, Rho},
     value::NoteValue,
@@ -73,12 +71,9 @@ impl Wallet {
     pub fn hardware(&self) -> (HardwareAuthorization, KeySwitchRoot) {
         let (public_key, signature) = BONSAI.split_at(PUBLIC_KEY_BYTES);
         let public_key: [u8; PUBLIC_KEY_BYTES] = public_key.try_into().unwrap();
-        let trapdoor = KeyCommitmentTrapdoor::from_spending_key(&self.sk);
-        let commitment = KeyCommitment::derive(
-            &self.fvk,
-            &KeyCommitmentExtra::from_bytes(public_key),
-            &trapdoor,
-        );
+        let extra = KeyCommitmentExtra::from_bytes(public_key);
+        let trapdoor = TrapdoorSecret::from_spending_key(&self.sk).trapdoor(&extra);
+        let commitment = KeyCommitment::derive(&self.fvk, &extra, &trapdoor);
         let other = KeyCommitment::from_bytes([1; 64]);
         let tree = KeySwitchTree::build([other, commitment]).unwrap();
         let authorization = HardwareAuthorization {

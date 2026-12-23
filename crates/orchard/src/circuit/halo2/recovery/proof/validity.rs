@@ -212,7 +212,7 @@ mod tests {
             },
         },
         circuit::halo2::recovery::tests::wallet::{SIGHASH, Wallet},
-        hardware_wallet::KEY_COMMITMENT_EXTRA_BYTES,
+        hardware_wallet::{KEY_COMMITMENT_EXTRA_BYTES, TrapdoorSecret},
         keys::{FullViewingKey, SpendingKey},
         note::{Nullifier, PRF_EXPAND_PERSONALIZATION},
         value::ValueSum,
@@ -225,10 +225,9 @@ mod tests {
     /// A Bonsai public key, for these tests any 36 bytes, and the trapdoor that
     /// the device derives.
     fn opening(sk: &SpendingKey) -> (KeyCommitmentExtra, KeyCommitmentTrapdoor) {
-        (
-            KeyCommitmentExtra::from_bytes(EXTRA),
-            KeyCommitmentTrapdoor::from_spending_key(sk),
-        )
+        let extra = KeyCommitmentExtra::from_bytes(EXTRA);
+        let trapdoor = TrapdoorSecret::from_spending_key(sk).trapdoor(&extra);
+        (extra, trapdoor)
     }
 
     /// Set `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` to write new digests.

@@ -7,7 +7,7 @@ use crate::backend::ff::Field;
 
 use super::*;
 use crate::{
-    hardware_wallet::KEY_COMMITMENT_BYTES,
+    hardware_wallet::{KEY_COMMITMENT_BYTES, TrapdoorSecret},
     test_vectors::key_switch_authorization::{TestVector, test_vectors},
 };
 
@@ -129,10 +129,25 @@ fn commitment_matches_independent_vectors() {
 #[test]
 fn trapdoor_derivation_matches_independent_vectors() {
     for vector in test_vectors() {
-        let sk = Case::from(&vector).sk;
-        let trapdoor = KeyCommitmentTrapdoor::from_spending_key(&sk);
-        assert_eq!(trapdoor.to_bytes(), vector.derived_trapdoor);
+        let case = Case::from(&vector);
+        let secret = TrapdoorSecret::from_spending_key(&case.sk);
+        assert_eq!(secret.to_bytes(), vector.trapdoor_secret);
+        assert_eq!(
+            secret.trapdoor(&case.extra).to_bytes(),
+            vector.derived_trapdoor
+        );
     }
+}
+
+/// A second key switch to a new Bonsai key gets a new `r` from the same `s`.
+#[test]
+fn each_extra_gets_its_own_trapdoor() {
+    let (first, second) = (Case::vector(0), Case::vector(1));
+    let secret = TrapdoorSecret::from_spending_key(&first.sk);
+    assert_ne!(
+        secret.trapdoor(&first.extra).to_bytes(),
+        secret.trapdoor(&second.extra).to_bytes()
+    );
 }
 
 #[test]

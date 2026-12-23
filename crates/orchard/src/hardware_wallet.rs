@@ -27,9 +27,12 @@ pub(crate) const KEY_BYTES: usize = 32;
 /// The `PRF^expand` domain `D` of the key commitment. Not yet assigned in the
 /// specification: no `PRF^expand` input of § 4.1.2 or a ZIP starts with it.
 pub(crate) const COMMITMENT_DOMAIN: u8 = 0xfe;
-/// The `PRF^expand` domain that derives `r` from `sk`, in
-/// [`KeyCommitmentTrapdoor::from_spending_key`]. Not yet assigned either.
-const TRAPDOOR_DOMAIN: u8 = 0xfd;
+/// The `PRF^expand` domain that derives `s` from `sk`, in
+/// [`TrapdoorSecret::from_spending_key`]. Not yet assigned either.
+const TRAPDOOR_SECRET_DOMAIN: u8 = 0xfd;
+/// The `PRF^expand` domain that derives `r` from `s`, in [`TrapdoorSecret::trapdoor`].
+/// Not yet assigned either.
+const TRAPDOOR_DOMAIN: u8 = 0xfc;
 /// The byte length of the data committed beside the keys, which fits a Bonsai v2
 /// public key.
 pub(crate) const KEY_COMMITMENT_EXTRA_BYTES: usize = 36;
@@ -121,7 +124,7 @@ impl KeyCommitment {
 }
 
 /// The trapdoor `r` of a [`KeyCommitment`], which is all that hides the keys. A
-/// wallet derives it with [`Self::from_spending_key`].
+/// wallet derives it with [`TrapdoorSecret::trapdoor`].
 #[derive(Clone)]
 pub struct KeyCommitmentTrapdoor([u8; KEY_BYTES]);
 
@@ -134,23 +137,6 @@ impl fmt::Debug for KeyCommitmentTrapdoor {
 }
 
 impl KeyCommitmentTrapdoor {
-    /// Derives the wallet's trapdoor from `sk`: the first 32 bytes of
-    /// `PRF^expand_sk([0xFD])`.
-    ///
-    /// Opening the commitment again needs `r`, so it comes from `sk` rather than
-    /// a random source: a wallet restored from its seed recovers it, and a device
-    /// can hand it to the phone it pairs with. It authorizes nothing, but with the
-    /// viewing keys it shows which commitment is the wallet's, so keep it as private
-    /// as those keys.
-    pub fn from_spending_key(sk: &SpendingKey) -> Self {
-        let digest = blake2b_simd::Params::new()
-            .personal(PRF_EXPAND_PERSONALIZATION)
-            .hash(&[sk.to_bytes().as_slice(), &[TRAPDOOR_DOMAIN]].concat());
-        let mut bytes = [0; KEY_BYTES];
-        bytes.copy_from_slice(&digest.as_bytes()[..KEY_BYTES]);
-        Self(bytes)
-    }
-
     /// Parses a trapdoor from its encoding. Every byte string is one.
     pub fn from_bytes(bytes: [u8; KEY_BYTES]) -> Self {
         Self(bytes)
@@ -160,6 +146,62 @@ impl KeyCommitmentTrapdoor {
     pub fn to_bytes(&self) -> [u8; KEY_BYTES] {
         self.0
     }
+}
+
+/// The secret `s` that a wallet derives each [`KeyCommitmentTrapdoor`] from.
+///
+/// Opening a commitment again needs its `r`, so `r` comes from `s` and `s` from `sk`,
+/// rather than from a random source: a wallet restored from its seed recovers both,
+/// and a device hands `s` to the phone it pairs with, so both derive each `r` without
+/// sending it. Each `extra`, such as each Bonsai public key, gets its own `r`. `s`
+/// authorizes nothing, but with the viewing keys and an `extra` it shows which
+/// commitment is the wallet's, so keep it as private as those keys.
+#[derive(Clone)]
+pub struct TrapdoorSecret([u8; KEY_BYTES]);
+
+impl fmt::Debug for TrapdoorSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Deliberately redacted: the secret gives every trapdoor.
+        f.debug_struct("TrapdoorSecret").finish_non_exhaustive()
+    }
+}
+
+impl TrapdoorSecret {
+    /// Derives the wallet's secret from `sk`: the first 32 bytes of
+    /// `PRF^expand_sk([0xFD])`.
+    pub fn from_spending_key(sk: &SpendingKey) -> Self {
+        Self(prf_expand(sk.to_bytes(), &[&[TRAPDOOR_SECRET_DOMAIN]]))
+    }
+
+    /// Derives the trapdoor of the commitment to `extra`: the first 32 bytes of
+    /// `PRF^expand_s([0xFC] || extra)`.
+    pub fn trapdoor(&self, extra: &KeyCommitmentExtra) -> KeyCommitmentTrapdoor {
+        KeyCommitmentTrapdoor(prf_expand(&self.0, &[&[TRAPDOOR_DOMAIN], &extra.0]))
+    }
+
+    /// Parses a secret from its encoding. Every byte string is one.
+    pub fn from_bytes(bytes: [u8; KEY_BYTES]) -> Self {
+        Self(bytes)
+    }
+
+    /// Returns the encoding of the secret.
+    pub fn to_bytes(&self) -> [u8; KEY_BYTES] {
+        self.0
+    }
+}
+
+/// The first `N` bytes of `PRF^expand_key(t)`, where `t` is `t_parts` concatenated.
+fn prf_expand<const N: usize>(key: &[u8; KEY_BYTES], t_parts: &[&[u8]]) -> [u8; N] {
+    let mut state = blake2b_simd::Params::new()
+        .personal(PRF_EXPAND_PERSONALIZATION)
+        .to_state();
+    state.update(key);
+    for part in t_parts {
+        state.update(part);
+    }
+    state.finalize().as_bytes()[..N]
+        .try_into()
+        .expect("N is at most the 64 bytes of PRF^expand")
 }
 
 /// The input of `PRF^expand` that gives the commitment: `r || D || fvk || extra`.
@@ -178,17 +220,17 @@ pub(crate) fn commitment_preimage(
 }
 
 /// The secrets a hardware wallet derives from an account's spending key for the key
-/// switch. Each is the start of `PRF^expand_sk` under its own leading byte, and `r`
-/// is [`KeyCommitmentTrapdoor::from_spending_key`]. So a device restored from the
-/// same seed derives the same Bonsai key and commitment, and viewing keys alone
-/// give neither.
+/// switch. Each is the start of `PRF^expand_sk` under its own leading byte, and `s`
+/// is [`TrapdoorSecret::from_spending_key`]. So a device restored from the same seed
+/// derives the same Bonsai key and commitment, and viewing keys alone give neither.
 pub struct DeviceSecrets {
     /// The secret that the Bonsai key is built from.
     pub bonsai_secret: [u8; BONSAI_SECRET_BYTES],
     /// The Bonsai key's public seed.
     pub bonsai_public_seed: [u8; BONSAI_PUBLIC_SEED_BYTES],
-    /// The trapdoor `r` of the key commitment.
-    pub trapdoor: KeyCommitmentTrapdoor,
+    /// The secret that the key commitment's trapdoor comes from, with the Bonsai
+    /// public key as `extra`. The device shares it with the phone it pairs with.
+    pub trapdoor_secret: TrapdoorSecret,
 }
 
 impl fmt::Debug for DeviceSecrets {
@@ -201,24 +243,10 @@ impl fmt::Debug for DeviceSecrets {
 impl DeviceSecrets {
     /// Derives the secrets of the account whose spending key is `sk`.
     pub fn derive(sk: &SpendingKey) -> Self {
-        let expand = |domain: u8| {
-            *blake2b_simd::Params::new()
-                .personal(PRF_EXPAND_PERSONALIZATION)
-                .to_state()
-                .update(sk.to_bytes())
-                .update(&[domain])
-                .finalize()
-                .as_array()
-        };
-        let prefix = "a prefix of a BLAKE2b-512 digest";
         Self {
-            bonsai_secret: expand(BONSAI_SECRET_DOMAIN)[..BONSAI_SECRET_BYTES]
-                .try_into()
-                .expect(prefix),
-            bonsai_public_seed: expand(BONSAI_PUBLIC_SEED_DOMAIN)[..BONSAI_PUBLIC_SEED_BYTES]
-                .try_into()
-                .expect(prefix),
-            trapdoor: KeyCommitmentTrapdoor::from_spending_key(sk),
+            bonsai_secret: prf_expand(sk.to_bytes(), &[&[BONSAI_SECRET_DOMAIN]]),
+            bonsai_public_seed: prf_expand(sk.to_bytes(), &[&[BONSAI_PUBLIC_SEED_DOMAIN]]),
+            trapdoor_secret: TrapdoorSecret::from_spending_key(sk),
         }
     }
 }
@@ -277,8 +305,8 @@ mod tests {
         assert_eq!(secrets.bonsai_secret, BONSAI_SECRET);
         assert_eq!(secrets.bonsai_public_seed, BONSAI_PUBLIC_SEED);
         assert_eq!(
-            secrets.trapdoor.to_bytes(),
-            KeyCommitmentTrapdoor::from_spending_key(&sk).to_bytes()
+            secrets.trapdoor_secret.to_bytes(),
+            TrapdoorSecret::from_spending_key(&sk).to_bytes()
         );
     }
 }

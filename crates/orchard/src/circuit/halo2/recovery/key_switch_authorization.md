@@ -61,16 +61,19 @@ other column length or a word out of range, so each `(C, M)` has one encoding.
 # Security
 
 **Hiding.** `PRF^expand` is a pseudorandom function (§ 4.1.2). Under a uniform,
-secret `r`, `C` reveals nothing about the keys or `extra`. A wallet derives `r`
-as the first 32 bytes of `PRF^expand_sk([0xFD])`
-(`KeyCommitmentTrapdoor::from_spending_key`), so `r` looks uniform to anyone
-without `sk`, and the wallet can recompute it to open `C` again. The device also
-gives `r` to the phone it pairs with. `r` authorizes nothing, but with the viewing
-keys and `extra` it shows which `C` is the wallet's. One `sk` always gives the same
-`r`, so its commitments differ only by `extra`: two with different `extra` can't be
-linked without `r`, and the same `extra` gives the same `C`. The proof hides
-`sk`, `r` and `extra` only as far as Hinoki's witness masking does, and Halo 2
-still lists a complete zero-knowledge analysis of Hinoki as open.
+secret `r`, `C` reveals nothing about the keys or `extra`. A wallet derives a
+secret `s` as the first 32 bytes of `PRF^expand_sk([0xFD])`
+(`TrapdoorSecret::from_spending_key`), then `r` as the first 32 bytes of
+`PRF^expand_s([0xFC] || extra)` (`TrapdoorSecret::trapdoor`). So `r` looks uniform
+to anyone without `s`, the wallet can recompute it to open `C` again, and each
+`extra` gets its own `r`. The device gives `s` to the phone it pairs with, and both
+derive `r`. Holding `s` gives away every `r` of the account, one for each `extra`.
+With the viewing keys and an `extra`, such as the Bonsai public key, that shows
+which `C` is the wallet's. It's never enough to spend: `s` and `r` authorize
+nothing, and proving this statement needs `sk`. Without `s`, two commitments with
+different `extra` can't be linked, and the same `extra` gives the same `C`. The
+proof hides `sk`, `r` and `extra` only as far as Hinoki's witness masking does,
+and Halo 2 still lists a complete zero-knowledge analysis of Hinoki as open.
 
 **Binding.** Two openings of one `C` are a BLAKE2b-512 collision. The preimage is
 injective: every field has a fixed width, `D` separates it from every other
@@ -117,8 +120,9 @@ key as a field element, it must range-check `ak` and `nk` below `q_P` and
 
 - `D` (`COMMITMENT_DOMAIN`). It's unused among the `PRF^expand` inputs of § 4.1.2
   and the ZIPs, and needs an assignment in the specification.
-- `0xFD` (`TRAPDOOR_DOMAIN`), which derives `r` from `sk`. It's unused in the same
-  places. The statement doesn't read it, so changing it changes only the derived
+- `0xFD` (`TRAPDOOR_SECRET_DOMAIN`), which derives `s` from `sk`, and `0xFC`
+  (`TRAPDOOR_DOMAIN`), which derives `r` from `s`. They're unused in the same
+  places. The statement reads neither, so changing one changes only the derived
   `r`.
 - `TRANSCRIPT_DOMAIN`. It follows the JoinSplit's
   `zcash/ironwood-bitz-signed-recovery/native-pallas/v1`, and still carries this
