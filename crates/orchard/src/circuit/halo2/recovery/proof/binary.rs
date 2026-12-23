@@ -8,9 +8,9 @@ use alloc::{collections::BTreeSet, vec::Vec};
 use core::array;
 
 use crate::backend::ff::PrimeField;
-use crate::backend::halo2_gadgets::{
+use crate::backend::halo2_gadgets::utilities::hinoki::{
     blake2b::binary::{CapturedHash, message_bits},
-    utilities::blake3::binary::derive_key_block,
+    blake3::binary::derive_key_block,
 };
 use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 

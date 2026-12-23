@@ -8,7 +8,7 @@ use halo2_proofs::plonk::Circuit;
 use hinoki::{BinaryCircuitBuilder, BinaryWire, CellAddress, CircuitLayout, advice_column_index};
 use pasta_curves::pallas;
 
-use crate::utilities::binary_arx::{Word, commit_word, constant_word, mix, try_word};
+use crate::utilities::hinoki::binary_arx::{Word, commit_word, constant_word, mix, try_word};
 
 use super::{
     BLAKE2B_ROTATIONS, BLOCK_BYTES, BLOCK_WORDS, BinaryCapture, DIGEST_WORDS, MIX_COLUMNS,
@@ -264,7 +264,7 @@ mod capture_tests {
     use pasta_curves::vesta;
 
     use super::*;
-    use crate::blake2b::{Blake2bConfig, Blake2bHasher};
+    use crate::utilities::hinoki::blake2b::{Blake2bConfig, Blake2bHasher};
 
     const PERSONALIZATION: &[u8; PERSONALIZATION_BYTES] = b"halo2:BLAKE2b-ok";
     const DOMAIN: &[u8] = b"halo2_gadgets captured BLAKE2b test";

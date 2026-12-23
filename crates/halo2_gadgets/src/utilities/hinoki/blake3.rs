@@ -1,11 +1,12 @@
 //! A single-chunk BLAKE3 derive-key gadget over Pallas.
 
-use crate::blake2b::{
+use crate::utilities::hinoki::blake2b::{
     Blake2bHasher, CheckedNibble, MIX_COLUMNS, NIBBLE_BITS, NIBBLES_PER_BYTE, Word,
 };
 use halo2_proofs::plonk::Error;
 
 #[cfg(feature = "unstable-hinoki")]
+#[path = "blake3_binary.rs"]
 pub mod binary;
 
 const WORD_BITS: usize = u32::BITS as usize;
@@ -100,7 +101,7 @@ pub fn derive_key(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::blake2b::Blake2bConfig;
+    use crate::utilities::hinoki::blake2b::Blake2bConfig;
     use halo2_proofs::{
         circuit::{Layouter, SimpleFloorPlanner, Value},
         dev::MockProver,

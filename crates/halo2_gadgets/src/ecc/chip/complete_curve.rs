@@ -5,9 +5,11 @@ use super::{
     add_incomplete, mul, witness_point,
 };
 use crate::utilities::{
+    hinoki::{
+        reduction::CheckedBit,
+        rigidity::{self, Witness},
+    },
     lookup_range_check::{LookupRangeCheck, PallasLookupRangeCheckConfig},
-    reduction::CheckedBit,
-    rigidity::{self, Witness},
 };
 use ff::{Field, PrimeField};
 use group::{Curve, CurveAffine as _, Group};
@@ -662,7 +664,7 @@ mod tests {
     use sinsemilla::{CommitDomain, HashDomain};
 
     use super::*;
-    use crate::utilities::reduction::ReductionConfig;
+    use crate::utilities::hinoki::reduction::ReductionConfig;
 
     const ROW_LOG: u32 = 12;
     /// A message that ends in a partial Sinsemilla symbol.
@@ -1334,7 +1336,7 @@ mod tests {
     #[cfg(feature = "test-dependencies")]
     #[test]
     fn rejects_lies_about_curve_intermediates() {
-        use crate::utilities::rigidity;
+        use crate::utilities::hinoki::rigidity;
 
         let circuit = CurveCircuit {
             message: (0..MESSAGE_BITS).map(|i| i % 2 == 0).collect(),

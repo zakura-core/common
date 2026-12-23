@@ -56,7 +56,7 @@
 //! A note also enters as the preimage of its `rcm`, which the BLAKE2b and reduction
 //! chips constrain. The Hinoki proof checks BLAKE2b in the same binary trace as
 //! membership. The Pallas layout is also available for comparison and constraint tests.
-//! The chips assign through `crate::backend::halo2_gadgets::utilities::rigidity`, so that a test can
+//! The chips assign through the `rigidity` module in `halo2_gadgets::utilities::hinoki`, so a test can
 //! replace one assigned value and check that the proof rejects it.
 //!
 //! # What the model leaves open
@@ -95,10 +95,10 @@ use alloc::{vec, vec::Vec};
 
 use crate::backend::ff::{Field, PrimeField};
 use crate::backend::halo2_gadgets::{
-    blake2b::Blake2bConfig,
     ecc::chip::{CompleteCurveConfig, FixedPoint as _},
     sinsemilla::{CommitDomains, HashDomains},
-    utilities::{
+    utilities::hinoki::{
+        blake2b::Blake2bConfig,
         reduction::{CheckedWord, ReductionConfig},
         rigidity::{self, Witness},
     },

@@ -5,7 +5,8 @@
 //! the one-bit rotations and the packing of nibbles into words. A hash takes its
 //! personalization as a parameter, and no key.
 
-use crate::utilities::{range_check, reduction::CheckedWord, rigidity::Witness};
+use super::{reduction::CheckedWord, rigidity::Witness};
+use crate::utilities::range_check;
 use ff::PrimeField;
 use halo2_proofs::{
     circuit::{AssignedCell, Layouter, Region, Value},
@@ -15,6 +16,7 @@ use halo2_proofs::{
 use pasta_curves::pallas;
 
 #[cfg(feature = "unstable-hinoki")]
+#[path = "blake2b_binary.rs"]
 pub mod binary;
 
 type Cell = AssignedCell<pallas::Base, pallas::Base>;
@@ -769,7 +771,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::utilities::reduction::ReductionConfig;
+    use crate::utilities::hinoki::reduction::ReductionConfig;
 
     const PERSONALIZATION: &[u8; PERSONALIZATION_BYTES] = b"halo2:BLAKE2b-ok";
     // A partial block, an exact full block, and two blocks with a partial tail.
@@ -860,7 +862,7 @@ mod tests {
     #[cfg(feature = "test-dependencies")]
     #[test]
     fn rejects_lies_about_hash_intermediates() {
-        use crate::utilities::rigidity;
+        use crate::utilities::hinoki::rigidity;
 
         let circuit = HashCircuit {
             preimage: (0..ONE_BLOCK)

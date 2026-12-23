@@ -4,9 +4,9 @@ use core::array;
 
 use hinoki::{BinaryCircuitBuilder, BinaryWire};
 
-use crate::{
+use crate::utilities::hinoki::{
+    binary_arx::{Word, commit_word, constant_word, mix, xor_rotated_right},
     blake2b::MIX_COLUMNS,
-    utilities::binary_arx::{Word, commit_word, constant_word, mix, xor_rotated_right},
 };
 
 use super::{

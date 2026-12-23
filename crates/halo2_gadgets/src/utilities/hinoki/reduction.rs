@@ -789,7 +789,7 @@ mod tests {
     #[cfg(feature = "test-dependencies")]
     #[test]
     fn rejects_lies_about_reduction_intermediates() {
-        use crate::utilities::rigidity;
+        use crate::utilities::hinoki::rigidity;
 
         let circuit = WideCircuit {
             words: Value::known([u64::MAX; WIDE_WORDS]),
@@ -901,7 +901,7 @@ mod tests {
     #[cfg(feature = "test-dependencies")]
     #[test]
     fn rejects_lie_about_canonical_complement() {
-        use crate::utilities::rigidity;
+        use crate::utilities::hinoki::rigidity;
 
         let circuit = CanonicalCircuit {
             limbs: [pallas::Base::ZERO; FIELD_WORDS],

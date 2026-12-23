@@ -9,7 +9,7 @@ use crate::backend::halo2_gadgets::{
     utilities::{
         cond_swap::{CondSwapChip, CondSwapConfig, CondSwapInstructions},
         decompose_running_sum::RunningSumConfig,
-        rigidity::Witness,
+        hinoki::rigidity::Witness,
     },
 };
 use crate::backend::halo2_proofs::{
