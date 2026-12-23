@@ -1,7 +1,9 @@
-use super::{BitProduct, Compiler, LookupKind, Poly, Step, Value, Var, table_index};
+#[cfg(feature = "std")]
+use super::Compiler;
+use super::{BitProduct, LookupKind, Poly, Step, Value, Var, table_index};
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use ff::Field;
 use pasta_curves::pallas::Base as Fp;
-use std::collections::BTreeMap;
 
 const INDEX_BITS: usize = 10;
 pub(crate) const SIDE_BITS: usize = 3;
@@ -12,21 +14,28 @@ pub(crate) const HIGH_SUBSETS: usize = 1 << HIGH_BITS;
 pub(crate) const SELECTION_LOG: usize = 2 * SIDE_BITS;
 
 /// Two coordinate equations per query share one fixed coefficient matrix.
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct SplitSelection {
     pub(crate) rows: Vec<SelectionRow>,
     /// Both coordinates of all 1,024 points. The size is fixed, so the key
     /// digest hashes this table without a length.
-    #[cfg_attr(feature = "device-key", serde(with = "coefficient_table"))]
+    #[cfg_attr(
+        any(feature = "device-key", feature = "device-prover"),
+        serde(with = "coefficient_table")
+    )]
     pub(crate) coefficients: Box<CoefficientTable>,
 }
 
 type CoefficientTable = [[[Fp; HIGH_SUBSETS]; 2]; 1 << SELECTION_LOG];
 
 /// Serde stops at arrays of 32 entries, so the table travels as a slice.
-#[cfg(feature = "device-key")]
+#[cfg(any(feature = "device-key", feature = "device-prover"))]
 mod coefficient_table {
     use super::CoefficientTable;
+    use alloc::boxed::Box;
     use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
     /// Write the entries with their count.
@@ -47,7 +56,10 @@ mod coefficient_table {
     }
 }
 
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct SelectionRow {
     /// The x equation has an even index. The y equation follows it.
     pub(crate) equation: usize,
@@ -147,6 +159,7 @@ fn selection_slots<const N: usize>(
     Ok(slots)
 }
 
+#[cfg(feature = "std")]
 impl Compiler {
     pub(super) fn split_lookup(
         &mut self,
@@ -185,8 +198,8 @@ impl Compiler {
         }
         let coefficients = (0..1 << SELECTION_LOG)
             .map(|lower| {
-                std::array::from_fn(|coordinate| {
-                    std::array::from_fn(|upper| {
+                core::array::from_fn(|coordinate| {
+                    core::array::from_fn(|upper| {
                         table[offset + lower + (upper << SELECTION_LOG)][offset + 1 + coordinate]
                     })
                 })
@@ -220,7 +233,7 @@ impl Compiler {
         } else {
             Value::Constant(Fp::ONE)
         };
-        let bits: [_; INDEX_BITS] = std::array::from_fn(|i| self.bit(index, i));
+        let bits: [_; INDEX_BITS] = core::array::from_fn(|i| self.bit(index, i));
         let (low, rest) = bits.split_at(SIDE_BITS);
         let (middle, high) = rest.split_at(SIDE_BITS);
         Ok([

@@ -1,7 +1,7 @@
 //! Domain-separated BLAKE2s transcripts for the circuit and its opening.
 
 use super::binary_field::F128;
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 
 pub(super) struct Blake2sTranscript(blake2s_simd::State);
 
