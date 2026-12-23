@@ -5,7 +5,8 @@ use blake2s_simd::{OUTBYTES, Params, State};
 
 pub(super) const PERSONAL: &[u8; 8] = b"HinokiS1";
 
-/// Prefix each context by its length. Personalization versions the entire suite.
+/// Prefix each context by its length. Personalization versions these labeled
+/// digests, and with them each stream that `expand` derives from one.
 pub(super) fn domain(label: &str) -> State {
     let mut state = Params::new().personal(PERSONAL).to_state();
     state
@@ -19,6 +20,8 @@ pub(super) fn expand(state: &State) -> Reader {
     Reader::new(&[], state.finalize().as_array())
 }
 
+// A keyed stream carries no personalization. Its label names the suite, so a
+// new suite version changes `S1` here as well as `PERSONAL`.
 pub(super) fn salts(seed: &[u8; OUTBYTES]) -> Reader {
     Reader::new(seed, b"Hinoki/S1/row-salts")
 }

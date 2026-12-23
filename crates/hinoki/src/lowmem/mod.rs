@@ -225,6 +225,10 @@ impl LiveMap {
 
 /// The format version [`DeviceKey::to_bytes`] writes first. A device reads
 /// only keys of its own version.
+///
+/// Until a key is deployed, a change to the encoding or to the hash behind
+/// the stored relation digest keeps this version, and stored keys must be
+/// regenerated. After that, each such change takes a new version.
 #[cfg(feature = "device-key")]
 const DEVICE_KEY_VERSION: u8 = 1;
 
