@@ -1,4 +1,4 @@
-//! The BLAKE2b-288 tree that the recovery proof opens. A leaf hashes the canonical
+//! The BLAKE2s-256 tree that the recovery proof opens. A leaf hashes the canonical
 //! encoding of a note’s extracted commitment and rho. Each internal level
 //! uses its own personalization.
 
@@ -12,16 +12,15 @@ use crate::{
 
 use super::{FIELD_BYTES, Fp};
 use crate::backend::ff::PrimeField;
-use crate::backend::halo2_gadgets::blake2b::{PERSONALIZATION_BYTES, binary::DIGEST_288_BYTES};
 
 /// The rehashed tree has the depth of the Orchard note commitment tree.
 pub(super) const DEPTH: usize = MERKLE_DEPTH_ORCHARD;
 const CAPACITY: u64 = 1 << DEPTH;
-/// Three little-endian 96-bit limbs encode all 288 bits, with no field reduction.
+/// Three little-endian limbs encode all 256 bits, with the last limb padded to 96 bits.
 pub(super) const ROOT_LIMB_BYTES: usize = 12;
-pub(super) const DIGEST_BYTES: usize = DIGEST_288_BYTES;
-pub(super) const ROOT_LIMBS: usize = DIGEST_BYTES / ROOT_LIMB_BYTES;
-const _: () = assert!(ROOT_LIMBS * ROOT_LIMB_BYTES == DIGEST_BYTES);
+pub(super) const DIGEST_BYTES: usize = blake2s_simd::OUTBYTES;
+const _: () = assert!(2 * DIGEST_BYTES == blake2s_simd::BLOCKBYTES);
+pub(super) const ROOT_LIMBS: usize = DIGEST_BYTES.div_ceil(ROOT_LIMB_BYTES);
 pub(super) type Digest = [u8; DIGEST_BYTES];
 
 /// A path in the Orchard-owned rehashed commitment tree.
@@ -44,7 +43,7 @@ impl core::fmt::Debug for RecoveryPath {
 }
 
 impl RecoveryPath {
-    /// Recompute the full BLAKE2b-288 root without reducing it to a field element.
+    /// Recompute the full BLAKE2s-256 root without reducing it to a field element.
     pub(super) fn native_root(&self) -> Digest {
         let mut digest = leaf_digest(&self.leaf);
         for (level, sibling) in self.siblings.iter().enumerate() {
@@ -83,31 +82,24 @@ impl LegacyLeaf {
     }
 }
 
-// Tags occupy the first eight personalization bytes. Interior nodes put
-// the zero-based level in the last tag byte. All other bytes are zero.
-type Personalization = [u8; PERSONALIZATION_BYTES];
-const fn personalize(tag: [u8; 8]) -> Personalization {
-    let mut result = [0; PERSONALIZATION_BYTES];
-    result.split_at_mut(tag.len()).0.copy_from_slice(&tag);
-    result
-}
-
-pub(super) const LEAF_TAG: Personalization = personalize(*b"IRW1Leaf");
-const EMPTY_TAG: Personalization = personalize(*b"IRW1Empt");
+// The final byte of each parent tag is its zero-based height above the leaves.
+type Personalization = [u8; blake2s_simd::PERSONALBYTES];
+pub(super) const LEAF_TAG: Personalization = *b"IRW1Leaf";
+const EMPTY_TAG: Personalization = *b"IRW1Empt";
 
 /// Byte carrying the depth in an interior node's personalization.
-pub(super) const LEVEL_BYTE: usize = 7;
+pub(super) const LEVEL_BYTE: usize = blake2s_simd::PERSONALBYTES - 1;
 
 pub(super) fn node_tag(level: usize) -> Personalization {
     const _: () = assert!(DEPTH <= 256);
     assert!(level < DEPTH);
     let mut tag = *b"IRW1Nod\0";
     tag[LEVEL_BYTE] = level as u8;
-    personalize(tag)
+    tag
 }
 
 fn tree_hash(personal: Personalization, input: &[u8]) -> Digest {
-    blake2b_simd::Params::new()
+    blake2s_simd::Params::new()
         .hash_length(DIGEST_BYTES)
         .personal(&personal)
         .hash(input)
@@ -142,10 +134,11 @@ pub(super) struct RecoveryAnchor {
 impl RecoveryAnchor {
     /// Encode the three limbs independently, so no root bits are lost.
     pub(super) fn limbs(self) -> [Fp; ROOT_LIMBS] {
-        let (limbs, _) = self.root.as_chunks::<ROOT_LIMB_BYTES>();
         core::array::from_fn(|limb| {
             let mut bytes = [0; size_of::<u128>()];
-            bytes[..ROOT_LIMB_BYTES].copy_from_slice(&limbs[limb]);
+            let start = limb * ROOT_LIMB_BYTES;
+            let end = (start + ROOT_LIMB_BYTES).min(self.root.len());
+            bytes[..end - start].copy_from_slice(&self.root[start..end]);
             Fp::from_u128(u128::from_le_bytes(bytes))
         })
     }
@@ -217,22 +210,22 @@ impl RecoveryTree {
 
 /// Independent hashlib vectors for the recovery tags and a full leftmost path.
 #[test]
-fn blake2b_tree_vectors() {
+fn blake2s_tree_vectors() {
     let leaf = core::array::from_fn(|i| i as u8);
     let mut root = leaf_digest(&leaf);
     let mut empty = empty_digest();
     assert_eq!(
         root,
         [
-            120, 72, 68, 246, 90, 145, 117, 225, 170, 67, 29, 95, 184, 70, 17, 191, 108, 88, 1, 59,
-            59, 178, 81, 68, 5, 53, 27, 90, 157, 106, 215, 145, 144, 6, 84, 14
+            143, 88, 118, 105, 198, 114, 122, 193, 228, 23, 47, 251, 146, 243, 61, 147, 159, 41,
+            181, 139, 91, 110, 239, 137, 77, 201, 219, 206, 176, 53, 170, 81,
         ]
     );
     assert_eq!(
         empty,
         [
-            193, 128, 120, 43, 97, 66, 54, 75, 176, 107, 141, 67, 159, 218, 48, 183, 207, 227, 48,
-            47, 240, 154, 218, 181, 65, 51, 117, 76, 36, 205, 122, 97, 201, 72, 195, 62
+            133, 234, 45, 209, 187, 217, 23, 121, 27, 123, 67, 29, 195, 76, 200, 119, 85, 236, 35,
+            254, 176, 242, 163, 64, 161, 195, 45, 48, 161, 232, 247, 155,
         ]
     );
     for level in 0..DEPTH {
@@ -242,8 +235,8 @@ fn blake2b_tree_vectors() {
     assert_eq!(
         root,
         [
-            62, 79, 134, 28, 49, 56, 198, 26, 222, 127, 77, 140, 41, 212, 107, 171, 36, 192, 130,
-            134, 84, 123, 16, 173, 176, 253, 8, 199, 44, 254, 170, 162, 21, 52, 179, 235
+            203, 86, 134, 198, 10, 130, 142, 214, 71, 182, 179, 208, 8, 33, 191, 182, 172, 252,
+            184, 30, 89, 200, 97, 241, 207, 6, 41, 104, 56, 179, 11, 145,
         ]
     );
 }

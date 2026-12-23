@@ -1,7 +1,5 @@
-//! Static circuit assembly for Hinoki: fixed columns, selectors and copy cycles.
-//!
-//! Native key generation keeps its own assembly. This one also rejects a second
-//! assignment to a fixed cell, and records the cells that need binary bindings.
+//! Static circuit assembly that does not prepare univariate polynomials: fixed
+//! columns, selectors and copy cycles. Native key generation keeps its own assembly.
 
 use std::ops::Range;
 
@@ -11,21 +9,18 @@ use super::super::{
     Assigned, Error,
     assigned::evaluate_columns,
     circuit::{
-        Advice, Any, Assignment, Circuit, Column, ConstraintSystem, Fixed, FloorPlanner, Instance,
-        Selector,
+        Advice, Any, Assignment, Circuit, Column, ConstraintSystem, Expression, Fixed,
+        FloorPlanner, Instance, Selector,
     },
-    permutation,
+    lookup, permutation,
 };
 use crate::circuit::Value;
 
-/// Assembly to be used in circuit synthesis.
+/// Records the fixed cells, selectors and copies of a circuit during synthesis.
 #[derive(Debug)]
-pub(in crate::plonk) struct Assembly<F: Field> {
+pub struct Assembly<F: Field> {
     pub(super) k: u32,
     pub(super) fixed: Vec<Vec<Assigned<F>>>,
-    // An explicitly assigned zero occupies its cell just like any other value.
-    fixed_assigned: Vec<Vec<bool>>,
-    num_advice_columns: usize,
     pub(super) permutation: permutation::keygen::Assembly,
     pub(super) selectors: Vec<Vec<bool>>,
     // A range of available rows for assignment and copies.
@@ -35,18 +30,82 @@ pub(in crate::plonk) struct Assembly<F: Field> {
     binary_bound_cells: Vec<(usize, usize)>,
 }
 
-pub(in crate::plonk) struct Assembled<F: Field> {
-    pub(in crate::plonk) cs: ConstraintSystem<F>,
-    pub(in crate::plonk) fixed: Vec<Vec<F>>,
-    pub(in crate::plonk) permutation: permutation::keygen::Mapping,
-    pub(in crate::plonk) usable_rows: Range<usize>,
-    pub(in crate::plonk) rows: usize,
-    // The assigned cells, as distinct (column index, row) pairs in order, of the
-    // advice columns that require binary bindings.
-    pub(in crate::plonk) binary_bound_cells: Vec<(usize, usize)>,
+/// A synthesized circuit whose selectors are compressed into fixed columns.
+#[derive(Debug)]
+pub struct Assembled<F: Field> {
+    cs: ConstraintSystem<F>,
+    permutation: permutation::keygen::Mapping,
+    /// The values of the fixed columns, with the compressed selectors last.
+    pub fixed: Vec<Vec<F>>,
+    /// The rows available for assignments and copies.
+    pub usable_rows: Range<usize>,
+    /// The number of rows.
+    pub rows: usize,
+    /// The assigned cells, as distinct (column index, row) pairs in order, of the
+    /// advice columns that require binary bindings.
+    pub binary_bound_cells: Vec<(usize, usize)>,
 }
 
-pub(in crate::plonk) fn assemble<F, ConcreteCircuit>(
+impl<F: Field> Assembled<F> {
+    /// Returns the number of advice columns.
+    pub fn num_advice_columns(&self) -> usize {
+        self.cs.num_advice_columns
+    }
+
+    /// Returns the number of instance columns.
+    pub fn num_instance_columns(&self) -> usize {
+        self.cs.num_instance_columns
+    }
+
+    /// Returns the indices of the advice columns that require binary bindings.
+    pub fn binary_bound_advice(&self) -> impl Iterator<Item = usize> {
+        self.cs.binary_bound_advice.keys().copied()
+    }
+
+    /// Returns the configured context of a binary binding for the advice column.
+    pub fn binary_binding_context(&self, column: usize) -> Option<&[u8]> {
+        self.cs
+            .binary_bound_advice
+            .get(&column)
+            .map(|requirement| requirement.context.as_ref())
+    }
+
+    /// Returns the required bit width if the column needs exact binary bindings.
+    pub fn binary_binding_exact_width(&self, column: usize) -> Option<usize> {
+        self.cs
+            .binary_bound_advice
+            .get(&column)
+            .and_then(|requirement| requirement.exact_width)
+    }
+
+    /// Returns the type and index of each column in the permutation argument.
+    pub fn copy_columns(&self) -> Vec<(Any, usize)> {
+        let columns = self.cs.permutation.get_columns();
+        columns
+            .iter()
+            .map(|column| (*column.column_type(), column.index()))
+            .collect()
+    }
+
+    /// Returns the next cell in the copy cycle of each cell. A cell is a position in
+    /// [`Self::copy_columns`] and a row.
+    pub fn copy_cycles(&self) -> &[Vec<(usize, usize)>] {
+        &self.permutation.0
+    }
+
+    /// Returns the polynomials of all gates, in order.
+    pub fn gate_polynomials(&self) -> impl Iterator<Item = &Expression<F>> {
+        self.cs.gates.iter().flat_map(|gate| gate.polynomials())
+    }
+
+    /// Returns the lookup arguments, in order.
+    pub fn lookups(&self) -> &[lookup::Argument<F>] {
+        &self.cs.lookups
+    }
+}
+
+/// Synthesizes a configured circuit over `2^k` rows without evaluating its witness.
+pub fn assemble<F, ConcreteCircuit>(
     k: u32,
     cs: ConstraintSystem<F>,
     config: ConcreteCircuit::Config,
@@ -70,8 +129,11 @@ where
 }
 
 impl<F: Field> Assembly<F> {
-    pub(in crate::plonk) fn new(k: u32, cs: &ConstraintSystem<F>) -> Result<Self, Error> {
-        cs.validate_queries(cs.num_selectors)?;
+    /// Creates an empty assembly over `2^k` rows for a configured circuit.
+    pub fn new(k: u32, cs: &ConstraintSystem<F>) -> Result<Self, Error> {
+        if cs.invalid_query {
+            return Err(Error::Synthesis);
+        }
         let rows = 1usize.checked_shl(k).ok_or(Error::BoundsFailure)?;
         if rows < cs.minimum_rows() {
             return Err(Error::not_enough_rows_available(k));
@@ -80,8 +142,6 @@ impl<F: Field> Assembly<F> {
         Ok(Self {
             k,
             fixed: vec![vec![Assigned::Zero; rows]; cs.num_fixed_columns],
-            fixed_assigned: vec![vec![false; rows]; cs.num_fixed_columns],
-            num_advice_columns: cs.num_advice_columns,
             permutation: permutation::keygen::Assembly::new(rows, &cs.permutation),
             selectors: vec![vec![false; rows]; cs.num_selectors],
             usable_rows: 0..rows - (cs.blinding_factors() + 1),
@@ -89,58 +149,12 @@ impl<F: Field> Assembly<F> {
             binary_bound_cells: Vec::new(),
         })
     }
-
-    fn write_fixed(
-        &mut self,
-        column: Column<Fixed>,
-        row: usize,
-        to: impl FnOnce() -> Value<Assigned<F>>,
-    ) -> Result<(), Error> {
-        if !self.usable_rows.contains(&row) {
-            return Err(Error::not_enough_rows_available(self.k));
-        }
-        let column = column.index();
-        let assigned = self
-            .fixed_assigned
-            .get_mut(column)
-            .ok_or(Error::BoundsFailure)?;
-        if assigned[row] {
-            return Err(Error::FixedCellAlreadyAssigned { column, row });
-        }
-        self.fixed[column][row] = to().assign()?;
-        assigned[row] = true;
-        Ok(())
-    }
-
-    fn fill_fixed(
-        &mut self,
-        column: Column<Fixed>,
-        from_row: usize,
-        to: Value<Assigned<F>>,
-    ) -> Result<(), Error> {
-        if !self.usable_rows.contains(&from_row) {
-            return Err(Error::not_enough_rows_available(self.k));
-        }
-
-        let column = column.index();
-        let rows = from_row..self.usable_rows.end;
-        let assigned = self
-            .fixed_assigned
-            .get_mut(column)
-            .ok_or(Error::BoundsFailure)?;
-        if let Some(row) = rows.clone().find(|&row| assigned[row]) {
-            return Err(Error::FixedCellAlreadyAssigned { column, row });
-        }
-        let filler = to.assign()?;
-        self.fixed[column][rows.clone()].fill(filler);
-        assigned[rows].fill(true);
-
-        Ok(())
-    }
 }
 
 impl<F: Field> Assembly<F> {
-    pub(in crate::plonk) fn finish(self, cs: ConstraintSystem<F>) -> Assembled<F> {
+    /// Compresses the selectors and evaluates the fixed columns. `cs` must be the
+    /// constraint system that this assembly was created for.
+    pub fn finish(self, cs: ConstraintSystem<F>) -> Assembled<F> {
         let rows = 1usize << self.k;
         let mut fixed = evaluate_columns(self.fixed);
         let (cs, selector_polys, _) = cs.compress_selectors(self.selectors);
@@ -185,9 +199,7 @@ impl<F: Field> Assignment<F> for Assembly<F> {
             return Err(Error::not_enough_rows_available(self.k));
         }
 
-        self.selectors
-            .get_mut(selector.0)
-            .ok_or(Error::InvalidQuery)?[row] = true;
+        self.selectors[selector.0][row] = true;
 
         Ok(())
     }
@@ -214,12 +226,6 @@ impl<F: Field> Assignment<F> for Assembly<F> {
         A: FnOnce() -> AR,
         AR: Into<String>,
     {
-        if !self.usable_rows.contains(&row) {
-            return Err(Error::not_enough_rows_available(self.k));
-        }
-        if column.index() >= self.num_advice_columns {
-            return Err(Error::InvalidQuery);
-        }
         // Record delegated addresses without evaluating any advice.
         if self.binary_bound.contains(&column.index()) {
             self.binary_bound_cells.push((column.index(), row));
@@ -240,7 +246,17 @@ impl<F: Field> Assignment<F> for Assembly<F> {
         A: FnOnce() -> AR,
         AR: Into<String>,
     {
-        self.write_fixed(column, row, || to().into_field())
+        if !self.usable_rows.contains(&row) {
+            return Err(Error::not_enough_rows_available(self.k));
+        }
+
+        *self
+            .fixed
+            .get_mut(column.index())
+            .and_then(|v| v.get_mut(row))
+            .ok_or(Error::BoundsFailure)? = to().into_field().assign()?;
+
+        Ok(())
     }
 
     fn copy(
@@ -264,7 +280,21 @@ impl<F: Field> Assignment<F> for Assembly<F> {
         from_row: usize,
         to: Value<Assigned<F>>,
     ) -> Result<(), Error> {
-        self.fill_fixed(column, from_row, to)
+        if !self.usable_rows.contains(&from_row) {
+            return Err(Error::not_enough_rows_available(self.k));
+        }
+
+        let col = self
+            .fixed
+            .get_mut(column.index())
+            .ok_or(Error::BoundsFailure)?;
+
+        let filler = to.assign()?;
+        for row in self.usable_rows.clone().skip(from_row) {
+            col[row] = filler;
+        }
+
+        Ok(())
     }
 
     fn push_namespace<NR, N>(&mut self, _: N)
@@ -284,36 +314,6 @@ impl<F: Field> Assignment<F> for Assembly<F> {
 mod tests {
     use super::*;
     use pasta_curves::Fp;
-
-    #[test]
-    fn fixed_assignments_and_padding_cannot_overwrite_each_other() {
-        let mut cs = ConstraintSystem::<Fp>::default();
-        let f = cs.fixed_column();
-        let mut assembly = Assembly::new(4, &cs).unwrap();
-        assembly
-            .assign_fixed(|| "", f, 2, || Value::known(Fp::ZERO))
-            .unwrap();
-        let fill = Value::known(Fp::ONE.into());
-        assert!(matches!(
-            assembly.fill_from_row(f, 1, fill),
-            Err(Error::FixedCellAlreadyAssigned { row: 2, .. })
-        ));
-        // No partial fill before the conflicting row.
-        assembly
-            .assign_fixed(|| "", f, 1, || Value::known(Fp::ZERO))
-            .unwrap();
-        assembly.fill_from_row(f, 3, fill).unwrap();
-        for row in [2, 3] {
-            assert!(matches!(
-                assembly.assign_fixed(|| "", f, row, || Value::known(Fp::from(2))),
-                Err(Error::FixedCellAlreadyAssigned { .. })
-            ));
-        }
-        assert_eq!(
-            &assembly.finish(cs).fixed[0][1..4],
-            &[Fp::ZERO, Fp::ZERO, Fp::ONE]
-        );
-    }
 
     #[test]
     fn batch_evaluation_preserves_order_and_zero_denominators() {

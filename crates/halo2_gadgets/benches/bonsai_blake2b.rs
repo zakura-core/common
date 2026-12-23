@@ -7,11 +7,11 @@
 
 use std::time::Instant;
 
-use halo2_gadgets::blake2b::binary::{BlockPrefix, hash, message_bits};
-use halo2_proofs::plonk::hinoki::{
+use halo2_gadgets::utilities::hinoki::blake2b::binary::{BlockPrefix, hash, message_bits};
+use hinoki::{
     BinaryCircuitBuilder as Builder, BinaryWire as Wire, HinokiKey, HinokiProof, OpeningProfile,
 };
-#[path = "../src/blake2b/binary/digests.rs"]
+#[path = "../src/utilities/hinoki/blake2b_digests.rs"]
 mod digests;
 use digests::Digests;
 use pasta_curves::pallas::Base as Fp;
@@ -149,7 +149,10 @@ fn build(layout: Layout) -> Workload {
         7,
         &claims,
         b"bonsai-blake2b-benchmark",
-        None,
+        hinoki::InstanceShape::new([vec![
+            hinoki::InstanceValue::Unsigned(u64::BITS as u8);
+            claims.0.len()
+        ]]),
         binary,
         OpeningProfile {
             ladder: "beep-mask-pallas-compact:6-8~14-10",
