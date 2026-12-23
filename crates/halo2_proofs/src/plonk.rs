@@ -37,6 +37,8 @@ mod lookup;
 pub(crate) mod permutation;
 #[cfg(feature = "std")]
 mod vanishing;
+#[cfg(feature = "unstable-hinoki")]
+mod witness;
 
 #[cfg(feature = "std")]
 mod prover;

@@ -3,6 +3,7 @@
 //! column sums. A shared masked GKR and BEEP opening authenticates the
 //! bridge, the prime fingerprints, and the binary hash constraints.
 
+#[cfg(feature = "std")]
 mod keygen;
 mod proof_encoding;
 mod prover;
@@ -10,9 +11,11 @@ pub(super) mod reductions;
 #[cfg(test)]
 mod tests;
 mod verifier;
+#[cfg(feature = "std")]
 pub use verifier::HinokiVerifier;
 
-use std::fmt;
+use alloc::{vec, vec::Vec};
+use core::fmt;
 
 use ff::{Field, PrimeField};
 use pasta_curves::pallas::Base as Fp;
@@ -23,6 +26,7 @@ use crate::{
     pcs::{BinaryMasks, Binding, MaskedCircuit, Opening, PairedProof, Policy, Root, Shape, bitz},
     transcript::Blake2sTranscript,
 };
+#[cfg(feature = "std")]
 use halo2_proofs::plonk::backend::AdviceSelection;
 
 use self::reductions::{
@@ -53,6 +57,7 @@ pub struct OpeningProfile<'a> {
 /// Key for masked fp64 proofs with prime fingerprints.
 pub struct HinokiKey {
     pub(crate) relation: Relation,
+    #[cfg(feature = "std")]
     pub(crate) advice_selection: AdviceSelection,
     pub(crate) domain: &'static [u8],
     digest: [u8; 32],
@@ -67,12 +72,13 @@ pub struct HinokiKey {
 /// [`HinokiKey`]'s fields as a device key's bytes hold them. Serde reaches a
 /// key only through [`StoredKey`] and [`LoadedKey`], which only
 /// [`crate::DeviceKey`] uses, so the public type has no serde impls.
-#[cfg(feature = "device-key")]
+#[cfg(any(feature = "device-key", feature = "device-prover"))]
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(remote = "HinokiKey")]
 struct KeyFields {
     relation: Relation,
     // Proving from a circuit needs it, and whoever reads a key rebuilds it.
+    #[cfg(feature = "std")]
     #[serde(skip)]
     advice_selection: AdviceSelection,
     // Static, so carried beside the key rather than in it.
@@ -100,10 +106,10 @@ impl serde::Serialize for StoredKey<'_> {
 
 /// Reads a key's [`KeyFields`]. The key's domain and advice selection are
 /// left empty for the reader to set.
-#[cfg(feature = "device-key")]
+#[cfg(any(feature = "device-key", feature = "device-prover"))]
 pub(crate) struct LoadedKey(pub(crate) HinokiKey);
 
-#[cfg(feature = "device-key")]
+#[cfg(any(feature = "device-key", feature = "device-prover"))]
 impl<'de> serde::Deserialize<'de> for LoadedKey {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         KeyFields::deserialize(deserializer).map(Self)

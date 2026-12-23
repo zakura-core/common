@@ -10,6 +10,7 @@
 //!
 //! [`TableColumn`]: super::TableColumn
 
+use alloc::vec::Vec;
 use ff::Field;
 
 use super::circuit::{
@@ -17,10 +18,11 @@ use super::circuit::{
 };
 use crate::poly::Rotation;
 
+#[cfg(feature = "std")]
+pub use super::keygen::assembly::{Assembled, Assembly, assemble};
 pub use super::{
-    keygen::assembly::{Assembled, Assembly, assemble},
     lookup::Argument as LookupArgument,
-    prover::witness::{AdviceSelection, synthesize_selected_advice},
+    witness::{AdviceSelection, synthesize_selected_advice},
 };
 
 /// Returns the index of an advice column.
