@@ -129,7 +129,7 @@ rejects sums above the cap.
 The application supplies binary gates and binds bit intervals to Halo 2 cells
 at key generation. The Pallas circuit recomputes the note commitment coordinate
 `cmx` and uses the note's `rho`. The binary circuit hashes `cmx || rho` and
-follows the supplied BLAKE3 Merkle path. It also checks the delegated BLAKE2b
+follows the supplied BLAKE2b-288 Merkle path. It also checks the delegated BLAKE2b
 calls. The circuit constrains the computed root to the public anchor for a
 nonzero input. The note-tree anchor and the witness commitment $R_0$
 authenticate different objects.

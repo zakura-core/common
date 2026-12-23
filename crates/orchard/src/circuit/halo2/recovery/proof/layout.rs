@@ -78,7 +78,7 @@ impl Layout {
                 cells.sort_unstable_by_key(|&(_, row)| row);
                 cells
                     .try_into()
-                    .map_err(|_| String::from("expected both limbs of each recovery root"))
+                    .map_err(|_| String::from("expected all limbs of each recovery root"))
             })
             .collect::<Result<Vec<_>, _>>()?
             .try_into()

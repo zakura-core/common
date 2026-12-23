@@ -26,7 +26,7 @@ const RATE: usize = 2;
 
 /// Region containing exactly the commitment and rho that Hinoki’s binary
 /// membership check hashes as the leaf.
-pub(super) const LEAF_REGION: &str = "BLAKE3 recovery leaf";
+pub(super) const LEAF_REGION: &str = "BLAKE2b-288 recovery leaf";
 
 #[derive(Clone)]
 pub(super) struct Config {
