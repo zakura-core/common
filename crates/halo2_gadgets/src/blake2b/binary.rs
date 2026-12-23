@@ -97,13 +97,44 @@ pub fn hash_288_with_shared_rounds(
         circuit.projection_boundary();
     }
     let h = hash_blocks(circuit, h, 0, message, CompressionLayout::Standard)?;
+    let digest = commit_digest_288(circuit, &h)?;
+    if aligned {
+        circuit.projection_boundary();
+    }
+    Ok(digest)
+}
+
+/// Hash one BLAKE2b-288 membership block with experimental temporary carries.
+///
+/// The digest matches [`hash_288`], but the circuit and proof key change.
+/// Three-input word checks use the builder's budget. Other additions use
+/// alternating temporary carries and require the masked product layer.
+///
+/// # Errors
+///
+/// Returns an error for a message longer than one block, incomplete bytes,
+/// foreign wires or a full builder.
+pub fn hash_288_with_temporary_carries(
+    circuit: &mut BinaryCircuitBuilder,
+    personalization: &[u8; PERSONALIZATION_BYTES],
+    message: &[BinaryWire],
+) -> Result<[[BinaryWire; 32]; DIGEST_288_BYTES / size_of::<u32>()], &'static str> {
+    if message.len() > BLOCK_BITS {
+        return Err("BLAKE2b membership message exceeds one block");
+    }
+    let h = initial_state(personalization, DIGEST_288_BYTES as u8).map(constant_word::<WORD_BITS>);
+    let h = hash_blocks(circuit, h, 0, message, CompressionLayout::Membership)?;
+    commit_digest_288(circuit, &h)
+}
+
+fn commit_digest_288(
+    circuit: &mut BinaryCircuitBuilder,
+    h: &State,
+) -> Result<[[BinaryWire; 32]; DIGEST_288_BYTES / size_of::<u32>()], &'static str> {
     let mut digest = array::from_fn(|_| constant_word(0));
     for (i, output) in digest.iter_mut().enumerate() {
         let half = array::from_fn(|bit| h[i / 2][(i % 2) * 32 + bit].clone());
         *output = commit_word(circuit, half)?;
-    }
-    if aligned {
-        circuit.projection_boundary();
     }
     Ok(digest)
 }
@@ -201,6 +232,7 @@ impl BlockPrefix {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CompressionLayout {
+    Membership,
     Standard,
     Chained,
     Aligned,
@@ -269,6 +301,16 @@ fn compress(
     for round in 0..ROUNDS {
         let order = SIGMA[round % SIGMA.len()];
         for (positions, [x, y]) in MIX_COLUMNS.into_iter().zip(order.as_chunks::<2>().0) {
+            if layout == CompressionLayout::Membership {
+                crate::utilities::binary_arx::membership_mix(
+                    circuit,
+                    &mut state,
+                    positions,
+                    [&block[*x], &block[*y]],
+                    BLAKE2B_ROTATIONS,
+                )?;
+                continue;
+            }
             mix(
                 circuit,
                 &mut state,
@@ -287,7 +329,7 @@ fn compress(
                 .xor(&state[i + DIGEST_WORDS][bit])
         })?;
         *word = match layout {
-            CompressionLayout::Standard => next,
+            CompressionLayout::Standard | CompressionLayout::Membership => next,
             // Keep each intermediate bit a single expression when chaining
             // many blocks, without adding a committed slot for it.
             CompressionLayout::Chained if !last => {
@@ -296,7 +338,10 @@ fn compress(
             _ => commit_word(circuit, next)?,
         };
     }
-    if layout != CompressionLayout::Standard {
+    if matches!(
+        layout,
+        CompressionLayout::Aligned | CompressionLayout::Chained
+    ) {
         circuit.projection_boundary();
     }
     Ok(())
@@ -1130,6 +1175,41 @@ mod tests {
         let mut builder = BinaryCircuitBuilder::new();
         let bit = builder.input().unwrap();
         assert!(hash_288(&mut builder, &personal, &[bit]).is_err());
+    }
+
+    #[test]
+    fn temporary_carries_match_native_membership_hashes() {
+        let personal = *b"halo2:BLAKE2b-ok";
+        let bytes = array::from_fn::<_, BLOCK_BYTES, _>(|i| (i * 37 + 11) as u8);
+        for (len, budget) in [(0, 0), (64, 0), (72, 0), (72, 59), (128, usize::MAX)] {
+            let mut builder = BinaryCircuitBuilder::new()
+                .with_constant_folding()
+                .with_word_additions(0, budget);
+            let inputs: Vec<_> = message_bits(&bytes[..len]).collect();
+            let message: Vec<_> = inputs.iter().map(|_| builder.input().unwrap()).collect();
+            let digest =
+                hash_288_with_temporary_carries(&mut builder, &personal, &message).unwrap();
+            let slots: Vec<_> = digest
+                .iter()
+                .flatten()
+                .map(|bit| builder.wire_index(bit).unwrap())
+                .collect();
+            let bits = builder.build().unwrap().evaluate(&inputs).unwrap();
+            let expected = blake2b_simd::Params::new()
+                .hash_length(36)
+                .personal(&personal)
+                .hash(&bytes[..len]);
+            assert!(
+                slots
+                    .into_iter()
+                    .map(|slot| bits[slot])
+                    .eq(message_bits(expected.as_bytes()))
+            );
+        }
+        let mut builder = BinaryCircuitBuilder::new();
+        let long = vec![BinaryWire::default(); BLOCK_BITS + 8];
+        assert!(hash_288_with_temporary_carries(&mut builder, &personal, &long).is_err());
+        assert!(hash_288_with_temporary_carries(&mut builder, &personal, &long[..1]).is_err());
     }
 
     fn byte_bits(byte: u8) -> impl Iterator<Item = bool> {
