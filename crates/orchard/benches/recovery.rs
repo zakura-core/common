@@ -55,18 +55,48 @@ fn main() {
         unsafe { std::env::set_var("RAYON_NUM_THREADS", DEFAULT_RAYON_THREADS) };
     }
 
-    let (layout, fixture) = match env::var("HINOKI_SHARED_PARENTS").as_deref() {
-        Err(VarError::NotPresent) | Ok("0") => ("pinned", RecoveryBenchmarkFixture::build()),
-        Ok("1") => (
-            "shared-parents",
+    // HINOKI_WORD_BUDGETS=temporary,0,378 or ordinary,3900,1400.
+    let shared = match env::var("HINOKI_SHARED_PARENTS").as_deref() {
+        Err(VarError::NotPresent) | Ok("0") => false,
+        Ok("1") => true,
+        _ => panic!("HINOKI_SHARED_PARENTS must be 0 or 1"),
+    };
+    let (layout, fixture) = match env::var("HINOKI_WORD_BUDGETS") {
+        Err(VarError::NotPresent) if shared => (
+            "shared-parents".to_owned(),
             RecoveryBenchmarkFixture::build_with_shared_parents(),
         ),
-        _ => panic!("HINOKI_SHARED_PARENTS must be 0 or 1"),
+        Err(VarError::NotPresent) => ("pinned".to_owned(), RecoveryBenchmarkFixture::build()),
+        Err(VarError::NotUnicode(_)) => panic!("invalid HINOKI_WORD_BUDGETS"),
+        Ok(spec) => {
+            assert!(
+                !shared,
+                "word budgets cannot be combined with shared parents"
+            );
+            let mut parts = spec.split(',');
+            let temporary = match parts.next() {
+                Some("ordinary") => false,
+                Some("temporary") => true,
+                _ => panic!("expected ordinary or temporary carries"),
+            };
+            let budgets = ["membership", "PRF"].map(|name| {
+                parts
+                    .next()
+                    .and_then(|p| p.parse().ok())
+                    .unwrap_or_else(|| panic!("expected {name} word budget"))
+            });
+            assert!(parts.next().is_none(), "expected exactly two word budgets");
+            (
+                spec,
+                RecoveryBenchmarkFixture::build_with_word_budgets(budgets, temporary),
+            )
+        }
     };
     let (arithmetic, total) = fixture.opening_columns();
     println!(
-        "fp64 Recovery layout packed_words={} arithmetic_columns={arithmetic}/{total} blake2b={layout}",
-        fixture.packed_words()
+        "fp64 Recovery layout packed_words={} arithmetic_columns={arithmetic}/{total} blake2b={layout} active_words={}",
+        fixture.packed_words(),
+        fixture.active_words()
     );
     let samples = benchmark_var("HINOKI_MASKED_FP64_SAMPLES", "HINOKI_MASKED_AKITA_SAMPLES")
         .map_or(BENCHMARK_SAMPLES, |count| {
