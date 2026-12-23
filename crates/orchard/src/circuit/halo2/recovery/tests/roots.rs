@@ -15,8 +15,8 @@ use crate::{NoteVersion, note::testing::arb_note, value::NoteValue};
 use super::super::{
     FIELD_BYTES, Fp, RootConfig, assign_free_advice,
     tree::{
-        DEPTH, Digest, LegacyLeaf, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryAnchor, RecoveryPath,
-        RecoveryTree,
+        DEPTH, DIGEST_BYTES, Digest, LegacyLeaf, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryAnchor,
+        RecoveryPath, RecoveryTree,
     },
 };
 
@@ -95,7 +95,8 @@ proptest! {
         let recovered: Vec<_> = limbs.into_iter()
             .flat_map(|limb| limb.to_repr()[..ROOT_LIMB_BYTES].to_vec())
             .collect();
-        prop_assert_eq!(recovered, root);
+        prop_assert_eq!(&recovered[..DIGEST_BYTES], &root);
+        prop_assert!(recovered[DIGEST_BYTES..].iter().all(|byte| *byte == 0));
         for limb in limbs {
             prop_assert!(limb.to_repr()[ROOT_LIMB_BYTES..].iter().all(|byte| *byte == 0));
         }
@@ -126,13 +127,13 @@ proptest! {
     #[test]
     fn native_path_preserves_recovery_hash_conventions(circuit in arb_root_fixture()) {
         // Rebuild the path directly from its wire encoding, independently of the
-        // native helpers. Personalizations shorter than 16 bytes are zero padded.
-        let mut expected = blake2b_simd::Params::new().hash_length(36)
+        // native helpers.
+        let mut expected = blake2s_simd::Params::new()
             .personal(b"IRW1Leaf").hash(&circuit.path.leaf);
         for (level, sibling) in circuit.path.siblings.iter().enumerate() {
             let mut tag = *b"IRW1Nod\0";
             tag[7] = level as u8;
-            let mut hasher = blake2b_simd::Params::new().hash_length(36).personal(&tag).to_state();
+            let mut hasher = blake2s_simd::Params::new().personal(&tag).to_state();
             if circuit.path.position.rotate_right(level as u32) & 1 == 0 {
                 hasher.update(expected.as_bytes()).update(sibling);
             } else {

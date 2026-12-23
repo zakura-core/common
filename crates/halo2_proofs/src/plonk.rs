@@ -35,7 +35,7 @@ mod verifier;
 
 #[cfg(feature = "unstable-hinoki")]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-hinoki")))]
-pub mod hinoki;
+pub mod backend;
 
 #[cfg(feature = "unstable-verifier-fingerprint")]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-verifier-fingerprint")))]

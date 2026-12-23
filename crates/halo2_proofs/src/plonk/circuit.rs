@@ -1161,7 +1161,7 @@ pub struct ConstraintSystem<F: Field> {
     // Configuration is infallible. Remember an invalid binding request until
     // Hinoki key generation can return an error.
     #[cfg(feature = "unstable-hinoki")]
-    invalid_query: bool,
+    pub(crate) invalid_query: bool,
 }
 
 /// Represents the minimal parameters that determine a `ConstraintSystem`.
@@ -1382,83 +1382,6 @@ impl<F: Field> ConstraintSystem<F> {
         self.lookups.push(lookup::Argument::new(table_map));
 
         index
-    }
-
-    /// Checks that every query in the gates and the lookups names an allocated
-    /// column, and that its index agrees with its column and rotation. Simple
-    /// selectors may only multiply a whole gate, and at most `num_selectors`
-    /// selectors may remain.
-    #[cfg(feature = "unstable-hinoki")]
-    pub(crate) fn validate_queries(&self, num_selectors: usize) -> Result<(), Error> {
-        if self.invalid_query
-            || self
-                .fixed_queries
-                .iter()
-                .any(|(c, _)| c.index >= self.num_fixed_columns)
-            || self
-                .advice_queries
-                .iter()
-                .any(|(c, _)| c.index >= self.num_advice_columns)
-            || self
-                .instance_queries
-                .iter()
-                .any(|(c, _)| c.index >= self.num_instance_columns)
-        {
-            return Err(Error::InvalidQuery);
-        }
-        // Halo 2 opens by query index. Specialization uses the column and
-        // rotation, which can disagree for a cached expression from a draft.
-        fn matches<C: ColumnType>(
-            queries: &[(Column<C>, Rotation)],
-            index: usize,
-            column: usize,
-            rotation: Rotation,
-        ) -> bool {
-            queries
-                .get(index)
-                .is_some_and(|(c, at)| c.index == column && *at == rotation)
-        }
-        let gates = self.gates.iter().flat_map(|gate| gate.polynomials());
-        let lookups = self.lookups.iter().flat_map(|lookup| {
-            lookup
-                .input_expressions
-                .iter()
-                .chain(&lookup.table_expressions)
-        });
-        // The public Expression variants can bypass the operator checks. A valid
-        // simple selector factors out of its whole gate and never occurs in a lookup.
-        // None denotes an invalid expression, Some(true) a simple selector factor.
-        let validate = |expr: &Expression<F>| {
-            expr.evaluate(
-                &|_| Some(false),
-                &|s| (s.0 < num_selectors).then_some(s.is_simple()),
-                &|q| {
-                    matches(&self.fixed_queries, q.index, q.column_index, q.rotation)
-                        .then_some(false)
-                },
-                &|q| {
-                    matches(&self.advice_queries, q.index, q.column_index, q.rotation)
-                        .then_some(false)
-                },
-                &|q| {
-                    matches(&self.instance_queries, q.index, q.column_index, q.rotation)
-                        .then_some(false)
-                },
-                &|valid| valid,
-                &|a, b| (a == Some(false) && b == Some(false)).then_some(false),
-                &|a, b| match (a, b) {
-                    (Some(false), other) | (other, Some(false)) => other,
-                    _ => None,
-                },
-                &|valid, _| valid,
-            )
-        };
-        if !gates.map(validate).all(|s| s.is_some())
-            || !lookups.map(validate).all(|s| s == Some(false))
-        {
-            return Err(Error::InvalidQuery);
-        }
-        Ok(())
     }
 
     fn query_fixed_index(&mut self, column: Column<Fixed>) -> usize {

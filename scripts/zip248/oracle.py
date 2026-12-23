@@ -3,7 +3,8 @@
 
 It parses v7 transaction bytes and computes the txid, the authorizing data commitment,
 and every variant 0 signature digest, following the ZIP 248 text, plus the post-quantum
-input and output lists this implementation adds to the transparent bundle. It also checks
+input and output lists this implementation adds to the transparent bundle, and the
+prototype Ironwood opaque payload variant (4, 2) described below. It also checks
 that each vector is shaped like a transaction consensus could accept: its value pool
 deltas balance and match its transparent values, its NSM delta (ZIP 233) is not
 positive, and a coinbase transaction spends from no pool.
@@ -12,6 +13,19 @@ The envelope vectors are transactions that the typed layer rejects but whose txi
 authorizing data commitment are still defined: some lack authorizing data, some have
 signatures of other sighash variants, and some an unknown consensus branch ID. The
 oracle checks only those two digests for them, hashing every `sighashInfo` as given.
+
+Ironwood variant 2 activates on the prototype NU9 branch. Its effecting data
+is that of Ironwood variant 0
+followed by `opaquePayloadLen || vOpaquePayloads`. One canonical compactSize length from
+0 to 2048 applies to every Action. At length zero the vector occupies no bytes, but
+each Action still contributes a hash of the empty byte string. Its effects digest appends
+
+    payload_hash[i] = BLAKE2b-256("ZTxIdIrnPaylLeaf", vOpaquePayloads[i])
+    ironwood_opaque_payloads_digest = BLAKE2b-256("ZTxIdIrnPaylList",
+        compactSize(opaquePayloadLen) || payload_hash[0] || ... || payload_hash[nActions - 1])
+
+to the variant 0 preimage, after the flag byte, using ZTxIdIrnV2Effect for the root.
+Its authorizing data and digest are those of variant 0. Its signatures name (4, 2).
 
 Standard library only. See README.md for how the vectors are generated and checked.
 """
@@ -69,14 +83,14 @@ class R:
             return f
         if f == 253:
             n = self.u16()
-            assert n >= 253
+            assert n >= 253, "non-canonical compactSize"
             return n
         if f == 254:
             n = self.u32()
-            assert n >= 0x10000
+            assert n >= 0x10000, "non-canonical compactSize"
             return n
         n = self.u64()
-        assert n >= 0x100000000
+        assert n >= 0x100000000, "non-canonical compactSize"
         return n
 
     def done(self):
@@ -84,6 +98,8 @@ class R:
 
 
 def parse(tx):
+    """Splits a v7 transaction into its header and three maps. Each bundle type uses one
+    variant in every map it appears in."""
     r = R(tx)
     header = r.take(16)
     hdr, vgid, branch, expiry = struct.unpack("<IIII", header)
@@ -98,6 +114,9 @@ def parse(tx):
         t, v, n = r.cs(), r.cs(), r.cs()
         auths.append((t, v, r.take(n)))
     r.done()
+    variants = {}
+    for t, v, *_ in deltas + effects + auths:
+        assert variants.setdefault(t, v) == v, ("inconsistent variants", t)
     return header, branch, deltas, effects, auths
 
 
@@ -221,23 +240,49 @@ ORCHARD_PERSON = {
 }
 
 
-def orchard_effects(payload):
+IRONWOOD_OPAQUE_PAYLOADS = (4, 2)
+MAX_OPAQUE_PAYLOAD_LEN = 2048
+# The prototype NU9 consensus branch ID, from which the opaque payload variant is active.
+NU9_BRANCH_ID = 0x3D9F4C21
+
+
+def orchard_effects(payload, v=0):
+    """Parses Orchard or Ironwood effecting data. Returns the actions, the flag byte, and,
+    for the Ironwood opaque payload variant, the length of the opaque payloads and the entries
+    (else None)."""
     r = R(payload)
     actions = [(r.take(32), r.take(32), r.take(32), r.take(32), r.take(32), r.take(580), r.take(80))
                for _ in range(r.cs())]
     assert actions
     flags = r.take(1)
+    opaque_payloads = None
+    if v != 0:
+        opaque_payload_len = r.cs()
+        assert opaque_payload_len <= MAX_OPAQUE_PAYLOAD_LEN, "opaque payloads too long"
+        opaque_payloads = (opaque_payload_len, [r.take(opaque_payload_len) for _ in actions])
     r.done()
-    return actions, flags
+    return actions, flags, opaque_payloads
 
 
-def orchard_effects_digest(t, payload):
+def opaque_payloads_digest(n, entries):
+    """`ironwood_opaque_payloads_digest` of entries of `n` bytes each, in action order."""
+    assert all(len(e) == n for e in entries), "opaque payloads of different lengths"
+    hashes = b"".join(H(b"ZTxIdIrnPaylLeaf", e) for e in entries)
+    return H(b"ZTxIdIrnPaylList", cs(n) + hashes)
+
+
+def orchard_effects_digest(t, v, payload):
+    assert v == 0 or (t, v) == IRONWOOD_OPAQUE_PAYLOADS, ("unregistered bundle", t, v)
     root, pc, pm, pn, _ = ORCHARD_PERSON[t]
-    actions, flags = orchard_effects(payload)
+    actions, flags, opaque_payloads = orchard_effects(payload, v)
     c = H(pc, b"".join(nf + cmx + epk + enc[:52] for _, nf, _, cmx, epk, enc, _ in actions))
     m = H(pm, b"".join(enc[52:564] for *_, enc, _ in actions))
     n = H(pn, b"".join(cv + rk + enc[564:] + out for cv, _, rk, _, _, enc, out in actions))
-    return H(root, c + m + n + flags)
+    preimage = c + m + n + flags
+    if opaque_payloads is not None:
+        root = b"ZTxIdIrnV2Effect"
+        preimage += opaque_payloads_digest(*opaque_payloads)
+    return H(root, preimage)
 
 
 # ---- authorizing data ----
@@ -307,7 +352,7 @@ def digests(tx, variant0_only=True):
     counts = {}
     eff = b""
     for t, v, payload in effects:
-        assert v == 0
+        assert v == 0 or (t, v) == IRONWOOD_OPAQUE_PAYLOADS, ("unregistered bundle", t, v)
         if t == 0:
             d = transparent_effects_digest(payload)
             inputs, _, pq_inputs, _, _, _ = transparent_effects(payload)
@@ -319,8 +364,8 @@ def digests(tx, variant0_only=True):
             s, o = sapling_effects(payload)
             counts[2] = (len(s), len(o))
         else:
-            d = orchard_effects_digest(t, payload)
-            counts[t] = len(orchard_effects(payload)[0])
+            d = orchard_effects_digest(t, v, payload)
+            counts[t] = len(orchard_effects(payload, v)[0])
         eff += cs(t) + cs(v) + d
     txid = H(b"ZcashTxHash_" + bp, header_digest + vpd + H(b"ZTxIdEffBnd_Hash", eff))
     auth = b""
@@ -333,7 +378,8 @@ def digests(tx, variant0_only=True):
             d = orchard_auth_digest(t, payload, counts[t], variant0_only)
         auth += cs(t) + cs(v) + d
     auth_digest = H(b"ZTxAuthHash_" + bp, H(b"ZTxAuthBnd__Hash", auth))
-    return txid, auth_digest, dict(effects=effects, counts=counts)
+    variants = {t: v for t, v, _ in effects}
+    return txid, auth_digest, dict(effects=effects, counts=counts, variants=variants)
 
 
 def pq_coin(value, fmt, scheme, commitment):
@@ -396,9 +442,15 @@ NSM_BUNDLE_TYPE = 6
 
 def check_plausible(tx, amounts):
     """Checks the consensus rules a vector should satisfy beyond its encoding."""
-    _, _, deltas, effects, _ = parse(tx)
+    _, branch, deltas, effects, auths = parse(tx)
     delta = {t: x for t, _, x in deltas}
     payloads = {t: p for t, _, p in effects}
+    variants = {t: v for t, v, _ in effects}
+    opaque_payloads = variants.get(4) == IRONWOOD_OPAQUE_PAYLOADS[1]
+    if opaque_payloads:
+        assert branch == NU9_BRANCH_ID, "the opaque payload variant before NU9"
+        assert any((t, v) == IRONWOOD_OPAQUE_PAYLOADS for t, v, _ in auths), (
+            "missing Ironwood authorization for opaque payloads")
     assert delta.get(NSM_BUNDLE_TYPE, 0) <= 0, "a positive NSM delta"
     assert sum(delta.values()) == 0, ("deltas do not balance", delta)
     inputs, outputs, pq_inputs, pq_outputs, _, _ = (
@@ -419,7 +471,8 @@ def check_plausible(tx, amounts):
             assert not sapling_effects(payloads[2])[0], "a coinbase transaction spends Sapling"
         for t in (3, 4):
             if t in payloads:
-                assert orchard_effects(payloads[t])[1][0] & 1 == 0, "coinbase enables spends"
+                flags = orchard_effects(payloads[t], variants[t])[1]
+                assert flags[0] & 1 == 0, "coinbase enables spends"
     else:
         assert delta.get(5, 0) <= 0, "a non-coinbase transaction collects a fee"
 
@@ -443,9 +496,11 @@ def check_vector(vector):
             # `check_plausible` refused PQ inputs, so S.4b hashes no coins.
             expected = signature_digest(txid, amounts, scripts, [], 0, 0, context)
         else:
+            # A shielded signature names its bundle, with the variant in the maps.
             t = int(sig[1])
             context = b"" if sig[2] == "b" else struct.pack("<H", int(sig[2]))
-            expected = signature_digest(txid, amounts, scripts, [], t, 0, context)
+            expected = signature_digest(txid, amounts, scripts, [], t, info["variants"][t],
+                                        context)
         assert expected.hex() == got, ("sig", label, expected.hex())
     return len(vector["sigs"])
 
@@ -522,7 +577,7 @@ def read_vectors(path):
     return vectors_from_rust(text) if path.endswith(".rs") else vectors_from_dump(text)
 
 
-USAGE = """usage: oracle.py <vector dump | vectors.rs> [envelope_vectors.rs]
+USAGE = """usage: oracle.py <vector dump | vectors.rs | opaque_payload_vectors.rs> [envelope_vectors.rs]
        oracle.py --envelope-digests <transaction hex>"""
 
 

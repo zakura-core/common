@@ -6,11 +6,11 @@
 
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 
-use crate::backend::halo2_gadgets::blake2b::binary::{CapturedHash, CapturedHashes};
-use crate::backend::halo2_proofs::plonk::{
-    ConstraintSystem,
-    hinoki::{CellAddress, CircuitLayout, advice_column_index},
+use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
+    CapturedHash, CapturedHashes,
 };
+use crate::backend::halo2_proofs::plonk::ConstraintSystem;
+use hinoki::{CellAddress, CircuitLayout, advice_column_index};
 
 use super::super::{
     Config, IronwoodJoinSplit, NOTES, PRF_EXPAND_PERSONALIZATION, ROOT_LIMBS, ROOT_REGION, ROW_LOG,
