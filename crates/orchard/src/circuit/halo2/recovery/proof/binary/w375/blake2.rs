@@ -146,13 +146,16 @@ fn compress<const W: usize>(
         (32, _) => bits.len().div_ceil(W).max(15),
         _ => 16,
     };
-    // Specialize only on circuit metadata and literal zeros. Keep varying
-    // address fields in the same slots across the repeated node hashes.
+    // A direct wire already has a slot. Keep assigning affine expressions
+    // and varying address constants so repeated nodes share the same layout.
     let mut state = h.clone();
     for (i, bit) in m.iter_mut().take(words).flatten().enumerate() {
         let zero_address = terminal_node && matches!(i / 8, 0..=6 | 14..=16 | 18..=19);
         let zero_tail = terminal_node && i >= 464;
         if tuned && (zero_address || zero_tail) && bit.constant_value() == Some(false) {
+            continue;
+        }
+        if tuned && g.wire_index(bit).is_ok() {
             continue;
         }
         *bit = g.assign(bit.clone(), None).unwrap();
