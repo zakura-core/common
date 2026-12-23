@@ -137,6 +137,12 @@ impl Hashes {
             let mut pair = vec![Wire::constant(false); 2 * NODE];
             for i in 0..NODE {
                 let delta = g.xor(&node[i], &other[i]).unwrap();
+                if self.layout == Layout::Group64 {
+                    let [left, right] = ordered_pair(g, &index[level], &node[i], delta);
+                    pair[i] = left;
+                    pair[i + NODE] = right;
+                    continue;
+                }
                 let swap = g.and(&index[level], &delta).unwrap();
                 pair[i] = g.xor(&node[i], &swap).unwrap();
                 pair[i + NODE] = g.xor(&other[i], &swap).unwrap();
@@ -523,7 +529,7 @@ fn compare(packet: Option<&[u8]>) {
     let j = Joined {
         base: raw.with_blake2b::<true>(),
     };
-    for (layout, words) in [(Layout::Baseline, 66768), (Layout::Group64, 64630)] {
+    for (layout, words) in [(Layout::Baseline, 66768), (Layout::Group64, 64405)] {
         let k = compile(layout, &j);
         println!(
             "{layout:?} active={} packed={} digest={:02x?}",
@@ -648,6 +654,34 @@ fn node_prefix_matches_blake2s_before_and_after_the_budget_runs_out() {
                 .into_iter()
                 .flat_map(super::byte_bits)
                 .collect::<Vec<_>>()
+        );
+    }
+}
+
+fn ordered_pair(g: &mut Builder, direction: &Wire, node: &Wire, delta: Wire) -> [Wire; 2] {
+    // The product toggles the left bit only when the children differ and
+    // direction selects the sibling. XOR with their difference gives the other bit.
+    let left = g
+        .assign(node.clone(), Some([direction.clone(), delta.clone()]))
+        .unwrap();
+    let right = g.assign(g.xor(&left, &delta).unwrap(), None).unwrap();
+    [left, right]
+}
+
+#[test]
+fn path_pair_preserves_both_children_in_either_direction() {
+    let mut g = Builder::new().with_constant_folding();
+    let [direction, node, sibling] = core::array::from_fn(|_| g.input().unwrap());
+    let delta = g.xor(&node, &sibling).unwrap();
+    let slots =
+        ordered_pair(&mut g, &direction, &node, delta).map(|bit| g.wire_index(&bit).unwrap());
+    let circuit = g.build().unwrap();
+    for i in 0..8 {
+        let [swap, a, b] = [1, 2, 4].map(|mask| i & mask != 0);
+        let witness = circuit.evaluate(&[swap, a, b]).unwrap();
+        assert_eq!(
+            slots.map(|slot| witness[slot]),
+            if swap { [b, a] } else { [a, b] }
         );
     }
 }
