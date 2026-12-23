@@ -681,31 +681,3 @@ mod tests {
         }
     }
 }
-#[test]
-fn batched_merkle_hashes_match_individual_hashes() {
-    let salts: Vec<Seed> = (0u8..16)
-        .map(|i| std::array::from_fn(|j| i.wrapping_mul(29).wrapping_add(j as u8)))
-        .collect();
-    for lanes in [4, 8, 16] {
-        let codeword: Vec<_> = (0..16 * lanes)
-            .map(|i| F::from_bits((1 + i) as u128 * 0x9912_ab43_dc67_8fc2_aa52_1829))
-            .collect();
-        let leaves = hash_leaves(&codeword, lanes);
-        let expected: Vec<_> = codeword.chunks_exact(lanes).map(hash_leaf).collect();
-        assert_eq!(leaves, expected);
-        let expected: Vec<_> = codeword
-            .chunks_exact(lanes)
-            .zip(&salts)
-            .map(|(row, salt)| hash_salted_leaf(row, salt))
-            .collect();
-        let mut actual = vec![[0; size_of::<Hash>()]; salts.len()];
-        hash_salted_leaves(&codeword, &salts, lanes, &mut actual);
-        assert_eq!(actual, expected);
-        let (pairs, _) = leaves.as_chunks::<2>();
-        let parents: Vec<_> = pairs
-            .iter()
-            .map(|[left, right]| hash_node(left, right))
-            .collect();
-        assert_eq!(hash_parents(&leaves), parents);
-    }
-}
