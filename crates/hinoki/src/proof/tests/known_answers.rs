@@ -46,12 +46,12 @@ fn check_digests(key: &HinokiKey, circuit_digest: &str, key_digest: &str) {
 }
 
 /// Verify the committed proof in `file`, after replacing it on demand.
-fn check_stored_proof(
+pub(super) fn check_stored_proof(
     key: &HinokiKey,
     file: &str,
     instance: &[&[Fp]],
     prove: impl FnOnce() -> Result<HinokiProof, String>,
-) {
+) -> Vec<u8> {
     let path = format!("{}/src/proof/tests/{file}", env!("CARGO_MANIFEST_DIR"));
     if std::env::var_os("HALO2_HINOKI_TEST_GENERATE_NEW_PROOFS").is_some() {
         std::fs::write(&path, prove().unwrap().to_bytes()).unwrap();
@@ -60,6 +60,7 @@ fn check_stored_proof(
     let proof = HinokiProof::from_bytes(key, &bytes).expect("the stored proof decodes");
     assert_eq!(proof.to_bytes(), bytes);
     assert!(key.verify(instance, &proof));
+    bytes
 }
 
 #[test]

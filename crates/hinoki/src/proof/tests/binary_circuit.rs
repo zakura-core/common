@@ -1178,11 +1178,11 @@ fn trailing_temporary_is_rejected_during_construction() {
     );
 }
 
-// Captured before separating the layered reduction from the ordinary gates.
 // Only input bits 0 and 2 were set. The final public bit is zero.
 #[test]
 fn layered_products_verify_the_pinned_proof() {
     let circuit = layered_circuit(BinaryCircuitBuilder::new().require_aligned_projection(), 1);
+    let input_count = circuit.input_count();
     let mut stripped = circuit.clone();
     stripped.discard_aligned_gates();
     assert_eq!(stripped.temporary_count(), 650);
@@ -1194,12 +1194,15 @@ fn layered_products_verify_the_pinned_proof() {
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
         "746d4f3e990961be1acfec23652d6d346b90dbc9f13976ac9eba0e6f966ac803"
     );
-    let bytes = include_bytes!("layered.proof");
-    let proof = HinokiProof::from_bytes(&key, bytes).unwrap();
-    assert_eq!(proof.to_bytes().as_slice(), bytes.as_slice());
-    assert!(key.verify(&[&[Fp::ZERO]], &proof));
+    let public = [Fp::ZERO];
+    let bytes = super::known_answers::check_stored_proof(&key, "layered.proof", &[&public], || {
+        let mut inputs = vec![false; input_count];
+        inputs[0] = true;
+        inputs[2] = true;
+        key.prove_circuit_with_binary(&Cells([true, false, false]), &[&public], &inputs)
+    });
     let verifier = key.into_verifier();
-    let decoded = verifier.decode_proof(bytes).unwrap();
+    let decoded = verifier.decode_proof(&bytes).unwrap();
     assert!(verifier.verify(&[&[Fp::ZERO]], &decoded));
     assert!(!verifier.verify(&[&[Fp::ONE]], &decoded));
 }
