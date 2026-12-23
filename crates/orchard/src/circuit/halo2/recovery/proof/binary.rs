@@ -9,7 +9,8 @@ use core::array;
 
 use crate::backend::ff::PrimeField;
 use crate::backend::halo2_gadgets::blake2b::binary::{
-    CapturedHash, hash_288, hash_288_with_shared_rounds, message_bits,
+    CapturedHash, hash_288, hash_288_with_shared_rounds, hash_288_with_temporary_carries,
+    message_bits,
 };
 use crate::backend::halo2_proofs::plonk::hinoki::{
     BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress,
@@ -66,10 +67,16 @@ pub(super) fn compile(
     {
         return Err("repeated recovery leaf or root cell");
     }
-    let [membership_budget, prf_budget] = RECOVERY_HASH_WORD_BUDGETS;
+    let [membership_budget, prf_budget] = match blake2b {
+        Blake2bLayout::Benchmark { budgets, .. } => budgets,
+        _ => RECOVERY_HASH_WORD_BUDGETS,
+    };
     // Shared blocks require binary gate outputs. Keep the delegated
     // PRF budget unchanged after both membership paths.
     let circuit = match blake2b {
+        Blake2bLayout::Benchmark { .. } => circuit
+            .with_private_advice_inlining()
+            .with_word_additions(0, membership_budget),
         Blake2bLayout::Standard => circuit.with_word_additions(0, membership_budget),
         Blake2bLayout::SharedParents => circuit
             .require_aligned_projection()
@@ -198,7 +205,13 @@ impl Builder {
             // Hash all 256 encoding bits, but never let the witness choose bit 255.
             leaf.push(self.assign(BinaryWire::constant(false), None));
         }
-        let mut digest = hash_288(&mut self.circuit, &LEAF_TAG, &leaf)?;
+        let hash = match parents {
+            Blake2bLayout::Benchmark {
+                temporary: true, ..
+            } => hash_288_with_temporary_carries,
+            _ => hash_288,
+        };
+        let mut digest = hash(&mut self.circuit, &LEAF_TAG, &leaf)?;
         for level in 0..DEPTH {
             let direction = self.input();
             let sibling: [Word; CV_WORDS] = array::from_fn(|_| self.input_word());
@@ -208,7 +221,9 @@ impl Builder {
             let block: Vec<_> = left.into_iter().chain(right).flatten().collect();
             let tag = node_tag(level);
             digest = match parents {
-                Blake2bLayout::Standard => hash_288(&mut self.circuit, &tag, &block)?,
+                Blake2bLayout::Standard | Blake2bLayout::Benchmark { .. } => {
+                    hash(&mut self.circuit, &tag, &block)?
+                }
                 Blake2bLayout::SharedParents => {
                     const START: usize = LEVEL_BYTE * u8::BITS as usize;
                     const WIDTH: usize = DEPTH.ilog2() as usize;
@@ -269,10 +284,10 @@ mod tests {
             });
             let expected_inputs = NOTES * (LEAF_FIELDS * CANONICAL_BITS + DEPTH * (1 + DIGEST_BYTES * u8::BITS as usize));
             let recipe = Recipe { input_count: expected_inputs, hash_bytes: Vec::new() };
-            for parents in [Blake2bLayout::Standard, Blake2bLayout::SharedParents] {
+            for parents in [Blake2bLayout::Standard, Blake2bLayout::SharedParents, Blake2bLayout::Benchmark { budgets: [0, 378], temporary: true }] {
                 let circuit = BinaryCircuitBuilder::new().with_constant_folding();
                 let mut builder = Builder { circuit: match parents {
-                    Blake2bLayout::Standard => circuit,
+                    Blake2bLayout::Standard | Blake2bLayout::Benchmark { .. } => circuit,
                     Blake2bLayout::SharedParents => circuit.require_aligned_projection(),
                 } };
                 let mut root_slots = Vec::new();

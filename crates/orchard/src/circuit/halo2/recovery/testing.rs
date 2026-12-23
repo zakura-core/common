@@ -173,6 +173,15 @@ impl RecoveryBenchmarkFixture {
         Self::build_with_key(RecoveryKey::shared_for_benchmark)
     }
 
+    /// Compare word budgets for membership and delegated PRF hashes, in that order.
+    /// Both variants inline private advice. Only membership uses temporary carries
+    /// when selected. These experimental keys are separate from the pinned key.
+    pub fn build_with_word_budgets(budgets: [usize; 2], temporary: bool) -> Self {
+        Self::build_with_key(|circuit| {
+            RecoveryKey::benchmark_with_budgets(circuit, budgets, temporary)
+        })
+    }
+
     fn build_with_key(
         compile: impl FnOnce(&IronwoodJoinSplit<true>) -> Result<RecoveryKey, String>,
     ) -> Self {
@@ -194,6 +203,11 @@ impl RecoveryBenchmarkFixture {
     /// Arithmetic opening columns and total columns in the commitment grid.
     pub fn opening_columns(&self) -> (usize, usize) {
         self.key.opening_columns()
+    }
+
+    /// Active packed words before BEEP padding and rounding.
+    pub fn active_words(&self) -> usize {
+        self.key.active_words()
     }
 
     /// Size of the masked BEEP commitment domain in packed words.
@@ -221,8 +235,21 @@ impl RecoveryBenchmarkFixture {
 #[test]
 #[ignore = "generates a full Recovery proof"]
 fn shared_parents_bind_the_native_anchor() {
+    check_anchor(RecoveryBenchmarkFixture::build_with_shared_parents());
+}
+
+#[test]
+#[ignore = "generates a full Recovery proof"]
+fn temporary_carries_bind_the_native_anchor() {
+    check_anchor(RecoveryBenchmarkFixture::build_with_word_budgets(
+        [0, 378],
+        true,
+    ));
+}
+
+#[cfg(test)]
+fn check_anchor(mut fixture: RecoveryBenchmarkFixture) {
     use crate::backend::ff::Field;
-    let mut fixture = RecoveryBenchmarkFixture::build_with_shared_parents();
     let bytes = fixture.prove().unwrap().to_bytes();
     assert!(fixture.decode_and_verify(&bytes));
     for row in super::ROOT_ROW..super::NULLIFIER_ROW {

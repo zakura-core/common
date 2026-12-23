@@ -55,6 +55,10 @@ pub(super) struct RecoveryKey {
 enum Blake2bLayout {
     Standard,
     SharedParents,
+    Benchmark {
+        budgets: [usize; 2],
+        temporary: bool,
+    },
 }
 
 impl RecoveryKey {
@@ -64,6 +68,19 @@ impl RecoveryKey {
             layout::Layout::from_circuit(circuit)?,
             PROFILE,
             Blake2bLayout::SharedParents,
+        )
+    }
+
+    pub(super) fn benchmark_with_budgets(
+        circuit: &IronwoodJoinSplit<true>,
+        budgets: [usize; 2],
+        temporary: bool,
+    ) -> Result<Self, String> {
+        Self::compile_layout(
+            circuit,
+            layout::Layout::from_circuit(circuit)?,
+            PROFILE,
+            Blake2bLayout::Benchmark { budgets, temporary },
         )
     }
 
@@ -192,6 +209,10 @@ impl RecoveryKey {
 
     pub(super) fn opening_columns(&self) -> (usize, usize) {
         self.key.opening_columns()
+    }
+
+    pub(super) fn active_words(&self) -> usize {
+        self.key.active_words()
     }
 
     pub(super) fn packed_words(&self) -> usize {
