@@ -3,24 +3,26 @@
 pub mod hybrid;
 mod join_split;
 
-#[cfg(feature = "wallet")]
-pub use hybrid::derive_hybrid_spending_key;
+#[cfg(all(feature = "mlkem1024", feature = "prover"))]
+pub use hybrid::throwaway_mlkem1024_filler;
 pub use hybrid::{
     ADDRESS_LEN, CONTEXT_HASH_PERSONALIZATION, DecodedReceiver, DecryptionKind,
     ECDH_ONLY_RECEIVER_LEN, ECDH_ONLY_RECEIVER_TAG, HYBRID_AUX_LEN, HYBRID_CONTEXT,
     HYBRID_CONTRIBUTION_SIZE, HYBRID_KEY_CONTEXT, HYBRID_PAYLOAD_LEN, HYBRID_RECEIVER_LEN,
     HYBRID_RECEIVER_TAG, HYBRID_ZIP_NUMBER, HybridContext, HybridContextTooLong,
-    HybridContribution, HybridReceiptDisposition, InvalidEncapsulationKey, MAX_HYBRID_CONTEXT_LEN,
-    MLKEM1024_CT_LEN, MLKEM1024_EK_LEN, MLKEM1024_EK_POLY_BYTES, MLKEM1024_K, MLKEM1024_MODULUS_Q,
-    MLKEM1024_POLY_COEFFS, MLKEM1024_SEED_LEN, MLKEM1024_SS_LEN, NOTE_KEY_PERSONALIZATION,
-    OCK_PERSONALIZATION, PERSONAL_KEM_SEED, PERSONAL_OVK_HYBRID, ReceiverDecodeError,
-    classify_hybrid_receipt, decode_receiver, default_hybrid_context, derive_kem_seed,
-    derive_ovk_hybrid, encode_ecdh_only_receiver, encode_hybrid_receiver, pack_hybrid_payload,
-    split_hybrid_payload, try_compact_hybrid_note_decryption,
+    HybridContribution, HybridOutputPayload, HybridReceiptDisposition, InvalidEncapsulationKey,
+    MAX_HYBRID_CONTEXT_LEN, MLKEM1024_CT_LEN, MLKEM1024_EK_LEN, MLKEM1024_EK_POLY_BYTES,
+    MLKEM1024_K, MLKEM1024_MODULUS_Q, MLKEM1024_POLY_COEFFS, MLKEM1024_SEED_LEN, MLKEM1024_SS_LEN,
+    NOTE_KEY_PERSONALIZATION, OCK_PERSONALIZATION, PERSONAL_KEM_SEED, PERSONAL_OVK_HYBRID,
+    ReceiverDecodeError, classify_hybrid_receipt, decode_receiver, default_hybrid_context,
+    derive_kem_seed, derive_ovk_hybrid, encode_ecdh_only_receiver, encode_hybrid_receiver,
+    pack_hybrid_payload, split_hybrid_payload, try_compact_hybrid_note_decryption,
     try_compact_hybrid_or_ecdh_note_decryption, try_hybrid_note_decryption,
     try_hybrid_or_ecdh_note_decryption, try_hybrid_output_recovery,
     try_hybrid_output_recovery_with_leaf_hash, validate_mlkem1024_ek,
 };
+#[cfg(feature = "wallet")]
+pub use hybrid::{HybridKeyDerivationError, derive_hybrid_spending_key};
 #[cfg(feature = "mlkem1024")]
 pub use hybrid::{
     MlKem1024KeyPair, encapsulate_mlkem1024, encapsulate_mlkem1024_with_coins,

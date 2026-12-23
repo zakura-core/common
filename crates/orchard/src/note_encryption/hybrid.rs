@@ -201,6 +201,8 @@ pub enum InvalidEncapsulationKey {
         /// Unpacked 12-bit coefficient value (`>= 3,329`).
         value: u16,
     },
+    /// The ML-KEM backend rejected an encapsulation key that passed coefficient bounds checks.
+    BackendRejected,
 }
 
 impl fmt::Display for InvalidEncapsulationKey {
@@ -217,6 +219,9 @@ impl fmt::Display for InvalidEncapsulationKey {
                     f,
                     "ML-KEM-1024 ek coefficient {index} ({value}) is not < {MLKEM1024_MODULUS_Q}"
                 )
+            }
+            Self::BackendRejected => {
+                f.write_str("ML-KEM-1024 backend rejected the encapsulation key")
             }
         }
     }
@@ -443,6 +448,48 @@ pub fn classify_hybrid_receipt(
     }
 }
 
+/// Error returned when deriving a hybrid spending key fails.
+#[cfg(feature = "wallet")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HybridKeyDerivationError {
+    /// A coin type or account index was not a valid hardened ZIP 32 index (`< 2^31`).
+    InvalidIndex {
+        /// Name of the invalid index parameter.
+        field: &'static str,
+        /// Supplied index value.
+        value: u32,
+    },
+    /// Underlying ZIP 32 registered subtree derivation failed.
+    Zip32(zip32::registered::DerivationError),
+    /// Derived 32-byte key material did not represent a valid Ironwood spending key.
+    InvalidSpendingKey,
+}
+
+#[cfg(feature = "wallet")]
+impl fmt::Display for HybridKeyDerivationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidIndex { field, value } => {
+                write!(f, "hybrid derivation {field} index {value} must be < 2^31")
+            }
+            Self::Zip32(err) => write!(f, "{err}"),
+            Self::InvalidSpendingKey => {
+                f.write_str("derived hybrid key bytes are not a valid SpendingKey")
+            }
+        }
+    }
+}
+
+#[cfg(feature = "wallet")]
+impl core::error::Error for HybridKeyDerivationError {}
+
+#[cfg(feature = "wallet")]
+impl From<zip32::registered::DerivationError> for HybridKeyDerivationError {
+    fn from(err: zip32::registered::DerivationError) -> Self {
+        Self::Zip32(err)
+    }
+}
+
 /// Derives the hybrid spending key bytes `sk_hybrid` via ZIP 32
 /// `RegKD("Zakura Ironwood hybrid ML-KEM-1024 note delivery", seed, 65535) / coin_type' / account'`.
 #[cfg(feature = "wallet")]
@@ -450,19 +497,31 @@ pub fn derive_hybrid_spending_key(
     seed: &[u8],
     coin_type: u32,
     account: u32,
-) -> Result<crate::keys::SpendingKey, zip32::registered::DerivationError> {
+) -> Result<crate::keys::SpendingKey, HybridKeyDerivationError> {
     use zip32::{
         ChildIndex,
         registered::{PathElement, SecretKey},
     };
+    if coin_type >= (1u32 << 31) {
+        return Err(HybridKeyDerivationError::InvalidIndex {
+            field: "coin_type",
+            value: coin_type,
+        });
+    }
+    if account >= (1u32 << 31) {
+        return Err(HybridKeyDerivationError::InvalidIndex {
+            field: "account",
+            value: account,
+        });
+    }
     let subpath = [
         PathElement::new(ChildIndex::hardened(coin_type), &[]),
         PathElement::new(ChildIndex::hardened(account), &[]),
     ];
     let xsk = SecretKey::from_subpath(HYBRID_KEY_CONTEXT, seed, HYBRID_ZIP_NUMBER, &subpath)?;
     let bytes = Zeroizing::new(*xsk.data());
-    Ok(Option::from(crate::keys::SpendingKey::from_bytes(*bytes))
-        .expect("ZIP 32 output should be a valid SpendingKey"))
+    Option::from(crate::keys::SpendingKey::from_bytes(*bytes))
+        .ok_or(HybridKeyDerivationError::InvalidSpendingKey)
 }
 
 /// Returns the canonical [`HybridContext`] for `ironwood-hybrid-mlkem1024-v1`.
@@ -479,10 +538,77 @@ pub enum DecryptionKind {
     EcdhOnly,
 }
 
+/// Bound opaque payload, shared-secret contribution, and scheme context for one hybrid
+/// output. Passing these together prevents positional payload mismatches across action shuffling.
+#[derive(Debug)]
+pub struct HybridOutputPayload {
+    payload: crate::bundle::opaque_payloads::OpaquePayload,
+    contribution: HybridContribution,
+    context: HybridContext,
+}
+
+impl HybridOutputPayload {
+    /// Binds a fixed 1,600-byte opaque payload to its `HybridContribution` and `HybridContext`.
+    pub fn new(
+        payload: crate::bundle::opaque_payloads::OpaquePayload,
+        contribution: HybridContribution,
+        context: HybridContext,
+    ) -> Self {
+        Self {
+            payload,
+            contribution,
+            context,
+        }
+    }
+
+    /// Returns the bound opaque payload.
+    pub fn payload(&self) -> &crate::bundle::opaque_payloads::OpaquePayload {
+        &self.payload
+    }
+
+    /// Returns the bound shared-secret contribution.
+    pub fn contribution(&self) -> &HybridContribution {
+        &self.contribution
+    }
+
+    /// Returns the bound hybrid context.
+    pub fn context(&self) -> &HybridContext {
+        &self.context
+    }
+
+    /// Decomposes this value into `(payload, contribution, context)`.
+    pub fn into_parts(
+        self,
+    ) -> (
+        crate::bundle::opaque_payloads::OpaquePayload,
+        HybridContribution,
+        HybridContext,
+    ) {
+        (self.payload, self.contribution, self.context)
+    }
+
+    /// Validates `ek_bytes`, encapsulates with `rng`, packs `kem_ct || aux`, and binds the
+    /// resulting payload, shared secret, and default `ironwood-hybrid-mlkem1024-v1` context.
+    #[cfg(feature = "mlkem1024")]
+    pub fn encapsulate_mlkem1024<R: rand::Rng + rand::CryptoRng + ?Sized>(
+        ek_bytes: &[u8; MLKEM1024_EK_LEN],
+        aux: &[u8; HYBRID_AUX_LEN],
+        rng: &mut R,
+    ) -> Result<Self, InvalidEncapsulationKey> {
+        let (ct, contribution) = encapsulate_mlkem1024(ek_bytes, rng)?;
+        let payload = crate::bundle::opaque_payloads::OpaquePayload::from_bytes(
+            pack_hybrid_payload(&ct, aux).to_vec(),
+        )
+        .expect("pack_hybrid_payload always produces 1,600 bytes");
+        Ok(Self::new(payload, contribution, default_hybrid_context()))
+    }
+}
+
 /// Per-output hybrid encryption parameters carried by the bundle builder.
 #[cfg(feature = "prover")]
 #[derive(Debug)]
 pub(crate) struct HybridOutputEncryption {
+    pub(crate) payload: crate::bundle::opaque_payloads::OpaquePayload,
     pub(crate) contribution: HybridContribution,
     pub(crate) context: HybridContext,
 }
@@ -964,8 +1090,7 @@ mod mlkem1024_helpers {
 
     impl MlKem1024KeyPair {
         /// Deterministically generates an ML-KEM-1024 keypair from a 64-byte FIPS 203 `d || z` seed.
-        pub fn from_seed(seed: [u8; MLKEM1024_SEED_LEN]) -> Self {
-            let seed = Zeroizing::new(seed);
+        pub fn from_seed(seed: &[u8; MLKEM1024_SEED_LEN]) -> Self {
             let (private, public) = kem::generate_key_pair(*seed).into_parts();
             Self { private, public }
         }
@@ -974,7 +1099,7 @@ mod mlkem1024_helpers {
         /// [`derive_kem_seed`].
         pub fn from_hybrid_spending_key(sk_hybrid: &[u8; 32]) -> Self {
             let seed = derive_kem_seed(sk_hybrid);
-            Self::from_seed(*seed)
+            Self::from_seed(&seed)
         }
 
         /// Returns the 1,568-byte encoded FIPS 203 encapsulation key.
@@ -1008,10 +1133,9 @@ mod mlkem1024_helpers {
         let valid_ek = validate_mlkem1024_ek(ek_bytes)?;
         let public = kem::MlKem1024PublicKey::try_from(valid_ek.as_slice())
             .expect("validated ML-KEM-1024 ek length is 1,568 bytes");
-        assert!(
-            kem::validate_public_key(&public),
-            "validated ML-KEM-1024 ek rejected by libcrux-ml-kem"
-        );
+        if !kem::validate_public_key(&public) {
+            return Err(InvalidEncapsulationKey::BackendRejected);
+        }
         let coins = Zeroizing::new(coins);
         let (ct, ss) = kem::encapsulate(&public, *coins);
         let ss = Zeroizing::new(ss);
@@ -1029,12 +1153,10 @@ mod mlkem1024_helpers {
     }
 
     /// Generates a fresh 1,600-byte throwaway ML-KEM-1024 payload (`ct[1,568] || aux[32]`)
-    /// for classical or padding actions.
+    /// for classical or padding actions using a cryptographically secure RNG.
     ///
-    /// Accepts `rand::Rng + ?Sized` so it can be called directly inside
-    /// `FillerPayload::Generator` closures. The ephemeral private key and shared secret
-    /// are cleared from memory before returning.
-    pub fn throwaway_mlkem1024_payload<R: rand::Rng + ?Sized>(
+    /// The ephemeral private key and shared secret are cleared from memory before returning.
+    pub fn throwaway_mlkem1024_payload<R: rand::Rng + rand::CryptoRng + ?Sized>(
         rng: &mut R,
     ) -> [u8; HYBRID_PAYLOAD_LEN] {
         let mut seed = Zeroizing::new([0u8; MLKEM1024_SEED_LEN]);
@@ -1043,13 +1165,40 @@ mod mlkem1024_helpers {
         rng.fill_bytes(&mut *seed);
         rng.fill_bytes(&mut *coins);
         rng.fill_bytes(&mut aux);
-        let kp = MlKem1024KeyPair::from_seed(*seed);
+        let kp = MlKem1024KeyPair::from_seed(&seed);
         let (ct, _ss) = encapsulate_mlkem1024_with_coins(kp.ek_bytes(), *coins)
             .expect("generated ML-KEM-1024 ek is valid");
         pack_hybrid_payload(&ct, &aux)
     }
+
+    /// Returns a [`crate::builder::opaque_payloads::FillerPayload::Generator`] producing fresh
+    /// genuine ML-KEM-1024 throwaway payloads using the caller-provided cryptographic RNG.
+    ///
+    /// Note: callers MUST pass a CSPRNG into [`crate::builder::Builder::build`].
+    #[cfg(feature = "prover")]
+    pub fn throwaway_mlkem1024_filler() -> crate::builder::opaque_payloads::FillerPayload {
+        crate::builder::opaque_payloads::FillerPayload::Generator(alloc::sync::Arc::new(
+            |rng: &mut dyn rand::Rng| {
+                let mut seed = Zeroizing::new([0u8; MLKEM1024_SEED_LEN]);
+                let mut coins = Zeroizing::new([0u8; 32]);
+                let mut aux = [0u8; HYBRID_AUX_LEN];
+                rng.fill_bytes(&mut *seed);
+                rng.fill_bytes(&mut *coins);
+                rng.fill_bytes(&mut aux);
+                let kp = MlKem1024KeyPair::from_seed(&seed);
+                let (ct, _ss) = encapsulate_mlkem1024_with_coins(kp.ek_bytes(), *coins)
+                    .expect("generated ML-KEM-1024 ek is valid");
+                crate::bundle::opaque_payloads::OpaquePayload::from_bytes(
+                    pack_hybrid_payload(&ct, &aux).to_vec(),
+                )
+                .expect("throwaway ML-KEM-1024 payload is always 1,600 bytes")
+            },
+        ))
+    }
 }
 
+#[cfg(all(feature = "mlkem1024", feature = "prover"))]
+pub use mlkem1024_helpers::throwaway_mlkem1024_filler;
 #[cfg(feature = "mlkem1024")]
 pub use mlkem1024_helpers::{
     MlKem1024KeyPair, encapsulate_mlkem1024, encapsulate_mlkem1024_with_coins,
@@ -1854,6 +2003,20 @@ mod tests {
             let sk0 = super::derive_hybrid_spending_key(&seed, 133, 0).unwrap();
             let sk1 = super::derive_hybrid_spending_key(&seed, 133, 1).unwrap();
             assert_ne!(sk0.to_bytes(), sk1.to_bytes());
+            assert_eq!(
+                super::derive_hybrid_spending_key(&seed, 1u32 << 31, 0).unwrap_err(),
+                super::HybridKeyDerivationError::InvalidIndex {
+                    field: "coin_type",
+                    value: 1u32 << 31,
+                }
+            );
+            assert_eq!(
+                super::derive_hybrid_spending_key(&seed, 133, 1u32 << 31).unwrap_err(),
+                super::HybridKeyDerivationError::InvalidIndex {
+                    field: "account",
+                    value: 1u32 << 31,
+                }
+            );
         }
     }
 

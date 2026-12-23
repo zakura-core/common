@@ -1804,28 +1804,23 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     }
 
     /// Adds an Ironwood recipient whose `encCiphertext` and `outCiphertext` are
-    /// encrypted under hybrid keys bound to its action's opaque payload, `contribution`,
-    /// and `context`.
+    /// encrypted under hybrid keys bound to `hybrid_payload`.
     ///
-    /// The caller must also call [`Self::enable_ironwood_opaque_payloads`] supplying the
-    /// corresponding opaque payload at this output's insertion index (before change
-    /// outputs).
-    ///
-    /// Coinbase outputs always use the all-zero outgoing viewing key required by ZIP 213.
+    /// Coinbase transactions cannot use hybrid note encryption because ZIP 213 requires
+    /// ordinary publicly recoverable coinbase outputs (`ovk = 0^32`).
     pub fn add_ironwood_hybrid_output<FE>(
         &mut self,
         ovk: Option<orchard::keys::OutgoingViewingKey>,
         recipient: orchard::Address,
         value: Zatoshis,
         memo: MemoBytes,
-        contribution: orchard::note_encryption::HybridContribution,
-        context: orchard::note_encryption::HybridContext,
+        hybrid_payload: orchard::note_encryption::HybridOutputPayload,
     ) -> Result<(), Error<FE>> {
-        let ovk = if self.build_config.is_coinbase() {
-            Some(orchard::keys::OutgoingViewingKey::from([0; 32]))
-        } else {
-            ovk
-        };
+        if self.build_config.is_coinbase() {
+            return Err(Error::IronwoodRecipient(
+                orchard::builder::OutputError::HybridNotSupported,
+            ));
+        }
         self.ironwood_builder
             .as_mut()
             .ok_or(Error::IronwoodBuilderNotAvailable)?
@@ -1834,20 +1829,15 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 recipient,
                 orchard::value::NoteValue::from_raw(value.into()),
                 memo.into_bytes(),
-                contribution,
-                context,
+                hybrid_payload,
             )
             .map_err(Error::IronwoodRecipient)
     }
 
     /// Adds a wallet-controlled Ironwood change output whose `encCiphertext` and
-    /// `outCiphertext` are encrypted under hybrid keys bound to its action's opaque
-    /// payload, `contribution`, and `context`.
+    /// `outCiphertext` are encrypted under hybrid keys bound to `hybrid_payload`.
     ///
-    /// The caller must also call [`Self::enable_ironwood_opaque_payloads`] supplying the
-    /// corresponding opaque payload at this change output's insertion index (after plain
-    /// outputs).
-    #[allow(clippy::too_many_arguments)]
+    /// Coinbase transactions cannot use hybrid note encryption.
     pub fn add_ironwood_hybrid_change_output<FE>(
         &mut self,
         fvk: orchard::keys::FullViewingKey,
@@ -1855,9 +1845,13 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         recipient: orchard::Address,
         value: Zatoshis,
         memo: MemoBytes,
-        contribution: orchard::note_encryption::HybridContribution,
-        context: orchard::note_encryption::HybridContext,
+        hybrid_payload: orchard::note_encryption::HybridOutputPayload,
     ) -> Result<(), Error<FE>> {
+        if self.build_config.is_coinbase() {
+            return Err(Error::IronwoodRecipient(
+                orchard::builder::OutputError::HybridNotSupported,
+            ));
+        }
         self.ironwood_builder
             .as_mut()
             .ok_or(Error::IronwoodBuilderNotAvailable)?
@@ -1867,8 +1861,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 recipient,
                 orchard::value::NoteValue::from_raw(value.into()),
                 memo.into_bytes(),
-                contribution,
-                context,
+                hybrid_payload,
             )
             .map_err(Error::IronwoodRecipient)
     }

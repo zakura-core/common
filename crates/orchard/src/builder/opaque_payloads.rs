@@ -51,16 +51,40 @@ impl OutputPayloads {
             filler,
         }
     }
+
+    /// Creates a payload plan with no separate positional output list.
+    /// Hybrid outputs carry their own bound payload; any remaining action uses `filler`.
+    pub fn filler_only(filler: FillerPayload) -> Self {
+        Self {
+            requested_outputs: Vec::new(),
+            filler,
+        }
+    }
+
+    pub(super) fn requested_outputs(&self) -> &[OpaquePayload] {
+        &self.requested_outputs
+    }
+
+    pub(super) fn is_generator(&self) -> bool {
+        matches!(self.filler, FillerPayload::Generator(_))
+    }
+
     #[cfg(feature = "prover")]
     pub(super) fn in_action_order(
         self,
         count: usize,
         metadata: &super::BundleMetadata,
+        bound_payloads: &[Option<OpaquePayload>],
         rng: &mut impl rand::Rng,
     ) -> super::OpaquePayloads {
         let mut entries = alloc::vec![None; count];
         for (index, payload) in self.requested_outputs.into_iter().enumerate() {
             entries[metadata.output_indices[index]] = Some(payload);
+        }
+        for (action_idx, bound) in bound_payloads.iter().enumerate() {
+            if let Some(payload) = bound {
+                entries[action_idx] = Some(payload.clone());
+            }
         }
         let entries = entries
             .into_iter()
