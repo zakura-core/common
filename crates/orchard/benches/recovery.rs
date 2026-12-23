@@ -55,6 +55,7 @@ fn main() {
         unsafe { std::env::set_var("RAYON_NUM_THREADS", DEFAULT_RAYON_THREADS) };
     }
 
+    // Set HINOKI_SHARED_PARENTS=1 with temporary,0,378 to share parent rounds.
     // HINOKI_WORD_BUDGETS=temporary,0,378 or ordinary,3900,1400.
     let shared = match env::var("HINOKI_SHARED_PARENTS").as_deref() {
         Err(VarError::NotPresent) | Ok("0") => false,
@@ -69,10 +70,6 @@ fn main() {
         Err(VarError::NotPresent) => ("pinned".to_owned(), RecoveryBenchmarkFixture::build()),
         Err(VarError::NotUnicode(_)) => panic!("invalid HINOKI_WORD_BUDGETS"),
         Ok(spec) => {
-            assert!(
-                !shared,
-                "word budgets cannot be combined with shared parents"
-            );
             let mut parts = spec.split(',');
             let temporary = match parts.next() {
                 Some("ordinary") => false,
@@ -86,10 +83,21 @@ fn main() {
                     .unwrap_or_else(|| panic!("expected {name} word budget"))
             });
             assert!(parts.next().is_none(), "expected exactly two word budgets");
-            (
-                spec,
-                RecoveryBenchmarkFixture::build_with_word_budgets(budgets, temporary),
-            )
+            if shared {
+                assert!(
+                    temporary && budgets[0] == 0,
+                    "shared word budgets require temporary carries and zero membership budget"
+                );
+                (
+                    format!("shared-{spec}"),
+                    RecoveryBenchmarkFixture::build_with_shared_temporary_carries(budgets[1]),
+                )
+            } else {
+                (
+                    spec,
+                    RecoveryBenchmarkFixture::build_with_word_budgets(budgets, temporary),
+                )
+            }
         }
     };
     let (arithmetic, total) = fixture.opening_columns();
