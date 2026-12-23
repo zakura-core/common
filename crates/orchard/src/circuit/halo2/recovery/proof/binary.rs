@@ -9,8 +9,8 @@ use core::array;
 
 use crate::backend::ff::PrimeField;
 use crate::backend::halo2_gadgets::blake2b::binary::{
-    CapturedHash, hash_288, hash_288_with_shared_rounds, hash_288_with_temporary_carries,
-    message_bits,
+    CapturedHash, hash_288, hash_288_with_shared_rounds, hash_288_with_shared_temporary_carries,
+    hash_288_with_temporary_carries, message_bits,
 };
 use crate::backend::halo2_proofs::plonk::hinoki::{
     BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress,
@@ -69,11 +69,16 @@ pub(super) fn compile(
     }
     let [membership_budget, prf_budget] = match blake2b {
         Blake2bLayout::Benchmark { budgets, .. } => budgets,
+        Blake2bLayout::SharedTemporary { prf_budget } => [0, prf_budget],
         _ => RECOVERY_HASH_WORD_BUDGETS,
     };
     // Shared blocks require binary gate outputs. Keep the delegated
     // PRF budget unchanged after both membership paths.
     let circuit = match blake2b {
+        Blake2bLayout::SharedTemporary { .. } => circuit
+            .with_private_advice_inlining()
+            .require_aligned_projection()
+            .with_word_additions(0, 0),
         Blake2bLayout::Benchmark { .. } => circuit
             .with_private_advice_inlining()
             .with_word_additions(0, membership_budget),
@@ -208,7 +213,8 @@ impl Builder {
         let hash = match parents {
             Blake2bLayout::Benchmark {
                 temporary: true, ..
-            } => hash_288_with_temporary_carries,
+            }
+            | Blake2bLayout::SharedTemporary { .. } => hash_288_with_temporary_carries,
             _ => hash_288,
         };
         let mut digest = hash(&mut self.circuit, &LEAF_TAG, &leaf)?;
@@ -224,16 +230,16 @@ impl Builder {
                 Blake2bLayout::Standard | Blake2bLayout::Benchmark { .. } => {
                     hash(&mut self.circuit, &tag, &block)?
                 }
-                Blake2bLayout::SharedParents => {
+                Blake2bLayout::SharedParents | Blake2bLayout::SharedTemporary { .. } => {
                     const START: usize = LEVEL_BYTE * u8::BITS as usize;
                     const WIDTH: usize = DEPTH.ilog2() as usize;
                     const _: () = assert!(DEPTH.is_power_of_two());
-                    hash_288_with_shared_rounds(
-                        &mut self.circuit,
-                        &tag,
-                        &block,
-                        START..START + WIDTH,
-                    )?
+                    let shared = if matches!(parents, Blake2bLayout::SharedTemporary { .. }) {
+                        hash_288_with_shared_temporary_carries
+                    } else {
+                        hash_288_with_shared_rounds
+                    };
+                    shared(&mut self.circuit, &tag, &block, START..START + WIDTH)?
                 }
             };
         }
@@ -284,11 +290,11 @@ mod tests {
             });
             let expected_inputs = NOTES * (LEAF_FIELDS * CANONICAL_BITS + DEPTH * (1 + DIGEST_BYTES * u8::BITS as usize));
             let recipe = Recipe { input_count: expected_inputs, hash_bytes: Vec::new() };
-            for parents in [Blake2bLayout::Standard, Blake2bLayout::SharedParents, Blake2bLayout::Benchmark { budgets: [0, 378], temporary: true }] {
+            for parents in [Blake2bLayout::Standard, Blake2bLayout::SharedParents, Blake2bLayout::Benchmark { budgets: [0, 378], temporary: true }, Blake2bLayout::SharedTemporary { prf_budget: 378 }] {
                 let circuit = BinaryCircuitBuilder::new().with_constant_folding();
                 let mut builder = Builder { circuit: match parents {
                     Blake2bLayout::Standard | Blake2bLayout::Benchmark { .. } => circuit,
-                    Blake2bLayout::SharedParents => circuit.require_aligned_projection(),
+                    Blake2bLayout::SharedParents | Blake2bLayout::SharedTemporary { .. } => circuit.require_aligned_projection(),
                 } };
                 let mut root_slots = Vec::new();
                 for note in 0..NOTES {
@@ -301,7 +307,7 @@ mod tests {
                     root_slots.push(root.iter().map(|wire| builder.circuit.wire_index(wire).unwrap()).collect::<Vec<_>>());
                 }
                 let circuit = builder.circuit.build().unwrap();
-                if matches!(parents, Blake2bLayout::SharedParents) {
+                if matches!(parents, Blake2bLayout::SharedParents | Blake2bLayout::SharedTemporary { .. }) {
                     let layout = circuit.aligned_projection().unwrap();
                     prop_assert!(layout.grouped_blocks >= NOTES * DEPTH);
                 }

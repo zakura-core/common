@@ -55,6 +55,9 @@ pub(super) struct RecoveryKey {
 enum Blake2bLayout {
     Standard,
     SharedParents,
+    SharedTemporary {
+        prf_budget: usize,
+    },
     Benchmark {
         budgets: [usize; 2],
         temporary: bool,
@@ -68,6 +71,18 @@ impl RecoveryKey {
             layout::Layout::from_circuit(circuit)?,
             PROFILE,
             Blake2bLayout::SharedParents,
+        )
+    }
+
+    pub(super) fn shared_temporary(
+        circuit: &IronwoodJoinSplit<true>,
+        prf_budget: usize,
+    ) -> Result<Self, String> {
+        Self::compile_layout(
+            circuit,
+            layout::Layout::from_circuit(circuit)?,
+            PROFILE,
+            Blake2bLayout::SharedTemporary { prf_budget },
         )
     }
 

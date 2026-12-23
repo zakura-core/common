@@ -81,6 +81,22 @@ pub fn hash_288_with_shared_rounds(
     message: &[BinaryWire],
     varying: core::ops::Range<usize>,
 ) -> Result<[[BinaryWire; 32]; DIGEST_288_BYTES / size_of::<u32>()], &'static str> {
+    hash_288_layout(
+        circuit,
+        personalization,
+        message,
+        varying,
+        CompressionLayout::Standard,
+    )
+}
+
+fn hash_288_layout(
+    circuit: &mut BinaryCircuitBuilder,
+    personalization: &[u8; PERSONALIZATION_BYTES],
+    message: &[BinaryWire],
+    varying: core::ops::Range<usize>,
+    layout: CompressionLayout,
+) -> Result<[[BinaryWire; 32]; DIGEST_288_BYTES / size_of::<u32>()], &'static str> {
     if varying.start > varying.end || varying.end > PERSONALIZATION_BYTES * u8::BITS as usize {
         return Err("invalid BLAKE2b personalization bit range");
     }
@@ -96,7 +112,7 @@ pub fn hash_288_with_shared_rounds(
         }
         circuit.projection_boundary();
     }
-    let h = hash_blocks(circuit, h, 0, message, CompressionLayout::Standard)?;
+    let h = hash_blocks(circuit, h, 0, message, layout)?;
     let digest = commit_digest_288(circuit, &h)?;
     if aligned {
         circuit.projection_boundary();
@@ -119,12 +135,31 @@ pub fn hash_288_with_temporary_carries(
     personalization: &[u8; PERSONALIZATION_BYTES],
     message: &[BinaryWire],
 ) -> Result<[[BinaryWire; 32]; DIGEST_288_BYTES / size_of::<u32>()], &'static str> {
+    hash_288_with_shared_temporary_carries(circuit, personalization, message, 0..0)
+}
+
+/// Like [`hash_288_with_temporary_carries`], with selected personalization
+/// bits constrained outside the repeated rounds as in [`hash_288_with_shared_rounds`].
+///
+/// # Errors
+///
+/// Returns an error for an invalid bit range or an invalid single-block input.
+pub fn hash_288_with_shared_temporary_carries(
+    circuit: &mut BinaryCircuitBuilder,
+    personalization: &[u8; PERSONALIZATION_BYTES],
+    message: &[BinaryWire],
+    varying: core::ops::Range<usize>,
+) -> Result<[[BinaryWire; 32]; DIGEST_288_BYTES / size_of::<u32>()], &'static str> {
     if message.len() > BLOCK_BITS {
         return Err("BLAKE2b membership message exceeds one block");
     }
-    let h = initial_state(personalization, DIGEST_288_BYTES as u8).map(constant_word::<WORD_BITS>);
-    let h = hash_blocks(circuit, h, 0, message, CompressionLayout::Membership)?;
-    commit_digest_288(circuit, &h)
+    hash_288_layout(
+        circuit,
+        personalization,
+        message,
+        varying,
+        CompressionLayout::Membership,
+    )
 }
 
 fn commit_digest_288(

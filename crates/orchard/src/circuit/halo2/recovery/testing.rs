@@ -182,6 +182,11 @@ impl RecoveryBenchmarkFixture {
         })
     }
 
+    /// Share parent rounds with temporary carries and no membership word additions.
+    pub fn build_with_shared_temporary_carries(prf_budget: usize) -> Self {
+        Self::build_with_key(|circuit| RecoveryKey::shared_temporary(circuit, prf_budget))
+    }
+
     fn build_with_key(
         compile: impl FnOnce(&IronwoodJoinSplit<true>) -> Result<RecoveryKey, String>,
     ) -> Self {
@@ -236,6 +241,12 @@ impl RecoveryBenchmarkFixture {
 #[ignore = "generates a full Recovery proof"]
 fn shared_parents_bind_the_native_anchor() {
     check_anchor(RecoveryBenchmarkFixture::build_with_shared_parents());
+}
+
+#[test]
+#[ignore = "generates a full Recovery proof"]
+fn shared_temporary_carries_bind_the_native_anchor() {
+    check_anchor(RecoveryBenchmarkFixture::build_with_shared_temporary_carries(378));
 }
 
 #[test]
