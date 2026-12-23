@@ -177,6 +177,44 @@ pub fn hash_256s_with_shared_rounds(
     Ok(digest)
 }
 
+/// Hash one BLAKE2s-256 block with a four-byte domain and a little-endian
+/// position. The presence bit selects both the right half and the byte count.
+///
+/// # Errors
+/// Rejects foreign wires, incorrect block lengths and exhausted builders.
+pub fn hash_256s_block(
+    circuit: &mut BinaryCircuitBuilder,
+    domain: [u8; 4],
+    position: &[BinaryWire; 32],
+    message: &[BinaryWire],
+    full: &BinaryWire,
+) -> Result<[[BinaryWire; 32]; 8], &'static str> {
+    if message.len() != BLOCK_WORDS * 32 {
+        return Err("BLAKE2s requires one padded 64-byte block");
+    }
+    for wire in message.iter().chain(position).chain([full]) {
+        circuit.validate(wire)?;
+    }
+    let mut tag = [0; 8];
+    tag[..4].copy_from_slice(&domain);
+    let mut h = initial_state_s(&tag);
+    h[7] = try_word(|bit| h[7][bit].clone().xor(&position[bit]))?;
+    // Give the layer byte and position fixed slots so all levels share rounds.
+    for bit in h[6][24..].iter_mut() {
+        *bit = circuit.assign(core::mem::take(bit), None)?;
+    }
+    h[7] = commit_word(circuit, h[7].clone())?;
+    compress(
+        circuit,
+        &mut h,
+        message,
+        32,
+        true,
+        CompressionLayout::Recovery(full),
+    )?;
+    Ok(h)
+}
+
 type State<const W: usize = WORD_BITS> = [Word<W>; DIGEST_WORDS];
 
 /// The constrained chaining value after one non-final BLAKE2b-512 block.
@@ -259,7 +297,7 @@ impl BlockPrefix {
         &self,
         circuit: &mut BinaryCircuitBuilder,
         suffix: &[BinaryWire],
-        layout: CompressionLayout,
+        layout: CompressionLayout<'_>,
     ) -> Result<State, &'static str> {
         if suffix.is_empty() {
             return Err("BLAKE2b requires data after a non-final prefix");
@@ -269,7 +307,8 @@ impl BlockPrefix {
 }
 
 #[derive(Clone, Copy)]
-enum CompressionLayout {
+enum CompressionLayout<'a> {
+    Recovery(&'a BinaryWire),
     Standard,
     Chained,
     Aligned,
@@ -282,7 +321,7 @@ fn hash_blocks<const W: usize>(
     mut h: State<W>,
     prefix_bytes: usize,
     message: &[BinaryWire],
-    layout: CompressionLayout,
+    layout: CompressionLayout<'_>,
 ) -> Result<State<W>, &'static str> {
     if !message.len().is_multiple_of(u8::BITS as usize) {
         return Err(if W == 32 {
@@ -314,7 +353,7 @@ fn compress<const W: usize>(
     bits: &[BinaryWire],
     count: usize,
     last: bool,
-    layout: CompressionLayout,
+    layout: CompressionLayout<'_>,
 ) -> Result<(), &'static str> {
     let mut block: [Word<W>; BLOCK_WORDS] = array::from_fn(|word| {
         array::from_fn(|bit| bits.get(word * W + bit).cloned().unwrap_or_default())
@@ -338,6 +377,18 @@ fn compress<const W: usize>(
         }
     });
     let words = match layout {
+        CompressionLayout::Recovery(full) => {
+            for bit in block[BLOCK_WORDS / 2..].iter_mut().flatten() {
+                *bit = circuit.and(bit, full)?;
+            }
+            // Starting at 32 bytes, toggle bits 5 and 6 together to select 64.
+            let counter = &mut state[DIGEST_WORDS + COUNTER_WORD];
+            for bit in &mut counter[5..=6] {
+                *bit = circuit.assign(bit.clone().xor(full)?, None)?;
+            }
+            circuit.projection_boundary();
+            BLOCK_WORDS
+        }
         CompressionLayout::Aligned if bits.len() == BLOCK_WORDS * W => {
             // Keep each aligned tree input in a committed slot.
             for bit in block.iter_mut().flatten() {
@@ -1189,6 +1240,28 @@ mod tests {
     const MAX_MESSAGE_BYTES: usize = 2 * BLOCK_BYTES + 1;
     // Each case tests several message lengths and two personalizations.
     const HASH_CASES: u32 = 2;
+
+    #[test]
+    fn recovery_block_requires_exactly_one_padded_block() {
+        let mut builder = BinaryCircuitBuilder::new();
+        let position = constant_word(0);
+        let block_bits = BLOCK_WORDS * 32;
+        for len in [0, block_bits / 2, block_bits - 1, block_bits + 1] {
+            let message = alloc::vec![BinaryWire::default(); len];
+            for full in [false, true] {
+                assert!(
+                    hash_256s_block(
+                        &mut builder,
+                        [0; 4],
+                        &position,
+                        &message,
+                        &BinaryWire::constant(full),
+                    )
+                    .is_err()
+                );
+            }
+        }
+    }
 
     #[test]
     fn shared_rounds_reject_invalid_personalization_bits() {
