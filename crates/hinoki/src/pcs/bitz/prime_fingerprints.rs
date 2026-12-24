@@ -149,6 +149,13 @@ impl Canonical {
     }
 
     pub(crate) fn double(self, modulus: Self) -> Self {
+        self.double_with_borrow(modulus).0
+    }
+
+    /// Double `self` modulo `modulus`, returning `(next, subtracted)` where
+    /// `next = 2 * self - subtracted * modulus` as an exact integer identity.
+    #[inline]
+    pub(crate) fn double_with_borrow(self, modulus: Self) -> (Self, bool) {
         // These canonical Pallas integers are below 2^255, so doubling
         // fits in four words and needs at most one modulus subtraction.
         let mut carry = 0;
@@ -165,7 +172,11 @@ impl Canonical {
             borrow = first || second;
             difference
         });
-        Self(if borrow { doubled } else { reduced })
+        if borrow {
+            (Self(doubled), false)
+        } else {
+            (Self(reduced), true)
+        }
     }
 }
 
@@ -231,6 +242,24 @@ impl Prime {
         }
         remainder
     }
+
+    /// Advance a residue `r = c mod q` along the doubling step
+    /// `c' = 2 * c - subtracted * p_pallas`, using zero multiplications.
+    #[inline(always)]
+    pub(crate) fn double_sub_mod(self, r: u64, p_mod_q: u64, subtracted: bool) -> u64 {
+        let q = self.modulus;
+        let (d, ov) = r.overflowing_add(r);
+        let d = if ov || d >= q { d.wrapping_sub(q) } else { d };
+        if subtracted {
+            if d >= p_mod_q {
+                d - p_mod_q
+            } else {
+                d.wrapping_add(q - p_mod_q)
+            }
+        } else {
+            d
+        }
+    }
 }
 
 /// A sum of boundedly many 255-bit coefficients fits in five words.
@@ -246,6 +275,17 @@ impl Sum {
             carry = sum >> 64;
         }
         self.0[4] += carry as u64;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn add_sum(&mut self, other: &Self) {
+        let mut carry = 0u128;
+        for (a, &b) in self.0.iter_mut().zip(&other.0) {
+            let sum = u128::from(*a) + u128::from(b) + carry;
+            *a = sum as u64;
+            carry = sum >> 64;
+        }
+        debug_assert_eq!(carry, 0);
     }
 
     fn times(value: Canonical, multiple: u64) -> Self {
@@ -397,6 +437,42 @@ mod tests {
             let twos = (n - 1).trailing_zeros();
             let odd = (n - 1) >> twos;
             assert_eq!(is_prime_montgomery(n, twos, odd), ref_is_prime(n), "n={n}");
+        }
+    }
+
+    #[test]
+    fn borrow_bit_doubling_matches_canonical_residues() {
+        let modulus = Canonical::modulus();
+        let mut transcript = Blake2sTranscript::with_domain("borrow bit doubling test");
+        let primes = sample(&mut transcript);
+        for value in [
+            Fp::ZERO,
+            Fp::ONE,
+            -Fp::ONE,
+            Fp::from(u64::MAX),
+            Fp::from(0x1234_5678_9abc_def0u64) * Fp::from(0xfedc_ba98_7654_3211u64),
+        ] {
+            let initial = Canonical::new(value);
+            let mut cur = initial;
+            let mut sub_bits = [0u64; 4];
+            let mut expected_vals = Vec::with_capacity(256);
+            for j in 0..256 {
+                expected_vals.push(cur);
+                let (next, sub) = cur.double_with_borrow(modulus);
+                if sub {
+                    sub_bits[j / 64] |= 1u64 << (j % 64);
+                }
+                cur = next;
+            }
+            for prime in primes {
+                let p_mod_q = prime.residue(modulus);
+                let mut r = prime.residue(initial);
+                for (j, &canon) in expected_vals.iter().enumerate() {
+                    assert_eq!(r, prime.residue(canon), "j={j}");
+                    let sub = (sub_bits[j / 64] >> (j % 64)) & 1 != 0;
+                    r = prime.double_sub_mod(r, p_mod_q, sub);
+                }
+            }
         }
     }
 }

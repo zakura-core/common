@@ -34,55 +34,63 @@ pub(super) fn row_images<const N: usize>(powers: &Powers, weights: &[Vec<u128>; 
 }
 
 /// Fused verifier `row_images` + `row_claim` + `branches[0]` scaling: avoids
-/// allocating the 2 MiB `stored` table and computes images in L1-hot chunks!
-pub(super) fn fused_row_claim(
+/// allocating the 2 MiB `stored` table, reuses the caller's `row_eq` table,
+/// parallelizes across L1-hot chunks, and fuses both fold terms into one
+/// VPCLMULQDQ reduction.
+pub(super) fn fused_row_claim_with_rows(
     shape: Shape,
     powers: &Powers,
     weights: super::RowWeights<'_>,
     point: &[F],
+    mut rows: Vec<F>,
     target: F,
     scale: F,
 ) -> Option<SumClaimGf<'static>> {
     let (column_point, rest) = point.split_at(shape.columns_log);
-    let (fold_point, row_point) = rest.split_at(FOLD_LOG);
+    let (fold_point, _) = rest.split_at(FOLD_LOG);
     let fold_weights = equality_table(fold_point);
     let alpha0 = fold_weights[0] * scale;
     let alpha1 = fold_weights[1] * scale;
-    let mut rows = equality_table(row_point);
-    const CHUNK: usize = 64;
-    let mut exps0 = [0u64; CHUNK];
-    let mut exps1 = [0u64; CHUNK];
-    let mut img0 = [F::ZERO; CHUNK];
-    let mut img1 = [F::ZERO; CHUNK];
-    let mut term0 = [F::ZERO; CHUNK];
-    let mut term1 = [F::ZERO; CHUNK];
-    for (base, out_chunk) in rows.chunks_mut(CHUNK).enumerate() {
+    const CHUNK: usize = 256;
+    let process_chunk = |base: usize, out_chunk: &mut [F]| {
         let len = out_chunk.len();
         let start = base * CHUNK;
+        let mut img0 = [F::ZERO; CHUNK];
+        let mut img1 = [F::ZERO; CHUNK];
         match weights {
             super::RowWeights::U128(w) => {
+                let mut exps0 = [0u64; CHUNK];
+                let mut exps1 = [0u64; CHUNK];
                 for i in 0..len {
                     exps0[i] = u64::try_from(w[0][start + i]).expect("fp64 row exponent");
                     exps1[i] = u64::try_from(w[1][start + i]).expect("fp64 row exponent");
                 }
+                powers.word_images_batch(&exps0[..len], &mut img0[..len]);
+                powers.word_images_batch(&exps1[..len], &mut img1[..len]);
             }
             super::RowWeights::U64(w) => {
-                exps0[..len].copy_from_slice(&w[0][start..start + len]);
-                exps1[..len].copy_from_slice(&w[1][start..start + len]);
+                powers.word_images_batch(&w[0][start..start + len], &mut img0[..len]);
+                powers.word_images_batch(&w[1][start..start + len], &mut img1[..len]);
             }
         }
-        powers.word_images_batch(&exps0[..len], &mut img0[..len]);
-        powers.word_images_batch(&exps1[..len], &mut img1[..len]);
-        for i in 0..len {
-            img0[i] += F::ONE;
-            img1[i] += F::ONE;
+        crate::binary_field::fused_row_scale(out_chunk, &img0[..len], &img1[..len], alpha0, alpha1);
+    };
+    #[cfg(feature = "multicore")]
+    if cfg!(feature = "experimental-circuit")
+        && rows.len() >= 1024
+        && crate::multicore::current_num_threads() > 1
+    {
+        rows.par_chunks_mut(CHUNK)
+            .enumerate()
+            .for_each(|(base, out_chunk)| process_chunk(base, out_chunk));
+    } else {
+        for (base, out_chunk) in rows.chunks_mut(CHUNK).enumerate() {
+            process_chunk(base, out_chunk);
         }
-        crate::binary_field::mul_scalar_into(&img0[..len], &mut term0[..len], alpha0);
-        crate::binary_field::mul_scalar_into(&img1[..len], &mut term1[..len], alpha1);
-        for i in 0..len {
-            term0[i] += term1[i];
-        }
-        crate::binary_field::mul_assign_slice(out_chunk, &term0[..len]);
+    }
+    #[cfg(not(feature = "multicore"))]
+    for (base, out_chunk) in rows.chunks_mut(CHUNK).enumerate() {
+        process_chunk(base, out_chunk);
     }
     let cols = equality_table(column_point);
     SumClaimGf::new(shape, vec![(rows, cols)], target + F::ONE)
@@ -509,11 +517,35 @@ const ROW_POWER_WINDOW: usize = ROW_IMAGE_BITS.div_ceil(ROW_POWER_WINDOWS);
 pub(super) struct Powers {
     rows: [Vec<F>; ROW_POWER_WINDOWS],
     bytes: [Vec<F>; size_of::<u128>()],
+    bit_pos: [F; 128],
+    bit_neg: [F; 128],
 }
 
-pub(super) static POWERS: LazyLock<Powers> = LazyLock::new(|| Powers {
-    rows: power_tables(ROW_IMAGE_BITS, ROW_POWER_WINDOW),
-    bytes: power_tables(u128::BITS as usize, u8::BITS as usize),
+pub(super) static POWERS: LazyLock<Powers> = LazyLock::new(|| {
+    let rows = power_tables(ROW_IMAGE_BITS, ROW_POWER_WINDOW);
+    let bytes = power_tables(u128::BITS as usize, u8::BITS as usize);
+    let mut bit_pos = [F::ONE; 128];
+    let mut cur = F::from_bits(2);
+    for entry in &mut bit_pos {
+        *entry = cur;
+        cur = cur.square();
+    }
+    let bit_neg = std::array::from_fn(|j| {
+        let exponent = u128::MAX - (1u128 << j);
+        exponent
+            .to_le_bytes()
+            .iter()
+            .zip(&bytes)
+            .rev()
+            .skip_while(|(byte, _)| **byte == 0)
+            .fold(F::ONE, |total, (&byte, table)| total * table[byte as usize])
+    });
+    Powers {
+        rows,
+        bytes,
+        bit_pos,
+        bit_neg,
+    }
 });
 
 fn power_tables<const N: usize>(bits: usize, window_bits: usize) -> [Vec<F>; N] {
@@ -557,6 +589,17 @@ impl Powers {
             .skip_while(|(byte, _)| **byte == 0)
             .fold(F::ONE, |total, (&byte, table)| total * table[byte as usize])
     }
+
+    /// Precomputed image of `+(1 << bit)` (`positive = true`) or `-(1 << bit)`
+    /// (`positive = false`) for `bit < 128`.
+    #[inline]
+    pub(super) fn bit_image(&self, bit: usize, positive: bool) -> F {
+        if positive {
+            self.bit_pos[bit]
+        } else {
+            self.bit_neg[bit]
+        }
+    }
 }
 
 #[cfg(test)]
@@ -574,6 +617,14 @@ mod tests {
         }
         for exponent in [0, 1, 1 << ROW_POWER_WINDOW, u64::MAX] {
             assert_eq!(powers.word_image(exponent), generator.pow(exponent.into()));
+        }
+        for j in 0..128 {
+            assert_eq!(powers.bit_image(j, true), powers.at(1u128 << j), "pos j={j}");
+            assert_eq!(
+                powers.bit_image(j, false),
+                powers.at(u128::MAX - (1u128 << j)),
+                "neg j={j}"
+            );
         }
         assert_eq!(powers.at(0), F::ONE);
         assert_eq!(powers.at(u128::MAX), F::ONE);

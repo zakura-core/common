@@ -8,6 +8,8 @@
 mod integer_folds;
 mod prime_fingerprints;
 
+#[cfg(feature = "multicore")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{num::NonZeroU32, time::Instant};
 
 use ff::{Field, FromUniformBytes, PrimeField};
@@ -475,6 +477,230 @@ fn pallas_bridge(layout: Layout, claim: &Claim<'_>) -> (Vec<(usize, Canonical)>,
     (terms, Canonical::new(target))
 }
 
+struct PallasPadRun {
+    start: usize,
+    initial: Canonical,
+    sub_bits: [u64; 4],
+}
+
+fn pallas_bridge_compact(
+    layout: Layout,
+    claim: &Claim<'_>,
+    witness: Option<&Packed>,
+) -> (
+    Vec<(usize, Canonical)>,
+    Vec<PallasPadRun>,
+    Canonical,
+    Option<prime_fingerprints::Sum>,
+) {
+    let mut column_terms = Vec::with_capacity(COLUMNS * layout.column_bits);
+    let mut target = claim.pallas_target;
+    let mut weight = Fp::ONE;
+    let radix = Fp::from(1u64 << LIMB_BITS);
+    let mut witness_sum = witness.map(|_| prime_fingerprints::Sum::default());
+    for (i, &masked) in claim.announced_columns.iter().enumerate() {
+        target -= weight * Fp::from(masked);
+        let start = layout.column_start() + 64 * i;
+        let mut coefficient = weight;
+        for j in 0..layout.column_bits {
+            let signed = if (masked >> j) & 1 == 0 {
+                coefficient
+            } else {
+                -coefficient
+            };
+            let canonical = Canonical::new(signed);
+            if let (Some(w), Some(sum)) = (witness, &mut witness_sum)
+                && w.bit(start + j)
+            {
+                sum.add(canonical);
+            }
+            column_terms.push((start + j, canonical));
+            coefficient = coefficient.double();
+        }
+        weight *= radix;
+    }
+
+    let modulus = Canonical::modulus();
+    let pallas_start = layout.pallas_start();
+    let build_run = |i: usize, pad_weight: Fp| -> Option<(PallasPadRun, Option<prime_fingerprints::Sum>)> {
+        if pad_weight == Fp::ZERO {
+            return None;
+        }
+        let start = pallas_start + 256 * i;
+        let initial = Canonical::new(-pad_weight);
+        let mut cur = initial;
+        let mut sub_bits = [0u64; 4];
+        let mut local_sum = witness.map(|_| prime_fingerprints::Sum::default());
+        for j in 0..256 {
+            if let (Some(w), Some(sum)) = (witness, &mut local_sum)
+                && w.bit(start + j)
+            {
+                sum.add(cur);
+            }
+            let (next, sub) = cur.double_with_borrow(modulus);
+            if sub {
+                sub_bits[j / 64] |= 1u64 << (j % 64);
+            }
+            cur = next;
+        }
+        Some((
+            PallasPadRun {
+                start,
+                initial,
+                sub_bits,
+            },
+            local_sum,
+        ))
+    };
+
+    #[cfg(feature = "multicore")]
+    let runs_and_sums: Vec<_> = if claim.pallas_weights.len() >= 16
+        && crate::multicore::current_num_threads() > 1
+    {
+        claim
+            .pallas_weights
+            .par_iter()
+            .enumerate()
+            .filter_map(|(i, &w)| build_run(i, w))
+            .collect()
+    } else {
+        claim
+            .pallas_weights
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &w)| build_run(i, w))
+            .collect()
+    };
+    #[cfg(not(feature = "multicore"))]
+    let runs_and_sums: Vec<_> = claim
+        .pallas_weights
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &w)| build_run(i, w))
+        .collect();
+
+    let mut pad_runs = Vec::with_capacity(runs_and_sums.len());
+    for (run, local_sum) in runs_and_sums {
+        if let (Some(sum), Some(local)) = (&mut witness_sum, local_sum) {
+            sum.add_sum(&local);
+        }
+        pad_runs.push(run);
+    }
+    (column_terms, pad_runs, Canonical::new(target), witness_sum)
+}
+
+fn build_prime_factors_verifier(
+    powers: &Powers,
+    column_terms: &[(usize, Canonical)],
+    pad_runs: &[PallasPadRun],
+    target: Canonical,
+    announced: u64,
+    pad: usize,
+    modulus: Canonical,
+    prime: prime_fingerprints::Prime,
+    prime_idx: usize,
+    masked: u64,
+) -> Vec<Factor> {
+    let q = u128::from(prime.modulus);
+    let p_u64 = prime.residue(modulus);
+    let p = u128::from(p_u64);
+    let rhs = ((u128::from(prime.residue(target)) + p * u128::from(announced)) % q) as u64;
+    let col_len = column_terms.len();
+    let pad_terms_len = pad_runs.len() * 256;
+    let total_len = 1 + col_len + pad_terms_len + 2 * QUOTIENT_BITS;
+    let mut factors = vec![Factor::constant(F::ZERO); total_len];
+
+    // 1. Constant factor
+    factors[0] = Factor::constant(negative_image(
+        powers,
+        u128::from(rhs) + u128::from(prime.modulus) * u128::from(masked),
+    ));
+
+    // 2. Column terms
+    {
+        let out = &mut factors[1..1 + col_len];
+        const CHUNK: usize = 64;
+        let mut exps = [0u64; CHUNK];
+        let mut imgs = [F::ZERO; CHUNK];
+        for (chunk_terms, chunk_out) in column_terms.chunks(CHUNK).zip(out.chunks_mut(CHUNK)) {
+            let n = chunk_terms.len();
+            for (e, &(_, c)) in exps[..n].iter_mut().zip(chunk_terms) {
+                *e = prime.residue(c);
+            }
+            powers.word_images_batch(&exps[..n], &mut imgs[..n]);
+            for (dst, (&(bit, _), &img)) in chunk_out.iter_mut().zip(chunk_terms.iter().zip(&imgs[..n]))
+            {
+                *dst = Factor::power(bit, img);
+            }
+        }
+    }
+
+    // 3. Pallas pad runs via zero-mul borrow-bit doubling + batched word images
+    let fill_run = |run: &PallasPadRun, out_run: &mut [Factor]| {
+        let mut exps = [0u64; 256];
+        let mut imgs = [F::ZERO; 256];
+        let mut r = prime.residue(run.initial);
+        for j in 0..256 {
+            exps[j] = r;
+            let sub = (run.sub_bits[j / 64] >> (j % 64)) & 1 != 0;
+            r = prime.double_sub_mod(r, p_u64, sub);
+        }
+        powers.word_images_batch(&exps, &mut imgs);
+        for j in 0..256 {
+            out_run[j] = Factor::power(run.start + j, imgs[j]);
+        }
+    };
+    let pad_slice = &mut factors[1 + col_len..1 + col_len + pad_terms_len];
+    #[cfg(feature = "multicore")]
+    if pad_runs.len() >= 8 && crate::multicore::current_num_threads() > 1 {
+        pad_runs
+            .par_iter()
+            .zip(pad_slice.par_chunks_exact_mut(256))
+            .for_each(|(run, out_run)| fill_run(run, out_run));
+    } else {
+        for (run, out_run) in pad_runs.iter().zip(pad_slice.chunks_exact_mut(256)) {
+            fill_run(run, out_run);
+        }
+    }
+    #[cfg(not(feature = "multicore"))]
+    for (run, out_run) in pad_runs.iter().zip(pad_slice.chunks_exact_mut(256)) {
+        fill_run(run, out_run);
+    }
+
+    // 4. Announced quotient terms
+    let q_start = 1 + col_len + pad_terms_len;
+    let mut q_exps = [0u64; QUOTIENT_BITS];
+    let mut q_imgs = [F::ZERO; QUOTIENT_BITS];
+    for j in 0..QUOTIENT_BITS {
+        let residue = (p << j) % q;
+        let coefficient = if (announced >> j) & 1 == 0 {
+            (q - residue) % q
+        } else {
+            residue
+        };
+        q_exps[j] = coefficient as u64;
+    }
+    powers.word_images_batch(&q_exps, &mut q_imgs);
+    for j in 0..QUOTIENT_BITS {
+        factors[q_start + j] = Factor::power(pad + j, q_imgs[j]);
+    }
+
+    // 5. Masked quotient terms for this prime
+    let m_start = q_start + QUOTIENT_BITS;
+    let prime_pad = pad + 64 * (1 + prime_idx);
+    for j in 0..QUOTIENT_BITS {
+        let exponent = u128::from(prime.modulus) << j;
+        let image = if (masked >> j) & 1 == 0 {
+            negative_image(powers, exponent)
+        } else {
+            powers.at(exponent)
+        };
+        factors[m_start + j] = Factor::power(prime_pad + j, image);
+    }
+
+    factors
+}
+
 fn fingerprint_bridge(
     exchange: &mut Exchange<'_>,
     layout: Layout,
@@ -482,6 +708,114 @@ fn fingerprint_bridge(
     claim: &Claim<'_>,
     witness: Option<&Packed>,
 ) -> Option<Vec<Vec<Factor>>> {
+    if cfg!(feature = "experimental-circuit") {
+        let (column_terms, pad_runs, target, witness_sum) =
+            pallas_bridge_compact(layout, claim, witness);
+        let total_terms = column_terms.len() + pad_runs.len() * 256;
+        let quotient = if let (Some(w), Some(sum)) = (witness, witness_sum) {
+            Some((w, sum.quotient(target, total_terms as u64)?))
+        } else {
+            None
+        };
+        let pad = layout.quotient_start();
+        let announced = masked_quotient(exchange, pad, quotient)?;
+        let modulus = Canonical::modulus();
+        let primes = prime_fingerprints::sample(&mut exchange.transcript);
+
+        if witness.is_none() {
+            // Read all masked quotients sequentially in exact transcript order,
+            // then build all three primes' factor vectors in parallel.
+            let mut masked_qs = [0u64; prime_fingerprints::COUNT];
+            for (i, dst) in masked_qs.iter_mut().enumerate() {
+                *dst = masked_quotient(exchange, pad + 64 * (1 + i), None)?;
+            }
+            #[cfg(feature = "multicore")]
+            if crate::multicore::current_num_threads() > 1 {
+                let checks: Vec<Vec<Factor>> = primes
+                    .into_par_iter()
+                    .enumerate()
+                    .map(|(i, prime)| {
+                        build_prime_factors_verifier(
+                            powers,
+                            &column_terms,
+                            &pad_runs,
+                            target,
+                            announced,
+                            pad,
+                            modulus,
+                            prime,
+                            i,
+                            masked_qs[i],
+                        )
+                    })
+                    .collect();
+                return Some(checks);
+            }
+            return Some(
+                primes
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, prime)| {
+                        build_prime_factors_verifier(
+                            powers,
+                            &column_terms,
+                            &pad_runs,
+                            target,
+                            announced,
+                            pad,
+                            modulus,
+                            prime,
+                            i,
+                            masked_qs[i],
+                        )
+                    })
+                    .collect(),
+            );
+        }
+
+        // Prover path: also uses borrow-bit doubling to avoid 120k Montgomery residues.
+        return primes
+            .into_iter()
+            .enumerate()
+            .map(|(i, prime)| {
+                let q = u128::from(prime.modulus);
+                let p_u64 = prime.residue(modulus);
+                let p = u128::from(p_u64);
+                let rhs =
+                    ((u128::from(prime.residue(target)) + p * u128::from(announced)) % q) as u64;
+                let mut residues = Vec::with_capacity(total_terms + QUOTIENT_BITS);
+                for &(bit, value) in &column_terms {
+                    residues.push((bit, prime.residue(value)));
+                }
+                for run in &pad_runs {
+                    let mut r = prime.residue(run.initial);
+                    for j in 0..256 {
+                        residues.push((run.start + j, r));
+                        let sub = (run.sub_bits[j / 64] >> (j % 64)) & 1 != 0;
+                        r = prime.double_sub_mod(r, p_u64, sub);
+                    }
+                }
+                for j in 0..QUOTIENT_BITS {
+                    let residue = (p << j) % q;
+                    let coefficient = if (announced >> j) & 1 == 0 {
+                        (q - residue) % q
+                    } else {
+                        residue
+                    };
+                    residues.push((pad + j, coefficient as u64));
+                }
+                congruence(
+                    exchange,
+                    powers,
+                    &residues,
+                    rhs,
+                    prime.modulus,
+                    pad + 64 * (1 + i),
+                    witness,
+                )
+            })
+            .collect();
+    }
     let (terms, target) = pallas_bridge(layout, claim);
     let quotient = if let Some(w) = witness {
         let mut sum = prime_fingerprints::Sum::default();
@@ -679,11 +1013,15 @@ pub(super) fn reduce(
         announced.push(masked);
         let factors = (0..bits)
             .map(|j| {
-                let exponent = 1u128 << j;
-                let image = if (masked >> j) & 1 == 0 {
-                    negative_image(powers, exponent)
+                let image = if cfg!(feature = "experimental-circuit") {
+                    powers.bit_image(j, (masked >> j) & 1 != 0)
                 } else {
-                    powers.at(exponent)
+                    let exponent = 1u128 << j;
+                    if (masked >> j) & 1 == 0 {
+                        negative_image(powers, exponent)
+                    } else {
+                        powers.at(exponent)
+                    }
                 };
                 Factor::power(start + j, image)
             })
@@ -828,25 +1166,40 @@ pub(super) fn reduce(
         }
     };
     let branches = [F::ONE + branch, branch];
-    let mut padding = vec![F::ZERO; layout.end_word() * WORD_BITS - layout.first_bit];
-    for tree in trees {
-        let scale = branches[tree.lane / width] * lanes[tree.lane % width];
-        let rows = if lowmem {
-            tree.factors.len()
-        } else {
-            row_low.len()
-        };
-        for (i, factor) in tree.factors.into_iter().enumerate().take(rows) {
-            target += project_factor(
-                factor,
-                scale * row_weight(i),
-                layout.first_bit,
-                &mut padding,
-            );
+    let pad_len = layout.end_word() * WORD_BITS - layout.first_bit;
+    let mut padding = if cfg!(feature = "experimental-circuit") && !lowmem {
+        project_aux_trees_batched(
+            &trees,
+            &branches,
+            &lanes,
+            width,
+            &row_low,
+            layout.first_bit,
+            pad_len,
+            &mut target,
+        )
+    } else {
+        let mut padding = vec![F::ZERO; pad_len];
+        for tree in trees {
+            let scale = branches[tree.lane / width] * lanes[tree.lane % width];
+            let rows = if lowmem {
+                tree.factors.len()
+            } else {
+                row_low.len()
+            };
+            for (i, factor) in tree.factors.into_iter().enumerate().take(rows) {
+                target += project_factor(
+                    factor,
+                    scale * row_weight(i),
+                    layout.first_bit,
+                    &mut padding,
+                );
+            }
         }
-    }
-    drop(row_low);
+        padding
+    };
     let mut result = if let Some(factors) = row_factors {
+        drop(row_low);
         integer_folds::factored_row_claim(
             shape,
             factors,
@@ -857,11 +1210,12 @@ pub(super) fn reduce(
             branches[0],
         )
     } else if verifier_fused {
-        let mut result = integer_folds::fused_row_claim(
+        let mut result = integer_folds::fused_row_claim_with_rows(
             shape,
             powers,
             claim.rows,
             &data_point,
+            row_low,
             target,
             branches[0],
         )?;
@@ -871,6 +1225,7 @@ pub(super) fn reduce(
         columns[active_columns..].fill(F::ZERO);
         result
     } else {
+        drop(row_low);
         let mut result = row_claim(shape, images, &data_point, target)?;
         let [(rows, columns)] = result.terms.as_mut_slice() else {
             unreachable!()
@@ -885,28 +1240,63 @@ pub(super) fn reduce(
     };
     // The data forest sees zeroes at pad addresses. Remove its weights
     // there before opening the actual padded witness.
-    #[cfg(feature = "multicore")]
-    if padding.len() >= 4096
-        && cfg!(feature = "experimental-circuit")
-        && crate::multicore::current_num_threads() > 1
-    {
-        let first_bit = layout.first_bit;
+    if cfg!(feature = "experimental-circuit") && result.row_term.is_none() {
+        let Some((rows, columns)) = result.terms.first() else {
+            unreachable!("one row claim term");
+        };
         let shape_rows = shape.rows();
-        let min_len = padding.len().div_ceil(12).max(2048);
-        padding
-            .par_iter_mut()
-            .enumerate()
-            .with_min_len(min_len)
-            .for_each(|(offset, weight)| {
-                let bit = first_bit + offset;
-                let (row, column) = (bit % shape_rows, bit / shape_rows);
+        let mut bit = layout.first_bit;
+        let mut rem = padding.as_mut_slice();
+        while !rem.is_empty() {
+            let col = bit / shape_rows;
+            let row = bit % shape_rows;
+            let span = (shape_rows - row).min(rem.len());
+            let (part, rest) = rem.split_at_mut(span);
+            let col_val = columns[col];
+            if col_val != F::ZERO {
+                crate::binary_field::mul_add_scalar_in_place(
+                    part,
+                    &rows[row..row + span],
+                    col_val,
+                );
+            }
+            bit += span;
+            rem = rest;
+        }
+    } else {
+        #[cfg(feature = "multicore")]
+        if padding.len() >= 4096
+            && cfg!(feature = "experimental-circuit")
+            && crate::multicore::current_num_threads() > 1
+        {
+            let first_bit = layout.first_bit;
+            let shape_rows = shape.rows();
+            let min_len = padding.len().div_ceil(12).max(2048);
+            padding
+                .par_iter_mut()
+                .enumerate()
+                .with_min_len(min_len)
+                .for_each(|(offset, weight)| {
+                    let bit = first_bit + offset;
+                    let (row, column) = (bit % shape_rows, bit / shape_rows);
+                    *weight += match (&result.row_term, result.terms.first()) {
+                        (Some((rows, columns)), _) => rows(row) * columns[column],
+                        (None, Some((rows, columns))) => rows[row] * columns[column],
+                        (None, None) => unreachable!("one row claim term"),
+                    };
+                });
+        } else {
+            for (offset, weight) in padding.iter_mut().enumerate() {
+                let bit = layout.first_bit + offset;
+                let (row, column) = (bit % shape_rows_val(shape), bit / shape_rows_val(shape));
                 *weight += match (&result.row_term, result.terms.first()) {
                     (Some((rows, columns)), _) => rows(row) * columns[column],
                     (None, Some((rows, columns))) => rows[row] * columns[column],
                     (None, None) => unreachable!("one row claim term"),
                 };
-            });
-    } else {
+            }
+        }
+        #[cfg(not(feature = "multicore"))]
         for (offset, weight) in padding.iter_mut().enumerate() {
             let bit = layout.first_bit + offset;
             let (row, column) = (bit % shape.rows(), bit / shape.rows());
@@ -916,16 +1306,6 @@ pub(super) fn reduce(
                 (None, None) => unreachable!("one row claim term"),
             };
         }
-    }
-    #[cfg(not(feature = "multicore"))]
-    for (offset, weight) in padding.iter_mut().enumerate() {
-        let bit = layout.first_bit + offset;
-        let (row, column) = (bit % shape.rows(), bit / shape.rows());
-        *weight += match (&result.row_term, result.terms.first()) {
-            (Some((rows, columns)), _) => rows(row) * columns[column],
-            (None, Some((rows, columns))) => rows[row] * columns[column],
-            (None, None) => unreachable!("one row claim term"),
-        };
     }
     if lowmem {
         result.sparse = (layout.first_bit, padding);
@@ -985,6 +1365,108 @@ mod tests {
         witness.words[0] ^= 1;
         assert_ne!(product(&witness), F::ONE);
     }
+
+    #[test]
+    fn batched_aux_projection_and_fused_row_claim_match_reference() {
+        let shape = Shape::new(11, 3).unwrap(); // 2048 rows x 8 cols
+        let width = shape.columns() * FOLD_LANES;
+        let row_point: Vec<F> = (0..shape.log_rows())
+            .map(|i| F::from_bits(((i + 3) as u128).wrapping_mul(0x9e37_79b9_7f4a_7c15)))
+            .collect();
+        let row_low = equality_table(&row_point);
+        let lane_point: Vec<F> = (0..shape.columns_log + FOLD_LOG)
+            .map(|i| F::from_bits(((i + 7) as u128).wrapping_mul(0x2360_ed05_1fc6_5da4)))
+            .collect();
+        let lanes = equality_table(&lane_point);
+        let branch = F::from_bits(0x1234_5678_9abc_def1);
+        let branches = [F::ONE + branch, branch];
+        let first_bit = 1024usize;
+        let pad_len = 4096usize;
+
+        // Build >4096 factors across multiple trees (both Some and None addresses,
+        // including zero coefficients and constant F::ONE).
+        let mut trees = Vec::new();
+        for t in 0..4usize {
+            let mut factors = Vec::with_capacity(1500);
+            for i in 0..1500usize {
+                let f = match i % 7 {
+                    0 => Factor::constant(F::ONE),
+                    1 => Factor::constant(F::from_bits((i * 131 + t * 17 + 5) as u128)),
+                    2 => Factor::power(first_bit + (i * 3 + t) % pad_len, F::ONE), // coeff == 0
+                    _ => Factor::power(
+                        first_bit + (i * 19 + t * 37) % pad_len,
+                        F::from_bits(((i + 1) as u128).wrapping_mul(0x5851_f42d_4c95_7f2d) ^ (t as u128)),
+                    ),
+                };
+                factors.push(f);
+            }
+            trees.push(Tree {
+                lane: (t * 5) % (2 * width),
+                factors,
+            });
+        }
+
+        let mut expected_target = F::from_bits(0xdead_beef);
+        let mut expected_pad = vec![F::ZERO; pad_len];
+        for tree in &trees {
+            let scale = branches[tree.lane / width] * lanes[tree.lane % width];
+            for (i, &factor) in tree.factors.iter().enumerate().take(row_low.len()) {
+                expected_target +=
+                    project_factor(factor, scale * row_low[i], first_bit, &mut expected_pad);
+            }
+        }
+
+        let mut got_target = F::from_bits(0xdead_beef);
+        let got_pad = project_aux_trees_batched(
+            &trees,
+            &branches,
+            &lanes,
+            width,
+            &row_low,
+            first_bit,
+            pad_len,
+            &mut got_target,
+        );
+        assert_eq!(got_target, expected_target);
+        assert_eq!(got_pad, expected_pad);
+
+        // Verify fused_row_claim_with_rows against row_images + row_claim + scale.
+        let mut data_point = lane_point;
+        data_point.extend_from_slice(&row_point);
+        let rows_u64 = [
+            (0..shape.rows())
+                .map(|i| (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+                .collect::<Vec<_>>(),
+            (0..shape.rows())
+                .map(|i| (i as u64).wrapping_mul(0x5851_f42d_4c95_7f2d) ^ 0x55aa)
+                .collect::<Vec<_>>(),
+        ];
+        let stored = integer_folds::row_images_u64(&POWERS, &rows_u64);
+        let mut expected_claim = row_claim(
+            shape,
+            gkr::Images::Stored(&stored),
+            &data_point,
+            expected_target,
+        )
+        .unwrap();
+        expected_claim.terms[0]
+            .0
+            .iter_mut()
+            .for_each(|v| *v *= branches[0]);
+
+        let got_claim = integer_folds::fused_row_claim_with_rows(
+            shape,
+            &POWERS,
+            RowWeights::U64(&rows_u64),
+            &data_point,
+            row_low,
+            expected_target,
+            branches[0],
+        )
+        .unwrap();
+        assert_eq!(got_claim.target, expected_claim.target);
+        assert_eq!(got_claim.terms, expected_claim.terms);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1019,6 +1501,147 @@ impl Factor {
             None => coefficient,
         }
     }
+}
+
+fn project_factor_slice(
+    scale: F,
+    row_weights: &[F],
+    factors: &[Factor],
+    start: usize,
+    padding: &mut [F],
+    target: &mut F,
+) {
+    debug_assert_eq!(row_weights.len(), factors.len());
+    const CHUNK: usize = 256;
+    let mut coeffs = [F::ZERO; CHUNK];
+    let mut prods = [F::ZERO; CHUNK];
+    let mut base = 0;
+    while base < factors.len() {
+        let len = (factors.len() - base).min(CHUNK);
+        let fchunk = &factors[base..base + len];
+        for (dst, factor) in coeffs[..len].iter_mut().zip(fchunk) {
+            let c = F::from_bytes(factor.coefficient);
+            *dst = match factor.address {
+                Some(_) => c,
+                None => c + F::ONE,
+            };
+        }
+        crate::binary_field::mul_slices(
+            &row_weights[base..base + len],
+            &coeffs[..len],
+            &mut prods[..len],
+        );
+        crate::binary_field::mul_scalar_in_place(&mut prods[..len], scale);
+        for (factor, &prod) in fchunk.iter().zip(&prods[..len]) {
+            match factor.address {
+                Some(bit) => {
+                    if factor.coefficient != [0u8; 16] {
+                        padding[(bit.get() - 1) as usize - start] += prod;
+                    }
+                }
+                None => {
+                    *target += prod;
+                }
+            }
+        }
+        base += len;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_aux_trees_batched(
+    trees: &[Tree],
+    branches: &[F; 2],
+    lanes: &[F],
+    width: usize,
+    row_low: &[F],
+    first_bit: usize,
+    pad_len: usize,
+    target: &mut F,
+) -> Vec<F> {
+    const UNIT: usize = 1024;
+    let mut units: Vec<(F, usize, &[Factor])> = Vec::with_capacity(trees.len() + 192);
+    let mut total_factors = 0usize;
+    for tree in trees {
+        let scale = branches[tree.lane / width] * lanes[tree.lane % width];
+        let take = tree.factors.len().min(row_low.len());
+        total_factors += take;
+        let mut offset = 0;
+        while offset < take {
+            let end = (offset + UNIT).min(take);
+            units.push((scale, offset, &tree.factors[offset..end]));
+            offset = end;
+        }
+    }
+
+    #[cfg(feature = "multicore")]
+    {
+        let threads = crate::multicore::current_num_threads();
+        if threads > 1 && total_factors >= 4096 && units.len() >= 4 {
+            let num_workers = threads.min(8).min(units.len());
+            let next_unit = AtomicUsize::new(0);
+            let mut accs: Vec<(Vec<F>, F)> = (0..num_workers)
+                .into_par_iter()
+                .map(|_| {
+                    let mut local_pad = vec![F::ZERO; pad_len];
+                    let mut local_target = F::ZERO;
+                    loop {
+                        let idx = next_unit.fetch_add(1, Ordering::Relaxed);
+                        if idx >= units.len() {
+                            break;
+                        }
+                        let (scale, offset, slice) = units[idx];
+                        project_factor_slice(
+                            scale,
+                            &row_low[offset..offset + slice.len()],
+                            slice,
+                            first_bit,
+                            &mut local_pad,
+                            &mut local_target,
+                        );
+                    }
+                    (local_pad, local_target)
+                })
+                .collect();
+            for &(_, local_t) in &accs {
+                *target += local_t;
+            }
+            let (first, rest) = accs.split_first_mut().unwrap();
+            first
+                .0
+                .par_chunks_mut(4096)
+                .enumerate()
+                .for_each(|(c, dst)| {
+                    let start = c * 4096;
+                    let end = start + dst.len();
+                    for (src, _) in rest.iter() {
+                        for (d, &s) in dst.iter_mut().zip(&src[start..end]) {
+                            *d += s;
+                        }
+                    }
+                });
+            return accs.into_iter().next().unwrap().0;
+        }
+    }
+
+    let mut padding = vec![F::ZERO; pad_len];
+    for (scale, offset, slice) in units {
+        project_factor_slice(
+            scale,
+            &row_low[offset..offset + slice.len()],
+            slice,
+            first_bit,
+            &mut padding,
+            target,
+        );
+    }
+    padding
+}
+
+#[cfg(feature = "multicore")]
+#[inline]
+fn shape_rows_val(shape: Shape) -> usize {
+    shape.rows()
 }
 
 fn project_factor(factor: Factor, weight: F, start: usize, weights: &mut [F]) -> F {
