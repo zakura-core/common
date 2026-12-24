@@ -8,7 +8,9 @@ use halo2_proofs::plonk::Circuit;
 use hinoki::{BinaryCircuitBuilder, BinaryWire, CellAddress, CircuitLayout, advice_column_index};
 use pasta_curves::pallas;
 
-use crate::utilities::hinoki::binary_arx::{Word, commit_word, constant_word, mix, try_word};
+use crate::utilities::hinoki::binary_arx::{
+    Mixing, Word, commit_word, constant_word, derive_word, try_word,
+};
 
 pub use super::message_bits;
 use super::{
@@ -19,6 +21,31 @@ use super::{
 
 const WORD_BITS: usize = u64::BITS as usize;
 const BLOCK_BITS: usize = BLOCK_BYTES * u8::BITS as usize;
+
+#[cfg(feature = "unstable-hinoki-temporary-products")]
+#[path = "blake2b_temporary.rs"]
+pub mod temporary;
+
+const BLAKE2S_ROTATIONS: [usize; 4] = [16, 12, 8, 7];
+// RFC 7693 §2.6: the BLAKE2s IV is the high half of each BLAKE2b word.
+const IV_S: [u32; DIGEST_WORDS] = {
+    let mut iv = [0; DIGEST_WORDS];
+    let mut i = 0;
+    while i < DIGEST_WORDS {
+        iv[i] = (super::IV[i] >> 32) as u32;
+        i += 1;
+    }
+    iv
+};
+
+fn initial_state_s(personalization: &[u8; 8]) -> State<32> {
+    let mut h = IV_S;
+    h[0] ^= super::PARAMETER_WORD as u32 | 32;
+    for (word, bytes) in h[6..].iter_mut().zip(personalization.as_chunks::<4>().0) {
+        *word ^= u32::from_le_bytes(*bytes);
+    }
+    h.map(|word| constant_word(u64::from(word)))
+}
 
 /// Hash a byte-aligned message with unkeyed, personalized BLAKE2b-512.
 ///
@@ -73,6 +100,31 @@ pub fn hash_288(
     Ok(digest)
 }
 
+/// Hash as [`hash`] does, with a digest of `WORDS` 64-bit words, for a digest that goes on
+/// to other gates. BLAKE2b hashes the digest length too, so this is not a truncation.
+///
+/// The digest wires need not be allocated slots. [`BinaryCircuitBuilder::assign`] allocates
+/// one before it is bound to a cell.
+///
+/// # Errors
+///
+/// As for [`hash`].
+pub fn hash_unassigned<const WORDS: usize>(
+    circuit: &mut BinaryCircuitBuilder,
+    personalization: &[u8; PERSONALIZATION_BYTES],
+    message: &[BinaryWire],
+) -> Result<[[BinaryWire; WORD_BITS]; WORDS], &'static str> {
+    const { assert!(1 <= WORDS && WORDS <= DIGEST_WORDS) };
+    let digest_bytes = (WORDS * super::WORD_BYTES) as u8;
+    let initial = initial_state(personalization, digest_bytes).map(constant_word::<WORD_BITS>);
+    let state = hash_blocks(circuit, initial, 0, message, CompressionLayout::Standard)?;
+    let mut digest = array::from_fn(|_| constant_word(0));
+    for (output, word) in digest.iter_mut().zip(state) {
+        *output = derive_word(circuit, word)?;
+    }
+    Ok(digest)
+}
+
 /// Hash a byte-aligned message with unkeyed, personalized BLAKE2s-256.
 ///
 /// BLAKE2s uses eight 32-bit digest words and an eight-byte personalization.
@@ -103,34 +155,7 @@ pub fn hash_256s_with_shared_rounds(
     if varying.start > varying.end || varying.end > personalization.len() * u8::BITS as usize {
         return Err("invalid BLAKE2s personalization bit range");
     }
-    if !message.len().is_multiple_of(u8::BITS as usize) {
-        return Err("BLAKE2s input must contain whole bytes");
-    }
-    if circuit.folds_constants() {
-        for wire in message {
-            circuit.validate(wire)?;
-        }
-    }
-    const IV: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    const ROTATIONS: [usize; 4] = [16, 12, 8, 7];
-    const BLOCK_WORDS_S: usize = 16;
-    const BLOCK_BITS_S: usize = 64 * u8::BITS as usize;
-    const PARAMETER_WORD: u32 = 0x0101_0000 | 32;
-
-    let mut h: [Word<32>; 8] = array::from_fn(|i| {
-        let mut value = IV[i];
-        if i == 0 {
-            value ^= PARAMETER_WORD;
-        } else if i == 6 {
-            value ^= u32::from_le_bytes(personalization[..4].try_into().unwrap());
-        } else if i == 7 {
-            value ^= u32::from_le_bytes(personalization[4..].try_into().unwrap());
-        }
-        constant_word(u64::from(value))
-    });
+    let mut h = initial_state_s(personalization);
     let aligned = !varying.is_empty();
     if aligned {
         // The last two 32-bit words already include the tag XORed with the IV.
@@ -141,49 +166,7 @@ pub fn hash_256s_with_shared_rounds(
         }
         circuit.projection_boundary();
     }
-    let blocks = message.len().div_ceil(BLOCK_BITS_S).max(1);
-    for index in 0..blocks {
-        let end = ((index + 1) * BLOCK_BITS_S).min(message.len());
-        let bits = &message[index * BLOCK_BITS_S..end];
-        let block: [Word<32>; BLOCK_WORDS_S] = array::from_fn(|word| {
-            array::from_fn(|bit| bits.get(word * 32 + bit).cloned().unwrap_or_default())
-        });
-        let mut iv = IV;
-        let count = (end / u8::BITS as usize) as u64;
-        iv[4] ^= count as u32;
-        iv[5] ^= (count >> 32) as u32;
-        if index + 1 == blocks {
-            iv[6] = !iv[6];
-        }
-        let mut state: [Word<32>; BLOCK_WORDS_S] = array::from_fn(|i| {
-            if i < 8 {
-                h[i].clone()
-            } else {
-                constant_word(u64::from(iv[i - 8]))
-            }
-        });
-        for order in SIGMA {
-            for (positions, words) in MIX_COLUMNS.into_iter().zip(order.as_chunks::<2>().0) {
-                mix(
-                    circuit,
-                    &mut state,
-                    positions,
-                    &block[words[0]],
-                    &block[words[1]],
-                    ROTATIONS,
-                )?;
-            }
-        }
-        for i in 0..8 {
-            let previous = h[i].clone();
-            h[i] = try_word(|bit| {
-                previous[bit]
-                    .clone()
-                    .xor(&state[i][bit])?
-                    .xor(&state[i + 8][bit])
-            })?;
-        }
-    }
+    let h = hash_blocks(circuit, h, 0, message, CompressionLayout::Standard)?;
     let mut digest = array::from_fn(|_| constant_word(0));
     for (output, word) in digest.iter_mut().zip(h) {
         *output = commit_word(circuit, word)?;
@@ -194,7 +177,7 @@ pub fn hash_256s_with_shared_rounds(
     Ok(digest)
 }
 
-type State = [Word<WORD_BITS>; DIGEST_WORDS];
+type State<const W: usize = WORD_BITS> = [Word<W>; DIGEST_WORDS];
 
 /// The constrained chaining value after one non-final BLAKE2b-512 block.
 ///
@@ -285,83 +268,115 @@ impl BlockPrefix {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum CompressionLayout {
     Standard,
     Chained,
     Aligned,
+    #[cfg(feature = "unstable-hinoki-temporary-products")]
+    Temporary(temporary::Block),
 }
 
-fn hash_blocks(
+fn hash_blocks<const W: usize>(
     circuit: &mut BinaryCircuitBuilder,
-    mut h: State,
+    mut h: State<W>,
     prefix_bytes: usize,
     message: &[BinaryWire],
     layout: CompressionLayout,
-) -> Result<State, &'static str> {
+) -> Result<State<W>, &'static str> {
     if !message.len().is_multiple_of(u8::BITS as usize) {
-        return Err("BLAKE2b input must contain whole bytes");
+        return Err(if W == 32 {
+            "BLAKE2s input must contain whole bytes"
+        } else {
+            "BLAKE2b input must contain whole bytes"
+        });
     }
-
     if circuit.folds_constants() {
         for wire in message {
             circuit.validate(wire)?;
         }
     }
-    // BLAKE2b compresses one final block even when the message is empty.
-    let blocks = message.len().div_ceil(BLOCK_BITS).max(1);
+    // Both variants compress one final block even for an empty message.
+    let block_bits = BLOCK_WORDS * W;
+    let blocks = message.len().div_ceil(block_bits).max(1);
     for index in 0..blocks {
-        let end = ((index + 1) * BLOCK_BITS).min(message.len());
-        let bits = &message[index * BLOCK_BITS..end];
+        let end = ((index + 1) * block_bits).min(message.len());
+        let bits = &message[index * block_bits..end];
         let count = prefix_bytes + end / u8::BITS as usize;
         compress(circuit, &mut h, bits, count, index + 1 == blocks, layout)?;
     }
     Ok(h)
 }
 
-fn compress(
+fn compress<const W: usize>(
     circuit: &mut BinaryCircuitBuilder,
-    h: &mut State,
+    h: &mut State<W>,
     bits: &[BinaryWire],
     count: usize,
     last: bool,
     layout: CompressionLayout,
 ) -> Result<(), &'static str> {
-    let mut block: [Word<WORD_BITS>; BLOCK_WORDS] = array::from_fn(|word| {
-        array::from_fn(|bit| {
-            bits.get(word * WORD_BITS + bit)
-                .cloned()
-                .unwrap_or_default()
-        })
+    let mut block: [Word<W>; BLOCK_WORDS] = array::from_fn(|word| {
+        array::from_fn(|bit| bits.get(word * W + bit).cloned().unwrap_or_default())
     });
-    let iv = compression_iv(count, last);
-    let mut state: [Word<WORD_BITS>; BLOCK_WORDS] = array::from_fn(|i| {
+    let iv = if W == 32 {
+        let mut iv = IV_S;
+        iv[COUNTER_WORD] ^= count as u32;
+        iv[COUNTER_WORD + 1] ^= ((count as u64) >> 32) as u32;
+        if last {
+            iv[6] = !iv[6];
+        }
+        iv.map(u64::from)
+    } else {
+        compression_iv(count, last)
+    };
+    let mut state: [Word<W>; BLOCK_WORDS] = array::from_fn(|i| {
         if i < DIGEST_WORDS {
             h[i].clone()
         } else {
             constant_word(iv[i - DIGEST_WORDS])
         }
     });
-    if layout == CompressionLayout::Aligned && bits.len() == BLOCK_BITS {
-        // Tree nodes may contain expressions from previous gadgets. Copy
-        // every bit through an equality gate before the repeated rounds.
-        for bit in block.iter_mut().flatten() {
-            *bit = circuit.assign(core::mem::take(bit), None)?;
+    let words = match layout {
+        CompressionLayout::Aligned if bits.len() == BLOCK_WORDS * W => {
+            // Keep each aligned tree input in a committed slot.
+            for bit in block.iter_mut().flatten() {
+                *bit = circuit.assign(core::mem::take(bit), None)?;
+            }
+            let counter = &mut state[DIGEST_WORDS + COUNTER_WORD];
+            *counter = commit_word(circuit, counter.clone())?;
+            circuit.projection_boundary();
+            BLOCK_WORDS
         }
-        let counter = &mut state[DIGEST_WORDS + COUNTER_WORD];
-        *counter = commit_word(circuit, counter.clone())?;
-        circuit.projection_boundary();
-    }
-    for round in 0..ROUNDS {
+        #[cfg(feature = "unstable-hinoki-temporary-products")]
+        CompressionLayout::Temporary(plan) => {
+            plan.prepare(circuit, &mut block, &mut state, h, bits.len())?
+        }
+        _ => BLOCK_WORDS,
+    };
+    let (rounds, rotations) = if W == 32 {
+        (SIGMA.len(), BLAKE2S_ROTATIONS)
+    } else {
+        (ROUNDS, BLAKE2B_ROTATIONS)
+    };
+    for round in 0..rounds {
         let order = SIGMA[round % SIGMA.len()];
-        for (positions, [x, y]) in MIX_COLUMNS.into_iter().zip(order.as_chunks::<2>().0) {
-            mix(
+        for (lane, positions) in MIX_COLUMNS.into_iter().enumerate() {
+            let pair = order.as_chunks::<2>().0[lane];
+            let mixing = match layout {
+                #[cfg(feature = "unstable-hinoki-temporary-products")]
+                CompressionLayout::Temporary(_) => Mixing::Temporary {
+                    // The last four mixes are the diagonal step of the final round.
+                    final_use: round + 1 == rounds && lane >= MIX_COLUMNS.len() / 2,
+                },
+                _ => Mixing::Standard,
+            };
+            mixing.mix(
                 circuit,
                 &mut state,
                 positions,
-                &block[*x],
-                &block[*y],
-                BLAKE2B_ROTATIONS,
+                pair.map(|i| block[..words].get(i)),
+                rotations,
             )?;
         }
     }
@@ -374,15 +389,16 @@ fn compress(
         })?;
         *word = match layout {
             CompressionLayout::Standard => next,
-            // Keep each intermediate bit a single expression when chaining
-            // many blocks, without adding a committed slot for it.
+            // Keep intermediate bits as one expression when chaining blocks.
             CompressionLayout::Chained if !last => {
                 try_word(|bit| circuit.derive(next[bit].clone()))?
             }
+            #[cfg(feature = "unstable-hinoki-temporary-products")]
+            CompressionLayout::Temporary(plan) => plan.commit(circuit, i, next)?,
             _ => commit_word(circuit, next)?,
         };
     }
-    if layout != CompressionLayout::Standard {
+    if !matches!(layout, CompressionLayout::Standard) {
         circuit.projection_boundary();
     }
     Ok(())
@@ -1367,8 +1383,16 @@ mod tests {
                         let message: Vec<_> = inputs.iter().map(|_| builder.input().unwrap()).collect();
                         let digest = hash(&mut builder, &personalization, &message).unwrap();
                         let digest_slots: Vec<_> = digest.iter().flatten().map(|bit| builder.wire_index(bit).unwrap()).collect();
+                        // A 256-bit digest has its own parameter block.
+                        let short: [_; 4] = hash_unassigned(&mut builder, &personalization, &message).unwrap();
+                        let short_slots: Vec<_> = short.into_iter().flatten().map(|bit| {
+                            let bit = builder.assign(bit, None).unwrap();
+                            builder.wire_index(&bit).unwrap()
+                        }).collect();
                         let circuit = builder.build().unwrap();
                         let bits = circuit.evaluate(&inputs).unwrap();
+                        let short = blake2b_simd::Params::new().hash_length(32).personal(&personalization).hash(&bytes[..length]);
+                        prop_assert!(short_slots.into_iter().map(|slot| bits[slot]).eq(short.as_bytes().iter().copied().flat_map(byte_bits)));
                         let actual: Vec<_> = digest_slots.into_iter().map(|slot| bits[slot]).collect();
                         let expected = blake2b_simd::Params::new().personal(&personalization).hash(&bytes[..length]);
                         let expected: Vec<_> = expected.as_bytes().iter().copied().flat_map(byte_bits).collect();

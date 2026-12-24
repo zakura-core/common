@@ -37,6 +37,13 @@ $\sum_{k=0}^{w-1} 2^k b_{u+k}$. For instance, the bits $(1, 1, 0, 1)$ in
 increasing index order encode 11. The equations refer to values decoded from
 these slots.
 
+A slot's width bounds its value below $2^w$, which is how Hinoki range-checks a
+cell. A circuit can require a width for every cell of an advice column with
+`ConstraintSystem::require_advice_width`, and the width holds for whatever a
+copy constraint identifies such a cell with, a public input included. The
+other widths come from range gates with small roots, lookup tables, public
+inputs, and binary bindings.
+
 For each proof, Halo 2 runs synthesis and retains the advice cells that the
 compiled relation reads. Hinoki evaluates the witness recipe, packs the derived
 values and binary trace into one bit array, and pads it to the grid selected by
