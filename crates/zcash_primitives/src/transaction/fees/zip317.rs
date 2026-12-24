@@ -39,21 +39,12 @@ pub const PQ_INPUT_BYTES_PER_ACTION: usize = 800;
 /// [ZIP 317]: https//zips.z.cash/zip-0317
 pub const P2PKH_STANDARD_OUTPUT_SIZE: usize = 34;
 
-/// The number of bytes of an Ironwood action's opaque payload that one logical action
-/// pays for. An Ironwood bundle of the opaque payload variant pays, for each action, one more
-/// logical action per started chunk of this many bytes of its entry, so that a
-/// 1,088-byte payload costs three extra logical actions.
-pub const OPAQUE_PAYLOAD_BYTES_PER_ACTION: usize = 500;
-
-/// Counts each Ironwood Action once, plus one logical action for each started
-/// 500 bytes of its payload. Empty and absent payloads add no chunks.
-///
+/// Charges one logical action plus four for each fixed 1,600-byte payload.
 /// Returns `None` if the logical action count would overflow `usize`.
 pub fn ironwood_logical_actions(ironwood: IronwoodFeeInputs) -> Option<usize> {
-    let chunks_per_action = ironwood
-        .opaque_payload_len
-        .map_or(0, |len| len.get().div_ceil(OPAQUE_PAYLOAD_BYTES_PER_ACTION));
-    ironwood.action_count.checked_mul(1 + chunks_per_action)
+    ironwood
+        .action_count
+        .checked_mul(if ironwood.has_opaque_payloads { 5 } else { 1 })
 }
 
 /// The minimum conventional fee computed from the standard [ZIP 317] constants. Equivalent to
@@ -370,8 +361,6 @@ mod tests {
 
     use zcash_protocol::{consensus::BlockHeight, value::Zatoshis};
 
-    use orchard::bundle::opaque_payloads::OpaquePayloadLen;
-
     use super::{FeeRule, MARGINAL_FEE, ironwood_logical_actions};
     use crate::transaction::fees::{FeeRule as _, IronwoodFeeInputs, transparent::InputSize};
 
@@ -407,7 +396,7 @@ mod tests {
             0,
             IronwoodFeeInputs {
                 action_count: usize::MAX / 2 + 1,
-                opaque_payload_len: Some(OpaquePayloadLen::new(1).unwrap()),
+                has_opaque_payloads: true,
             },
         );
         assert_eq!(
@@ -491,11 +480,11 @@ mod tests {
         let actions = |count: usize| (MARGINAL_FEE * count).unwrap();
         // Ten single-key inputs sharing one authorization: (7,903 + 5 * 9 * 43) / 800.
         assert_eq!(fee(&[], &[7_903], &[43; 9]), actions(13));
-        // Two Ironwood actions with 501-byte entries add six logical actions
+        // Two Ironwood actions with payloads add ten logical actions
         // to the thirteen for the shared inputs.
         let ironwood = IronwoodFeeInputs {
             action_count: 2,
-            opaque_payload_len: Some(OpaquePayloadLen::new(501).unwrap()),
+            has_opaque_payloads: true,
         };
         assert_eq!(
             FeeRule::standard()
@@ -512,7 +501,7 @@ mod tests {
                     ironwood,
                 )
                 .unwrap(),
-            actions(19)
+            actions(23)
         );
         // 512 of them: (7,903 + 5 * 511 * 43) / 800.
         assert_eq!(fee(&[], &[7_903], &[43; 511]), actions(148));
@@ -651,54 +640,24 @@ mod tests {
     fn fee_rule_prices_ironwood_payloads_before_combining_pools() {
         let ironwood = IronwoodFeeInputs {
             action_count: 2,
-            opaque_payload_len: Some(OpaquePayloadLen::new(1120).unwrap()),
+            has_opaque_payloads: true,
         };
-        // Two Ironwood Actions cost eight logical actions, plus one Orchard Action.
-        assert_eq!(fee_for(1, ironwood), (MARGINAL_FEE * 9usize).unwrap());
+        // Two Ironwood Actions cost ten logical actions, plus one Orchard Action.
+        assert_eq!(fee_for(1, ironwood), (MARGINAL_FEE * 11usize).unwrap());
     }
 
-    /// The number of actions of the bundles the opaque payloads fee tests price.
-    const OPAQUE_PAYLOAD_ACTIONS: usize = 3;
-
-    /// Each action of a bundle of the opaque payload variant pays one more logical action per
-    /// started 500 bytes of its entry.
     #[test]
-    fn opaque_payloads_add_a_logical_action_per_started_chunk() {
-        /// A nonstandard payload length spanning three fee chunks.
-        const LONG_PAYLOAD_LEN: usize = 1088;
-        for (len, chunks) in [
-            (0, 0),
-            (1, 1),
-            (499, 1),
-            (500, 1),
-            (501, 2),
-            (LONG_PAYLOAD_LEN, 3),
-            (1120, 3),
-            (1188, 3),
-            (1600, 4),
-            (2000, 4),
-            (2001, 5),
-            (OpaquePayloadLen::MAX.get(), 5),
-        ] {
-            let ironwood = IronwoodFeeInputs {
-                action_count: OPAQUE_PAYLOAD_ACTIONS,
-                opaque_payload_len: Some(OpaquePayloadLen::new(len).unwrap()),
-            };
-            let logical = ironwood_logical_actions(ironwood).unwrap();
-            assert_eq!(
-                logical,
-                OPAQUE_PAYLOAD_ACTIONS * (1 + chunks),
-                "length {len}"
-            );
-            assert_eq!(
-                fee_for(0, ironwood),
-                (MARGINAL_FEE * logical).unwrap(),
-                "length {len}"
-            );
-        }
+    fn variant_two_prices_padding_too() {
         assert_eq!(
-            ironwood_logical_actions(IronwoodFeeInputs::without_payloads(OPAQUE_PAYLOAD_ACTIONS)),
-            Some(OPAQUE_PAYLOAD_ACTIONS)
+            ironwood_logical_actions(IronwoodFeeInputs {
+                action_count: 2,
+                has_opaque_payloads: true
+            }),
+            Some(10)
+        );
+        assert_eq!(
+            ironwood_logical_actions(IronwoodFeeInputs::without_payloads(2)),
+            Some(2)
         );
     }
 }
