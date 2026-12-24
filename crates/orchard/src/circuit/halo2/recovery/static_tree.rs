@@ -3,13 +3,14 @@
 //! A leaf holds a note commitment, its ephemeral key and the part of its ciphertext that
 //! holds the note, with no digest of the rest of the ciphertext.
 //!
-//! The hash is BLAKE2s-256, as in the Ironwood tree of [`super::tree`]. The leaves, the
-//! empty leaf and each level of nodes have a personalization of their own, which also names
-//! the pool. A tree fills from the left, and the hash of an empty subtree stands for the
-//! part that no leaf has reached.
+//! Every hash has an address of its own: its pool, its layer, and the position of the
+//! leftmost leaf below it. So a second preimage is no easier to find for there being many
+//! hashes in the trees. A tree fills from the left, and a node with no right child hashes
+//! its left child alone. There is no hash of an empty subtree.
 //!
-//! The specification has keyed BLAKE3 instead, with the position of each node in its key,
-//! and a node with no right child hashes its left child alone.
+//! That is the tree of the specification, except for its hash. The specification has the
+//! address in the key of BLAKE3. This has BLAKE2s-256, as the Ironwood tree of
+//! [`super::tree`] does, with a shorter form of the address in its personalization.
 
 use alloc::vec::Vec;
 
@@ -17,15 +18,15 @@ use crate::note::ExtractedNoteCommitment;
 
 use super::{
     FIELD_BYTES,
-    tree::{Digest, LEVEL_BYTE, Personalization, tree_hash},
+    tree::{Digest, Personalization, tree_hash},
 };
 
 /// The height of the tree. The specification has not fixed it. It must cover every position
 /// that the pool used before it closed, and this is the height that its cost model takes.
 pub(super) const DEPTH: usize = 27;
 
-/// A closed pool, by its byte in the personalizations of its tree. The compiler refuses two
-/// pools with the same byte.
+/// A closed pool, by its byte in the addresses of its tree. The compiler refuses two pools
+/// with the same byte.
 #[derive(Clone, Copy)]
 #[repr(u8)]
 pub(super) enum Pool {
@@ -41,49 +42,35 @@ impl Pool {
     }
 }
 
-/// What a personalization hashes, as in the tags of [`super::tree`]. The byte of the pool
-/// replaces the one at [`POOL_BYTE`], so the leaves of Orchard hash under `STO1Leaf`.
-const LEAF_TAG: Personalization = *b"ST_1Leaf";
-const EMPTY_TAG: Personalization = *b"ST_1Empt";
-/// The last byte holds the level of the node.
-const NODE_TAG: Personalization = *b"ST_1Nod\0";
-const POOL_BYTE: usize = 2;
-const _: () = assert!(DEPTH <= 1 << u8::BITS);
+/// The layer of the hashes of the leaves' contents. The layer of a node is its level, from
+/// zero for the parents of the leaves.
+pub(super) const LEAF_LAYER: u8 = 0xff;
+const _: () = assert!(DEPTH <= u32::BITS as usize);
 
 /// The part of a note ciphertext that holds the note itself, without its memo.
 pub(super) const CIPHERTEXT_BYTES: usize = 52;
 pub(super) const LEAF_BYTES: usize = 2 * FIELD_BYTES + CIPHERTEXT_BYTES;
 
-/// The personalization of the hash that `tag` names, in the tree of `pool`.
-fn personalization(mut tag: Personalization, pool: Pool) -> Personalization {
-    tag[POOL_BYTE] = pool as u8;
-    tag
+/// The start of an address, before its position: the pool and the layer.
+pub(super) fn domain(pool: Pool, layer: u8) -> [u8; 4] {
+    [b'S', b'T', pool as u8, layer]
 }
 
-/// The personalization of the hash of a leaf's contents.
-pub(super) fn leaf_tag(pool: Pool) -> Personalization {
-    personalization(LEAF_TAG, pool)
+/// The personalization that holds the address of a hash.
+fn address(pool: Pool, layer: u8, position: u32) -> Personalization {
+    let mut address = [0; blake2s_simd::PERSONALBYTES];
+    let (start, end) = address.split_at_mut(size_of::<u32>());
+    start.copy_from_slice(&domain(pool, layer));
+    end.copy_from_slice(&position.to_le_bytes());
+    address
 }
 
-/// The personalization of the hash of a node at `level`, from its two children.
-pub(super) fn node_tag(pool: Pool, level: usize) -> Personalization {
-    let mut tag = NODE_TAG;
-    tag[LEVEL_BYTE] = level as u8;
-    personalization(tag, pool)
-}
-
-/// Hash a node at `level` from its children.
-fn node(pool: Pool, level: usize, left: &Digest, right: &Digest) -> Digest {
-    tree_hash(node_tag(pool, level), &[&left[..], right].concat())
-}
-
-/// The hash of an empty subtree at each level, from the empty leaf up to an empty tree.
-fn empty(pool: Pool) -> [Digest; DEPTH + 1] {
-    let mut empty = [tree_hash(personalization(EMPTY_TAG, pool), &[]); DEPTH + 1];
-    for level in 0..DEPTH {
-        empty[level + 1] = node(pool, level, &empty[level], &empty[level]);
-    }
-    empty
+/// Hash the node at `level` above the leaf at `position`, from its left child and its right
+/// child, if it has one.
+fn node(pool: Pool, level: usize, position: u32, left: &Digest, right: Option<&Digest>) -> Digest {
+    let leftmost = position & (u32::MAX << level << 1);
+    let children = [&left[..], right.map_or(&[], |right| &right[..])].concat();
+    tree_hash(address(pool, level as u8, leftmost), &children)
 }
 
 /// What the tree keeps of a note: its commitment, and what its owner needs to decrypt it.
@@ -104,9 +91,9 @@ impl StaticLeaf {
         encoded
     }
 
-    /// The hash of the leaf in the tree of `pool`.
-    fn digest(&self, pool: Pool) -> Digest {
-        tree_hash(leaf_tag(pool), &self.encoded())
+    /// The hash of the leaf at `position` in the tree of `pool`.
+    fn digest(&self, pool: Pool, position: u32) -> Digest {
+        tree_hash(address(pool, LEAF_LAYER, position), &self.encoded())
     }
 }
 
@@ -115,22 +102,24 @@ impl StaticLeaf {
 pub(super) struct StaticPath {
     pub(super) leaf: StaticLeaf,
     pub(super) position: u32,
-    /// The sibling of the node at each level, from the leaf up.
-    pub(super) siblings: [Digest; DEPTH],
+    /// The sibling of the node at each level, from the leaf up. A right child always has one.
+    pub(super) siblings: [Option<Digest>; DEPTH],
 }
 
 impl StaticPath {
-    /// The root that the path computes in the tree of `pool`.
-    pub(super) fn root(&self, pool: Pool) -> Digest {
-        let mut digest = self.leaf.digest(pool);
+    /// The root that the path computes in the tree of `pool`. There is none if a right child
+    /// has no sibling.
+    pub(super) fn root(&self, pool: Pool) -> Option<Digest> {
+        let mut digest = self.leaf.digest(pool, self.position);
         for (level, sibling) in self.siblings.iter().enumerate() {
-            digest = if self.position >> level & 1 == 0 {
-                node(pool, level, &digest, sibling)
+            let (left, right) = if self.position >> level & 1 == 0 {
+                (&digest, sibling.as_ref())
             } else {
-                node(pool, level, sibling, &digest)
+                (sibling.as_ref()?, Some(&digest))
             };
+            digest = node(pool, level, self.position, left, right);
         }
-        digest
+        Some(digest)
     }
 }
 
@@ -138,7 +127,6 @@ impl StaticPath {
 pub(super) struct StaticTree {
     leaves: Vec<StaticLeaf>,
     levels: Vec<Vec<Digest>>,
-    empty: [Digest; DEPTH + 1],
 }
 
 impl StaticTree {
@@ -148,26 +136,23 @@ impl StaticTree {
         if leaves.is_empty() || leaves.len() as u64 > 1 << DEPTH {
             return None;
         }
-        let empty = empty(pool);
         let mut levels = Vec::with_capacity(DEPTH + 1);
         levels.push(
             leaves
                 .iter()
-                .map(|leaf| leaf.digest(pool))
+                .zip(0..)
+                .map(|(leaf, position)| leaf.digest(pool, position))
                 .collect::<Vec<_>>(),
         );
         for level in 0..DEPTH {
             let parents = levels[level]
                 .chunks(2)
-                .map(|pair| node(pool, level, &pair[0], pair.get(1).unwrap_or(&empty[level])))
+                .zip((0..).step_by(2 << level))
+                .map(|(pair, position)| node(pool, level, position, &pair[0], pair.get(1)))
                 .collect();
             levels.push(parents);
         }
-        Some(Self {
-            leaves,
-            levels,
-            empty,
-        })
+        Some(Self { leaves, levels })
     }
 
     pub(super) fn root(&self) -> Digest {
@@ -181,8 +166,7 @@ impl StaticTree {
             leaf: *self.leaves.get(index)?,
             position,
             siblings: core::array::from_fn(|level| {
-                let sibling = self.levels[level].get((index >> level) ^ 1);
-                *sibling.unwrap_or(&self.empty[level])
+                self.levels[level].get((index >> level) ^ 1).copied()
             }),
         })
     }
@@ -203,23 +187,24 @@ mod tests {
             })
             .collect();
         let last = blake2s_simd::Params::new()
-            .personal(b"STO1Leaf")
+            .personal(b"STO\xff\x04\0\0\0")
             .hash(&leaves[4].encoded());
         let tree = StaticTree::build(Pool::Orchard, leaves).unwrap();
         assert_eq!(tree.levels[0][4][..], *last.as_bytes());
-        // An independent hashlib vector, which also covers the nodes and the empty subtrees.
+        // An independent hashlib vector, which also covers the nodes with one child.
         assert_eq!(
             tree.root(),
             [
-                37, 69, 33, 177, 115, 222, 107, 253, 150, 117, 202, 3, 65, 47, 154, 34, 245, 163,
-                236, 222, 28, 39, 227, 217, 87, 84, 101, 110, 149, 108, 239, 84,
+                185, 135, 15, 54, 99, 241, 46, 111, 41, 215, 182, 56, 25, 253, 5, 166, 55, 34, 191,
+                155, 168, 44, 115, 175, 70, 99, 210, 201, 196, 133, 51, 207,
             ]
         );
         for position in 0..u32::from(LEAVES) {
-            assert_eq!(
-                tree.path(position).unwrap().root(Pool::Orchard),
-                tree.root()
-            );
+            let mut path = tree.path(position).unwrap();
+            assert_eq!(path.root(Pool::Orchard), Some(tree.root()));
+            // Only a left child can lack a sibling.
+            path.siblings[0] = None;
+            assert_eq!(path.root(Pool::Orchard).is_none(), position & 1 == 1);
         }
         assert!(tree.path(LEAVES.into()).is_none());
         assert!(StaticTree::build(Pool::Orchard, Vec::new()).is_none());
