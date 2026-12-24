@@ -188,7 +188,11 @@ fn bit_sumcheck(
     #[cfg(feature = "multicore")]
     let use_table_par = |tables_len: usize, row_len: usize| {
         let threads = crate::multicore::current_num_threads();
-        tables_len > 1 && row_len >= (1 << 12) && threads > 1 && threads <= 12
+        if cfg!(feature = "experimental-circuit") {
+            tables_len > 1 && row_len >= 512 && threads > 1
+        } else {
+            tables_len > 1 && row_len >= (1 << 12) && threads > 1 && threads <= 12
+        }
     };
     while rows[0].len() > 1 {
         let coefficients = prefetched_coeffs.take().or_else(|| {
@@ -263,6 +267,60 @@ fn bit_sumcheck(
                     .map(step)
                     .fold([F::ZERO; 2], sum_pair);
                 packed = Some(lookup);
+                prefetched_coeffs = Some(next_c);
+                continue;
+            } else if next_round == PACKED_ROW_ROUNDS && cfg!(feature = "experimental-circuit") {
+                let lookup = BitLinearMap::new(&equality_table(&point)).into_first_table();
+                let next_half = rows[0].len() / 2;
+                let step = |(table, weights): (&mut RowWitness, &mut Vec<F>)| match table {
+                    RowWitness::Packed { words, coefficient } => {
+                        binary_field::bind_pairs_in_place(weights, challenge);
+                        weights.truncate(next_half);
+                        let scaled;
+                        let table_lut = if *coefficient == F::ONE {
+                            &lookup
+                        } else {
+                            scaled = lookup.map(|v| v * *coefficient);
+                            &scaled
+                        };
+                        let mut values = Vec::with_capacity(words.len() * (u64::BITS as usize / 8));
+                        for &word in words.iter() {
+                            for byte in word.to_le_bytes() {
+                                values.push(table_lut[usize::from(byte)]);
+                            }
+                        }
+                        let c = binary_field::sumcheck_dot_round(&values, weights);
+                        *table = RowWitness::Dense(values);
+                        c
+                    }
+                    RowWitness::Dense(values) => {
+                        let c = binary_field::fold_sumcheck_dot_round(values, weights, challenge);
+                        values.truncate(next_half);
+                        weights.truncate(next_half);
+                        c
+                    }
+                };
+                #[cfg(feature = "multicore")]
+                let next_c = if use_table_par(tables.len(), rows[0].len()) {
+                    tables
+                        .par_iter_mut()
+                        .zip(&mut rows)
+                        .map(step)
+                        .the_best_reduce(|| [F::ZERO; 2], sum_pair)
+                } else {
+                    tables
+                        .iter_mut()
+                        .zip(&mut rows)
+                        .map(step)
+                        .fold([F::ZERO; 2], sum_pair)
+                };
+                #[cfg(not(feature = "multicore"))]
+                let next_c = tables
+                    .iter_mut()
+                    .zip(&mut rows)
+                    .map(step)
+                    .fold([F::ZERO; 2], sum_pair);
+                packed = None;
                 prefetched_coeffs = Some(next_c);
                 continue;
             } else if next_round > PACKED_ROW_ROUNDS {
@@ -940,8 +998,40 @@ impl<'a> RowWitness<'a> {
 }
 
 fn combine_columns(shape: Shape, weights: &[F], witness: &Packed) -> Vec<F> {
-    let mut values = vec![F::ZERO; shape.rows()];
     let words = shape.rows() / 64;
+    #[cfg(feature = "multicore")]
+    if cfg!(feature = "experimental-circuit")
+        && words >= 256
+        && crate::multicore::current_num_threads() > 1
+    {
+        let active: Vec<(usize, F)> = weights
+            .iter()
+            .enumerate()
+            .filter_map(|(col, &w)| (w != F::ZERO).then_some((col, w)))
+            .collect();
+        let mut values = vec![F::ZERO; shape.rows()];
+        if active.is_empty() {
+            return values;
+        }
+        let chunk_words = words.div_ceil(12).max(64);
+        values
+            .par_chunks_mut(chunk_words * 64)
+            .enumerate()
+            .for_each(|(c_idx, dst)| {
+                let w_start = c_idx * chunk_words;
+                let w_len = dst.len() / 64;
+                for &(column, weight) in &active {
+                    let col_slice = &witness.words[column * words + w_start..][..w_len];
+                    for (i, &bits) in col_slice.iter().enumerate() {
+                        for bit in set_bits(u128::from(bits)) {
+                            dst[i * 64 + bit] += weight;
+                        }
+                    }
+                }
+            });
+        return values;
+    }
+    let mut values = vec![F::ZERO; shape.rows()];
     for (column, &weight) in weights
         .iter()
         .enumerate()
@@ -1116,5 +1206,102 @@ mod tests {
         let mut actual = original;
         bind(&mut actual, x);
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn parallel_combine_columns_and_round3_match_reference() {
+        let shape = Shape::new(14, 3).unwrap(); // 16_384 rows, 8 columns
+        let total_words = (shape.rows() / 64) * shape.columns();
+        let witness = Packed {
+            words: (0..total_words)
+                .map(|i| (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0xa5a5_5a5a_f0f0_0f0f)
+                .collect(),
+        };
+        let col_weights: Vec<F> = (0..shape.columns())
+            .map(|c| {
+                if c % 2 == 0 {
+                    F::from_bits((c as u128 + 5).wrapping_mul(0x1234_5678_9abc_def1))
+                } else {
+                    F::ZERO
+                }
+            })
+            .collect();
+        let actual = combine_columns(shape, &col_weights, &witness);
+        let words_per_col = shape.rows() / 64;
+        let mut expected = vec![F::ZERO; shape.rows()];
+        for (col, &w) in col_weights.iter().enumerate() {
+            if w == F::ZERO {
+                continue;
+            }
+            for (i, &bits) in witness.words[col * words_per_col..][..words_per_col]
+                .iter()
+                .enumerate()
+            {
+                for bit in set_bits(u128::from(bits)) {
+                    expected[i * 64 + bit] += w;
+                }
+            }
+        }
+        assert_eq!(actual, expected);
+
+        // Full ring_switch round-trip with multi-column + single-column Packed terms across 16_384 rows
+        // (exercises parallel Round 3 Packed->Dense unpack + bind + dot_round).
+        let row_a: Vec<F> = (0..shape.rows())
+            .map(|i| F::from_bits((i as u128 + 1).wrapping_mul(0x1357_9bdf_2468_ace1)))
+            .collect();
+        let row_b: Vec<F> = (0..shape.rows())
+            .map(|i| F::from_bits((i as u128 + 7).wrapping_mul(0xfedc_ba98_7654_3211)))
+            .collect();
+        let mut col_single = vec![F::ZERO; shape.columns()];
+        col_single[3] = F::from_bits(0x7777_8888_9999_aaaa);
+        let target_a: F = actual
+            .iter()
+            .zip(&row_a)
+            .fold(F::ZERO, |acc, (&a, &b)| acc + a * b);
+        let single_vals = combine_columns(shape, &col_single, &witness);
+        let target_b: F = single_vals
+            .iter()
+            .zip(&row_b)
+            .fold(F::ZERO, |acc, (&a, &b)| acc + a * b);
+        let total_target = target_a + target_b;
+
+        let pads: Vec<F> = (0..2 * shape.log_bits())
+            .map(|i| F::from_bits((i as u128 + 11).wrapping_mul(0x55aa_33cc_11ee_7799)))
+            .collect();
+
+        let claim_p = SumClaimGf::new(
+            shape,
+            vec![
+                (row_a.clone(), col_weights.clone()),
+                (row_b.clone(), col_single.clone()),
+            ],
+            total_target,
+        )
+        .unwrap();
+        let mut ex_p = Exchange {
+            transcript: crate::transcript::Blake2sTranscript::with_domain("ring_switch_r3_test"),
+            wire: super::super::Wire::new(),
+            compact_work: false,
+        };
+        let term_p = bit_sumcheck(&mut ex_p, shape, claim_p, Some(&witness), Some(&pads))
+            .expect("prover bit_sumcheck failed");
+        let proof_bytes = ex_p.into_bytes();
+
+        let claim_v = SumClaimGf::new(
+            shape,
+            vec![(row_a, col_weights), (row_b, col_single)],
+            total_target,
+        )
+        .unwrap();
+        let mut ex_v = Exchange {
+            transcript: crate::transcript::Blake2sTranscript::with_domain("ring_switch_r3_test"),
+            wire: super::super::Wire::Verify(&proof_bytes),
+            compact_work: false,
+        };
+        let term_v = bit_sumcheck(&mut ex_v, shape, claim_v, None, None)
+            .expect("verifier bit_sumcheck failed");
+        assert_eq!(term_v.point, term_p.point);
+        assert_eq!(term_v.target, term_p.target);
+        assert_eq!(term_v.weight, term_p.weight);
     }
 }
