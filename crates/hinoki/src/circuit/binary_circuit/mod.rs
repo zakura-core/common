@@ -283,6 +283,9 @@ impl BinaryCircuit {
 
     // The aligned plan retains the count after the verifier drops all level indices.
     pub(crate) fn temporary_count(&self) -> usize {
+        if let Some(compact) = &self.compact {
+            return compact.temporaries.count;
+        }
         #[cfg(feature = "std")]
         if let Some(count) = self
             .projection
@@ -305,7 +308,10 @@ impl BinaryCircuit {
         }
     }
 
-    fn project_constants(&self) -> [Vec<u64>; 3] {
+    /// The constants of the gates, left factors and right factors, then of the
+    /// temporary products' affine parts and factors, after substituting every
+    /// derived wire that isn't a temporary product.
+    fn project_constants(&self) -> [[Vec<u64>; 3]; 2] {
         let mut derived = Vec::with_capacity(self.derived.len());
         let evaluate = |affine: &Affine, derived: &[bool]| {
             self.fold_wires(affine, affine.constant(), |value, wire| match wire {
@@ -313,8 +319,10 @@ impl BinaryCircuit {
                 Wire::Derived(i) => value ^ derived[i as usize],
             })
         };
-        for affine in &self.derived {
-            derived.push(evaluate(affine, &derived));
+        let mut hidden = self.hidden.iter().peekable();
+        for (i, affine) in self.derived.iter().enumerate() {
+            let temporary = hidden.next_if(|t| t.derived_index as usize == i);
+            derived.push(temporary.is_none() && evaluate(affine, &derived));
         }
         let pack = |flags: &mut dyn Iterator<Item = bool>| {
             let mut words = Vec::new();
@@ -338,22 +346,18 @@ impl BinaryCircuit {
                     .map(|f| evaluate(&f[factor], &derived)),
             )
         });
-        [gates, left, right]
+        let form = |temporary: &TemporaryProduct, i: usize| match i {
+            0 => evaluate(&self.derived[temporary.derived_index as usize], &derived),
+            _ => evaluate(&temporary.factors[i - 1], &derived),
+        };
+        let temporaries = [0, 1, 2].map(|i| pack(&mut self.hidden.iter().map(|t| form(t, i))));
+        [[gates, left, right], temporaries]
     }
 
     pub(crate) fn projection_constant_indices(&self) -> [impl Iterator<Item = usize> + '_; 3] {
-        self.projected_constants.each_ref().map(|words| {
-            words.iter().copied().enumerate().flat_map(|(i, mut bits)| {
-                core::iter::from_fn(move || {
-                    if bits == 0 {
-                        return None;
-                    }
-                    let position = bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    Some(i * 64 + position)
-                })
-            })
-        })
+        self.projected_constants
+            .each_ref()
+            .map(|words| set_bits(words))
     }
 
     fn store_wires(&mut self, wires: Vec<Wire>) -> Range<usize> {
@@ -476,15 +480,16 @@ impl BinaryCircuit {
 
     /// Evaluate the gates using exactly one value for every allocated input.
     pub fn evaluate(&self, values: &[bool]) -> Result<Vec<bool>, &'static str> {
-        self.evaluate_recording_products(values, |_| {})
+        self.evaluate_recording_products(values, |_, _| {})
     }
 
     /// Record ordinary product pairs in gate order, then temporary pairs
     /// in declaration order. The proof indexes these two ranges separately.
+    /// A compacted circuit's indices follow the sumchecks' orders instead.
     pub(crate) fn evaluate_recording_products(
         &self,
         values: &[bool],
-        mut record: impl FnMut([bool; 2]),
+        mut record: impl FnMut(usize, [bool; 2]),
     ) -> Result<Vec<bool>, &'static str> {
         if let Some(compact) = &self.compact {
             return compact.evaluate_recording_products(values, record);
@@ -505,6 +510,7 @@ impl BinaryCircuit {
             bits[slot as usize] = value;
         }
         let mut additions = self.additions.iter().peekable();
+        let mut products = 0..self.products.len();
         for (index, (gate, factors, through)) in self.scheduled_gates().enumerate() {
             while let Some(addition) = additions.next_if(|add| add.before_gate == index) {
                 addition.evaluate(&mut bits[..self.bits]);
@@ -529,7 +535,7 @@ impl BinaryCircuit {
             let product = factors.is_some_and(|[a, b]| {
                 let a = self.evaluate_affine(a, &bits);
                 let b = self.evaluate_affine(b, &bits);
-                record([a, b]);
+                record(products.next().expect("a product gate"), [a, b]);
                 a & b
             });
             bits[gate.output as usize] = self.evaluate_affine(&gate.linear, &bits) ^ product;
@@ -540,8 +546,8 @@ impl BinaryCircuit {
         if extra.len() != self.hidden.len() {
             return Err("unevaluated product");
         }
-        for pair in extra {
-            record(pair);
+        for (index, pair) in (self.products.len()..).zip(extra) {
+            record(index, pair);
         }
         bits.truncate(self.bits);
         Ok(bits)
@@ -1203,7 +1209,7 @@ impl BinaryCircuitBuilder {
         circuit.alignment = self.alignment;
         drop(self.shared_forms);
         if circuit.hidden.is_empty() {
-            circuit.projected_constants = circuit.project_constants();
+            [circuit.projected_constants, _] = circuit.project_constants();
         } else {
             let mut depths = Vec::<usize>::with_capacity(circuit.derived.len());
             let mut next = 0usize;
@@ -1279,6 +1285,20 @@ impl BinaryCircuitBuilder {
     }
 }
 
+/// The positions of the bits set in `words`, in order.
+pub(crate) fn set_bits(words: &[u64]) -> impl Iterator<Item = usize> + '_ {
+    words.iter().copied().enumerate().flat_map(|(i, mut bits)| {
+        core::iter::from_fn(move || {
+            if bits == 0 {
+                return None;
+            }
+            let position = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            Some(i * 64 + position)
+        })
+    })
+}
+
 /// One step of the evaluation schedule, as [`BinaryCircuit::walk_forward`] visits it.
 #[cfg(feature = "device-key")]
 pub(crate) enum Scheduled<'a> {
@@ -1290,6 +1310,13 @@ pub(crate) enum Scheduled<'a> {
     },
     /// A derived wire's definition, scheduled before the first gate that may use it.
     Derived { index: usize, affine: &'a Affine },
+    /// A derived wire that is a temporary product, scheduled like the others.
+    Temporary {
+        index: usize,
+        temporary: usize,
+        affine: &'a Affine,
+        factors: &'a [Affine; 2],
+    },
     /// A word addition writing its output and carry slots.
     Addition(&'a word_additions::Addition),
 }
@@ -1311,11 +1338,39 @@ impl BinaryCircuit {
     /// it through the compressed form; verifying needs the uncompacted circuit.
     #[cfg(feature = "device-key")]
     pub(crate) fn compact(&mut self) {
-        let compact = crate::lowmem::CompactBinary::new(self);
+        use crate::lowmem::compact::{
+            CompactBinary, GATES, PRODUCTS, Places, TEMPORARIES, Temporaries,
+        };
+
+        let [gates, products] = self
+            .projection
+            .as_ref()
+            .and_then(|plan| plan.permutations())
+            .unwrap_or_default();
+        let mut hidden = vec![0; self.hidden.len()];
+        if let Some(level) = self.levels.get(1) {
+            for (place, &product) in (0..).zip(&level.products) {
+                hidden[product as usize] = place;
+            }
+        }
+        let places = Places([gates, products, hidden]);
+        let [[gates, left, right], temporary] = self.project_constants();
+        self.projected_constants = [
+            places.reorder(GATES, &gates),
+            places.reorder(PRODUCTS, &left),
+            places.reorder(PRODUCTS, &right),
+        ];
+        let temporaries = Temporaries {
+            count: self.hidden.len(),
+            constants: temporary.map(|words| places.reorder(TEMPORARIES, &words)),
+        };
+        let compact = CompactBinary::new(self, &places, temporaries);
         self.gates = Vec::new();
         self.products = Vec::new();
         self.product_factors = Vec::new();
         self.derived = Vec::new();
+        self.hidden = Vec::new();
+        self.levels = Vec::new();
         self.derivation_steps = Vec::new();
         self.wire_offsets = Vec::new();
         self.wide_wire_offsets = HashMap::new();
@@ -1332,6 +1387,7 @@ impl BinaryCircuit {
     pub(crate) fn walk_forward<'a>(&'a self, mut visit: impl FnMut(Scheduled<'a>)) {
         let mut additions = self.additions.iter().peekable();
         let mut steps = self.derivation_steps.iter().peekable();
+        let mut hidden = self.hidden.iter().enumerate().peekable();
         let mut next_derived = 0;
         let mut product = 0;
         for (index, gate) in self.gates.iter().enumerate() {
@@ -1341,7 +1397,16 @@ impl BinaryCircuit {
             if let Some(&(_, last)) = steps.next_if(|step| step.0 as usize == index) {
                 let end = last as usize + 1;
                 for (index, affine) in (next_derived..).zip(&self.derived[next_derived..end]) {
-                    visit(Scheduled::Derived { index, affine });
+                    let product = hidden.next_if(|(_, t)| t.derived_index as usize == index);
+                    visit(match product {
+                        Some((temporary, product)) => Scheduled::Temporary {
+                            index,
+                            temporary,
+                            affine,
+                            factors: &product.factors,
+                        },
+                        None => Scheduled::Derived { index, affine },
+                    });
                 }
                 next_derived = end;
             }
@@ -1529,7 +1594,7 @@ mod tests {
                 assert_eq!(bits[indices[1]], a & b);
                 let mut products = Vec::new();
                 let recorded = circuit
-                    .evaluate_recording_products(&[a, b], |pair| products.push(pair))
+                    .evaluate_recording_products(&[a, b], |_, pair| products.push(pair))
                     .unwrap();
                 assert_eq!(recorded, bits);
                 assert_eq!(products, [[a, b], [a & b, a ^ b]]);

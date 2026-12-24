@@ -408,20 +408,13 @@ impl HinokiKey {
     ///
     /// # Panics
     ///
-    /// Panics if the circuit's projection is aligned or it has temporary
-    /// products. Alignment reorders the sumchecks for the verifier, and a
-    /// device key keeps only the ordinary order.
+    /// Panics if a temporary product reads another. Each level of them would
+    /// take another walk of the schedule.
     pub fn into_device(self) -> DeviceKey {
         let mut key = self;
-        let projection = key.relation.binary.projection.as_ref();
         assert!(
-            projection.is_none_or(|plan| !plan.is_aligned()),
-            "a device key can't use aligned projection"
-        );
-        assert_eq!(
-            key.relation.binary.temporary_count(),
-            0,
-            "a device key can't use temporary products"
+            key.relation.binary.levels.len() <= 2,
+            "a device key can't use nested temporary products"
         );
         key.relation.binary.compact();
         DeviceKey { key }
@@ -443,8 +436,9 @@ impl DeviceKey {
     }
 
     /// The key as `DeviceKey::from_bytes` reads it: in postcard, the format
-    /// version, the transcript domain the key binds with its length, and the
-    /// key, then the BLAKE3 digest of those bytes.
+    /// version, the transcript domain the key binds with its length, the key,
+    /// and for a circuit with aligned slots or temporary products their order
+    /// and constants, then the BLAKE3 digest of those bytes.
     /// [`DeviceKey::into_bytes_and_frames`] writes it with the schedule frames
     /// apart.
     ///
@@ -455,11 +449,22 @@ impl DeviceKey {
     /// [`DeviceKey::bytes_digest`] with a digest pinned in its firmware.
     #[cfg(feature = "device-key")]
     pub fn to_bytes(&self) -> Vec<u8> {
+        let relation = &self.key.relation;
         let key = crate::proof::StoredKey(&self.key);
-        seal(
-            postcard::to_allocvec(&(DEVICE_KEY_VERSION, self.key.domain, key))
-                .expect("the key serializes"),
-        )
+        let mut body = postcard::to_allocvec(&(DEVICE_KEY_VERSION, self.key.domain, key))
+            .expect("the key serializes");
+        let order = relation
+            .separated_binary
+            .as_ref()
+            .and_then(|binary| binary.order.as_ref());
+        let compact = relation.binary.compact.as_ref();
+        let temporaries = &compact
+            .expect("a device key's schedule is compact")
+            .temporaries;
+        if order.is_some() || temporaries.count != 0 {
+            body = postcard::to_extend(&(order, temporaries), body).expect("the order serializes");
+        }
+        seal(body)
     }
 
     /// The digest that ends `bytes`, if it is the digest of the bytes before
@@ -563,7 +568,8 @@ impl DeviceKey {
     /// Read a key [`DeviceKey::to_bytes`] wrote for the transcript domain
     /// `domain`. Returns `None` if the bytes don't end with their digest, the
     /// format version differs, the stored domain isn't `domain`, the key
-    /// doesn't parse or bytes remain after it.
+    /// doesn't parse or bytes remain after it. A build without `std` reads no
+    /// key with aligned slots or temporary products.
     ///
     /// These checks catch a corrupted, mismatched or truncated key, not a
     /// malicious one, whose author can recompute the digest. A device must
@@ -581,6 +587,15 @@ impl DeviceKey {
             return None;
         }
         let (crate::proof::LoadedKey(mut key), rest) = postcard::take_from_bytes(rest).ok()?;
+        #[cfg(feature = "std")]
+        let rest = if rest.is_empty() {
+            rest
+        } else {
+            let ((order, temporaries), rest) = postcard::take_from_bytes(rest).ok()?;
+            key.relation.separated_binary.as_mut()?.order = order;
+            key.relation.binary.compact.as_mut()?.temporaries = temporaries;
+            rest
+        };
         if !rest.is_empty() {
             return None;
         }

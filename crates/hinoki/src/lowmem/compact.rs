@@ -5,10 +5,14 @@
 //! same tag (gate, product gate or derivation), shifted by the change in the
 //! step's slot and derived-wire counters. Bit slices of one word operation
 //! then encode as repeated small residuals, which the frame compresses well.
+//!
+//! Gates, products and temporary products carry their places in the sumchecks.
+//! Where those aren't consecutive, as in the interleaved blocks of an aligned
+//! circuit, the schedule holds a run: the next place and the stride after it.
 
 use crate::circuit::binary_circuit::word_additions::Bit;
 #[cfg(feature = "device-key")]
-use crate::circuit::binary_circuit::{Affine, BinaryCircuit, Scheduled, Wire};
+use crate::circuit::binary_circuit::{Affine, BinaryCircuit, Scheduled, Wire, set_bits};
 use alloc::{vec, vec::Vec};
 
 /// Steps per chunk, and wires plus word addition operand bits per chunk. They
@@ -28,9 +32,17 @@ const GATE: u8 = 1;
 const PRODUCT_GATE: u8 = 2;
 const DERIVATION: u8 = 3;
 const ADDITION: u8 = 4;
-/// The tags from [`GATE`] to [`DERIVATION`] predict their wires. Additions
-/// code their bits against their output instead.
-const PREDICTED_TAGS: usize = (DERIVATION - GATE + 1) as usize;
+const TEMPORARY: u8 = 5;
+/// Moves the next place of [`GATES`], [`PRODUCTS`] or [`TEMPORARIES`].
+const RUN: u8 = 6;
+/// The tags from [`GATE`] to [`TEMPORARY`] predict their wires, except that
+/// additions code their bits against their output instead.
+const PREDICTED_TAGS: usize = (TEMPORARY - GATE + 1) as usize;
+
+/// The sumcheck places a schedule counts, each with its own run.
+pub(crate) const GATES: usize = 0;
+pub(crate) const PRODUCTS: usize = 1;
+pub(crate) const TEMPORARIES: usize = 2;
 
 /// A form's constant bit and its range in [`Steps::wires`].
 #[derive(Clone, Copy, Debug)]
@@ -40,7 +52,8 @@ pub(crate) struct Form {
     len: u32,
 }
 
-/// One scheduled step of a decoded chunk.
+/// One scheduled step of a decoded chunk. A gate's `index`, its product's and
+/// `temporary` are places in the sumchecks.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Step {
     Addition {
@@ -53,6 +66,13 @@ pub(crate) enum Step {
     Derived {
         index: u32,
         form: Form,
+    },
+    /// The derived wire `index` of the form `linear` plus a product.
+    Temporary {
+        index: u32,
+        temporary: u32,
+        linear: Form,
+        factors: [Form; 2],
     },
     Gate {
         index: u32,
@@ -123,6 +143,55 @@ pub(crate) struct CompactBinary {
     /// The most keys a reverse walk's [`super::LiveMap`] holds at once, which
     /// sizes its table.
     pub(crate) live_peak: usize,
+    /// Kept apart in a key's bytes, see [`super::DeviceKey::to_bytes`].
+    #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
+    pub(crate) temporaries: Temporaries,
+}
+
+/// How many temporary products a circuit has, and the constants of their
+/// affine parts and factors, in sumcheck order, once every other derived wire
+/// is substituted.
+#[derive(Clone, Default)]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
+pub(crate) struct Temporaries {
+    pub(crate) count: usize,
+    pub(crate) constants: [Vec<u64>; 3],
+}
+
+/// The sumcheck place of each gate, product and temporary product, by
+/// construction index. An empty list keeps the construction order.
+#[cfg(feature = "device-key")]
+pub(crate) struct Places(pub(crate) [Vec<u32>; 3]);
+
+#[cfg(feature = "device-key")]
+impl Places {
+    pub(crate) fn at(&self, kind: usize, index: usize) -> u32 {
+        self.0[kind].get(index).copied().unwrap_or(index as u32)
+    }
+
+    /// The distance to the place after `index`'s, or one if that isn't later.
+    fn stride(&self, kind: usize, index: usize) -> u32 {
+        let next = self.0[kind].get(index + 1);
+        next.and_then(|next| next.checked_sub(self.at(kind, index)))
+            .unwrap_or(1)
+    }
+
+    /// Reorders the bits of `words`, one per member of `kind`, by place.
+    pub(crate) fn reorder(&self, kind: usize, words: &[u64]) -> Vec<u64> {
+        let mut out = Vec::new();
+        for index in set_bits(words) {
+            let place = self.at(kind, index) as usize;
+            if place / 64 >= out.len() {
+                out.resize(place / 64 + 1, 0);
+            }
+            out[place / 64] |= 1 << (place % 64);
+        }
+        out.shrink_to_fit();
+        out
+    }
 }
 
 impl core::fmt::Debug for CompactBinary {
@@ -338,11 +407,12 @@ struct Encoder {
     // Operand bits of the chunk's word additions, which a walk decodes beside
     // the wires.
     bits: usize,
-    gate: u32,
-    product: u32,
+    // The next place of each kind and the stride after it.
+    next: [u32; 3],
+    stride: [u32; 3],
     derived: u32,
     last_output: u32,
-    start: (u32, u32, u32, u32),
+    start: ([u32; 3], u32, u32),
 }
 
 #[cfg(feature = "device-key")]
@@ -350,12 +420,12 @@ impl Encoder {
     fn flush(&mut self) {
         let mut frame = zstd::bulk::compress(&self.out, 19).expect("zstd compression");
         frame.shrink_to_fit();
-        let (gate, product, derived, last_output) = self.start;
+        let (next, derived, last_output) = self.start;
         self.chunks.push(Chunk {
             frame,
             raw: self.out.len() as u32,
-            gate,
-            product,
+            gate: next[GATES],
+            product: next[PRODUCTS],
             derived,
             last_output,
         });
@@ -364,7 +434,27 @@ impl Encoder {
         self.steps = 0;
         self.wires.clear();
         self.bits = 0;
-        self.start = (self.gate, self.product, self.derived, self.last_output);
+        // A chunk starts with unit strides, and without a place for its first
+        // temporary product.
+        self.next[TEMPORARIES] = 0;
+        self.stride = [1; 3];
+        self.start = (self.next, self.derived, self.last_output);
+    }
+
+    /// Takes the place of member `index` of `kind`, after a run unless the
+    /// decoder expects that place.
+    fn place(&mut self, places: &Places, kind: usize, index: usize) {
+        let place = places.at(kind, index);
+        if place != self.next[kind] {
+            self.stride[kind] = places.stride(kind, index);
+            self.out.extend_from_slice(&[RUN, kind as u8]);
+            varint(
+                &mut self.out,
+                zigzag(i64::from(place) - i64::from(self.next[kind])),
+            );
+            varint(&mut self.out, u64::from(self.stride[kind]));
+        }
+        self.next[kind] = place + self.stride[kind];
     }
 
     fn forms(circuit: &BinaryCircuit, forms: &[&Affine], wires: &mut Vec<u32>, out: &mut Vec<u8>) {
@@ -381,11 +471,19 @@ impl Encoder {
         }
     }
 
-    fn step(&mut self, circuit: &BinaryCircuit, step: Scheduled<'_>) {
+    fn step(&mut self, circuit: &BinaryCircuit, places: &Places, step: Scheduled<'_>) {
         // The wires or operand bits the step adds to the decoded chunk.
         let (wires, bits) = match &step {
             Scheduled::Addition(addition) => (0, addition.inputs().count() * addition.width),
             Scheduled::Derived { affine, .. } => (circuit.wires(affine).len(), 0),
+            Scheduled::Temporary {
+                affine,
+                factors: [l, r],
+                ..
+            } => {
+                let wires = [affine, l, r].map(|form| circuit.wires(form).len());
+                (wires.iter().sum(), 0)
+            }
             Scheduled::Gate { gate, factors, .. } => (
                 circuit.wires(&gate.linear).len()
                     + factors.map_or(0, |(_, [l, r])| {
@@ -434,13 +532,30 @@ impl Encoder {
                     .encode(&mut self.out, DERIVATION, references, &self.wires, start);
                 self.derived += 1;
             }
+            Scheduled::Temporary {
+                index,
+                temporary,
+                affine,
+                factors: [left, right],
+            } => {
+                assert_eq!(index as u32, self.derived);
+                self.place(places, TEMPORARIES, temporary);
+                self.out.push(TEMPORARY);
+                let forms = [affine, left, right];
+                Self::forms(circuit, &forms, &mut self.wires, &mut self.out);
+                let references = [self.last_output, self.derived];
+                self.predictor
+                    .encode(&mut self.out, TEMPORARY, references, &self.wires, start);
+                self.derived += 1;
+            }
             Scheduled::Gate {
                 index,
                 gate,
                 factors,
             } => {
-                assert_eq!(index as u32, self.gate);
-                let tag = if factors.is_some() {
+                self.place(places, GATES, index);
+                let tag = if let Some((product, _)) = factors {
+                    self.place(places, PRODUCTS, product);
                     PRODUCT_GATE
                 } else {
                     GATE
@@ -459,43 +574,44 @@ impl Encoder {
                 self.predictor
                     .encode(&mut self.out, tag, references, &self.wires, start);
                 self.last_output = gate.output;
-                self.gate += 1;
-                self.product += u32::from(factors.is_some());
             }
         }
     }
 }
 
 impl CompactBinary {
-    /// Compress the schedule of `circuit`.
+    /// Compress the schedule of `circuit`, whose sumchecks use `places`.
     #[cfg(feature = "device-key")]
-    pub(crate) fn new(circuit: &BinaryCircuit) -> Self {
-        let mut encoder = Encoder::default();
-        let mut product_gates = Vec::new();
-        let mut last_product_gate = 0;
-        circuit.walk_forward(|step| {
-            if let Scheduled::Gate {
-                index,
-                factors: Some(_),
-                ..
-            } = step
-            {
-                varint(&mut product_gates, (index - last_product_gate) as u64);
-                last_product_gate = index;
-            }
-            encoder.step(circuit, step);
-        });
+    pub(crate) fn new(circuit: &BinaryCircuit, places: &Places, temporaries: Temporaries) -> Self {
+        let mut encoder = Encoder {
+            stride: [1; 3],
+            ..Encoder::default()
+        };
+        circuit.walk_forward(|step| encoder.step(circuit, places, step));
         encoder.flush();
+        let mut gates = vec![0; circuit.products.len()];
+        for (product, &gate) in circuit.products.iter().enumerate() {
+            gates[places.at(PRODUCTS, product) as usize] = places.at(GATES, gate as usize);
+        }
+        // Blocks keep one order in both sumchecks, so the gates still ascend.
+        let mut product_gates = Vec::new();
+        let mut last = 0;
+        for gate in gates {
+            let delta = gate.checked_sub(last).expect("product gates ascend");
+            varint(&mut product_gates, u64::from(delta));
+            last = gate;
+        }
         product_gates.shrink_to_fit();
         let mut compact = Self {
             chunks: encoder.chunks,
             bits: circuit.bits,
-            gates: encoder.gate as usize,
-            products: encoder.product as usize,
+            gates: circuit.gates.len(),
+            products: circuit.products.len(),
             derived: encoder.derived as usize,
             inputs: circuit.inputs.clone(),
             product_gates,
             live_peak: 0,
+            temporaries,
         };
         // Replay the takes and adds of the projection's reverse walk on the
         // keys alone. The walk adds a derived wire's form only when the wire
@@ -518,6 +634,17 @@ impl CompactBinary {
                 }
                 Step::Derived { index, form } => {
                     if live.remove(&(index | DERIVED)) {
+                        live.extend(steps.wires(form));
+                    }
+                }
+                Step::Temporary {
+                    index,
+                    linear,
+                    factors: [left, right],
+                    ..
+                } => {
+                    live.remove(&(index | DERIVED));
+                    for form in [linear, left, right] {
                         live.extend(steps.wires(form));
                     }
                 }
@@ -573,7 +700,7 @@ impl CompactBinary {
         out
     }
 
-    /// Gate indices of the product gates, in order.
+    /// The places of the product gates, in the order of their products' places.
     pub(crate) fn product_gates(&self) -> impl Iterator<Item = usize> + '_ {
         let mut reader = Reader::new(&self.product_gates);
         let mut gate = 0;
@@ -615,8 +742,13 @@ impl CompactBinary {
         steps.clear();
         let mut reader = Reader::new(raw);
         let mut predictor = Predictor::default();
-        let (mut gate, mut product, mut derived, mut last_output) =
-            (chunk.gate, chunk.product, chunk.derived, chunk.last_output);
+        let (mut derived, mut last_output) = (chunk.derived, chunk.last_output);
+        let (mut next, mut stride) = ([chunk.gate, chunk.product, 0], [1; 3]);
+        let advance = |next: &mut [u32; 3], stride: &[u32; 3], kind: usize| {
+            let place = next[kind];
+            next[kind] += stride[kind];
+            place
+        };
         let forms = |reader: &mut Reader<'_>, count: usize| {
             let mut headers = [(false, 0u32); 3];
             for header in &mut headers[..count] {
@@ -673,6 +805,38 @@ impl CompactBinary {
                     });
                     derived += 1;
                 }
+                RUN => {
+                    let kind = usize::from(reader.byte());
+                    next[kind] = (i64::from(next[kind]) + unzigzag(reader.varint())) as u32;
+                    stride[kind] = reader.varint() as u32;
+                }
+                TEMPORARY => {
+                    let headers = forms(&mut reader, 3);
+                    let total: u32 = headers.iter().map(|&(_, len)| len).sum();
+                    let mut start = steps.wires.len() as u32;
+                    predictor.decode(
+                        &mut reader,
+                        TEMPORARY,
+                        [last_output, derived],
+                        total as usize,
+                        &mut steps.wires,
+                    );
+                    let [linear, left, right] = headers.map(|(constant, len)| {
+                        start += len;
+                        Form {
+                            constant,
+                            start: start - len,
+                            len,
+                        }
+                    });
+                    steps.steps.push(Step::Temporary {
+                        index: derived,
+                        temporary: advance(&mut next, &stride, TEMPORARIES),
+                        linear,
+                        factors: [left, right],
+                    });
+                    derived += 1;
+                }
                 tag @ (GATE | PRODUCT_GATE) => {
                     let output = (i64::from(last_output) + unzigzag(reader.varint())) as u32;
                     let count = if tag == PRODUCT_GATE { 3 } else { 1 };
@@ -699,17 +863,15 @@ impl CompactBinary {
                     let factors = (tag == PRODUCT_GATE).then(|| {
                         let left = form(headers[1]);
                         let right = form(headers[2]);
-                        product += 1;
-                        (product - 1, left, right)
+                        (advance(&mut next, &stride, PRODUCTS), left, right)
                     });
                     steps.steps.push(Step::Gate {
-                        index: gate,
+                        index: advance(&mut next, &stride, GATES),
                         output,
                         linear,
                         factors,
                     });
                     last_output = output;
-                    gate += 1;
                 }
                 tag => unreachable!("unknown step tag {tag}"),
             }
@@ -742,7 +904,7 @@ impl CompactBinary {
     pub(crate) fn evaluate_recording_products(
         &self,
         values: &[bool],
-        mut record: impl FnMut([bool; 2]),
+        mut record: impl FnMut(usize, [bool; 2]),
     ) -> Result<Vec<bool>, &'static str> {
         if values.len() != self.inputs.len() {
             return Err("binary input length mismatch");
@@ -792,16 +954,26 @@ impl CompactBinary {
             Step::Derived { index, form } => {
                 derived[index as usize] = evaluate(steps, form, &bits, &derived);
             }
+            Step::Temporary {
+                index,
+                temporary,
+                linear,
+                factors,
+            } => {
+                let [a, b] = factors.map(|form| evaluate(steps, form, &bits, &derived));
+                record(self.products + temporary as usize, [a, b]);
+                derived[index as usize] = evaluate(steps, linear, &bits, &derived) ^ (a & b);
+            }
             Step::Gate {
                 output,
                 linear,
                 factors,
                 ..
             } => {
-                let product = factors.is_some_and(|(_, left, right)| {
+                let product = factors.is_some_and(|(index, left, right)| {
                     let a = evaluate(steps, left, &bits, &derived);
                     let b = evaluate(steps, right, &bits, &derived);
-                    record([a, b]);
+                    record(index as usize, [a, b]);
                     a & b
                 });
                 bits[output as usize] = evaluate(steps, linear, &bits, &derived) ^ product;
@@ -894,6 +1066,12 @@ pub(crate) mod tests {
         schedule(OPERANDS * WORD, shape).0.build().unwrap()
     }
 
+    /// The compressed schedule of `circuit`.
+    fn compacted(mut circuit: BinaryCircuit) -> Box<CompactBinary> {
+        circuit.compact();
+        circuit.compact.expect("a compacted circuit")
+    }
+
     // A decoded chunk holds at most `CHUNK_STEPS` steps, and at most
     // `CHUNK_WIRES` wires and addition operand bits unless it is one step.
     // The shapes close chunks on each of the three.
@@ -901,7 +1079,7 @@ pub(crate) mod tests {
     fn chunks_keep_their_bounds() {
         let mut closed_on = [false; 3];
         for shape in SHAPES {
-            let compact = CompactBinary::new(&circuit(shape));
+            let compact = compacted(circuit(shape));
             let mut scratch = Scratch::default();
             let mut wide_steps = false;
             for chunk in 0..compact.chunks.len() {
@@ -918,7 +1096,7 @@ pub(crate) mod tests {
                         (linear.len + factors) as usize > PREDICTED_WIRES
                     }
                     Step::Derived { form, .. } => form.len as usize > PREDICTED_WIRES,
-                    Step::Addition { .. } => false,
+                    Step::Temporary { .. } | Step::Addition { .. } => false,
                 });
                 // A chunk that isn't the last closed on one of its bounds.
                 if chunk + 1 < compact.chunks.len() {
@@ -939,17 +1117,17 @@ pub(crate) mod tests {
     fn compacted_schedules_evaluate_as_their_circuits() {
         for shape in SHAPES {
             let circuit = circuit(shape);
-            let compact = CompactBinary::new(&circuit);
+            let compact = compacted(circuit.clone());
             let inputs: Vec<_> = (0..circuit.input_count())
                 .map(|i| (i * i + i / 3) % 5 < 2)
                 .collect();
             let mut expected_operands = Vec::new();
             let expected = circuit
-                .evaluate_recording_products(&inputs, |pair| expected_operands.push(pair))
+                .evaluate_recording_products(&inputs, |_, pair| expected_operands.push(pair))
                 .unwrap();
             let mut operands = Vec::new();
             let bits = compact
-                .evaluate_recording_products(&inputs, |pair| operands.push(pair))
+                .evaluate_recording_products(&inputs, |_, pair| operands.push(pair))
                 .unwrap();
             assert_eq!(bits, expected, "{shape:?}");
             assert_eq!(operands, expected_operands, "{shape:?}");
@@ -960,7 +1138,7 @@ pub(crate) mod tests {
                 "{shape:?}"
             );
             assert_eq!(
-                compact.evaluate_recording_products(&inputs[1..], |_| ()),
+                compact.evaluate_recording_products(&inputs[1..], |_, _| ()),
                 Err("binary input length mismatch")
             );
         }

@@ -421,11 +421,25 @@ fn aligned_key_digests_and_proof_are_fixed() {
     assert!(!verifier.verify(&[&[public + Fp::ONE]], &decoded));
 }
 
-// A device key keeps only the ordinary sumcheck order, so it refuses a key
-// that reordered them.
+// A device key proves an aligned circuit as the stock key, whether the grouped
+// slots are packed together or, beside word additions, in construction order.
 #[cfg(feature = "device-key")]
 #[test]
-#[should_panic(expected = "a device key can't use aligned projection")]
-fn aligned_keys_have_no_device_form() {
-    separated_key(aligned(true).circuit).into_device();
+fn device_key_proves_aligned_circuits_as_the_stock_key() {
+    let witness = inputs(0x89ab_cdef, 0x7654_3211, 1);
+    for add_words in [false, true] {
+        let layout = || {
+            let builder = BinaryCircuitBuilder::new().with_aligned_projection();
+            mixing_circuit(builder, add_words)
+        };
+        let keys = super::binary_circuit::DeviceKeys::new(|| {
+            let key = separated_key(layout().circuit);
+            assert_grouped(&key);
+            key
+        });
+        let cells = cells(&layout(), &witness);
+        let public = [cells.0[3]];
+        let bytes = keys.prove(&cells, &[&public], &witness).expect("a proof");
+        assert!(keys.verify(&[&public], &bytes));
+    }
 }

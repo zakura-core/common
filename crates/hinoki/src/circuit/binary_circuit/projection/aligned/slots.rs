@@ -4,12 +4,20 @@ use super::{F, Plan, ProductSum, Table, Template, Templates, Weights};
 use crate::circuit::binary_circuit::NO_ALIGNED_GROUP;
 use std::ops::Range;
 
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 struct Segment {
     source: Range<usize>,
     first: usize,
     stride: usize,
 }
 
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct SlotOrder {
     segments: Vec<Segment>,
     pub(crate) prefix: usize,

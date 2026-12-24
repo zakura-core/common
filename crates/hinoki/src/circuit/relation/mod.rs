@@ -839,11 +839,11 @@ impl Relation {
             return Err("wrong instance columns");
         }
         let mut packed = Packed::new(self.bits);
-        let mut binary_operands =
-            Vec::with_capacity(self.binary.product_count() + self.binary.temporary_count());
+        let products = self.binary.product_count() + self.binary.temporary_count();
+        let mut binary_operands = vec![[false; 2]; products];
         let binary_bits = self
             .binary
-            .evaluate_recording_products(inputs, |pair| binary_operands.push(pair))?;
+            .evaluate_recording_products(inputs, |index, pair| binary_operands[index] = pair)?;
         if let Some(placement) = &self.separated_binary {
             placement.pack_witness(&binary_bits, &mut packed)?;
         } else {

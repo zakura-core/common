@@ -8,8 +8,12 @@ use crate::{
     BinaryCircuit,
     binary_field::{F128 as Gf, ProductSum, equality_table as eq_table, interpolate},
     circuit::{
-        binary_circuit::{Affine, Wire},
+        binary_circuit::{Affine, Wire, set_bits},
         relation::{BoundBits, SeparatedBinary},
+    },
+    lowmem::{
+        CompactBinary, LiveMap,
+        compact::{DERIVED, Step},
     },
     multicore::{TheBestReduce, prelude::*},
     pcs::{CircuitMasks, Exchange, MaskState, MaskedCircuit, MaskedValue, Shape, SumClaimGf},
@@ -197,6 +201,43 @@ fn project_layers<'a>(
         *weight *= eta;
     }
     let columns = projection_columns(circuit.start, relation.bits, shape, circuit.separated)?;
+    if let (Some(compact), Some(operands)) = (&relation.compact, operands) {
+        let placement = circuit.separated?;
+        let evaluation = BinaryEvaluation {
+            relation,
+            gate_weights: weights,
+            product_weights,
+            eta,
+        };
+        let received = evaluation.temporary_weights(compact);
+        let LayerChallenge { coords, rho } = reduce_layer(
+            exchange,
+            &mut masks,
+            &mut linear,
+            1,
+            received.len(),
+            Some(&|i| (operands[i], received[i])),
+        )?;
+        let mut factors = GateWeights::factored(&coords);
+        for weight in &mut factors.hi {
+            *weight *= rho;
+        }
+        let layer = TemporaryLayer { factors, rho };
+        let (mut target, mask_weights) = masks.finish(exchange, linear)?;
+        target += evaluation.constant() + layer.constant(compact, &received);
+        let bindings = BindingWeights::new(placement, &mut exchange.transcript);
+        target += bindings.apply(|_, _| {});
+        let projection = StreamedProjection {
+            evaluation,
+            layer: Some(layer),
+            placement,
+            bindings,
+            scale: Gf::ONE,
+        };
+        let mut claim = SumClaimGf::streamed(projection, target);
+        claim.mask_weights = mask_weights;
+        return Some(claim);
+    }
     // Only a stripped, aligned verifier has no level program.
     #[cfg(feature = "std")]
     if relation.levels.is_empty() {
@@ -243,11 +284,13 @@ fn project_layers<'a>(
             break;
         }
         let nodes = &level.products;
-        let witness = operands.map(|operands| LayerWitness {
-            nodes,
-            relation,
-            derived: &derived,
-            operands,
+        let witness = operands.map(|operands| {
+            let derived = &derived;
+            move |i: usize| {
+                let node = nodes[i] as usize;
+                let weight = derived[relation.hidden[node].derived_index as usize];
+                (operands[node], weight)
+            }
         });
         let LayerChallenge { coords, rho } = reduce_layer(
             exchange,
@@ -255,7 +298,7 @@ fn project_layers<'a>(
             &mut linear,
             depth,
             nodes.len(),
-            witness,
+            witness.as_ref().map(|witness| witness as _),
         )?;
         let eq = eq_table(&coords);
         for (&node, &q) in nodes.iter().zip(&eq) {
@@ -298,12 +341,8 @@ fn project_layers<'a>(
     Some(claim)
 }
 
-struct LayerWitness<'a> {
-    nodes: &'a [u32],
-    relation: &'a BinaryCircuit,
-    derived: &'a [Gf],
-    operands: &'a [[bool; 2]],
-}
+/// The operands and the weight of a layer's product at a place.
+type LayerWitness<'a> = &'a dyn Fn(usize) -> ([bool; 2], Gf);
 
 struct LayerChallenge {
     coords: Vec<Gf>,
@@ -324,16 +363,8 @@ fn reduce_layer(
     let mut a = Vec::new();
     let mut b = Vec::new();
     let mut total = Gf::ZERO;
-    if let Some(LayerWitness {
-        nodes,
-        relation,
-        derived,
-        operands,
-    }) = witness
-    {
-        for &node in nodes {
-            let [l, r] = operands[node as usize];
-            let w = derived[relation.hidden[node as usize].derived_index as usize];
+    if let Some(witness) = witness {
+        for ([l, r], w) in (0..count).map(witness) {
             let right = if r { w } else { Gf::ZERO };
             if l {
                 total += right;
@@ -820,6 +851,52 @@ impl<'a> BinaryEvaluation<'a> {
         )
     }
 
+    /// The weight that the gates give each temporary product, by place, from a
+    /// reverse walk of the schedule. A device key's temporary products aren't
+    /// nested, so none of these depends on the layer's challenges.
+    fn temporary_weights(&self, compact: &CompactBinary) -> Vec<Gf> {
+        let mut received = vec![Gf::ZERO; compact.temporaries.count];
+        let mut live = LiveMap::new(compact.live_peak);
+        let add = |live: &mut LiveMap, wires: &[u32], weight: Gf| {
+            for &wire in wires {
+                if wire & DERIVED != 0 {
+                    live.add(wire, weight);
+                }
+            }
+        };
+        compact.for_each_backward(|steps, step| match step {
+            Step::Gate {
+                index,
+                linear,
+                factors,
+                ..
+            } => {
+                let weight = self.gate_weights.at(index as usize);
+                add(&mut live, steps.wires(linear), weight);
+                if let Some((product, left, right)) = factors {
+                    let product_weight = self.product_weights.at(product as usize);
+                    add(&mut live, steps.wires(left), product_weight);
+                    add(
+                        &mut live,
+                        steps.wires(right),
+                        product_weight * (self.eta * weight),
+                    );
+                }
+            }
+            Step::Derived { index, form } => {
+                let weight = live.take(index | DERIVED);
+                if weight != Gf::ZERO {
+                    add(&mut live, steps.wires(form), weight);
+                }
+            }
+            Step::Temporary {
+                index, temporary, ..
+            } => received[temporary as usize] = live.take(index | DERIVED),
+            Step::Addition { .. } => {}
+        });
+        received
+    }
+
     fn constant(&self) -> Gf {
         let [gates, left, right] = self.relation.projection_constant_indices();
         let sum = gates.fold(Gf::ZERO, |sum, i| sum + self.gate_weights.at(i));
@@ -975,10 +1052,33 @@ impl<'a> BindingWeights<'a> {
     }
 }
 
+/// The weights that the layer of a device key's temporary products gives
+/// their factors, once its rounds are over.
+struct TemporaryLayer {
+    // The left factor's weight, by place. The right one's is `rho` times the
+    // weight that the product itself received times this.
+    factors: GateWeights,
+    rho: Gf,
+}
+
+impl TemporaryLayer {
+    /// What the constants of the temporary products' forms add to the claim,
+    /// where the products `received` these weights.
+    fn constant(&self, compact: &CompactBinary, received: &[Gf]) -> Gf {
+        let [linear, left, right] = compact.temporaries.constants.each_ref();
+        let sum = set_bits(linear).fold(Gf::ZERO, |sum, i| sum + received[i]);
+        let sum = set_bits(left).fold(sum, |sum, i| sum + self.factors.at(i));
+        set_bits(right).fold(sum, |sum, i| {
+            sum + self.factors.at(i) * (self.rho * received[i])
+        })
+    }
+}
+
 /// The binary projection kept as the circuit and its weights. Each pass
 /// regenerates the slot coefficients with a reverse walk.
 pub(crate) struct StreamedProjection<'a> {
     evaluation: BinaryEvaluation<'a>,
+    layer: Option<TemporaryLayer>,
     placement: &'a SeparatedBinary,
     bindings: BindingWeights<'a>,
     scale: Gf,
@@ -992,7 +1092,6 @@ impl StreamedProjection<'_> {
     /// Visit the scaled weight of every packed address the projection
     /// touches. An address can be visited more than once.
     pub(crate) fn for_each(&self, mut visit: impl FnMut(usize, Gf)) {
-        const DERIVED: u32 = 1 << 31;
         let relation = self.evaluation.relation;
         let weights = &self.evaluation.gate_weights;
         let products = &self.evaluation.product_weights;
@@ -1008,11 +1107,9 @@ impl StreamedProjection<'_> {
             .compact
             .as_ref()
             .expect("a device key's schedule is compact");
-        let mut live = crate::lowmem::LiveMap::new(compact.live_peak);
+        let mut live = LiveMap::new(compact.live_peak);
         {
-            use crate::lowmem::compact::{DERIVED as TAG, Step};
-            debug_assert_eq!(TAG, DERIVED);
-            let add = |live: &mut crate::lowmem::LiveMap, wires: &[u32], weight: Gf| {
+            let add = |live: &mut LiveMap, wires: &[u32], weight: Gf| {
                 for &wire in wires {
                     live.add(wire, weight);
                 }
@@ -1042,6 +1139,23 @@ impl StreamedProjection<'_> {
                     if weight != Gf::ZERO {
                         add(&mut live, steps.wires(form), weight);
                     }
+                }
+                Step::Temporary {
+                    index,
+                    temporary,
+                    linear,
+                    factors: [left, right],
+                } => {
+                    let layer = self.layer.as_ref().expect("temporary products' weights");
+                    let weight = live.take(index | DERIVED);
+                    let factor_weight = layer.factors.at(temporary as usize);
+                    add(&mut live, steps.wires(linear), weight);
+                    add(&mut live, steps.wires(left), factor_weight);
+                    add(
+                        &mut live,
+                        steps.wires(right),
+                        factor_weight * (layer.rho * weight),
+                    );
                 }
                 Step::Addition {
                     output,
@@ -1263,6 +1377,7 @@ fn project<'a>(
         return Some(SumClaimGf::streamed(
             StreamedProjection {
                 evaluation,
+                layer: None,
                 placement,
                 bindings,
                 scale: Gf::ONE,

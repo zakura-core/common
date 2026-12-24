@@ -174,7 +174,8 @@ impl BinaryAddresses {
 )]
 pub(crate) struct SeparatedBinary {
     addresses: BinaryAddresses,
-    // Only an aligned circuit has one, and a device key is never aligned.
+    // Only an aligned circuit has one, which a device key's bytes hold apart,
+    // see `DeviceKey::to_bytes`.
     #[cfg(feature = "std")]
     #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
     pub order: Option<SlotOrder>,

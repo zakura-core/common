@@ -1253,8 +1253,9 @@ fn layered_products_round_trip_with_dense_and_grouped_verifiers() {
 }
 
 /// Temporaries beside chains of derived wires, with a constant factor on odd
-/// lanes and one temporary read across a block boundary. When `nested`, a
-/// second temporary in each lane reads the first.
+/// lanes, a constant in every other form of each third lane and one temporary
+/// read across a block boundary. When `nested`, a second temporary in each lane
+/// reads the first.
 fn derived_layered_circuit(mut builder: BinaryCircuitBuilder, nested: bool) -> BinaryCircuit {
     let x = builder.input().unwrap();
     let y = builder.input().unwrap();
@@ -1264,22 +1265,25 @@ fn derived_layered_circuit(mut builder: BinaryCircuitBuilder, nested: bool) -> B
         builder.projection_boundary();
         for lane in 0..65 {
             let a = builder.input().unwrap();
+            let flip = |wire: BinaryWire| wire.xor(&BinaryWire::constant(lane % 3 == 0)).unwrap();
             // A temporary reads the second of two chained derived wires.
-            let d = builder.derive(output.clone().xor(&a).unwrap()).unwrap();
+            let d = flip(output.clone().xor(&a).unwrap());
+            let d = builder.derive(d).unwrap();
             let d = builder.derive(d.xor(&y).unwrap()).unwrap();
             let right = if lane % 2 == 0 {
                 y.clone()
             } else {
                 BinaryWire::constant(true)
             };
-            let mut t = builder.transient(a.clone(), [d, right]).unwrap();
+            let mut t = builder.transient(flip(a.clone()), [d, right]).unwrap();
             if nested {
                 t = builder.transient(t.clone(), [t, a.clone()]).unwrap();
             }
             // The gate reads the temporary directly and through another chain.
             let e = builder.derive(t.clone().xor(&output).unwrap()).unwrap();
-            let e = builder.derive(e.xor(&a).unwrap()).unwrap();
-            output = builder.assign(t.clone(), Some([t.clone(), e])).unwrap();
+            let e = builder.derive(flip(e.xor(&a).unwrap())).unwrap();
+            let factors = [flip(t.clone()), e];
+            output = builder.assign(flip(t.clone()), Some(factors)).unwrap();
             last = Some(t);
         }
     }
@@ -1332,18 +1336,27 @@ fn temporaries_round_trip_beside_derived_wires() {
         let (mut out, mut last) = (inputs[0], false);
         for (step, &a) in inputs[2..].iter().enumerate() {
             let right = step % 65 % 2 == 1 || inputs[1];
-            let mut t = a ^ ((out ^ a ^ inputs[1]) & right);
+            let flip = step % 65 % 3 == 0;
+            let mut t = a ^ flip ^ ((out ^ a ^ inputs[1] ^ flip) & right);
             if nested {
                 t ^= t & a;
             }
-            out = t ^ (t & (t ^ out ^ a));
+            out = t ^ flip ^ ((t ^ flip) & (t ^ out ^ a ^ flip));
             last = t;
         }
         out ^= last;
-        let key = layered_key(circuit, separated);
+        let cells = Cells([inputs[0], inputs[1], out]);
         let public = [Fp::from(u64::from(out))];
+        // A device key makes the stock key's proof.
+        #[cfg(feature = "device-key")]
+        if separated && !nested {
+            let keys = DeviceKeys::new(|| layered_key(circuit.clone(), separated));
+            let bytes = keys.prove(&cells, &[&public], &inputs).expect("a proof");
+            assert!(keys.verify(&[&public], &bytes));
+        }
+        let key = layered_key(circuit, separated);
         let proof = key
-            .prove_circuit_with_binary(&Cells([inputs[0], inputs[1], out]), &[&public], &inputs)
+            .prove_circuit_with_binary(&cells, &[&public], &inputs)
             .unwrap();
         assert!(key.verify(&[&public], &proof));
         let verifier = key.into_verifier();
@@ -1351,6 +1364,15 @@ fn temporaries_round_trip_beside_derived_wires() {
         assert!(verifier.verify(&[&public], &decoded));
         assert!(!verifier.verify(&[&[Fp::from(u64::from(!out))]], &decoded));
     }
+}
+
+// A device key walks the schedule once per level, and has one walk.
+#[cfg(feature = "device-key")]
+#[test]
+#[should_panic(expected = "a device key can't use nested temporary products")]
+fn nested_temporaries_have_no_device_form() {
+    let circuit = derived_layered_circuit(BinaryCircuitBuilder::new(), true);
+    layered_key(circuit, true).into_device();
 }
 
 #[test]
