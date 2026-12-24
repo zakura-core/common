@@ -20,10 +20,7 @@ use ::orchard::{
     },
     bundle::{
         BatchValidator, BundleVersion,
-        opaque_payloads::{
-            MAX_OPAQUE_PAYLOAD_LEN, OpaquePayload, OpaquePayloadError, OpaquePayloadLen,
-            OpaquePayloads,
-        },
+        opaque_payloads::{OPAQUE_PAYLOAD_LEN, OpaquePayload, OpaquePayloads},
         testing::with_opaque_payloads_unchecked,
     },
     circuit::VerifyingKey,
@@ -126,22 +123,14 @@ fn sender() -> Recipient {
     Recipient::new(0)
 }
 
-/// Each action with this payload adds three logical actions.
-const LONG_PAYLOAD_LEN: usize = 1088;
-
-/// An opaque payload of `len` bytes, each `fill`.
-fn payload(len: usize, fill: u8) -> OpaquePayload {
-    OpaquePayload::from_bytes(vec![fill; len]).unwrap()
+/// An opaque payload filled with a single byte.
+fn payload(fill: u8) -> OpaquePayload {
+    OpaquePayload::from_bytes(vec![fill; OPAQUE_PAYLOAD_LEN]).unwrap()
 }
 
 /// Opaque payloads of `payloads`, which have one length.
 fn data(payloads: Vec<OpaquePayload>) -> OpaquePayloads {
-    OpaquePayloads::from_payloads(NonEmpty::from_vec(payloads).unwrap()).unwrap()
-}
-
-/// The payload length of `len` bytes.
-fn opaque_payload_len(len: usize) -> OpaquePayloadLen {
-    OpaquePayloadLen::new(len).unwrap()
+    OpaquePayloads::from_payloads(NonEmpty::from_vec(payloads).unwrap())
 }
 
 /// An NU9 builder whose Ironwood bundle is padded to [`PADDED_ACTIONS`].
@@ -270,20 +259,12 @@ fn filler_actions(n_actions: usize, payments: &[usize]) -> Vec<usize> {
 /// accepted as a full node accepts it.
 #[test]
 fn v7_builder_pairs_each_payload_with_its_output() {
-    let payments = [
-        payload(LONG_PAYLOAD_LEN, 0x11),
-        payload(LONG_PAYLOAD_LEN, 0x22),
-        payload(LONG_PAYLOAD_LEN, 0x33),
-    ];
-    let filler = payload(LONG_PAYLOAD_LEN, 0xee);
-    let (built, coin) = build_with(
-        OutputPayloads::new(
-            opaque_payload_len(LONG_PAYLOAD_LEN),
-            payments.to_vec(),
-            FillerPayload::Fixed(filler.clone()),
-        )
-        .unwrap(),
-    );
+    let payments = [payload(0x11), payload(0x22), payload(0x33)];
+    let filler = payload(0xee);
+    let (built, coin) = build_with(OutputPayloads::new(
+        payments.to_vec(),
+        FillerPayload::Fixed(filler.clone()),
+    ));
     let vk = VerifyingKey::build(circuit_version());
     let tx = assert_full_node_accepts(built.transaction(), &[coin], &vk);
     assert_eq!(tx.version(), TxVersion::V7);
@@ -404,9 +385,6 @@ fn prove(
         .unwrap()
 }
 
-/// The length of the payloads of the signed transactions.
-const SIGNED_PAYLOAD_LEN: usize = 16;
-
 /// The signer and a full node agree on what an opaque payload bundle's signatures sign. A
 /// transaction is built with opaque payloads (by the transaction builder, and by attaching
 /// it to an unsigned bundle with `with_opaque_payloads`), proven, signed over the v7 digests of
@@ -419,26 +397,15 @@ fn signed_opaque_payload_transaction_verifies_as_a_full_node_checks_it() {
     let vk = VerifyingKey::build(circuit_version());
 
     // Through the transaction builder.
-    let (built, coin) = build_with(
-        OutputPayloads::new(
-            opaque_payload_len(SIGNED_PAYLOAD_LEN),
-            vec![
-                payload(SIGNED_PAYLOAD_LEN, 1),
-                payload(SIGNED_PAYLOAD_LEN, 2),
-                payload(SIGNED_PAYLOAD_LEN, 3),
-            ],
-            FillerPayload::Random,
-        )
-        .unwrap(),
-    );
+    let (built, coin) = build_with(OutputPayloads::new(
+        vec![payload(1), payload(2), payload(3)],
+        FillerPayload::Random,
+    ));
     assert_full_node_accepts(built.transaction(), &[coin], &vk);
 
     // Through `with_opaque_payloads` on an unsigned bundle.
     let plain = unsigned_ironwood_bundle(None);
-    let opaque_payloads = data(vec![
-        payload(SIGNED_PAYLOAD_LEN, 0xa5),
-        payload(SIGNED_PAYLOAD_LEN, 0x5a),
-    ]);
+    let opaque_payloads = data(vec![payload(0xa5), payload(0x5a)]);
     let with_opaque_payloads = plain
         .clone()
         .with_opaque_payloads(opaque_payloads.clone())
@@ -472,10 +439,9 @@ fn signed_opaque_payload_transaction_verifies_as_a_full_node_checks_it() {
 #[test]
 fn opaque_payloads_are_bound_by_signatures_not_by_the_proof() {
     let vk = VerifyingKey::build(circuit_version());
-    const LEN: usize = 32;
     // Prove the bundle first and attach the payloads before signing.
     let plain = unsigned_ironwood_bundle(None);
-    let opaque_payloads = data(vec![payload(LEN, 0x0d), payload(LEN, 0x0e)]);
+    let opaque_payloads = data(vec![payload(0x0d), payload(0x0e)]);
     let unsigned = plain
         .clone()
         .with_opaque_payloads(opaque_payloads.clone())
@@ -574,9 +540,10 @@ fn opaque_payloads_builds_refuse_an_unfamiliar_branch_id() {
 
     let mut builder = nu9_builder();
     builder
-        .enable_ironwood_opaque_payloads::<Infallible>(
-            OutputPayloads::new(OpaquePayloadLen::MIN, vec![], FillerPayload::Random).unwrap(),
-        )
+        .enable_ironwood_opaque_payloads::<Infallible>(OutputPayloads::new(
+            vec![],
+            FillerPayload::Random,
+        ))
         .unwrap();
     builder
         .add_ironwood_output::<Infallible>(
@@ -630,13 +597,8 @@ fn reward_builder(output_payloads: OutputPayloads) -> Builder<LocalNetwork, ()> 
 /// A miner can attach opaque bytes to an ordinary recoverable Ironwood reward.
 #[test]
 fn signed_coinbase_with_opaque_payloads_verifies() {
-    let payload = payload(1, 0xa5);
-    let output_payloads = OutputPayloads::new(
-        opaque_payload_len(1),
-        vec![payload.clone()],
-        FillerPayload::Random,
-    )
-    .unwrap();
+    let payload = payload(0xa5);
+    let output_payloads = OutputPayloads::new(vec![payload.clone()], FillerPayload::Random);
     let tx = super::build_coinbase(reward_builder(output_payloads)).unwrap();
     let parsed = assert_full_node_accepts(&tx, &[], &VerifyingKey::build(circuit_version()));
     assert!(parsed.is_coinbase());
@@ -655,9 +617,8 @@ fn signed_coinbase_with_opaque_payloads_verifies() {
 /// Check activation, pool, transaction version, PCZT support and the payload size bound.
 #[test]
 fn builders_refuse_opaque_payloads_where_it_is_invalid() {
-    let output_payloads = || -> OutputPayloads {
-        OutputPayloads::new(OpaquePayloadLen::MIN, vec![], FillerPayload::Random).unwrap()
-    };
+    let output_payloads =
+        || -> OutputPayloads { OutputPayloads::new(vec![], FillerPayload::Random) };
 
     // NU8.
     let mut nu8 = Builder::new(
@@ -735,17 +696,6 @@ fn builders_refuse_opaque_payloads_where_it_is_invalid() {
         Err(BuildError::OpaquePayloadsInPczt)
     );
 
-    // A payload of more than MAX_OPAQUE_PAYLOAD_LEN bytes cannot be made.
-    let too_long = MAX_OPAQUE_PAYLOAD_LEN + 1;
-    let too_long_error = Some(OpaquePayloadError::TooLong {
-        len: u64::try_from(too_long).unwrap(),
-    });
-    assert_eq!(
-        OpaquePayload::from_bytes(vec![0; too_long]).err(),
-        too_long_error
-    );
-    assert_eq!(OpaquePayloadLen::new(too_long).err(), too_long_error);
-
     // A requested output without a payload stops the build.
     let mut missing = unsigned_builder_with_output();
     missing.enable_opaque_payloads(output_payloads()).unwrap();
@@ -778,9 +728,9 @@ fn opaque_payloads_change_the_signed_bundle_identifier() {
     let plain = unsigned_ironwood_bundle(None);
     let with_opaque_payloads = plain
         .clone()
-        .with_opaque_payloads(data(vec![payload(1, 0), payload(1, 0)]))
+        .with_opaque_payloads(data(vec![payload(0), payload(0)]))
         .unwrap();
-    // Even one-byte payloads make the bundle `(4, 2)`, which every digest names.
+    // Opaque payloads make the bundle `(4, 2)`, which every digest names.
     let plain_sighashes = signer_sighashes(&plain);
     let sighashes = signer_sighashes(&with_opaque_payloads);
     for (a, b) in plain_sighashes
@@ -797,14 +747,14 @@ fn opaque_payloads_change_the_signed_bundle_identifier() {
 /// one more logical action per started 500 bytes of its payload.
 #[test]
 fn fee_counts_each_payload_chunk() {
-    let fee = |len: Option<usize>| {
+    let fee = |enabled: bool| {
         let mut builder = nu9_builder();
-        if let Some(len) = len {
+        if enabled {
             builder
-                .enable_ironwood_opaque_payloads::<Infallible>(
-                    OutputPayloads::new(opaque_payload_len(len), vec![], FillerPayload::Random)
-                        .unwrap(),
-                )
+                .enable_ironwood_opaque_payloads::<Infallible>(OutputPayloads::new(
+                    vec![],
+                    FillerPayload::Random,
+                ))
                 .unwrap();
         }
         for recipient in recipients() {
@@ -822,21 +772,9 @@ fn fee_counts_each_payload_chunk() {
     let paying_for = |logical_per_action: usize| {
         (zip317::MARGINAL_FEE * (usize::from(PADDED_ACTIONS) * logical_per_action)).unwrap()
     };
-    assert_eq!(fee(None), paying_for(1));
-    for (len, chunks) in [
-        (0, 0),
-        (1, 1),
-        (zip317::OPAQUE_PAYLOAD_BYTES_PER_ACTION, 1),
-        (zip317::OPAQUE_PAYLOAD_BYTES_PER_ACTION + 1, 2),
-        (LONG_PAYLOAD_LEN, 3),
-        (MAX_OPAQUE_PAYLOAD_LEN, 5),
-    ] {
-        assert_eq!(fee(Some(len)), paying_for(1 + chunks), "length {len}");
-    }
+    assert_eq!(fee(false), paying_for(1));
+    assert_eq!(fee(true), paying_for(5));
 }
-
-/// Empty payloads add no fee and use ordinary note encryption. A full chunk and
-/// one byte more cost one and two extra logical actions per Ironwood Action.
 #[test]
 fn built_transactions_pay_for_each_payload_chunk() {
     /// The logical actions of the transparent input and its change output together.
@@ -844,51 +782,32 @@ fn built_transactions_pay_for_each_payload_chunk() {
     /// The fill byte of every requested payload.
     const FILL: u8 = 0x27;
     let vk = VerifyingKey::build(circuit_version());
-    for (len, chunks) in [
-        (0, 0),
-        (zip317::OPAQUE_PAYLOAD_BYTES_PER_ACTION, 1),
-        (zip317::OPAQUE_PAYLOAD_BYTES_PER_ACTION + 1, 2),
-    ] {
-        let requested = (0..RECIPIENTS).map(|_| payload(len, FILL)).collect();
-        let (built, coin) = build_with(
-            OutputPayloads::new(opaque_payload_len(len), requested, FillerPayload::Random).unwrap(),
-        );
-        let tx = assert_full_node_accepts(built.transaction(), &[coin], &vk);
-        if len == 0 {
-            let bundle = tx.ironwood_bundle().unwrap();
-            for (i, recipient) in recipients().iter().enumerate() {
-                let index = built.ironwood_meta().output_action_index(i).unwrap();
-                assert_eq!(
-                    bundle.opaque_payloads().unwrap().payload(index),
-                    Some(&[][..])
-                );
-                let action = &bundle.actions()[index];
-                let (note, address, _) = try_note_decryption(
-                    &IronwoodDomain::for_action(action),
-                    &recipient.ivk(),
-                    action,
-                )
-                .unwrap();
-                assert_eq!(address, recipient.address);
-                assert_eq!(note.value().inner(), u64::from(PAYMENT));
-            }
-        }
-        let logical_actions =
-            TRANSPARENT_LOGICAL_ACTIONS + usize::from(PADDED_ACTIONS) * (1 + chunks);
+    let chunks = 4;
+    let requested = (0..RECIPIENTS).map(|_| payload(FILL)).collect();
+    let (built, coin) = build_with(OutputPayloads::new(requested, FillerPayload::Random));
+    let tx = assert_full_node_accepts(built.transaction(), &[coin], &vk);
+    let bundle = tx.ironwood_bundle().unwrap();
+    for (i, recipient) in recipients().iter().enumerate() {
+        let index = built.ironwood_meta().output_action_index(i).unwrap();
         assert_eq!(
-            tx.fee_paid(|_| -> Result<_, zcash_protocol::value::BalanceError> {
-                unreachable!("a v7 transaction states its fee")
-            }),
-            Ok(Some((zip317::MARGINAL_FEE * logical_actions).unwrap())),
-            "length {len}"
+            bundle.opaque_payloads().unwrap().payload(index),
+            Some(&[FILL; OPAQUE_PAYLOAD_LEN][..])
         );
-        assert_eq!(
-            tx.ironwood_bundle()
-                .unwrap()
-                .opaque_payloads()
-                .unwrap()
-                .payload_len(),
-            opaque_payload_len(len)
-        );
+        let action = &bundle.actions()[index];
+        let (note, address, _) = try_note_decryption(
+            &IronwoodDomain::for_action(action),
+            &recipient.ivk(),
+            action,
+        )
+        .unwrap();
+        assert_eq!(address, recipient.address);
+        assert_eq!(note.value().inner(), u64::from(PAYMENT));
     }
+    let logical_actions = TRANSPARENT_LOGICAL_ACTIONS + usize::from(PADDED_ACTIONS) * (1 + chunks);
+    assert_eq!(
+        tx.fee_paid(|_| -> Result<_, zcash_protocol::value::BalanceError> {
+            unreachable!("a v7 transaction states its fee")
+        }),
+        Ok(Some((zip317::MARGINAL_FEE * logical_actions).unwrap())),
+    );
 }

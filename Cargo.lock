@@ -265,6 +265,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "blake2"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b5d4d889834ee8ecfc0f8426ad30faf7cdcb10f741a8e6d7224d95325479f6f"
+dependencies = [
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "blake2b_simd"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -806,6 +815,7 @@ dependencies = [
  "block-buffer 0.12.1",
  "crypto-common 0.2.2",
  "ctutils",
+ "zeroize",
 ]
 
 [[package]]
@@ -3535,6 +3545,7 @@ dependencies = [
  "zcash_spec",
  "zeroize",
  "zip32",
+ "zpq-blake2-160 0.5.0-alpha.1",
  "zstd",
 ]
 
@@ -3817,7 +3828,7 @@ dependencies = [
  "zakura-zcash-script",
  "zcash_spec",
  "zip32",
- "zpq-blake2-160",
+ "zpq-blake2-160 0.4.0",
 ]
 
 [[package]]
@@ -3937,7 +3948,17 @@ version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07ca987b8fa532bd7443a30e8fd5043617cf4ccbb2111ecf0e9137f13d100308"
 dependencies = [
- "blake2",
+ "blake2 0.10.6",
+ "zeroize",
+]
+
+[[package]]
+name = "zpq-blake2-160"
+version = "0.5.0-alpha.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7185ce5b297a07c45dc1de0e0db5634a1efcd811a1e7bd7e1ffa9d026e60ef19"
+dependencies = [
+ "blake2 0.11.0",
  "zeroize",
 ]
 

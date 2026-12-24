@@ -48,8 +48,8 @@ impl CheckedNibble {
 
 const WORD_BYTES: usize = core::mem::size_of::<u64>();
 
-/// BLAKE2b's initialization vector, from RFC 7693, Section 2.6.
-pub const IV: [u64; 8] = [
+/// BLAKE2b parameters from RFC 7693, Sections 2.1, 2.6 and 2.7.
+const IV: [u64; 8] = [
     0x6a09e667f3bcc908,
     0xbb67ae8584caa73b,
     0x3c6ef372fe94f82b,
@@ -59,9 +59,7 @@ pub const IV: [u64; 8] = [
     0x1f83d9abfb41bd6b,
     0x5be0cd19137e2179,
 ];
-/// The message schedule of BLAKE2b and BLAKE2s, from RFC 7693, Section 2.7. BLAKE2b's
-/// rounds 10 and 11 repeat its first two rows.
-pub const SIGMA: [[usize; 16]; 10] = [
+const SIGMA: [[usize; 16]; 10] = [
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
     [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
     [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
@@ -73,9 +71,7 @@ pub const SIGMA: [[usize; 16]; 10] = [
     [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
     [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],
 ];
-/// The four state words that each mixing step of a round takes, columns first and then
-/// diagonals. BLAKE2b, BLAKE2s and BLAKE3 share them.
-pub const MIX_COLUMNS: [[usize; 4]; 8] = [
+pub(crate) const MIX_COLUMNS: [[usize; 4]; 8] = [
     [0, 4, 8, 12],
     [1, 5, 9, 13],
     [2, 6, 10, 14],

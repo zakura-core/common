@@ -234,6 +234,9 @@ pub struct Layout {
     pub gates: Vec<(usize, Expr)>,
     pub lookups: Vec<Lookup>,
     pub widths: Vec<u8>,
+    /// The public cells that a declared advice width made narrower. Each needs its
+    /// slot for the width to hold, whether or not a gate reads it.
+    pub narrowed_public: Vec<Cell>,
     pub rows: usize,
     pub active: usize,
     pub advice_len: usize,
@@ -550,6 +553,30 @@ impl Layout {
             }
         }
 
+        // A declared width holds for every cell of the column, assigned or not,
+        // and for whatever a copy replaces the cell by.
+        let mut narrowed_public = Vec::new();
+        for (column, width) in data.advice_widths() {
+            if column >= data.num_advice_columns() || !(1..Fp::NUM_BITS as usize).contains(&width) {
+                return Err(INCONSISTENT_QUERIES);
+            }
+            for row in 0..rows {
+                match aliases.get(column * rows + row) {
+                    Atom::Cell(cell) if usize::from(widths[cell as usize]) > width => {
+                        widths[cell as usize] = width as u8;
+                        if cell as usize >= advice_len {
+                            narrowed_public.push(cell);
+                        }
+                    }
+                    Atom::Cell(_) => {}
+                    Atom::Const(value) if usize::from(bits(value)) > width => {
+                        return Err("a constant exceeds the width of its advice column");
+                    }
+                    Atom::Const(_) => {}
+                }
+            }
+        }
+
         // A fixed factor disables most gates on most rows. A product whose
         // left factor is zero is zero without specializing the right one.
         fn specialize_with(expr: &Expression<Fp>, leaf: &impl Fn(&Expression<Fp>) -> Expr) -> Expr {
@@ -718,6 +745,7 @@ impl Layout {
                 gates,
                 lookups,
                 widths,
+                narrowed_public,
                 rows,
                 active,
                 advice_len,
@@ -906,6 +934,7 @@ mod elimination_tests {
             gates: gates.into_iter().enumerate().collect(),
             lookups: vec![],
             widths: vec![Fp::NUM_BITS as u8; 4],
+            narrowed_public: Vec::new(),
             advice_len: 1,
             rows: 1,
             active: 1,
@@ -1066,6 +1095,7 @@ mod elimination_tests {
             widths: vec![
                 full_width, full_width, full_width, 8, full_width, full_width,
             ],
+            narrowed_public: Vec::new(),
             rows: 1,
             active: 1,
             advice_len: 4,

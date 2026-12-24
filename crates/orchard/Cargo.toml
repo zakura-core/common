@@ -55,6 +55,8 @@ zip32 = { version = "0.2.0", default-features = false, optional = true }
 sensei = { workspace = true, optional = true, features = ["aarch64-asm"] }
 
 [dev-dependencies]
+# The native Bonsai Lite reference. Lite is experimental upstream, so pin the exact release.
+bonsai-reference = { package = "zpq-blake2-160", version = "=0.5.0-alpha.1", default-features = false, features = ["lite", "sign"] }
 criterion = "0.5"
 hex = "0.4"
 incrementalmerkletree = { version = "0.8.1", features = ["test-dependencies"] }
@@ -110,7 +112,7 @@ circuit-fixtures = ["orchard-legacy?/circuit-fixtures", "circuit"]
 hardware-wallet = []
 # An experimental model of the ZIP 2005 recovery circuit, the IronwoodJoinSplit
 # statement, proved with the Hinoki backend.
-recovery-circuit = ["dep:blake2s_simd", "backend-halo2", "circuit", "dep:hinoki", "hardware-wallet", "hinoki/unstable-temporary-products", "orchard-legacy/hinoki", "test-dependencies"]
+recovery-circuit = ["dep:blake2s_simd", "backend-halo2", "circuit", "dep:hinoki", "hardware-wallet", "orchard-legacy/hinoki-temporary-products", "test-dependencies"]
 # The key switch authorization prover a hardware wallet runs without `std`, with the
 # key it proves from. See `hardware_wallet::device`.
 key-switch-device = ["backend-halo2", "dep:hinoki", "dep:ruzstd", "hardware-wallet", "hinoki/device-prover", "orchard-legacy/device-prover"]

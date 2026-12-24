@@ -1393,7 +1393,7 @@ impl<P, U> Builder<P, U> {
     fn has_ironwood_opaque_payloads(&self) -> bool {
         self.ironwood_builder
             .as_ref()
-            .is_some_and(|builder| builder.opaque_payload_len().is_some())
+            .is_some_and(|builder| builder.has_opaque_payloads())
     }
 
     /// Checks the rules for an Ironwood bundle of the opaque payload variant in a transaction of
@@ -2380,10 +2380,10 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 IronwoodFeeInputs {
                     action_count: orchard_action_count(self.ironwood_builder.as_ref())
                         .map_err(FeeError::Bundle)?,
-                    opaque_payload_len: self
+                    has_opaque_payloads: self
                         .ironwood_builder
                         .as_ref()
-                        .and_then(orchard::builder::Builder::opaque_payload_len),
+                        .is_some_and(orchard::builder::Builder::has_opaque_payloads),
                 },
             )
             .map_err(FeeError::FeeRule)

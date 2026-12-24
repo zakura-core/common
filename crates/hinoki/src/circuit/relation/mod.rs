@@ -602,7 +602,7 @@ impl Relation {
             views: BTreeMap::new(),
             materialized: BTreeMap::new(),
             coefficient_indices: HashMap::new(),
-            packed_public: Vec::new(),
+            packed_public: layout.narrowed_public,
             widths: layout.widths,
             relation: Self {
                 equations: Vec::new(),
@@ -1088,7 +1088,8 @@ impl Compiler {
 
     /// A range check discharged by a slot's width emits no equation. Remember a
     /// public cell, so that the check binds its instance value even when no
-    /// other constraint reads the cell.
+    /// other constraint reads the cell. A declared advice width that reaches a
+    /// public cell is such a check, and starts in this list.
     fn pack_public(&mut self, cell: Cell) {
         if cell as usize >= self.relation.advice_len {
             self.packed_public.push(cell);
@@ -2606,6 +2607,95 @@ mod tests {
                 .witness_with_binary(&advice, &[], &[true; 8])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn advice_widths_hold_through_copies() {
+        // The gate reads only the copy of the narrow cell, and holds for any value.
+        let assemble = |fixed_alias: Option<u64>| {
+            let mut cs = ConstraintSystem::default();
+            let enabled = cs.fixed_column();
+            let narrow = cs.advice_column();
+            let copy = cs.advice_column();
+            let square = cs.advice_column();
+            let constant = cs.fixed_column();
+            for column in [narrow, copy] {
+                cs.enable_equality(column);
+            }
+            cs.enable_equality(constant);
+            cs.require_advice_width(narrow, 4);
+            cs.create_gate("square", |meta| {
+                let q = meta.query_fixed(enabled);
+                let copy = meta.query_advice(copy, Rotation::cur());
+                let square = meta.query_advice(square, Rotation::cur());
+                [q * (copy.clone() * copy - square)]
+            });
+            let mut assembly = Assembly::new(4, &cs).unwrap();
+            assembly
+                .fill_from_row(enabled, 0, CircuitValue::known(Fp::ONE.into()))
+                .unwrap();
+            assembly.copy(narrow.into(), 0, copy.into(), 0).unwrap();
+            if let Some(value) = fixed_alias {
+                let value = halo2_proofs::circuit::Value::known(Fp::from(value));
+                assembly
+                    .assign_fixed(|| "alias", constant, 0, || value)
+                    .unwrap();
+                assembly.copy(narrow.into(), 0, constant.into(), 0).unwrap();
+            }
+            let data = assembly.finish(cs);
+            let shape = InstanceShape::unbounded([]);
+            let relation =
+                Relation::compile_with_binary(&data, shape, BinaryCircuit::default(), false)?;
+            Ok::<_, &'static str>((data.rows, relation))
+        };
+
+        let (rows, relation) = assemble(None).unwrap();
+        // Only the first row's copy is narrow. The others hold a wider value.
+        let accepts = |first: u64| {
+            let column = |value: u64| {
+                let mut column = vec![Fp::from(value); rows];
+                column[0] = Fp::from(first);
+                column
+            };
+            let mut square = column(16 * 16);
+            square[0] = Fp::from(first * first);
+            let advice = vec![column(0), column(16), square];
+            relation
+                .witness_with_binary(&advice, &[], &[])
+                .is_ok_and(|(_, values, _)| satisfied(&relation, &values, &[]))
+        };
+        assert!(accepts(15));
+        assert!(!accepts(16));
+
+        // A fixed cell that a copy identifies with a narrow cell has to fit.
+        assert!(assemble(Some(15)).is_ok());
+        assert!(assemble(Some(16)).is_err());
+    }
+
+    #[test]
+    fn advice_widths_hold_for_a_public_input_that_nothing_else_reads() {
+        use crate::InstanceValue::Field;
+
+        let mut cs = ConstraintSystem::default();
+        let narrow = cs.advice_column();
+        let public = cs.instance_column();
+        cs.enable_equality(narrow);
+        cs.enable_equality(public);
+        cs.require_advice_width(narrow, 4);
+        let mut assembly = Assembly::new(4, &cs).unwrap();
+        assembly.copy(narrow.into(), 0, public.into(), 0).unwrap();
+        let shape = InstanceShape::new([[Field]]);
+        let relation = Relation::compile(&assembly.finish(cs), shape).unwrap();
+
+        let accepts = |value: u64| {
+            let instance = [Fp::from(value)];
+            assert!(relation.accepts_instance(&[&instance]));
+            relation
+                .witness_from_advice(&[&instance], &[], |_| Fp::ZERO)
+                .is_ok_and(|(_, values, _)| satisfied(&relation, &values, &[&instance]))
+        };
+        assert!(accepts(15));
+        assert!(!accepts(16));
     }
 
     #[test]
