@@ -219,6 +219,13 @@ impl Sum<ValueSum> for Result<ValueSum, BalanceError> {
     }
 }
 
+impl From<i64> for ValueSum {
+    /// Converts the value balance of a transaction, which always fits.
+    fn from(value: i64) -> Self {
+        Self::from_raw(value)
+    }
+}
+
 impl TryFrom<ValueSum> for i64 {
     type Error = BalanceError;
 

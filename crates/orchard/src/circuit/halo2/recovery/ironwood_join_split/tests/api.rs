@@ -15,7 +15,7 @@ use crate::{
     Address, Note, NoteVersion,
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
     note::{Nullifier, Rho},
-    value::{MAX_NOTE_VALUE, NoteValue},
+    value::{MAX_NOTE_VALUE, NoteValue, ValueSum},
 };
 
 const SIGHASH: [u8; 32] = [7; 32];
@@ -101,7 +101,7 @@ impl Wallet {
 fn a_validator_accepts_only_the_statement_that_a_wallet_proved() {
     let witness = Wallet::new().spend([7, 6]).unwrap();
     let statement = witness.statement().clone();
-    assert_eq!(statement.value_balance, 1);
+    assert_eq!(statement.value_balance, ValueSum::from(1));
 
     // The validator has only the encodings.
     let proof = key().prove(&witness, &SIGHASH).unwrap();
@@ -126,8 +126,8 @@ fn a_validator_accepts_only_the_statement_that_a_wallet_proved() {
     rejects(|statement| statement.nullifiers.swap(0, 1));
     rejects(|statement| statement.nullifiers[1] = statement.nullifiers[0]);
     rejects(|statement| statement.commitments.swap(0, 1));
-    rejects(|statement| statement.value_balance = 2);
-    rejects(|statement| statement.value_balance = -1);
+    rejects(|statement| statement.value_balance = 2.into());
+    rejects(|statement| statement.value_balance = (-1).into());
 
     for byte in [0, SIGHASH.len() - 1] {
         let mut other_sighash = SIGHASH;
@@ -175,7 +175,7 @@ fn a_note_without_value_needs_no_path() {
     assert_eq!(witness.statement().anchor, wallet.tree.anchor());
 
     // The outputs are worth more than the inputs, so value enters the pool.
-    assert_eq!(witness.statement().value_balance, -3);
+    assert_eq!(witness.statement().value_balance, ValueSum::from(-3));
     let proof = key().prove(&witness, &SIGHASH).unwrap();
     assert!(key().verify(witness.statement(), &SIGHASH, &proof));
 }
@@ -260,7 +260,7 @@ fn only_the_total_value_balance_has_to_fit() {
     let wallet = Wallet::with_pool(&[MAX, MAX, 0, 0, 0]);
     let inputs = core::array::from_fn(|position| wallet.input(position));
     let witness = wallet.spend_inputs(inputs, [0, 0, MAX, MAX, 0]).unwrap();
-    assert_eq!(witness.statement().value_balance, 0);
+    assert_eq!(witness.statement().value_balance, ValueSum::from(0));
 }
 
 #[test]

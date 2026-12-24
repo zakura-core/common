@@ -146,7 +146,7 @@ impl<const N: usize> JoinSplitWitness<N> {
         }
 
         // An `i128` holds every partial sum, so only the total can be out of range.
-        let value_balance = inputs
+        let value_balance: i64 = inputs
             .iter()
             .zip(&outputs)
             .map(|(input, (_, value))| {
@@ -167,7 +167,7 @@ impl<const N: usize> JoinSplitWitness<N> {
             anchor,
             nullifiers,
             commitments: outputs.each_ref().map(|note| note.commitment().into()),
-            value_balance,
+            value_balance: value_balance.into(),
         };
         Ok(Self {
             sk,
@@ -242,7 +242,7 @@ pub struct JoinSplitStatement<const N: usize> {
     pub commitments: [ExtractedNoteCommitment; N],
     /// The value of the inputs minus the value of the outputs, which is the value that
     /// leaves the pool.
-    pub value_balance: i64,
+    pub value_balance: ValueSum,
 }
 
 impl<const N: usize> JoinSplitStatement<N> {
@@ -252,7 +252,7 @@ impl<const N: usize> JoinSplitStatement<N> {
             nullifiers: self.nullifiers,
             commitments: self.commitments,
             sighash: *sighash,
-            value_balance: ValueSum::from_raw(self.value_balance),
+            value_balance: self.value_balance,
         }
         .to_halo2_instance()
     }
