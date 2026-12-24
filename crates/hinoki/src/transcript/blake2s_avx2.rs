@@ -9,9 +9,11 @@
 #![allow(unsafe_code)]
 
 use core::arch::x86_64::{
-    __m256i, _mm256_add_epi32, _mm256_and_si256, _mm256_cmpeq_epi32, _mm256_movemask_epi8,
-    _mm256_or_si256, _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setr_epi32, _mm256_setzero_si256,
-    _mm256_shuffle_epi8, _mm256_slli_epi32, _mm256_srli_epi32, _mm256_xor_si256,
+    __m256i, _mm256_add_epi32, _mm256_and_si256, _mm256_cmpeq_epi32, _mm256_loadu_si256,
+    _mm256_movemask_epi8, _mm256_or_si256, _mm256_permute2x128_si256, _mm256_set1_epi32,
+    _mm256_setr_epi8, _mm256_setr_epi32, _mm256_setzero_si256, _mm256_shuffle_epi8,
+    _mm256_slli_epi32, _mm256_srli_epi32, _mm256_storeu_si256, _mm256_unpackhi_epi32,
+    _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64, _mm256_xor_si256,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -419,6 +421,285 @@ unsafe fn search_sumcheck_avx2(state: &[u32; 8], block: &[u32; 16], bits: u32) -
     }
 }
 
+#[inline(always)]
+unsafe fn transpose_8x8(r: [Word; 8]) -> [Word; 8] {
+    unsafe {
+        let t0 = _mm256_unpacklo_epi32(r[0], r[1]);
+        let t1 = _mm256_unpackhi_epi32(r[0], r[1]);
+        let t2 = _mm256_unpacklo_epi32(r[2], r[3]);
+        let t3 = _mm256_unpackhi_epi32(r[2], r[3]);
+        let t4 = _mm256_unpacklo_epi32(r[4], r[5]);
+        let t5 = _mm256_unpackhi_epi32(r[4], r[5]);
+        let t6 = _mm256_unpacklo_epi32(r[6], r[7]);
+        let t7 = _mm256_unpackhi_epi32(r[6], r[7]);
+
+        let u0 = _mm256_unpacklo_epi64(t0, t2);
+        let u1 = _mm256_unpackhi_epi64(t0, t2);
+        let u2 = _mm256_unpacklo_epi64(t1, t3);
+        let u3 = _mm256_unpackhi_epi64(t1, t3);
+        let u4 = _mm256_unpacklo_epi64(t4, t6);
+        let u5 = _mm256_unpackhi_epi64(t4, t6);
+        let u6 = _mm256_unpacklo_epi64(t5, t7);
+        let u7 = _mm256_unpackhi_epi64(t5, t7);
+
+        [
+            _mm256_permute2x128_si256::<0x20>(u0, u4),
+            _mm256_permute2x128_si256::<0x20>(u1, u5),
+            _mm256_permute2x128_si256::<0x20>(u2, u6),
+            _mm256_permute2x128_si256::<0x20>(u3, u7),
+            _mm256_permute2x128_si256::<0x31>(u0, u4),
+            _mm256_permute2x128_si256::<0x31>(u1, u5),
+            _mm256_permute2x128_si256::<0x31>(u2, u6),
+            _mm256_permute2x128_si256::<0x31>(u3, u7),
+        ]
+    }
+}
+
+/// Mix function specialized for 32-byte inputs (`m[8..16] == 0`), skipping
+/// vector additions whenever a compile-time message index is `>= 8`.
+#[inline(always)]
+unsafe fn mix_half_zero(
+    v: &mut [Word; 16],
+    [a, b, c, d]: [usize; 4],
+    m: &[Word; 8],
+    xi: usize,
+    yi: usize,
+    r16: Word,
+    r8: Word,
+) {
+    unsafe {
+        let ab = _mm256_add_epi32(v[a], v[b]);
+        v[a] = if xi < 8 { _mm256_add_epi32(ab, m[xi]) } else { ab };
+        v[d] = _mm256_shuffle_epi8(_mm256_xor_si256(v[d], v[a]), r16);
+        v[c] = _mm256_add_epi32(v[c], v[d]);
+        let t = _mm256_xor_si256(v[b], v[c]);
+        v[b] = _mm256_or_si256(_mm256_srli_epi32::<12>(t), _mm256_slli_epi32::<20>(t));
+
+        let ab = _mm256_add_epi32(v[a], v[b]);
+        v[a] = if yi < 8 { _mm256_add_epi32(ab, m[yi]) } else { ab };
+        v[d] = _mm256_shuffle_epi8(_mm256_xor_si256(v[d], v[a]), r8);
+        v[c] = _mm256_add_epi32(v[c], v[d]);
+        let t = _mm256_xor_si256(v[b], v[c]);
+        v[b] = _mm256_or_si256(_mm256_srli_epi32::<7>(t), _mm256_slli_epi32::<25>(t));
+    }
+}
+
+#[inline(always)]
+unsafe fn round_half_zero(
+    v: &mut [Word; 16],
+    m: &[Word; 8],
+    s: [usize; 16],
+    r16: Word,
+    r8: Word,
+) {
+    unsafe {
+        mix_half_zero(v, [0, 4, 8, 12], m, s[0], s[1], r16, r8);
+        mix_half_zero(v, [1, 5, 9, 13], m, s[2], s[3], r16, r8);
+        mix_half_zero(v, [2, 6, 10, 14], m, s[4], s[5], r16, r8);
+        mix_half_zero(v, [3, 7, 11, 15], m, s[6], s[7], r16, r8);
+        mix_half_zero(v, [0, 5, 10, 15], m, s[8], s[9], r16, r8);
+        mix_half_zero(v, [1, 6, 11, 12], m, s[10], s[11], r16, r8);
+        mix_half_zero(v, [2, 7, 8, 13], m, s[12], s[13], r16, r8);
+        mix_half_zero(v, [3, 4, 9, 14], m, s[14], s[15], r16, r8);
+    }
+}
+
+/// Fill full 256-byte (8 × 32-byte block) chunks of unknown-length BLAKE2Xs
+/// output starting at `start_index`, using pure VEX-256 AVX2 (zero AVX-512).
+///
+/// Returns the number of bytes written (always a multiple of 256, or `0` if
+/// AVX2 is unavailable or `out.len() < 256`).
+pub(crate) fn blake2xs_fill_avx2(root: &[u8; 32], start_index: u32, out: &mut [u8]) -> usize {
+    let chunks = out.len() / 256;
+    if chunks == 0 || !is_x86_feature_detected!("avx2") {
+        return 0;
+    }
+    debug_assert!(u64::from(start_index) + (chunks as u64) * 8 <= (1u64 << 32));
+    // SAFETY: `is_x86_feature_detected!("avx2")` checked above.
+    unsafe { blake2xs_fill_avx2_inner(root, start_index, &mut out[..chunks * 256]) };
+    chunks * 256
+}
+
+/// Generate exactly 8 consecutive 32-byte BLAKE2Xs blocks starting at
+/// `start_index`. Returns `false` if AVX2 is unavailable.
+pub(crate) fn blake2xs_blocks_8(root: &[u8; 32], start_index: u32, out: &mut [u8; 256]) -> bool {
+    if !is_x86_feature_detected!("avx2") {
+        return false;
+    }
+    debug_assert!(start_index <= u32::MAX - 7);
+    // SAFETY: `is_x86_feature_detected!("avx2")` checked above.
+    unsafe { blake2xs_fill_avx2_inner(root, start_index, out) };
+    true
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn blake2xs_fill_avx2_inner(root: &[u8; 32], mut index: u32, out: &mut [u8]) {
+    unsafe {
+        // BLAKE2Xs unknown-length output block parameter words (RFC 7693 / BLAKE2X):
+        //   p[0] = 0x0000_0020 (digest_len=32, key_len=0, fanout=0, depth=0)
+        //   p[1] = 0x0000_0020 (leaf_length=32)
+        //   p[2] = node_offset_lo = block index (varies per lane)
+        //   p[3] = 0x2000_FFFF (node_offset_hi=0xFFFF, node_depth=0, inner_len=32)
+        //   p[4..8] = 0
+        let h0 = splat(IV[0] ^ 0x0000_0020);
+        let h1 = splat(IV[1] ^ 0x0000_0020);
+        let iv2 = splat(IV[2]);
+        let h3 = splat(IV[3] ^ 0x2000_FFFF);
+        let h4 = splat(IV[4]);
+        let h5 = splat(IV[5]);
+        let h6 = splat(IV[6]);
+        let h7 = splat(IV[7]);
+
+        let iv0 = splat(IV[0]);
+        let iv1 = splat(IV[1]);
+        let iv3 = splat(IV[3]);
+        let v12_init = splat(IV[4] ^ 32);
+        let v13_init = splat(IV[5]);
+        let v14_init = splat(!IV[6]);
+        let v15_init = splat(IV[7]);
+
+        let m: [Word; 8] = core::array::from_fn(|i| {
+            splat(u32::from_le_bytes(
+                root[4 * i..4 * i + 4].try_into().unwrap(),
+            ))
+        });
+        let offsets = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+        let r16 = shuf_rot16();
+        let r8 = shuf_rot8();
+
+        for chunk in out.chunks_exact_mut(256) {
+            let h2 = _mm256_xor_si256(iv2, _mm256_add_epi32(splat(index), offsets));
+            let mut v = [
+                h0, h1, h2, h3, h4, h5, h6, h7, iv0, iv1, iv2, iv3, v12_init, v13_init, v14_init,
+                v15_init,
+            ];
+
+            round_half_zero(&mut v, &m, SIGMA[0], r16, r8);
+            round_half_zero(&mut v, &m, SIGMA[1], r16, r8);
+            round_half_zero(&mut v, &m, SIGMA[2], r16, r8);
+            round_half_zero(&mut v, &m, SIGMA[3], r16, r8);
+            round_half_zero(&mut v, &m, SIGMA[4], r16, r8);
+            round_half_zero(&mut v, &m, SIGMA[5], r16, r8);
+            round_half_zero(&mut v, &m, SIGMA[6], r16, r8);
+            round_half_zero(&mut v, &m, SIGMA[7], r16, r8);
+            round_half_zero(&mut v, &m, SIGMA[8], r16, r8);
+            round_half_zero(&mut v, &m, SIGMA[9], r16, r8);
+
+            let words = [
+                _mm256_xor_si256(h0, _mm256_xor_si256(v[0], v[8])),
+                _mm256_xor_si256(h1, _mm256_xor_si256(v[1], v[9])),
+                _mm256_xor_si256(h2, _mm256_xor_si256(v[2], v[10])),
+                _mm256_xor_si256(h3, _mm256_xor_si256(v[3], v[11])),
+                _mm256_xor_si256(h4, _mm256_xor_si256(v[4], v[12])),
+                _mm256_xor_si256(h5, _mm256_xor_si256(v[5], v[13])),
+                _mm256_xor_si256(h6, _mm256_xor_si256(v[6], v[14])),
+                _mm256_xor_si256(h7, _mm256_xor_si256(v[7], v[15])),
+            ];
+            let lanes = transpose_8x8(words);
+            let ptr = chunk.as_mut_ptr();
+            for (lane, vec) in lanes.into_iter().enumerate() {
+                _mm256_storeu_si256(ptr.add(lane * 32) as *mut __m256i, vec);
+            }
+            index = index.wrapping_add(8);
+        }
+    }
+}
+
+/// Hash 8 Merkle node pairs (each 64 bytes = `left || right`) with the
+/// `"HinokiN1"` personalization in a single pure VEX-256 AVX2 compression.
+///
+/// Returns `false` if AVX2 is unavailable.
+#[allow(dead_code)]
+pub(crate) fn hash_nodes_8(pairs: &[[u8; 64]; 8], out: &mut [[u8; 32]; 8]) -> bool {
+    if !is_x86_feature_detected!("avx2") {
+        return false;
+    }
+    // SAFETY: `is_x86_feature_detected!("avx2")` checked above.
+    unsafe { hash_nodes_batch_avx2(pairs, out) };
+    true
+}
+
+/// Hash full 8-pair chunks of Merkle nodes with `"HinokiN1"` personalization
+/// using pure VEX-256 AVX2. Returns the number of nodes hashed (a multiple of 8,
+/// or `0` if AVX2 is unavailable or fewer than 8 pairs are provided).
+#[allow(dead_code)]
+pub(crate) fn hash_nodes_batch(pairs: &[[u8; 64]], out: &mut [[u8; 32]]) -> usize {
+    let n = pairs.len().min(out.len()) & !7;
+    if n == 0 || !is_x86_feature_detected!("avx2") {
+        return 0;
+    }
+    // SAFETY: `is_x86_feature_detected!("avx2")` checked above.
+    unsafe { hash_nodes_batch_avx2(&pairs[..n], &mut out[..n]) };
+    n
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn hash_nodes_batch_avx2(pairs: &[[u8; 64]], out: &mut [[u8; 32]]) {
+    const NODE_PERSONAL: &[u8; 8] = b"HinokiN1";
+    unsafe {
+        let p6 = u32::from_le_bytes(NODE_PERSONAL[..4].try_into().unwrap());
+        let p7 = u32::from_le_bytes(NODE_PERSONAL[4..].try_into().unwrap());
+        let h = [
+            splat(IV[0] ^ 0x0101_0020),
+            splat(IV[1]),
+            splat(IV[2]),
+            splat(IV[3]),
+            splat(IV[4]),
+            splat(IV[5]),
+            splat(IV[6] ^ p6),
+            splat(IV[7] ^ p7),
+        ];
+        let iv0 = splat(IV[0]);
+        let iv1 = splat(IV[1]);
+        let iv2 = splat(IV[2]);
+        let iv3 = splat(IV[3]);
+        let v12_init = splat(IV[4] ^ 64);
+        let v13_init = splat(IV[5]);
+        let v14_init = splat(!IV[6]);
+        let v15_init = splat(IV[7]);
+        let r16 = shuf_rot16();
+        let r8 = shuf_rot8();
+
+        for (in_chunk, out_chunk) in pairs.chunks_exact(8).zip(out.chunks_exact_mut(8)) {
+            let lo_rows: [Word; 8] = core::array::from_fn(|k| {
+                _mm256_loadu_si256(in_chunk[k].as_ptr() as *const __m256i)
+            });
+            let hi_rows: [Word; 8] = core::array::from_fn(|k| {
+                _mm256_loadu_si256(in_chunk[k].as_ptr().add(32) as *const __m256i)
+            });
+            let m_lo = transpose_8x8(lo_rows);
+            let m_hi = transpose_8x8(hi_rows);
+            let m: [Word; 16] = [
+                m_lo[0], m_lo[1], m_lo[2], m_lo[3], m_lo[4], m_lo[5], m_lo[6], m_lo[7], m_hi[0],
+                m_hi[1], m_hi[2], m_hi[3], m_hi[4], m_hi[5], m_hi[6], m_hi[7],
+            ];
+
+            let mut v = [
+                h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], iv0, iv1, iv2, iv3, v12_init,
+                v13_init, v14_init, v15_init,
+            ];
+            round(&mut v, &m, SIGMA[0], r16, r8);
+            round(&mut v, &m, SIGMA[1], r16, r8);
+            round(&mut v, &m, SIGMA[2], r16, r8);
+            round(&mut v, &m, SIGMA[3], r16, r8);
+            round(&mut v, &m, SIGMA[4], r16, r8);
+            round(&mut v, &m, SIGMA[5], r16, r8);
+            round(&mut v, &m, SIGMA[6], r16, r8);
+            round(&mut v, &m, SIGMA[7], r16, r8);
+            round(&mut v, &m, SIGMA[8], r16, r8);
+            round(&mut v, &m, SIGMA[9], r16, r8);
+
+            let words: [Word; 8] = core::array::from_fn(|w| {
+                _mm256_xor_si256(h[w], _mm256_xor_si256(v[w], v[w + 8]))
+            });
+            let lanes = transpose_8x8(words);
+            for (dst, vec) in out_chunk.iter_mut().zip(lanes) {
+                _mm256_storeu_si256(dst.as_mut_ptr() as *mut __m256i, vec);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::Blake2sTranscript;
@@ -547,6 +828,77 @@ mod tests {
                 u32::from_le_bytes(d.as_bytes()[..4].try_into().unwrap()).leading_zeros() >= 10
             });
             assert_eq!(first_sumcheck_nonce(&seed, 10), expected);
+        }
+    }
+
+    #[test]
+    fn blake2xs_avx2_matches_library_across_indices() {
+        if !is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let root: [u8; 32] = core::array::from_fn(|i| (i * 37 + 11) as u8);
+        let unknown = (u16::MAX as u64) << 32;
+        for start_index in [0u32, 1, 7, 255, 65536, u32::MAX - 7] {
+            let mut out = [0u8; 256];
+            assert!(blake2xs_blocks_8(&root, start_index, &mut out));
+            for lane in 0..8u32 {
+                let expected = blake2s_simd::Params::new()
+                    .fanout(0)
+                    .max_depth(0)
+                    .max_leaf_length(32)
+                    .node_offset(unknown | u64::from(start_index + lane))
+                    .inner_hash_length(32)
+                    .hash(&root);
+                assert_eq!(
+                    &out[lane as usize * 32..(lane as usize + 1) * 32],
+                    expected.as_bytes(),
+                    "start={start_index} lane={lane}"
+                );
+            }
+        }
+        let mut big = vec![0u8; 256 * 5 + 17];
+        let written = blake2xs_fill_avx2(&root, 13, &mut big);
+        assert_eq!(written, 256 * 5);
+        for lane in 0..40u32 {
+            let expected = blake2s_simd::Params::new()
+                .fanout(0)
+                .max_depth(0)
+                .max_leaf_length(32)
+                .node_offset(unknown | u64::from(13 + lane))
+                .inner_hash_length(32)
+                .hash(&root);
+            assert_eq!(
+                &big[lane as usize * 32..(lane as usize + 1) * 32],
+                expected.as_bytes(),
+                "multi-chunk lane={lane}"
+            );
+        }
+    }
+
+    #[test]
+    fn hash_nodes_8_matches_library() {
+        if !is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let mut params = blake2s_simd::Params::new();
+        params.personal(b"HinokiN1");
+        let pairs: [[u8; 64]; 8] = core::array::from_fn(|k| {
+            core::array::from_fn(|i| ((k * 73 + i * 19 + 5) & 0xff) as u8)
+        });
+        let mut out = [[0u8; 32]; 8];
+        assert!(hash_nodes_8(&pairs, &mut out));
+        for k in 0..8 {
+            let expected = params.hash(&pairs[k]);
+            assert_eq!(&out[k], expected.as_array(), "pair {k}");
+        }
+        let mut batch_pairs = Vec::new();
+        batch_pairs.extend_from_slice(&pairs);
+        batch_pairs.extend_from_slice(&pairs);
+        batch_pairs.push(pairs[0]);
+        let mut batch_out = vec![[0u8; 32]; batch_pairs.len()];
+        assert_eq!(hash_nodes_batch(&batch_pairs, &mut batch_out), 16);
+        for k in 0..16 {
+            assert_eq!(batch_out[k], out[k % 8]);
         }
     }
 }

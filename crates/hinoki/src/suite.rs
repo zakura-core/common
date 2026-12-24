@@ -28,7 +28,12 @@ pub(super) fn domain(label: &str) -> State {
 
 /// The calling transcript or mixer has already absorbed the domain and inputs.
 pub(super) fn expand(state: &State) -> Reader {
-    Reader::new(&[], state.finalize().as_array())
+    expand_digest(state.finalize().as_array())
+}
+
+/// Expand a finalized 32-byte transcript digest into a BLAKE2Xs byte stream.
+pub(super) fn expand_digest(digest: &[u8; OUTBYTES]) -> Reader {
+    Reader::new(&[], digest)
 }
 
 // A keyed stream carries no personalization. Its label names the suite, so a
@@ -56,6 +61,108 @@ pub(super) struct Reader {
     block: [u8; OUTBYTES],
 }
 
+const BLAKE2S_IV: [u32; 8] = [
+    0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
+];
+
+/// Single-block scalar BLAKE2Xs unknown-length output compression (`m[8..16] == 0`),
+/// avoiding `Params` setup and SSE4.1 overhead for unaligned prefixes and 1-block tails.
+#[inline]
+fn blake2xs_block_scalar(root: &[u8; OUTBYTES], index: u32) -> [u8; OUTBYTES] {
+    let m: [u32; 8] = core::array::from_fn(|i| {
+        u32::from_le_bytes([
+            root[4 * i],
+            root[4 * i + 1],
+            root[4 * i + 2],
+            root[4 * i + 3],
+        ])
+    });
+    let h0 = BLAKE2S_IV[0] ^ 0x0000_0020;
+    let h1 = BLAKE2S_IV[1] ^ 0x0000_0020;
+    let h2 = BLAKE2S_IV[2] ^ index;
+    let h3 = BLAKE2S_IV[3] ^ 0x2000_FFFF;
+    let h4 = BLAKE2S_IV[4];
+    let h5 = BLAKE2S_IV[5];
+    let h6 = BLAKE2S_IV[6];
+    let h7 = BLAKE2S_IV[7];
+
+    let mut v0 = h0;
+    let mut v1 = h1;
+    let mut v2 = h2;
+    let mut v3 = h3;
+    let mut v4 = h4;
+    let mut v5 = h5;
+    let mut v6 = h6;
+    let mut v7 = h7;
+    let mut v8 = BLAKE2S_IV[0];
+    let mut v9 = BLAKE2S_IV[1];
+    let mut v10 = BLAKE2S_IV[2];
+    let mut v11 = BLAKE2S_IV[3];
+    let mut v12 = BLAKE2S_IV[4] ^ 32;
+    let mut v13 = BLAKE2S_IV[5];
+    let mut v14 = !BLAKE2S_IV[6];
+    let mut v15 = BLAKE2S_IV[7];
+
+    macro_rules! g {
+        ($a:ident, $b:ident, $c:ident, $d:ident, $xi:expr, $yi:expr) => {
+            $a = $a.wrapping_add($b);
+            if $xi < 8 {
+                $a = $a.wrapping_add(m[$xi]);
+            }
+            $d = ($d ^ $a).rotate_right(16);
+            $c = $c.wrapping_add($d);
+            $b = ($b ^ $c).rotate_right(12);
+            $a = $a.wrapping_add($b);
+            if $yi < 8 {
+                $a = $a.wrapping_add(m[$yi]);
+            }
+            $d = ($d ^ $a).rotate_right(8);
+            $c = $c.wrapping_add($d);
+            $b = ($b ^ $c).rotate_right(7);
+        };
+    }
+    macro_rules! round {
+        ($s0:expr, $s1:expr, $s2:expr, $s3:expr, $s4:expr, $s5:expr, $s6:expr, $s7:expr,
+         $s8:expr, $s9:expr, $s10:expr, $s11:expr, $s12:expr, $s13:expr, $s14:expr, $s15:expr) => {
+            g!(v0, v4, v8, v12, $s0, $s1);
+            g!(v1, v5, v9, v13, $s2, $s3);
+            g!(v2, v6, v10, v14, $s4, $s5);
+            g!(v3, v7, v11, v15, $s6, $s7);
+            g!(v0, v5, v10, v15, $s8, $s9);
+            g!(v1, v6, v11, v12, $s10, $s11);
+            g!(v2, v7, v8, v13, $s12, $s13);
+            g!(v3, v4, v9, v14, $s14, $s15);
+        };
+    }
+
+    round!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    round!(14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3);
+    round!(11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4);
+    round!(7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8);
+    round!(9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13);
+    round!(2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9);
+    round!(12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11);
+    round!(13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10);
+    round!(6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5);
+    round!(10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0);
+
+    let words = [
+        h0 ^ v0 ^ v8,
+        h1 ^ v1 ^ v9,
+        h2 ^ v2 ^ v10,
+        h3 ^ v3 ^ v11,
+        h4 ^ v4 ^ v12,
+        h5 ^ v5 ^ v13,
+        h6 ^ v6 ^ v14,
+        h7 ^ v7 ^ v15,
+    ];
+    let mut out = [0u8; OUTBYTES];
+    for (dst, word) in out.chunks_exact_mut(4).zip(words) {
+        dst.copy_from_slice(&word.to_le_bytes());
+    }
+    out
+}
+
 impl Reader {
     fn new(key: &[u8], message: &[u8]) -> Self {
         let root = Params::new().key(key).node_offset(UNKNOWN).hash(message);
@@ -78,17 +185,13 @@ impl Reader {
             out.len() as u64 <= LIMIT - self.position,
             "BLAKE2Xs stream exhausted"
         );
-        let degree = blake2s_simd::many::degree();
-        if crate::hash_opt::enabled() && degree > 1 && out.len() >= 4 * OUTBYTES {
-            let base_xof = &*XOF_PARAMS;
-            // Drain any unaligned prefix so the multi-lane loop is 32-byte block aligned.
+        if crate::hash_opt::enabled() {
+            // Drain any unaligned prefix so multi-lane loops are 32-byte block aligned.
             let misalign = (self.position % OUTBYTES as u64) as usize;
-            if misalign != 0 {
+            if misalign != 0 && !out.is_empty() {
                 let index = (self.position / OUTBYTES as u64) as u32;
                 if self.cached != Some(index) {
-                    let mut p = base_xof.clone();
-                    p.node_offset(UNKNOWN | u64::from(index));
-                    self.block = *p.hash(&self.root).as_array();
+                    self.block = blake2xs_block_scalar(&self.root, index);
                     self.cached = Some(index);
                 }
                 let len = out.len().min(OUTBYTES - misalign);
@@ -96,48 +199,101 @@ impl Reader {
                 self.position += len as u64;
                 out = &mut out[len..];
             }
-            if degree >= 8 {
-                while out.len() >= 8 * OUTBYTES {
-                    let base_index = (self.position / OUTBYTES as u64) as u32;
-                    let params: [Params; 8] = std::array::from_fn(|j| {
-                        let mut p = base_xof.clone();
-                        p.node_offset(UNKNOWN | u64::from(base_index + j as u32));
-                        p
-                    });
-                    let mut jobs: [blake2s_simd::many::HashManyJob<'_>; 8] =
-                        std::array::from_fn(|j| {
-                            blake2s_simd::many::HashManyJob::new(&params[j], &self.root)
-                        });
-                    blake2s_simd::many::hash_many(jobs.iter_mut());
-                    for (j, job) in jobs.iter().enumerate() {
-                        out[j * OUTBYTES..(j + 1) * OUTBYTES]
-                            .copy_from_slice(job.to_hash().as_array());
+
+            #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+            if out.len() > OUTBYTES {
+                let base_index = (self.position / OUTBYTES as u64) as u32;
+                if out.len() >= 8 * OUTBYTES {
+                    let filled = crate::transcript::blake2s_avx2::blake2xs_fill_avx2(
+                        &self.root, base_index, out,
+                    );
+                    if filled != 0 {
+                        self.position += filled as u64;
+                        out = &mut out[filled..];
                     }
-                    self.position += (8 * OUTBYTES) as u64;
-                    out = &mut out[8 * OUTBYTES..];
+                }
+                if out.len() > OUTBYTES && out.len() < 8 * OUTBYTES {
+                    let rem_index = (self.position / OUTBYTES as u64) as u32;
+                    if rem_index <= u32::MAX - 7
+                        && (self.cached != Some(rem_index) || out.len() > 2 * OUTBYTES)
+                    {
+                        let mut buf = [0u8; 8 * OUTBYTES];
+                        if crate::transcript::blake2s_avx2::blake2xs_blocks_8(
+                            &self.root, rem_index, &mut buf,
+                        ) {
+                            let len = out.len();
+                            out.copy_from_slice(&buf[..len]);
+                            self.position += len as u64;
+                            let last_block = (len - 1) / OUTBYTES;
+                            self.block.copy_from_slice(
+                                &buf[last_block * OUTBYTES..(last_block + 1) * OUTBYTES],
+                            );
+                            self.cached = Some(rem_index + last_block as u32);
+                            return;
+                        }
+                    }
                 }
             }
-            if degree >= 4 {
-                while out.len() >= 4 * OUTBYTES {
-                    let base_index = (self.position / OUTBYTES as u64) as u32;
-                    let params: [Params; 4] = std::array::from_fn(|j| {
-                        let mut p = base_xof.clone();
-                        p.node_offset(UNKNOWN | u64::from(base_index + j as u32));
-                        p
-                    });
-                    let mut jobs: [blake2s_simd::many::HashManyJob<'_>; 4] =
-                        std::array::from_fn(|j| {
-                            blake2s_simd::many::HashManyJob::new(&params[j], &self.root)
+
+            let degree = blake2s_simd::many::degree();
+            if degree > 1 && out.len() >= 4 * OUTBYTES {
+                let base_xof = &*XOF_PARAMS;
+                if degree >= 8 {
+                    while out.len() >= 8 * OUTBYTES {
+                        let base_index = (self.position / OUTBYTES as u64) as u32;
+                        let params: [Params; 8] = std::array::from_fn(|j| {
+                            let mut p = base_xof.clone();
+                            p.node_offset(UNKNOWN | u64::from(base_index + j as u32));
+                            p
                         });
-                    blake2s_simd::many::hash_many(jobs.iter_mut());
-                    for (j, job) in jobs.iter().enumerate() {
-                        out[j * OUTBYTES..(j + 1) * OUTBYTES]
-                            .copy_from_slice(job.to_hash().as_array());
+                        let mut jobs: [blake2s_simd::many::HashManyJob<'_>; 8] =
+                            std::array::from_fn(|j| {
+                                blake2s_simd::many::HashManyJob::new(&params[j], &self.root)
+                            });
+                        blake2s_simd::many::hash_many(jobs.iter_mut());
+                        for (j, job) in jobs.iter().enumerate() {
+                            out[j * OUTBYTES..(j + 1) * OUTBYTES]
+                                .copy_from_slice(job.to_hash().as_array());
+                        }
+                        self.position += (8 * OUTBYTES) as u64;
+                        out = &mut out[8 * OUTBYTES..];
                     }
-                    self.position += (4 * OUTBYTES) as u64;
-                    out = &mut out[4 * OUTBYTES..];
+                }
+                if degree >= 4 {
+                    while out.len() >= 4 * OUTBYTES {
+                        let base_index = (self.position / OUTBYTES as u64) as u32;
+                        let params: [Params; 4] = std::array::from_fn(|j| {
+                            let mut p = base_xof.clone();
+                            p.node_offset(UNKNOWN | u64::from(base_index + j as u32));
+                            p
+                        });
+                        let mut jobs: [blake2s_simd::many::HashManyJob<'_>; 4] =
+                            std::array::from_fn(|j| {
+                                blake2s_simd::many::HashManyJob::new(&params[j], &self.root)
+                            });
+                        blake2s_simd::many::hash_many(jobs.iter_mut());
+                        for (j, job) in jobs.iter().enumerate() {
+                            out[j * OUTBYTES..(j + 1) * OUTBYTES]
+                                .copy_from_slice(job.to_hash().as_array());
+                        }
+                        self.position += (4 * OUTBYTES) as u64;
+                        out = &mut out[4 * OUTBYTES..];
+                    }
                 }
             }
+            while !out.is_empty() {
+                let index = (self.position / OUTBYTES as u64) as u32;
+                if self.cached != Some(index) {
+                    self.block = blake2xs_block_scalar(&self.root, index);
+                    self.cached = Some(index);
+                }
+                let start = (self.position % OUTBYTES as u64) as usize;
+                let len = out.len().min(OUTBYTES - start);
+                out[..len].copy_from_slice(&self.block[start..start + len]);
+                self.position += len as u64;
+                out = &mut out[len..];
+            }
+            return;
         }
         while !out.is_empty() {
             let index = (self.position / OUTBYTES as u64) as u32;
