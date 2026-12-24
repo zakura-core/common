@@ -157,10 +157,10 @@ fn read_actions_without_auth<R: Read>(mut reader: R) -> io::Result<Vec<Action<()
     })
 }
 
-/// The effecting data of a v7 Orchard or Ironwood bundle ([ZIP 248]): its Actions
-/// without authorization, and its encoded flags, followed for the Ironwood opaque payload
-/// variant ([`v7::BundleId::IRONWOOD_OPAQUE_PAYLOADS`]) by its opaque payloads: the length of
-/// every entry, then one entry per Action.
+/// The effecting data of a v7 Orchard or Ironwood bundle ([ZIP 248]) contains its
+/// Actions without authorization and its encoded flags. For Ironwood variant 2
+/// ([`v7::BundleId::IRONWOOD_OPAQUE_PAYLOADS`]), the flags are followed by one
+/// 1,600-byte opaque payload per Action in Action order, with no length prefix.
 ///
 /// The encoding of the Actions and flags is the same for both pools, every variant, and
 /// every bundle version. Which flags a bundle may set depends on its [`BundleVersion`],
@@ -189,7 +189,7 @@ impl V7Effects {
     pub(crate) fn read_for<R: Read>(bundle: v7::BundleId, mut reader: R) -> io::Result<Self> {
         let mut effects = Self::read(&mut reader)?;
         if bundle == v7::BundleId::IRONWOOD_OPAQUE_PAYLOADS {
-            // `nActions` entries, whose one length is checked before any is read.
+            // The Action count determines the size of the entire payload vector.
             let entries = core::num::NonZeroUsize::new(effects.actions.len())
                 .expect("the effecting data has at least one Action");
             effects.opaque_payloads = Some(OpaquePayloads::read(&mut reader, entries)?);
