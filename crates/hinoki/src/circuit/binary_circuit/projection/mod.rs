@@ -8,6 +8,12 @@
 mod aligned;
 mod compile;
 mod execute;
+#[cfg(all(
+    target_arch = "x86_64",
+    target_endian = "little",
+    feature = "experimental-field"
+))]
+mod execute_x86;
 mod schedule;
 
 pub(crate) use aligned::slots::SlotOrder;
@@ -36,6 +42,7 @@ pub(crate) struct Plan {
     incoming: OnceLock<Vec<Incoming>>,
     independent: OnceLock<bool>,
     slot_offsets: OnceLock<Vec<usize>>,
+    tail_split: OnceLock<Option<aligned::TailSplit>>,
 }
 
 const MAX_BATCH: usize = 32;
@@ -94,6 +101,7 @@ impl Plan {
             incoming: OnceLock::new(),
             independent: OnceLock::new(),
             slot_offsets: OnceLock::new(),
+            tail_split: OnceLock::new(),
         }
     }
 
@@ -180,6 +188,7 @@ mod tests {
             incoming: OnceLock::new(),
             independent: OnceLock::new(),
             slot_offsets: OnceLock::new(),
+            tail_split: OnceLock::new(),
         };
         plan.schedule(1);
     }

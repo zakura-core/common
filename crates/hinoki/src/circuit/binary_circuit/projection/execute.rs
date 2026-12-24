@@ -12,6 +12,7 @@ pub(crate) struct ProjectedSlots<'a> {
     pub(super) buffer: Vec<F>,
     pub(super) offsets: Option<std::borrow::Cow<'a, [usize]>>,
     pub(super) shared: Option<super::aligned::slots::Shared>,
+    pub(super) deferred: Option<super::aligned::DeferredTail>,
 }
 
 impl ProjectedSlots<'_> {
@@ -26,20 +27,42 @@ impl ProjectedSlots<'_> {
             .map_or(F::ZERO, |s| s.evaluate(self.plan, rows, columns, address))
     }
 
+    /// Number of ungrouped slots deferred to terminal evaluation.
+    pub(crate) fn deferred_len(&self) -> usize {
+        self.deferred
+            .as_ref()
+            .map_or(0, |d| self.plan.blocks[d.block_idx].slots.len())
+    }
+
+    /// Evaluate the deferred self-contained tail block directly against `(rows, columns)`.
+    pub(crate) fn deferred_value(
+        &self,
+        rows: &[F],
+        columns: &[F],
+        placement: &crate::circuit::relation::SeparatedBinary,
+    ) -> F {
+        self.deferred
+            .as_ref()
+            .map_or(F::ZERO, |d| d.evaluate(self.plan, rows, columns, placement))
+    }
+
     pub(crate) fn len(&self) -> usize {
-        if self.shared.is_some() {
+        if self.shared.is_some() || self.deferred.is_some() {
             return self.buffer.len();
         }
         self.plan.blocks.last().map_or(0, |block| block.slots.end)
     }
 
     pub(crate) fn ordered(&self) -> impl Iterator<Item = &[F]> {
+        let deferred_block = self.deferred.as_ref().map(|d| d.block_idx);
         self.plan
             .blocks
             .iter()
             .enumerate()
-            .filter(|(i, block)| {
-                !block.slots.is_empty() && (self.shared.is_none() || !self.plan.grouped(*i))
+            .filter(move |(i, block)| {
+                !block.slots.is_empty()
+                    && (self.shared.is_none() || !self.plan.grouped(*i))
+                    && deferred_block != Some(*i)
             })
             .map(|(i, block)| {
                 let start = match &self.offsets {
@@ -55,6 +78,7 @@ impl ProjectedSlots<'_> {
     /// scales in place with zero extra allocation.
     pub(crate) fn into_dense_scaled(mut self, inverse: F) -> Vec<F> {
         let contiguous = self.shared.is_none()
+            && self.deferred.is_none()
             && self.offsets.as_deref().is_some_and(|offsets| {
                 self.buffer.len() == self.len()
                     && offsets
@@ -67,15 +91,24 @@ impl ProjectedSlots<'_> {
                 #[cfg(feature = "multicore")]
                 if crate::multicore::current_num_threads() > 1 && self.buffer.len() >= 8192 {
                     use crate::multicore::prelude::*;
-                    self.buffer.par_chunks_mut(4096).for_each(|chunk| {
-                        for v in chunk {
-                            *v *= inverse;
+                    let chunk = self.buffer.len().div_ceil(12).max(4096);
+                    self.buffer.par_chunks_mut(chunk).for_each(|chunk| {
+                        if crate::binary_field::opt_f_enabled() {
+                            crate::binary_field::mul_scalar_in_place(chunk, inverse);
+                        } else {
+                            for v in chunk {
+                                *v *= inverse;
+                            }
                         }
                     });
                     return self.buffer;
                 }
-                for v in &mut self.buffer {
-                    *v *= inverse;
+                if crate::binary_field::opt_f_enabled() {
+                    crate::binary_field::mul_scalar_in_place(&mut self.buffer, inverse);
+                } else {
+                    for v in &mut self.buffer {
+                        *v *= inverse;
+                    }
                 }
             }
             return self.buffer;
@@ -127,6 +160,11 @@ impl Weights for TableWeights<'_> {
         self.0[start..]
             .first_chunk::<4>()
             .map(|&row| (row, self.1[i >> width.trailing_zeros()]))
+    }
+
+    #[inline]
+    fn table_parts(&self) -> Option<(&[F], &[F])> {
+        Some((self.0, self.1))
     }
 }
 
@@ -190,7 +228,7 @@ impl Plan {
             buffer.resize(start + block.work_len(), F::ZERO);
             let work = &mut buffer[start..];
             let previous = std::mem::replace(&mut work[0], F::ZERO);
-            block.evaluate(work, gate, product);
+            block.evaluate_f(work, gate, product);
             constant += block.finish(i, work, &mut pending);
             work[0] = previous;
         }
@@ -201,6 +239,7 @@ impl Plan {
                 buffer,
                 offsets: None,
                 shared: None,
+                deferred: None,
             },
             constant,
         )
@@ -222,8 +261,8 @@ impl Plan {
         for block in self.blocks.iter().rev() {
             work.clear();
             work.resize(block.work_len(), F::ZERO);
-            block.evaluate(&mut work, gate, product);
-            block.propagate(&mut work);
+            block.evaluate_f(&mut work, gate, product);
+            block.propagate_f(&mut work);
             constant += work[0];
             let n = block.slots.len();
             for (dst, &src) in buffer[block.slots.clone()].iter_mut().zip(&work[1..1 + n]) {
@@ -241,6 +280,7 @@ impl Plan {
                 buffer,
                 offsets: Some(std::borrow::Cow::Borrowed(self.slot_offsets())),
                 shared: None,
+                deferred: None,
             },
             constant,
         )
@@ -291,8 +331,8 @@ impl Plan {
                     };
                     work.clear();
                     work.resize(block.work_len(), F::ZERO);
-                    block.evaluate(work, gate, product);
-                    block.propagate(work);
+                    block.evaluate_f(work, gate, product);
+                    block.propagate_f(work);
                     out.copy_from_slice(&work[1..1 + block.slots.len()]);
                     if !block.imports.is_empty() {
                         *export = work[block.imports_start()..block.work_len()].into();
@@ -318,6 +358,7 @@ impl Plan {
                 buffer,
                 offsets: Some(std::borrow::Cow::Borrowed(self.slot_offsets())),
                 shared: None,
+                deferred: None,
             },
             constant,
         )
@@ -366,7 +407,7 @@ impl Plan {
                 let block = &self.blocks[i];
                 let work = &mut tail[..block.work_len()];
                 work.fill(F::ZERO);
-                block.evaluate(work, gate, product);
+                block.evaluate_f(work, gate, product);
             });
         };
         let finish = |exports: &[Box<[F]>], batch: &[usize], lanes: &mut [&mut [F]]| {
@@ -376,7 +417,7 @@ impl Plan {
                 for update in &incoming[i].derived {
                     work[update.register] += exports[update.source][update.index];
                 }
-                block.propagate(work);
+                block.propagate_f(work);
             });
         };
         evaluate(&batches[0], ready);
@@ -414,6 +455,7 @@ impl Plan {
                 buffer,
                 offsets: Some(std::borrow::Cow::Borrowed(&schedule.offsets)),
                 shared: None,
+                deferred: None,
             },
             constant,
         )
@@ -442,6 +484,7 @@ impl Coefficient for F {
     }
 }
 
+#[repr(transparent)]
 #[derive(Clone, Copy)]
 pub(super) struct Components<const N: usize>(pub(super) [F; N]);
 
@@ -473,6 +516,105 @@ impl<const N: usize> std::ops::AddAssign for Components<N> {
     fn add_assign(&mut self, other: Self) {
         *self = *self + other;
     }
+}
+
+/// Batched linear combination `out[k] = sum_c components[k][c] * factors[c]`.
+#[allow(unsafe_code)]
+pub(super) fn combine_components<const N: usize>(
+    components: &[Components<N>],
+    factors: [F; N],
+    out: &mut [F],
+) {
+    assert_eq!(components.len(), out.len());
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_endian = "little",
+        feature = "experimental-field"
+    ))]
+    if N == 3 && !components.is_empty() {
+        // SAFETY: `N == 3`, `Components<3>` is `#[repr(transparent)]` over `[F; 3]`,
+        // and feature checks verify the required x86 SIMD extensions.
+        let comp3 = unsafe {
+            std::slice::from_raw_parts(
+                components.as_ptr().cast::<Components<3>>(),
+                components.len(),
+            )
+        };
+        let f3 = [factors[0], factors[1], factors[2]];
+        if is_x86_feature_detected!("pclmulqdq")
+            && is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("vpclmulqdq")
+        {
+            unsafe {
+                super::execute_x86::combine_components_3_vpclmul256(comp3, f3, out);
+            }
+            return;
+        }
+        if is_x86_feature_detected!("pclmulqdq") {
+            unsafe {
+                super::execute_x86::combine_components_3_pclmul128(comp3, f3, out);
+            }
+            return;
+        }
+    }
+    for (entry, dst) in components.iter().zip(out) {
+        let mut sum = crate::binary_field::ProductSum::default();
+        for (v, s) in entry.0.into_iter().zip(factors) {
+            sum.add(v, s);
+        }
+        *dst = sum.sum();
+    }
+}
+
+/// Batched `N`-component dot product `[sum_k components[k][c] * weights[k]]`.
+#[allow(unsafe_code)]
+pub(super) fn dot_components<const N: usize>(
+    components: &[Components<N>],
+    weights: &[F],
+) -> [F; N] {
+    assert_eq!(components.len(), weights.len());
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_endian = "little",
+        feature = "experimental-field"
+    ))]
+    if N == 3 && !components.is_empty() {
+        // SAFETY: `N == 3`, `Components<3>` is `#[repr(transparent)]` over `[F; 3]`,
+        // and feature checks verify the required x86 SIMD extensions.
+        let comp3 = unsafe {
+            std::slice::from_raw_parts(
+                components.as_ptr().cast::<Components<3>>(),
+                components.len(),
+            )
+        };
+        if is_x86_feature_detected!("pclmulqdq")
+            && is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("vpclmulqdq")
+        {
+            let res = unsafe { super::execute_x86::dot_components_3_vpclmul256(comp3, weights) };
+            let mut out = [F::ZERO; N];
+            out[0] = res[0];
+            out[1] = res[1];
+            out[2] = res[2];
+            return out;
+        }
+        if is_x86_feature_detected!("pclmulqdq") {
+            let res = unsafe { super::execute_x86::dot_components_3_pclmul128(comp3, weights) };
+            let mut out = [F::ZERO; N];
+            out[0] = res[0];
+            out[1] = res[1];
+            out[2] = res[2];
+            return out;
+        }
+    }
+    let mut terms: [crate::binary_field::ProductSum; N] =
+        std::array::from_fn(|_| crate::binary_field::ProductSum::default());
+    for (entry, &w) in components.iter().zip(weights) {
+        for (term, x) in terms.iter_mut().zip(entry.0) {
+            term.add(x, w);
+        }
+    }
+    terms.map(crate::binary_field::ProductSum::sum)
 }
 
 // A form is its length followed by that many destinations. Only a gate's
@@ -560,6 +702,12 @@ pub(crate) trait Weights {
     fn four_factored(&self, _i: usize) -> Option<([F; 4], F)> {
         None
     }
+
+    #[inline]
+    #[allow(dead_code)]
+    fn table_parts(&self) -> Option<(&[F], &[F])> {
+        None
+    }
 }
 
 impl<T: Fn(usize) -> F> Weights for T {
@@ -588,7 +736,7 @@ impl Block {
         for (register, weight) in std::mem::take(&mut pending[index]) {
             work[register] += weight;
         }
-        self.propagate(work);
+        self.propagate_f(work);
         let imports = &work[self.imports_start()..];
         for (&(owner, register), &weight) in self.imports.iter().zip(imports) {
             pending[owner].push((register, weight));
@@ -596,6 +744,7 @@ impl Block {
         work[0]
     }
 
+    #[allow(dead_code)]
     pub(super) fn evaluate<C: Coefficient>(
         &self,
         work: &mut [C],
@@ -603,6 +752,117 @@ impl Block {
         product: &impl Weights,
     ) {
         self.evaluate_at(work, gate, product, self.gate, self.product);
+    }
+
+    pub(super) fn evaluate_f(&self, work: &mut [F], gate: &impl Weights, product: &impl Weights) {
+        self.evaluate_at_f(work, gate, product, self.gate, self.product);
+    }
+
+    /// Evaluate gate weights for `C = F`, dispatching to hoisted x86-64 SIMD
+    /// kernels when `experimental-field` is enabled and tables are factored.
+    #[allow(unsafe_code)]
+    pub(super) fn evaluate_at_f(
+        &self,
+        work: &mut [F],
+        gate: &impl Weights,
+        product: &impl Weights,
+        i: usize,
+        p: usize,
+    ) {
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_endian = "little",
+            feature = "experimental-field"
+        ))]
+        if let (Some((g_lo, g_hi)), Some((l_lo, l_hi))) =
+            (gate.table_parts(), product.table_parts())
+            && !g_lo.is_empty()
+            && !l_lo.is_empty()
+            && g_lo.len().is_power_of_two()
+            && l_lo.len().is_power_of_two()
+        {
+            if is_x86_feature_detected!("pclmulqdq")
+                && is_x86_feature_detected!("avx2")
+                && is_x86_feature_detected!("vpclmulqdq")
+            {
+                // SAFETY: Feature detection verified AVX2 + PCLMULQDQ + VPCLMULQDQ.
+                unsafe {
+                    super::execute_x86::evaluate_at_f_vpclmul256(
+                        &self.gates,
+                        work,
+                        g_lo,
+                        g_hi,
+                        l_lo,
+                        l_hi,
+                        i,
+                        p,
+                    );
+                }
+                return;
+            }
+            if is_x86_feature_detected!("pclmulqdq") {
+                // SAFETY: Feature detection verified PCLMULQDQ.
+                unsafe {
+                    super::execute_x86::evaluate_at_f_pclmul128(
+                        &self.gates,
+                        work,
+                        g_lo,
+                        g_hi,
+                        l_lo,
+                        l_hi,
+                        i,
+                        p,
+                    );
+                }
+                return;
+            }
+        }
+        self.evaluate_at(work, gate, product, i, p);
+    }
+
+    /// Propagate derived definitions for `C = F`, using AVX2 `vpxor` when available.
+    #[allow(unsafe_code)]
+    pub(super) fn propagate_f(&self, work: &mut [F]) {
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_endian = "little",
+            feature = "experimental-field"
+        ))]
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: Feature detection verified AVX2.
+            unsafe {
+                super::execute_x86::propagate_f_avx2(&self.definitions, self.imports_start(), work);
+            }
+            return;
+        }
+        self.propagate(work);
+    }
+
+    /// Propagate derived definitions for `Components<N>`, using AVX2 for `N == 3`.
+    #[allow(unsafe_code)]
+    pub(super) fn propagate_components<const N: usize>(&self, work: &mut [Components<N>]) {
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_endian = "little",
+            feature = "experimental-field"
+        ))]
+        if N == 3 && is_x86_feature_detected!("avx2") {
+            // SAFETY: `N == 3`, `Components<3>` is `#[repr(transparent)]` over `[F; 3]`,
+            // and AVX2 was verified above.
+            unsafe {
+                let comp3 = std::slice::from_raw_parts_mut(
+                    work.as_mut_ptr().cast::<Components<3>>(),
+                    work.len(),
+                );
+                super::execute_x86::propagate_comp3_avx2(
+                    &self.definitions,
+                    self.imports_start(),
+                    comp3,
+                );
+            }
+            return;
+        }
+        self.propagate(work);
     }
 
     // A block reads consecutive weights even when its first gate and
@@ -671,6 +931,25 @@ impl Block {
                     code = &code[6..];
                     continue;
                 }
+                // Batch four consecutive compact instructions when factored tables allow.
+                if crate::binary_field::opt_f_enabled()
+                    && code.len() >= 16
+                    && code[0] > PRODUCT
+                    && code[4] > PRODUCT
+                    && code[8] > PRODUCT
+                    && code[12] > PRODUCT
+                    && let (Some((glo, ghi)), Some((llo, lhi))) =
+                        (gate.four_factored(i), product.four_factored(p))
+                {
+                    let (gs, ls, rs) = crate::binary_field::triple_products_4(glo, ghi, llo, lhi);
+                    for n in 0..4 {
+                        add_compact(work, &code[4 * n..4 * n + 4], gs[n], ls[n], rs[n]);
+                    }
+                    i += 4;
+                    p += 4;
+                    code = &code[16..];
+                    continue;
+                }
                 // Only pair single compact instructions. A run or a
                 // generic instruction can also start at the next word.
                 if code.len() >= 8 && code[0] > PRODUCT && code[4] > PRODUCT {
@@ -734,6 +1013,7 @@ impl Block {
                     2 => propagate_fixed::<2, _>(&mut code, &mut j, work),
                     3 => propagate_fixed::<3, _>(&mut code, &mut j, work),
                     4 => propagate_fixed::<4, _>(&mut code, &mut j, work),
+                    5 => propagate_fixed::<5, _>(&mut code, &mut j, work),
                     6 => propagate_fixed::<6, _>(&mut code, &mut j, work),
                     _ => {
                         j -= 1;
@@ -1252,5 +1532,129 @@ mod tests {
             .install(check);
         #[cfg(not(feature = "multicore"))]
         check();
+    }
+
+    #[test]
+    fn simd_kernels_match_portable_reference() {
+        use crate::BinaryWire;
+
+        // Build a block with carry runs, carry-save compact gate runs (add_three),
+        // ordinary product gates, and shifted definition RUNs.
+        let mut b = BinaryCircuit::builder();
+        let xs: Vec<_> = (0..64).map(|_| b.input().unwrap()).collect();
+        let ys: Vec<_> = (0..64).map(|_| b.input().unwrap()).collect();
+        let zs: Vec<_> = (0..64).map(|_| b.input().unwrap()).collect();
+        b.projection_boundary();
+        // Carry-save majority gates (consecutive 4-word compact instructions)
+        let mut carries = Vec::new();
+        for i in 0..63 {
+            let ab = xs[i].clone().xor(&ys[i]).unwrap();
+            let ac = xs[i].clone().xor(&zs[i]).unwrap();
+            carries.push(b.assign(xs[i].clone(), Some([ab, ac])).unwrap());
+        }
+        // Ripple carry addition (carry run + RUN definitions)
+        let mut c = BinaryWire::constant(false);
+        for i in 0..64 {
+            let p = xs[i].clone().xor(&ys[i]).unwrap();
+            let sum = p.clone().xor(&c).unwrap();
+            if i + 1 < 64 {
+                let other = xs[i].clone().xor(&c).unwrap();
+                c = b.assign(xs[i].clone(), Some([p, other])).unwrap();
+            }
+            let _ = b.derive(sum).unwrap();
+        }
+        // Ordinary product gates + linear gates
+        for i in 0..17 {
+            let l = xs[i]
+                .clone()
+                .xor(&ys[i + 1])
+                .unwrap()
+                .xor(&BinaryWire::constant(i % 2 == 0))
+                .unwrap();
+            let r = carries[i].clone().xor(&zs[i + 2]).unwrap();
+            b.assign(zs[i].clone(), Some([l, r])).unwrap();
+            b.assign(xs[i].clone().xor(&zs[i]).unwrap(), None).unwrap();
+        }
+        let circuit = b.build().unwrap();
+        let plan = circuit.projection.as_ref().unwrap();
+        let block = plan.blocks.last().unwrap();
+
+        // Small low-table widths force row-boundary straddles inside runs and compact batches.
+        for g_lo_len in [2usize, 4, 8, 16] {
+            let g_lo: Vec<F> = (0..g_lo_len)
+                .map(|k| F::from_bits(0x1111_2222_3333_4444u128.wrapping_mul(k as u128 + 3) ^ 7))
+                .collect();
+            let g_hi: Vec<F> = (0..256)
+                .map(|k| F::from_bits(0x9e37_79b9_7f4a_7c15u128.wrapping_mul(k as u128 + 1) ^ 0x55))
+                .collect();
+            let l_lo: Vec<F> = (0..g_lo_len)
+                .map(|k| F::from_bits(0xfedc_ba98_7654_3210u128.wrapping_mul(k as u128 + 5) ^ 11))
+                .collect();
+            let l_hi: Vec<F> = (0..256)
+                .map(|k| F::from_bits(0x1357_9bdf_2468_ace0u128.wrapping_mul(k as u128 + 2) ^ 0xaa))
+                .collect();
+            let gt = TableWeights(&g_lo, &g_hi);
+            let lt = TableWeights(&l_lo, &l_hi);
+
+            let mut expected = vec![F::ZERO; block.work_len()];
+            block.evaluate_at(&mut expected, &gt, &lt, block.gate, block.product);
+            block.propagate(&mut expected);
+
+            let mut actual = vec![F::ZERO; block.work_len()];
+            block.evaluate_at_f(&mut actual, &gt, &lt, block.gate, block.product);
+            block.propagate_f(&mut actual);
+            assert_eq!(actual, expected, "g_lo_len={g_lo_len}");
+
+            let mut exp_c3 = vec![Components([F::ZERO; 3]); block.work_len()];
+            block.evaluate_at(&mut exp_c3, &gt, &lt, block.gate, block.product);
+            block.propagate(&mut exp_c3);
+
+            let mut act_c3 = vec![Components([F::ZERO; 3]); block.work_len()];
+            block.evaluate_at(&mut act_c3, &gt, &lt, block.gate, block.product);
+            block.propagate_components(&mut act_c3);
+            assert_eq!(
+                exp_c3.iter().map(|c| c.0).collect::<Vec<_>>(),
+                act_c3.iter().map(|c| c.0).collect::<Vec<_>>(),
+                "comp3 g_lo_len={g_lo_len}"
+            );
+        }
+
+        // Test combine_components and dot_components across odd and even lengths.
+        for len in [0usize, 1, 2, 3, 7, 16, 33, 129] {
+            let comps: Vec<Components<3>> = (0..len)
+                .map(|i| {
+                    Components([
+                        F::from_bits((i as u128 + 1) * 0x1234_5678_9abc_def1),
+                        F::from_bits((i as u128 + 2) * 0x0fed_cba9_8765_4321),
+                        F::from_bits((i as u128 + 3) * 0x7777_3333_5555_9999),
+                    ])
+                })
+                .collect();
+            let factors = [
+                F::from_bits(0xdead_beef_cafe_babe_0123_4567_89ab_cdef),
+                F::from_bits(0x1122_3344_5566_7788_99aa_bbcc_ddee_ff01),
+                F::from_bits(0xa5a5_5a5a_f0f0_0f0f_1357_2468_9ace_bdf0),
+            ];
+            let weights: Vec<F> = (0..len)
+                .map(|i| F::from_bits((i as u128 + 7) * 0x8000_0001_0000_0007))
+                .collect();
+
+            let mut out = vec![F::ZERO; len];
+            combine_components(&comps, factors, &mut out);
+            let exp_comb: Vec<F> = comps
+                .iter()
+                .map(|c| c.0[0] * factors[0] + c.0[1] * factors[1] + c.0[2] * factors[2])
+                .collect();
+            assert_eq!(out, exp_comb, "combine len={len}");
+
+            let dot_res = dot_components(&comps, &weights);
+            let exp_dot = [0, 1, 2].map(|c| {
+                comps
+                    .iter()
+                    .zip(&weights)
+                    .fold(F::ZERO, |acc, (entry, &w)| acc + entry.0[c] * w)
+            });
+            assert_eq!(dot_res, exp_dot, "dot len={len}");
+        }
     }
 }

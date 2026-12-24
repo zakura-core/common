@@ -77,6 +77,17 @@ impl SlotOrder {
         seg.first + (i - seg.source.start) * seg.stride
     }
 
+    /// Return `(reordered_index, stride, remaining_in_segment)` for logical slot `i`.
+    pub(crate) fn segment_for(&self, i: usize) -> (usize, usize, usize) {
+        let seg = &self.segments[self.segments.partition_point(|s| s.source.end <= i)];
+        let offset = i - seg.source.start;
+        (
+            seg.first + offset * seg.stride,
+            seg.stride,
+            seg.source.end - i,
+        )
+    }
+
     pub(crate) fn reorder<T: Copy + Default>(&self, input: &[T]) -> Vec<T> {
         let mut dst = vec![T::default(); input.len()];
         for s in &self.segments {
@@ -125,6 +136,9 @@ impl Shared {
         columns: &[F],
         address: impl Fn(usize) -> usize,
     ) -> F {
+        if cfg!(feature = "experimental-circuit") || crate::binary_field::opt_f_enabled() {
+            return self.evaluate_templates_fast(templates, plan, rows, columns, address);
+        }
         let layout = plan.alignment.as_ref().unwrap();
         let mut result = ProductSum::default();
         let mut lanes = vec![];
@@ -176,5 +190,171 @@ impl Shared {
             }
         }
         result.sum()
+    }
+
+    fn evaluate_templates_fast<const N: usize>(
+        &self,
+        templates: &[Template<N>],
+        plan: &Plan,
+        rows: &[F],
+        columns: &[F],
+        address: impl Fn(usize) -> usize,
+    ) -> F {
+        let layout = plan.alignment.as_ref().unwrap();
+        // Split `rows` once per distinct group width (typically 1 or 2 widths).
+        let mut splits: Vec<(usize, Vec<F>, Vec<F>)> = Vec::new();
+        let find_split = |splits: &mut Vec<(usize, Vec<F>, Vec<F>)>, width: usize| -> usize {
+            if let Some(pos) = splits.iter().position(|(w, _, _)| *w == width) {
+                return pos;
+            }
+            let (lanes, high) = Table(rows, columns).split(width);
+            splits.push((width, lanes, high));
+            splits.len() - 1
+        };
+
+        let mut group_scales: Vec<[F; N]> = Vec::with_capacity(templates.len());
+        let mut tmpl_tasks: Vec<(usize, usize, usize, usize, usize, usize)> = Vec::new();
+        const CHUNK: usize = 2048;
+        for (g_idx, (&id, t)) in layout.groups.iter().zip(templates).enumerate() {
+            let slots = &plan.blocks[id].slots;
+            let width = t.scales.len();
+            let split_idx = find_split(&mut splits, width);
+            let lanes = &splits[split_idx].1;
+            let high_len = splits[split_idx].2.len();
+            let base = address(slots.start);
+            // `Plan::slot_order` refuses any layout that breaks this.
+            assert_eq!(base % width, 0, "misaligned shared slot group");
+            let mut scales = [F::ZERO; N];
+            for (scale, &lane) in t.scales.iter().zip(lanes) {
+                for (out, &x) in scales.iter_mut().zip(scale) {
+                    *out += lane * x;
+                }
+            }
+            group_scales.push(scales);
+            let mut pos = base / width;
+            let mut offset = 0;
+            while offset < slots.len() {
+                let row = pos % high_len;
+                let col = pos / high_len;
+                let count = (slots.len() - offset).min(high_len - row);
+                let mut done = 0;
+                while done < count {
+                    let take = (count - done).min(CHUNK);
+                    tmpl_tasks.push((g_idx, split_idx, offset + done, row + done, take, col));
+                    done += take;
+                }
+                offset += count;
+                pos += count;
+            }
+        }
+
+        // Pre-resolve block first addresses & split indices so update blocks run cleanly in parallel.
+        let mut update_meta: Vec<(usize, usize, usize, usize)> =
+            Vec::with_capacity(self.updates.len());
+        for (idx, (id, _)) in self.updates.iter().enumerate() {
+            let first = address(plan.blocks[*id].slots.start);
+            let width = layout.positions[*id].width;
+            let split_idx = find_split(&mut splits, width);
+            update_meta.push((idx, first, width, split_idx));
+        }
+
+        let eval_tmpl_task = |&(g_idx, split_idx, offset, row, take, col): &(
+            usize,
+            usize,
+            usize,
+            usize,
+            usize,
+            usize,
+        )|
+         -> F {
+            let high = &splits[split_idx].2;
+            let coeffs = &templates[g_idx].components[1 + offset..1 + offset + take];
+            let dots = super::super::execute::dot_components(coeffs, &high[row..row + take]);
+            let mut part = ProductSum::default();
+            for (d, s) in dots.into_iter().zip(group_scales[g_idx]) {
+                part.add(d, s);
+            }
+            part.sum() * columns[col]
+        };
+
+        let eval_update_block =
+            |&(idx, first, width, split_idx): &(usize, usize, usize, usize)| -> F {
+                let (_, updates) = &self.updates[idx];
+                if updates.is_empty() {
+                    return F::ZERO;
+                }
+                let (_, lanes, high) = &splits[split_idx];
+                let high_len = high.len();
+                let high_mask = high_len - 1;
+                let high_shift = high_len.trailing_zeros();
+                let lane = first % width;
+                let base_pos = first / width;
+                let lane_weight = lanes[lane];
+
+                const STRIP: usize = 64;
+                let mut w_buf = [F::ZERO; STRIP];
+                let mut h_buf = [F::ZERO; STRIP];
+                let mut n = 0usize;
+                let mut cur_col = usize::MAX;
+                let mut col_sum = ProductSum::default();
+                let mut block_acc = ProductSum::default();
+                for &(register, weight) in updates {
+                    let pos = base_pos + (register - 1);
+                    let col = pos >> high_shift;
+                    if col != cur_col {
+                        if n > 0 {
+                            col_sum.add_pairs(&w_buf[..n], &h_buf[..n]);
+                            n = 0;
+                        }
+                        if cur_col != usize::MAX {
+                            block_acc.add(std::mem::take(&mut col_sum).sum(), columns[cur_col]);
+                        }
+                        cur_col = col;
+                    }
+                    w_buf[n] = weight;
+                    h_buf[n] = high[pos & high_mask];
+                    n += 1;
+                    if n == STRIP {
+                        col_sum.add_pairs(&w_buf, &h_buf);
+                        n = 0;
+                    }
+                }
+                if n > 0 {
+                    col_sum.add_pairs(&w_buf[..n], &h_buf[..n]);
+                }
+                if cur_col != usize::MAX {
+                    block_acc.add(col_sum.sum(), columns[cur_col]);
+                }
+                block_acc.sum() * lane_weight
+            };
+
+        #[cfg(feature = "multicore")]
+        if cfg!(feature = "experimental-circuit") && crate::multicore::current_num_threads() > 1 {
+            use crate::multicore::prelude::*;
+            let (tmpl_sum, upd_sum) = crate::multicore::join(
+                || {
+                    tmpl_tasks
+                        .par_iter()
+                        .map(eval_tmpl_task)
+                        .reduce(|| F::ZERO, |a, b| a + b)
+                },
+                || {
+                    let min_len = update_meta.len().div_ceil(12).max(2);
+                    update_meta
+                        .par_iter()
+                        .with_min_len(min_len)
+                        .map(eval_update_block)
+                        .reduce(|| F::ZERO, |a, b| a + b)
+                },
+            );
+            return tmpl_sum + upd_sum;
+        }
+        let tmpl_sum = tmpl_tasks
+            .iter()
+            .fold(F::ZERO, |acc, task| acc + eval_tmpl_task(task));
+        let upd_sum = update_meta
+            .iter()
+            .fold(F::ZERO, |acc, meta| acc + eval_update_block(meta));
+        tmpl_sum + upd_sum
     }
 }
