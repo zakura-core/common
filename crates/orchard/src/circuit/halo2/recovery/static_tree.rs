@@ -34,6 +34,7 @@ pub(super) const DEPTH: usize = 27;
 #[repr(u8)]
 pub(super) enum Pool {
     Orchard = b'O',
+    Sapling = b'S',
 }
 
 impl Pool {
@@ -41,6 +42,7 @@ impl Pool {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Orchard => "Orchard",
+            Self::Sapling => "Sapling",
         }
     }
 }

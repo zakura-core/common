@@ -28,7 +28,9 @@ pub use selected::ProvingKey;
 pub use selected::VerifyingKey;
 /// Checked fixtures for benchmarking the experimental recovery provers.
 #[cfg(feature = "recovery-circuit")]
-pub use selected::{OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture};
+pub use selected::{
+    OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture, SaplingRecoveryBenchmarkFixture,
+};
 
 /// Selects which version of the Orchard Action circuit to build.
 ///

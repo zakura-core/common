@@ -1724,7 +1724,9 @@ mod recovery;
 
 /// Checked fixtures for benchmarking the experimental recovery provers.
 #[cfg(feature = "recovery-circuit")]
-pub use recovery::{OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture};
+pub use recovery::{
+    OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture, SaplingRecoveryBenchmarkFixture,
+};
 
 #[cfg(all(test, feature = "prover-fingerprint"))]
 mod prover_fingerprint;

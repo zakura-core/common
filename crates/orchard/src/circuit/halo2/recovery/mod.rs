@@ -142,12 +142,14 @@ mod output_rho;
 mod payment;
 mod prf_expand;
 mod proof;
+mod sapling_to_ironwood;
 mod static_tree;
 mod testing;
 mod tree;
 mod wires;
 
 pub use orchard_to_ironwood::OrchardRecoveryBenchmarkFixture;
+pub use sapling_to_ironwood::SaplingRecoveryBenchmarkFixture;
 pub use testing::RecoveryBenchmarkFixture;
 #[cfg(test)]
 mod tests;

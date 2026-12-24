@@ -1,0 +1,490 @@
+//! The hashes of the key derivation and of the Sapling inputs, over binary wires, with
+//! the selections and the comparisons of the statement.
+
+use alloc::vec::Vec;
+use core::slice;
+
+use jubjub::{AffinePoint, Fq, Fr};
+use sapling::{
+    constants::{
+        CRH_IVK_PERSONALIZATION, GH_FIRST_BLOCK, KEY_DIVERSIFICATION_PERSONALIZATION,
+        PRF_NF_PERSONALIZATION,
+    },
+    note_encryption::KDF_SAPLING_PERSONALIZATION,
+};
+
+use crate::backend::ff::{Field, PrimeField};
+use crate::backend::halo2_gadgets::utilities::hinoki::{
+    blake2b::binary::{CapturedHash, hash_256s, hash_unassigned, message_bits},
+    chacha20::keystream,
+    edwards::{FIXED_WINDOW, VARIABLE_WINDOW},
+    foreign_field::{LIMB_WIDTHS, LIMBS, VALUE_BITS},
+};
+use crate::note::PRF_EXPAND_PERSONALIZATION;
+use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
+
+use super::super::{
+    FIELD_BYTES, KEY_BYTES, WORD_BITS, output_rho,
+    static_tree::{CIPHERTEXT_BYTES, DEPTH, Pool, root},
+    tree::ROOT_LIMB_BYTES,
+    wires::{BYTE_BITS, Word, constants, inputs, words},
+};
+use super::native::{
+    AFTER_ZIP_212, ASK_DOMAIN, BEFORE_ZIP_212, DIVERSIFIER_BYTES, IVK_BITS, InputNote, Opened,
+    RCM_DOMAIN, SCALAR_BITS, SpendAuthority, ZIP32_ASK_DOMAIN, ZIP32_CHILD_DOMAIN,
+};
+
+const KEY_BITS: usize = KEY_BYTES * BYTE_BITS;
+/// The bits of a hardened child index below its hardened bit.
+const INDEX_BITS: usize = u32::BITS as usize - 1;
+/// The note encryption cipher keeps block zero for its authentication key.
+const NOTE_BLOCK: u32 = 1;
+
+/// The cells that the binary relation shares with the Pallas relation, by region, in the
+/// order in which the circuit assigns them.
+pub(super) struct Cells {
+    pub(super) coordinates: Vec<[CellAddress; LIMBS]>,
+    pub(super) variable_digits: Vec<CellAddress>,
+    pub(super) fixed_digits: Vec<CellAddress>,
+    pub(super) words: Vec<CellAddress>,
+    pub(super) nullifiers: Vec<CellAddress>,
+    pub(super) roots: Vec<CellAddress>,
+    pub(super) conditions: CellAddress,
+}
+
+/// The relation as it is built: the cells that it has still to bind, and the conditions
+/// that have to hold.
+struct Relation<'a> {
+    circuit: BinaryCircuitBuilder,
+    coordinates: slice::Iter<'a, [CellAddress; LIMBS]>,
+    variable_digits: slice::Iter<'a, CellAddress>,
+    fixed_digits: slice::Iter<'a, CellAddress>,
+    words: slice::Iter<'a, CellAddress>,
+    nullifiers: slice::Iter<'a, CellAddress>,
+    roots: slice::Iter<'a, CellAddress>,
+    conditions: Vec<BinaryWire>,
+}
+
+/// Derive the key, open both inputs, and add every BLAKE2b call that the Pallas relation
+/// captured.
+///
+/// Every addition is a word addition, as in OrchardToIronwood. They cost more bits, for
+/// which this circuit has room in its commitment, and make verification faster.
+pub(super) fn compile(
+    cells: &Cells,
+    captured: &[CapturedHash],
+) -> Result<BinaryCircuit, &'static str> {
+    let mut relation = Relation {
+        circuit: BinaryCircuitBuilder::new()
+            .with_constant_folding()
+            .with_word_additions(usize::MAX, usize::MAX),
+        coordinates: cells.coordinates.iter(),
+        variable_digits: cells.variable_digits.iter(),
+        fixed_digits: cells.fixed_digits.iter(),
+        words: cells.words.iter(),
+        nullifiers: cells.nullifiers.iter(),
+        roots: cells.roots.iter(),
+        conditions: Vec::new(),
+    };
+    let ak = relation.derive_ak()?;
+    while relation.coordinates.len() != 0 {
+        relation.open(&ak)?;
+    }
+    let unbound = relation.variable_digits.len()
+        + relation.fixed_digits.len()
+        + relation.words.len()
+        + relation.nullifiers.len()
+        + relation.roots.len();
+    if unbound != 0 {
+        return Err("the binary relation leaves cells of an input unbound");
+    }
+
+    let Relation {
+        mut circuit,
+        conditions,
+        ..
+    } = relation;
+    let mut hold = BinaryWire::constant(true);
+    for condition in &conditions {
+        hold = circuit.and(&hold, condition)?;
+    }
+    bind_derived(&mut circuit, cells.conditions, &[hold])?;
+    for hash in captured {
+        hash.bind(&mut circuit)?;
+    }
+    circuit.build()
+}
+
+/// Allocate a slot for each of `bits` in turn, and bind them to `cell`.
+fn bind_derived(
+    circuit: &mut BinaryCircuitBuilder,
+    cell: CellAddress,
+    bits: &[BinaryWire],
+) -> Result<(), &'static str> {
+    let bits = bits
+        .iter()
+        .map(|bit| circuit.assign(bit.clone(), None))
+        .collect::<Result<Vec<_>, _>>()?;
+    circuit.bind(cell, &bits)
+}
+
+/// The next cell of a region.
+fn next<T: Copy>(cells: &mut slice::Iter<'_, T>) -> Result<T, &'static str> {
+    let cell = cells.next().copied();
+    cell.ok_or("the Pallas relation has too few cells for the binary relation")
+}
+
+/// The complement of a wire.
+fn not(wire: &BinaryWire) -> Result<BinaryWire, &'static str> {
+    wire.clone().xor(&BinaryWire::constant(true))
+}
+
+/// `yes` where `condition` holds, and `no` elsewhere.
+fn select(
+    circuit: &mut BinaryCircuitBuilder,
+    condition: &BinaryWire,
+    yes: &[BinaryWire],
+    no: &[BinaryWire],
+) -> Result<Vec<BinaryWire>, &'static str> {
+    yes.iter()
+        .zip(no)
+        .map(|(yes, no)| {
+            let chosen = circuit.and(condition, &yes.clone().xor(no)?)?;
+            circuit.derive(chosen.xor(no)?)
+        })
+        .collect()
+}
+
+/// The bits of the byte `yes` where `condition` holds, and of `no` elsewhere. Only the bits
+/// in which the two differ depend on the condition.
+fn select_byte(condition: &BinaryWire, yes: u8, no: u8) -> Result<Vec<BinaryWire>, &'static str> {
+    message_bits(&[yes])
+        .zip(message_bits(&[no]))
+        .map(|(yes, no)| {
+            let bit = BinaryWire::constant(no);
+            if yes == no {
+                Ok(bit)
+            } else {
+                bit.xor(condition)
+            }
+        })
+        .collect()
+}
+
+/// Whether the integer of `bits`, least significant first, is at most that of `max`, in
+/// little-endian order.
+fn at_most(
+    circuit: &mut BinaryCircuitBuilder,
+    bits: &[BinaryWire],
+    max: &[u8; FIELD_BYTES],
+) -> Result<BinaryWire, &'static str> {
+    let mut at_most = BinaryWire::constant(true);
+    for (bit, max) in bits.iter().zip(message_bits(max)) {
+        at_most = if max {
+            // Smaller here, or as before.
+            not(&circuit.and(bit, &not(&at_most)?)?)?
+        } else {
+            circuit.and(&not(bit)?, &at_most)?
+        };
+    }
+    Ok(at_most)
+}
+
+/// The sum of two integers of as many bits, with one more bit for its carry.
+fn add(
+    circuit: &mut BinaryCircuitBuilder,
+    left: &[BinaryWire],
+    right: &[BinaryWire],
+) -> Result<Vec<BinaryWire>, &'static str> {
+    let mut carry = BinaryWire::constant(false);
+    let mut sum = Vec::with_capacity(left.len() + 1);
+    for (left, right) in left.iter().zip(right) {
+        sum.push(circuit.derive(left.clone().xor(right)?.xor(&carry)?)?);
+        let majority = circuit.and(&left.clone().xor(&carry)?, &right.clone().xor(&carry)?)?;
+        carry = circuit.derive(majority.xor(&carry)?)?;
+    }
+    sum.push(carry);
+    Ok(sum)
+}
+
+/// The sum, modulo the order of Jubjub's subgroup, of two scalars below it.
+fn add_scalars(
+    circuit: &mut BinaryCircuitBuilder,
+    left: &[BinaryWire],
+    right: &[BinaryWire],
+) -> Result<Vec<BinaryWire>, &'static str> {
+    let max = (-Fr::ONE).to_repr();
+    let sum = add(circuit, left, right)?;
+    let below = at_most(circuit, &sum, &max)?;
+    // The order, taken from a power of two, is the complement of the largest scalar.
+    let complement: Vec<_> = message_bits(&max)
+        .take(sum.len())
+        .map(|bit| BinaryWire::constant(!bit))
+        .collect();
+    let reduced = add(circuit, &sum, &complement)?;
+    select(
+        circuit,
+        &below,
+        &sum[..SCALAR_BITS],
+        &reduced[..SCALAR_BITS],
+    )
+}
+
+impl Relation<'_> {
+    /// The next `count` inputs of the circuit.
+    fn inputs(&mut self, count: usize) -> Result<Vec<BinaryWire>, &'static str> {
+        inputs(&mut self.circuit, count)
+    }
+
+    /// Bind the limbs of the next coordinate to `bits`, which have to be below the
+    /// modulus of Jubjub's base field.
+    fn bind_coordinate(&mut self, bits: &[BinaryWire]) -> Result<(), &'static str> {
+        let mut rest = bits;
+        for (cell, width) in next(&mut self.coordinates)?.into_iter().zip(LIMB_WIDTHS) {
+            let (limb, others) = rest.split_at(width);
+            rest = others;
+            self.circuit.bind(cell, limb)?;
+        }
+        let canonical = at_most(&mut self.circuit, bits, &(-Fq::ONE).to_repr())?;
+        self.conditions.push(canonical);
+        Ok(())
+    }
+
+    /// The next coordinate of the Pallas relation, as inputs.
+    fn coordinate(&mut self) -> Result<Vec<BinaryWire>, &'static str> {
+        let bits = self.inputs(VALUE_BITS)?;
+        self.bind_coordinate(&bits)?;
+        Ok(bits)
+    }
+
+    /// The encoding of the next point of the Pallas relation: `v`, and then the sign of
+    /// `u`.
+    fn point(&mut self) -> Result<Vec<BinaryWire>, &'static str> {
+        let u = self.coordinate()?;
+        let mut encoding = self.coordinate()?;
+        encoding.push(u[0].clone());
+        Ok(encoding)
+    }
+
+    /// Bind the next digits of `window` bits to `bits`, with zeros after them.
+    fn digits(&mut self, window: usize, bits: &[BinaryWire]) -> Result<(), &'static str> {
+        for digit in bits.chunks(window) {
+            let mut digit = digit.to_vec();
+            digit.resize(window, BinaryWire::constant(false));
+            let cells = if window == VARIABLE_WINDOW {
+                &mut self.variable_digits
+            } else {
+                &mut self.fixed_digits
+            };
+            bind_derived(&mut self.circuit, next(cells)?, &digit)?;
+        }
+        Ok(())
+    }
+
+    /// Give the Pallas relation the hash that a scalar reduces, and take the scalar back.
+    fn scalar(&mut self, hash: &[BinaryWire]) -> Result<Vec<BinaryWire>, &'static str> {
+        for word in hash.chunks(WORD_BITS) {
+            bind_derived(&mut self.circuit, next(&mut self.words)?, word)?;
+        }
+        let scalar = self.inputs(FIELD_BYTES * BYTE_BITS)?;
+        for word in scalar.chunks(WORD_BITS) {
+            self.circuit.bind(next(&mut self.words)?, word)?;
+        }
+        Ok(scalar[..SCALAR_BITS].to_vec())
+    }
+
+    /// Derive `ask` in one of two ways, and return the encoding of `ak`.
+    fn derive_ak(&mut self) -> Result<Vec<BinaryWire>, &'static str> {
+        let from_spending_key = self.circuit.input()?;
+        let sk = self.inputs(KEY_BITS)?;
+        let [ask, nsk, ovk, dk, chain_code] = [(); 5].map(|()| self.inputs(KEY_BITS));
+        let (ask, nsk) = (ask?, nsk?);
+        let mut index = self.inputs(INDEX_BITS)?;
+        index.push(BinaryWire::constant(true));
+        // Checked in both derivations. One from a spending key is free to take zeros here.
+        for scalar in [&ask, &nsk] {
+            let canonical = at_most(&mut self.circuit, scalar, &(-Fr::ONE).to_repr())?;
+            self.conditions.push(canonical);
+        }
+
+        // One step of ZIP 32 from the parent's key.
+        let parent = [
+            &chain_code?[..],
+            &constants(&[ZIP32_CHILD_DOMAIN]),
+            &ask,
+            &nsk,
+            &ovk?,
+            &dk?,
+            &index,
+        ]
+        .concat();
+        let i: [_; 8] = hash_unassigned(&mut self.circuit, PRF_EXPAND_PERSONALIZATION, &parent)?;
+        let i_l = i.concat();
+
+        // One hash gives `ask` in both derivations.
+        let circuit = &mut self.circuit;
+        let key = select(circuit, &from_spending_key, &sk, &i_l[..KEY_BITS])?;
+        let zip32 = not(&from_spending_key)?;
+        let domain = select_byte(&zip32, ZIP32_ASK_DOMAIN, ASK_DOMAIN)?;
+        let message = [key, domain].concat();
+        let hash: [_; 8] = hash_unassigned(circuit, PRF_EXPAND_PERSONALIZATION, &message)?;
+        let reduced = self.scalar(&hash.concat())?;
+        let circuit = &mut self.circuit;
+        let addend = ask[..SCALAR_BITS]
+            .iter()
+            .map(|bit| circuit.and(bit, &zip32))
+            .collect::<Result<Vec<_>, _>>()?;
+        let ask = add_scalars(circuit, &reduced, &addend)?;
+        self.digits(FIXED_WINDOW, &ask)?;
+        self.point()
+    }
+
+    /// Open the note of one input under the key that `ak` encodes.
+    fn open(&mut self, ak: &[BinaryWire]) -> Result<(), &'static str> {
+        let nk = self.point()?;
+        let message = [ak, &nk].concat();
+        let ivk = hash_256s(&mut self.circuit, CRH_IVK_PERSONALIZATION, &message)?.concat();
+        self.digits(VARIABLE_WINDOW, &ivk[..IVK_BITS])?;
+
+        // Decrypt the note under the shared secret.
+        let epk = self.point()?;
+        let secret = self.point()?;
+        let before_zip_212 = self.circuit.input()?;
+        let diversifier = self.inputs(DIVERSIFIER_BYTES * BYTE_BITS)?;
+        let value = self.inputs(u64::BITS as usize)?;
+        let rseed = self.inputs(KEY_BITS)?;
+        let circuit = &mut self.circuit;
+        let key: [_; KEY_BITS / WORD_BITS] = hash_unassigned(
+            circuit,
+            KDF_SAPLING_PERSONALIZATION,
+            &[&secret[..], &epk].concat(),
+        )?;
+        let keystream: [Word; CIPHERTEXT_BYTES / size_of::<u32>()] =
+            keystream(circuit, &words(&key.concat()), NOTE_BLOCK)?;
+        // The lead byte is one of two.
+        let lead_byte = select_byte(&before_zip_212, BEFORE_ZIP_212, AFTER_ZIP_212)?;
+        let plaintext = [&lead_byte[..], &diversifier, &value, &rseed].concat();
+        let ciphertext = plaintext
+            .into_iter()
+            .zip(keystream.iter().flatten())
+            .map(|(plaintext, keystream)| circuit.derive(plaintext.xor(keystream)?))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        // The hash of the diversifier encodes a point, whose multiple by the cofactor is
+        // the diversified base.
+        let message = [&constants(GH_FIRST_BLOCK)[..], &diversifier].concat();
+        let hashed = hash_256s(circuit, KEY_DIVERSIFICATION_PERSONALIZATION, &message)?;
+        let hashed = hashed.concat();
+        let u = self.coordinate()?;
+        self.bind_coordinate(&hashed[..VALUE_BITS])?;
+        self.conditions
+            .push(not(&u[0].clone().xor(&hashed[VALUE_BITS])?)?);
+        let g_d = self.point()?;
+        let pk_d = self.point()?;
+
+        // `rcm` is the `rseed` field itself before ZIP 212, and a hash of it after.
+        let circuit = &mut self.circuit;
+        let message = [&rseed[..], &constants(&[RCM_DOMAIN])].concat();
+        let hash: [_; 8] = hash_unassigned(circuit, PRF_EXPAND_PERSONALIZATION, &message)?;
+        let mut field = rseed.clone();
+        field.resize(2 * KEY_BITS, BinaryWire::constant(false));
+        let integer = select(circuit, &before_zip_212, &field, &hash.concat())?;
+        let in_range = at_most(circuit, &rseed, &(-Fr::ONE).to_repr())?;
+        let out_of_range = circuit.and(&before_zip_212, &not(&in_range)?)?;
+        self.conditions.push(not(&out_of_range)?);
+        self.circuit.bind(next(&mut self.words)?, &value)?;
+        let rcm = self.scalar(&integer)?;
+
+        // Old note commitment integrity.
+        let personalization = [true; FIXED_WINDOW].map(BinaryWire::constant);
+        let message = [&personalization[..], &value, &g_d, &pk_d].concat();
+        self.digits(FIXED_WINDOW, &message)?;
+        self.digits(FIXED_WINDOW, &rcm)?;
+        let mut cmu = self.coordinate()?;
+        cmu.push(BinaryWire::constant(false));
+
+        let leaf = [&cmu[..], &epk, &ciphertext].concat();
+        let (position, root) = root(&mut self.circuit, Pool::Sapling, &leaf)?;
+        for limb in root.chunks(ROOT_LIMB_BYTES * BYTE_BITS) {
+            self.circuit.bind(next(&mut self.roots)?, limb)?;
+        }
+
+        // Nullifier integrity.
+        self.digits(FIXED_WINDOW, &position)?;
+        let rho = self.point()?;
+        let message = [&nk[..], &rho].concat();
+        let nullifier = hash_256s(&mut self.circuit, PRF_NF_PERSONALIZATION, &message)?;
+        let nullifier = nullifier.concat();
+        // The last limb is short, as that of an anchor is.
+        for limb in nullifier.chunks(ROOT_LIMB_BYTES * BYTE_BITS) {
+            self.circuit.bind(next(&mut self.nullifiers)?, limb)?;
+        }
+        let integer = output_rho::binary_integer(&mut self.circuit, Pool::Sapling, &nullifier)?;
+        for word in integer {
+            self.circuit.bind(next(&mut self.words)?, &word)?;
+        }
+        Ok(())
+    }
+}
+
+/// The bits of a coordinate.
+fn coordinate_bits(coordinate: Fq) -> impl Iterator<Item = bool> {
+    let bytes = coordinate.to_repr();
+    (0..VALUE_BITS).map(move |bit| bytes[bit / BYTE_BITS] >> (bit % BYTE_BITS) & 1 != 0)
+}
+
+/// The coordinates of a point, as [`Relation::point`] takes them.
+fn point_bits(point: &AffinePoint) -> impl Iterator<Item = bool> {
+    coordinate_bits(point.get_u()).chain(coordinate_bits(point.get_v()))
+}
+
+/// Encode the witness of the key derivation in the order that [`Relation::derive_ak`]
+/// allocates it.
+pub(super) fn witness_keys(authority: &SpendAuthority) -> Vec<bool> {
+    let mut parts = [[0; KEY_BYTES]; 6];
+    let mut index = 0;
+    match authority {
+        SpendAuthority::SpendingKey(sk) => parts[0] = *sk,
+        SpendAuthority::Zip32 {
+            ask,
+            nsk,
+            ovk,
+            dk,
+            chain_code,
+            index: child,
+        } => {
+            parts[1..].copy_from_slice(&[ask.to_repr(), nsk.to_repr(), *ovk, *dk, *chain_code]);
+            index = *child;
+        }
+    }
+    let mut bits = vec![matches!(authority, SpendAuthority::SpendingKey(_))];
+    bits.extend(message_bits(parts.as_flattened()));
+    bits.extend(message_bits(&index.to_le_bytes()).take(INDEX_BITS));
+    let (hash, _) = authority.ask();
+    bits.extend(message_bits(&Fr::from_bytes_wide(&hash).to_repr()));
+    bits.extend(point_bits(&authority.ak()));
+    bits
+}
+
+/// Encode the witness of one input in the order that [`Relation::open`] allocates it.
+pub(super) fn witness_input(input: &InputNote, opened: &Opened) -> Vec<bool> {
+    let mut bits = Vec::new();
+    for point in [&opened.nk, &opened.epk, &opened.secret] {
+        bits.extend(point_bits(point));
+    }
+    bits.push(input.lead_byte == BEFORE_ZIP_212);
+    bits.extend(message_bits(&input.diversifier));
+    bits.extend(message_bits(&input.value.to_le_bytes()));
+    bits.extend(message_bits(&input.rseed));
+    bits.extend(coordinate_bits(opened.hashed.get_u()));
+    bits.extend(point_bits(&opened.g_d));
+    bits.extend(point_bits(&opened.pk_d));
+    bits.extend(message_bits(&opened.rcm.to_repr()));
+    bits.extend(coordinate_bits(opened.cm.get_u()));
+    bits.extend(message_bits(&input.path.position.to_le_bytes()).take(DEPTH));
+    for sibling in &input.path.siblings {
+        bits.extend(message_bits(sibling));
+    }
+    bits.extend(point_bits(&opened.rho));
+    bits
+}

@@ -67,6 +67,7 @@ fn main() {
     for (flag, run) in [
         ("--recovery", recovery::ironwood as fn()),
         ("--orchard-recovery", recovery::orchard),
+        ("--sapling-recovery", recovery::sapling),
     ] {
         if std::env::args_os().skip(1).any(|arg| arg == flag) {
             return run();
@@ -84,7 +85,9 @@ mod recovery {
         time::{Instant, SystemTime, UNIX_EPOCH},
     };
 
-    use orchard::circuit::{OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture};
+    use orchard::circuit::{
+        OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture, SaplingRecoveryBenchmarkFixture,
+    };
 
     /// Default to one Rayon worker, while allowing a caller to select more.
     const DEFAULT_RAYON_THREADS: &str = "1";
@@ -156,6 +159,19 @@ mod recovery {
     pub(super) fn orchard() {
         set_default_threads();
         let fixture = OrchardRecoveryBenchmarkFixture::build();
+        measure(
+            2,
+            fixture.packed_words(),
+            fixture.opening_columns(),
+            || fixture.prove().map(|proof| proof.to_bytes()),
+            |proof| fixture.decode_and_verify(proof),
+        );
+    }
+
+    /// Measure the SaplingToIronwood proof.
+    pub(super) fn sapling() {
+        set_default_threads();
+        let fixture = SaplingRecoveryBenchmarkFixture::build();
         measure(
             2,
             fixture.packed_words(),

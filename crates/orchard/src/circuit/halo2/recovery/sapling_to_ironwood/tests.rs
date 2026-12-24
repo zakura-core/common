@@ -1,0 +1,270 @@
+//! Checks of the SaplingToIronwood circuit and of its proof.
+
+use jubjub::Fr;
+use sapling::keys::{ExpandedSpendingKey, NullifierDerivingKey};
+use zip32::ChildIndex;
+
+use crate::backend::ff::{Field, PrimeField};
+use crate::backend::halo2_proofs::{circuit::Value, dev::MockProver, plonk::Circuit};
+use crate::value::ValueSum;
+
+use super::super::{
+    Fp, KEY_BYTES, NOTES,
+    proof::{instance_refs, preimages::known},
+    row_log,
+    static_tree::{CIPHERTEXT_BYTES, StaticLeaf},
+};
+use super::{
+    Instance, SaplingToIronwood,
+    native::SpendAuthority,
+    proof::SaplingRecoveryKey,
+    testing::{
+        FIXTURE_INPUTS, FIXTURE_OUTPUTS, child_keys, fixture, fixture_with, parent, recover, sent,
+        spending_key_keys,
+    },
+};
+
+/// Whether the Pallas relation accepts the witness. The hashes of the key derivation and
+/// of an input, the selections and the comparisons are in the binary relation, which this
+/// does not check.
+fn pallas_accepts(circuit: &SaplingToIronwood, instance: &Instance) -> bool {
+    MockProver::run(row_log(NOTES), circuit, instance.to_halo2_instance())
+        .unwrap()
+        .verify()
+        .is_ok()
+}
+
+/// Whether Hinoki proves the witness under a key of its own, and the proof verifies.
+fn proves(circuit: &SaplingToIronwood, instance: &Instance) -> bool {
+    let key = SaplingRecoveryKey::from_circuit(circuit).unwrap();
+    proves_with(&key, circuit, instance)
+}
+
+/// Whether Hinoki proves the witness under `key`, and the proof verifies.
+fn proves_with(key: &SaplingRecoveryKey, circuit: &SaplingToIronwood, instance: &Instance) -> bool {
+    key.prove(circuit, instance)
+        .is_ok_and(|proof| key.decode_and_verify(&instance.to_halo2_instance(), &proof.to_bytes()))
+}
+
+#[test]
+fn the_model_derives_what_sapling_derives() {
+    let child = parent().derive_child(ChildIndex::hardened(5));
+    let keys = child_keys();
+    let ak = keys.authority.ak();
+    let fvk = child.to_diversifiable_full_viewing_key();
+    assert_eq!(ak.to_bytes(), fvk.fvk().vk.ak.to_bytes());
+
+    let (circuit, instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    for (index, sent) in sent(&keys, FIXTURE_INPUTS).iter().enumerate() {
+        let (input, opened) = known(circuit.inputs[index].as_ref()).unwrap();
+        assert_eq!(opened.cm.get_u().to_repr(), sent.note.cmu().to_bytes());
+        let nullifier = sent.note.nf(
+            &NullifierDerivingKey(sent.nk),
+            u64::from(input.path.position),
+        );
+        assert_eq!(opened.nullifier, nullifier.0);
+        assert_eq!(instance.nullifiers[index], nullifier.0);
+    }
+
+    let sk = [3; KEY_BYTES];
+    let ask = SpendAuthority::SpendingKey(sk).ask().1;
+    let expected = ExpandedSpendingKey::from_spending_key(&sk).ask.to_bytes();
+    assert_eq!(ask.to_repr(), expected);
+}
+
+#[test]
+fn recovers_sapling_notes_under_a_zip_32_child() {
+    let (circuit, instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    MockProver::run(row_log(NOTES), &circuit, instance.to_halo2_instance())
+        .unwrap()
+        .assert_satisfied();
+    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
+    let proof = key.prove(&circuit, &instance).unwrap().to_bytes();
+    let public = instance.to_halo2_instance();
+    assert!(key.decode_and_verify(&public, &proof));
+    assert!(!key.decode_and_verify(&public, &proof[..proof.len() - 1]));
+
+    for (column, rows) in public.iter().enumerate() {
+        for row in 0..rows.len() {
+            let mut changed = public.clone();
+            changed[column][row] += Fp::ONE;
+            assert!(
+                !key.decode_and_verify(&changed, &proof),
+                "column {column}, row {row}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_verifier_refuses_one_note_in_both_slots() {
+    // The relation holds for one note in both slots, so a proof of it verifies. The
+    // comparison of the public nullifiers is all that refuses it.
+    let (circuit, instance) = fixture_with(
+        child_keys(),
+        FIXTURE_INPUTS,
+        FIXTURE_OUTPUTS,
+        |_| {},
+        |[first, second]| *second = first.clone(),
+    );
+    assert_eq!(instance.nullifiers[0], instance.nullifiers[1]);
+    let key = SaplingRecoveryKey::from_circuit(&circuit.without_witnesses()).unwrap();
+    let public = instance.to_halo2_instance();
+    let columns = instance_refs(&public);
+    let bits = key.witness_bits(&circuit).unwrap();
+    let proof = key
+        .key
+        .prove_circuit_with_binary(&circuit, &columns, &bits)
+        .unwrap();
+    assert!(key.key.verify(&columns, &proof));
+
+    assert!(key.prove(&circuit, &instance).is_err());
+    assert!(!key.decode_and_verify(&public, &proof.to_bytes()));
+}
+
+#[test]
+fn recovers_sapling_notes_under_a_spending_key() {
+    let (circuit, instance) = fixture_with(
+        spending_key_keys(),
+        FIXTURE_INPUTS,
+        FIXTURE_OUTPUTS,
+        |_| {},
+        |_| {},
+    );
+    assert!(proves(&circuit, &instance));
+}
+
+#[test]
+fn a_note_of_another_key_has_no_proof() {
+    // The notes are sent to a child, and its sibling tries to recover them.
+    let mut keys = child_keys();
+    let SpendAuthority::Zip32 { index, .. } = &mut keys.authority else {
+        unreachable!()
+    };
+    *index += 1;
+    let (circuit, instance) = fixture_with(keys, FIXTURE_INPUTS, FIXTURE_OUTPUTS, |_| {}, |_| {});
+    assert!(pallas_accepts(&circuit, &instance));
+    assert!(!proves(&circuit, &instance));
+}
+
+#[test]
+fn each_balance_is_the_total_of_its_pool() {
+    let (circuit, mut instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
+    for outputs in [[7, 7], [14, 0], [0, 0]] {
+        let (circuit, instance) = fixture(FIXTURE_INPUTS, outputs);
+        assert!(proves_with(&key, &circuit, &instance), "{outputs:?}");
+    }
+    // The last pair is wrong in both pools, but its net is the true one.
+    for balances in [(15, -13), (13, -13), (14, -14), (14, -12), (15, -14)] {
+        instance.sapling_balance = ValueSum::from_raw(balances.0);
+        instance.ironwood_balance = ValueSum::from_raw(balances.1);
+        assert!(!proves_with(&key, &circuit, &instance), "{balances:?}");
+    }
+}
+
+#[test]
+fn only_a_zero_value_input_can_omit_membership() {
+    for (values, accepted) in [([9, 0], true), ([9, 1], false)] {
+        let (circuit, instance) = fixture_with(
+            child_keys(),
+            values,
+            FIXTURE_OUTPUTS,
+            |_| {},
+            |inputs| inputs[1].path.siblings[1][0] ^= 1,
+        );
+        assert_eq!(proves(&circuit, &instance), accepted, "{values:?}");
+    }
+}
+
+#[test]
+fn a_leaf_must_hold_the_commitment_and_ciphertext_of_its_note() {
+    let changes: [fn(&mut _); 3] = [
+        |[_, leaf, other]: &mut [StaticLeaf; NOTES + 1]| leaf.cmx = other.cmx,
+        |[_, leaf, other]| leaf.epk = other.epk,
+        |[_, leaf, _]| leaf.ciphertext[CIPHERTEXT_BYTES - 1] ^= 1,
+    ];
+    for (index, change) in changes.into_iter().enumerate() {
+        // The path still computes the public anchor from the changed leaf, so only the
+        // binary relation can tell that the leaf is not the note's.
+        let (circuit, instance) = fixture_with(
+            child_keys(),
+            FIXTURE_INPUTS,
+            FIXTURE_OUTPUTS,
+            change,
+            |_| {},
+        );
+        assert!(pallas_accepts(&circuit, &instance));
+        assert!(!proves(&circuit, &instance), "change {index}");
+    }
+}
+
+#[test]
+fn a_commitment_cannot_open_to_another_value_than_its_ciphertext() {
+    // One who can find discrete logarithms could open the commitment of the first leaf to
+    // a larger value than its ciphertext holds.
+    let value = 1_000;
+    let claimed = sent(&child_keys(), [value, FIXTURE_INPUTS[1]]);
+    let (circuit, instance) = fixture_with(
+        child_keys(),
+        FIXTURE_INPUTS,
+        FIXTURE_OUTPUTS,
+        |leaves| leaves[1].cmx = claimed[0].leaf.cmx,
+        |inputs| inputs[0].value = value,
+    );
+    assert!(pallas_accepts(&circuit, &instance));
+    assert!(!proves(&circuit, &instance));
+}
+
+#[test]
+fn a_note_commitment_randomness_field_must_be_a_scalar() {
+    // The first note is from before ZIP 212, so its plaintext holds `rcm` itself. Another
+    // integer of the same residue gives the same commitment.
+    let (honest, _) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    let rcm = known(honest.inputs[0].as_ref()).unwrap().0.rseed;
+    let order = (-Fr::ONE).to_repr();
+    let mut field = [0; KEY_BYTES];
+    let mut carry = 1;
+    for (byte, (rcm, order)) in field.iter_mut().zip(rcm.iter().zip(order)) {
+        let sum = u16::from(*rcm) + u16::from(order) + carry;
+        (*byte, carry) = (sum as u8, sum >> 8);
+    }
+    assert_eq!(carry, 0);
+    let wide = [field, [0; KEY_BYTES]].concat().try_into().unwrap();
+    assert_eq!(Fr::from_bytes_wide(&wide).to_repr(), rcm);
+
+    // The field is the end of the plaintext, under a stream cipher.
+    let (mut circuit, instance) = fixture_with(
+        child_keys(),
+        FIXTURE_INPUTS,
+        FIXTURE_OUTPUTS,
+        |leaves| {
+            let ciphertext = &mut leaves[1].ciphertext[CIPHERTEXT_BYTES - KEY_BYTES..];
+            for (byte, (old, new)) in ciphertext.iter_mut().zip(rcm.iter().zip(field)) {
+                *byte ^= old ^ new;
+            }
+        },
+        |_| {},
+    );
+    let (mut input, mut opened) = known(circuit.inputs[0].as_ref()).unwrap().clone();
+    input.rseed = field;
+    opened.rcm_integer[..KEY_BYTES].copy_from_slice(&field);
+    circuit.inputs[0] = Value::known((input, opened));
+    assert!(pallas_accepts(&circuit, &instance));
+    assert!(!proves(&circuit, &instance));
+}
+
+#[test]
+fn an_output_takes_its_rho_from_the_nullifier_of_its_input() {
+    let (circuit, mut instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    assert!(pallas_accepts(&circuit, &instance));
+    let inputs = circuit
+        .inputs
+        .each_ref()
+        .map(|input| known(input.as_ref()).unwrap().0.clone());
+    let [first, second] = instance.nullifiers;
+    let authority = child_keys().authority;
+    let (circuit, commitments) = recover(authority, inputs, [second, first], FIXTURE_OUTPUTS);
+    instance.commitments = commitments;
+    assert!(!pallas_accepts(&circuit, &instance));
+}
