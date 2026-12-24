@@ -37,6 +37,7 @@ pub(super) fn weights(seed: &[u8; OUTBYTES]) -> Reader {
 const UNKNOWN: u64 = (u16::MAX as u64) << 32;
 const LIMIT: u64 = (1_u64 << 32) * OUTBYTES as u64;
 
+#[derive(Clone)]
 pub(super) struct Reader {
     root: [u8; OUTBYTES],
     position: u64,

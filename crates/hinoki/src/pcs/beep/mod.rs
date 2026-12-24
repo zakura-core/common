@@ -996,11 +996,7 @@ fn prove_or_verify(
         let salts = transcript.framed_bytes(indices.len(), || {
             witness.as_ref().unwrap().oracle().salts(&indices)
         })?;
-        let leaf_hashes: Vec<_> = opened
-            .chunks_exact(width)
-            .zip(&salts)
-            .map(|(row, salt)| commitment::hash_salted_leaf(row, salt))
-            .collect();
+        let leaf_hashes = commitment::hash_salted_leaves_batch(&opened, &salts, width);
         if !commitment::verify(root, security.positions, &indices, &leaf_hashes, &siblings) {
             return None;
         }

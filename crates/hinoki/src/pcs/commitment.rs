@@ -68,6 +68,8 @@ impl Code {
         let basis = NovelBasis::new(log);
         let twiddles = basis.twiddles(log);
         let mut leaves = vec![[0; size_of::<Hash>()]; self.positions()];
+        let opt_h = crate::hash_opt::enabled();
+        let base_stream = opt_h.then(|| crate::suite::salts(&seed));
         let scratch = || {
             (
                 vec![F::ZERO; message.len()],
@@ -85,10 +87,17 @@ impl Code {
                 &twiddles,
             );
 
-            let mut stream = crate::suite::salts(&seed);
+            let mut stream = base_stream
+                .as_ref()
+                .cloned()
+                .unwrap_or_else(|| crate::suite::salts(&seed));
             stream.set_position((first_row * size_of::<Seed>()) as u64);
             stream.fill(salts.as_flattened_mut());
-            hash_salted_leaves(block, salts, self.lanes(), leaves);
+            if opt_h {
+                hash_salted_leaves_serial(block, salts, self.lanes(), leaves);
+            } else {
+                hash_salted_leaves(block, salts, self.lanes(), leaves);
+            }
         };
         #[cfg(feature = "multicore")]
         leaves
@@ -393,22 +402,157 @@ impl NovelBasis {
 // Personalization occupies the parameter block, leaving exactly one block for both children.
 const _: () = assert!(2 * size_of::<Hash>() == blake2s_simd::BLOCKBYTES);
 
-fn tree_domain(personal: &[u8; blake2s_simd::PERSONALBYTES]) -> blake2s_simd::State {
-    blake2s_simd::Params::new().personal(personal).to_state()
+fn tree_params(personal: &[u8; blake2s_simd::PERSONALBYTES]) -> blake2s_simd::Params {
+    let mut params = blake2s_simd::Params::new();
+    params.personal(personal);
+    params
 }
 
+fn tree_domain(personal: &[u8; blake2s_simd::PERSONALBYTES]) -> blake2s_simd::State {
+    tree_params(personal).to_state()
+}
+
+static NODE_PARAMS: LazyLock<blake2s_simd::Params> = LazyLock::new(|| tree_params(b"HinokiN1"));
+static SALTED_LEAF_PARAMS: LazyLock<blake2s_simd::Params> =
+    LazyLock::new(|| tree_params(b"HinokiA1"));
 static NODE_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(b"HinokiN1"));
 #[cfg(test)]
 static LEAF_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(b"HinokiL1"));
 static SALTED_LEAF_HASHER: LazyLock<blake2s_simd::State> =
     LazyLock::new(|| tree_domain(b"HinokiA1"));
 
+const LEAF_BATCH_MIN: usize = 4;
+const PARENT_BATCH_MIN: usize = 4;
+#[cfg(feature = "multicore")]
+const PARENT_PAR_MIN: usize = 1024;
+
 #[cfg(test)]
 fn hash_leaves(codeword: &[F], lanes: usize) -> Vec<Hash> {
     codeword.par_chunks_exact(lanes).map(hash_leaf).collect()
 }
 
+fn hash_salted_leaves_fixed<const LANES: usize, const BYTES: usize>(
+    codeword: &[F],
+    salts: &[Seed],
+    leaves: &mut [Hash],
+) {
+    const { assert!(BYTES == size_of::<Seed>() + LANES * size_of::<F>()) };
+    const B: usize = 8; // MAX_DEGREE on x86_64; stack-only staging (<= 2,304 B for LANES=16)
+    let params = &*SALTED_LEAF_PARAMS;
+    let mut bufs = [[0u8; BYTES]; B];
+    let mut rows = codeword.as_chunks::<LANES>().0.iter();
+    let mut salt_iter = salts.iter();
+
+    if blake2s_simd::many::degree() > 1 && leaves.len() >= LEAF_BATCH_MIN {
+        let (leaf_chunks, rem) = leaves.as_chunks_mut::<B>();
+        for leaf_chunk in leaf_chunks {
+            for buf in &mut bufs {
+                buf[..32].copy_from_slice(salt_iter.next().unwrap());
+                let row = rows.next().unwrap();
+                for (dst, &val) in buf[32..].as_chunks_mut::<16>().0.iter_mut().zip(row) {
+                    *dst = val.to_bytes();
+                }
+            }
+            let mut jobs = bufs
+                .each_ref()
+                .map(|b| blake2s_simd::many::HashManyJob::new(params, b));
+            blake2s_simd::many::hash_many(jobs.iter_mut());
+            for (dst, job) in leaf_chunk.iter_mut().zip(&jobs) {
+                *dst = *job.to_hash().as_array();
+            }
+        }
+        let rem_len = rem.len();
+        if rem_len >= LEAF_BATCH_MIN {
+            for buf in &mut bufs[..rem_len] {
+                buf[..32].copy_from_slice(salt_iter.next().unwrap());
+                let row = rows.next().unwrap();
+                for (dst, &val) in buf[32..].as_chunks_mut::<16>().0.iter_mut().zip(row) {
+                    *dst = val.to_bytes();
+                }
+            }
+            let mut jobs = bufs
+                .each_ref()
+                .map(|b| blake2s_simd::many::HashManyJob::new(params, b));
+            blake2s_simd::many::hash_many(jobs[..rem_len].iter_mut());
+            for (dst, job) in rem.iter_mut().zip(&jobs[..rem_len]) {
+                *dst = *job.to_hash().as_array();
+            }
+        } else {
+            for dst in rem {
+                let buf = &mut bufs[0];
+                buf[..32].copy_from_slice(salt_iter.next().unwrap());
+                let row = rows.next().unwrap();
+                for (d, &val) in buf[32..].as_chunks_mut::<16>().0.iter_mut().zip(row) {
+                    *d = val.to_bytes();
+                }
+                *dst = *params.hash(buf).as_array();
+            }
+        }
+        return;
+    }
+
+    for dst in leaves {
+        let buf = &mut bufs[0];
+        buf[..32].copy_from_slice(salt_iter.next().unwrap());
+        let row = rows.next().unwrap();
+        for (d, &val) in buf[32..].as_chunks_mut::<16>().0.iter_mut().zip(row) {
+            *d = val.to_bytes();
+        }
+        *dst = *params.hash(buf).as_array();
+    }
+}
+
+fn hash_salted_leaves_serial(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut [Hash]) {
+    debug_assert_eq!(codeword.len(), leaves.len() * lanes);
+    debug_assert_eq!(salts.len(), leaves.len());
+    match lanes {
+        1 => hash_salted_leaves_fixed::<1, 48>(codeword, salts, leaves),
+        2 => hash_salted_leaves_fixed::<2, 64>(codeword, salts, leaves),
+        4 => hash_salted_leaves_fixed::<4, 96>(codeword, salts, leaves),
+        8 => hash_salted_leaves_fixed::<8, 160>(codeword, salts, leaves),
+        16 => hash_salted_leaves_fixed::<16, 288>(codeword, salts, leaves),
+        _ => {
+            for ((row, salt), leaf) in codeword.chunks_exact(lanes).zip(salts).zip(leaves) {
+                *leaf = hash_salted_leaf(row, salt);
+            }
+        }
+    }
+}
+
+/// Batched salted leaf hashing for opened rows in BEEP verification.
+pub(super) fn hash_salted_leaves_batch(codeword: &[F], salts: &[Seed], lanes: usize) -> Vec<Hash> {
+    if !crate::hash_opt::enabled()
+        || blake2s_simd::many::degree() <= 1
+        || salts.len() < LEAF_BATCH_MIN
+    {
+        return codeword
+            .chunks_exact(lanes)
+            .zip(salts)
+            .map(|(row, salt)| hash_salted_leaf(row, salt))
+            .collect();
+    }
+    let mut out = vec![[0u8; size_of::<Hash>()]; salts.len()];
+    hash_salted_leaves_serial(codeword, salts, lanes, &mut out);
+    out
+}
+
 fn hash_salted_leaves(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut [Hash]) {
+    if crate::hash_opt::enabled() {
+        #[cfg(feature = "multicore")]
+        {
+            const PAR_CHUNK_ROWS: usize = 64;
+            if leaves.len() >= 2 * PAR_CHUNK_ROWS {
+                leaves
+                    .par_chunks_mut(PAR_CHUNK_ROWS)
+                    .zip(salts.par_chunks(PAR_CHUNK_ROWS))
+                    .zip(codeword.par_chunks(PAR_CHUNK_ROWS * lanes))
+                    .for_each(|((out, s), cw)| hash_salted_leaves_serial(cw, s, lanes, out));
+                return;
+            }
+        }
+        hash_salted_leaves_serial(codeword, salts, lanes, leaves);
+        return;
+    }
     codeword
         .par_chunks_exact(lanes)
         .zip(salts)
@@ -416,11 +560,74 @@ fn hash_salted_leaves(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut
         .for_each(|((row, salt), leaf)| *leaf = hash_salted_leaf(row, salt));
 }
 
+fn hash_parents_slice(children: &[Hash], out: &mut [Hash]) {
+    debug_assert_eq!(children.len(), 2 * out.len());
+    const JOB_CHUNK: usize = 16; // 2 * MAX_DEGREE on stack (~1 KiB)
+    let params = &*NODE_PARAMS;
+    let flat = children.as_flattened();
+    if blake2s_simd::many::degree() > 1 && out.len() >= PARENT_BATCH_MIN {
+        let mut pairs = flat.as_chunks::<{ 2 * size_of::<Hash>() }>().0.iter();
+        let (out_chunks, rem_out) = out.as_chunks_mut::<JOB_CHUNK>();
+        for out_chunk in out_chunks {
+            let mut jobs: [blake2s_simd::many::HashManyJob<'_>; JOB_CHUNK] =
+                std::array::from_fn(|_| {
+                    blake2s_simd::many::HashManyJob::new(params, pairs.next().unwrap())
+                });
+            blake2s_simd::many::hash_many(jobs.iter_mut());
+            for (dst, job) in out_chunk.iter_mut().zip(&jobs) {
+                *dst = *job.to_hash().as_array();
+            }
+        }
+        let rem_len = rem_out.len();
+        if rem_len >= PARENT_BATCH_MIN {
+            let mut jobs: [blake2s_simd::many::HashManyJob<'_>; JOB_CHUNK] =
+                std::array::from_fn(|i| {
+                    let slice: &[u8] = if i < rem_len {
+                        pairs.next().unwrap().as_slice()
+                    } else {
+                        &[]
+                    };
+                    blake2s_simd::many::HashManyJob::new(params, slice)
+                });
+            blake2s_simd::many::hash_many(jobs[..rem_len].iter_mut());
+            for (dst, job) in rem_out.iter_mut().zip(&jobs[..rem_len]) {
+                *dst = *job.to_hash().as_array();
+            }
+        } else {
+            for (dst, pair) in rem_out.iter_mut().zip(pairs) {
+                *dst = *params.hash(pair).as_array();
+            }
+        }
+        return;
+    }
+    for (dst, pair) in out
+        .iter_mut()
+        .zip(flat.as_chunks::<{ 2 * size_of::<Hash>() }>().0)
+    {
+        *dst = *params.hash(pair).as_array();
+    }
+}
+
 fn hash_parents(children: &[Hash]) -> Vec<Hash> {
-    children
-        .par_chunks_exact(2)
-        .map(|pair| hash_node(&pair[0], &pair[1]))
-        .collect()
+    if !crate::hash_opt::enabled() {
+        return children
+            .par_chunks_exact(2)
+            .map(|pair| hash_node(&pair[0], &pair[1]))
+            .collect();
+    }
+    let count = children.len() / 2;
+    let mut parents = vec![[0; size_of::<Hash>()]; count];
+    #[cfg(feature = "multicore")]
+    if count >= PARENT_PAR_MIN {
+        const CHUNK: usize = 256;
+        parents
+            .par_chunks_mut(CHUNK)
+            .zip(children.par_chunks(2 * CHUNK))
+            .for_each(|(out, ch)| hash_parents_slice(ch, out));
+        return parents;
+    }
+    hash_parents_slice(children, &mut parents);
+    parents
 }
 
 fn hash_node(left: &Hash, right: &Hash) -> Hash {
@@ -864,6 +1071,50 @@ mod tests {
                     &streamed.open(&queried),
                 ));
             }
+        }
+    }
+
+    #[test]
+    fn batched_salted_leaves_and_parents_match_scalar_across_boundaries() {
+        let boundaries = [1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 28, 31, 32, 33, 38, 65];
+        let max_n = *boundaries.last().unwrap();
+        let salts: Vec<Seed> = (0..max_n)
+            .map(|i| std::array::from_fn(|j| (i * 17 + j * 13 + 5) as u8))
+            .collect();
+        for lanes in [1, 2, 4, 8, 16] {
+            let codeword: Vec<F> = (0..max_n * lanes)
+                .map(|i| F::from_bits(((i as u128) + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15)))
+                .collect();
+            let expected: Vec<Hash> = codeword
+                .chunks_exact(lanes)
+                .zip(&salts)
+                .map(|(row, salt)| hash_salted_leaf(row, salt))
+                .collect();
+            for &n in &boundaries {
+                let mut out = vec![[0u8; 32]; n];
+                hash_salted_leaves_serial(&codeword[..n * lanes], &salts[..n], lanes, &mut out);
+                assert_eq!(out, expected[..n], "leaf mismatch lanes={lanes} n={n}");
+                assert_eq!(
+                    hash_salted_leaves_batch(&codeword[..n * lanes], &salts[..n], lanes),
+                    expected[..n],
+                    "opened leaf batch mismatch lanes={lanes} n={n}"
+                );
+            }
+        }
+
+        let children: Vec<Hash> = (0..2 * max_n)
+            .map(|i| std::array::from_fn(|j| (i * 29 + j * 7 + 1) as u8))
+            .collect();
+        let expected_parents: Vec<Hash> = children
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| hash_node(&p[0], &p[1]))
+            .collect();
+        for &n in &boundaries {
+            let mut out = vec![[0u8; 32]; n];
+            hash_parents_slice(&children[..2 * n], &mut out);
+            assert_eq!(out, expected_parents[..n], "parent mismatch n={n}");
         }
     }
 }

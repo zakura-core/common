@@ -22,6 +22,7 @@ mod binary_field;
 mod binary_field_x86;
 mod circuit;
 mod fp64_field;
+mod hash_opt;
 mod instance;
 mod lowmem;
 mod multicore;

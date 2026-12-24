@@ -37,6 +37,7 @@ proptest = "1"
 # Use PCLMULQDQ for binary field products when the x86-64 CPU supports it.
 runtime-pclmul = []
 experimental-field = ["runtime-pclmul"]
+experimental-hash = []
 default = ["multicore"]
 multicore = ["halo2_proofs/multicore", "dep:maybe-rayon", "maybe-rayon/threads"]
 
