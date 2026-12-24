@@ -270,15 +270,23 @@ pub fn hash_v7_ironwood_effects_with_opaque_payloads<'a, S: 'a>(
 
 /// Hashes only the ordered payload digests.
 fn hash_ironwood_opaque_payloads(opaque_payloads: &OpaquePayloads) -> Blake2bHash {
+    hash_opaque_payload_hashes(opaque_payloads.payloads().map(hash_ironwood_opaque_payload))
+}
+
+/// `ironwood_opaque_payloads_digest` from the hash of each payload, in order. A hardware
+/// wallet computes it without receiving the payloads.
+pub fn hash_opaque_payload_hashes(
+    payload_hashes: impl IntoIterator<Item = impl AsRef<[u8]>>,
+) -> Blake2bHash {
     let mut h = hasher(ZCASH_IRONWOOD_OPAQUE_PAYLOADS_HASH_PERSONALIZATION);
-    for entry in opaque_payloads.payloads() {
-        h.update(hash_ironwood_opaque_payload(entry).as_bytes());
+    for payload_hash in payload_hashes {
+        h.update(payload_hash.as_ref());
     }
     h.finalize()
 }
 
 /// `payload_hash`: the digest of one opaque payload.
-pub(crate) fn hash_ironwood_opaque_payload(entry: &[u8]) -> Blake2bHash {
+pub fn hash_ironwood_opaque_payload(entry: &[u8]) -> Blake2bHash {
     hasher(ZCASH_IRONWOOD_OPAQUE_PAYLOAD_HASH_PERSONALIZATION)
         .update(entry)
         .finalize()
