@@ -348,10 +348,11 @@ fn rational_or_zero(numerator: Fp, denominator: Fp) -> AdviceValue {
 }
 
 fn point_coordinates_or_zero(point: &PallasPoint) -> (Fp, Fp) {
-    point.coordinates().map_or_else(
-        || (<Fp>::ZERO, <Fp>::ZERO),
-        |(x, y)| (x.into_loose(), y.into_loose()),
-    )
+    point
+        .coordinates()
+        .map_or((<Fp>::ZERO, <Fp>::ZERO), |(x, y)| {
+            (x.into_loose(), y.into_loose())
+        })
 }
 
 fn require_statement_point(point: &PallasPoint, x: &Fp, y: &Fp) -> Result<(), Error> {
