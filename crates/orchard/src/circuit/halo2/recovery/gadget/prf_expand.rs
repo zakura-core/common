@@ -13,8 +13,7 @@ use crate::backend::halo2_gadgets::utilities::hinoki::{
 };
 use crate::backend::halo2_proofs::plonk::Error;
 
-use super::KEY_BYTES;
-use crate::note::PRF_EXPAND_PERSONALIZATION;
+use crate::{hardware_wallet::KEY_BYTES, note::PRF_EXPAND_PERSONALIZATION};
 
 // The domain separators of the `PRF^expand` calls that the circuit constrains.
 //

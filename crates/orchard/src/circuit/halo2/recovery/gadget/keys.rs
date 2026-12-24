@@ -10,14 +10,17 @@ use crate::backend::halo2_gadgets::{
     },
 };
 
-use super::{
-    Cell, Fp, KEY_BYTES, Scalar,
-    prf_expand::{ASK_DOMAIN, INTERNAL_RIVK_DOMAIN, LEGACY_RIVK_DOMAIN, NK_DOMAIN, prf_expand},
+use super::prf_expand::{
+    ASK_DOMAIN, INTERNAL_RIVK_DOMAIN, LEGACY_RIVK_DOMAIN, NK_DOMAIN, prf_expand,
 };
 use crate::backend::halo2_proofs::{
-    circuit::{Layouter, Value},
+    circuit::{AssignedCell, Layouter, Value},
     plonk::Error,
 };
+use crate::backend::pasta_curves::pallas::{Base as Fp, Scalar};
+use crate::hardware_wallet::KEY_BYTES;
+
+type Cell = AssignedCell<Fp, Fp>;
 
 /// Derive the x-coordinate of the nonidentity spend validating point.
 pub(crate) fn spend_validating_key_x(

@@ -10,11 +10,10 @@ use hinoki::{
 use super::{
     BALANCE_COLUMN, BALANCE_ROW, Fp, INSTANCE_COLUMNS, InputNote, Instance, IronwoodJoinSplit,
     NULLIFIER_ROW, PRIMARY_COLUMN, ROOT_LIMBS, ROOT_ROW, SIGHASH_BYTES, SIGHASH_COLUMN,
-    SIGHASH_WORD_BYTES, SIGHASH_WORDS, authorization, commitment_row,
-    key_switch_tree::KeySwitchRoot,
-    primary_len, row_log,
+    SIGHASH_WORD_BYTES, SIGHASH_WORDS, authorization, commitment_row, primary_len, row_log,
     tree::{DIGEST_BYTES, ROOT_LIMB_BYTES, RecoveryPath},
 };
+use crate::recovery::key_switch::tree::KeySwitchRoot;
 
 mod binary;
 mod hardware;
@@ -31,8 +30,8 @@ const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/ironwood-bitz-signed-recovery/native-pa
 /// constants, and sumcheck work threshold.
 const fn pinned_digest(notes: usize) -> &'static [u8] {
     match notes {
-        2 => include_bytes!("../../../../circuit_data/circuit_description_ironwood_recovery"),
-        5 => include_bytes!("../../../../circuit_data/circuit_description_ironwood_recovery_5"),
+        2 => include_bytes!("../../../../../circuit_data/circuit_description_ironwood_recovery"),
+        5 => include_bytes!("../../../../../circuit_data/circuit_description_ironwood_recovery_5"),
         _ => panic!("a JoinSplit has 2 or 5 inputs and outputs"),
     }
 }
@@ -316,6 +315,10 @@ fn instance_columns(notes: usize) -> Vec<Vec<InstanceValue>> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::testing::{
+        FIXTURE_INPUTS, NOTES, columns, fixture_with_output_rho, join_split_fixture,
+        key_switch_root,
+    };
     use super::*;
     use crate::backend::ff::{Field, PrimeField};
     use crate::backend::halo2_proofs::{
@@ -323,13 +326,7 @@ mod tests {
         poly::commitment::Params,
     };
     use crate::backend::pasta_curves::vesta;
-    use crate::{
-        circuit::halo2::recovery::testing::{
-            FIXTURE_INPUTS, NOTES, columns, fixture_with_output_rho, join_split_fixture,
-            key_switch_root,
-        },
-        value::{NoteValue, ValueSum},
-    };
+    use crate::value::{NoteValue, ValueSum};
     use hinoki::{BinaryCircuit, CellAddress};
 
     #[test]

@@ -8,8 +8,11 @@ use crate::backend::ff::Field;
 use super::*;
 use crate::{
     hardware_wallet::{KEY_COMMITMENT_BYTES, TrapdoorSecret},
-    test_vectors::key_switch_authorization::{TestVector, test_vectors},
+    note::PRF_EXPAND_PERSONALIZATION,
 };
+
+mod vectors;
+use vectors::{TestVector, test_vectors};
 
 const DESCRIPTION_PATH: &str =
     "src/circuit_data/circuit_description_ironwood_key_switch_authorization";
@@ -20,7 +23,7 @@ const DEVICE_PROOF_PATH: &str =
 /// Setting `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` with the `test-device-key` feature
 /// proves it again on the host, along with the key digest.
 const DEVICE_PROOF: &[u8] = include_bytes!(
-    "../../../../circuit_data/circuit_proof_test_case_ironwood_key_switch_authorization_device.bin"
+    "../../../../../circuit_data/circuit_proof_test_case_ironwood_key_switch_authorization_device.bin"
 );
 
 /// The key, compiled once per test process.
@@ -237,6 +240,56 @@ fn rejects_a_hash_input_that_differs_from_its_captured_preimage() {
             rejects(&circuit, &preimages, &case.instance()),
             "call {call}"
         );
+    }
+}
+
+/// A prover can't commit to key bytes that its `sk` doesn't derive. The binary trace
+/// hashes a commitment preimage other than the field circuit's, and the public
+/// commitment is that hash, so the digest matches the public words. Only the binding
+/// of the trace's input to the circuit's nibbles is left to reject the proof. The
+/// test above doesn't isolate it, since there the digest fails too.
+#[test]
+fn rejects_a_commitment_to_bytes_the_circuit_did_not_hash() {
+    let case = Case::vector(0);
+    let (circuit, honest) = case.witness();
+    assert!(!rejects(&circuit, &honest, &case.instance()));
+
+    // Another wallet's viewing key in place of the prover's own.
+    let victim = FullViewingKey::from(&Case::vector(1).sk);
+    let forged = KeyCommitment::derive(&victim, &case.extra, &case.trapdoor);
+    assert!(rejects(
+        &circuit,
+        &preimages(&case.sk, &victim, &case.extra, &case.trapdoor),
+        &instance(&forged, &case.message),
+    ));
+
+    // One nibble at the start of the trapdoor, the domain, each key and `extra`, and
+    // at the end of the preimage.
+    let commitment = honest.len() - 1;
+    let keys = KEY_BYTES + DOMAIN_BYTES;
+    let key_bytes = FVK_BYTES / 3;
+    let bytes = [
+        0,
+        KEY_BYTES,
+        keys,
+        keys + key_bytes,
+        keys + 2 * key_bytes,
+        keys + FVK_BYTES,
+        honest[commitment].len() - 1,
+    ];
+    for byte in bytes {
+        for nibble in [0x01, 0x10] {
+            let mut preimages = honest.clone();
+            preimages[commitment][byte] ^= nibble;
+            let digest = blake2b_simd::Params::new()
+                .personal(PRF_EXPAND_PERSONALIZATION)
+                .hash(&preimages[commitment]);
+            let forged = KeyCommitment::from_bytes(*digest.as_array());
+            assert!(
+                rejects(&circuit, &preimages, &instance(&forged, &case.message)),
+                "byte {byte}, nibble {nibble:#04x}"
+            );
+        }
     }
 }
 

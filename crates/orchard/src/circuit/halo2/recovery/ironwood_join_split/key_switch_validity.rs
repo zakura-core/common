@@ -37,11 +37,9 @@ use super::{
     viewing_keys,
 };
 use crate::{
-    hardware_wallet::{
-        KEY_COMMITMENT_EXTRA_BYTES, KeyCommitmentExtra, KeyCommitmentTrapdoor,
-        key_switch::key_commitment,
-    },
+    hardware_wallet::{KEY_COMMITMENT_EXTRA_BYTES, KeyCommitmentExtra, KeyCommitmentTrapdoor},
     keys::FullViewingKey,
+    recovery::key_switch::statement::key_commitment,
 };
 
 /// The key switch validity circuit with `N` inputs and `N` outputs, with its private

@@ -10,6 +10,7 @@ use crate::{
     builder::testing::arb_spendable_note,
     keys::{FullViewingKey, Scope},
     note::{RandomSeed, Rho},
+    recovery::key_switch::tree::{KeySwitchRoot, KeySwitchTree},
     value::{NoteValue, ValueSum},
 };
 use hinoki::HinokiProof;
@@ -24,7 +25,6 @@ use super::{
     Fp, InputNote, Instance, IronwoodJoinSplit, OutputNote, SIGHASH_BYTES,
     authorization::{Authorization, SpendAuthorization},
     key_bytes,
-    key_switch_tree::{KeySwitchRoot, KeySwitchTree},
     proof::{RecoveryKey, paths},
     tree::{LegacyLeaf, RecoveryPath, RecoveryTree},
 };

@@ -9,8 +9,8 @@ use hinoki::{BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, Instan
 
 use super::{
     super::{
-        Fp, Instance, JoinSplitWitness, KeySwitchAuthKey, KeySwitchAuthProof, SIGHASH_BYTES,
-        key_switch_validity::KeySwitchValidity, row_log,
+        Fp, Instance, JoinSplitWitness, SIGHASH_BYTES, key_switch_validity::KeySwitchValidity,
+        row_log,
     },
     PRF_WORD_BUDGET, PROFILE, binary, distinct_nullifiers, instance_columns, instance_refs,
     layout::Layout,
@@ -20,7 +20,10 @@ use crate::{
     Proof,
     hardware_wallet::{
         KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, commitment_preimage,
-        key_switch::commitment_words,
+    },
+    recovery::key_switch::{
+        authorization::{KeySwitchAuthKey, KeySwitchAuthProof},
+        statement::commitment_words,
     },
 };
 
@@ -32,10 +35,10 @@ const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/ironwood-key-switch-validity/native-pal
 const fn pinned_digest(notes: usize) -> &'static [u8] {
     match notes {
         2 => include_bytes!(
-            "../../../../circuit_data/circuit_description_ironwood_key_switch_validity"
+            "../../../../../circuit_data/circuit_description_ironwood_key_switch_validity"
         ),
         5 => include_bytes!(
-            "../../../../circuit_data/circuit_description_ironwood_key_switch_validity_5"
+            "../../../../../circuit_data/circuit_description_ironwood_key_switch_validity_5"
         ),
         _ => panic!("a JoinSplit has 2 or 5 inputs and outputs"),
     }
@@ -209,10 +212,10 @@ mod tests {
                 plonk::Any,
             },
         },
-        circuit::halo2::recovery::tests::wallet::{SIGHASH, Wallet},
         hardware_wallet::{KEY_COMMITMENT_EXTRA_BYTES, TrapdoorSecret},
         keys::{FullViewingKey, SpendingKey},
         note::{Nullifier, PRF_EXPAND_PERSONALIZATION},
+        recovery::ironwood_join_split::tests::wallet::{SIGHASH, Wallet},
         value::ValueSum,
     };
 
