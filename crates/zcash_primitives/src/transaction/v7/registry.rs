@@ -88,10 +88,10 @@ impl BundleId {
     pub const ORCHARD: Self = Self::v0(BundleType::ORCHARD);
     /// Ironwood, variant 0.
     pub const IRONWOOD: Self = Self::v0(BundleType::IRONWOOD);
-    /// Ironwood with opaque payloads, variant 2: an Ironwood bundle whose effecting data
-    /// ends with the length of its opaque payloads and then one opaque entry of that
-    /// length per action, which consensus bounds and commits to but never interprets. Its other fields and its authorizing data are those of
-    /// [`BundleId::IRONWOOD`]. It is active from NU9.
+    /// Ironwood, variant 2. The flags are followed by one 1,600-byte opaque payload
+    /// per Action in Action order, with no length prefix. Consensus commits to the
+    /// bytes without interpreting them. All other fields and the authorizing data
+    /// match [`BundleId::IRONWOOD`]. This variant is active from NU9.
     ///
     /// The variant number is a prototype placeholder pending its assignment in ZIP
     /// 248's registry.

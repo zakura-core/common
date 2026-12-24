@@ -32,104 +32,6 @@ pub struct OddTable<'a, C: PastaCurve, E: CurveTableEntry<C> = AffinePoint<C>> {
     marker: PhantomData<C>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        curve::{Pallas, Vesta},
-        exec::SerialExecutor,
-    };
-
-    #[test]
-    fn affine_ladders_visit_only_active_columns() {
-        fn check<C: PastaCurve>() {
-            let g = AffinePoint::<C>::GENERATOR;
-            let entries = [g];
-            let table = OddTable::bind(2, &entries, 1, 1).unwrap();
-            for (values, inversions, expected) in [
-                ([0, 0], 0, ProjectivePoint::IDENTITY),
-                ([1, 0], 0, g.to_projective()),
-                ([1, -1], 0, ProjectivePoint::IDENTITY),
-                ([2, 0], 1, g.to_projective().double()),
-            ] {
-                let mut records = [super::super::ScalarStorage::ZERO; 2];
-                let scalars = PreparedScalars::signed(
-                    &values,
-                    &mut records,
-                    TaskBudget::SERIAL,
-                    &SerialExecutor,
-                );
-                let ladder = Ladder {
-                    table,
-                    scalars,
-                    outputs: 3,
-                    output_stride: 0,
-                    term_stride: 0,
-                };
-                let (r, lanes, workers) = ladder.plan(ExecutionOptions::DEFAULT, None).unwrap();
-                let mut scratch = super::super::test_support::Buffers::new(r);
-                let mut output = [ProjectivePoint::GENERATOR; 3];
-                assert_eq!(
-                    crate::field::count_inversions(|| ladder.execute(
-                        &mut output,
-                        lanes,
-                        workers,
-                        &SerialExecutor,
-                        scratch.borrow().checked(r)
-                    )),
-                    inversions
-                );
-                assert_eq!(output, [expected; 3]);
-                scratch.tails(r);
-            }
-        }
-        check::<Pallas>();
-        check::<Vesta>();
-    }
-
-    #[test]
-    fn affine_steps_mix_active_and_exceptional_lanes() {
-        fn check<C: PastaCurve>() {
-            let g = AffinePoint::<C>::GENERATOR;
-            let p = g.to_projective();
-            let two = p.double();
-            let three = two.add(&p);
-            let addends = [g, g, g.neg(), *two.to_point().as_affine().unwrap()];
-            let mut points = [ProjectivePoint::IDENTITY, p, p, p];
-            let mut scratch = [PastaField::ONE; 9];
-            assert_eq!(
-                crate::field::count_inversions(|| batch::affine_step(
-                    &mut points,
-                    &mut scratch,
-                    Some(|i| addends[i])
-                )),
-                1
-            );
-            assert_eq!(points, [p, two, ProjectivePoint::IDENTITY, three]);
-            assert!(scratch[8].is_one());
-            assert_eq!(
-                crate::field::count_inversions(|| batch::affine_step(
-                    &mut points,
-                    &mut scratch,
-                    None::<fn(usize) -> AffinePoint<C>>
-                )),
-                1
-            );
-            assert_eq!(
-                points,
-                [
-                    p.double(),
-                    two.double(),
-                    ProjectivePoint::IDENTITY,
-                    three.double()
-                ]
-            );
-            assert!(scratch[8].is_one());
-        }
-        check::<Pallas>();
-        check::<Vesta>();
-    }
-}
 impl<'a, C: PastaCurve, E: CurveTableEntry<C>> OddTable<'a, C, E> {
     const fn layers(width: u8) -> Result<usize, CurveError> {
         if width < 2 || width > 8 {
@@ -444,5 +346,104 @@ impl<C: PastaCurve, E: CurveTableEntry<C>> Ladder<'_, C, E> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        curve::{Pallas, Vesta},
+        exec::SerialExecutor,
+    };
+
+    #[test]
+    fn affine_ladders_visit_only_active_columns() {
+        fn check<C: PastaCurve>() {
+            let g = AffinePoint::<C>::GENERATOR;
+            let entries = [g];
+            let table = OddTable::bind(2, &entries, 1, 1).unwrap();
+            for (values, inversions, expected) in [
+                ([0, 0], 0, ProjectivePoint::IDENTITY),
+                ([1, 0], 0, g.to_projective()),
+                ([1, -1], 0, ProjectivePoint::IDENTITY),
+                ([2, 0], 1, g.to_projective().double()),
+            ] {
+                let mut records = [super::super::ScalarStorage::ZERO; 2];
+                let scalars = PreparedScalars::signed(
+                    &values,
+                    &mut records,
+                    TaskBudget::SERIAL,
+                    &SerialExecutor,
+                );
+                let ladder = Ladder {
+                    table,
+                    scalars,
+                    outputs: 3,
+                    output_stride: 0,
+                    term_stride: 0,
+                };
+                let (r, lanes, workers) = ladder.plan(ExecutionOptions::DEFAULT, None).unwrap();
+                let mut scratch = super::super::test_support::Buffers::new(r);
+                let mut output = [ProjectivePoint::GENERATOR; 3];
+                assert_eq!(
+                    crate::field::count_inversions(|| ladder.execute(
+                        &mut output,
+                        lanes,
+                        workers,
+                        &SerialExecutor,
+                        scratch.borrow().checked(r)
+                    )),
+                    inversions
+                );
+                assert_eq!(output, [expected; 3]);
+                scratch.tails(r);
+            }
+        }
+        check::<Pallas>();
+        check::<Vesta>();
+    }
+
+    #[test]
+    fn affine_steps_mix_active_and_exceptional_lanes() {
+        fn check<C: PastaCurve>() {
+            let g = AffinePoint::<C>::GENERATOR;
+            let p = g.to_projective();
+            let two = p.double();
+            let three = two.add(&p);
+            let addends = [g, g, g.neg(), *two.to_point().as_affine().unwrap()];
+            let mut points = [ProjectivePoint::IDENTITY, p, p, p];
+            let mut scratch = [PastaField::ONE; 9];
+            assert_eq!(
+                crate::field::count_inversions(|| batch::affine_step(
+                    &mut points,
+                    &mut scratch,
+                    Some(|i| addends[i])
+                )),
+                1
+            );
+            assert_eq!(points, [p, two, ProjectivePoint::IDENTITY, three]);
+            assert!(scratch[8].is_one());
+            assert_eq!(
+                crate::field::count_inversions(|| batch::affine_step(
+                    &mut points,
+                    &mut scratch,
+                    None::<fn(usize) -> AffinePoint<C>>
+                )),
+                1
+            );
+            assert_eq!(
+                points,
+                [
+                    p.double(),
+                    two.double(),
+                    ProjectivePoint::IDENTITY,
+                    three.double()
+                ]
+            );
+            assert!(scratch[8].is_one());
+        }
+        check::<Pallas>();
+        check::<Vesta>();
     }
 }
