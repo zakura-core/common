@@ -2,17 +2,21 @@
 
 use crate::backend::ff::Field;
 use crate::backend::halo2_proofs::{circuit::Value, dev::MockProver, plonk::Circuit};
+use crate::backend::pasta_curves::pallas::Base as Fp;
 use crate::keys::{FullViewingKey, Scope};
 use crate::note::{ExtractedNoteCommitment, Nullifier, RandomSeed, Rho};
 use crate::value::{NoteValue, ValueSum};
 use crate::{Note, NoteVersion};
 
 use super::super::{
-    Fp, NOTES, NULLIFIER_ROW, OutputNote, PRIMARY_COLUMN,
-    proof::preimages::known,
-    row_log,
-    static_tree::{CIPHERTEXT_BYTES, Pool, StaticLeaf},
-    tree::DIGEST_BYTES,
+    gadget::{
+        NOTES,
+        static_tree::{CIPHERTEXT_BYTES, Pool, StaticLeaf},
+    },
+    ironwood_join_split::{
+        NULLIFIER_ROW, OutputNote, PRIMARY_COLUMN, proof::preimages::known, row_log,
+        tree::DIGEST_BYTES,
+    },
 };
 use super::{
     FIELDS, Instance, OrchardToIronwood,

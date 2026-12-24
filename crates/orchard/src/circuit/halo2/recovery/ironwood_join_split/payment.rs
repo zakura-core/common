@@ -29,11 +29,11 @@ const RATE: usize = 2;
 pub(super) const LEAF_REGION: &str = "BLAKE2s-256 recovery leaf";
 
 #[derive(Clone)]
-pub(super) struct Config {
+pub(crate) struct Config {
     membership: Column<Advice>,
     poseidon: Pow5Config<Fp, WIDTH, RATE>,
     swap: CondSwapConfig,
-    pub(super) balance: BalanceConfig,
+    pub(crate) balance: BalanceConfig,
 }
 
 impl Config {
@@ -118,7 +118,7 @@ const WINDOW_BITS: usize = 2;
 const SIGNED_BALANCE_OFFSET: u64 = i64::MIN.unsigned_abs();
 
 #[derive(Clone, Debug)]
-pub(super) struct BalanceConfig {
+pub(crate) struct BalanceConfig {
     input: Column<Advice>,
     output: Column<Advice>,
     sum: Column<Advice>,
@@ -163,7 +163,7 @@ impl BalanceConfig {
 
     /// Bind the signed difference between input and output note values to row
     /// `balance_row` of the instance.
-    pub(super) fn enforce(
+    pub(crate) fn enforce(
         &self,
         mut layouter: impl Layouter<Fp>,
         inputs: &[Cell],
