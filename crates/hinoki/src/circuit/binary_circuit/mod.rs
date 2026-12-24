@@ -1,5 +1,7 @@
 //! Binary circuits built from affine forms and quadratic gates over bits.
 
+#[cfg(feature = "experimental-circuit")]
+use std::sync::OnceLock;
 use std::{collections::HashMap, hash::BuildHasher, ops::Range, sync::Arc};
 
 use ff::PrimeField;
@@ -7,6 +9,8 @@ use pasta_curves::Fp;
 
 use super::layout::CellAddress;
 
+#[cfg(feature = "experimental-circuit")]
+mod eval;
 pub(crate) mod projection;
 mod span;
 pub(crate) mod word_additions;
@@ -56,6 +60,12 @@ impl PackedWireOffset {
 
     fn unpack(self) -> Option<Wire> {
         (self.0 != Self::WIDE.0).then(|| self.unpack_inline())
+    }
+
+    #[cfg(feature = "experimental-circuit")]
+    #[inline(always)]
+    fn raw(self) -> u32 {
+        self.0
     }
 }
 
@@ -189,6 +199,9 @@ pub(crate) struct ProductLevel {
     pub(crate) products: Vec<u32>,
 }
 
+#[cfg(feature = "experimental-circuit")]
+type ProverProductMap = (Vec<u32>, Vec<u32>);
+
 /// A binary relation and its connections to cells in a field circuit.
 ///
 /// Inputs are supplied in allocation order. Gate outputs occupy the same bit
@@ -224,6 +237,13 @@ pub struct BinaryCircuit {
     // tables and the projection plan. A device key's bytes hold a circuit in
     // this form only, see `stored`.
     pub(crate) compact: Option<Box<crate::lowmem::CompactBinary>>,
+    // Cached parallel evaluation slices (never hashed into key digest).
+    #[cfg(feature = "experimental-circuit")]
+    eval_plan: OnceLock<Option<Arc<eval::EvalPlan>>>,
+    // Cached prover product permutation map `(src_product_idx, permuted_gate_idx)`
+    // indexed by permuted product position (never hashed into key digest).
+    #[cfg(feature = "experimental-circuit")]
+    prover_product_map: OnceLock<Option<Arc<ProverProductMap>>>,
 }
 
 /// Why a circuit that required aligned projection cannot build a key.
@@ -469,9 +489,73 @@ impl BinaryCircuit {
         self.evaluate_recording_products(values, |_| {})
     }
 
+    /// Cached inverse product permutation `(src_product_idx, permuted_gate_idx)`
+    /// indexed by permuted product position, avoiding per-prove random scatters.
+    #[cfg(feature = "experimental-circuit")]
+    pub(crate) fn prover_product_map(&self) -> Option<&(Vec<u32>, Vec<u32>)> {
+        self.prover_product_map
+            .get_or_init(|| {
+                let [gates, products] = self.projection.as_ref()?.permutations()?;
+                let n = products.len();
+                let mut src_idx = vec![0u32; n];
+                let mut gate_idx = vec![0u32; n];
+                for (i, &p) in products.iter().enumerate() {
+                    src_idx[p as usize] = i as u32;
+                    gate_idx[p as usize] = gates[self.products[i] as usize];
+                }
+                Some(Arc::new((src_idx, gate_idx)))
+            })
+            .as_deref()
+    }
+
+    /// Evaluate into `u8` witness bits (`0`/`1`) and append product operand pairs directly.
+    #[cfg(feature = "experimental-circuit")]
+    pub(crate) fn evaluate_into_u8(
+        &self,
+        values: &[bool],
+        operands: &mut Vec<[bool; 2]>,
+    ) -> Result<Vec<u8>, &'static str> {
+        if let Some(compact) = &self.compact {
+            let bits = compact.evaluate_recording_products(values, |pair| operands.push(pair))?;
+            return Ok(bits.into_iter().map(u8::from).collect());
+        }
+        if let Some(plan) = self
+            .eval_plan
+            .get_or_init(|| eval::EvalPlan::build(self).map(Arc::new))
+        {
+            return plan.evaluate_u8(self, values, operands);
+        }
+        let bits = self.evaluate_recording_products_serial(values, |pair| operands.push(pair))?;
+        Ok(bits.into_iter().map(u8::from).collect())
+    }
+
     /// Record ordinary product pairs in gate order, then temporary pairs
     /// in declaration order. The proof indexes these two ranges separately.
     pub(crate) fn evaluate_recording_products(
+        &self,
+        values: &[bool],
+        record: impl FnMut([bool; 2]),
+    ) -> Result<Vec<bool>, &'static str> {
+        if let Some(compact) = &self.compact {
+            return compact.evaluate_recording_products(values, record);
+        }
+        #[cfg(feature = "experimental-circuit")]
+        if let Some(plan) = self
+            .eval_plan
+            .get_or_init(|| eval::EvalPlan::build(self).map(Arc::new))
+        {
+            let mut record = record;
+            let mut ops = Vec::with_capacity(self.products.len());
+            let bits = plan.evaluate_u8(self, values, &mut ops)?;
+            for pair in ops {
+                record(pair);
+            }
+            return Ok(bits.into_iter().map(|b| b != 0).collect());
+        }
+        self.evaluate_recording_products_serial(values, record)
+    }
+
+    fn evaluate_recording_products_serial(
         &self,
         values: &[bool],
         mut record: impl FnMut([bool; 2]),

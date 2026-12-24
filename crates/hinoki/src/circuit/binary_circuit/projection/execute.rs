@@ -27,11 +27,49 @@ impl ProjectedSlots<'_> {
             .map_or(F::ZERO, |s| s.evaluate(self.plan, rows, columns, address))
     }
 
+    /// Evaluate shared templates & updates serially (for use inside a flat outer worker queue).
+    #[cfg(all(feature = "multicore", feature = "experimental-circuit"))]
+    pub(crate) fn shared_value_serial(
+        &self,
+        rows: &[F],
+        columns: &[F],
+        address: impl Fn(usize) -> usize,
+    ) -> F {
+        self.shared.as_ref().map_or(F::ZERO, |s| {
+            s.evaluate_serial(self.plan, rows, columns, address)
+        })
+    }
+
     /// Number of ungrouped slots deferred to terminal evaluation.
     pub(crate) fn deferred_len(&self) -> usize {
         self.deferred
             .as_ref()
             .map_or(0, |d| self.plan.blocks[d.block_idx].slots.len())
+    }
+
+    /// Number of independent deferred sub-blocks in LPT order (0 if none deferred).
+    #[cfg(all(feature = "multicore", feature = "experimental-circuit"))]
+    pub(crate) fn deferred_sub_count(&self) -> usize {
+        self.deferred.as_ref().map_or(0, |_| {
+            self.plan
+                .tail_split()
+                .map_or(0, |tail| tail.lpt_order.len())
+        })
+    }
+
+    /// Evaluate one LPT-ordered deferred sub-block directly against `(rows, columns)`.
+    #[cfg(all(feature = "multicore", feature = "experimental-circuit"))]
+    pub(crate) fn deferred_eval_sub(
+        &self,
+        lpt_idx: usize,
+        rows: &[F],
+        columns: &[F],
+        placement: &crate::circuit::relation::SeparatedBinary,
+    ) -> F {
+        self.deferred
+            .as_ref()
+            .expect("deferred_eval_sub requires deferred tail")
+            .evaluate_sub(self.plan, lpt_idx, rows, columns, placement)
     }
 
     /// Evaluate the deferred self-contained tail block directly against `(rows, columns)`.
@@ -76,6 +114,7 @@ impl ProjectedSlots<'_> {
     /// Extract slot coefficients in exact slot order `0..self.len()`, scaled by `inverse`.
     /// When `buffer` is already stored contiguously in ascending slot order (independent blocks),
     /// scales in place with zero extra allocation.
+    #[cfg(any(test, feature = "experimental-circuit"))]
     pub(crate) fn into_dense_scaled(mut self, inverse: F) -> Vec<F> {
         let contiguous = self.shared.is_none()
             && self.deferred.is_none()

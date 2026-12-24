@@ -14,6 +14,8 @@ use super::{F, Seed, random_fields};
 #[cfg(feature = "multicore")]
 use crate::multicore::prelude::*;
 use std::io::{BufReader, Read};
+#[cfg(feature = "multicore")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) const PAD_WORDS: usize = 2048;
 
@@ -63,20 +65,35 @@ impl RemDivisor {
     }
 }
 
+const ALL_PADS: [u16; PAD_WORDS] = {
+    let mut pads = [0u16; PAD_WORDS];
+    let mut i = 0;
+    while i < PAD_WORDS {
+        pads[i] = i as u16;
+        i += 1;
+    }
+    pads
+};
+
 /// Build the initial list of pads outside `lane` (`0..PAD_WORDS`, `i % final_lanes != lane`)
-/// without runtime modulo.
-fn fill_available(available: &mut Vec<u16>, final_lanes: usize, lane: usize) {
-    available.clear();
+/// via block copies from the static identity table.
+fn fill_available(available: &mut [u16], final_lanes: usize, lane: usize) {
     let groups = PAD_WORDS / final_lanes;
+    let right = final_lanes - 1 - lane;
+    let mut dst = 0usize;
     for g in 0..groups {
         let base = g * final_lanes;
-        for l in 0..lane {
-            available.push((base + l) as u16);
+        if lane > 0 {
+            available[dst..dst + lane].copy_from_slice(&ALL_PADS[base..base + lane]);
+            dst += lane;
         }
-        for l in lane + 1..final_lanes {
-            available.push((base + l) as u16);
+        if right > 0 {
+            available[dst..dst + right]
+                .copy_from_slice(&ALL_PADS[base + lane + 1..base + final_lanes]);
+            dst += right;
         }
     }
+    debug_assert_eq!(dst, available.len());
 }
 
 fn precompute_divisors(available_len: usize, blocks_per_lane: usize) -> Vec<RemDivisor> {
@@ -85,16 +102,18 @@ fn precompute_divisors(available_len: usize, blocks_per_lane: usize) -> Vec<RemD
         .collect()
 }
 
-struct PadsGroupScratch {
-    avail: [Vec<u16>; 4],
-    buf: Vec<u8>,
+// 96 * 24 = 2,304 bytes = 9 * 256 bytes (exact 8-way AVX2 BLAKE2Xs chunk alignment),
+// keeping stream, available table, multiply strips, and pad_acc inside 48 KiB L1D.
+const MIX_STRIP: usize = 96;
+
+struct LaneScratch {
+    avail: Vec<u16>,
 }
 
-impl PadsGroupScratch {
-    fn new(available_len: usize, lane_bytes: usize) -> Self {
+impl LaneScratch {
+    fn new(available_len: usize) -> Self {
         Self {
-            avail: std::array::from_fn(|_| Vec::with_capacity(available_len)),
-            buf: vec![0u8; 4 * lane_bytes],
+            avail: vec![0u16; available_len],
         }
     }
 }
@@ -147,7 +166,9 @@ impl Layout {
     }
 
     /// Process one 4-lane group (`lane_base..lane_base + 4`) for `mask`,
-    /// returning `blocks_per_lane` rows of 4 adjacent output elements.
+    /// one lane at a time over a contiguous BLAKE2Xs stream, returning
+    /// `blocks_per_lane` rows of 4 adjacent output elements.
+    #[cfg(feature = "multicore")]
     #[allow(clippy::too_many_arguments)]
     fn mask_group_4(
         &self,
@@ -161,66 +182,178 @@ impl Layout {
         data: &[F],
         pads: &[F],
         use_f: bool,
-        scratch: &mut PadsGroupScratch,
+        scratch: &mut LaneScratch,
     ) -> Result<Vec<[F; 4]>, ZeroScale> {
-        for l in 0..4 {
-            fill_available(&mut scratch.avail[l], self.final_lanes, lane_base + l);
-        }
         let mut stream = base_stream.clone();
         stream.set_position((lane_base * lane_bytes) as u64);
-        stream.fill(&mut scratch.buf);
 
         let mut out = vec![[F::ZERO; 4]; blocks_per_lane];
-        const STRIP: usize = 64;
-        let mut word_buf = [F::ZERO; STRIP];
-        let mut scale_buf = [F::ZERO; STRIP];
-        let mut pad_val_buf = [F::ZERO; STRIP];
-        let mut prod_buf = [F::ZERO; STRIP];
-        let mut out_row = [0usize; STRIP];
-        let mut out_lane = [0usize; STRIP];
-        let mut n = 0usize;
+        let mut raw_buf = [0u8; MIX_STRIP * 24];
+        let mut word_buf = [F::ZERO; MIX_STRIP];
+        let mut scale_buf = [F::ZERO; MIX_STRIP];
+        let mut pad_val_buf = [F::ZERO; MIX_STRIP];
+        let mut prod_buf = [F::ZERO; MIX_STRIP];
 
-        for (i, &div) in divisors.iter().enumerate() {
-            let row_pos = first_block + i * self.final_lanes + lane_base;
-            let entry_off = i * 24;
-            for l in 0..4 {
-                let entry = &scratch.buf[l * lane_bytes + entry_off..][..24];
-                let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
-                let scale = F::from_bytes(entry[8..24].try_into().unwrap());
+        #[allow(clippy::needless_range_loop)]
+        for l in 0..4 {
+            let lane = lane_base + l;
+            fill_available(&mut scratch.avail, self.final_lanes, lane);
+            let mut i = 0usize;
+            if first_block + lane < start {
+                stream.fill(&mut raw_buf[..24]);
+                let idx = u64::from_le_bytes(raw_buf[..8].try_into().unwrap());
+                let scale = F::from_bytes(raw_buf[8..24].try_into().unwrap());
                 if scale == F::ZERO {
                     return Err(ZeroScale);
                 }
-                let j = i + div.rem(idx);
-                scratch.avail[l].swap(i, j);
-                let pad = usize::from(scratch.avail[l][i]);
-                let pos = row_pos + l;
-                let word = pos.checked_sub(start).map_or(F::ZERO, |k| data[k]);
+                let j = divisors[0].rem(idx);
+                scratch.avail.swap(0, j);
+                let pad = usize::from(scratch.avail[0]);
+                out[0][l] = scale * pads[pad];
+                i = 1;
+            }
+            let mut w_idx = first_block + i * self.final_lanes + lane - start;
+            while i < blocks_per_lane {
+                let take = (blocks_per_lane - i).min(MIX_STRIP);
+                stream.fill(&mut raw_buf[..take * 24]);
                 if use_f {
-                    word_buf[n] = word;
-                    scale_buf[n] = scale;
-                    pad_val_buf[n] = pads[pad];
-                    out_row[n] = i;
-                    out_lane[n] = l;
-                    n += 1;
-                    if n == STRIP {
-                        crate::binary_field::mul_slices(&scale_buf, &pad_val_buf, &mut prod_buf);
-                        for k in 0..STRIP {
-                            out[out_row[k]][out_lane[k]] = word_buf[k] + prod_buf[k];
+                    for k in 0..take {
+                        let entry = &raw_buf[k * 24..k * 24 + 24];
+                        let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
+                        let scale = F::from_bytes(entry[8..24].try_into().unwrap());
+                        if scale == F::ZERO {
+                            return Err(ZeroScale);
                         }
-                        n = 0;
+                        let step = i + k;
+                        let j = step + divisors[step].rem(idx);
+                        scratch.avail.swap(step, j);
+                        let pad = usize::from(scratch.avail[step]);
+                        word_buf[k] = data[w_idx];
+                        w_idx += self.final_lanes;
+                        scale_buf[k] = scale;
+                        pad_val_buf[k] = pads[pad];
+                    }
+                    crate::binary_field::mul_slices(
+                        &scale_buf[..take],
+                        &pad_val_buf[..take],
+                        &mut prod_buf[..take],
+                    );
+                    for k in 0..take {
+                        out[i + k][l] = word_buf[k] + prod_buf[k];
                     }
                 } else {
-                    out[i][l] = word + scale * pads[pad];
+                    for k in 0..take {
+                        let entry = &raw_buf[k * 24..k * 24 + 24];
+                        let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
+                        let scale = F::from_bytes(entry[8..24].try_into().unwrap());
+                        if scale == F::ZERO {
+                            return Err(ZeroScale);
+                        }
+                        let step = i + k;
+                        let j = step + divisors[step].rem(idx);
+                        scratch.avail.swap(step, j);
+                        let pad = usize::from(scratch.avail[step]);
+                        out[step][l] = data[w_idx] + scale * pads[pad];
+                        w_idx += self.final_lanes;
+                    }
                 }
-            }
-        }
-        if use_f && n > 0 {
-            crate::binary_field::mul_slices(&scale_buf[..n], &pad_val_buf[..n], &mut prod_buf[..n]);
-            for k in 0..n {
-                out[out_row[k]][out_lane[k]] = word_buf[k] + prod_buf[k];
+                i += take;
             }
         }
         Ok(out)
+    }
+
+    /// Single-threaded fast path for `mask`: writes directly into `rest`
+    /// (`message[PAD_WORDS..]`) without allocating any intermediate group buffers.
+    #[allow(clippy::too_many_arguments)]
+    fn mask_serial_in_place(
+        &self,
+        start: usize,
+        first_block: usize,
+        blocks_per_lane: usize,
+        divisors: &[RemDivisor],
+        base_stream: &crate::suite::Reader,
+        data: &[F],
+        pads: &[F],
+        rest: &mut [F],
+        use_f: bool,
+        scratch: &mut LaneScratch,
+    ) -> Result<(), ZeroScale> {
+        let mut stream = base_stream.clone();
+        let mut raw_buf = [0u8; MIX_STRIP * 24];
+        let mut word_buf = [F::ZERO; MIX_STRIP];
+        let mut scale_buf = [F::ZERO; MIX_STRIP];
+        let mut pad_val_buf = [F::ZERO; MIX_STRIP];
+        let mut prod_buf = [F::ZERO; MIX_STRIP];
+
+        for lane in 0..self.final_lanes {
+            fill_available(&mut scratch.avail, self.final_lanes, lane);
+            let mut i = 0usize;
+            if first_block + lane < start {
+                stream.fill(&mut raw_buf[..24]);
+                let idx = u64::from_le_bytes(raw_buf[..8].try_into().unwrap());
+                let scale = F::from_bytes(raw_buf[8..24].try_into().unwrap());
+                if scale == F::ZERO {
+                    return Err(ZeroScale);
+                }
+                let j = divisors[0].rem(idx);
+                scratch.avail.swap(0, j);
+                let pad = usize::from(scratch.avail[0]);
+                rest[first_block + lane - PAD_WORDS] = scale * pads[pad];
+                i = 1;
+            }
+            let mut w_idx = first_block + i * self.final_lanes + lane - start;
+            let mut dst_pos = first_block + i * self.final_lanes + lane - PAD_WORDS;
+            while i < blocks_per_lane {
+                let take = (blocks_per_lane - i).min(MIX_STRIP);
+                stream.fill(&mut raw_buf[..take * 24]);
+                if use_f {
+                    for k in 0..take {
+                        let entry = &raw_buf[k * 24..k * 24 + 24];
+                        let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
+                        let scale = F::from_bytes(entry[8..24].try_into().unwrap());
+                        if scale == F::ZERO {
+                            return Err(ZeroScale);
+                        }
+                        let step = i + k;
+                        let j = step + divisors[step].rem(idx);
+                        scratch.avail.swap(step, j);
+                        let pad = usize::from(scratch.avail[step]);
+                        word_buf[k] = data[w_idx];
+                        w_idx += self.final_lanes;
+                        scale_buf[k] = scale;
+                        pad_val_buf[k] = pads[pad];
+                    }
+                    crate::binary_field::mul_slices(
+                        &scale_buf[..take],
+                        &pad_val_buf[..take],
+                        &mut prod_buf[..take],
+                    );
+                    for k in 0..take {
+                        rest[dst_pos] = word_buf[k] + prod_buf[k];
+                        dst_pos += self.final_lanes;
+                    }
+                } else {
+                    for k in 0..take {
+                        let entry = &raw_buf[k * 24..k * 24 + 24];
+                        let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
+                        let scale = F::from_bytes(entry[8..24].try_into().unwrap());
+                        if scale == F::ZERO {
+                            return Err(ZeroScale);
+                        }
+                        let step = i + k;
+                        let j = step + divisors[step].rem(idx);
+                        scratch.avail.swap(step, j);
+                        let pad = usize::from(scratch.avail[step]);
+                        rest[dst_pos] = data[w_idx] + scale * pads[pad];
+                        w_idx += self.final_lanes;
+                        dst_pos += self.final_lanes;
+                    }
+                }
+                i += take;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn mask(&self, words: &[F], seed: &Seed) -> Option<Vec<F>> {
@@ -245,41 +378,28 @@ impl Layout {
                 let mut hash = crate::suite::domain("Halo2 BEEP compact mixer v1");
                 hash.update(seed);
                 let base_stream = crate::suite::expand(&hash);
-                let lane_bytes = blocks_per_lane * (8 + size_of::<F>());
                 let divisors = precompute_divisors(available_len, blocks_per_lane);
-                let num_groups = self.final_lanes / 4;
                 let use_f = crate::binary_field::opt_f_enabled();
-                let pads = &message[..PAD_WORDS];
 
                 #[cfg(feature = "multicore")]
-                let groups_res: Result<Vec<Vec<[F; 4]>>, ZeroScale> =
-                    if crate::multicore::current_num_threads() > 1 {
-                        (0..num_groups)
-                            .into_par_iter()
-                            .map_init(
-                                || PadsGroupScratch::new(available_len, lane_bytes),
-                                |scratch, g| {
-                                    self.mask_group_4(
-                                        g * 4,
-                                        start,
-                                        first_block,
-                                        blocks_per_lane,
-                                        lane_bytes,
-                                        &divisors,
-                                        &base_stream,
-                                        data,
-                                        pads,
-                                        use_f,
-                                        scratch,
-                                    )
-                                },
-                            )
-                            .collect()
-                    } else {
-                        let mut scratch = PadsGroupScratch::new(available_len, lane_bytes);
-                        (0..num_groups)
-                            .map(|g| {
-                                self.mask_group_4(
+                if crate::multicore::current_num_threads() > 1 {
+                    let lane_bytes = blocks_per_lane * (8 + size_of::<F>());
+                    let num_groups = self.final_lanes / 4;
+                    let num_workers = crate::multicore::current_num_threads().min(num_groups);
+                    let next_group = AtomicUsize::new(0);
+                    let pads = &message[..PAD_WORDS];
+                    type GroupRows = (usize, Vec<[F; 4]>);
+                    let worker_res: Result<Vec<Vec<GroupRows>>, ZeroScale> = (0..num_workers)
+                        .into_par_iter()
+                        .map(|_| {
+                            let mut scratch = LaneScratch::new(available_len);
+                            let mut local = Vec::new();
+                            loop {
+                                let g = next_group.fetch_add(1, Ordering::Relaxed);
+                                if g >= num_groups {
+                                    break;
+                                }
+                                let rows = self.mask_group_4(
                                     g * 4,
                                     start,
                                     first_block,
@@ -291,45 +411,83 @@ impl Layout {
                                     pads,
                                     use_f,
                                     &mut scratch,
-                                )
-                            })
-                            .collect()
-                    };
-                #[cfg(not(feature = "multicore"))]
-                let groups_res: Result<Vec<Vec<[F; 4]>>, ZeroScale> = {
-                    let mut scratch = PadsGroupScratch::new(available_len, lane_bytes);
-                    (0..num_groups)
-                        .map(|g| {
-                            self.mask_group_4(
-                                g * 4,
-                                start,
-                                first_block,
-                                blocks_per_lane,
-                                lane_bytes,
-                                &divisors,
-                                &base_stream,
-                                data,
-                                pads,
-                                use_f,
-                                &mut scratch,
-                            )
+                                )?;
+                                local.push((g, rows));
+                            }
+                            Ok(local)
                         })
-                        .collect()
-                };
-                match groups_res {
-                    Ok(groups) => {
-                        for (g, rows) in groups.into_iter().enumerate() {
-                            let lane_base = g * 4;
-                            for (i, vals) in rows.into_iter().enumerate() {
-                                let dst = first_block + i * self.final_lanes + lane_base;
-                                message[dst..dst + 4].copy_from_slice(&vals);
+                        .collect();
+                    if let Ok(parts) = worker_res {
+                        let mut groups = vec![Vec::new(); num_groups];
+                        for part in parts {
+                            for (g, rows) in part {
+                                groups[g] = rows;
                             }
                         }
+                        let rows_per_chunk = blocks_per_lane.div_ceil(24).max(16);
+                        let chunk_elems = rows_per_chunk * self.final_lanes;
+                        message[first_block..]
+                            .par_chunks_mut(chunk_elems)
+                            .enumerate()
+                            .for_each(|(chunk_idx, out_rows)| {
+                                let row_base = chunk_idx * rows_per_chunk;
+                                for (local_row, row_slice) in
+                                    out_rows.chunks_exact_mut(self.final_lanes).enumerate()
+                                {
+                                    let row_i = row_base + local_row;
+                                    for (g, group_rows) in groups.iter().enumerate() {
+                                        row_slice[g * 4..g * 4 + 4]
+                                            .copy_from_slice(&group_rows[row_i]);
+                                    }
+                                }
+                            });
                         return Some(message);
                     }
-                    Err(ZeroScale) => {
-                        // Fall through to exact serial visitor on the 2^-128 zero-scale case.
+                    // Fall through to exact serial visitor on the 2^-128 zero-scale case.
+                } else {
+                    let mut scratch = LaneScratch::new(available_len);
+                    let (pads, rest) = message.split_at_mut(PAD_WORDS);
+                    if self
+                        .mask_serial_in_place(
+                            start,
+                            first_block,
+                            blocks_per_lane,
+                            &divisors,
+                            &base_stream,
+                            data,
+                            pads,
+                            rest,
+                            use_f,
+                            &mut scratch,
+                        )
+                        .is_ok()
+                    {
+                        return Some(message);
                     }
+                    message[PAD_WORDS..].fill(F::ZERO);
+                }
+                #[cfg(not(feature = "multicore"))]
+                {
+                    let mut scratch = LaneScratch::new(available_len);
+                    let (pads, rest) = message.split_at_mut(PAD_WORDS);
+                    if self
+                        .mask_serial_in_place(
+                            start,
+                            first_block,
+                            blocks_per_lane,
+                            &divisors,
+                            &base_stream,
+                            data,
+                            pads,
+                            rest,
+                            use_f,
+                            &mut scratch,
+                        )
+                        .is_ok()
+                    {
+                        return Some(message);
+                    }
+                    message[PAD_WORDS..].fill(F::ZERO);
                 }
             } else {
                 return Some(message);
@@ -379,8 +537,10 @@ impl Layout {
         Some(message)
     }
 
-    /// Accumulate one 4-lane group (`lane_base..lane_base + 4`) into `pad_acc`.
-    /// Each iteration reads 4 adjacent `F` values (one 64-byte cache line) from `weights`.
+    /// Accumulate one 4-lane group (`lane_base..lane_base + 4`) into `pad_acc`,
+    /// processing one lane at a time over a contiguous BLAKE2Xs stream so the
+    /// working set (`avail` + `pad_acc` + 2.3 KiB strip) stays inside 48 KiB L1D
+    /// while all 4 lanes reuse the same 64-byte cache lines of `weights` in L2.
     #[allow(clippy::too_many_arguments)]
     fn extend_pads_group_4(
         &self,
@@ -392,96 +552,79 @@ impl Layout {
         base_stream: &crate::suite::Reader,
         weights: &[F],
         use_f: bool,
-        scratch: &mut PadsGroupScratch,
+        scratch: &mut LaneScratch,
         pad_acc: &mut [F],
     ) -> Result<(), ZeroScale> {
-        for l in 0..4 {
-            fill_available(&mut scratch.avail[l], self.final_lanes, lane_base + l);
-        }
+        let blocks_per_lane = divisors.len();
         let mut stream = base_stream.clone();
         stream.set_position((lane_base * lane_bytes) as u64);
-        stream.fill(&mut scratch.buf);
 
-        const STRIP: usize = 64;
-        let mut pad_buf = [0u16; STRIP];
-        let mut scale_buf = [F::ZERO; STRIP];
-        let mut w_buf = [F::ZERO; STRIP];
-        let mut prod_buf = [F::ZERO; STRIP];
-        let mut n = 0usize;
+        let mut raw_buf = [0u8; MIX_STRIP * 24];
+        let mut pad_buf = [0u16; MIX_STRIP];
+        let mut scale_buf = [F::ZERO; MIX_STRIP];
+        let mut w_buf = [F::ZERO; MIX_STRIP];
+        let mut prod_buf = [F::ZERO; MIX_STRIP];
 
-        for (i, &div) in divisors.iter().enumerate() {
-            let row_pos = first_block + i * self.final_lanes + lane_base;
-            let entry_off = i * 24;
-            if row_pos >= start {
-                // Common case (`i >= 1`, and `i == 0` when `lane_base >= start - first_block`):
-                // all 4 lanes lie in one contiguous 64-byte cache line of `weights`.
-                let w4 = &weights[row_pos - start..row_pos - start + 4];
-                for (l, &weight) in w4.iter().enumerate() {
-                    let entry = &scratch.buf[l * lane_bytes + entry_off..][..24];
-                    let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
-                    let scale = F::from_bytes(entry[8..24].try_into().unwrap());
-                    if scale == F::ZERO {
-                        return Err(ZeroScale);
-                    }
-                    let j = i + div.rem(idx);
-                    scratch.avail[l].swap(i, j);
-                    let pad = scratch.avail[l][i];
-                    if use_f {
-                        pad_buf[n] = pad;
-                        scale_buf[n] = scale;
-                        w_buf[n] = weight;
-                        n += 1;
-                    } else {
-                        pad_acc[usize::from(pad)] += scale * weight;
-                    }
+        #[allow(clippy::needless_range_loop)]
+        for l in 0..4 {
+            let lane = lane_base + l;
+            fill_available(&mut scratch.avail, self.final_lanes, lane);
+            let mut i = 0usize;
+            if first_block + lane < start {
+                stream.fill(&mut raw_buf[..24]);
+                let idx = u64::from_le_bytes(raw_buf[..8].try_into().unwrap());
+                let scale = F::from_bytes(raw_buf[8..24].try_into().unwrap());
+                if scale == F::ZERO {
+                    return Err(ZeroScale);
                 }
-                if use_f && n == STRIP {
-                    crate::binary_field::mul_slices(&scale_buf, &w_buf, &mut prod_buf);
-                    for m in 0..STRIP {
-                        pad_acc[usize::from(pad_buf[m])] += prod_buf[m];
-                    }
-                    n = 0;
-                }
-            } else {
-                // Boundary row (`i == 0` partially below `start`).
-                for l in 0..4 {
-                    let entry = &scratch.buf[l * lane_bytes + entry_off..][..24];
-                    let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
-                    let scale = F::from_bytes(entry[8..24].try_into().unwrap());
-                    if scale == F::ZERO {
-                        return Err(ZeroScale);
-                    }
-                    let j = i + div.rem(idx);
-                    scratch.avail[l].swap(i, j);
-                    if let Some(k) = (row_pos + l).checked_sub(start) {
-                        let pad = scratch.avail[l][i];
-                        if use_f {
-                            pad_buf[n] = pad;
-                            scale_buf[n] = scale;
-                            w_buf[n] = weights[k];
-                            n += 1;
-                        } else {
-                            pad_acc[usize::from(pad)] += scale * weights[k];
-                        }
-                    }
-                }
-                if use_f && n > 0 {
-                    crate::binary_field::mul_slices(
-                        &scale_buf[..n],
-                        &w_buf[..n],
-                        &mut prod_buf[..n],
-                    );
-                    for m in 0..n {
-                        pad_acc[usize::from(pad_buf[m])] += prod_buf[m];
-                    }
-                    n = 0;
-                }
+                let j = divisors[0].rem(idx);
+                scratch.avail.swap(0, j);
+                i = 1;
             }
-        }
-        if use_f && n > 0 {
-            crate::binary_field::mul_slices(&scale_buf[..n], &w_buf[..n], &mut prod_buf[..n]);
-            for m in 0..n {
-                pad_acc[usize::from(pad_buf[m])] += prod_buf[m];
+            let mut w_idx = first_block + i * self.final_lanes + lane - start;
+            while i < blocks_per_lane {
+                let take = (blocks_per_lane - i).min(MIX_STRIP);
+                stream.fill(&mut raw_buf[..take * 24]);
+                if use_f {
+                    for k in 0..take {
+                        let entry = &raw_buf[k * 24..k * 24 + 24];
+                        let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
+                        let scale = F::from_bytes(entry[8..24].try_into().unwrap());
+                        if scale == F::ZERO {
+                            return Err(ZeroScale);
+                        }
+                        let step = i + k;
+                        let j = step + divisors[step].rem(idx);
+                        scratch.avail.swap(step, j);
+                        pad_buf[k] = scratch.avail[step];
+                        scale_buf[k] = scale;
+                        w_buf[k] = weights[w_idx];
+                        w_idx += self.final_lanes;
+                    }
+                    crate::binary_field::mul_slices(
+                        &scale_buf[..take],
+                        &w_buf[..take],
+                        &mut prod_buf[..take],
+                    );
+                    for m in 0..take {
+                        pad_acc[usize::from(pad_buf[m])] += prod_buf[m];
+                    }
+                } else {
+                    for k in 0..take {
+                        let entry = &raw_buf[k * 24..k * 24 + 24];
+                        let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
+                        let scale = F::from_bytes(entry[8..24].try_into().unwrap());
+                        if scale == F::ZERO {
+                            return Err(ZeroScale);
+                        }
+                        let step = i + k;
+                        let j = step + divisors[step].rem(idx);
+                        scratch.avail.swap(step, j);
+                        pad_acc[usize::from(scratch.avail[step])] += scale * weights[w_idx];
+                        w_idx += self.final_lanes;
+                    }
+                }
+                i += take;
             }
         }
         Ok(())
@@ -523,17 +666,18 @@ impl Layout {
             #[cfg(feature = "multicore")]
             let fast_res: Result<Vec<F>, ZeroScale> = if crate::multicore::current_num_threads() > 1
             {
-                (0..num_groups)
+                let num_workers = crate::multicore::current_num_threads().min(num_groups);
+                let next_group = AtomicUsize::new(0);
+                let partials: Result<Vec<Vec<F>>, ZeroScale> = (0..num_workers)
                     .into_par_iter()
-                    .fold(
-                        || {
-                            Ok((
-                                vec![F::ZERO; PAD_WORDS],
-                                PadsGroupScratch::new(available_len, lane_bytes),
-                            ))
-                        },
-                        |acc, g| {
-                            let (mut pad_acc, mut scratch) = acc?;
+                    .map(|_| {
+                        let mut pad_acc = vec![F::ZERO; PAD_WORDS];
+                        let mut scratch = LaneScratch::new(available_len);
+                        loop {
+                            let g = next_group.fetch_add(1, Ordering::Relaxed);
+                            if g >= num_groups {
+                                break;
+                            }
                             self.extend_pads_group_4(
                                 g * 4,
                                 start,
@@ -546,24 +690,22 @@ impl Layout {
                                 &mut scratch,
                                 &mut pad_acc,
                             )?;
-                            Ok((pad_acc, scratch))
-                        },
-                    )
-                    .map(|res| res.map(|(pad_acc, _)| pad_acc))
-                    .reduce(
-                        || Ok(vec![F::ZERO; PAD_WORDS]),
-                        |a, b| {
-                            let mut a = a?;
-                            let b = b?;
-                            for (dst, src) in a.iter_mut().zip(b) {
-                                *dst += src;
-                            }
-                            Ok(a)
-                        },
-                    )
+                        }
+                        Ok(pad_acc)
+                    })
+                    .collect();
+                partials.map(|mut accs| {
+                    let mut out = accs.pop().unwrap_or_else(|| vec![F::ZERO; PAD_WORDS]);
+                    for part in accs {
+                        for (dst, src) in out.iter_mut().zip(part) {
+                            *dst += src;
+                        }
+                    }
+                    out
+                })
             } else {
                 let mut pad_acc = vec![F::ZERO; PAD_WORDS];
-                let mut scratch = PadsGroupScratch::new(available_len, lane_bytes);
+                let mut scratch = LaneScratch::new(available_len);
                 let mut err = Ok(());
                 for g in 0..num_groups {
                     if let Err(e) = self.extend_pads_group_4(
@@ -587,7 +729,7 @@ impl Layout {
             #[cfg(not(feature = "multicore"))]
             let fast_res: Result<Vec<F>, ZeroScale> = {
                 let mut pad_acc = vec![F::ZERO; PAD_WORDS];
-                let mut scratch = PadsGroupScratch::new(available_len, lane_bytes);
+                let mut scratch = LaneScratch::new(available_len);
                 let mut err = Ok(());
                 for g in 0..num_groups {
                     if let Err(e) = self.extend_pads_group_4(
@@ -828,10 +970,12 @@ mod tests {
     #[test]
     fn parallel_extend_weights_matches_serial_visit() {
         for (active, words, final_lanes) in [
-            (5761, 8192, 128),
-            (6144, 8192, 128), // exact first_block == PAD_WORDS
-            (5500, 8192, 256),
-            (32291, 65536, 128), // 2-note recovery geometry
+            (50, 8192, 128),      // single occupied block (`blocks_per_lane == 1`)
+            (5761, 8192, 128),    // boundary: first data word is last lane of first_block
+            (6144, 8192, 128),    // exact `first_block == PAD_WORDS`
+            (5500, 8192, 256),    // wider lane group
+            (32291, 65536, 128),  // 2-note recovery geometry
+            (73026, 131072, 128), // 5-note recovery geometry
         ] {
             let layout = Layout {
                 active,
@@ -856,6 +1000,12 @@ mod tests {
                 .unwrap();
             assert_eq!(actual, expected);
             assert_eq!(pads, expected[..PAD_WORDS]);
+            // Also verify `mask` opening relation across all boundary geometries.
+            let values: Vec<_> = (0..layout.active)
+                .map(|i| F::from_bits(31 + 523 * i as u128))
+                .collect();
+            let masked = layout.mask(&values, &seed).unwrap();
+            assert_eq!(dot(&actual, &masked), dot(&weights, &values));
         }
     }
 }

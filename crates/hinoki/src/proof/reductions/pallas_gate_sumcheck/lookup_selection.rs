@@ -257,24 +257,36 @@ impl<'a> Prepared<'a> {
     }
 
     pub(super) fn project_range(&self, range: Range<usize>, equations: &[Fp], words: &mut [Fp]) {
+        self.project_range_with(range, equations, |slot, delta| {
+            words[slot as usize] += delta;
+        });
+    }
+
+    #[inline]
+    pub(super) fn project_range_with(
+        &self,
+        range: Range<usize>,
+        equations: &[Fp],
+        mut add: impl FnMut(u32, Fp),
+    ) {
         for (row, &query) in self.selection.rows[range.clone()]
             .iter()
             .zip(&self.queries[range])
         {
             for (&slot, &weight) in row.low.iter().zip(&self.low) {
                 if let Some(slot) = slot {
-                    words[slot as usize] += query * weight;
+                    add(slot, query * weight);
                 }
             }
             for (&slot, &weight) in row.middle.iter().zip(&self.middle) {
                 if let Some(slot) = slot {
-                    words[slot as usize] += query * weight;
+                    add(slot, query * weight);
                 }
             }
             let eq_sum = query * (equations[row.equation] + equations[row.equation + 1]);
             for (&slot, &coefficient) in row.high.iter().zip(&self.high) {
                 if let Some(slot) = slot {
-                    words[slot as usize] += eq_sum * coefficient;
+                    add(slot, eq_sum * coefficient);
                 }
             }
         }

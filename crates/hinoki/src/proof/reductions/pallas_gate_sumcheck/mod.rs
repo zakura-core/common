@@ -424,51 +424,140 @@ impl Layout {
                     && n_slots >= 256
                     && total_work >= 4096)
             {
+                #[derive(Default)]
+                struct StripeBucket {
+                    slots: Vec<u32>,
+                    vals: Vec<Fp>,
+                }
+
+                // Partition slot updates into L2-hot power-of-two stripes (~128 KiB each)
+                // so workers never allocate 12 x 5.85 MiB dense buffers (70 MiB mmap/TLB
+                // shootdowns) and Phase 2 scatters directly into disjoint slices of ONE
+                // `batch.words` allocation with zero dense merge over untouched slots.
+                let stripe_size = n_slots.div_ceil(64).next_power_of_two().max(1024);
+                let stripe_shift = stripe_size.trailing_zeros();
+                let stripe_mask = stripe_size - 1;
+                let num_stripes = n_slots.div_ceil(stripe_size);
+
                 let num_workers = threads.clamp(2, 12);
                 let num_chunks = num_workers * 4;
                 let next_chunk = AtomicUsize::new(0);
-                let mut accs: Vec<Vec<Fp>> = (0..num_workers)
+                let neg_one = -Fp::ONE;
+
+                let worker_buckets: Vec<Vec<StripeBucket>> = (0..num_workers)
                     .into_par_iter()
                     .map(|_| {
-                        let mut local = vec![Fp::ZERO; n_slots];
+                        let mut buckets: Vec<StripeBucket> =
+                            (0..num_stripes).map(|_| StripeBucket::default()).collect();
+                        let push = |buckets: &mut [StripeBucket], slot: u32, val: Fp| {
+                            let b = &mut buckets[(slot as usize) >> stripe_shift];
+                            b.slots.push(slot);
+                            b.vals.push(val);
+                        };
+                        let push_terms =
+                            |buckets: &mut [StripeBucket], range: &Range<usize>, weight: Fp| {
+                                for (slot, coeff) in relation.terms(range) {
+                                    let delta = if coeff == Fp::ONE {
+                                        weight
+                                    } else if coeff == neg_one {
+                                        -weight
+                                    } else if coeff == Fp::ZERO {
+                                        continue;
+                                    } else {
+                                        weight * coeff
+                                    };
+                                    push(buckets, slot, delta);
+                                }
+                            };
                         loop {
                             let c = next_chunk.fetch_add(1, Ordering::Relaxed);
                             if c >= num_chunks {
                                 break;
                             }
-                            accumulate_chunk(&mut local, c, num_chunks);
+                            if deferred {
+                                let r = chunk_range(relation.equations.len(), c, num_chunks);
+                                for (equation, &weight) in relation.equations[r.clone()]
+                                    .iter()
+                                    .zip(&batch.equations[r])
+                                {
+                                    push_terms(&mut buckets, &equation.linear, weight);
+                                }
+                                let bp_r = chunk_range(relation.bit_products.len(), c, num_chunks);
+                                for product in &relation.bit_products[bp_r] {
+                                    push(
+                                        &mut buckets,
+                                        product.output,
+                                        -batch.equations[product.equation],
+                                    );
+                                }
+                            }
+                            for (group, weights) in self.groups.iter().zip(&group_weights) {
+                                let len = group.terms.len();
+                                let r = chunk_range(len, c, num_chunks);
+                                let prod_start = group.terms.start + r.start;
+                                let prod_end = group.terms.start + r.end;
+                                for (term, &w) in
+                                    relation.products[prod_start..prod_end].iter().zip(&eq[r])
+                                {
+                                    let last = relation.scaled_coefficient(
+                                        term.factors.coefficient,
+                                        w * batch.equations[term.equation],
+                                    );
+                                    for (i, (form, &weight)) in
+                                        term.factors.forms().zip(weights).enumerate()
+                                    {
+                                        let coefficient =
+                                            weight * if i + 1 == group.degree { last } else { w };
+                                        push_terms(&mut buckets, form, coefficient);
+                                    }
+                                }
+                                if group.bit_groups != 0 {
+                                    let br = chunk_range(bit_groups_slices.len(), c, num_chunks);
+                                    let eq_off = group.terms.len() + br.start;
+                                    for (&bits, &w) in bit_groups_slices[br.clone()]
+                                        .iter()
+                                        .zip(&eq[eq_off..eq_off + br.len()])
+                                    {
+                                        push(&mut buckets, bits[0].right, weights[0] * w);
+                                        let w = weights[1] * w;
+                                        for product in bits {
+                                            push(
+                                                &mut buckets,
+                                                product.left,
+                                                w * batch.equations[product.equation],
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            for selected in &selections {
+                                let r = chunk_range(selected.row_count(), c, num_chunks);
+                                selected.project_range_with(r, &batch.equations, |slot, delta| {
+                                    push(&mut buckets, slot, delta);
+                                });
+                            }
                         }
-                        local
+                        buckets
                     })
                     .collect();
+
                 if deferred {
-                    let (first, rest) = accs.split_first_mut().unwrap();
-                    first.par_chunks_mut(4096).enumerate().for_each(|(c, dst)| {
-                        let start = c * 4096;
-                        let end = start + dst.len();
-                        for src in rest.iter() {
-                            for (d, &s) in dst.iter_mut().zip(&src[start..end]) {
-                                *d += s;
+                    batch.words = vec![Fp::ZERO; n_slots];
+                    batch.deferred = false;
+                }
+                batch
+                    .words
+                    .par_chunks_mut(stripe_size)
+                    .enumerate()
+                    .for_each(|(s, stripe_words)| {
+                        for worker in &worker_buckets {
+                            let b = &worker[s];
+                            for (&slot, &val) in b.slots.iter().zip(&b.vals) {
+                                stripe_words[(slot as usize) & stripe_mask] += val;
                             }
                         }
                     });
-                    batch.words = accs.into_iter().next().unwrap();
-                    batch.deferred = false;
-                } else {
-                    batch
-                        .words
-                        .par_chunks_mut(4096)
-                        .enumerate()
-                        .for_each(|(c, dst)| {
-                            let start = c * 4096;
-                            let end = start + dst.len();
-                            for src in &accs {
-                                for (d, &s) in dst.iter_mut().zip(&src[start..end]) {
-                                    *d += s;
-                                }
-                            }
-                        });
-                }
+                worker_buckets.into_par_iter().for_each(drop);
                 return;
             }
         }

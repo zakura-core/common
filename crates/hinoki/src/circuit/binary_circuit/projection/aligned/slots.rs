@@ -102,6 +102,117 @@ impl SlotOrder {
         }
         dst
     }
+
+    /// Parallel reorder of `u8` witness bits without strided cache-line bouncing across threads.
+    #[cfg(feature = "experimental-circuit")]
+    pub(crate) fn reorder_u8_par(&self, input: &[u8]) -> Vec<u8> {
+        #[cfg(feature = "multicore")]
+        if input.len() >= 65_536 && crate::multicore::current_num_threads() > 1 {
+            use crate::multicore::prelude::*;
+            let mut dst = vec![0u8; input.len()];
+            // Build non-overlapping output regions: each stride-1 segment is its own region,
+            // and all lanes of a strided group `(group_start, stride, len)` form one contiguous region.
+            enum Region {
+                Copy {
+                    dst_start: usize,
+                    src_start: usize,
+                    len: usize,
+                },
+                Interleave {
+                    dst_start: usize,
+                    stride: usize,
+                    len: usize,
+                    lane_srcs: Vec<usize>,
+                },
+            }
+            impl Region {
+                fn dst_start(&self) -> usize {
+                    match self {
+                        Self::Copy { dst_start, .. } | Self::Interleave { dst_start, .. } => {
+                            *dst_start
+                        }
+                    }
+                }
+                fn dst_len(&self) -> usize {
+                    match self {
+                        Self::Copy { len, .. } => *len,
+                        Self::Interleave { stride, len, .. } => *stride * *len,
+                    }
+                }
+            }
+
+            let mut groups: std::collections::BTreeMap<(usize, usize), (usize, Vec<usize>)> =
+                std::collections::BTreeMap::new();
+            let mut regions: Vec<Region> = Vec::with_capacity(self.segments.len());
+            for s in &self.segments {
+                let len = s.source.len();
+                if s.stride == 1 {
+                    regions.push(Region::Copy {
+                        dst_start: s.first,
+                        src_start: s.source.start,
+                        len,
+                    });
+                } else {
+                    let lane = s.first % s.stride;
+                    let group_start = s.first - lane;
+                    let entry = groups
+                        .entry((group_start, s.stride))
+                        .or_insert_with(|| (len, vec![usize::MAX; s.stride]));
+                    debug_assert_eq!(entry.0, len);
+                    entry.1[lane] = s.source.start;
+                }
+            }
+            for ((dst_start, stride), (len, lane_srcs)) in groups {
+                debug_assert!(lane_srcs.iter().all(|&s| s != usize::MAX));
+                regions.push(Region::Interleave {
+                    dst_start,
+                    stride,
+                    len,
+                    lane_srcs,
+                });
+            }
+            regions.sort_unstable_by_key(Region::dst_start);
+
+            let mut tasks: Vec<(Region, &mut [u8])> = Vec::with_capacity(regions.len());
+            let mut rem = dst.as_mut_slice();
+            let mut cur = 0usize;
+            for r in regions {
+                let gap = r.dst_start() - cur;
+                let (_, after_gap) = rem.split_at_mut(gap);
+                let (slice, rest) = after_gap.split_at_mut(r.dst_len());
+                cur = r.dst_start() + r.dst_len();
+                rem = rest;
+                tasks.push((r, slice));
+            }
+            tasks.into_par_iter().for_each(|(r, out)| match r {
+                Region::Copy { src_start, len, .. } => {
+                    out.copy_from_slice(&input[src_start..src_start + len]);
+                }
+                Region::Interleave {
+                    stride,
+                    len,
+                    lane_srcs,
+                    ..
+                } => {
+                    let chunk_slots = len.div_ceil(12).max(256);
+                    out.par_chunks_mut(chunk_slots * stride)
+                        .enumerate()
+                        .for_each(|(c_idx, dst_chunk)| {
+                            let s0 = c_idx * chunk_slots;
+                            let count = dst_chunk.len() / stride;
+                            for i in 0..count {
+                                let row = &mut dst_chunk[i * stride..(i + 1) * stride];
+                                for (dst_byte, &src_base) in row.iter_mut().zip(&lane_srcs) {
+                                    *dst_byte = input[src_base + s0 + i];
+                                }
+                            }
+                        });
+                }
+            });
+            return dst;
+        }
+        self.reorder(input)
+    }
 }
 
 pub(in crate::circuit::binary_circuit::projection) struct Shared {
@@ -123,8 +234,28 @@ impl Shared {
         address: impl Fn(usize) -> usize,
     ) -> F {
         match &self.templates {
-            Templates::Ordinary(t) => self.evaluate_templates(t, plan, rows, columns, address),
-            Templates::Layered(t) => self.evaluate_templates(t, plan, rows, columns, address),
+            Templates::Ordinary(t) => {
+                self.evaluate_templates(t, plan, rows, columns, address, true)
+            }
+            Templates::Layered(t) => self.evaluate_templates(t, plan, rows, columns, address, true),
+        }
+    }
+
+    #[cfg(all(feature = "multicore", feature = "experimental-circuit"))]
+    pub(in crate::circuit::binary_circuit::projection) fn evaluate_serial(
+        &self,
+        plan: &Plan,
+        rows: &[F],
+        columns: &[F],
+        address: impl Fn(usize) -> usize,
+    ) -> F {
+        match &self.templates {
+            Templates::Ordinary(t) => {
+                self.evaluate_templates(t, plan, rows, columns, address, false)
+            }
+            Templates::Layered(t) => {
+                self.evaluate_templates(t, plan, rows, columns, address, false)
+            }
         }
     }
 
@@ -135,9 +266,11 @@ impl Shared {
         rows: &[F],
         columns: &[F],
         address: impl Fn(usize) -> usize,
+        allow_par: bool,
     ) -> F {
         if cfg!(feature = "experimental-circuit") || crate::binary_field::opt_f_enabled() {
-            return self.evaluate_templates_fast(templates, plan, rows, columns, address);
+            return self
+                .evaluate_templates_fast(templates, plan, rows, columns, address, allow_par);
         }
         let layout = plan.alignment.as_ref().unwrap();
         let mut result = ProductSum::default();
@@ -199,7 +332,10 @@ impl Shared {
         rows: &[F],
         columns: &[F],
         address: impl Fn(usize) -> usize,
+        allow_par: bool,
     ) -> F {
+        #[cfg(not(feature = "multicore"))]
+        let _ = allow_par;
         let layout = plan.alignment.as_ref().unwrap();
         // Split `rows` once per distinct group width (typically 1 or 2 widths).
         let mut splits: Vec<(usize, Vec<F>, Vec<F>)> = Vec::new();
@@ -329,7 +465,10 @@ impl Shared {
             };
 
         #[cfg(feature = "multicore")]
-        if cfg!(feature = "experimental-circuit") && crate::multicore::current_num_threads() > 1 {
+        if allow_par
+            && cfg!(feature = "experimental-circuit")
+            && crate::multicore::current_num_threads() > 1
+        {
             use crate::multicore::prelude::*;
             let (tmpl_sum, upd_sum) = crate::multicore::join(
                 || {
