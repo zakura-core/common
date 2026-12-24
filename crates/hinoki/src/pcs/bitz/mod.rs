@@ -478,6 +478,7 @@ fn pallas_bridge(layout: Layout, claim: &Claim<'_>) -> (Vec<(usize, Canonical)>,
 }
 
 struct PallasPadRun {
+    word_idx: usize,
     start: usize,
     initial: Canonical,
     sub_bits: [u64; 4],
@@ -548,6 +549,7 @@ fn pallas_bridge_compact(
             }
             Some((
                 PallasPadRun {
+                    word_idx: i,
                     start,
                     initial,
                     sub_bits,
@@ -905,6 +907,8 @@ fn fingerprint_bridge(
 struct Fp64Equation {
     target: Fq2,
     terms: [Vec<(usize, u64)>; COORDINATES],
+    folds_end: [usize; COORDINATES],
+    rounds_end: [usize; COORDINATES],
 }
 
 impl Fp64Equation {
@@ -915,9 +919,10 @@ impl Fp64Equation {
             } else {
                 Fq2::ZERO - weight
             };
-            for (terms, coefficient) in self.terms.iter_mut().zip(signed.coordinates()) {
+            let coords = signed.raw_coordinates();
+            for (terms, coefficient) in self.terms.iter_mut().zip(coords) {
                 if coefficient != 0 {
-                    terms.push((bit + offset, coefficient as u64));
+                    terms.push((bit + offset, coefficient));
                 }
             }
             weight = weight.double();
@@ -928,9 +933,18 @@ impl Fp64Equation {
 fn fp64_equation(layout: Layout, claim: &Claim<'_>, announced: &[u128]) -> Fp64Equation {
     let u = Fq2::from_coordinates([0, 1]);
     let columns = layout.active_columns;
+    let cap = if cfg!(feature = "experimental-circuit") {
+        layout.folds() * layout.fold_bits()
+            + claim.round_weights.len() * 128
+            + COLUMNS * layout.column_bits
+    } else {
+        0
+    };
     let mut equation = Fp64Equation {
         target: claim.terminal,
-        terms: Default::default(),
+        terms: [Vec::with_capacity(cap), Vec::with_capacity(cap)],
+        folds_end: [0; COORDINATES],
+        rounds_end: [0; COORDINATES],
     };
     for (i, &masked) in announced.iter().enumerate() {
         let col = claim.columns[i % columns];
@@ -943,11 +957,13 @@ fn fp64_equation(layout: Layout, claim: &Claim<'_>, announced: &[u128]) -> Fp64E
             masked,
         );
     }
+    equation.folds_end = [equation.terms[0].len(), equation.terms[1].len()];
     for (i, &weight) in claim.round_weights.iter().enumerate() {
         let start = layout.round_start() + WORD_BITS * i;
         equation.append(start, 64, weight, 0);
         equation.append(start + 64, 64, weight * u, 0);
     }
+    equation.rounds_end = [equation.terms[0].len(), equation.terms[1].len()];
     for (i, (&weight, &masked)) in claim
         .bridge_weights
         .iter()
@@ -962,6 +978,449 @@ fn fp64_equation(layout: Layout, claim: &Claim<'_>, announced: &[u128]) -> Fp64E
         );
     }
     equation
+}
+
+/// Deferred verifier check inputs used by [`VerifierProjection::project_direct`]
+/// to accumulate auxiliary tree weights directly into one `padding` vector
+/// without materializing `Vec<Factor>` trees or per-worker scratch pads.
+struct VerifierChecks {
+    bridge: PallasBridgeCompact,
+    announced_q: u64,
+    primes: [prime_fingerprints::Prime; prime_fingerprints::COUNT],
+    prime_masked: [u64; prime_fingerprints::COUNT],
+    equation: Fp64Equation,
+    fp64_masked: [u64; COORDINATES],
+}
+
+struct VerifierProjection<'a> {
+    layout: Layout,
+    powers: &'a Powers,
+    branches: [F; 2],
+    lanes: &'a [F],
+    row_low: &'a [F],
+    shape_rows: usize,
+    columns: usize,
+}
+
+impl VerifierProjection<'_> {
+    #[inline]
+    fn congruence_scales(&self, cong_idx: usize) -> (F, F) {
+        let lane = COORDINATES * self.columns + cong_idx;
+        (
+            self.branches[0] * self.lanes[lane],
+            self.branches[1] * self.lanes[lane],
+        )
+    }
+
+    #[inline]
+    fn branch_weight(&self, k: usize, scale0: F, scale1: F) -> F {
+        if k < self.shape_rows {
+            scale0 * self.row_low[k]
+        } else {
+            scale1 * self.row_low[k - self.shape_rows]
+        }
+    }
+
+    fn project_sorted_chunk(
+        &self,
+        chunk: &[(usize, u64)],
+        k_base: usize,
+        scale0: F,
+        scale1: F,
+        slice_start: usize,
+        dst_pad: &mut [F],
+    ) {
+        const BATCH: usize = 64;
+        let mut exps = [0u64; BATCH];
+        let mut imgs = [F::ZERO; BATCH];
+        let mut prods = [F::ZERO; BATCH];
+        let mut pos = 0;
+        while pos < chunk.len() {
+            let k = k_base + pos;
+            let (scale, row_off, max_in_branch) = if k < self.shape_rows {
+                (scale0, k, self.shape_rows - k)
+            } else {
+                (scale1, k - self.shape_rows, chunk.len() - pos)
+            };
+            let n = (chunk.len() - pos).min(BATCH).min(max_in_branch);
+            let sub = &chunk[pos..pos + n];
+            for (e, &(_, coeff)) in exps[..n].iter_mut().zip(sub) {
+                *e = coeff;
+            }
+            self.powers.word_images_batch(&exps[..n], &mut imgs[..n]);
+            for v in &mut imgs[..n] {
+                *v += F::ONE;
+            }
+            crate::binary_field::mul_slices(
+                &self.row_low[row_off..row_off + n],
+                &imgs[..n],
+                &mut prods[..n],
+            );
+            crate::binary_field::mul_scalar_in_place(&mut prods[..n], scale);
+            for (&(bit, _), &prod) in sub.iter().zip(&prods[..n]) {
+                dst_pad[bit - slice_start] += prod;
+            }
+            pos += n;
+        }
+    }
+
+    fn project_sorted_terms(
+        &self,
+        terms: &[(usize, u64)],
+        k_base: usize,
+        scale0: F,
+        scale1: F,
+        region_start: usize,
+        region_pad: &mut [F],
+    ) {
+        if terms.is_empty() {
+            return;
+        }
+        #[cfg(feature = "multicore")]
+        if terms.len() >= 2048 && crate::multicore::current_num_threads() > 1 {
+            let chunk_size = terms.len().div_ceil(12).max(1024);
+            let mut jobs: Vec<(&[(usize, u64)], usize, usize, &mut [F])> =
+                Vec::with_capacity(terms.len().div_ceil(chunk_size));
+            let mut rest_pad = region_pad;
+            let mut cursor_bit = region_start;
+            let mut offset = 0;
+            while offset < terms.len() {
+                let end = (offset + chunk_size).min(terms.len());
+                let slice = &terms[offset..end];
+                let first_b = slice[0].0;
+                let last_b = slice[slice.len() - 1].0;
+                let (_, tail) = rest_pad.split_at_mut(first_b - cursor_bit);
+                let (dst, next_rest) = tail.split_at_mut(last_b - first_b + 1);
+                jobs.push((slice, k_base + offset, first_b, dst));
+                rest_pad = next_rest;
+                cursor_bit = last_b + 1;
+                offset = end;
+            }
+            jobs.into_par_iter().for_each(|(slice, kb, sb, dst)| {
+                self.project_sorted_chunk(slice, kb, scale0, scale1, sb, dst);
+            });
+            return;
+        }
+        self.project_sorted_chunk(
+            terms,
+            k_base,
+            scale0,
+            scale1,
+            region_start,
+            region_pad,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn project_pallas_run_3primes(
+        &self,
+        run: &PallasPadRun,
+        k_base: usize,
+        primes: &[prime_fingerprints::Prime; prime_fingerprints::COUNT],
+        p_u64: &[u64; prime_fingerprints::COUNT],
+        scales0: &[F; prime_fingerprints::COUNT],
+        scales1: &[F; prime_fingerprints::COUNT],
+        dst_run: &mut [F],
+    ) {
+        debug_assert_eq!(dst_run.len(), 256);
+        let split = if k_base >= self.shape_rows {
+            0
+        } else if k_base + 256 <= self.shape_rows {
+            256
+        } else {
+            self.shape_rows - k_base
+        };
+        let mut exps = [0u64; 256];
+        let mut imgs = [F::ZERO; 256];
+        let mut comb = [F::ZERO; 256];
+        for p_idx in 0..prime_fingerprints::COUNT {
+            let prime = primes[p_idx];
+            let p_mod = p_u64[p_idx];
+            let mut r = prime.residue(run.initial);
+            for (j, exp) in exps.iter_mut().enumerate() {
+                *exp = r;
+                let sub = (run.sub_bits[j / 64] >> (j % 64)) & 1 != 0;
+                r = prime.double_sub_mod(r, p_mod, sub);
+            }
+            self.powers.word_images_batch(&exps, &mut imgs);
+            for v in &mut imgs {
+                *v += F::ONE;
+            }
+            if split > 0 {
+                crate::binary_field::mul_add_scalar_in_place(
+                    &mut comb[..split],
+                    &imgs[..split],
+                    scales0[p_idx],
+                );
+            }
+            if split < 256 {
+                crate::binary_field::mul_add_scalar_in_place(
+                    &mut comb[split..],
+                    &imgs[split..],
+                    scales1[p_idx],
+                );
+            }
+        }
+        if split > 0 {
+            crate::binary_field::mul_slices(
+                &self.row_low[k_base..k_base + split],
+                &comb[..split],
+                &mut dst_run[..split],
+            );
+        }
+        if split < 256 {
+            let r1 = k_base + split - self.shape_rows;
+            crate::binary_field::mul_slices(
+                &self.row_low[r1..r1 + (256 - split)],
+                &comb[split..],
+                &mut dst_run[split..],
+            );
+        }
+    }
+
+    fn project_direct(
+        &self,
+        announced: &[u128],
+        checks: &VerifierChecks,
+        target: &mut F,
+    ) -> Vec<F> {
+        let layout = self.layout;
+        let pad_len = layout.end_word() * WORD_BITS - layout.first_bit;
+        let mut padding = vec![F::ZERO; pad_len];
+
+        let col_off = layout.column_start() - layout.first_bit;
+        let round_off = layout.round_start() - layout.first_bit;
+        let pallas_off = layout.pallas_start() - layout.first_bit;
+        let quot_off = layout.quotient_start() - layout.first_bit;
+
+        let (pad_prefix, rest) = padding.split_at_mut(pallas_off);
+        let (pad_pallas, pad_quot) = rest.split_at_mut(quot_off - pallas_off);
+        let (pad_folds, prefix_rest) = pad_prefix.split_at_mut(col_off);
+        let (pad_cols, pad_rounds) = prefix_rest.split_at_mut(round_off - col_off);
+
+        let modulus = Canonical::modulus();
+        let p_u64: [u64; prime_fingerprints::COUNT] =
+            std::array::from_fn(|p_idx| checks.primes[p_idx].residue(modulus));
+        let mut p_scales0 = [F::ZERO; prime_fingerprints::COUNT];
+        let mut p_scales1 = [F::ZERO; prime_fingerprints::COUNT];
+        for p_idx in 0..prime_fingerprints::COUNT {
+            let (s0, s1) = self.congruence_scales(p_idx);
+            p_scales0[p_idx] = s0;
+            p_scales1[p_idx] = s1;
+        }
+        let col_len = checks.bridge.column_terms.len();
+        let q_start = 1 + col_len + checks.bridge.pad_runs.len() * 256;
+
+        let project_pallas = || {
+            let mut jobs: Vec<(&PallasPadRun, usize, &mut [F])> =
+                Vec::with_capacity(checks.bridge.pad_runs.len());
+            let mut rest_pallas = pad_pallas;
+            let mut cursor_word = 0usize;
+            for (r_idx, run) in checks.bridge.pad_runs.iter().enumerate() {
+                let skip_words = run.word_idx - cursor_word;
+                let (_, tail) = rest_pallas.split_at_mut(skip_words * 256);
+                let (dst, next_rest) = tail.split_at_mut(256);
+                jobs.push((run, 1 + col_len + r_idx * 256, dst));
+                rest_pallas = next_rest;
+                cursor_word = run.word_idx + 1;
+            }
+            #[cfg(feature = "multicore")]
+            if jobs.len() >= 8 && crate::multicore::current_num_threads() > 1 {
+                jobs.into_par_iter().for_each(|(run, k_base, dst)| {
+                    self.project_pallas_run_3primes(
+                        run,
+                        k_base,
+                        &checks.primes,
+                        &p_u64,
+                        &p_scales0,
+                        &p_scales1,
+                        dst,
+                    );
+                });
+                return;
+            }
+            for (run, k_base, dst) in jobs {
+                self.project_pallas_run_3primes(
+                    run,
+                    k_base,
+                    &checks.primes,
+                    &p_u64,
+                    &p_scales0,
+                    &p_scales1,
+                    dst,
+                );
+            }
+        };
+
+        let project_other = || -> F {
+            let mut local_target = F::ZERO;
+
+            // 1. Fold trees (lane = width + layout.lane(i) -> branch 1).
+            let fold_bits = layout.fold_bits().min(self.row_low.len());
+            {
+                let mut coeffs = [F::ZERO; WORD_BITS];
+                let mut prods = [F::ZERO; WORD_BITS];
+                for (i, &masked) in announced.iter().enumerate() {
+                    let scale = self.branches[1] * self.lanes[layout.lane(i)];
+                    for (j, dst) in coeffs[..fold_bits].iter_mut().enumerate() {
+                        *dst = self.powers.bit_image(j, (masked >> j) & 1 != 0) + F::ONE;
+                    }
+                    crate::binary_field::mul_slices(
+                        &self.row_low[..fold_bits],
+                        &coeffs[..fold_bits],
+                        &mut prods[..fold_bits],
+                    );
+                    crate::binary_field::mul_scalar_in_place(&mut prods[..fold_bits], scale);
+                    let dst = &mut pad_folds[WORD_BITS * i..WORD_BITS * i + fold_bits];
+                    for (d, &p) in dst.iter_mut().zip(&prods[..fold_bits]) {
+                        *d += p;
+                    }
+                }
+            }
+
+            // 2. Three prime congruences: constant, column_terms, announced_q, prime_masked.
+            let col_start = layout.column_start();
+            for p_idx in 0..prime_fingerprints::COUNT {
+                let prime = checks.primes[p_idx];
+                let s0 = p_scales0[p_idx];
+                let s1 = p_scales1[p_idx];
+                let q = u128::from(prime.modulus);
+                let p = u128::from(p_u64[p_idx]);
+                let rhs = ((u128::from(prime.residue(checks.bridge.target))
+                    + p * u128::from(checks.announced_q))
+                    % q) as u64;
+                let const_val = negative_image(
+                    self.powers,
+                    u128::from(rhs) + q * u128::from(checks.prime_masked[p_idx]),
+                );
+                local_target += s0 * self.row_low[0] * (const_val + F::ONE);
+
+                // Column terms (k = 1..1 + col_len).
+                const BATCH: usize = 64;
+                let mut exps = [0u64; BATCH];
+                let mut imgs = [F::ZERO; BATCH];
+                let mut prods = [F::ZERO; BATCH];
+                let mut pos = 0;
+                while pos < col_len {
+                    let k = 1 + pos;
+                    let (scale, row_off, max_in_branch) = if k < self.shape_rows {
+                        (s0, k, self.shape_rows - k)
+                    } else {
+                        (s1, k - self.shape_rows, col_len - pos)
+                    };
+                    let n = (col_len - pos).min(BATCH).min(max_in_branch);
+                    let sub = &checks.bridge.column_terms[pos..pos + n];
+                    for (e, &(_, c)) in exps[..n].iter_mut().zip(sub) {
+                        *e = prime.residue(c);
+                    }
+                    self.powers.word_images_batch(&exps[..n], &mut imgs[..n]);
+                    for v in &mut imgs[..n] {
+                        *v += F::ONE;
+                    }
+                    crate::binary_field::mul_slices(
+                        &self.row_low[row_off..row_off + n],
+                        &imgs[..n],
+                        &mut prods[..n],
+                    );
+                    crate::binary_field::mul_scalar_in_place(&mut prods[..n], scale);
+                    for (&(bit, _), &prod) in sub.iter().zip(&prods[..n]) {
+                        pad_cols[bit - col_start] += prod;
+                    }
+                    pos += n;
+                }
+
+                // Announced quotient terms (k = q_start..q_start + QUOTIENT_BITS).
+                let mut q_exps = [0u64; QUOTIENT_BITS];
+                let mut q_imgs = [F::ZERO; QUOTIENT_BITS];
+                for (j, exp) in q_exps.iter_mut().enumerate() {
+                    let residue = (p << j) % q;
+                    let coefficient = if (checks.announced_q >> j) & 1 == 0 {
+                        (q - residue) % q
+                    } else {
+                        residue
+                    };
+                    *exp = coefficient as u64;
+                }
+                self.powers.word_images_batch(&q_exps, &mut q_imgs);
+                for (j, &img) in q_imgs.iter().enumerate() {
+                    let weight = self.branch_weight(q_start + j, s0, s1);
+                    pad_quot[j] += weight * (img + F::ONE);
+                }
+
+                // Prime masked quotient terms (k = q_start + QUOTIENT_BITS.. +QUOTIENT_BITS).
+                let masked = checks.prime_masked[p_idx];
+                let q_off = 64 * (1 + p_idx);
+                for j in 0..QUOTIENT_BITS {
+                    let exponent = u128::from(prime.modulus) << j;
+                    let img = if (masked >> j) & 1 == 0 {
+                        negative_image(self.powers, exponent)
+                    } else {
+                        self.powers.at(exponent)
+                    };
+                    let weight = self.branch_weight(q_start + QUOTIENT_BITS + j, s0, s1);
+                    pad_quot[q_off + j] += weight * (img + F::ONE);
+                }
+            }
+
+            // 3. Two fp64 equation congruences.
+            let target_coords = checks.equation.target.raw_coordinates();
+            for coord in 0..COORDINATES {
+                let (s0, s1) = self.congruence_scales(prime_fingerprints::COUNT + coord);
+                let masked = checks.fp64_masked[coord];
+                let const_val = negative_image(
+                    self.powers,
+                    u128::from(target_coords[coord]) + u128::from(MODULUS) * u128::from(masked),
+                );
+                local_target += s0 * self.row_low[0] * (const_val + F::ONE);
+
+                let terms = &checks.equation.terms[coord];
+                let folds_end = checks.equation.folds_end[coord];
+                let rounds_end = checks.equation.rounds_end[coord];
+                self.project_sorted_terms(
+                    &terms[..folds_end],
+                    1,
+                    s0,
+                    s1,
+                    layout.first_bit,
+                    pad_folds,
+                );
+                self.project_sorted_terms(
+                    &terms[folds_end..rounds_end],
+                    1 + folds_end,
+                    s0,
+                    s1,
+                    layout.round_start(),
+                    pad_rounds,
+                );
+                self.project_sorted_terms(
+                    &terms[rounds_end..],
+                    1 + rounds_end,
+                    s0,
+                    s1,
+                    col_start,
+                    pad_cols,
+                );
+
+                let q_off = 64 * (1 + prime_fingerprints::COUNT + coord);
+                for j in 0..QUOTIENT_BITS {
+                    let exponent = u128::from(MODULUS) << j;
+                    let img = if (masked >> j) & 1 == 0 {
+                        negative_image(self.powers, exponent)
+                    } else {
+                        self.powers.at(exponent)
+                    };
+                    let weight = self.branch_weight(1 + terms.len() + j, s0, s1);
+                    pad_quot[q_off + j] += weight * (img + F::ONE);
+                }
+            }
+
+            local_target
+        };
+
+        let ((), local_target) = crate::multicore::join(project_pallas, project_other);
+        *target += local_target;
+        padding
+    }
 }
 
 pub(super) fn reduce(
@@ -1003,8 +1462,14 @@ pub(super) fn reduce(
     // takes a low-memory branch.
     let lowmem = row_factors.is_some();
     let padded = prover.as_ref().map(|p| p.padded);
+    let verifier_direct =
+        cfg!(feature = "experimental-circuit") && prover.is_none() && row_factors.is_none();
     let mut announced = Vec::with_capacity(layout.folds());
-    let mut trees = Vec::with_capacity(layout.folds() + 2 * CONGRUENCES);
+    let mut trees = if verifier_direct {
+        Vec::new()
+    } else {
+        Vec::with_capacity(layout.folds() + 2 * CONGRUENCES)
+    };
     for i in 0..layout.folds() {
         let start = layout.first_bit + WORD_BITS * i;
         let bits = layout.fold_bits();
@@ -1016,63 +1481,100 @@ pub(super) fn reduce(
             return None;
         }
         announced.push(masked);
-        let factors = (0..bits)
-            .map(|j| {
-                let image = if cfg!(feature = "experimental-circuit") {
-                    powers.bit_image(j, (masked >> j) & 1 != 0)
-                } else {
-                    let exponent = 1u128 << j;
-                    if (masked >> j) & 1 == 0 {
-                        negative_image(powers, exponent)
+        if !verifier_direct {
+            let factors = (0..bits)
+                .map(|j| {
+                    let image = if cfg!(feature = "experimental-circuit") {
+                        powers.bit_image(j, (masked >> j) & 1 != 0)
                     } else {
-                        powers.at(exponent)
-                    }
-                };
-                Factor::power(start + j, image)
-            })
-            .collect();
-        trees.push(Tree {
-            lane: width + layout.lane(i),
-            factors,
-        });
-    }
-    let folded = now();
-    let mut checks = fingerprint_bridge(exchange, layout, powers, claim, padded)?;
-    let equation = fp64_equation(layout, claim, &announced);
-    for (i, (terms, target)) in equation
-        .terms
-        .iter()
-        .zip(equation.target.coordinates())
-        .enumerate()
-    {
-        let start = layout.quotient_start() + 64 * (1 + prime_fingerprints::COUNT + i);
-        checks.push(congruence(
-            exchange,
-            powers,
-            terms,
-            target as u64,
-            MODULUS,
-            start,
-            padded,
-        )?);
-    }
-    drop(equation);
-    // The third data lane has unit images. Use five of its columns for
-    // the congruences, with both branches available for long checks.
-    for (i, mut factors) in checks.into_iter().enumerate() {
-        if factors.len() > 2 * shape.rows() {
-            return None;
-        }
-        let lane = COORDINATES * columns + i;
-        if factors.len() > shape.rows() {
-            let tail = factors.split_off(shape.rows());
+                        let exponent = 1u128 << j;
+                        if (masked >> j) & 1 == 0 {
+                            negative_image(powers, exponent)
+                        } else {
+                            powers.at(exponent)
+                        }
+                    };
+                    Factor::power(start + j, image)
+                })
+                .collect();
             trees.push(Tree {
-                lane: width + lane,
-                factors: tail,
+                lane: width + layout.lane(i),
+                factors,
             });
         }
-        trees.push(Tree { lane, factors });
     }
+    let folded = now();
+    let verifier_checks = if verifier_direct {
+        let bridge = pallas_bridge_compact(layout, claim, None);
+        let pad = layout.quotient_start();
+        let announced_q = masked_quotient(exchange, pad, None)?;
+        let primes = prime_fingerprints::sample(&mut exchange.transcript);
+        let mut prime_masked = [0u64; prime_fingerprints::COUNT];
+        for (i, dst) in prime_masked.iter_mut().enumerate() {
+            *dst = masked_quotient(exchange, pad + 64 * (1 + i), None)?;
+        }
+        let equation = fp64_equation(layout, claim, &announced);
+        let mut fp64_masked = [0u64; COORDINATES];
+        for (i, dst) in fp64_masked.iter_mut().enumerate() {
+            let start = pad + 64 * (1 + prime_fingerprints::COUNT + i);
+            *dst = masked_quotient(exchange, start, None)?;
+        }
+        let prime_len = 1 + bridge.column_terms.len() + bridge.pad_runs.len() * 256 + 2 * QUOTIENT_BITS;
+        if prime_len > 2 * shape.rows()
+            || equation
+                .terms
+                .iter()
+                .any(|terms| 1 + terms.len() + QUOTIENT_BITS > 2 * shape.rows())
+        {
+            return None;
+        }
+        Some(VerifierChecks {
+            bridge,
+            announced_q,
+            primes,
+            prime_masked,
+            equation,
+            fp64_masked,
+        })
+    } else {
+        let mut checks = fingerprint_bridge(exchange, layout, powers, claim, padded)?;
+        let equation = fp64_equation(layout, claim, &announced);
+        for (i, (terms, target)) in equation
+            .terms
+            .iter()
+            .zip(equation.target.coordinates())
+            .enumerate()
+        {
+            let start = layout.quotient_start() + 64 * (1 + prime_fingerprints::COUNT + i);
+            checks.push(congruence(
+                exchange,
+                powers,
+                terms,
+                target as u64,
+                MODULUS,
+                start,
+                padded,
+            )?);
+        }
+        drop(equation);
+        // The third data lane has unit images. Use five of its columns for
+        // the congruences, with both branches available for long checks.
+        for (i, mut factors) in checks.into_iter().enumerate() {
+            if factors.len() > 2 * shape.rows() {
+                return None;
+            }
+            let lane = COORDINATES * columns + i;
+            if factors.len() > shape.rows() {
+                let tail = factors.split_off(shape.rows());
+                trees.push(Tree {
+                    lane: width + lane,
+                    factors: tail,
+                });
+            }
+            trees.push(Tree { lane, factors });
+        }
+        None
+    };
     let prepared = now();
     let stored;
     let computed;
@@ -1172,7 +1674,18 @@ pub(super) fn reduce(
     };
     let branches = [F::ONE + branch, branch];
     let pad_len = layout.end_word() * WORD_BITS - layout.first_bit;
-    let mut padding = if cfg!(feature = "experimental-circuit") && !lowmem {
+    let mut padding = if let Some(checks) = verifier_checks {
+        let proj = VerifierProjection {
+            layout,
+            powers,
+            branches,
+            lanes: &lanes,
+            row_low: &row_low,
+            shape_rows: shape.rows(),
+            columns,
+        };
+        proj.project_direct(&announced, &checks, &mut target)
+    } else if cfg!(feature = "experimental-circuit") && !lowmem {
         project_aux_trees_batched(
             &trees,
             &branches,
@@ -1469,6 +1982,303 @@ mod tests {
         .unwrap();
         assert_eq!(got_claim.target, expected_claim.target);
         assert_eq!(got_claim.terms, expected_claim.terms);
+    }
+
+    #[test]
+    fn direct_verifier_projection_matches_reference_including_branch_straddling() {
+        use halo2_proofs::{
+            circuit::{Layouter, SimpleFloorPlanner, Value},
+            plonk::{Advice, Circuit, Column, ConstraintSystem, Error, Instance, Selector},
+            poly::Rotation,
+        };
+        use crate::{
+            BinaryCircuit, HinokiKey, InstanceShape, InstanceValue, OpeningProfile,
+        };
+
+        #[derive(Clone)]
+        struct Cfg {
+            a: Column<Advice>,
+            b: Column<Advice>,
+            c: Column<Advice>,
+            q: Selector,
+            pub_col: Column<Instance>,
+        }
+        struct TinyCircuit;
+        impl Circuit<Fp> for TinyCircuit {
+            type Config = Cfg;
+            type FloorPlanner = SimpleFloorPlanner;
+            fn without_witnesses(&self) -> Self {
+                Self
+            }
+            fn configure(meta: &mut ConstraintSystem<Fp>) -> Cfg {
+                let a = meta.advice_column();
+                let b = meta.advice_column();
+                let c = meta.advice_column();
+                let q = meta.selector();
+                let pub_col = meta.instance_column();
+                meta.enable_equality(c);
+                meta.enable_equality(pub_col);
+                meta.create_gate("mul", |meta| {
+                    let q = meta.query_selector(q);
+                    let a = meta.query_advice(a, Rotation::cur());
+                    let b = meta.query_advice(b, Rotation::cur());
+                    let c = meta.query_advice(c, Rotation::cur());
+                    vec![
+                        q.clone() * (a.clone() * b.clone() - c.clone()),
+                        q * (a.clone() * b.clone() * c - a * b * Fp::from(6)),
+                    ]
+                });
+                Cfg { a, b, c, q, pub_col }
+            }
+            fn synthesize(&self, cfg: Cfg, mut layouter: impl Layouter<Fp>) -> Result<(), Error> {
+                let cell = layouter.assign_region(
+                    || "r",
+                    |mut r| {
+                        let mut first = None;
+                        for row in 0..64 {
+                            cfg.q.enable(&mut r, row)?;
+                            r.assign_advice(|| "a", cfg.a, row, || Value::known(Fp::from(2)))?;
+                            r.assign_advice(|| "b", cfg.b, row, || Value::known(Fp::from(3)))?;
+                            let c = r.assign_advice(
+                                || "c",
+                                cfg.c,
+                                row,
+                                || Value::known(Fp::from(6)),
+                            )?;
+                            if row == 0 {
+                                first = Some(c);
+                            }
+                        }
+                        Ok(first.unwrap())
+                    },
+                )?;
+                layouter.constrain_instance(cell.cell(), cfg.pub_col, 0)
+            }
+        }
+
+        let profile = OpeningProfile {
+            ladder: "beep-mask-pallas-compact:4-6",
+            row_log: Some(15),
+            recursive_k: 4,
+            query_grinding: 0,
+            final_log: 5,
+        };
+        let key = HinokiKey::from_circuit_with_separated_binary(
+            7,
+            &TinyCircuit,
+            b"bitz direct test",
+            InstanceShape::new([[InstanceValue::Field]]),
+            BinaryCircuit::default(),
+            profile,
+        )
+        .unwrap();
+        let pallas = key.pallas_layout();
+        assert!(pallas.words() >= 20, "pallas.words()={}", pallas.words());
+
+        // Test BOTH normal (all congruences <= shape.rows()) and branch-straddling
+        // (prime_len > shape.rows() straddling mid-PallasPadRun, AND fp64_len > shape.rows()
+        // straddling mid-equation!) geometries, including zero entries in pallas_weights.
+        let mut saw_prime_straddle = false;
+        let mut saw_fp64_straddle = false;
+        for (rows_log, columns_log, column_bits) in [
+            (13, 4, 30), // 8192 rows, 16 cols -> normal (neither straddles)
+            (12, 4, 30), // 4096 rows, 16 cols -> BOTH prime_len (~6625) and fp64_len (~7278) straddle 4096!
+        ] {
+            let shape = Shape::new(rows_log, columns_log).unwrap();
+            let witness_bits = 256;
+            let layout =
+                Layout::new(shape, witness_bits, pallas, column_bits, None).expect("valid layout");
+            let shape = layout.shape;
+            let columns = shape.columns();
+            let width = columns * FOLD_LANES;
+
+            let rows_u64 = [vec![1u64; shape.rows()], vec![2u64; shape.rows()]];
+            let col_weights: Vec<Fq2> = (0..layout.active_columns)
+                .map(|i| Fq2::from_coordinates([i as u128 * 17 + 5, i as u128 * 11 + 3]))
+                .collect();
+            let round_weights: Vec<Fq2> = (0..2 * shape.log_bits())
+                .map(|i| Fq2::from_coordinates([i as u128 * 29 + 7, i as u128 * 13 + 1]))
+                .collect();
+            let bridge_weights: [Fq2; COLUMNS] = std::array::from_fn(|i| {
+                Fq2::from_coordinates([i as u128 * 31 + 11, i as u128 * 19 + 9])
+            });
+            let announced_columns: [u64; COLUMNS] = std::array::from_fn(|i| {
+                ((i as u64 + 3) * 0x1234_5678) & ((1u64 << column_bits) - 1)
+            });
+            // Include zero pallas_weights to test non-contiguous run.word_idx gaps!
+            let pallas_weights: Vec<Fp> = (0..pallas.words())
+                .map(|i| {
+                    if i % 7 == 3 {
+                        Fp::ZERO
+                    } else {
+                        Fp::from((i as u64 + 1) * 0x9e37_79b9) * Fp::from(0x5851_f42d)
+                    }
+                })
+                .collect();
+            let claim = Claim {
+                rows: RowWeights::U64(&rows_u64),
+                row_factors: None,
+                columns: &col_weights,
+                terminal: Fq2::from_coordinates([123_456, 789_012]),
+                round_weights: &round_weights,
+                bridge_weights: &bridge_weights,
+                announced_columns: &announced_columns,
+                pallas_target: Fp::from(0xabcd_ef01_2345_6789u64),
+                pallas_weights: &pallas_weights,
+            };
+
+            let announced: Vec<u128> = (0..layout.folds())
+                .map(|i| {
+                    ((i as u128 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+                        & low_bits(layout.fold_bits())
+                })
+                .collect();
+            let announced_q = 0x12_3456u64 & (QUOTIENT_LIMIT - 1);
+            let mut t = Blake2sTranscript::with_domain("direct projection test");
+            let primes = prime_fingerprints::sample(&mut t);
+            let prime_masked = [0x01_2345, 0x23_4567, 0x34_5678];
+            let fp64_masked = [0x11_2233, 0x22_3344];
+
+            let bridge = pallas_bridge_compact(layout, &claim, None);
+            let equation = fp64_equation(layout, &claim, &announced);
+            let pad = layout.quotient_start();
+            let modulus = Canonical::modulus();
+
+            let prime_len =
+                1 + bridge.column_terms.len() + bridge.pad_runs.len() * 256 + 2 * QUOTIENT_BITS;
+            if prime_len > shape.rows() {
+                saw_prime_straddle = true;
+            }
+            if equation
+                .terms
+                .iter()
+                .any(|terms| 1 + terms.len() + QUOTIENT_BITS > shape.rows())
+            {
+                saw_fp64_straddle = true;
+            }
+
+            // Build reference Factor trees identically to bitz::reduce's reference path.
+            let mut ref_trees = Vec::new();
+            for (i, &masked) in announced.iter().enumerate() {
+                let start = layout.first_bit + WORD_BITS * i;
+                let bits = layout.fold_bits();
+                let factors = (0..bits)
+                    .map(|j| {
+                        Factor::power(start + j, POWERS.bit_image(j, (masked >> j) & 1 != 0))
+                    })
+                    .collect();
+                ref_trees.push(Tree {
+                    lane: width + layout.lane(i),
+                    factors,
+                });
+            }
+            let mut ref_checks: Vec<Vec<Factor>> = primes
+                .iter()
+                .enumerate()
+                .map(|(i, &prime)| {
+                    build_prime_factors_verifier(
+                        &POWERS,
+                        &bridge,
+                        announced_q,
+                        pad,
+                        modulus,
+                        prime,
+                        i,
+                        prime_masked[i],
+                    )
+                })
+                .collect();
+            for (coord, (terms, target_c)) in equation
+                .terms
+                .iter()
+                .zip(equation.target.coordinates())
+                .enumerate()
+            {
+                let masked = fp64_masked[coord];
+                let mut factors = Vec::with_capacity(terms.len() + QUOTIENT_BITS + 1);
+                factors.push(Factor::constant(negative_image(
+                    &POWERS,
+                    target_c + u128::from(MODULUS) * u128::from(masked),
+                )));
+                for &(bit, coeff) in terms {
+                    factors.push(Factor::power(bit, POWERS.word_image(coeff)));
+                }
+                let q_pad = pad + 64 * (1 + prime_fingerprints::COUNT + coord);
+                for j in 0..QUOTIENT_BITS {
+                    let exponent = u128::from(MODULUS) << j;
+                    let image = if (masked >> j) & 1 == 0 {
+                        negative_image(&POWERS, exponent)
+                    } else {
+                        POWERS.at(exponent)
+                    };
+                    factors.push(Factor::power(q_pad + j, image));
+                }
+                ref_checks.push(factors);
+            }
+            for (i, mut factors) in ref_checks.into_iter().enumerate() {
+                assert!(factors.len() <= 2 * shape.rows());
+                let lane = COORDINATES * columns + i;
+                if factors.len() > shape.rows() {
+                    let tail = factors.split_off(shape.rows());
+                    ref_trees.push(Tree {
+                        lane: width + lane,
+                        factors: tail,
+                    });
+                }
+                ref_trees.push(Tree { lane, factors });
+            }
+
+            let row_point: Vec<F> = (0..shape.log_rows())
+                .map(|i| F::from_bits(((i + 3) as u128).wrapping_mul(0x9e37_79b9_7f4a_7c15)))
+                .collect();
+            let row_low = equality_table(&row_point);
+            let lane_point: Vec<F> = (0..shape.columns_log + FOLD_LOG)
+                .map(|i| F::from_bits(((i + 7) as u128).wrapping_mul(0x2360_ed05_1fc6_5da4)))
+                .collect();
+            let lanes = equality_table(&lane_point);
+            let branch = F::from_bits(0x1234_5678_9abc_def1);
+            let branches = [F::ONE + branch, branch];
+
+            let pad_len = layout.end_word() * WORD_BITS - layout.first_bit;
+            let mut expected_target = F::from_bits(0xfeed_face);
+            let mut expected_pad = vec![F::ZERO; pad_len];
+            for tree in &ref_trees {
+                let scale = branches[tree.lane / width] * lanes[tree.lane % width];
+                for (i, &factor) in tree.factors.iter().enumerate().take(row_low.len()) {
+                    expected_target += project_factor(
+                        factor,
+                        scale * row_low[i],
+                        layout.first_bit,
+                        &mut expected_pad,
+                    );
+                }
+            }
+
+            let checks = VerifierChecks {
+                bridge,
+                announced_q,
+                primes,
+                prime_masked,
+                equation,
+                fp64_masked,
+            };
+            let proj = VerifierProjection {
+                layout,
+                powers: &POWERS,
+                branches,
+                lanes: &lanes,
+                row_low: &row_low,
+                shape_rows: shape.rows(),
+                columns,
+            };
+            let mut got_target = F::from_bits(0xfeed_face);
+            let got_pad = proj.project_direct(&announced, &checks, &mut got_target);
+
+            assert_eq!(got_target, expected_target, "rows_log={rows_log}");
+            assert_eq!(got_pad, expected_pad, "rows_log={rows_log}");
+        }
+        assert!(saw_prime_straddle, "expected prime congruence to straddle shape.rows()");
+        assert!(saw_fp64_straddle, "expected fp64 congruence to straddle shape.rows()");
     }
 }
 
