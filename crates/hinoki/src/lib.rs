@@ -7,6 +7,11 @@
 //! On x86-64, enable `runtime-pclmul` to use hardware carryless multiplication
 //! when the CPU supports PCLMULQDQ. Other CPUs keep the portable implementation.
 //! Builds that target `+pclmulqdq` use the instruction directly.
+//!
+//! Enable `experimental-field` for batched field arithmetic and runtime CPU detection.
+//! Enable `experimental-hash` for batched Merkle, BLAKE2Xs and prover work hashes.
+//! Enable `experimental-circuit` for circuit storage and scheduling changes.
+//! The default feature set leaves all three experiments off.
 
 #![deny(missing_debug_implementations)]
 #![deny(missing_docs)]
