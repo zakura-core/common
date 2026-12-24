@@ -139,8 +139,8 @@ impl<const N: usize> JoinSplitWitness<N> {
 mod tests {
     use super::*;
     use crate::{
-        circuit::halo2::recovery::tests::wallet::{SIGHASH, Wallet},
         keys::SpendingKey,
+        recovery::ironwood_join_split::tests::wallet::{SIGHASH, Wallet},
     };
 
     /// A hardware wallet that gets the witness's notes rebuilds its public inputs.

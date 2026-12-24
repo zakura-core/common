@@ -62,14 +62,14 @@ fn stored_join_split_proof_verifies() {
     assert_eq!(key.packed_words(), RECOVERY_PACKED_WORDS);
     assert_eq!(
         key.key_digest().as_slice(),
-        include_bytes!("../../../../circuit_data/circuit_description_ironwood_recovery"),
+        include_bytes!("../../../../../circuit_data/circuit_description_ironwood_recovery"),
         "pinned key changed",
     );
     // A verifier compiles the same key without any witness.
     let verifier_key = RecoveryKey::from_circuit(&circuit.without_witnesses()).unwrap();
     assert_eq!(verifier_key.key_digest(), key.key_digest());
     let case =
-        include_bytes!("../../../../circuit_data/circuit_proof_test_case_ironwood_recovery.bin");
+        include_bytes!("../../../../../circuit_data/circuit_proof_test_case_ironwood_recovery.bin");
     let (stored_anchor, case) = case.split_at(anchor.len());
     assert_eq!(stored_anchor, anchor);
 
