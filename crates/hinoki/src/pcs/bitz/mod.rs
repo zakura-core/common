@@ -296,11 +296,26 @@ fn congruence(
         powers,
         u128::from(target) + u128::from(modulus) * u128::from(masked),
     )));
-    factors.extend(
-        terms
-            .iter()
-            .map(|&(bit, coefficient)| Factor::power(bit, powers.word_image(coefficient))),
-    );
+    if crate::binary_field::opt_f_enabled() {
+        const CHUNK: usize = 64;
+        let mut exps = [0u64; CHUNK];
+        let mut imgs = [F::ZERO; CHUNK];
+        for chunk in terms.chunks(CHUNK) {
+            for (e, &(_, coeff)) in exps.iter_mut().zip(chunk) {
+                *e = coeff;
+            }
+            powers.word_images_batch(&exps[..chunk.len()], &mut imgs[..chunk.len()]);
+            for (&(bit, _), &img) in chunk.iter().zip(&imgs[..chunk.len()]) {
+                factors.push(Factor::power(bit, img));
+            }
+        }
+    } else {
+        factors.extend(
+            terms
+                .iter()
+                .map(|&(bit, coefficient)| Factor::power(bit, powers.word_image(coefficient))),
+        );
+    }
     for i in 0..QUOTIENT_BITS {
         let exponent = u128::from(modulus) << i;
         let image = if (masked >> i) & 1 == 0 {
@@ -572,16 +587,22 @@ pub(super) fn reduce(
     let prepared = now();
     let stored;
     let computed;
-    let images = match row_factors {
-        Some(factors) => {
-            computed = move |fold: usize, row: usize| {
-                integer_folds::factored_image(powers, factors, fold, row)
-            };
-            gkr::Images::Computed(2, &computed)
-        }
-        None => {
-            stored = row_images(powers, claim.rows);
-            gkr::Images::Stored(&stored)
+    let verifier_fused =
+        crate::binary_field::opt_f_enabled() && prover.is_none() && row_factors.is_none();
+    let images = if verifier_fused {
+        gkr::Images::Stored(&[])
+    } else {
+        match row_factors {
+            Some(factors) => {
+                computed = move |fold: usize, row: usize| {
+                    integer_folds::factored_image(powers, factors, fold, row)
+                };
+                gkr::Images::Computed(2, &computed)
+            }
+            None => {
+                stored = row_images(powers, claim.rows);
+                gkr::Images::Stored(&stored)
+            }
         }
     };
     let point = exchange.challenge(shape.columns_log + FOLD_LOG)?;
@@ -686,13 +707,31 @@ pub(super) fn reduce(
             active_columns,
             branches[0],
         )
+    } else if verifier_fused {
+        let mut result = integer_folds::fused_row_claim(
+            shape,
+            powers,
+            claim.rows,
+            &data_point,
+            target,
+            branches[0],
+        )?;
+        let [(_, columns)] = result.terms.as_mut_slice() else {
+            unreachable!()
+        };
+        columns[active_columns..].fill(F::ZERO);
+        result
     } else {
         let mut result = row_claim(shape, images, &data_point, target)?;
         let [(rows, columns)] = result.terms.as_mut_slice() else {
             unreachable!()
         };
         columns[active_columns..].fill(F::ZERO);
-        rows.iter_mut().for_each(|row| *row *= branches[0]);
+        if crate::binary_field::opt_f_enabled() {
+            crate::binary_field::mul_scalar_in_place(rows, branches[0]);
+        } else {
+            rows.iter_mut().for_each(|row| *row *= branches[0]);
+        }
         result
     };
     // The data forest sees zeroes at pad addresses. Remove its weights

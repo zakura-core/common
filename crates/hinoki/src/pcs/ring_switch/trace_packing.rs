@@ -91,8 +91,12 @@ pub(super) fn reduce(
         let mut values = std::array::from_fn::<_, LANES, _>(|i| {
             let seed = seeds[i];
             let bit = claim.target.bits() >> i & 1;
-            seed * seed
-                + seed
+            let sq = if crate::binary_field::opt_f_enabled() {
+                seed.square()
+            } else {
+                seed * seed
+            };
+            sq + seed
                 + basis.dual[i] * mask_eval
                 + F::from_bits(rho.bits() & 0u128.wrapping_sub(bit))
         });
@@ -100,14 +104,35 @@ pub(super) fn reduce(
         // Q_{word,k} is a bit-linear map of the word weight. Evaluate it
         // against the existing tensor slices locally. None of those slices
         // are sent to the verifier.
-        for (i, &slice) in slices.iter().enumerate() {
-            let beta = F::from_bits(1 << i);
-            for (&weight, &dual) in claim.lane_weights.iter().zip(&basis.dual) {
-                let contribution = dual * slice;
-                let mut coordinates = (beta * weight).bits();
-                while coordinates != 0 {
-                    values[coordinates.trailing_zeros() as usize] += contribution;
-                    coordinates &= coordinates - 1;
+        if crate::binary_field::opt_f_enabled() {
+            let mut shifted_weights = [[F::ZERO; LANES]; LANES];
+            for (j, &weight) in claim.lane_weights.iter().enumerate() {
+                let mut cur = weight;
+                for row in &mut shifted_weights {
+                    row[j] = cur;
+                    cur = cur.mul_by_x();
+                }
+            }
+            for (i, &slice) in slices.iter().enumerate() {
+                for (j, &dual) in basis.dual.iter().enumerate() {
+                    let contribution = dual * slice;
+                    let mut coordinates = shifted_weights[i][j].bits();
+                    while coordinates != 0 {
+                        values[coordinates.trailing_zeros() as usize] += contribution;
+                        coordinates &= coordinates - 1;
+                    }
+                }
+            }
+        } else {
+            for (i, &slice) in slices.iter().enumerate() {
+                let beta = F::from_bits(1 << i);
+                for (&weight, &dual) in claim.lane_weights.iter().zip(&basis.dual) {
+                    let contribution = dual * slice;
+                    let mut coordinates = (beta * weight).bits();
+                    while coordinates != 0 {
+                        values[coordinates.trailing_zeros() as usize] += contribution;
+                        coordinates &= coordinates - 1;
+                    }
                 }
             }
         }
@@ -122,7 +147,13 @@ pub(super) fn reduce(
     }
 
     let delta = exchange.challenge(LANES)?;
-    let gamma: Vec<_> = delta.iter().map(|&d| d * d).collect();
+    let gamma: Vec<_> = if crate::binary_field::opt_f_enabled() {
+        let mut g = vec![F::ZERO; delta.len()];
+        crate::binary_field::square_slice(&delta, &mut g);
+        g
+    } else {
+        delta.iter().map(|&d| d * d).collect()
+    };
     let a = exchange.field(|| {
         let (_, seeds, blind) = prover.as_ref().unwrap();
         *blind + dot(seeds, &delta)
@@ -132,28 +163,59 @@ pub(super) fn reduce(
     // Batch both linear checks after A has been absorbed. Squaring A
     // cancels the quadratic seed terms without an extra product proof.
     let batch = BitLinearMap::new(&gamma);
+    let a_sq = if crate::binary_field::opt_f_enabled() {
+        a.square()
+    } else {
+        a * a
+    };
     let target =
-        dot(&gamma, &values) + rho * batch.at(0, &claim.target.to_bytes()) + a * a + eta * a;
-    let packed_map = (0..LANES)
-        .map(|i| {
-            let beta = F::from_bits(1 << i);
-            claim
-                .lane_weights
-                .iter()
-                .zip(&basis.dual)
-                .fold(F::ZERO, |sum, (&weight, &dual)| {
-                    sum + dual * batch.at(0, &(beta * weight).to_bytes())
-                })
-        })
-        .collect::<Vec<_>>();
+        dot(&gamma, &values) + rho * batch.at(0, &claim.target.to_bytes()) + a_sq + eta * a;
+    let packed_map = if crate::binary_field::opt_f_enabled() {
+        let mut sums = vec![F::ZERO; LANES];
+        for (&weight, &dual) in claim.lane_weights.iter().zip(&basis.dual) {
+            let mut cur = weight;
+            for dst in &mut sums {
+                *dst += dual * batch.at(0, &cur.to_bytes());
+                cur = cur.mul_by_x();
+            }
+        }
+        sums
+    } else {
+        (0..LANES)
+            .map(|i| {
+                let beta = F::from_bits(1 << i);
+                claim
+                    .lane_weights
+                    .iter()
+                    .zip(&basis.dual)
+                    .fold(F::ZERO, |sum, (&weight, &dual)| {
+                        sum + dual * batch.at(0, &(beta * weight).to_bytes())
+                    })
+            })
+            .collect::<Vec<_>>()
+    };
     let packed_map = BitLinearMap::new(&packed_map);
     let mask_multiplier = dot(&basis.dual, &gamma);
-    let mut weights = claim
-        .word_weights
-        .into_par_iter()
-        .map(|word| packed_map.at(0, &word.to_bytes()))
-        .collect::<Vec<_>>();
-    weights.extend(claim.sumcheck_weights.iter().map(|&w| w * mask_multiplier));
+    let mut weights = if crate::binary_field::opt_f_enabled() {
+        packed_map.apply_slice(claim.word_weights)
+    } else {
+        claim
+            .word_weights
+            .into_par_iter()
+            .map(|word| packed_map.at(0, &word.to_bytes()))
+            .collect::<Vec<_>>()
+    };
+    if crate::binary_field::opt_f_enabled() {
+        let base = weights.len();
+        weights.resize(base + claim.sumcheck_weights.len(), F::ZERO);
+        crate::binary_field::mul_scalar_into(
+            claim.sumcheck_weights,
+            &mut weights[base..],
+            mask_multiplier,
+        );
+    } else {
+        weights.extend(claim.sumcheck_weights.iter().map(|&w| w * mask_multiplier));
+    }
     weights.extend(delta.iter().zip(&gamma).map(|(&d, &g)| g + eta * d));
     weights.extend([eta, F::ONE]);
     Some((weights, target))

@@ -617,35 +617,82 @@ impl Exchange<'_> {
 }
 
 /// Lookup tables for a binary linear form in groups of eight coefficients.
-struct BitLinearMap(Vec<[F; 256]>);
+pub(super) struct BitLinearMap {
+    tables: Vec<[F; 256]>,
+}
 
 impl BitLinearMap {
-    fn new(coefficients: &[F]) -> Self {
-        Self(
-            coefficients
-                .chunks(8)
-                .map(|bits| {
-                    let mut table = [F::ZERO; 256];
-                    for (i, &bit) in bits.iter().enumerate() {
-                        let n = 1 << i;
-                        for j in 0..n {
-                            table[j + n] = table[j] + bit;
-                        }
+    pub(super) fn new(coefficients: &[F]) -> Self {
+        let tables = coefficients
+            .chunks(8)
+            .map(|bits| {
+                let mut table = [F::ZERO; 256];
+                for (i, &bit) in bits.iter().enumerate() {
+                    let n = 1 << i;
+                    for j in 0..n {
+                        table[j + n] = table[j] + bit;
                     }
-                    // The short final group has no coefficients for higher bits.
-                    for i in (1 << bits.len())..table.len() {
-                        table[i] = table[i % (1 << bits.len())];
-                    }
-                    table
-                })
-                .collect(),
-        )
+                }
+                // The short final group has no coefficients for higher bits.
+                for i in (1 << bits.len())..table.len() {
+                    table[i] = table[i % (1 << bits.len())];
+                }
+                table
+            })
+            .collect();
+        Self { tables }
     }
 
-    fn at(&self, offset: usize, mask: &[u8]) -> F {
+    pub(super) fn into_first_table(mut self) -> [F; 256] {
+        self.tables.remove(0)
+    }
+
+    #[inline]
+    pub(super) fn at(&self, offset: usize, mask: &[u8]) -> F {
         mask.iter()
-            .zip(&self.0[offset..])
+            .zip(&self.tables[offset..])
             .fold(F::ZERO, |sum, (&byte, table)| sum + table[byte as usize])
+    }
+
+    pub(super) fn apply_slice(&self, input: &[F]) -> Vec<F> {
+        use crate::multicore::prelude::*;
+        let mut out = vec![F::ZERO; input.len()];
+        if crate::binary_field::opt_f_enabled() {
+            let lo_tables = &self.tables[..8.min(self.tables.len())];
+            let hi_tables = if self.tables.len() > 8 {
+                &self.tables[8..]
+            } else {
+                &[]
+            };
+            const TILE: usize = 1024;
+            #[cfg(feature = "multicore")]
+            let iter = input.par_chunks(TILE).zip(out.par_chunks_mut(TILE));
+            #[cfg(not(feature = "multicore"))]
+            let iter = input.chunks(TILE).zip(out.chunks_mut(TILE));
+            iter.for_each(|(src, dst)| {
+                for (&w, o) in src.iter().zip(dst.iter_mut()) {
+                    let lo = (w.bits() as u64).to_le_bytes();
+                    *o = lo
+                        .iter()
+                        .zip(lo_tables)
+                        .fold(F::ZERO, |s, (&b, t)| s + t[b as usize]);
+                }
+                if !hi_tables.is_empty() {
+                    for (&w, o) in src.iter().zip(dst.iter_mut()) {
+                        let hi = ((w.bits() >> 64) as u64).to_le_bytes();
+                        *o = hi
+                            .iter()
+                            .zip(hi_tables)
+                            .fold(*o, |s, (&b, t)| s + t[b as usize]);
+                    }
+                }
+            });
+            return out;
+        }
+        input
+            .into_par_iter()
+            .map(|word| self.at(0, &word.to_bytes()))
+            .collect()
     }
 }
 

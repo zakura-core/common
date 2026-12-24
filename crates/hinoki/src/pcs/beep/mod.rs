@@ -8,7 +8,7 @@ use rand::{TryRng, rngs::SysRng};
 
 use super::commitment::{self, Code, Hash, NovelBasis, Oracle, Seed};
 use crate::{
-    binary_field::{F128 as F, ProductSum, dot, equality_table, interpolate},
+    binary_field::{self, F128 as F, ProductSum, dot, equality_table, interpolate},
     transcript::Blake2sTranscript,
 };
 
@@ -266,6 +266,25 @@ impl Policy {
     /// Openings must authenticate these samples. Absorb them before the
     /// first circuit challenge so that the circuit uses one list candidate.
     pub(super) fn bind(&self, root: Hash, message: &[F], mixer_seed: Seed) -> Binding {
+        if crate::binary_field::opt_f_enabled() {
+            let basis = NovelBasis::new(self.packed_log);
+            let lanes_log = self.levels[0].lanes_log;
+            let lanes = 1 << lanes_log;
+            let mut lane_sums = vec![F::ZERO; lanes];
+            let mut values = [0; BINDING_BYTES];
+            for (dst, z) in values
+                .as_chunks_mut()
+                .0
+                .iter_mut()
+                .zip(self.binding_points(root, &mixer_seed))
+            {
+                let (outer, powers) =
+                    interleaved_factors(&basis, self.packed_log, lanes_log, z, F::ONE);
+                binary_field::evaluate_rows_kernel(message, &outer, lanes, &mut lane_sums);
+                *dst = dot(&lane_sums, &powers).to_bytes();
+            }
+            return Binding { mixer_seed, values };
+        }
         let weights = self.binding_weights(root, &NovelBasis::new(self.packed_log), &mixer_seed);
         let mut values = [0; BINDING_BYTES];
         for (dst, row) in values.as_chunks_mut().0.iter_mut().zip(weights) {
@@ -485,7 +504,11 @@ fn interleaved_factors(
     scale: F,
 ) -> (Vec<F>, Vec<F>) {
     let lanes = 1 << lanes_log;
-    let lane_point = (0..lanes_log).fold(z, |value, _| value * value);
+    let lane_point = if crate::binary_field::opt_f_enabled() {
+        (0..lanes_log).fold(z, |value, _| value.square())
+    } else {
+        (0..lanes_log).fold(z, |value, _| value * value)
+    };
     let mut powers = Vec::with_capacity(lanes);
     let mut power = scale;
     for _ in 0..lanes {
@@ -523,6 +546,10 @@ fn batch_interleaved(
         .zip(&gamma[1..])
         .map(|(&z, &scale)| interleaved_factors(basis, log, lanes_log, z, scale))
         .collect();
+    if crate::binary_field::opt_f_enabled() {
+        binary_field::batch_interleaved_kernel(weights, gamma[0], &factors, 1 << lanes_log);
+        return;
+    }
     for (i, chunk) in weights.chunks_exact_mut(1 << lanes_log).enumerate() {
         for (j, w) in chunk.iter_mut().enumerate() {
             let mut sum = ProductSum::default();
@@ -706,6 +733,10 @@ fn batch_weights(weights: &mut [F], gamma: &[F], rows: &[Vec<F>]) {
         rows.iter().all(|row| row.len() == weights.len()),
         "batched rows differ in length from the weights"
     );
+    if crate::binary_field::opt_f_enabled() {
+        binary_field::batch_weights_kernel(weights, gamma, rows);
+        return;
+    }
     for (i, entry) in weights.iter_mut().enumerate() {
         let mut sum = ProductSum::default();
         sum.add(weight, *entry);
@@ -717,6 +748,11 @@ fn batch_weights(weights: &mut [F], gamma: &[F], rows: &[Vec<F>]) {
 }
 
 fn bind_low(values: &mut Vec<F>, x: F) {
+    if crate::binary_field::opt_f_enabled() {
+        binary_field::bind_pairs_in_place(values, x);
+        values.truncate(values.len() / 2);
+        return;
+    }
     for i in 0..values.len() / 2 {
         values[i] = interpolate(values[2 * i], values[2 * i + 1], x);
     }
@@ -795,7 +831,8 @@ fn prove_or_verify(
             let points = transcript.points(security.fold_samples(log));
             // Only the prover needs dense rows to produce the first
             // evaluations. The verifier reads the same number of fields.
-            let factored = initial_fold && witness.is_none();
+            let factored =
+                initial_fold && (witness.is_none() || crate::binary_field::opt_f_enabled());
             let deep_weights: Vec<_> = if factored {
                 Vec::new()
             } else {
@@ -812,10 +849,35 @@ fn prove_or_verify(
                     .collect()
             };
             let deep_evaluations = transcript.fields(2 * points.len(), || {
-                let (pairs, _) = witness.as_ref().unwrap().message.as_chunks::<2>();
+                let message = &witness.as_ref().unwrap().message;
+                if factored {
+                    let row_lanes = 1 << geometry.lanes_log;
+                    let mut lane_sums = vec![F::ZERO; row_lanes];
+                    return points
+                        .iter()
+                        .flat_map(|&z| {
+                            let (outer, powers) =
+                                interleaved_factors(&basis, log, geometry.lanes_log - 1, z, F::ONE);
+                            binary_field::evaluate_rows_kernel(
+                                message,
+                                &outer,
+                                row_lanes,
+                                &mut lane_sums,
+                            );
+                            binary_field::dot_interleaved_pairs(
+                                lane_sums.as_chunks::<2>().0,
+                                &powers,
+                            )
+                        })
+                        .collect();
+                }
+                let (pairs, _) = message.as_chunks::<2>();
                 deep_weights
                     .iter()
                     .flat_map(|weights_at_point| {
+                        if crate::binary_field::opt_f_enabled() {
+                            return binary_field::dot_interleaved_pairs(pairs, weights_at_point);
+                        }
                         let mut sums: [ProductSum; 2] = Default::default();
                         for (pair, &b) in pairs.iter().zip(weights_at_point) {
                             sums[0].add(pair[0], b);
@@ -826,7 +888,11 @@ fn prove_or_verify(
                     .collect()
             })?;
             let polynomial = transcript.fields(2, || {
-                let (pairs, _) = witness.as_ref().unwrap().message.as_chunks::<2>();
+                let message = &witness.as_ref().unwrap().message;
+                if crate::binary_field::opt_f_enabled() {
+                    return binary_field::sumcheck_dot_round(message, &weights).to_vec();
+                }
+                let (pairs, _) = message.as_chunks::<2>();
                 let mut coefficients: [ProductSum; 2] = Default::default();
                 for (f, w) in pairs.iter().zip(weights.as_chunks::<2>().0) {
                     coefficients[0].add(f[0], w[0]);
@@ -963,13 +1029,23 @@ fn prove_or_verify(
             + dot(pin_coefficients, &pin_claims)
             + dot(query_coefficients, &folded_queries);
         batch_weights(&mut weights, &gamma[..1 + pins.len()], &pins);
-        for (&coeff, i) in query_coefficients.iter().zip(indices) {
-            for (weight, value) in
-                weights
-                    .iter_mut()
-                    .zip(basis.scaled_at(log, F::from_bits(i as u128), coeff))
-            {
-                *weight += value;
+        if crate::binary_field::opt_f_enabled() {
+            let mut scratch = vec![F::ZERO; 1 << log];
+            for (&coeff, i) in query_coefficients.iter().zip(indices) {
+                basis.scaled_at_into(log, F::from_bits(i as u128), coeff, &mut scratch);
+                for (weight, &value) in weights.iter_mut().zip(&scratch) {
+                    *weight += value;
+                }
+            }
+        } else {
+            for (&coeff, i) in query_coefficients.iter().zip(indices) {
+                for (weight, value) in
+                    weights
+                        .iter_mut()
+                        .zip(basis.scaled_at(log, F::from_bits(i as u128), coeff))
+                {
+                    *weight += value;
+                }
             }
         }
         params = new_params;

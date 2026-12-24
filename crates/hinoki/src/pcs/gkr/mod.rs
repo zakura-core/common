@@ -2,7 +2,7 @@
 //! indexed by column, fold, then row, from least to most significant.
 
 use super::{
-    super::binary_field::{ProductSum, equality_table, interpolate},
+    super::binary_field::{self, ProductSum, equality_table, interpolate},
     ARITHMETIC_FOLDS, BitLinearMap, Exchange, F, FOLD_LANES, FOLD_LOG, Packed, Shape,
 };
 use crate::multicore::{TheBestReduce, prelude::*};
@@ -193,11 +193,27 @@ impl<'a> Forest<'a> {
         let parents = if matches!(products, WitnessProducts::Reuse) {
             let children = forest.materialize_packed_rows(PackedLayer::EighthProducts);
             let (left, right) = children.split_at(children.len() / 2);
-            let parents = left
-                .into_par_iter()
-                .zip(right)
-                .map(|(&a, &b)| a * b)
-                .collect();
+            let parents = if crate::binary_field::opt_f_enabled() {
+                let mut out = vec![F::ZERO; left.len()];
+                const CHUNK: usize = 2048;
+                #[cfg(feature = "multicore")]
+                let iter = left
+                    .par_chunks(CHUNK)
+                    .zip(right.par_chunks(CHUNK))
+                    .zip(out.par_chunks_mut(CHUNK));
+                #[cfg(not(feature = "multicore"))]
+                let iter = left
+                    .chunks(CHUNK)
+                    .zip(right.chunks(CHUNK))
+                    .zip(out.chunks_mut(CHUNK));
+                iter.for_each(|((l, r), o)| binary_field::mul_slices(l, r, o));
+                out
+            } else {
+                left.into_par_iter()
+                    .zip(right)
+                    .map(|(&a, &b)| a * b)
+                    .collect()
+            };
             forest.eighth_products = Some(children);
             parents
         } else {
@@ -212,12 +228,28 @@ impl<'a> Forest<'a> {
         for _ in 4..shape.rows_log - 1 {
             let children = forest.internal.last().unwrap();
             let (left, right) = children.split_at(children.len() / 2);
-            forest.internal.push(
+            let layer = if crate::binary_field::opt_f_enabled() {
+                let mut out = vec![F::ZERO; left.len()];
+                const CHUNK: usize = 2048;
+                #[cfg(feature = "multicore")]
+                let iter = left
+                    .par_chunks(CHUNK)
+                    .zip(right.par_chunks(CHUNK))
+                    .zip(out.par_chunks_mut(CHUNK));
+                #[cfg(not(feature = "multicore"))]
+                let iter = left
+                    .chunks(CHUNK)
+                    .zip(right.chunks(CHUNK))
+                    .zip(out.chunks_mut(CHUNK));
+                iter.for_each(|((l, r), o)| binary_field::mul_slices(l, r, o));
+                out
+            } else {
                 left.into_par_iter()
                     .zip(right)
                     .map(|(&a, &b)| a * b)
-                    .collect(),
-            );
+                    .collect()
+            };
+            forest.internal.push(layer);
         }
         forest
     }
@@ -294,8 +326,12 @@ impl<'a> Forest<'a> {
             PackedLayer::EighthProducts => {
                 self.quarter_products(row, output);
                 self.quarter_products(row + eighth, scratch);
-                for (out, &value) in output.iter_mut().zip(scratch.iter()) {
-                    *out *= value;
+                if crate::binary_field::opt_f_enabled() {
+                    binary_field::mul_assign_slice(output, scratch);
+                } else {
+                    for (out, &value) in output.iter_mut().zip(scratch.iter()) {
+                        *out *= value;
+                    }
                 }
             }
             PackedLayer::QuarterProducts => self.quarter_products(row, output),
@@ -432,6 +468,17 @@ impl<'a> Forest<'a> {
             let (values, tmp) = scratch.split_at_mut(4 * width);
             for (quadrant, out) in values.chunks_exact_mut(width).enumerate() {
                 self.packed_row(layer, row + quadrant * stride, out, tmp);
+            }
+            if crate::binary_field::opt_f_enabled() {
+                let [e, q] = binary_field::gkr_eval_block(
+                    &weights.low,
+                    &values[0..width],
+                    &values[width..2 * width],
+                    &values[2 * width..3 * width],
+                    &values[3 * width..4 * width],
+                    weights.send_one,
+                );
+                return [e * weight, q * weight];
             }
             weights.block(weight, |i| std::array::from_fn(|q| values[q * width + i]))
         };
@@ -1215,11 +1262,23 @@ impl RoundWeights {
 
     fn evaluate(&self, a: &[F], b: &[F]) -> [F; 2] {
         let half = a.len() / 2;
+        let size = self.low.len();
         let mut coefficients = (&self.high)
             .into_par_iter()
             .enumerate()
             .map(|(block, &high)| {
-                let start = block * self.low.len();
+                let start = block * size;
+                if crate::binary_field::opt_f_enabled() {
+                    let [e, q] = binary_field::gkr_eval_block(
+                        &self.low,
+                        &a[start..start + size],
+                        &a[start + half..start + half + size],
+                        &b[start..start + size],
+                        &b[start + half..start + half + size],
+                        self.send_one,
+                    );
+                    return [e * high, q * high];
+                }
                 self.block(high, |j| {
                     let i = start + j;
                     [a[i], a[i + half], b[i], b[i + half]]
@@ -1262,6 +1321,23 @@ impl RoundWeights {
             .enumerate()
             .map(|(block, (((a0, a1), b0), b1))| {
                 let start = block * size;
+                if crate::binary_field::opt_f_enabled() {
+                    let [e, q] = binary_field::gkr_fold_round_block(
+                        &self.low,
+                        a0,
+                        a1,
+                        b0,
+                        b1,
+                        &a2[start..start + size],
+                        &a3[start..start + size],
+                        &b2[start..start + size],
+                        &b3[start..start + size],
+                        challenge,
+                        self.send_one,
+                    );
+                    let high = self.high[block];
+                    return [e * high, q * high];
+                }
                 self.block(self.high[block], |i| {
                     let j = start + i;
                     a0[i] = interpolate(a0[i], a2[j], challenge);

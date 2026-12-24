@@ -58,7 +58,13 @@ impl<'a> Tree<'a> {
         while levels.last().unwrap().len() > 1 {
             let layer = levels.last().unwrap();
             let (lo, hi) = layer.split_at(layer.len() / 2);
-            levels.push(lo.iter().zip(hi).map(|(&lo, &hi)| lo * hi).collect());
+            if crate::binary_field::opt_f_enabled() && lo.len() >= 2 {
+                let mut next = vec![F::ZERO; lo.len()];
+                crate::binary_field::mul_slices(lo, hi, &mut next);
+                levels.push(next);
+            } else {
+                levels.push(lo.iter().zip(hi).map(|(&lo, &hi)| lo * hi).collect());
+            }
         }
         levels.reverse();
         for value in levels.iter_mut().flatten() {
@@ -81,7 +87,13 @@ impl<'a> Tree<'a> {
         while levels.last().unwrap().len() > 1 {
             let layer = levels.last().unwrap();
             let (lo, hi) = layer.split_at(layer.len() / 2);
-            levels.push(lo.iter().zip(hi).map(|(&lo, &hi)| lo * hi).collect());
+            if crate::binary_field::opt_f_enabled() && lo.len() >= 2 {
+                let mut next = vec![F::ZERO; lo.len()];
+                crate::binary_field::mul_slices(lo, hi, &mut next);
+                levels.push(next);
+            } else {
+                levels.push(lo.iter().zip(hi).map(|(&lo, &hi)| lo * hi).collect());
+            }
         }
         levels.reverse();
         for value in levels.iter_mut().flatten() {
@@ -141,16 +153,22 @@ impl Lane {
 
     fn bind(&mut self, half: usize, at: F) {
         let (left, right) = self.values.split_at_mut(self.split);
+        let one_plus_at = F::ONE + at;
         for values in [left, right] {
             let len = values.len().min(self.active);
             let split = half.min(len);
             let (lo, hi) = values[..len].split_at_mut(split);
             let paired = hi.len();
-            for (lo, hi) in lo.iter_mut().zip(hi) {
-                *lo = interpolate(*lo, *hi, at);
-            }
-            for value in &mut lo[paired..] {
-                *value *= F::ONE + at;
+            if crate::binary_field::opt_f_enabled() {
+                crate::binary_field::bind_halves_in_place(&mut lo[..paired], hi, at);
+                crate::binary_field::mul_scalar_in_place(&mut lo[paired..], one_plus_at);
+            } else {
+                for (lo, hi) in lo.iter_mut().zip(hi) {
+                    *lo = interpolate(*lo, *hi, at);
+                }
+                for value in &mut lo[paired..] {
+                    *value *= one_plus_at;
+                }
             }
         }
         self.active = self.active.min(half);
@@ -197,8 +215,13 @@ impl Layer {
             if right.is_empty() {
                 // A unit child leaves a linear polynomial.
                 let endpoint = if send_one { hi_l } else { lo_l };
-                for (&w, &a) in row_weights.iter().zip(endpoint) {
-                    terms[0].add(w, a);
+                let n = row_weights.len().min(endpoint.len());
+                if crate::binary_field::opt_f_enabled() && n >= 2 {
+                    terms[0].add_pairs(&row_weights[..n], &endpoint[..n]);
+                } else {
+                    for (&w, &a) in row_weights.iter().zip(endpoint) {
+                        terms[0].add(w, a);
+                    }
                 }
             } else {
                 // A lazy tree's leaf level omits the right child's unit
