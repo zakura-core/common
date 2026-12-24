@@ -1,0 +1,463 @@
+//! Experimental Bonsai W375 signature verification in a Hinoki binary circuit.
+//! Both layouts check the same signature. Group64 uses a shorter template for
+//! the first 64 eligible hashes, reuses wires, and shares path ordering work.
+//! The caller must constrain the returned failure bit to zero and authenticate
+//! the public key separately.
+
+mod blake2;
+
+use alloc::vec::Vec;
+use blake2::{State, add, hash, initial, lit as number, seeded};
+use core::array::from_fn;
+use hinoki::{BinaryCircuitBuilder as Builder, BinaryWire as Wire};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layout {
+    Baseline,
+    Group64,
+}
+
+/// Only the first group of single-node hashes uses the shorter block layout.
+const SHORT_NODES: usize = 64;
+const NODE: usize = 144;
+/// Node width and public key (seed, root) in bytes.
+const BYTES: usize = NODE / 8;
+const KEY: usize = 2 * BYTES;
+const CONTEXT: &[u8; 6] = b"ZcashT";
+type Bits = Vec<Wire>;
+type Index = [Wire; 32];
+
+fn bytes(data: &[u8]) -> Bits {
+    data.iter().flat_map(|b| number::<8>(*b as u64)).collect()
+}
+
+fn extract(data: &[Wire], start: usize, count: usize) -> Index {
+    from_fn(|i| {
+        if i < count {
+            let bit = start + count - 1 - i;
+            data[bit ^ 7].clone()
+        } else {
+            Wire::constant(false)
+        }
+    })
+}
+
+fn shift(index: &Index, k: usize) -> Index {
+    from_fn(|i| {
+        index
+            .get(i + k)
+            .cloned()
+            .unwrap_or_else(|| Wire::constant(false))
+    })
+}
+
+struct Position {
+    layer: u8,
+    tree: Index,
+    leaf: Index,
+}
+impl Position {
+    fn new(layer: u8, index: &Index, height: usize) -> Self {
+        Self {
+            layer,
+            tree: shift(index, height),
+            leaf: from_fn(|i| {
+                if i < height {
+                    index[i].clone()
+                } else {
+                    Wire::constant(false)
+                }
+            }),
+        }
+    }
+    fn address(&self, kind: u8, middle: usize, last: &Index) -> Bits {
+        let mut v = bytes(&[self.layer, 0, 0, 0, 0]);
+        let big = |x: &Index| x.chunks_exact(8).rev().flatten().cloned().collect::<Bits>();
+        v.extend(big(&self.tree));
+        v.extend(bytes(&[kind]));
+        if kind == 2 {
+            v.extend(bytes(&[0; 4]));
+        } else {
+            v.extend(big(&self.leaf));
+        }
+        v.extend(bytes(&(middle as u32).to_be_bytes()));
+        v.extend(big(last));
+        v
+    }
+}
+
+fn conditional_swap(g: &mut Builder, slots: &mut [Bits], i: usize, distance: usize, flag: &Wire) {
+    let (left, right) = slots.split_at_mut(i + distance);
+    for (a, b) in left[i].iter_mut().zip(&mut right[0]) {
+        let difference = g.xor(a, b).unwrap();
+        let swap = g.and(flag, &difference).unwrap();
+        *a = g.derive(g.xor(a, &swap).unwrap()).unwrap();
+        *b = g.derive(g.xor(b, &swap).unwrap()).unwrap();
+    }
+}
+
+struct Hashes {
+    layout: Layout,
+    compact_nodes: core::cell::Cell<usize>,
+    short: State<32>,
+    long: State<64>,
+}
+impl Hashes {
+    fn node(&self, g: &mut Builder, mut addr: Bits, data: &[Wire]) -> Bits {
+        addr.extend_from_slice(data);
+        let mut digest = if data.len() <= 2 * NODE {
+            blake2::short_node(
+                self.layout,
+                g,
+                self.short.clone(),
+                &addr,
+                &self.compact_nodes,
+            )
+        } else {
+            hash(self.layout, g, self.long.clone(), 128, &addr)
+        };
+        digest.truncate(NODE);
+        digest
+    }
+    fn path(
+        &self,
+        g: &mut Builder,
+        pos: &Position,
+        index: &Index,
+        mut node: Bits,
+        path: &[Wire],
+        kind: u8,
+    ) -> Bits {
+        for (level, other) in path.chunks_exact(NODE).enumerate() {
+            let mut pair = vec![Wire::constant(false); 2 * NODE];
+            for i in 0..NODE {
+                let delta = g.xor(&node[i], &other[i]).unwrap();
+                if self.layout == Layout::Group64 {
+                    let [left, right] = ordered_pair(g, &index[level], &node[i], delta);
+                    pair[i] = left;
+                    pair[i + NODE] = right;
+                    continue;
+                }
+                let swap = g.and(&index[level], &delta).unwrap();
+                pair[i] = g.xor(&node[i], &swap).unwrap();
+                pair[i + NODE] = g.xor(&other[i], &swap).unwrap();
+            }
+            let address = pos.address(kind, level + 1, &shift(index, level + 1));
+            node = self.node(g, address, &pair);
+        }
+        node
+    }
+    fn fors(
+        &self,
+        g: &mut Builder,
+        pos: &Position,
+        digest: &[Wire],
+        signature: &[Wire],
+        height: usize,
+    ) -> Bits {
+        let mut roots = Vec::new();
+        for (tree, proof) in signature.chunks_exact((height + 1) * NODE).enumerate() {
+            let mut index = extract(digest, height * tree, height);
+            index[height..].clone_from_slice(&number::<32>(tree as u64)[..32 - height]);
+            let leaf = self.node(g, pos.address(3, 0, &index), &proof[..NODE]);
+            roots.extend(self.path(g, pos, &index, leaf, &proof[NODE..], 3));
+        }
+        self.node(g, pos.address(4, 0, &number(0)), &roots)
+    }
+}
+fn message_digest(layout: Layout, g: &mut Builder, tx: &[Wire], pk: &[Wire], r: &[Wire]) -> Bits {
+    let seed = &pk[..NODE];
+    let header = bytes(&[0, CONTEXT.len() as u8]);
+    let message = [r, pk, &header, &bytes(CONTEXT), tx].concat();
+    let inner = hash(
+        layout,
+        g,
+        initial::<64>(b"ZPQMSGv1\0\0\0\0\0\0\0\0"),
+        0,
+        &message,
+    );
+    hash(
+        layout,
+        g,
+        initial::<64>(b"ZPQDGSv1\0\0\0\0\0\0\0\0"),
+        0,
+        &[r, seed, &inner].concat(),
+    )
+}
+
+fn finish(g: &mut Builder, mut checks: Bits, node: &[Wire], root: &[Wire]) -> Wire {
+    assert_eq!(node.len(), root.len());
+    for (a, b) in node.iter().zip(root) {
+        checks.push(g.xor(a, b).unwrap());
+    }
+    // Boolean OR, not parity. Any wrong root bit, nonzero leading bit or
+    // incorrect digit sum makes the public zero limb impossible to satisfy.
+    checks.into_iter().fold(Wire::constant(false), |bad, bit| {
+        let delta = g.xor(&bad, &bit).unwrap();
+        g.assign(delta, Some([bad, bit])).unwrap()
+    })
+}
+
+const CHAINS: usize = NODE;
+/// Fixed W375 digit sum.
+fn sum() -> usize {
+    91
+}
+/// Chains with a zero digit, each of which needs one hash.
+fn hashes() -> usize {
+    CHAINS - sum()
+}
+
+type Switch = (usize, usize, Wire);
+
+// The signed values travel with their original chain numbers. A zero digit
+// needs an F hash. A one digit bypasses every switch unless displaced by a
+// zero, and is restored by the inverse permutation after hashing.
+fn compact(g: &mut Builder, digits: &[Wire], rows: &mut [Bits], checks: &mut Bits) -> Vec<Switch> {
+    assert_eq!(rows.len(), CHAINS);
+    let mut skipped = number::<8>(0);
+    for (i, row) in rows.iter_mut().enumerate() {
+        let digit = &digits[i ^ 7];
+        let active = g.xor(digit, &Wire::constant(true)).unwrap();
+        row.extend(number::<8>(i as u64));
+        for bit in (0..7).rev() {
+            row.push(g.and(&active, &skipped[bit]).unwrap());
+        }
+        let mut inc = number::<8>(0);
+        inc[0] = digit.clone();
+        skipped = add(g, &skipped, &inc);
+    }
+    // Eight bits cover even the all-ones input. Check the full sum before
+    // relying on its bound to omit unreachable switches.
+    for (a, b) in skipped.iter().zip(number::<8>(sum() as u64)) {
+        checks.push(g.xor(a, &b).unwrap());
+    }
+    let mut switches = Vec::new();
+    for bit in 0..7 {
+        let d = 1 << bit;
+        // At this stage a zero of rank r with x ones before it is at
+        // r + d * floor(x/d). Only odd multiples of d can move. There
+        // are HASHES possible ranks. Use the union in ascending order.
+        let mut sources = [false; CHAINS];
+        for start in (d..=sum()).step_by(2 * d) {
+            sources[start..start + hashes()].fill(true);
+        }
+        let flags: Vec<_> = rows.iter_mut().map(|r| r.pop().unwrap()).collect();
+        for (i, possible) in sources.iter().enumerate() {
+            if *possible {
+                conditional_swap(g, rows, i - d, d, &flags[i]);
+                switches.push((i - d, d, flags[i].clone()));
+            }
+        }
+    }
+    switches
+}
+
+fn restore(g: &mut Builder, rows: &mut [Bits], switches: Vec<Switch>) {
+    for (i, d, flag) in switches.into_iter().rev() {
+        conditional_swap(g, rows, i, d, &flag);
+    }
+}
+
+impl Hashes {
+    fn compact_wots(
+        &self,
+
+        g: &mut Builder,
+        pos: &Position,
+        seed: &[Wire],
+        message: &[Wire],
+        sig: &[Wire],
+        checks: &mut Bits,
+    ) -> Bits {
+        let addr = pos.address(0, 0, &number(0));
+        let block = [seed, &addr, message, &sig[..32]].concat();
+        assert_eq!(block.len(), (2 * BYTES + 4 + 22) * 8);
+        let digits = hash(self.layout, g, initial::<32>(b"ZPQWOTv1"), 0, &block);
+        let (chains, trailing) = sig[32..].as_chunks::<NODE>();
+        assert!(trailing.is_empty());
+        let mut rows: Vec<_> = chains.iter().map(|chain| chain.to_vec()).collect();
+        // The private witness may supply values in slot order. Derive
+        // the original chain addresses and the entire inverse permutation
+        // inside the circuit. Every signature element is used exactly once.
+        let mut tags = vec![vec![]; CHAINS];
+        let switches = compact(g, &digits, &mut tags, checks);
+        for i in 0..hashes() {
+            let mut address = addr.clone();
+            let start = tags[i].len() - 8;
+            address[17 * 8..18 * 8].clone_from_slice(&tags[i][start..]);
+            rows[i] = self.node(g, address, &rows[i]);
+        }
+        restore(g, &mut rows, switches);
+        self.node(g, pos.address(1, 0, &number(0)), &rows.concat())
+    }
+}
+
+const HEIGHTS: [usize; 2] = [9, 11];
+const TREES: usize = 18;
+const FORS_HEIGHT: usize = 10;
+const FORS_BYTES: usize = TREES * (FORS_HEIGHT + 1) * BYTES;
+const SIG_BYTES: usize =
+    BYTES + FORS_BYTES + HEIGHTS.len() * (4 + CHAINS * BYTES) + (HEIGHTS[0] + HEIGHTS[1]) * BYTES;
+
+fn signature(layout: Layout, g: &mut Builder, tx: &[Wire], pk: &[Wire], sig: &[Wire]) -> Wire {
+    let heights = HEIGHTS;
+    let (seed, root) = pk.split_at(NODE);
+    let (r, rest) = sig.split_at(NODE);
+    let digest = message_digest(layout, g, tx, pk, r);
+    let (trees, fors_height, forced) = (TREES, FORS_HEIGHT, 6);
+    let (fors_bits, total): (usize, usize) = (trees * fors_height, heights.iter().sum());
+    let mut index = extract(&digest, fors_bits, total);
+    let hashes = Hashes {
+        layout,
+        compact_nodes: core::cell::Cell::new(SHORT_NODES),
+        short: seeded(layout, g, seed),
+        long: seeded(layout, g, seed),
+    };
+    let (fors, mut rest) = rest.split_at(8 * FORS_BYTES);
+    let mut node = hashes.fors(
+        g,
+        &Position::new(0, &index, heights[0]),
+        &digest,
+        fors,
+        fors_height,
+    );
+    // The forced bits follow the FORS indices and the position.
+    let mut checks: Bits = (0..forced)
+        .map(|i| digest[(fors_bits + total + i) ^ 7].clone())
+        .collect();
+    for (layer, &height) in heights.iter().enumerate() {
+        let pos = Position::new(layer as u8, &index, height);
+        let (wots, tail) = rest.split_at(32 + CHAINS * NODE);
+        let (path, remaining) = tail.split_at(height * NODE);
+        rest = remaining;
+        let leaf = hashes.compact_wots(g, &pos, seed, &node, wots, &mut checks);
+        node = hashes.path(g, &pos, &pos.leaf, leaf, path, 2);
+        index = pos.tree;
+    }
+    assert!(rest.is_empty());
+    assert_eq!(
+        hashes.compact_nodes.get(),
+        if layout == Layout::Group64 {
+            0
+        } else {
+            SHORT_NODES
+        }
+    );
+    finish(g, checks, &node, root)
+}
+
+#[test]
+fn node_prefix_matches_blake2s_before_and_after_the_budget_runs_out() {
+    // First 18 bytes of BLAKE2s-256 over a zero-padded seed block,
+    // a 22-byte zero address and one or two nodes, computed with hashlib.
+    let mut g = Builder::new()
+        .with_constant_folding()
+        .require_aligned_projection();
+    let seed: Bits = (0..NODE).map(|_| g.input().unwrap()).collect();
+    let state = seeded::<32>(Layout::Group64, &mut g, &seed);
+    let budget = core::cell::Cell::new(1);
+    let mut inputs: Vec<u8> = (0..18).collect();
+    let mut outputs = Vec::new();
+    for len in [36u8, 18, 18] {
+        let mut message = vec![Wire::constant(false); 22 * 8];
+        inputs.extend(0..len);
+        message.extend((0..usize::from(len) * 8).map(|_| g.input().unwrap()));
+        let digest = blake2::short_node(Layout::Group64, &mut g, state.clone(), &message, &budget);
+        assert_eq!(budget.get(), usize::from(len == 36));
+        outputs.push(
+            digest
+                .iter()
+                .map(|w| g.wire_index(w).unwrap())
+                .collect::<Vec<_>>(),
+        );
+    }
+    let input = inputs
+        .into_iter()
+        .flat_map(super::byte_bits)
+        .collect::<Vec<_>>();
+    let witness = g.build().unwrap().evaluate(&input).unwrap();
+    for (slots, expected) in outputs.iter().zip([
+        "a0ec3193154ec363174ddf0a1756757506c0",
+        "8578b4b290ffb507f0e6cc78b49f651547ab",
+        "8578b4b290ffb507f0e6cc78b49f651547ab",
+    ]) {
+        let bits: Vec<_> = slots.iter().map(|&slot| witness[slot]).collect();
+        assert_eq!(
+            bits,
+            hex::decode(expected)
+                .unwrap()
+                .into_iter()
+                .flat_map(super::byte_bits)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+fn ordered_pair(g: &mut Builder, direction: &Wire, node: &Wire, delta: Wire) -> [Wire; 2] {
+    // The product toggles the left bit only when the children differ and
+    // direction selects the sibling. XOR with their difference gives the other bit.
+    let left = g
+        .assign(node.clone(), Some([direction.clone(), delta.clone()]))
+        .unwrap();
+    let right = g.assign(g.xor(&left, &delta).unwrap(), None).unwrap();
+    [left, right]
+}
+
+#[test]
+fn path_pair_preserves_both_children_in_either_direction() {
+    let mut g = Builder::new().with_constant_folding();
+    let [direction, node, sibling] = core::array::from_fn(|_| g.input().unwrap());
+    let delta = g.xor(&node, &sibling).unwrap();
+    let slots =
+        ordered_pair(&mut g, &direction, &node, delta).map(|bit| g.wire_index(&bit).unwrap());
+    let circuit = g.build().unwrap();
+    for i in 0..8 {
+        let [swap, a, b] = [1, 2, 4].map(|mask| i & mask != 0);
+        let witness = circuit.evaluate(&[swap, a, b]).unwrap();
+        assert_eq!(
+            slots.map(|slot| witness[slot]),
+            if swap { [b, a] } else { [a, b] }
+        );
+    }
+}
+
+/// Evaluate the signature gadget directly, without a Recovery proof or registration.
+#[test]
+#[ignore = "requires a synthetic W375_PACKET with public key, transaction digest and signature"]
+fn signature_binds_the_transaction_key_and_signature() {
+    const DIGEST_BYTES: usize = 32;
+    let path = std::env::var_os("W375_PACKET").expect("supply a synthetic W375 packet");
+    let packet = std::fs::read(path).unwrap();
+    assert_eq!(packet.len(), KEY + DIGEST_BYTES + SIG_BYTES);
+    let (pk, rest) = packet.split_at(KEY);
+    let (tx, sig) = rest.split_at(DIGEST_BYTES);
+    let mut witness: Vec<_> = tx
+        .iter()
+        .chain(pk)
+        .chain(sig)
+        .copied()
+        .flat_map(super::byte_bits)
+        .collect();
+    for layout in [Layout::Baseline, Layout::Group64] {
+        let mut g = Builder::new()
+            .with_constant_folding()
+            .require_aligned_projection();
+        let inputs: Bits = (0..witness.len()).map(|_| g.input().unwrap()).collect();
+        let (tx, rest) = inputs.split_at(DIGEST_BYTES * 8);
+        let (pk, sig) = rest.split_at(KEY * 8);
+        let invalid = signature(layout, &mut g, tx, pk, sig);
+        let slot = g.wire_index(&invalid).unwrap();
+        let circuit = g.build().unwrap();
+        let rejects = |bits: &[bool]| circuit.evaluate(bits).unwrap()[slot];
+        assert!(!rejects(&witness));
+        for bit in [0, tx.len(), tx.len() + pk.len()] {
+            witness[bit] ^= true;
+            assert!(
+                rejects(&witness),
+                "{layout:?} accepted a change at bit {bit}"
+            );
+            witness[bit] ^= true;
+        }
+    }
+}
