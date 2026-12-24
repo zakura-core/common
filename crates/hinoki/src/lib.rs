@@ -14,6 +14,12 @@
 #![deny(unsafe_code)]
 
 mod binary_field;
+#[cfg(all(
+    target_arch = "x86_64",
+    target_endian = "little",
+    feature = "experimental-field"
+))]
+mod binary_field_x86;
 mod circuit;
 mod fp64_field;
 mod instance;
