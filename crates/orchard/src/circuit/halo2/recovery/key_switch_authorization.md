@@ -54,7 +54,7 @@ other column length or a word out of range, so each `(C, M)` has one encoding.
 | `ak` is hashed as its canonical encoding below `q_P` | `ReductionConfig::base_words` in `KeySwitchAuth::synthesize` |
 | `C` hashes `r`, `D`, `ak`, `nk`, `rivk_ext` and `extra` in that order | `KeySwitchAuth::synthesize`, `prf_expand` with `COMMITMENT_DOMAIN` |
 | `C`'s eight words are the public words | `constrain_instance` in `KeySwitchAuth::synthesize` |
-| Each BLAKE2b call is checked in the binary trace on the bytes the field circuit assigned | `binary_circuit` binds every captured call. Halo 2 rejects a key that leaves one out |
+| Each BLAKE2b call is checked in the binary trace on the bytes the field circuit assigned | `binary_circuit` binds every captured call. Hinoki rejects a key that leaves one out |
 | `M` is bound | The Hinoki transcript, and `instance_shape` |
 | The layout, `TRANSCRIPT_DOMAIN` and `PROFILE` are the reviewed ones | `KeySwitchAuthKey::new` checks `KEY_DIGEST` |
 
@@ -72,8 +72,8 @@ With the viewing keys and an `extra`, such as the Bonsai public key, that shows
 which `C` is the wallet's. It's never enough to spend: `s` and `r` authorize
 nothing, and proving this statement needs `sk`. Without `s`, two commitments with
 different `extra` can't be linked, and the same `extra` gives the same `C`. The
-proof hides `sk`, `r` and `extra` only as far as Hinoki's witness masking does,
-and Halo 2 still lists a complete zero-knowledge analysis of Hinoki as open.
+proof hides `sk`, `r` and `extra` only as far as Hinoki's witness masking does, and
+the `hinoki` crate still lists a complete zero-knowledge analysis as open.
 
 **Binding.** Two openings of one `C` are a BLAKE2b-512 collision. The preimage is
 injective: every field has a fixed width, `D` separates it from every other
@@ -91,7 +91,7 @@ for `SigHash`. Changing either `C` or `M` fails verification.
 **Opening profile.** The device proves with `PROFILE`, at 2^14 rows. Hinoki gives
 each of the two query stages half of a 2^-128 error budget, so it derives each
 stage's query count from a 129-bit target less the grinding bits
-(`Policy::security` in `halo2_proofs`' BEEP opening). The JoinSplit's profile
+(`Policy::security` in the `hinoki` crate's BEEP opening). The JoinSplit's profile
 uses the same rule. Lower grinding means more queries, not a lower target. Both
 profiles fix Johnson slacks, so both stay inside the Johnson radius. Per query
 stage, for distinct query positions as Hinoki samples them, at each key's size:
@@ -102,8 +102,8 @@ stage, for distinct query positions as Hinoki samples them, at each key's size:
 | Key switch authorization | 2^13 | 2^-4, 2^-7 | 13 | 58 (116.8), 33 (116.1) | 129.8, 129.1 |
 
 These are the opening's parameter targets, not a proof of the composed system's
-soundness. Halo 2 still lists a complete soundness analysis of Hinoki as open, for
-both profiles alike.
+soundness. The `hinoki` crate still lists a complete soundness analysis as open,
+for both profiles alike.
 
 **Security level.** `C` keeps the full 64-byte output, so it clears a 144-bit
 collision margin, and it binds all of `extra`. The 128-bit parts are Hinoki's

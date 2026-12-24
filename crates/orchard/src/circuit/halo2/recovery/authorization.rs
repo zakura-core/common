@@ -21,7 +21,7 @@
 use core::fmt;
 
 use crate::backend::ff::Field;
-use crate::backend::halo2_gadgets::utilities::{reduction::CheckedWord, rigidity::Witness};
+use crate::backend::halo2_gadgets::utilities::hinoki::{reduction::CheckedWord, rigidity::Witness};
 use crate::backend::halo2_proofs::{
     circuit::{Layouter, Value},
     plonk::{Column, Error, Instance as InstanceColumn},
@@ -91,12 +91,22 @@ impl HardwareAuthorization {
 }
 
 /// What authorizes a payment. The proof doesn't show which one it was.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub enum SpendAuthorization<'a> {
     /// The spending key, which a software wallet holds.
     SpendingKey(&'a SpendingKey),
     /// A signature from a hardware wallet that switched keys.
     HardwareWallet(&'a HardwareAuthorization),
+}
+
+impl fmt::Debug for SpendAuthorization<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Deliberately redacted: a `SpendingKey` prints its bytes.
+        f.write_str(match self {
+            Self::SpendingKey(_) => "SpendingKey(..)",
+            Self::HardwareWallet(_) => "HardwareWallet(..)",
+        })
+    }
 }
 
 /// The spending key that a hardware wallet's payment puts in the half that it doesn't
@@ -107,8 +117,8 @@ const UNUSED_SPENDING_KEY: [u8; KEY_BYTES] = [0; KEY_BYTES];
 pub(super) struct Authorization {
     /// The spending key, or any valid one if a hardware wallet authorizes the spend.
     pub(super) sk: Value<SpendingKey>,
-    /// Whether a hardware wallet authorizes the spend.
-    pub(super) hardware: Value<bool>,
+    /// One if a hardware wallet authorizes the spend, zero if the spending key does.
+    pub(super) hardware: Value<Fp>,
     /// The root that the path of `C` gives, and whether the signature fails, as the
     /// binary circuit computes them.
     pub(super) key_switch_root: Value<KeySwitchRoot>,
@@ -129,7 +139,7 @@ impl Authorization {
         };
         Self {
             sk: Value::known(sk),
-            hardware: Value::known(hardware),
+            hardware: Value::known(Fp::from(u64::from(hardware))),
             key_switch_root: Value::known(wallet.root(fvk)),
             // The gates reject the unused signature, which is all zeros.
             rejected: Value::known(!hardware),
@@ -161,12 +171,12 @@ impl Authorization {
         let hardware = assign_free_advice(
             layouter.namespace(|| "hardware wallet"),
             config.advices[0],
-            self.hardware.map(|hardware| Fp::from(u64::from(hardware))),
+            self.hardware,
         )?;
         let software = assign_free_advice(
             layouter.namespace(|| "software wallet"),
             config.advices[0],
-            self.hardware.map(|hardware| Fp::from(u64::from(!hardware))),
+            self.hardware.map(|hardware| Fp::ONE - hardware),
         )?;
         let one =
             config
@@ -216,7 +226,7 @@ impl Authorization {
                         || computed[limb],
                     )
                 };
-                let computed: [Cell; ROOT_LIMBS] = [limb(0)?, limb(1)?];
+                let computed: [Cell; ROOT_LIMBS] = [limb(0)?, limb(1)?, limb(2)?];
                 let rejected = region.witness(
                     || "signature rejected",
                     config.membership,
@@ -226,10 +236,10 @@ impl Authorization {
                 Ok((computed, rejected))
             },
         )?;
-        let expected = layouter.assign_region(
+        let expected: [_; ROOT_LIMBS + 1] = layouter.assign_region(
             || "accepted hardware wallet",
             |mut region| {
-                let [low, high] = [0, 1].map(|limb| {
+                let [low, middle, high] = [0, 1, 2].map(|limb| {
                     region.assign_advice_from_instance(
                         || "public key switch root limb",
                         root,
@@ -240,18 +250,20 @@ impl Authorization {
                 });
                 let zero = region.assign_advice_from_constant(
                     || "signature accepted",
-                    config.advices[2],
+                    config.advices[ROOT_LIMBS],
                     0,
                     Fp::ZERO,
                 )?;
-                Ok([low?, high?, zero])
+                Ok([low?, middle?, high?, zero])
             },
         )?;
-        let [low, high] = computed;
+        let [low, middle, high] = computed;
+        // As long as `expected`, since `zip` would drop the cells that only one has.
+        let computed: [_; ROOT_LIMBS + 1] = [low, middle, high, rejected];
         config.root.equal_unless_zero(
             layouter.namespace(|| "hardware wallet"),
             &hardware,
-            [low, high, rejected].into_iter().zip(expected),
+            computed.into_iter().zip(expected),
         )
     }
 }

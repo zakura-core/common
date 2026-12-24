@@ -8,7 +8,7 @@ use super::{
     authorization::{Authorization, SpendAuthorization},
     key_bytes,
     key_switch_tree::KeySwitchRoot,
-    proof::RecoveryKey,
+    proof::{RecoveryKey, RecoveryVerifier},
 };
 use crate::{Proof, backend::halo2_proofs::circuit::Value, keys::FullViewingKey};
 
@@ -31,6 +31,8 @@ impl<const N: usize> JoinSplitKey<N> {
     /// `authorization` must be for the viewing key of `witness`. `key_switch_root` is the
     /// root of the key switch tree after the block of the anchor, which a software wallet
     /// needs too.
+    ///
+    /// Fails if a hardware wallet's signature isn't over `sighash`.
     pub fn prove(
         &self,
         authorization: SpendAuthorization<'_>,
@@ -58,13 +60,40 @@ impl<const N: usize> JoinSplitKey<N> {
             .map(|proof| Proof::new(proof.to_bytes()))
     }
 
+    /// Keeps only what verifying needs, which takes less memory and verifies several
+    /// times faster than the full key.
+    pub fn into_verifier(self) -> JoinSplitVerifier<N> {
+        JoinSplitVerifier(self.0.into_verifier())
+    }
+
+    /// Returns whether `proof` proves `instance`, like [`JoinSplitVerifier::verify`] but
+    /// slower. A wallet can check its own proof with it.
+    pub fn verify(
+        &self,
+        instance: &Instance<N>,
+        key_switch_root: &KeySwitchRoot,
+        proof: &Proof,
+    ) -> bool {
+        let columns = instance.payment_columns(key_switch_root);
+        self.0
+            .decode_proof(&columns, proof.as_ref())
+            .is_some_and(|proof| self.0.verify_instances(&columns, &proof))
+    }
+}
+
+/// The part of a [`JoinSplitKey`] that verifies proofs, for a transaction validator.
+#[derive(Debug)]
+pub struct JoinSplitVerifier<const N: usize>(RecoveryVerifier<N>);
+
+impl<const N: usize> JoinSplitVerifier<N> {
     /// Returns whether `proof` proves `instance`. It rejects an instance that repeats a
     /// nullifier.
     ///
     /// The caller must check that the anchor is a root of the tree, that
-    /// `key_switch_root` is the root of the key switch tree after the anchor's block, that
-    /// `sighash` is the digest of the transaction, and that no nullifier repeats across
-    /// the transaction or the chain.
+    /// `key_switch_root` is the root of the [`KeySwitchTree`](super::KeySwitchTree) after
+    /// the anchor's block on the active chain, that `sighash` is the digest of the
+    /// transaction, that the transaction's value balances add up, and that no nullifier
+    /// repeats across the transaction or the chain.
     pub fn verify(
         &self,
         instance: &Instance<N>,
@@ -72,8 +101,7 @@ impl<const N: usize> JoinSplitKey<N> {
         proof: &Proof,
     ) -> bool {
         self.0
-            .decode_proof(&instance.payment_columns(key_switch_root), proof.as_ref())
-            .is_some_and(|proof| self.0.verify(instance, key_switch_root, &proof))
+            .verify_instances(&instance.payment_columns(key_switch_root), proof.as_ref())
     }
 }
 
@@ -95,6 +123,7 @@ mod tests {
     /// holds for its public inputs only.
     fn binds_every_public_input<const N: usize>(
         key: &JoinSplitKey<N>,
+        verifier: &JoinSplitVerifier<N>,
         wallet: &mut Wallet,
         authorization: SpendAuthorization<'_>,
         root: &KeySwitchRoot,
@@ -102,7 +131,9 @@ mod tests {
         let witness = wallet.witness::<N>();
         let proof = key.prove(authorization, &witness, root, SIGHASH).unwrap();
         let instance = witness.instance(SIGHASH);
+        assert!(verifier.verify(&instance, root, &proof));
         assert!(key.verify(&instance, root, &proof));
+        assert!(!key.verify(&witness.instance([0; SIGHASH_BYTES]), root, &proof));
 
         let parts = |instance: &Instance<N>, balance| {
             Instance::from_parts(
@@ -113,34 +144,41 @@ mod tests {
                 balance,
             )
         };
-        assert!(key.verify(&parts(&instance, FEE as i64), root, &proof));
-        assert!(!key.verify(&parts(&instance, FEE as i64 + 1), root, &proof));
-        assert!(!key.verify(&witness.instance([0; SIGHASH_BYTES]), root, &proof));
+        assert!(verifier.verify(&parts(&instance, FEE as i64), root, &proof));
+        assert!(!verifier.verify(&parts(&instance, FEE as i64 + 1), root, &proof));
+        assert!(!verifier.verify(&witness.instance([0; SIGHASH_BYTES]), root, &proof));
         let mut changed = instance.clone();
         changed.anchor.root[31] ^= 1;
-        assert!(!key.verify(&changed, root, &proof));
+        assert!(!verifier.verify(&changed, root, &proof));
         for byte in [0, 31] {
             let mut changed = root.to_bytes();
             changed[byte] ^= 1;
-            assert!(!key.verify(&instance, &KeySwitchRoot::from_bytes(changed), &proof));
+            assert!(!verifier.verify(&instance, &KeySwitchRoot::from_bytes(changed), &proof));
         }
         let other = wallet.witness::<N>().instance(SIGHASH);
         for index in 0..N {
             let mut changed = instance.clone();
             changed.commitments[index] = other.commitments[index];
-            assert!(!key.verify(&changed, root, &proof), "commitment {index}");
+            assert!(
+                !verifier.verify(&changed, root, &proof),
+                "commitment {index}"
+            );
             let mut changed = instance.clone();
             changed.nullifiers[index] = Nullifier::dummy(&mut wallet.rng);
-            assert!(!key.verify(&changed, root, &proof), "nullifier {index}");
+            assert!(
+                !verifier.verify(&changed, root, &proof),
+                "nullifier {index}"
+            );
         }
         let mut bytes = proof.as_ref().to_vec();
         bytes.pop();
-        assert!(!key.verify(&instance, root, &Proof::new(bytes)));
+        assert!(!verifier.verify(&instance, root, &Proof::new(bytes)));
     }
 
     /// Both kinds of wallet prove the one statement.
     fn proves_for_either_wallet<const N: usize>() {
         let key = JoinSplitKey::<N>::new().unwrap();
+        let verifier = JoinSplitKey::<N>::new().unwrap().into_verifier();
         let mut wallet = Wallet::new();
         let sk = wallet.sk;
         let (hardware, root) = wallet.hardware();
@@ -148,7 +186,7 @@ mod tests {
             SpendAuthorization::SpendingKey(&sk),
             SpendAuthorization::HardwareWallet(&hardware),
         ] {
-            binds_every_public_input(&key, &mut wallet, authorization, &root);
+            binds_every_public_input(&key, &verifier, &mut wallet, authorization, &root);
         }
     }
 
@@ -173,8 +211,14 @@ mod tests {
         let witness = wallet.witness::<2>();
         let other = SpendingKey::random(&mut wallet.rng);
         assert!(prove(SpendAuthorization::SpendingKey(&other), &witness).is_err());
-        let (hardware, _) = wallet.hardware();
-        assert!(prove(SpendAuthorization::HardwareWallet(&hardware), &witness).is_err());
+        let (hardware, root) = wallet.hardware();
+        let hardware = SpendAuthorization::HardwareWallet(&hardware);
+        assert!(prove(hardware, &witness).is_err());
+        // The signature is over another transaction.
+        assert!(
+            key.prove(hardware, &witness, &root, [0; SIGHASH_BYTES])
+                .is_err()
+        );
     }
 
     #[test]

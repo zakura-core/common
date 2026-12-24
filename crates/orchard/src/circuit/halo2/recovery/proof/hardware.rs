@@ -7,22 +7,20 @@
 //! decides whether they count.
 
 use alloc::vec::Vec;
-use core::array;
 
-use crate::backend::halo2_gadgets::{
-    blake2b::binary::{hash as blake2b, message_bits},
-    utilities::blake3::binary::derive_key_block,
+use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
+    hash as blake2b, hash_256s, message_bits,
 };
-use crate::backend::halo2_proofs::plonk::hinoki::{BinaryCircuitBuilder, BinaryWire, CellAddress};
+use hinoki::{BinaryCircuitBuilder, BinaryWire, CellAddress};
 
 use super::{
     super::{
         FIELD_BYTES, SIGHASH_BYTES, SIGHASH_WORD_BYTES, SIGHASH_WORDS, WORD_BITS,
         authorization::{self, HardwareAuthorization, KEY_WORDS},
-        key_switch_tree::{LEAF_CONTEXT, node_context},
-        tree::{DEPTH, ROOT_LIMB_BYTES},
+        key_switch_tree::{LEAF_TAG, node_tag},
+        tree::ROOT_LIMB_BYTES,
     },
-    binary::{Word, children},
+    binary::{pad_root, path_inputs, path_root},
     bonsai,
 };
 use crate::{
@@ -31,8 +29,6 @@ use crate::{
 };
 
 const BYTE_BITS: usize = u8::BITS as usize;
-/// Budget for three-operand word additions in the hashes of `C` and its path.
-const HASH_WORD_BUDGET: usize = 4_000;
 
 /// Allocate the wires of `count` input bytes.
 fn input_bytes(
@@ -55,6 +51,7 @@ pub(super) fn add(
             .zip(cells.by_ref())
             .try_for_each(|(wires, cell)| circuit.bind(cell, wires))
     };
+    circuit.projection_boundary();
     let keys = input_bytes(circuit, KEY_WORDS * WORD_BITS / BYTE_BITS)?;
     bind(circuit, &keys, WORD_BITS)?;
     let sighash = input_bytes(circuit, SIGHASH_BYTES)?;
@@ -62,7 +59,6 @@ pub(super) fn add(
     debug_assert_eq!(SIGHASH_WORDS * SIGHASH_WORD_BYTES, SIGHASH_BYTES);
 
     // `C`, from the same wires of `pk` that the signature check takes.
-    *circuit = core::mem::take(circuit).with_word_additions(0, HASH_WORD_BUDGET);
     let trapdoor = input_bytes(circuit, KEY_BYTES)?;
     let public_key = input_bytes(circuit, PUBLIC_KEY_BYTES)?;
     let domain = message_bits(&[COMMITMENT_DOMAIN]).map(BinaryWire::constant);
@@ -75,14 +71,9 @@ pub(super) fn add(
     let commitment = blake2b(circuit, PRF_EXPAND_PERSONALIZATION, &preimage)?;
 
     // The path of `C` in the key switch tree.
-    let mut bits = commitment.into_iter().flatten();
-    let leaf = array::from_fn(|_| array::from_fn(|_| bits.next().expect("64 bytes")));
-    let mut digest: [Word; 8] = derive_key_block(circuit, LEAF_CONTEXT, &leaf)?;
-    for level in 0..DEPTH {
-        let block = children(circuit, &digest)?;
-        digest = derive_key_block(circuit, &node_context(level), &block)?;
-    }
-    let root: Vec<_> = digest.into_iter().flatten().collect();
+    let leaf = hash_256s(circuit, &LEAF_TAG, commitment.as_flattened())?;
+    let root = path_root(circuit, leaf, node_tag)?;
+    let root = pad_root(circuit, root)?;
     bind(circuit, &root, ROOT_LIMB_BYTES * BYTE_BITS)?;
 
     let signature = input_bytes(circuit, SIGNATURE_BYTES)?;
@@ -102,17 +93,13 @@ pub(super) fn witness(
     sighash: &[u8; SIGHASH_BYTES],
     wallet: &HardwareAuthorization,
 ) -> Vec<bool> {
-    let mut inputs: Vec<_> = message_bits(keys.as_flattened())
+    message_bits(keys.as_flattened())
         .chain(message_bits(sighash))
         .chain(message_bits(&wallet.trapdoor.to_bytes()))
         .chain(message_bits(&wallet.public_key))
-        .collect();
-    for (level, sibling) in wallet.path.siblings.iter().enumerate() {
-        inputs.push(wallet.path.position >> level & 1 != 0);
-        inputs.extend(message_bits(sibling));
-    }
-    inputs.extend(message_bits(&wallet.signature));
-    inputs
+        .chain(path_inputs(wallet.path.position, &wallet.path.siblings))
+        .chain(message_bits(&wallet.signature))
+        .collect()
 }
 
 #[cfg(test)]
@@ -191,7 +178,7 @@ mod tests {
             let accepted = key
                 .key
                 .prove_circuit_with_binary(&circuit, &instances, &inputs)
-                .is_ok_and(|proof| key.verify(&instance, &root, &proof));
+                .is_ok_and(|proof| key.verify_instances(&columns, &proof));
             assert_eq!(accepted, change.is_none(), "input bit {change:?}");
         }
     }

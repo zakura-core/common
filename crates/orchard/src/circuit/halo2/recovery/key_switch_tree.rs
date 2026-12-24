@@ -1,36 +1,33 @@
-//! The BLAKE3 tree of key switches. It has the note tree's depth and hashes under
-//! derive-key contexts of its own, which are placeholders until a ZIP assigns them.
-
-use alloc::{format, string::String};
+//! The BLAKE2s-256 tree of key switches. It has the recovery tree's depth, digests and
+//! personalization layout, with tags of its own, which are placeholders until a ZIP
+//! assigns them.
 
 use super::{
     Fp,
     key_switch_authorization::KeyCommitment,
-    tree::{DEPTH, Digest, Nodes, ROOT_LIMBS, path_root, root_limbs},
+    tree::{
+        DEPTH, DIGEST_BYTES, Digest, Nodes, Personalization, ROOT_LIMBS, level_tag, path_root,
+        root_limbs, tree_hash,
+    },
 };
 
-/// BLAKE3 derive-key context for a key commitment.
-pub(super) const LEAF_CONTEXT: &str = "Zcash Ironwood key switch leaf v1";
-/// BLAKE3 derive-key context for an empty leaf.
-const EMPTY_CONTEXT: &str = "Zcash Ironwood key switch empty leaf v1";
-/// Prefix of the BLAKE3 derive-key context for each internal tree level.
-const NODE_CONTEXT: &str = "Zcash Ironwood key switch interior node v1";
+/// The tag of a key commitment's leaf.
+pub(super) const LEAF_TAG: Personalization = *b"IKS1Leaf";
+const EMPTY_TAG: Personalization = *b"IKS1Empt";
 
 /// Hash the 64 bytes of a key commitment to its leaf.
 fn leaf_digest(commitment: &KeyCommitment) -> Digest {
-    blake3::derive_key(LEAF_CONTEXT, &commitment.to_bytes())
+    tree_hash(LEAF_TAG, &commitment.to_bytes())
 }
 
-/// The derive-key context separates internal nodes at every tree level.
-pub(super) fn node_context(level: usize) -> String {
-    format!("{NODE_CONTEXT}, level {level}")
+/// The tag separates internal nodes at every tree level.
+pub(super) fn node_tag(level: usize) -> Personalization {
+    level_tag(*b"IKS1Nod\0", level)
 }
 
-/// Hash two child digests in position order, under the context of their level.
+/// Hash two child digests in position order, under the tag of their level.
 fn parent(level: usize, left: Digest, right: Digest) -> Digest {
-    let mut hasher = blake3::Hasher::new_derive_key(&node_context(level));
-    hasher.update(&left).update(&right);
-    *hasher.finalize().as_bytes()
+    tree_hash(node_tag(level), [left, right].as_flattened())
 }
 
 /// The root of a [`KeySwitchTree`].
@@ -76,7 +73,7 @@ impl KeySwitchPath {
     /// A path that opens nothing, for a payment that doesn't use the tree.
     pub(super) fn unused() -> Self {
         Self {
-            siblings: [Digest::default(); DEPTH],
+            siblings: [[0; DIGEST_BYTES]; DEPTH],
             position: 0,
         }
     }
@@ -126,7 +123,7 @@ impl KeySwitchTree {
         let digests = commitments
             .into_iter()
             .map(|commitment| leaf_digest(&commitment));
-        Nodes::build(digests, blake3::derive_key(EMPTY_CONTEXT, &[]), parent).map(Self)
+        Nodes::build(digests, tree_hash(EMPTY_TAG, &[]), parent).map(Self)
     }
 
     /// The root over every key switch, with empty leaves after them.
@@ -171,26 +168,33 @@ mod tests {
         assert!(tree.path(6, &commitments[0]).is_none());
     }
 
-    /// Recomputes the root with the contexts written out here, so that a changed
-    /// context fails.
+    /// Recomputes the root with the tags written out here, so that a changed tag fails.
     #[test]
     fn root_follows_the_hash_conventions() {
+        let hash = |tag: &[u8], input: &[u8]| -> Digest {
+            let hash = blake2s_simd::Params::new()
+                .hash_length(32)
+                .personal(tag)
+                .hash(input);
+            hash.as_bytes().try_into().unwrap()
+        };
         let commitments = commitments();
         let mut nodes: Vec<Digest> = commitments
             .iter()
-            .map(|bytes| blake3::derive_key("Zcash Ironwood key switch leaf v1", bytes))
+            .map(|bytes| hash(b"IKS1Leaf", bytes))
             .collect();
-        let mut empty = blake3::derive_key("Zcash Ironwood key switch empty leaf v1", &[]);
+        let mut empty = hash(b"IKS1Empt", &[]);
         for level in 0..DEPTH {
-            let context = format!("Zcash Ironwood key switch interior node v1, level {level}");
+            let mut tag = *b"IKS1Nod\0";
+            tag[7] = level as u8;
             if nodes.len() % 2 == 1 {
                 nodes.push(empty);
             }
             nodes = nodes
                 .chunks(2)
-                .map(|pair| blake3::derive_key(&context, &pair.concat()))
+                .map(|pair| hash(&tag, &pair.concat()))
                 .collect();
-            empty = blake3::derive_key(&context, &[empty, empty].concat());
+            empty = hash(&tag, &[empty, empty].concat());
         }
         let root = |commitments: &[[u8; 64]]| {
             let commitments = commitments.iter().copied().map(KeyCommitment::from_bytes);

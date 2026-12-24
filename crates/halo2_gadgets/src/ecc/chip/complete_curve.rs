@@ -5,9 +5,11 @@ use super::{
     add_incomplete, mul, witness_point,
 };
 use crate::utilities::{
+    hinoki::{
+        reduction::CheckedBit,
+        rigidity::{self, Witness},
+    },
     lookup_range_check::{LookupRangeCheck, PallasLookupRangeCheckConfig},
-    reduction::CheckedBit,
-    rigidity::{self, Witness},
 };
 use alloc::{vec, vec::Vec};
 use ff::{Field, PrimeField};
@@ -663,7 +665,7 @@ mod tests {
     use sinsemilla::{CommitDomain, HashDomain};
 
     use super::*;
-    use crate::utilities::reduction::ReductionConfig;
+    use crate::utilities::hinoki::reduction::ReductionConfig;
 
     const ROW_LOG: u32 = 12;
     /// A message that ends in a partial Sinsemilla symbol.
@@ -683,9 +685,9 @@ mod tests {
         pallas::Scalar::from_uniform_bytes(&[seed; 64])
     }
 
-    fn words(bits: &[bool]) -> [u64; SCALAR_WORDS] {
-        assert!(bits.len() <= SCALAR_WORDS * WORD_BITS);
-        let mut words = [0; SCALAR_WORDS];
+    fn words<const N: usize>(bits: &[bool]) -> [u64; N] {
+        assert!(bits.len() <= N * WORD_BITS);
+        let mut words = [0; N];
         for (index, bit) in bits.iter().enumerate() {
             if *bit {
                 words[index / WORD_BITS] |= 1 << (index % WORD_BITS);
@@ -747,8 +749,11 @@ mod tests {
         ) -> Result<(), Error> {
             config.load(&mut layouter)?;
             let mut assign = |name: &'static str, bits: &[bool]| {
-                let limbs =
-                    reduction.witness_words(&mut layouter, name, Value::known(words(bits)))?;
+                let limbs = reduction.witness_words(
+                    &mut layouter,
+                    name,
+                    Value::known(words::<SCALAR_WORDS>(bits)),
+                )?;
                 let mut checked = reduction.limb_bits(layouter.namespace(|| name), &limbs)?;
                 checked.truncate(bits.len());
                 Ok::<_, Error>(checked)
@@ -849,7 +854,7 @@ mod tests {
         }
     }
 
-    /// Isolate fixed-base multiplication, including a final partial window.
+    /// Isolate fixed-base multiplication, including oversized scalars.
     struct FixedMulCircuit {
         generator: pallas::Affine,
         scalar_bits: Vec<bool>,
@@ -891,7 +896,7 @@ mod tests {
             let words = reduction.witness_words(
                 &mut layouter,
                 "fixed scalar",
-                Value::known(words(&self.scalar_bits)),
+                Value::known(words::<{ SCALAR_WORDS + 1 }>(&self.scalar_bits)),
             )?;
             let mut bits =
                 reduction.limb_bits(layouter.namespace(|| "fixed scalar bits"), &words)?;
@@ -918,6 +923,10 @@ mod tests {
             (generator, vec![true, true]),
             (generator, vec![false; SCALAR_BITS]),
             (generator, vec![true; SCALAR_WORDS * WORD_BITS]),
+            (
+                generator,
+                vec![true; FULL_WIDTH_WINDOWS * FIXED_WINDOW_BITS + 1],
+            ),
             (generator, bits(full, SCALAR_BITS)),
             (pallas::Point::identity(), bits(full, SCALAR_BITS)),
         ] {
@@ -1332,10 +1341,10 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "test-dependencies")]
+    #[cfg(feature = "test-rigidity")]
     #[test]
     fn rejects_lies_about_curve_intermediates() {
-        use crate::utilities::rigidity;
+        use crate::utilities::hinoki::rigidity;
 
         let circuit = CurveCircuit {
             message: (0..MESSAGE_BITS).map(|i| i % 2 == 0).collect(),
@@ -1346,7 +1355,7 @@ mod tests {
         };
         // Only the private message, randomness and scalar may change; every computed value is pinned.
         assert_eq!(
-            rigidity::sweep(ROW_LOG, &circuit, &[vec![]], rigidity::LIES_PER_SITE),
+            rigidity::sweep(ROW_LOG, &circuit, &[vec![]], rigidity::MIN_LIES_PER_SITE),
             rigidity::expected(&[
                 ("Sinsemilla generator", false),
                 ("decomposition bit", false),

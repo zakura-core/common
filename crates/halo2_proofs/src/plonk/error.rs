@@ -47,20 +47,6 @@ pub enum Error {
     TableError(TableError),
     /// Try to hash from a private point when allow_init_from_private_point is not set.
     IllegalHashFromPrivatePoint,
-    /// A circuit query refers to an unallocated column or selector, or has
-    /// inconsistent metadata from a different configuration.
-    #[cfg(feature = "unstable-hinoki")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-hinoki")))]
-    InvalidQuery,
-    /// A fixed cell already has a value, possibly a table padding value.
-    #[cfg(feature = "unstable-hinoki")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-hinoki")))]
-    FixedCellAlreadyAssigned {
-        /// Index of the fixed column.
-        column: usize,
-        /// Absolute row of the cell.
-        row: usize,
-    },
     /// The circuit requires a binary circuit to bind cells of a column, and this key
     /// generation cannot check that binding.
     ///
@@ -123,12 +109,6 @@ impl fmt::Display for Error {
             Error::TableError(error) => write!(f, "{}", error),
             Error::IllegalHashFromPrivatePoint => {
                 write!(f, "Hashing from private point is disabled")
-            }
-            #[cfg(feature = "unstable-hinoki")]
-            Error::InvalidQuery => write!(f, "A query does not match the circuit configuration"),
-            #[cfg(feature = "unstable-hinoki")]
-            Error::FixedCellAlreadyAssigned { column, row } => {
-                write!(f, "Fixed column {column} already has a value at row {row}")
             }
             #[cfg(feature = "unstable-hinoki")]
             Error::BinaryBindingRequired => write!(

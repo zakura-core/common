@@ -27,7 +27,6 @@
 
 extern crate alloc;
 
-pub mod blake2b;
 pub mod ecc;
 pub mod poseidon;
 pub mod sinsemilla;

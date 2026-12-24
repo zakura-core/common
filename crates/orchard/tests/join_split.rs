@@ -66,5 +66,5 @@ fn proves_a_transaction_built_from_public_fields() {
         sighash,
         value_balance,
     );
-    assert!(key.verify(&instance, &root, &proof));
+    assert!(key.into_verifier().verify(&instance, &root, &proof));
 }

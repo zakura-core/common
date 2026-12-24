@@ -7,9 +7,11 @@ use alloc::{vec, vec::Vec};
 
 use crate::backend::ff::PrimeField;
 use crate::backend::halo2_gadgets::{
-    blake2b::{Blake2bConfig, Blake2bHasher, DIGEST_WORDS, message_bits},
     ecc::chip::CompleteCurveConfig,
-    utilities::reduction::{CheckedWord, ReductionConfig},
+    utilities::hinoki::{
+        blake2b::{Blake2bConfig, Blake2bHasher, DIGEST_WORDS, message_bits},
+        reduction::{CheckedWord, ReductionConfig},
+    },
 };
 use crate::backend::halo2_proofs::{
     circuit::{AssignedCell, Layouter, SimpleFloorPlanner, Value},

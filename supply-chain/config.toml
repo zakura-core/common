@@ -58,6 +58,9 @@ audit-as-crates-io = false
 [policy.zakura-halo2-proofs]
 audit-as-crates-io = false
 
+[policy.zakura-hinoki]
+audit-as-crates-io = false
+
 [policy.zakura-jubjub]
 audit-as-crates-io = false
 
@@ -228,7 +231,7 @@ version = "1.0.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.blake3]]
-version = "1.8.9"
+version = "1.8.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.block-buffer]]
@@ -303,10 +306,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.constant_time_eq]]
 version = "0.4.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.constant_time_eq]]
-version = "0.6.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.core-graphics]]

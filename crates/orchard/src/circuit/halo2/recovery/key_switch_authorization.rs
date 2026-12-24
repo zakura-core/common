@@ -3,16 +3,14 @@
 use alloc::{string::String, vec, vec::Vec};
 use core::fmt;
 
-use crate::backend::halo2_gadgets::blake2b::{
+use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::{
     DIGEST_WORDS,
     binary::{CapturedHash, CapturedHashes},
 };
-use crate::backend::halo2_proofs::plonk::{
-    Circuit, ConstraintSystem,
-    hinoki::{
-        BinaryCircuit, BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, InstanceValue,
-        OpeningProfile,
-    },
+use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
+use hinoki::{
+    BinaryCircuit, BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, InstanceValue,
+    OpeningProfile,
 };
 
 use super::{FIELD_BYTES, Fp, KEY_BYTES};
@@ -218,7 +216,7 @@ fn binary_circuit(hashes: &[CapturedHash]) -> Result<BinaryCircuit, String> {
     for hash in hashes {
         hash.bind(&mut binary)?;
     }
-    Ok(binary.build())
+    Ok(binary.build()?)
 }
 
 /// Compiles the statement under `profile`, without checking the pinned digest.
@@ -227,7 +225,7 @@ fn compile(profile: OpeningProfile<'_>) -> Result<HinokiKey, String> {
         ROW_LOG,
         &KeySwitchAuth::unknown(),
         TRANSCRIPT_DOMAIN,
-        Some(instance_shape()),
+        instance_shape(),
         binary_circuit(&captured_hashes()?)?,
         profile,
     )

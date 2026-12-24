@@ -3,19 +3,16 @@
 use alloc::{string::String, vec, vec::Vec};
 use core::fmt;
 
-use crate::backend::halo2_gadgets::blake2b::DIGEST_WORDS;
-use crate::backend::halo2_proofs::plonk::{
-    Circuit, ConstraintSystem,
-    hinoki::{BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, InstanceValue},
-};
+use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::DIGEST_WORDS;
+use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
+use hinoki::{BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, InstanceValue};
 
 use super::{
     super::{
         Fp, Instance, JoinSplitWitness, KeySwitchAuthKey, KeySwitchAuthProof, SIGHASH_BYTES,
         key_switch_validity::KeySwitchValidity, row_log,
     },
-    PROFILE, RECOVERY_HASH_WORD_BUDGETS, binary, distinct_nullifiers, instance_columns,
-    instance_refs,
+    PRF_WORD_BUDGET, PROFILE, binary, distinct_nullifiers, instance_columns, instance_refs,
     layout::Layout,
     paths, preimages,
 };
@@ -88,7 +85,7 @@ impl<const N: usize> KeySwitchValidityKey<N> {
             layout.leaves,
             layout.roots,
             &layout.hashes,
-            RECOVERY_HASH_WORD_BUDGETS,
+            PRF_WORD_BUDGET,
             None,
         )?;
         let mut columns = instance_columns(N);
@@ -97,7 +94,7 @@ impl<const N: usize> KeySwitchValidityKey<N> {
             const { row_log(N) },
             &circuit,
             TRANSCRIPT_DOMAIN,
-            Some(InstanceShape::new(columns)),
+            InstanceShape::new(columns),
             binary,
             PROFILE,
         )?;
@@ -201,10 +198,11 @@ mod tests {
         super::super::{NULLIFIER_ROW, PRIMARY_COLUMN, SIGHASH_COLUMN, Scalar},
         *,
     };
+    #[cfg(feature = "test-rigidity")]
+    use crate::backend::halo2_gadgets::utilities::hinoki::rigidity::{self, Lie};
     use crate::{
         backend::{
             ff::{Field, PrimeField},
-            halo2_gadgets::utilities::rigidity::{self, Lie},
             halo2_proofs::{
                 circuit::Value,
                 dev::{FailureLocation, MockProver, VerifyFailure},
@@ -532,6 +530,7 @@ mod tests {
         assert!(changed.mock().verify().is_err());
     }
 
+    #[cfg(feature = "test-rigidity")]
     #[test]
     fn rejects_a_commitment_that_the_binary_trace_does_not_compute() {
         let honest = Honest::<2>::new();

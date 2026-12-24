@@ -7,7 +7,11 @@ use ff::Field;
 
 use super::{
     Error,
-    circuit::{Advice, Any, Assignment, Circuit, Column, Fixed, FloorPlanner, Instance, Selector},
+    assigned::evaluate_columns,
+    circuit::{
+        Advice, Any, Assignment, Circuit, Column, ConstraintSystem, Fixed, FloorPlanner, Instance,
+        Selector,
+    },
 };
 use crate::{circuit::Value, plonk::Assigned};
 
@@ -24,11 +28,8 @@ trait AdviceStorage<F> {
 }
 
 /// Maps the cells read by a compiled relation into a compact advice vector.
-#[cfg_attr(
-    any(feature = "device-key", feature = "device-prover"),
-    derive(Default)
-)]
-pub(in crate::plonk) struct AdviceSelection {
+#[derive(Debug, Default)]
+pub struct AdviceSelection {
     rows: usize,
     columns: usize,
     masks: Vec<u64>,
@@ -39,11 +40,9 @@ pub(in crate::plonk) struct AdviceSelection {
 impl AdviceSelection {
     const WORD_BITS: usize = u64::BITS as usize;
 
-    pub(in crate::plonk) fn new(
-        rows: usize,
-        cells: usize,
-        reads: impl Iterator<Item = usize>,
-    ) -> Self {
+    /// Selects the advice cells `reads`, given as `column * rows + row`, out of
+    /// `cells` in total.
+    pub fn new(rows: usize, cells: usize, reads: impl Iterator<Item = usize>) -> Self {
         assert!(cells <= u32::MAX as usize);
         let mut masks = vec![0u64; cells.div_ceil(Self::WORD_BITS)];
         for cell in reads {
@@ -69,14 +68,15 @@ impl AdviceSelection {
         }
     }
 
-    pub(in crate::plonk) fn rank(&self, cell: usize) -> Option<usize> {
+    /// Returns the position of a cell among the selected ones.
+    pub fn rank(&self, cell: usize) -> Option<usize> {
         let word = cell / Self::WORD_BITS;
         let mask = *self.masks.get(word)?;
         let bit = 1u64 << (cell % Self::WORD_BITS);
         (mask & bit != 0).then(|| (self.ranks[word] + (mask & (bit - 1)).count_ones()) as usize)
     }
 
-    pub(in crate::plonk) fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.len
     }
 }
@@ -99,25 +99,27 @@ impl<F> AdviceStorage<F> for SelectedAdvice<'_, F> {
     }
 }
 
-pub(in crate::plonk) fn synthesize_selected_advice<'a, F, C>(
-    k: u32,
+/// Synthesizes a circuit with its witness and returns the selected advice values.
+/// Instance reads past the supplied values of a column return zero up to the
+/// end of the usable rows, matching the padding in the compiled relation.
+/// The circuit cannot use the rows from `unusable_rows_start` on.
+pub fn synthesize_selected_advice<'a, F, C>(
     circuit: &C,
     instances: &'a [&'a [F]],
-    config: C::Config,
-    constants: Vec<Column<Fixed>>,
-    num_advice_columns: usize,
     unusable_rows_start: usize,
     selection: &AdviceSelection,
-) -> Result<Vec<Assigned<F>>, Error>
+) -> Result<Vec<F>, Error>
 where
     F: Field,
     C: Circuit<F>,
 {
-    if 1usize.checked_shl(k) != Some(selection.rows) || num_advice_columns != selection.columns {
+    let mut cs = ConstraintSystem::default();
+    let config = C::configure(&mut cs);
+    if !selection.rows.is_power_of_two() || cs.num_advice_columns != selection.columns {
         return Err(Error::BoundsFailure);
     }
     let mut witness = WitnessCollection {
-        k,
+        k: selection.rows.trailing_zeros(),
         advice: SelectedAdvice {
             selection,
             values: vec![Assigned::Zero; selection.len()],
@@ -126,8 +128,11 @@ where
         usable_rows: ..unusable_rows_start,
         _marker: core::marker::PhantomData,
     };
-    C::FloorPlanner::synthesize(&mut witness, circuit, config, constants)?;
-    Ok(witness.advice.values)
+    C::FloorPlanner::synthesize(&mut witness, circuit, config, cs.constants)?;
+    let [values] = evaluate_columns(vec![witness.advice.values])
+        .try_into()
+        .expect("one column of selected advice");
+    Ok(values)
 }
 
 impl<'a, F: Field, Storage: AdviceStorage<F>> Assignment<F> for WitnessCollection<'a, F, Storage> {
@@ -162,7 +167,6 @@ impl<'a, F: Field, Storage: AdviceStorage<F>> Assignment<F> for WitnessCollectio
             .instances
             .get(column.index())
             .ok_or(Error::BoundsFailure)?;
-        // The verifier and MockProver zero-pad each supplied instance column.
         Ok(Value::known(column.get(row).copied().unwrap_or(F::ZERO)))
     }
 
@@ -244,6 +248,34 @@ mod tests {
     use pasta_curves::pallas::Base as Fp;
 
     use super::*;
+
+    #[test]
+    fn instance_reads_pad_only_usable_rows_of_supplied_columns() {
+        let selection = AdviceSelection::new(16, 0, std::iter::empty());
+        let witness = WitnessCollection {
+            k: 4,
+            advice: SelectedAdvice {
+                selection: &selection,
+                values: vec![],
+            },
+            instances: &[&[Fp::from(9)], &[]],
+            usable_rows: ..10,
+            _marker: std::marker::PhantomData,
+        };
+        let read = |column, row| {
+            witness
+                .query_instance(Column::new(column, Instance), row)?
+                .assign()
+        };
+        assert_eq!(read(0, 0).unwrap(), Fp::from(9));
+        assert_eq!(read(0, 1).unwrap(), Fp::ZERO);
+        assert_eq!(read(1, 9).unwrap(), Fp::ZERO);
+        assert!(matches!(read(2, 0), Err(Error::BoundsFailure)));
+        assert!(matches!(
+            read(0, 10),
+            Err(Error::NotEnoughRowsAvailable { .. })
+        ));
+    }
 
     #[test]
     fn selected_advice_keeps_the_last_assignment_and_checks_unretained_cells() {

@@ -1,6 +1,9 @@
 //! Each half of the authorization, and what each refuses.
 
-use crate::backend::halo2_proofs::{circuit::Value, dev::MockProver};
+use crate::backend::{
+    ff::Field,
+    halo2_proofs::{circuit::Value, dev::MockProver},
+};
 use crate::keys::{FullViewingKey, SpendingKey};
 
 use super::{
@@ -44,8 +47,9 @@ impl Payment {
     }
 
     fn hinoki_accepts(&self, key: &RecoveryKey<NOTES>) -> bool {
+        let columns = self.instance.payment_columns(&self.root);
         key.prove(&self.circuit, &self.instance, &self.root)
-            .is_ok_and(|proof| key.verify(&self.instance, &self.root, &proof))
+            .is_ok_and(|proof| key.verify_instances(&columns, &proof))
     }
 
     /// Claim that the binary circuit accepts the hardware wallet, whatever it computes.
@@ -78,6 +82,19 @@ fn a_hardware_wallet_needs_a_registered_key_and_its_signature() {
     let key = {
         let mut payment = Payment::new(&mut wallet, SpendAuthorization::HardwareWallet(&honest));
         payment.mock().assert_satisfied();
+        // The field circuit refuses a signature that the binary circuit rejects, and a
+        // root that differs in either limb.
+        payment.circuit.authorization.rejected = Value::known(true);
+        assert!(payment.mock().verify().is_err());
+        payment.claim_accepted();
+        for byte in [0, 31] {
+            let mut computed = payment.root.to_bytes();
+            computed[byte] ^= 1;
+            let computed = KeySwitchRoot::from_bytes(computed);
+            payment.circuit.authorization.key_switch_root = Value::known(computed);
+            assert!(payment.mock().verify().is_err(), "root byte {byte}");
+        }
+        payment.claim_accepted();
         let key = RecoveryKey::from_circuit(&payment.circuit).unwrap();
         assert!(payment.hinoki_accepts(&key));
 
@@ -97,13 +114,13 @@ fn a_hardware_wallet_needs_a_registered_key_and_its_signature() {
             changed.path.position ^= 1
         }),
         ("sibling", unregistered, |changed| {
-            changed.path.siblings[31][31] ^= 1
+            *changed.path.siblings.as_flattened_mut().last_mut().unwrap() ^= 1
         }),
         ("public key", unregistered, |changed| {
-            changed.public_key[35] ^= 1
+            *changed.public_key.last_mut().unwrap() ^= 1
         }),
         ("signature", unsigned, |changed| {
-            changed.signature[9133] ^= 1
+            *changed.signature.last_mut().unwrap() ^= 1
         }),
     ];
     for (name, unregistered, change) in changes {
@@ -120,18 +137,21 @@ fn a_hardware_wallet_needs_a_registered_key_and_its_signature() {
 }
 
 #[test]
-fn a_payment_needs_one_of_the_two() {
+fn a_payment_needs_the_half_that_counts() {
     let mut wallet = Wallet::new();
+    let sk = wallet.sk;
     let (hardware, _) = wallet.hardware();
-    let other = SpendingKey::from_bytes([7; 32]).unwrap();
-    let unused = [
-        SpendAuthorization::SpendingKey(&other),
-        SpendAuthorization::HardwareWallet(&hardware),
+    let wallets = [
+        (SpendAuthorization::SpendingKey(&sk), Fp::ONE),
+        (SpendAuthorization::HardwareWallet(&hardware), Fp::ZERO),
     ];
-    // The half that each kind of wallet doesn't use, taken for the one that counts.
-    for (authorization, hardware) in unused.into_iter().zip([true, false]) {
+    for (authorization, unused) in wallets {
         let mut payment = Payment::new(&mut wallet, authorization);
-        payment.circuit.authorization.hardware = Value::known(hardware);
-        assert!(payment.mock().verify().is_err(), "hardware {hardware}");
+        payment.mock().assert_satisfied();
+        // The half that this wallet doesn't use counts, alone or with the other half.
+        for hardware in [unused, Fp::from(2)] {
+            payment.circuit.authorization.hardware = Value::known(hardware);
+            assert!(payment.mock().verify().is_err(), "{authorization:?}");
+        }
     }
 }

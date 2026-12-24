@@ -45,6 +45,7 @@ jobs:
       sinsemilla: ${{ steps.filter.outputs.sinsemilla }}
       librustzcash: ${{ steps.filter.outputs.librustzcash }}
       udon: ${{ steps.filter.outputs.udon }}
+      hinoki: ${{ steps.filter.outputs.hinoki }}
       rust_checks: ${{ steps.filter.outputs.rust_checks }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -103,6 +104,7 @@ jobs:
           sinsemilla=false
           librustzcash=false
           udon=false
+          hinoki=false
           shared=false
 
           # Trip on workspace membership drift so maintainers revisit this
@@ -118,6 +120,7 @@ jobs:
             crates/halo2_gadgets
             crates/halo2_poseidon
             crates/halo2_proofs
+            crates/hinoki
             crates/jubjub
             crates/orchard
             crates/orchard-legacy
@@ -165,6 +168,9 @@ jobs:
                 ;;
               crates/halo2_gadgets/*|crates/halo2_poseidon/*|crates/halo2_proofs/*|.github/fixtures/ironwood-circuits.sha256)
                 halo2=true
+                ;;
+              crates/hinoki/*)
+                hinoki=true
                 ;;
               crates/orchard/*|crates/orchard-legacy/*)
                 orchard=true
@@ -222,6 +228,7 @@ jobs:
             sinsemilla=true
             librustzcash=true
             udon=true
+            hinoki=true
           fi
 
           # Expand changed packages through the workspace's reverse-dependency
@@ -246,6 +253,7 @@ jobs:
             orchard=true
           fi
           if [[ "$halo2" == true ]]; then
+            hinoki=true
             orchard=true
           fi
           if [[ "$reddsa" == true ]]; then
@@ -278,7 +286,8 @@ jobs:
             "$sensei" == true ||
             "$sinsemilla" == true ||
             "$librustzcash" == true ||
-            "$udon" == true ]]; then
+            "$udon" == true ||
+            "$hinoki" == true ]]; then
             rust_checks=true
           fi
 
@@ -294,6 +303,7 @@ jobs:
             echo "sinsemilla=$sinsemilla"
             echo "librustzcash=$librustzcash"
             echo "udon=$udon"
+            echo "hinoki=$hinoki"
             echo "rust_checks=$rust_checks"
           } >> "$GITHUB_OUTPUT"
 
@@ -335,6 +345,9 @@ jobs:
           bash .github/scripts/check_rust_group.sh zakura-halo2-gadgets false false
           bash .github/scripts/check_rust_group.sh zakura-halo2-poseidon false false
           bash .github/scripts/check_rust_group.sh zakura-halo2-proofs false false
+      - name: Hinoki / Stable and MSRV checks
+        if: ${{ !cancelled() && matrix.group == 'halo2 and Orchard' && needs.changes.outputs.hinoki == 'true' }}
+        run: bash .github/scripts/check_rust_group.sh zakura-hinoki true true
       - name: orchard / Stable and MSRV checks
         if: ${{ !cancelled() && matrix.group == 'halo2 and Orchard' && needs.changes.outputs.orchard == 'true' }}
         run: bash .github/scripts/check_rust_group.sh zakura-orchard true false
@@ -464,7 +477,7 @@ jobs:
           # guard and cover the armed-but-guarded fallback); the 32-bit
           # and platform-smoke jobs run without it and cover the
           # default orbits-off fallback.
-          features=batch,dev-graph,gadget-traces,test-dependencies,orbits
+          features=batch,dev-graph,gadget-traces,test-dependencies,test-rigidity,orbits
           if [[ -n "$STAGE_FEATURE" ]]; then
             features="$features,$STAGE_FEATURE"
           fi
@@ -766,7 +779,7 @@ jobs:
   orchard-recovery-test:
     name: orchard / Recovery circuit tests
     needs: changes
-    if: needs.changes.outputs.orchard == 'true'
+    if: needs.changes.outputs.orchard == 'true' || needs.changes.outputs.hinoki == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -782,7 +795,7 @@ jobs:
         run: >-
           cargo +stable test --verbose --release
           -p zakura-orchard
-          --features recovery-circuit,key-switch-device
+          --features recovery-circuit,test-rigidity,test-device-key
           --lib
           -- circuit::halo2::recovery hardware_wallet
       - name: Verify working directory is clean
@@ -909,12 +922,12 @@ jobs:
               --features x86_64-asm --lib --no-run
           fi
 
-  # `unstable-hinoki` is not part of `nightly`, so the other test jobs never
-  # compile or run these tests.
-  halo2-hinoki-test:
-    name: halo2 / Hinoki tests on ${{ matrix.os }}${{ matrix.name_suffix }}
+  # `unstable-hinoki` is not part of `nightly`, so only this job tests halo2 with
+  # it. The feature changes the shared constraint system and key generation.
+  hinoki-test:
+    name: hinoki / Test on ${{ matrix.os }}${{ matrix.name_suffix }}
     needs: changes
-    if: needs.changes.outputs.halo2 == 'true'
+    if: needs.changes.outputs.hinoki == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -923,17 +936,16 @@ jobs:
         # Ubuntu runs the portable field arithmetic and hashing. macOS runs
         # the NEON code.
         os: [ubuntu-latest, macOS-latest]
-        # A dependent crate can enable `unstable-hinoki` on its own, so the
-        # backend also has to build and pass without `multicore`.
+        # `multicore` is optional, so both crates also have to pass without it.
         threads: [multicore, single]
         include:
-          # `halo2_gadgets` depends on `halo2_proofs` without default features.
-          # The single-threaded jobs also run the `device-key` and
-          # `device-prover` tests, since a device proves single-threaded.
+          # Both run the `device-key` tests. A device proves single-threaded,
+          # and its low-memory mode has to hold on a thread pool too. The
+          # single-threaded jobs also run the `device-prover` tests.
           - threads: multicore
             name_suffix: ""
-            features: batch,multicore,unstable-hinoki
-            gadget_features: unstable-hinoki,halo2_proofs/multicore
+            features: batch,multicore,unstable-hinoki,device-key
+            gadget_features: unstable-hinoki,hinoki/multicore
           - threads: single
             name_suffix: " without multicore"
             features: batch,unstable-hinoki,device-key,device-prover
@@ -946,28 +958,131 @@ jobs:
       - name: Restore Rust build caches
         uses: ./.github/actions/rust-cache
         with:
-          key: halo2-hinoki-${{ matrix.threads }}
-      - name: Run the Hinoki tests
+          key: hinoki-${{ matrix.threads }}
+      - name: Run tests
         shell: bash
         env:
           FEATURES: ${{ matrix.features }}
         run: |
           cargo +stable test --verbose --release \
+            -p zakura-hinoki \
             -p zakura-halo2-proofs \
             --no-default-features \
-            --features "$FEATURES" \
-            --lib \
-            -- plonk::hinoki plonk::keygen plonk::witness
+            --features "$FEATURES"
+      - name: Check serial Hinoki with a multicore Halo 2 dependency
+        if: matrix.os == 'ubuntu-latest' && matrix.threads == 'multicore'
+        run: >-
+          cargo +stable check --locked --release --all-targets
+          -p zakura-hinoki --no-default-features --features std,halo2_proofs/multicore
       - name: Run the Hinoki gadget tests
         shell: bash
         env:
           GADGET_FEATURES: ${{ matrix.gadget_features }}
         run: |
-          cargo +stable test --verbose --release \
+          cargo +stable test --locked --release \
             -p zakura-halo2-gadgets \
             --features "$GADGET_FEATURES" \
             --lib \
             -- blake2b blake3 binary_arx
+      - name: Verify working directory is clean
+        run: git diff --exit-code
+
+  # Digests and proofs must not depend on the platform. These runs check the
+  # pinned ones with the x86-64 carry-less multiplication that the job above
+  # leaves disabled, on Windows, and with 32-bit pointers.
+  hinoki-platform-test:
+    name: hinoki / Test ${{ matrix.name }}
+    needs: changes
+    if: needs.changes.outputs.hinoki == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86-64 with pclmulqdq
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: -C target-feature=+pclmulqdq
+          - name: Windows
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            rustflags: ""
+          # A device has 32-bit pointers, so this run also tests its key.
+          - name: i686
+            os: ubuntu-latest
+            target: i686-unknown-linux-gnu
+            rustflags: ""
+            features: --features device-key
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@ca36e3307eb02aaffd8a9268ae90e586fd4f461e # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned 1.97.0; action uses orphan commits
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install cross-platform support dependencies
+        if: matrix.target == 'i686-unknown-linux-gnu'
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
+      - name: Run tests
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: >-
+          cargo +1.97.0 test --verbose --release
+          -p zakura-hinoki
+          --target ${{ matrix.target }}
+          ${{ matrix.features }}
+
+  hinoki-build:
+    name: hinoki / Build ${{ matrix.target }}
+    needs: changes
+    if: needs.changes.outputs.hinoki == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - wasm32-wasip1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@ca36e3307eb02aaffd8a9268ae90e586fd4f461e # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned 1.97.0; action uses orphan commits
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build target
+        run: >-
+          cargo +1.97.0 build
+          -p zakura-hinoki
+          --target ${{ matrix.target }}
+          --no-default-features
+          --features std
+
+  # A hardware wallet builds the Hinoki prover without std. The target has no
+  # std, so this fails if either crate needs it.
+  hinoki-device-build:
+    name: hinoki / Build the device prover without std
+    needs: changes
+    if: needs.changes.outputs.hinoki == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@ca36e3307eb02aaffd8a9268ae90e586fd4f461e # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned 1.97.0; action uses orphan commits
+        with:
+          targets: thumbv7em-none-eabihf
+      - name: Build target
+        run: >-
+          cargo +1.97.0 build
+          -p zakura-hinoki
+          -p zakura-halo2-gadgets
+          --verbose
+          --target thumbv7em-none-eabihf
+          --no-default-features
+          --features zakura-hinoki/device-prover,zakura-halo2-gadgets/unstable-hinoki
 
   sinsemilla-weighted-test:
     name: sinsemilla / Test weighted Merkle evaluator on Linux
@@ -1306,31 +1421,6 @@ jobs:
           --verbose
           --target ${{ matrix.target }}
           --no-default-features
-
-  # A hardware wallet builds the Hinoki prover without std. The target has no
-  # std, so this fails if either crate needs it.
-  halo2-device-build:
-    name: halo2 / Build the device prover without std
-    needs: changes
-    if: needs.changes.outputs.halo2 == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@ca36e3307eb02aaffd8a9268ae90e586fd4f461e # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned 1.97.0; action uses orphan commits
-        with:
-          targets: thumbv7em-none-eabihf
-      - name: Build target
-        run: >-
-          cargo +1.97.0 build
-          -p zakura-halo2-proofs
-          -p zakura-halo2-gadgets
-          --verbose
-          --target thumbv7em-none-eabihf
-          --no-default-features
-          --features zakura-halo2-proofs/device-prover,zakura-halo2-gadgets/unstable-hinoki
 
   # ZcashFoundation/reddsa .github/workflows/main.yml @
   # ad34fbe2eb3c3471f43823407b89f313745d51da
@@ -2168,11 +2258,13 @@ jobs:
       - docs-build
       - halo2-test
       - halo2-multicore-test
-      - halo2-hinoki-test
       - halo2-platform-smoke
       - halo2-test-32-bit
       - halo2-build
-      - halo2-device-build
+      - hinoki-test
+      - hinoki-platform-test
+      - hinoki-build
+      - hinoki-device-build
       - orchard-test
       - orchard-weighted-test
       - orchard-recovery-test
@@ -2224,10 +2316,13 @@ jobs:
             docs-build,
             halo2-test,
             halo2-multicore-test,
-            halo2-hinoki-test,
             halo2-platform-smoke,
             halo2-test-32-bit,
             halo2-build,
+            hinoki-test,
+            hinoki-platform-test,
+            hinoki-build,
+            hinoki-device-build,
             orchard-test,
             orchard-weighted-test,
             orchard-recovery-test,

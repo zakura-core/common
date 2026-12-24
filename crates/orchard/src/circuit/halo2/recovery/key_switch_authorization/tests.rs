@@ -13,27 +13,28 @@ use crate::{
 
 const DESCRIPTION_PATH: &str =
     "src/circuit_data/circuit_description_ironwood_key_switch_authorization";
+#[cfg(feature = "test-device-key")]
 const DEVICE_PROOF_PATH: &str =
     "src/circuit_data/circuit_proof_test_case_ironwood_key_switch_authorization_device.bin";
 /// A proof of vector 0 from the low-memory Hinoki prover, which a Keystone runs.
-/// Setting `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` proves it again on the host,
-/// along with the key digest.
+/// Setting `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` with the `test-device-key` feature
+/// proves it again on the host, along with the key digest.
 const DEVICE_PROOF: &[u8] = include_bytes!(
     "../../../../circuit_data/circuit_proof_test_case_ironwood_key_switch_authorization_device.bin"
 );
 
-#[cfg(feature = "key-switch-device")]
+#[cfg(feature = "test-device-key")]
 const DEVICE_KEY_PATH: &str =
     "src/circuit_data/circuit_device_key_ironwood_key_switch_authorization.zst";
-#[cfg(feature = "key-switch-device")]
+#[cfg(feature = "test-device-key")]
 const DEVICE_KEY_DIGEST_PATH: &str =
     "src/circuit_data/circuit_device_key_digest_ironwood_key_switch_authorization";
-#[cfg(feature = "key-switch-device")]
+#[cfg(feature = "test-device-key")]
 const DEVICE_FRAMES_PATH: &str =
     "src/circuit_data/circuit_device_frames_ironwood_key_switch_authorization.bin";
 /// The zstd level of the shipped device key: the highest below zstd's ultra levels,
 /// which need more memory to decode.
-#[cfg(feature = "key-switch-device")]
+#[cfg(feature = "test-device-key")]
 const DEVICE_KEY_ZSTD_LEVEL: i32 = 19;
 
 /// The key, compiled once per test process.
@@ -265,7 +266,7 @@ fn rejects_a_key_that_omits_a_delegated_hash() {
             ROW_LOG,
             &KeySwitchAuth::unknown(),
             TRANSCRIPT_DOMAIN,
-            Some(instance_shape()),
+            instance_shape(),
             binary_circuit(&kept).unwrap(),
             PROFILE,
         );
@@ -276,6 +277,7 @@ fn rejects_a_key_that_omits_a_delegated_hash() {
 #[test]
 fn verifies_a_device_proof() {
     let case = Case::vector(0);
+    #[cfg(feature = "test-device-key")]
     if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
         // The pinned digest may be the one being replaced, so don't check it here.
         let device = compile(PROFILE).unwrap().into_device();
@@ -297,7 +299,7 @@ fn verifies_a_device_proof() {
 
 /// The device's shipped key and schedule frames are this statement's. Setting
 /// `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` writes them again.
-#[cfg(feature = "key-switch-device")]
+#[cfg(feature = "test-device-key")]
 #[test]
 fn device_key_matches_the_statement() {
     use crate::hardware_wallet::device::{FRAMES, KEY, key_bytes_digest};

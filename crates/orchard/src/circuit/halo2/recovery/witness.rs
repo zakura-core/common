@@ -15,7 +15,7 @@ use crate::{
     hardware_wallet::JoinSplitNotes,
     keys::{Diversifier, FullViewingKey, Scope},
     note::{ExtractedNoteCommitment, Note, Nullifier, Rho},
-    value::NoteValue,
+    value::{NoteValue, ValueSum},
 };
 
 /// The notes of an IronwoodJoinSplit with `N` inputs and `N` outputs, the viewing key
@@ -94,7 +94,7 @@ impl<const N: usize> JoinSplitWitness<N> {
 
     /// The value of the inputs minus the value of the outputs.
     pub fn value_balance(&self) -> i64 {
-        i64::try_from(self.notes.value_balance()).expect("checked by JoinSplitNotes")
+        self.notes.value_balance()
     }
 
     /// The public inputs of this JoinSplit in a transaction with digest `sighash`.
@@ -104,7 +104,7 @@ impl<const N: usize> JoinSplitWitness<N> {
             nullifiers: self.nullifiers(),
             commitments: self.commitments(),
             sighash,
-            value_balance: self.notes.value_balance(),
+            value_balance: ValueSum::from_raw(self.value_balance()),
         }
     }
 
@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(notes.nullifiers(), witness.nullifiers());
         assert_eq!(notes.commitments(), witness.commitments());
         assert_eq!(
-            notes.value_balance(),
+            ValueSum::from_raw(notes.value_balance()),
             witness.instance(SIGHASH).value_balance
         );
     }

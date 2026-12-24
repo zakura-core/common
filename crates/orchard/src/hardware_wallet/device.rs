@@ -8,9 +8,9 @@
 use alloc::{format, string::String, vec, vec::Vec};
 use core::fmt;
 
-pub use crate::backend::halo2_proofs::plonk::hinoki::Device;
-use crate::backend::halo2_proofs::plonk::hinoki::{DeviceAdvice, DeviceKey};
 use crate::backend::pasta_curves::pallas::Base as Fp;
+pub use hinoki::Device;
+use hinoki::{DeviceAdvice, DeviceKey};
 
 use super::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor,

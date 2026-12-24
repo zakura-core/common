@@ -9,12 +9,10 @@
 use alloc::{vec, vec::Vec};
 use core::array::from_fn;
 
-use crate::backend::halo2_proofs::plonk::hinoki::{
-    BinaryCircuitBuilder as Builder, BinaryWire as Wire,
-};
 use crate::hardware_wallet::{
     CHAINS, CONTEXT, COUNTER, FORS_HEIGHT, FORS_TREES, HEIGHTS, NODE, TOTAL_HEIGHT,
 };
+use hinoki::{BinaryCircuitBuilder as Builder, BinaryWire as Wire};
 
 use blake2::{Seeded, add, hash, initial, lit as number};
 
@@ -83,7 +81,10 @@ impl Position {
     /// node), `middle` and `last` as big-endian words.
     fn address(&self, kind: u8, middle: usize, last: &Index) -> Bits {
         let mut v = bytes(&[self.layer, 0, 0, 0, 0]);
-        let big = |x: &Index| x.chunks_exact(8).rev().flatten().cloned().collect::<Bits>();
+        let big = |x: &Index| -> Bits {
+            let chunks = x.as_chunks::<8>().0.iter().rev();
+            chunks.flatten().cloned().collect()
+        };
         v.extend(big(&self.tree));
         v.extend(bytes(&[kind]));
         if kind == 2 {
@@ -97,26 +98,17 @@ impl Position {
     }
 }
 
-/// Swaps rows `i` and `i + distance` when `flag` is set, with no gate where the flag
-/// or the difference is constant.
+/// Swaps rows `i` and `i + distance` when `flag` is set, with no gate where their
+/// difference is constant.
 fn conditional_swap(g: &mut Builder, slots: &mut [Bits], i: usize, distance: usize, flag: &Wire) {
     let (left, right) = slots.split_at_mut(i + distance);
     for (a, b) in left[i].iter_mut().zip(&mut right[0]) {
         let difference = g.xor(a, b).unwrap();
-        match (flag.constant_value(), difference.constant_value()) {
-            (Some(false), _) | (_, Some(false)) => continue,
-            (Some(true), _) => {
-                core::mem::swap(a, b);
-                continue;
-            }
-            (None, Some(true)) => {
-                *a = g.derive(g.xor(a, flag).unwrap()).unwrap();
-                *b = g.derive(g.xor(b, flag).unwrap()).unwrap();
-                continue;
-            }
-            (None, None) => {}
-        }
-        let swap = g.and(flag, &difference).unwrap();
+        let swap = match difference.constant_value() {
+            Some(false) => continue,
+            Some(true) => flag.clone(),
+            None => g.and(flag, &difference).unwrap(),
+        };
         *a = g.derive(g.xor(a, &swap).unwrap()).unwrap();
         *b = g.derive(g.xor(b, &swap).unwrap()).unwrap();
     }
@@ -198,7 +190,7 @@ impl Hashes {
         path: &[Wire],
         kind: u8,
     ) -> Bits {
-        for (level, other) in path.chunks_exact(NODE).enumerate() {
+        for (level, other) in path.as_chunks::<NODE>().0.iter().enumerate() {
             let mut pair = vec![Wire::constant(false); 2 * NODE];
             for i in 0..NODE {
                 let delta = g.xor(&node[i], &other[i]).unwrap();
@@ -221,9 +213,10 @@ impl Hashes {
         signature: &[Wire],
     ) -> Bits {
         let mut roots = Vec::new();
-        for (tree, proof) in signature.chunks_exact((1 + FORS_HEIGHT) * NODE).enumerate() {
+        let (openings, _) = signature.as_chunks::<{ (1 + FORS_HEIGHT) * NODE }>();
+        for (tree, proof) in openings.iter().enumerate() {
             let mut index = extract(digest, FORS_HEIGHT * tree, FORS_HEIGHT);
-            index[FORS_HEIGHT..].clone_from_slice(&number::<22>(tree as u64));
+            index[FORS_HEIGHT..].clone_from_slice(&number::<{ 32 - FORS_HEIGHT }>(tree as u64));
             let leaf = self.node(g, pos.address(3, 0, &index), &proof[..NODE]);
             roots.extend(self.path(g, pos, &index, leaf, &proof[NODE..], 3));
         }
@@ -246,8 +239,10 @@ impl Hashes {
         let block = [seed, &address, message, &signature[..COUNTER]].concat();
         let digits = hash(g, &initial::<32>(b"ZPQWOTv1"), &block);
         let mut rows: Vec<Bits> = signature[COUNTER..]
-            .chunks_exact(NODE)
-            .map(<[Wire]>::to_vec)
+            .as_chunks::<NODE>()
+            .0
+            .iter()
+            .map(|node| node.to_vec())
             .collect();
         let switches = compact(g, &digits, &mut rows, checks);
         for (i, row) in rows.iter_mut().enumerate() {
@@ -316,41 +311,9 @@ pub(super) fn verify_signature(g: &mut Builder, tx: &[Wire], pk: &[Wire], sig: &
 /// Full-output BLAKE2s and BLAKE2b. All node truncation happens after compression.
 mod blake2 {
     use super::{Builder, Wire, from_fn};
+    use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::{IV, MIX_COLUMNS, SIGMA};
     use alloc::vec::Vec;
     use std::collections::HashMap;
-
-    const SIGMA: [[u8; 16]; 10] = [
-        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
-        [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
-        [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
-        [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
-        [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
-        [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
-        [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
-        [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
-        [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
-        [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],
-    ];
-    const LANES: [[usize; 4]; 8] = [
-        [0, 4, 8, 12],
-        [1, 5, 9, 13],
-        [2, 6, 10, 14],
-        [3, 7, 11, 15],
-        [0, 5, 10, 15],
-        [1, 6, 11, 12],
-        [2, 7, 8, 13],
-        [3, 4, 9, 14],
-    ];
-    const IV_B: [u64; 8] = [
-        0x6a09e667f3bcc908,
-        0xbb67ae8584caa73b,
-        0x3c6ef372fe94f82b,
-        0xa54ff53a5f1d36f1,
-        0x510e527fade682d1,
-        0x9b05688c2b3e6c1f,
-        0x1f83d9abfb41bd6b,
-        0x5be0cd19137e2179,
-    ];
 
     type Word<const W: usize> = [Wire; W];
     type State<const W: usize> = [Word<W>; 8];
@@ -363,9 +326,11 @@ mod blake2 {
         from_fn(|i| Wire::constant((n >> i) & 1 == 1))
     }
 
+    /// BLAKE2s starts from the high halves of BLAKE2b's words, and uses the first ten
+    /// rows of its schedule.
     fn iv<const W: usize>() -> State<W> {
         assert!(W == 32 || W == 64);
-        IV_B.map(|x| lit(x >> (64 - W)))
+        IV.map(|x| lit(x >> (64 - W)))
     }
 
     pub fn initial<const W: usize>(personal: &[u8]) -> State<W> {
@@ -393,17 +358,13 @@ mod blake2 {
             let sum = g.xor(&p, &carry).unwrap();
             if i + 1 < W {
                 let other = g.xor(&a[i], &carry).unwrap();
-                carry = if p.constant_value().is_some() || other.constant_value().is_some() {
-                    // maj(a, b, c) = a + (a + b)(a + c): a constant factor
-                    // makes it affine, so no product slot is needed.
-                    match (p.constant_value(), other.constant_value()) {
-                        (Some(false), _) | (_, Some(false)) => a[i].clone(),
-                        (Some(true), _) => g.derive(g.xor(&a[i], &other).unwrap()).unwrap(),
-                        (_, Some(true)) => g.derive(g.xor(&a[i], &p).unwrap()).unwrap(),
-                        _ => unreachable!(),
-                    }
-                } else {
-                    g.assign(a[i].clone(), Some([p, other])).unwrap()
+                // maj(a, b, c) = a + (a + b)(a + c): a constant factor makes it affine,
+                // so no product slot is needed.
+                carry = match (p.constant_value(), other.constant_value()) {
+                    (Some(false), _) | (_, Some(false)) => a[i].clone(),
+                    (Some(true), _) => g.derive(g.xor(&a[i], &other).unwrap()).unwrap(),
+                    (_, Some(true)) => g.derive(g.xor(&a[i], &p).unwrap()).unwrap(),
+                    (None, None) => g.assign(a[i].clone(), Some([p, other])).unwrap(),
                 };
             }
             g.derive(sum).unwrap()
@@ -430,6 +391,8 @@ mod blake2 {
         first_steps: &mut FirstSteps<W>,
     ) -> State<W> {
         assert!(bits.len() <= 16 * W);
+        // Only speeds up verifying. The digest and proofs stay the same.
+        g.projection_boundary();
         let m: [Word<W>; 16] = from_fn(|i| {
             from_fn(|j| {
                 bits.get(i * W + j)
@@ -456,9 +419,9 @@ mod blake2 {
         };
         for round in 0..if W == 32 { 10 } else { 12 } {
             let order = SIGMA[round % 10];
-            for (i, [a, b, c, d]) in LANES.into_iter().enumerate() {
+            for (i, [a, b, c, d]) in MIX_COLUMNS.into_iter().enumerate() {
                 let step = (round == 0 && i < 4).then(|| {
-                    let word = |offset| m[order[2 * i + offset] as usize].clone();
+                    let word = |offset: usize| m[order[2 * i + offset]].clone();
                     let [a, b, c, d] = [a, b, c, d].map(|lane| v[lane].clone());
                     [a, b, c, d, word(0), word(1)]
                 });
@@ -470,15 +433,18 @@ mod blake2 {
                 }
                 for (half, (s, t)) in rotations.into_iter().enumerate() {
                     let ab = add(g, &v[a], &v[b]);
-                    let index = order[2 * i + half] as usize;
-                    v[a] = if index * W >= bits.len() || is_zero(&m[index]) {
-                        ab
-                    } else {
-                        add(g, &ab, &m[index])
-                    };
+                    let word = &m[order[2 * i + half]];
+                    v[a] = if is_zero(word) { ab } else { add(g, &ab, word) };
                     v[d] = xor(&v[d], &v[a], s);
                     v[c] = add(g, &v[c], &v[d]);
                     v[b] = xor(&v[b], &v[c], t);
+                }
+                // Name these words' bits, which commits nothing. Otherwise they gain a
+                // wire with every mix, and every later gate stores the whole form.
+                for lane in [b, d] {
+                    for bit in &mut v[lane] {
+                        *bit = g.derive(bit.clone()).unwrap();
+                    }
                 }
                 if let Some(step) = step {
                     first_steps.insert(step, [a, b, c, d].map(|lane| v[lane].clone()));
@@ -536,7 +502,7 @@ mod blake2 {
 mod tests {
     use super::*;
     use crate::{
-        backend::halo2_gadgets::blake2b::binary::message_bits,
+        backend::halo2_gadgets::utilities::hinoki::blake2b::binary::message_bits,
         circuit::halo2::recovery::tests::wallet::{BONSAI, SIGHASH},
         hardware_wallet::{PUBLIC_KEY_BYTES, SIGNATURE_BYTES},
     };
@@ -551,7 +517,7 @@ mod tests {
         let [tx, pk, sig] = [SIGHASH.len(), PUBLIC_KEY_BYTES, SIGNATURE_BYTES].map(&mut input);
         let rejected = verify_signature(&mut g, &tx, &pk, &sig);
         let rejected = g.wire_index(&rejected).unwrap();
-        let circuit = g.build();
+        let circuit = g.build().unwrap();
         let rejects = |message: &[u8]| {
             let inputs: Vec<_> = message_bits(message).collect();
             circuit.evaluate(&inputs).unwrap()[rejected]
@@ -582,6 +548,23 @@ mod tests {
             let mut changed = signed.clone();
             changed[byte] ^= 0x10;
             assert!(rejects(&changed), "byte {byte}");
+        }
+    }
+
+    /// A changed counter also changes the root, so only this isolates the digit sum.
+    #[test]
+    fn accepts_only_the_digit_sum() {
+        for ones in [0, DIGIT_SUM - 1, DIGIT_SUM, DIGIT_SUM + 1, CHAINS] {
+            let digits: Bits = (0..CHAINS).map(|i| Wire::constant(i < ones)).collect();
+            let mut checks = Vec::new();
+            compact(
+                &mut Builder::new(),
+                &digits,
+                &mut vec![Vec::new(); CHAINS],
+                &mut checks,
+            );
+            let accepted = checks.iter().all(|bit| bit.constant_value() == Some(false));
+            assert_eq!(accepted, ones == DIGIT_SUM, "{ones} ones");
         }
     }
 }

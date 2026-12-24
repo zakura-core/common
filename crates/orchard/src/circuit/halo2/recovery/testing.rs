@@ -4,7 +4,7 @@ use alloc::{string::String, vec::Vec};
 use core::fmt;
 
 use crate::backend::group::Curve;
-use crate::backend::halo2_proofs::{circuit::Value, plonk::hinoki::HinokiProof};
+use crate::backend::halo2_proofs::circuit::Value;
 use crate::{
     Note, NoteVersion,
     builder::testing::arb_spendable_note,
@@ -12,9 +12,12 @@ use crate::{
     note::{RandomSeed, Rho},
     value::{NoteValue, ValueSum},
 };
+use hinoki::HinokiProof;
+#[cfg(test)]
+use hinoki::OpeningProfile;
 use proptest::{
     strategy::{Strategy, ValueTree},
-    test_runner::TestRunner,
+    test_runner::{Config, RngAlgorithm, TestRng, TestRunner},
 };
 
 use super::{
@@ -101,7 +104,11 @@ pub(super) fn fixture_with_output_rho<const N: usize>(
     value_balance: ValueSum,
     rho_from: [usize; N],
 ) -> (IronwoodJoinSplit<N>, Instance<N>) {
-    let mut runner = TestRunner::deterministic();
+    // Keep PROPTEST_RNG_ALGORITHM from changing the notes used by the pinned proof.
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::deterministic_rng(RngAlgorithm::ChaCha),
+    );
     let base = |runner: &mut TestRunner, amount| {
         arb_spendable_note(NoteValue::from_raw(amount), NoteVersion::V3)
             .new_tree(runner)
@@ -239,11 +246,20 @@ impl<const N: usize> RecoveryBenchmarkFixture<N> {
         )
     }
 
-    /// Decode a proof and verify it against the public inputs and BLAKE3 anchor.
+    /// Decode a proof and verify it against the public inputs and BLAKE2s-256 anchor.
     pub fn decode_and_verify(&self, bytes: &[u8]) -> bool {
         self.key
             .decode_proof(&self.instances, bytes)
             .is_some_and(|proof| self.key.verify_instances(&self.instances, &proof))
+    }
+
+    /// Compile the verifier that a transaction validator would hold. The returned
+    /// function does what [`Self::decode_and_verify`] does, but faster.
+    pub fn verifier(&self) -> impl Fn(&[u8]) -> bool + '_ {
+        let verifier = RecoveryKey::<N>::from_circuit(&IronwoodJoinSplit::unknown())
+            .expect("compile Recovery for Hinoki")
+            .into_verifier();
+        move |bytes| verifier.verify_instances(&self.instances, bytes)
     }
 }
 
@@ -271,7 +287,7 @@ fn recovery_binds_the_opening_profile() {
     use super::proof::PROFILE;
 
     // The same commitment geometry without the Johnson slacks, which samples more rows.
-    let unslacked = crate::backend::halo2_proofs::plonk::hinoki::OpeningProfile {
+    let unslacked = OpeningProfile {
         ladder: "beep-mask-pallas-compact:6-8",
         ..PROFILE
     };

@@ -1,0 +1,813 @@
+//! Interleaved Reed–Solomon encoding on binary subspaces and BLAKE2s-256
+//! multiproofs. A Merkle leaf contains all lanes at a single evaluation point.
+
+use alloc::{vec, vec::Vec};
+#[cfg(feature = "std")]
+use std::sync::Mutex;
+
+#[cfg(not(feature = "std"))]
+use spin::Mutex;
+
+use crate::{
+    LazyLock,
+    binary_field::{F128 as F, ProductSum},
+    multicore::prelude::*,
+};
+
+pub(crate) type Hash = [u8; blake2s_simd::OUTBYTES];
+/// Salts and secret seeds retain their original width.
+pub(super) type Seed = [u8; blake2s_simd::OUTBYTES];
+
+/// Locks `mutex`, which no holder panics while holding.
+#[cfg(feature = "std")]
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap()
+}
+
+/// Locks `mutex`.
+#[cfg(not(feature = "std"))]
+fn lock<T>(mutex: &Mutex<T>) -> spin::MutexGuard<'_, T> {
+    mutex.lock()
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Code {
+    pub(super) message_log: usize,
+    pub(super) lanes_log: usize,
+    pub(super) log_inv_rate: usize,
+}
+
+impl Code {
+    pub(super) fn positions(self) -> usize {
+        1 << (self.message_log - self.lanes_log + self.log_inv_rate)
+    }
+
+    pub(super) fn lanes(self) -> usize {
+        1 << self.lanes_log
+    }
+
+    #[cfg(test)]
+    fn commit(self, message: &[F]) -> Oracle {
+        assert_eq!(message.len(), 1 << self.message_log);
+        let log = self.message_log - self.lanes_log;
+        let basis = NovelBasis::new(log);
+        let twiddles = basis.twiddles(log);
+        let mut codeword = vec![F::ZERO; self.positions() * self.lanes()];
+        let transform = |coset: usize, block: &mut [F]| {
+            block.copy_from_slice(message);
+            let offset = F::from_bits((coset * (message.len() / self.lanes())) as u128);
+            basis.evaluate_coset(block, self.lanes(), offset, &twiddles);
+        };
+        #[cfg(feature = "multicore")]
+        codeword
+            .par_chunks_mut(message.len())
+            .enumerate()
+            .for_each(|(i, block)| transform(i, block));
+        #[cfg(not(feature = "multicore"))]
+        codeword
+            .chunks_mut(message.len())
+            .enumerate()
+            .for_each(|(i, block)| transform(i, block));
+
+        let leaves = hash_leaves(&codeword, self.lanes());
+        Oracle::new(self, RowSource::Encoded(codeword), leaves)
+    }
+
+    /// Hash each coset as it is encoded. Keep the message and salt seed so
+    /// sampled rows can be regenerated after the root is bound.
+    pub(super) fn commit_salted(self, message: &[F], seed: Seed) -> Oracle {
+        assert_eq!(message.len(), 1 << self.message_log);
+        let log = self.message_log - self.lanes_log;
+        if crate::lowmem::active() && log > 0 {
+            return self.commit_salted_roots(message, seed);
+        }
+        let rows_per_coset = 1 << log;
+        let basis = NovelBasis::new(log);
+        let twiddles = basis.twiddles(log);
+        let mut leaves = vec![[0; size_of::<Hash>()]; self.positions()];
+        let scratch = || {
+            (
+                vec![F::ZERO; message.len()],
+                vec![[0; size_of::<Seed>()]; rows_per_coset],
+            )
+        };
+        let hash_coset = |(block, salts): &mut (Vec<F>, Vec<Seed>),
+                          (coset, leaves): (usize, &mut [Hash])| {
+            let first_row = coset * rows_per_coset;
+            block.copy_from_slice(message);
+            basis.evaluate_coset(
+                block,
+                self.lanes(),
+                F::from_bits(first_row as u128),
+                &twiddles,
+            );
+
+            let mut stream = crate::suite::salts(&seed);
+            stream.set_position((first_row * size_of::<Seed>()) as u64);
+            stream.fill(salts.as_flattened_mut());
+            hash_salted_leaves(block, salts, self.lanes(), leaves);
+        };
+        #[cfg(feature = "multicore")]
+        leaves
+            .par_chunks_mut(rows_per_coset)
+            .enumerate()
+            .for_each_init(scratch, hash_coset);
+        #[cfg(not(feature = "multicore"))]
+        {
+            let mut scratch = scratch();
+            for coset in leaves.chunks_mut(rows_per_coset).enumerate() {
+                hash_coset(&mut scratch, coset);
+            }
+        }
+
+        Oracle::new(
+            self,
+            RowSource::Salted {
+                message: message.to_vec(),
+                seed,
+            },
+            leaves,
+        )
+    }
+
+    /// [`Self::commit_salted`] keeping only the tree above the coset roots.
+    /// Queried cosets are encoded and hashed again when opened.
+    fn commit_salted_roots(self, message: &[F], seed: Seed) -> Oracle {
+        let log = self.message_log - self.lanes_log;
+        let cosets = self.positions() >> log;
+        let source = RowSource::Salted {
+            message: message.to_vec(),
+            seed,
+        };
+        let mut roots = Vec::with_capacity(cosets);
+        for coset in 0..cosets {
+            let (_, levels) = coset_subtree(self, &source, coset);
+            roots.push(levels.last().unwrap()[0]);
+        }
+        let mut levels = vec![Vec::new(); log];
+        levels.push(roots);
+        while levels.last().unwrap().len() > 1 {
+            levels.push(hash_parents(levels.last().unwrap()));
+        }
+        Oracle {
+            code: self,
+            source,
+            levels,
+            lower: log,
+            opened: Mutex::new(None),
+        }
+    }
+
+    fn evaluate_rows(self, message: &[F], positions: &[usize]) -> Vec<F> {
+        let lanes = self.lanes();
+        let log = self.message_log - self.lanes_log;
+        let basis = NovelBasis::new(log);
+        let evaluate = |position: usize, log, coefficients: &[F], output: &mut [F]| {
+            let weights = basis.at(log, F::from_bits(position as u128));
+            let mut sums: Vec<_> = (0..lanes).map(|_| ProductSum::default()).collect();
+            for (words, weight) in coefficients.chunks_exact(lanes).zip(weights) {
+                for (sum, &word) in sums.iter_mut().zip(words) {
+                    sum.add(word, weight);
+                }
+            }
+            for (value, sum) in output.iter_mut().zip(sums) {
+                *value = sum.sum();
+            }
+        };
+        let mut ordered: Vec<_> = positions.iter().copied().zip(0..positions.len()).collect();
+        ordered.sort_unstable();
+        let mut values = vec![F::ZERO; positions.len() * lanes];
+        let mut folded = Vec::new();
+        for queries in ordered.chunk_by(|a, b| a.0 >> log == b.0 >> log) {
+            if log == 0 || queries.len() == 1 {
+                for &(position, index) in queries {
+                    evaluate(
+                        position,
+                        log,
+                        message,
+                        &mut values[index * lanes..][..lanes],
+                    );
+                }
+                continue;
+            }
+            // The highest basis coordinate is constant on each half of
+            // this coset. Share its contraction across the queried rows.
+            let half = 1 << (log - 1);
+            let mut upper_half = queries[0].0 & half != 0;
+            let at = basis.subspace(log - 1, F::from_bits(queries[0].0 as u128));
+            let (lo, hi) = message.split_at(message.len() / 2);
+            folded.clear();
+            folded.extend(lo.iter().zip(hi).map(|(&a, &b)| a + b * at));
+            for &(position, index) in queries {
+                if (position & half != 0) != upper_half {
+                    for (value, &coefficient) in folded.iter_mut().zip(hi) {
+                        *value += coefficient;
+                    }
+                    upper_half = !upper_half;
+                }
+                evaluate(
+                    position,
+                    log - 1,
+                    &folded,
+                    &mut values[index * lanes..][..lanes],
+                );
+            }
+        }
+        values
+    }
+}
+
+/// The normalized subspace polynomial S_i is zero on the span of
+/// 1, X, ..., X^(i-1), and S_i(X^i) is one. The basis polynomial with index j
+/// is the product of S_i over the set bits i of j.
+pub(super) struct NovelBasis {
+    normalizers: Vec<F>,
+    inverses: Vec<F>,
+}
+
+impl NovelBasis {
+    pub(super) fn new(log: usize) -> Self {
+        let mut normalizers = Vec::with_capacity(log);
+        for i in 0..log {
+            let mut value = F::from_bits(1 << i);
+            for &norm in &normalizers {
+                value *= value + norm;
+            }
+            normalizers.push(value);
+        }
+        let inverses = normalizers.iter().map(|v| v.inverse()).collect();
+        Self {
+            normalizers,
+            inverses,
+        }
+    }
+
+    pub(super) fn at(&self, log: usize, point: F) -> Vec<F> {
+        self.scaled_at(log, point, F::ONE)
+    }
+
+    pub(super) fn scaled_at(&self, log: usize, point: F, weight: F) -> Vec<F> {
+        let mut output = Vec::with_capacity(1 << log);
+        output.push(weight);
+        let mut value = point;
+        for i in 0..log {
+            let normalized = value * self.inverses[i];
+            for j in 0..output.len() {
+                output.push(output[j] * normalized);
+            }
+            value *= value + self.normalizers[i];
+        }
+        output
+    }
+
+    fn subspace(&self, i: usize, mut point: F) -> F {
+        for &norm in &self.normalizers[..i] {
+            point *= point + norm;
+        }
+        point * self.inverses[i]
+    }
+
+    fn twiddles(&self, log: usize) -> Vec<Vec<F>> {
+        (0..log)
+            .map(|i| {
+                let mut values = Vec::with_capacity(1 << (log - i - 1));
+                values.push(F::ZERO);
+                for bit in i + 1..log {
+                    let delta = self.subspace(i, F::from_bits(1 << bit));
+                    for j in 0..values.len() {
+                        values.push(values[j] + delta);
+                    }
+                }
+                values
+            })
+            .collect()
+    }
+
+    fn evaluate_coset(&self, values: &mut [F], lanes: usize, mut offset: F, twiddles: &[Vec<F>]) {
+        let shifts: Vec<_> = self
+            .normalizers
+            .iter()
+            .zip(&self.inverses)
+            .map(|(&norm, &inverse)| {
+                let shift = offset * inverse;
+                offset *= offset + norm;
+                shift
+            })
+            .collect();
+
+        // Combine consecutive butterflies so each four-lane group is read
+        // once per two stages. The cosets share the twiddles by linearity.
+        let mut stages = (0..twiddles.len()).rev();
+        while let Some(i) = stages.next() {
+            let block_width = lanes << (i + 1);
+            if let Some(j) = stages.next() {
+                let n = block_width / 4;
+                for (k, block) in values.chunks_exact_mut(block_width).enumerate() {
+                    let high = twiddles[i][k] + shifts[i];
+                    let low_left = twiddles[j][2 * k] + shifts[j];
+                    let low_right = twiddles[j][2 * k + 1] + shifts[j];
+                    let (left, right) = block.split_at_mut(2 * n);
+                    let (a, b) = left.split_at_mut(n);
+                    let (c, d) = right.split_at_mut(n);
+                    for k in 0..n {
+                        let upper_a = a[k] + c[k] * high;
+                        let upper_b = b[k] + d[k] * high;
+                        let upper_c = upper_a + c[k];
+                        let upper_d = upper_b + d[k];
+                        a[k] = upper_a + upper_b * low_left;
+                        b[k] = a[k] + upper_b;
+                        c[k] = upper_c + upper_d * low_right;
+                        d[k] = c[k] + upper_d;
+                    }
+                }
+            } else {
+                for (block, &twiddle) in values.chunks_exact_mut(block_width).zip(&twiddles[i]) {
+                    let (low, high) = block.split_at_mut(block_width / 2);
+                    let twiddle = twiddle + shifts[i];
+                    for (a, b) in low.iter_mut().zip(high) {
+                        *a += *b * twiddle;
+                        *b += *a;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Personalization occupies the parameter block, leaving exactly one block for both children.
+const _: () = assert!(2 * size_of::<Hash>() == blake2s_simd::BLOCKBYTES);
+
+fn tree_domain(personal: &[u8; blake2s_simd::PERSONALBYTES]) -> blake2s_simd::State {
+    blake2s_simd::Params::new().personal(personal).to_state()
+}
+
+static NODE_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(b"HinokiN1"));
+#[cfg(test)]
+static LEAF_HASHER: LazyLock<blake2s_simd::State> = LazyLock::new(|| tree_domain(b"HinokiL1"));
+static SALTED_LEAF_HASHER: LazyLock<blake2s_simd::State> =
+    LazyLock::new(|| tree_domain(b"HinokiA1"));
+
+#[cfg(test)]
+fn hash_leaves(codeword: &[F], lanes: usize) -> Vec<Hash> {
+    codeword.par_chunks_exact(lanes).map(hash_leaf).collect()
+}
+
+fn hash_salted_leaves(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut [Hash]) {
+    codeword
+        .par_chunks_exact(lanes)
+        .zip(salts)
+        .zip(leaves)
+        .for_each(|((row, salt), leaf)| *leaf = hash_salted_leaf(row, salt));
+}
+
+fn hash_parents(children: &[Hash]) -> Vec<Hash> {
+    children
+        .par_chunks_exact(2)
+        .map(|pair| hash_node(&pair[0], &pair[1]))
+        .collect()
+}
+
+fn hash_node(left: &Hash, right: &Hash) -> Hash {
+    NODE_HASHER
+        .clone()
+        .update(left)
+        .update(right)
+        .finalize()
+        .as_bytes()
+        .try_into()
+        .unwrap()
+}
+
+#[cfg(test)]
+fn hash_leaf(row: &[F]) -> Hash {
+    hash_row(LEAF_HASHER.clone(), row)
+}
+
+pub(super) fn hash_salted_leaf(row: &[F], salt: &Seed) -> Hash {
+    let mut hash = SALTED_LEAF_HASHER.clone();
+    hash.update(salt);
+    hash_row(hash, row)
+}
+
+fn hash_row(mut hash: blake2s_simd::State, row: &[F]) -> Hash {
+    let mut bytes = [0; 256];
+    for fields in row.chunks(16) {
+        for (&value, dst) in fields.iter().zip(bytes.as_chunks_mut().0) {
+            *dst = value.to_bytes();
+        }
+        hash.update(&bytes[..16 * fields.len()]);
+    }
+    hash.finalize().as_bytes().try_into().unwrap()
+}
+
+enum RowSource {
+    #[cfg(test)]
+    Encoded(Vec<F>),
+    Salted {
+        message: Vec<F>,
+        seed: Seed,
+    },
+}
+
+pub(super) struct Oracle {
+    code: Code,
+    source: RowSource,
+    levels: Vec<Vec<Hash>>,
+    // Levels below this one are not stored. Openings encode their cosets again.
+    lower: usize,
+    // Siblings found while regenerating rows, for the following `open`.
+    opened: Mutex<Option<(Vec<usize>, Vec<Hash>)>>,
+}
+
+/// Encode one coset of a salted commitment and hash its subtree, returning
+/// the coset's rows and every tree level from its leaves to its root.
+fn coset_subtree(code: Code, source: &RowSource, coset: usize) -> (Vec<F>, Vec<Vec<Hash>>) {
+    let (message, seed) = match source {
+        RowSource::Salted { message, seed } => (message, seed),
+        #[cfg(test)]
+        RowSource::Encoded(_) => unreachable!("salted commitment"),
+    };
+    let log = code.message_log - code.lanes_log;
+    let rows_per_coset = 1 << log;
+    let basis = NovelBasis::new(log);
+    let twiddles = basis.twiddles(log);
+    let first_row = coset * rows_per_coset;
+    let mut block = message.clone();
+    basis.evaluate_coset(
+        &mut block,
+        code.lanes(),
+        F::from_bits(first_row as u128),
+        &twiddles,
+    );
+    let mut salts = vec![[0; size_of::<Seed>()]; rows_per_coset];
+    let mut stream = crate::suite::salts(seed);
+    stream.set_position((first_row * size_of::<Seed>()) as u64);
+    stream.fill(salts.as_flattened_mut());
+    let mut leaves = vec![[0; size_of::<Hash>()]; rows_per_coset];
+    hash_salted_leaves(&block, &salts, code.lanes(), &mut leaves);
+    let mut levels = vec![leaves];
+    while levels.last().unwrap().len() > 1 {
+        levels.push(hash_parents(levels.last().unwrap()));
+    }
+    (block, levels)
+}
+
+impl Oracle {
+    fn new(code: Code, source: RowSource, leaves: Vec<Hash>) -> Self {
+        let mut levels = vec![leaves];
+        while levels.last().unwrap().len() > 1 {
+            levels.push(hash_parents(levels.last().unwrap()));
+        }
+        Self {
+            code,
+            source,
+            levels,
+            lower: 0,
+            opened: Mutex::new(None),
+        }
+    }
+
+    /// Encode the cosets holding sorted distinct `positions` again, returning
+    /// their rows and the multiproof siblings in `open` order.
+    fn regenerate(&self, positions: &[usize]) -> (Vec<F>, Vec<Hash>) {
+        let log = self.lower;
+        let lanes = self.code.lanes();
+        let mut needed = Vec::new();
+        walk(
+            positions,
+            self.levels.len() - 1,
+            |level, position, paired| {
+                if !paired {
+                    needed.push((level, position ^ 1));
+                }
+            },
+        );
+        let mut siblings: Vec<Hash> = needed
+            .iter()
+            .map(|&(level, position)| {
+                if level >= log {
+                    self.levels[level][position]
+                } else {
+                    [0; size_of::<Hash>()]
+                }
+            })
+            .collect();
+        let mut rows = vec![F::ZERO; positions.len() * lanes];
+        let mut cosets: Vec<usize> = positions.iter().map(|&p| p >> log).collect();
+        cosets.dedup();
+        for coset in cosets {
+            let (block, levels) = coset_subtree(self.code, &self.source, coset);
+            for (i, &position) in positions.iter().enumerate() {
+                if position >> log == coset {
+                    let row = position & ((1 << log) - 1);
+                    rows[i * lanes..][..lanes].copy_from_slice(&block[row * lanes..][..lanes]);
+                }
+            }
+            for (sibling, &(level, position)) in siblings.iter_mut().zip(&needed) {
+                if level < log && position >> (log - level) == coset {
+                    *sibling = levels[level][position & ((1 << (log - level)) - 1)];
+                }
+            }
+        }
+        (rows, siblings)
+    }
+
+    pub(super) fn rows(&self, positions: &[usize]) -> Vec<F> {
+        if self.lower > 0 {
+            let (rows, siblings) = self.regenerate(positions);
+            *lock(&self.opened) = Some((positions.to_vec(), siblings));
+            return rows;
+        }
+        match &self.source {
+            #[cfg(test)]
+            RowSource::Encoded(codeword) => {
+                let lanes = self.code.lanes();
+                positions
+                    .iter()
+                    .flat_map(|&position| {
+                        codeword[position * lanes..(position + 1) * lanes]
+                            .iter()
+                            .copied()
+                    })
+                    .collect()
+            }
+            RowSource::Salted { message, .. } => self.code.evaluate_rows(message, positions),
+        }
+    }
+
+    pub(super) fn salts(&self, positions: &[usize]) -> Vec<Seed> {
+        let seed = match &self.source {
+            RowSource::Salted { seed, .. } => seed,
+            #[cfg(test)]
+            RowSource::Encoded(_) => unreachable!("salted commitment"),
+        };
+        let mut stream = crate::suite::salts(seed);
+        positions
+            .iter()
+            .map(|&position| {
+                let mut salt = [0; size_of::<Seed>()];
+                stream.set_position((position * size_of::<Seed>()) as u64);
+                stream.fill(&mut salt);
+                salt
+            })
+            .collect()
+    }
+
+    pub(super) fn root(&self) -> Hash {
+        self.levels.last().unwrap()[0]
+    }
+
+    pub(super) fn open(&self, positions: &[usize]) -> Vec<Hash> {
+        if self.lower > 0 {
+            let cached = lock(&self.opened).take();
+            return match cached {
+                Some((opened, siblings)) if opened == positions => siblings,
+                _ => self.regenerate(positions).1,
+            };
+        }
+        let mut siblings = Vec::new();
+        walk(
+            positions,
+            self.levels.len() - 1,
+            |level, position, paired| {
+                if !paired {
+                    siblings.push(self.levels[level][position ^ 1]);
+                }
+            },
+        );
+        siblings
+    }
+}
+
+/// Traverse sorted distinct positions from the leaves up. Each visited
+/// sibling pair contributes one parent, with the left child first if both
+/// children are present.
+fn walk(positions: &[usize], height: usize, mut visit: impl FnMut(usize, usize, bool)) {
+    let mut active = positions.to_vec();
+    for level in 0..height {
+        let mut i = 0;
+        let mut parents = Vec::with_capacity(active.len());
+        while let Some(&position) = active.get(i) {
+            let paired = position & 1 == 0 && active.get(i + 1) == Some(&(position + 1));
+            visit(level, position, paired);
+            parents.push(position / 2);
+            i += 1 + usize::from(paired);
+        }
+        active = parents;
+    }
+}
+
+pub(super) fn sibling_count(positions: &[usize], leaves: usize) -> usize {
+    let mut count = 0;
+    walk(positions, leaves.ilog2() as usize, |_, _, paired| {
+        count += usize::from(!paired);
+    });
+    count
+}
+
+/// Bounds for distinct queries before their positions are known. If
+/// `A[i]` nodes at height `i` cover queries, the proof supplies
+/// `2 * A[i+1] - A[i]` siblings there. Summing over heights gives
+/// `2 + sum(A[1..height]) - queries` since the root count is one.
+pub(super) fn sibling_bounds(queries: usize, leaves: usize) -> (usize, usize) {
+    debug_assert!(leaves.is_power_of_two() && leaves > 1 && (1..=leaves).contains(&queries));
+    let mut min = 2;
+    let mut max = 2;
+    for i in 1..leaves.ilog2() {
+        // Each active node covers at most 2^i queries.
+        min += queries.div_ceil(1 << i);
+        max += queries.min(leaves >> i);
+    }
+    (min - queries, max - queries)
+}
+
+pub(super) fn verify(
+    root: Hash,
+    leaves: usize,
+    positions: &[usize],
+    hashes: &[Hash],
+    siblings: &[Hash],
+) -> bool {
+    if positions.is_empty()
+        || positions.len() != hashes.len()
+        || positions.last().is_some_and(|&pos| pos >= leaves)
+        || !positions.windows(2).all(|w| w[0] < w[1])
+        || siblings.len() != sibling_count(positions, leaves)
+    {
+        return false;
+    }
+    let mut input: alloc::collections::VecDeque<_> = hashes.iter().copied().collect();
+    let mut siblings = siblings.iter();
+    walk(positions, leaves.ilog2() as usize, |_, position, paired| {
+        let hash = input.pop_front().unwrap();
+        let sibling = if paired {
+            input.pop_front().unwrap()
+        } else {
+            *siblings.next().unwrap()
+        };
+        let parent = if position & 1 == 0 {
+            hash_node(&hash, &sibling)
+        } else {
+            hash_node(&sibling, &hash)
+        };
+        input.push_back(parent);
+    });
+    input.front() == Some(&root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::binary_field::dot;
+
+    #[test]
+    fn merkle_inputs_match_blake2s_256_vectors() {
+        // hashlib.blake2s(bytes(range(64)), person=tag) for HinokiN1 and HinokiA1.
+        let left: Hash = std::array::from_fn(|i| i as u8);
+        let right: Hash = std::array::from_fn(|i| (left.len() + i) as u8);
+        let expected = [
+            85, 121, 215, 88, 248, 205, 31, 29, 248, 45, 239, 177, 237, 27, 108, 220, 208, 40, 241,
+            34, 150, 58, 95, 245, 69, 115, 162, 1, 179, 254, 77, 136,
+        ];
+        assert_eq!(hash_node(&left, &right), expected);
+        assert_ne!(hash_node(&right, &left), expected);
+        let mut changed = right;
+        *changed.last_mut().unwrap() ^= 1;
+        assert_ne!(hash_node(&left, &changed), expected);
+        let salt: Seed = std::array::from_fn(|i| i as u8);
+        let row: [F; 2] = std::array::from_fn(|i| {
+            F::from_bytes(std::array::from_fn(|j| {
+                (salt.len() + i * size_of::<F>() + j) as u8
+            }))
+        });
+        assert_eq!(
+            hash_salted_leaf(&row, &salt),
+            [
+                231, 206, 191, 156, 40, 68, 126, 228, 152, 96, 44, 117, 80, 105, 234, 164, 159, 73,
+                112, 149, 244, 49, 108, 187, 37, 56, 11, 69, 169, 223, 88, 81
+            ]
+        );
+    }
+
+    #[test]
+    fn sibling_bounds_match_all_small_multiproofs() {
+        for leaves in [2, 4, 8] {
+            let mut bounds = vec![(usize::MAX, 0); leaves + 1];
+            for mask in 1..(1usize << leaves) {
+                let positions: Vec<_> = (0..leaves).filter(|i| mask >> i & 1 == 1).collect();
+                let count = sibling_count(&positions, leaves);
+                let (min, max) = &mut bounds[positions.len()];
+                *min = (*min).min(count);
+                *max = (*max).max(count);
+            }
+            for (queries, observed) in bounds.into_iter().enumerate().skip(1) {
+                assert_eq!(sibling_bounds(queries, leaves), observed);
+            }
+        }
+    }
+
+    #[test]
+    fn encoding_and_multiproofs() {
+        let code = Code {
+            message_log: 6,
+            lanes_log: 2,
+            log_inv_rate: 2,
+        };
+        let message: Vec<_> = (0..64).map(|i| F::from_bits(i * 193 + 71)).collect();
+        let oracle = code.commit(&message);
+        let all_positions: Vec<_> = (0..code.positions()).collect();
+        let codeword = oracle.rows(&all_positions);
+        let basis = NovelBasis::new(4);
+        for position in 0..code.positions() {
+            let weights = basis.at(4, F::from_bits(position as u128));
+            for lane in 0..code.lanes() {
+                let coefficients: Vec<_> = message
+                    .iter()
+                    .skip(lane)
+                    .step_by(code.lanes())
+                    .copied()
+                    .collect();
+                assert_eq!(
+                    codeword[position * code.lanes() + lane],
+                    dot(&coefficients, &weights)
+                );
+            }
+        }
+        let positions = [0, 1, 3, 5, 17, 18, 19, 63];
+        let opened: Vec<_> = positions
+            .iter()
+            .map(|&pos| hash_leaf(&codeword[pos * 4..][..4]))
+            .collect();
+        let mut proof = oracle.open(&positions);
+        assert!(verify(
+            oracle.root(),
+            code.positions(),
+            &positions,
+            &opened,
+            &proof
+        ));
+        proof[0][0] ^= 1;
+        assert!(!verify(
+            oracle.root(),
+            code.positions(),
+            &positions,
+            &opened,
+            &proof
+        ));
+    }
+
+    #[test]
+    fn salted_streaming_matches_materialized_rows_and_leaves() {
+        for lanes_log in 0..=4 {
+            for rows_log in [0, 3] {
+                let code = Code {
+                    message_log: rows_log + lanes_log,
+                    lanes_log,
+                    log_inv_rate: 2,
+                };
+                let positions: Vec<_> = (0..code.positions()).collect();
+                let message: Vec<_> = (0..1 << code.message_log)
+                    .map(|i: u128| F::from_bits((i + 1) * 0x9912_ab43_dc67_8fc2_aa52_1829))
+                    .collect();
+                let encoded = code.commit(&message).rows(&positions);
+                let seed = [0x49; 32];
+                let mut stream = crate::suite::salts(&seed);
+                let salts: Vec<_> = positions
+                    .iter()
+                    .map(|_| {
+                        let mut salt = [0; size_of::<Seed>()];
+                        stream.fill(&mut salt);
+                        salt
+                    })
+                    .collect();
+                let expected_leaves: Vec<_> = encoded
+                    .chunks_exact(code.lanes())
+                    .zip(&salts)
+                    .map(|(row, salt)| hash_salted_leaf(row, salt))
+                    .collect();
+
+                let streamed = code.commit_salted(&message, seed);
+                assert_eq!(streamed.levels[0], expected_leaves);
+                assert_eq!(streamed.rows(&positions), encoded);
+                let scattered = [1, 0, code.positions() - 1, 1, code.positions() / 2];
+                let expected: Vec<_> = scattered
+                    .iter()
+                    .flat_map(|&position| &encoded[position * code.lanes()..][..code.lanes()])
+                    .copied()
+                    .collect();
+                assert_eq!(streamed.rows(&scattered), expected);
+                assert_eq!(streamed.salts(&positions), salts);
+
+                let queried = [0, code.positions() / 2, code.positions() - 1];
+                let leaves: Vec<_> = queried.iter().map(|&i| expected_leaves[i]).collect();
+                assert!(verify(
+                    streamed.root(),
+                    code.positions(),
+                    &queried,
+                    &leaves,
+                    &streamed.open(&queried),
+                ));
+            }
+        }
+    }
+}

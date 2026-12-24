@@ -9,7 +9,7 @@ use crate::{
     Address, NoteVersion,
     keys::{FullViewingKey, Scope},
     note::{ExtractedNoteCommitment, Note, Nullifier, RandomSeed, Rho},
-    value::{NoteValue, ValueSum},
+    value::NoteValue,
 };
 
 /// The notes of an IronwoodJoinSplit with `N` inputs and `N` outputs, whose inputs are
@@ -18,7 +18,7 @@ pub struct JoinSplitNotes<const N: usize> {
     pub(crate) inputs: [(Note, Scope); N],
     nullifiers: [Nullifier; N],
     outputs: [Note; N],
-    value_balance: ValueSum,
+    value_balance: i64,
 }
 
 impl<const N: usize> fmt::Debug for JoinSplitNotes<N> {
@@ -95,7 +95,6 @@ impl<const N: usize> JoinSplitNotes<N> {
             nullifiers,
             outputs,
             value_balance: i64::try_from(balance)
-                .map(ValueSum::from_raw)
                 .map_err(|_| "the value balance is out of range")?,
         })
     }
@@ -115,8 +114,8 @@ impl<const N: usize> JoinSplitNotes<N> {
         self.outputs.each_ref().map(|note| note.commitment().into())
     }
 
-    /// The value of the inputs minus the value of the outputs, which fits in an `i64`.
-    pub fn value_balance(&self) -> ValueSum {
+    /// The value of the inputs minus the value of the outputs.
+    pub fn value_balance(&self) -> i64 {
         self.value_balance
     }
 }
@@ -152,7 +151,7 @@ mod tests {
         (
             notes.nullifiers().map(|nullifier| nullifier.to_bytes()),
             notes.commitments().map(|commitment| commitment.to_bytes()),
-            notes.value_balance().try_into().unwrap(),
+            notes.value_balance(),
         )
     }
 

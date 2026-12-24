@@ -22,7 +22,6 @@ bench = false
 [dependencies]
 backtrace = { version = "0.3", optional = true }
 blake2b_simd = { version = "1", optional = true }
-blake3 = { version = "1.8", default-features = false, optional = true }
 ff = { version = "0.14", default-features = false, features = ["alloc"] }
 group = "0.14"
 maybe-rayon = { version = "0.1.0", default-features = false, optional = true }
@@ -30,15 +29,7 @@ pasta_curves = { workspace = true, features = ["default", "deferred", "glv"] }
 plotters = { version = "0.3.0", optional = true, default-features = false }
 rand = { version = "0.10", optional = true, default-features = false }
 rand_core = { version = "0.10", default-features = false }
-# Device-key serialization, for proving on a device without the circuit.
-postcard = { version = "1.1", default-features = false, features = ["alloc"], optional = true }
-# Low-memory device key: zstd frames, encoded on the host and decoded in pure Rust.
-ruzstd = { version = "0.8", default-features = false, optional = true }
-serde = { version = "1", default-features = false, features = ["alloc", "derive", "rc"], optional = true }
-# The Hinoki prover's statics and lazily built tables in a build without std.
-spin = { version = "0.9", default-features = false, features = ["lazy", "mutex", "spin_mutex"], optional = true }
 tracing = { version = "0.1", optional = true }
-zstd = { version = "0.13", optional = true }
 
 [target.'cfg(all(target_arch = "aarch64", target_family = "unix"))'.dependencies]
 pasta_curves = { workspace = true, features = ["default", "aarch64-asm"] }
@@ -58,7 +49,7 @@ beta = []
 default = ["batch", "multicore", "std"]
 dev-graph = ["std", "plotters", "tabbycat"]
 gadget-traces = ["std", "backtrace"]
-multicore = ["std", "maybe-rayon/threads", "pasta_curves/multicore", "blake3?/rayon"]
+multicore = ["std", "maybe-rayon/threads", "pasta_curves/multicore"]
 nightly = ["beta", "unstable-verifier-fingerprint"]
 # The Eisenstein-orbit MSM backend and the prepared fixed-base zero-check
 # (`Params::prepare_zero_checks`, routed through `MSM::eval`). Opt-in
@@ -68,13 +59,12 @@ orbits = ["pasta_curves/orbits"]
 # Disable automatic x86-64 assembly selection in `pasta_curves`.
 portable = ["pasta_curves/portable"]
 sanity-checks = []
-# Without `std` the crate keeps the circuit API and witness synthesis, and with
-# `device-prover` Hinoki's low-memory prover, on `core` and `alloc`.
+# Without `std` the crate keeps the circuit API, and with `unstable-hinoki`
+# witness synthesis, on `core` and `alloc`.
 std = [
     "dep:blake2b_simd",
     "dep:maybe-rayon",
     "dep:tracing",
-    "blake3?/std",
     "ff/std",
     "rand?/sys_rng",
 ]
@@ -96,15 +86,8 @@ unstable-prover-fingerprint = ["std"]
 # Capture-only circuit and key-generation layout exporters.
 unstable-circuit-fixtures = ["std"]
 
-# Experimental sumcheck backend over Pallas with BitZ + BEEP openings.
-unstable-hinoki = ["dep:blake3", "dep:rand", "dep:ruzstd"]
-
-# Serialize a low-memory Hinoki key for a device prover.
-device-key = ["std", "unstable-hinoki", "dep:zstd", "dep:serde", "dep:postcard", "pasta_curves/serde"]
-
-# Prove with a low-memory key on a device, which lends the prover its randomness,
-# memory and schedule frames. Without `std` this is the only Hinoki prover.
-device-prover = ["unstable-hinoki", "dep:postcard", "dep:serde", "dep:spin", "pasta_curves/serde"]
+# Circuit data and binary bindings for the experimental `zakura-hinoki` crate.
+unstable-hinoki = []
 
 [[example]]
 name = "circuit-layout"

@@ -2,7 +2,8 @@
 
 use crate::backend::ff::{Field, PrimeField};
 use crate::backend::group::Curve;
-use crate::backend::halo2_gadgets::utilities::rigidity::{self, Lie};
+#[cfg(feature = "test-rigidity")]
+use crate::backend::halo2_gadgets::utilities::hinoki::rigidity::{self, Lie};
 use crate::backend::halo2_proofs::{
     circuit::Value,
     dev::{FailureLocation, MockProver, VerifyFailure},
@@ -50,7 +51,7 @@ fn zero_value_input_can_omit_membership() {
     fixture.assert_satisfied();
     let key = RecoveryKey::from_circuit(&circuit).unwrap();
     let proof = key.prove(&circuit, &instance, &key_switch_root()).unwrap();
-    assert!(key.verify(&instance, &key_switch_root(), &proof));
+    assert!(key.verify_instances(&columns(&instance), &proof));
 }
 
 #[test]
@@ -63,7 +64,7 @@ fn rejects_wrong_membership_for_a_nonzero_input() {
     let key = RecoveryKey::from_circuit(&circuit).unwrap();
     circuit.inputs[1].path.as_mut().unwrap().position ^= 1;
     let result = key.prove(&circuit, &instance, &key_switch_root());
-    assert!(result.is_err() || !key.verify(&instance, &key_switch_root(), &result.unwrap()));
+    assert!(result.is_err() || !key.verify_instances(&columns(&instance), &result.unwrap()));
 }
 
 #[test]
@@ -100,6 +101,7 @@ fn five_note_joinsplit_checks_every_input() {
     }
 }
 
+#[cfg(feature = "test-rigidity")]
 #[test]
 fn rejects_a_root_that_the_membership_path_does_not_compute() {
     // Input 1 has no value, so only the root of input 0 must equal the anchor.
@@ -132,10 +134,11 @@ fn hinoki_rejects<const N: usize>(
     instance: &Instance<N>,
 ) -> bool {
     !key.prove(circuit, instance, &key_switch_root())
-        .is_ok_and(|proof| key.verify(instance, &key_switch_root(), &proof))
+        .is_ok_and(|proof| key.verify_instances(&columns(instance), &proof))
 }
 
 /// The index of the `nth` assignment named `site`, in the order that `rigidity` counts.
+#[cfg(feature = "test-rigidity")]
 fn assignment<const N: usize>(
     circuit: &IronwoodJoinSplit<N, true>,
     instance: &Instance<N>,
@@ -156,6 +159,7 @@ fn assignment<const N: usize>(
 /// Replace one assignment, and require that the Pallas constraints accept the lie
 /// while Hinoki rejects it, so that only a binding to the binary trace can reject
 /// it. Return the value told.
+#[cfg(feature = "test-rigidity")]
 fn only_hinoki_rejects_lie<const N: usize>(
     key: &RecoveryKey<N>,
     circuit: &IronwoodJoinSplit<N, true>,
@@ -329,6 +333,7 @@ fn rejects_an_output_value_that_does_not_match_its_commitment() {
     }
 }
 
+#[cfg(feature = "test-rigidity")]
 #[test]
 fn rejects_an_rcm_that_the_binary_trace_does_not_compute() {
     use super::note::qr_preimage_from_parts;

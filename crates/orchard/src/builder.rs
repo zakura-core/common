@@ -12,6 +12,13 @@ use crate::backend::pallas;
 use rand::{CryptoRng, Rng, prelude::SliceRandom};
 use zcash_note_encryption::ENC_CIPHERTEXT_SIZE;
 
+pub mod opaque_payloads;
+use crate::bundle::{
+    BundleError,
+    opaque_payloads::{OpaquePayloadError, OpaquePayloadLen, OpaquePayloads},
+};
+use opaque_payloads::OutputPayloads;
+
 use crate::{
     Proof, ProtocolVersion, ValuePool,
     address::Address,
@@ -234,6 +241,19 @@ pub enum BuildError {
     /// digest — and hence every signature — excludes the bundle anchor (the V6 formats;
     /// [ZIP 374](https://zips.z.cash/zip-0374)).
     AnchorDeferralUnsupported,
+    /// Only Ironwood bundles can carry opaque payloads.
+    OpaquePayloadsNotSupported,
+    /// A PCZT cannot represent opaque payloads.
+    OpaquePayloadsInPczt,
+    /// A wallet generated a filler payload of the wrong length.
+    InvalidFillerPayload(OpaquePayloadError),
+    /// Each requested output, including change, needs one payload.
+    PayloadCountMismatch {
+        /// Number of requested outputs.
+        outputs: usize,
+        /// Number of supplied payloads.
+        payloads: usize,
+    },
 }
 
 impl fmt::Display for BuildError {
@@ -293,6 +313,15 @@ impl fmt::Display for BuildError {
             AnchorDeferralUnsupported => f.write_str(
                 "Anchors can be deferred only for bundle formats whose txid digest \
                  excludes the anchor.",
+            ),
+            OpaquePayloadsNotSupported => {
+                f.write_str("Only Ironwood bundles can carry opaque payloads.")
+            }
+            OpaquePayloadsInPczt => f.write_str("A PCZT cannot carry opaque payloads."),
+            InvalidFillerPayload(error) => write!(f, "Invalid filler payload: {error}"),
+            PayloadCountMismatch { outputs, payloads } => write!(
+                f,
+                "Received {payloads} payloads for {outputs} requested outputs."
             ),
         }
     }
@@ -866,6 +895,7 @@ pub struct Builder {
     outputs: Vec<OutputInfo>,
     changes: Vec<ChangeInfo>,
     anchor: BuilderAnchor,
+    opaque_payloads: Option<OutputPayloads>,
 }
 
 /// How a [`Builder`]'s bundle anchor is provided.
@@ -919,6 +949,7 @@ impl Builder {
             outputs: vec![],
             changes: vec![],
             anchor: BuilderAnchor::Fixed(anchor),
+            opaque_payloads: None,
         })
     }
 
@@ -969,6 +1000,21 @@ impl Builder {
     /// Returns the bundle type this builder was constructed with.
     pub fn bundle_type(&self) -> BundleType {
         self.bundle_type
+    }
+
+    /// Assigns one payload to each requested output, in the order used by
+    /// [`BundleMetadata::output_action_index`]. The transaction builder checks activation.
+    pub fn enable_opaque_payloads(&mut self, payloads: OutputPayloads) -> Result<(), BuildError> {
+        if self.bundle_version.value_pool() != ValuePool::Ironwood {
+            return Err(BuildError::OpaquePayloadsNotSupported);
+        }
+        self.opaque_payloads = Some(payloads);
+        Ok(())
+    }
+
+    /// Returns the common payload length for fee calculation, including zero for empty payloads.
+    pub fn opaque_payload_len(&self) -> Option<OpaquePayloadLen> {
+        self.opaque_payloads.as_ref().map(|p| p.payload_len)
     }
 
     /// Returns the padded number of actions for the spends, outputs, and change added so far.
@@ -1200,7 +1246,7 @@ impl Builder {
     #[cfg(feature = "prover")]
     pub fn build<V: TryFrom<i64>>(
         self,
-        rng: impl Rng,
+        mut rng: impl Rng,
     ) -> Result<Option<(UnauthorizedBundle<V>, BundleMetadata)>, BuildError> {
         // An in-memory bundle proves against its anchor immediately; a deferred-anchor
         // bundle has none, so it can only be built for a PCZT.
@@ -1208,8 +1254,17 @@ impl Builder {
             BuilderAnchor::Fixed(anchor) => anchor,
             BuilderAnchor::Deferred => return Err(BuildError::AnchorRequired),
         };
-        bundle(
-            rng,
+        if let Some(payloads) = &self.opaque_payloads {
+            let outputs = self.outputs.len() + self.changes.len();
+            if payloads.requested_outputs.len() != outputs {
+                return Err(BuildError::PayloadCountMismatch {
+                    outputs,
+                    payloads: payloads.requested_outputs.len(),
+                });
+            }
+        }
+        let built = bundle(
+            &mut rng,
             self.bundle_type,
             self.bundle_version,
             self.flags,
@@ -1217,7 +1272,23 @@ impl Builder {
             self.spends,
             self.outputs,
             self.changes,
-        )
+        )?;
+        let Some((bundle, metadata)) = built else {
+            return Ok(None);
+        };
+        // Apply the final output permutation after normal note encryption and padding.
+        let bundle = match self.opaque_payloads {
+            None => bundle,
+            Some(payloads) => {
+                let ordered = payloads
+                    .in_action_order(bundle.actions().len(), &metadata, &mut rng)
+                    .map_err(BuildError::InvalidFillerPayload)?;
+                bundle
+                    .with_opaque_payloads(ordered)
+                    .expect("fresh Ironwood bundle with one payload per action")
+            }
+        };
+        Ok(Some((bundle, metadata)))
     }
 
     /// Builds a bundle containing the given spent notes and outputs along with their
@@ -1227,6 +1298,9 @@ impl Builder {
         self,
         rng: impl Rng,
     ) -> Result<(crate::pczt::Bundle, BundleMetadata), BuildError> {
+        if self.opaque_payloads.is_some() {
+            return Err(BuildError::OpaquePayloadsInPczt);
+        }
         // The PCZT bundle's `anchor` field is required (public API), so a deferred-anchor
         // bundle carries the empty-tree root purely as a placeholder alongside the
         // deferral flag; a PCZT serializer emits the anchor as absent.
@@ -1784,6 +1858,25 @@ impl MaybeSigned {
 }
 
 impl<P: fmt::Debug, V> Bundle<InProgress<P, Unauthorized>, V> {
+    /// Attaches payloads in action order before computing the signature digests.
+    /// Payloads affect the signatures but are not an input to the proof.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BundleError::OpaquePayloadsNotSupported`] if this is not an Ironwood bundle,
+    /// [`BundleError::OpaquePayloadsAlreadySet`] if it already has opaque payloads, or
+    /// [`BundleError::PayloadCountMismatch`] if `opaque_payloads` does not have one entry per
+    /// action.
+    pub fn with_opaque_payloads(
+        self,
+        opaque_payloads: OpaquePayloads,
+    ) -> Result<Self, BundleError> {
+        if self.opaque_payloads().is_some() {
+            return Err(BundleError::OpaquePayloadsAlreadySet);
+        }
+        self.set_opaque_payloads(opaque_payloads)
+    }
+
     /// Loads the signature digests into this bundle, preparing it for signing.
     ///
     /// `sighashes` supplies the digest each signature signs: a `[u8; 32]` for a bundle
@@ -2252,7 +2345,7 @@ pub mod testing {
         }
     }
 
-    fn shared_anchor_notes(
+    pub(super) fn shared_anchor_notes(
         sk: SpendingKey,
         values: &[NoteValue],
         note_version: NoteVersion,

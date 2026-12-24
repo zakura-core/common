@@ -1,6 +1,6 @@
 //! Full-width anchor encoding and conditional membership equality checks.
 
-use alloc::{format, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
 
 use crate::backend::ff::{Field, PrimeField};
 use crate::backend::halo2_proofs::{
@@ -15,12 +15,12 @@ use crate::{NoteVersion, note::testing::arb_note, value::NoteValue};
 use super::super::{
     FIELD_BYTES, Fp, RootConfig, assign_free_advice,
     tree::{
-        DEPTH, Digest, LegacyLeaf, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryAnchor, RecoveryPath,
-        RecoveryTree,
+        DEPTH, DIGEST_BYTES, Digest, LegacyLeaf, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryAnchor,
+        RecoveryPath, RecoveryTree,
     },
 };
 
-/// Enough rows for the value witness, both root limbs, and the equality gate.
+/// Enough rows for the value witness, all root limbs, and the equality gate.
 const ROOT_TEST_ROW_LOG: u32 = 4;
 /// Keep these cheap gate checks broad without repeating the full recovery layout.
 const ROOT_TEST_CASES: u32 = 32;
@@ -95,7 +95,8 @@ proptest! {
         let recovered: Vec<_> = limbs.into_iter()
             .flat_map(|limb| limb.to_repr()[..ROOT_LIMB_BYTES].to_vec())
             .collect();
-        prop_assert_eq!(recovered, root);
+        prop_assert_eq!(&recovered[..DIGEST_BYTES], &root);
+        prop_assert!(recovered[DIGEST_BYTES..].iter().all(|byte| *byte == 0));
         for limb in limbs {
             prop_assert!(limb.to_repr()[ROOT_LIMB_BYTES..].iter().all(|byte| *byte == 0));
         }
@@ -125,23 +126,22 @@ proptest! {
 
     #[test]
     fn native_path_preserves_recovery_hash_conventions(circuit in arb_root_fixture()) {
-        // Duplicate the documented wire contexts here, not the implementation's
-        // constants: a changed context must invalidate this compatibility check.
-        const LEAF_CONTEXT: &str = "Zcash Ironwood recovery leaf v1";
-        const NODE_CONTEXT: &str = "Zcash Ironwood recovery interior node v1";
-        let mut expected = blake3::derive_key(LEAF_CONTEXT, &circuit.path.leaf);
+        // Rebuild the path directly from its wire encoding, independently of the
+        // native helpers.
+        let mut expected = blake2s_simd::Params::new()
+            .personal(b"IRW1Leaf").hash(&circuit.path.leaf);
         for (level, sibling) in circuit.path.siblings.iter().enumerate() {
-            let mut hasher = blake3::Hasher::new_derive_key(
-                &format!("{NODE_CONTEXT}, level {level}"),
-            );
+            let mut tag = *b"IRW1Nod\0";
+            tag[7] = level as u8;
+            let mut hasher = blake2s_simd::Params::new().personal(&tag).to_state();
             if circuit.path.position.rotate_right(level as u32) & 1 == 0 {
-                hasher.update(&expected).update(sibling);
+                hasher.update(expected.as_bytes()).update(sibling);
             } else {
-                hasher.update(sibling).update(&expected);
+                hasher.update(sibling).update(expected.as_bytes());
             }
-            expected = *hasher.finalize().as_bytes();
+            expected = hasher.finalize();
         }
-        prop_assert_eq!(circuit.path.native_root(), expected);
+        prop_assert_eq!(circuit.path.native_root(), expected.as_bytes());
     }
 
     #[test]

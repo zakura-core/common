@@ -6,11 +6,11 @@
 
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 
-use crate::backend::halo2_gadgets::blake2b::binary::{CapturedHash, CapturedHashes};
-use crate::backend::halo2_proofs::plonk::{
-    Circuit, ConstraintSystem,
-    hinoki::{CellAddress, CircuitLayout, advice_column_index},
+use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
+    CapturedHash, CapturedHashes,
 };
+use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
+use hinoki::{CellAddress, CircuitLayout, advice_column_index};
 
 use super::super::{
     Config, Fp, IronwoodJoinSplit, PRF_EXPAND_PERSONALIZATION, ROOT_LIMBS, ROOT_REGION,
@@ -100,7 +100,7 @@ impl<const N: usize> Layout<N> {
                 cells.sort_unstable_by_key(|&(_, row)| row);
                 cells
                     .try_into()
-                    .map_err(|_| String::from("expected both limbs of each recovery root"))
+                    .map_err(|_| String::from("expected all limbs of each recovery root"))
             })
             .collect::<Result<Vec<_>, _>>()?
             .try_into()
@@ -113,7 +113,7 @@ impl<const N: usize> Layout<N> {
             .chain(&hardware)
             .any(|&(column, _)| column != membership)
         {
-            return Err("recovery leaf or root cell outside the membership column".into());
+            return Err("recovery cell outside the membership column".into());
         }
 
         let hashes = match (hashes, hash_lengths) {
