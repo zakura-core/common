@@ -153,10 +153,7 @@ fn add_three<const N: usize>(
 #[derive(Clone, Copy)]
 pub(crate) enum Mixing {
     Standard,
-    #[cfg(feature = "unstable-hinoki-temporary-products")]
-    Temporary {
-        final_use: bool,
-    },
+    Temporary { final_use: bool },
 }
 
 impl Mixing {
@@ -172,7 +169,6 @@ impl Mixing {
                 Some(word) => add_three(circuit, a, b, word),
                 None => add(circuit, a, b, true),
             },
-            #[cfg(feature = "unstable-hinoki-temporary-products")]
             Self::Temporary { .. } => {
                 let sum = add_temporary(circuit, a, b)?;
                 match message {
@@ -200,7 +196,6 @@ impl Mixing {
             state[b] = xor_rotated_right(&state[b], &state[c], t)?;
             // An odd rotation moves temporary carries into the next addition.
             // Commit alternating bits unless this is the last use of the lane.
-            #[cfg(feature = "unstable-hinoki-temporary-products")]
             if let Self::Temporary { final_use: false } = self
                 && t % 2 == 1
             {
@@ -214,7 +209,6 @@ impl Mixing {
 }
 
 /// Alternate temporary and committed carries to bound the product depth.
-#[cfg(feature = "unstable-hinoki-temporary-products")]
 fn add_temporary<const N: usize>(
     circuit: &mut BinaryCircuitBuilder,
     a: &Word<N>,
