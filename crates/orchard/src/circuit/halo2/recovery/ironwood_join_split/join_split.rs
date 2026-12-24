@@ -92,7 +92,8 @@ impl<const N: usize> JoinSplitVerifier<N> {
     /// nullifier.
     ///
     /// The caller must check that the anchor is a root of the tree, that
-    /// `key_switch_root` is the root of the [`KeySwitchTree`](super::KeySwitchTree) after
+    /// `key_switch_root` is the root of the
+    /// [`KeySwitchTree`](crate::circuit::KeySwitchTree) after
     /// the anchor's block on the active chain, that `sighash` is the digest of the
     /// transaction, that the transaction's value balances add up, and that no nullifier
     /// repeats across the transaction or the chain.

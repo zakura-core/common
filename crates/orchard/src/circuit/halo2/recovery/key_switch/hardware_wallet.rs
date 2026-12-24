@@ -3,7 +3,7 @@
 //! to its keys and checks what it approves with these alone. The statement that opens
 //! the commitment is `circuit::KeySwitchAuthKey`, behind the `recovery-circuit` feature.
 //!
-//! With the `key-switch-device` feature, [`device`] proves key switch authorization on
+//! With the `key-switch-device` feature, `device` proves key switch authorization on
 //! the device itself, without `std`.
 
 use alloc::vec::Vec;
