@@ -1,5 +1,6 @@
 //! Public instance columns and the bounds used to pack their cells.
 
+use alloc::vec::Vec;
 use ff::PrimeField;
 use pasta_curves::pallas::Base as Fp;
 
@@ -97,8 +98,10 @@ pub enum InstanceValue {
 /// An [`InstanceShape`] as a device key's bytes hold it. Serde reaches the
 /// shape only through this module, as the `with` of the relation's field, so
 /// the public types have no serde impls.
-#[cfg(feature = "device-key")]
+#[cfg(any(feature = "device-key", feature = "device-prover"))]
 pub(crate) mod stored {
+    use alloc::vec::Vec;
+
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     use super::{InstanceShape, InstanceValue};

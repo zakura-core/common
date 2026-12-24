@@ -1,3 +1,4 @@
+use alloc::vec;
 use group::ff::PrimeField;
 use halo2_proofs::{
     circuit::Layouter,
