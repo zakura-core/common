@@ -436,7 +436,10 @@ impl SaplingToIronwood {
         let value = (**value).clone();
         shared.root.bind(
             layouter.namespace(|| "recovery root"),
-            input.map(|input| input.path.root(Pool::Sapling)),
+            input.and_then(|input| {
+                let root = input.path.root(Pool::Sapling);
+                root.map_or_else(Value::unknown, Value::known)
+            }),
             &value,
         )?;
         let limbs = opened

@@ -189,7 +189,7 @@ fn only_a_zero_value_input_can_omit_membership() {
             values,
             FIXTURE_OUTPUTS,
             |_| {},
-            |inputs| inputs[1].path.siblings[1][0] ^= 1,
+            |inputs| inputs[1].path.siblings[1].as_mut().unwrap()[0] ^= 1,
         );
         assert_eq!(proves(&circuit, &instance), accepted, "{values:?}");
     }
