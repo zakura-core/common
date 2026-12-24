@@ -1,9 +1,20 @@
 //! Hinoki BLAKE2s suite. Fixed digests use 32-byte BLAKE2s.
 //! Variable streams use BLAKE2Xs with unknown output length, as specified in
 //! https://www.blake2.net/blake2x.pdf sections 2 and 3.
+use std::sync::LazyLock;
+
 use blake2s_simd::{OUTBYTES, Params, State};
 
 pub(super) const PERSONAL: &[u8; 8] = b"HinokiS1";
+
+static XOF_PARAMS: LazyLock<Params> = LazyLock::new(|| {
+    let mut p = Params::new();
+    p.fanout(0)
+        .max_depth(0)
+        .max_leaf_length(OUTBYTES as u32)
+        .inner_hash_length(OUTBYTES);
+    p
+});
 
 /// Prefix each context by its length. Personalization versions these labeled
 /// digests, and with them each stream that `expand` derives from one.
@@ -67,6 +78,67 @@ impl Reader {
             out.len() as u64 <= LIMIT - self.position,
             "BLAKE2Xs stream exhausted"
         );
+        let degree = blake2s_simd::many::degree();
+        if crate::hash_opt::enabled() && degree > 1 && out.len() >= 4 * OUTBYTES {
+            let base_xof = &*XOF_PARAMS;
+            // Drain any unaligned prefix so the multi-lane loop is 32-byte block aligned.
+            let misalign = (self.position % OUTBYTES as u64) as usize;
+            if misalign != 0 {
+                let index = (self.position / OUTBYTES as u64) as u32;
+                if self.cached != Some(index) {
+                    let mut p = base_xof.clone();
+                    p.node_offset(UNKNOWN | u64::from(index));
+                    self.block = *p.hash(&self.root).as_array();
+                    self.cached = Some(index);
+                }
+                let len = out.len().min(OUTBYTES - misalign);
+                out[..len].copy_from_slice(&self.block[misalign..misalign + len]);
+                self.position += len as u64;
+                out = &mut out[len..];
+            }
+            if degree >= 8 {
+                while out.len() >= 8 * OUTBYTES {
+                    let base_index = (self.position / OUTBYTES as u64) as u32;
+                    let params: [Params; 8] = std::array::from_fn(|j| {
+                        let mut p = base_xof.clone();
+                        p.node_offset(UNKNOWN | u64::from(base_index + j as u32));
+                        p
+                    });
+                    let mut jobs: [blake2s_simd::many::HashManyJob<'_>; 8] =
+                        std::array::from_fn(|j| {
+                            blake2s_simd::many::HashManyJob::new(&params[j], &self.root)
+                        });
+                    blake2s_simd::many::hash_many(jobs.iter_mut());
+                    for (j, job) in jobs.iter().enumerate() {
+                        out[j * OUTBYTES..(j + 1) * OUTBYTES]
+                            .copy_from_slice(job.to_hash().as_array());
+                    }
+                    self.position += (8 * OUTBYTES) as u64;
+                    out = &mut out[8 * OUTBYTES..];
+                }
+            }
+            if degree >= 4 {
+                while out.len() >= 4 * OUTBYTES {
+                    let base_index = (self.position / OUTBYTES as u64) as u32;
+                    let params: [Params; 4] = std::array::from_fn(|j| {
+                        let mut p = base_xof.clone();
+                        p.node_offset(UNKNOWN | u64::from(base_index + j as u32));
+                        p
+                    });
+                    let mut jobs: [blake2s_simd::many::HashManyJob<'_>; 4] =
+                        std::array::from_fn(|j| {
+                            blake2s_simd::many::HashManyJob::new(&params[j], &self.root)
+                        });
+                    blake2s_simd::many::hash_many(jobs.iter_mut());
+                    for (j, job) in jobs.iter().enumerate() {
+                        out[j * OUTBYTES..(j + 1) * OUTBYTES]
+                            .copy_from_slice(job.to_hash().as_array());
+                    }
+                    self.position += (4 * OUTBYTES) as u64;
+                    out = &mut out[4 * OUTBYTES..];
+                }
+            }
+        }
         while !out.is_empty() {
             let index = (self.position / OUTBYTES as u64) as u32;
             if self.cached != Some(index) {
@@ -141,5 +213,27 @@ mod tests {
         stream.set_position(LIMIT - 1);
         stream.fill(&mut [0]);
         stream.fill(&mut [0]);
+    }
+
+    #[test]
+    fn batched_xof_matches_single_block_reference_across_alignments() {
+        let seed: [u8; OUTBYTES] = std::array::from_fn(|i| (i * 19 + 3) as u8);
+        for start_pos in [0u64, 1, 15, 31, 32, 33, 255, 256] {
+            for len in [
+                0, 1, 3, 16, 31, 32, 33, 64, 127, 128, 129, 255, 256, 257, 513, 4096,
+            ] {
+                let mut ref_stream = salts(&seed);
+                ref_stream.set_position(start_pos);
+                let mut expected = vec![0u8; len];
+                for chunk in expected.chunks_mut(16) {
+                    ref_stream.fill(chunk);
+                }
+                let mut actual_stream = salts(&seed);
+                actual_stream.set_position(start_pos);
+                let mut actual = vec![0u8; len];
+                actual_stream.fill(&mut actual);
+                assert_eq!(actual, expected, "start={start_pos} len={len}");
+            }
+        }
     }
 }

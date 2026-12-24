@@ -1190,6 +1190,39 @@ impl<'a> BindingWeights<'a> {
     fn apply(&self, mut add_bit: impl FnMut(usize, Gf)) -> Gf {
         let mut constant = Gf::ZERO;
         let mut weights = crate::suite::weights(&self.seed);
+        if crate::hash_opt::enabled() {
+            let mut rem_bytes: usize = self
+                .placement
+                .bindings
+                .iter()
+                .map(|b| b.width * 16)
+                .sum();
+            let mut buf = [0u8; 256]; // 16 weights = 8 BLAKE2Xs blocks per AVX2 batch
+            let mut pos = 0usize;
+            let mut len = 0usize;
+            for binding in &self.placement.bindings {
+                for i in 0..binding.width {
+                    if pos == len {
+                        let take = rem_bytes.min(buf.len());
+                        weights.fill(&mut buf[..take]);
+                        rem_bytes -= take;
+                        pos = 0;
+                        len = take;
+                    }
+                    let weight = Gf::from_bytes(buf[pos..pos + 16].try_into().unwrap());
+                    pos += 16;
+                    add_bit(self.placement.address(binding.start + i), weight);
+                    match &binding.bits {
+                        BoundBits::Cell(slot) if i < slot.width => add_bit(slot.bit + i, weight),
+                        BoundBits::Constant(value) if value[i / 8] >> (i % 8) & 1 != 0 => {
+                            constant += weight;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return constant;
+        }
         for binding in &self.placement.bindings {
             for i in 0..binding.width {
                 let mut weight = [0; 16];

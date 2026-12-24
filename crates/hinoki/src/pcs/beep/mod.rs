@@ -487,6 +487,21 @@ fn random_field(stream: &mut crate::suite::Reader) -> F {
 
 pub(super) fn random_fields(count: usize) -> Option<Vec<F>> {
     let mut stream = random_stream()?;
+    if crate::hash_opt::enabled() && count >= 8 {
+        let mut out = Vec::with_capacity(count);
+        let mut buf = [0u8; 256]; // 16 F128 elements = 8 BLAKE2Xs blocks per AVX2 batch
+        let mut rem = count;
+        while rem > 0 {
+            let take = rem.min(16);
+            let bytes = take * size_of::<F>();
+            stream.fill(&mut buf[..bytes]);
+            for chunk in buf[..bytes].as_chunks::<16>().0 {
+                out.push(F::from_bytes(*chunk));
+            }
+            rem -= take;
+        }
+        return Some(out);
+    }
     Some((0..count).map(|_| random_field(&mut stream)).collect())
 }
 
