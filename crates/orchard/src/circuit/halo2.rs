@@ -1722,9 +1722,9 @@ mod fingerprint;
 #[cfg(feature = "recovery-circuit")]
 mod recovery;
 
-/// A checked fixture for benchmarking the experimental Ironwood recovery prover.
+/// Checked fixtures for benchmarking the experimental recovery provers.
 #[cfg(feature = "recovery-circuit")]
-pub use recovery::RecoveryBenchmarkFixture;
+pub use recovery::{OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture};
 
 #[cfg(all(test, feature = "prover-fingerprint"))]
 mod prover_fingerprint;

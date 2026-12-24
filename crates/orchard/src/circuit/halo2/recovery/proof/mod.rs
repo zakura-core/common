@@ -15,7 +15,7 @@ use super::{
 
 mod binary;
 mod layout;
-mod preimages;
+pub(super) mod preimages;
 
 /// Preserve the domain of the original signed recovery transcript.
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/ironwood-bitz-signed-recovery/native-pallas/v1";
@@ -179,7 +179,7 @@ impl<const N: usize> RecoveryKey<N> {
 /// Membership alone allows the same note in two slots. Enforce distinct
 /// nullifiers here, including for zero-valued inputs. A transaction validator
 /// must also check other proofs and the spent nullifier set.
-fn distinct_nullifiers<const N: usize>(instances: &[&[Fp]]) -> bool {
+pub(super) fn distinct_nullifiers<const N: usize>(instances: &[&[Fp]]) -> bool {
     let Some(nullifiers) = instances
         .get(PRIMARY_COLUMN)
         .and_then(|column| column.get(NULLIFIER_ROW..commitment_row(N)))
@@ -221,18 +221,19 @@ pub(super) fn paths<const N: usize>(inputs: &[InputNote; N]) -> Result<[Recovery
         .map_err(|_| "expected one recovery path per input".into())
 }
 
-fn instance_refs(instances: &[Vec<Fp>]) -> Vec<&[Fp]> {
+pub(super) fn instance_refs(instances: &[Vec<Fp>]) -> Vec<&[Fp]> {
     instances.iter().map(Vec::as_slice).collect()
 }
 
 /// Pin the signed statement shape of a JoinSplit of `notes` inputs and outputs,
 /// independently of any particular witness.
 fn instance_shape(notes: usize) -> InstanceShape {
-    InstanceShape::new(instance_columns(notes))
+    recovery_shape(notes, BALANCE_ROW + 1)
 }
 
-/// The bounds of each public value of that statement, by column.
-fn instance_columns(notes: usize) -> Vec<Vec<InstanceValue>> {
+/// The shape of a recovery statement of `notes` inputs and outputs, with the value
+/// balances of `pools` pools.
+pub(super) fn recovery_shape(notes: usize, pools: usize) -> InstanceShape {
     let mut columns = vec![Vec::new(); INSTANCE_COLUMNS];
     columns[PRIMARY_COLUMN] = vec![InstanceValue::Field; primary_len(notes)];
     for (limb, value) in columns[PRIMARY_COLUMN][ROOT_ROW..ROOT_ROW + ROOT_LIMBS]
@@ -248,8 +249,8 @@ fn instance_columns(notes: usize) -> Vec<Vec<InstanceValue>> {
             InstanceValue::Unsigned((SIGHASH_WORD_BYTES * u8::BITS as usize) as u8);
             SIGHASH_WORDS
         ];
-    columns[BALANCE_COLUMN] = vec![InstanceValue::Signed(BALANCE_BITS); BALANCE_ROW + 1];
-    columns
+    columns[BALANCE_COLUMN] = vec![InstanceValue::Signed(BALANCE_BITS); pools];
+    InstanceShape::new(columns)
 }
 
 #[cfg(test)]

@@ -93,7 +93,7 @@ impl LegacyLeaf {
 }
 
 // The final byte of each parent tag is its zero-based height above the leaves.
-type Personalization = [u8; blake2s_simd::PERSONALBYTES];
+pub(super) type Personalization = [u8; blake2s_simd::PERSONALBYTES];
 pub(super) const LEAF_TAG: Personalization = *b"IRW1Leaf";
 const EMPTY_TAG: Personalization = *b"IRW1Empt";
 
@@ -108,7 +108,8 @@ pub(super) fn node_tag(level: usize) -> Personalization {
     tag
 }
 
-fn tree_hash(personal: Personalization, input: &[u8]) -> Digest {
+/// BLAKE2s-256 of `input` under `personal`, which every recovery tree hashes with.
+pub(super) fn tree_hash(personal: Personalization, input: &[u8]) -> Digest {
     blake2s_simd::Params::new()
         .hash_length(DIGEST_BYTES)
         .personal(&personal)

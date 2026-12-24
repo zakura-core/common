@@ -19,7 +19,7 @@ use crate::backend::halo2_proofs::{
 };
 use crate::constants::L_VALUE;
 
-use super::{BALANCE_ROW, Cell, Fp};
+use super::{Cell, Fp};
 
 const WIDTH: usize = 3;
 const RATE: usize = 2;
@@ -161,12 +161,14 @@ impl BalanceConfig {
         }
     }
 
-    /// Bind the signed difference between input and output note values to the instance.
+    /// Bind the signed difference between input and output note values to row
+    /// `balance_row` of the instance.
     pub(super) fn enforce(
         &self,
         mut layouter: impl Layouter<Fp>,
         inputs: &[Cell],
         outputs: &[Cell],
+        balance_row: usize,
     ) -> Result<(), Error> {
         for value in inputs.iter().chain(outputs) {
             layouter.assign_region(
@@ -223,7 +225,7 @@ impl BalanceConfig {
                 Ok((sum, shifted))
             },
         )?;
-        layouter.constrain_instance(total.cell(), self.balance, BALANCE_ROW)?;
+        layouter.constrain_instance(total.cell(), self.balance, balance_row)?;
         // [-2^63, 2^63 - 1] becomes [0, 2^64 - 1] after the offset.
         layouter.assign_region(
             || "signed balance range",
@@ -256,8 +258,8 @@ fn copy_or_zero(
 
 #[cfg(test)]
 mod tests {
-    use super::super::encode_balance;
     use super::super::proof::PROFILE;
+    use super::super::{BALANCE_ROW, encode_balance};
     use super::*;
     use crate::backend::ff::PrimeField;
     use crate::backend::halo2_proofs::{
@@ -335,7 +337,7 @@ mod tests {
                     ))
                 },
             )?;
-            config.enforce(layouter, &inputs, &outputs)
+            config.enforce(layouter, &inputs, &outputs, BALANCE_ROW)
         }
     }
 

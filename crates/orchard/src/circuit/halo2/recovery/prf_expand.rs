@@ -23,6 +23,8 @@ use crate::note::PRF_EXPAND_PERSONALIZATION;
 // so it restates the ones it uses here and nowhere else. The tests check each of them
 // against the crate's own derivations, which go through `PrfExpand`.
 
+/// The domain of `PrfExpand::ORCHARD_RCM`.
+pub(super) const RCM_DOMAIN: u8 = 0x05;
 /// The domain of `PrfExpand::ORCHARD_ASK`.
 pub(super) const ASK_DOMAIN: u8 = 0x06;
 /// The domain of `PrfExpand::ORCHARD_NK`.
