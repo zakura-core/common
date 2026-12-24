@@ -15,24 +15,25 @@ use crate::backend::halo2_gadgets::{
     },
 };
 use crate::backend::halo2_proofs::{circuit::Layouter, plonk::Error};
+use crate::backend::pasta_curves::pallas::Base as Fp;
 use crate::note::Rho;
 use hinoki::{BinaryCircuitBuilder, BinaryWire};
 
 use super::{
-    Cell, FIELD_BYTES, Fp, WORD_BITS, WORD_BYTES,
+    super::ironwood_join_split::{Cell, FIELD_BYTES, WORD_BITS, WORD_BYTES},
     static_tree::Pool,
     wires::{BYTE_BITS, constants},
 };
 
 /// The group whose hash to the base field every hash to an x-coordinate uses.
-pub(super) const CURVE_ID: &str = "pallas";
+pub(crate) const CURVE_ID: &str = "pallas";
 /// The domain of the hash. It stands for the number of a ZIP that is not assigned yet.
 const DOMAIN: &str = "z.cash:ZIP-XXXX-rho";
 /// The byte length of the pool identifier in the hash.
 const POOL_BYTES: usize = 8;
 
 /// The integer that the hash from a nullifier of `pool` reduces.
-pub(super) fn integer(pool: Pool, nullifier: &[u8; FIELD_BYTES]) -> [u64; DIGEST_WORDS] {
+pub(crate) fn integer(pool: Pool, nullifier: &[u8; FIELD_BYTES]) -> [u64; DIGEST_WORDS] {
     let mut message = pool.name().as_bytes().to_vec();
     message.resize(POOL_BYTES, 0);
     message.extend_from_slice(nullifier);
@@ -41,7 +42,7 @@ pub(super) fn integer(pool: Pool, nullifier: &[u8; FIELD_BYTES]) -> [u64; DIGEST
 
 /// The `rho` of the output that takes the place of the note of `pool` with `nullifier`, or
 /// `None` if the hash is zero.
-pub(super) fn output_rho(pool: Pool, nullifier: &[u8; FIELD_BYTES]) -> Option<Rho> {
+pub(crate) fn output_rho(pool: Pool, nullifier: &[u8; FIELD_BYTES]) -> Option<Rho> {
     let mut bytes = [0; DIGEST_WORDS * WORD_BYTES];
     for (bytes, word) in bytes
         .as_chunks_mut()
@@ -56,7 +57,7 @@ pub(super) fn output_rho(pool: Pool, nullifier: &[u8; FIELD_BYTES]) -> Option<Rh
 }
 
 /// [`integer`] over binary wires, from the bits of the nullifier.
-pub(super) fn binary_integer(
+pub(crate) fn binary_integer(
     circuit: &mut BinaryCircuitBuilder,
     pool: Pool,
     nullifier: &[BinaryWire],
@@ -69,7 +70,7 @@ pub(super) fn binary_integer(
 }
 
 /// The `rho` in the Pallas relation, from the words of [`integer`].
-pub(super) fn map(
+pub(crate) fn map(
     reduction: &ReductionConfig,
     swu: &SimplifiedSwuConfig,
     mut layouter: impl Layouter<Fp>,

@@ -10,21 +10,28 @@ use crate::backend::halo2_gadgets::utilities::hinoki::{
     chacha20::keystream,
     hash_to_field::hash_to_field,
 };
-use crate::backend::pasta_curves::arithmetic::CurveAffine;
+use crate::backend::pasta_curves::{
+    arithmetic::CurveAffine,
+    pallas::{self, Base as Fp},
+};
 use crate::constants::{KEY_DIVERSIFICATION_PERSONALIZATION, L_VALUE};
+use crate::hardware_wallet::KEY_BYTES;
 use crate::keys::{FullViewingKey, KDF_ORCHARD_PERSONALIZATION};
 use crate::note::{ExtractedNoteCommitment, NoteVersion, PRF_EXPAND_PERSONALIZATION};
 use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 
 use super::super::{
-    Fp, KEY_BYTES, NOTES, ROOT_LIMBS,
-    output_rho::{self, CURVE_ID},
-    pallas,
-    prf_expand::{PSI_DOMAIN, RCM_DOMAIN},
-    proof::preimages::known,
-    static_tree::{CIPHERTEXT_BYTES, DEPTH, Pool, root},
-    tree::ROOT_LIMB_BYTES,
-    wires::{BYTE_BITS, KEY_WORDS, Word, constants, inputs, words},
+    gadget::{
+        NOTES,
+        output_rho::{self, CURVE_ID},
+        prf_expand::{PSI_DOMAIN, RCM_DOMAIN},
+        static_tree::{CIPHERTEXT_BYTES, DEPTH, Pool, root},
+        wires::{BYTE_BITS, KEY_WORDS, Word, constants, inputs, words},
+    },
+    ironwood_join_split::{
+        proof::preimages::known,
+        tree::{ROOT_LIMB_BYTES, ROOT_LIMBS},
+    },
 };
 use super::{FIELDS, INPUT_WORDS, InputNote};
 

@@ -20,6 +20,7 @@ use crate::backend::group::Curve;
 use crate::{
     Note, NoteVersion,
     builder::testing::arb_spendable_note,
+    hardware_wallet::KEY_BYTES,
     note::{ExtractedNoteCommitment, RandomSeed},
     value::{NoteValue, ValueSum},
 };
@@ -30,9 +31,11 @@ use proptest::{
 };
 
 use super::super::{
-    FIELD_BYTES, KEY_BYTES, NOTES, OutputNote, SIGHASH_BYTES,
-    static_tree::{CIPHERTEXT_BYTES, Pool, StaticLeaf, StaticTree},
-    tree::RecoveryAnchor,
+    gadget::{
+        NOTES,
+        static_tree::{CIPHERTEXT_BYTES, Pool, StaticLeaf, StaticTree},
+    },
+    ironwood_join_split::{FIELD_BYTES, OutputNote, SIGHASH_BYTES, tree::RecoveryAnchor},
 };
 use super::native::{AFTER_ZIP_212, BEFORE_ZIP_212, DIVERSIFIER_BYTES, InputNote, SpendAuthority};
 use super::{Instance, SaplingToIronwood, output_rho, proof::SaplingRecoveryKey};

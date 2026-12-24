@@ -6,13 +6,18 @@ use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
     CapturedHashes, message_bits,
 };
 use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
+use crate::backend::pasta_curves::pallas::Base as Fp;
 use crate::keys::FullViewingKey;
 use hinoki::{CellAddress, CircuitLayout, HinokiKey, HinokiProof};
 
 use super::super::{
-    Fp, NOTES, ROOT_LIMBS, ROOT_REGION,
-    proof::{PROFILE, distinct_nullifiers, instance_refs, preimages, recovery_shape},
-    row_log,
+    gadget::NOTES,
+    ironwood_join_split::{
+        ROOT_REGION,
+        proof::{PROFILE, distinct_nullifiers, instance_refs, preimages, recovery_shape},
+        row_log,
+        tree::ROOT_LIMBS,
+    },
 };
 use super::{
     BALANCES, FIELDS, FIELDS_REGION, INPUT_WORDS, Instance, OrchardToIronwood, WORDS_REGION,

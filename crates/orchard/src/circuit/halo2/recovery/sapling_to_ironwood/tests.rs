@@ -6,13 +6,19 @@ use zip32::ChildIndex;
 
 use crate::backend::ff::{Field, PrimeField};
 use crate::backend::halo2_proofs::{circuit::Value, dev::MockProver, plonk::Circuit};
+use crate::backend::pasta_curves::pallas::Base as Fp;
+use crate::hardware_wallet::KEY_BYTES;
 use crate::value::ValueSum;
 
 use super::super::{
-    Fp, KEY_BYTES, NOTES,
-    proof::{instance_refs, preimages::known},
-    row_log,
-    static_tree::{CIPHERTEXT_BYTES, StaticLeaf},
+    gadget::{
+        NOTES,
+        static_tree::{CIPHERTEXT_BYTES, StaticLeaf},
+    },
+    ironwood_join_split::{
+        proof::{instance_refs, preimages::known},
+        row_log,
+    },
 };
 use super::{
     Instance, SaplingToIronwood,
