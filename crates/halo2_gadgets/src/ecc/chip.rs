@@ -27,11 +27,15 @@ pub(crate) mod layout_dump;
 pub(super) mod mul;
 pub(super) mod mul_fixed;
 pub(crate) mod projective;
+#[cfg(feature = "unstable-hinoki")]
+mod simplified_swu;
 pub(super) mod witness_point;
 
 pub use complete_add::{CompleteAddChip, CompleteAddConfig};
 pub use complete_curve::CompleteCurveConfig;
 pub use constants::*;
+#[cfg(feature = "unstable-hinoki")]
+pub use simplified_swu::{SimplifiedSwuConfig, twist_abscissa};
 
 // Exposed for Sinsemilla.
 pub(crate) use mul::incomplete::DoubleAndAdd;

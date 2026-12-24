@@ -8,7 +8,9 @@ use halo2_proofs::plonk::Circuit;
 use hinoki::{BinaryCircuitBuilder, BinaryWire, CellAddress, CircuitLayout, advice_column_index};
 use pasta_curves::pallas;
 
-use crate::utilities::hinoki::binary_arx::{Word, commit_word, constant_word, mix, try_word};
+use crate::utilities::hinoki::binary_arx::{
+    Word, commit_word, constant_word, derive_word, mix, try_word,
+};
 
 use super::{
     BLAKE2B_ROTATIONS, BLOCK_BYTES, BLOCK_WORDS, BinaryCapture, COUNTER_WORD, DIGEST_WORDS,
@@ -68,6 +70,31 @@ pub fn hash_288(
     for (i, output) in digest.iter_mut().enumerate() {
         let half = array::from_fn(|bit| h[i / 2][(i % 2) * 32 + bit].clone());
         *output = commit_word(circuit, half)?;
+    }
+    Ok(digest)
+}
+
+/// Hash as [`hash`] does, with a digest of `WORDS` 64-bit words, for a digest that goes on
+/// to other gates. BLAKE2b hashes the digest length too, so this is not a truncation.
+///
+/// The digest wires need not be allocated slots. [`BinaryCircuitBuilder::assign`] allocates
+/// one before it is bound to a cell.
+///
+/// # Errors
+///
+/// As for [`hash`].
+pub fn hash_unassigned<const WORDS: usize>(
+    circuit: &mut BinaryCircuitBuilder,
+    personalization: &[u8; PERSONALIZATION_BYTES],
+    message: &[BinaryWire],
+) -> Result<[[BinaryWire; WORD_BITS]; WORDS], &'static str> {
+    const { assert!(1 <= WORDS && WORDS <= DIGEST_WORDS) };
+    let digest_bytes = (WORDS * super::WORD_BYTES) as u8;
+    let initial = initial_state(personalization, digest_bytes).map(constant_word::<WORD_BITS>);
+    let state = hash_blocks(circuit, initial, 0, message, CompressionLayout::Standard)?;
+    let mut digest = array::from_fn(|_| constant_word(0));
+    for (output, word) in digest.iter_mut().zip(state) {
+        *output = derive_word(circuit, word)?;
     }
     Ok(digest)
 }
@@ -1374,8 +1401,16 @@ mod tests {
                         let message: Vec<_> = inputs.iter().map(|_| builder.input().unwrap()).collect();
                         let digest = hash(&mut builder, &personalization, &message).unwrap();
                         let digest_slots: Vec<_> = digest.iter().flatten().map(|bit| builder.wire_index(bit).unwrap()).collect();
+                        // A 256-bit digest has its own parameter block.
+                        let short: [_; 4] = hash_unassigned(&mut builder, &personalization, &message).unwrap();
+                        let short_slots: Vec<_> = short.into_iter().flatten().map(|bit| {
+                            let bit = builder.assign(bit, None).unwrap();
+                            builder.wire_index(&bit).unwrap()
+                        }).collect();
                         let circuit = builder.build().unwrap();
                         let bits = circuit.evaluate(&inputs).unwrap();
+                        let short = blake2b_simd::Params::new().hash_length(32).personal(&personalization).hash(&bytes[..length]);
+                        prop_assert!(short_slots.into_iter().map(|slot| bits[slot]).eq(short.as_bytes().iter().copied().flat_map(byte_bits)));
                         let actual: Vec<_> = digest_slots.into_iter().map(|slot| bits[slot]).collect();
                         let expected = blake2b_simd::Params::new().personal(&personalization).hash(&bytes[..length]);
                         let expected: Vec<_> = expected.as_bytes().iter().copied().flat_map(byte_bits).collect();
