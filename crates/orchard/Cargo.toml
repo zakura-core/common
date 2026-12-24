@@ -101,8 +101,8 @@ circuit-fixtures = ["orchard-legacy?/circuit-fixtures", "circuit"]
 # An experimental model of the ZIP 2005 recovery circuit, the IronwoodJoinSplit
 # statement, proved with the Hinoki backend.
 recovery-circuit = ["dep:blake2s_simd", "backend-halo2", "circuit", "dep:hinoki", "orchard-legacy/hinoki", "test-dependencies"]
-# Experimental Bonsai W375 verification gadget for circuit tests.
-w375-circuit = ["recovery-circuit", "hinoki/unstable-temporary-products"]
+# Experimental Bonsai Lite verification gadget for circuit tests.
+bonsai-lite = ["recovery-circuit", "hinoki/unstable-temporary-products"]
 weighted-merkle = []
 x86_64-asm = ["sensei?/x86_64-asm", "orchard-legacy?/x86_64-asm"]
 aarch64-asm = ["sensei?/aarch64-asm", "orchard-legacy?/aarch64-asm"]
