@@ -38,12 +38,32 @@ pub(super) fn reduce_masked(
         prover.map(|(witness, _)| witness),
         prover.map(|(_, masks)| &masks[affine_words..affine_words + 2 * layout.rounds]),
     )?;
-    let (lane_point, packed_point) = terminal.point.split_at(PACKING_LOG);
-    let packed_eq = equality_table(packed_point);
-    let lane_weights: [F; LANES] = equality_table(lane_point)
-        .try_into()
-        .unwrap_or_else(|_| unreachable!("one weight per bit of a packed word"));
-    let lane_weights = lane_weights.map(|w| w * terminal.weight);
+    let (packed_eq, lane_weights) = if let Some((lane_eq, mid_eq, columns)) = terminal.verifier_eq {
+        let packed_eq = kronecker_eq(&mid_eq, &columns, layout.witness_words);
+        let lane_weights = lane_eq.map(|w| w * terminal.weight);
+        (packed_eq, lane_weights)
+    } else {
+        let (lane_point, packed_point) = terminal.point.split_at(PACKING_LOG);
+        let packed_eq = if cfg!(feature = "experimental-circuit")
+            && prover.is_none_or(|(w, _)| {
+                w.words
+                    .get(2 * layout.witness_words..)
+                    .is_none_or(|tail| tail.iter().all(|&word| word == 0))
+            }) {
+            let mid_len = shape.log_rows() - PACKING_LOG;
+            let (mid_point, col_point) = packed_point.split_at(mid_len);
+            let mid_eq = equality_table(mid_point);
+            let col_eq = equality_table(col_point);
+            kronecker_eq(&mid_eq, &col_eq, layout.witness_words)
+        } else {
+            equality_table(packed_point)
+        };
+        let lane_weights: [F; LANES] = equality_table(lane_point)
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("one weight per bit of a packed word"));
+        let lane_weights = lane_weights.map(|w| w * terminal.weight);
+        (packed_eq, lane_weights)
+    };
     let slices = prover.map(|(witness, _)| tensor_slices(&packed_eq, witness));
     // Include the inherited mask claim as its value times the product of
     // all address coordinates. Its Boolean cube sum is that value, and it
@@ -83,6 +103,50 @@ struct Terminal {
     point: Vec<F>,
     target: F,
     weight: F,
+    verifier_eq: Option<([F; LANES], Vec<F>, Vec<F>)>,
+}
+
+/// Build the truncated Kronecker product `out[c * lo.len() + r] = lo[r] * hi[c]`
+/// for indices `0..limit` in a single pass with zero intermediate doubling rounds.
+fn kronecker_eq(lo: &[F], hi: &[F], limit: usize) -> Vec<F> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let lo_len = lo.len();
+    debug_assert!(lo_len > 0 && limit <= lo_len * hi.len());
+    let mut out = vec![F::ZERO; limit];
+    let fill_chunk = |base_block: usize, dst: &mut [F]| {
+        let mut off = 0usize;
+        let mut blk = base_block;
+        while off < dst.len() {
+            let take = (dst.len() - off).min(lo_len);
+            let scalar = hi[blk];
+            if binary_field::opt_f_enabled() {
+                binary_field::mul_scalar_into(&lo[..take], &mut dst[off..off + take], scalar);
+            } else {
+                for (o, &l) in dst[off..off + take].iter_mut().zip(&lo[..take]) {
+                    *o = l * scalar;
+                }
+            }
+            off += take;
+            blk += 1;
+        }
+    };
+    #[cfg(feature = "multicore")]
+    if limit >= 32_768 && crate::multicore::current_num_threads() > 1 {
+        let total_blocks = limit.div_ceil(lo_len);
+        let workers = crate::multicore::current_num_threads().min(12);
+        let blocks_per_chunk = total_blocks.div_ceil(workers).max(1);
+        let chunk_elems = blocks_per_chunk * lo_len;
+        out.par_chunks_mut(chunk_elems)
+            .enumerate()
+            .for_each(|(chunk_idx, dst)| {
+                fill_chunk(chunk_idx * blocks_per_chunk, dst);
+            });
+        return out;
+    }
+    fill_chunk(0, &mut out);
+    out
 }
 
 fn bit_sumcheck(
@@ -274,6 +338,7 @@ fn bit_sumcheck(
         point,
         target,
         weight: weights[0],
+        verifier_eq: None,
     })
 }
 
@@ -465,6 +530,7 @@ fn bit_sumcheck_lowmem(
         point,
         target,
         weight: weights[0],
+        verifier_eq: None,
     })
 }
 
@@ -508,33 +574,87 @@ fn verify_bit_sumcheck(
         point.push(message_round(exchange, None, None, round, &mut target)?);
     }
     let (row_point, column_point) = point.split_at(shape.log_rows());
-    let rows = equality_table(row_point);
-    let columns = equality_table(column_point);
-    let mut weight = terms.into_iter().fold(F::ZERO, |value, (r, c)| {
+    let (rows, columns, lane_mid) = if cfg!(feature = "experimental-circuit") {
+        let (lane_point, mid_point) = row_point.split_at(PACKING_LOG);
+        let lane_eq_vec = equality_table(lane_point);
+        let mid_eq = equality_table(mid_point);
+        let columns = equality_table(column_point);
+        let rows = kronecker_eq(&lane_eq_vec, &mid_eq, shape.rows());
+        let lane_eq: [F; LANES] = lane_eq_vec
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("one weight per bit of a packed word"));
+        (rows, columns, Some((lane_eq, mid_eq)))
+    } else {
+        (
+            equality_table(row_point),
+            equality_table(column_point),
+            None,
+        )
+    };
+    let mut weight = if cfg!(feature = "experimental-circuit") && terms.len() >= 2 {
+        let col_dots: Vec<F> = terms.iter().map(|(_, c)| dot(&columns, c)).collect();
         #[cfg(feature = "multicore")]
-        let row_dot = if rows.len() >= 8192
-            && cfg!(feature = "experimental-circuit")
-            && crate::multicore::current_num_threads() > 1
+        let row_dots: Vec<F> = if rows.len() >= 8192 && crate::multicore::current_num_threads() > 1
         {
             let chunk = rows.len().div_ceil(12).max(2048);
+            let n_terms = terms.len();
             rows.par_chunks(chunk)
-                .zip(r.par_chunks(chunk))
-                .map(|(a, b)| dot(a, b))
-                .the_best_reduce(|| F::ZERO, |a, b| a + b)
+                .enumerate()
+                .map(|(chunk_idx, r_chunk)| {
+                    let start = chunk_idx * chunk;
+                    let end = start + r_chunk.len();
+                    terms
+                        .iter()
+                        .map(|(r, _)| dot(r_chunk, &r[start..end]))
+                        .collect::<Vec<_>>()
+                })
+                .the_best_reduce(
+                    || vec![F::ZERO; n_terms],
+                    |mut a, b| {
+                        for (x, y) in a.iter_mut().zip(b) {
+                            *x += y;
+                        }
+                        a
+                    },
+                )
         } else {
-            dot(&rows, &r)
+            terms.iter().map(|(r, _)| dot(&rows, r)).collect()
         };
         #[cfg(not(feature = "multicore"))]
-        let row_dot = dot(&rows, &r);
-        value + row_dot * dot(&columns, &c)
-    });
+        let row_dots: Vec<F> = terms.iter().map(|(r, _)| dot(&rows, r)).collect();
+        row_dots
+            .into_iter()
+            .zip(col_dots)
+            .fold(F::ZERO, |acc, (rd, cd)| acc + rd * cd)
+    } else {
+        terms.into_iter().fold(F::ZERO, |value, (r, c)| {
+            #[cfg(feature = "multicore")]
+            let row_dot = if rows.len() >= 8192
+                && cfg!(feature = "experimental-circuit")
+                && crate::multicore::current_num_threads() > 1
+            {
+                let chunk = rows.len().div_ceil(12).max(2048);
+                rows.par_chunks(chunk)
+                    .zip(r.par_chunks(chunk))
+                    .map(|(a, b)| dot(a, b))
+                    .the_best_reduce(|| F::ZERO, |a, b| a + b)
+            } else {
+                dot(&rows, &r)
+            };
+            #[cfg(not(feature = "multicore"))]
+            let row_dot = dot(&rows, &r);
+            value + row_dot * dot(&columns, &c)
+        })
+    };
     if let Some(binary) = binary {
         weight += binary.evaluate(&rows, &columns);
     }
+    let verifier_eq = lane_mid.map(|(lane_eq, mid_eq)| (lane_eq, mid_eq, columns));
     Some(Terminal {
         point,
         target,
         weight,
+        verifier_eq,
     })
 }
 
@@ -612,6 +732,27 @@ fn sum_pair([a, b]: [F; 2], [c, d]: [F; 2]) -> [F; 2] {
 
 fn bind(values: &mut Vec<F>, x: F) {
     if crate::binary_field::opt_f_enabled() {
+        #[cfg(feature = "multicore")]
+        if values.len() >= 16384
+            && cfg!(feature = "experimental-circuit")
+            && crate::multicore::current_num_threads() > 1
+        {
+            let chunk = (values.len().div_ceil(12).max(4096) + 1) & !1;
+            values.par_chunks_mut(chunk).for_each(|part| {
+                binary_field::bind_pairs_in_place(part, x);
+            });
+            let mut dst = chunk / 2;
+            let mut src = chunk;
+            while src < values.len() {
+                let part_len = (values.len() - src).min(chunk);
+                let half = part_len / 2;
+                values.copy_within(src..src + half, dst);
+                dst += half;
+                src += part_len;
+            }
+            values.truncate(dst);
+            return;
+        }
         binary_field::bind_pairs_in_place(values, x);
         values.truncate(values.len() / 2);
         return;
@@ -943,5 +1084,37 @@ mod tests {
             assert_eq!(round(x), target);
         }
         assert_eq!(target, evaluate(&point));
+    }
+
+    #[test]
+    fn kronecker_eq_and_parallel_bind_match_reference() {
+        let point: Vec<F> = (0..17)
+            .map(|i| F::from_bits((i as u128 + 3).wrapping_mul(0x9e37_79b9_7f4a_7c15)))
+            .collect();
+        let full = equality_table(&point);
+        let (lo_pt, hi_pt) = point.split_at(9);
+        let lo = equality_table(lo_pt);
+        let hi = equality_table(hi_pt);
+        for limit in [0usize, 1, 511, 512, 513, 31_422, 65_536, 72_083, full.len()] {
+            assert_eq!(
+                kronecker_eq(&lo, &hi, limit),
+                full[..limit],
+                "limit={limit}"
+            );
+        }
+
+        let x = F::from_bits(0xdead_beef_cafe_babe_0123_4567_89ab_cdef);
+        let original: Vec<F> = (0..32_768)
+            .map(|i| F::from_bits((i as u128 + 1).wrapping_mul(0x1357_9bdf_2468_ace1)))
+            .collect();
+        let expected: Vec<F> = original
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[a, b]| interpolate(a, b, x))
+            .collect();
+        let mut actual = original;
+        bind(&mut actual, x);
+        assert_eq!(actual, expected);
     }
 }

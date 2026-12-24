@@ -77,6 +77,74 @@ pub(super) struct Claim<'a> {
     pub(super) sumcheck_weights: &'a [F],
 }
 
+/// `D[m] = sum_j bit_m(lane_weights[j]) * dual[j]`.
+fn bit_dual_transposed(lane_weights: &[F; LANES], dual: &[F; LANES]) -> [F; LANES] {
+    let mut d = [F::ZERO; LANES];
+    for (&w, &basis_dual) in lane_weights.iter().zip(dual) {
+        let mut bits = w.bits();
+        while bits != 0 {
+            d[bits.trailing_zeros() as usize] += basis_dual;
+            bits &= bits - 1;
+        }
+    }
+    d
+}
+
+/// Evaluate `sum_k bit_k(word) * coeffs[k]` for a single word without building a 64 KiB table.
+fn bit_linear_single(coeffs: &[F], word: F) -> F {
+    let mut acc = F::ZERO;
+    let mut bits = word.bits();
+    while bits != 0 {
+        acc += coeffs[bits.trailing_zeros() as usize];
+        bits &= bits - 1;
+    }
+    acc
+}
+
+/// Compute `packed_map[i] = sum_j dual[j] * B(X^i * lane_weights[j])` via the
+/// Hankel identity `packed_map[i] = dot(B_ext[i..i+128], D)` where
+/// `B_ext[s] = B(X^s mod (X^128 + X^7 + X^2 + X + 1))`.
+fn packed_map_hankel(gamma: &[F], lane_weights: &[F; LANES], dual: &[F; LANES]) -> Vec<F> {
+    let mut b_ext = [F::ZERO; 2 * LANES - 1];
+    b_ext[..LANES].copy_from_slice(gamma);
+    for s in LANES..2 * LANES - 1 {
+        b_ext[s] = b_ext[s - 128] + b_ext[s - 127] + b_ext[s - 126] + b_ext[s - 121];
+    }
+    let d = bit_dual_transposed(lane_weights, dual);
+    (0..LANES).map(|i| dot(&b_ext[i..i + LANES], &d)).collect()
+}
+
+/// Prover dual of `packed_map_hankel`: accumulate
+/// `values[k] += sum_{i,j} bit_k(X^i * lane_weights[j]) * dual[j] * slices[i]`
+/// as a length-128 convolution followed by polynomial reduction mod `X^128 + X^7 + X^2 + X + 1`.
+fn prover_slice_values_hankel(
+    slices: &[F; LANES],
+    lane_weights: &[F; LANES],
+    dual: &[F; LANES],
+    values: &mut [F; LANES],
+) {
+    let d = bit_dual_transposed(lane_weights, dual);
+    let d_rev: [F; LANES] = std::array::from_fn(|k| d[LANES - 1 - k]);
+    let mut conv = [F::ZERO; 2 * LANES - 1];
+    for (s, dst) in conv.iter_mut().enumerate() {
+        let i_lo = s.saturating_sub(LANES - 1);
+        let i_hi = s.min(LANES - 1) + 1;
+        let len = i_hi - i_lo;
+        let d_start = (LANES - 1) - (s - i_lo);
+        *dst = dot(&slices[i_lo..i_hi], &d_rev[d_start..d_start + len]);
+    }
+    for s in (LANES..2 * LANES - 1).rev() {
+        let c = conv[s];
+        conv[s - 128] += c;
+        conv[s - 127] += c;
+        conv[s - 126] += c;
+        conv[s - 121] += c;
+    }
+    for (v, &c) in values.iter_mut().zip(&conv[..LANES]) {
+        *v += c;
+    }
+}
+
 pub(super) fn reduce(
     exchange: &mut Exchange<'_>,
     claim: Claim<'_>,
@@ -104,25 +172,8 @@ pub(super) fn reduce(
         // Q_{word,k} is a bit-linear map of the word weight. Evaluate it
         // against the existing tensor slices locally. None of those slices
         // are sent to the verifier.
-        if crate::binary_field::opt_f_enabled() {
-            let mut shifted_weights = [[F::ZERO; LANES]; LANES];
-            for (j, &weight) in claim.lane_weights.iter().enumerate() {
-                let mut cur = weight;
-                for row in &mut shifted_weights {
-                    row[j] = cur;
-                    cur = cur.mul_by_x();
-                }
-            }
-            for (i, &slice) in slices.iter().enumerate() {
-                for (j, &dual) in basis.dual.iter().enumerate() {
-                    let contribution = dual * slice;
-                    let mut coordinates = shifted_weights[i][j].bits();
-                    while coordinates != 0 {
-                        values[coordinates.trailing_zeros() as usize] += contribution;
-                        coordinates &= coordinates - 1;
-                    }
-                }
-            }
+        if cfg!(feature = "experimental-circuit") || crate::binary_field::opt_f_enabled() {
+            prover_slice_values_hankel(slices, claim.lane_weights, &basis.dual, &mut values);
         } else {
             for (i, &slice) in slices.iter().enumerate() {
                 let beta = F::from_bits(1 << i);
@@ -162,55 +213,23 @@ pub(super) fn reduce(
 
     // Batch both linear checks after A has been absorbed. Squaring A
     // cancels the quadratic seed terms without an extra product proof.
-    let batch = BitLinearMap::new(&gamma);
     let a_sq = if crate::binary_field::opt_f_enabled() {
         a.square()
     } else {
         a * a
     };
-    let target =
-        dot(&gamma, &values) + rho * batch.at(0, &claim.target.to_bytes()) + a_sq + eta * a;
-    let packed_map = if crate::binary_field::opt_f_enabled() {
-        let mut sums = vec![F::ZERO; LANES];
-        for (&weight, &dual) in claim.lane_weights.iter().zip(&basis.dual) {
-            let mut cur = weight;
-            for dst in &mut sums {
-                *dst += dual * batch.at(0, &cur.to_bytes());
-                cur = cur.mul_by_x();
-            }
-        }
-        sums
+    let (target, packed_map) = if cfg!(feature = "experimental-circuit")
+        || crate::binary_field::opt_f_enabled()
+    {
+        let target =
+            dot(&gamma, &values) + rho * bit_linear_single(&gamma, claim.target) + a_sq + eta * a;
+        let packed_map = packed_map_hankel(&gamma, claim.lane_weights, &basis.dual);
+        (target, packed_map)
     } else {
-        #[cfg(feature = "multicore")]
-        if cfg!(feature = "experimental-circuit") && crate::multicore::current_num_threads() > 1 {
-            (0..LANES)
-                .into_par_iter()
-                .with_min_len(LANES.div_ceil(12))
-                .map(|i| {
-                    let beta = F::from_bits(1 << i);
-                    claim.lane_weights.iter().zip(&basis.dual).fold(
-                        F::ZERO,
-                        |sum, (&weight, &dual)| {
-                            sum + dual * batch.at(0, &(beta * weight).to_bytes())
-                        },
-                    )
-                })
-                .collect::<Vec<_>>()
-        } else {
-            (0..LANES)
-                .map(|i| {
-                    let beta = F::from_bits(1 << i);
-                    claim.lane_weights.iter().zip(&basis.dual).fold(
-                        F::ZERO,
-                        |sum, (&weight, &dual)| {
-                            sum + dual * batch.at(0, &(beta * weight).to_bytes())
-                        },
-                    )
-                })
-                .collect::<Vec<_>>()
-        }
-        #[cfg(not(feature = "multicore"))]
-        (0..LANES)
+        let batch = BitLinearMap::new(&gamma);
+        let target =
+            dot(&gamma, &values) + rho * batch.at(0, &claim.target.to_bytes()) + a_sq + eta * a;
+        let packed_map = (0..LANES)
             .map(|i| {
                 let beta = F::from_bits(1 << i);
                 claim
@@ -221,7 +240,8 @@ pub(super) fn reduce(
                         sum + dual * batch.at(0, &(beta * weight).to_bytes())
                     })
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (target, packed_map)
     };
     let packed_map = BitLinearMap::new(&packed_map);
     let mask_multiplier = dot(&basis.dual, &gamma);
@@ -234,6 +254,7 @@ pub(super) fn reduce(
             .map(|word| packed_map.at(0, &word.to_bytes()))
             .collect::<Vec<_>>()
     };
+    weights.reserve_exact(claim.sumcheck_weights.len() + LANES + 2);
     if crate::binary_field::opt_f_enabled() {
         let base = weights.len();
         weights.resize(base + claim.sumcheck_weights.len(), F::ZERO);
@@ -261,5 +282,62 @@ mod tests {
                 assert_eq!(BASIS.trace_zero(F::from_bits(1 << i) * dual), i != j);
             }
         }
+    }
+
+    #[test]
+    fn hankel_packed_map_and_prover_values_match_direct_reference() {
+        let basis = &*BASIS;
+        let gamma: Vec<F> = (0..LANES)
+            .map(|i| {
+                F::from_bits(
+                    (i as u128 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15_0123_4567_89ab_cdef),
+                )
+            })
+            .collect();
+        let lane_weights: [F; LANES] = std::array::from_fn(|i| {
+            F::from_bits((i as u128 + 13).wrapping_mul(0xfedc_ba98_7654_3210_1122_3344_5566_7789))
+        });
+        let slices: [F; LANES] = std::array::from_fn(|i| {
+            F::from_bits((i as u128 + 29).wrapping_mul(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f11))
+        });
+        let target = F::from_bits(0xdead_beef_cafe_babe_1357_2468_9ace_bdf1);
+
+        let batch = BitLinearMap::new(&gamma);
+        assert_eq!(
+            bit_linear_single(&gamma, target),
+            batch.at(0, &target.to_bytes())
+        );
+
+        let expected_map: Vec<F> = (0..LANES)
+            .map(|i| {
+                let beta = F::from_bits(1 << i);
+                lane_weights
+                    .iter()
+                    .zip(&basis.dual)
+                    .fold(F::ZERO, |sum, (&weight, &dual)| {
+                        sum + dual * batch.at(0, &(beta * weight).to_bytes())
+                    })
+            })
+            .collect();
+        assert_eq!(
+            packed_map_hankel(&gamma, &lane_weights, &basis.dual),
+            expected_map
+        );
+
+        let mut expected_values = [F::ZERO; LANES];
+        for (i, &slice) in slices.iter().enumerate() {
+            let beta = F::from_bits(1 << i);
+            for (&weight, &dual) in lane_weights.iter().zip(&basis.dual) {
+                let contribution = dual * slice;
+                let mut coordinates = (beta * weight).bits();
+                while coordinates != 0 {
+                    expected_values[coordinates.trailing_zeros() as usize] += contribution;
+                    coordinates &= coordinates - 1;
+                }
+            }
+        }
+        let mut actual_values = [F::ZERO; LANES];
+        prover_slice_values_hankel(&slices, &lane_weights, &basis.dual, &mut actual_values);
+        assert_eq!(actual_values, expected_values);
     }
 }
