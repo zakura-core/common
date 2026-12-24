@@ -27,6 +27,7 @@ std = ["reddsa/std"]
 circuit = ["std", "dep:halo2_proofs", "dep:halo2_gadgets"]
 # The experimental Hinoki backend and the gadgets that delegate hashes to it.
 hinoki = ["circuit", "halo2_gadgets?/unstable-hinoki"]
+hinoki-temporary-products = ["hinoki", "halo2_gadgets?/unstable-hinoki-temporary-products"]
 multicore = ["halo2_proofs?/multicore", "reddsa/multicore"]
 aarch64-asm = ["pasta_curves/aarch64-asm"]
 portable = ["pasta_curves/portable", "halo2_proofs?/portable"]
