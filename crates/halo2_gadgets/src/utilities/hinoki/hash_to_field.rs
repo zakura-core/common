@@ -142,7 +142,7 @@ mod tests {
             let slots: [_; ELEMENTS] = hash_to_field(&mut circuit, "z.cash:test", "pallas", &wires)
                 .unwrap()
                 .map(|words| words.map(|word| circuit.wire_index(&word[0]).unwrap()));
-            let bits = circuit.build().evaluate(&input).unwrap();
+            let bits = circuit.build().unwrap().evaluate(&input).unwrap();
             let actual = slots.map(|words| {
                 words.map(|slot| {
                     (0..WORD_BITS).fold(0, |word, bit| word | u64::from(bits[slot + bit]) << bit)

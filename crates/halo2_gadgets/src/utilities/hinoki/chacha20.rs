@@ -95,7 +95,7 @@ mod tests {
                     circuit.wire_index(&bit).unwrap()
                 })
                 .collect();
-            let bits = circuit.build().evaluate(&key).unwrap();
+            let bits = circuit.build().unwrap().evaluate(&key).unwrap();
             let expected = KEYSTREAM
                 .iter()
                 .flat_map(|byte| (0..u8::BITS).map(move |bit| byte >> bit & 1 != 0));

@@ -278,15 +278,20 @@ impl HinokiKey {
     ///
     /// # Panics
     ///
-    /// Panics if the circuit's projection is aligned. Alignment reorders the
-    /// sumchecks for the verifier, and a device key keeps only the ordinary
-    /// order.
+    /// Panics if the circuit's projection is aligned or it has temporary
+    /// products. Alignment reorders the sumchecks for the verifier, and a
+    /// device key keeps only the ordinary order.
     pub fn into_device(self) -> DeviceKey {
         let mut key = self;
         let projection = key.relation.binary.projection.as_ref();
         assert!(
             projection.is_none_or(|plan| !plan.is_aligned()),
             "a device key can't use aligned projection"
+        );
+        assert_eq!(
+            key.relation.binary.temporary_count(),
+            0,
+            "a device key can't use temporary products"
         );
         key.relation.binary.compact();
         DeviceKey { key }

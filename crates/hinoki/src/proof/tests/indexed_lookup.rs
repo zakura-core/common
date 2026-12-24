@@ -1,6 +1,6 @@
 use super::super::{HinokiKey, HinokiProof, OpeningProfile, Relation};
 use crate::{BinaryCircuit, InstanceShape};
-use ff::Field;
+use ff::{Field, PrimeField};
 use halo2_proofs::plonk::backend::assemble;
 use halo2_proofs::{
     circuit::{Layouter, SimpleFloorPlanner, Value},
@@ -175,8 +175,15 @@ impl Circuit<Fp> for MixedLookups {
     }
 }
 
-/// The key of `circuit`'s tables, with masked gates.
-fn mixed_lookups_key(circuit: &MixedLookups) -> HinokiKey {
+/// The key of `circuit`'s tables, with masked gates and the binary circuit `binary`.
+fn mixed_lookups_key(circuit: &MixedLookups, binary: BinaryCircuit) -> HinokiKey {
+    try_mixed_lookups_key(circuit, binary).unwrap()
+}
+
+fn try_mixed_lookups_key(
+    circuit: &MixedLookups,
+    binary: BinaryCircuit,
+) -> Result<HinokiKey, String> {
     let profile = OpeningProfile {
         ladder: "beep-mask-pallas-compact:6-8",
         row_log: Some(16),
@@ -190,18 +197,18 @@ fn mixed_lookups_key(circuit: &MixedLookups) -> HinokiKey {
     let relation = Relation::compile_binary(
         &data,
         InstanceShape::unbounded([]),
-        BinaryCircuit::default(),
+        binary,
         false,
         Some(128),
     )
     .unwrap();
-    HinokiKey::from_relation(relation, b"test circuit", profile).unwrap()
+    HinokiKey::from_relation(relation, b"test circuit", profile)
 }
 
 #[test]
 fn split_indexed_tables_round_trip_with_masked_gates() {
     let circuit = MixedLookups::valid();
-    let key = mixed_lookups_key(&circuit.without_witnesses());
+    let key = mixed_lookups_key(&circuit.without_witnesses(), BinaryCircuit::default());
     // Each indexed table lowers to one selection shared by its queries.
     assert_eq!(key.relation.selections.len(), 2);
 
@@ -212,7 +219,7 @@ fn split_indexed_tables_round_trip_with_masked_gates() {
 
     let mut changed_table = circuit.clone();
     changed_table.table_delta = Fp::ONE;
-    let other_key = mixed_lookups_key(&changed_table);
+    let other_key = mixed_lookups_key(&changed_table, BinaryCircuit::default());
     assert_ne!(key.circuit_digest(), other_key.circuit_digest());
     assert!(!other_key.verify(&[], &proof));
 
@@ -243,8 +250,162 @@ fn split_indexed_tables_round_trip_with_masked_gates() {
 #[test]
 fn device_key_proves_lookups_as_the_stock_key() {
     let circuit = MixedLookups::valid();
-    let keys =
-        super::binary_circuit::DeviceKeys::new(|| mixed_lookups_key(&circuit.without_witnesses()));
+    let keys = super::binary_circuit::DeviceKeys::new(|| {
+        mixed_lookups_key(&circuit.without_witnesses(), BinaryCircuit::default())
+    });
     let bytes = keys.prove(&circuit, &[], &[]).expect("a lookup proof");
     assert!(keys.verify(&[], &bytes));
+}
+
+#[test]
+fn temporary_products_round_trip_with_compact_opening_work() {
+    let circuit = MixedLookups::valid();
+    // Indexed tables select compact opening nonces. Exercise their byte count
+    // with the extra initial field and a round of temporary products.
+    let mut builder = BinaryCircuit::builder();
+    let a = builder.input().unwrap();
+    let b = builder.input().unwrap();
+    let x = builder
+        .transient(a.clone(), [a.clone(), b.clone()])
+        .unwrap();
+    let y = builder.transient(b.clone(), [a, b]).unwrap();
+    builder.and(&x, &y).unwrap();
+    let layered = mixed_lookups_key(&circuit.without_witnesses(), builder.build().unwrap());
+    assert!(layered.relation.compact_opening_work());
+    let proof = layered
+        .prove_circuit_with_binary(&circuit, &[], &[true, false])
+        .unwrap();
+    let bytes = proof.to_bytes();
+    let verifier = layered.into_verifier();
+    let decoded = verifier.decode_proof(&bytes).unwrap();
+    assert!(verifier.verify(&[], &decoded));
+    assert!(verifier.decode_proof(&bytes[..bytes.len() - 1]).is_none());
+}
+
+// A compact opening keeps each work nonce in sixteen bits. The challenge that
+// batches the product checks grows by four coordinates with every nested
+// level, so key generation stops before its nonce would often need more.
+#[test]
+fn compact_opening_work_bounds_nested_temporaries() {
+    let circuit = MixedLookups::valid();
+    let chain = |levels: usize| {
+        let mut builder = BinaryCircuit::builder();
+        let a = builder.input().unwrap();
+        let b = builder.input().unwrap();
+        let mut carry = a.clone();
+        for _ in 0..levels {
+            carry = builder.transient(a.clone(), [carry, b.clone()]).unwrap();
+        }
+        builder.assign(carry, None).unwrap();
+        try_mixed_lookups_key(&circuit.without_witnesses(), builder.build().unwrap())
+    };
+    let key = chain(169).unwrap();
+    assert!(key.relation.compact_opening_work());
+    let proof = key
+        .prove_circuit_with_binary(&circuit, &[], &[true, false])
+        .unwrap();
+    assert!(key.verify(&[], &proof));
+    assert_eq!(
+        chain(170).unwrap_err(),
+        "temporary products nest too deeply for compact opening work"
+    );
+}
+
+#[derive(Clone)]
+struct BoundLookup([Fp; 3]);
+
+impl Circuit<Fp> for BoundLookup {
+    type Config = (LookupConfig<3>, Column<Advice>);
+    type FloorPlanner = SimpleFloorPlanner;
+
+    fn without_witnesses(&self) -> Self {
+        Self(plain(0))
+    }
+
+    fn configure(cs: &mut ConstraintSystem<Fp>) -> Self::Config {
+        let lookup = LookupConfig::configure(cs, plain(0), [true, false, false]);
+        let aux = cs.advice_column();
+        cs.create_gate("derive the second lookup coordinate", |meta| {
+            let q = meta.query_selector(lookup.selector);
+            let x = meta.query_advice(lookup.advice[0], Rotation::cur());
+            let y = meta.query_advice(lookup.advice[1], Rotation::cur());
+            let a = meta.query_advice(aux, Rotation::cur());
+            // Use a = -(x + 1) so width inference leaves it unrestricted.
+            // The table still checks y = -11 - 17*x.
+            [
+                q.clone() * (a.clone() + x + Expression::Constant(Fp::ONE)),
+                q * (y - a * Fp::from(17) - Expression::Constant(Fp::from(6))),
+            ]
+        });
+        (lookup, aux)
+    }
+
+    fn synthesize(
+        &self,
+        (lookup, aux): Self::Config,
+        mut layouter: impl Layouter<Fp>,
+    ) -> Result<(), Error> {
+        lookup.assign(&mut layouter, (0..TABLE_LEN as u64).map(plain), &[self.0])?;
+        layouter.assign_region(
+            || "negated incremented index",
+            |mut region| {
+                region.assign_advice(
+                    || "negative of index plus one",
+                    aux,
+                    0,
+                    || Value::known(-self.0[0] - Fp::ONE),
+                )?;
+                Ok(())
+            },
+        )
+    }
+}
+
+#[test]
+fn inlining_preserves_binary_bindings_and_indexed_lookup_membership() {
+    let circuit = BoundLookup(plain(23));
+    let profile = OpeningProfile {
+        ladder: "beep-mask-pallas-compact:6-8",
+        row_log: Some(16),
+        recursive_k: 3,
+        query_grinding: 0,
+        final_log: 0,
+    };
+    let compile = |mut builder: crate::BinaryCircuitBuilder| {
+        let wires: Vec<_> = (0..10).map(|_| builder.input().unwrap()).collect();
+        builder.bind((0, 0), &wires).unwrap();
+        HinokiKey::from_circuit_with_separated_binary(
+            11,
+            &circuit.without_witnesses(),
+            b"bound lookup",
+            InstanceShape::unbounded([]),
+            builder.build().unwrap(),
+            profile,
+        )
+        .unwrap()
+    };
+    let original = compile(BinaryCircuit::builder());
+    let key = compile(BinaryCircuit::builder().with_private_advice_inlining());
+    // The binary section pads the arithmetic prefix to a whole column.
+    // Check the actual reads before padding: only the lookup tuple remains.
+    assert_eq!(original.relation.advice_cells().count(), 4);
+    assert_eq!(key.relation.advice_cells().count(), 3);
+    assert_eq!(
+        original.relation.binary_start - key.relation.binary_start,
+        Fp::NUM_BITS as usize
+    );
+    assert_eq!(key.relation.selections.len(), 1);
+    let bits = |index: u16| std::array::from_fn::<_, 10, _>(|i| (index >> i) & 1 != 0);
+    let proof = key
+        .prove_circuit_with_binary(&circuit, &[], &bits(23))
+        .unwrap();
+    assert!(key.verify(&[], &proof));
+    let rejected = |candidate: &BoundLookup, index| {
+        let proof = key.prove_circuit_with_binary(candidate, &[], &bits(index));
+        assert!(!proof.is_ok_and(|proof| key.verify(&[], &proof)));
+    };
+    rejected(&circuit, 22);
+    let mut wrong = circuit.clone();
+    wrong.0[2] = plain(22)[2];
+    rejected(&wrong, 23);
 }

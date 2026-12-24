@@ -9,13 +9,16 @@ use core::array;
 
 use crate::backend::ff::PrimeField;
 use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
-    CapturedHash, hash_288, message_bits,
+    CapturedHash, hash_256s, hash_256s_with_shared_rounds, message_bits,
 };
 use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 
 use super::super::{
     FIELD_BYTES, Fp, NOTES,
-    tree::{DEPTH, DIGEST_BYTES, LEAF_TAG, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryPath, node_tag},
+    tree::{
+        DEPTH, DIGEST_BYTES, LEAF_TAG, LEVEL_BYTE, ROOT_LIMB_BYTES, ROOT_LIMBS, RecoveryPath,
+        node_tag,
+    },
 };
 use super::layout::LEAF_FIELDS;
 
@@ -23,11 +26,11 @@ use super::layout::LEAF_FIELDS;
 const FIELD_BITS: usize = FIELD_BYTES * u8::BITS as usize;
 /// Canonical Pasta field encodings use 255 bits; the final encoding bit is zero.
 const CANONICAL_BITS: usize = Fp::NUM_BITS as usize;
-/// Route siblings in 32-bit groups so each digest has nine whole words.
+/// Route siblings in 32-bit groups so each digest has eight whole words.
 const WORD_BITS: usize = u32::BITS as usize;
 /// Include every word of the digest in the next hash.
 const CV_WORDS: usize = DIGEST_BYTES / core::mem::size_of::<u32>();
-/// Each root limb contains a third of the BLAKE2b-288 digest.
+/// Each root limb carries 96 bits, with zero padding in the final limb.
 const ROOT_LIMB_BITS: usize = ROOT_LIMB_BYTES * u8::BITS as usize;
 
 /// The input count and hash lengths needed to encode binary witnesses.
@@ -48,7 +51,7 @@ pub(super) fn compile(
     leaves: [[CellAddress; LEAF_FIELDS]; NOTES],
     roots: [[CellAddress; ROOT_LIMBS]; NOTES],
     hashes: &[CapturedHash],
-    hash_word_budgets: [usize; 2],
+    prf_budget: usize,
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
     // Each path must bind its own leaf and root cells. The two notes can
     // have equal values, so check physical addresses before allocating wires.
@@ -61,13 +64,15 @@ pub(super) fn compile(
     {
         return Err("repeated recovery leaf or root cell");
     }
-    let [membership_budget, prf_budget] = hash_word_budgets;
+    // Shared parent rounds need binary gates for every addition. Restore the
+    // word-addition budget only after both membership paths are complete.
     let mut builder = Builder {
-        circuit: circuit.with_word_additions(0, membership_budget),
+        circuit: circuit
+            .require_aligned_projection()
+            .with_word_additions(0, 0),
     };
     for (leaf, roots) in leaves.into_iter().zip(roots) {
-        let digest = builder.path(leaf)?;
-        let digest: Vec<_> = digest.into_iter().flatten().collect();
+        let digest = builder.padded_root(leaf)?;
         for (cell, bits) in roots
             .into_iter()
             .zip(digest.as_chunks::<ROOT_LIMB_BITS>().0)
@@ -81,7 +86,7 @@ pub(super) fn compile(
         hash.bind(&mut builder.circuit)?;
         hash_bytes.push(hash.message_bytes());
     }
-    let circuit = builder.circuit.build();
+    let circuit = builder.circuit.build()?;
     let recipe = Recipe {
         input_count: circuit.input_count(),
         hash_bytes,
@@ -175,6 +180,18 @@ impl Builder {
         )
     }
 
+    /// Bind the 256-bit digest as three contiguous limbs with zero high bits.
+    fn padded_root(
+        &mut self,
+        leaf: [CellAddress; LEAF_FIELDS],
+    ) -> Result<Vec<BinaryWire>, &'static str> {
+        let mut bits: Vec<_> = self.path(leaf)?.into_iter().flatten().collect();
+        for _ in bits.len()..ROOT_LIMBS * ROOT_LIMB_BITS {
+            bits.push(self.circuit.assign(BinaryWire::constant(false), None)?);
+        }
+        Ok(bits)
+    }
+
     fn path(
         &mut self,
         leaf_cells: [CellAddress; LEAF_FIELDS],
@@ -188,7 +205,7 @@ impl Builder {
             // Hash all 256 encoding bits, but never let the witness choose bit 255.
             leaf.push(self.assign(BinaryWire::constant(false), None));
         }
-        let mut digest = hash_288(&mut self.circuit, &LEAF_TAG, &leaf)?;
+        let mut digest = hash_256s(&mut self.circuit, &LEAF_TAG, &leaf)?;
         for level in 0..DEPTH {
             let direction = self.input();
             let sibling: [Word; CV_WORDS] = array::from_fn(|_| self.input_word());
@@ -196,7 +213,16 @@ impl Builder {
                 array::from_fn(|i| self.children(&direction, &digest[i], &sibling[i]));
             let (left, right): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
             let block: Vec<_> = left.into_iter().chain(right).flatten().collect();
-            digest = hash_288(&mut self.circuit, &node_tag(level), &block)?;
+            // Only the low bits of the level byte vary across parent tags.
+            const LEVEL_START: usize = LEVEL_BYTE * u8::BITS as usize;
+            const LEVEL_BITS: usize = DEPTH.ilog2() as usize;
+            const _: () = assert!(DEPTH.is_power_of_two());
+            digest = hash_256s_with_shared_rounds(
+                &mut self.circuit,
+                &node_tag(level),
+                &block,
+                LEVEL_START..LEVEL_START + LEVEL_BITS,
+            )?;
         }
         Ok(digest)
     }
@@ -244,18 +270,21 @@ mod tests {
                 siblings: siblings[note],
                 position: positions[note],
             });
-            let mut builder = Builder { circuit: BinaryCircuitBuilder::new() };
+            let mut builder = Builder {
+                circuit: BinaryCircuitBuilder::new().with_constant_folding().require_aligned_projection(),
+            };
             let mut root_slots = Vec::new();
             for note in 0..NOTES {
                 let cells = array::from_fn(|coordinate| (LEAF_COLUMN, note * LEAF_FIELDS + coordinate));
-                let root = builder.path(cells).unwrap();
-                let root: Vec<_> = root.into_iter().flatten().collect();
+                let root = builder.padded_root(cells).unwrap();
                 for (limb, bits) in root.as_chunks::<ROOT_LIMB_BITS>().0.iter().enumerate() {
                     builder.circuit.bind((ROOT_COLUMN, note * ROOT_LIMBS + limb), bits).unwrap();
                 }
                 root_slots.push(root.iter().map(|wire| builder.circuit.wire_index(wire).unwrap()).collect::<Vec<_>>());
             }
-            let circuit = builder.circuit.build();
+            let circuit = builder.circuit.build().unwrap();
+            let layout = circuit.aligned_projection().unwrap();
+            prop_assert!(layout.grouped_blocks >= NOTES * DEPTH);
             let recipe = Recipe { input_count: circuit.input_count(), hash_bytes: Vec::new() };
             let expected_inputs = NOTES * (LEAF_FIELDS * CANONICAL_BITS + DEPTH * (1 + DIGEST_BYTES * u8::BITS as usize));
             prop_assert_eq!(circuit.input_count(), expected_inputs);
@@ -263,7 +292,8 @@ mod tests {
             let bits = circuit.evaluate(&inputs).unwrap();
             for (path, slots) in paths.iter().zip(root_slots) {
                 let actual: Vec<_> = slots.iter().map(|&slot| bits[slot]).collect();
-                let expected: Vec<_> = path.native_root().into_iter().flat_map(byte_bits).collect();
+                let mut expected: Vec<_> = path.native_root().into_iter().flat_map(byte_bits).collect();
+                expected.resize(ROOT_LIMBS * ROOT_LIMB_BITS, false);
                 prop_assert_eq!(actual, expected);
             }
             prop_assert!(circuit.evaluate(&inputs[..inputs.len() - 1]).is_err());

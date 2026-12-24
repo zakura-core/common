@@ -10,7 +10,7 @@ use super::{
     BALANCE_COLUMN, BALANCE_ROW, COMMITMENT_ROW, Fp, INSTANCE_COLUMNS, Instance, IronwoodJoinSplit,
     NOTES, NULLIFIER_ROW, PRIMARY_COLUMN, PRIMARY_LEN, ROOT_LIMBS, ROOT_ROW, ROW_LOG,
     SIGHASH_COLUMN, SIGHASH_WORD_BYTES, SIGHASH_WORDS,
-    tree::{ROOT_LIMB_BYTES, RecoveryPath},
+    tree::{DIGEST_BYTES, ROOT_LIMB_BYTES, RecoveryPath},
 };
 
 mod binary;
@@ -26,9 +26,8 @@ const KEY_DIGEST: &[u8] =
 /// The net value leaving the pool uses the complete signed i64 range.
 const BALANCE_BITS: u8 = i64::BITS as u8;
 
-/// Budgets for three-operand word additions in BLAKE2b-288 membership and
-/// BLAKE2b PRFexpand. The compact proof also reserves masking words.
-const RECOVERY_HASH_WORD_BUDGETS: [usize; 2] = [3_900, 1_400];
+/// Three-operand word additions for delegated BLAKE2b PRFexpand calls.
+const PRF_WORD_BUDGET: usize = 1_400;
 
 /// BEEP parameters for every Recovery proof: compact masking for zero knowledge,
 /// with fixed Johnson slacks and 18 bits of query grinding.
@@ -68,7 +67,7 @@ impl RecoveryKey {
         Ok(key)
     }
 
-    /// Only the fixture generator and the opening-profile test use an unpinned key.
+    /// Compile without enforcing the pinned digest so tests can inspect the result.
     #[cfg(test)]
     pub(super) fn compile_for_test(
         circuit: &IronwoodJoinSplit<true>,
@@ -87,7 +86,7 @@ impl RecoveryKey {
             layout.leaves,
             layout.roots,
             &layout.hashes,
-            RECOVERY_HASH_WORD_BUDGETS,
+            PRF_WORD_BUDGET,
         )?;
         let key = HinokiKey::from_circuit_with_separated_binary(
             ROW_LOG,
@@ -217,8 +216,12 @@ fn instance_refs(instances: &[Vec<Fp>]) -> Vec<&[Fp]> {
 fn instance_shape() -> InstanceShape {
     let mut columns = vec![Vec::new(); INSTANCE_COLUMNS];
     columns[PRIMARY_COLUMN] = vec![InstanceValue::Field; PRIMARY_LEN];
-    for value in &mut columns[PRIMARY_COLUMN][ROOT_ROW..ROOT_ROW + ROOT_LIMBS] {
-        *value = InstanceValue::Unsigned((ROOT_LIMB_BYTES * u8::BITS as usize) as u8);
+    for (limb, value) in columns[PRIMARY_COLUMN][ROOT_ROW..ROOT_ROW + ROOT_LIMBS]
+        .iter_mut()
+        .enumerate()
+    {
+        let bytes = (DIGEST_BYTES - limb * ROOT_LIMB_BYTES).min(ROOT_LIMB_BYTES);
+        *value = InstanceValue::Unsigned((bytes * u8::BITS as usize) as u8);
     }
     debug_assert_eq!(NULLIFIER_ROW, ROOT_ROW + ROOT_LIMBS);
     debug_assert_eq!(COMMITMENT_ROW, NULLIFIER_ROW + NOTES);
@@ -248,6 +251,23 @@ mod tests {
         value::{NoteValue, ValueSum},
     };
     use hinoki::{BinaryCircuit, CellAddress};
+
+    #[test]
+    fn recovery_circuit_and_verifying_key_are_pinned() {
+        // Pin the compiled relation separately from the domain and opening parameters.
+        // This covers the shared BLAKE2s-256 parent rounds and the captured BLAKE2b-512 calls.
+        const CIRCUIT_DIGEST: [u8; 32] = [
+            0x64, 0x9c, 0x5f, 0x47, 0x34, 0x6c, 0x2d, 0xb3, 0x4a, 0x43, 0xe7, 0x8c, 0xb2, 0x33,
+            0x03, 0x95, 0x50, 0xba, 0xc3, 0xe1, 0x38, 0xfc, 0x15, 0xf6, 0xb7, 0xaa, 0xd9, 0x9b,
+            0x1a, 0xe4, 0x8c, 0x43,
+        ];
+        let (circuit, _) = join_split_fixture();
+        let circuit = circuit.with_blake2b::<true>().without_witnesses();
+        let key = RecoveryKey::compile_for_test(&circuit, PROFILE).unwrap();
+        let verifier = key.key.into_verifier();
+        assert_eq!(verifier.circuit_digest(), CIRCUIT_DIGEST);
+        assert_eq!(verifier.key_digest().as_slice(), KEY_DIGEST);
+    }
 
     #[test]
     fn rejects_a_valid_raw_proof_with_a_repeated_nullifier() {
@@ -295,7 +315,7 @@ mod tests {
                 leaves,
                 roots,
                 &layout.hashes,
-                RECOVERY_HASH_WORD_BUDGETS,
+                PRF_WORD_BUDGET,
             );
             assert_eq!(result.unwrap_err(), "repeated recovery leaf or root cell");
         };
@@ -346,7 +366,7 @@ mod tests {
         let compile = |cells: &[(CellAddress, usize)]| {
             let mut binary = BinaryCircuitBuilder::new()
                 .with_constant_folding()
-                .with_word_additions(0, RECOVERY_HASH_WORD_BUDGETS[1]);
+                .with_word_additions(0, PRF_WORD_BUDGET);
             for &(cell, bits) in cells {
                 let wires: Vec<_> = (0..bits).map(|_| binary.input().unwrap()).collect();
                 binary.bind(cell, &wires).unwrap();
@@ -359,7 +379,7 @@ mod tests {
                 &circuit,
                 TRANSCRIPT_DOMAIN,
                 instance_shape(),
-                binary.build(),
+                binary.build().unwrap(),
                 PROFILE,
             )
         };
@@ -397,7 +417,7 @@ mod tests {
                 layout.leaves,
                 layout.roots,
                 hashes,
-                RECOVERY_HASH_WORD_BUDGETS,
+                PRF_WORD_BUDGET,
             )
             .unwrap();
             HinokiKey::from_circuit_with_separated_binary(
@@ -510,6 +530,14 @@ mod tests {
             extra[column].push(Fp::ZERO);
             assert!(!shape.accepts(&instance_refs(&extra)));
         }
+        // Only eight bytes of the 32-byte anchor remain after two 12-byte limbs.
+        let mut changed = canonical.clone();
+        let last = ROOT_ROW + ROOT_LIMBS - 1;
+        changed[PRIMARY_COLUMN][last] = Fp::from(u64::MAX);
+        assert!(shape.accepts(&instance_refs(&changed)));
+        changed[PRIMARY_COLUMN][last] += Fp::ONE;
+        assert!(!shape.accepts(&instance_refs(&changed)));
+
         for (column, row, bytes) in (ROOT_ROW..NULLIFIER_ROW)
             .map(|row| (PRIMARY_COLUMN, row, ROOT_LIMB_BYTES))
             .chain((0..SIGHASH_WORDS).map(|row| (SIGHASH_COLUMN, row, SIGHASH_WORD_BYTES)))
