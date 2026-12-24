@@ -4,12 +4,18 @@
 //! layer. The circuit checks validity, including the final public key root.
 
 use super::{
-    BYTES, CHAINS, CONTEXT, DIGEST_DOMAIN, FORS_BYTES, FORS_HEIGHT, HEIGHTS, KEY, MESSAGE_DOMAIN,
-    SIG_BYTES, SIGHASH_BYTES, SWITCH_BITS, TREES, WOTS_DOMAIN, switch_sources,
+    BYTES, CHAINS, DIGEST_DOMAIN, FORS_BYTES, FORS_HEIGHT, HEIGHTS, KEY, MESSAGE_DOMAIN, SIG_BYTES,
+    SIGHASH_BYTES, SWITCH_BITS, TREES, WOTS_DOMAIN, switch_sources,
 };
 use alloc::vec::Vec;
-use bonsai_reference::lite::params::{FORS_PROOF_BYTES, WOTS_BYTES, WOTS_COUNTER_BYTES};
 use core::array::from_fn;
+
+/// One FORS opening: a secret and its path.
+const FORS_PROOF_BYTES: usize = (1 + FORS_HEIGHT) * BYTES;
+/// The counter in front of each one-time signature.
+const WOTS_COUNTER_BYTES: usize = 4;
+/// A one-time signature: the counter and one value per chain.
+const WOTS_BYTES: usize = WOTS_COUNTER_BYTES + CHAINS * BYTES;
 
 type Node = [u8; BYTES];
 
@@ -115,7 +121,8 @@ impl Tree<'_> {
 /// Given a native signature, reorder only the chain values. There is no mode
 /// selector or validity shortcut: malformed fixed-width inputs also go through
 /// the circuit so the differential tests can observe its failure bit.
-pub(super) fn pack(
+pub(in super::super::super) fn pack(
+    context: &[u8],
     tx: &[u8; SIGHASH_BYTES],
     pk: &[u8; KEY],
     sig: &[u8; SIG_BYTES],
@@ -127,8 +134,8 @@ pub(super) fn pack(
         .to_state()
         .update(randomizer)
         .update(pk)
-        .update(&[0, CONTEXT.len() as u8])
-        .update(CONTEXT)
+        .update(&[0, context.len() as u8])
+        .update(context)
         .update(tx)
         .finalize();
     let outer = blake2b_simd::Params::new()

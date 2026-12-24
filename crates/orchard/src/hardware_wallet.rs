@@ -67,7 +67,7 @@ const SIGNATURE_BYTES: usize = (NODE
     + TOTAL_HEIGHT * NODE)
     / 8;
 /// The signing context of a hardware wallet payment. Not assigned yet.
-const CONTEXT: &[u8] = b"Zcash Ironwood HW spend";
+pub(crate) const CONTEXT: &[u8] = b"Zcash Ironwood HW spend";
 
 /// The commitment `C` to a wallet's keys and to `extra`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
