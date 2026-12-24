@@ -431,8 +431,14 @@ fn assert_malformed_opaque_payloads(bytes: &[u8], case: &str) {
 #[test]
 fn malformed_opaque_payloads_are_rejected() {
     let body = encoded(&vector_opaque_payloads(SHIELDING));
-    assert_eq!(body.len(), 3200);
-    for n in [0, 1600, 3199, 3201, 4800] {
+    assert_eq!(body.len(), 2 * OPAQUE_PAYLOAD_LEN);
+    for n in [
+        0,
+        OPAQUE_PAYLOAD_LEN,
+        body.len() - 1,
+        body.len() + 1,
+        3 * OPAQUE_PAYLOAD_LEN,
+    ] {
         assert_malformed_opaque_payloads(
             &with_opaque_payload_tail(SHIELDING, &vec![42; n]),
             "wrong fixed payload length",

@@ -88,7 +88,10 @@ mod tests {
     use crate::{
         Address,
         builder::{BuildError, Builder, BundleType},
-        bundle::{BundleVersion, Flags, opaque_payloads::OpaquePayload},
+        bundle::{
+            BundleVersion, Flags,
+            opaque_payloads::{OPAQUE_PAYLOAD_LEN, OpaquePayload},
+        },
         keys::{FullViewingKey, PreparedIncomingViewingKey, Scope, SpendingKey},
         note_encryption::IronwoodDomain,
         tree::Anchor,
@@ -119,7 +122,7 @@ mod tests {
     }
 
     fn payload(byte: u8) -> OpaquePayload {
-        OpaquePayload::from_bytes(vec![byte; 1600]).unwrap()
+        OpaquePayload::from_bytes(vec![byte; OPAQUE_PAYLOAD_LEN]).unwrap()
     }
 
     fn with_padding(requested_outputs: Vec<OpaquePayload>) -> OutputPayloads {
@@ -181,14 +184,17 @@ mod tests {
         assert_eq!(entries.payload_count(), 4);
         let paid = meta.output_action_index(0).unwrap();
         let change = meta.output_action_index(1).unwrap();
-        assert_eq!(entries.payload(paid).unwrap(), &[1; 1600]);
-        assert_eq!(entries.payload(change).unwrap(), &[2; 1600]);
+        assert_eq!(entries.payload(paid).unwrap(), &[1; OPAQUE_PAYLOAD_LEN]);
+        assert_eq!(entries.payload(change).unwrap(), &[2; OPAQUE_PAYLOAD_LEN]);
         let padding: Vec<_> = entries
             .payloads()
             .enumerate()
             .filter_map(|(i, bytes)| (i != paid && i != change).then_some(bytes))
             .collect();
-        assert_eq!(padding, [&[3; 1600], &[4; 1600]]);
+        assert_eq!(
+            padding,
+            [&[3; OPAQUE_PAYLOAD_LEN], &[4; OPAQUE_PAYLOAD_LEN]]
+        );
         assert_eq!(
             bundle.clone().with_opaque_payloads(entries.clone()).err(),
             Some(crate::bundle::BundleError::OpaquePayloadsAlreadySet)
@@ -230,8 +236,8 @@ mod tests {
         let entries = bundle.opaque_payloads().unwrap();
         let change = meta.output_action_index(0).unwrap();
         let paired = meta.spend_action_index(0).unwrap();
-        assert_eq!(entries.payload(change).unwrap(), &[1; 1600]);
-        assert_eq!(entries.payload(paired).unwrap(), &[0; 1600]);
+        assert_eq!(entries.payload(change).unwrap(), &[1; OPAQUE_PAYLOAD_LEN]);
+        assert_eq!(entries.payload(paired).unwrap(), &[0; OPAQUE_PAYLOAD_LEN]);
         let internal = PreparedIncomingViewingKey::new(&owner.to_ivk(Scope::Internal));
         let action = &bundle.actions()[change];
         let (note, address, _) =

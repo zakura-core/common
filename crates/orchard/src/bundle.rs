@@ -1771,15 +1771,14 @@ pub(crate) mod tests {
                 ironwood.authorizing_commitment(TxVersion::V7).unwrap().0
             );
 
-
-                let changed = with_first_byte_flipped(&opaque_payloads);
-                let changed: [u8; 32] = ironwood
-                    .set_opaque_payloads(changed)
-                    .unwrap()
-                    .commitment(TxVersion::V7)
-                    .unwrap()
-                    .into();
-                prop_assert_ne!(changed, committed);
+            let changed = with_first_byte_flipped(&opaque_payloads);
+            let changed: [u8; 32] = ironwood
+                .set_opaque_payloads(changed)
+                .unwrap()
+                .commitment(TxVersion::V7)
+                .unwrap()
+                .into();
+            prop_assert_ne!(changed, committed);
         }
 
         #[test]

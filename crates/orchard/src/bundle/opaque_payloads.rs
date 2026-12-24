@@ -142,25 +142,38 @@ mod tests {
     use super::*;
     use alloc::vec;
     use proptest::prelude::*;
+
     proptest! {
-    #[test]
-    fn round_trip(entries in testing::arb_opaque_payloads(2)){
-    let mut wire=Vec::new();
-    entries.write(&mut wire).unwrap();
-    prop_assert_eq!(wire.len(),3200);
-    prop_assert_eq!(&wire[..1600],entries.payload(0).unwrap());
-    prop_assert_eq!(&wire[1600..],entries.payload(1).unwrap());
-    prop_assert_eq!(OpaquePayloads::read(&wire[..],NonZeroUsize::new(2).unwrap()).unwrap(),entries);
+        #[test]
+        fn round_trip(entries in testing::arb_opaque_payloads(2)) {
+            let mut wire = Vec::new();
+            entries.write(&mut wire).unwrap();
+            prop_assert_eq!(wire.len(), 2 * OPAQUE_PAYLOAD_LEN);
+            let (first, second) = wire.split_at(OPAQUE_PAYLOAD_LEN);
+            prop_assert_eq!(first, entries.payload(0).unwrap());
+            prop_assert_eq!(second, entries.payload(1).unwrap());
+
+            let decoded = OpaquePayloads::read(&wire[..], NonZeroUsize::new(2).unwrap()).unwrap();
+            prop_assert_eq!(decoded, entries);
+        }
     }
-    }
+
     #[test]
     fn rejects_wrong_sizes_and_overflow() {
-        for n in [0, 1599, 1601, 2048] {
+        // The previous variable-length format allowed payloads up to 2,048 bytes.
+        const PREVIOUS_MAX_LEN: usize = 2_048;
+        for n in [
+            0,
+            OPAQUE_PAYLOAD_LEN - 1,
+            OPAQUE_PAYLOAD_LEN + 1,
+            PREVIOUS_MAX_LEN,
+        ] {
             assert_eq!(OpaquePayload::from_bytes(vec![0; n]).unwrap_err().found, n);
         }
+        let truncated = [0u8; OPAQUE_PAYLOAD_LEN - 1];
         for count in [1, 2, usize::MAX] {
             assert!(
-                OpaquePayloads::read(&[0u8; 1599][..], NonZeroUsize::new(count).unwrap()).is_err()
+                OpaquePayloads::read(&truncated[..], NonZeroUsize::new(count).unwrap()).is_err()
             );
         }
     }

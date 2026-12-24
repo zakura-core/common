@@ -477,12 +477,13 @@ pub fn hash_bundle_auth_empty(
 #[cfg(test)]
 mod tests {
     use super::{hash_ironwood_opaque_payload, hash_ironwood_opaque_payloads};
-    use crate::bundle::opaque_payloads::{OpaquePayload, OpaquePayloads};
+    use crate::bundle::opaque_payloads::{OPAQUE_PAYLOAD_LEN, OpaquePayload, OpaquePayloads};
     use alloc::vec;
     use nonempty::nonempty;
+
     #[test]
     fn opaque_payloads_match_independent_hashlib_vectors() {
-        let entry = |b| OpaquePayload::from_bytes(vec![b; 1600]).unwrap();
+        let entry = |b| OpaquePayload::from_bytes(vec![b; OPAQUE_PAYLOAD_LEN]).unwrap();
         let list = |entries| {
             hex::encode(
                 hash_ironwood_opaque_payloads(&OpaquePayloads::from_payloads(entries)).as_bytes(),

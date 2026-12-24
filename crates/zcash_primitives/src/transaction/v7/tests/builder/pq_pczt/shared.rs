@@ -7,6 +7,7 @@ use super::*;
 #[cfg(feature = "std")]
 mod generated;
 
+use ::orchard::bundle::opaque_payloads::OPAQUE_PAYLOAD_LEN;
 use ::transparent::{
     address::TransparentAddress,
     pq::{single_key, threshold::Threshold},
@@ -492,7 +493,7 @@ fn a_shared_spend_signs_its_shielded_bundles_under_variant_0() {
 
 #[test]
 fn shared_spend_with_opaque_ironwood_payloads() {
-    check_shared_shielded_spend(Some(1600));
+    check_shared_shielded_spend(Some(OPAQUE_PAYLOAD_LEN));
 }
 
 fn check_shared_shielded_spend(payload_len: Option<usize>) {
@@ -605,7 +606,7 @@ fn check_shared_shielded_spend(payload_len: Option<usize>) {
     // bundles also pay for their padded Actions, plus four chunks for 1,600 bytes.
     let ironwood_weight = match payload_len {
         None => 1,
-        Some(1600) => 5,
+        Some(OPAQUE_PAYLOAD_LEN) => 5,
         _ => unreachable!(),
     };
     let actions = 11
