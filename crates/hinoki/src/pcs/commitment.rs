@@ -770,8 +770,22 @@ fn hash_parents_slice(children: &[Hash], out: &mut [Hash]) {
     const JOB_CHUNK: usize = 16; // 2 * MAX_DEGREE on stack (~1 KiB)
     let params = &*NODE_PARAMS;
     let flat = children.as_flattened();
+    let all_pairs = flat.as_chunks::<{ 2 * size_of::<Hash>() }>().0;
+    #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+    let done = if out.len() >= 8 {
+        crate::transcript::blake2s_avx2::hash_nodes_batch(all_pairs, out)
+    } else {
+        0
+    };
+    #[cfg(not(all(target_arch = "x86_64", target_endian = "little")))]
+    let done = 0;
+    let out = &mut out[done..];
+    let rem_pairs = &all_pairs[done..];
+    if out.is_empty() {
+        return;
+    }
     if blake2s_simd::many::degree() > 1 && out.len() >= PARENT_BATCH_MIN {
-        let mut pairs = flat.as_chunks::<{ 2 * size_of::<Hash>() }>().0.iter();
+        let mut pairs = rem_pairs.iter();
         let (out_chunks, rem_out) = out.as_chunks_mut::<JOB_CHUNK>();
         for out_chunk in out_chunks {
             let mut jobs: [blake2s_simd::many::HashManyJob<'_>; JOB_CHUNK] =
@@ -805,10 +819,7 @@ fn hash_parents_slice(children: &[Hash], out: &mut [Hash]) {
         }
         return;
     }
-    for (dst, pair) in out
-        .iter_mut()
-        .zip(flat.as_chunks::<{ 2 * size_of::<Hash>() }>().0)
-    {
+    for (dst, pair) in out.iter_mut().zip(rem_pairs) {
         *dst = *params.hash(pair).as_array();
     }
 }

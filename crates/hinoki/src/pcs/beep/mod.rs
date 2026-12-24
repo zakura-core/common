@@ -570,13 +570,18 @@ fn batch_interleaved_factors(
                 let base_i = chunk_idx * rows_per_chunk;
                 if use_f {
                     let row_count = big_chunk.len() / lanes;
-                    let sub_factors: Vec<(Vec<F>, Vec<F>)> = factors
+                    let sub_factors: Vec<(&[F], &[F])> = factors
                         .iter()
                         .map(|(outer, powers)| {
-                            (outer[base_i..base_i + row_count].to_vec(), powers.clone())
+                            (&outer[base_i..base_i + row_count], powers.as_slice())
                         })
                         .collect();
-                    binary_field::batch_interleaved_kernel(big_chunk, gamma0, &sub_factors, lanes);
+                    binary_field::batch_interleaved_slices_kernel(
+                        big_chunk,
+                        gamma0,
+                        &sub_factors,
+                        lanes,
+                    );
                     return;
                 }
                 for (local_i, chunk) in big_chunk.chunks_exact_mut(lanes).enumerate() {
@@ -838,26 +843,9 @@ fn batch_weights(weights: &mut [F], gamma: &[F], rows: &[Vec<F>]) {
             .for_each(|(chunk_idx, part)| {
                 let base = chunk_idx * chunk;
                 if use_f {
-                    const STRIP: usize = 256;
-                    let mut tmp = [F::ZERO; STRIP];
-                    let mut off = 0usize;
-                    while off < part.len() {
-                        let take = (part.len() - off).min(STRIP);
-                        let dst = &mut part[off..off + take];
-                        binary_field::mul_scalar_in_place(dst, weight);
-                        let global = base + off;
-                        for (&coefficient, row) in coefficients.iter().zip(rows) {
-                            binary_field::mul_scalar_into(
-                                &row[global..global + take],
-                                &mut tmp[..take],
-                                coefficient,
-                            );
-                            for (w, &v) in dst.iter_mut().zip(&tmp[..take]) {
-                                *w += v;
-                            }
-                        }
-                        off += take;
-                    }
+                    let end = base + part.len();
+                    let sub_rows: Vec<&[F]> = rows.iter().map(|row| &row[base..end]).collect();
+                    binary_field::batch_weights_slices_kernel(part, gamma, &sub_rows);
                     return;
                 }
                 for (local, entry) in part.iter_mut().enumerate() {
@@ -987,16 +975,8 @@ fn absorb_extended_weights(
     zero_gap: usize,
     active_weights: &[F],
 ) {
-    static ZERO_FIELDS: [F; 4096] = [F::ZERO; 4096];
     challenger.absorb_fields(pads);
-    let mut rem = zero_gap;
-    while rem >= ZERO_FIELDS.len() {
-        challenger.absorb_fields(&ZERO_FIELDS);
-        rem -= ZERO_FIELDS.len();
-    }
-    if rem > 0 {
-        challenger.absorb_fields(&ZERO_FIELDS[..rem]);
-    }
+    challenger.absorb_zero_fields(zero_gap);
     challenger.absorb_fields(active_weights);
 }
 

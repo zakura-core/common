@@ -245,29 +245,35 @@ pub(super) fn reduce(
     };
     let packed_map = BitLinearMap::new(&packed_map);
     let mask_multiplier = dot(&basis.dual, &gamma);
-    let mut weights = if crate::binary_field::opt_f_enabled() {
-        packed_map.apply_slice(claim.word_weights)
+    let weights = if crate::binary_field::opt_f_enabled() {
+        let word_len = claim.word_weights.len();
+        let sumcheck_len = claim.sumcheck_weights.len();
+        let mut weights = vec![F::ZERO; word_len + sumcheck_len + LANES + 2];
+        packed_map.apply_into(claim.word_weights, &mut weights[..word_len]);
+        crate::binary_field::mul_scalar_into(
+            claim.sumcheck_weights,
+            &mut weights[word_len..word_len + sumcheck_len],
+            mask_multiplier,
+        );
+        let tail = &mut weights[word_len + sumcheck_len..];
+        for (dst, (&d, &g)) in tail[..LANES].iter_mut().zip(delta.iter().zip(&gamma)) {
+            *dst = g + eta * d;
+        }
+        tail[LANES] = eta;
+        tail[LANES + 1] = F::ONE;
+        weights
     } else {
-        claim
+        let mut weights = claim
             .word_weights
             .into_par_iter()
             .map(|word| packed_map.at(0, &word.to_bytes()))
-            .collect::<Vec<_>>()
-    };
-    weights.reserve_exact(claim.sumcheck_weights.len() + LANES + 2);
-    if crate::binary_field::opt_f_enabled() {
-        let base = weights.len();
-        weights.resize(base + claim.sumcheck_weights.len(), F::ZERO);
-        crate::binary_field::mul_scalar_into(
-            claim.sumcheck_weights,
-            &mut weights[base..],
-            mask_multiplier,
-        );
-    } else {
+            .collect::<Vec<_>>();
+        weights.reserve_exact(claim.sumcheck_weights.len() + LANES + 2);
         weights.extend(claim.sumcheck_weights.iter().map(|&w| w * mask_multiplier));
-    }
-    weights.extend(delta.iter().zip(&gamma).map(|(&d, &g)| g + eta * d));
-    weights.extend([eta, F::ONE]);
+        weights.extend(delta.iter().zip(&gamma).map(|(&d, &g)| g + eta * d));
+        weights.extend([eta, F::ONE]);
+        weights
+    };
     Some((weights, target))
 }
 

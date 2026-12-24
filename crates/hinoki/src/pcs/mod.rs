@@ -655,7 +655,6 @@ impl BitLinearMap {
             .fold(F::ZERO, |sum, (&byte, table)| sum + table[byte as usize])
     }
 
-    #[allow(dead_code)]
     pub(super) fn apply_into(&self, input: &[F], out: &mut [F]) {
         assert_eq!(input.len(), out.len());
         if crate::binary_field::opt_f_enabled() {
@@ -667,19 +666,6 @@ impl BitLinearMap {
             .into_par_iter()
             .zip(out.into_par_iter())
             .for_each(|(word, dst)| *dst = self.at(0, &word.to_bytes()));
-    }
-
-    pub(super) fn apply_slice(&self, input: &[F]) -> Vec<F> {
-        use crate::multicore::prelude::*;
-        if crate::binary_field::opt_f_enabled() {
-            let mut out = vec![F::ZERO; input.len()];
-            self.apply_into(input, &mut out);
-            return out;
-        }
-        input
-            .into_par_iter()
-            .map(|word| self.at(0, &word.to_bytes()))
-            .collect()
     }
 }
 
