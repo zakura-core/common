@@ -274,10 +274,21 @@ fn opening_weights(
         .into_iter()
         .map(|w| w * terminal.weight)
         .collect();
-    let rows = [
-        row.iter().map(|w| w.coordinates()[0]).collect(),
-        row.iter().map(|w| w.coordinates()[1]).collect(),
-    ];
+    let rows = if crate::binary_field::opt_f_enabled() {
+        let mut r0 = Vec::with_capacity(row.len());
+        let mut r1 = Vec::with_capacity(row.len());
+        for w in &row {
+            let [c0, c1] = w.raw_coordinates();
+            r0.push(u128::from(c0));
+            r1.push(u128::from(c1));
+        }
+        [r0, r1]
+    } else {
+        [
+            row.iter().map(|w| w.coordinates()[0]).collect(),
+            row.iter().map(|w| w.coordinates()[1]).collect(),
+        ]
+    };
     (rows, columns)
 }
 

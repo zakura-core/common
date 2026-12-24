@@ -1,10 +1,11 @@
 //! Interleaved Reed–Solomon encoding on binary subspaces and BLAKE2s-256
 //! multiproofs. A Merkle leaf contains all lanes at a single evaluation point.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use crate::{
-    binary_field::{F128 as F, ProductSum},
+    binary_field::{self, F128 as F, ProductSum},
     multicore::prelude::*,
 };
 
@@ -144,7 +145,23 @@ impl Code {
         let lanes = self.lanes();
         let log = self.message_log - self.lanes_log;
         let basis = NovelBasis::new(log);
-        let evaluate = |position: usize, log, coefficients: &[F], output: &mut [F]| {
+        let mut weights_scratch = if crate::binary_field::opt_f_enabled() {
+            vec![F::ZERO; 1 << log]
+        } else {
+            Vec::new()
+        };
+        let mut evaluate = |position: usize, log: usize, coefficients: &[F], output: &mut [F]| {
+            if crate::binary_field::opt_f_enabled() {
+                if crate::binary_field::opt_f_enabled() {
+                    let w = &mut weights_scratch[..1 << log];
+                    basis.scaled_at_into(log, F::from_bits(position as u128), F::ONE, w);
+                    binary_field::evaluate_rows_kernel(coefficients, w, lanes, output);
+                } else {
+                    let weights = basis.at(log, F::from_bits(position as u128));
+                    binary_field::evaluate_rows_kernel(coefficients, &weights, lanes, output);
+                }
+                return;
+            }
             let weights = basis.at(log, F::from_bits(position as u128));
             let mut sums: Vec<_> = (0..lanes).map(|_| ProductSum::default()).collect();
             for (words, weight) in coefficients.chunks_exact(lanes).zip(weights) {
@@ -178,8 +195,13 @@ impl Code {
             let mut upper_half = queries[0].0 & half != 0;
             let at = basis.subspace(log - 1, F::from_bits(queries[0].0 as u128));
             let (lo, hi) = message.split_at(message.len() / 2);
-            folded.clear();
-            folded.extend(lo.iter().zip(hi).map(|(&a, &b)| a + b * at));
+            if crate::binary_field::opt_f_enabled() {
+                folded.resize(lo.len(), F::ZERO);
+                binary_field::mul_add_scalar_into(lo, hi, &mut folded, at);
+            } else {
+                folded.clear();
+                folded.extend(lo.iter().zip(hi).map(|(&a, &b)| a + b * at));
+            }
             for &(position, index) in queries {
                 if (position & half != 0) != upper_half {
                     for (value, &coefficient) in folded.iter_mut().zip(hi) {
@@ -199,28 +221,44 @@ impl Code {
     }
 }
 
+const CACHED_BASIS_LOG: usize = 18;
+static CACHED_BASIS: LazyLock<(Vec<F>, Vec<F>)> =
+    LazyLock::new(|| build_basis_tables(CACHED_BASIS_LOG));
+
+fn build_basis_tables(log: usize) -> (Vec<F>, Vec<F>) {
+    let mut normalizers = Vec::with_capacity(log);
+    for i in 0..log {
+        let mut value = F::from_bits(1 << i);
+        for &norm in &normalizers {
+            value *= value + norm;
+        }
+        normalizers.push(value);
+    }
+    let inverses = normalizers.iter().map(|v| v.inverse()).collect();
+    (normalizers, inverses)
+}
+
 /// The normalized subspace polynomial S_i is zero on the span of
 /// 1, X, ..., X^(i-1), and S_i(X^i) is one. The basis polynomial with index j
 /// is the product of S_i over the set bits i of j.
 pub(super) struct NovelBasis {
-    normalizers: Vec<F>,
-    inverses: Vec<F>,
+    normalizers: Cow<'static, [F]>,
+    inverses: Cow<'static, [F]>,
 }
 
 impl NovelBasis {
     pub(super) fn new(log: usize) -> Self {
-        let mut normalizers = Vec::with_capacity(log);
-        for i in 0..log {
-            let mut value = F::from_bits(1 << i);
-            for &norm in &normalizers {
-                value *= value + norm;
-            }
-            normalizers.push(value);
+        if crate::binary_field::opt_f_enabled() && log <= CACHED_BASIS_LOG {
+            let (normalizers, inverses) = &*CACHED_BASIS;
+            return Self {
+                normalizers: Cow::Borrowed(&normalizers[..log]),
+                inverses: Cow::Borrowed(&inverses[..log]),
+            };
         }
-        let inverses = normalizers.iter().map(|v| v.inverse()).collect();
+        let (normalizers, inverses) = build_basis_tables(log);
         Self {
-            normalizers,
-            inverses,
+            normalizers: Cow::Owned(normalizers),
+            inverses: Cow::Owned(inverses),
         }
     }
 
@@ -229,6 +267,11 @@ impl NovelBasis {
     }
 
     pub(super) fn scaled_at(&self, log: usize, point: F, weight: F) -> Vec<F> {
+        if crate::binary_field::opt_f_enabled() {
+            let mut output = vec![F::ZERO; 1 << log];
+            self.scaled_at_into(log, point, weight, &mut output);
+            return output;
+        }
         let mut output = Vec::with_capacity(1 << log);
         output.push(weight);
         let mut value = point;
@@ -240,6 +283,19 @@ impl NovelBasis {
             value *= value + self.normalizers[i];
         }
         output
+    }
+
+    pub(super) fn scaled_at_into(&self, log: usize, point: F, weight: F, output: &mut [F]) {
+        debug_assert_eq!(output.len(), 1 << log);
+        output[0] = weight;
+        let mut value = point;
+        for i in 0..log {
+            let half = 1 << i;
+            let normalized = value * self.inverses[i];
+            let (lo, hi) = output[..2 * half].split_at_mut(half);
+            binary_field::mul_scalar_into(lo, hi, normalized);
+            value *= value + self.normalizers[i];
+        }
     }
 
     fn subspace(&self, i: usize, mut point: F) -> F {
@@ -266,16 +322,34 @@ impl NovelBasis {
     }
 
     fn evaluate_coset(&self, values: &mut [F], lanes: usize, mut offset: F, twiddles: &[Vec<F>]) {
+        if crate::binary_field::opt_f_enabled() && self.normalizers.len() <= 32 {
+            let mut shifts = [F::ZERO; 32];
+            let n = self.normalizers.len();
+            for ((slot, &norm), &inv) in shifts
+                .iter_mut()
+                .zip(self.normalizers.iter())
+                .zip(self.inverses.iter())
+            {
+                *slot = offset * inv;
+                offset *= offset + norm;
+            }
+            binary_field::evaluate_coset_kernel(values, lanes, &shifts[..n], twiddles);
+            return;
+        }
         let shifts: Vec<_> = self
             .normalizers
             .iter()
-            .zip(&self.inverses)
+            .zip(self.inverses.iter())
             .map(|(&norm, &inverse)| {
                 let shift = offset * inverse;
                 offset *= offset + norm;
                 shift
             })
             .collect();
+        if crate::binary_field::opt_f_enabled() {
+            binary_field::evaluate_coset_kernel(values, lanes, &shifts, twiddles);
+            return;
+        }
 
         // Combine consecutive butterflies so each four-lane group is read
         // once per two stages. The cosets share the twiddles by linearity.
