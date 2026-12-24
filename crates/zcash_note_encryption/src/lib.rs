@@ -500,11 +500,9 @@ impl<D: Domain> NoteEncryption<D> {
         cmstar: &D::ExtractedCommitment,
         rng: &mut R,
     ) -> [u8; OUT_CIPHERTEXT_SIZE] {
-        let (ock, input) = if let Some(ovk) = &self.ovk {
+        if let Some(ovk) = &self.ovk {
             let ock = D::derive_ock(ovk, cv, &cmstar.into(), &D::epk_bytes(&self.epk));
-            let input = D::outgoing_plaintext_bytes(&self.note, &self.esk);
-
-            (ock, input)
+            self.encrypt_outgoing_plaintext_with_ock(&ock)
         } else {
             // ovk = ⊥
             let mut ock = OutgoingCipherKey([0; 32]);
@@ -513,23 +511,41 @@ impl<D: Domain> NoteEncryption<D> {
             rng.fill_bytes(&mut ock.0);
             rng.fill_bytes(&mut input);
 
-            (ock, OutPlaintextBytes(input))
-        };
-
-        let mut output = [0u8; OUT_CIPHERTEXT_SIZE];
-        output[..OUT_PLAINTEXT_SIZE].copy_from_slice(&input.0);
-        let tag = ChaCha20Poly1305::new_from_slice(ock.as_ref())
-            .expect("note encryption keys are 32 bytes")
-            .encrypt_inout_detached(
-                (&NOTE_ENCRYPTION_NONCE).into(),
-                &[],
-                (&mut output[..OUT_PLAINTEXT_SIZE]).into(),
-            )
-            .unwrap();
-        output[OUT_PLAINTEXT_SIZE..].copy_from_slice(&tag);
-
-        output
+            seal_outgoing_plaintext(&ock, &OutPlaintextBytes(input))
+        }
     }
+
+    /// Generates `outCiphertext` for this note under `ock`, whatever outgoing viewing
+    /// key this context has.
+    ///
+    /// This is for outputs whose `ock` is not the one that [`Domain::derive_ock`] gives.
+    /// [`try_output_recovery_with_ock`] recovers the note.
+    pub fn encrypt_outgoing_plaintext_with_ock(
+        &self,
+        ock: &OutgoingCipherKey,
+    ) -> [u8; OUT_CIPHERTEXT_SIZE] {
+        seal_outgoing_plaintext(ock, &D::outgoing_plaintext_bytes(&self.note, &self.esk))
+    }
+}
+
+/// Encrypts an outgoing plaintext under `ock`.
+fn seal_outgoing_plaintext(
+    ock: &OutgoingCipherKey,
+    input: &OutPlaintextBytes,
+) -> [u8; OUT_CIPHERTEXT_SIZE] {
+    let mut output = [0u8; OUT_CIPHERTEXT_SIZE];
+    output[..OUT_PLAINTEXT_SIZE].copy_from_slice(&input.0);
+    let tag = ChaCha20Poly1305::new_from_slice(ock.as_ref())
+        .expect("note encryption keys are 32 bytes")
+        .encrypt_inout_detached(
+            (&NOTE_ENCRYPTION_NONCE).into(),
+            &[],
+            (&mut output[..OUT_PLAINTEXT_SIZE]).into(),
+        )
+        .unwrap();
+    output[OUT_PLAINTEXT_SIZE..].copy_from_slice(&tag);
+
+    output
 }
 
 /// Trial decryption of the full note plaintext by the recipient.

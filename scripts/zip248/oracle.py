@@ -16,13 +16,11 @@ oracle checks only those two digests for them, hashing every `sighashInfo` as gi
 
 Ironwood variant 2 activates on the prototype NU9 branch. Its effecting data
 is that of Ironwood variant 0
-followed by `opaquePayloadLen || vOpaquePayloads`. One canonical compactSize length from
-0 to 2048 applies to every Action. At length zero the vector occupies no bytes, but
-each Action still contributes a hash of the empty byte string. Its effects digest appends
+followed by 1,600 bytes per Action in Action order. Its effects digest appends
 
     payload_hash[i] = BLAKE2b-256("ZTxIdIrnPaylLeaf", vOpaquePayloads[i])
     ironwood_opaque_payloads_digest = BLAKE2b-256("ZTxIdIrnPaylList",
-        compactSize(opaquePayloadLen) || payload_hash[0] || ... || payload_hash[nActions - 1])
+        payload_hash[0] || ... || payload_hash[nActions - 1])
 
 to the variant 0 preimage, after the flag byte, using ZTxIdIrnV2Effect for the root.
 Its authorizing data and digest are those of variant 0. Its signatures name (4, 2).
@@ -241,14 +239,14 @@ ORCHARD_PERSON = {
 
 
 IRONWOOD_OPAQUE_PAYLOADS = (4, 2)
-MAX_OPAQUE_PAYLOAD_LEN = 2048
+OPAQUE_PAYLOAD_LEN = 1600
 # The prototype NU9 consensus branch ID, from which the opaque payload variant is active.
 NU9_BRANCH_ID = 0x3D9F4C21
 
 
 def orchard_effects(payload, v=0):
     """Parses Orchard or Ironwood effecting data. Returns the actions, the flag byte, and,
-    for the Ironwood opaque payload variant, the length of the opaque payloads and the entries
+    for the Ironwood opaque payload variant, the ordered opaque payloads
     (else None)."""
     r = R(payload)
     actions = [(r.take(32), r.take(32), r.take(32), r.take(32), r.take(32), r.take(580), r.take(80))
@@ -257,18 +255,16 @@ def orchard_effects(payload, v=0):
     flags = r.take(1)
     opaque_payloads = None
     if v != 0:
-        opaque_payload_len = r.cs()
-        assert opaque_payload_len <= MAX_OPAQUE_PAYLOAD_LEN, "opaque payloads too long"
-        opaque_payloads = (opaque_payload_len, [r.take(opaque_payload_len) for _ in actions])
+        opaque_payloads = [r.take(OPAQUE_PAYLOAD_LEN) for _ in actions]
     r.done()
     return actions, flags, opaque_payloads
 
 
-def opaque_payloads_digest(n, entries):
-    """`ironwood_opaque_payloads_digest` of entries of `n` bytes each, in action order."""
-    assert all(len(e) == n for e in entries), "opaque payloads of different lengths"
+def opaque_payloads_digest(entries):
+    """Commit to the complete payloads in Action order."""
+    assert all(len(e) == OPAQUE_PAYLOAD_LEN for e in entries)
     hashes = b"".join(H(b"ZTxIdIrnPaylLeaf", e) for e in entries)
-    return H(b"ZTxIdIrnPaylList", cs(n) + hashes)
+    return H(b"ZTxIdIrnPaylList", hashes)
 
 
 def orchard_effects_digest(t, v, payload):
@@ -281,7 +277,7 @@ def orchard_effects_digest(t, v, payload):
     preimage = c + m + n + flags
     if opaque_payloads is not None:
         root = b"ZTxIdIrnV2Effect"
-        preimage += opaque_payloads_digest(*opaque_payloads)
+        preimage += opaque_payloads_digest(opaque_payloads)
     return H(root, preimage)
 
 

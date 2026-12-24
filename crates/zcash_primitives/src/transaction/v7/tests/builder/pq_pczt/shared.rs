@@ -492,8 +492,7 @@ fn a_shared_spend_signs_its_shielded_bundles_under_variant_0() {
 
 #[test]
 fn shared_spend_with_opaque_ironwood_payloads() {
-    check_shared_shielded_spend(Some(0));
-    check_shared_shielded_spend(Some(1120));
+    check_shared_shielded_spend(Some(1600));
 }
 
 fn check_shared_shielded_spend(payload_len: Option<usize>) {
@@ -501,7 +500,7 @@ fn check_shared_shielded_spend(payload_len: Option<usize>) {
         Note, ValuePool,
         builder::opaque_payloads::{FillerPayload, OutputPayloads},
         bundle::BatchValidator,
-        bundle::opaque_payloads::{OpaquePayload, OpaquePayloadLen},
+        bundle::opaque_payloads::OpaquePayload,
         keys::{FullViewingKey, Scope, SpendAuthorizingKey, SpendingKey},
         note::{NoteVersion, RandomSeed, Rho},
         tree::{MerkleHashOrchard, MerklePath},
@@ -550,11 +549,9 @@ fn check_shared_shielded_spend(payload_len: Option<usize>) {
     builder.share_pq_authorization().unwrap();
     if let Some(len) = payload_len {
         let output_payloads = OutputPayloads::new(
-            OpaquePayloadLen::new(len).unwrap(),
             alloc::vec![OpaquePayload::from_bytes(alloc::vec![0x42; len]).unwrap()],
             FillerPayload::Random,
-        )
-        .unwrap();
+        );
         builder
             .enable_ironwood_opaque_payloads::<Infallible>(output_payloads)
             .unwrap();
@@ -601,14 +598,14 @@ fn check_shared_shielded_spend(payload_len: Option<usize>) {
     assert_eq!(
         ironwood
             .opaque_payloads()
-            .map(|data| data.payload_len().get()),
+            .map(|data| data.payload(0).unwrap().len()),
         payload_len
     );
     // The two shared inputs cost eleven actions. The Orchard and Ironwood
-    // bundles also pay for their padded Actions, plus three chunks for 1,120 bytes.
+    // bundles also pay for their padded Actions, plus four chunks for 1,600 bytes.
     let ironwood_weight = match payload_len {
-        None | Some(0) => 1,
-        Some(1120) => 4,
+        None => 1,
+        Some(1600) => 5,
         _ => unreachable!(),
     };
     let actions = 11

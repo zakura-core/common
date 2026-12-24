@@ -661,6 +661,8 @@ jobs:
           key: orchard
       - name: Run tests
         run: cargo +stable test -p zakura-orchard --verbose
+      - name: Test JoinSplit output encryption
+        run: cargo +stable test -p zakura-orchard --locked --features mlkem1024 --lib note_encryption::join_split
       - name: Test composition witness encodings
         run: cargo +stable test -p zakura-orchard --locked --features circuit-composition --lib composition_tests
       - name: Test public circuit composition without default features
