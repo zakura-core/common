@@ -548,22 +548,12 @@ fn interleaved_evaluation_weights(
         .collect()
 }
 
-fn batch_interleaved(
+fn batch_interleaved_factors(
     weights: &mut [F],
-    gamma: &[F],
-    points: &[F],
-    basis: &NovelBasis,
-    log: usize,
-    lanes_log: usize,
+    gamma0: F,
+    factors: &[(Vec<F>, Vec<F>)],
+    lanes: usize,
 ) {
-    assert_eq!(weights.len(), 1 << log);
-    assert_eq!(gamma.len(), points.len() + 1);
-    let factors: Vec<_> = points
-        .iter()
-        .zip(&gamma[1..])
-        .map(|(&z, &scale)| interleaved_factors(basis, log, lanes_log, z, scale))
-        .collect();
-    let lanes = 1 << lanes_log;
     #[cfg(feature = "multicore")]
     if weights.len() >= 4096
         && cfg!(feature = "experimental-circuit")
@@ -586,20 +576,15 @@ fn batch_interleaved(
                             (outer[base_i..base_i + row_count].to_vec(), powers.clone())
                         })
                         .collect();
-                    binary_field::batch_interleaved_kernel(
-                        big_chunk,
-                        gamma[0],
-                        &sub_factors,
-                        lanes,
-                    );
+                    binary_field::batch_interleaved_kernel(big_chunk, gamma0, &sub_factors, lanes);
                     return;
                 }
                 for (local_i, chunk) in big_chunk.chunks_exact_mut(lanes).enumerate() {
                     let i = base_i + local_i;
                     for (j, w) in chunk.iter_mut().enumerate() {
                         let mut sum = ProductSum::default();
-                        sum.add(gamma[0], *w);
-                        for (outer, powers) in &factors {
+                        sum.add(gamma0, *w);
+                        for (outer, powers) in factors {
                             sum.add(outer[i], powers[j]);
                         }
                         *w = sum.sum();
@@ -609,19 +594,37 @@ fn batch_interleaved(
         return;
     }
     if crate::binary_field::opt_f_enabled() {
-        binary_field::batch_interleaved_kernel(weights, gamma[0], &factors, lanes);
+        binary_field::batch_interleaved_kernel(weights, gamma0, factors, lanes);
         return;
     }
     for (i, chunk) in weights.chunks_exact_mut(lanes).enumerate() {
         for (j, w) in chunk.iter_mut().enumerate() {
             let mut sum = ProductSum::default();
-            sum.add(gamma[0], *w);
-            for (outer, powers) in &factors {
+            sum.add(gamma0, *w);
+            for (outer, powers) in factors {
                 sum.add(outer[i], powers[j]);
             }
             *w = sum.sum();
         }
     }
+}
+
+fn batch_interleaved(
+    weights: &mut [F],
+    gamma: &[F],
+    points: &[F],
+    basis: &NovelBasis,
+    log: usize,
+    lanes_log: usize,
+) {
+    assert_eq!(weights.len(), 1 << log);
+    assert_eq!(gamma.len(), points.len() + 1);
+    let factors: Vec<_> = points
+        .iter()
+        .zip(&gamma[1..])
+        .map(|(&z, &scale)| interleaved_factors(basis, log, lanes_log, z, scale))
+        .collect();
+    batch_interleaved_factors(weights, gamma[0], &factors, 1 << lanes_log);
 }
 
 impl Security {
@@ -731,7 +734,7 @@ impl<'a> Transcript<'a> {
         count: usize,
         fold_basis: &[F],
         produce: impl FnOnce() -> Vec<F>,
-        expected: impl Fn(usize) -> F,
+        mut expected: impl FnMut(usize) -> F,
     ) -> Option<Vec<F>> {
         let width = fold_basis.len();
         let omitted = fold_basis.iter().position(|&weight| weight != F::ZERO)?;
@@ -822,21 +825,41 @@ fn batch_weights(weights: &mut [F], gamma: &[F], rows: &[Vec<F>]) {
         rows.iter().all(|row| row.len() == weights.len()),
         "batched rows differ in length from the weights"
     );
-    if crate::binary_field::opt_f_enabled() {
-        binary_field::batch_weights_kernel(weights, gamma, rows);
-        return;
-    }
     #[cfg(feature = "multicore")]
     if weights.len() >= 4096
         && cfg!(feature = "experimental-circuit")
         && crate::multicore::current_num_threads() > 1
     {
+        let use_f = crate::binary_field::opt_f_enabled();
         let chunk = weights.len().div_ceil(12).max(1024);
         weights
             .par_chunks_mut(chunk)
             .enumerate()
             .for_each(|(chunk_idx, part)| {
                 let base = chunk_idx * chunk;
+                if use_f {
+                    const STRIP: usize = 256;
+                    let mut tmp = [F::ZERO; STRIP];
+                    let mut off = 0usize;
+                    while off < part.len() {
+                        let take = (part.len() - off).min(STRIP);
+                        let dst = &mut part[off..off + take];
+                        binary_field::mul_scalar_in_place(dst, weight);
+                        let global = base + off;
+                        for (&coefficient, row) in coefficients.iter().zip(rows) {
+                            binary_field::mul_scalar_into(
+                                &row[global..global + take],
+                                &mut tmp[..take],
+                                coefficient,
+                            );
+                            for (w, &v) in dst.iter_mut().zip(&tmp[..take]) {
+                                *w += v;
+                            }
+                        }
+                        off += take;
+                    }
+                    return;
+                }
                 for (local, entry) in part.iter_mut().enumerate() {
                     let i = base + local;
                     let mut sum = ProductSum::default();
@@ -847,6 +870,10 @@ fn batch_weights(weights: &mut [F], gamma: &[F], rows: &[Vec<F>]) {
                     *entry = sum.sum();
                 }
             });
+        return;
+    }
+    if crate::binary_field::opt_f_enabled() {
+        binary_field::batch_weights_kernel(weights, gamma, rows);
         return;
     }
     for (i, entry) in weights.iter_mut().enumerate() {
@@ -860,17 +887,31 @@ fn batch_weights(weights: &mut [F], gamma: &[F], rows: &[Vec<F>]) {
 }
 
 fn bind_low(values: &mut Vec<F>, x: F) {
-    if crate::binary_field::opt_f_enabled() {
-        binary_field::bind_pairs_in_place(values, x);
-        values.truncate(values.len() / 2);
-        return;
-    }
     #[cfg(feature = "multicore")]
     if values.len() >= 8192
         && cfg!(feature = "experimental-circuit")
         && crate::multicore::current_num_threads() > 1
     {
         let chunk = (values.len().div_ceil(12).max(2048) + 1) & !1;
+        if crate::binary_field::opt_f_enabled() {
+            values
+                .par_chunks_mut(chunk)
+                .for_each(|part| binary_field::bind_pairs_in_place(part, x));
+            let total = values.len();
+            let mut dst = 0usize;
+            let mut src = 0usize;
+            while src < total {
+                let len = (total - src).min(chunk);
+                let half = len / 2;
+                if dst != src {
+                    values.copy_within(src..src + half, dst);
+                }
+                dst += half;
+                src += len;
+            }
+            values.truncate(total / 2);
+            return;
+        }
         let next: Vec<F> = values
             .par_chunks(chunk)
             .flat_map_iter(|part| {
@@ -881,6 +922,11 @@ fn bind_low(values: &mut Vec<F>, x: F) {
             })
             .collect();
         *values = next;
+        return;
+    }
+    if crate::binary_field::opt_f_enabled() {
+        binary_field::bind_pairs_in_place(values, x);
+        values.truncate(values.len() / 2);
         return;
     }
     for i in 0..values.len() / 2 {
@@ -907,6 +953,390 @@ pub(super) struct PackedClaim<'a> {
     pub context: [u8; 32],
     pub weights: Vec<F>,
     pub target: F,
+}
+
+fn hash_opened_leaves(opened: &[F], salts: &[Seed], width: usize) -> Vec<Hash> {
+    if crate::hash_opt::enabled() {
+        return commitment::hash_salted_leaves_batch(opened, salts, width);
+    }
+    #[cfg(feature = "multicore")]
+    if salts.len() >= 8
+        && cfg!(feature = "experimental-circuit")
+        && crate::multicore::current_num_threads() > 1
+    {
+        let min_len = salts.len().div_ceil(12).max(1);
+        return opened
+            .par_chunks_exact(width)
+            .zip(salts)
+            .with_min_len(min_len)
+            .map(|(row, salt)| commitment::hash_salted_leaf(row, salt))
+            .collect();
+    }
+    opened
+        .chunks_exact(width)
+        .zip(salts)
+        .map(|(row, salt)| commitment::hash_salted_leaf(row, salt))
+        .collect()
+}
+
+/// Absorb the virtual extended weight vector `[pads, zeros(gap), active_weights]`
+/// into `challenger` without allocating or copying the full `2^packed_log` array.
+fn absorb_extended_weights(
+    challenger: &mut Blake2sTranscript,
+    pads: &[F],
+    zero_gap: usize,
+    active_weights: &[F],
+) {
+    static ZERO_FIELDS: [F; 4096] = [F::ZERO; 4096];
+    challenger.absorb_fields(pads);
+    let mut rem = zero_gap;
+    while rem >= ZERO_FIELDS.len() {
+        challenger.absorb_fields(&ZERO_FIELDS);
+        rem -= ZERO_FIELDS.len();
+    }
+    if rem > 0 {
+        challenger.absorb_fields(&ZERO_FIELDS[..rem]);
+    }
+    challenger.absorb_fields(active_weights);
+}
+
+#[derive(Clone, Copy)]
+enum DeferredKind {
+    Basis,
+    Interleaved { lanes_log: usize },
+}
+
+#[derive(Clone, Copy)]
+struct DeferredTerm {
+    fold_depth: usize,
+    scale_step: usize,
+    kind: DeferredKind,
+    point: F,
+    coeff: F,
+}
+
+/// Symbolic recorder for the verifier's linear weight updates across all BEEP
+/// folds and level transitions. Because the verifier never reads `weights`
+/// between the initial transcript absorption and the final `dot(&weights, &message)`,
+/// every scaling, `bind_low`, and rank-1 basis/interleaved addition can be folded
+/// directly to length `2^final_log` at the end.
+struct DeferredWeights {
+    folds: Vec<F>,
+    gamma0_steps: Vec<F>,
+    terms: Vec<DeferredTerm>,
+}
+
+impl DeferredWeights {
+    fn new() -> Self {
+        Self {
+            folds: Vec::with_capacity(8),
+            gamma0_steps: Vec::with_capacity(12),
+            terms: Vec::with_capacity(96),
+        }
+    }
+
+    fn push_fold(&mut self, x: F) {
+        self.folds.push(x);
+    }
+
+    fn begin_batch(&mut self, gamma0: F) -> usize {
+        self.gamma0_steps.push(gamma0);
+        self.gamma0_steps.len()
+    }
+
+    fn push_interleaved(
+        &mut self,
+        scale_step: usize,
+        lanes_log: usize,
+        points: &[F],
+        coeffs: &[F],
+    ) {
+        let fold_depth = self.folds.len();
+        for (&point, &coeff) in points.iter().zip(coeffs) {
+            self.terms.push(DeferredTerm {
+                fold_depth,
+                scale_step,
+                kind: DeferredKind::Interleaved { lanes_log },
+                point,
+                coeff,
+            });
+        }
+    }
+
+    fn push_basis(&mut self, scale_step: usize, points: &[F], coeffs: &[F]) {
+        let fold_depth = self.folds.len();
+        for (&point, &coeff) in points.iter().zip(coeffs) {
+            self.terms.push(DeferredTerm {
+                fold_depth,
+                scale_step,
+                kind: DeferredKind::Basis,
+                point,
+                coeff,
+            });
+        }
+    }
+
+    fn push_query_basis(&mut self, scale_step: usize, indices: &[usize], coeffs: &[F]) {
+        let fold_depth = self.folds.len();
+        for (&idx, &coeff) in indices.iter().zip(coeffs) {
+            self.terms.push(DeferredTerm {
+                fold_depth,
+                scale_step,
+                kind: DeferredKind::Basis,
+                point: F::from_bits(idx as u128),
+                coeff,
+            });
+        }
+    }
+
+    fn materialize(
+        &self,
+        pads: &[F],
+        active_weights: &[F],
+        packed_words: usize,
+        final_log: usize,
+        basis: &NovelBasis,
+    ) -> Vec<F> {
+        let final_len = 1usize << final_log;
+        let stride = 1usize << self.folds.len();
+        debug_assert_eq!(final_len * stride, packed_words);
+        debug_assert_eq!(pads.len(), compact_mask::PAD_WORDS);
+        debug_assert!(pads.len().is_multiple_of(stride));
+
+        // Backward suffix products of gamma[0] handle gamma[0] == 0 with zero division.
+        let mut suffix = vec![F::ONE; self.gamma0_steps.len() + 1];
+        for s in (0..self.gamma0_steps.len()).rev() {
+            suffix[s] = suffix[s + 1] * self.gamma0_steps[s];
+        }
+
+        let mut weights_final = vec![F::ZERO; final_len];
+        let init_scale = suffix[0];
+        if init_scale != F::ZERO {
+            let mut eq = equality_table(&self.folds);
+            if crate::binary_field::opt_f_enabled() {
+                binary_field::mul_scalar_in_place(&mut eq, init_scale);
+            } else {
+                for v in &mut eq {
+                    *v *= init_scale;
+                }
+            }
+            let pad_blocks = pads.len() / stride;
+            for (dst, block) in weights_final[..pad_blocks]
+                .iter_mut()
+                .zip(pads.chunks_exact(stride))
+            {
+                *dst = dot(block, &eq);
+            }
+
+            let start = packed_words - active_weights.len();
+            let first_active_block = start / stride;
+            let start_off = start % stride;
+            if start_off != 0 && !active_weights.is_empty() {
+                let take = (stride - start_off).min(active_weights.len());
+                weights_final[first_active_block] +=
+                    dot(&active_weights[..take], &eq[start_off..start_off + take]);
+            }
+            let full_start_block = start.div_ceil(stride);
+            let full_offset = full_start_block * stride - start;
+            if full_offset < active_weights.len() {
+                let full_slice = &active_weights[full_offset..];
+                let dst_slice = &mut weights_final[full_start_block..];
+                debug_assert_eq!(full_slice.len(), dst_slice.len() * stride);
+                #[cfg(feature = "multicore")]
+                if full_slice.len() >= 8192 && crate::multicore::current_num_threads() > 1 {
+                    let blocks_per_chunk = dst_slice.len().div_ceil(24).max(16);
+                    dst_slice
+                        .par_chunks_mut(blocks_per_chunk)
+                        .zip(full_slice.par_chunks(blocks_per_chunk * stride))
+                        .for_each(|(out, src)| {
+                            for (d, blk) in out.iter_mut().zip(src.chunks_exact(stride)) {
+                                *d += dot(blk, &eq);
+                            }
+                        });
+                } else {
+                    for (d, blk) in dst_slice.iter_mut().zip(full_slice.chunks_exact(stride)) {
+                        *d += dot(blk, &eq);
+                    }
+                }
+                #[cfg(not(feature = "multicore"))]
+                for (d, blk) in dst_slice.iter_mut().zip(full_slice.chunks_exact(stride)) {
+                    *d += dot(blk, &eq);
+                }
+            }
+        }
+
+        let mut scratch = vec![F::ZERO; final_len];
+        let use_f = crate::binary_field::opt_f_enabled();
+        for term in &self.terms {
+            let mut scale = term.coeff * suffix[term.scale_step];
+            if scale == F::ZERO {
+                continue;
+            }
+            let mut point = term.point;
+            let mut rem = &self.folds[term.fold_depth..];
+            if let DeferredKind::Interleaved { lanes_log } = term.kind {
+                let (lane_folds, rest) = rem.split_at(lanes_log);
+                for &r in lane_folds {
+                    scale *= F::ONE + r * (F::ONE + point);
+                    point = if use_f { point.square() } else { point * point };
+                }
+                rem = rest;
+            }
+            if scale == F::ZERO {
+                continue;
+            }
+            basis.fold_and_expand_into(point, scale, rem, final_log, &mut scratch);
+            for (w, &v) in weights_final.iter_mut().zip(&scratch) {
+                *w += v;
+            }
+        }
+
+        weights_final
+    }
+}
+
+fn verify_deferred(
+    policy: &Policy,
+    statement: PackedClaim<'_>,
+    transcript: &mut Transcript<'_>,
+) -> Option<()> {
+    let PackedClaim {
+        mut root,
+        binding,
+        context,
+        weights,
+        target,
+    } = statement;
+    let layout = policy.mask_layout();
+    let pads = layout.extend_weights_pads(&weights, &binding.mixer_seed)?;
+    let active_weights = &weights[..layout.active];
+    let packed_words = policy.packed_words();
+    let zero_gap = packed_words - active_weights.len() - compact_mask::PAD_WORDS;
+
+    let basis = NovelBasis::cached_or_new(policy.packed_log);
+    let mut log = policy.packed_log;
+    let mut params = policy.params(0, log);
+    let initial = policy.security(&params, 0);
+    policy.bind_policy(&mut transcript.challenger, root, &binding.mixer_seed);
+    transcript.challenger.absorb_slice(&binding.values);
+    transcript.challenger.absorb_slice(&context);
+    absorb_extended_weights(&mut transcript.challenger, &pads, zero_gap, active_weights);
+    transcript.challenger.absorb_slice(&target.to_bytes());
+    let pins = policy.binding_points(root, &binding.mixer_seed);
+    let (encoded_pins, _) = binding.values.as_chunks();
+    let pin_claims: Vec<_> = encoded_pins.iter().copied().map(F::from_bytes).collect();
+    transcript.work(initial.batch_work, Work::Batch)?;
+    let gamma = transcript.points(pins.len() + 1);
+    let mut claim = gamma[0] * target + dot(&gamma[1..], &pin_claims);
+
+    let mut deferred = DeferredWeights::new();
+    let step = deferred.begin_batch(gamma[0]);
+    deferred.push_interleaved(step, policy.levels[0].lanes_log, &pins, &gamma[1..]);
+
+    for (level, geometry) in policy.levels.iter().enumerate() {
+        let security = policy.security(&params, level);
+        let mut fold_point = Vec::with_capacity(geometry.lanes_log);
+        for fold in 0..geometry.lanes_log {
+            log -= 1;
+            let initial_fold = level == 0 && fold == 0;
+            let points = transcript.points(security.fold_samples(log));
+            let deep_evaluations = transcript.fields(2 * points.len(), || unreachable!())?;
+            let polynomial = transcript.fields(2, || unreachable!())?;
+            transcript.work(security.fold_work, Work::Fold)?;
+            let x = transcript.challenger.field();
+            if initial_fold && x == F::ZERO {
+                return None;
+            }
+            fold_point.push(x);
+            claim = polynomial[0] + x * (claim + (x + F::ONE) * polynomial[1]);
+            deferred.push_fold(x);
+
+            transcript.work(security.batch_work, Work::Batch)?;
+            let gamma = transcript.points(points.len() + 1);
+            claim *= gamma[0];
+            for (pair, &coeff) in deep_evaluations.as_chunks::<2>().0.iter().zip(&gamma[1..]) {
+                claim += coeff * interpolate(pair[0], pair[1], x);
+            }
+            let step = deferred.begin_batch(gamma[0]);
+            if initial_fold {
+                deferred.push_interleaved(step, geometry.lanes_log - 1, &points, &gamma[1..]);
+            } else {
+                deferred.push_basis(step, &points, &gamma[1..]);
+            }
+        }
+
+        let (next, final_message) = if level + 1 == policy.levels.len() {
+            let message = transcript.fields(1 << log, || unreachable!())?;
+            let final_weights =
+                deferred.materialize(&pads, active_weights, packed_words, log, &basis);
+            if dot(&final_weights, &message) != claim {
+                return None;
+            }
+            (None, Some(message))
+        } else {
+            let new_params = policy.params(level + 1, log);
+            let new_security = policy.security(&new_params, level + 1);
+            let new_root = transcript.framed_bytes(1, || unreachable!())?[0];
+            let pin_points = transcript.points(new_security.binding_samples(log));
+            let pin_claims = transcript.fields(pin_points.len(), || unreachable!())?;
+            (
+                Some((new_params, new_security, new_root, pin_points, pin_claims)),
+                None,
+            )
+        };
+
+        transcript.work(policy.query_work, Work::Query)?;
+        let indices = transcript.positions(security.queries, security.positions);
+        let width = params.lanes();
+        let fold_basis = equality_table(&fold_point);
+        let opened = if let Some(message) = &final_message {
+            let mut basis_scratch = vec![F::ZERO; 1 << log];
+            transcript.final_rows(
+                security.queries,
+                &fold_basis,
+                || unreachable!(),
+                |j| {
+                    basis.scaled_at_into(
+                        log,
+                        F::from_bits(indices[j] as u128),
+                        F::ONE,
+                        &mut basis_scratch,
+                    );
+                    dot(message, &basis_scratch)
+                },
+            )?
+        } else {
+            transcript.fields(security.queries * width, || unreachable!())?
+        };
+        let hash_count = commitment::sibling_count(&indices, security.positions);
+        let siblings = transcript.framed_bytes(hash_count, || unreachable!())?;
+        let salts = transcript.framed_bytes(indices.len(), || unreachable!())?;
+        let leaf_hashes = hash_opened_leaves(&opened, &salts, width);
+        if !commitment::verify(root, security.positions, &indices, &leaf_hashes, &siblings) {
+            return None;
+        }
+        if final_message.is_some() {
+            // The reconstructed lanes already enforce the fold relation.
+            return Some(());
+        }
+        let folded_queries: Vec<_> = opened
+            .chunks_exact(width)
+            .map(|row| dot(row, &fold_basis))
+            .collect();
+        let (new_params, new_security, new_root, pin_points, pin_claims) = next?;
+        transcript.work(new_security.batch_work, Work::Batch)?;
+        let gamma = transcript.points(1 + pin_claims.len() + indices.len());
+        let (pin_coefficients, query_coefficients) = gamma[1..].split_at(pin_claims.len());
+        claim = gamma[0] * claim
+            + dot(pin_coefficients, &pin_claims)
+            + dot(query_coefficients, &folded_queries);
+        let step = deferred.begin_batch(gamma[0]);
+        deferred.push_basis(step, &pin_points, pin_coefficients);
+        deferred.push_query_basis(step, &indices, query_coefficients);
+        params = new_params;
+        root = new_root;
+    }
+    None
 }
 
 fn prove_or_verify(
@@ -961,8 +1391,35 @@ fn prove_or_verify(
             let points = transcript.points(security.fold_samples(log));
             // Only the prover needs dense rows to produce the first
             // evaluations. The verifier reads the same number of fields.
-            let factored =
+            const FACTORED_BASIS_LANES_LOG: usize = 3;
+            let factored_interleaved =
                 initial_fold && (witness.is_none() || crate::binary_field::opt_f_enabled());
+            let factored_basis = !initial_fold
+                && witness.is_some()
+                && cfg!(feature = "experimental-circuit")
+                && crate::binary_field::opt_f_enabled()
+                && log >= 10;
+            let factored = factored_interleaved || factored_basis;
+            let factored_lanes_log = if initial_fold {
+                geometry.lanes_log - 1
+            } else {
+                FACTORED_BASIS_LANES_LOG
+            };
+            let mut fold_factors: Vec<(Vec<F>, Vec<F>)> = if factored && witness.is_some() {
+                points
+                    .iter()
+                    .copied()
+                    .map(|z| {
+                        if initial_fold {
+                            interleaved_factors(&basis, log, factored_lanes_log, z, F::ONE)
+                        } else {
+                            basis.split_factors(log, factored_lanes_log, z, F::ONE)
+                        }
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let deep_weights: Vec<_> = if factored {
                 Vec::new()
             } else {
@@ -1022,51 +1479,42 @@ fn prove_or_verify(
             let deep_evaluations = transcript.fields(2 * points.len(), || {
                 let message = &witness.as_ref().unwrap().message;
                 if factored {
-                    let row_lanes = 1 << geometry.lanes_log;
+                    let row_lanes = 1 << (factored_lanes_log + 1);
                     #[cfg(feature = "multicore")]
-                    if points.len() >= 2
+                    if fold_factors.len() >= 2
                         && cfg!(feature = "experimental-circuit")
                         && crate::multicore::current_num_threads() > 1
                     {
-                        return points
+                        return fold_factors
                             .par_iter()
-                            .flat_map_iter(|&z| {
+                            .flat_map_iter(|(outer, powers)| {
                                 let mut lane_sums = vec![F::ZERO; row_lanes];
-                                let (outer, powers) = interleaved_factors(
-                                    &basis,
-                                    log,
-                                    geometry.lanes_log - 1,
-                                    z,
-                                    F::ONE,
-                                );
                                 binary_field::evaluate_rows_kernel(
                                     message,
-                                    &outer,
+                                    outer,
                                     row_lanes,
                                     &mut lane_sums,
                                 );
                                 binary_field::dot_interleaved_pairs(
                                     lane_sums.as_chunks::<2>().0,
-                                    &powers,
+                                    powers,
                                 )
                             })
                             .collect();
                     }
                     let mut lane_sums = vec![F::ZERO; row_lanes];
-                    return points
+                    return fold_factors
                         .iter()
-                        .flat_map(|&z| {
-                            let (outer, powers) =
-                                interleaved_factors(&basis, log, geometry.lanes_log - 1, z, F::ONE);
+                        .flat_map(|(outer, powers)| {
                             binary_field::evaluate_rows_kernel(
                                 message,
-                                &outer,
+                                outer,
                                 row_lanes,
                                 &mut lane_sums,
                             );
                             binary_field::dot_interleaved_pairs(
                                 lane_sums.as_chunks::<2>().0,
-                                &powers,
+                                powers,
                             )
                         })
                         .collect();
@@ -1183,14 +1631,28 @@ fn prove_or_verify(
                 claim += coeff * interpolate(pair[0], pair[1], x);
             }
             if factored {
-                batch_interleaved(
-                    &mut weights,
-                    &gamma,
-                    &points,
-                    &basis,
-                    log,
-                    geometry.lanes_log - 1,
-                );
+                if !fold_factors.is_empty() {
+                    for ((_, inner), &scale) in fold_factors.iter_mut().zip(&gamma[1..]) {
+                        for p in inner.iter_mut() {
+                            *p *= scale;
+                        }
+                    }
+                    batch_interleaved_factors(
+                        &mut weights,
+                        gamma[0],
+                        &fold_factors,
+                        1 << factored_lanes_log,
+                    );
+                } else {
+                    batch_interleaved(
+                        &mut weights,
+                        &gamma,
+                        &points,
+                        &basis,
+                        log,
+                        geometry.lanes_log - 1,
+                    );
+                }
             } else {
                 batch_weights(&mut weights, &gamma, &deep_weights);
             }
@@ -1240,8 +1702,15 @@ fn prove_or_verify(
         let fold_basis = equality_table(&fold_point);
         let query_values = || witness.as_ref().unwrap().oracle().rows(&indices);
         let opened = if let Some(message) = &final_message {
+            let mut basis_scratch = vec![F::ZERO; 1 << log];
             transcript.final_rows(security.queries, &fold_basis, query_values, |j| {
-                dot(message, &basis.at(log, F::from_bits(indices[j] as u128)))
+                basis.scaled_at_into(
+                    log,
+                    F::from_bits(indices[j] as u128),
+                    F::ONE,
+                    &mut basis_scratch,
+                );
+                dot(message, &basis_scratch)
             })?
         } else {
             transcript.fields(security.queries * width, query_values)?
@@ -1253,35 +1722,7 @@ fn prove_or_verify(
         let salts = transcript.framed_bytes(indices.len(), || {
             witness.as_ref().unwrap().oracle().salts(&indices)
         })?;
-        let leaf_hashes: Vec<_> = if crate::hash_opt::enabled() {
-            commitment::hash_salted_leaves_batch(&opened, &salts, width)
-        } else {
-            #[cfg(feature = "multicore")]
-            if salts.len() >= 8
-                && cfg!(feature = "experimental-circuit")
-                && crate::multicore::current_num_threads() > 1
-            {
-                let min_len = salts.len().div_ceil(12).max(1);
-                opened
-                    .par_chunks_exact(width)
-                    .zip(&salts)
-                    .with_min_len(min_len)
-                    .map(|(row, salt)| commitment::hash_salted_leaf(row, salt))
-                    .collect()
-            } else {
-                opened
-                    .chunks_exact(width)
-                    .zip(&salts)
-                    .map(|(row, salt)| commitment::hash_salted_leaf(row, salt))
-                    .collect()
-            }
-            #[cfg(not(feature = "multicore"))]
-            opened
-                .chunks_exact(width)
-                .zip(&salts)
-                .map(|(row, salt)| commitment::hash_salted_leaf(row, salt))
-                .collect()
-        };
+        let leaf_hashes = hash_opened_leaves(&opened, &salts, width);
         if !commitment::verify(root, security.positions, &indices, &leaf_hashes, &siblings) {
             return None;
         }
@@ -1294,11 +1735,13 @@ fn prove_or_verify(
             .map(|row| dot(row, &fold_basis))
             .collect();
         if let Some(message) = final_message {
+            let mut basis_scratch = vec![F::ZERO; 1 << log];
             return indices
                 .iter()
                 .zip(folded_queries)
                 .all(|(&i, expected)| {
-                    dot(&message, &basis.at(log, F::from_bits(i as u128))) == expected
+                    basis.scaled_at_into(log, F::from_bits(i as u128), F::ONE, &mut basis_scratch);
+                    dot(&message, &basis_scratch) == expected
                 })
                 .then_some(());
         }
@@ -1372,8 +1815,12 @@ pub(super) fn prove(
 
 pub(super) fn verify(policy: &Policy, claim: PackedClaim<'_>, proof: &[u8]) -> bool {
     let mut transcript = Transcript::new(Wire::Verify(proof));
-    prove_or_verify(policy, claim, &mut transcript, None).is_some()
-        && matches!(transcript.wire, Wire::Verify([]))
+    let ok = if cfg!(feature = "experimental-circuit") {
+        verify_deferred(policy, claim, &mut transcript).is_some()
+    } else {
+        prove_or_verify(policy, claim, &mut transcript, None).is_some()
+    };
+    ok && matches!(transcript.wire, Wire::Verify([]))
 }
 
 #[cfg(test)]
@@ -1574,5 +2021,327 @@ mod tests {
                 .final_rows(2, &weights, || unreachable!(), expected)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn absorb_extended_weights_matches_dense_absorb_fields() {
+        for (words, active, final_lanes) in [
+            (8192, 6144, 128),  // zero_gap == 0
+            (8192, 5761, 128),  // zero_gap == 383 (< 512)
+            (16384, 5761, 128), // zero_gap == 8575 (> 4096)
+        ] {
+            let layout = compact_mask::Layout {
+                active,
+                words,
+                final_lanes,
+            };
+            let seed = [0x5a; 32];
+            let weights: Vec<F> = (0..active)
+                .map(|i| F::from_bits(((i as u128) + 1).wrapping_mul(0x1234_5678_9abc)))
+                .collect();
+            let extended = layout.extend_weights(&weights, &seed).unwrap();
+            let pads = layout.extend_weights_pads(&weights, &seed).unwrap();
+            let zero_gap = words - active - compact_mask::PAD_WORDS;
+
+            let mut expected = Blake2sTranscript::with_domain("test extended weights");
+            expected.absorb_fields(&extended);
+
+            let mut actual = Blake2sTranscript::with_domain("test extended weights");
+            absorb_extended_weights(&mut actual, &pads, zero_gap, &weights);
+
+            assert_eq!(actual.fields(4), expected.fields(4));
+        }
+    }
+
+    #[test]
+    fn deferred_weights_materialize_matches_eager_folding_and_edge_cases() {
+        let mut rng = 0x1234_5678_9abc_def0_u128;
+        let mut next_f = || {
+            rng = rng.wrapping_mul(0x9e37_79b9_7f4a_7c15_6c62_272e_07bb_0142) ^ (rng >> 61) ^ 1;
+            F::from_bits(rng)
+        };
+
+        for (packed_log, second_fold_log, data_words) in
+            [(13, 3, 5761), (13, 4, 5500), (13, 3, 6144)]
+        {
+            let policy = Policy::new(
+                packed_log,
+                [6, 8],
+                0,
+                second_fold_log,
+                data_words,
+                Some([14, 10]),
+            )
+            .unwrap();
+            let basis = NovelBasis::new(packed_log);
+            let seed = [0x77; 32];
+            let active_weights: Vec<F> = (0..data_words).map(|_| next_f()).collect();
+            let layout = policy.mask_layout();
+            let pads = layout.extend_weights_pads(&active_weights, &seed).unwrap();
+            let initial_dense = layout.extend_weights(&active_weights, &seed).unwrap();
+
+            // Test normal challenges plus zero gamma[0] at every step and x/z edge cases.
+            let total_batches = 1 + FIRST_FOLD_LOG + 1 + second_fold_log;
+            let zero_cases: Vec<Option<usize>> = std::iter::once(None)
+                .chain((0..total_batches).map(Some))
+                .collect();
+
+            for &zero_batch in &zero_cases {
+                let mut eager = initial_dense.clone();
+                let mut deferred = DeferredWeights::new();
+                let mut batch_idx = 0usize;
+                let mut log = packed_log;
+
+                // Initial binding pins.
+                let init_pins = vec![F::ZERO, next_f()];
+                let mut gamma = vec![next_f(), next_f(), next_f()];
+                if zero_batch == Some(batch_idx) {
+                    gamma[0] = F::ZERO;
+                }
+                batch_idx += 1;
+                batch_interleaved(
+                    &mut eager,
+                    &gamma,
+                    &init_pins,
+                    &basis,
+                    log,
+                    policy.levels[0].lanes_log,
+                );
+                let step = deferred.begin_batch(gamma[0]);
+                deferred.push_interleaved(
+                    step,
+                    policy.levels[0].lanes_log,
+                    &init_pins,
+                    &gamma[1..],
+                );
+
+                for (level, geometry) in policy.levels.iter().enumerate() {
+                    for fold in 0..geometry.lanes_log {
+                        log -= 1;
+                        let initial_fold = level == 0 && fold == 0;
+                        let points = vec![F::ZERO, F::ONE, next_f(), next_f()];
+                        let x = match (level, fold) {
+                            (0, 1) => F::ZERO,
+                            (0, 2) => F::ONE,
+                            _ => next_f(),
+                        };
+                        bind_low(&mut eager, x);
+                        deferred.push_fold(x);
+
+                        let mut gamma: Vec<F> = (0..=points.len()).map(|_| next_f()).collect();
+                        if zero_batch == Some(batch_idx) {
+                            gamma[0] = F::ZERO;
+                        }
+                        batch_idx += 1;
+                        let step = deferred.begin_batch(gamma[0]);
+                        if initial_fold {
+                            batch_interleaved(
+                                &mut eager,
+                                &gamma,
+                                &points,
+                                &basis,
+                                log,
+                                geometry.lanes_log - 1,
+                            );
+                            deferred.push_interleaved(
+                                step,
+                                geometry.lanes_log - 1,
+                                &points,
+                                &gamma[1..],
+                            );
+                        } else {
+                            let rows: Vec<_> = points.iter().map(|&z| basis.at(log, z)).collect();
+                            batch_weights(&mut eager, &gamma, &rows);
+                            deferred.push_basis(step, &points, &gamma[1..]);
+                        }
+                    }
+
+                    if level + 1 < policy.levels.len() {
+                        let pin_points = vec![next_f(), F::ONE];
+                        let indices = vec![0usize, 1, 7, 19, 1024, 4095];
+                        let mut gamma: Vec<F> = (0..1 + pin_points.len() + indices.len())
+                            .map(|_| next_f())
+                            .collect();
+                        if zero_batch == Some(batch_idx) {
+                            gamma[0] = F::ZERO;
+                        }
+                        batch_idx += 1;
+                        let (pin_coeffs, query_coeffs) = gamma[1..].split_at(pin_points.len());
+                        let pin_rows: Vec<_> =
+                            pin_points.iter().map(|&z| basis.at(log, z)).collect();
+                        batch_weights(&mut eager, &gamma[..1 + pin_points.len()], &pin_rows);
+                        for (&coeff, &idx) in query_coeffs.iter().zip(&indices) {
+                            for (w, v) in eager.iter_mut().zip(basis.scaled_at(
+                                log,
+                                F::from_bits(idx as u128),
+                                coeff,
+                            )) {
+                                *w += v;
+                            }
+                        }
+                        let step = deferred.begin_batch(gamma[0]);
+                        deferred.push_basis(step, &pin_points, pin_coeffs);
+                        deferred.push_query_basis(step, &indices, query_coeffs);
+                    }
+                }
+
+                let actual = deferred.materialize(
+                    &pads,
+                    &active_weights,
+                    policy.packed_words(),
+                    log,
+                    &basis,
+                );
+                assert_eq!(
+                    actual, eager,
+                    "mismatch for packed_log={packed_log} second_fold_log={second_fold_log} data_words={data_words} zero_batch={zero_batch:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deferred_verify_matches_eager_verify_end_to_end() {
+        let policy = Policy::new(13, [5, 6], 4, 3, 5761, Some([10, 10])).unwrap();
+        let data: Vec<F> = (0..policy.data_words)
+            .map(|i| F::from_bits(((i as u128) + 7).wrapping_mul(0x55aa_1337_beef)))
+            .collect();
+        let weights: Vec<F> = (0..policy.data_words)
+            .map(|i| F::from_bits(((i as u128) + 3).wrapping_mul(0x9911_cafe_babe)))
+            .collect();
+        let target = dot(&data, &weights);
+        let (message, mixer_seed) = policy.prepare_message(&data).unwrap();
+        let oracle = commit(policy.initial_params(), &message).unwrap();
+        let root = oracle.root();
+        let binding = policy.bind(root, &message, mixer_seed);
+        let context = [0xab; 32];
+
+        let make_claim = || PackedClaim {
+            root,
+            binding: &binding,
+            context,
+            weights: weights.clone(),
+            target,
+        };
+        let proof = prove(&policy, make_claim(), &message, &oracle).unwrap();
+
+        let mut eager_t = Transcript::new(Wire::Verify(&proof));
+        assert!(prove_or_verify(&policy, make_claim(), &mut eager_t, None).is_some());
+        assert!(matches!(eager_t.wire, Wire::Verify([])));
+
+        let mut deferred_t = Transcript::new(Wire::Verify(&proof));
+        assert!(verify_deferred(&policy, make_claim(), &mut deferred_t).is_some());
+        assert!(matches!(deferred_t.wire, Wire::Verify([])));
+        assert!(verify(&policy, make_claim(), &proof));
+
+        // Tampering target or proof must fail both paths.
+        let mut bad_claim = make_claim();
+        bad_claim.target += F::ONE;
+        let mut deferred_bad = Transcript::new(Wire::Verify(&proof));
+        assert!(verify_deferred(&policy, bad_claim, &mut deferred_bad).is_none());
+
+        let mut bad_proof = proof.clone();
+        *bad_proof.last_mut().unwrap() ^= 1;
+        assert!(!verify(&policy, make_claim(), &bad_proof));
+        let mut trailing = proof;
+        trailing.push(0);
+        assert!(!verify(&policy, make_claim(), &trailing));
+    }
+
+    #[test]
+    fn parallel_bind_low_and_batch_weights_match_scalar_reference() {
+        let len = 16384usize;
+        let x = F::from_bits(0x1357_9bdf_2468_ace0);
+        let initial: Vec<F> = (0..len)
+            .map(|i| F::from_bits(((i as u128) + 11).wrapping_mul(0xfeed_face)))
+            .collect();
+
+        let expected_bind: Vec<F> = (0..len / 2)
+            .map(|i| interpolate(initial[2 * i], initial[2 * i + 1], x))
+            .collect();
+        let mut actual_bind = initial.clone();
+        bind_low(&mut actual_bind, x);
+        assert_eq!(actual_bind, expected_bind);
+
+        let rows: Vec<Vec<F>> = (0..5)
+            .map(|r| {
+                (0..len)
+                    .map(|i| F::from_bits(((i + r * 31) as u128 + 1).wrapping_mul(0x3333_7777)))
+                    .collect()
+            })
+            .collect();
+        let gamma: Vec<F> = (0..=rows.len())
+            .map(|i| F::from_bits((i as u128 + 5).wrapping_mul(0xabcd_ef01)))
+            .collect();
+        let mut expected_batch = initial.clone();
+        for (i, w) in expected_batch.iter_mut().enumerate() {
+            let mut sum = gamma[0] * *w;
+            for (&c, row) in gamma[1..].iter().zip(&rows) {
+                sum += c * row[i];
+            }
+            *w = sum;
+        }
+        let mut actual_batch = initial;
+        batch_weights(&mut actual_batch, &gamma, &rows);
+        assert_eq!(actual_batch, expected_batch);
+    }
+
+    #[test]
+    fn factored_prover_fold_matches_dense_basis() {
+        let log = 10usize;
+        let lanes_log = 3usize;
+        let lanes = 1 << lanes_log;
+        let row_lanes = 2 * lanes;
+        let basis = NovelBasis::new(log);
+        let message: Vec<F> = (0..1 << (log + 1))
+            .map(|i| F::from_bits((i as u128 + 1).wrapping_mul(0x7171_3131)))
+            .collect();
+        let points = [
+            F::ZERO,
+            F::ONE,
+            F::from_bits(0x1234_5678_9abc_def0),
+            F::from_bits(u128::MAX),
+        ];
+        let gamma = [
+            F::from_bits(0x9999),
+            F::from_bits(0x1111),
+            F::ZERO,
+            F::ONE,
+            F::from_bits(0xdead_beef),
+        ];
+
+        let dense_rows: Vec<Vec<F>> = points.iter().map(|&z| basis.at(log, z)).collect();
+        let (pairs, _) = message.as_chunks::<2>();
+        let expected_evals: Vec<F> = dense_rows
+            .iter()
+            .flat_map(|row| binary_field::dot_interleaved_pairs(pairs, row))
+            .collect();
+
+        let mut factors: Vec<(Vec<F>, Vec<F>)> = points
+            .iter()
+            .map(|&z| basis.split_factors(log, lanes_log, z, F::ONE))
+            .collect();
+        let mut lane_sums = vec![F::ZERO; row_lanes];
+        let actual_evals: Vec<F> = factors
+            .iter()
+            .flat_map(|(outer, inner)| {
+                binary_field::evaluate_rows_kernel(&message, outer, row_lanes, &mut lane_sums);
+                binary_field::dot_interleaved_pairs(lane_sums.as_chunks::<2>().0, inner)
+            })
+            .collect();
+        assert_eq!(actual_evals, expected_evals);
+
+        let mut expected_weights: Vec<F> = (0..1 << log)
+            .map(|i| F::from_bits((i as u128 + 5).wrapping_mul(0x4242)))
+            .collect();
+        let mut actual_weights = expected_weights.clone();
+        batch_weights(&mut expected_weights, &gamma, &dense_rows);
+        for ((_, inner), &scale) in factors.iter_mut().zip(&gamma[1..]) {
+            for p in inner.iter_mut() {
+                *p *= scale;
+            }
+        }
+        batch_interleaved_factors(&mut actual_weights, gamma[0], &factors, lanes);
+        assert_eq!(actual_weights, expected_weights);
     }
 }

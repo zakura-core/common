@@ -23,13 +23,91 @@ pub(super) struct Layout {
     pub(super) final_lanes: usize,
 }
 
-#[cfg(feature = "multicore")]
-enum ParallelMixerError {
-    InvalidLayout,
-    ZeroScale,
+struct ZeroScale;
+
+/// Exact floor-reciprocal for `u64 % d` (`1 <= d <= PAD_WORDS`).
+///
+/// For `d >= 2`, `m = floor(2^64 / d) <= 2^63` fits in `u64`, so
+/// `q = floor(x * m / 2^64)` is either `floor(x / d)` or `floor(x / d) - 1`.
+/// One branchless conditional subtraction yields the exact remainder without
+/// executing hardware 64-bit `div`.
+#[derive(Clone, Copy)]
+struct RemDivisor {
+    d: u64,
+    m: u64,
+}
+
+impl RemDivisor {
+    #[inline]
+    fn new(d: usize) -> Self {
+        let d = d as u64;
+        let m = if d <= 1 {
+            0
+        } else {
+            ((1u128 << 64) / u128::from(d)) as u64
+        };
+        Self { d, m }
+    }
+
+    #[inline(always)]
+    fn rem(self, x: u64) -> usize {
+        if self.d <= 1 {
+            return 0;
+        }
+        let q = ((u128::from(x) * u128::from(self.m)) >> 64) as u64;
+        let mut r = x - q * self.d;
+        if r >= self.d {
+            r -= self.d;
+        }
+        r as usize
+    }
+}
+
+/// Build the initial list of pads outside `lane` (`0..PAD_WORDS`, `i % final_lanes != lane`)
+/// without runtime modulo.
+fn fill_available(available: &mut Vec<u16>, final_lanes: usize, lane: usize) {
+    available.clear();
+    let groups = PAD_WORDS / final_lanes;
+    for g in 0..groups {
+        let base = g * final_lanes;
+        for l in 0..lane {
+            available.push((base + l) as u16);
+        }
+        for l in lane + 1..final_lanes {
+            available.push((base + l) as u16);
+        }
+    }
+}
+
+fn precompute_divisors(available_len: usize, blocks_per_lane: usize) -> Vec<RemDivisor> {
+    (0..blocks_per_lane)
+        .map(|i| RemDivisor::new(available_len - i))
+        .collect()
+}
+
+struct PadsGroupScratch {
+    avail: [Vec<u16>; 4],
+    buf: Vec<u8>,
+}
+
+impl PadsGroupScratch {
+    fn new(available_len: usize, lane_bytes: usize) -> Self {
+        Self {
+            avail: std::array::from_fn(|_| Vec::with_capacity(available_len)),
+            buf: vec![0u8; 4 * lane_bytes],
+        }
+    }
 }
 
 impl Layout {
+    /// Whether this layout supports the 4-lane cache-line grouped fast path.
+    fn supports_fast_groups(&self) -> bool {
+        self.final_lanes >= 4
+            && self.final_lanes.is_power_of_two()
+            && PAD_WORDS.is_multiple_of(self.final_lanes)
+            && self.words.is_multiple_of(self.final_lanes)
+    }
+
     /// Select distinct pads within each lane and exclude pads in that lane.
     /// Mixing starts at the block boundary at or below the first data word.
     fn visit(&self, seed: &Seed, mut mix: impl FnMut(usize, usize, F)) -> Option<()> {
@@ -68,6 +146,83 @@ impl Layout {
         Some(())
     }
 
+    /// Process one 4-lane group (`lane_base..lane_base + 4`) for `mask`,
+    /// returning `blocks_per_lane` rows of 4 adjacent output elements.
+    #[allow(clippy::too_many_arguments)]
+    fn mask_group_4(
+        &self,
+        lane_base: usize,
+        start: usize,
+        first_block: usize,
+        blocks_per_lane: usize,
+        lane_bytes: usize,
+        divisors: &[RemDivisor],
+        base_stream: &crate::suite::Reader,
+        data: &[F],
+        pads: &[F],
+        use_f: bool,
+        scratch: &mut PadsGroupScratch,
+    ) -> Result<Vec<[F; 4]>, ZeroScale> {
+        for l in 0..4 {
+            fill_available(&mut scratch.avail[l], self.final_lanes, lane_base + l);
+        }
+        let mut stream = base_stream.clone();
+        stream.set_position((lane_base * lane_bytes) as u64);
+        stream.fill(&mut scratch.buf);
+
+        let mut out = vec![[F::ZERO; 4]; blocks_per_lane];
+        const STRIP: usize = 64;
+        let mut word_buf = [F::ZERO; STRIP];
+        let mut scale_buf = [F::ZERO; STRIP];
+        let mut pad_val_buf = [F::ZERO; STRIP];
+        let mut prod_buf = [F::ZERO; STRIP];
+        let mut out_row = [0usize; STRIP];
+        let mut out_lane = [0usize; STRIP];
+        let mut n = 0usize;
+
+        for (i, &div) in divisors.iter().enumerate() {
+            let row_pos = first_block + i * self.final_lanes + lane_base;
+            let entry_off = i * 24;
+            for l in 0..4 {
+                let entry = &scratch.buf[l * lane_bytes + entry_off..][..24];
+                let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
+                let scale = F::from_bytes(entry[8..24].try_into().unwrap());
+                if scale == F::ZERO {
+                    return Err(ZeroScale);
+                }
+                let j = i + div.rem(idx);
+                scratch.avail[l].swap(i, j);
+                let pad = usize::from(scratch.avail[l][i]);
+                let pos = row_pos + l;
+                let word = pos.checked_sub(start).map_or(F::ZERO, |k| data[k]);
+                if use_f {
+                    word_buf[n] = word;
+                    scale_buf[n] = scale;
+                    pad_val_buf[n] = pads[pad];
+                    out_row[n] = i;
+                    out_lane[n] = l;
+                    n += 1;
+                    if n == STRIP {
+                        crate::binary_field::mul_slices(&scale_buf, &pad_val_buf, &mut prod_buf);
+                        for k in 0..STRIP {
+                            out[out_row[k]][out_lane[k]] = word_buf[k] + prod_buf[k];
+                        }
+                        n = 0;
+                    }
+                } else {
+                    out[i][l] = word + scale * pads[pad];
+                }
+            }
+        }
+        if use_f && n > 0 {
+            crate::binary_field::mul_slices(&scale_buf[..n], &pad_val_buf[..n], &mut prod_buf[..n]);
+            for k in 0..n {
+                out[out_row[k]][out_lane[k]] = word_buf[k] + prod_buf[k];
+            }
+        }
+        Ok(out)
+    }
+
     pub(super) fn mask(&self, words: &[F], seed: &Seed) -> Option<Vec<F>> {
         let (data, unused) = words.split_at_checked(self.active)?;
         if unused.iter().any(|&word| word != F::ZERO) {
@@ -76,117 +231,108 @@ impl Layout {
         let mut message = random_fields(PAD_WORDS)?;
         message.resize(self.words, F::ZERO);
         let start = self.words - self.active;
-        #[cfg(feature = "multicore")]
-        if self.final_lanes >= 4
-            && self.words.is_multiple_of(self.final_lanes)
-            && cfg!(feature = "experimental-circuit")
-            && crate::multicore::current_num_threads() > 1
-        {
+        if cfg!(feature = "experimental-circuit") && self.supports_fast_groups() {
             let first_block = start - start % self.final_lanes;
             if first_block < PAD_WORDS {
                 return None;
             }
             let blocks_per_lane = (self.words - first_block) / self.final_lanes;
+            let available_len = PAD_WORDS - PAD_WORDS / self.final_lanes;
+            if blocks_per_lane > available_len {
+                return None;
+            }
             if blocks_per_lane > 0 {
                 let mut hash = crate::suite::domain("Halo2 BEEP compact mixer v1");
                 hash.update(seed);
                 let base_stream = crate::suite::expand(&hash);
-                let pads = &message[..PAD_WORDS];
                 let lane_bytes = blocks_per_lane * (8 + size_of::<F>());
-                let lanes_per_task = self.final_lanes.div_ceil(12).max(1);
+                let divisors = precompute_divisors(available_len, blocks_per_lane);
+                let num_groups = self.final_lanes / 4;
                 let use_f = crate::binary_field::opt_f_enabled();
-                let lanes_res: Result<Vec<Vec<F>>, ParallelMixerError> = (0..self.final_lanes)
-                    .into_par_iter()
-                    .with_min_len(lanes_per_task)
-                    .map(|lane| {
-                        let mut available: Vec<usize> = (0..PAD_WORDS)
-                            .filter(|i| i % self.final_lanes != lane)
-                            .collect();
-                        if blocks_per_lane > available.len() {
-                            return Err(ParallelMixerError::InvalidLayout);
-                        }
-                        let mut stream = base_stream.clone();
-                        stream.set_position((lane * lane_bytes) as u64);
-                        let mut buf = vec![0u8; lane_bytes];
-                        stream.fill(&mut buf);
-                        let mut out = Vec::with_capacity(blocks_per_lane);
-                        if use_f {
-                            const STRIP: usize = 64;
-                            let mut word_buf = [F::ZERO; STRIP];
-                            let mut scale_buf = [F::ZERO; STRIP];
-                            let mut pad_val_buf = [F::ZERO; STRIP];
-                            let mut prod_buf = [F::ZERO; STRIP];
-                            let mut n = 0usize;
-                            for i in 0..blocks_per_lane {
-                                let remaining = available.len() - i;
-                                let entry = &buf[i * 24..(i + 1) * 24];
-                                let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
-                                let scale = F::from_bytes(entry[8..24].try_into().unwrap());
-                                if scale == F::ZERO {
-                                    return Err(ParallelMixerError::ZeroScale);
-                                }
-                                let j = i + (idx % remaining as u64) as usize;
-                                available.swap(i, j);
-                                let pos = first_block + i * self.final_lanes + lane;
-                                word_buf[n] = pos.checked_sub(start).map_or(F::ZERO, |k| data[k]);
-                                scale_buf[n] = scale;
-                                pad_val_buf[n] = pads[available[i]];
-                                n += 1;
-                                if n == STRIP {
-                                    crate::binary_field::mul_slices(
-                                        &scale_buf,
-                                        &pad_val_buf,
-                                        &mut prod_buf,
-                                    );
-                                    for k in 0..STRIP {
-                                        out.push(word_buf[k] + prod_buf[k]);
-                                    }
-                                    n = 0;
-                                }
-                            }
-                            if n > 0 {
-                                crate::binary_field::mul_slices(
-                                    &scale_buf[..n],
-                                    &pad_val_buf[..n],
-                                    &mut prod_buf[..n],
-                                );
-                                for k in 0..n {
-                                    out.push(word_buf[k] + prod_buf[k]);
-                                }
-                            }
-                        } else {
-                            for i in 0..blocks_per_lane {
-                                let remaining = available.len() - i;
-                                let entry = &buf[i * 24..(i + 1) * 24];
-                                let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
-                                let scale = F::from_bytes(entry[8..24].try_into().unwrap());
-                                if scale == F::ZERO {
-                                    return Err(ParallelMixerError::ZeroScale);
-                                }
-                                let j = i + (idx % remaining as u64) as usize;
-                                available.swap(i, j);
-                                let pos = first_block + i * self.final_lanes + lane;
-                                let word = pos.checked_sub(start).map_or(F::ZERO, |k| data[k]);
-                                out.push(word + scale * pads[available[i]]);
-                            }
-                        }
-                        Ok(out)
-                    })
-                    .collect();
-                match lanes_res {
-                    Ok(lanes) => {
-                        for (lane, values) in lanes.into_iter().enumerate() {
-                            for (i, val) in values.into_iter().enumerate() {
-                                message[first_block + i * self.final_lanes + lane] = val;
+                let pads = &message[..PAD_WORDS];
+
+                #[cfg(feature = "multicore")]
+                let groups_res: Result<Vec<Vec<[F; 4]>>, ZeroScale> =
+                    if crate::multicore::current_num_threads() > 1 {
+                        (0..num_groups)
+                            .into_par_iter()
+                            .map_init(
+                                || PadsGroupScratch::new(available_len, lane_bytes),
+                                |scratch, g| {
+                                    self.mask_group_4(
+                                        g * 4,
+                                        start,
+                                        first_block,
+                                        blocks_per_lane,
+                                        lane_bytes,
+                                        &divisors,
+                                        &base_stream,
+                                        data,
+                                        pads,
+                                        use_f,
+                                        scratch,
+                                    )
+                                },
+                            )
+                            .collect()
+                    } else {
+                        let mut scratch = PadsGroupScratch::new(available_len, lane_bytes);
+                        (0..num_groups)
+                            .map(|g| {
+                                self.mask_group_4(
+                                    g * 4,
+                                    start,
+                                    first_block,
+                                    blocks_per_lane,
+                                    lane_bytes,
+                                    &divisors,
+                                    &base_stream,
+                                    data,
+                                    pads,
+                                    use_f,
+                                    &mut scratch,
+                                )
+                            })
+                            .collect()
+                    };
+                #[cfg(not(feature = "multicore"))]
+                let groups_res: Result<Vec<Vec<[F; 4]>>, ZeroScale> = {
+                    let mut scratch = PadsGroupScratch::new(available_len, lane_bytes);
+                    (0..num_groups)
+                        .map(|g| {
+                            self.mask_group_4(
+                                g * 4,
+                                start,
+                                first_block,
+                                blocks_per_lane,
+                                lane_bytes,
+                                &divisors,
+                                &base_stream,
+                                data,
+                                pads,
+                                use_f,
+                                &mut scratch,
+                            )
+                        })
+                        .collect()
+                };
+                match groups_res {
+                    Ok(groups) => {
+                        for (g, rows) in groups.into_iter().enumerate() {
+                            let lane_base = g * 4;
+                            for (i, vals) in rows.into_iter().enumerate() {
+                                let dst = first_block + i * self.final_lanes + lane_base;
+                                message[dst..dst + 4].copy_from_slice(&vals);
                             }
                         }
                         return Some(message);
                     }
-                    Err(ParallelMixerError::InvalidLayout) => return None,
-                    Err(ParallelMixerError::ZeroScale) => {
+                    Err(ZeroScale) => {
                         // Fall through to exact serial visitor on the 2^-128 zero-scale case.
                     }
                 }
+            } else {
+                return Some(message);
             }
         }
         if crate::binary_field::opt_f_enabled() {
@@ -233,134 +379,245 @@ impl Layout {
         Some(message)
     }
 
-    pub(super) fn extend_weights(&self, weights: &[F], seed: &Seed) -> Option<Vec<F>> {
+    /// Accumulate one 4-lane group (`lane_base..lane_base + 4`) into `pad_acc`.
+    /// Each iteration reads 4 adjacent `F` values (one 64-byte cache line) from `weights`.
+    #[allow(clippy::too_many_arguments)]
+    fn extend_pads_group_4(
+        &self,
+        lane_base: usize,
+        start: usize,
+        first_block: usize,
+        lane_bytes: usize,
+        divisors: &[RemDivisor],
+        base_stream: &crate::suite::Reader,
+        weights: &[F],
+        use_f: bool,
+        scratch: &mut PadsGroupScratch,
+        pad_acc: &mut [F],
+    ) -> Result<(), ZeroScale> {
+        for l in 0..4 {
+            fill_available(&mut scratch.avail[l], self.final_lanes, lane_base + l);
+        }
+        let mut stream = base_stream.clone();
+        stream.set_position((lane_base * lane_bytes) as u64);
+        stream.fill(&mut scratch.buf);
+
+        const STRIP: usize = 64;
+        let mut pad_buf = [0u16; STRIP];
+        let mut scale_buf = [F::ZERO; STRIP];
+        let mut w_buf = [F::ZERO; STRIP];
+        let mut prod_buf = [F::ZERO; STRIP];
+        let mut n = 0usize;
+
+        for (i, &div) in divisors.iter().enumerate() {
+            let row_pos = first_block + i * self.final_lanes + lane_base;
+            let entry_off = i * 24;
+            if row_pos >= start {
+                // Common case (`i >= 1`, and `i == 0` when `lane_base >= start - first_block`):
+                // all 4 lanes lie in one contiguous 64-byte cache line of `weights`.
+                let w4 = &weights[row_pos - start..row_pos - start + 4];
+                for (l, &weight) in w4.iter().enumerate() {
+                    let entry = &scratch.buf[l * lane_bytes + entry_off..][..24];
+                    let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
+                    let scale = F::from_bytes(entry[8..24].try_into().unwrap());
+                    if scale == F::ZERO {
+                        return Err(ZeroScale);
+                    }
+                    let j = i + div.rem(idx);
+                    scratch.avail[l].swap(i, j);
+                    let pad = scratch.avail[l][i];
+                    if use_f {
+                        pad_buf[n] = pad;
+                        scale_buf[n] = scale;
+                        w_buf[n] = weight;
+                        n += 1;
+                    } else {
+                        pad_acc[usize::from(pad)] += scale * weight;
+                    }
+                }
+                if use_f && n == STRIP {
+                    crate::binary_field::mul_slices(&scale_buf, &w_buf, &mut prod_buf);
+                    for m in 0..STRIP {
+                        pad_acc[usize::from(pad_buf[m])] += prod_buf[m];
+                    }
+                    n = 0;
+                }
+            } else {
+                // Boundary row (`i == 0` partially below `start`).
+                for l in 0..4 {
+                    let entry = &scratch.buf[l * lane_bytes + entry_off..][..24];
+                    let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
+                    let scale = F::from_bytes(entry[8..24].try_into().unwrap());
+                    if scale == F::ZERO {
+                        return Err(ZeroScale);
+                    }
+                    let j = i + div.rem(idx);
+                    scratch.avail[l].swap(i, j);
+                    if let Some(k) = (row_pos + l).checked_sub(start) {
+                        let pad = scratch.avail[l][i];
+                        if use_f {
+                            pad_buf[n] = pad;
+                            scale_buf[n] = scale;
+                            w_buf[n] = weights[k];
+                            n += 1;
+                        } else {
+                            pad_acc[usize::from(pad)] += scale * weights[k];
+                        }
+                    }
+                }
+                if use_f && n > 0 {
+                    crate::binary_field::mul_slices(
+                        &scale_buf[..n],
+                        &w_buf[..n],
+                        &mut prod_buf[..n],
+                    );
+                    for m in 0..n {
+                        pad_acc[usize::from(pad_buf[m])] += prod_buf[m];
+                    }
+                    n = 0;
+                }
+            }
+        }
+        if use_f && n > 0 {
+            crate::binary_field::mul_slices(&scale_buf[..n], &w_buf[..n], &mut prod_buf[..n]);
+            for m in 0..n {
+                pad_acc[usize::from(pad_buf[m])] += prod_buf[m];
+            }
+        }
+        Ok(())
+    }
+
+    /// Compute only the `PAD_WORDS` pad coefficients induced by `weights`,
+    /// avoiding the full `self.words` allocation and copy.
+    ///
+    /// The full extended weight vector is
+    /// `[pads, zeros(start - PAD_WORDS), weights[..self.active]]`,
+    /// where `start = self.words - self.active`.
+    pub(super) fn extend_weights_pads(&self, weights: &[F], seed: &Seed) -> Option<Vec<F>> {
         let (weights, unused) = weights.split_at_checked(self.active)?;
         if unused.iter().any(|&weight| weight != F::ZERO) {
             return None;
         }
-        let start = self.words - self.active;
-        let mut result = vec![F::ZERO; self.words];
-        result[start..].copy_from_slice(weights);
-        #[cfg(feature = "multicore")]
-        if self.final_lanes >= 4
-            && self.words.is_multiple_of(self.final_lanes)
-            && cfg!(feature = "experimental-circuit")
-            && crate::multicore::current_num_threads() > 1
-        {
-            let first_block = start - start % self.final_lanes;
-            if first_block < PAD_WORDS {
+        let start = self.words.checked_sub(self.active)?;
+        let first_block = start - start % self.final_lanes;
+        if first_block < PAD_WORDS {
+            return None;
+        }
+        if cfg!(feature = "experimental-circuit") && self.supports_fast_groups() {
+            let blocks_per_lane = (self.words - first_block) / self.final_lanes;
+            let available_len = PAD_WORDS - PAD_WORDS / self.final_lanes;
+            if blocks_per_lane > available_len {
                 return None;
             }
-            let blocks_per_lane = (self.words - first_block) / self.final_lanes;
-            if blocks_per_lane > 0 {
-                let mut hash = crate::suite::domain("Halo2 BEEP compact mixer v1");
-                hash.update(seed);
-                let base_stream = crate::suite::expand(&hash);
-                let lane_bytes = blocks_per_lane * (8 + size_of::<F>());
-                let lanes_per_task = self.final_lanes.div_ceil(12).max(1);
-                let num_tasks = self.final_lanes.div_ceil(lanes_per_task);
-                let use_f = crate::binary_field::opt_f_enabled();
-                let task_accs: Result<Vec<Vec<F>>, ParallelMixerError> = (0..num_tasks)
+            if blocks_per_lane == 0 {
+                return Some(vec![F::ZERO; PAD_WORDS]);
+            }
+            let mut hash = crate::suite::domain("Halo2 BEEP compact mixer v1");
+            hash.update(seed);
+            let base_stream = crate::suite::expand(&hash);
+            let lane_bytes = blocks_per_lane * (8 + size_of::<F>());
+            let divisors = precompute_divisors(available_len, blocks_per_lane);
+            let num_groups = self.final_lanes / 4;
+            let use_f = crate::binary_field::opt_f_enabled();
+
+            #[cfg(feature = "multicore")]
+            let fast_res: Result<Vec<F>, ZeroScale> = if crate::multicore::current_num_threads() > 1
+            {
+                (0..num_groups)
                     .into_par_iter()
-                    .map(|task| {
-                        let lane_start = task * lanes_per_task;
-                        let lane_end = (lane_start + lanes_per_task).min(self.final_lanes);
-                        let mut pad_acc = vec![F::ZERO; PAD_WORDS];
-                        let mut available = Vec::with_capacity(PAD_WORDS);
-                        let mut buf = vec![0u8; lane_bytes];
-                        const STRIP: usize = 64;
-                        let mut pad_buf = [0usize; STRIP];
-                        let mut scale_buf = [F::ZERO; STRIP];
-                        let mut w_buf = [F::ZERO; STRIP];
-                        let mut prod_buf = [F::ZERO; STRIP];
-                        for lane in lane_start..lane_end {
-                            available.clear();
-                            available
-                                .extend((0..PAD_WORDS).filter(|i| i % self.final_lanes != lane));
-                            if blocks_per_lane > available.len() {
-                                return Err(ParallelMixerError::InvalidLayout);
-                            }
-                            let mut stream = base_stream.clone();
-                            stream.set_position((lane * lane_bytes) as u64);
-                            stream.fill(&mut buf);
-                            if use_f {
-                                let mut n = 0usize;
-                                for i in 0..blocks_per_lane {
-                                    let remaining = available.len() - i;
-                                    let entry = &buf[i * 24..(i + 1) * 24];
-                                    let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
-                                    let scale = F::from_bytes(entry[8..24].try_into().unwrap());
-                                    if scale == F::ZERO {
-                                        return Err(ParallelMixerError::ZeroScale);
-                                    }
-                                    let j = i + (idx % remaining as u64) as usize;
-                                    available.swap(i, j);
-                                    let pos = first_block + i * self.final_lanes + lane;
-                                    if let Some(k) = pos.checked_sub(start) {
-                                        pad_buf[n] = available[i];
-                                        scale_buf[n] = scale;
-                                        w_buf[n] = weights[k];
-                                        n += 1;
-                                        if n == STRIP {
-                                            crate::binary_field::mul_slices(
-                                                &scale_buf,
-                                                &w_buf,
-                                                &mut prod_buf,
-                                            );
-                                            for m in 0..STRIP {
-                                                pad_acc[pad_buf[m]] += prod_buf[m];
-                                            }
-                                            n = 0;
-                                        }
-                                    }
-                                }
-                                if n > 0 {
-                                    crate::binary_field::mul_slices(
-                                        &scale_buf[..n],
-                                        &w_buf[..n],
-                                        &mut prod_buf[..n],
-                                    );
-                                    for m in 0..n {
-                                        pad_acc[pad_buf[m]] += prod_buf[m];
-                                    }
-                                }
-                            } else {
-                                for i in 0..blocks_per_lane {
-                                    let remaining = available.len() - i;
-                                    let entry = &buf[i * 24..(i + 1) * 24];
-                                    let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
-                                    let scale = F::from_bytes(entry[8..24].try_into().unwrap());
-                                    if scale == F::ZERO {
-                                        return Err(ParallelMixerError::ZeroScale);
-                                    }
-                                    let j = i + (idx % remaining as u64) as usize;
-                                    available.swap(i, j);
-                                    let pos = first_block + i * self.final_lanes + lane;
-                                    if let Some(k) = pos.checked_sub(start) {
-                                        pad_acc[available[i]] += scale * weights[k];
-                                    }
-                                }
-                            }
-                        }
-                        Ok(pad_acc)
-                    })
-                    .collect();
-                match task_accs {
-                    Ok(accs) => {
-                        for acc in accs {
-                            for (dst, src) in result[..PAD_WORDS].iter_mut().zip(acc) {
+                    .fold(
+                        || {
+                            Ok((
+                                vec![F::ZERO; PAD_WORDS],
+                                PadsGroupScratch::new(available_len, lane_bytes),
+                            ))
+                        },
+                        |acc, g| {
+                            let (mut pad_acc, mut scratch) = acc?;
+                            self.extend_pads_group_4(
+                                g * 4,
+                                start,
+                                first_block,
+                                lane_bytes,
+                                &divisors,
+                                &base_stream,
+                                weights,
+                                use_f,
+                                &mut scratch,
+                                &mut pad_acc,
+                            )?;
+                            Ok((pad_acc, scratch))
+                        },
+                    )
+                    .map(|res| res.map(|(pad_acc, _)| pad_acc))
+                    .reduce(
+                        || Ok(vec![F::ZERO; PAD_WORDS]),
+                        |a, b| {
+                            let mut a = a?;
+                            let b = b?;
+                            for (dst, src) in a.iter_mut().zip(b) {
                                 *dst += src;
                             }
-                        }
-                        return Some(result);
+                            Ok(a)
+                        },
+                    )
+            } else {
+                let mut pad_acc = vec![F::ZERO; PAD_WORDS];
+                let mut scratch = PadsGroupScratch::new(available_len, lane_bytes);
+                let mut err = Ok(());
+                for g in 0..num_groups {
+                    if let Err(e) = self.extend_pads_group_4(
+                        g * 4,
+                        start,
+                        first_block,
+                        lane_bytes,
+                        &divisors,
+                        &base_stream,
+                        weights,
+                        use_f,
+                        &mut scratch,
+                        &mut pad_acc,
+                    ) {
+                        err = Err(e);
+                        break;
                     }
-                    Err(ParallelMixerError::InvalidLayout) => return None,
-                    Err(ParallelMixerError::ZeroScale) => {
-                        // Fall through to exact serial visitor on the 2^-128 zero-scale case.
+                }
+                err.map(|()| pad_acc)
+            };
+            #[cfg(not(feature = "multicore"))]
+            let fast_res: Result<Vec<F>, ZeroScale> = {
+                let mut pad_acc = vec![F::ZERO; PAD_WORDS];
+                let mut scratch = PadsGroupScratch::new(available_len, lane_bytes);
+                let mut err = Ok(());
+                for g in 0..num_groups {
+                    if let Err(e) = self.extend_pads_group_4(
+                        g * 4,
+                        start,
+                        first_block,
+                        lane_bytes,
+                        &divisors,
+                        &base_stream,
+                        weights,
+                        use_f,
+                        &mut scratch,
+                        &mut pad_acc,
+                    ) {
+                        err = Err(e);
+                        break;
                     }
+                }
+                err.map(|()| pad_acc)
+            };
+
+            match fast_res {
+                Ok(pads) => return Some(pads),
+                Err(ZeroScale) => {
+                    // Fall through to exact serial visitor on the 2^-128 zero-scale case.
                 }
             }
         }
+
+        let mut pads = vec![F::ZERO; PAD_WORDS];
         if crate::binary_field::opt_f_enabled() {
             const STRIP: usize = 64;
             let mut pad_buf = [0usize; STRIP];
@@ -377,7 +634,7 @@ impl Layout {
                     if n == STRIP {
                         crate::binary_field::mul_slices(&scale_buf, &w_buf, &mut prod_buf);
                         for k in 0..STRIP {
-                            result[pad_buf[k]] += prod_buf[k];
+                            pads[pad_buf[k]] += prod_buf[k];
                         }
                         n = 0;
                     }
@@ -386,16 +643,25 @@ impl Layout {
             if n > 0 {
                 crate::binary_field::mul_slices(&scale_buf[..n], &w_buf[..n], &mut prod_buf[..n]);
                 for k in 0..n {
-                    result[pad_buf[k]] += prod_buf[k];
+                    pads[pad_buf[k]] += prod_buf[k];
                 }
             }
-            return Some(result);
+            return Some(pads);
         }
         self.visit(seed, |pos, pad, scale| {
             if let Some(i) = pos.checked_sub(start) {
-                result[pad] += scale * weights[i];
+                pads[pad] += scale * weights[i];
             }
         })?;
+        Some(pads)
+    }
+
+    pub(super) fn extend_weights(&self, weights: &[F], seed: &Seed) -> Option<Vec<F>> {
+        let pads = self.extend_weights_pads(weights, seed)?;
+        let start = self.words - self.active;
+        let mut result = vec![F::ZERO; self.words];
+        result[..PAD_WORDS].copy_from_slice(&pads);
+        result[start..].copy_from_slice(&weights[..self.active]);
         Some(result)
     }
 }
@@ -404,6 +670,43 @@ impl Layout {
 mod tests {
     use super::*;
     use crate::binary_field::dot;
+
+    #[test]
+    fn rem_divisor_matches_hardware_mod_for_all_pad_divisors() {
+        let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next_u64 = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        for d in 1..=PAD_WORDS {
+            let div = RemDivisor::new(d);
+            let d64 = d as u64;
+            for x in [
+                0u64,
+                1,
+                d64.saturating_sub(1),
+                d64,
+                d64 + 1,
+                2 * d64 - 1,
+                2 * d64,
+                (1u64 << 32) - 1,
+                1u64 << 32,
+                (1u64 << 63) - 1,
+                1u64 << 63,
+                u64::MAX - d64,
+                u64::MAX - 1,
+                u64::MAX,
+            ] {
+                assert_eq!(div.rem(x), (x % d64) as usize, "d={d} x={x}");
+            }
+            for _ in 0..16 {
+                let x = next_u64();
+                assert_eq!(div.rem(x), (x % d64) as usize, "d={d} x={x}");
+            }
+        }
+    }
 
     #[test]
     fn buffered_mixer_matches_the_unbuffered_stream() {
@@ -524,26 +827,35 @@ mod tests {
 
     #[test]
     fn parallel_extend_weights_matches_serial_visit() {
-        let layout = Layout {
-            active: 5761,
-            words: 8192,
-            final_lanes: 128,
-        };
-        let seed = [0x3c; 32];
-        let weights: Vec<_> = (0..layout.active)
-            .map(|i| F::from_bits(17 + 919 * i as u128))
-            .collect();
-        let actual = layout.extend_weights(&weights, &seed).unwrap();
-        let start = layout.words - layout.active;
-        let mut expected = vec![F::ZERO; layout.words];
-        expected[start..].copy_from_slice(&weights);
-        layout
-            .visit(&seed, |pos, pad, scale| {
-                if let Some(i) = pos.checked_sub(start) {
-                    expected[pad] += scale * weights[i];
-                }
-            })
-            .unwrap();
-        assert_eq!(actual, expected);
+        for (active, words, final_lanes) in [
+            (5761, 8192, 128),
+            (6144, 8192, 128), // exact first_block == PAD_WORDS
+            (5500, 8192, 256),
+            (32291, 65536, 128), // 2-note recovery geometry
+        ] {
+            let layout = Layout {
+                active,
+                words,
+                final_lanes,
+            };
+            let seed = [0x3c; 32];
+            let weights: Vec<_> = (0..layout.active)
+                .map(|i| F::from_bits(17 + 919 * i as u128))
+                .collect();
+            let actual = layout.extend_weights(&weights, &seed).unwrap();
+            let pads = layout.extend_weights_pads(&weights, &seed).unwrap();
+            let start = layout.words - layout.active;
+            let mut expected = vec![F::ZERO; layout.words];
+            expected[start..].copy_from_slice(&weights);
+            layout
+                .visit(&seed, |pos, pad, scale| {
+                    if let Some(i) = pos.checked_sub(start) {
+                        expected[pad] += scale * weights[i];
+                    }
+                })
+                .unwrap();
+            assert_eq!(actual, expected);
+            assert_eq!(pads, expected[..PAD_WORDS]);
+        }
     }
 }

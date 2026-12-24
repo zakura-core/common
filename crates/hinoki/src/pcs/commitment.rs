@@ -437,6 +437,76 @@ impl NovelBasis {
         }
     }
 
+    /// Fold the low `folds.len()` basis coordinates of
+    /// `self.scaled_at(folds.len() + final_log, point, weight)` at `folds`
+    /// and expand only the remaining `final_log` coordinates into `output`.
+    pub(super) fn fold_and_expand_into(
+        &self,
+        point: F,
+        weight: F,
+        folds: &[F],
+        final_log: usize,
+        output: &mut [F],
+    ) {
+        debug_assert_eq!(output.len(), 1 << final_log);
+        let mut value = point;
+        let mut scale = weight;
+        for (i, &r) in folds.iter().enumerate() {
+            let normalized = value * self.inverses[i];
+            scale *= F::ONE + r * (F::ONE + normalized);
+            value *= value + self.normalizers[i];
+        }
+        if scale == F::ZERO {
+            output.fill(F::ZERO);
+            return;
+        }
+        output[0] = scale;
+        let base = folds.len();
+        for j in 0..final_log {
+            let i = base + j;
+            let half = 1 << j;
+            let normalized = value * self.inverses[i];
+            let (lo, hi) = output[..2 * half].split_at_mut(half);
+            binary_field::mul_scalar_into(lo, hi, normalized);
+            value *= value + self.normalizers[i];
+        }
+    }
+
+    /// Factor `self.scaled_at(log, point, scale)` into `(outer, inner)` of
+    /// lengths `1 << (log - lanes_log)` and `1 << lanes_log` such that
+    /// `scaled_at[i * (1 << lanes_log) + j] == outer[i] * inner[j]`.
+    pub(super) fn split_factors(
+        &self,
+        log: usize,
+        lanes_log: usize,
+        point: F,
+        scale: F,
+    ) -> (Vec<F>, Vec<F>) {
+        debug_assert!(lanes_log < log);
+        let mut inner = vec![F::ZERO; 1 << lanes_log];
+        inner[0] = scale;
+        let mut value = point;
+        for i in 0..lanes_log {
+            let half = 1 << i;
+            let normalized = value * self.inverses[i];
+            let (lo, hi) = inner[..2 * half].split_at_mut(half);
+            binary_field::mul_scalar_into(lo, hi, normalized);
+            value *= value + self.normalizers[i];
+        }
+        let outer_log = log - lanes_log;
+        let mut outer = vec![F::ZERO; 1 << outer_log];
+        outer[0] = F::ONE;
+        for j in 0..outer_log {
+            let i = lanes_log + j;
+            let half = 1 << j;
+            let normalized = value * self.inverses[i];
+            let (lo, hi) = outer[..2 * half].split_at_mut(half);
+            binary_field::mul_scalar_into(lo, hi, normalized);
+            value *= value + self.normalizers[i];
+        }
+        (outer, inner)
+    }
+
     fn subspace(&self, i: usize, mut point: F) -> F {
         for &norm in &self.normalizers[..i] {
             point *= point + norm;
@@ -1116,16 +1186,17 @@ impl Oracle {
 /// children are present.
 fn walk(positions: &[usize], height: usize, mut visit: impl FnMut(usize, usize, bool)) {
     let mut active = positions.to_vec();
+    let mut parents = Vec::with_capacity(active.len());
     for level in 0..height {
+        parents.clear();
         let mut i = 0;
-        let mut parents = Vec::with_capacity(active.len());
         while let Some(&position) = active.get(i) {
             let paired = position & 1 == 0 && active.get(i + 1) == Some(&(position + 1));
             visit(level, position, paired);
             parents.push(position / 2);
             i += 1 + usize::from(paired);
         }
-        active = parents;
+        std::mem::swap(&mut active, &mut parents);
     }
 }
 
@@ -1153,6 +1224,56 @@ pub(super) fn sibling_bounds(queries: usize, leaves: usize) -> (usize, usize) {
     (min - queries, max - queries)
 }
 
+fn verify_batched(
+    root: Hash,
+    leaves: usize,
+    positions: &[usize],
+    hashes: &[Hash],
+    siblings: &[Hash],
+) -> bool {
+    let height = leaves.ilog2() as usize;
+    let mut cur_pos = positions.to_vec();
+    let mut next_pos = Vec::with_capacity(positions.len());
+    let mut cur_hashes = hashes.to_vec();
+    let mut next_hashes = Vec::with_capacity(positions.len());
+    let mut pairs = Vec::with_capacity(2 * positions.len());
+    let mut sib_idx = 0usize;
+
+    for _ in 0..height {
+        next_pos.clear();
+        pairs.clear();
+        let mut i = 0;
+        while i < cur_pos.len() {
+            let pos = cur_pos[i];
+            let hash = cur_hashes[i];
+            let paired = pos & 1 == 0 && cur_pos.get(i + 1) == Some(&(pos + 1));
+            let sibling = if paired {
+                cur_hashes[i + 1]
+            } else {
+                let Some(&s) = siblings.get(sib_idx) else {
+                    return false;
+                };
+                sib_idx += 1;
+                s
+            };
+            if pos & 1 == 0 {
+                pairs.push(hash);
+                pairs.push(sibling);
+            } else {
+                pairs.push(sibling);
+                pairs.push(hash);
+            }
+            next_pos.push(pos / 2);
+            i += 1 + usize::from(paired);
+        }
+        next_hashes.resize(next_pos.len(), [0u8; size_of::<Hash>()]);
+        hash_parents_slice(&pairs, &mut next_hashes);
+        std::mem::swap(&mut cur_pos, &mut next_pos);
+        std::mem::swap(&mut cur_hashes, &mut next_hashes);
+    }
+    sib_idx == siblings.len() && cur_hashes.first() == Some(&root)
+}
+
 pub(super) fn verify(
     root: Hash,
     leaves: usize,
@@ -1162,10 +1283,16 @@ pub(super) fn verify(
 ) -> bool {
     if positions.is_empty()
         || positions.len() != hashes.len()
+        || !leaves.is_power_of_two()
         || positions.last().is_some_and(|&pos| pos >= leaves)
         || !positions.windows(2).all(|w| w[0] < w[1])
-        || siblings.len() != sibling_count(positions, leaves)
     {
+        return false;
+    }
+    if crate::hash_opt::enabled() {
+        return verify_batched(root, leaves, positions, hashes, siblings);
+    }
+    if siblings.len() != sibling_count(positions, leaves) {
         return false;
     }
     let mut input: std::collections::VecDeque<_> = hashes.iter().copied().collect();
@@ -1385,5 +1512,133 @@ mod tests {
             hash_parents_slice(&children[..2 * n], &mut out);
             assert_eq!(out, expected_parents[..n], "parent mismatch n={n}");
         }
+    }
+
+    #[test]
+    fn fold_and_expand_and_split_factors_match_dense_basis() {
+        use crate::binary_field::interpolate;
+
+        let basis = NovelBasis::new(10);
+        let points = [
+            F::ZERO,
+            F::ONE,
+            F::from_bits(0x1234_5678_9abc_def0),
+            F::from_bits(u128::MAX),
+        ];
+        let scales = [F::ZERO, F::ONE, F::from_bits(0xdead_beef_cafe)];
+        let folds = [
+            F::ZERO,
+            F::ONE,
+            F::from_bits(0x7777_3333_1111),
+            F::from_bits(0xfeed_face_babe),
+            F::from_bits(0x5555_aaaa_9999),
+        ];
+        for &z in &points {
+            for &scale in &scales {
+                for fold_count in 0..=folds.len() {
+                    let final_log = 10 - fold_count;
+                    let mut expected = basis.scaled_at(10, z, scale);
+                    for &r in &folds[..fold_count] {
+                        for i in 0..expected.len() / 2 {
+                            expected[i] = interpolate(expected[2 * i], expected[2 * i + 1], r);
+                        }
+                        expected.truncate(expected.len() / 2);
+                    }
+                    let mut actual = vec![F::ZERO; 1 << final_log];
+                    basis.fold_and_expand_into(
+                        z,
+                        scale,
+                        &folds[..fold_count],
+                        final_log,
+                        &mut actual,
+                    );
+                    assert_eq!(actual, expected);
+                }
+                for lanes_log in [1, 2, 3, 4] {
+                    let expected = basis.scaled_at(10, z, scale);
+                    let (outer, inner) = basis.split_factors(10, lanes_log, z, scale);
+                    let actual: Vec<F> = outer
+                        .iter()
+                        .flat_map(|&o| inner.iter().map(move |&i| o * i))
+                        .collect();
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn batched_merkle_verify_matches_scalar_and_rejects_malformed() {
+        let code = Code {
+            message_log: 9,
+            lanes_log: 2,
+            log_inv_rate: 3,
+        };
+        let message: Vec<_> = (0..1 << code.message_log)
+            .map(|i| F::from_bits((i as u128 + 3) * 0x1337_beef))
+            .collect();
+        let oracle = code.commit(&message);
+        let leaves = code.positions();
+        let query_sets: &[&[usize]] = &[
+            &[0],
+            &[leaves - 1],
+            &[0, 1],
+            &[0, 1, 2, 3, 7, 8, 19, 31, 64, 65, 127, 255, 511, leaves - 1],
+        ];
+        for &positions in query_sets {
+            let hashes: Vec<_> = positions.iter().map(|&p| oracle.levels[0][p]).collect();
+            let siblings = oracle.open(positions);
+            assert!(verify_batched(
+                oracle.root(),
+                leaves,
+                positions,
+                &hashes,
+                &siblings
+            ));
+            assert!(verify(oracle.root(), leaves, positions, &hashes, &siblings));
+            // Truncated and oversized sibling lists must fail.
+            if !siblings.is_empty() {
+                assert!(!verify_batched(
+                    oracle.root(),
+                    leaves,
+                    positions,
+                    &hashes,
+                    &siblings[..siblings.len() - 1],
+                ));
+                let mut bad = siblings.clone();
+                bad[0][0] ^= 1;
+                assert!(!verify_batched(
+                    oracle.root(),
+                    leaves,
+                    positions,
+                    &hashes,
+                    &bad
+                ));
+            }
+            let mut extra = siblings.clone();
+            extra.push([0u8; 32]);
+            assert!(!verify_batched(
+                oracle.root(),
+                leaves,
+                positions,
+                &hashes,
+                &extra
+            ));
+            let mut bad_root = oracle.root();
+            bad_root[0] ^= 1;
+            assert!(!verify_batched(
+                bad_root, leaves, positions, &hashes, &siblings
+            ));
+        }
+        // Single-leaf degenerate tree (height == 0).
+        let single_root = [0x42u8; 32];
+        assert!(verify_batched(single_root, 1, &[0], &[single_root], &[]));
+        assert!(!verify_batched(
+            single_root,
+            1,
+            &[0],
+            &[single_root],
+            &[[0u8; 32]]
+        ));
     }
 }
