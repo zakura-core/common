@@ -257,13 +257,29 @@ fn opening_row_factors(
     (eq_table(low), eq_table(high))
 }
 
+/// Owned row weights for [`bitz::Claim`], stored as `u64` with `experimental-circuit`
+/// to halve memory traffic and footprint.
+pub(in crate::proof) enum OwnedRowWeights {
+    U128([Vec<u128>; 2]),
+    U64([Vec<u64>; 2]),
+}
+
+impl OwnedRowWeights {
+    pub(in crate::proof) fn as_ref(&self) -> bitz::RowWeights<'_> {
+        match self {
+            Self::U128(rows) => bitz::RowWeights::U128(rows),
+            Self::U64(rows) => bitz::RowWeights::U64(rows),
+        }
+    }
+}
+
 /// The opening's row weights as tables of their two coordinates, empty
 /// unless `row_tables`, and its column weights scaled by the terminal weight.
 fn opening_weights(
     key: &HinokiKey,
     terminal: &fp64_bit_sumcheck::Terminal,
     row_tables: bool,
-) -> ([Vec<u128>; 2], Vec<Fq2>) {
+) -> (OwnedRowWeights, Vec<Fq2>) {
     let (row, col) = terminal.point.split_at(key.shape.log_rows());
     let row = if row_tables {
         eq_table(row)
@@ -274,7 +290,24 @@ fn opening_weights(
         .into_iter()
         .map(|w| w * terminal.weight)
         .collect();
-    let rows = if crate::binary_field::opt_f_enabled() {
+    let rows = if cfg!(feature = "experimental-circuit") {
+        let mut lo = Vec::with_capacity(row.len());
+        let mut hi = Vec::with_capacity(row.len());
+        if crate::binary_field::opt_f_enabled() {
+            for w in &row {
+                let [c0, c1] = w.raw_coordinates();
+                lo.push(c0);
+                hi.push(c1);
+            }
+        } else {
+            for w in &row {
+                let [c0, c1] = w.coordinates();
+                lo.push(u64::try_from(c0).expect("fp64 row exponent"));
+                hi.push(u64::try_from(c1).expect("fp64 row exponent"));
+            }
+        }
+        OwnedRowWeights::U64([lo, hi])
+    } else if crate::binary_field::opt_f_enabled() {
         let mut r0 = Vec::with_capacity(row.len());
         let mut r1 = Vec::with_capacity(row.len());
         for w in &row {
@@ -282,12 +315,12 @@ fn opening_weights(
             r0.push(u128::from(c0));
             r1.push(u128::from(c1));
         }
-        [r0, r1]
+        OwnedRowWeights::U128([r0, r1])
     } else {
-        [
+        OwnedRowWeights::U128([
             row.iter().map(|w| w.coordinates()[0]).collect(),
             row.iter().map(|w| w.coordinates()[1]).collect(),
-        ]
+        ])
     };
     (rows, columns)
 }
@@ -296,7 +329,7 @@ fn open_claim<'a>(
     bits: &'a fp64_bit_sumcheck::Proof,
     terminal: &'a fp64_bit_sumcheck::Terminal,
     pallas: &'a masked_pallas::Claim,
-    rows: &'a [Vec<u128>; 2],
+    rows: bitz::RowWeights<'a>,
     columns: &'a [Fq2],
 ) -> bitz::Claim<'a> {
     bitz::Claim {

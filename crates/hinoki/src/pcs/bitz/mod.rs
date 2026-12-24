@@ -21,6 +21,8 @@ use super::{
     ARITHMETIC_FOLDS, Exchange, F, FOLD_LANES, FOLD_LOG, Packed, Shape, SumClaimGf, Weights, beep,
     equality_table, gkr,
 };
+#[cfg(feature = "multicore")]
+use crate::multicore::prelude::*;
 use crate::{
     fp64_field::{Fq2, MODULUS},
     proof::reductions::masked_pallas,
@@ -210,8 +212,14 @@ pub(crate) struct Padding {
     pub(crate) arithmetic: Vec<Fp>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum RowWeights<'a> {
+    U128(&'a [Vec<u128>; COORDINATES]),
+    U64(&'a [Vec<u64>; COORDINATES]),
+}
+
 pub(crate) struct Claim<'a> {
-    pub(crate) rows: &'a [Vec<u128>; COORDINATES],
+    pub(crate) rows: RowWeights<'a>,
     /// The low-memory prover's row weights as the low and high factors of
     /// their equality table, in place of `rows`.
     pub(crate) row_factors: Option<(&'a [Fq2], &'a [Fq2])>,
@@ -278,11 +286,38 @@ fn congruence(
     witness: Option<&Packed>,
 ) -> Option<Vec<Factor>> {
     let clear = if let Some(w) = witness {
-        let sum: u128 = terms
-            .iter()
-            .filter(|&&(bit, _)| w.bit(bit))
-            .map(|&(_, coefficient)| u128::from(coefficient))
-            .sum();
+        let sum: u128 = {
+            #[cfg(feature = "multicore")]
+            let use_par = terms.len() >= 4096
+                && cfg!(feature = "experimental-circuit")
+                && crate::multicore::current_num_threads() > 1;
+            #[cfg(feature = "multicore")]
+            if use_par {
+                let chunk = terms.len().div_ceil(12).max(2048);
+                terms
+                    .par_chunks(chunk)
+                    .map(|chunk| {
+                        chunk
+                            .iter()
+                            .filter(|&&(bit, _)| w.bit(bit))
+                            .map(|&(_, coefficient)| u128::from(coefficient))
+                            .sum::<u128>()
+                    })
+                    .sum()
+            } else {
+                terms
+                    .iter()
+                    .filter(|&&(bit, _)| w.bit(bit))
+                    .map(|&(_, coefficient)| u128::from(coefficient))
+                    .sum()
+            }
+            #[cfg(not(feature = "multicore"))]
+            terms
+                .iter()
+                .filter(|&&(bit, _)| w.bit(bit))
+                .map(|&(_, coefficient)| u128::from(coefficient))
+                .sum()
+        };
         if sum % u128::from(modulus) != u128::from(target) {
             return None;
         }
@@ -296,7 +331,53 @@ fn congruence(
         powers,
         u128::from(target) + u128::from(modulus) * u128::from(masked),
     )));
-    if crate::binary_field::opt_f_enabled() {
+    #[cfg(feature = "multicore")]
+    let par_terms = terms.len() >= 2048
+        && cfg!(feature = "experimental-circuit")
+        && crate::multicore::current_num_threads() > 1;
+    #[cfg(not(feature = "multicore"))]
+    let par_terms = false;
+    if par_terms {
+        #[cfg(feature = "multicore")]
+        {
+            let use_f = crate::binary_field::opt_f_enabled();
+            let min_len = terms.len().div_ceil(12).max(2048);
+            if use_f {
+                let parts: Vec<Vec<Factor>> = terms
+                    .par_chunks(min_len)
+                    .map(|part| {
+                        let mut out = Vec::with_capacity(part.len());
+                        const CHUNK: usize = 64;
+                        let mut exps = [0u64; CHUNK];
+                        let mut imgs = [F::ZERO; CHUNK];
+                        for chunk in part.chunks(CHUNK) {
+                            for (e, &(_, coeff)) in exps.iter_mut().zip(chunk) {
+                                *e = coeff;
+                            }
+                            powers
+                                .word_images_batch(&exps[..chunk.len()], &mut imgs[..chunk.len()]);
+                            for (&(bit, _), &img) in chunk.iter().zip(&imgs[..chunk.len()]) {
+                                out.push(Factor::power(bit, img));
+                            }
+                        }
+                        out
+                    })
+                    .collect();
+                for part in parts {
+                    factors.extend(part);
+                }
+            } else {
+                factors.par_extend(
+                    terms
+                        .par_iter()
+                        .with_min_len(min_len)
+                        .map(|&(bit, coefficient)| {
+                            Factor::power(bit, powers.word_image(coefficient))
+                        }),
+                );
+            }
+        }
+    } else if crate::binary_field::opt_f_enabled() {
         const CHUNK: usize = 64;
         let mut exps = [0u64; CHUNK];
         let mut imgs = [F::ZERO; CHUNK];
@@ -349,6 +430,37 @@ fn pallas_bridge(layout: Layout, claim: &Claim<'_>) -> (Vec<(usize, Canonical)>,
         weight *= radix;
     }
     let modulus = Canonical::modulus();
+    #[cfg(feature = "multicore")]
+    if claim.pallas_weights.len() >= 16
+        && cfg!(feature = "experimental-circuit")
+        && crate::multicore::current_num_threads() > 1
+    {
+        let pallas_start = layout.pallas_start();
+        let min_len = claim.pallas_weights.len().div_ceil(12).max(2);
+        let blocks: Vec<Vec<(usize, Canonical)>> = claim
+            .pallas_weights
+            .par_iter()
+            .enumerate()
+            .with_min_len(min_len)
+            .filter_map(|(i, &pad_weight)| {
+                if pad_weight == Fp::ZERO {
+                    return None;
+                }
+                let start = pallas_start + 256 * i;
+                let mut coefficient = Canonical::new(-pad_weight);
+                let mut block = Vec::with_capacity(256);
+                for j in 0..256 {
+                    block.push((start + j, coefficient));
+                    coefficient = coefficient.double(modulus);
+                }
+                Some(block)
+            })
+            .collect();
+        for block in blocks {
+            terms.extend(block);
+        }
+        return (terms, Canonical::new(target));
+    }
     for (i, &pad_weight) in claim.pallas_weights.iter().enumerate() {
         if pad_weight == Fp::ZERO {
             continue;
@@ -394,10 +506,41 @@ fn fingerprint_bridge(
             let q = u128::from(prime.modulus);
             let p = u128::from(prime.residue(modulus));
             let rhs = ((u128::from(prime.residue(target)) + p * u128::from(announced)) % q) as u64;
-            let mut residues: Vec<_> = terms
-                .iter()
-                .map(|&(bit, value)| (bit, prime.residue(value)))
-                .collect();
+            let mut residues: Vec<_> = {
+                #[cfg(feature = "multicore")]
+                if terms.len() >= 2048
+                    && cfg!(feature = "experimental-circuit")
+                    && crate::multicore::current_num_threads() > 1
+                {
+                    let mut out = Vec::with_capacity(terms.len() + QUOTIENT_BITS);
+                    let min_len = terms.len().div_ceil(12).max(2048);
+                    out.par_extend(
+                        terms
+                            .par_iter()
+                            .with_min_len(min_len)
+                            .map(|&(bit, value)| (bit, prime.residue(value))),
+                    );
+                    out
+                } else {
+                    let mut out = Vec::with_capacity(terms.len() + QUOTIENT_BITS);
+                    out.extend(
+                        terms
+                            .iter()
+                            .map(|&(bit, value)| (bit, prime.residue(value))),
+                    );
+                    out
+                }
+                #[cfg(not(feature = "multicore"))]
+                {
+                    let mut out = Vec::with_capacity(terms.len() + QUOTIENT_BITS);
+                    out.extend(
+                        terms
+                            .iter()
+                            .map(|&(bit, value)| (bit, prime.residue(value))),
+                    );
+                    out
+                }
+            };
             for j in 0..QUOTIENT_BITS {
                 let residue = (p << j) % q;
                 let coefficient = if (announced >> j) & 1 == 0 {
@@ -508,9 +651,12 @@ pub(super) fn reduce(
             Some(factors),
         ),
         _ => (
-            prover
-                .as_ref()
-                .map(|p| integer_folds_prefix(p.data, shape, claim.rows, active_columns)),
+            prover.as_ref().map(|p| match claim.rows {
+                RowWeights::U128(rows) => integer_folds_prefix(p.data, shape, rows, active_columns),
+                RowWeights::U64(rows) => {
+                    integer_folds::integer_folds_prefix_u64(p.data, shape, rows, active_columns)
+                }
+            }),
             None,
         ),
     };
@@ -600,7 +746,10 @@ pub(super) fn reduce(
                 gkr::Images::Computed(2, &computed)
             }
             None => {
-                stored = row_images(powers, claim.rows);
+                stored = match claim.rows {
+                    RowWeights::U128(rows) => row_images(powers, rows),
+                    RowWeights::U64(rows) => integer_folds::row_images_u64(powers, rows),
+                };
                 gkr::Images::Stored(&stored)
             }
         }
@@ -736,6 +885,39 @@ pub(super) fn reduce(
     };
     // The data forest sees zeroes at pad addresses. Remove its weights
     // there before opening the actual padded witness.
+    #[cfg(feature = "multicore")]
+    if padding.len() >= 4096
+        && cfg!(feature = "experimental-circuit")
+        && crate::multicore::current_num_threads() > 1
+    {
+        let first_bit = layout.first_bit;
+        let shape_rows = shape.rows();
+        let min_len = padding.len().div_ceil(12).max(2048);
+        padding
+            .par_iter_mut()
+            .enumerate()
+            .with_min_len(min_len)
+            .for_each(|(offset, weight)| {
+                let bit = first_bit + offset;
+                let (row, column) = (bit % shape_rows, bit / shape_rows);
+                *weight += match (&result.row_term, result.terms.first()) {
+                    (Some((rows, columns)), _) => rows(row) * columns[column],
+                    (None, Some((rows, columns))) => rows[row] * columns[column],
+                    (None, None) => unreachable!("one row claim term"),
+                };
+            });
+    } else {
+        for (offset, weight) in padding.iter_mut().enumerate() {
+            let bit = layout.first_bit + offset;
+            let (row, column) = (bit % shape.rows(), bit / shape.rows());
+            *weight += match (&result.row_term, result.terms.first()) {
+                (Some((rows, columns)), _) => rows(row) * columns[column],
+                (None, Some((rows, columns))) => rows[row] * columns[column],
+                (None, None) => unreachable!("one row claim term"),
+            };
+        }
+    }
+    #[cfg(not(feature = "multicore"))]
     for (offset, weight) in padding.iter_mut().enumerate() {
         let bit = layout.first_bit + offset;
         let (row, column) = (bit % shape.rows(), bit / shape.rows());

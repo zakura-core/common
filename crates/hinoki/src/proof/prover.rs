@@ -102,7 +102,7 @@ impl HinokiKey {
         let lowmem = crate::lowmem::active();
         let (rows, columns) = opening_weights(self, &terminal, !lowmem);
         let row_factors = lowmem.then(|| opening_row_factors(self, &terminal));
-        let mut claim = open_claim(&bits, &terminal, &bridge, &rows, &columns);
+        let mut claim = open_claim(&bits, &terminal, &bridge, rows.as_ref(), &columns);
         claim.row_factors = row_factors
             .as_ref()
             .map(|(low, high)| (low.as_slice(), high.as_slice()));

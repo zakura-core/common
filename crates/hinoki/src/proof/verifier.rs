@@ -92,7 +92,7 @@ impl HinokiKey {
         let opening = self.opening(proof.root, &proof.binding, context, None);
         let arithmetic = {
             let (rows, columns) = opening_weights(self, &terminal, true);
-            let claim = open_claim(&proof.bits, &terminal, &bridge, &rows, &columns);
+            let claim = open_claim(&proof.bits, &terminal, &bridge, rows.as_ref(), &columns);
             opening.verify_reduction(self.opening, &claim, &proof.opening)?
         };
         // The binary projection needs only the reduced arithmetic claim.

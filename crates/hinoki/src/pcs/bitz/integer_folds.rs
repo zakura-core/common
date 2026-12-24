@@ -38,7 +38,7 @@ pub(super) fn row_images<const N: usize>(powers: &Powers, weights: &[Vec<u128>; 
 pub(super) fn fused_row_claim(
     shape: Shape,
     powers: &Powers,
-    weights: &[Vec<u128>; 2],
+    weights: super::RowWeights<'_>,
     point: &[F],
     target: F,
     scale: F,
@@ -59,9 +59,17 @@ pub(super) fn fused_row_claim(
     for (base, out_chunk) in rows.chunks_mut(CHUNK).enumerate() {
         let len = out_chunk.len();
         let start = base * CHUNK;
-        for i in 0..len {
-            exps0[i] = u64::try_from(weights[0][start + i]).expect("fp64 row exponent");
-            exps1[i] = u64::try_from(weights[1][start + i]).expect("fp64 row exponent");
+        match weights {
+            super::RowWeights::U128(w) => {
+                for i in 0..len {
+                    exps0[i] = u64::try_from(w[0][start + i]).expect("fp64 row exponent");
+                    exps1[i] = u64::try_from(w[1][start + i]).expect("fp64 row exponent");
+                }
+            }
+            super::RowWeights::U64(w) => {
+                exps0[..len].copy_from_slice(&w[0][start..start + len]);
+                exps1[..len].copy_from_slice(&w[1][start..start + len]);
+            }
         }
         powers.word_images_batch(&exps0[..len], &mut img0[..len]);
         powers.word_images_batch(&exps1[..len], &mut img1[..len]);
@@ -78,6 +86,31 @@ pub(super) fn fused_row_claim(
     }
     let cols = equality_table(column_point);
     SumClaimGf::new(shape, vec![(rows, cols)], target + F::ONE)
+}
+
+pub(super) fn row_images_u64<const N: usize>(
+    powers: &Powers,
+    weights: &[Vec<u64>; N],
+) -> [Vec<F>; N] {
+    if crate::binary_field::opt_f_enabled() {
+        return weights.each_ref().map(|rows| {
+            let mut out = vec![F::ZERO; rows.len()];
+            const CHUNK: usize = 512;
+            #[cfg(feature = "multicore")]
+            let iter = rows.par_chunks(CHUNK).zip(out.par_chunks_mut(CHUNK));
+            #[cfg(not(feature = "multicore"))]
+            let iter = rows.chunks(CHUNK).zip(out.chunks_mut(CHUNK));
+            iter.for_each(|(src, dst)| {
+                powers.word_images_batch(src, dst);
+            });
+            out
+        });
+    }
+    weights.each_ref().map(|rows| {
+        rows.into_par_iter()
+            .map(|&value| powers.word_image(value))
+            .collect()
+    })
 }
 
 /// [`integer_folds_prefix`] for row weights given as the two factors of
@@ -143,14 +176,21 @@ pub(super) fn factored_row_claim(
     let (low, high) = (low.to_vec(), high.to_vec());
     let rows = move |row: usize| {
         // Only the two coordinate folds have images, as in `row_claim`.
-        let coefficient =
+        let coefficient = if cfg!(feature = "experimental-circuit") {
+            let split_row = low.len().trailing_zeros();
+            let weight = (low[row & (low.len() - 1)] * high[row >> split_row]).coordinates();
+            let img0 = powers.word_image(u64::try_from(weight[0]).expect("fp64 row exponent"));
+            let img1 = powers.word_image(u64::try_from(weight[1]).expect("fp64 row exponent"));
+            fold_weights[0] * (img0 + F::ONE) + fold_weights[1] * (img1 + F::ONE)
+        } else {
             fold_weights
                 .iter()
                 .enumerate()
                 .take(2)
                 .fold(F::ZERO, |sum, (fold, &alpha)| {
                     sum + alpha * (factored_image(powers, (&low, &high), fold, row) + F::ONE)
-                });
+                })
+        };
         eq_low[row & (eq_low.len() - 1)] * eq_high[row >> split] * coefficient * scale
     };
     let mut columns = equality_table(column_point);
@@ -169,7 +209,46 @@ pub(super) fn row_claim(
     let (column_point, rest) = point.split_at(shape.columns_log);
     let (fold_point, row_point) = rest.split_at(FOLD_LOG);
     let fold_weights = equality_table(fold_point);
-    let rows = equality_table(row_point)
+    let row_eq = equality_table(row_point);
+    #[cfg(feature = "multicore")]
+    let rows = if row_eq.len() >= 4096
+        && cfg!(feature = "experimental-circuit")
+        && crate::multicore::current_num_threads() > 1
+    {
+        let min_len = row_eq.len().div_ceil(12).max(2048);
+        row_eq
+            .into_par_iter()
+            .enumerate()
+            .with_min_len(min_len)
+            .map(|(row, weight)| {
+                let coefficient = fold_weights
+                    .iter()
+                    .enumerate()
+                    .take(images.len())
+                    .fold(F::ZERO, |sum, (fold, &alpha)| {
+                        sum + alpha * (images.at(fold, row) + F::ONE)
+                    });
+                weight * coefficient
+            })
+            .collect()
+    } else {
+        row_eq
+            .into_iter()
+            .enumerate()
+            .map(|(row, weight)| {
+                let coefficient = fold_weights
+                    .iter()
+                    .enumerate()
+                    .take(images.len())
+                    .fold(F::ZERO, |sum, (fold, &alpha)| {
+                        sum + alpha * (images.at(fold, row) + F::ONE)
+                    });
+                weight * coefficient
+            })
+            .collect()
+    };
+    #[cfg(not(feature = "multicore"))]
+    let rows = row_eq
         .into_iter()
         .enumerate()
         .map(|(row, weight)| {
@@ -196,6 +275,63 @@ pub(super) fn integer_folds_prefix<const N: usize>(
     columns: usize,
 ) -> Vec<[u128; N]> {
     let words = shape.rows() / 64;
+    #[cfg(feature = "multicore")]
+    if columns >= 16
+        && words >= 64
+        && cfg!(feature = "experimental-circuit")
+        && crate::multicore::current_num_threads() > 1
+    {
+        const NIBBLE_BITS: usize = 4;
+        const NIBBLES: usize = u64::BITS as usize / NIBBLE_BITS;
+        const ENTRIES: usize = 1 << NIBBLE_BITS;
+        let word_chunk = words.div_ceil(12).max(32);
+        return (0..words.div_ceil(word_chunk))
+            .into_par_iter()
+            .fold(
+                || (vec![[0u128; N]; columns], [[[0u128; N]; ENTRIES]; NIBBLES]),
+                |(mut sums, mut tables), chunk_idx| {
+                    let start = chunk_idx * word_chunk;
+                    let end = (start + word_chunk).min(words);
+                    for word in start..end {
+                        for (nibble, table) in tables.iter_mut().enumerate() {
+                            table[0] = [0; N];
+                            let first_row = word * u64::BITS as usize + nibble * NIBBLE_BITS;
+                            for i in 0..NIBBLE_BITS {
+                                let addend = weights.each_ref().map(|v| v[first_row + i]);
+                                for mask in 0..1 << i {
+                                    table[mask | (1 << i)] = std::array::from_fn(|fold| {
+                                        table[mask][fold] + addend[fold]
+                                    });
+                                }
+                            }
+                        }
+                        for (column, sum) in sums.iter_mut().enumerate() {
+                            let mut selected = witness.words[column * words + word];
+                            for table in &tables {
+                                let mask = selected as usize & (ENTRIES - 1);
+                                for (s, &addend) in sum.iter_mut().zip(&table[mask]) {
+                                    *s += addend;
+                                }
+                                selected >>= NIBBLE_BITS;
+                            }
+                        }
+                    }
+                    (sums, tables)
+                },
+            )
+            .map(|(sums, _)| sums)
+            .reduce(
+                || vec![[0u128; N]; columns],
+                |mut a, b| {
+                    for (x, y) in a.iter_mut().zip(b) {
+                        for (xi, yi) in x.iter_mut().zip(y) {
+                            *xi += yi;
+                        }
+                    }
+                    a
+                },
+            );
+    }
     if crate::multicore::current_num_threads() == 1 && columns >= 16 {
         const NIBBLE_BITS: usize = 4;
         const NIBBLES: usize = u64::BITS as usize / NIBBLE_BITS;
@@ -237,6 +373,121 @@ pub(super) fn integer_folds_prefix<const N: usize>(
                     let row = offset + bits.trailing_zeros() as usize;
                     for (sum, weights) in sums.iter_mut().zip(weights) {
                         *sum += weights[row];
+                    }
+                    bits &= bits - 1;
+                }
+            }
+            sums
+        })
+        .collect()
+}
+
+pub(super) fn integer_folds_prefix_u64<const N: usize>(
+    witness: &Packed,
+    shape: Shape,
+    weights: &[Vec<u64>; N],
+    columns: usize,
+) -> Vec<[u128; N]> {
+    let words = shape.rows() / 64;
+    #[cfg(feature = "multicore")]
+    if columns >= 16
+        && words >= 64
+        && cfg!(feature = "experimental-circuit")
+        && crate::multicore::current_num_threads() > 1
+    {
+        const NIBBLE_BITS: usize = 4;
+        const NIBBLES: usize = u64::BITS as usize / NIBBLE_BITS;
+        const ENTRIES: usize = 1 << NIBBLE_BITS;
+        let word_chunk = words.div_ceil(12).max(32);
+        return (0..words.div_ceil(word_chunk))
+            .into_par_iter()
+            .fold(
+                || (vec![[0u128; N]; columns], [[[0u128; N]; ENTRIES]; NIBBLES]),
+                |(mut sums, mut tables), chunk_idx| {
+                    let start = chunk_idx * word_chunk;
+                    let end = (start + word_chunk).min(words);
+                    for word in start..end {
+                        for (nibble, table) in tables.iter_mut().enumerate() {
+                            table[0] = [0; N];
+                            let first_row = word * u64::BITS as usize + nibble * NIBBLE_BITS;
+                            for i in 0..NIBBLE_BITS {
+                                let addend =
+                                    weights.each_ref().map(|v| u128::from(v[first_row + i]));
+                                for mask in 0..1 << i {
+                                    table[mask | (1 << i)] = std::array::from_fn(|fold| {
+                                        table[mask][fold] + addend[fold]
+                                    });
+                                }
+                            }
+                        }
+                        for (column, sum) in sums.iter_mut().enumerate() {
+                            let mut selected = witness.words[column * words + word];
+                            for table in &tables {
+                                let mask = selected as usize & (ENTRIES - 1);
+                                for (s, &addend) in sum.iter_mut().zip(&table[mask]) {
+                                    *s += addend;
+                                }
+                                selected >>= NIBBLE_BITS;
+                            }
+                        }
+                    }
+                    (sums, tables)
+                },
+            )
+            .map(|(sums, _)| sums)
+            .reduce(
+                || vec![[0u128; N]; columns],
+                |mut a, b| {
+                    for (x, y) in a.iter_mut().zip(b) {
+                        for (xi, yi) in x.iter_mut().zip(y) {
+                            *xi += yi;
+                        }
+                    }
+                    a
+                },
+            );
+    }
+    if crate::multicore::current_num_threads() == 1 && columns >= 16 {
+        const NIBBLE_BITS: usize = 4;
+        const NIBBLES: usize = u64::BITS as usize / NIBBLE_BITS;
+        const ENTRIES: usize = 1 << NIBBLE_BITS;
+        let mut sums = vec![[0; N]; columns];
+        let mut tables = [[[0; N]; ENTRIES]; NIBBLES];
+        for word in 0..words {
+            for (nibble, table) in tables.iter_mut().enumerate() {
+                let first_row = word * u64::BITS as usize + nibble * NIBBLE_BITS;
+                for i in 0..NIBBLE_BITS {
+                    let addend = weights.each_ref().map(|v| u128::from(v[first_row + i]));
+                    for mask in 0..1 << i {
+                        table[mask | (1 << i)] =
+                            std::array::from_fn(|fold| table[mask][fold] + addend[fold]);
+                    }
+                }
+            }
+            for (column, sum) in sums.iter_mut().enumerate() {
+                let mut selected = witness.words[column * words + word];
+                for table in &tables {
+                    let mask = selected as usize & (ENTRIES - 1);
+                    for (sum, &addend) in sum.iter_mut().zip(&table[mask]) {
+                        *sum += addend;
+                    }
+                    selected >>= NIBBLE_BITS;
+                }
+            }
+        }
+        return sums;
+    }
+    (0..columns)
+        .into_par_iter()
+        .map(|column| {
+            let mut sums = [0; N];
+            for (word, &bits) in witness.words[column * words..][..words].iter().enumerate() {
+                let offset = word * 64;
+                let mut bits = bits;
+                while bits != 0 {
+                    let row = offset + bits.trailing_zeros() as usize;
+                    for (sum, weights) in sums.iter_mut().zip(weights) {
+                        *sum += u128::from(weights[row]);
                     }
                     bits &= bits - 1;
                 }

@@ -39,6 +39,9 @@ fn is_prime(n: u64) -> bool {
     }
     let twos = (n - 1).trailing_zeros();
     let odd = (n - 1) >> twos;
+    if cfg!(feature = "experimental-circuit") {
+        return is_prime_montgomery(n, twos, odd);
+    }
     // Deterministic Miller–Rabin bases for unsigned 64-bit integers.
     'base: for a in [2, 325, 9_375, 28_178, 450_775, 9_780_504, 1_795_265_022] {
         let mut a = a % n;
@@ -60,6 +63,61 @@ fn is_prime(n: u64) -> bool {
         for _ in 1..twos {
             x = mul_mod(x, x, n);
             if x == n - 1 {
+                continue 'base;
+            }
+        }
+        return false;
+    }
+    true
+}
+
+fn is_prime_montgomery(n: u64, twos: u32, odd: u64) -> bool {
+    let mut inv = 1u64;
+    for _ in 0..6 {
+        inv = inv.wrapping_mul(2u64.wrapping_sub(n.wrapping_mul(inv)));
+    }
+    let neg_inv = inv.wrapping_neg();
+    let r = if n >= (1u64 << 63) {
+        n.wrapping_neg()
+    } else {
+        ((1u128 << 64) % u128::from(n)) as u64
+    };
+    let r2 = ((u128::from(r) * u128::from(r)) % u128::from(n)) as u64;
+    let mont_mul = |a: u64, b: u64| -> u64 {
+        let value = u128::from(a) * u128::from(b);
+        let correction = u128::from((value as u64).wrapping_mul(neg_inv)) * u128::from(n);
+        let (sum, carry) = value.overflowing_add(correction);
+        let high = (sum >> 64) as u64;
+        if carry || high >= n {
+            high.wrapping_sub(n)
+        } else {
+            high
+        }
+    };
+    let one = r;
+    let minus_one = n - r;
+    // Deterministic Miller–Rabin bases for unsigned 64-bit integers.
+    'base: for a in [2, 325, 9_375, 28_178, 450_775, 9_780_504, 1_795_265_022] {
+        let a_mod = a % n;
+        if a_mod == 0 {
+            continue;
+        }
+        let mut base = mont_mul(a_mod, r2);
+        let mut x = one;
+        let mut exponent = odd;
+        while exponent != 0 {
+            if exponent & 1 != 0 {
+                x = mont_mul(x, base);
+            }
+            base = mont_mul(base, base);
+            exponent >>= 1;
+        }
+        if x == one || x == minus_one {
+            continue;
+        }
+        for _ in 1..twos {
+            x = mont_mul(x, x);
+            if x == minus_one {
                 continue 'base;
             }
         }
@@ -278,6 +336,67 @@ mod tests {
                 canonical = canonical.double(modulus);
                 assert_eq!(canonical.0, Canonical::new(field).0);
             }
+        }
+    }
+
+    #[test]
+    fn montgomery_is_prime_matches_division_reference() {
+        fn ref_is_prime(n: u64) -> bool {
+            let twos = (n - 1).trailing_zeros();
+            let odd = (n - 1) >> twos;
+            'base: for a in [2, 325, 9_375, 28_178, 450_775, 9_780_504, 1_795_265_022] {
+                let mut a = a % n;
+                if a == 0 {
+                    continue;
+                }
+                let mut x = 1;
+                let mut exponent = odd;
+                while exponent != 0 {
+                    if exponent & 1 != 0 {
+                        x = mul_mod(x, a, n);
+                    }
+                    a = mul_mod(a, a, n);
+                    exponent >>= 1;
+                }
+                if x == 1 || x == n - 1 {
+                    continue;
+                }
+                for _ in 1..twos {
+                    x = mul_mod(x, x, n);
+                    if x == n - 1 {
+                        continue 'base;
+                    }
+                }
+                return false;
+            }
+            true
+        }
+        let candidates = [
+            41u64,
+            561,
+            1_729,
+            341_550_071_728_321,
+            (1u64 << 63) | 1,
+            (1u64 << 63) + 29,
+            u64::MAX - 58,
+            u64::MAX - 2,
+            0x9e37_79b9_7f4a_7c15,
+            0xffff_ffff_ffff_ffc5,
+        ];
+        for n in candidates {
+            let twos = (n - 1).trailing_zeros();
+            let odd = (n - 1) >> twos;
+            assert_eq!(is_prime_montgomery(n, twos, odd), ref_is_prime(n), "n={n}");
+        }
+        let mut s = 0xdead_beef_cafe_babfu64;
+        for _ in 0..500 {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            let n = s | (1u64 << 63) | 1;
+            let twos = (n - 1).trailing_zeros();
+            let odd = (n - 1) >> twos;
+            assert_eq!(is_prime_montgomery(n, twos, odd), ref_is_prime(n), "n={n}");
         }
     }
 }
