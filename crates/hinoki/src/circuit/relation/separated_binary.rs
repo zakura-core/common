@@ -135,15 +135,107 @@ impl BinaryAddresses {
         }
     }
 
+    #[cfg(test)]
     fn runs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        self.blocks.iter().enumerate().flat_map(|(i, block)| {
-            let len = (self.len - i * ADDRESS_BLOCK).min(ADDRESS_BLOCK);
-            let mut next = block.starts;
-            block.runs(len).map(move |(lane, len)| {
-                let start = next[lane];
-                next[lane] += len as u32;
-                (start as usize, len)
-            })
+        self.runs_range(0..self.len)
+    }
+
+    /// Coalesced contiguous packed-address runs for reordered slot indices in `range`.
+    fn runs_range(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = (usize, usize)> + '_ {
+        assert!(range.end <= self.len);
+        let mut cursor = range.start;
+        let end = range.end;
+        let mut pending: Option<(usize, usize)> = None;
+        // Track an in-progress mixed block so we never allocate.
+        let mut block_remaining = 0usize;
+        let mut block_mask = 0u64;
+        let mut block_next = [0u32; 2];
+
+        std::iter::from_fn(move || {
+            loop {
+                // First drain any remaining sub-runs in the current mixed block.
+                if block_remaining > 0 {
+                    let lane = (block_mask & 1) as usize;
+                    let consecutive = if lane == 0 {
+                        block_mask.trailing_zeros()
+                    } else {
+                        block_mask.trailing_ones()
+                    };
+                    let n = (consecutive as usize).min(block_remaining);
+                    block_remaining -= n;
+                    block_mask = block_mask.checked_shr(n as u32).unwrap_or(0);
+                    let start = block_next[lane] as usize;
+                    block_next[lane] += n as u32;
+                    if let Some((p_start, p_len)) = pending {
+                        if p_start + p_len == start {
+                            pending = Some((p_start, p_len + n));
+                            continue;
+                        }
+                        pending = Some((start, n));
+                        return Some((p_start, p_len));
+                    }
+                    pending = Some((start, n));
+                    continue;
+                }
+
+                if cursor >= end {
+                    return pending.take();
+                }
+
+                let b_idx = cursor / ADDRESS_BLOCK;
+                let bit = cursor % ADDRESS_BLOCK;
+                let block = &self.blocks[b_idx];
+                let take = (ADDRESS_BLOCK - bit).min(end - cursor);
+                cursor += take;
+
+                // Fast path: full or partial homogeneous block (all binary-only or all word-addition).
+                let full_mask = if take == ADDRESS_BLOCK {
+                    u64::MAX
+                } else {
+                    (1u64 << take) - 1
+                };
+                let shifted = block.word_additions >> bit;
+                let masked = shifted & full_mask;
+                if masked == 0 || masked == full_mask {
+                    let lane = usize::from(masked != 0);
+                    let start = if bit == 0 {
+                        block.starts[lane] as usize
+                    } else {
+                        let before = (block.word_additions & ((1u64 << bit) - 1)).count_ones();
+                        if lane == 0 {
+                            (block.starts[0] + (bit as u32 - before)) as usize
+                        } else {
+                            (block.starts[1] + before) as usize
+                        }
+                    };
+                    if let Some((p_start, p_len)) = pending {
+                        if p_start + p_len == start {
+                            pending = Some((p_start, p_len + take));
+                            continue;
+                        }
+                        pending = Some((start, take));
+                        return Some((p_start, p_len));
+                    }
+                    pending = Some((start, take));
+                    continue;
+                }
+
+                // Mixed block: initialize sub-run state.
+                let before = if bit == 0 {
+                    0
+                } else {
+                    (block.word_additions & ((1u64 << bit) - 1)).count_ones()
+                };
+                block_next = [
+                    block.starts[0] + (bit as u32 - before),
+                    block.starts[1] + before,
+                ];
+                block_mask = shifted;
+                block_remaining = take;
+            }
         })
     }
 
@@ -184,13 +276,53 @@ impl SeparatedBinary {
     /// Contiguous packed address ranges in packing order. When the prefix
     /// is evaluated in factored form, visit just the remaining slots.
     pub(crate) fn address_runs(&self, len: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
-        let mut skip = self.addresses.len - len;
+        let skip = self.addresses.len - len;
         assert!(skip == 0 || self.order.as_ref().is_some_and(|o| skip == o.prefix));
-        self.addresses.runs().filter_map(move |(bit, n)| {
-            let omitted = skip.min(n);
-            skip -= omitted;
-            (omitted < n).then_some((bit + omitted, n - omitted))
-        })
+        self.addresses.runs_range(skip..self.addresses.len)
+    }
+
+    /// Contiguous packed address ranges for an arbitrary range of reordered slot indices.
+    pub(crate) fn reordered_address_runs(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.addresses.runs_range(range)
+    }
+
+    /// Total number of binary witness slots mapped by this placement.
+    pub(crate) fn slot_count(&self) -> usize {
+        self.addresses.len
+    }
+
+    /// Visit contiguous packed address runs for logical binary slots `start..start + width`,
+    /// resolving `SlotOrder` per segment instead of per bit.
+    pub(crate) fn for_each_slot_address_run(
+        &self,
+        mut start: usize,
+        mut width: usize,
+        mut visit: impl FnMut(usize, usize),
+    ) {
+        if let Some(order) = &self.order {
+            while width > 0 {
+                let (reordered, stride, avail) = order.segment_for(start);
+                let take = width.min(avail);
+                if stride == 1 {
+                    for (addr, len) in self.addresses.runs_range(reordered..reordered + take) {
+                        visit(addr, len);
+                    }
+                } else {
+                    for k in 0..take {
+                        visit(self.addresses.address(reordered + k * stride) as usize, 1);
+                    }
+                }
+                start += take;
+                width -= take;
+            }
+        } else {
+            for (addr, len) in self.addresses.runs_range(start..start + width) {
+                visit(addr, len);
+            }
+        }
     }
 
     pub(super) fn pack_witness(

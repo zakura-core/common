@@ -387,7 +387,7 @@ fn grouped_claim<'a>(
     let inverse = scale.inverse();
     target += constant * inverse;
     if let Some(b) = &bindings {
-        target += b.apply(|_, _| {});
+        target += b.constant_only();
     }
     let binary = BinaryWeights {
         projection: BinaryProjection::Prepared { slots, inverse },
@@ -754,10 +754,34 @@ struct SlotLayout<'a> {
 }
 
 impl SlotLayout<'_> {
-    fn for_each_address(&self, len: usize, mut visit: impl FnMut(usize, usize)) {
+    fn for_each_address(&self, len: usize, visit: impl FnMut(usize, usize)) {
+        self.for_each_address_prefix(len, 0, visit);
+    }
+
+    fn for_each_address_prefix(
+        &self,
+        len: usize,
+        deferred_len: usize,
+        mut visit: impl FnMut(usize, usize),
+    ) {
         if let Some(bindings) = &self.bindings {
-            for (bit, len) in bindings.placement.address_runs(len) {
-                visit(bit, len);
+            if deferred_len == 0 {
+                for (bit, n) in bindings.placement.address_runs(len) {
+                    visit(bit, n);
+                }
+            } else {
+                let skip = bindings.placement.slot_count() - (len + deferred_len);
+                assert!(
+                    skip == 0
+                        || bindings
+                            .placement
+                            .order
+                            .as_ref()
+                            .is_some_and(|o| skip == o.prefix)
+                );
+                for (bit, n) in bindings.placement.reordered_address_runs(skip..skip + len) {
+                    visit(bit, n);
+                }
             }
         } else {
             visit(self.start, len);
@@ -769,11 +793,21 @@ impl SlotLayout<'_> {
     fn for_each_run<'a>(
         &self,
         len: usize,
+        blocks: impl Iterator<Item = &'a [Gf]>,
+        visit: impl FnMut(usize, &'a [Gf]),
+    ) {
+        self.for_each_run_prefix(len, 0, blocks, visit);
+    }
+
+    fn for_each_run_prefix<'a>(
+        &self,
+        len: usize,
+        deferred_len: usize,
         mut blocks: impl Iterator<Item = &'a [Gf]>,
         mut visit: impl FnMut(usize, &'a [Gf]),
     ) {
         let mut weights: &[Gf] = &[];
-        self.for_each_address(len, |mut bit, mut len| {
+        self.for_each_address_prefix(len, deferred_len, |mut bit, mut len| {
             while len != 0 {
                 if weights.is_empty() {
                     weights = blocks.next().expect("one coefficient per binary slot");
@@ -803,15 +837,20 @@ impl SlotLayout<'_> {
     ) {
         let row_mask = rows.len() - 1;
         let row_log = rows.len().ilog2();
-        self.for_each_run(slots.len(), slots.ordered(), |mut bit, mut coefficients| {
-            while !coefficients.is_empty() {
-                let row = bit & row_mask;
-                let len = coefficients.len().min(rows.len() - row);
-                visit(bit >> row_log, &coefficients[..len], &rows[row..row + len]);
-                coefficients = &coefficients[len..];
-                bit += len;
-            }
-        });
+        self.for_each_run_prefix(
+            slots.len(),
+            slots.deferred_len(),
+            slots.ordered(),
+            |mut bit, mut coefficients| {
+                while !coefficients.is_empty() {
+                    let row = bit & row_mask;
+                    let len = coefficients.len().min(rows.len() - row);
+                    visit(bit >> row_log, &coefficients[..len], &rows[row..row + len]);
+                    coefficients = &coefficients[len..];
+                    bit += len;
+                }
+            },
+        );
     }
 
     fn evaluate_slots(
@@ -822,28 +861,53 @@ impl SlotLayout<'_> {
         sums: &mut [ProductSum],
     ) -> Gf {
         #[cfg(feature = "multicore")]
-        if crate::multicore::current_num_threads() > 1 && slots.len() > rows.len() {
+        if crate::multicore::current_num_threads() > 1
+            && (slots.len() > rows.len()
+                || (cfg!(feature = "experimental-circuit") && slots.len() >= 8192))
+        {
             // Fragments from one column may land on different workers.
             // Apply the column weight to each partial sum before adding.
             let mut fragments = Vec::new();
-            self.for_each_fragment(slots, rows, |column, coefficients, weights| {
-                fragments.push((column, coefficients, weights));
-            });
-            if fragments.len() >= 128 && cfg!(feature = "experimental-circuit") {
-                let chunk_size = fragments.len().div_ceil(12).max(32);
+            const MAX_FRAG: usize = 4096;
+            if cfg!(feature = "experimental-circuit") {
+                self.for_each_fragment(slots, rows, |column, mut coeffs, mut weights| {
+                    while coeffs.len() > MAX_FRAG {
+                        let (c_head, c_tail) = coeffs.split_at(MAX_FRAG);
+                        let (w_head, w_tail) = weights.split_at(MAX_FRAG);
+                        fragments.push((column, c_head, w_head));
+                        coeffs = c_tail;
+                        weights = w_tail;
+                    }
+                    if !coeffs.is_empty() {
+                        fragments.push((column, coeffs, weights));
+                    }
+                });
+                let chunk_size = fragments.len().div_ceil(12).max(1);
                 return fragments
                     .par_chunks(chunk_size)
                     .map(|chunk| {
                         let mut acc = Gf::ZERO;
+                        let mut cur_col = usize::MAX;
+                        let mut part = ProductSum::default();
                         for &(column, coefficients, weights) in chunk {
-                            let mut part = ProductSum::default();
+                            if column != cur_col {
+                                if cur_col != usize::MAX {
+                                    acc += std::mem::take(&mut part).sum() * columns[cur_col];
+                                }
+                                cur_col = column;
+                            }
                             part.add_pairs(coefficients, weights);
-                            acc += part.sum() * columns[column];
+                        }
+                        if cur_col != usize::MAX {
+                            acc += part.sum() * columns[cur_col];
                         }
                         acc
                     })
                     .reduce(|| Gf::ZERO, |a, b| a + b);
             }
+            self.for_each_fragment(slots, rows, |column, coefficients, weights| {
+                fragments.push((column, coefficients, weights));
+            });
             return fragments
                 .into_par_iter()
                 .map(|(column, coefficients, weights)| {
@@ -919,19 +983,58 @@ impl BinaryWeights<'_> {
                 }
             }
             BinaryProjection::Prepared { slots, inverse } => {
+                #[cfg(feature = "multicore")]
+                if cfg!(feature = "experimental-circuit")
+                    && crate::multicore::current_num_threads() > 1
+                    && let Some(bindings) = &self.layout.bindings
+                {
+                    let ((non_deferred, shared), (deferred, bind_val)) = crate::multicore::join(
+                        || {
+                            crate::multicore::join(
+                                || {
+                                    let mut local_sums = Vec::with_capacity(columns.len());
+                                    local_sums.resize_with(columns.len(), ProductSum::default);
+                                    self.layout.evaluate_slots(
+                                        slots,
+                                        rows,
+                                        columns,
+                                        &mut local_sums,
+                                    )
+                                },
+                                || {
+                                    slots.shared_value(rows, columns, |i| {
+                                        bindings.placement.address(i)
+                                    })
+                                },
+                            )
+                        },
+                        || {
+                            crate::multicore::join(
+                                || slots.deferred_value(rows, columns, bindings.placement),
+                                || bindings.evaluate(rows, columns),
+                            )
+                        },
+                    );
+                    return ((non_deferred + shared + deferred) * *inverse + bind_val) * self.scale;
+                }
                 // Restore the slot contribution before adding independent bindings.
                 let mut value = self.layout.evaluate_slots(slots, rows, columns, &mut sums);
                 if let Some(bindings) = &self.layout.bindings {
                     value += slots.shared_value(rows, columns, |i| bindings.placement.address(i));
+                    value += slots.deferred_value(rows, columns, bindings.placement);
                 }
                 value * *inverse
             }
         };
         if let Some(bindings) = &self.layout.bindings {
-            bindings.apply(|bit, coefficient| {
-                sums[bit >> row_log].add(coefficient, rows[bit & row_mask]);
-            });
-            value += fold_columns(&mut sums, columns);
+            if cfg!(feature = "experimental-circuit") {
+                value += bindings.evaluate(rows, columns);
+            } else {
+                bindings.apply(|bit, coefficient| {
+                    sums[bit >> row_log].add(coefficient, rows[bit & row_mask]);
+                });
+                value += fold_columns(&mut sums, columns);
+            }
         }
         value * self.scale
     }
@@ -988,22 +1091,29 @@ impl<'a> BinaryEvaluation<'a> {
                 *high *= scale;
             }
         }
-        let (slots, constant) = plan
-            .aligned_project((&gates.lo, &gates.hi), (&products.lo, &products.hi), order)
-            .unwrap_or_else(|| {
-                if self.eta == Gf::ZERO {
-                    plan.project_weights(&TableWeights(&gates.lo, &gates.hi), &ZeroWeights)
-                } else if cfg!(feature = "experimental-circuit")
-                    || crate::binary_field::opt_f_enabled()
-                {
-                    plan.project_weights(
-                        &TableWeights(&gates.lo, &gates.hi),
-                        &TableWeights(&products.lo, &products.hi),
-                    )
-                } else {
-                    plan.project(|i| gates.at(i), |i| products.at(i))
-                }
-            });
+        let (slots, constant) = if cfg!(feature = "experimental-circuit") {
+            plan.aligned_project_fast(
+                (&gates.lo, &gates.hi),
+                (&products.lo, &products.hi),
+                order,
+                order.is_some(),
+            )
+        } else {
+            plan.aligned_project((&gates.lo, &gates.hi), (&products.lo, &products.hi), order)
+        }
+        .unwrap_or_else(|| {
+            if self.eta == Gf::ZERO {
+                plan.project_weights(&TableWeights(&gates.lo, &gates.hi), &ZeroWeights)
+            } else if cfg!(feature = "experimental-circuit") || crate::binary_field::opt_f_enabled()
+            {
+                plan.project_weights(
+                    &TableWeights(&gates.lo, &gates.hi),
+                    &TableWeights(&products.lo, &products.hi),
+                )
+            } else {
+                plan.project(|i| gates.at(i), |i| products.at(i))
+            }
+        });
         let inverse = scale.inverse();
         (
             weights(BinaryProjection::Prepared { slots, inverse }),
@@ -1333,6 +1443,145 @@ impl<'a> BindingWeights<'a> {
         let mut seed = [0; 32];
         transcript.fill_sampling_bytes(&mut seed);
         Self { placement, seed }
+    }
+
+    /// Compute only the public constant contribution of `BoundBits::Constant` bindings,
+    /// seeking directly to constant intervals (zero BLAKE2Xs work when all bindings are cells).
+    fn constant_only(&self) -> Gf {
+        if !cfg!(feature = "experimental-circuit") {
+            return self.apply(|_, _| {});
+        }
+        let mut constant = Gf::ZERO;
+        let mut reader: Option<crate::suite::Reader> = None;
+        let mut bit_offset = 0usize;
+        let mut buf = [0u8; 256 * 16];
+        for binding in &self.placement.bindings {
+            if let BoundBits::Constant(value) = &binding.bits {
+                let r = reader.get_or_insert_with(|| crate::suite::weights(&self.seed));
+                r.set_position((bit_offset * 16) as u64);
+                let mut done = 0usize;
+                while done < binding.width {
+                    let take = (binding.width - done).min(256);
+                    r.fill(&mut buf[..take * 16]);
+                    for k in 0..take {
+                        let i = done + k;
+                        if (value[i / 8] >> (i % 8)) & 1 != 0 {
+                            constant +=
+                                Gf::from_bytes(buf[k * 16..(k + 1) * 16].try_into().unwrap());
+                        }
+                    }
+                    done += take;
+                }
+            }
+            bit_offset += binding.width;
+        }
+        constant
+    }
+
+    /// Evaluate the binding witness terms directly against `(rows, columns)` using
+    /// batched `add_pairs`, segment-resolved `SlotOrder` runs, and parallel BLAKE2Xs chunks.
+    fn evaluate(&self, rows: &[Gf], columns: &[Gf]) -> Gf {
+        let bindings = &self.placement.bindings;
+        if bindings.is_empty() {
+            return Gf::ZERO;
+        }
+        let total_bits: usize = bindings.iter().map(|b| b.width).sum();
+        let row_len = rows.len();
+        let row_mask = row_len - 1;
+        let row_log = row_len.trailing_zeros();
+        let base_reader = crate::suite::weights(&self.seed);
+
+        let eval_chunk =
+            |(b_start, b_end, start_bit, chunk_bits): (usize, usize, usize, usize)| -> Gf {
+                let mut reader = base_reader.clone();
+                reader.set_position((start_bit * 16) as u64);
+                let mut rem_bytes = chunk_bits * 16;
+                let mut buf = [0u8; 4096];
+                let mut pos = 0usize;
+                let mut len = 0usize;
+                let mut w_vals = [Gf::ZERO; 256];
+                let mut sums = Vec::with_capacity(columns.len());
+                sums.resize_with(columns.len(), ProductSum::default);
+
+                for binding in &bindings[b_start..b_end] {
+                    let mut done = 0usize;
+                    while done < binding.width {
+                        let take = (binding.width - done).min(w_vals.len());
+                        for w in &mut w_vals[..take] {
+                            if pos == len {
+                                let fill_len = rem_bytes.min(buf.len());
+                                reader.fill(&mut buf[..fill_len]);
+                                rem_bytes -= fill_len;
+                                pos = 0;
+                                len = fill_len;
+                            }
+                            *w = Gf::from_bytes(buf[pos..pos + 16].try_into().unwrap());
+                            pos += 16;
+                        }
+                        // Binary side: contiguous runs resolved per SlotOrder segment.
+                        let mut w_off = 0usize;
+                        self.placement.for_each_slot_address_run(
+                            binding.start + done,
+                            take,
+                            |mut bit, mut run_len| {
+                                while run_len != 0 {
+                                    let row = bit & row_mask;
+                                    let n = run_len.min(row_len - row);
+                                    sums[bit >> row_log]
+                                        .add_pairs(&w_vals[w_off..w_off + n], &rows[row..row + n]);
+                                    w_off += n;
+                                    bit += n;
+                                    run_len -= n;
+                                }
+                            },
+                        );
+                        debug_assert_eq!(w_off, take);
+                        // Cell side: always contiguous.
+                        if let BoundBits::Cell(slot) = &binding.bits {
+                            let cell_take = slot.width.saturating_sub(done).min(take);
+                            let mut bit = slot.bit + done;
+                            let mut c_off = 0usize;
+                            let mut rem = cell_take;
+                            while rem != 0 {
+                                let row = bit & row_mask;
+                                let n = rem.min(row_len - row);
+                                sums[bit >> row_log]
+                                    .add_pairs(&w_vals[c_off..c_off + n], &rows[row..row + n]);
+                                c_off += n;
+                                bit += n;
+                                rem -= n;
+                            }
+                        }
+                        done += take;
+                    }
+                }
+                fold_columns(&mut sums, columns)
+            };
+
+        #[cfg(feature = "multicore")]
+        if total_bits >= 4096 && crate::multicore::current_num_threads() > 1 {
+            let workers = crate::multicore::current_num_threads().min(12);
+            let target_bits = total_bits.div_ceil(workers).max(1024);
+            let mut chunks = Vec::with_capacity(workers);
+            let mut b_start = 0usize;
+            let mut start_bit = 0usize;
+            let mut cur_bits = 0usize;
+            for (idx, b) in bindings.iter().enumerate() {
+                cur_bits += b.width;
+                if cur_bits >= target_bits || idx + 1 == bindings.len() {
+                    chunks.push((b_start, idx + 1, start_bit, cur_bits));
+                    start_bit += cur_bits;
+                    b_start = idx + 1;
+                    cur_bits = 0;
+                }
+            }
+            return chunks
+                .into_par_iter()
+                .map(eval_chunk)
+                .reduce(|| Gf::ZERO, |a, b| a + b);
+        }
+
+        eval_chunk((0, bindings.len(), 0, total_bits))
     }
 
     /// Add the witness terms of the bitwise equalities and return their public
@@ -1781,7 +2030,7 @@ fn project<'a>(
         let (binary, constant) = evaluation.deferred(start, bindings);
         target += constant;
         if let Some(bindings) = &binary.layout.bindings {
-            target += bindings.apply(|_, _| {});
+            target += bindings.constant_only();
         }
         return Some(SumClaimGf::deferred(binary, target));
     }
@@ -1796,7 +2045,7 @@ fn project<'a>(
             eta,
         };
         target += evaluation.constant();
-        target += bindings.apply(|_, _| {});
+        target += bindings.constant_only();
         return Some(SumClaimGf::streamed(
             StreamedProjection {
                 evaluation,
@@ -1809,28 +2058,49 @@ fn project<'a>(
     }
 
     if cfg!(feature = "experimental-circuit")
-        && permutations.is_none()
-        && let Some(plan) = relation.projection.as_ref().filter(|p| !p.is_aligned())
+        && let Some(plan) = relation.projection.as_ref()
     {
-        let (slots, constant, inverse) = if eta == Gf::ZERO {
-            let (slots, constant) =
-                plan.project_weights(&TableWeights(&weights.lo, &weights.hi), &ZeroWeights);
-            (slots, constant, Gf::ONE)
-        } else {
+        if plan.is_aligned() {
+            let scale = if eta == Gf::ZERO { Gf::ONE } else { eta };
             let mut scaled_gates = weights.clone();
             let mut scaled_products = product_weights;
-            for high in scaled_gates.hi.iter_mut().chain(&mut scaled_products.hi) {
-                *high *= eta;
+            if eta != Gf::ZERO {
+                for high in scaled_gates.hi.iter_mut().chain(&mut scaled_products.hi) {
+                    *high *= scale;
+                }
             }
-            let (slots, constant) = plan.project_weights(
-                &TableWeights(&scaled_gates.lo, &scaled_gates.hi),
-                &TableWeights(&scaled_products.lo, &scaled_products.hi),
-            );
-            (slots, constant, eta.inverse())
-        };
-        target += constant * inverse;
-        let binary_coefficients = slots.into_dense_scaled(inverse);
-        return dense_claim(start, shape, columns, bindings, binary_coefficients, target);
+            let (slots, constant) = plan.aligned_project_fast(
+                (&scaled_gates.lo, &scaled_gates.hi),
+                (&scaled_products.lo, &scaled_products.hi),
+                None,
+                false,
+            )?;
+            let inverse = scale.inverse();
+            target += constant * inverse;
+            let binary_coefficients = slots.into_dense_scaled(inverse);
+            return dense_claim(start, shape, columns, bindings, binary_coefficients, target);
+        }
+        if permutations.is_none() {
+            let (slots, constant, inverse) = if eta == Gf::ZERO {
+                let (slots, constant) =
+                    plan.project_weights(&TableWeights(&weights.lo, &weights.hi), &ZeroWeights);
+                (slots, constant, Gf::ONE)
+            } else {
+                let mut scaled_gates = weights.clone();
+                let mut scaled_products = product_weights;
+                for high in scaled_gates.hi.iter_mut().chain(&mut scaled_products.hi) {
+                    *high *= eta;
+                }
+                let (slots, constant) = plan.project_weights(
+                    &TableWeights(&scaled_gates.lo, &scaled_gates.hi),
+                    &TableWeights(&scaled_products.lo, &scaled_products.hi),
+                );
+                (slots, constant, eta.inverse())
+            };
+            target += constant * inverse;
+            let binary_coefficients = slots.into_dense_scaled(inverse);
+            return dense_claim(start, shape, columns, bindings, binary_coefficients, target);
+        }
     }
 
     let (mut binary_coefficients, mut derived, constant) =
@@ -2710,5 +2980,180 @@ mod tests {
             packed.words[bit / 64] ^= 1 << (bit % 64);
         }
         assert!(holds(&packed));
+    }
+
+    #[test]
+    fn binding_weights_fast_paths_match_apply() {
+        use crate::{InstanceShape, circuit::relation::Relation};
+        use halo2_proofs::plonk::{Assignment, ConstraintSystem, backend::Assembly};
+        use pasta_curves::pallas::Base as Fp;
+
+        // Build a separated relation with both cell bindings and constant bindings,
+        // and enough total bits (>= 4096) to exercise the parallel chunked BLAKE2Xs path.
+        let mut cs = ConstraintSystem::default();
+        let advice = cs.advice_column();
+        let fixed = cs.fixed_column();
+        cs.enable_equality(advice);
+        cs.enable_equality(fixed);
+        let mut assembly = Assembly::new(8, &cs).unwrap();
+        for row in 0..8 {
+            assembly
+                .assign_fixed(
+                    || "fixed",
+                    fixed,
+                    row,
+                    || {
+                        halo2_proofs::circuit::Value::known(Fp::from(
+                            (row as u64 + 1) * 0x1234_5678,
+                        ))
+                    },
+                )
+                .unwrap();
+            if row % 2 == 1 {
+                assembly
+                    .copy(advice.into(), row, fixed.into(), row)
+                    .unwrap();
+            }
+        }
+        let data = assembly.finish(cs);
+
+        for with_constants in [false, true] {
+            let mut builder = BinaryCircuitBuilder::new();
+            let mut bits = Vec::new();
+            for _ in 0..6000 {
+                bits.push(builder.input().unwrap());
+            }
+            for k in 0..80 {
+                let start = k * 64;
+                let row = if with_constants { k % 8 } else { (k % 4) * 2 };
+                builder.bind((0, row), &bits[start..start + 64]).unwrap();
+            }
+            let shape = InstanceShape::unbounded([]);
+            let relation =
+                Relation::compile_binary(&data, shape, builder.build().unwrap(), false, Some(256))
+                    .unwrap();
+            let placement = relation.separated_binary.as_ref().unwrap();
+            let mut transcript = Blake2sTranscript::with_domain("binding fast path test");
+            let bw = BindingWeights::new(placement, &mut transcript);
+
+            assert_eq!(bw.constant_only(), bw.apply(|_, _| {}));
+
+            let rows = eq_table(&[Gf::from_bits(0x1357_9bdf); 8]);
+            let cols = eq_table(&[Gf::from_bits(0x2468_ace1); 6]);
+            let row_mask = rows.len() - 1;
+            let row_log = rows.len().ilog2();
+            let mut sums = Vec::with_capacity(cols.len());
+            sums.resize_with(cols.len(), ProductSum::default);
+            bw.apply(|bit, coeff| {
+                sums[bit >> row_log].add(coeff, rows[bit & row_mask]);
+            });
+            let expected = fold_columns(&mut sums, &cols);
+            assert_eq!(
+                bw.evaluate(&rows, &cols),
+                expected,
+                "with_constants={with_constants}"
+            );
+        }
+    }
+
+    #[test]
+    fn deferred_tail_binary_weights_evaluate_matches_eager_and_transpose() {
+        use crate::{BinaryWire, InstanceShape, circuit::relation::Relation};
+        use halo2_proofs::plonk::{ConstraintSystem, backend::Assembly};
+        use pasta_curves::pallas::Base as Fp;
+
+        // Build an aligned circuit with 8 grouped blocks + a large self-contained
+        // multi-component tail block (`work_len >= 4096`) to trigger TailSplit + DeferredTail.
+        let mut b = BinaryCircuitBuilder::new().require_aligned_projection();
+        let mut x = b.input().unwrap();
+        let y = b.input().unwrap();
+        b.projection_boundary();
+        for _ in 0..8 {
+            for _ in 0..65 {
+                let left = b
+                    .derive(x.clone().xor(&BinaryWire::constant(true)).unwrap())
+                    .unwrap();
+                x = b.assign(x, Some([left, y.clone()])).unwrap();
+            }
+            b.projection_boundary();
+        }
+        // Four disjoint self-contained chains in blocks.last() (no boundaries between them).
+        for chain in 0..4 {
+            let mut a = b.input().unwrap();
+            let c = b.input().unwrap();
+            for step in 0..700 {
+                let d = b
+                    .derive(
+                        a.clone()
+                            .xor(&c)
+                            .unwrap()
+                            .xor(&BinaryWire::constant((chain + step) % 3 == 0))
+                            .unwrap(),
+                    )
+                    .unwrap();
+                a = b.assign(a, Some([d, c.clone()])).unwrap();
+            }
+        }
+        let binary = b.build().unwrap();
+        let mut cs = ConstraintSystem::<Fp>::default();
+        cs.advice_column();
+        let data = Assembly::new(4, &cs).unwrap().finish(cs);
+        let shape = InstanceShape::unbounded([]);
+        let relation = Relation::compile_binary(&data, shape, binary, false, Some(256)).unwrap();
+        let placement = relation.separated_binary.as_ref().unwrap();
+        let plan = relation.binary.projection.as_ref().unwrap();
+        let order = placement.order.as_ref().unwrap();
+
+        let (gates_n, prods_n) = relation.binary.sumcheck_counts();
+        let g_pt: Vec<_> = (0..arity(gates_n))
+            .map(|i| Gf::from_bits(11 + 29 * i as u128))
+            .collect();
+        let p_pt: Vec<_> = (0..arity(prods_n))
+            .map(|i| Gf::from_bits(17 + 37 * i as u128))
+            .collect();
+        let rows = eq_table(&[Gf::from_bits(0x41a3); 8]);
+        let cols = eq_table(&[Gf::from_bits(0x9b27); 6]);
+
+        for eta in [Gf::ZERO, Gf::from_bits(0x73c5_1129)] {
+            let gate_weights = GateWeights::factored(&g_pt);
+            let mut product_weights = GateWeights::factored(&p_pt);
+            for hi in &mut product_weights.hi {
+                *hi *= eta;
+            }
+            let scale = if eta == Gf::ZERO { Gf::ONE } else { eta };
+            let mut sg = gate_weights.clone();
+            let mut sp = product_weights.clone();
+            if eta != Gf::ZERO {
+                for hi in sg.hi.iter_mut().chain(&mut sp.hi) {
+                    *hi *= scale;
+                }
+            }
+            let inverse = scale.inverse();
+
+            let (eager_slots, eager_const) = plan
+                .aligned_project((&sg.lo, &sg.hi), (&sp.lo, &sp.hi), Some(order))
+                .unwrap();
+            let (deferred_slots, deferred_const) = plan
+                .aligned_project_fast((&sg.lo, &sg.hi), (&sp.lo, &sp.hi), Some(order), true)
+                .unwrap();
+            assert!(deferred_slots.deferred_len() > 0);
+            assert_eq!(deferred_const, eager_const, "eta={eta:?}");
+
+            let make_bw = |slots| {
+                let mut transcript = Blake2sTranscript::with_domain("deferred tail test");
+                let bindings = BindingWeights::new(placement, &mut transcript);
+                BinaryWeights {
+                    projection: BinaryProjection::Prepared { slots, inverse },
+                    layout: SlotLayout {
+                        start: relation.binary_start,
+                        bindings: Some(bindings),
+                    },
+                    scale: Gf::from_bits(0x55aa),
+                }
+            };
+            let eager_val = make_bw(eager_slots).evaluate(&rows, &cols);
+            let deferred_val = make_bw(deferred_slots).evaluate(&rows, &cols);
+            assert_eq!(deferred_val, eager_val, "eta={eta:?}");
+        }
     }
 }
