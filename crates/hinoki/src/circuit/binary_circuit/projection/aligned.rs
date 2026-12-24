@@ -212,7 +212,7 @@ impl Plan {
 
 // Factored equality weights with an optional common scale on the high side.
 #[derive(Clone, Copy)]
-struct Table<'a>(&'a [F], &'a [F]);
+pub(super) struct Table<'a>(pub(super) &'a [F], pub(super) &'a [F]);
 impl Weights for Table<'_> {
     #[inline]
     fn at(&self, i: usize) -> F {
@@ -233,6 +233,16 @@ impl Weights for Table<'_> {
         } else {
             std::array::from_fn(|k| self.at(i + k))
         }
+    }
+
+    #[inline]
+    fn four_factored(&self, i: usize) -> Option<([F; 4], F)> {
+        let width = self.0.len();
+        debug_assert!(width.is_power_of_two());
+        let start = i & (width - 1);
+        self.0[start..]
+            .first_chunk::<4>()
+            .map(|&row| (row, self.1[i >> width.trailing_zeros()]))
     }
 }
 

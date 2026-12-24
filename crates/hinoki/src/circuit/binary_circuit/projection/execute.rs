@@ -52,14 +52,32 @@ impl ProjectedSlots<'_> {
 }
 
 impl Plan {
+    pub(crate) fn project_factored(
+        &self,
+        g: (&[F], &[F]),
+        l: (&[F], &[F]),
+    ) -> (ProjectedSlots<'_>, F) {
+        let gates = super::aligned::Table(g.0, g.1);
+        let products = super::aligned::Table(l.0, l.1);
+        self.project_weights(&gates, &products)
+    }
+
     pub(crate) fn project(
         &self,
         gate: impl Fn(usize) -> F + Sync,
         product: impl Fn(usize) -> F + Sync,
     ) -> (ProjectedSlots<'_>, F) {
+        self.project_weights(&gate, &product)
+    }
+
+    fn project_weights(
+        &self,
+        gate: &(impl Weights + Sync),
+        product: &(impl Weights + Sync),
+    ) -> (ProjectedSlots<'_>, F) {
         let workers = crate::multicore::current_num_threads();
         if workers > 1 && self.blocks.len() > 1 {
-            return self.parallel(&gate, &product, workers);
+            return self.parallel_weights(gate, product, workers);
         }
         let bits = self.blocks.last().map_or(0, |b| b.slots.end);
         // Keep finished slots in the prefix and reuse the tail for temporary
@@ -80,7 +98,7 @@ impl Plan {
             buffer.resize(start + block.work_len(), F::ZERO);
             let work = &mut buffer[start..];
             let previous = std::mem::replace(&mut work[0], F::ZERO);
-            block.evaluate(work, &gate, &product);
+            block.evaluate(work, gate, product);
             constant += block.finish(i, work, &mut pending);
             work[0] = previous;
         }
@@ -98,10 +116,20 @@ impl Plan {
 
     // Each gate depends only on public weights. Only the reverse substitution
     // has to wait for contributions from later blocks.
+    #[cfg(test)]
     fn parallel(
         &self,
         gate: &(impl Fn(usize) -> F + Sync),
         product: &(impl Fn(usize) -> F + Sync),
+        workers: usize,
+    ) -> (ProjectedSlots<'_>, F) {
+        self.parallel_weights(gate, product, workers)
+    }
+
+    fn parallel_weights(
+        &self,
+        gate: &(impl Weights + Sync),
+        product: &(impl Weights + Sync),
         workers: usize,
     ) -> (ProjectedSlots<'_>, F) {
         use crate::multicore::prelude::*;
@@ -318,6 +346,11 @@ pub(super) trait Weights {
     fn four(&self, i: usize) -> [F; 4] {
         std::array::from_fn(|k| self.at(i + k))
     }
+
+    #[inline]
+    fn four_factored(&self, _i: usize) -> Option<([F; 4], F)> {
+        None
+    }
 }
 
 impl<T: Fn(usize) -> F> Weights for T {
@@ -392,9 +425,18 @@ impl Block {
                     let mut previous = C::gate(F::ZERO);
                     let paired = count / 4 * 4;
                     for base in (0..paired).step_by(4) {
-                        let gs = gate.four(i + base);
-                        let ls = product.four(p + base);
-                        let rs = independent_products(gs, ls);
+                        let (gs, ls, rs) = if crate::binary_field::opt_f_enabled()
+                            && let (Some((glo, ghi)), Some((llo, lhi))) = (
+                                gate.four_factored(i + base),
+                                product.four_factored(p + base),
+                            ) {
+                            crate::binary_field::triple_products_4(glo, ghi, llo, lhi)
+                        } else {
+                            let gs = gate.four(i + base);
+                            let ls = product.four(p + base);
+                            let rs = independent_products(gs, ls);
+                            (gs, ls, rs)
+                        };
                         for n in 0..4 {
                             let k = base + n;
                             let [carry, x, s] = run_weights::<C>(kind, gs[n], ls[n], rs[n]);

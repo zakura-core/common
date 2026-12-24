@@ -8,7 +8,11 @@ use pasta_curves::pallas::Base as Fp;
 use super::super::proof_encoding::take;
 #[cfg(feature = "multicore")]
 use crate::multicore::prelude::*;
-use crate::{binary_field::F128, multicore::TheBestReduce, transcript::Blake2sTranscript};
+use crate::{
+    binary_field::{self, F128},
+    multicore::TheBestReduce,
+    transcript::Blake2sTranscript,
+};
 
 pub(in crate::proof) const WORK_BITS: u32 = 10;
 
@@ -80,6 +84,67 @@ pub(in crate::proof) trait SumcheckField:
     fn encode(self) -> Self::Bytes;
     fn decode(bytes: &mut &[u8]) -> Option<Self>;
     fn challenge(transcript: &mut Blake2sTranscript) -> Self;
+
+    fn dot_round_slice(left: &[Self], right: &[Self]) -> [Self; 2] {
+        #[cfg(feature = "multicore")]
+        let pairs = left.par_chunks(2).zip(right.par_chunks(2));
+        #[cfg(not(feature = "multicore"))]
+        let pairs = left.chunks(2).zip(right.chunks(2));
+        pairs
+            .map(|(a, b)| {
+                let a1 = a.get(1).copied().unwrap_or(Self::SC_ZERO);
+                let b1 = b.get(1).copied().unwrap_or(Self::SC_ZERO);
+                [a[0] * b[0], (a1 - a[0]) * (b1 - b[0])]
+            })
+            .the_best_reduce(|| [Self::SC_ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
+    }
+
+    fn fold_dot_round_slice(left: &mut Vec<Self>, right: &mut Vec<Self>, at: Self) -> [Self; 2] {
+        let mut constant = Self::SC_ZERO;
+        let mut quadratic = Self::SC_ZERO;
+        let len = left.len();
+        let next = len.div_ceil(2);
+        let interpolate = |a: Self, b: Self| a + at * (b - a);
+        for i in 0..len / 4 {
+            let j = 4 * i;
+            let a0 = interpolate(left[j], left[j + 1]);
+            let a1 = interpolate(left[j + 2], left[j + 3]);
+            let b0 = interpolate(right[j], right[j + 1]);
+            let b1 = interpolate(right[j + 2], right[j + 3]);
+            left[2 * i] = a0;
+            left[2 * i + 1] = a1;
+            right[2 * i] = b0;
+            right[2 * i + 1] = b1;
+            constant = constant + a0 * b0;
+            quadratic = quadratic + (a1 - a0) * (b1 - b0);
+        }
+        let tail = len - len % 4;
+        if tail < len {
+            let a0 = interpolate(
+                left[tail],
+                left.get(tail + 1).copied().unwrap_or(Self::SC_ZERO),
+            );
+            let b0 = interpolate(
+                right[tail],
+                right.get(tail + 1).copied().unwrap_or(Self::SC_ZERO),
+            );
+            let mut a1 = Self::SC_ZERO;
+            let mut b1 = Self::SC_ZERO;
+            if tail + 2 < len {
+                a1 = interpolate(left[tail + 2], Self::SC_ZERO);
+                b1 = interpolate(right[tail + 2], Self::SC_ZERO);
+                left[tail / 2 + 1] = a1;
+                right[tail / 2 + 1] = b1;
+            }
+            left[tail / 2] = a0;
+            right[tail / 2] = b0;
+            constant = constant + a0 * b0;
+            quadratic = quadratic + (a1 - a0) * (b1 - b0);
+        }
+        left.truncate(next);
+        right.truncate(next);
+        [constant, quadratic]
+    }
 }
 
 impl SumcheckField for Fp {
@@ -117,6 +182,86 @@ impl SumcheckField for F128 {
         let mut bytes = [0; 16];
         transcript.fill_sampling_bytes(&mut bytes);
         Self::from_bytes(bytes)
+    }
+
+    fn dot_round_slice(left: &[Self], right: &[Self]) -> [Self; 2] {
+        if crate::binary_field::opt_f_enabled() {
+            #[cfg(feature = "multicore")]
+            if crate::multicore::current_num_threads() > 1 && left.len() >= 4096 {
+                const CHUNK: usize = 2048;
+                return left
+                    .par_chunks(CHUNK)
+                    .zip(right.par_chunks(CHUNK))
+                    .map(|(a, b)| binary_field::sumcheck_dot_round(a, b))
+                    .the_best_reduce(|| [Self::ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+            }
+            return binary_field::sumcheck_dot_round(left, right);
+        }
+        #[cfg(feature = "multicore")]
+        let pairs = left.par_chunks(2).zip(right.par_chunks(2));
+        #[cfg(not(feature = "multicore"))]
+        let pairs = left.chunks(2).zip(right.chunks(2));
+        pairs
+            .map(|(a, b)| {
+                let a1 = a.get(1).copied().unwrap_or(Self::ZERO);
+                let b1 = b.get(1).copied().unwrap_or(Self::ZERO);
+                [a[0] * b[0], (a1 - a[0]) * (b1 - b[0])]
+            })
+            .the_best_reduce(|| [Self::ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
+    }
+
+    fn fold_dot_round_slice(left: &mut Vec<Self>, right: &mut Vec<Self>, at: Self) -> [Self; 2] {
+        if crate::binary_field::opt_f_enabled() {
+            let next = left.len().div_ceil(2);
+            let res = binary_field::fold_sumcheck_dot_round(left, right, at);
+            left.truncate(next);
+            right.truncate(next);
+            return res;
+        }
+        let mut constant = Self::ZERO;
+        let mut quadratic = Self::ZERO;
+        let len = left.len();
+        let next = len.div_ceil(2);
+        let interpolate = |a: Self, b: Self| a + at * (b - a);
+        for i in 0..len / 4 {
+            let j = 4 * i;
+            let a0 = interpolate(left[j], left[j + 1]);
+            let a1 = interpolate(left[j + 2], left[j + 3]);
+            let b0 = interpolate(right[j], right[j + 1]);
+            let b1 = interpolate(right[j + 2], right[j + 3]);
+            left[2 * i] = a0;
+            left[2 * i + 1] = a1;
+            right[2 * i] = b0;
+            right[2 * i + 1] = b1;
+            constant += a0 * b0;
+            quadratic += (a1 - a0) * (b1 - b0);
+        }
+        let tail = len - len % 4;
+        if tail < len {
+            let a0 = interpolate(
+                left[tail],
+                left.get(tail + 1).copied().unwrap_or(Self::ZERO),
+            );
+            let b0 = interpolate(
+                right[tail],
+                right.get(tail + 1).copied().unwrap_or(Self::ZERO),
+            );
+            let mut a1 = Self::ZERO;
+            let mut b1 = Self::ZERO;
+            if tail + 2 < len {
+                a1 = interpolate(left[tail + 2], Self::ZERO);
+                b1 = interpolate(right[tail + 2], Self::ZERO);
+                left[tail / 2 + 1] = a1;
+                right[tail / 2 + 1] = b1;
+            }
+            left[tail / 2] = a0;
+            right[tail / 2] = b0;
+            constant += a0 * b0;
+            quadratic += (a1 - a0) * (b1 - b0);
+        }
+        left.truncate(next);
+        right.truncate(next);
+        [constant, quadratic]
     }
 }
 
@@ -162,17 +307,7 @@ pub(in crate::proof) fn fold<S: SumcheckField>(values: Vec<S>, at: S) -> Vec<S> 
 pub(in crate::proof) type Sumcheck<S = Fp> = (Vec<Round<S>>, Vec<S>, [S; 2]);
 
 pub(in crate::proof) fn dot_round<S: SumcheckField>(left: &[S], right: &[S]) -> [S; 2] {
-    #[cfg(feature = "multicore")]
-    let pairs = left.par_chunks(2).zip(right.par_chunks(2));
-    #[cfg(not(feature = "multicore"))]
-    let pairs = left.chunks(2).zip(right.chunks(2));
-    pairs
-        .map(|(a, b)| {
-            let a1 = a.get(1).copied().unwrap_or(S::SC_ZERO);
-            let b1 = b.get(1).copied().unwrap_or(S::SC_ZERO);
-            [a[0] * b[0], (a1 - a[0]) * (b1 - b[0])]
-        })
-        .the_best_reduce(|| [S::SC_ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
+    S::dot_round_slice(left, right)
 }
 
 /// Fold both tables in place and accumulate the next round from each
@@ -182,50 +317,7 @@ pub(in crate::proof) fn fold_dot_round<S: SumcheckField>(
     right: &mut Vec<S>,
     at: S,
 ) -> [S; 2] {
-    let mut constant = S::SC_ZERO;
-    let mut quadratic = S::SC_ZERO;
-    let len = left.len();
-    let next = len.div_ceil(2);
-    let interpolate = |a: S, b: S| a + at * (b - a);
-    for i in 0..len / 4 {
-        let j = 4 * i;
-        let a0 = interpolate(left[j], left[j + 1]);
-        let a1 = interpolate(left[j + 2], left[j + 3]);
-        let b0 = interpolate(right[j], right[j + 1]);
-        let b1 = interpolate(right[j + 2], right[j + 3]);
-        left[2 * i] = a0;
-        left[2 * i + 1] = a1;
-        right[2 * i] = b0;
-        right[2 * i + 1] = b1;
-        constant = constant + a0 * b0;
-        quadratic = quadratic + (a1 - a0) * (b1 - b0);
-    }
-    let tail = len - len % 4;
-    if tail < len {
-        let a0 = interpolate(
-            left[tail],
-            left.get(tail + 1).copied().unwrap_or(S::SC_ZERO),
-        );
-        let b0 = interpolate(
-            right[tail],
-            right.get(tail + 1).copied().unwrap_or(S::SC_ZERO),
-        );
-        let mut a1 = S::SC_ZERO;
-        let mut b1 = S::SC_ZERO;
-        if tail + 2 < len {
-            a1 = interpolate(left[tail + 2], S::SC_ZERO);
-            b1 = interpolate(right[tail + 2], S::SC_ZERO);
-            left[tail / 2 + 1] = a1;
-            right[tail / 2 + 1] = b1;
-        }
-        left[tail / 2] = a0;
-        right[tail / 2] = b0;
-        constant = constant + a0 * b0;
-        quadratic = quadratic + (a1 - a0) * (b1 - b0);
-    }
-    left.truncate(next);
-    right.truncate(next);
-    [constant, quadratic]
+    S::fold_dot_round_slice(left, right, at)
 }
 
 pub(in crate::proof) fn prove_dot_with<S: SumcheckField>(

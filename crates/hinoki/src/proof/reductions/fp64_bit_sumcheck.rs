@@ -177,7 +177,7 @@ impl Layout {
         let mask = (1 << self.column_bits) - 1;
         let columns = std::array::from_fn(|i| clear[i] ^ (column_pads[i] & mask));
         let mixes = self.mixes(&columns, transcript)?;
-        let coordinates = mixes.map(Fq2::coordinates);
+        let coordinates = mixes.map(Fq2::raw_coordinates);
         let mut weights = Vec::with_capacity(self.chunks.intervals().len());
         weights.extend(
             self.limbs()
@@ -224,7 +224,7 @@ impl Layout {
             .windows(LIMB_BITS + 1)
             .map(|w| w[0] - w[LIMB_BITS].scale(1 << LIMB_BITS))
             .collect();
-        let coordinates = mixes.map(Fq2::coordinates);
+        let coordinates = mixes.map(Fq2::raw_coordinates);
         let mut rows = vec![Fq2::ZERO; high.len()];
         let mut words = self.chunks.intervals();
         for (slot, &count) in self.limb_counts.iter().enumerate() {
@@ -262,11 +262,12 @@ impl Layout {
 }
 
 #[inline]
-fn limb_weight(digits: &[u32; LIMBS], mixes: &[[u128; 2]; COLUMNS], start: usize) -> Fq2 {
-    let mut weighted = [0; 2];
+fn limb_weight(digits: &[u32; LIMBS], mixes: &[[u64; 2]; COLUMNS], start: usize) -> Fq2 {
+    let mut weighted = [0u128; 2];
     for (&digit, mix) in digits.iter().zip(&mixes[start..start + LIMBS]) {
-        weighted[0] += u128::from(digit) * mix[0];
-        weighted[1] += u128::from(digit) * mix[1];
+        let d = u128::from(digit);
+        weighted[0] += d * u128::from(mix[0]);
+        weighted[1] += d * u128::from(mix[1]);
     }
     Fq2::from_coordinates(weighted)
 }
