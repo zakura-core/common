@@ -15,7 +15,7 @@ use super::{
 
 mod binary;
 mod layout;
-pub(super) mod preimages;
+pub(crate) mod preimages;
 
 /// Preserve the domain of the original signed recovery transcript.
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/ironwood-bitz-signed-recovery/native-pallas/v1";
@@ -24,8 +24,8 @@ const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/ironwood-bitz-signed-recovery/native-pa
 /// constants, and sumcheck work threshold.
 const fn pinned_digest(notes: usize) -> &'static [u8] {
     match notes {
-        2 => include_bytes!("../../../../circuit_data/circuit_description_ironwood_recovery"),
-        5 => include_bytes!("../../../../circuit_data/circuit_description_ironwood_recovery_5"),
+        2 => include_bytes!("../../../../../circuit_data/circuit_description_ironwood_recovery"),
+        5 => include_bytes!("../../../../../circuit_data/circuit_description_ironwood_recovery_5"),
         _ => panic!("a JoinSplit has 2 or 5 inputs and outputs"),
     }
 }
@@ -37,7 +37,7 @@ const PRF_WORD_BUDGET: usize = 1_400;
 
 /// BEEP parameters for every Recovery proof: compact masking for zero knowledge,
 /// with fixed Johnson slacks and 18 bits of query grinding.
-pub(super) const PROFILE: OpeningProfile<'static> = OpeningProfile {
+pub(crate) const PROFILE: OpeningProfile<'static> = OpeningProfile {
     ladder: "beep-mask-pallas-compact:6-8~14-10",
     recursive_k: 3,
     query_grinding: 18,
@@ -179,7 +179,7 @@ impl<const N: usize> RecoveryKey<N> {
 /// Membership alone allows the same note in two slots. Enforce distinct
 /// nullifiers here, including for zero-valued inputs. A transaction validator
 /// must also check other proofs and the spent nullifier set.
-pub(super) fn distinct_nullifiers<const N: usize>(instances: &[&[Fp]]) -> bool {
+pub(crate) fn distinct_nullifiers<const N: usize>(instances: &[&[Fp]]) -> bool {
     let Some(nullifiers) = instances
         .get(PRIMARY_COLUMN)
         .and_then(|column| column.get(NULLIFIER_ROW..commitment_row(N)))
@@ -221,7 +221,7 @@ pub(super) fn paths<const N: usize>(inputs: &[InputNote; N]) -> Result<[Recovery
         .map_err(|_| "expected one recovery path per input".into())
 }
 
-pub(super) fn instance_refs(instances: &[Vec<Fp>]) -> Vec<&[Fp]> {
+pub(crate) fn instance_refs(instances: &[Vec<Fp>]) -> Vec<&[Fp]> {
     instances.iter().map(Vec::as_slice).collect()
 }
 
@@ -233,7 +233,7 @@ fn instance_shape(notes: usize) -> InstanceShape {
 
 /// The shape of a recovery statement of `notes` inputs and outputs, with the value
 /// balances of `pools` pools.
-pub(super) fn recovery_shape(notes: usize, pools: usize) -> InstanceShape {
+pub(crate) fn recovery_shape(notes: usize, pools: usize) -> InstanceShape {
     debug_assert_eq!(NULLIFIER_ROW, ROOT_ROW + ROOT_LIMBS);
     shape(1, primary_len(notes) - ROOT_LIMBS, 0, pools)
 }
@@ -241,7 +241,7 @@ pub(super) fn recovery_shape(notes: usize, pools: usize) -> InstanceShape {
 /// The shape of a statement whose primary column holds `digests` digests, each in the limbs
 /// of an anchor, then `fields` field elements, and then `flags` bits, with the value balances
 /// of `pools` pools.
-pub(super) fn shape(digests: usize, fields: usize, flags: usize, pools: usize) -> InstanceShape {
+pub(crate) fn shape(digests: usize, fields: usize, flags: usize, pools: usize) -> InstanceShape {
     // The last limb of a digest holds the bytes that the others leave.
     let limbs = (0..digests * ROOT_LIMBS).map(|limb| {
         let bytes = (DIGEST_BYTES - limb % ROOT_LIMBS * ROOT_LIMB_BYTES).min(ROOT_LIMB_BYTES);
@@ -263,6 +263,9 @@ pub(super) fn shape(digests: usize, fields: usize, flags: usize, pools: usize) -
 
 #[cfg(test)]
 mod tests {
+    use super::super::testing::{
+        FIXTURE_INPUTS, NOTES, fixture_with_output_rho, join_split_fixture,
+    };
     use super::*;
     use crate::backend::ff::{Field, PrimeField};
     use crate::backend::halo2_proofs::{
@@ -270,12 +273,7 @@ mod tests {
         poly::commitment::Params,
     };
     use crate::backend::pasta_curves::vesta;
-    use crate::{
-        circuit::halo2::recovery::testing::{
-            FIXTURE_INPUTS, NOTES, fixture_with_output_rho, join_split_fixture,
-        },
-        value::{NoteValue, ValueSum},
-    };
+    use crate::value::{NoteValue, ValueSum};
     use hinoki::{BinaryCircuit, CellAddress};
 
     #[test]

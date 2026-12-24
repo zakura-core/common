@@ -96,7 +96,7 @@ fn push_note_calls(
 }
 
 /// The preimages of `ask`, `nk`, and the external and internal `rivk`.
-pub(in super::super) fn keys(sk: &SpendingKey) -> [Vec<u8>; SHARED_KEY_CALLS] {
+pub(crate) fn keys(sk: &SpendingKey) -> [Vec<u8>; SHARED_KEY_CALLS] {
     // `SpendAuthorizingKey` normalizes the sign of its validating point, but
     // not its x-coordinate. These are the same canonical bytes that
     // `internal_rivk_limbs` obtains from the reduced external rivk, ak and nk.
@@ -112,9 +112,7 @@ pub(in super::super) fn keys(sk: &SpendingKey) -> [Vec<u8>; SHARED_KEY_CALLS] {
 }
 
 /// The preimages of the `psi` and `rcm` of an output note.
-pub(in super::super) fn output_note(
-    output: &OutputNote,
-) -> Result<[Vec<u8>; CALLS_PER_NOTE], &'static str> {
+pub(crate) fn output_note(output: &OutputNote) -> Result<[Vec<u8>; CALLS_PER_NOTE], &'static str> {
     let rseed = known(output.rseed.as_ref())?;
     let rho = known(output.rho)?;
     let (g_d, pk_d) = (known(output.g_d)?, known(output.pk_d)?);
@@ -125,7 +123,7 @@ pub(in super::super) fn output_note(
 }
 
 /// Read a proving witness without making a missing value affect the call schedule.
-pub(in super::super) fn known<T>(value: Value<T>) -> Result<T, &'static str> {
+pub(crate) fn known<T>(value: Value<T>) -> Result<T, &'static str> {
     let mut known = None;
     value.map(|value| known = Some(value));
     known.ok_or("missing Orchard BLAKE2b preimage witness")

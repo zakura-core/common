@@ -20,14 +20,17 @@ use crate::backend::halo2_gadgets::utilities::hinoki::{
     edwards::{FIXED_WINDOW, VARIABLE_WINDOW},
     foreign_field::{LIMB_WIDTHS, LIMBS, VALUE_BITS},
 };
+use crate::hardware_wallet::KEY_BYTES;
 use crate::note::PRF_EXPAND_PERSONALIZATION;
 use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 
 use super::super::{
-    FIELD_BYTES, KEY_BYTES, WORD_BITS, output_rho,
-    static_tree::{CIPHERTEXT_BYTES, DEPTH, Pool, root},
-    tree::ROOT_LIMB_BYTES,
-    wires::{BYTE_BITS, Word, constants, inputs, words},
+    gadget::{
+        output_rho,
+        static_tree::{CIPHERTEXT_BYTES, DEPTH, Pool, root},
+        wires::{BYTE_BITS, Word, constants, inputs, words},
+    },
+    ironwood_join_split::{FIELD_BYTES, WORD_BITS, tree::ROOT_LIMB_BYTES},
 };
 use super::native::{
     AFTER_ZIP_212, ASK_DOMAIN, BEFORE_ZIP_212, DIVERSIFIER_BYTES, IVK_BITS, InputNote, Opened,

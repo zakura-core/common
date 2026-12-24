@@ -94,6 +94,8 @@ std = ["corez/std", "sensei?/std", "orchard-legacy?/std"]
 test-dependencies = ["wallet", "sensei?/test-dependencies", "orchard-legacy?/test-dependencies", "proptest", "rand/std", "rand/std_rng"]
 # Enables witness replacement in the Recovery circuit tests.
 test-rigidity = ["orchard-legacy?/test-rigidity"]
+# Lets the key switch authorization tests write the device prover's data again.
+test-device-key = ["hinoki?/device-key"]
 # Backend-specific components and typed witnesses for external circuit composition.
 circuit-composition = ["backend-halo2", "prover"]
 unstable-frost = ["dep:visibility"]
@@ -102,11 +104,14 @@ verifier-fingerprint = ["orchard-legacy?/verifier-fingerprint", "zip32-addresses
 # Retained feature alias; historical formal-model tapes are replayed in tests.
 prover-fingerprint = ["orchard-legacy?/prover-fingerprint", "zip32-addresses", "circuit"]
 circuit-fixtures = ["orchard-legacy?/circuit-fixtures", "circuit"]
+# The key commitment a hardware wallet makes for a key switch, without the prover.
+# See `hardware_wallet`.
+hardware-wallet = []
 # Experimental models of the ZIP 2005 recovery circuits, the IronwoodJoinSplit,
 # OrchardToIronwood and SaplingToIronwood statements, proved with the Hinoki
 # backend. The Bonsai Lite tests use temporary products. The recovery circuits
 # themselves use the ordinary layout.
-recovery-circuit = ["backend-halo2", "circuit", "dep:blake2s_simd", "dep:hinoki", "dep:jubjub", "dep:sapling", "orchard-legacy/hinoki-temporary-products", "test-dependencies"]
+recovery-circuit = ["backend-halo2", "circuit", "dep:blake2s_simd", "dep:hinoki", "dep:jubjub", "dep:sapling", "hardware-wallet", "orchard-legacy/hinoki-temporary-products", "test-dependencies"]
 weighted-merkle = []
 x86_64-asm = ["sensei?/x86_64-asm", "orchard-legacy?/x86_64-asm"]
 aarch64-asm = ["sensei?/aarch64-asm", "orchard-legacy?/aarch64-asm"]

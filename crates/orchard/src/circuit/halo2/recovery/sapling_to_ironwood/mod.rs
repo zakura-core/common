@@ -60,7 +60,7 @@
 //! The rest of what [`super`] leaves open applies here too.
 //!
 //! [IronwoodJoinSplit]: super
-//! [`static_tree`]: super::static_tree
+//! [`static_tree`]: super::gadget::static_tree
 
 use alloc::{format, vec::Vec};
 
@@ -81,14 +81,17 @@ use crate::backend::halo2_proofs::{
     circuit::{Layouter, SimpleFloorPlanner, Value},
     plonk::{Circuit, ConstraintSystem, Error},
 };
+use crate::backend::pasta_curves::pallas::Base as Fp;
 use crate::note::{ExtractedNoteCommitment, Rho};
 use crate::value::ValueSum;
 
 use super::{
-    BALANCE_ROW, Cell, FIELD_BYTES, FIELD_WORDS, Fp, NOTES, NULLIFIER_ROW, OutputNote,
-    SIGHASH_BYTES, instance_columns, output_rho,
-    static_tree::Pool,
-    tree::{ROOT_LIMBS, RecoveryAnchor},
+    gadget::{NOTES, output_rho, static_tree::Pool},
+    ironwood_join_split::{
+        BALANCE_ROW, Cell, Config as SharedConfig, FIELD_BYTES, FIELD_WORDS, NULLIFIER_ROW,
+        OutputNote, SIGHASH_BYTES, instance_columns,
+        tree::{ROOT_LIMBS, RecoveryAnchor},
+    },
 };
 
 mod binary;
@@ -149,7 +152,7 @@ fn nullifier_limbs(nullifier: [u8; FIELD_BYTES]) -> [Fp; ROOT_LIMBS] {
 /// Configuration of the SaplingToIronwood circuit.
 #[derive(Clone)]
 struct Config {
-    shared: super::Config<NOTES>,
+    shared: SharedConfig<NOTES>,
     swu: SimplifiedSwuConfig,
     words: BoundWordsConfig,
     edwards: EdwardsConfig<Fq>,
@@ -494,7 +497,7 @@ impl Circuit<Fp> for SaplingToIronwood {
     }
 
     fn configure(meta: &mut ConstraintSystem<Fp>) -> Self::Config {
-        let shared = super::Config::configure::<true>(meta);
+        let shared = SharedConfig::configure::<true>(meta);
         let [swu @ .., _] = shared.advices;
         let swu = SimplifiedSwuConfig::configure(meta, swu);
         Config {

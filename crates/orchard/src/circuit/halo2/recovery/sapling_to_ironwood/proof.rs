@@ -6,12 +6,17 @@ use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
     CapturedHashes, message_bits,
 };
 use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
+use crate::backend::pasta_curves::pallas::Base as Fp;
 use hinoki::{CircuitLayout, HinokiKey, HinokiProof};
 
 use super::super::{
-    Fp, NOTES, NULLIFIER_ROW, PRIMARY_COLUMN, ROOT_LIMBS, ROOT_REGION,
-    proof::{PROFILE, instance_refs, preimages, shape},
-    row_log,
+    gadget::NOTES,
+    ironwood_join_split::{
+        NULLIFIER_ROW, PRIMARY_COLUMN, ROOT_REGION,
+        proof::{PROFILE, instance_refs, preimages, shape},
+        row_log,
+        tree::ROOT_LIMBS,
+    },
 };
 use super::{
     BALANCES, CONDITIONS_REGION, COORDINATE_REGION, FIXED_DIGITS_REGION, Instance,

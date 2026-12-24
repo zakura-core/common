@@ -22,12 +22,13 @@ use crate::backend::halo2_gadgets::utilities::hinoki::{
     blake2b::binary::message_bits,
     edwards::{FIXED_WINDOW, FixedWindow, VARIABLE_WINDOW},
 };
+use crate::hardware_wallet::KEY_BYTES;
 use crate::note::PRF_EXPAND_PERSONALIZATION;
 use crate::once::OnceTable;
 
 use super::super::{
-    FIELD_BYTES, KEY_BYTES, WORD_BYTES,
-    static_tree::{DEPTH, StaticPath},
+    gadget::static_tree::{DEPTH, StaticPath},
+    ironwood_join_split::{FIELD_BYTES, WORD_BYTES},
 };
 
 pub(super) const DIVERSIFIER_BYTES: usize = 11;
