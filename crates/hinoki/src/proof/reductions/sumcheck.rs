@@ -678,7 +678,9 @@ mod tests {
     fn eq_table_len_matches_full_eq_table() {
         let point: Vec<Fp> = (0..13).map(|i| Fp::from((i * 97 + 19) as u64)).collect();
         let full = eq_table(&point);
-        for limit in [0, 1, 2, 3, 4, 7, 8, 9, 1023, 1024, 1025, 4095, 4096, 5120, 8191, 8192] {
+        for limit in [
+            0, 1, 2, 3, 4, 7, 8, 9, 1023, 1024, 1025, 4095, 4096, 5120, 8191, 8192,
+        ] {
             let got = eq_table_len(&point, limit);
             assert_eq!(got, full[..limit], "limit={limit}");
         }

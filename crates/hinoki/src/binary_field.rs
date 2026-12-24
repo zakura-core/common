@@ -1263,8 +1263,6 @@ pub(crate) fn bit_linear_apply_into(tables: &[[F128; 256]], input: &[F128], out:
     }
     #[cfg(feature = "multicore")]
     let par = input.len() >= 4096 && crate::multicore::current_num_threads() > 1;
-    #[cfg(not(feature = "multicore"))]
-    let par = false;
 
     #[cfg(all(
         target_arch = "x86_64",
@@ -2237,12 +2235,7 @@ mod tests {
             let p0: Vec<F128> = (0..lanes).map(|_| F128(next())).collect();
             let o1: Vec<F128> = (0..rows).map(|_| F128(next())).collect();
             let p1: Vec<F128> = (0..lanes).map(|_| F128(next())).collect();
-            batch_interleaved_slices_kernel(
-                &mut w_s,
-                alpha0,
-                &[(&o0, &p0), (&o1, &p1)],
-                lanes,
-            );
+            batch_interleaved_slices_kernel(&mut w_s, alpha0, &[(&o0, &p0), (&o1, &p1)], lanes);
             batch_interleaved_kernel(&mut w_v, alpha0, &[(o0, p0), (o1, p1)], lanes);
             assert_eq!(w_s, w_v, "batch_interleaved_slices lanes={lanes}");
         }

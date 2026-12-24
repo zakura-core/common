@@ -380,10 +380,7 @@ impl Layout {
                 let r = chunk_range(len, chunk, total);
                 let prod_start = group.terms.start + r.start;
                 let prod_end = group.terms.start + r.end;
-                for (term, &w) in relation.products[prod_start..prod_end]
-                    .iter()
-                    .zip(&eq[r])
-                {
+                for (term, &w) in relation.products[prod_start..prod_end].iter().zip(&eq[r]) {
                     let last = relation.scaled_coefficient(
                         term.factors.coefficient,
                         w * batch.equations[term.equation],

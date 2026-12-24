@@ -356,8 +356,7 @@ impl Blake2sTranscript {
 
     pub(super) fn grind(&mut self, bits: u32) -> u64 {
         let digest = self.finalize_array();
-        let nonce =
-            Self::first_nonce(&digest, bits).expect("exhausted proof of work nonce space");
+        let nonce = Self::first_nonce(&digest, bits).expect("exhausted proof of work nonce space");
         debug_assert!(Self::valid_work(
             &Self::work_seed(&digest, bits),
             nonce,
@@ -547,7 +546,11 @@ mod tests {
             explicit.absorb_slice(b"prefix");
             zero.absorb_zero_fields(count);
             explicit.absorb_fields(&vec![F128::ZERO; count]);
-            assert_eq!(zero.finalize_array(), explicit.finalize_array(), "count={count}");
+            assert_eq!(
+                zero.finalize_array(),
+                explicit.finalize_array(),
+                "count={count}"
+            );
             zero.absorb_slice(b"suffix");
             explicit.absorb_slice(b"suffix");
             assert_eq!(zero.fields(4), explicit.fields(4), "count={count}");

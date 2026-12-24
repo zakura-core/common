@@ -675,7 +675,11 @@ pub(crate) unsafe fn fused_row_scale_128(
 }
 
 #[target_feature(enable = "pclmulqdq")]
-pub(crate) unsafe fn batch_weights_slices_128(weights: &mut [F128], gamma: &[F128], rows: &[&[F128]]) {
+pub(crate) unsafe fn batch_weights_slices_128(
+    weights: &mut [F128],
+    gamma: &[F128],
+    rows: &[&[F128]],
+) {
     unsafe {
         let poly = poly_128();
         let g0 = from_u128(gamma[0].bits());
@@ -1951,11 +1955,21 @@ pub(crate) unsafe fn fused_row_scale_256(
                 _mm256_clmulepi64_epi128::<0x00>(v1x, a1x),
             );
             let c0 = _mm256_xor_si256(
-                reduce_cross_256(lo0, _mm256_xor_si256(mid0, _mm256_xor_si256(lo0, hi0)), hi0, poly),
+                reduce_cross_256(
+                    lo0,
+                    _mm256_xor_si256(mid0, _mm256_xor_si256(lo0, hi0)),
+                    hi0,
+                    poly,
+                ),
                 a01,
             );
             let c1 = _mm256_xor_si256(
-                reduce_cross_256(lo1, _mm256_xor_si256(mid1, _mm256_xor_si256(lo1, hi1)), hi1, poly),
+                reduce_cross_256(
+                    lo1,
+                    _mm256_xor_si256(mid1, _mm256_xor_si256(lo1, hi1)),
+                    hi1,
+                    poly,
+                ),
                 a01,
             );
             let o0 = load_256(out.as_ptr().add(i));
@@ -1982,7 +1996,12 @@ pub(crate) unsafe fn fused_row_scale_256(
                 _mm256_clmulepi64_epi128::<0x00>(v0x, a1x),
             );
             let c0 = _mm256_xor_si256(
-                reduce_cross_256(lo0, _mm256_xor_si256(mid0, _mm256_xor_si256(lo0, hi0)), hi0, poly),
+                reduce_cross_256(
+                    lo0,
+                    _mm256_xor_si256(mid0, _mm256_xor_si256(lo0, hi0)),
+                    hi0,
+                    poly,
+                ),
                 a01,
             );
             let o0 = load_256(out.as_ptr().add(i));
@@ -2632,14 +2651,26 @@ pub(crate) unsafe fn batch_interleaved_slices_256(
                         let p1 = load_256(factors[f].1.as_ptr().add(j + 2));
                         let p0x = _mm256_xor_si256(p0, _mm256_srli_si256::<8>(p0));
                         let p1x = _mm256_xor_si256(p1, _mm256_srli_si256::<8>(p1));
-                        lo0 = _mm256_xor_si256(lo0, _mm256_clmulepi64_epi128::<0x00>(p0, outers[f].0));
-                        hi0 = _mm256_xor_si256(hi0, _mm256_clmulepi64_epi128::<0x11>(p0, outers[f].0));
+                        lo0 = _mm256_xor_si256(
+                            lo0,
+                            _mm256_clmulepi64_epi128::<0x00>(p0, outers[f].0),
+                        );
+                        hi0 = _mm256_xor_si256(
+                            hi0,
+                            _mm256_clmulepi64_epi128::<0x11>(p0, outers[f].0),
+                        );
                         mid0 = _mm256_xor_si256(
                             mid0,
                             _mm256_clmulepi64_epi128::<0x00>(p0x, outers[f].1),
                         );
-                        lo1 = _mm256_xor_si256(lo1, _mm256_clmulepi64_epi128::<0x00>(p1, outers[f].0));
-                        hi1 = _mm256_xor_si256(hi1, _mm256_clmulepi64_epi128::<0x11>(p1, outers[f].0));
+                        lo1 = _mm256_xor_si256(
+                            lo1,
+                            _mm256_clmulepi64_epi128::<0x00>(p1, outers[f].0),
+                        );
+                        hi1 = _mm256_xor_si256(
+                            hi1,
+                            _mm256_clmulepi64_epi128::<0x11>(p1, outers[f].0),
+                        );
                         mid1 = _mm256_xor_si256(
                             mid1,
                             _mm256_clmulepi64_epi128::<0x00>(p1x, outers[f].1),
@@ -3777,12 +3808,8 @@ pub(crate) struct BitLinearGfni {
 
 impl BitLinearGfni {
     pub(crate) fn from_tables(tables: &[[F128; 256]]) -> Self {
-        const OUT_ORDER: [[usize; 4]; 4] = [
-            [0, 2, 8, 10],
-            [1, 3, 9, 11],
-            [4, 6, 12, 14],
-            [5, 7, 13, 15],
-        ];
+        const OUT_ORDER: [[usize; 4]; 4] =
+            [[0, 2, 8, 10], [1, 3, 9, 11], [4, 6, 12, 14], [5, 7, 13, 15]];
         let groups = tables.len().min(16);
         let mut mats = [[[0u64; 4]; 4]; 16];
         for g in 0..groups {
@@ -3862,11 +3889,7 @@ unsafe fn bit_linear_8_gfni(plan: &BitLinearGfni, src: *const F128, dst: *mut F1
 }
 
 #[target_feature(enable = "avx2,gfni")]
-pub(crate) unsafe fn bit_linear_apply_gfni(
-    plan: &BitLinearGfni,
-    input: &[F128],
-    out: &mut [F128],
-) {
+pub(crate) unsafe fn bit_linear_apply_gfni(plan: &BitLinearGfni, input: &[F128], out: &mut [F128]) {
     unsafe {
         debug_assert_eq!(input.len(), out.len());
         let len = input.len();
@@ -3938,12 +3961,12 @@ unsafe fn bit_linear_16_avx2(plan: &BitLinearAvx2, src: *const F128, dst: *mut F
 
             let lo_ptr = plan.nib_tables[2 * g].as_ptr().cast::<__m256i>();
             let hi_ptr = plan.nib_tables[2 * g + 1].as_ptr().cast::<__m256i>();
-            for out_k in 0..8 {
+            for (out_k, acc_k) in acc.iter_mut().enumerate() {
                 let tl = _mm256_load_si256(lo_ptr.add(out_k));
                 let th = _mm256_load_si256(hi_ptr.add(out_k));
                 let vl = _mm256_shuffle_epi8(tl, lo_idx);
                 let vh = _mm256_shuffle_epi8(th, hi_idx);
-                acc[out_k] = _mm256_xor_si256(acc[out_k], _mm256_xor_si256(vl, vh));
+                *acc_k = _mm256_xor_si256(*acc_k, _mm256_xor_si256(vl, vh));
             }
         }
 
@@ -3990,11 +4013,7 @@ unsafe fn bit_linear_16_avx2(plan: &BitLinearAvx2, src: *const F128, dst: *mut F
 }
 
 #[target_feature(enable = "avx2")]
-pub(crate) unsafe fn bit_linear_apply_avx2(
-    plan: &BitLinearAvx2,
-    input: &[F128],
-    out: &mut [F128],
-) {
+pub(crate) unsafe fn bit_linear_apply_avx2(plan: &BitLinearAvx2, input: &[F128], out: &mut [F128]) {
     unsafe {
         debug_assert_eq!(input.len(), out.len());
         let len = input.len();

@@ -469,14 +469,22 @@ unsafe fn mix_half_zero(
 ) {
     unsafe {
         let ab = _mm256_add_epi32(v[a], v[b]);
-        v[a] = if xi < 8 { _mm256_add_epi32(ab, m[xi]) } else { ab };
+        v[a] = if xi < 8 {
+            _mm256_add_epi32(ab, m[xi])
+        } else {
+            ab
+        };
         v[d] = _mm256_shuffle_epi8(_mm256_xor_si256(v[d], v[a]), r16);
         v[c] = _mm256_add_epi32(v[c], v[d]);
         let t = _mm256_xor_si256(v[b], v[c]);
         v[b] = _mm256_or_si256(_mm256_srli_epi32::<12>(t), _mm256_slli_epi32::<20>(t));
 
         let ab = _mm256_add_epi32(v[a], v[b]);
-        v[a] = if yi < 8 { _mm256_add_epi32(ab, m[yi]) } else { ab };
+        v[a] = if yi < 8 {
+            _mm256_add_epi32(ab, m[yi])
+        } else {
+            ab
+        };
         v[d] = _mm256_shuffle_epi8(_mm256_xor_si256(v[d], v[a]), r8);
         v[c] = _mm256_add_epi32(v[c], v[d]);
         let t = _mm256_xor_si256(v[b], v[c]);
@@ -485,13 +493,7 @@ unsafe fn mix_half_zero(
 }
 
 #[inline(always)]
-unsafe fn round_half_zero(
-    v: &mut [Word; 16],
-    m: &[Word; 8],
-    s: [usize; 16],
-    r16: Word,
-    r8: Word,
-) {
+unsafe fn round_half_zero(v: &mut [Word; 16], m: &[Word; 8], s: [usize; 16], r16: Word, r8: Word) {
     unsafe {
         mix_half_zero(v, [0, 4, 8, 12], m, s[0], s[1], r16, r8);
         mix_half_zero(v, [1, 5, 9, 13], m, s[2], s[3], r16, r8);
@@ -661,9 +663,10 @@ unsafe fn hash_nodes_batch_avx2(pairs: &[[u8; 64]], out: &mut [[u8; 32]]) {
         let r8 = shuf_rot8();
 
         for (in_chunk, out_chunk) in pairs.chunks_exact(8).zip(out.chunks_exact_mut(8)) {
-            let lo_rows: [Word; 8] = core::array::from_fn(|k| {
-                _mm256_loadu_si256(in_chunk[k].as_ptr() as *const __m256i)
-            });
+            let lo_rows: [Word; 8] =
+                core::array::from_fn(
+                    |k| _mm256_loadu_si256(in_chunk[k].as_ptr() as *const __m256i),
+                );
             let hi_rows: [Word; 8] = core::array::from_fn(|k| {
                 _mm256_loadu_si256(in_chunk[k].as_ptr().add(32) as *const __m256i)
             });
@@ -689,9 +692,8 @@ unsafe fn hash_nodes_batch_avx2(pairs: &[[u8; 64]], out: &mut [[u8; 32]]) {
             round(&mut v, &m, SIGMA[8], r16, r8);
             round(&mut v, &m, SIGMA[9], r16, r8);
 
-            let words: [Word; 8] = core::array::from_fn(|w| {
-                _mm256_xor_si256(h[w], _mm256_xor_si256(v[w], v[w + 8]))
-            });
+            let words: [Word; 8] =
+                core::array::from_fn(|w| _mm256_xor_si256(h[w], _mm256_xor_si256(v[w], v[w + 8])));
             let lanes = transpose_8x8(words);
             for (dst, vec) in out_chunk.iter_mut().zip(lanes) {
                 _mm256_storeu_si256(dst.as_mut_ptr() as *mut __m256i, vec);

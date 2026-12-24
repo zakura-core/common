@@ -69,13 +69,17 @@ const BLAKE2S_IV: [u32; 8] = [
 /// avoiding `Params` setup and SSE4.1 overhead for unaligned prefixes and 1-block tails.
 #[inline]
 fn blake2xs_block_scalar(root: &[u8; OUTBYTES], index: u32) -> [u8; OUTBYTES] {
-    let m: [u32; 8] = core::array::from_fn(|i| {
-        u32::from_le_bytes([
-            root[4 * i],
-            root[4 * i + 1],
-            root[4 * i + 2],
-            root[4 * i + 3],
-        ])
+    let m: [u32; 16] = core::array::from_fn(|i| {
+        if i < 8 {
+            u32::from_le_bytes([
+                root[4 * i],
+                root[4 * i + 1],
+                root[4 * i + 2],
+                root[4 * i + 3],
+            ])
+        } else {
+            0
+        }
     });
     let h0 = BLAKE2S_IV[0] ^ 0x0000_0020;
     let h1 = BLAKE2S_IV[1] ^ 0x0000_0020;
@@ -105,17 +109,11 @@ fn blake2xs_block_scalar(root: &[u8; OUTBYTES], index: u32) -> [u8; OUTBYTES] {
 
     macro_rules! g {
         ($a:ident, $b:ident, $c:ident, $d:ident, $xi:expr, $yi:expr) => {
-            $a = $a.wrapping_add($b);
-            if $xi < 8 {
-                $a = $a.wrapping_add(m[$xi]);
-            }
+            $a = $a.wrapping_add($b).wrapping_add(m[$xi]);
             $d = ($d ^ $a).rotate_right(16);
             $c = $c.wrapping_add($d);
             $b = ($b ^ $c).rotate_right(12);
-            $a = $a.wrapping_add($b);
-            if $yi < 8 {
-                $a = $a.wrapping_add(m[$yi]);
-            }
+            $a = $a.wrapping_add($b).wrapping_add(m[$yi]);
             $d = ($d ^ $a).rotate_right(8);
             $c = $c.wrapping_add($d);
             $b = ($b ^ $c).rotate_right(7);

@@ -391,7 +391,12 @@ impl Layout {
                     };
                     let prod = weight * interval;
                     let row = &mut rows[bit / low_len];
-                    *row = *row + if offset == 0 { prod } else { prod.scale(1 << offset) };
+                    *row = *row
+                        + if offset == 0 {
+                            prod
+                        } else {
+                            prod.scale(1 << offset)
+                        };
                     bit += len;
                     remaining -= len;
                     offset += len;
@@ -720,12 +725,9 @@ fn fast_digits_and_parallel_evaluate_weights_match_reference() {
             let bit = cursor;
             cursor += usize::from(width);
             words.push(Interval::new(WordShape { bit, width }).unwrap());
-            let lw = d
-                .iter()
-                .enumerate()
-                .fold(Fq2::ZERO, |sum, (i, &dig)| {
-                    sum + mixes[digit + i].scale(u128::from(dig))
-                });
+            let lw = d.iter().enumerate().fold(Fq2::ZERO, |sum, (i, &dig)| {
+                sum + mixes[digit + i].scale(u128::from(dig))
+            });
             for k in 0..usize::from(width) {
                 expected = expected + (eq[bit + k] * lw).scale(1 << k);
             }

@@ -619,7 +619,11 @@ mod tests {
             assert_eq!(powers.word_image(exponent), generator.pow(exponent.into()));
         }
         for j in 0..128 {
-            assert_eq!(powers.bit_image(j, true), powers.at(1u128 << j), "pos j={j}");
+            assert_eq!(
+                powers.bit_image(j, true),
+                powers.at(1u128 << j),
+                "pos j={j}"
+            );
             assert_eq!(
                 powers.bit_image(j, false),
                 powers.at(u128::MAX - (1u128 << j)),

@@ -256,12 +256,7 @@ impl<'a> Prepared<'a> {
         self.selection.rows.len()
     }
 
-    pub(super) fn project_range(
-        &self,
-        range: Range<usize>,
-        equations: &[Fp],
-        words: &mut [Fp],
-    ) {
+    pub(super) fn project_range(&self, range: Range<usize>, equations: &[Fp], words: &mut [Fp]) {
         for (row, &query) in self.selection.rows[range.clone()]
             .iter()
             .zip(&self.queries[range])
