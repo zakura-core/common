@@ -5,7 +5,7 @@ use core::array;
 use hinoki::{BinaryCircuitBuilder, BinaryWire};
 
 use crate::utilities::hinoki::{
-    binary_arx::{Word, commit_word, constant_word, mix, xor_rotated_right},
+    binary_arx::{Mixing, Word, commit_word, constant_word, xor_rotated_right},
     blake2b::MIX_COLUMNS,
 };
 
@@ -56,8 +56,12 @@ pub fn derive_key_block(
     let mut schedule: [usize; BLOCK_WORDS] = array::from_fn(|i| i);
     for _ in 0..ROUNDS {
         for (positions, [x, y]) in MIX_COLUMNS.into_iter().zip(schedule.as_chunks::<2>().0) {
-            mix(
-                circuit, &mut state, positions, &block[*x], &block[*y], ROTATIONS,
+            Mixing::Standard.mix(
+                circuit,
+                &mut state,
+                positions,
+                [Some(&block[*x]), Some(&block[*y])],
+                ROTATIONS,
             )?;
         }
         schedule = PERMUTATION.map(|i| schedule[i]);

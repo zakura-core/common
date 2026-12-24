@@ -22,6 +22,9 @@ use super::super::{
 };
 use super::layout::LEAF_FIELDS;
 
+#[cfg(test)]
+mod bonsai_lite;
+
 /// Bit width of a serialized Pasta field element, including its unused high bit.
 const FIELD_BITS: usize = FIELD_BYTES * u8::BITS as usize;
 /// Canonical Pasta field encodings use 255 bits; the final encoding bit is zero.
