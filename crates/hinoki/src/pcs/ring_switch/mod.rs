@@ -241,11 +241,14 @@ fn bit_sumcheck_lowmem(
     // The projection's weights by column.
     let mut kept: Vec<Option<Vec<F>>> = vec![None; shape.columns()];
     if let Some(projection) = &streamed {
-        projection.for_each(|address, weight| {
-            accumulate(address, weight);
-            kept[address >> rows_log].get_or_insert_with(|| vec![F::ZERO; shape.rows()])
-                [address & row_mask] += weight;
-        });
+        // Without a frame of the schedule there is no proof.
+        projection
+            .for_each(|address, weight| {
+                accumulate(address, weight);
+                kept[address >> rows_log].get_or_insert_with(|| vec![F::ZERO; shape.rows()])
+                    [address & row_mask] += weight;
+            })
+            .ok()?;
     }
     // On the heap, like `low` and `high`, to keep this frame small on a device.
     let mut m = vec![[F::ZERO; BLOCK]; BLOCK];
