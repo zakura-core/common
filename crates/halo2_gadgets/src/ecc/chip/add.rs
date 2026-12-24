@@ -10,7 +10,12 @@ use halo2_proofs::{
 };
 use pasta_curves::pallas;
 
+#[cfg(feature = "std")]
 use std::collections::HashSet;
+
+// Without `std` the column sets are ordered instead.
+#[cfg(not(feature = "std"))]
+use alloc::collections::BTreeSet as HashSet;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Config {
@@ -373,7 +378,7 @@ pub mod tests {
 
     #[allow(clippy::too_many_arguments)]
     pub fn test_add<
-        EccChip: EccInstructions<pallas::Affine, Point = EccPoint> + Clone + Eq + std::fmt::Debug,
+        EccChip: EccInstructions<pallas::Affine, Point = EccPoint> + Clone + Eq + core::fmt::Debug,
     >(
         chip: EccChip,
         mut layouter: impl Layouter<pallas::Base>,

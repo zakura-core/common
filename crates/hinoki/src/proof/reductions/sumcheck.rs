@@ -1,6 +1,7 @@
 //! Shared sumcheck rounds, folding, and transcript operations.
 
-use std::ops::{Add, Mul, Sub};
+use alloc::{vec, vec::Vec};
+use core::ops::{Add, Mul, Sub};
 
 use ff::{Field, FromUniformBytes, PrimeField};
 use pasta_curves::pallas::Base as Fp;

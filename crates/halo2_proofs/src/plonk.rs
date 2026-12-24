@@ -5,32 +5,46 @@
 //! [halo]: https://eprint.iacr.org/2019/1021
 //! [plonk]: https://eprint.iacr.org/2019/953
 
+#[cfg(feature = "std")]
 use blake2b_simd::Params as Blake2bParams;
 #[cfg(feature = "batch")]
 use ff::WithSmallOrderMulGroup;
+#[cfg(feature = "std")]
 use group::ff::{Field, FromUniformBytes, PrimeField};
 
 #[cfg(feature = "batch")]
 use crate::PREPARED_INSTANCE_ROWS;
+#[cfg(feature = "std")]
 use crate::arithmetic::{CurveAffine, best_multiexp};
+#[cfg(feature = "std")]
 use crate::poly::{
     Coeff, EvaluationDomain, ExtendedLagrangeCoeff, LagrangeCoeff, PinnedEvaluationDomain,
     Polynomial, ProvingKeyTwiddles, commitment::Params,
 };
+#[cfg(feature = "std")]
 use crate::transcript::{ChallengeScalar, EncodedChallenge, Transcript};
 
 mod assigned;
 mod circuit;
 mod error;
+#[cfg(feature = "std")]
 mod evaluation;
+#[cfg(feature = "std")]
 mod evaluator_schedule;
+#[cfg(feature = "std")]
 mod keygen;
 mod lookup;
 pub(crate) mod permutation;
+#[cfg(feature = "std")]
 mod vanishing;
+#[cfg(feature = "unstable-hinoki")]
+mod witness;
 
+#[cfg(feature = "std")]
 mod prover;
+#[cfg(feature = "std")]
 mod synthesis_backend;
+#[cfg(feature = "std")]
 mod verifier;
 
 #[cfg(feature = "unstable-hinoki")]
@@ -48,10 +62,14 @@ pub mod prover_fingerprint;
 pub use assigned::*;
 pub use circuit::*;
 pub use error::*;
+#[cfg(feature = "std")]
 pub use keygen::*;
+#[cfg(feature = "std")]
 pub use prover::*;
+#[cfg(feature = "std")]
 pub use verifier::*;
 
+#[cfg(feature = "std")]
 use std::{
     any::{Any as StdAny, TypeId},
     collections::HashMap,
@@ -59,12 +77,14 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(feature = "std")]
 fn commit_instance<C: CurveAffine>(params: &Params<C>, instance: &[C::Scalar]) -> C::Curve {
     let mut commitment = C::Curve::from(params.w);
     commitment += best_multiexp::<C>(instance, &params.g_lagrange[..instance.len()]);
     commitment
 }
 
+#[cfg(feature = "std")]
 /// Builds the prefix products of `numerators[i] / denominators[i]`.
 ///
 /// The common nonzero-denominator path uses one field inversion. A zero
@@ -85,6 +105,7 @@ fn prefix_products_of_fractions<F: Field>(
     numerators
 }
 
+#[cfg(feature = "std")]
 /// Builds the prefix products in the numerator buffer.
 ///
 /// Entries after `fraction_rows` are left unchanged. The denominator buffer is
@@ -103,6 +124,7 @@ fn prefix_products_of_fractions_in_place<F: Field>(
     );
 }
 
+#[cfg(feature = "std")]
 /// Builds prefix products when the total numerator and denominator products
 /// are equal, including when both are zero.
 ///
@@ -122,6 +144,7 @@ fn prefix_products_of_equal_product_fractions_in_place<F: Field>(
     );
 }
 
+#[cfg(feature = "std")]
 fn prefix_products_of_fractions_in_place_inner<F: Field, const EQUAL_PRODUCTS: bool>(
     numerators: &mut [F],
     denominators: &mut [F],
@@ -274,6 +297,7 @@ fn prefix_products_of_fractions_in_place_inner<F: Field, const EQUAL_PRODUCTS: b
     }
 }
 
+#[cfg(feature = "std")]
 fn apply_denominator_prefixes<F: Field, const EQUAL_ENDPOINT: bool>(
     numerators: &mut [F],
     denominators: &[F],
@@ -539,6 +563,7 @@ mod prefix_products_of_fractions_tests {
     }
 }
 
+#[cfg(feature = "std")]
 /// Computes `base^(2^exponent)` using the public exponent directly.
 fn pow_by_power_of_two<F: Field + 'static>(base: F, exponent: u32) -> F {
     if TypeId::of::<F>() == TypeId::of::<pasta_curves::Fp>() {
@@ -586,6 +611,7 @@ mod power_of_two_tests {
     }
 }
 
+#[cfg(feature = "std")]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum VerifierExpressionOp {
     Constant(usize),
@@ -602,6 +628,7 @@ enum VerifierExpressionOp {
 // This plan is excluded from the pinned VK and transcript representative.
 // Interning preserves every root's order and each operation's operand order;
 // only identical pure field expressions share an evaluation slot.
+#[cfg(feature = "std")]
 struct VerifierExpressions<F> {
     operations: Vec<VerifierExpressionOp>,
     constants: Vec<F>,
@@ -610,6 +637,7 @@ struct VerifierExpressions<F> {
     roots: Vec<usize>,
 }
 
+#[cfg(feature = "std")]
 impl<F> std::fmt::Debug for VerifierExpressions<F> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VerifierExpressions")
@@ -622,6 +650,7 @@ impl<F> std::fmt::Debug for VerifierExpressions<F> {
     }
 }
 
+#[cfg(feature = "std")]
 impl<F> VerifierExpressions<F> {
     // Accounted vector payload, excluding object/allocator overhead and
     // transient compilation maps or per-verification field scratch space.
@@ -633,6 +662,7 @@ impl<F> VerifierExpressions<F> {
     }
 }
 
+#[cfg(feature = "std")]
 impl<F: PrimeField> VerifierExpressions<F> {
     fn compile<'a>(expressions: impl IntoIterator<Item = &'a Expression<F>>) -> Self {
         struct Compiler<F: PrimeField> {
@@ -929,6 +959,7 @@ mod verifier_expression_tests {
     }
 }
 
+#[cfg(feature = "std")]
 /// This is a verifying key which allows for the verification of proofs for a
 /// particular circuit.
 #[derive(Clone, Debug)]
@@ -1084,6 +1115,7 @@ mod proof_point_layout_tests {
     }
 }
 
+#[cfg(feature = "std")]
 impl<C: CurveAffine> VerifyingKey<C>
 where
     C::Scalar: FromUniformBytes<64>,
@@ -1130,6 +1162,7 @@ where
     }
 }
 
+#[cfg(feature = "std")]
 impl<C: CurveAffine> VerifyingKey<C> {
     /// Hashes a verification key into a transcript.
     pub fn hash_into<E: EncodedChallenge<C>, T: Transcript<C, E>>(
@@ -1155,6 +1188,7 @@ impl<C: CurveAffine> VerifyingKey<C> {
     }
 }
 
+#[cfg(feature = "std")]
 /// Minimal representation of a verification key that can be used to identify
 /// its active contents.
 #[allow(dead_code)]
@@ -1167,6 +1201,7 @@ pub struct PinnedVerificationKey<'a, C: CurveAffine> {
     fixed_commitments: &'a Vec<C>,
     permutation: &'a permutation::VerifyingKey<C>,
 }
+#[cfg(feature = "std")]
 /// This is a proving key which allows for the creation of proofs for a
 /// particular circuit.
 #[derive(Clone, Debug)]
@@ -1371,6 +1406,7 @@ mod prepared_instance_coset_tests {
     }
 }
 
+#[cfg(feature = "std")]
 #[derive(Debug)]
 struct CachedSelectorFamily<F> {
     // The source entry in `fixed_cosets` stores the selector for root one.
@@ -1379,6 +1415,7 @@ struct CachedSelectorFamily<F> {
     selectors: Box<[Polynomial<F, ExtendedLagrangeCoeff>]>,
 }
 
+#[cfg(feature = "std")]
 impl<C: CurveAffine> ProvingKey<C> {
     /// Get the underlying [`VerifyingKey`].
     pub fn get_vk(&self) -> &VerifyingKey<C> {
@@ -1386,6 +1423,7 @@ impl<C: CurveAffine> ProvingKey<C> {
     }
 }
 
+#[cfg(feature = "std")]
 impl<C: CurveAffine> VerifyingKey<C> {
     /// Get the underlying [`EvaluationDomain`].
     pub fn get_domain(&self) -> &EvaluationDomain<C::Scalar> {
@@ -1393,22 +1431,32 @@ impl<C: CurveAffine> VerifyingKey<C> {
     }
 }
 
+#[cfg(feature = "std")]
 #[derive(Clone, Copy, Debug)]
 struct Theta;
+#[cfg(feature = "std")]
 type ChallengeTheta<F> = ChallengeScalar<F, Theta>;
 
+#[cfg(feature = "std")]
 #[derive(Clone, Copy, Debug)]
 struct Beta;
+#[cfg(feature = "std")]
 type ChallengeBeta<F> = ChallengeScalar<F, Beta>;
 
+#[cfg(feature = "std")]
 #[derive(Clone, Copy, Debug)]
 struct Gamma;
+#[cfg(feature = "std")]
 type ChallengeGamma<F> = ChallengeScalar<F, Gamma>;
 
+#[cfg(feature = "std")]
 #[derive(Clone, Copy, Debug)]
 struct Y;
+#[cfg(feature = "std")]
 type ChallengeY<F> = ChallengeScalar<F, Y>;
 
+#[cfg(feature = "std")]
 #[derive(Clone, Copy, Debug)]
 struct X;
+#[cfg(feature = "std")]
 type ChallengeX<F> = ChallengeScalar<F, X>;

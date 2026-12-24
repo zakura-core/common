@@ -1,5 +1,7 @@
 //! Substitute a uniquely determined private cell in all of its remaining gates.
 
+use alloc::{vec, vec::Vec};
+
 use super::{Atom, BTreeMap, BTreeSet, Cell, Expr, Field, Fp, Layout, PrimeField};
 
 const MAX_DEGREE: usize = 6;

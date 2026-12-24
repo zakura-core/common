@@ -1,10 +1,11 @@
 //! Advice collection for Hinoki, which retains only the cells that a compiled
 //! relation reads.
 
+use alloc::{string::String, vec, vec::Vec};
+use core::ops::RangeTo;
 use ff::Field;
-use std::ops::RangeTo;
 
-use super::super::{
+use super::{
     Error,
     assigned::evaluate_columns,
     circuit::{
@@ -19,7 +20,7 @@ struct WitnessCollection<'a, F: Field, Storage> {
     advice: Storage,
     instances: &'a [&'a [F]],
     usable_rows: RangeTo<usize>,
-    _marker: std::marker::PhantomData<F>,
+    _marker: core::marker::PhantomData<F>,
 }
 
 trait AdviceStorage<F> {
@@ -125,7 +126,7 @@ where
         },
         instances,
         usable_rows: ..unusable_rows_start,
-        _marker: std::marker::PhantomData,
+        _marker: core::marker::PhantomData,
     };
     C::FloorPlanner::synthesize(&mut witness, circuit, config, cs.constants)?;
     let [values] = evaluate_columns(vec![witness.advice.values])
@@ -292,7 +293,7 @@ mod tests {
             },
             instances: &[] as &[&[Fp]],
             usable_rows: ..127,
-            _marker: std::marker::PhantomData,
+            _marker: core::marker::PhantomData,
         };
         let column = Column::<Advice>::new(1, Advice);
         for value in [1, 2] {
