@@ -3,7 +3,8 @@
 //! For $u \neq 0$ the map has two candidates, $x_1$ and $x_2 = Z u^2 x_1$, and iso-Pallas's
 //! equation has a square right-hand side at exactly one of them. The [group hash into
 //! Pallas] takes that one. The hash to the x-coordinates of Pallas's quadratic twist takes
-//! the other.
+//! the other. For $u = 0$ the group hash takes $B / (Z A)$, and the other hash has no
+//! result.
 //!
 //! [group hash into Pallas]: https://zips.z.cash/protocol/protocol.pdf#concretegrouphashpallasandvesta
 
@@ -58,6 +59,8 @@ pub struct SimplifiedSwuConfig {
     root: Column<Advice>,
     /// The isogeny's image of the candidate.
     image: [Column<Advice>; 2],
+    /// Whether `u` is zero.
+    zero: Column<Advice>,
     q_candidate: Selector,
     q_curve: Selector,
     q_twist: Selector,
@@ -98,6 +101,11 @@ fn first_candidate(ratio: Base) -> Option<Base> {
         .map(|inverse: Base| -ISO_B * (Base::ONE + inverse) * ISO_A.invert().unwrap())
 }
 
+/// The first candidate for `u = 0`, `B / (Z A)`.
+fn first_candidate_at_zero() -> Base {
+    ISO_B * (Z * ISO_A).invert().unwrap()
+}
+
 /// Map a field element to an x-coordinate of Pallas's quadratic twist: the isogeny's
 /// x-coordinate at the candidate that is not on iso-Pallas. Returns `None` only for zero.
 pub fn twist_abscissa(u: Base) -> Option<Base> {
@@ -109,10 +117,10 @@ pub fn twist_abscissa(u: Base) -> Option<Base> {
 }
 
 impl SimplifiedSwuConfig {
-    /// Configures the map over eight advice columns, which the caller equality-enables.
+    /// Configures the map over nine advice columns, which the caller equality-enables.
     pub fn configure(
         meta: &mut ConstraintSystem<Base>,
-        [u, ratio, x1, second, x, root, image_x, image_y]: [Column<Advice>; 8],
+        [u, ratio, x1, second, x, root, image_x, image_y, zero]: [Column<Advice>; 9],
     ) -> Self {
         let config = Self {
             u,
@@ -122,6 +130,7 @@ impl SimplifiedSwuConfig {
             x,
             root,
             image: [image_x, image_y],
+            zero,
             q_candidate: meta.selector(),
             q_curve: meta.selector(),
             q_twist: meta.selector(),
@@ -131,19 +140,25 @@ impl SimplifiedSwuConfig {
 
         meta.create_gate("simplified SWU candidate and isogeny", |meta| {
             let q = meta.query_selector(config.q_candidate);
-            let [u, ratio, x1, second, x, image_x] = [u, ratio, x1, second, x, image_x]
+            let [u, ratio, x1, second, x, image_x, zero] = [u, ratio, x1, second, x, image_x, zero]
                 .map(|column| meta.query_advice(column, Rotation::cur()));
             let sum = ratio.clone() * ratio.clone() + ratio.clone();
             Constraints::with_selector(
                 q,
                 [
                     ("ratio", u.square() * constant(Z) - ratio.clone()),
-                    // x1 = -(B / A) (1 + 1 / sum). This has no solution if sum = 0, which
-                    // is only for u = 0, since -1 / Z is not a square.
+                    ("zero is a bit", bool_check(zero.clone())),
+                    ("zero only for u = 0", zero.clone() * ratio.clone()),
+                    // Both candidates are on iso-Pallas for u = 0, since B is a square.
+                    ("first candidate for zero", zero.clone() * second.clone()),
+                    // x1 = -(B / A) (1 + 1 / sum), or B / (Z A) if `zero`. The first has no
+                    // solution if sum = 0, which is only for u = 0, since -1 / Z is not a
+                    // square. So `zero` is set for u = 0.
                     (
                         "x1",
                         x1.clone() * sum.clone() * constant(ISO_A)
-                            + (sum + one()) * constant(ISO_B),
+                            + (sum + one()) * constant(ISO_B)
+                            + zero * (x1.clone() * constant(Z * ISO_A) - constant(ISO_B.double())),
                     ),
                     ("second is a bit", bool_check(second.clone())),
                     (
@@ -181,6 +196,7 @@ impl SimplifiedSwuConfig {
             let q = meta.query_selector(config.q_twist);
             let [x, root] = [x, root].map(|column| meta.query_advice(column, Rotation::cur()));
             // Neither curve has a point with y = 0, so this right-hand side is not zero.
+            // The candidate for u = 0 is on iso-Pallas, so it has no root here.
             Constraints::with_selector(
                 q,
                 [("off iso-Pallas", root.square() - equation(&x) * constant(Z))],
@@ -190,8 +206,6 @@ impl SimplifiedSwuConfig {
     }
 
     /// Map `u` to Pallas as the group hash does, with the isogeny applied.
-    ///
-    /// There is no witness for `u = 0`.
     pub fn map_to_curve(
         &self,
         mut layouter: impl Layouter<Base>,
@@ -263,6 +277,15 @@ impl SimplifiedSwuConfig {
             0,
             || u.value().map(|u| Z * u.square()),
         )?;
+        region.witness(
+            || "SWU zero",
+            self.zero,
+            0,
+            || {
+                u.value()
+                    .map(|u| Base::from(u64::from(bool::from(u.is_zero()))))
+            },
+        )?;
         let x1 = region.witness(
             || "SWU first candidate",
             self.x1,
@@ -270,7 +293,7 @@ impl SimplifiedSwuConfig {
             || {
                 ratio
                     .value()
-                    .map(|&ratio| first_candidate(ratio).unwrap_or(Base::ZERO))
+                    .map(|&ratio| first_candidate(ratio).unwrap_or_else(first_candidate_at_zero))
             },
         )?;
         let second = region.witness(
@@ -342,16 +365,22 @@ mod tests {
     const ROW_LOG: u32 = 10;
     const DOMAIN: &str = "z.cash:test";
 
-    /// Maps `u` to the curve and to the twist, with both coordinates and the x-coordinate
-    /// public.
-    struct Maps(Value<Base>);
+    /// Maps `u` to the curve, with both coordinates public, and if `twist` also to the
+    /// twist, with the x-coordinate public.
+    struct Maps {
+        u: Value<Base>,
+        twist: bool,
+    }
 
     impl Circuit<Base> for Maps {
         type Config = (SimplifiedSwuConfig, ReductionConfig, Column<Instance>);
         type FloorPlanner = SimpleFloorPlanner;
 
         fn without_witnesses(&self) -> Self {
-            Self(Value::unknown())
+            Self {
+                u: Value::unknown(),
+                twist: self.twist,
+            }
         }
 
         fn configure(meta: &mut ConstraintSystem<Base>) -> Self::Config {
@@ -375,23 +404,60 @@ mod tests {
             let words = reduction.witness_words(
                 &mut layouter,
                 "u limb",
-                self.0.map(|u| le_words(u.to_repr())),
+                self.u.map(|u| le_words(u.to_repr())),
             )?;
             let words = reduction.require_base_words(layouter.namespace(|| "u"), &words)?;
             let point = swu.map_to_curve(layouter.namespace(|| "curve"), &reduction, &words)?;
-            let u = reduction.base_from_words(layouter.namespace(|| "u"), &words)?;
-            let twist = swu.map_to_twist(layouter.namespace(|| "twist"), &u)?;
             layouter.constrain_instance(point.x().cell(), instance, 0)?;
             layouter.constrain_instance(point.y().cell(), instance, 1)?;
-            layouter.constrain_instance(twist.cell(), instance, 2)
+            if self.twist {
+                let u = reduction.base_from_words(layouter.namespace(|| "u"), &words)?;
+                let twist = swu.map_to_twist(layouter.namespace(|| "twist"), &u)?;
+                layouter.constrain_instance(twist.cell(), instance, 2)?;
+            }
+            Ok(())
         }
     }
 
-    fn satisfied(u: Base, [x, y, twist]: [Base; 3]) -> bool {
-        MockProver::run(ROW_LOG, &Maps(Value::known(u)), vec![vec![x, y, twist]])
-            .unwrap()
-            .verify()
-            .is_ok()
+    /// Maps `u` to the twist too if `public` has its x-coordinate.
+    fn prover(u: Base, public: &[Base]) -> MockProver<Base> {
+        let circuit = Maps {
+            u: Value::known(u),
+            twist: public.len() == 3,
+        };
+        MockProver::run(ROW_LOG, &circuit, vec![public.to_vec()]).unwrap()
+    }
+
+    fn satisfied(u: Base, public: &[Base]) -> bool {
+        prover(u, public).verify().is_ok()
+    }
+
+    /// The coordinates of the isogeny's image of a point of iso-Pallas.
+    fn isogeny_image(x: Base, y: Base) -> [Base; 2] {
+        let [xn, xd, yn, yd] = isogeny(x);
+        [xn * xd.invert().unwrap(), y * yn * yd.invert().unwrap()]
+    }
+
+    /// The image for `u = 0`, from the point of iso-Pallas in Jacobian coordinates that
+    /// `pasta_curves` tests its native map with.
+    fn native_image_of_zero() -> [Base; 2] {
+        let base = |high, low| {
+            Base::from_u128(high) * Base::from_u128(1 << 64).square() + Base::from_u128(low)
+        };
+        let x = base(
+            0x28c1a6a534f56c52e25295b339129a8a,
+            0xf5f42525dea727f485ca3433519b096e,
+        );
+        let y = base(
+            0x3bfc658bee6653c63c7d7f0927083fd3,
+            0x15d29c270207b7c7084fa1ee6ac5ae8d,
+        );
+        let z = base(
+            0x054b3ba10416dc104157b1318534a19d,
+            0x5d115472da7d746f8a5f250cd8cdef36,
+        );
+        let inverse = z.invert().unwrap();
+        isogeny_image(x * inverse.square(), y * inverse.square() * inverse)
     }
 
     /// The image of `u` on Pallas, from the gadget's native formulas.
@@ -407,10 +473,8 @@ mod tests {
         } else {
             y
         };
-        let [xn, xd, yn, yd] = isogeny(x);
-        pallas::Affine::from_xy(xn * xd.invert().unwrap(), y * yn * yd.invert().unwrap())
-            .unwrap()
-            .into()
+        let [x, y] = isogeny_image(x, y);
+        pallas::Affine::from_xy(x, y).unwrap().into()
     }
 
     #[test]
@@ -431,11 +495,11 @@ mod tests {
             for u in [first, second] {
                 let point = image(u).to_affine().coordinates().unwrap();
                 let public = [*point.x(), *point.y(), twist_abscissa(u).unwrap()];
-                assert!(satisfied(u, public));
+                assert!(satisfied(u, &public));
                 // The negation has the wrong sign, and the twist takes the other candidate.
-                assert!(!satisfied(u, [public[0], -public[1], public[2]]));
-                assert!(!satisfied(u, [public[0], public[1], public[0]]));
-                assert!(!satisfied(u, [public[2], public[1], public[2]]));
+                assert!(!satisfied(u, &[public[0], -public[1], public[2]]));
+                assert!(!satisfied(u, &[public[0], public[1], public[0]]));
+                assert!(!satisfied(u, &[public[2], public[1], public[2]]));
             }
         }
     }
@@ -451,8 +515,18 @@ mod tests {
             ));
             u = u * Base::from(7) + Base::ONE;
         }
+    }
+
+    #[test]
+    fn only_the_curve_map_takes_zero() {
+        let [x, y] = native_image_of_zero();
+        assert!(satisfied(Base::ZERO, &[x, y]));
+        assert!(!satisfied(Base::ZERO, &[x, -y]));
         assert_eq!(twist_abscissa(Base::ZERO), None);
-        assert!(!satisfied(Base::ZERO, [Base::ZERO; 3]));
+        // The twist's other candidate for zero.
+        let [other, _] = isogeny_image(Base::ZERO, Base::ZERO);
+        assert!(!satisfied(Base::ZERO, &[x, y, x]));
+        assert!(!satisfied(Base::ZERO, &[x, y, other]));
     }
 
     #[cfg(feature = "test-rigidity")]
@@ -468,10 +542,13 @@ mod tests {
         let mut elements = (1..).map(Base::from);
         let first = elements.find(on_first).unwrap();
         let second = elements.find(|u| !on_first(u)).unwrap();
-        for u in [first, second] {
+        let both = |u: Base| {
             let point = image(u).to_affine().coordinates().unwrap();
-            let public = vec![vec![*point.x(), *point.y(), twist_abscissa(u).unwrap()]];
-            let run = || MockProver::run(ROW_LOG, &Maps(Value::known(u)), public.clone()).unwrap();
+            (u, vec![*point.x(), *point.y(), twist_abscissa(u).unwrap()])
+        };
+        let zero = (Base::ZERO, native_image_of_zero().to_vec());
+        for ((u, public), expected) in [(both(first), 15), (both(second), 15), (zero, 8)] {
+            let run = || prover(u, &public);
             let (prover, sites) = rigidity::sites(run);
             prover.assert_satisfied();
             let mut lies = 0;
@@ -483,7 +560,28 @@ mod tests {
                 assert!(rigidity::lie(index, run).0.verify().is_err(), "{index}");
                 lies += 1;
             }
-            assert_eq!(lies, 13);
+            assert_eq!(lies, expected);
         }
+    }
+
+    /// The second candidate for `u = 0` is on iso-Pallas too. A prover that takes it, and
+    /// follows the rules from there, gets another point.
+    #[cfg(feature = "test-rigidity")]
+    #[test]
+    fn zero_takes_the_first_candidate() {
+        use crate::utilities::hinoki::rigidity;
+
+        let root = right_side(Base::ZERO).sqrt().unwrap();
+        let even = if bool::from(root.is_odd()) {
+            -root
+        } else {
+            root
+        };
+        let other = isogeny_image(Base::ZERO, even);
+        assert_ne!(other, native_image_of_zero());
+        let run = || prover(Base::ZERO, &other);
+        let (_, sites) = rigidity::sites(run);
+        let choice = sites.iter().position(|site| site == "SWU choice").unwrap();
+        assert!(rigidity::lie(choice, run).0.verify().is_err());
     }
 }
