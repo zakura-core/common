@@ -167,7 +167,8 @@ pub(super) fn witness_input(
     bits.extend(message_bits(note.rseed().as_bytes()));
     bits.extend(message_bits(&path.position.to_le_bytes()).take(DEPTH));
     for sibling in &path.siblings {
-        bits.extend(message_bits(sibling));
+        bits.push(sibling.is_some());
+        bits.extend(message_bits(&sibling.unwrap_or_default()));
     }
     Ok(bits)
 }

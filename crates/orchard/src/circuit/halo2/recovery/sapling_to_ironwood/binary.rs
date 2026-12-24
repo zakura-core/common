@@ -483,7 +483,8 @@ pub(super) fn witness_input(input: &InputNote, opened: &Opened) -> Vec<bool> {
     bits.extend(coordinate_bits(opened.cm.get_u()));
     bits.extend(message_bits(&input.path.position.to_le_bytes()).take(DEPTH));
     for sibling in &input.path.siblings {
-        bits.extend(message_bits(sibling));
+        bits.push(sibling.is_some());
+        bits.extend(message_bits(&sibling.unwrap_or_default()));
     }
     bits.extend(point_bits(&opened.rho));
     bits
