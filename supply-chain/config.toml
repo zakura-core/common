@@ -222,6 +222,10 @@ criteria = "safe-to-deploy"
 version = "0.10.6"
 criteria = "safe-to-deploy"
 
+[[exemptions.blake2]]
+version = "0.11.0"
+criteria = "safe-to-run"
+
 [[exemptions.blake2b_simd]]
 version = "1.0.4"
 criteria = "safe-to-deploy"

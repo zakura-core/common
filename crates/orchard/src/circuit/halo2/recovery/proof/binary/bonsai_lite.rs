@@ -430,43 +430,112 @@ fn path_pair_preserves_both_children_in_either_direction() {
     }
 }
 
-/// Evaluate the signature gadget directly, without a Recovery proof or registration.
+/// The native signature lists WOTS chains by chain number. Hinoki takes the
+/// same values in hash-slot order. Each fixture stores the canonical chain
+/// number for each slot, first for the lower layer and then for the upper.
+/// These permutations come from matching the 18-byte chains before and after
+/// Bonsai #127's experiments/w375/verify.py packs vectors/lite/*-hinoki.bin.
+/// Keep the order fixed for negative cases so both verifiers see the same edit.
+fn slot_order(mode: bonsai_reference::lite::KeyMode, sig: &[u8; SIG_BYTES]) -> [u8; SIG_BYTES] {
+    use bonsai_reference::lite::{KeyMode, params};
+    let order: &[u8; CHAINS * HEIGHTS.len()] = match mode {
+        KeyMode::Regular => include_bytes!("bonsai_lite/regular-order.bin"),
+        KeyMode::Custody => include_bytes!("bonsai_lite/custody-order.bin"),
+    };
+    let mut packed = *sig;
+    let mut offset = BYTES + FORS_BYTES;
+    for (height, layer) in HEIGHTS.into_iter().zip(order.as_chunks::<CHAINS>().0) {
+        offset += params::WOTS_COUNTER_BYTES;
+        let mut seen = [false; CHAINS];
+        for (slot, &chain) in layer.iter().enumerate() {
+            let chain = usize::from(chain);
+            assert!(!seen[chain], "duplicate chain in {mode:?} fixture");
+            seen[chain] = true;
+            let src = offset + chain * BYTES;
+            let dst = offset + slot * BYTES;
+            packed[dst..dst + BYTES].copy_from_slice(&sig[src..src + BYTES]);
+        }
+        offset += (CHAINS + height) * BYTES;
+    }
+    assert_eq!(offset, SIG_BYTES);
+    packed
+}
+
+/// Compare the failure wire with the native verifier on the same fixed-width inputs.
+/// Compile one layout at a time so the two full circuits never overlap in memory.
 #[test]
-#[ignore = "requires a synthetic BONSAI_LITE_PACKET with public key, transaction digest and signature"]
 fn signature_binds_the_transaction_key_and_signature() {
-    const DIGEST_BYTES: usize = 32;
-    let path =
-        std::env::var_os("BONSAI_LITE_PACKET").expect("supply a synthetic Bonsai Lite packet");
-    let packet = std::fs::read(path).unwrap();
-    assert_eq!(packet.len(), KEY + DIGEST_BYTES + SIG_BYTES);
-    let (pk, rest) = packet.split_at(KEY);
-    let (tx, sig) = rest.split_at(DIGEST_BYTES);
-    let mut witness: Vec<_> = tx
-        .iter()
-        .chain(pk)
-        .chain(sig)
-        .copied()
-        .flat_map(super::byte_bits)
-        .collect();
+    use super::super::super::SIGHASH_BYTES;
+    use bonsai_reference::lite::{self, KeyMode, SigningKey, params};
+
+    // Reproduce the public Hinoki inputs from Bonsai's tests/lite_vectors.rs.
+    const DIGEST: [u8; SIGHASH_BYTES] = [0x5a; SIGHASH_BYTES];
+    let records = [KeyMode::Regular, KeyMode::Custody].map(|mode| {
+        let mut secret = from_fn(|i| i as u8);
+        let seed = from_fn(|i| (i + lite::PUBLIC_KEY_BYTES + params::N * mode as usize) as u8);
+        let key = SigningKey::from_seed(mode, &mut secret, seed);
+        (
+            mode,
+            key.public_key(),
+            key.sign(&DIGEST, b"ZcashT").unwrap(),
+        )
+    });
+
     for layout in [Layout::Baseline, Layout::Group64] {
         let mut g = Builder::new()
             .with_constant_folding()
             .require_aligned_projection();
-        let inputs: Bits = (0..witness.len()).map(|_| g.input().unwrap()).collect();
-        let (tx, rest) = inputs.split_at(DIGEST_BYTES * 8);
+        let inputs: Bits = (0..(SIGHASH_BYTES + KEY + SIG_BYTES) * 8)
+            .map(|_| g.input().unwrap())
+            .collect();
+        let (tx, rest) = inputs.split_at(SIGHASH_BYTES * 8);
         let (pk, sig) = rest.split_at(KEY * 8);
         let invalid = signature(layout, &mut g, tx, pk, sig);
         let slot = g.wire_index(&invalid).unwrap();
         let circuit = g.build().unwrap();
-        let rejects = |bits: &[bool]| circuit.evaluate(bits).unwrap()[slot];
-        assert!(!rejects(&witness));
-        for bit in [0, tx.len(), tx.len() + pk.len()] {
-            witness[bit] ^= true;
-            assert!(
-                rejects(&witness),
-                "{layout:?} accepted a change at bit {bit}"
-            );
-            witness[bit] ^= true;
+
+        for (mode, public_key, signature) in &records {
+            let check = |case: &str,
+                         digest: &[u8; SIGHASH_BYTES],
+                         key: &[u8; KEY],
+                         sig: &[u8; SIG_BYTES],
+                         expected: bool| {
+                let native = lite::verify(key, digest, CONTEXT, sig);
+                assert_eq!(native, expected, "native {mode:?} {case}");
+                let witness: Vec<_> = digest
+                    .iter()
+                    .chain(key)
+                    .chain(&slot_order(*mode, sig))
+                    .copied()
+                    .flat_map(super::byte_bits)
+                    .collect();
+                let accepted = !circuit.evaluate(&witness).unwrap()[slot];
+                assert_eq!(accepted, native, "{layout:?} {mode:?} {case}");
+            };
+            check("valid", &DIGEST, public_key, signature, true);
+            let mut digest = DIGEST;
+            digest[0] ^= 1;
+            check("changed transaction", &digest, public_key, signature, false);
+            for (case, offset) in [("public seed", 0), ("public root", params::N)] {
+                let mut changed = *public_key;
+                changed[offset] ^= 1;
+                check(case, &DIGEST, &changed, signature, false);
+            }
+
+            // Each case changes one byte in a different part of the signed record.
+            let wots = params::N + params::FORS_TREES * params::FORS_PROOF_BYTES;
+            for (case, offset) in [
+                ("randomizer", 0),
+                ("FORS opening", params::N),
+                ("WOTS counter", wots),
+                ("WOTS chain", wots + params::WOTS_COUNTER_BYTES),
+                ("lower path", wots + params::WOTS_BYTES),
+                ("upper path", lite::SIGNATURE_BYTES - 1),
+            ] {
+                let mut changed = *signature;
+                changed[offset] ^= 1;
+                check(case, &DIGEST, public_key, &changed, false);
+            }
         }
     }
 }
