@@ -12,6 +12,7 @@ use super::super::{
     proof::preimages::known,
     row_log,
     static_tree::{CIPHERTEXT_BYTES, Pool, StaticLeaf},
+    tree::DIGEST_BYTES,
 };
 use super::{
     FIELDS, Instance, OrchardToIronwood,
@@ -84,7 +85,8 @@ fn only_a_zero_value_input_can_omit_membership() {
     for (values, accepted) in [([9, 0], true), ([9, 1], false)] {
         let (mut circuit, instance) = fixture(values, FIXTURE_OUTPUTS);
         let key = OrchardRecoveryKey::from_circuit(&circuit).unwrap();
-        circuit.inputs[1].path.as_mut().unwrap().position ^= 1;
+        // The leaf has no sibling, so only the turn above it can change.
+        circuit.inputs[1].path.as_mut().unwrap().position ^= 1 << 1;
         assert_eq!(proves(&key, &circuit, &instance), accepted, "{values:?}");
     }
 }
@@ -99,7 +101,7 @@ fn a_path_turns_either_way_at_every_level() {
     let path = circuit.inputs[0].path.as_mut().unwrap();
     let levels = path.siblings.len();
     for (sibling, byte) in path.siblings.iter_mut().zip(0u8..) {
-        sibling.fill(byte);
+        *sibling = Some([byte; DIGEST_BYTES]);
     }
     let every_other = |first: usize| {
         let turns = (first..levels).step_by(2);
@@ -108,12 +110,43 @@ fn a_path_turns_either_way_at_every_level() {
     for position in [every_other(0), every_other(1)] {
         let path = circuit.inputs[0].path.as_mut().unwrap();
         path.position = position;
-        instance.anchor.root = path.root(Pool::Orchard);
+        instance.anchor.root = path.root(Pool::Orchard).unwrap();
         assert!(proves(&key, &circuit, &instance), "{position:#x}");
 
         // The anchor does not allow another turn at the top.
         circuit.inputs[0].path.as_mut().unwrap().position ^= 1 << (levels - 1);
         assert!(!proves(&key, &circuit, &instance), "{position:#x}");
+    }
+}
+
+/// The witness has a bit for whether each node of a path has a sibling. It must not let a
+/// right child drop out of the hash of its parent.
+#[test]
+fn a_path_cannot_lie_about_a_sibling() {
+    let (circuit, instance) = fixture([9, 0], FIXTURE_OUTPUTS);
+    let key = OrchardRecoveryKey::from_circuit(&circuit).unwrap();
+    let path = circuit.inputs[0].path.as_ref().unwrap();
+    assert_eq!(path.position, 1);
+    assert!(path.siblings[1].is_some() && path.siblings[2].is_none());
+    let honest = key.witness_bits(&circuit).unwrap();
+    let levels = FIELDS * CANONICAL_BITS + (CIPHERTEXT_BYTES - 1) * 8 + path.siblings.len();
+    let has_sibling = |level| levels + level * (1 + DIGEST_BYTES * 8);
+    for (bit, accepted) in [
+        // The leaf is a right child, which has a sibling whatever this bit says.
+        (has_sibling(0), true),
+        // Its parent is a left child with a sibling.
+        (has_sibling(1), false),
+        // The node above has none, and the bits of the missing sibling have no effect.
+        (has_sibling(2), false),
+        (has_sibling(2) + 1, true),
+    ] {
+        let mut bits = honest.clone();
+        bits[bit] ^= true;
+        let proof = key.prove_with_bits(&circuit, &instance, &bits);
+        let proved = proof.is_ok_and(|proof| {
+            key.decode_and_verify(&instance.to_halo2_instance(), &proof.to_bytes())
+        });
+        assert_eq!(proved, accepted, "bit {}", bit - levels);
     }
 }
 
@@ -131,7 +164,7 @@ fn a_leaf_must_hold_the_commitment_and_ciphertext_of_its_note() {
         // binary relation can tell that the leaf is not the note's.
         let (circuit, instance) = fixture_with_leaves(FIXTURE_INPUTS, FIXTURE_OUTPUTS, change);
         let path = circuit.inputs[0].path.as_ref().unwrap();
-        assert_eq!(path.root(Pool::Orchard), instance.anchor.root);
+        assert_eq!(path.root(Pool::Orchard), Some(instance.anchor.root));
         assert!(pallas_accepts(&circuit, &instance));
         let key = OrchardRecoveryKey::from_circuit(&circuit).unwrap();
         assert!(!proves(&key, &circuit, &instance), "change {index}");

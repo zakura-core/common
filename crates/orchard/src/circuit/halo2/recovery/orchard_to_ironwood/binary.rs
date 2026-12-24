@@ -6,7 +6,9 @@ use core::array;
 use crate::backend::ff::PrimeField;
 use crate::backend::group::Curve;
 use crate::backend::halo2_gadgets::utilities::hinoki::{
-    blake2b::binary::{CapturedHash, hash, hash_256s, hash_unassigned, message_bits},
+    blake2b::binary::{
+        CapturedHash, hash, hash_256s_at, hash_256s_node_at, hash_unassigned, message_bits,
+    },
     chacha20::keystream,
     hash_to_field::hash_to_field,
 };
@@ -20,7 +22,7 @@ use super::super::{
     Fp, KEY_BYTES, NOTES, ROOT_LIMBS, pallas,
     prf_expand::{PSI_DOMAIN, RCM_DOMAIN},
     proof::preimages::known,
-    static_tree::{CIPHERTEXT_BYTES, DEPTH, Pool, leaf_tag, node_tag},
+    static_tree::{CIPHERTEXT_BYTES, DEPTH, LEAF_LAYER, Pool, domain},
     tree::{DIGEST_BYTES, ROOT_LIMB_BYTES},
 };
 use super::{CURVE_ID, FIELDS, INPUT_WORDS, InputNote, OUTPUT_RHO_DOMAIN, OUTPUT_RHO_POOL_BYTES};
@@ -161,23 +163,36 @@ fn hash_input(circuit: &mut BinaryCircuitBuilder, cells: &Cells) -> Result<(), &
 }
 
 /// The root of the static tree along a path from the leaf that holds `leaf`. The position of
-/// the leaf says on which side of its sibling each node of the path is.
+/// the leaf says on which side of its sibling each node of the path is, and gives the
+/// address of every hash.
 fn root(
     circuit: &mut BinaryCircuitBuilder,
     leaf: &[BinaryWire],
 ) -> Result<Vec<BinaryWire>, &'static str> {
-    let position = inputs(circuit, DEPTH)?;
-    let mut node = hash_256s(circuit, &leaf_tag(Pool::Orchard), leaf)?.concat();
-    for (level, is_right) in position.iter().enumerate() {
+    let pool = Pool::Orchard;
+    let mut position = Word::default();
+    for bit in &mut position[..DEPTH] {
+        *bit = circuit.input()?;
+    }
+    let mut node = hash_256s_at(circuit, domain(pool, LEAF_LAYER), &position, leaf)?.concat();
+    for level in 0..DEPTH {
+        // Clearing the bit leaves the position of the leftmost leaf below the parent.
+        let is_right = core::mem::take(&mut position[level]);
+        let has_sibling = circuit.input()?;
+        // Either bit makes two children. If a right child could deny its sibling, the parent
+        // would hash the sibling alone, and any leaf would have a path to the root.
+        let either = [is_right.clone(), has_sibling.clone()];
+        let has_right = circuit.assign(is_right.clone().xor(&has_sibling)?, Some(either))?;
         let mut sibling = inputs(circuit, DIGEST_BYTES * BYTE_BITS)?;
         for (node, sibling) in node.iter_mut().zip(&mut sibling) {
             let difference = circuit.derive(node.clone().xor(sibling)?)?;
-            let swap = circuit.and(&difference, is_right)?;
+            let swap = circuit.and(&difference, &is_right)?;
             *node = circuit.derive(node.clone().xor(&swap)?)?;
             *sibling = circuit.derive(sibling.clone().xor(&swap)?)?;
         }
-        let children = [node, sibling].concat();
-        node = hash_256s(circuit, &node_tag(Pool::Orchard, level), &children)?.concat();
+        let children = [&node[..], &sibling];
+        let domain = domain(pool, level as u8);
+        node = hash_256s_node_at(circuit, domain, &position, children, &has_right)?.concat();
     }
     Ok(node)
 }
@@ -216,7 +231,8 @@ pub(super) fn witness_input(
     bits.extend(message_bits(note.rseed().as_bytes()));
     bits.extend(message_bits(&path.position.to_le_bytes()).take(DEPTH));
     for sibling in &path.siblings {
-        bits.extend(message_bits(sibling));
+        bits.push(sibling.is_some());
+        bits.extend(message_bits(&sibling.unwrap_or_default()));
     }
     Ok(bits)
 }
