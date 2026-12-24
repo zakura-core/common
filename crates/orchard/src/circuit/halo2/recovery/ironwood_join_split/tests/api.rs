@@ -129,7 +129,7 @@ fn a_validator_accepts_only_the_statement_that_a_wallet_proved() {
     rejects(|statement| statement.value_balance = 2.into());
     rejects(|statement| statement.value_balance = (-1).into());
 
-    for byte in [0, SIGHASH.len() - 1] {
+    for byte in 0..SIGHASH.len() {
         let mut other_sighash = SIGHASH;
         other_sighash[byte] ^= 1;
         assert!(!key().verify(&statement, &other_sighash, &proof));

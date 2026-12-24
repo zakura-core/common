@@ -569,6 +569,13 @@ mod tests {
     };
     use crate::primitives::redpallas;
 
+    #[test]
+    fn every_value_balance_converts_to_a_value_sum_and_back() {
+        for balance in [i64::MIN, -1, 0, 1, i64::MAX] {
+            assert_eq!(i64::try_from(ValueSum::from(balance)).ok(), Some(balance));
+        }
+    }
+
     proptest! {
         #[test]
         fn bsk_consistent_with_bvk(
