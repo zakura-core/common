@@ -1,6 +1,6 @@
 //! Experimental Bonsai Lite signature verification in a Hinoki binary circuit.
-//! Both layouts check the same signature. Group64 uses a shorter template for
-//! the first 64 eligible hashes, reuses wires, and shares path ordering work.
+//! Group64 uses a shorter template for the first 64 eligible hashes, reuses
+//! wires, and shares path ordering work.
 //! The caller must constrain the returned failure bit to zero and authenticate
 //! the public key separately.
 
@@ -13,12 +13,6 @@ use alloc::vec::Vec;
 use blake2::{State, add, hash, initial, lit as number, seeded};
 use core::array::from_fn;
 use hinoki::{BinaryCircuitBuilder as Builder, BinaryWire as Wire};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Layout {
-    Baseline,
-    Group64,
-}
 
 /// Only the first group of single-node hashes uses the shorter block layout.
 const SHORT_NODES: usize = 64;
@@ -112,7 +106,6 @@ fn conditional_swap(g: &mut Builder, slots: &mut [Bits], i: usize, distance: usi
 }
 
 struct Hashes {
-    layout: Layout,
     compact_nodes: core::cell::Cell<usize>,
     short: State<32>,
     long: State<64>,
@@ -121,15 +114,9 @@ impl Hashes {
     fn node(&self, g: &mut Builder, mut addr: Bits, data: &[Wire]) -> Bits {
         addr.extend_from_slice(data);
         let mut digest = if data.len() <= 2 * NODE {
-            blake2::short_node(
-                self.layout,
-                g,
-                self.short.clone(),
-                &addr,
-                &self.compact_nodes,
-            )
+            blake2::short_node(g, self.short.clone(), &addr, &self.compact_nodes)
         } else {
-            hash(self.layout, g, self.long.clone(), 128, &addr)
+            hash(g, self.long.clone(), 128, &addr)
         };
         digest.truncate(NODE);
         digest
@@ -147,15 +134,9 @@ impl Hashes {
             let mut pair = vec![Wire::constant(false); 2 * NODE];
             for i in 0..NODE {
                 let delta = g.xor(&node[i], &other[i]).unwrap();
-                if self.layout == Layout::Group64 {
-                    let [left, right] = ordered_pair(g, &index[level], &node[i], delta);
-                    pair[i] = left;
-                    pair[i + NODE] = right;
-                    continue;
-                }
-                let swap = g.and(&index[level], &delta).unwrap();
-                pair[i] = g.xor(&node[i], &swap).unwrap();
-                pair[i + NODE] = g.xor(&other[i], &swap).unwrap();
+                let [left, right] = ordered_pair(g, &index[level], &node[i], delta);
+                pair[i] = left;
+                pair[i + NODE] = right;
             }
             let address = pos.address(kind, level + 1, &shift(index, level + 1));
             node = self.node(g, address, &pair);
@@ -180,13 +161,12 @@ impl Hashes {
         self.node(g, pos.address(4, 0, &number(0)), &roots)
     }
 }
-fn message_digest(layout: Layout, g: &mut Builder, tx: &[Wire], pk: &[Wire], r: &[Wire]) -> Bits {
+fn message_digest(g: &mut Builder, tx: &[Wire], pk: &[Wire], r: &[Wire]) -> Bits {
     let seed = &pk[..NODE];
     let header = bytes(&[0, CONTEXT.len() as u8]);
     let message = [r, pk, &header, &bytes(CONTEXT), tx].concat();
-    let inner = hash(layout, g, initial::<64>(MESSAGE_DOMAIN), 0, &message);
+    let inner = hash(g, initial::<64>(MESSAGE_DOMAIN), 0, &message);
     hash(
-        layout,
         g,
         initial::<64>(DIGEST_DOMAIN),
         0,
@@ -287,7 +267,7 @@ impl Hashes {
         let addr = pos.address(0, 0, &number(0));
         let block = [seed, &addr, message, &sig[..32]].concat();
         assert_eq!(block.len(), (2 * BYTES + 4 + 22) * 8);
-        let digits = hash(self.layout, g, initial::<32>(WOTS_DOMAIN), 0, &block);
+        let digits = hash(g, initial::<32>(WOTS_DOMAIN), 0, &block);
         let (chains, trailing) = sig[32..].as_chunks::<NODE>();
         assert!(trailing.is_empty());
         let mut rows: Vec<_> = chains.iter().map(|chain| chain.to_vec()).collect();
@@ -314,19 +294,18 @@ const FORS_BYTES: usize = TREES * (FORS_HEIGHT + 1) * BYTES;
 const SIG_BYTES: usize =
     BYTES + FORS_BYTES + HEIGHTS.len() * (4 + CHAINS * BYTES) + (HEIGHTS[0] + HEIGHTS[1]) * BYTES;
 
-fn signature(layout: Layout, g: &mut Builder, tx: &[Wire], pk: &[Wire], sig: &[Wire]) -> Wire {
+fn signature(g: &mut Builder, tx: &[Wire], pk: &[Wire], sig: &[Wire]) -> Wire {
     let heights = HEIGHTS;
     let (seed, root) = pk.split_at(NODE);
     let (r, rest) = sig.split_at(NODE);
-    let digest = message_digest(layout, g, tx, pk, r);
+    let digest = message_digest(g, tx, pk, r);
     let (trees, fors_height, forced) = (TREES, FORS_HEIGHT, 6);
     let (fors_bits, total): (usize, usize) = (trees * fors_height, heights.iter().sum());
     let mut index = extract(&digest, fors_bits, total);
     let hashes = Hashes {
-        layout,
         compact_nodes: core::cell::Cell::new(SHORT_NODES),
-        short: seeded(layout, g, seed),
-        long: seeded(layout, g, seed),
+        short: seeded(g, seed),
+        long: seeded(g, seed),
     };
     let (fors, mut rest) = rest.split_at(8 * FORS_BYTES);
     let mut node = hashes.fors(
@@ -350,14 +329,7 @@ fn signature(layout: Layout, g: &mut Builder, tx: &[Wire], pk: &[Wire], sig: &[W
         index = pos.tree;
     }
     assert!(rest.is_empty());
-    assert_eq!(
-        hashes.compact_nodes.get(),
-        if layout == Layout::Group64 {
-            0
-        } else {
-            SHORT_NODES
-        }
-    );
+    assert_eq!(hashes.compact_nodes.get(), 0);
     finish(g, checks, &node, root)
 }
 
@@ -369,7 +341,7 @@ fn node_prefix_matches_blake2s_before_and_after_the_budget_runs_out() {
         .with_constant_folding()
         .require_aligned_projection();
     let seed: Bits = (0..NODE).map(|_| g.input().unwrap()).collect();
-    let state = seeded::<32>(Layout::Group64, &mut g, &seed);
+    let state = seeded::<32>(&mut g, &seed);
     let budget = core::cell::Cell::new(1);
     let mut inputs: Vec<u8> = (0..18).collect();
     let mut outputs = Vec::new();
@@ -377,7 +349,7 @@ fn node_prefix_matches_blake2s_before_and_after_the_budget_runs_out() {
         let mut message = vec![Wire::constant(false); 22 * 8];
         inputs.extend(0..len);
         message.extend((0..usize::from(len) * 8).map(|_| g.input().unwrap()));
-        let digest = blake2::short_node(Layout::Group64, &mut g, state.clone(), &message, &budget);
+        let digest = blake2::short_node(&mut g, state.clone(), &message, &budget);
         assert_eq!(budget.get(), usize::from(len == 36));
         outputs.push(
             digest
@@ -437,7 +409,6 @@ fn path_pair_preserves_both_children_in_either_direction() {
 }
 
 /// Compare the failure wire with the native verifier on the same fixed-width inputs.
-/// Compile one layout at a time so the two full circuits never overlap in memory.
 #[test]
 fn signature_binds_the_transaction_key_and_signature() {
     use bonsai_reference::lite::{self, KeyMode, SigningKey, params};
@@ -461,65 +432,63 @@ fn signature_binds_the_transaction_key_and_signature() {
         }
     }
 
-    for layout in [Layout::Baseline, Layout::Group64] {
-        let mut g = Builder::new()
-            .with_constant_folding()
-            .require_aligned_projection();
-        let inputs: Bits = (0..(SIGHASH_BYTES + KEY + SIG_BYTES) * 8)
-            .map(|_| g.input().unwrap())
-            .collect();
-        let (tx, rest) = inputs.split_at(SIGHASH_BYTES * 8);
-        let (pk, sig) = rest.split_at(KEY * 8);
-        let invalid = signature(layout, &mut g, tx, pk, sig);
-        let slot = g.wire_index(&invalid).unwrap();
-        let circuit = g.build().unwrap();
+    let mut g = Builder::new()
+        .with_constant_folding()
+        .require_aligned_projection();
+    let inputs: Bits = (0..(SIGHASH_BYTES + KEY + SIG_BYTES) * 8)
+        .map(|_| g.input().unwrap())
+        .collect();
+    let (tx, rest) = inputs.split_at(SIGHASH_BYTES * 8);
+    let (pk, sig) = rest.split_at(KEY * 8);
+    let invalid = signature(&mut g, tx, pk, sig);
+    let slot = g.wire_index(&invalid).unwrap();
+    let circuit = g.build().unwrap();
 
-        for (mode, public_key, tx_digest, signature) in &records {
-            let check = |case: &str,
-                         digest: &[u8; SIGHASH_BYTES],
-                         key: &[u8; KEY],
-                         sig: &[u8; SIG_BYTES],
-                         expected: bool| {
-                let native = lite::verify(key, digest, CONTEXT, sig);
-                assert_eq!(native, expected, "native {mode:?} {case}");
-                let witness: Vec<_> = digest
-                    .iter()
-                    .chain(key)
-                    .chain(&witness::pack(digest, key, sig))
-                    .copied()
-                    .flat_map(super::byte_bits)
-                    .collect();
-                let accepted = !circuit.evaluate(&witness).unwrap()[slot];
-                assert_eq!(accepted, native, "{layout:?} {mode:?} {case}");
-            };
-            check("valid", tx_digest, public_key, signature, true);
-            let mut digest = *tx_digest;
-            digest[0] ^= 1;
-            check("changed transaction", &digest, public_key, signature, false);
-            for (case, offset) in [("public seed", 0), ("public root", params::N)] {
-                let mut changed = *public_key;
-                changed[offset] ^= 1;
-                check(case, tx_digest, &changed, signature, false);
-            }
+    for (mode, public_key, tx_digest, signature) in &records {
+        let check = |case: &str,
+                     digest: &[u8; SIGHASH_BYTES],
+                     key: &[u8; KEY],
+                     sig: &[u8; SIG_BYTES],
+                     expected: bool| {
+            let native = lite::verify(key, digest, CONTEXT, sig);
+            assert_eq!(native, expected, "native {mode:?} {case}");
+            let witness: Vec<_> = digest
+                .iter()
+                .chain(key)
+                .chain(&witness::pack(digest, key, sig))
+                .copied()
+                .flat_map(super::byte_bits)
+                .collect();
+            let accepted = !circuit.evaluate(&witness).unwrap()[slot];
+            assert_eq!(accepted, native, "{mode:?} {case}");
+        };
+        check("valid", tx_digest, public_key, signature, true);
+        let mut digest = *tx_digest;
+        digest[0] ^= 1;
+        check("changed transaction", &digest, public_key, signature, false);
+        for (case, offset) in [("public seed", 0), ("public root", params::N)] {
+            let mut changed = *public_key;
+            changed[offset] ^= 1;
+            check(case, tx_digest, &changed, signature, false);
+        }
 
-            // Exercise each signature component on the original digest.
-            if *tx_digest != DIGEST {
-                continue;
-            }
-            // Each case changes one byte in a different part of the signed record.
-            let wots = params::N + params::FORS_TREES * params::FORS_PROOF_BYTES;
-            for (case, offset) in [
-                ("randomizer", 0),
-                ("FORS opening", params::N),
-                ("WOTS counter", wots),
-                ("WOTS chain", wots + params::WOTS_COUNTER_BYTES),
-                ("lower path", wots + params::WOTS_BYTES),
-                ("upper path", lite::SIGNATURE_BYTES - 1),
-            ] {
-                let mut changed = *signature;
-                changed[offset] ^= 1;
-                check(case, tx_digest, public_key, &changed, false);
-            }
+        // Exercise each signature component on the original digest.
+        if *tx_digest != DIGEST {
+            continue;
+        }
+        // Each case changes one byte in a different part of the signed record.
+        let wots = params::N + params::FORS_TREES * params::FORS_PROOF_BYTES;
+        for (case, offset) in [
+            ("randomizer", 0),
+            ("FORS opening", params::N),
+            ("WOTS counter", wots),
+            ("WOTS chain", wots + params::WOTS_COUNTER_BYTES),
+            ("lower path", wots + params::WOTS_BYTES),
+            ("upper path", lite::SIGNATURE_BYTES - 1),
+        ] {
+            let mut changed = *signature;
+            changed[offset] ^= 1;
+            check(case, tx_digest, public_key, &changed, false);
         }
     }
 }

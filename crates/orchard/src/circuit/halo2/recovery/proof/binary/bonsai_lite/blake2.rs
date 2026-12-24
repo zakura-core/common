@@ -1,5 +1,5 @@
 //! Full-output BLAKE2s and BLAKE2b. All node truncation happens after compression.
-use super::{Builder, Layout, Wire, from_fn};
+use super::{Builder, Wire, from_fn};
 use alloc::vec::Vec;
 const SIGMA: [[u8; 16]; 10] = [
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
@@ -93,7 +93,6 @@ fn xor<const W: usize>(a: &Word<W>, b: &Word<W>, r: usize) -> Word<W> {
     })
 }
 fn compress<const W: usize>(
-    layout: Layout,
     g: &mut Builder,
     h: &State<W>,
     bits: &[Wire],
@@ -125,12 +124,10 @@ fn compress<const W: usize>(
     // Materialize varying message and counter inputs with constrained affine gates.
     let mut m = m;
     let layer = true;
-    let tuned = layout == Layout::Group64;
     let terminal_node = node_budget.is_some();
     // The first 64 eligible nodes share a short template. Later nodes use
     // the same padded template as parents. No witness value selects a layout.
-    let use_short = tuned
-        && bits.len() == 320
+    let use_short = bits.len() == 320
         && node_budget.is_some_and(|budget| {
             if let Some(remaining) = budget.get().checked_sub(1) {
                 budget.set(remaining);
@@ -150,10 +147,10 @@ fn compress<const W: usize>(
     for (i, bit) in m.iter_mut().take(words).flatten().enumerate() {
         let zero_address = terminal_node && matches!(i / 8, 0..=6 | 14..=16 | 18..=19);
         let zero_tail = terminal_node && i >= 464;
-        if tuned && (zero_address || zero_tail) && bit.constant_value() == Some(false) {
+        if (zero_address || zero_tail) && bit.constant_value() == Some(false) {
             continue;
         }
-        if tuned && g.wire_index(bit).is_ok() {
+        if g.wire_index(bit).is_ok() {
             continue;
         }
         *bit = g.assign(bit.clone(), None).unwrap();
@@ -162,7 +159,7 @@ fn compress<const W: usize>(
         for (j, bit) in v[i].iter_mut().enumerate() {
             // Node blocks are final. Keep the low counter bits variable
             // so both short input lengths can share the same rounds.
-            if tuned && ((i == 14 && terminal_node) || (i == 12 && j >= 16)) {
+            if (i == 14 && terminal_node) || (i == 12 && j >= 16) {
                 assert!(bit.constant_value().is_some());
                 continue;
             }
@@ -209,11 +206,7 @@ fn compress<const W: usize>(
         }
     }
     let mut out: State<W> = from_fn(|i| xor(&h[i], &xor(&v[i], &v[i + 8], 0), 0));
-    let assigned = if terminal_node && tuned {
-        super::NODE
-    } else {
-        8 * W
-    };
+    let assigned = if terminal_node { super::NODE } else { 8 * W };
     for bit in out.iter_mut().flatten().take(assigned) {
         *bit = g.assign(bit.clone(), None).unwrap();
     }
@@ -224,25 +217,23 @@ fn compress<const W: usize>(
 /// A final 22-byte address and one or two nodes after the seeded block.
 /// Digest length stays at 256 bits. Only the node prefix leaves this function.
 pub(super) fn short_node(
-    layout: Layout,
     g: &mut Builder,
     h: State<32>,
     bits: &[Wire],
     budget: &core::cell::Cell<usize>,
 ) -> Vec<Wire> {
     assert!(matches!(bits.len(), 320 | 464));
-    compress(layout, g, &h, bits, 64 + bits.len() / 8, true, Some(budget))
+    compress(g, &h, bits, 64 + bits.len() / 8, true, Some(budget))
         .into_iter()
         .flatten()
         .take(super::NODE)
         .collect()
 }
 
-pub(super) fn seeded<const W: usize>(layout: Layout, g: &mut Builder, seed: &[Wire]) -> State<W> {
-    compress(layout, g, &initial(&[]), seed, 2 * W, false, None)
+pub(super) fn seeded<const W: usize>(g: &mut Builder, seed: &[Wire]) -> State<W> {
+    compress(g, &initial(&[]), seed, 2 * W, false, None)
 }
 pub(super) fn hash<const W: usize>(
-    layout: Layout,
     g: &mut Builder,
     mut h: State<W>,
     prefix: usize,
@@ -254,7 +245,7 @@ pub(super) fn hash<const W: usize>(
     let mut count = prefix;
     for (i, block) in blocks.enumerate() {
         count += block.len() / 8;
-        h = compress(layout, g, &h, block, count, i + 1 == n, None);
+        h = compress(g, &h, block, count, i + 1 == n, None);
     }
     h.into_iter().flatten().collect()
 }
