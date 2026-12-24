@@ -951,7 +951,7 @@ jobs:
           - threads: single
             name_suffix: " without multicore"
             features: batch,unstable-hinoki,device-key
-            gadget_features: unstable-hinoki
+            gadget_features: unstable-hinoki-temporary-products
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

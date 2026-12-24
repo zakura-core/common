@@ -1327,151 +1327,6 @@ pub(super) fn reduce(
     Some(result)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{pcs::Wire, transcript::Blake2sTranscript};
-
-    #[test]
-    fn integer_product_binds_the_masked_quotient() {
-        let mut witness = Packed::new(128);
-        witness.words[0] = 3;
-        let pad_address = 64;
-        witness.words[1] = 0x55;
-        let terms = [(0, MODULUS - 9), (1, 12)];
-        let mut exchange = Exchange {
-            transcript: Blake2sTranscript::with_domain("test private congruence"),
-            wire: Wire::new(),
-            compact_work: false,
-        };
-        let factors = congruence(
-            &mut exchange,
-            &POWERS,
-            &terms,
-            3,
-            MODULUS,
-            pad_address,
-            Some(&witness),
-        )
-        .unwrap();
-        let product = |witness: &Packed| {
-            factors
-                .iter()
-                .fold(F::ONE, |value, factor| value * factor.value(witness))
-        };
-        assert_eq!(product(&witness), F::ONE);
-        witness.words[1] ^= 1;
-        assert_ne!(product(&witness), F::ONE);
-        witness.words[1] ^= 1;
-        witness.words[0] ^= 1;
-        assert_ne!(product(&witness), F::ONE);
-    }
-
-    #[test]
-    fn batched_aux_projection_and_fused_row_claim_match_reference() {
-        let shape = Shape::new(11, 3).unwrap(); // 2048 rows x 8 cols
-        let width = shape.columns() * FOLD_LANES;
-        let row_point: Vec<F> = (0..shape.log_rows())
-            .map(|i| F::from_bits(((i + 3) as u128).wrapping_mul(0x9e37_79b9_7f4a_7c15)))
-            .collect();
-        let row_low = equality_table(&row_point);
-        let lane_point: Vec<F> = (0..shape.columns_log + FOLD_LOG)
-            .map(|i| F::from_bits(((i + 7) as u128).wrapping_mul(0x2360_ed05_1fc6_5da4)))
-            .collect();
-        let lanes = equality_table(&lane_point);
-        let branch = F::from_bits(0x1234_5678_9abc_def1);
-        let branches = [F::ONE + branch, branch];
-        let first_bit = 1024usize;
-        let pad_len = 4096usize;
-
-        // Build >4096 factors across multiple trees (both Some and None addresses,
-        // including zero coefficients and constant F::ONE).
-        let mut trees = Vec::new();
-        for t in 0..4usize {
-            let mut factors = Vec::with_capacity(1500);
-            for i in 0..1500usize {
-                let f = match i % 7 {
-                    0 => Factor::constant(F::ONE),
-                    1 => Factor::constant(F::from_bits((i * 131 + t * 17 + 5) as u128)),
-                    2 => Factor::power(first_bit + (i * 3 + t) % pad_len, F::ONE), // coeff == 0
-                    _ => Factor::power(
-                        first_bit + (i * 19 + t * 37) % pad_len,
-                        F::from_bits(
-                            ((i + 1) as u128).wrapping_mul(0x5851_f42d_4c95_7f2d) ^ (t as u128),
-                        ),
-                    ),
-                };
-                factors.push(f);
-            }
-            trees.push(Tree {
-                lane: (t * 5) % (2 * width),
-                factors,
-            });
-        }
-
-        let mut expected_target = F::from_bits(0xdead_beef);
-        let mut expected_pad = vec![F::ZERO; pad_len];
-        for tree in &trees {
-            let scale = branches[tree.lane / width] * lanes[tree.lane % width];
-            for (i, &factor) in tree.factors.iter().enumerate().take(row_low.len()) {
-                expected_target +=
-                    project_factor(factor, scale * row_low[i], first_bit, &mut expected_pad);
-            }
-        }
-
-        let mut got_target = F::from_bits(0xdead_beef);
-        let got_pad = project_aux_trees_batched(
-            &trees,
-            &branches,
-            &lanes,
-            width,
-            &row_low,
-            first_bit,
-            pad_len,
-            &mut got_target,
-        );
-        assert_eq!(got_target, expected_target);
-        assert_eq!(got_pad, expected_pad);
-
-        // Verify fused_row_claim_with_rows against row_images + row_claim + scale.
-        let mut data_point = lane_point;
-        data_point.extend_from_slice(&row_point);
-        let rows_u64 = [
-            (0..shape.rows())
-                .map(|i| (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
-                .collect::<Vec<_>>(),
-            (0..shape.rows())
-                .map(|i| (i as u64).wrapping_mul(0x5851_f42d_4c95_7f2d) ^ 0x55aa)
-                .collect::<Vec<_>>(),
-        ];
-        let stored = integer_folds::row_images_u64(&POWERS, &rows_u64);
-        let mut expected_claim = row_claim(
-            shape,
-            gkr::Images::Stored(&stored),
-            &data_point,
-            expected_target,
-        )
-        .unwrap();
-        expected_claim.terms[0]
-            .0
-            .iter_mut()
-            .for_each(|v| *v *= branches[0]);
-
-        let got_claim = integer_folds::fused_row_claim_with_rows(
-            shape,
-            &POWERS,
-            RowWeights::U64(&rows_u64),
-            &data_point,
-            row_low,
-            expected_target,
-            branches[0],
-        )
-        .unwrap();
-        assert_eq!(got_claim.target, expected_claim.target);
-        assert_eq!(got_claim.terms, expected_claim.terms);
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Factor {
     // Constants have no address. A bit factor is one plus its coefficient
@@ -1683,4 +1538,149 @@ fn padding_terms(shape: Shape, start: usize, weights: &[F]) -> Vec<Weights> {
         row = 0;
     }
     terms
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{pcs::Wire, transcript::Blake2sTranscript};
+
+    #[test]
+    fn integer_product_binds_the_masked_quotient() {
+        let mut witness = Packed::new(128);
+        witness.words[0] = 3;
+        let pad_address = 64;
+        witness.words[1] = 0x55;
+        let terms = [(0, MODULUS - 9), (1, 12)];
+        let mut exchange = Exchange {
+            transcript: Blake2sTranscript::with_domain("test private congruence"),
+            wire: Wire::new(),
+            compact_work: false,
+        };
+        let factors = congruence(
+            &mut exchange,
+            &POWERS,
+            &terms,
+            3,
+            MODULUS,
+            pad_address,
+            Some(&witness),
+        )
+        .unwrap();
+        let product = |witness: &Packed| {
+            factors
+                .iter()
+                .fold(F::ONE, |value, factor| value * factor.value(witness))
+        };
+        assert_eq!(product(&witness), F::ONE);
+        witness.words[1] ^= 1;
+        assert_ne!(product(&witness), F::ONE);
+        witness.words[1] ^= 1;
+        witness.words[0] ^= 1;
+        assert_ne!(product(&witness), F::ONE);
+    }
+
+    #[test]
+    fn batched_aux_projection_and_fused_row_claim_match_reference() {
+        let shape = Shape::new(11, 3).unwrap(); // 2048 rows x 8 cols
+        let width = shape.columns() * FOLD_LANES;
+        let row_point: Vec<F> = (0..shape.log_rows())
+            .map(|i| F::from_bits(((i + 3) as u128).wrapping_mul(0x9e37_79b9_7f4a_7c15)))
+            .collect();
+        let row_low = equality_table(&row_point);
+        let lane_point: Vec<F> = (0..shape.columns_log + FOLD_LOG)
+            .map(|i| F::from_bits(((i + 7) as u128).wrapping_mul(0x2360_ed05_1fc6_5da4)))
+            .collect();
+        let lanes = equality_table(&lane_point);
+        let branch = F::from_bits(0x1234_5678_9abc_def1);
+        let branches = [F::ONE + branch, branch];
+        let first_bit = 1024usize;
+        let pad_len = 4096usize;
+
+        // Build >4096 factors across multiple trees (both Some and None addresses,
+        // including zero coefficients and constant F::ONE).
+        let mut trees = Vec::new();
+        for t in 0..4usize {
+            let mut factors = Vec::with_capacity(1500);
+            for i in 0..1500usize {
+                let f = match i % 7 {
+                    0 => Factor::constant(F::ONE),
+                    1 => Factor::constant(F::from_bits((i * 131 + t * 17 + 5) as u128)),
+                    2 => Factor::power(first_bit + (i * 3 + t) % pad_len, F::ONE), // coeff == 0
+                    _ => Factor::power(
+                        first_bit + (i * 19 + t * 37) % pad_len,
+                        F::from_bits(
+                            ((i + 1) as u128).wrapping_mul(0x5851_f42d_4c95_7f2d) ^ (t as u128),
+                        ),
+                    ),
+                };
+                factors.push(f);
+            }
+            trees.push(Tree {
+                lane: (t * 5) % (2 * width),
+                factors,
+            });
+        }
+
+        let mut expected_target = F::from_bits(0xdead_beef);
+        let mut expected_pad = vec![F::ZERO; pad_len];
+        for tree in &trees {
+            let scale = branches[tree.lane / width] * lanes[tree.lane % width];
+            for (i, &factor) in tree.factors.iter().enumerate().take(row_low.len()) {
+                expected_target +=
+                    project_factor(factor, scale * row_low[i], first_bit, &mut expected_pad);
+            }
+        }
+
+        let mut got_target = F::from_bits(0xdead_beef);
+        let got_pad = project_aux_trees_batched(
+            &trees,
+            &branches,
+            &lanes,
+            width,
+            &row_low,
+            first_bit,
+            pad_len,
+            &mut got_target,
+        );
+        assert_eq!(got_target, expected_target);
+        assert_eq!(got_pad, expected_pad);
+
+        // Verify fused_row_claim_with_rows against row_images + row_claim + scale.
+        let mut data_point = lane_point;
+        data_point.extend_from_slice(&row_point);
+        let rows_u64 = [
+            (0..shape.rows())
+                .map(|i| (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+                .collect::<Vec<_>>(),
+            (0..shape.rows())
+                .map(|i| (i as u64).wrapping_mul(0x5851_f42d_4c95_7f2d) ^ 0x55aa)
+                .collect::<Vec<_>>(),
+        ];
+        let stored = integer_folds::row_images_u64(&POWERS, &rows_u64);
+        let mut expected_claim = row_claim(
+            shape,
+            gkr::Images::Stored(&stored),
+            &data_point,
+            expected_target,
+        )
+        .unwrap();
+        expected_claim.terms[0]
+            .0
+            .iter_mut()
+            .for_each(|v| *v *= branches[0]);
+
+        let got_claim = integer_folds::fused_row_claim_with_rows(
+            shape,
+            &POWERS,
+            RowWeights::U64(&rows_u64),
+            &data_point,
+            row_low,
+            expected_target,
+            branches[0],
+        )
+        .unwrap();
+        assert_eq!(got_claim.target, expected_claim.target);
+        assert_eq!(got_claim.terms, expected_claim.terms);
+    }
 }
