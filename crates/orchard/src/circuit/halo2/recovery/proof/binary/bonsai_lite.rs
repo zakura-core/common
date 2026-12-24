@@ -5,6 +5,9 @@
 //! the public key separately.
 
 mod blake2;
+mod witness;
+
+use super::super::super::SIGHASH_BYTES;
 
 use alloc::vec::Vec;
 use blake2::{State, add, hash, initial, lit as number, seeded};
@@ -24,6 +27,10 @@ const NODE: usize = 144;
 const BYTES: usize = NODE / 8;
 const KEY: usize = 2 * BYTES;
 const CONTEXT: &[u8; 6] = b"ZcashT";
+/// Bonsai Lite domain separators, padded to the BLAKE2 personalization field.
+const MESSAGE_DOMAIN: &[u8; 16] = b"ZPQMSGv1\0\0\0\0\0\0\0\0";
+const DIGEST_DOMAIN: &[u8; 16] = b"ZPQDGSv1\0\0\0\0\0\0\0\0";
+const WOTS_DOMAIN: &[u8; 8] = b"ZPQWOTv1";
 type Bits = Vec<Wire>;
 type Index = [Wire; 32];
 
@@ -177,17 +184,11 @@ fn message_digest(layout: Layout, g: &mut Builder, tx: &[Wire], pk: &[Wire], r: 
     let seed = &pk[..NODE];
     let header = bytes(&[0, CONTEXT.len() as u8]);
     let message = [r, pk, &header, &bytes(CONTEXT), tx].concat();
-    let inner = hash(
-        layout,
-        g,
-        initial::<64>(b"ZPQMSGv1\0\0\0\0\0\0\0\0"),
-        0,
-        &message,
-    );
+    let inner = hash(layout, g, initial::<64>(MESSAGE_DOMAIN), 0, &message);
     hash(
         layout,
         g,
-        initial::<64>(b"ZPQDGSv1\0\0\0\0\0\0\0\0"),
+        initial::<64>(DIGEST_DOMAIN),
         0,
         &[r, seed, &inner].concat(),
     )
@@ -216,6 +217,20 @@ fn hashes() -> usize {
     CHAINS - sum()
 }
 
+/// Seven bits cover all possible counts of skipped chains (at most 91).
+const SWITCH_BITS: usize = 7;
+
+fn switch_sources(d: usize) -> impl Iterator<Item = usize> {
+    // At this stage a zero of rank r with x ones before it is at
+    // r + d * floor(x/d). Only odd multiples of d can move. There
+    // are HASHES possible ranks. Use the union in ascending order.
+    let mut sources = [false; CHAINS];
+    for start in (d..=sum()).step_by(2 * d) {
+        sources[start..start + hashes()].fill(true);
+    }
+    (d..CHAINS).filter(move |&i| sources[i])
+}
+
 type Switch = (usize, usize, Wire);
 
 // The signed values travel with their original chain numbers. A zero digit
@@ -228,7 +243,7 @@ fn compact(g: &mut Builder, digits: &[Wire], rows: &mut [Bits], checks: &mut Bit
         let digit = &digits[i ^ 7];
         let active = g.xor(digit, &Wire::constant(true)).unwrap();
         row.extend(number::<8>(i as u64));
-        for bit in (0..7).rev() {
+        for bit in (0..SWITCH_BITS).rev() {
             row.push(g.and(&active, &skipped[bit]).unwrap());
         }
         let mut inc = number::<8>(0);
@@ -241,21 +256,12 @@ fn compact(g: &mut Builder, digits: &[Wire], rows: &mut [Bits], checks: &mut Bit
         checks.push(g.xor(a, &b).unwrap());
     }
     let mut switches = Vec::new();
-    for bit in 0..7 {
+    for bit in 0..SWITCH_BITS {
         let d = 1 << bit;
-        // At this stage a zero of rank r with x ones before it is at
-        // r + d * floor(x/d). Only odd multiples of d can move. There
-        // are HASHES possible ranks. Use the union in ascending order.
-        let mut sources = [false; CHAINS];
-        for start in (d..=sum()).step_by(2 * d) {
-            sources[start..start + hashes()].fill(true);
-        }
         let flags: Vec<_> = rows.iter_mut().map(|r| r.pop().unwrap()).collect();
-        for (i, possible) in sources.iter().enumerate() {
-            if *possible {
-                conditional_swap(g, rows, i - d, d, &flags[i]);
-                switches.push((i - d, d, flags[i].clone()));
-            }
+        for i in switch_sources(d) {
+            conditional_swap(g, rows, i - d, d, &flags[i]);
+            switches.push((i - d, d, flags[i].clone()));
         }
     }
     switches
@@ -281,7 +287,7 @@ impl Hashes {
         let addr = pos.address(0, 0, &number(0));
         let block = [seed, &addr, message, &sig[..32]].concat();
         assert_eq!(block.len(), (2 * BYTES + 4 + 22) * 8);
-        let digits = hash(self.layout, g, initial::<32>(b"ZPQWOTv1"), 0, &block);
+        let digits = hash(self.layout, g, initial::<32>(WOTS_DOMAIN), 0, &block);
         let (chains, trailing) = sig[32..].as_chunks::<NODE>();
         assert!(trailing.is_empty());
         let mut rows: Vec<_> = chains.iter().map(|chain| chain.to_vec()).collect();
@@ -430,56 +436,30 @@ fn path_pair_preserves_both_children_in_either_direction() {
     }
 }
 
-/// The native signature lists WOTS chains by chain number. Hinoki takes the
-/// same values in hash-slot order. Each fixture stores the canonical chain
-/// number for each slot, first for the lower layer and then for the upper.
-/// These permutations come from matching the 18-byte chains before and after
-/// Bonsai #127's experiments/w375/verify.py packs vectors/lite/*-hinoki.bin.
-/// Keep the order fixed for negative cases so both verifiers see the same edit.
-fn slot_order(mode: bonsai_reference::lite::KeyMode, sig: &[u8; SIG_BYTES]) -> [u8; SIG_BYTES] {
-    use bonsai_reference::lite::{KeyMode, params};
-    let order: &[u8; CHAINS * HEIGHTS.len()] = match mode {
-        KeyMode::Regular => include_bytes!("bonsai_lite/regular-order.bin"),
-        KeyMode::Custody => include_bytes!("bonsai_lite/custody-order.bin"),
-    };
-    let mut packed = *sig;
-    let mut offset = BYTES + FORS_BYTES;
-    for (height, layer) in HEIGHTS.into_iter().zip(order.as_chunks::<CHAINS>().0) {
-        offset += params::WOTS_COUNTER_BYTES;
-        let mut seen = [false; CHAINS];
-        for (slot, &chain) in layer.iter().enumerate() {
-            let chain = usize::from(chain);
-            assert!(!seen[chain], "duplicate chain in {mode:?} fixture");
-            seen[chain] = true;
-            let src = offset + chain * BYTES;
-            let dst = offset + slot * BYTES;
-            packed[dst..dst + BYTES].copy_from_slice(&sig[src..src + BYTES]);
-        }
-        offset += (CHAINS + height) * BYTES;
-    }
-    assert_eq!(offset, SIG_BYTES);
-    packed
-}
-
 /// Compare the failure wire with the native verifier on the same fixed-width inputs.
 /// Compile one layout at a time so the two full circuits never overlap in memory.
 #[test]
 fn signature_binds_the_transaction_key_and_signature() {
-    use super::super::super::SIGHASH_BYTES;
     use bonsai_reference::lite::{self, KeyMode, SigningKey, params};
 
-    // Reproduce the public Hinoki inputs from Bonsai's tests/lite_vectors.rs.
+    // Start with Bonsai's public Hinoki vectors, then vary each input independently.
     const DIGEST: [u8; SIGHASH_BYTES] = [0x5a; SIGHASH_BYTES];
-    let records = [KeyMode::Regular, KeyMode::Custody].map(|mode| {
-        let mut secret = from_fn(|i| i as u8);
-        let seed = from_fn(|i| (i + lite::PUBLIC_KEY_BYTES + params::N * mode as usize) as u8);
-        let key = SigningKey::from_seed(mode, &mut secret, seed);
-        (
-            mode,
-            key.public_key(),
-            key.sign(&DIGEST, b"ZcashT").unwrap(),
-        )
-    });
+    let other_digest = from_fn(|i| i as u8);
+    let mut records = Vec::new();
+    for mode in [KeyMode::Regular, KeyMode::Custody] {
+        for alternate_key in [false, true] {
+            let mut secret = from_fn(|i| if alternate_key { !(i as u8) } else { i as u8 });
+            let seed = from_fn(|i| {
+                let byte = (i + lite::PUBLIC_KEY_BYTES + params::N * mode as usize) as u8;
+                if alternate_key { !byte } else { byte }
+            });
+            let key = SigningKey::from_seed(mode, &mut secret, seed);
+            for digest in [DIGEST, other_digest] {
+                let sig = key.sign(&digest, b"ZcashT").unwrap();
+                records.push((mode, key.public_key(), digest, sig));
+            }
+        }
+    }
 
     for layout in [Layout::Baseline, Layout::Group64] {
         let mut g = Builder::new()
@@ -494,7 +474,7 @@ fn signature_binds_the_transaction_key_and_signature() {
         let slot = g.wire_index(&invalid).unwrap();
         let circuit = g.build().unwrap();
 
-        for (mode, public_key, signature) in &records {
+        for (mode, public_key, tx_digest, signature) in &records {
             let check = |case: &str,
                          digest: &[u8; SIGHASH_BYTES],
                          key: &[u8; KEY],
@@ -505,23 +485,27 @@ fn signature_binds_the_transaction_key_and_signature() {
                 let witness: Vec<_> = digest
                     .iter()
                     .chain(key)
-                    .chain(&slot_order(*mode, sig))
+                    .chain(&witness::pack(digest, key, sig))
                     .copied()
                     .flat_map(super::byte_bits)
                     .collect();
                 let accepted = !circuit.evaluate(&witness).unwrap()[slot];
                 assert_eq!(accepted, native, "{layout:?} {mode:?} {case}");
             };
-            check("valid", &DIGEST, public_key, signature, true);
-            let mut digest = DIGEST;
+            check("valid", tx_digest, public_key, signature, true);
+            let mut digest = *tx_digest;
             digest[0] ^= 1;
             check("changed transaction", &digest, public_key, signature, false);
             for (case, offset) in [("public seed", 0), ("public root", params::N)] {
                 let mut changed = *public_key;
                 changed[offset] ^= 1;
-                check(case, &DIGEST, &changed, signature, false);
+                check(case, tx_digest, &changed, signature, false);
             }
 
+            // Exercise each signature component on the original digest.
+            if *tx_digest != DIGEST {
+                continue;
+            }
             // Each case changes one byte in a different part of the signed record.
             let wots = params::N + params::FORS_TREES * params::FORS_PROOF_BYTES;
             for (case, offset) in [
@@ -534,7 +518,7 @@ fn signature_binds_the_transaction_key_and_signature() {
             ] {
                 let mut changed = *signature;
                 changed[offset] ^= 1;
-                check(case, &DIGEST, public_key, &changed, false);
+                check(case, tx_digest, public_key, &changed, false);
             }
         }
     }
