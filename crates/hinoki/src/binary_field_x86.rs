@@ -192,6 +192,23 @@ pub(crate) unsafe fn independent_products_128<const N: usize>(
     }
 }
 
+/// Accumulate a single product `a * b` into Karatsuba `[lo, mid, hi]`.
+#[target_feature(enable = "pclmulqdq")]
+pub(crate) unsafe fn add_one_128(acc: &mut [u128; 3], a: u128, b: u128) {
+    unsafe {
+        let va = from_u128(a);
+        let vb = from_u128(b);
+        let lo = _mm_clmulepi64_si128::<0x00>(va, vb);
+        let hi = _mm_clmulepi64_si128::<0x11>(va, vb);
+        let ax = _mm_xor_si128(va, _mm_srli_si128::<8>(va));
+        let bx = _mm_xor_si128(vb, _mm_srli_si128::<8>(vb));
+        let mid = _mm_clmulepi64_si128::<0x00>(ax, bx);
+        acc[0] ^= to_u128(lo);
+        acc[1] ^= to_u128(mid);
+        acc[2] ^= to_u128(hi);
+    }
+}
+
 /// Accumulate `a[i] * b[i]` into Karatsuba `[lo, mid, hi]`, reducing zero times inside the loop.
 #[target_feature(enable = "pclmulqdq")]
 pub(crate) unsafe fn add_pairs_128(acc: &mut [u128; 3], a: &[F128], b: &[F128]) {
@@ -600,7 +617,65 @@ pub(crate) unsafe fn dot_interleaved_pairs_128(pairs: &[[F128; 2]], weights: &[F
 }
 
 #[target_feature(enable = "pclmulqdq")]
-pub(crate) unsafe fn batch_weights_128(weights: &mut [F128], gamma: &[F128], rows: &[Vec<F128>]) {
+pub(crate) unsafe fn mul_add_scalar_in_place_128(dst: &mut [F128], src: &[F128], scalar: F128) {
+    unsafe {
+        debug_assert_eq!(dst.len(), src.len());
+        let poly = poly_128();
+        let vs = from_u128(scalar.bits());
+        let vs_xor = _mm_xor_si128(vs, _mm_srli_si128::<8>(vs));
+        for i in 0..dst.len() {
+            let vd = load_128(dst.as_ptr().add(i));
+            let va = load_128(src.as_ptr().add(i));
+            let p = mul_const_128(va, vs, vs_xor, poly);
+            store_128(dst.as_mut_ptr().add(i), _mm_xor_si128(vd, p));
+        }
+    }
+}
+
+#[target_feature(enable = "pclmulqdq")]
+pub(crate) unsafe fn fused_row_scale_128(
+    out: &mut [F128],
+    img0: &[F128],
+    img1: &[F128],
+    alpha0: F128,
+    alpha1: F128,
+) {
+    unsafe {
+        debug_assert_eq!(out.len(), img0.len());
+        debug_assert_eq!(out.len(), img1.len());
+        let poly = poly_128();
+        let a0 = from_u128(alpha0.bits());
+        let a0x = _mm_xor_si128(a0, _mm_srli_si128::<8>(a0));
+        let a1 = from_u128(alpha1.bits());
+        let a1x = _mm_xor_si128(a1, _mm_srli_si128::<8>(a1));
+        let a01 = _mm_xor_si128(a0, a1);
+        for i in 0..out.len() {
+            let v0 = load_128(img0.as_ptr().add(i));
+            let v1 = load_128(img1.as_ptr().add(i));
+            let v0x = _mm_xor_si128(v0, _mm_srli_si128::<8>(v0));
+            let v1x = _mm_xor_si128(v1, _mm_srli_si128::<8>(v1));
+            let lo = _mm_xor_si128(
+                _mm_clmulepi64_si128::<0x00>(v0, a0),
+                _mm_clmulepi64_si128::<0x00>(v1, a1),
+            );
+            let hi = _mm_xor_si128(
+                _mm_clmulepi64_si128::<0x11>(v0, a0),
+                _mm_clmulepi64_si128::<0x11>(v1, a1),
+            );
+            let mid = _mm_xor_si128(
+                _mm_clmulepi64_si128::<0x00>(v0x, a0x),
+                _mm_clmulepi64_si128::<0x00>(v1x, a1x),
+            );
+            let cross = _mm_xor_si128(mid, _mm_xor_si128(lo, hi));
+            let coeff = _mm_xor_si128(reduce_cross_128(lo, cross, hi, poly), a01);
+            let vo = load_128(out.as_ptr().add(i));
+            store_128(out.as_mut_ptr().add(i), mul_vec_128(vo, coeff, poly));
+        }
+    }
+}
+
+#[target_feature(enable = "pclmulqdq")]
+pub(crate) unsafe fn batch_weights_slices_128(weights: &mut [F128], gamma: &[F128], rows: &[&[F128]]) {
     unsafe {
         let poly = poly_128();
         let g0 = from_u128(gamma[0].bits());
@@ -658,10 +733,26 @@ pub(crate) unsafe fn batch_weights_128(weights: &mut [F128], gamma: &[F128], row
 }
 
 #[target_feature(enable = "pclmulqdq")]
-pub(crate) unsafe fn batch_interleaved_128(
+pub(crate) unsafe fn batch_weights_128(weights: &mut [F128], gamma: &[F128], rows: &[Vec<F128>]) {
+    unsafe {
+        if rows.len() <= 16 {
+            let mut slices: [&[F128]; 16] = [&[]; 16];
+            for (dst, src) in slices.iter_mut().zip(rows) {
+                *dst = src.as_slice();
+            }
+            batch_weights_slices_128(weights, gamma, &slices[..rows.len()]);
+        } else {
+            let slices: Vec<&[F128]> = rows.iter().map(Vec::as_slice).collect();
+            batch_weights_slices_128(weights, gamma, &slices);
+        }
+    }
+}
+
+#[target_feature(enable = "pclmulqdq")]
+pub(crate) unsafe fn batch_interleaved_slices_128(
     weights: &mut [F128],
     gamma0: F128,
-    factors: &[(Vec<F128>, Vec<F128>)],
+    factors: &[(&[F128], &[F128])],
     lanes: usize,
 ) {
     unsafe {
@@ -690,6 +781,30 @@ pub(crate) unsafe fn batch_interleaved_128(
                     reduce_cross_128(lo, cross, hi, poly),
                 );
             }
+        }
+    }
+}
+
+#[target_feature(enable = "pclmulqdq")]
+pub(crate) unsafe fn batch_interleaved_128(
+    weights: &mut [F128],
+    gamma0: F128,
+    factors: &[(Vec<F128>, Vec<F128>)],
+    lanes: usize,
+) {
+    unsafe {
+        if factors.len() <= 16 {
+            let mut slices: [(&[F128], &[F128]); 16] = [(&[], &[]); 16];
+            for (dst, (o, p)) in slices.iter_mut().zip(factors) {
+                *dst = (o.as_slice(), p.as_slice());
+            }
+            batch_interleaved_slices_128(weights, gamma0, &slices[..factors.len()], lanes);
+        } else {
+            let slices: Vec<(&[F128], &[F128])> = factors
+                .iter()
+                .map(|(o, p)| (o.as_slice(), p.as_slice()))
+                .collect();
+            batch_interleaved_slices_128(weights, gamma0, &slices, lanes);
         }
     }
 }
@@ -1488,6 +1603,15 @@ pub(crate) unsafe fn mul_slices_256(a: &[F128], b: &[F128], out: &mut [F128]) {
         let poly = poly_256();
         let len = a.len();
         let mut i = 0;
+        while i + 4 <= len {
+            let va0 = load_256(a.as_ptr().add(i));
+            let vb0 = load_256(b.as_ptr().add(i));
+            let va1 = load_256(a.as_ptr().add(i + 2));
+            let vb1 = load_256(b.as_ptr().add(i + 2));
+            store_256(out.as_mut_ptr().add(i), mul_vec_256(va0, vb0, poly));
+            store_256(out.as_mut_ptr().add(i + 2), mul_vec_256(va1, vb1, poly));
+            i += 4;
+        }
         while i + 2 <= len {
             let va = load_256(a.as_ptr().add(i));
             let vb = load_256(b.as_ptr().add(i));
@@ -1510,6 +1634,15 @@ pub(crate) unsafe fn mul_assign_slice_256(a: &mut [F128], b: &[F128]) {
         let poly = poly_256();
         let len = a.len();
         let mut i = 0;
+        while i + 4 <= len {
+            let va0 = load_256(a.as_ptr().add(i));
+            let vb0 = load_256(b.as_ptr().add(i));
+            let va1 = load_256(a.as_ptr().add(i + 2));
+            let vb1 = load_256(b.as_ptr().add(i + 2));
+            store_256(a.as_mut_ptr().add(i), mul_vec_256(va0, vb0, poly));
+            store_256(a.as_mut_ptr().add(i + 2), mul_vec_256(va1, vb1, poly));
+            i += 4;
+        }
         while i + 2 <= len {
             let va = load_256(a.as_ptr().add(i));
             let vb = load_256(b.as_ptr().add(i));
@@ -1532,6 +1665,13 @@ pub(crate) unsafe fn square_slice_256(src: &[F128], dst: &mut [F128]) {
         let poly = poly_256();
         let len = src.len();
         let mut i = 0;
+        while i + 4 <= len {
+            let va0 = load_256(src.as_ptr().add(i));
+            let va1 = load_256(src.as_ptr().add(i + 2));
+            store_256(dst.as_mut_ptr().add(i), square_vec_256(va0, poly));
+            store_256(dst.as_mut_ptr().add(i + 2), square_vec_256(va1, poly));
+            i += 4;
+        }
         while i + 2 <= len {
             let va = load_256(src.as_ptr().add(i));
             store_256(dst.as_mut_ptr().add(i), square_vec_256(va, poly));
@@ -1684,6 +1824,17 @@ pub(crate) unsafe fn mul_add_scalar_into_256(
         let vs_xor = _mm256_xor_si256(vs, _mm256_srli_si256::<8>(vs));
         let len = lo.len();
         let mut i = 0;
+        while i + 4 <= len {
+            let vlo0 = load_256(lo.as_ptr().add(i));
+            let vhi0 = load_256(hi.as_ptr().add(i));
+            let vlo1 = load_256(lo.as_ptr().add(i + 2));
+            let vhi1 = load_256(hi.as_ptr().add(i + 2));
+            let p0 = mul_const_256(vhi0, vs, vs_xor, poly);
+            let p1 = mul_const_256(vhi1, vs, vs_xor, poly);
+            store_256(out.as_mut_ptr().add(i), _mm256_xor_si256(vlo0, p0));
+            store_256(out.as_mut_ptr().add(i + 2), _mm256_xor_si256(vlo1, p1));
+            i += 4;
+        }
         while i + 2 <= len {
             let vlo = load_256(lo.as_ptr().add(i));
             let vhi = load_256(hi.as_ptr().add(i));
@@ -1706,6 +1857,172 @@ pub(crate) unsafe fn mul_add_scalar_into_256(
 }
 
 #[target_feature(enable = "avx2,vpclmulqdq")]
+pub(crate) unsafe fn mul_add_scalar_in_place_256(dst: &mut [F128], src: &[F128], scalar: F128) {
+    unsafe {
+        debug_assert_eq!(dst.len(), src.len());
+        let poly = poly_256();
+        let vs = broadcast_256(scalar);
+        let vs_xor = _mm256_xor_si256(vs, _mm256_srli_si256::<8>(vs));
+        let len = dst.len();
+        let mut i = 0;
+        while i + 4 <= len {
+            let vd0 = load_256(dst.as_ptr().add(i));
+            let va0 = load_256(src.as_ptr().add(i));
+            let vd1 = load_256(dst.as_ptr().add(i + 2));
+            let va1 = load_256(src.as_ptr().add(i + 2));
+            let p0 = mul_const_256(va0, vs, vs_xor, poly);
+            let p1 = mul_const_256(va1, vs, vs_xor, poly);
+            store_256(dst.as_mut_ptr().add(i), _mm256_xor_si256(vd0, p0));
+            store_256(dst.as_mut_ptr().add(i + 2), _mm256_xor_si256(vd1, p1));
+            i += 4;
+        }
+        while i + 2 <= len {
+            let vd = load_256(dst.as_ptr().add(i));
+            let va = load_256(src.as_ptr().add(i));
+            let p = mul_const_256(va, vs, vs_xor, poly);
+            store_256(dst.as_mut_ptr().add(i), _mm256_xor_si256(vd, p));
+            i += 2;
+        }
+        if i < len {
+            let vd = load_128(dst.as_ptr().add(i));
+            let va = load_128(src.as_ptr().add(i));
+            let p = mul_const_128(
+                va,
+                _mm256_castsi256_si128(vs),
+                _mm256_castsi256_si128(vs_xor),
+                _mm256_castsi256_si128(poly),
+            );
+            store_128(dst.as_mut_ptr().add(i), _mm_xor_si128(vd, p));
+        }
+    }
+}
+
+#[target_feature(enable = "avx2,vpclmulqdq")]
+pub(crate) unsafe fn fused_row_scale_256(
+    out: &mut [F128],
+    img0: &[F128],
+    img1: &[F128],
+    alpha0: F128,
+    alpha1: F128,
+) {
+    unsafe {
+        debug_assert_eq!(out.len(), img0.len());
+        debug_assert_eq!(out.len(), img1.len());
+        let poly = poly_256();
+        let a0 = broadcast_256(alpha0);
+        let a0x = _mm256_xor_si256(a0, _mm256_srli_si256::<8>(a0));
+        let a1 = broadcast_256(alpha1);
+        let a1x = _mm256_xor_si256(a1, _mm256_srli_si256::<8>(a1));
+        let a01 = _mm256_xor_si256(a0, a1);
+        let len = out.len();
+        let mut i = 0;
+        while i + 4 <= len {
+            let u0 = load_256(img0.as_ptr().add(i));
+            let v0 = load_256(img1.as_ptr().add(i));
+            let u1 = load_256(img0.as_ptr().add(i + 2));
+            let v1 = load_256(img1.as_ptr().add(i + 2));
+            let u0x = _mm256_xor_si256(u0, _mm256_srli_si256::<8>(u0));
+            let v0x = _mm256_xor_si256(v0, _mm256_srli_si256::<8>(v0));
+            let u1x = _mm256_xor_si256(u1, _mm256_srli_si256::<8>(u1));
+            let v1x = _mm256_xor_si256(v1, _mm256_srli_si256::<8>(v1));
+
+            let lo0 = _mm256_xor_si256(
+                _mm256_clmulepi64_epi128::<0x00>(u0, a0),
+                _mm256_clmulepi64_epi128::<0x00>(v0, a1),
+            );
+            let hi0 = _mm256_xor_si256(
+                _mm256_clmulepi64_epi128::<0x11>(u0, a0),
+                _mm256_clmulepi64_epi128::<0x11>(v0, a1),
+            );
+            let mid0 = _mm256_xor_si256(
+                _mm256_clmulepi64_epi128::<0x00>(u0x, a0x),
+                _mm256_clmulepi64_epi128::<0x00>(v0x, a1x),
+            );
+            let lo1 = _mm256_xor_si256(
+                _mm256_clmulepi64_epi128::<0x00>(u1, a0),
+                _mm256_clmulepi64_epi128::<0x00>(v1, a1),
+            );
+            let hi1 = _mm256_xor_si256(
+                _mm256_clmulepi64_epi128::<0x11>(u1, a0),
+                _mm256_clmulepi64_epi128::<0x11>(v1, a1),
+            );
+            let mid1 = _mm256_xor_si256(
+                _mm256_clmulepi64_epi128::<0x00>(u1x, a0x),
+                _mm256_clmulepi64_epi128::<0x00>(v1x, a1x),
+            );
+            let c0 = _mm256_xor_si256(
+                reduce_cross_256(lo0, _mm256_xor_si256(mid0, _mm256_xor_si256(lo0, hi0)), hi0, poly),
+                a01,
+            );
+            let c1 = _mm256_xor_si256(
+                reduce_cross_256(lo1, _mm256_xor_si256(mid1, _mm256_xor_si256(lo1, hi1)), hi1, poly),
+                a01,
+            );
+            let o0 = load_256(out.as_ptr().add(i));
+            let o1 = load_256(out.as_ptr().add(i + 2));
+            store_256(out.as_mut_ptr().add(i), mul_vec_256(o0, c0, poly));
+            store_256(out.as_mut_ptr().add(i + 2), mul_vec_256(o1, c1, poly));
+            i += 4;
+        }
+        while i + 2 <= len {
+            let u0 = load_256(img0.as_ptr().add(i));
+            let v0 = load_256(img1.as_ptr().add(i));
+            let u0x = _mm256_xor_si256(u0, _mm256_srli_si256::<8>(u0));
+            let v0x = _mm256_xor_si256(v0, _mm256_srli_si256::<8>(v0));
+            let lo0 = _mm256_xor_si256(
+                _mm256_clmulepi64_epi128::<0x00>(u0, a0),
+                _mm256_clmulepi64_epi128::<0x00>(v0, a1),
+            );
+            let hi0 = _mm256_xor_si256(
+                _mm256_clmulepi64_epi128::<0x11>(u0, a0),
+                _mm256_clmulepi64_epi128::<0x11>(v0, a1),
+            );
+            let mid0 = _mm256_xor_si256(
+                _mm256_clmulepi64_epi128::<0x00>(u0x, a0x),
+                _mm256_clmulepi64_epi128::<0x00>(v0x, a1x),
+            );
+            let c0 = _mm256_xor_si256(
+                reduce_cross_256(lo0, _mm256_xor_si256(mid0, _mm256_xor_si256(lo0, hi0)), hi0, poly),
+                a01,
+            );
+            let o0 = load_256(out.as_ptr().add(i));
+            store_256(out.as_mut_ptr().add(i), mul_vec_256(o0, c0, poly));
+            i += 2;
+        }
+        if i < len {
+            let poly128 = _mm256_castsi256_si128(poly);
+            let a0_128 = _mm256_castsi256_si128(a0);
+            let a0x_128 = _mm256_castsi256_si128(a0x);
+            let a1_128 = _mm256_castsi256_si128(a1);
+            let a1x_128 = _mm256_castsi256_si128(a1x);
+            let a01_128 = _mm256_castsi256_si128(a01);
+            let u0 = load_128(img0.as_ptr().add(i));
+            let v0 = load_128(img1.as_ptr().add(i));
+            let u0x = _mm_xor_si128(u0, _mm_srli_si128::<8>(u0));
+            let v0x = _mm_xor_si128(v0, _mm_srli_si128::<8>(v0));
+            let lo = _mm_xor_si128(
+                _mm_clmulepi64_si128::<0x00>(u0, a0_128),
+                _mm_clmulepi64_si128::<0x00>(v0, a1_128),
+            );
+            let hi = _mm_xor_si128(
+                _mm_clmulepi64_si128::<0x11>(u0, a0_128),
+                _mm_clmulepi64_si128::<0x11>(v0, a1_128),
+            );
+            let mid = _mm_xor_si128(
+                _mm_clmulepi64_si128::<0x00>(u0x, a0x_128),
+                _mm_clmulepi64_si128::<0x00>(v0x, a1x_128),
+            );
+            let c0 = _mm_xor_si128(
+                reduce_cross_128(lo, _mm_xor_si128(mid, _mm_xor_si128(lo, hi)), hi, poly128),
+                a01_128,
+            );
+            let o0 = load_128(out.as_ptr().add(i));
+            store_128(out.as_mut_ptr().add(i), mul_vec_128(o0, c0, poly128));
+        }
+    }
+}
+
+#[target_feature(enable = "avx2,vpclmulqdq")]
 pub(crate) unsafe fn bind_pairs_256(values: &mut [F128], x: F128) {
     unsafe {
         let half = values.len() / 2;
@@ -1714,6 +2031,27 @@ pub(crate) unsafe fn bind_pairs_256(values: &mut [F128], x: F128) {
         let vx_xor = _mm256_xor_si256(vx, _mm256_srli_si256::<8>(vx));
         let ptr = values.as_mut_ptr();
         let mut i = 0;
+        while i + 4 <= half {
+            let p0 = load_256(ptr.add(2 * i));
+            let p1 = load_256(ptr.add(2 * i + 2));
+            let p2 = load_256(ptr.add(2 * i + 4));
+            let p3 = load_256(ptr.add(2 * i + 6));
+            let lo0 = _mm256_permute2x128_si256::<0x20>(p0, p1);
+            let hi0 = _mm256_permute2x128_si256::<0x31>(p0, p1);
+            let lo1 = _mm256_permute2x128_si256::<0x20>(p2, p3);
+            let hi1 = _mm256_permute2x128_si256::<0x31>(p2, p3);
+            let res0 = _mm256_xor_si256(
+                lo0,
+                mul_const_256(_mm256_xor_si256(lo0, hi0), vx, vx_xor, poly),
+            );
+            let res1 = _mm256_xor_si256(
+                lo1,
+                mul_const_256(_mm256_xor_si256(lo1, hi1), vx, vx_xor, poly),
+            );
+            store_256(ptr.add(i), res0);
+            store_256(ptr.add(i + 2), res1);
+            i += 4;
+        }
         while i + 2 <= half {
             // Pair 0 at (2i, 2i+1), Pair 1 at (2i+2, 2i+3).
             let p0 = load_256(ptr.add(2 * i)); // [v[2i],   v[2i+1]]
@@ -1752,6 +2090,23 @@ pub(crate) unsafe fn bind_halves_256(lo: &mut [F128], hi: &[F128], x: F128) {
         let vx_xor = _mm256_xor_si256(vx, _mm256_srli_si256::<8>(vx));
         let len = lo.len();
         let mut i = 0;
+        while i + 4 <= len {
+            let vlo0 = load_256(lo.as_ptr().add(i));
+            let vhi0 = load_256(hi.as_ptr().add(i));
+            let vlo1 = load_256(lo.as_ptr().add(i + 2));
+            let vhi1 = load_256(hi.as_ptr().add(i + 2));
+            let res0 = _mm256_xor_si256(
+                vlo0,
+                mul_const_256(_mm256_xor_si256(vlo0, vhi0), vx, vx_xor, poly),
+            );
+            let res1 = _mm256_xor_si256(
+                vlo1,
+                mul_const_256(_mm256_xor_si256(vlo1, vhi1), vx, vx_xor, poly),
+            );
+            store_256(lo.as_mut_ptr().add(i), res0);
+            store_256(lo.as_mut_ptr().add(i + 2), res1);
+            i += 4;
+        }
         while i + 2 <= len {
             let vlo = load_256(lo.as_ptr().add(i));
             let vhi = load_256(hi.as_ptr().add(i));
@@ -2101,7 +2456,11 @@ pub(crate) unsafe fn dot_interleaved_pairs_256(pairs: &[[F128; 2]], weights: &[F
 }
 
 #[target_feature(enable = "avx2,vpclmulqdq")]
-pub(crate) unsafe fn batch_weights_256(weights: &mut [F128], gamma: &[F128], rows: &[Vec<F128>]) {
+pub(crate) unsafe fn batch_weights_slices_256(
+    weights: &mut [F128],
+    gamma: &[F128],
+    rows: &[&[F128]],
+) {
     unsafe {
         let poly = poly_256();
         let g0 = broadcast_256(gamma[0]);
@@ -2117,6 +2476,43 @@ pub(crate) unsafe fn batch_weights_256(weights: &mut [F128], gamma: &[F128], row
         }
         let len = weights.len();
         let mut i = 0;
+        if cached {
+            while i + 4 <= len {
+                let w0 = load_256(weights.as_ptr().add(i));
+                let w1 = load_256(weights.as_ptr().add(i + 2));
+                let w0x = _mm256_xor_si256(w0, _mm256_srli_si256::<8>(w0));
+                let w1x = _mm256_xor_si256(w1, _mm256_srli_si256::<8>(w1));
+                let mut lo0 = _mm256_clmulepi64_epi128::<0x00>(w0, g0);
+                let mut hi0 = _mm256_clmulepi64_epi128::<0x11>(w0, g0);
+                let mut mid0 = _mm256_clmulepi64_epi128::<0x00>(w0x, g0x);
+                let mut lo1 = _mm256_clmulepi64_epi128::<0x00>(w1, g0);
+                let mut hi1 = _mm256_clmulepi64_epi128::<0x11>(w1, g0);
+                let mut mid1 = _mm256_clmulepi64_epi128::<0x00>(w1x, g0x);
+                for r in 0..nrows {
+                    let v0 = load_256(rows[r].as_ptr().add(i));
+                    let v1 = load_256(rows[r].as_ptr().add(i + 2));
+                    let v0x = _mm256_xor_si256(v0, _mm256_srli_si256::<8>(v0));
+                    let v1x = _mm256_xor_si256(v1, _mm256_srli_si256::<8>(v1));
+                    lo0 = _mm256_xor_si256(lo0, _mm256_clmulepi64_epi128::<0x00>(v0, gs[r].0));
+                    hi0 = _mm256_xor_si256(hi0, _mm256_clmulepi64_epi128::<0x11>(v0, gs[r].0));
+                    mid0 = _mm256_xor_si256(mid0, _mm256_clmulepi64_epi128::<0x00>(v0x, gs[r].1));
+                    lo1 = _mm256_xor_si256(lo1, _mm256_clmulepi64_epi128::<0x00>(v1, gs[r].0));
+                    hi1 = _mm256_xor_si256(hi1, _mm256_clmulepi64_epi128::<0x11>(v1, gs[r].0));
+                    mid1 = _mm256_xor_si256(mid1, _mm256_clmulepi64_epi128::<0x00>(v1x, gs[r].1));
+                }
+                let cross0 = _mm256_xor_si256(mid0, _mm256_xor_si256(lo0, hi0));
+                let cross1 = _mm256_xor_si256(mid1, _mm256_xor_si256(lo1, hi1));
+                store_256(
+                    weights.as_mut_ptr().add(i),
+                    reduce_cross_256(lo0, cross0, hi0, poly),
+                );
+                store_256(
+                    weights.as_mut_ptr().add(i + 2),
+                    reduce_cross_256(lo1, cross1, hi1, poly),
+                );
+                i += 4;
+            }
+        }
         while i + 2 <= len {
             let w = load_256(weights.as_ptr().add(i));
             let wx = _mm256_xor_si256(w, _mm256_srli_si256::<8>(w));
@@ -2177,15 +2573,31 @@ pub(crate) unsafe fn batch_weights_256(weights: &mut [F128], gamma: &[F128], row
 }
 
 #[target_feature(enable = "avx2,vpclmulqdq")]
-pub(crate) unsafe fn batch_interleaved_256(
+pub(crate) unsafe fn batch_weights_256(weights: &mut [F128], gamma: &[F128], rows: &[Vec<F128>]) {
+    unsafe {
+        if rows.len() <= 16 {
+            let mut slices: [&[F128]; 16] = [&[]; 16];
+            for (dst, src) in slices.iter_mut().zip(rows) {
+                *dst = src.as_slice();
+            }
+            batch_weights_slices_256(weights, gamma, &slices[..rows.len()]);
+        } else {
+            let slices: Vec<&[F128]> = rows.iter().map(Vec::as_slice).collect();
+            batch_weights_slices_256(weights, gamma, &slices);
+        }
+    }
+}
+
+#[target_feature(enable = "avx2,vpclmulqdq")]
+pub(crate) unsafe fn batch_interleaved_slices_256(
     weights: &mut [F128],
     gamma0: F128,
-    factors: &[(Vec<F128>, Vec<F128>)],
+    factors: &[(&[F128], &[F128])],
     lanes: usize,
 ) {
     unsafe {
         if lanes < 2 || !lanes.is_multiple_of(2) {
-            batch_interleaved_128(weights, gamma0, factors, lanes);
+            batch_interleaved_slices_128(weights, gamma0, factors, lanes);
             return;
         }
         let poly = poly_256();
@@ -2203,6 +2615,49 @@ pub(crate) unsafe fn batch_interleaved_256(
                 }
             }
             let mut j = 0;
+            if cached {
+                while j + 4 <= lanes {
+                    let w0 = load_256(chunk.as_ptr().add(j));
+                    let w1 = load_256(chunk.as_ptr().add(j + 2));
+                    let w0x = _mm256_xor_si256(w0, _mm256_srli_si256::<8>(w0));
+                    let w1x = _mm256_xor_si256(w1, _mm256_srli_si256::<8>(w1));
+                    let mut lo0 = _mm256_clmulepi64_epi128::<0x00>(w0, g0);
+                    let mut hi0 = _mm256_clmulepi64_epi128::<0x11>(w0, g0);
+                    let mut mid0 = _mm256_clmulepi64_epi128::<0x00>(w0x, g0x);
+                    let mut lo1 = _mm256_clmulepi64_epi128::<0x00>(w1, g0);
+                    let mut hi1 = _mm256_clmulepi64_epi128::<0x11>(w1, g0);
+                    let mut mid1 = _mm256_clmulepi64_epi128::<0x00>(w1x, g0x);
+                    for f in 0..nfac {
+                        let p0 = load_256(factors[f].1.as_ptr().add(j));
+                        let p1 = load_256(factors[f].1.as_ptr().add(j + 2));
+                        let p0x = _mm256_xor_si256(p0, _mm256_srli_si256::<8>(p0));
+                        let p1x = _mm256_xor_si256(p1, _mm256_srli_si256::<8>(p1));
+                        lo0 = _mm256_xor_si256(lo0, _mm256_clmulepi64_epi128::<0x00>(p0, outers[f].0));
+                        hi0 = _mm256_xor_si256(hi0, _mm256_clmulepi64_epi128::<0x11>(p0, outers[f].0));
+                        mid0 = _mm256_xor_si256(
+                            mid0,
+                            _mm256_clmulepi64_epi128::<0x00>(p0x, outers[f].1),
+                        );
+                        lo1 = _mm256_xor_si256(lo1, _mm256_clmulepi64_epi128::<0x00>(p1, outers[f].0));
+                        hi1 = _mm256_xor_si256(hi1, _mm256_clmulepi64_epi128::<0x11>(p1, outers[f].0));
+                        mid1 = _mm256_xor_si256(
+                            mid1,
+                            _mm256_clmulepi64_epi128::<0x00>(p1x, outers[f].1),
+                        );
+                    }
+                    let cross0 = _mm256_xor_si256(mid0, _mm256_xor_si256(lo0, hi0));
+                    let cross1 = _mm256_xor_si256(mid1, _mm256_xor_si256(lo1, hi1));
+                    store_256(
+                        chunk.as_mut_ptr().add(j),
+                        reduce_cross_256(lo0, cross0, hi0, poly),
+                    );
+                    store_256(
+                        chunk.as_mut_ptr().add(j + 2),
+                        reduce_cross_256(lo1, cross1, hi1, poly),
+                    );
+                    j += 4;
+                }
+            }
             while j + 2 <= lanes {
                 let w = load_256(chunk.as_ptr().add(j));
                 let wx = _mm256_xor_si256(w, _mm256_srli_si256::<8>(w));
@@ -2238,6 +2693,30 @@ pub(crate) unsafe fn batch_interleaved_256(
                 );
                 j += 2;
             }
+        }
+    }
+}
+
+#[target_feature(enable = "avx2,vpclmulqdq")]
+pub(crate) unsafe fn batch_interleaved_256(
+    weights: &mut [F128],
+    gamma0: F128,
+    factors: &[(Vec<F128>, Vec<F128>)],
+    lanes: usize,
+) {
+    unsafe {
+        if factors.len() <= 16 {
+            let mut slices: [(&[F128], &[F128]); 16] = [(&[], &[]); 16];
+            for (dst, (o, p)) in slices.iter_mut().zip(factors) {
+                *dst = (o.as_slice(), p.as_slice());
+            }
+            batch_interleaved_slices_256(weights, gamma0, &slices[..factors.len()], lanes);
+        } else {
+            let slices: Vec<(&[F128], &[F128])> = factors
+                .iter()
+                .map(|(o, p)| (o.as_slice(), p.as_slice()))
+                .collect();
+            batch_interleaved_slices_256(weights, gamma0, &slices, lanes);
         }
     }
 }
@@ -3227,5 +3706,310 @@ pub(crate) unsafe fn triple_products_4_256(
         store_256(rs.as_mut_ptr(), r0);
         store_256(rs.as_mut_ptr().add(2), r1);
         (gs, ls, rs)
+    }
+}
+
+// ============================================================================
+// BitLinearMap: VEX-256 GFNI (`avx2,gfni`) and AVX2 `vpshufb` (ZERO AVX-512!)
+// ============================================================================
+
+/// Transpose 8 consecutive `F128` elements (`src[0..8]`) into 8 `__m128i` pairs
+/// where `out[k]` has byte `2*k` of all 8 elements in its low 64 bits and byte
+/// `2*k + 1` of all 8 elements in its high 64 bits.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn transpose_8x16_in(src: *const F128) -> [__m128i; 8] {
+    unsafe {
+        let a0 = _mm256_loadu_si256(src.cast::<__m256i>());
+        let a1 = _mm256_loadu_si256(src.add(2).cast::<__m256i>());
+        let a2 = _mm256_loadu_si256(src.add(4).cast::<__m256i>());
+        let a3 = _mm256_loadu_si256(src.add(6).cast::<__m256i>());
+
+        let x0 = _mm256_permute2x128_si256::<0x20>(a0, a2); // [e0 | e4]
+        let x1 = _mm256_permute2x128_si256::<0x31>(a0, a2); // [e1 | e5]
+        let x2 = _mm256_permute2x128_si256::<0x20>(a1, a3); // [e2 | e6]
+        let x3 = _mm256_permute2x128_si256::<0x31>(a1, a3); // [e3 | e7]
+
+        let s0 = _mm256_unpacklo_epi8(x0, x1);
+        let s1 = _mm256_unpackhi_epi8(x0, x1);
+        let s2 = _mm256_unpacklo_epi8(x2, x3);
+        let s3 = _mm256_unpackhi_epi8(x2, x3);
+
+        let t0 = _mm256_unpacklo_epi16(s0, s2);
+        let t1 = _mm256_unpackhi_epi16(s0, s2);
+        let t2 = _mm256_unpacklo_epi16(s1, s3);
+        let t3 = _mm256_unpackhi_epi16(s1, s3);
+
+        let lo0 = _mm256_castsi256_si128(t0);
+        let hi0 = _mm256_extracti128_si256::<1>(t0);
+        let lo1 = _mm256_castsi256_si128(t1);
+        let hi1 = _mm256_extracti128_si256::<1>(t1);
+        let lo2 = _mm256_castsi256_si128(t2);
+        let hi2 = _mm256_extracti128_si256::<1>(t2);
+        let lo3 = _mm256_castsi256_si128(t3);
+        let hi3 = _mm256_extracti128_si256::<1>(t3);
+
+        [
+            _mm_unpacklo_epi32(lo0, hi0),
+            _mm_unpackhi_epi32(lo0, hi0),
+            _mm_unpacklo_epi32(lo1, hi1),
+            _mm_unpackhi_epi32(lo1, hi1),
+            _mm_unpacklo_epi32(lo2, hi2),
+            _mm_unpackhi_epi32(lo2, hi2),
+            _mm_unpacklo_epi32(lo3, hi3),
+            _mm_unpackhi_epi32(lo3, hi3),
+        ]
+    }
+}
+
+/// 2 KiB GFNI matrix plan for evaluating a GF(2)-linear map `F128 -> F128`
+/// using pure VEX-256 `vgf2p8affineqb` (`avx2,gfni`, zero AVX-512).
+#[repr(C, align(32))]
+pub(crate) struct BitLinearGfni {
+    // mats[g][k] holds 4 8x8 GF(2) affine matrices for input byte `g`:
+    //   k=0: output bytes [0, 2, 8, 10]
+    //   k=1: output bytes [1, 3, 9, 11]
+    //   k=2: output bytes [4, 6, 12, 14]
+    //   k=3: output bytes [5, 7, 13, 15]
+    mats: [[[u64; 4]; 4]; 16],
+    groups: usize,
+}
+
+impl BitLinearGfni {
+    pub(crate) fn from_tables(tables: &[[F128; 256]]) -> Self {
+        const OUT_ORDER: [[usize; 4]; 4] = [
+            [0, 2, 8, 10],
+            [1, 3, 9, 11],
+            [4, 6, 12, 14],
+            [5, 7, 13, 15],
+        ];
+        let groups = tables.len().min(16);
+        let mut mats = [[[0u64; 4]; 4]; 16];
+        for g in 0..groups {
+            let basis: [[u8; 16]; 8] = core::array::from_fn(|k| tables[g][1 << k].to_bytes());
+            for (k, &out_bytes) in OUT_ORDER.iter().enumerate() {
+                for (q, &o) in out_bytes.iter().enumerate() {
+                    let mut rows = [0u8; 8];
+                    for (bit_in, b_bytes) in basis.iter().enumerate() {
+                        let out_b = b_bytes[o];
+                        for bit_out in 0..8 {
+                            if (out_b >> bit_out) & 1 != 0 {
+                                rows[7 - bit_out] |= 1 << bit_in;
+                            }
+                        }
+                    }
+                    mats[g][k][q] = u64::from_le_bytes(rows);
+                }
+            }
+        }
+        Self { mats, groups }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2,gfni")]
+unsafe fn bit_linear_8_gfni(plan: &BitLinearGfni, src: *const F128, dst: *mut F128) {
+    unsafe {
+        let u = transpose_8x16_in(src);
+        let mut acc0 = _mm256_setzero_si256();
+        let mut acc1 = _mm256_setzero_si256();
+        let mut acc2 = _mm256_setzero_si256();
+        let mut acc3 = _mm256_setzero_si256();
+
+        for g in 0..plan.groups {
+            let pair = u[g >> 1];
+            let xg = if (g & 1) == 0 {
+                _mm256_broadcastq_epi64(pair)
+            } else {
+                _mm256_broadcastq_epi64(_mm_unpackhi_epi64(pair, pair))
+            };
+            let mptr = plan.mats[g].as_ptr().cast::<__m256i>();
+            let m0 = _mm256_load_si256(mptr);
+            let m1 = _mm256_load_si256(mptr.add(1));
+            let m2 = _mm256_load_si256(mptr.add(2));
+            let m3 = _mm256_load_si256(mptr.add(3));
+            acc0 = _mm256_xor_si256(acc0, _mm256_gf2p8affine_epi64_epi8::<0>(xg, m0));
+            acc1 = _mm256_xor_si256(acc1, _mm256_gf2p8affine_epi64_epi8::<0>(xg, m1));
+            acc2 = _mm256_xor_si256(acc2, _mm256_gf2p8affine_epi64_epi8::<0>(xg, m2));
+            acc3 = _mm256_xor_si256(acc3, _mm256_gf2p8affine_epi64_epi8::<0>(xg, m3));
+        }
+
+        let p0 = _mm256_unpacklo_epi8(acc0, acc1);
+        let p1 = _mm256_unpackhi_epi8(acc0, acc1);
+        let p2 = _mm256_unpacklo_epi8(acc2, acc3);
+        let p3 = _mm256_unpackhi_epi8(acc2, acc3);
+
+        let q0 = _mm256_unpacklo_epi16(p0, p1);
+        let q1 = _mm256_unpackhi_epi16(p0, p1);
+        let q2 = _mm256_unpacklo_epi16(p2, p3);
+        let q3 = _mm256_unpackhi_epi16(p2, p3);
+
+        let r0 = _mm256_unpacklo_epi32(q0, q2);
+        let r1 = _mm256_unpackhi_epi32(q0, q2);
+        let r2 = _mm256_unpacklo_epi32(q1, q3);
+        let r3 = _mm256_unpackhi_epi32(q1, q3);
+
+        for (m, r) in [r0, r1, r2, r3].into_iter().enumerate() {
+            let lo = _mm256_castsi256_si128(r);
+            let hi = _mm256_extracti128_si256::<1>(r);
+            _mm_storeu_si128(dst.add(2 * m).cast::<__m128i>(), _mm_unpacklo_epi64(lo, hi));
+            _mm_storeu_si128(
+                dst.add(2 * m + 1).cast::<__m128i>(),
+                _mm_unpackhi_epi64(lo, hi),
+            );
+        }
+    }
+}
+
+#[target_feature(enable = "avx2,gfni")]
+pub(crate) unsafe fn bit_linear_apply_gfni(
+    plan: &BitLinearGfni,
+    input: &[F128],
+    out: &mut [F128],
+) {
+    unsafe {
+        debug_assert_eq!(input.len(), out.len());
+        let len = input.len();
+        let mut i = 0;
+        while i + 8 <= len {
+            bit_linear_8_gfni(plan, input.as_ptr().add(i), out.as_mut_ptr().add(i));
+            i += 8;
+        }
+        let rem = len - i;
+        if rem > 0 {
+            let mut in_buf = [F128::ZERO; 8];
+            let mut out_buf = [F128::ZERO; 8];
+            in_buf[..rem].copy_from_slice(&input[i..]);
+            bit_linear_8_gfni(plan, in_buf.as_ptr(), out_buf.as_mut_ptr());
+            out[i..].copy_from_slice(&out_buf[..rem]);
+        }
+    }
+}
+
+/// 8 KiB nibble-table plan for evaluating a GF(2)-linear map `F128 -> F128`
+/// using pure VEX-256 AVX2 `vpshufb` (zero AVX-512, L1d-resident).
+#[repr(C, align(32))]
+pub(crate) struct BitLinearAvx2 {
+    // nib_tables[2*g + 0] = low nibble of byte g; nib_tables[2*g + 1] = high nibble of byte g.
+    // nib_tables[n][k] packs [output byte k LUT (16B) | output byte k+8 LUT (16B)].
+    nib_tables: [[[[u8; 16]; 2]; 8]; 32],
+    groups: usize,
+}
+
+impl BitLinearAvx2 {
+    pub(crate) fn from_tables(tables: &[[F128; 256]]) -> Self {
+        let groups = tables.len().min(16);
+        let mut nib_tables = [[[[0u8; 16]; 2]; 8]; 32];
+        for g in 0..groups {
+            for nib in 0..16 {
+                let lo_bytes = tables[g][nib].to_bytes();
+                let hi_bytes = tables[g][nib << 4].to_bytes();
+                for k in 0..8 {
+                    nib_tables[2 * g][k][0][nib] = lo_bytes[k];
+                    nib_tables[2 * g][k][1][nib] = lo_bytes[k + 8];
+                    nib_tables[2 * g + 1][k][0][nib] = hi_bytes[k];
+                    nib_tables[2 * g + 1][k][1][nib] = hi_bytes[k + 8];
+                }
+            }
+        }
+        Self { nib_tables, groups }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn bit_linear_16_avx2(plan: &BitLinearAvx2, src: *const F128, dst: *mut F128) {
+    unsafe {
+        let ua = transpose_8x16_in(src);
+        let ub = transpose_8x16_in(src.add(8));
+        let mask_0f = _mm_set1_epi8(0x0f);
+        let mut acc = [_mm256_setzero_si256(); 8];
+
+        for g in 0..plan.groups {
+            let k = g >> 1;
+            let raw = if (g & 1) == 0 {
+                _mm_unpacklo_epi64(ua[k], ub[k])
+            } else {
+                _mm_unpackhi_epi64(ua[k], ub[k])
+            };
+            let lo_idx = _mm256_broadcastsi128_si256(_mm_and_si128(raw, mask_0f));
+            let hi_idx =
+                _mm256_broadcastsi128_si256(_mm_and_si128(_mm_srli_epi16::<4>(raw), mask_0f));
+
+            let lo_ptr = plan.nib_tables[2 * g].as_ptr().cast::<__m256i>();
+            let hi_ptr = plan.nib_tables[2 * g + 1].as_ptr().cast::<__m256i>();
+            for out_k in 0..8 {
+                let tl = _mm256_load_si256(lo_ptr.add(out_k));
+                let th = _mm256_load_si256(hi_ptr.add(out_k));
+                let vl = _mm256_shuffle_epi8(tl, lo_idx);
+                let vh = _mm256_shuffle_epi8(th, hi_idx);
+                acc[out_k] = _mm256_xor_si256(acc[out_k], _mm256_xor_si256(vl, vh));
+            }
+        }
+
+        // Transpose 16 output bytes x 16 elements back to 16 contiguous F128s.
+        let s0 = _mm256_unpacklo_epi8(acc[0], acc[1]);
+        let s1 = _mm256_unpackhi_epi8(acc[0], acc[1]);
+        let s2 = _mm256_unpacklo_epi8(acc[2], acc[3]);
+        let s3 = _mm256_unpackhi_epi8(acc[2], acc[3]);
+        let s4 = _mm256_unpacklo_epi8(acc[4], acc[5]);
+        let s5 = _mm256_unpackhi_epi8(acc[4], acc[5]);
+        let s6 = _mm256_unpacklo_epi8(acc[6], acc[7]);
+        let s7 = _mm256_unpackhi_epi8(acc[6], acc[7]);
+
+        let t0 = _mm256_unpacklo_epi16(s0, s2);
+        let t1 = _mm256_unpackhi_epi16(s0, s2);
+        let t2 = _mm256_unpacklo_epi16(s1, s3);
+        let t3 = _mm256_unpackhi_epi16(s1, s3);
+        let t4 = _mm256_unpacklo_epi16(s4, s6);
+        let t5 = _mm256_unpackhi_epi16(s4, s6);
+        let t6 = _mm256_unpacklo_epi16(s5, s7);
+        let t7 = _mm256_unpackhi_epi16(s5, s7);
+
+        let u = [
+            _mm256_unpacklo_epi32(t0, t4),
+            _mm256_unpackhi_epi32(t0, t4),
+            _mm256_unpacklo_epi32(t1, t5),
+            _mm256_unpackhi_epi32(t1, t5),
+            _mm256_unpacklo_epi32(t2, t6),
+            _mm256_unpackhi_epi32(t2, t6),
+            _mm256_unpacklo_epi32(t3, t7),
+            _mm256_unpackhi_epi32(t3, t7),
+        ];
+
+        for (m, v) in u.into_iter().enumerate() {
+            let lo = _mm256_castsi256_si128(v);
+            let hi = _mm256_extracti128_si256::<1>(v);
+            _mm_storeu_si128(dst.add(2 * m).cast::<__m128i>(), _mm_unpacklo_epi64(lo, hi));
+            _mm_storeu_si128(
+                dst.add(2 * m + 1).cast::<__m128i>(),
+                _mm_unpackhi_epi64(lo, hi),
+            );
+        }
+    }
+}
+
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn bit_linear_apply_avx2(
+    plan: &BitLinearAvx2,
+    input: &[F128],
+    out: &mut [F128],
+) {
+    unsafe {
+        debug_assert_eq!(input.len(), out.len());
+        let len = input.len();
+        let mut i = 0;
+        while i + 16 <= len {
+            bit_linear_16_avx2(plan, input.as_ptr().add(i), out.as_mut_ptr().add(i));
+            i += 16;
+        }
+        let rem = len - i;
+        if rem > 0 {
+            let mut in_buf = [F128::ZERO; 16];
+            let mut out_buf = [F128::ZERO; 16];
+            in_buf[..rem].copy_from_slice(&input[i..]);
+            bit_linear_16_avx2(plan, in_buf.as_ptr(), out_buf.as_mut_ptr());
+            out[i..].copy_from_slice(&out_buf[..rem]);
+        }
     }
 }

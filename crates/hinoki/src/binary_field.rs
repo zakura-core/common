@@ -30,6 +30,18 @@ fn use_opt_vpclmul256() -> bool {
         && is_x86_feature_detected!("vpclmulqdq")
 }
 
+#[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+#[inline]
+fn use_opt_gfni() -> bool {
+    is_x86_feature_detected!("avx2") && is_x86_feature_detected!("gfni")
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+#[inline]
+fn use_opt_avx2() -> bool {
+    is_x86_feature_detected!("avx2")
+}
+
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct F128(u128);
@@ -343,7 +355,7 @@ impl ProductSum {
         if use_opt_pclmul128() {
             // SAFETY: `use_opt_pclmul128()` verified PCLMULQDQ support.
             unsafe {
-                x86::add_pairs_128(&mut self.0, &[left], &[right]);
+                x86::add_one_128(&mut self.0, left.0, right.0);
             }
             return;
         }
@@ -792,6 +804,80 @@ pub(crate) fn mul_add_scalar_into(lo: &[F128], hi: &[F128], out: &mut [F128], sc
 }
 
 #[allow(dead_code, unsafe_code)]
+pub(crate) fn mul_add_scalar_in_place(dst: &mut [F128], src: &[F128], scalar: F128) {
+    assert_eq!(dst.len(), src.len());
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_endian = "little",
+        feature = "experimental-field"
+    ))]
+    if dst.len() >= 2 && use_opt_vpclmul256() {
+        // SAFETY: `use_opt_vpclmul256()` verified AVX2 + VPCLMULQDQ support.
+        unsafe {
+            x86::mul_add_scalar_in_place_256(dst, src, scalar);
+        }
+        return;
+    }
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_endian = "little",
+        feature = "experimental-field"
+    ))]
+    if use_opt_pclmul128() {
+        // SAFETY: `use_opt_pclmul128()` verified PCLMULQDQ support.
+        unsafe {
+            x86::mul_add_scalar_in_place_128(dst, src, scalar);
+        }
+        return;
+    }
+    for (d, &s) in dst.iter_mut().zip(src) {
+        *d += s * scalar;
+    }
+}
+
+/// Fused row scaling for BitZ integer folds:
+/// `out[i] *= (img0[i] + 1) * alpha0 + (img1[i] + 1) * alpha1`.
+#[allow(dead_code, unsafe_code)]
+pub(crate) fn fused_row_scale(
+    out: &mut [F128],
+    img0: &[F128],
+    img1: &[F128],
+    alpha0: F128,
+    alpha1: F128,
+) {
+    assert_eq!(out.len(), img0.len());
+    assert_eq!(out.len(), img1.len());
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_endian = "little",
+        feature = "experimental-field"
+    ))]
+    if out.len() >= 2 && use_opt_vpclmul256() {
+        // SAFETY: `use_opt_vpclmul256()` verified AVX2 + VPCLMULQDQ support.
+        unsafe {
+            x86::fused_row_scale_256(out, img0, img1, alpha0, alpha1);
+        }
+        return;
+    }
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_endian = "little",
+        feature = "experimental-field"
+    ))]
+    if use_opt_pclmul128() {
+        // SAFETY: `use_opt_pclmul128()` verified PCLMULQDQ support.
+        unsafe {
+            x86::fused_row_scale_128(out, img0, img1, alpha0, alpha1);
+        }
+        return;
+    }
+    let a01 = alpha0 + alpha1;
+    for ((o, &i0), &i1) in out.iter_mut().zip(img0).zip(img1) {
+        *o *= i0 * alpha0 + i1 * alpha1 + a01;
+    }
+}
+
+#[allow(dead_code, unsafe_code)]
 pub(crate) fn bind_pairs_in_place(values: &mut [F128], x: F128) {
     #[cfg(all(
         target_arch = "x86_64",
@@ -1069,6 +1155,199 @@ pub(crate) fn batch_interleaved_kernel(
             *w = sum.sum();
         }
     }
+}
+
+#[allow(dead_code, unsafe_code)]
+pub(crate) fn batch_weights_slices_kernel(weights: &mut [F128], gamma: &[F128], rows: &[&[F128]]) {
+    assert_eq!(gamma.len(), rows.len() + 1);
+    assert!(rows.iter().all(|row| row.len() == weights.len()));
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_endian = "little",
+        feature = "experimental-field"
+    ))]
+    if weights.len() >= 2 && use_opt_vpclmul256() {
+        // SAFETY: `use_opt_vpclmul256()` verified AVX2 + VPCLMULQDQ support.
+        unsafe {
+            x86::batch_weights_slices_256(weights, gamma, rows);
+        }
+        return;
+    }
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_endian = "little",
+        feature = "experimental-field"
+    ))]
+    if use_opt_pclmul128() {
+        // SAFETY: `use_opt_pclmul128()` verified PCLMULQDQ support.
+        unsafe {
+            x86::batch_weights_slices_128(weights, gamma, rows);
+        }
+        return;
+    }
+    let (&weight, coefficients) = gamma.split_first().unwrap();
+    for (i, entry) in weights.iter_mut().enumerate() {
+        let mut sum = ProductSum::default();
+        sum.add(weight, *entry);
+        for (&coefficient, row) in coefficients.iter().zip(rows) {
+            sum.add(coefficient, row[i]);
+        }
+        *entry = sum.sum();
+    }
+}
+
+#[allow(dead_code, unsafe_code)]
+pub(crate) fn batch_interleaved_slices_kernel(
+    weights: &mut [F128],
+    gamma0: F128,
+    factors: &[(&[F128], &[F128])],
+    lanes: usize,
+) {
+    assert!(lanes > 0 && weights.len().is_multiple_of(lanes));
+    assert!(
+        factors
+            .iter()
+            .all(|(outer, powers)| outer.len() >= weights.len() / lanes && powers.len() >= lanes)
+    );
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_endian = "little",
+        feature = "experimental-field"
+    ))]
+    if lanes >= 2 && lanes.is_multiple_of(2) && use_opt_vpclmul256() {
+        // SAFETY: `use_opt_vpclmul256()` verified AVX2 + VPCLMULQDQ support.
+        unsafe {
+            x86::batch_interleaved_slices_256(weights, gamma0, factors, lanes);
+        }
+        return;
+    }
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_endian = "little",
+        feature = "experimental-field"
+    ))]
+    if use_opt_pclmul128() {
+        // SAFETY: `use_opt_pclmul128()` verified PCLMULQDQ support.
+        unsafe {
+            x86::batch_interleaved_slices_128(weights, gamma0, factors, lanes);
+        }
+        return;
+    }
+    for (i, chunk) in weights.chunks_exact_mut(lanes).enumerate() {
+        for (j, w) in chunk.iter_mut().enumerate() {
+            let mut sum = ProductSum::default();
+            sum.add(gamma0, *w);
+            for (outer, powers) in factors {
+                sum.add(outer[i], powers[j]);
+            }
+            *w = sum.sum();
+        }
+    }
+}
+
+/// Apply a GF(2)-linear map represented by byte lookup tables (`<= 16` byte
+/// groups) to `input`, writing into `out`.
+///
+/// Dispatches at runtime to VEX-256 GFNI (`avx2,gfni`, 2 KiB matrix, zero
+/// AVX-512), then VEX-256 AVX2 `vpshufb` (8 KiB nibble tables, zero AVX-512),
+/// then a portable L1-friendly split pass.
+#[allow(unsafe_code)]
+pub(crate) fn bit_linear_apply_into(tables: &[[F128; 256]], input: &[F128], out: &mut [F128]) {
+    assert_eq!(input.len(), out.len());
+    if input.is_empty() {
+        return;
+    }
+    if tables.is_empty() {
+        out.fill(F128::ZERO);
+        return;
+    }
+    #[cfg(feature = "multicore")]
+    let par = input.len() >= 4096 && crate::multicore::current_num_threads() > 1;
+    #[cfg(not(feature = "multicore"))]
+    let par = false;
+
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_endian = "little",
+        feature = "experimental-field"
+    ))]
+    if use_opt_gfni() {
+        let plan = x86::BitLinearGfni::from_tables(tables);
+        #[cfg(feature = "multicore")]
+        if par {
+            use crate::multicore::prelude::*;
+            const TILE: usize = 2048;
+            input
+                .par_chunks(TILE)
+                .zip(out.par_chunks_mut(TILE))
+                .for_each(|(src, dst)| {
+                    // SAFETY: `use_opt_gfni()` verified AVX2 + GFNI support.
+                    unsafe { x86::bit_linear_apply_gfni(&plan, src, dst) };
+                });
+            return;
+        }
+        // SAFETY: `use_opt_gfni()` verified AVX2 + GFNI support.
+        unsafe { x86::bit_linear_apply_gfni(&plan, input, out) };
+        return;
+    }
+
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_endian = "little",
+        feature = "experimental-field"
+    ))]
+    if use_opt_avx2() {
+        let plan = x86::BitLinearAvx2::from_tables(tables);
+        #[cfg(feature = "multicore")]
+        if par {
+            use crate::multicore::prelude::*;
+            const TILE: usize = 2048;
+            input
+                .par_chunks(TILE)
+                .zip(out.par_chunks_mut(TILE))
+                .for_each(|(src, dst)| {
+                    // SAFETY: `use_opt_avx2()` verified AVX2 support.
+                    unsafe { x86::bit_linear_apply_avx2(&plan, src, dst) };
+                });
+            return;
+        }
+        // SAFETY: `use_opt_avx2()` verified AVX2 support.
+        unsafe { x86::bit_linear_apply_avx2(&plan, input, out) };
+        return;
+    }
+
+    // Portable L1-friendly nibble-table fallback (8 KiB total tables).
+    let groups = tables.len().min(16);
+    let mut lo_nib = [[F128::ZERO; 16]; 16];
+    let mut hi_nib = [[F128::ZERO; 16]; 16];
+    for g in 0..groups {
+        for nib in 0..16 {
+            lo_nib[g][nib] = tables[g][nib];
+            hi_nib[g][nib] = tables[g][nib << 4];
+        }
+    }
+    let apply_chunk = |src: &[F128], dst: &mut [F128]| {
+        for (&w, o) in src.iter().zip(dst.iter_mut()) {
+            let bytes = w.to_bytes();
+            let mut acc = F128::ZERO;
+            for g in 0..groups {
+                let b = bytes[g] as usize;
+                acc += lo_nib[g][b & 0x0f] + hi_nib[g][b >> 4];
+            }
+            *o = acc;
+        }
+    };
+    #[cfg(feature = "multicore")]
+    if par {
+        use crate::multicore::prelude::*;
+        const TILE: usize = 2048;
+        input
+            .par_chunks(TILE)
+            .zip(out.par_chunks_mut(TILE))
+            .for_each(|(src, dst)| apply_chunk(src, dst));
+        return;
+    }
+    apply_chunk(input, out);
 }
 
 #[allow(dead_code, unsafe_code)]
@@ -1905,6 +2184,122 @@ mod tests {
                     assert_eq!(out256, ref_prod[..len]);
                     x86::square_slice_256(&a[..len], &mut out256);
                     assert_eq!(out256, ref_sq[..len]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn new_slice_kernels_and_bit_linear_backends_match_reference() {
+        let mut state = 0x55aa_1357_9bdf_2468_ace0_1122_3344_5566u128;
+        let mut next = || {
+            state = state
+                .wrapping_mul(0x2360_ed05_1fc6_5da4_4385_df64_9fcc_f645)
+                .wrapping_add(0x5851_f42d_4c95_7f2d_1405_7b7e_f767_814f);
+            state ^ (state >> 67)
+        };
+        let a: Vec<F128> = (0..137).map(|_| F128(next())).collect();
+        let b: Vec<F128> = (0..137).map(|_| F128(next())).collect();
+        let c: Vec<F128> = (0..137).map(|_| F128(next())).collect();
+        let alpha0 = F128(next());
+        let alpha1 = F128(next());
+
+        for len in [0usize, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 63, 64, 137] {
+            let mut dst = a[..len].to_vec();
+            mul_add_scalar_in_place(&mut dst, &b[..len], alpha0);
+            for i in 0..len {
+                assert_eq!(dst[i], a[i] + b[i] * alpha0, "mul_add_in_place len={len}");
+            }
+
+            let mut out = a[..len].to_vec();
+            fused_row_scale(&mut out, &b[..len], &c[..len], alpha0, alpha1);
+            for i in 0..len {
+                let exp = a[i] * ((b[i] + F128::ONE) * alpha0 + (c[i] + F128::ONE) * alpha1);
+                assert_eq!(out[i], exp, "fused_row_scale len={len}");
+            }
+
+            let gamma = [alpha0, alpha1, F128(next())];
+            let mut w_slice = a[..len].to_vec();
+            batch_weights_slices_kernel(&mut w_slice, &gamma, &[&b[..len], &c[..len]]);
+            let mut w_vec = a[..len].to_vec();
+            batch_weights_kernel(&mut w_vec, &gamma, &[b[..len].to_vec(), c[..len].to_vec()]);
+            assert_eq!(w_slice, w_vec, "batch_weights_slices len={len}");
+        }
+
+        // batch_interleaved_slices_kernel
+        for lanes in [1usize, 2, 4, 8, 16] {
+            let rows = 13;
+            let len = rows * lanes;
+            let mut w_s: Vec<F128> = (0..len).map(|_| F128(next())).collect();
+            let mut w_v = w_s.clone();
+            let o0: Vec<F128> = (0..rows).map(|_| F128(next())).collect();
+            let p0: Vec<F128> = (0..lanes).map(|_| F128(next())).collect();
+            let o1: Vec<F128> = (0..rows).map(|_| F128(next())).collect();
+            let p1: Vec<F128> = (0..lanes).map(|_| F128(next())).collect();
+            batch_interleaved_slices_kernel(
+                &mut w_s,
+                alpha0,
+                &[(&o0, &p0), (&o1, &p1)],
+                lanes,
+            );
+            batch_interleaved_kernel(&mut w_v, alpha0, &[(o0, p0), (o1, p1)], lanes);
+            assert_eq!(w_s, w_v, "batch_interleaved_slices lanes={lanes}");
+        }
+
+        // BitLinearMap backends (GFNI, AVX2 vpshufb, portable) across bit counts & lengths.
+        for nbits in [0usize, 1, 5, 8, 13, 64, 125, 128] {
+            let coeffs: Vec<F128> = (0..nbits).map(|_| F128(next())).collect();
+            let tables: Vec<[F128; 256]> = coeffs
+                .chunks(8)
+                .map(|bits| {
+                    let mut table = [F128::ZERO; 256];
+                    for (i, &bit) in bits.iter().enumerate() {
+                        let n = 1 << i;
+                        for j in 0..n {
+                            table[j + n] = table[j] + bit;
+                        }
+                    }
+                    for i in (1 << bits.len())..table.len() {
+                        table[i] = table[i % (1 << bits.len())];
+                    }
+                    table
+                })
+                .collect();
+            for len in [0usize, 1, 7, 8, 9, 15, 16, 17, 65] {
+                let input = &a[..len];
+                let expected: Vec<F128> = input
+                    .iter()
+                    .map(|w| {
+                        w.to_bytes()
+                            .iter()
+                            .zip(&tables)
+                            .fold(F128::ZERO, |s, (&byte, t)| s + t[byte as usize])
+                    })
+                    .collect();
+
+                let mut out = vec![F128::ZERO; len];
+                bit_linear_apply_into(&tables, input, &mut out);
+                assert_eq!(out, expected, "dispatch nbits={nbits} len={len}");
+
+                #[cfg(all(
+                    target_arch = "x86_64",
+                    target_endian = "little",
+                    feature = "experimental-field"
+                ))]
+                {
+                    if use_opt_gfni() {
+                        let plan = x86::BitLinearGfni::from_tables(&tables);
+                        let mut gfni_out = vec![F128::ZERO; len];
+                        unsafe { x86::bit_linear_apply_gfni(&plan, input, &mut gfni_out) };
+                        assert_eq!(gfni_out, expected, "gfni nbits={nbits} len={len}");
+                    }
+                    if use_opt_avx2() {
+                        let plan = x86::BitLinearAvx2::from_tables(&tables);
+                        let mut avx2_out = vec![F128::ZERO; len];
+                        unsafe { x86::bit_linear_apply_avx2(&plan, input, &mut avx2_out) };
+                        assert_eq!(avx2_out, expected, "avx2 nbits={nbits} len={len}");
+                    }
                 }
             }
         }

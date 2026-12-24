@@ -655,39 +655,25 @@ impl BitLinearMap {
             .fold(F::ZERO, |sum, (&byte, table)| sum + table[byte as usize])
     }
 
+    #[allow(dead_code)]
+    pub(super) fn apply_into(&self, input: &[F], out: &mut [F]) {
+        assert_eq!(input.len(), out.len());
+        if crate::binary_field::opt_f_enabled() {
+            crate::binary_field::bit_linear_apply_into(&self.tables, input, out);
+            return;
+        }
+        use crate::multicore::prelude::*;
+        input
+            .into_par_iter()
+            .zip(out.into_par_iter())
+            .for_each(|(word, dst)| *dst = self.at(0, &word.to_bytes()));
+    }
+
     pub(super) fn apply_slice(&self, input: &[F]) -> Vec<F> {
         use crate::multicore::prelude::*;
-        let mut out = vec![F::ZERO; input.len()];
         if crate::binary_field::opt_f_enabled() {
-            let lo_tables = &self.tables[..8.min(self.tables.len())];
-            let hi_tables = if self.tables.len() > 8 {
-                &self.tables[8..]
-            } else {
-                &[]
-            };
-            const TILE: usize = 1024;
-            #[cfg(feature = "multicore")]
-            let iter = input.par_chunks(TILE).zip(out.par_chunks_mut(TILE));
-            #[cfg(not(feature = "multicore"))]
-            let iter = input.chunks(TILE).zip(out.chunks_mut(TILE));
-            iter.for_each(|(src, dst)| {
-                for (&w, o) in src.iter().zip(dst.iter_mut()) {
-                    let lo = (w.bits() as u64).to_le_bytes();
-                    *o = lo
-                        .iter()
-                        .zip(lo_tables)
-                        .fold(F::ZERO, |s, (&b, t)| s + t[b as usize]);
-                }
-                if !hi_tables.is_empty() {
-                    for (&w, o) in src.iter().zip(dst.iter_mut()) {
-                        let hi = ((w.bits() >> 64) as u64).to_le_bytes();
-                        *o = hi
-                            .iter()
-                            .zip(hi_tables)
-                            .fold(*o, |s, (&b, t)| s + t[b as usize]);
-                    }
-                }
-            });
+            let mut out = vec![F::ZERO; input.len()];
+            self.apply_into(input, &mut out);
             return out;
         }
         input
