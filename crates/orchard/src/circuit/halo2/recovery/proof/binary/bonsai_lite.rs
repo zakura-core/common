@@ -1,6 +1,6 @@
-//! Experimental Bonsai Lite signature verification in a Hinoki binary circuit.
-//! Group64 uses a shorter template for the first 64 eligible hashes, reuses
-//! wires, and shares path ordering work.
+//! Bonsai Lite signature verification in a Hinoki binary circuit.
+//! The verifier uses a shorter template for the first 64 eligible single-node
+//! hashes, reuses wires, and shares path ordering work.
 //! The caller must constrain the returned failure bit to zero and authenticate
 //! the public key separately.
 
