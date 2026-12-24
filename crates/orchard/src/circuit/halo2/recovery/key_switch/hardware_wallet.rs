@@ -6,6 +6,8 @@
 use alloc::vec::Vec;
 use core::fmt;
 
+use zeroize::Zeroize;
+
 use crate::{
     keys::{FullViewingKey, SpendingKey},
     note::PRF_EXPAND_PERSONALIZATION,
@@ -117,6 +119,13 @@ impl KeyCommitment {
 #[derive(Clone)]
 pub struct KeyCommitmentTrapdoor([u8; KEY_BYTES]);
 
+/// Overwrites `r`.
+impl Drop for KeyCommitmentTrapdoor {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
 impl fmt::Debug for KeyCommitmentTrapdoor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Deliberately redacted: the trapdoor hides the committed keys.
@@ -147,6 +156,13 @@ impl KeyCommitmentTrapdoor {
 /// commitment is the wallet's, so keep it as private as those keys.
 #[derive(Clone)]
 pub struct TrapdoorSecret([u8; KEY_BYTES]);
+
+/// Overwrites `s`.
+impl Drop for TrapdoorSecret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 impl fmt::Debug for TrapdoorSecret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -220,6 +236,14 @@ pub struct DeviceSecrets {
     /// The secret that the key commitment's trapdoor comes from, with the Bonsai
     /// public key as `extra`. The device shares it with the phone it pairs with.
     pub trapdoor_secret: TrapdoorSecret,
+}
+
+/// Overwrites the Bonsai secret. The trapdoor secret overwrites itself, and the
+/// public seed is public.
+impl Drop for DeviceSecrets {
+    fn drop(&mut self) {
+        self.bonsai_secret.zeroize();
+    }
 }
 
 impl fmt::Debug for DeviceSecrets {
