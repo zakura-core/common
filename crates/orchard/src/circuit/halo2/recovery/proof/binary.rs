@@ -22,8 +22,8 @@ use super::super::{
 };
 use super::layout::LEAF_FIELDS;
 
-#[cfg(all(test, feature = "w375-circuit"))]
-mod w375;
+#[cfg(all(test, feature = "bonsai-lite"))]
+mod bonsai_lite;
 
 /// Bit width of a serialized Pasta field element, including its unused high bit.
 const FIELD_BITS: usize = FIELD_BYTES * u8::BITS as usize;

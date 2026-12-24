@@ -1,4 +1,4 @@
-//! Experimental Bonsai W375 signature verification in a Hinoki binary circuit.
+//! Experimental Bonsai Lite signature verification in a Hinoki binary circuit.
 //! Both layouts check the same signature. Group64 uses a shorter template for
 //! the first 64 eligible hashes, reuses wires, and shares path ordering work.
 //! The caller must constrain the returned failure bit to zero and authenticate
@@ -207,7 +207,7 @@ fn finish(g: &mut Builder, mut checks: Bits, node: &[Wire], root: &[Wire]) -> Wi
 }
 
 const CHAINS: usize = NODE;
-/// Fixed W375 digit sum.
+/// Fixed Bonsai Lite digit sum.
 fn sum() -> usize {
     91
 }
@@ -432,10 +432,11 @@ fn path_pair_preserves_both_children_in_either_direction() {
 
 /// Evaluate the signature gadget directly, without a Recovery proof or registration.
 #[test]
-#[ignore = "requires a synthetic W375_PACKET with public key, transaction digest and signature"]
+#[ignore = "requires a synthetic BONSAI_LITE_PACKET with public key, transaction digest and signature"]
 fn signature_binds_the_transaction_key_and_signature() {
     const DIGEST_BYTES: usize = 32;
-    let path = std::env::var_os("W375_PACKET").expect("supply a synthetic W375 packet");
+    let path =
+        std::env::var_os("BONSAI_LITE_PACKET").expect("supply a synthetic Bonsai Lite packet");
     let packet = std::fs::read(path).unwrap();
     assert_eq!(packet.len(), KEY + DIGEST_BYTES + SIG_BYTES);
     let (pk, rest) = packet.split_at(KEY);
