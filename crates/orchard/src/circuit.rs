@@ -20,20 +20,27 @@ use halo2 as selected;
 #[cfg(feature = "backend-sensei")]
 use sensei as selected;
 
+#[cfg(feature = "recovery-circuit")]
+pub(crate) use halo2::gadget::{
+    AddInstruction,
+    add_chip::{AddChip, AddConfig},
+    assign_free_advice,
+};
+
 pub use crate::Proof;
+/// A checked fixture for benchmarking the experimental Ironwood recovery prover.
+#[cfg(feature = "recovery-circuit")]
+pub use crate::recovery::RecoveryBenchmarkFixture;
+/// The experimental key switch authorization ZKP, which a hardware wallet makes.
+#[cfg(feature = "recovery-circuit")]
+pub use crate::recovery::{
+    KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
+};
 #[cfg(feature = "prover")]
 pub(crate) use selected::Circuit;
 #[cfg(feature = "prover")]
 pub use selected::ProvingKey;
-/// A checked fixture for benchmarking the experimental Ironwood recovery prover.
-#[cfg(feature = "recovery-circuit")]
-pub use selected::RecoveryBenchmarkFixture;
 pub use selected::VerifyingKey;
-/// The experimental key switch authorization ZKP, which a hardware wallet makes.
-#[cfg(feature = "recovery-circuit")]
-pub use selected::{
-    KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
-};
 
 /// Selects which version of the Orchard Action circuit to build.
 ///
