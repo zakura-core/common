@@ -63,12 +63,9 @@ test-dev-graph = [
     "plotters/ttf",
 ]
 # Gadgets that delegate hashes to binary circuits in the experimental Hinoki backend.
-unstable-hinoki = [
-    "dep:blake2b_simd",
-    "dep:hinoki",
-    "halo2_proofs/unstable-hinoki",
-    "hinoki/unstable-temporary-products",
-]
+unstable-hinoki = ["dep:blake2b_simd", "dep:hinoki", "halo2_proofs/unstable-hinoki"]
+# Opt in to binary BLAKE2 with temporary products. Existing layouts are unchanged.
+unstable-hinoki-temporary-products = ["unstable-hinoki", "hinoki/unstable-temporary-products"]
 
 [[bench]]
 name = "poseidon"

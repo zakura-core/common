@@ -19,6 +19,7 @@ use super::{
 const WORD_BITS: usize = u64::BITS as usize;
 const BLOCK_BITS: usize = BLOCK_BYTES * u8::BITS as usize;
 
+#[cfg(feature = "unstable-hinoki-temporary-products")]
 #[path = "blake2b_temporary.rs"]
 pub mod temporary;
 
@@ -244,6 +245,7 @@ enum CompressionLayout {
     Standard,
     Chained,
     Aligned,
+    #[cfg(feature = "unstable-hinoki-temporary-products")]
     Temporary(temporary::Block),
 }
 
@@ -318,6 +320,7 @@ fn compress<const W: usize>(
             circuit.projection_boundary();
             BLOCK_WORDS
         }
+        #[cfg(feature = "unstable-hinoki-temporary-products")]
         CompressionLayout::Temporary(plan) => {
             plan.prepare(circuit, &mut block, &mut state, h, bits.len())?
         }
@@ -333,6 +336,7 @@ fn compress<const W: usize>(
         for (lane, positions) in MIX_COLUMNS.into_iter().enumerate() {
             let pair = order.as_chunks::<2>().0[lane];
             let mixing = match layout {
+                #[cfg(feature = "unstable-hinoki-temporary-products")]
                 CompressionLayout::Temporary(_) => Mixing::Temporary {
                     // The last four mixes are the diagonal step of the final round.
                     final_use: round + 1 == rounds && lane >= MIX_COLUMNS.len() / 2,
@@ -361,6 +365,7 @@ fn compress<const W: usize>(
             CompressionLayout::Chained if !last => {
                 try_word(|bit| circuit.derive(next[bit].clone()))?
             }
+            #[cfg(feature = "unstable-hinoki-temporary-products")]
             CompressionLayout::Temporary(plan) => plan.commit(circuit, i, next)?,
             _ => commit_word(circuit, next)?,
         };
