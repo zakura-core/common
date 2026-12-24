@@ -88,21 +88,43 @@ impl<const N: usize> RecoveryKey<N> {
         layout: layout::Layout<N>,
         profile: OpeningProfile<'_>,
     ) -> Result<Self, String> {
+        let layout::Layout {
+            leaves,
+            roots,
+            hashes,
+            circuit_layout,
+        } = layout;
+        let circuit_layout = if cfg!(feature = "experimental-hinoki") {
+            Some(circuit_layout)
+        } else {
+            drop(circuit_layout);
+            None
+        };
         let (binary, recipe) = binary::compile(
             BinaryCircuitBuilder::new().with_constant_folding(),
-            layout.leaves,
-            layout.roots,
-            &layout.hashes,
+            leaves,
+            roots,
+            &hashes,
             PRF_WORD_BUDGET,
         )?;
-        let key = HinokiKey::from_circuit_with_separated_binary(
-            const { row_log(N) },
-            circuit,
-            TRANSCRIPT_DOMAIN,
-            instance_shape(N),
-            binary,
-            profile,
-        )?;
+        let key = if let Some(circuit_layout) = circuit_layout {
+            HinokiKey::from_layout_with_separated_binary(
+                circuit_layout,
+                TRANSCRIPT_DOMAIN,
+                instance_shape(N),
+                binary,
+                profile,
+            )?
+        } else {
+            HinokiKey::from_circuit_with_separated_binary(
+                const { row_log(N) },
+                circuit,
+                TRANSCRIPT_DOMAIN,
+                instance_shape(N),
+                binary,
+                profile,
+            )?
+        };
         Ok(Self { key, recipe })
     }
 

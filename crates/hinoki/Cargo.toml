@@ -38,6 +38,7 @@ proptest = "1"
 runtime-pclmul = []
 experimental-field = ["runtime-pclmul"]
 experimental-hash = []
+experimental-circuit = []
 default = ["multicore"]
 multicore = ["halo2_proofs/multicore", "dep:maybe-rayon", "maybe-rayon/threads"]
 

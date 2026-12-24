@@ -28,6 +28,7 @@ pub(super) struct Layout<const N: usize> {
     pub(super) roots: [[CellAddress; ROOT_LIMBS]; N],
     /// Every delegated BLAKE2b call, in synthesis order.
     pub(super) hashes: Vec<CapturedHash>,
+    pub(super) circuit_layout: CircuitLayout,
 }
 
 impl<const N: usize> Layout<N> {
@@ -134,6 +135,7 @@ impl<const N: usize> Layout<N> {
             leaves,
             roots,
             hashes,
+            circuit_layout: synthesized,
         })
     }
 }

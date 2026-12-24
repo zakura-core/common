@@ -69,6 +69,8 @@ libc = "0.2"
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [features]
+# Opt into the Recovery proving and verification fast paths.
+experimental-hinoki = ["recovery-circuit", "hinoki/experimental-circuit", "hinoki/experimental-field", "hinoki/experimental-hash"]
 backend-halo2 = ["dep:orchard-legacy"]
 backend-sensei = ["dep:sensei"]
 # Wallet key derivation and spending transaction construction, enabled by default.
