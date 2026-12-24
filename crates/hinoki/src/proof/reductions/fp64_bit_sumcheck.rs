@@ -4,6 +4,9 @@
 //! batches the resulting bounded integer column identities in Fq² after
 //! receiving the XOR-masked column sums.
 
+#[cfg(feature = "multicore")]
+use std::sync::OnceLock;
+
 use ff::PrimeField;
 use pasta_curves::pallas::Base as Fp;
 
@@ -14,6 +17,8 @@ use super::{
     masked_pallas,
     sumcheck::{Round, SumcheckField, eq_table, eval_round, replay},
 };
+#[cfg(feature = "multicore")]
+use crate::multicore::prelude::*;
 use crate::{
     circuit::relation::{Packed, Relation, WordShape},
     fp64_field::Fq2,
@@ -50,6 +55,9 @@ pub(in crate::proof) struct Layout {
     limb_counts: Vec<u8>,
     chunks: BitChunks,
     column_bits: usize,
+    #[cfg(feature = "multicore")]
+    #[cfg_attr(feature = "device-key", serde(skip))]
+    slot_offsets: OnceLock<Vec<u32>>,
 }
 
 pub(in crate::proof) struct Proof {
@@ -81,6 +89,25 @@ impl Layout {
             limb_counts,
             chunks,
             column_bits,
+            #[cfg(feature = "multicore")]
+            slot_offsets: OnceLock::new(),
+        })
+    }
+
+    pub(in crate::proof) fn discard_prover_data(&mut self) {
+        self.chunks.discard_prover_data();
+    }
+
+    #[cfg(feature = "multicore")]
+    fn slot_offsets(&self) -> &[u32] {
+        self.slot_offsets.get_or_init(|| {
+            let mut offsets = Vec::with_capacity(self.limb_counts.len());
+            let mut acc = 0u32;
+            for &count in &self.limb_counts {
+                offsets.push(acc);
+                acc += u32::from(count);
+            }
+            offsets
         })
     }
 
@@ -136,6 +163,45 @@ impl Layout {
     }
 
     fn column_sums(&self, digits: &[[u32; LIMBS]], witness: &Packed) -> [u64; COLUMNS] {
+        #[cfg(feature = "multicore")]
+        if self.limb_counts.len() >= 2048
+            && cfg!(feature = "experimental-circuit")
+            && crate::multicore::current_num_threads() > 1
+        {
+            let chunk = (self.limb_counts.len() / 16).max(2048);
+            let offsets = self.slot_offsets();
+            let intervals = self.chunks.raw_intervals();
+            return self
+                .limb_counts
+                .par_chunks(chunk)
+                .enumerate()
+                .map(|(chunk_idx, counts)| {
+                    let base_slot = chunk_idx * chunk;
+                    let mut sums = [0u64; COLUMNS];
+                    for (local, &count) in counts.iter().enumerate() {
+                        let slot = base_slot + local;
+                        let first = offsets[slot] as usize;
+                        let slot_digits = &digits[slot];
+                        for digit in 0..usize::from(count) {
+                            let value = witness.read(intervals[first + digit].word());
+                            let columns = &mut sums[digit..digit + LIMBS];
+                            for (&d, sum) in slot_digits.iter().zip(columns) {
+                                *sum += value * u64::from(d);
+                            }
+                        }
+                    }
+                    sums
+                })
+                .reduce(
+                    || [0u64; COLUMNS],
+                    |mut a, b| {
+                        for (x, y) in a.iter_mut().zip(b) {
+                            *x += y;
+                        }
+                        a
+                    },
+                );
+        }
         let mut sums = [0; COLUMNS];
         for ((slot, digit), word) in self.limbs().zip(self.chunks.intervals()) {
             let value = witness.read(word);
@@ -172,17 +238,73 @@ impl Layout {
         masks: &[[Fq2; 2]],
         transcript: &mut Blake2sTranscript,
     ) -> Option<(Proof, Terminal)> {
+        #[cfg(feature = "multicore")]
+        let parallel = cfg!(feature = "experimental-circuit")
+            && pallas_weights.len() >= 2048
+            && crate::multicore::current_num_threads() > 1;
+        #[cfg(feature = "multicore")]
+        let digit_table: Vec<_> = if parallel {
+            pallas_weights.par_iter().copied().map(digits).collect()
+        } else {
+            pallas_weights.iter().copied().map(digits).collect()
+        };
+        #[cfg(not(feature = "multicore"))]
         let digit_table: Vec<_> = pallas_weights.iter().copied().map(digits).collect();
         let clear = self.column_sums(&digit_table, witness);
         let mask = (1 << self.column_bits) - 1;
         let columns = std::array::from_fn(|i| clear[i] ^ (column_pads[i] & mask));
         let mixes = self.mixes(&columns, transcript)?;
         let coordinates = mixes.map(Fq2::raw_coordinates);
-        let mut weights = Vec::with_capacity(self.chunks.intervals().len());
-        weights.extend(
-            self.limbs()
-                .map(|(slot, digit)| limb_weight(&digit_table[slot], &coordinates, digit)),
-        );
+        let total_limbs = self.chunks.intervals().len();
+        #[cfg(feature = "multicore")]
+        let weights = if parallel {
+            const CHUNK: usize = 1024;
+            let offsets = self.slot_offsets();
+            let mut weights = vec![Fq2::ZERO; total_limbs];
+            let mut rest = weights.as_mut_slice();
+            let mut slices = Vec::with_capacity(self.limb_counts.len().div_ceil(CHUNK));
+            let mut start_slot = 0;
+            while start_slot < self.limb_counts.len() {
+                let end_slot = (start_slot + CHUNK).min(self.limb_counts.len());
+                let first_limb = offsets[start_slot] as usize;
+                let end_limb = if end_slot < self.limb_counts.len() {
+                    offsets[end_slot] as usize
+                } else {
+                    total_limbs
+                };
+                let (part, tail) = rest.split_at_mut(end_limb - first_limb);
+                slices.push((start_slot..end_slot, part));
+                rest = tail;
+                start_slot = end_slot;
+            }
+            slices.into_par_iter().for_each(|(slot_range, out)| {
+                let mut pos = 0;
+                for slot in slot_range {
+                    let d = &digit_table[slot];
+                    for digit in 0..usize::from(self.limb_counts[slot]) {
+                        out[pos] = limb_weight(d, &coordinates, digit);
+                        pos += 1;
+                    }
+                }
+            });
+            weights
+        } else {
+            let mut weights = Vec::with_capacity(total_limbs);
+            weights.extend(
+                self.limbs()
+                    .map(|(slot, digit)| limb_weight(&digit_table[slot], &coordinates, digit)),
+            );
+            weights
+        };
+        #[cfg(not(feature = "multicore"))]
+        let weights = {
+            let mut weights = Vec::with_capacity(total_limbs);
+            weights.extend(
+                self.limbs()
+                    .map(|(slot, digit)| limb_weight(&digit_table[slot], &coordinates, digit)),
+            );
+            weights
+        };
         let target = combine_columns(&clear, &mixes);
         let (rounds, point, [weight, _]) = self
             .chunks
@@ -225,6 +347,71 @@ impl Layout {
             .map(|w| w[0] - w[LIMB_BITS].scale(1 << LIMB_BITS))
             .collect();
         let coordinates = mixes.map(Fq2::raw_coordinates);
+        #[cfg(feature = "multicore")]
+        if self.limb_counts.len() >= 2048
+            && cfg!(feature = "experimental-circuit")
+            && crate::multicore::current_num_threads() > 1
+        {
+            let chunk = (self.limb_counts.len() / 16).max(2048);
+            let offsets = self.slot_offsets();
+            let intervals = self.chunks.raw_intervals();
+            let low_len = low.len();
+            let high_len = high.len();
+            let rows = self
+                .limb_counts
+                .par_chunks(chunk)
+                .enumerate()
+                .fold(
+                    || vec![Fq2::ZERO; high_len],
+                    |mut rows, (chunk_idx, counts)| {
+                        let base_slot = chunk_idx * chunk;
+                        for (local, &count) in counts.iter().enumerate() {
+                            let slot = base_slot + local;
+                            let first = offsets[slot] as usize;
+                            let digits = digits(weights[slot]);
+                            for digit in 0..usize::from(count) {
+                                let word = intervals[first + digit].word();
+                                let weight = limb_weight(&digits, &coordinates, digit);
+                                let mut bit = word.bit;
+                                let mut remaining = usize::from(word.width);
+                                if remaining == LIMB_BITS
+                                    && let Some(&interval) = full.get(bit % low_len)
+                                {
+                                    let row = &mut rows[bit / low_len];
+                                    *row = *row + weight * interval;
+                                    continue;
+                                }
+                                let mut offset = 0;
+                                while remaining != 0 {
+                                    let start = bit % low_len;
+                                    let len = remaining.min(low_len - start);
+                                    let interval =
+                                        suffix[start] - suffix[start + len].scale(1 << len);
+                                    let row = &mut rows[bit / low_len];
+                                    *row = *row + (weight * interval).scale(1 << offset);
+                                    bit += len;
+                                    remaining -= len;
+                                    offset += len;
+                                }
+                            }
+                        }
+                        rows
+                    },
+                )
+                .reduce(
+                    || vec![Fq2::ZERO; high_len],
+                    |mut a, b| {
+                        for (x, y) in a.iter_mut().zip(b) {
+                            *x = *x + y;
+                        }
+                        a
+                    },
+                );
+            return high
+                .into_iter()
+                .zip(rows)
+                .fold(Fq2::ZERO, |acc, (h, row)| acc + h * row);
+        }
         let mut rows = vec![Fq2::ZERO; high.len()];
         let mut words = self.chunks.intervals();
         for (slot, &count) in self.limb_counts.iter().enumerate() {
@@ -300,6 +487,10 @@ fn combine_columns(columns: &[u64; COLUMNS], mixes: &[Fq2; COLUMNS]) -> Fq2 {
 }
 
 impl Proof {
+    pub(in crate::proof) fn rounds_len(&self) -> usize {
+        self.rounds.len()
+    }
+
     pub(in crate::proof) fn encoded_len(log_bits: usize) -> usize {
         let round = 2 * size_of::<<Fq2 as SumcheckField>::Bytes>() + size_of::<u64>();
         size_of::<[u64; COLUMNS]>() + log_bits * round
@@ -369,6 +560,8 @@ fn streamed_limb_weights_match_individual_bits_across_row_boundaries() {
             limb_counts: vec![2, 1, 1],
             chunks: BitChunks::from_intervals(words, 61, log),
             column_bits: 40,
+            #[cfg(feature = "multicore")]
+            slot_offsets: OnceLock::new(),
         };
         assert_eq!(layout.evaluate_weights(&weights, &mixes, &point), expected);
     }

@@ -11,6 +11,8 @@ use crate::circuit::relation::{
     HIGH_BITS, HIGH_SUBSETS, SELECTION_LOG, SIDE_BITS, SIDE_SUBSETS, SplitSelection,
     monomial_coefficients,
 };
+#[cfg(feature = "multicore")]
+use crate::multicore::prelude::*;
 
 pub(super) struct Prover {
     factors: [Vec<Fp>; 3],
@@ -123,6 +125,31 @@ impl Prover {
         let [low, middle, high] = &self.factors;
         if self.round < 2 * SIDE_BITS {
             let width = 1 << (2 * SIDE_BITS - self.round);
+            #[cfg(feature = "multicore")]
+            if self.weights.len() >= 512
+                && cfg!(feature = "experimental-circuit")
+                && crate::multicore::current_num_threads() > 1
+            {
+                let min_len = self.weights.len().div_ceil(12).max(64);
+                let [c0, c1] = self
+                    .weights
+                    .par_iter()
+                    .zip(&self.addresses)
+                    .enumerate()
+                    .with_min_len(min_len)
+                    .map(|(query, (&weight, address))| {
+                        let form = &high[query * width..][..width];
+                        let suffix = &address[self.round + 1..];
+                        let pair = select_pair(form, suffix);
+                        let [constant, quadratic] = indicator_round(pair, address[self.round]);
+                        let prefix = low[query] * middle[query] * weight;
+                        [prefix * constant, prefix * quadratic]
+                    })
+                    .reduce(|| [Fp::ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+                coefficients[0] += c0;
+                coefficients[1] += c1;
+                return;
+            }
             for (query, (&weight, address)) in self.weights.iter().zip(&self.addresses).enumerate()
             {
                 let form = &high[query * width..][..width];

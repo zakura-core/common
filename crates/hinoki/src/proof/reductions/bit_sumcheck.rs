@@ -37,7 +37,7 @@ impl Interval {
         (self.0 & Self::ADDRESS_MASK) as usize
     }
 
-    fn word(self) -> WordShape {
+    pub(super) fn word(self) -> WordShape {
         WordShape {
             bit: self.bit(),
             width: (self.0 >> MAX_WITNESS_LOG) as u8,
@@ -84,6 +84,16 @@ impl BitChunks {
 
     pub(super) fn intervals(&self) -> impl ExactSizeIterator<Item = WordShape> + '_ {
         self.words.iter().copied().map(Interval::word)
+    }
+
+    #[cfg(feature = "multicore")]
+    pub(super) fn raw_intervals(&self) -> &[Interval] {
+        &self.words
+    }
+
+    pub(super) fn discard_prover_data(&mut self) {
+        self.order = Vec::new();
+        self.offsets = Vec::new();
     }
 
     fn first_round<S: PackedField>(&self, coefficients: &[S], witness: &Packed) -> [S; 2] {

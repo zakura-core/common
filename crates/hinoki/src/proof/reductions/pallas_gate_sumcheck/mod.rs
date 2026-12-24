@@ -16,6 +16,8 @@ use super::{
     sumcheck::{arity, dot_round, eq_table, fold},
 };
 use crate::circuit::relation::{BitProduct, Relation, SELECTION_LOG, linear_value};
+#[cfg(feature = "multicore")]
+use crate::multicore::prelude::*;
 
 struct Group {
     terms: Range<usize>,
@@ -66,8 +68,19 @@ impl ProverTables {
     }
 
     fn fold(&mut self, at: Fp) {
+        let use_s2 = cfg!(feature = "experimental-circuit");
         for table in self.gates.iter_mut().flatten() {
-            *table = fold(std::mem::take(table), at);
+            if use_s2 && (table.len() < 4096 || crate::multicore::current_num_threads() == 1) {
+                let keep = table.len().div_ceil(2);
+                for i in 0..keep {
+                    let a = table[2 * i];
+                    let b = table.get(2 * i + 1).copied().unwrap_or(Fp::ZERO);
+                    table[i] = a + at * (b - a);
+                }
+                table.truncate(keep);
+            } else {
+                *table = fold(std::mem::take(table), at);
+            }
         }
         for selection in &mut self.selections {
             selection.fold(at);
@@ -152,6 +165,41 @@ impl Layout {
             .groups
             .iter()
             .map(|group| {
+                #[cfg(feature = "multicore")]
+                if group.terms.len() >= 2048
+                    && cfg!(feature = "experimental-circuit")
+                    && crate::multicore::current_num_threads() > 1
+                {
+                    let terms = &relation.products[group.terms.clone()];
+                    let deg = group.degree;
+                    let mut factors: Vec<Vec<Fp>> = (0..deg)
+                        .into_par_iter()
+                        .map(|factor_idx| {
+                            let mut col = Vec::with_capacity(terms.len() + group.bit_groups);
+                            if factor_idx + 1 == deg {
+                                for term in terms {
+                                    let weight = batch.equations[term.equation]
+                                        * relation.coefficient(term.factors.coefficient);
+                                    let form = term.factors.forms().nth(factor_idx).unwrap();
+                                    col.push(linear_value(relation.terms(form), witness) * weight);
+                                }
+                            } else {
+                                for term in terms {
+                                    let form = term.factors.forms().nth(factor_idx).unwrap();
+                                    col.push(linear_value(relation.terms(form), witness));
+                                }
+                            }
+                            col
+                        })
+                        .collect();
+                    if group.bit_groups != 0 {
+                        for bits in bit_product_groups(&relation.bit_products) {
+                            factors[0].push(witness[bits[0].right as usize]);
+                            factors[1].push(weighted_bit_sum(bits, &batch.equations, witness));
+                        }
+                    }
+                    return factors;
+                }
                 let mut factors: Vec<_> = (0..group.degree)
                     .map(|_| Vec::with_capacity(group.terms.len() + group.bit_groups))
                     .collect();
@@ -306,6 +354,55 @@ fn add_coefficients(tables: &[Vec<Fp>], coefficients: &mut [Fp]) {
         let [c0, c2] = dot_round(a, b);
         coefficients[0] += c0;
         coefficients[1] += c2;
+        return;
+    }
+    #[cfg(feature = "multicore")]
+    if tables[0].len() >= 4096
+        && cfg!(feature = "experimental-circuit")
+        && crate::multicore::current_num_threads() > 1
+    {
+        let len = tables[0].len();
+        let chunk = (len.div_ceil(12).max(2048) + 1) & !1;
+        let deg = tables.len();
+        let total = (0..len.div_ceil(chunk))
+            .into_par_iter()
+            .map(|chunk_idx| {
+                let start = chunk_idx * chunk;
+                let end = (start + chunk).min(len);
+                let mut poly = vec![Fp::ZERO; deg + 1];
+                let mut local = vec![Fp::ZERO; deg];
+                for i in (start..end).step_by(2) {
+                    let a = tables[0][i];
+                    poly[0] = a;
+                    poly[1] = tables[0].get(i + 1).copied().unwrap_or(Fp::ZERO) - a;
+                    for (degree, table) in tables.iter().enumerate().skip(1) {
+                        let a = table[i];
+                        let delta = table.get(i + 1).copied().unwrap_or(Fp::ZERO) - a;
+                        poly[degree + 1] = poly[degree] * delta;
+                        for k in (1..=degree).rev() {
+                            poly[k] = poly[k] * a + poly[k - 1] * delta;
+                        }
+                        poly[0] *= a;
+                    }
+                    local[0] += poly[0];
+                    for (sum, c) in local[1..].iter_mut().zip(&poly[2..]) {
+                        *sum += c;
+                    }
+                }
+                local
+            })
+            .reduce(
+                || vec![Fp::ZERO; deg],
+                |mut a, b| {
+                    for (x, y) in a.iter_mut().zip(b) {
+                        *x += y;
+                    }
+                    a
+                },
+            );
+        for (dst, src) in coefficients.iter_mut().zip(total) {
+            *dst += src;
+        }
         return;
     }
     let mut poly = vec![Fp::ZERO; tables.len() + 1];

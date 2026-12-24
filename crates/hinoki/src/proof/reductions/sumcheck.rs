@@ -29,9 +29,26 @@ pub(in crate::proof) fn sample(transcript: &mut Blake2sTranscript) -> Fp {
 pub(in crate::proof) fn eq_table<S: SumcheckField>(point: &[S]) -> Vec<S> {
     let mut table = vec![S::SC_ZERO; 1 << point.len()];
     table[0] = S::SC_ONE;
+    #[cfg(feature = "multicore")]
+    let parallel = point.len() >= 12
+        && cfg!(feature = "experimental-circuit")
+        && crate::multicore::current_num_threads() > 1;
     for (i, &at) in point.iter().enumerate() {
         let half = 1 << i;
         let (lo, hi) = table[..2 * half].split_at_mut(half);
+        #[cfg(feature = "multicore")]
+        if parallel && half >= 2048 {
+            let chunk = half.div_ceil(12).max(1024);
+            lo.par_chunks_mut(chunk)
+                .zip(hi.par_chunks_mut(chunk))
+                .for_each(|(lo, hi)| {
+                    for (l, h) in lo.iter_mut().zip(hi) {
+                        *h = *l * at;
+                        *l = *l - *h;
+                    }
+                });
+            continue;
+        }
         for (l, h) in lo.iter_mut().zip(hi) {
             *h = *l * at;
             *l = *l - *h;
@@ -103,6 +120,18 @@ pub(in crate::proof) trait SumcheckField:
 
     fn dot_round_slice(left: &[Self], right: &[Self]) -> [Self; 2] {
         #[cfg(feature = "multicore")]
+        if cfg!(feature = "experimental-circuit") {
+            let mut c0 = Self::SC_ZERO;
+            let mut c2 = Self::SC_ZERO;
+            for (a, b) in left.chunks(2).zip(right.chunks(2)) {
+                let a1 = a.get(1).copied().unwrap_or(Self::SC_ZERO);
+                let b1 = b.get(1).copied().unwrap_or(Self::SC_ZERO);
+                c0 = c0 + a[0] * b[0];
+                c2 = c2 + (a1 - a[0]) * (b1 - b[0]);
+            }
+            return [c0, c2];
+        }
+        #[cfg(feature = "multicore")]
         let pairs = left.par_chunks(2).zip(right.par_chunks(2));
         #[cfg(not(feature = "multicore"))]
         let pairs = left.chunks(2).zip(right.chunks(2));
@@ -113,6 +142,32 @@ pub(in crate::proof) trait SumcheckField:
                 [a[0] * b[0], (a1 - a[0]) * (b1 - b[0])]
             })
             .the_best_reduce(|| [Self::SC_ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
+    }
+
+    #[cfg(feature = "multicore")]
+    fn fold_dot_chunk_into(
+        l_in: &mut [Self],
+        r_in: &mut [Self],
+        l_out: &mut [Self],
+        r_out: &mut [Self],
+        at: Self,
+    ) -> [Self; 2] {
+        let mut c0 = Self::SC_ZERO;
+        let mut c2 = Self::SC_ZERO;
+        for i in 0..l_in.len() / 4 {
+            let j = 4 * i;
+            let a0 = l_in[j] + at * (l_in[j + 1] - l_in[j]);
+            let a1 = l_in[j + 2] + at * (l_in[j + 3] - l_in[j + 2]);
+            let b0 = r_in[j] + at * (r_in[j + 1] - r_in[j]);
+            let b1 = r_in[j + 2] + at * (r_in[j + 3] - r_in[j + 2]);
+            l_out[2 * i] = a0;
+            l_out[2 * i + 1] = a1;
+            r_out[2 * i] = b0;
+            r_out[2 * i + 1] = b1;
+            c0 = c0 + a0 * b0;
+            c2 = c2 + (a1 - a0) * (b1 - b0);
+        }
+        [c0, c2]
     }
 
     fn fold_dot_round_slice(left: &mut Vec<Self>, right: &mut Vec<Self>, at: Self) -> [Self; 2] {
@@ -203,7 +258,10 @@ impl SumcheckField for F128 {
     fn dot_round_slice(left: &[Self], right: &[Self]) -> [Self; 2] {
         if crate::binary_field::opt_f_enabled() {
             #[cfg(feature = "multicore")]
-            if crate::multicore::current_num_threads() > 1 && left.len() >= 4096 {
+            if !cfg!(feature = "experimental-circuit")
+                && crate::multicore::current_num_threads() > 1
+                && left.len() >= 4096
+            {
                 const CHUNK: usize = 2048;
                 return left
                     .par_chunks(CHUNK)
@@ -212,6 +270,18 @@ impl SumcheckField for F128 {
                     .the_best_reduce(|| [Self::ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
             }
             return binary_field::sumcheck_dot_round(left, right);
+        }
+        #[cfg(feature = "multicore")]
+        if cfg!(feature = "experimental-circuit") {
+            let mut c0 = Self::ZERO;
+            let mut c2 = Self::ZERO;
+            for (a, b) in left.chunks(2).zip(right.chunks(2)) {
+                let a1 = a.get(1).copied().unwrap_or(Self::ZERO);
+                let b1 = b.get(1).copied().unwrap_or(Self::ZERO);
+                c0 += a[0] * b[0];
+                c2 += (a1 - a[0]) * (b1 - b[0]);
+            }
+            return [c0, c2];
         }
         #[cfg(feature = "multicore")]
         let pairs = left.par_chunks(2).zip(right.par_chunks(2));
@@ -224,6 +294,39 @@ impl SumcheckField for F128 {
                 [a[0] * b[0], (a1 - a[0]) * (b1 - b[0])]
             })
             .the_best_reduce(|| [Self::ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
+    }
+
+    #[cfg(feature = "multicore")]
+    fn fold_dot_chunk_into(
+        l_in: &mut [Self],
+        r_in: &mut [Self],
+        l_out: &mut [Self],
+        r_out: &mut [Self],
+        at: Self,
+    ) -> [Self; 2] {
+        if crate::binary_field::opt_f_enabled() {
+            let res = binary_field::fold_sumcheck_dot_round(l_in, r_in, at);
+            let out_len = l_out.len();
+            l_out.copy_from_slice(&l_in[..out_len]);
+            r_out.copy_from_slice(&r_in[..out_len]);
+            return res;
+        }
+        let mut c0 = Self::ZERO;
+        let mut c2 = Self::ZERO;
+        for i in 0..l_in.len() / 4 {
+            let j = 4 * i;
+            let a0 = l_in[j] + at * (l_in[j + 1] - l_in[j]);
+            let a1 = l_in[j + 2] + at * (l_in[j + 3] - l_in[j + 2]);
+            let b0 = r_in[j] + at * (r_in[j + 1] - r_in[j]);
+            let b1 = r_in[j + 2] + at * (r_in[j + 3] - r_in[j + 2]);
+            l_out[2 * i] = a0;
+            l_out[2 * i + 1] = a1;
+            r_out[2 * i] = b0;
+            r_out[2 * i + 1] = b1;
+            c0 += a0 * b0;
+            c2 += (a1 - a0) * (b1 - b0);
+        }
+        [c0, c2]
     }
 
     fn fold_dot_round_slice(left: &mut Vec<Self>, right: &mut Vec<Self>, at: Self) -> [Self; 2] {
@@ -312,10 +415,26 @@ pub(in crate::proof) fn prove_round<S: SumcheckField>(
 
 pub(in crate::proof) fn fold<S: SumcheckField>(values: Vec<S>, at: S) -> Vec<S> {
     #[cfg(feature = "multicore")]
-    let pairs = values.par_chunks(2);
-    #[cfg(not(feature = "multicore"))]
-    let pairs = values.chunks(2);
-    pairs
+    if !cfg!(feature = "experimental-circuit") {
+        return values
+            .par_chunks(2)
+            .map(|pair| pair[0] + at * (pair.get(1).copied().unwrap_or(S::SC_ZERO) - pair[0]))
+            .collect();
+    }
+    #[cfg(feature = "multicore")]
+    if values.len() >= 4096 && crate::multicore::current_num_threads() > 1 {
+        let chunk = (values.len().div_ceil(12).max(2048) + 1) & !1;
+        return values
+            .par_chunks(chunk)
+            .flat_map_iter(|part| {
+                part.chunks(2).map(move |pair| {
+                    pair[0] + at * (pair.get(1).copied().unwrap_or(S::SC_ZERO) - pair[0])
+                })
+            })
+            .collect();
+    }
+    values
+        .chunks(2)
         .map(|pair| pair[0] + at * (pair.get(1).copied().unwrap_or(S::SC_ZERO) - pair[0]))
         .collect()
 }
@@ -323,6 +442,18 @@ pub(in crate::proof) fn fold<S: SumcheckField>(values: Vec<S>, at: S) -> Vec<S> 
 pub(in crate::proof) type Sumcheck<S = Fp> = (Vec<Round<S>>, Vec<S>, [S; 2]);
 
 pub(in crate::proof) fn dot_round<S: SumcheckField>(left: &[S], right: &[S]) -> [S; 2] {
+    #[cfg(feature = "multicore")]
+    if cfg!(feature = "experimental-circuit") {
+        if left.len() >= 4096 && crate::multicore::current_num_threads() > 1 {
+            let chunk = (left.len().div_ceil(12).max(2048) + 1) & !1;
+            return left
+                .par_chunks(chunk)
+                .zip(right.par_chunks(chunk))
+                .map(|(a_chunk, b_chunk)| S::dot_round_slice(a_chunk, b_chunk))
+                .the_best_reduce(|| [S::SC_ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+        }
+        return S::dot_round_slice(left, right);
+    }
     S::dot_round_slice(left, right)
 }
 
@@ -336,6 +467,68 @@ pub(in crate::proof) fn fold_dot_round<S: SumcheckField>(
     S::fold_dot_round_slice(left, right, at)
 }
 
+/// Fused parallel fold-and-dot using reusable ping-pong buffers, falling back
+/// to serial in-place folding below the multicore threshold.
+pub(in crate::proof) fn par_fold_dot_round<S: SumcheckField>(
+    left: &mut Vec<S>,
+    right: &mut Vec<S>,
+    next_left: &mut Vec<S>,
+    next_right: &mut Vec<S>,
+    at: S,
+) -> [S; 2] {
+    #[cfg(feature = "multicore")]
+    if left.len() >= 4096 && crate::multicore::current_num_threads() > 1 {
+        let len = left.len();
+        let next = len.div_ceil(2);
+        let full_groups = len / 4;
+        let full_in = full_groups * 4;
+        let full_out = full_groups * 2;
+        let chunk_groups = full_groups.div_ceil(12).max(512);
+        let chunk_in = chunk_groups * 4;
+        let chunk_out = chunk_groups * 2;
+        next_left.resize(next, S::SC_ZERO);
+        next_right.resize(next, S::SC_ZERO);
+        let [mut constant, mut quadratic] = left[..full_in]
+            .par_chunks_mut(chunk_in)
+            .zip(right[..full_in].par_chunks_mut(chunk_in))
+            .zip(next_left[..full_out].par_chunks_mut(chunk_out))
+            .zip(next_right[..full_out].par_chunks_mut(chunk_out))
+            .map(|(((l_in, r_in), l_out), r_out)| {
+                S::fold_dot_chunk_into(l_in, r_in, l_out, r_out, at)
+            })
+            .the_best_reduce(|| [S::SC_ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+        let interpolate = |a: S, b: S| a + at * (b - a);
+        let tail = full_in;
+        if tail < len {
+            let a0 = interpolate(
+                left[tail],
+                left.get(tail + 1).copied().unwrap_or(S::SC_ZERO),
+            );
+            let b0 = interpolate(
+                right[tail],
+                right.get(tail + 1).copied().unwrap_or(S::SC_ZERO),
+            );
+            let mut a1 = S::SC_ZERO;
+            let mut b1 = S::SC_ZERO;
+            if tail + 2 < len {
+                a1 = interpolate(left[tail + 2], S::SC_ZERO);
+                b1 = interpolate(right[tail + 2], S::SC_ZERO);
+                next_left[tail / 2 + 1] = a1;
+                next_right[tail / 2 + 1] = b1;
+            }
+            next_left[tail / 2] = a0;
+            next_right[tail / 2] = b0;
+            constant = constant + a0 * b0;
+            quadratic = quadratic + (a1 - a0) * (b1 - b0);
+        }
+        std::mem::swap(left, next_left);
+        std::mem::swap(right, next_right);
+        return [constant, quadratic];
+    }
+    let _ = (next_left, next_right);
+    fold_dot_round(left, right, at)
+}
+
 pub(in crate::proof) fn prove_dot_with<S: SumcheckField>(
     mut left: Vec<S>,
     mut right: Vec<S>,
@@ -346,11 +539,17 @@ pub(in crate::proof) fn prove_dot_with<S: SumcheckField>(
     let mut rounds = Vec::new();
     let mut point = Vec::new();
     let serial = crate::multicore::current_num_threads() == 1;
+    let use_s2 = cfg!(feature = "experimental-circuit");
+    let mut next_left = Vec::new();
+    let mut next_right = Vec::new();
     let mut coefficients = dot_round(&left, &right);
     while left.len() > 1 {
         let (round, at) = prove_round(message(rounds.len(), coefficients), transcript);
         claim = eval_round(claim, coefficients, at);
-        if serial {
+        if use_s2 {
+            coefficients =
+                par_fold_dot_round(&mut left, &mut right, &mut next_left, &mut next_right, at);
+        } else if serial {
             coefficients = fold_dot_round(&mut left, &mut right, at);
         } else {
             left = fold(left, at);
@@ -419,5 +618,22 @@ mod tests {
         assert!(rounds.is_empty() && point.is_empty());
         assert_eq!(terminal, [Fp::ZERO; 2]);
         assert!(prove(Fp::ONE).is_err());
+    }
+
+    #[test]
+    fn par_fold_dot_round_matches_serial_across_boundaries() {
+        for len in [4096usize, 4097, 4098, 4099, 6144, 6147, 8192, 8195] {
+            let left: Vec<_> = (1..=len as u64).map(|i| Fp::from(i * 43 + 17)).collect();
+            let right: Vec<_> = (1..=len as u64).map(|i| Fp::from(i * 331 + 73)).collect();
+            let x = Fp::from(53);
+            let (mut a1, mut b1) = (left.clone(), right.clone());
+            let expected = fold_dot_round(&mut a1, &mut b1, x);
+            let (mut a2, mut b2) = (left, right);
+            let (mut na, mut nb) = (Vec::new(), Vec::new());
+            let got = par_fold_dot_round(&mut a2, &mut b2, &mut na, &mut nb, x);
+            assert_eq!(got, expected, "len={len}");
+            assert_eq!(a2, a1, "left len={len}");
+            assert_eq!(b2, b1, "right len={len}");
+        }
     }
 }

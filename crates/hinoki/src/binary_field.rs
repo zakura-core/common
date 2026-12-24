@@ -499,6 +499,45 @@ pub(crate) fn interpolate(lo: F128, hi: F128, x: F128) -> F128 {
 }
 
 pub(crate) fn equality_table(point: &[F128]) -> Vec<F128> {
+    #[cfg(feature = "multicore")]
+    if point.len() >= 12
+        && cfg!(feature = "experimental-circuit")
+        && crate::multicore::current_num_threads() > 1
+    {
+        use crate::multicore::prelude::*;
+        let use_f = opt_f_enabled();
+        let mut weights = vec![F128::ZERO; 1 << point.len()];
+        weights[0] = F128::ONE;
+        for (round, &x) in point.iter().enumerate() {
+            let half = 1 << round;
+            let (lo, hi) = weights[..2 * half].split_at_mut(half);
+            if half >= 2048 {
+                let chunk = half.div_ceil(12).max(1024);
+                lo.par_chunks_mut(chunk)
+                    .zip(hi.par_chunks_mut(chunk))
+                    .for_each(|(lo, hi)| {
+                        if use_f {
+                            mul_and_xor_scalar(lo, hi, x);
+                        } else {
+                            for (l, h) in lo.iter_mut().zip(hi) {
+                                let prod = *l * x;
+                                *l += prod;
+                                *h = prod;
+                            }
+                        }
+                    });
+            } else if use_f {
+                mul_and_xor_scalar(lo, hi, x);
+            } else {
+                for (l, h) in lo.iter_mut().zip(hi) {
+                    let prod = *l * x;
+                    *l += prod;
+                    *h = prod;
+                }
+            }
+        }
+        return weights;
+    }
     if opt_f_enabled() {
         let mut weights = vec![F128::ZERO; 1 << point.len()];
         weights[0] = F128::ONE;
