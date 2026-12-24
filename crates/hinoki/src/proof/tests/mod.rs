@@ -858,3 +858,37 @@ fn private_advice_inlining_keeps_the_public_increment_constraint() {
             .is_err()
     );
 }
+
+#[test]
+fn verify_bytes_matches_decode_and_verify() {
+    let circuit = PublicIncrementCircuit(Fp::from(3));
+    let profile = OpeningProfile {
+        ladder: "beep-mask-pallas-compact:6-8",
+        row_log: Some(16),
+        recursive_k: 3,
+        query_grinding: 0,
+        final_log: 0,
+    };
+    let key = keygen(
+        &circuit.without_witnesses(),
+        b"verify_bytes test",
+        InstanceShape::unbounded([2]),
+        profile,
+    )
+    .unwrap();
+    let instance: &[&[Fp]] = &[&[Fp::ZERO, Fp::from(2)]];
+    let proof = key
+        .prove_circuit_with_binary(&circuit, instance, &[])
+        .unwrap();
+    let bytes = proof.to_bytes();
+    assert!(key.verify(instance, &proof));
+    assert!(key.verify_bytes(instance, &bytes));
+    let verifier = key.into_verifier();
+    assert!(verifier.verify_bytes(instance, &bytes));
+    let mut bad = bytes.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    assert!(!verifier.verify_bytes(instance, &bad));
+    assert!(!verifier.verify_bytes(instance, &bytes[..bytes.len() - 1]));
+    let bad_instance: &[&[Fp]] = &[&[Fp::ZERO, Fp::from(3)]];
+    assert!(!verifier.verify_bytes(bad_instance, &bytes));
+}

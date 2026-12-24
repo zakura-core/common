@@ -10,10 +10,79 @@ use super::{
     },
 };
 
+pub(super) struct BorrowedProof<'a> {
+    pub(super) root: Root,
+    pub(super) binding: Binding,
+    pub(super) nonce: u64,
+    pub(super) pallas: &'a [u8],
+    pub(super) bits: fp64_bit_sumcheck::Proof,
+    pub(super) reduction: &'a [u8],
+    pub(super) opening: &'a [u8],
+}
+
+pub(super) fn parse_borrowed<'a>(
+    key: &HinokiKey,
+    mut bytes: &'a [u8],
+) -> Option<BorrowedProof<'a>> {
+    let root = Root(take(&mut bytes)?);
+    let binding = Binding {
+        mixer_seed: take(&mut bytes)?,
+        values: take(&mut bytes)?,
+    };
+    let nonce = u64::from_le_bytes(take(&mut bytes)?);
+
+    // Borrow the payloads until all sizes and framing have been checked.
+    let pallas = read_stream(&mut bytes)?;
+    if pallas.len() != key.pallas.proof_len() {
+        return None;
+    }
+    let rounds = key.shape.log_bits();
+    let (bits, mut bytes) =
+        bytes.split_at_checked(fp64_bit_sumcheck::Proof::encoded_len(rounds))?;
+    let reduction = read_stream(&mut bytes)?;
+    let opening = read_stream(&mut bytes)?;
+    let (reduction_len, prefix_len) = key.binary_masks.proof_lengths(
+        key.opening,
+        key.relation.binary.sumcheck_counts().0,
+        key.relation.compact_opening_work(),
+    );
+    let beep_len = opening.len().checked_sub(prefix_len)?;
+    if !bytes.is_empty()
+        || reduction.len() != reduction_len
+        || !key.beep.accepts_proof_len(beep_len)
+    {
+        return None;
+    }
+    let bits = fp64_bit_sumcheck::Proof::read(bits, rounds)?;
+    Some(BorrowedProof {
+        root,
+        binding,
+        nonce,
+        pallas,
+        bits,
+        reduction,
+        opening,
+    })
+}
+
 impl HinokiProof {
     /// Serialize the masked proof.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = self.root.0.to_vec();
+        let mut bytes = if cfg!(feature = "experimental-circuit") {
+            let total = self.root.0.len()
+                + self.binding.mixer_seed.len()
+                + self.binding.values.len()
+                + size_of::<u64>()
+                + (size_of::<u32>() + self.pallas.len())
+                + fp64_bit_sumcheck::Proof::encoded_len(self.bits.rounds_len())
+                + (size_of::<u32>() + self.opening.reduction.len())
+                + (size_of::<u32>() + self.opening.opening.len());
+            let mut out = Vec::with_capacity(total);
+            out.extend_from_slice(&self.root.0);
+            out
+        } else {
+            self.root.0.to_vec()
+        };
         bytes.extend_from_slice(&self.binding.mixer_seed);
         bytes.extend_from_slice(&self.binding.values);
         bytes.extend_from_slice(&self.nonce.to_le_bytes());
@@ -26,46 +95,17 @@ impl HinokiProof {
 
     /// Decode a proof with the stream lengths allowed by this key.
     /// Verification checks the exact Merkle paths derived from the transcript.
-    pub fn from_bytes(key: &HinokiKey, mut bytes: &[u8]) -> Option<Self> {
-        let root = Root(take(&mut bytes)?);
-        let binding = Binding {
-            mixer_seed: take(&mut bytes)?,
-            values: take(&mut bytes)?,
-        };
-        let nonce = u64::from_le_bytes(take(&mut bytes)?);
-
-        // Borrow the payloads until all sizes and framing have been checked.
-        let pallas = read_stream(&mut bytes)?;
-        if pallas.len() != key.pallas.proof_len() {
-            return None;
-        }
-        let rounds = key.shape.log_bits();
-        let (bits, mut bytes) =
-            bytes.split_at_checked(fp64_bit_sumcheck::Proof::encoded_len(rounds))?;
-        let reduction = read_stream(&mut bytes)?;
-        let opening = read_stream(&mut bytes)?;
-        let (reduction_len, prefix_len) = key.binary_masks.proof_lengths(
-            key.opening,
-            key.relation.binary.sumcheck_counts().0,
-            key.relation.compact_opening_work(),
-        );
-        let beep_len = opening.len().checked_sub(prefix_len)?;
-        if !bytes.is_empty()
-            || reduction.len() != reduction_len
-            || !key.beep.accepts_proof_len(beep_len)
-        {
-            return None;
-        }
-        let bits = fp64_bit_sumcheck::Proof::read(bits, rounds)?;
+    pub fn from_bytes(key: &HinokiKey, bytes: &[u8]) -> Option<Self> {
+        let parsed = parse_borrowed(key, bytes)?;
         Some(Self {
-            root,
-            binding,
-            nonce,
-            pallas: pallas.to_vec(),
-            bits,
+            root: parsed.root,
+            binding: parsed.binding,
+            nonce: parsed.nonce,
+            pallas: parsed.pallas.to_vec(),
+            bits: parsed.bits,
             opening: PairedProof {
-                reduction: reduction.to_vec(),
-                opening: opening.to_vec(),
+                reduction: parsed.reduction.to_vec(),
+                opening: parsed.opening.to_vec(),
             },
         })
     }

@@ -4,6 +4,7 @@ use pasta_curves::pallas::Base as Fp;
 
 use super::{
     HinokiKey, HinokiProof, TRANSCRIPT_TAG, open_claim, opening_weights,
+    proof_encoding::{BorrowedProof, parse_borrowed},
     reductions::{masked_pallas, sumcheck::check_work},
 };
 
@@ -39,6 +40,11 @@ impl HinokiVerifier {
         self.0.verify(instance, proof)
     }
 
+    /// Decode and verify serialized proof bytes without copying payload streams.
+    pub fn verify_bytes(&self, instance: &[&[Fp]], bytes: &[u8]) -> bool {
+        self.0.verify_bytes(instance, bytes)
+    }
+
     /// Number of packed words in the commitment domain.
     pub fn packed_words(&self) -> usize {
         self.0.packed_words()
@@ -70,36 +76,81 @@ impl HinokiKey {
         self.verify_inner(instance, proof).is_some()
     }
 
+    /// Decode and verify serialized proof bytes without copying payload streams.
+    pub fn verify_bytes(&self, instance: &[&[Fp]], bytes: &[u8]) -> bool {
+        if !self.accepts_instance(instance) {
+            return false;
+        }
+        let Some(parsed) = parse_borrowed(self, bytes) else {
+            return false;
+        };
+        self.verify_borrowed(instance, &parsed).is_some()
+    }
+
     fn verify_inner(&self, instance: &[&[Fp]], proof: &HinokiProof) -> Option<()> {
         self.accepts_instance(instance).then_some(())?;
-        let mut transcript = self.transcript(instance, proof.root, &proof.binding);
+        self.verify_parts(
+            instance,
+            proof.root,
+            &proof.binding,
+            proof.nonce,
+            &proof.pallas,
+            &proof.bits,
+            &proof.opening.reduction,
+            &proof.opening.opening,
+        )
+    }
+
+    fn verify_borrowed(&self, instance: &[&[Fp]], proof: &BorrowedProof<'_>) -> Option<()> {
+        self.verify_parts(
+            instance,
+            proof.root,
+            &proof.binding,
+            proof.nonce,
+            proof.pallas,
+            &proof.bits,
+            proof.reduction,
+            proof.opening,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn verify_parts(
+        &self,
+        instance: &[&[Fp]],
+        root: crate::pcs::Root,
+        binding: &crate::pcs::Binding,
+        nonce: u64,
+        pallas: &[u8],
+        bits: &super::reductions::fp64_bit_sumcheck::Proof,
+        reduction: &[u8],
+        opening_bytes: &[u8],
+    ) -> Option<()> {
+        let mut transcript = self.transcript(instance, root, binding);
         transcript.absorb_slice(TRANSCRIPT_TAG);
-        check_work(&mut transcript, proof.nonce)?;
+        check_work(&mut transcript, nonce)?;
         let mut batch = self.batch(instance, &mut transcript);
         let bridge = masked_pallas::verify(
             self.pallas,
             &self.relation,
             &mut batch,
-            &proof.pallas,
+            pallas,
             &mut transcript,
         )?;
-        let terminal = self.bits.verify(
-            &batch.words,
-            self.shape.log_bits(),
-            &proof.bits,
-            &mut transcript,
-        )?;
+        let terminal =
+            self.bits
+                .verify(&batch.words, self.shape.log_bits(), bits, &mut transcript)?;
         drop(batch);
         let mut context = [0; 32];
         transcript.fill_sampling_bytes(&mut context);
-        let opening = self.opening(proof.root, &proof.binding, context, None);
+        let opening = self.opening(root, binding, context, None);
         let arithmetic = {
             let (rows, columns) = opening_weights(self, &terminal, true);
-            let claim = open_claim(&proof.bits, &terminal, &bridge, rows.as_ref(), &columns);
-            opening.verify_reduction(self.opening, &claim, &proof.opening)?
+            let claim = open_claim(bits, &terminal, &bridge, rows.as_ref(), &columns);
+            opening.verify_reduction_bytes(self.opening, &claim, reduction)?
         };
         // The binary projection needs only the reduced arithmetic claim.
         drop((bridge, terminal));
-        opening.verify_opening(arithmetic, &proof.opening)
+        opening.verify_opening_bytes(arithmetic, reduction, opening_bytes)
     }
 }

@@ -165,6 +165,12 @@ impl<const N: usize> RecoveryKey<N> {
         self.check_instance(&instances) && self.key.verify(&instances, proof)
     }
 
+    /// Decode and verify serialized proof bytes in one pass without copying payload buffers.
+    pub(super) fn verify_bytes(&self, instances: &[Vec<Fp>], bytes: &[u8]) -> bool {
+        let refs = instance_refs(instances);
+        self.check_instance(&refs) && self.key.verify_bytes(&refs, bytes)
+    }
+
     /// Check the wire shape, integer bounds and every public nullifier.
     pub(super) fn accepts_instance(&self, instances: &[Vec<Fp>]) -> bool {
         self.check_instance(&instance_refs(instances))

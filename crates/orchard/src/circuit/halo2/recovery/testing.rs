@@ -236,9 +236,13 @@ impl<const N: usize> RecoveryBenchmarkFixture<N> {
 
     /// Decode a proof and verify it against the public inputs and BLAKE2s-256 anchor.
     pub fn decode_and_verify(&self, bytes: &[u8]) -> bool {
-        self.key
-            .decode_proof(&self.instances, bytes)
-            .is_some_and(|proof| self.key.verify_instances(&self.instances, &proof))
+        if cfg!(feature = "experimental-hinoki") {
+            self.key.verify_bytes(&self.instances, bytes)
+        } else {
+            self.key
+                .decode_proof(&self.instances, bytes)
+                .is_some_and(|proof| self.key.verify_instances(&self.instances, &proof))
+        }
     }
 }
 

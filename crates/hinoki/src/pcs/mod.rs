@@ -415,24 +415,25 @@ impl Opening<'_> {
         Ok(PairedProof { reduction, opening })
     }
 
-    pub(super) fn verify_reduction(
+    pub(super) fn verify_reduction_bytes(
         &self,
         layout: bitz::Layout,
         claim: &bitz::Claim<'_>,
-        proof: &PairedProof,
+        reduction: &[u8],
     ) -> Option<SumClaimGf<'static>> {
-        let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::Verify(&proof.reduction));
+        let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::Verify(reduction));
         let arithmetic = bitz::reduce(&mut reduction, layout, claim, None)?;
         reduction.remaining().is_empty().then_some(arithmetic)
     }
 
-    pub(super) fn verify_opening(
+    pub(super) fn verify_opening_bytes(
         &self,
         arithmetic: SumClaimGf<'static>,
-        proof: &PairedProof,
+        reduction: &[u8],
+        opening_bytes: &[u8],
     ) -> Option<()> {
-        let mut opening = self.exchange("Halo2 BitZ ring switch v1", Wire::Verify(&proof.opening));
-        opening.transcript.absorb_slice(&proof.reduction);
+        let mut opening = self.exchange("Halo2 BitZ ring switch v1", Wire::Verify(opening_bytes));
+        opening.transcript.absorb_slice(reduction);
         let binary = self.masked_binary_claim(&mut opening, None)?;
         let claim = batch(&mut opening, arithmetic, binary);
         let (weights, target) =
