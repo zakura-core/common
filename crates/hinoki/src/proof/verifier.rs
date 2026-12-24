@@ -7,12 +7,14 @@ use super::{
     reductions::{masked_pallas, sumcheck::check_work},
 };
 
+#[cfg(feature = "std")]
 /// A verification-only key. Construct it with [`HinokiKey::into_verifier`].
 ///
 /// The inner key is private because it no longer contains the witness program.
 #[derive(Debug)]
 pub struct HinokiVerifier(HinokiKey);
 
+#[cfg(feature = "std")]
 impl HinokiVerifier {
     /// Digest pinning the same relation, domain and parameters as the full key.
     pub fn key_digest(&self) -> [u8; 32] {
@@ -51,6 +53,7 @@ impl HinokiVerifier {
 }
 
 impl HinokiKey {
+    #[cfg(feature = "std")]
     /// Release witness generation data after compiling and pinning the key.
     ///
     /// Aligned plans evaluate every challenge, including a zero product
@@ -58,7 +61,7 @@ impl HinokiKey {
     pub fn into_verifier(mut self) -> HinokiVerifier {
         self.relation.discard_witness_program();
         self.advice_selection =
-            super::AdviceSelection::new(self.relation.rows, 0, std::iter::empty());
+            super::AdviceSelection::new(self.relation.rows, 0, core::iter::empty());
         HinokiVerifier(self)
     }
 

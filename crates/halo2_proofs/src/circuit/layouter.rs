@@ -1,8 +1,15 @@
 //! Implementations of common circuit layouters.
 
-use std::cmp;
+use alloc::string::String;
+use core::cmp;
+use core::fmt;
+
+#[cfg(feature = "std")]
 use std::collections::HashSet;
-use std::fmt;
+
+// Without `std` the planner keys its maps in order instead.
+#[cfg(not(feature = "std"))]
+use alloc::collections::BTreeSet as HashSet;
 
 use ff::Field;
 
