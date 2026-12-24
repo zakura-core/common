@@ -3,6 +3,7 @@
 use super::{UtilitiesInstructions, bool_check, ternary};
 
 use crate::ecc::chip::{EccPoint, NonIdentityEccPoint};
+use core::marker::PhantomData;
 use group::ff::{Field, PrimeField};
 use halo2_proofs::{
     circuit::{AssignedCell, Chip, Layouter, Value},
@@ -10,7 +11,6 @@ use halo2_proofs::{
     poly::Rotation,
 };
 use pasta_curves::pallas;
-use std::marker::PhantomData;
 
 /// Instructions for conditional swap and mux gadgets.
 pub trait CondSwapInstructions<F: Field>: UtilitiesInstructions<F> {
@@ -304,6 +304,7 @@ mod tests {
             PallasLookupRangeCheck, PallasLookupRangeCheck4_5BConfig, PallasLookupRangeCheckConfig,
         },
     };
+    use core::marker::PhantomData;
     use group::ff::{Field, PrimeField};
     use halo2_proofs::{
         circuit::{Layouter, SimpleFloorPlanner, Value},
@@ -312,7 +313,6 @@ mod tests {
     };
     use pasta_curves::pallas::Base;
     use rand::rng;
-    use std::marker::PhantomData;
 
     #[test]
     fn cond_swap() {

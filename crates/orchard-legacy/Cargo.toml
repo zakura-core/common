@@ -24,7 +24,7 @@ halo2_gadgets = { workspace = true, optional = true }
 
 [features]
 std = ["reddsa/std"]
-circuit = ["std", "dep:halo2_proofs", "dep:halo2_gadgets"]
+circuit = ["std", "dep:halo2_proofs", "dep:halo2_gadgets", "halo2_gadgets/std", "halo2_proofs/std"]
 # The experimental Hinoki backend and the gadgets that delegate hashes to it.
 hinoki = ["circuit", "halo2_gadgets?/unstable-hinoki"]
 hinoki-temporary-products = ["hinoki", "halo2_gadgets?/unstable-hinoki-temporary-products"]
