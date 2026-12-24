@@ -10,7 +10,7 @@ use alloc::{string::String, vec::Vec};
 use core::fmt;
 
 use hinoki::HinokiProof;
-use rand::{CryptoRng, Rng};
+use rand::CryptoRng;
 
 use super::{
     Fp, InputNote, Instance, IronwoodJoinSplit, OutputNote, SIGHASH_BYTES,
@@ -23,10 +23,13 @@ use crate::{
     Address, Note, NoteVersion,
     keys::{FullViewingKey, SpendingKey},
     note::{ExtractedNoteCommitment, Nullifier, Rho},
-    value::{BalanceError, NoteValue, ValueSum},
+    value::{NoteValue, ValueSum},
 };
 
-/// A note to recover, with its path in the rehashed commitment tree.
+/// A note to recover, with its path in the rehashed commitment tree, which
+/// [`RecoveryAnchor`] describes.
+///
+/// Keep an input secret, its `Debug` output included: it shows which note is spent.
 #[derive(Clone, Debug)]
 pub struct JoinSplitInput {
     note: Note,
@@ -38,7 +41,8 @@ impl JoinSplitInput {
     /// the rehashed tree from the leaves up.
     ///
     /// The statement does not check the path of a note without value, so any position and
-    /// siblings do for one that only fills a slot.
+    /// siblings do for one that only fills a slot. Such a note must still be an Ironwood
+    /// note at one of the wallet's own addresses, and differ from the other inputs.
     pub fn new(note: Note, position: u32, siblings: [[u8; DIGEST_BYTES]; DEPTH]) -> Self {
         Self {
             path: RecoveryPath {
@@ -91,12 +95,6 @@ impl fmt::Display for JoinSplitWitnessError {
 
 impl core::error::Error for JoinSplitWitnessError {}
 
-impl From<BalanceError> for JoinSplitWitnessError {
-    fn from(_: BalanceError) -> Self {
-        Self::ValueBalance
-    }
-}
-
 /// The private inputs of a JoinSplit that moves `N` Ironwood notes to `N` new ones, where
 /// `N` is 2 or 5.
 pub struct JoinSplitWitness<const N: usize> {
@@ -125,7 +123,7 @@ impl<const N: usize> JoinSplitWitness<N> {
         anchor: RecoveryAnchor,
         inputs: [JoinSplitInput; N],
         outputs: [(Address, NoteValue); N],
-        mut rng: impl Rng + CryptoRng,
+        mut rng: impl CryptoRng,
     ) -> Result<Self, JoinSplitWitnessError> {
         let fvk = FullViewingKey::from(&sk);
         for (index, input) in inputs.iter().enumerate() {
@@ -147,12 +145,16 @@ impl<const N: usize> JoinSplitWitness<N> {
             }
         }
 
+        // An `i128` holds every partial sum, so only the total can be out of range.
         let value_balance = inputs
             .iter()
             .zip(&outputs)
-            .map(|(input, (_, value))| input.note.value() - *value)
-            .sum::<Result<ValueSum, BalanceError>>()?
-            .try_into()?;
+            .map(|(input, (_, value))| {
+                i128::from(input.note.value().inner()) - i128::from(value.inner())
+            })
+            .sum::<i128>()
+            .try_into()
+            .map_err(|_| JoinSplitWitnessError::ValueBalance)?;
 
         // The rho of each new note is the nullifier of the note it takes the place of.
         let outputs: [Note; N] = core::array::from_fn(|index| {
@@ -218,9 +220,18 @@ impl<const N: usize> JoinSplitWitness<N> {
 /// What an IronwoodJoinSplit proof shows, apart from the transaction digest it is made
 /// over.
 ///
-/// A valid proof does not make a transaction valid. The validator must also check that
-/// the anchor is a root it accepts, and that no nullifier is already spent or appears
-/// anywhere else in the transaction.
+/// A valid proof does not make a transaction valid. The validator must also:
+///
+/// - check that the anchor is a root it accepts;
+/// - check that no nullifier is already spent or appears anywhere else in the
+///   transaction;
+/// - charge the value balance to the transaction, and check that it is in the range that
+///   the transaction format allows. A positive balance leaves the pool, and a negative
+///   one enters it. The proof accepts any balance that matches the notes, even when no
+///   input has value, so ignoring the balance would let anyone create value;
+/// - compute the digest from the transaction itself, never take it from the sender. The
+///   digest must cover this statement and the ciphertexts of the outputs. The proof does
+///   not check the ciphertexts, so anyone could replace one that the digest leaves out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JoinSplitStatement<const N: usize> {
     /// The root of the rehashed commitment tree that holds every input with value.
@@ -229,7 +240,8 @@ pub struct JoinSplitStatement<const N: usize> {
     pub nullifiers: [Nullifier; N],
     /// The extracted commitment of each output.
     pub commitments: [ExtractedNoteCommitment; N],
-    /// The value of the inputs minus the value of the outputs.
+    /// The value of the inputs minus the value of the outputs, which is the value that
+    /// leaves the pool.
     pub value_balance: i64,
 }
 
@@ -302,6 +314,9 @@ impl<const N: usize> JoinSplitKey<N> {
     }
 
     /// Returns whether `proof` shows `statement` over the transaction digest `sighash`.
+    ///
+    /// The caller must compute `sighash` from the transaction, and make the other checks
+    /// that [`JoinSplitStatement`] lists.
     pub fn verify(
         &self,
         statement: &JoinSplitStatement<N>,

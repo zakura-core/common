@@ -1,6 +1,6 @@
 //! The interface that wallets and validators use, on notes of a small rehashed tree.
 
-use std::{sync::OnceLock, vec, vec::Vec};
+use std::{format, sync::OnceLock, vec, vec::Vec};
 
 use rand::{SeedableRng, rngs::StdRng};
 
@@ -15,7 +15,7 @@ use crate::{
     Address, Note, NoteVersion,
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
     note::{Nullifier, Rho},
-    value::NoteValue,
+    value::{MAX_NOTE_VALUE, NoteValue},
 };
 
 const SIGHASH: [u8; 32] = [7; 32];
@@ -45,9 +45,13 @@ struct Wallet {
 
 impl Wallet {
     fn new() -> Self {
+        Self::with_pool(&POOL)
+    }
+
+    fn with_pool(values: &[u64]) -> Self {
         let sk = SpendingKey::from_bytes([5; 32]).unwrap();
         let mut rng = rng();
-        let notes: Vec<_> = POOL
+        let notes: Vec<_> = values
             .iter()
             .zip([Scope::External, Scope::Internal].into_iter().cycle())
             .map(|(value, scope)| {
@@ -72,14 +76,24 @@ impl Wallet {
         self.spend_inputs([self.input(1), self.input(2)], outputs)
     }
 
-    fn spend_inputs(
+    fn spend_inputs<const N: usize>(
         &self,
-        inputs: [JoinSplitInput; 2],
-        outputs: [u64; 2],
-    ) -> Result<JoinSplitWitness<2>, JoinSplitWitnessError> {
-        let recipient = address(&SpendingKey::from_bytes([6; 32]).unwrap(), Scope::External);
-        let outputs = outputs.map(|value| (recipient, NoteValue::from_raw(value)));
+        inputs: [JoinSplitInput; N],
+        outputs: [u64; N],
+    ) -> Result<JoinSplitWitness<N>, JoinSplitWitnessError> {
+        let outputs = core::array::from_fn(|index| {
+            (self.recipient(index), NoteValue::from_raw(outputs[index]))
+        });
         JoinSplitWitness::new(self.sk, self.tree.anchor(), inputs, outputs, rng())
+    }
+
+    /// The recipient of the output at `index`: another wallet and this one in turn.
+    fn recipient(&self, index: usize) -> Address {
+        if index.is_multiple_of(2) {
+            address(&SpendingKey::from_bytes([6; 32]).unwrap(), Scope::External)
+        } else {
+            address(&self.sk, Scope::Internal)
+        }
     }
 }
 
@@ -115,9 +129,11 @@ fn a_validator_accepts_only_the_statement_that_a_wallet_proved() {
     rejects(|statement| statement.value_balance = 2);
     rejects(|statement| statement.value_balance = -1);
 
-    let mut other_sighash = SIGHASH;
-    other_sighash[31] ^= 1;
-    assert!(!key().verify(&statement, &other_sighash, &proof));
+    for byte in [0, SIGHASH.len() - 1] {
+        let mut other_sighash = SIGHASH;
+        other_sighash[byte] ^= 1;
+        assert!(!key().verify(&statement, &other_sighash, &proof));
+    }
 
     let bytes = proof.as_bytes();
     let truncated = JoinSplitProof::from_bytes(bytes[..bytes.len() - 1].to_vec());
@@ -126,11 +142,13 @@ fn a_validator_accepts_only_the_statement_that_a_wallet_proved() {
 }
 
 #[test]
-fn new_notes_take_the_nullifiers_of_the_old_ones() {
-    let witness = Wallet::new().spend([7, 6]).unwrap();
+fn new_notes_go_to_their_recipients_with_the_nullifiers_of_the_old_ones() {
+    let wallet = Wallet::new();
+    let witness = wallet.spend([7, 6]).unwrap();
     let statement = witness.statement();
     for (index, note) in witness.outputs().iter().enumerate() {
         assert_eq!(note.version(), NoteVersion::V3);
+        assert_eq!(note.recipient(), wallet.recipient(index));
         assert_eq!(note.rho(), Rho::from_nf_old(statement.nullifiers[index]));
         assert_eq!(statement.commitments[index], note.commitment().into());
     }
@@ -146,10 +164,17 @@ fn a_note_without_value_needs_no_path() {
     let note = Note::new(recipient, NoteValue::ZERO, rho, NoteVersion::V3, rng());
     let filler = JoinSplitInput::new(note, 0, [[0; DIGEST_BYTES]; DEPTH]);
 
-    // The outputs are worth more than the inputs, so value enters the pool.
+    // The filler can take either slot. The anchor is still that of the note with value.
     let witness = wallet
-        .spend_inputs([wallet.input(0), filler], [4, 3])
+        .spend_inputs([wallet.input(0), filler.clone()], [4, 3])
         .unwrap();
+    assert_eq!(witness.statement().anchor, wallet.tree.anchor());
+    let witness = wallet
+        .spend_inputs([filler, wallet.input(0)], [4, 3])
+        .unwrap();
+    assert_eq!(witness.statement().anchor, wallet.tree.anchor());
+
+    // The outputs are worth more than the inputs, so value enters the pool.
     assert_eq!(witness.statement().value_balance, -3);
     let proof = key().prove(&witness, &SIGHASH).unwrap();
     assert!(key().verify(witness.statement(), &SIGHASH, &proof));
@@ -178,6 +203,16 @@ fn a_wallet_cannot_build_a_witness_that_would_not_prove() {
     assert_eq!(
         error([wallet.input(1), wallet.input(1)], [7, 6]),
         JoinSplitWitnessError::RepeatedInput(1)
+    );
+    // The repeated input need not follow the one that it repeats.
+    assert_eq!(
+        wallet
+            .spend_inputs(
+                [0, 1, 0, 2, 1].map(|position| wallet.input(position)),
+                [0; 5]
+            )
+            .unwrap_err(),
+        JoinSplitWitnessError::RepeatedInput(2)
     );
 
     let note = wallet.notes[1];
@@ -216,5 +251,24 @@ fn a_wallet_cannot_build_a_witness_that_would_not_prove() {
     assert_eq!(
         wallet.spend([u64::MAX, 0]).unwrap_err(),
         JoinSplitWitnessError::ValueBalance
+    );
+}
+
+#[test]
+fn only_the_total_value_balance_has_to_fit() {
+    const MAX: u64 = MAX_NOTE_VALUE;
+    let wallet = Wallet::with_pool(&[MAX, MAX, 0, 0, 0]);
+    let inputs = core::array::from_fn(|position| wallet.input(position));
+    let witness = wallet.spend_inputs(inputs, [0, 0, MAX, MAX, 0]).unwrap();
+    assert_eq!(witness.statement().value_balance, 0);
+}
+
+#[test]
+fn debug_output_of_a_witness_shows_only_the_statement() {
+    let witness = Wallet::new().spend([7, 6]).unwrap();
+    let statement = witness.statement();
+    assert_eq!(
+        format!("{witness:?}"),
+        format!("JoinSplitWitness {{ statement: {statement:?}, .. }}")
     );
 }

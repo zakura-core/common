@@ -135,7 +135,12 @@ pub(super) fn parent(level: usize, left: Digest, right: Digest) -> Digest {
     tree_hash(node_tag(level), &input)
 }
 
-/// The root of the rehashed tree, which the join-split takes as its anchor.
+/// The root of the rehashed commitment tree, which the join-split takes as its anchor.
+///
+/// The rehashed tree holds the notes of the pool's note commitment tree at the same
+/// positions, but hashes them with BLAKE2s-256. A leaf hashes the encoding of a note's
+/// extracted commitment followed by that of its rho, and each level above the leaves has
+/// its own personalization.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecoveryAnchor {
     pub(super) root: Digest,
@@ -259,4 +264,9 @@ fn blake2s_tree_vectors() {
             184, 30, 89, 200, 97, 241, 207, 6, 41, 104, 56, 179, 11, 145,
         ]
     );
+
+    // An anchor is encoded as the hash output, in the same byte order.
+    let anchor = RecoveryAnchor::from_bytes(root);
+    assert_eq!(anchor.root, root);
+    assert_eq!(anchor.to_bytes(), root);
 }

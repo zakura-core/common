@@ -31,8 +31,8 @@ pub use crate::Proof;
 /// A checked fixture for benchmarking the experimental Ironwood recovery prover.
 #[cfg(feature = "recovery-circuit")]
 pub use crate::recovery::RecoveryBenchmarkFixture;
-/// The experimental IronwoodJoinSplit proof, which moves Ironwood notes without relying on
-/// elliptic curves.
+/// Part of the experimental IronwoodJoinSplit proof, which moves Ironwood notes without
+/// relying on discrete logarithms being hard to find.
 #[cfg(feature = "recovery-circuit")]
 pub use crate::recovery::{
     JoinSplitInput, JoinSplitKey, JoinSplitProof, JoinSplitStatement, JoinSplitWitness,
