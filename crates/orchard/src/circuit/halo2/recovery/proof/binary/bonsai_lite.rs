@@ -411,6 +411,82 @@ fn signature(g: &mut Builder, tx: &[Wire], pk: &[Wire], sig: &[Wire]) -> Wire {
     finish(g, checks, &node, root)
 }
 
+/// Evaluating a binary circuit does not check whether its grouped slots fit
+/// the opening rows. Compile a key with the same profile as Recovery.
+#[test]
+fn short_nodes_compile_with_aligned_projection() {
+    use super::super::PROFILE;
+    use super::Fp;
+    use crate::backend::halo2_proofs::{
+        circuit::{Layouter, SimpleFloorPlanner},
+        plonk::{Advice, Circuit, Column, ConstraintSystem, Error, Instance},
+    };
+    use hinoki::{HinokiKey, InstanceShape, InstanceValue};
+
+    /// A single public node is enough to exercise the binary binding.
+    struct NodeClaim;
+
+    impl Circuit<Fp> for NodeClaim {
+        type Config = (Column<Advice>, Column<Instance>);
+        type FloorPlanner = SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            Self
+        }
+
+        fn configure(meta: &mut ConstraintSystem<Fp>) -> Self::Config {
+            let node = meta.advice_column();
+            let public = meta.instance_column();
+            meta.enable_equality(node);
+            meta.enable_equality(public);
+            meta.require_binary_binding(node);
+            (node, public)
+        }
+
+        fn synthesize(
+            &self,
+            (node, public): Self::Config,
+            mut layouter: impl Layouter<Fp>,
+        ) -> Result<(), Error> {
+            layouter.assign_region(
+                || "final node",
+                |mut region| {
+                    region.assign_advice_from_instance(|| "node", public, 0, node, 0)?;
+                    Ok(())
+                },
+            )
+        }
+    }
+
+    /// Hinoki needs at least eight repeated blocks to form an aligned group.
+    const GROUP: usize = 8;
+    /// Sixteen rows cover the public node and Halo 2's reserved rows.
+    const ROW_LOG: u32 = 4;
+    let mut g = Builder::new()
+        .with_constant_folding()
+        .require_aligned_projection();
+    let seed: Bits = (0..NODE).map(|_| g.input().unwrap()).collect();
+    let state = Prefix::blake2s(&mut g, &seed).unwrap();
+    let mut node: Bits = (0..NODE).map(|_| g.input().unwrap()).collect();
+    let pos = Position::new(0, &number(0), HEIGHTS[0]);
+    let budget = core::cell::Cell::new(SHORT_NODES);
+    for i in 0..GROUP {
+        let mut message = pos.address(0, i, &number(0));
+        message.extend(node);
+        node = short_node(&mut g, &state, &message, &budget);
+    }
+    g.bind((0, 0), &node).unwrap();
+    HinokiKey::from_circuit_with_separated_binary(
+        ROW_LOG,
+        &NodeClaim,
+        b"Bonsai Lite short node alignment test",
+        InstanceShape::new([[InstanceValue::Unsigned(NODE as u8)]]),
+        g.build().unwrap(),
+        PROFILE,
+    )
+    .expect("short Bonsai Lite nodes must pack into an aligned group");
+}
+
 #[test]
 fn node_prefix_matches_blake2s_before_and_after_the_budget_runs_out() {
     // First 18 bytes of BLAKE2s-256 over a zero-padded seed block,
