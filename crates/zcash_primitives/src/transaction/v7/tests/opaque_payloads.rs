@@ -1,11 +1,10 @@
 //! Tests of the Ironwood opaque payload variant, `(4, 2)`: an Ironwood bundle whose effecting
-//! data ends with the length of its opaque payloads and then one entry of that length
+//! data ends with one 1,600-byte opaque payload
 //! per action, active from NU9.
 
 // The tests use `std` even when the crate is built without it.
 extern crate std;
 
-use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -13,7 +12,7 @@ use alloc::vec::Vec;
 use assert_matches::assert_matches;
 use nonempty::NonEmpty;
 use orchard::bundle::{
-    opaque_payloads::{MAX_OPAQUE_PAYLOAD_LEN, OpaquePayload, OpaquePayloadLen, OpaquePayloads},
+    opaque_payloads::{OPAQUE_PAYLOAD_LEN, OpaquePayload, OpaquePayloads},
     testing::with_opaque_payloads_unchecked,
 };
 use proptest::{
@@ -36,50 +35,18 @@ use crate::transaction::{
     },
 };
 
-/// The smallest length whose `compactSize` takes three bytes.
-const FIRST_THREE_BYTE_LEN: usize = 253;
-/// A nonstandard payload length spanning three fee chunks.
-const LONG_PAYLOAD_LEN: usize = 1088;
-
-/// The entry lengths that the round trips cover: the shortest, the boundaries of the
-/// one-byte and three-byte `CompactSize` length prefixes, the largest permitted length,
-/// and several intermediate lengths.
-const LENGTHS: [usize; 10] = [
-    0,
-    1,
-    32,
-    FIRST_THREE_BYTE_LEN - 1,
-    FIRST_THREE_BYTE_LEN,
-    LONG_PAYLOAD_LEN,
-    1120,
-    1568,
-    1600,
-    MAX_OPAQUE_PAYLOAD_LEN,
-];
-
-/// The opaque payloads vector that spends from every pool, with entries of the largest length.
 const MIXED: usize = 0;
-/// The opaque payloads vector that shields transparent inputs, with one-byte entries.
-const SHORTEST: usize = 1;
-/// The opaque payloads vector that shields transparent inputs, with entries of the shortest
-/// length whose `CompactSize` takes three bytes.
-const BOUNDARY: usize = 2;
-/// The opaque payloads vector that spends from every pool, with 1,088-byte payloads.
-const LONG_PAYLOAD: usize = 3;
+const SHIELDING: usize = 1;
 
-/// The shape, payload length and Ironwood Action count of each frozen vector.
-fn opaque_payload_vector_shapes() -> [(Shape, usize, usize); 6] {
+fn opaque_payload_vector_shapes() -> [(Shape, usize, usize); 3] {
     [
-        (standard_shape(), MAX_OPAQUE_PAYLOAD_LEN, 2),
-        (shielding_shape(), 1, 2),
-        (shielding_shape(), FIRST_THREE_BYTE_LEN, 2),
-        (standard_shape(), LONG_PAYLOAD_LEN, 2),
-        (shielding_shape(), 0, 1),
-        (shielding_shape(), 0, 2),
+        (standard_shape(), OPAQUE_PAYLOAD_LEN, 2),
+        (shielding_shape(), OPAQUE_PAYLOAD_LEN, 2),
+        (shielding_shape(), OPAQUE_PAYLOAD_LEN, 1),
     ]
 }
 
-/// A payload of `len` bytes, distinct for each seed when nonempty.
+/// A payload of `len` bytes, distinct for each seed.
 fn entry(len: usize, seed: u8) -> OpaquePayload {
     OpaquePayload::from_bytes(
         (0..len)
@@ -99,7 +66,6 @@ fn opaque_payloads(len: usize, n_actions: usize) -> OpaquePayloads {
         )
         .unwrap(),
     )
-    .unwrap()
 }
 
 /// Opaque payloads of entries of `len` bytes for the Ironwood bundle of `tx`.
@@ -118,7 +84,7 @@ fn with_one_byte_changed(opaque_payloads: &OpaquePayloads) -> OpaquePayloads {
     let middle = bytes.len() / 2;
     bytes[middle] ^= 1;
     entries[last] = OpaquePayload::from_bytes(bytes).unwrap();
-    OpaquePayloads::from_payloads(NonEmpty::from_vec(entries).unwrap()).unwrap()
+    OpaquePayloads::from_payloads(NonEmpty::from_vec(entries).unwrap())
 }
 
 fn runner() -> TestRunner {
@@ -225,24 +191,6 @@ fn opaque_payload_vectors_match() {
     }
 }
 
-/// The nonempty vectors cover the shortest entries, the shortest whose length takes a
-/// three-byte `CompactSize`, 1,088-byte payloads, and the longest.
-#[test]
-fn opaque_payload_vectors_cover_the_length_boundaries() {
-    for (index, len) in [
-        (MIXED, MAX_OPAQUE_PAYLOAD_LEN),
-        (SHORTEST, 1),
-        (BOUNDARY, FIRST_THREE_BYTE_LEN),
-        (LONG_PAYLOAD, LONG_PAYLOAD_LEN),
-    ] {
-        assert_eq!(
-            vector_opaque_payloads(index).payload_len().get(),
-            len,
-            "vector {index}"
-        );
-    }
-}
-
 /// Changing a transaction's authorization state keeps its opaque payloads, and so its
 /// txid and authorizing digest.
 #[test]
@@ -266,13 +214,14 @@ fn opaque_payloads_survive_map_authorization() {
     }
 }
 
-/// Each entry length round-trips through the typed and the envelope encodings, in a
+/// The fixed payload vector round-trips through the typed and the envelope encodings, in a
 /// transaction with transparent, Sapling, Orchard, and Ironwood bundles. All three maps
 /// name the opaque payload variant.
 #[test]
-fn opaque_payloads_round_trip_at_each_length() {
+fn opaque_payloads_round_trip_in_both_encodings() {
     let (tx, _) = shaped_tx(&vector_parts(&mut runner()), standard_shape());
-    for len in LENGTHS {
+    {
+        let len = OPAQUE_PAYLOAD_LEN;
         let opaque_payloads = opaque_payloads_for(&tx, len);
         let tx = rebuild(&tx, BranchId::Nu9, Some(opaque_payloads.clone()))
             .unwrap()
@@ -309,7 +258,7 @@ fn opaque_payloads_round_trip_at_each_length() {
         ] {
             assert_eq!(ironwood(ids), [BundleId::IRONWOOD_OPAQUE_PAYLOADS]);
         }
-        // The length and the entries end the effecting payload.
+        // The entries end the effecting payload.
         let payload = &effects[position(&effects, BundleType::IRONWOOD)].data;
         assert!(
             payload.ends_with(&encoded(&opaque_payloads)),
@@ -368,7 +317,7 @@ fn effect_digests(tx: &Transaction) -> (Vec<u8>, Vec<(String, [u8; 32])>) {
 }
 
 /// The opaque payload variant changes the txid, the authorizing data commitment, and every
-/// signature digest, even with one-byte entries. Changing the entries' length, or one
+/// signature digest. Reordering entries or changing one
 /// byte of one entry, changes the txid and every signature digest. The authorizing data
 /// commitment does not depend on the effecting data, so it does not change with them.
 #[test]
@@ -381,36 +330,23 @@ fn opaque_payloads_are_committed_by_the_txid_and_every_signature() {
             .unwrap()
     };
     let without = freeze(None);
-    let empty = freeze(Some(opaque_payloads_for(&tx, 0)));
-    let shortest = freeze(Some(opaque_payloads_for(&tx, 1)));
-    let long_payloads = opaque_payloads_for(&tx, LONG_PAYLOAD_LEN);
+    let long_payloads = opaque_payloads_for(&tx, OPAQUE_PAYLOAD_LEN);
     let some = freeze(Some(long_payloads.clone()));
     let flipped = freeze(Some(with_one_byte_changed(&long_payloads)));
 
-    assert_ne!(without.auth_commitment(), empty.auth_commitment());
-    assert_eq!(empty.auth_commitment(), shortest.auth_commitment());
+    assert_ne!(without.auth_commitment(), some.auth_commitment());
     assert_eq!(some.auth_commitment(), flipped.auth_commitment());
-    assert_eq!(shortest.auth_commitment(), some.auth_commitment());
-    let reversed = freeze(Some(
-        OpaquePayloads::from_payloads(
-            NonEmpty::from_vec(
-                long_payloads
-                    .payloads()
-                    .rev()
-                    .map(|bytes| OpaquePayload::from_bytes(bytes.to_vec()).unwrap())
-                    .collect(),
-            )
-            .unwrap(),
+    let reversed = freeze(Some(OpaquePayloads::from_payloads(
+        NonEmpty::from_vec(
+            long_payloads
+                .payloads()
+                .rev()
+                .map(|bytes| OpaquePayload::from_bytes(bytes.to_vec()).unwrap())
+                .collect(),
         )
         .unwrap(),
-    ));
-    for (a, b) in [
-        (&without, &empty),
-        (&empty, &shortest),
-        (&shortest, &some),
-        (&some, &flipped),
-        (&some, &reversed),
-    ] {
+    )));
+    for (a, b) in [(&without, &some), (&some, &flipped), (&some, &reversed)] {
         let (txid_a, sigs_a) = effect_digests(a);
         let (txid_b, sigs_b) = effect_digests(b);
         assert_ne!(txid_a, txid_b);
@@ -492,146 +428,45 @@ fn assert_malformed_opaque_payloads(bytes: &[u8], case: &str) {
     );
 }
 
-/// The first byte of a `compactSize` whose value follows as a little-endian `u16`.
-const COMPACT_SIZE_U16: u8 = 0xfd;
-/// The first byte of a `compactSize` whose value follows as a little-endian `u32`.
-const COMPACT_SIZE_U32: u8 = 0xfe;
-/// The first byte of a `compactSize` whose value follows as a little-endian `u64`.
-const COMPACT_SIZE_U64: u8 = 0xff;
-/// A byte that follows the last entry, where the payload must end.
-const TRAILING_BYTE: u8 = 0x07;
-/// The filler byte of an over-long entry.
-const OVER_LONG_FILLER: u8 = 0xab;
-
-/// `len` behind a `compactSize` prefix of `marker`, which is non-canonical (or too long)
-/// for every opaque payload length.
-fn wide_len_prefix(marker: u8, len: u64) -> Vec<u8> {
-    let mut prefix = vec![marker];
-    match marker {
-        COMPACT_SIZE_U16 => prefix.extend_from_slice(&u16::try_from(len).unwrap().to_le_bytes()),
-        COMPACT_SIZE_U32 => prefix.extend_from_slice(&u32::try_from(len).unwrap().to_le_bytes()),
-        COMPACT_SIZE_U64 => prefix.extend_from_slice(&len.to_le_bytes()),
-        _ => unreachable!("only the wide compactSize markers are used"),
-    }
-    prefix
-}
-
-/// The entries of `opaque_payloads` one after another, without their length.
-fn entry_bytes(opaque_payloads: &OpaquePayloads) -> Vec<u8> {
-    opaque_payloads.payloads().flatten().copied().collect()
-}
-
-/// The canonical one-byte `CompactSize` of a length below [`FIRST_THREE_BYTE_LEN`].
-fn short_len_prefix(len: OpaquePayloadLen) -> u8 {
-    u8::try_from(len.get()).unwrap()
-}
-
 #[test]
 fn malformed_opaque_payloads_are_rejected() {
-    // A well-formed tail is accepted, so each rejection below is the edit's doing.
-    let shortest = vector_opaque_payloads(SHORTEST);
-    let well_formed = with_opaque_payload_tail(SHORTEST, &encoded(&shortest));
-    Transaction::read(&well_formed[..], BranchId::Nu9).unwrap();
-
-    // A canonical zero length consumes no bytes after the prefix.
-    Transaction::read(&with_opaque_payload_tail(SHORTEST, &[0])[..], BranchId::Nu9).unwrap();
-    let mut zero_then_entries = vec![0];
-    zero_then_entries.extend(entry_bytes(&shortest));
-    assert_malformed_opaque_payloads(
-        &with_opaque_payload_tail(SHORTEST, &zero_then_entries),
-        "zero length before entries",
-    );
-
-    // A length of 2,049 bytes, with that many bytes for each entry.
-    let too_long = MAX_OPAQUE_PAYLOAD_LEN + 1;
-    let mut over = wide_len_prefix(COMPACT_SIZE_U16, u64::try_from(too_long).unwrap());
-    over.extend(core::iter::repeat_n(
-        OVER_LONG_FILLER,
-        too_long * shortest.payload_count(),
-    ));
-    assert_malformed_opaque_payloads(&with_opaque_payload_tail(SHORTEST, &over), "2049 bytes");
-    // A length that does not fit in any entry, behind the widest prefix.
-    assert_malformed_opaque_payloads(
-        &with_opaque_payload_tail(SHORTEST, &wide_len_prefix(COMPACT_SIZE_U64, u64::MAX)),
-        "u64 length",
-    );
-
-    // The one-byte entries behind each wider, non-canonical, length prefix.
-    let len = u64::try_from(shortest.payload_len().get()).unwrap();
-    for marker in [COMPACT_SIZE_U16, COMPACT_SIZE_U32, COMPACT_SIZE_U64] {
+    let body = encoded(&vector_opaque_payloads(SHIELDING));
+    assert_eq!(body.len(), 2 * OPAQUE_PAYLOAD_LEN);
+    for n in [
+        0,
+        OPAQUE_PAYLOAD_LEN,
+        body.len() - 1,
+        body.len() + 1,
+        3 * OPAQUE_PAYLOAD_LEN,
+    ] {
         assert_malformed_opaque_payloads(
-            &with_opaque_payload_tail(SHORTEST, &wide_len_prefix(marker, 0)),
-            "non-canonical zero length",
-        );
-        let mut non_canonical = wide_len_prefix(marker, len);
-        non_canonical.extend(entry_bytes(&shortest));
-        assert_malformed_opaque_payloads(
-            &with_opaque_payload_tail(SHORTEST, &non_canonical),
-            &format!("non-canonical length behind {marker:#x}"),
+            &with_opaque_payload_tail(SHIELDING, &vec![42; n]),
+            "wrong fixed payload length",
         );
     }
-
-    // The last entry one byte short.
-    let mut truncated = encoded(&shortest);
-    truncated.pop();
-    assert_malformed_opaque_payloads(&with_opaque_payload_tail(SHORTEST, &truncated), "truncated");
-    let long_payloads = vector_opaque_payloads(LONG_PAYLOAD);
-    let mut truncated = encoded(&long_payloads);
-    truncated.pop();
+    let mut prefixed = vec![0xfd, 0x40, 0x06];
+    prefixed.extend_from_slice(&body);
     assert_malformed_opaque_payloads(
-        &with_opaque_payload_tail(LONG_PAYLOAD, &truncated),
-        "truncated long",
-    );
-
-    // One entry missing, and one extra.
-    let prefix = short_len_prefix(shortest.payload_len());
-    let bytes = entry_bytes(&shortest);
-    let payload_len = shortest.payload_len().get();
-    let mut missing = vec![prefix];
-    missing.extend_from_slice(&bytes[..bytes.len() - payload_len]);
-    assert_malformed_opaque_payloads(
-        &with_opaque_payload_tail(SHORTEST, &missing),
-        "missing entry",
-    );
-    assert_malformed_opaque_payloads(&with_opaque_payload_tail(SHORTEST, &[prefix]), "no entries");
-    assert_malformed_opaque_payloads(&with_opaque_payload_tail(SHORTEST, &[]), "no length");
-    let mut extra = encoded(&shortest);
-    extra.extend_from_slice(&bytes[..payload_len]);
-    assert_malformed_opaque_payloads(&with_opaque_payload_tail(SHORTEST, &extra), "extra entry");
-
-    // A byte after the last entry.
-    let mut trailing = encoded(&shortest);
-    trailing.push(TRAILING_BYTE);
-    assert_malformed_opaque_payloads(
-        &with_opaque_payload_tail(SHORTEST, &trailing),
-        "trailing byte",
+        &with_opaque_payload_tail(SHIELDING, &prefixed),
+        "obsolete length prefix",
     );
 }
 
-/// An action count of zero, the first field of the effecting data.
 const NO_ACTIONS: u8 = 0;
 
 /// Effecting data of the opaque payload variant with an action count of zero is invalid,
-/// whether the count stands alone or is followed by flags and an opaque payload length. A
+/// whether the count stands alone or is followed by flags. A
 /// bundle's actions are never empty, so the writer cannot emit either shape.
 #[test]
 fn opaque_payloads_without_actions_are_rejected() {
-    let opaque_payloads = vector_opaque_payloads(SHORTEST);
-    let (tx, _) = verifying_vector(&TEST_VECTORS[SHORTEST]);
+    let (tx, _) = verifying_vector(&TEST_VECTORS[SHIELDING]);
     let flag_byte = tx.ironwood_bundle().unwrap().flag_byte();
-    let mut with_flags_and_length = vec![NO_ACTIONS, flag_byte];
-    opaque_payloads
-        .payload_len()
-        .write(&mut with_flags_and_length)
-        .unwrap();
+    let with_flags = vec![NO_ACTIONS, flag_byte];
     for (payload, case) in [
         (vec![NO_ACTIONS], "the count alone"),
-        (
-            with_flags_and_length,
-            "the count, flags and an opaque payload length",
-        ),
+        (with_flags, "the count and flags"),
     ] {
-        let bytes = edit_vector(SHORTEST, |_, _, effects, _| {
+        let bytes = edit_vector(SHIELDING, |_, _, effects, _| {
             let ironwood = position(effects, BundleType::IRONWOOD);
             effects[ironwood].data = payload;
         })
@@ -704,9 +539,9 @@ fn ironwood_payload_signatures_require_variant_zero_and_empty_associated_data() 
     // Walk backwards to avoid depending on the proof size or its length prefix.
     const SIGNATURE_BYTES: usize = 64;
     let field_len = SIGHASH_INFO_V0.len() + SIGNATURE_BYTES;
-    for from_end in 1..=vector_opaque_payloads(SHORTEST).payload_count() + 1 {
+    for from_end in 1..=vector_opaque_payloads(SHIELDING).payload_count() + 1 {
         for replacement in [&[1, 1][..], &[2, 0, 0xff][..]] {
-            let raw = edit_vector(SHORTEST, |_, _, _, auths| {
+            let raw = edit_vector(SHIELDING, |_, _, _, auths| {
                 let index = position(auths, BundleType::IRONWOOD);
                 let data = &mut auths[index].data;
                 let at = data.len() - from_end * field_len;
@@ -737,8 +572,11 @@ fn ironwood_variants_must_agree_across_the_maps() {
         );
     }
     // As variant 0, the opaque payloads are trailing bytes.
-    let variant_0 =
-        edit_vector(SHORTEST, set_ironwood_variant(BundleVariant::V0, [true; 3])).unwrap();
+    let variant_0 = edit_vector(
+        SHIELDING,
+        set_ironwood_variant(BundleVariant::V0, [true; 3]),
+    )
+    .unwrap();
     assert!(Transaction::read(&variant_0[..], BranchId::Nu9).is_err());
     assert_matches!(
         Envelope::read(&variant_0[..]).unwrap().txid(|_| None),
@@ -754,7 +592,7 @@ fn other_ironwood_variants_stay_unregistered() {
     for variant in [1, 3] {
         let id = BundleId::new(BundleType::IRONWOOD, BundleVariant::new(variant));
         let bytes = edit_vector(
-            SHORTEST,
+            SHIELDING,
             set_ironwood_variant(BundleVariant::new(variant), [true; 3]),
         )
         .unwrap();
@@ -792,7 +630,8 @@ fn opaque_payload_variant_is_rejected_before_nu9() {
 #[test]
 fn coinbase_payloads_round_trip_but_spends_remain_disabled() {
     let (tx, _) = shaped_tx(&vector_parts(&mut runner()), rich_coinbase_shape());
-    for len in [0, 1] {
+    {
+        let len = OPAQUE_PAYLOAD_LEN;
         let opaque_payloads = opaque_payloads_for(&tx, len);
         let nu9 = rebuild(&tx, BranchId::Nu9, Some(opaque_payloads.clone()))
             .unwrap()
@@ -823,7 +662,7 @@ fn coinbase_payloads_round_trip_but_spends_remain_disabled() {
 #[test]
 fn opaque_payload_variant_is_rejected_before_v7() {
     let (tx, _) = shaped_tx(&vector_parts(&mut runner()), shielding_shape());
-    let opaque_payloads = opaque_payloads_for(&tx, 1);
+    let opaque_payloads = opaque_payloads_for(&tx, OPAQUE_PAYLOAD_LEN);
     let ironwood = tx.ironwood_bundle().unwrap().clone();
     let with_opaque_payloads = with_opaque_payloads_unchecked(ironwood, opaque_payloads).unwrap();
     let v6 = |orchard, ironwood| {
@@ -879,7 +718,7 @@ fn branch_constructor_refuses_opaque_payloads_before_v7() {
     const UNFAMILIAR_BRANCH_ID: u32 = 0x1234_5678;
 
     let (tx, _) = shaped_tx(&vector_parts(&mut runner()), shielding_shape());
-    let opaque_payloads = opaque_payloads_for(&tx, 1);
+    let opaque_payloads = opaque_payloads_for(&tx, OPAQUE_PAYLOAD_LEN);
     let ironwood = tx.ironwood_bundle().unwrap().clone();
     let with_opaque_payloads =
         with_opaque_payloads_unchecked(ironwood.clone(), opaque_payloads).unwrap();
@@ -929,7 +768,7 @@ fn branch_constructor_refuses_opaque_payloads_before_v7() {
 #[should_panic(expected = "only a v7 transaction can carry opaque payloads")]
 fn v5_constructor_refuses_opaque_payloads() {
     let (tx, _) = shaped_tx(&vector_parts(&mut runner()), shielding_shape());
-    let opaque_payloads = opaque_payloads_for(&tx, 1);
+    let opaque_payloads = opaque_payloads_for(&tx, OPAQUE_PAYLOAD_LEN);
     let ironwood = tx.ironwood_bundle().unwrap().clone();
     TransactionData::<Authorized>::from_parts(
         TxVersion::V5,
