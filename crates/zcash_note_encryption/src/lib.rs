@@ -520,6 +520,13 @@ impl<D: Domain> NoteEncryption<D> {
     ///
     /// This is for outputs whose `ock` is not the one that [`Domain::derive_ock`] gives.
     /// [`try_output_recovery_with_ock`] recovers the note.
+    ///
+    /// # Key requirements
+    ///
+    /// The nonce is fixed. Derive a separate secret key for each output using
+    /// the protocol's outgoing key derivation, or generate a fresh random key
+    /// if recovery is disabled. Never use the viewing key directly. Reusing
+    /// `ock` is safe only to reconstruct the identical outgoing plaintext.
     pub fn encrypt_outgoing_plaintext_with_ock(
         &self,
         ock: &OutgoingCipherKey,

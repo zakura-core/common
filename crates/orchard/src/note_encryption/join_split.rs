@@ -12,8 +12,8 @@
 //!
 //! Every output also has an [`OpaquePayload`], which a later wallet can use to encrypt to
 //! an ML-KEM key as well. Until then it holds an ML-KEM-1024 ciphertext for a key that is
-//! thrown away, and 32 random bytes. ML-KEM ciphertexts are not uniform, so any other
-//! filler, even random bytes, would tell the two kinds of output apart.
+//! thrown away, and 32 random bytes. This avoids the statistical difference between
+//! uniform filler and an ML-KEM ciphertext. The note itself still relies on ECDH.
 //!
 //! [`OpaquePayload`]: crate::bundle::opaque_payloads::OpaquePayload
 
@@ -35,7 +35,8 @@ use {
 
 use super::{DomainPolicy, IronwoodDomain, IronwoodNoteEncryption, NoteEncryptionDomain};
 use crate::{
-    Address, Note,
+    Address, Note, NoteVersion,
+    builder::BuildError,
     keys::OutgoingViewingKey,
     note::{ExtractedNoteCommitment, Rho},
 };
@@ -88,32 +89,42 @@ impl JoinSplitOutput {
     /// The holder of `ovk` can recover the output, or nobody but its recipient if that is
     /// `None`.
     ///
-    /// Every output needs its own payload from here, also change and outputs without
-    /// value. Reusing one, or filling it another way, makes the output recognizable.
+    /// Use fresh note randomness for each output and a cryptographically secure
+    /// random generator for the payload, including change and zero-value outputs.
+    /// Never reuse a note to encrypt a different memo. Supply the `rho` for this
+    /// output's position when constructing the note (see [`Self::recover`]).
+    ///
+    /// Returns [`BuildError::InvalidNoteVersion`] unless the note is [`NoteVersion::V3`].
     #[cfg(feature = "mlkem1024")]
     pub fn encrypt<R: Rng + CryptoRng + ?Sized>(
         ovk: Option<&OutgoingViewingKey>,
         note: Note,
         memo: [u8; 512],
         rng: &mut R,
-    ) -> (Self, OpaquePayload) {
-        // Without an ovk, a random key that nobody keeps.
-        let mut unrecoverable = OutgoingCipherKey([0; 32]);
-        rng.fill_bytes(&mut unrecoverable.0);
+    ) -> Result<(Self, OpaquePayload), BuildError> {
         let output = Self::build(note, memo, |rho, cmx, ephemeral_key| match ovk {
             Some(ovk) => prf_ock_join_split(ovk, rho, cmx, ephemeral_key),
-            None => unrecoverable,
-        });
-        (output, throwaway_payload(rng))
+            None => {
+                let mut unrecoverable = OutgoingCipherKey([0; 32]);
+                rng.fill_bytes(&mut unrecoverable.0);
+                unrecoverable
+            }
+        })?;
+        Ok((output, throwaway_payload(rng)))
     }
 
-    /// Rebuilds the output that [`Self::encrypt`] makes from the same `ovk`, `note` and
-    /// `memo`.
+    /// Rebuilds the output that `Self::encrypt` makes with `Some(ovk)`, `note` and
+    /// `memo`. Returns [`BuildError::InvalidNoteVersion`] for a non-V3 note.
     ///
-    /// A hardware wallet compares it with the output that it is asked to approve. The
-    /// output does not depend on its payload, so the device needs only the payload's hash,
-    /// for the transaction's digest, and no ML-KEM.
-    pub fn rebuild(ovk: &OutgoingViewingKey, note: Note, memo: [u8; 512]) -> Self {
+    /// A hardware wallet must check the note's `rho` against the corresponding
+    /// input and compare the rebuilt fields with the transaction. It can commit
+    /// to the host's payload hash without ML-KEM, but cannot verify how the host
+    /// generated the payload or whether the host reused it.
+    pub fn rebuild(
+        ovk: &OutgoingViewingKey,
+        note: Note,
+        memo: [u8; 512],
+    ) -> Result<Self, BuildError> {
         Self::build(note, memo, |rho, cmx, ephemeral_key| {
             prf_ock_join_split(ovk, rho, cmx, ephemeral_key)
         })
@@ -123,20 +134,25 @@ impl JoinSplitOutput {
         note: Note,
         memo: [u8; 512],
         ock: impl FnOnce(&Rho, &ExtractedNoteCommitment, &EphemeralKeyBytes) -> OutgoingCipherKey,
-    ) -> Self {
+    ) -> Result<Self, BuildError> {
+        if note.version() != NoteVersion::V3 {
+            return Err(BuildError::InvalidNoteVersion);
+        }
         let cmx = note.commitment().into();
         let encryption = IronwoodNoteEncryption::new(None, note, memo);
         let ephemeral_key = IronwoodDomain::epk_bytes(encryption.epk());
         let ock = ock(&note.rho(), &cmx, &ephemeral_key);
-        Self {
+        Ok(Self {
             cmx,
             enc_ciphertext: encryption.encrypt_note_plaintext(),
             out_ciphertext: encryption.encrypt_outgoing_plaintext_with_ock(&ock),
             ephemeral_key: ephemeral_key.0,
-        }
+        })
     }
 
-    /// An output from the fields that a transaction carries.
+    /// Collects the fields carried by a transaction. This does not authenticate
+    /// them or check the encrypted note version. Use trial decryption or
+    /// [`Self::recover`] to validate the note.
     pub fn from_parts(
         cmx: ExtractedNoteCommitment,
         ephemeral_key: EphemeralKeyBytes,
@@ -233,7 +249,7 @@ mod tests {
     use super::*;
     use crate::{
         keys::{Diversifier, FullViewingKey, PreparedIncomingViewingKey, Scope, SpendingKey},
-        note::{NoteVersion, Nullifier},
+        note::Nullifier,
         note_encryption::CompactAction,
         value::NoteValue,
     };
@@ -285,7 +301,7 @@ mod tests {
             .enumerate()
         {
             let memo = [index as u8; 512];
-            let output = JoinSplitOutput::rebuild(&sender.ovk(), note, memo);
+            let output = JoinSplitOutput::rebuild(&sender.ovk(), note, memo).unwrap();
             let read = Some((note, note.recipient(), memo));
 
             let nullifier = Nullifier::from_bytes(&note.rho().to_bytes()).unwrap();
@@ -323,8 +339,35 @@ mod tests {
             assert_eq!(output.recover(&sender.ovk(), other), None);
 
             // Anybody can read a coinbase output, which nodes check.
-            let output = JoinSplitOutput::rebuild(&coinbase, note, memo);
+            let output = JoinSplitOutput::rebuild(&coinbase, note, memo).unwrap();
             assert_eq!(output.recover(&coinbase, note.rho()), read);
+        }
+    }
+
+    #[test]
+    fn orchard_notes_are_rejected_before_encryption_or_reconstruction() {
+        let mut rng = StdRng::seed_from_u64(7);
+        let wallet = Wallet::new(&mut rng);
+        let note = Note::new(
+            wallet
+                .fvk
+                .address(Diversifier::from_bytes([1; 11]), Scope::External),
+            NoteValue::from_raw(7),
+            Rho::from_nf_old(Nullifier::dummy(&mut rng)),
+            NoteVersion::V2,
+            &mut rng,
+        );
+        let ovk = wallet.ovk();
+        assert!(matches!(
+            JoinSplitOutput::rebuild(&ovk, note, [0; 512]),
+            Err(BuildError::InvalidNoteVersion)
+        ));
+        #[cfg(feature = "mlkem1024")]
+        for key in [Some(&ovk), None] {
+            assert!(matches!(
+                JoinSplitOutput::encrypt(key, note, [0; 512], &mut rng),
+                Err(BuildError::InvalidNoteVersion)
+            ));
         }
     }
 
@@ -360,7 +403,7 @@ mod tests {
         use alloc::vec;
 
         use chacha20poly1305::{ChaCha20Poly1305, KeyInit, aead::AeadInOut};
-        use zcash_note_encryption::{NOTE_PLAINTEXT_SIZE, OUT_PLAINTEXT_SIZE};
+        use zcash_note_encryption::{NOTE_PLAINTEXT_SIZE, NotePlaintextBytes, OUT_PLAINTEXT_SIZE};
 
         use super::*;
         use crate::{bundle::commitments::hash_ironwood_opaque_payload, keys::EphemeralSecretKey};
@@ -401,7 +444,8 @@ mod tests {
             let note = Wallet::new(&mut rng).note(Scope::External, 0, &mut rng);
             let mut payload_rng = StdRng::seed_from_u64(2);
             let ours = mean(&mut || {
-                let (_, payload) = JoinSplitOutput::encrypt(None, note, [0; 512], &mut payload_rng);
+                let (_, payload) =
+                    JoinSplitOutput::encrypt(None, note, [0; 512], &mut payload_rng).unwrap();
                 payload.into_bytes()
             });
             let hybrid = mean(&mut || {
@@ -427,8 +471,9 @@ mod tests {
             let sender = Wallet::new(&mut rng);
             let ovk = sender.ovk();
             let note = sender.note(Scope::External, 1, &mut rng);
-            let rebuilt = JoinSplitOutput::rebuild(&ovk, note, [6; 512]);
-            let mut encrypt = |ovk| JoinSplitOutput::encrypt(ovk, note, [6; 512], &mut rng);
+            let rebuilt = JoinSplitOutput::rebuild(&ovk, note, [6; 512]).unwrap();
+            let mut encrypt =
+                |ovk| JoinSplitOutput::encrypt(ovk, note, [6; 512], &mut rng).unwrap();
 
             let ((first, one), (second, two)) = (encrypt(Some(&ovk)), encrypt(Some(&ovk)));
             assert!(first == rebuilt && second == rebuilt);
@@ -443,6 +488,9 @@ mod tests {
             assert_eq!(first.enc_ciphertext(), rebuilt.enc_ciphertext());
         }
 
+        /// Each test key encrypts one plaintext with the note encryption nonce.
+        const NONCE: [u8; 12] = [0; 12];
+
         /// Encrypts in place under a key, as note encryption does.
         fn seal<const P: usize, const C: usize>(key: &[u8; 32], plaintext: &[u8; P]) -> [u8; C] {
             let mut ciphertext = [0; C];
@@ -451,7 +499,7 @@ mod tests {
             tag.copy_from_slice(
                 &ChaCha20Poly1305::new_from_slice(key)
                     .unwrap()
-                    .encrypt_inout_detached((&[0; 12]).into(), &[], body.into())
+                    .encrypt_inout_detached((&NONCE).into(), &[], body.into())
                     .unwrap(),
             );
             ciphertext
@@ -465,17 +513,17 @@ mod tests {
             state.finalize().as_bytes().try_into().unwrap()
         }
 
-        /// An output that is also encrypted to an ML-KEM key, as
-        /// <https://github.com/zakura-core/common/pull/1014> derives its keys, has the
-        /// fields of today's outputs. Today's wallets ignore it, and its recipient opens
-        /// it. So a wallet can start sending these without a change of consensus.
+        /// Model the recipient derivation from <https://github.com/zakura-core/common/pull/1014>
+        /// in the same fields. The sender key here uses the JoinSplit's rho in place
+        /// of the Action's value commitment. This fixture exercises note delivery only.
         #[test]
         fn a_later_hybrid_output_fits_the_same_fields() {
             let mut rng = StdRng::seed_from_u64(4);
             let [sender, recipient] = [(); 2].map(|()| Wallet::new(&mut rng));
             let note = recipient.note(Scope::External, 7, &mut rng);
             let memo = [8; 512];
-            let (today, _) = JoinSplitOutput::encrypt(Some(&sender.ovk()), note, memo, &mut rng);
+            let (today, _) =
+                JoinSplitOutput::encrypt(Some(&sender.ovk()), note, memo, &mut rng).unwrap();
 
             let kem = mlkem1024::generate_key_pair([5; KEY_GENERATION_SEED_SIZE]);
             let (ciphertext, secret) =
@@ -487,7 +535,7 @@ mod tests {
             let ephemeral_key = today.ephemeral_key();
             let context = hash(b"ZcashIwDlvHybCtx", &[b"ironwood-hybrid-mlkem1024-v1"]);
             let note_key = |ecdh_key: &[u8], secret: &[u8], payload: &OpaquePayload| {
-                let payload_hash = hash_ironwood_opaque_payload(payload.as_bytes());
+                let payload_hash = hash_ironwood_opaque_payload(payload);
                 hash(
                     b"ZcashIwDlvHybKDF",
                     &[
@@ -509,7 +557,7 @@ mod tests {
             out_plaintext[..32].copy_from_slice(&note.recipient().pk_d().to_bytes());
             out_plaintext[32..].copy_from_slice(&key);
             let ock = prf_ock_join_split(&sender.ovk(), &note.rho(), today.cmx(), &ephemeral_key);
-            let payload_hash = hash_ironwood_opaque_payload(payload.as_bytes());
+            let payload_hash = hash_ironwood_opaque_payload(&payload);
             let ock = hash(
                 b"ZcashIwDlvHybOck",
                 &[ock.as_ref(), payload_hash.as_bytes(), &context],
@@ -537,11 +585,41 @@ mod tests {
             )
             .unwrap();
             let secret = mlkem1024::decapsulate(kem.private_key(), &sent);
-            let key = note_key(ecdh_key.as_bytes(), &secret, &payload);
-            assert_eq!(
-                seal::<NOTE_PLAINTEXT_SIZE, ENC_CIPHERTEXT_SIZE>(&key, &plaintext.0),
-                *later.enc_ciphertext()
-            );
+            let open = |payload: &OpaquePayload| {
+                let key = note_key(ecdh_key.as_bytes(), &secret, payload);
+                let (body, tag) = later.enc_ciphertext().split_at(NOTE_PLAINTEXT_SIZE);
+                let mut plaintext = NotePlaintextBytes(body.try_into().unwrap());
+                ChaCha20Poly1305::new_from_slice(&key)
+                    .unwrap()
+                    .decrypt_inout_detached(
+                        (&NONCE).into(),
+                        &[],
+                        plaintext.0.as_mut_slice().into(),
+                        tag.try_into().unwrap(),
+                    )
+                    .ok()?;
+                let (received, to) = domain
+                    .parse_note_plaintext_without_memo_ivk(&recipient.ivks[0], &plaintext.0)?;
+                assert_eq!(
+                    ExtractedNoteCommitment::from(received.commitment()),
+                    *later.cmx()
+                );
+                assert_eq!(
+                    IronwoodDomain::epk_bytes(&IronwoodDomain::ka_derive_public(
+                        &received,
+                        &received.esk(),
+                    ))
+                    .as_ref(),
+                    later.ephemeral_key().as_ref()
+                );
+                Some((received, to, domain.extract_memo(&plaintext)))
+            };
+            assert_eq!(open(&payload), Some((note, note.recipient(), memo)));
+
+            // Changing only the suffix leaves the encapsulated secret unchanged.
+            let mut changed = payload.into_bytes();
+            changed[OPAQUE_PAYLOAD_LEN - 1] ^= 1;
+            assert_eq!(open(&OpaquePayload::from_bytes(changed).unwrap()), None);
         }
     }
 }
