@@ -2,7 +2,8 @@
 //! multiproofs. A Merkle leaf contains all lanes at a single evaluation point.
 
 use std::borrow::Cow;
-use std::sync::LazyLock;
+use std::ops::Deref;
+use std::sync::{LazyLock, OnceLock};
 
 use crate::{
     binary_field::{self, F128 as F, ProductSum},
@@ -65,8 +66,11 @@ impl Code {
             return self.commit_salted_roots(message, seed);
         }
         let rows_per_coset = 1 << log;
-        let basis = NovelBasis::new(log);
-        let twiddles = basis.twiddles(log);
+        let cosets = self.positions() >> log;
+        let basis = NovelBasis::cached_or_new(log);
+        let twiddles = basis.twiddles_cached(log);
+        let serial_leaves = cfg!(feature = "experimental-circuit")
+            && cosets >= crate::multicore::current_num_threads();
         let mut leaves = vec![[0; size_of::<Hash>()]; self.positions()];
         let opt_h = crate::hash_opt::enabled();
         let base_stream = opt_h.then(|| crate::suite::salts(&seed));
@@ -93,7 +97,7 @@ impl Code {
                 .unwrap_or_else(|| crate::suite::salts(&seed));
             stream.set_position((first_row * size_of::<Seed>()) as u64);
             stream.fill(salts.as_flattened_mut());
-            if opt_h {
+            if opt_h || serial_leaves {
                 hash_salted_leaves_serial(block, salts, self.lanes(), leaves);
             } else {
                 hash_salted_leaves(block, salts, self.lanes(), leaves);
@@ -132,9 +136,19 @@ impl Code {
             seed,
         };
         let mut roots = Vec::with_capacity(cosets);
-        for coset in 0..cosets {
-            let (_, levels) = coset_subtree(self, &source, coset);
-            roots.push(levels.last().unwrap()[0]);
+        if cfg!(feature = "experimental-circuit") {
+            let basis = NovelBasis::cached_or_new(log);
+            let twiddles = basis.twiddles_cached(log);
+            let mut scratch = CosetScratch::new(1 << self.message_log, 1 << log);
+            for coset in 0..cosets {
+                coset_subtree_into(self, &source, coset, &basis, &twiddles, &mut scratch);
+                roots.push(scratch.levels.last().unwrap()[0]);
+            }
+        } else {
+            for coset in 0..cosets {
+                let (_, levels) = coset_subtree(self, &source, coset);
+                roots.push(levels.last().unwrap()[0]);
+            }
         }
         let mut levels = vec![Vec::new(); log];
         levels.push(roots);
@@ -153,22 +167,21 @@ impl Code {
     fn evaluate_rows(self, message: &[F], positions: &[usize]) -> Vec<F> {
         let lanes = self.lanes();
         let log = self.message_log - self.lanes_log;
-        let basis = NovelBasis::new(log);
-        let mut weights_scratch = if crate::binary_field::opt_f_enabled() {
-            vec![F::ZERO; 1 << log]
-        } else {
-            Vec::new()
-        };
-        let mut evaluate = |position: usize, log: usize, coefficients: &[F], output: &mut [F]| {
-            if crate::binary_field::opt_f_enabled() {
-                if crate::binary_field::opt_f_enabled() {
-                    let w = &mut weights_scratch[..1 << log];
-                    basis.scaled_at_into(log, F::from_bits(position as u128), F::ONE, w);
-                    binary_field::evaluate_rows_kernel(coefficients, w, lanes, output);
-                } else {
-                    let weights = basis.at(log, F::from_bits(position as u128));
-                    binary_field::evaluate_rows_kernel(coefficients, &weights, lanes, output);
+        let basis = NovelBasis::cached_or_new(log);
+        let use_f = crate::binary_field::opt_f_enabled();
+        let evaluate = |position: usize,
+                        log: usize,
+                        coefficients: &[F],
+                        output: &mut [F],
+                        weights_scratch: &mut Vec<F>| {
+            if use_f {
+                let len = 1 << log;
+                if weights_scratch.len() < len {
+                    weights_scratch.resize(len, F::ZERO);
                 }
+                let w = &mut weights_scratch[..len];
+                basis.scaled_at_into(log, F::from_bits(position as u128), F::ONE, w);
+                binary_field::evaluate_rows_kernel(coefficients, w, lanes, output);
                 return;
             }
             let weights = basis.at(log, F::from_bits(position as u128));
@@ -185,6 +198,65 @@ impl Code {
         let mut ordered: Vec<_> = positions.iter().copied().zip(0..positions.len()).collect();
         ordered.sort_unstable();
         let mut values = vec![F::ZERO; positions.len() * lanes];
+        #[cfg(feature = "multicore")]
+        if cfg!(feature = "experimental-circuit")
+            && positions.len() >= 4
+            && crate::multicore::current_num_threads() > 1
+        {
+            let groups: Vec<&[(usize, usize)]> =
+                ordered.chunk_by(|a, b| a.0 >> log == b.0 >> log).collect();
+            let results: Vec<Vec<(usize, Vec<F>)>> = groups
+                .into_par_iter()
+                .map_init(
+                    || (Vec::<F>::new(), Vec::<F>::new()),
+                    |(weights_scratch, folded), queries| {
+                        let mut out = Vec::with_capacity(queries.len());
+                        if log == 0 || queries.len() == 1 {
+                            for &(position, index) in queries {
+                                let mut row = vec![F::ZERO; lanes];
+                                evaluate(position, log, message, &mut row, weights_scratch);
+                                out.push((index, row));
+                            }
+                            return out;
+                        }
+                        let half = 1 << (log - 1);
+                        let mut upper_half = queries[0].0 & half != 0;
+                        let at = basis.subspace(log - 1, F::from_bits(queries[0].0 as u128));
+                        let (lo, hi) = message.split_at(message.len() / 2);
+                        if use_f {
+                            folded.resize(lo.len(), F::ZERO);
+                            binary_field::mul_add_scalar_into(lo, hi, folded, at);
+                        } else {
+                            folded.clear();
+                            folded.extend(lo.iter().zip(hi).map(|(&a, &b)| a + b * at));
+                        }
+                        for &(position, index) in queries {
+                            if (position & half != 0) != upper_half {
+                                for (value, &coefficient) in folded.iter_mut().zip(hi) {
+                                    *value += coefficient;
+                                }
+                                upper_half = !upper_half;
+                            }
+                            let mut row = vec![F::ZERO; lanes];
+                            evaluate(position, log - 1, folded, &mut row, weights_scratch);
+                            out.push((index, row));
+                        }
+                        out
+                    },
+                )
+                .collect();
+            for group in results {
+                for (index, row) in group {
+                    values[index * lanes..][..lanes].copy_from_slice(&row);
+                }
+            }
+            return values;
+        }
+        let mut weights_scratch = if use_f {
+            vec![F::ZERO; 1 << log]
+        } else {
+            Vec::new()
+        };
         let mut folded = Vec::new();
         for queries in ordered.chunk_by(|a, b| a.0 >> log == b.0 >> log) {
             if log == 0 || queries.len() == 1 {
@@ -194,6 +266,7 @@ impl Code {
                         log,
                         message,
                         &mut values[index * lanes..][..lanes],
+                        &mut weights_scratch,
                     );
                 }
                 continue;
@@ -204,7 +277,7 @@ impl Code {
             let mut upper_half = queries[0].0 & half != 0;
             let at = basis.subspace(log - 1, F::from_bits(queries[0].0 as u128));
             let (lo, hi) = message.split_at(message.len() / 2);
-            if crate::binary_field::opt_f_enabled() {
+            if use_f {
                 folded.resize(lo.len(), F::ZERO);
                 binary_field::mul_add_scalar_into(lo, hi, &mut folded, at);
             } else {
@@ -223,6 +296,7 @@ impl Code {
                     log - 1,
                     &folded,
                     &mut values[index * lanes..][..lanes],
+                    &mut weights_scratch,
                 );
             }
         }
@@ -230,9 +304,7 @@ impl Code {
     }
 }
 
-const CACHED_BASIS_LOG: usize = 18;
-static CACHED_BASIS: LazyLock<(Vec<F>, Vec<F>)> =
-    LazyLock::new(|| build_basis_tables(CACHED_BASIS_LOG));
+const MAX_CACHED_LOG: usize = 18;
 
 fn build_basis_tables(log: usize) -> (Vec<F>, Vec<F>) {
     let mut normalizers = Vec::with_capacity(log);
@@ -255,13 +327,71 @@ pub(super) struct NovelBasis {
     inverses: Cow<'static, [F]>,
 }
 
+static CACHED_BASIS: LazyLock<NovelBasis> = LazyLock::new(|| {
+    let (normalizers, inverses) = build_basis_tables(MAX_CACHED_LOG);
+    NovelBasis {
+        normalizers: Cow::Owned(normalizers),
+        inverses: Cow::Owned(inverses),
+    }
+});
+static CACHED_TWIDDLES: [OnceLock<Vec<Vec<F>>>; MAX_CACHED_LOG + 1] =
+    [const { OnceLock::new() }; MAX_CACHED_LOG + 1];
+
+pub(super) enum BasisRef {
+    Static(&'static NovelBasis),
+    Owned(NovelBasis),
+}
+
+impl Deref for BasisRef {
+    type Target = NovelBasis;
+
+    fn deref(&self) -> &NovelBasis {
+        match self {
+            Self::Static(b) => b,
+            Self::Owned(b) => b,
+        }
+    }
+}
+
+enum TwiddlesRef {
+    Static(&'static [Vec<F>]),
+    Owned(Vec<Vec<F>>),
+}
+
+impl Deref for TwiddlesRef {
+    type Target = [Vec<F>];
+
+    fn deref(&self) -> &[Vec<F>] {
+        match self {
+            Self::Static(t) => t,
+            Self::Owned(t) => t,
+        }
+    }
+}
+
 impl NovelBasis {
+    pub(super) fn cached_or_new(log: usize) -> BasisRef {
+        if cfg!(feature = "experimental-circuit") && log <= MAX_CACHED_LOG {
+            BasisRef::Static(&CACHED_BASIS)
+        } else {
+            BasisRef::Owned(Self::new(log))
+        }
+    }
+
+    fn twiddles_cached(&self, log: usize) -> TwiddlesRef {
+        if cfg!(feature = "experimental-circuit") && log <= MAX_CACHED_LOG {
+            TwiddlesRef::Static(CACHED_TWIDDLES[log].get_or_init(|| CACHED_BASIS.twiddles(log)))
+        } else {
+            TwiddlesRef::Owned(self.twiddles(log))
+        }
+    }
+
     pub(super) fn new(log: usize) -> Self {
-        if crate::binary_field::opt_f_enabled() && log <= CACHED_BASIS_LOG {
-            let (normalizers, inverses) = &*CACHED_BASIS;
+        if crate::binary_field::opt_f_enabled() && log <= MAX_CACHED_LOG {
+            let cached = &*CACHED_BASIS;
             return Self {
-                normalizers: Cow::Borrowed(&normalizers[..log]),
-                inverses: Cow::Borrowed(&inverses[..log]),
+                normalizers: Cow::Borrowed(&cached.normalizers[..log]),
+                inverses: Cow::Borrowed(&cached.inverses[..log]),
             };
         }
         let (normalizers, inverses) = build_basis_tables(log);
@@ -331,24 +461,23 @@ impl NovelBasis {
     }
 
     fn evaluate_coset(&self, values: &mut [F], lanes: usize, mut offset: F, twiddles: &[Vec<F>]) {
-        if crate::binary_field::opt_f_enabled() && self.normalizers.len() <= 32 {
+        let log = twiddles.len();
+        if crate::binary_field::opt_f_enabled() && log <= 32 {
             let mut shifts = [F::ZERO; 32];
-            let n = self.normalizers.len();
             for ((slot, &norm), &inv) in shifts
                 .iter_mut()
-                .zip(self.normalizers.iter())
-                .zip(self.inverses.iter())
+                .zip(&self.normalizers[..log])
+                .zip(&self.inverses[..log])
             {
                 *slot = offset * inv;
                 offset *= offset + norm;
             }
-            binary_field::evaluate_coset_kernel(values, lanes, &shifts[..n], twiddles);
+            binary_field::evaluate_coset_kernel(values, lanes, &shifts[..log], twiddles);
             return;
         }
-        let shifts: Vec<_> = self
-            .normalizers
+        let shifts: Vec<_> = self.normalizers[..log]
             .iter()
-            .zip(self.inverses.iter())
+            .zip(&self.inverses[..log])
             .map(|(&norm, &inverse)| {
                 let shift = offset * inverse;
                 offset *= offset + norm;
@@ -505,6 +634,12 @@ fn hash_salted_leaves_fixed<const LANES: usize, const BYTES: usize>(
 fn hash_salted_leaves_serial(codeword: &[F], salts: &[Seed], lanes: usize, leaves: &mut [Hash]) {
     debug_assert_eq!(codeword.len(), leaves.len() * lanes);
     debug_assert_eq!(salts.len(), leaves.len());
+    if !crate::hash_opt::enabled() {
+        for ((row, salt), leaf) in codeword.chunks_exact(lanes).zip(salts).zip(leaves) {
+            *leaf = hash_salted_leaf(row, salt);
+        }
+        return;
+    }
     match lanes {
         1 => hash_salted_leaves_fixed::<1, 48>(codeword, salts, leaves),
         2 => hash_salted_leaves_fixed::<2, 64>(codeword, salts, leaves),
@@ -609,25 +744,68 @@ fn hash_parents_slice(children: &[Hash], out: &mut [Hash]) {
 }
 
 fn hash_parents(children: &[Hash]) -> Vec<Hash> {
-    if !crate::hash_opt::enabled() {
+    if crate::hash_opt::enabled() {
+        let count = children.len() / 2;
+        let mut parents = vec![[0; size_of::<Hash>()]; count];
+        #[cfg(feature = "multicore")]
+        if count >= PARENT_PAR_MIN && crate::multicore::current_num_threads() > 1 {
+            const CHUNK: usize = 256;
+            parents
+                .par_chunks_mut(CHUNK)
+                .zip(children.par_chunks(2 * CHUNK))
+                .for_each(|(out, ch)| hash_parents_slice(ch, out));
+            return parents;
+        }
+        hash_parents_slice(children, &mut parents);
+        return parents;
+    }
+    #[cfg(feature = "multicore")]
+    if cfg!(feature = "experimental-circuit")
+        && (children.len() < 512 || crate::multicore::current_num_threads() == 1)
+    {
         return children
-            .par_chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| hash_node(&pair[0], &pair[1]))
             .collect();
     }
-    let count = children.len() / 2;
-    let mut parents = vec![[0; size_of::<Hash>()]; count];
-    #[cfg(feature = "multicore")]
-    if count >= PARENT_PAR_MIN {
-        const CHUNK: usize = 256;
-        parents
-            .par_chunks_mut(CHUNK)
-            .zip(children.par_chunks(2 * CHUNK))
-            .for_each(|(out, ch)| hash_parents_slice(ch, out));
-        return parents;
+    children
+        .par_chunks_exact(2)
+        .map(|pair| hash_node(&pair[0], &pair[1]))
+        .collect()
+}
+
+fn hash_parents_into(children: &[Hash], parents: &mut [Hash]) {
+    if crate::hash_opt::enabled() {
+        #[cfg(feature = "multicore")]
+        if parents.len() >= PARENT_PAR_MIN && crate::multicore::current_num_threads() > 1 {
+            const CHUNK: usize = 256;
+            parents
+                .par_chunks_mut(CHUNK)
+                .zip(children.par_chunks(2 * CHUNK))
+                .for_each(|(out, ch)| hash_parents_slice(ch, out));
+            return;
+        }
+        hash_parents_slice(children, parents);
+        return;
     }
-    hash_parents_slice(children, &mut parents);
-    parents
+    #[cfg(feature = "multicore")]
+    if !cfg!(feature = "experimental-circuit")
+        || (children.len() >= 512 && crate::multicore::current_num_threads() > 1)
+    {
+        children
+            .par_chunks_exact(2)
+            .zip(parents.par_iter_mut())
+            .for_each(|(pair, dst)| *dst = hash_node(&pair[0], &pair[1]));
+        return;
+    }
+    children
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(parents.iter_mut())
+        .for_each(|(pair, dst)| *dst = hash_node(&pair[0], &pair[1]));
 }
 
 fn hash_node(left: &Hash, right: &Hash) -> Hash {
@@ -680,6 +858,69 @@ pub(super) struct Oracle {
     lower: usize,
     // Siblings found while regenerating rows, for the following `open`.
     opened: std::sync::Mutex<Option<(Vec<usize>, Vec<Hash>)>>,
+}
+
+struct CosetScratch {
+    block: Vec<F>,
+    salts: Vec<Seed>,
+    levels: Vec<Vec<Hash>>,
+}
+
+impl CosetScratch {
+    fn new(message_len: usize, rows_per_coset: usize) -> Self {
+        let mut levels = Vec::new();
+        let mut n = rows_per_coset;
+        loop {
+            levels.push(vec![[0; size_of::<Hash>()]; n]);
+            if n <= 1 {
+                break;
+            }
+            n /= 2;
+        }
+        Self {
+            block: vec![F::ZERO; message_len],
+            salts: vec![[0; size_of::<Seed>()]; rows_per_coset],
+            levels,
+        }
+    }
+}
+
+fn coset_subtree_into(
+    code: Code,
+    source: &RowSource,
+    coset: usize,
+    basis: &NovelBasis,
+    twiddles: &[Vec<F>],
+    scratch: &mut CosetScratch,
+) {
+    let (message, seed) = match source {
+        RowSource::Salted { message, seed } => (message, seed),
+        #[cfg(test)]
+        RowSource::Encoded(_) => unreachable!("salted commitment"),
+    };
+    let log = code.message_log - code.lanes_log;
+    let rows_per_coset = 1 << log;
+    let first_row = coset * rows_per_coset;
+    scratch.block.copy_from_slice(message);
+    basis.evaluate_coset(
+        &mut scratch.block,
+        code.lanes(),
+        F::from_bits(first_row as u128),
+        twiddles,
+    );
+    let mut stream = crate::suite::salts(seed);
+    stream.set_position((first_row * size_of::<Seed>()) as u64);
+    stream.fill(scratch.salts.as_flattened_mut());
+    hash_salted_leaves(
+        &scratch.block,
+        &scratch.salts,
+        code.lanes(),
+        &mut scratch.levels[0],
+    );
+    for level in 1..scratch.levels.len() {
+        let (prev, next) = scratch.levels.split_at_mut(level);
+        hash_parents_into(&prev[level - 1], &mut next[0]);
+    }
 }
 
 /// Encode one coset of a salted commitment and hash its subtree, returning
@@ -758,17 +999,45 @@ impl Oracle {
         let mut rows = vec![F::ZERO; positions.len() * lanes];
         let mut cosets: Vec<usize> = positions.iter().map(|&p| p >> log).collect();
         cosets.dedup();
-        for coset in cosets {
-            let (block, levels) = coset_subtree(self.code, &self.source, coset);
-            for (i, &position) in positions.iter().enumerate() {
-                if position >> log == coset {
-                    let row = position & ((1 << log) - 1);
-                    rows[i * lanes..][..lanes].copy_from_slice(&block[row * lanes..][..lanes]);
+        if cfg!(feature = "experimental-circuit") {
+            let basis = NovelBasis::cached_or_new(log);
+            let twiddles = basis.twiddles_cached(log);
+            let mut scratch = CosetScratch::new(1 << self.code.message_log, 1 << log);
+            for coset in cosets {
+                coset_subtree_into(
+                    self.code,
+                    &self.source,
+                    coset,
+                    &basis,
+                    &twiddles,
+                    &mut scratch,
+                );
+                for (i, &position) in positions.iter().enumerate() {
+                    if position >> log == coset {
+                        let row = position & ((1 << log) - 1);
+                        rows[i * lanes..][..lanes]
+                            .copy_from_slice(&scratch.block[row * lanes..][..lanes]);
+                    }
+                }
+                for (sibling, &(level, position)) in siblings.iter_mut().zip(&needed) {
+                    if level < log && position >> (log - level) == coset {
+                        *sibling = scratch.levels[level][position & ((1 << (log - level)) - 1)];
+                    }
                 }
             }
-            for (sibling, &(level, position)) in siblings.iter_mut().zip(&needed) {
-                if level < log && position >> (log - level) == coset {
-                    *sibling = levels[level][position & ((1 << (log - level)) - 1)];
+        } else {
+            for coset in cosets {
+                let (block, levels) = coset_subtree(self.code, &self.source, coset);
+                for (i, &position) in positions.iter().enumerate() {
+                    if position >> log == coset {
+                        let row = position & ((1 << log) - 1);
+                        rows[i * lanes..][..lanes].copy_from_slice(&block[row * lanes..][..lanes]);
+                    }
+                }
+                for (sibling, &(level, position)) in siblings.iter_mut().zip(&needed) {
+                    if level < log && position >> (log - level) == coset {
+                        *sibling = levels[level][position & ((1 << (log - level)) - 1)];
+                    }
                 }
             }
         }

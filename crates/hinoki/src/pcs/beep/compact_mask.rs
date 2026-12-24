@@ -11,6 +11,8 @@
 //! pad, so the words below the first data word in its block are mixed too.
 
 use super::{F, Seed, random_fields};
+#[cfg(feature = "multicore")]
+use crate::multicore::prelude::*;
 use std::io::{BufReader, Read};
 
 pub(super) const PAD_WORDS: usize = 2048;
@@ -19,6 +21,12 @@ pub(super) struct Layout {
     pub(super) active: usize,
     pub(super) words: usize,
     pub(super) final_lanes: usize,
+}
+
+#[cfg(feature = "multicore")]
+enum ParallelMixerError {
+    InvalidLayout,
+    ZeroScale,
 }
 
 impl Layout {
@@ -68,6 +76,119 @@ impl Layout {
         let mut message = random_fields(PAD_WORDS)?;
         message.resize(self.words, F::ZERO);
         let start = self.words - self.active;
+        #[cfg(feature = "multicore")]
+        if self.final_lanes >= 4
+            && self.words.is_multiple_of(self.final_lanes)
+            && cfg!(feature = "experimental-circuit")
+            && crate::multicore::current_num_threads() > 1
+        {
+            let first_block = start - start % self.final_lanes;
+            if first_block < PAD_WORDS {
+                return None;
+            }
+            let blocks_per_lane = (self.words - first_block) / self.final_lanes;
+            if blocks_per_lane > 0 {
+                let mut hash = crate::suite::domain("Halo2 BEEP compact mixer v1");
+                hash.update(seed);
+                let base_stream = crate::suite::expand(&hash);
+                let pads = &message[..PAD_WORDS];
+                let lane_bytes = blocks_per_lane * (8 + size_of::<F>());
+                let lanes_per_task = self.final_lanes.div_ceil(12).max(1);
+                let use_f = crate::binary_field::opt_f_enabled();
+                let lanes_res: Result<Vec<Vec<F>>, ParallelMixerError> = (0..self.final_lanes)
+                    .into_par_iter()
+                    .with_min_len(lanes_per_task)
+                    .map(|lane| {
+                        let mut available: Vec<usize> = (0..PAD_WORDS)
+                            .filter(|i| i % self.final_lanes != lane)
+                            .collect();
+                        if blocks_per_lane > available.len() {
+                            return Err(ParallelMixerError::InvalidLayout);
+                        }
+                        let mut stream = base_stream.clone();
+                        stream.set_position((lane * lane_bytes) as u64);
+                        let mut buf = vec![0u8; lane_bytes];
+                        stream.fill(&mut buf);
+                        let mut out = Vec::with_capacity(blocks_per_lane);
+                        if use_f {
+                            const STRIP: usize = 64;
+                            let mut word_buf = [F::ZERO; STRIP];
+                            let mut scale_buf = [F::ZERO; STRIP];
+                            let mut pad_val_buf = [F::ZERO; STRIP];
+                            let mut prod_buf = [F::ZERO; STRIP];
+                            let mut n = 0usize;
+                            for i in 0..blocks_per_lane {
+                                let remaining = available.len() - i;
+                                let entry = &buf[i * 24..(i + 1) * 24];
+                                let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
+                                let scale = F::from_bytes(entry[8..24].try_into().unwrap());
+                                if scale == F::ZERO {
+                                    return Err(ParallelMixerError::ZeroScale);
+                                }
+                                let j = i + (idx % remaining as u64) as usize;
+                                available.swap(i, j);
+                                let pos = first_block + i * self.final_lanes + lane;
+                                word_buf[n] = pos.checked_sub(start).map_or(F::ZERO, |k| data[k]);
+                                scale_buf[n] = scale;
+                                pad_val_buf[n] = pads[available[i]];
+                                n += 1;
+                                if n == STRIP {
+                                    crate::binary_field::mul_slices(
+                                        &scale_buf,
+                                        &pad_val_buf,
+                                        &mut prod_buf,
+                                    );
+                                    for k in 0..STRIP {
+                                        out.push(word_buf[k] + prod_buf[k]);
+                                    }
+                                    n = 0;
+                                }
+                            }
+                            if n > 0 {
+                                crate::binary_field::mul_slices(
+                                    &scale_buf[..n],
+                                    &pad_val_buf[..n],
+                                    &mut prod_buf[..n],
+                                );
+                                for k in 0..n {
+                                    out.push(word_buf[k] + prod_buf[k]);
+                                }
+                            }
+                        } else {
+                            for i in 0..blocks_per_lane {
+                                let remaining = available.len() - i;
+                                let entry = &buf[i * 24..(i + 1) * 24];
+                                let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
+                                let scale = F::from_bytes(entry[8..24].try_into().unwrap());
+                                if scale == F::ZERO {
+                                    return Err(ParallelMixerError::ZeroScale);
+                                }
+                                let j = i + (idx % remaining as u64) as usize;
+                                available.swap(i, j);
+                                let pos = first_block + i * self.final_lanes + lane;
+                                let word = pos.checked_sub(start).map_or(F::ZERO, |k| data[k]);
+                                out.push(word + scale * pads[available[i]]);
+                            }
+                        }
+                        Ok(out)
+                    })
+                    .collect();
+                match lanes_res {
+                    Ok(lanes) => {
+                        for (lane, values) in lanes.into_iter().enumerate() {
+                            for (i, val) in values.into_iter().enumerate() {
+                                message[first_block + i * self.final_lanes + lane] = val;
+                            }
+                        }
+                        return Some(message);
+                    }
+                    Err(ParallelMixerError::InvalidLayout) => return None,
+                    Err(ParallelMixerError::ZeroScale) => {
+                        // Fall through to exact serial visitor on the 2^-128 zero-scale case.
+                    }
+                }
+            }
+        }
         if crate::binary_field::opt_f_enabled() {
             const STRIP: usize = 64;
             let mut pos_buf = [0usize; STRIP];
@@ -120,6 +241,126 @@ impl Layout {
         let start = self.words - self.active;
         let mut result = vec![F::ZERO; self.words];
         result[start..].copy_from_slice(weights);
+        #[cfg(feature = "multicore")]
+        if self.final_lanes >= 4
+            && self.words.is_multiple_of(self.final_lanes)
+            && cfg!(feature = "experimental-circuit")
+            && crate::multicore::current_num_threads() > 1
+        {
+            let first_block = start - start % self.final_lanes;
+            if first_block < PAD_WORDS {
+                return None;
+            }
+            let blocks_per_lane = (self.words - first_block) / self.final_lanes;
+            if blocks_per_lane > 0 {
+                let mut hash = crate::suite::domain("Halo2 BEEP compact mixer v1");
+                hash.update(seed);
+                let base_stream = crate::suite::expand(&hash);
+                let lane_bytes = blocks_per_lane * (8 + size_of::<F>());
+                let lanes_per_task = self.final_lanes.div_ceil(12).max(1);
+                let num_tasks = self.final_lanes.div_ceil(lanes_per_task);
+                let use_f = crate::binary_field::opt_f_enabled();
+                let task_accs: Result<Vec<Vec<F>>, ParallelMixerError> = (0..num_tasks)
+                    .into_par_iter()
+                    .map(|task| {
+                        let lane_start = task * lanes_per_task;
+                        let lane_end = (lane_start + lanes_per_task).min(self.final_lanes);
+                        let mut pad_acc = vec![F::ZERO; PAD_WORDS];
+                        let mut available = Vec::with_capacity(PAD_WORDS);
+                        let mut buf = vec![0u8; lane_bytes];
+                        const STRIP: usize = 64;
+                        let mut pad_buf = [0usize; STRIP];
+                        let mut scale_buf = [F::ZERO; STRIP];
+                        let mut w_buf = [F::ZERO; STRIP];
+                        let mut prod_buf = [F::ZERO; STRIP];
+                        for lane in lane_start..lane_end {
+                            available.clear();
+                            available
+                                .extend((0..PAD_WORDS).filter(|i| i % self.final_lanes != lane));
+                            if blocks_per_lane > available.len() {
+                                return Err(ParallelMixerError::InvalidLayout);
+                            }
+                            let mut stream = base_stream.clone();
+                            stream.set_position((lane * lane_bytes) as u64);
+                            stream.fill(&mut buf);
+                            if use_f {
+                                let mut n = 0usize;
+                                for i in 0..blocks_per_lane {
+                                    let remaining = available.len() - i;
+                                    let entry = &buf[i * 24..(i + 1) * 24];
+                                    let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
+                                    let scale = F::from_bytes(entry[8..24].try_into().unwrap());
+                                    if scale == F::ZERO {
+                                        return Err(ParallelMixerError::ZeroScale);
+                                    }
+                                    let j = i + (idx % remaining as u64) as usize;
+                                    available.swap(i, j);
+                                    let pos = first_block + i * self.final_lanes + lane;
+                                    if let Some(k) = pos.checked_sub(start) {
+                                        pad_buf[n] = available[i];
+                                        scale_buf[n] = scale;
+                                        w_buf[n] = weights[k];
+                                        n += 1;
+                                        if n == STRIP {
+                                            crate::binary_field::mul_slices(
+                                                &scale_buf,
+                                                &w_buf,
+                                                &mut prod_buf,
+                                            );
+                                            for m in 0..STRIP {
+                                                pad_acc[pad_buf[m]] += prod_buf[m];
+                                            }
+                                            n = 0;
+                                        }
+                                    }
+                                }
+                                if n > 0 {
+                                    crate::binary_field::mul_slices(
+                                        &scale_buf[..n],
+                                        &w_buf[..n],
+                                        &mut prod_buf[..n],
+                                    );
+                                    for m in 0..n {
+                                        pad_acc[pad_buf[m]] += prod_buf[m];
+                                    }
+                                }
+                            } else {
+                                for i in 0..blocks_per_lane {
+                                    let remaining = available.len() - i;
+                                    let entry = &buf[i * 24..(i + 1) * 24];
+                                    let idx = u64::from_le_bytes(entry[..8].try_into().unwrap());
+                                    let scale = F::from_bytes(entry[8..24].try_into().unwrap());
+                                    if scale == F::ZERO {
+                                        return Err(ParallelMixerError::ZeroScale);
+                                    }
+                                    let j = i + (idx % remaining as u64) as usize;
+                                    available.swap(i, j);
+                                    let pos = first_block + i * self.final_lanes + lane;
+                                    if let Some(k) = pos.checked_sub(start) {
+                                        pad_acc[available[i]] += scale * weights[k];
+                                    }
+                                }
+                            }
+                        }
+                        Ok(pad_acc)
+                    })
+                    .collect();
+                match task_accs {
+                    Ok(accs) => {
+                        for acc in accs {
+                            for (dst, src) in result[..PAD_WORDS].iter_mut().zip(acc) {
+                                *dst += src;
+                            }
+                        }
+                        return Some(result);
+                    }
+                    Err(ParallelMixerError::InvalidLayout) => return None,
+                    Err(ParallelMixerError::ZeroScale) => {
+                        // Fall through to exact serial visitor on the 2^-128 zero-scale case.
+                    }
+                }
+            }
+        }
         if crate::binary_field::opt_f_enabled() {
             const STRIP: usize = 64;
             let mut pad_buf = [0usize; STRIP];
@@ -279,5 +520,30 @@ mod tests {
                 .all(|&word| word == F::ZERO)
         );
         assert_eq!(dot(&physical, &message), dot(&weights, &values));
+    }
+
+    #[test]
+    fn parallel_extend_weights_matches_serial_visit() {
+        let layout = Layout {
+            active: 5761,
+            words: 8192,
+            final_lanes: 128,
+        };
+        let seed = [0x3c; 32];
+        let weights: Vec<_> = (0..layout.active)
+            .map(|i| F::from_bits(17 + 919 * i as u128))
+            .collect();
+        let actual = layout.extend_weights(&weights, &seed).unwrap();
+        let start = layout.words - layout.active;
+        let mut expected = vec![F::ZERO; layout.words];
+        expected[start..].copy_from_slice(&weights);
+        layout
+            .visit(&seed, |pos, pad, scale| {
+                if let Some(i) = pos.checked_sub(start) {
+                    expected[pad] += scale * weights[i];
+                }
+            })
+            .unwrap();
+        assert_eq!(actual, expected);
     }
 }

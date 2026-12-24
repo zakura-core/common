@@ -141,22 +141,30 @@ impl Blake2sTranscript {
 pub(crate) struct BufferedHasher<'a> {
     hash: &'a mut blake2s_simd::State,
     pending: Vec<u8>,
+    flush_bytes: usize,
 }
 
 impl<'a> BufferedHasher<'a> {
     const FLUSH_BYTES: usize = 1 << 22;
+    const SMALL_FLUSH_BYTES: usize = 1 << 16;
 
     pub(crate) fn new(hash: &'a mut blake2s_simd::State) -> Self {
+        let flush_bytes = if cfg!(feature = "experimental-circuit") {
+            Self::SMALL_FLUSH_BYTES
+        } else {
+            Self::FLUSH_BYTES
+        };
         Self {
             hash,
-            pending: Vec::with_capacity(Self::FLUSH_BYTES + 64),
+            pending: Vec::with_capacity(flush_bytes + 64),
+            flush_bytes,
         }
     }
 
     #[inline]
     pub(crate) fn update(&mut self, bytes: &[u8]) -> &mut Self {
         self.pending.extend_from_slice(bytes);
-        if self.pending.len() >= Self::FLUSH_BYTES {
+        if self.pending.len() >= self.flush_bytes {
             self.flush();
         }
         self
