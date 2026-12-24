@@ -981,7 +981,15 @@ jobs:
             -p zakura-halo2-gadgets \
             --features "$GADGET_FEATURES" \
             --lib \
-            -- blake2b blake3 binary_arx
+            -- utilities::hinoki ecc::chip::simplified_swu
+      # The Halo 2 job that enables `test-rigidity` builds without Hinoki, and
+      # so without the gadgets that only Hinoki can check.
+      - name: Run the rigidity tests of the Hinoki-only gadgets
+        if: matrix.os == 'ubuntu-latest' && matrix.threads == 'multicore'
+        run: >-
+          cargo +stable test --locked --release -p zakura-halo2-gadgets
+          --features unstable-hinoki,hinoki/multicore,test-rigidity --lib
+          -- ecc::chip::simplified_swu
       - name: Verify working directory is clean
         run: git diff --exit-code
 

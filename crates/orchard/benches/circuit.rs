@@ -84,6 +84,8 @@ mod recovery {
 
     /// Default to one Rayon worker, while allowing a caller to select more.
     const DEFAULT_RAYON_THREADS: &str = "1";
+    /// Default to the two-note JoinSplit. `RECOVERY_NOTES=5` selects the five-note one.
+    const DEFAULT_NOTES: &str = "2";
     /// Number of measured proofs after one warm-up.
     const BENCHMARK_SAMPLES: usize = 10;
 
@@ -132,10 +134,20 @@ mod recovery {
             unsafe { std::env::set_var("RAYON_NUM_THREADS", DEFAULT_RAYON_THREADS) };
         }
 
-        let fixture = RecoveryBenchmarkFixture::build();
+        let notes = env::var("RECOVERY_NOTES").unwrap_or_else(|_| DEFAULT_NOTES.into());
+        match notes.as_str() {
+            "2" => measure::<2>(),
+            "5" => measure::<5>(),
+            _ => panic!("RECOVERY_NOTES is 2 or 5"),
+        }
+    }
+
+    /// Measures the JoinSplit with `N` inputs and `N` outputs.
+    fn measure<const N: usize>() {
+        let fixture = RecoveryBenchmarkFixture::<N>::build();
         let (arithmetic, total) = fixture.opening_columns();
         println!(
-            "fp64 Recovery layout packed_words={} arithmetic_columns={arithmetic}/{total}",
+            "fp64 Recovery layout notes={N} packed_words={} arithmetic_columns={arithmetic}/{total}",
             fixture.packed_words()
         );
         let samples = benchmark_var("HINOKI_MASKED_FP64_SAMPLES", "HINOKI_MASKED_AKITA_SAMPLES")

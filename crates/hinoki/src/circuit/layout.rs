@@ -9,6 +9,8 @@ use pasta_curves::pallas::Base as Fp;
 
 use crate::{InstanceShape, multicore::prelude::*};
 
+mod inlining;
+
 pub type Cell = u32;
 /// A fixture cell's advice column and row.
 pub type CellAddress = (usize, usize);
@@ -19,7 +21,7 @@ pub enum Atom {
     Cell(Cell),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Expr {
     Atom(Atom),
     Neg(Box<Self>),
@@ -227,6 +229,9 @@ pub struct Layout {
     pub gates: Vec<(usize, Expr)>,
     pub lookups: Vec<Lookup>,
     pub widths: Vec<u8>,
+    /// The public cells that a declared advice width made narrower. Each needs its
+    /// slot for the width to hold, whether or not a gate reads it.
+    pub narrowed_public: Vec<Cell>,
     pub rows: usize,
     pub active: usize,
     pub advice_len: usize,
@@ -236,7 +241,11 @@ impl Layout {
     /// Substitute homogeneous linear definitions of unrestricted private advice.
     /// A removed cell can be reconstructed from retained cells in its defining
     /// equation. Keep lookup and binary bindings in the original form.
-    pub(super) fn eliminate_linear_advice(&mut self, protected: impl Iterator<Item = Cell>) {
+    pub(super) fn eliminate_linear_advice(
+        &mut self,
+        protected: impl Iterator<Item = Cell>,
+        inline_products: bool,
+    ) {
         let mut protected: BTreeSet<_> = protected.collect();
         for lookup in &self.lookups {
             for expr in lookup.inputs.iter().flatten() {
@@ -246,6 +255,9 @@ impl Layout {
             }
         }
 
+        // The linear pass also protects its dependencies while collecting
+        // definitions. They are ordinary cells once those definitions are gone.
+        let reserved = inline_products.then(|| protected.clone());
         let mut uses = BTreeMap::<Cell, usize>::new();
         for (_, gate) in &self.gates {
             gate.visit_cells(&mut |cell| *uses.entry(cell).or_default() += 1);
@@ -290,6 +302,9 @@ impl Layout {
             for (_, gate) in &mut self.gates {
                 gate.substitute_linear(&definitions);
             }
+        }
+        if let Some(reserved) = reserved {
+            self.inline_private_advice(&reserved);
         }
     }
 }
@@ -531,6 +546,30 @@ impl Layout {
             }
         }
 
+        // A declared width holds for every cell of the column, assigned or not,
+        // and for whatever a copy replaces the cell by.
+        let mut narrowed_public = Vec::new();
+        for (column, width) in data.advice_widths() {
+            if column >= data.num_advice_columns() || !(1..Fp::NUM_BITS as usize).contains(&width) {
+                return Err(INCONSISTENT_QUERIES);
+            }
+            for row in 0..rows {
+                match aliases.get(column * rows + row) {
+                    Atom::Cell(cell) if usize::from(widths[cell as usize]) > width => {
+                        widths[cell as usize] = width as u8;
+                        if cell as usize >= advice_len {
+                            narrowed_public.push(cell);
+                        }
+                    }
+                    Atom::Cell(_) => {}
+                    Atom::Const(value) if usize::from(bits(value)) > width => {
+                        return Err("a constant exceeds the width of its advice column");
+                    }
+                    Atom::Const(_) => {}
+                }
+            }
+        }
+
         // A fixed factor disables most gates on most rows. A product whose
         // left factor is zero is zero without specializing the right one.
         fn specialize_with(expr: &Expression<Fp>, leaf: &impl Fn(&Expression<Fp>) -> Expr) -> Expr {
@@ -699,6 +738,7 @@ impl Layout {
                 gates,
                 lookups,
                 widths,
+                narrowed_public,
                 rows,
                 active,
                 advice_len,
@@ -878,6 +918,144 @@ mod query_tests {
 mod elimination_tests {
     use super::*;
 
+    fn cell(index: Cell) -> Expr {
+        Expr::Atom(Atom::Cell(index))
+    }
+
+    fn product_layout(gates: Vec<Expr>) -> Layout {
+        Layout {
+            gates: gates.into_iter().enumerate().collect(),
+            lookups: vec![],
+            widths: vec![Fp::NUM_BITS as u8; 4],
+            narrowed_public: Vec::new(),
+            advice_len: 1,
+            rows: 1,
+            active: 1,
+        }
+    }
+
+    fn definition() -> Expr {
+        Expr::add(
+            Expr::scale(cell(0), Fp::from(2)),
+            Expr::neg(Expr::mul(cell(1), cell(2))),
+        )
+    }
+
+    #[test]
+    fn inlining_preserves_the_public_equation_after_reconstruction() {
+        let gates = vec![
+            definition(),
+            Expr::add(Expr::mul(cell(0), cell(0)), Expr::neg(cell(3))),
+        ];
+        let mut layout = product_layout(gates.clone());
+        layout.eliminate_linear_advice(std::iter::empty(), false);
+        assert_eq!(layout.gates.len(), 2);
+        layout.eliminate_linear_advice(std::iter::empty(), true);
+        assert_eq!(layout.gates.len(), 1);
+        let reduced = &layout.gates[0].1;
+        reduced.visit_cells(&mut |index| assert_ne!(index, 0));
+        for x in 0..4 {
+            for y in 0..4 {
+                let (x, y) = (Fp::from(x), Fp::from(y));
+                let witness = x * y * Fp::from(2).invert().unwrap();
+                for delta in [Fp::ZERO, Fp::ONE] {
+                    let values = [witness, x, y, witness.square() + delta];
+                    let original = gates.iter().all(|gate| evaluate(gate, &values) == Fp::ZERO);
+                    assert_eq!(original, delta == Fp::ZERO);
+                    assert_eq!(evaluate(reduced, &values) == Fp::ZERO, original);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inlining_preserves_external_bindings_restricted_widths_and_repeated_cells() {
+        let mut layout = product_layout(vec![definition(), Expr::mul(cell(0), cell(1))]);
+        layout.eliminate_linear_advice([0].into_iter(), true);
+        assert_eq!(layout.gates.len(), 2);
+        layout.widths[0] = 8;
+        layout.eliminate_linear_advice(std::iter::empty(), true);
+        assert_eq!(layout.gates.len(), 2);
+        layout.widths[0] = Fp::NUM_BITS as u8;
+        layout.lookups.push(Lookup {
+            inputs: vec![vec![cell(0)]],
+            table: vec![vec![Fp::ZERO]],
+            key_positions: vec![],
+        });
+        layout.eliminate_linear_advice(std::iter::empty(), true);
+        assert_eq!(layout.gates.len(), 2);
+        let mut repeated = product_layout(vec![
+            Expr::add(cell(0), Expr::mul(cell(0), cell(1))),
+            Expr::add(cell(2), Expr::mul(cell(0), cell(3))),
+        ]);
+        repeated.eliminate_linear_advice(std::iter::empty(), true);
+        assert_eq!(repeated.gates.len(), 2);
+    }
+
+    #[test]
+    fn inlining_requires_every_use_to_fit_before_rewriting_any_gate() {
+        let power = |n| (1..n).fold(cell(0), |acc, _| Expr::mul(acc, cell(0)));
+        for (n, remaining) in [(3, 2), (4, 3)] {
+            let mut layout =
+                product_layout(vec![definition(), Expr::mul(cell(0), cell(1)), power(n)]);
+            layout.eliminate_linear_advice(std::iter::empty(), true);
+            assert_eq!(layout.gates.len(), remaining);
+            if n == 4 {
+                assert_eq!(
+                    evaluate(&layout.gates[1].1, &[Fp::ONE, Fp::ONE, Fp::ZERO, Fp::ZERO]),
+                    Fp::ONE
+                );
+            }
+        }
+        for (n, remaining) in [(64, 1), (65, 2)] {
+            let sum = (1..n).fold(cell(0), |acc, _| Expr::add(acc, cell(0)));
+            let mut layout = product_layout(vec![definition(), Expr::mul(sum, cell(1))]);
+            layout.eliminate_linear_advice(std::iter::empty(), true);
+            assert_eq!(layout.gates.len(), remaining);
+        }
+    }
+
+    #[test]
+    fn inlining_updates_earlier_gates_after_chained_substitutions() {
+        // The first gate checks a² = z. Substituting a = b*x introduces its
+        // only use of b, which must then be replaced by x + 1.
+        let mut layout = product_layout(vec![
+            Expr::add(Expr::mul(cell(0), cell(0)), Expr::neg(cell(3))),
+            Expr::add(cell(0), Expr::neg(Expr::mul(cell(1), cell(2)))),
+            Expr::add(
+                cell(1),
+                Expr::neg(Expr::add(cell(2), Expr::constant(Fp::ONE))),
+            ),
+        ]);
+        layout.advice_len = 2;
+        layout.eliminate_linear_advice(std::iter::empty(), true);
+        assert_eq!(layout.gates.len(), 1);
+        let gate = &layout.gates[0].1;
+        gate.visit_cells(&mut |i| assert!(i >= 2));
+        for x in [Fp::ZERO, Fp::ONE, Fp::from(3)] {
+            let z = ((x + Fp::ONE) * x).square();
+            for delta in [Fp::ZERO, Fp::ONE] {
+                assert_eq!(evaluate(gate, &[Fp::ZERO, Fp::ZERO, x, z + delta]), -delta);
+            }
+        }
+    }
+
+    #[test]
+    fn inlining_counts_the_definition_toward_the_twenty_gate_limit() {
+        for (total, remaining) in [(20, 19), (21, 21)] {
+            let mut gates = vec![definition()];
+            gates.extend((1..total).map(|_| Expr::mul(cell(0), cell(3))));
+            let mut layout = product_layout(gates);
+            layout.eliminate_linear_advice(std::iter::empty(), true);
+            assert_eq!(layout.gates.len(), remaining);
+            let mut uses = 0;
+            for (_, gate) in &layout.gates {
+                gate.visit_cells(&mut |i| uses += usize::from(i == 0));
+            }
+            assert_eq!(uses, if total == 20 { 0 } else { 21 });
+        }
+    }
+
     fn evaluate(expr: &Expr, values: &[Fp]) -> Fp {
         match expr {
             Expr::Atom(Atom::Const(value)) => *value,
@@ -910,11 +1088,12 @@ mod elimination_tests {
             widths: vec![
                 full_width, full_width, full_width, 8, full_width, full_width,
             ],
+            narrowed_public: Vec::new(),
             rows: 1,
             active: 1,
             advice_len: 4,
         };
-        layout.eliminate_linear_advice([1, 2].into_iter());
+        layout.eliminate_linear_advice([1, 2].into_iter(), false);
         assert_eq!(layout.gates.len(), 2);
         for (_, gate) in &layout.gates {
             gate.visit_cells(&mut |i| assert_ne!(i, 0));

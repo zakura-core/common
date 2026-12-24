@@ -30,6 +30,17 @@ pub(crate) fn commit_word<const N: usize>(
     Ok(word)
 }
 
+/// Keep each bit of `word` as one wire, without committing it.
+pub(crate) fn derive_word<const N: usize>(
+    circuit: &mut BinaryCircuitBuilder,
+    mut word: Word<N>,
+) -> Result<Word<N>, &'static str> {
+    for bit in &mut word {
+        *bit = circuit.derive(core::mem::take(bit))?;
+    }
+    Ok(word)
+}
+
 pub(crate) fn xor_rotated_right<const N: usize>(
     a: &Word<N>,
     b: &Word<N>,
@@ -71,7 +82,7 @@ fn carry(
 }
 
 /// Return `a + b`, first naming `b` in place if `name` is set (see `name_operand`).
-fn add<const N: usize>(
+pub(crate) fn add<const N: usize>(
     circuit: &mut BinaryCircuitBuilder,
     a: &Word<N>,
     b: &mut Word<N>,
