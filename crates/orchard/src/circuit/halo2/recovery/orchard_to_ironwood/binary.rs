@@ -12,18 +12,26 @@ use crate::backend::halo2_gadgets::utilities::hinoki::{
     chacha20::keystream,
     hash_to_field::hash_to_field,
 };
-use crate::backend::pasta_curves::arithmetic::CurveAffine;
+use crate::backend::pasta_curves::{
+    arithmetic::CurveAffine,
+    pallas::{self, Base as Fp},
+};
 use crate::constants::{KEY_DIVERSIFICATION_PERSONALIZATION, L_VALUE};
+use crate::hardware_wallet::KEY_BYTES;
 use crate::keys::{FullViewingKey, KDF_ORCHARD_PERSONALIZATION};
 use crate::note::{ExtractedNoteCommitment, NoteVersion, PRF_EXPAND_PERSONALIZATION};
 use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 
 use super::super::{
-    Fp, KEY_BYTES, NOTES, ROOT_LIMBS, pallas,
-    prf_expand::{PSI_DOMAIN, RCM_DOMAIN},
-    proof::preimages::known,
-    static_tree::{CIPHERTEXT_BYTES, DEPTH, LEAF_LAYER, Pool, domain},
-    tree::{DIGEST_BYTES, ROOT_LIMB_BYTES},
+    gadget::{
+        NOTES,
+        prf_expand::{PSI_DOMAIN, RCM_DOMAIN},
+        static_tree::{CIPHERTEXT_BYTES, DEPTH, LEAF_LAYER, Pool, domain},
+    },
+    ironwood_join_split::{
+        proof::preimages::known,
+        tree::{DIGEST_BYTES, ROOT_LIMB_BYTES, ROOT_LIMBS},
+    },
 };
 use super::{CURVE_ID, FIELDS, INPUT_WORDS, InputNote, OUTPUT_RHO_DOMAIN, OUTPUT_RHO_POOL_BYTES};
 
