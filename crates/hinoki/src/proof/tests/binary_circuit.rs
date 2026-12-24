@@ -1,7 +1,12 @@
 use super::super::{HinokiKey, HinokiProof, OpeningProfile, Relation};
+#[cfg(all(feature = "device-key", feature = "device-prover"))]
+use crate::Device;
 use crate::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, InstanceShape};
 #[cfg(feature = "device-key")]
-use crate::{DeviceKey, pcs::with_fixed_randomness};
+use crate::{
+    DeviceKey,
+    pcs::{with_fixed_randomness, with_image_cache},
+};
 use ff::{Field, PrimeField};
 use halo2_proofs::{
     circuit::{Layouter, SimpleFloorPlanner, Value},
@@ -361,30 +366,47 @@ fn separated_binary_gates_bind_words_and_reject_tampering() {
 const FIXED_RANDOMNESS_KEY: [u8; 32] = [7; 32];
 
 /// A stock key, its device form, and the device form written with
-/// `DeviceKey::to_bytes` and read back with `DeviceKey::from_bytes`.
+/// `DeviceKey::to_bytes` and read back with `DeviceKey::from_bytes`, also
+/// with its schedule frames apart as a device loads it.
 #[cfg(feature = "device-key")]
 pub(super) struct DeviceKeys {
     stock: HinokiKey,
     device: DeviceKey,
     read_back: DeviceKey,
+    #[cfg(feature = "device-prover")]
+    split: DeviceKey,
+    #[cfg(feature = "device-prover")]
+    frames: Vec<Vec<u8>>,
 }
 
 #[cfg(feature = "device-key")]
 impl DeviceKeys {
-    /// Makes the stock key and both device forms with `key`.
+    /// Makes the stock key and the device forms with `key`.
     pub(super) fn new(key: impl Fn() -> HinokiKey) -> Self {
         let device = key().into_device();
         let read_back = DeviceKey::from_bytes(&device.to_bytes(), device.domain())
             .expect("a device key reads back");
+        #[cfg(feature = "device-prover")]
+        let (split, frames) = {
+            let (bytes, frames) = key().into_device().into_bytes_and_frames();
+            let split =
+                DeviceKey::from_bytes(&bytes, device.domain()).expect("a split key reads back");
+            (split, split_frames(&frames))
+        };
         Self {
             stock: key(),
             device,
             read_back,
+            #[cfg(feature = "device-prover")]
+            split,
+            #[cfg(feature = "device-prover")]
+            frames,
         }
     }
 
     /// The stock key's proof under fixed randomness, after asserting that
-    /// the device key's and the read-back key's proofs equal it byte for byte.
+    /// the device key's and the read-back key's proofs, and the split key's
+    /// proof from its advice on [`TEST_DEVICE`], equal it byte for byte.
     pub(super) fn prove<C: Circuit<Fp>>(
         &self,
         circuit: &C,
@@ -404,6 +426,17 @@ impl DeviceKeys {
             let proof = fixed(&|| key.prove_circuit_with_binary(circuit, instance, inputs));
             assert_eq!(proof, expected);
         }
+        #[cfg(feature = "device-prover")]
+        {
+            FRAMES.with(|frames| frames.replace(self.frames.clone()));
+            let lent = self.split.synthesize(circuit, instance).and_then(|advice| {
+                with_fixed_randomness(FIXED_RANDOMNESS_KEY, || {
+                    self.split
+                        .prove_with_device(advice, instance, inputs, TEST_DEVICE)
+                })
+            });
+            assert_eq!(lent.ok().map(|proof| proof.to_bytes()), expected);
+        }
         expected
     }
 
@@ -414,10 +447,52 @@ impl DeviceKeys {
     }
 }
 
+/// The frames of a frames file that `DeviceKey::into_bytes_and_frames`
+/// wrote.
+#[cfg(all(feature = "device-key", feature = "device-prover"))]
+fn split_frames(file: &[u8]) -> Vec<Vec<u8>> {
+    let word = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+    let count = word(0);
+    let mut end = 4 + 4 * count;
+    (0..count)
+        .map(|frame| {
+            end += word(4 + 4 * frame);
+            file[end - word(4 + 4 * frame)..end].to_vec()
+        })
+        .collect()
+}
+
+#[cfg(all(feature = "device-key", feature = "device-prover"))]
+thread_local! {
+    /// The frames [`TEST_DEVICE`] lends on this thread.
+    static FRAMES: core::cell::RefCell<Vec<Vec<u8>>> =
+        const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// A device without a generator, since the tests fix the randomness, that
+/// lends row-image buffers of [`IMAGE_CACHE_CAPACITIES`] and the frames in
+/// [`FRAMES`].
+#[cfg(all(feature = "device-key", feature = "device-prover"))]
+const TEST_DEVICE: Device = Device {
+    fill_random: |_| false,
+    image_cache_buffers: |_| {
+        IMAGE_CACHE_CAPACITIES
+            .iter()
+            .map(|&capacity| Vec::with_capacity(capacity))
+            .collect()
+    },
+    schedule_frame: |index, visit| FRAMES.with(|frames| visit(&frames.borrow()[index])),
+};
+
 /// A satisfying [`Words`] assignment with its public output and binary inputs.
 #[cfg(feature = "device-key")]
 fn words_witness() -> (Words, [Fp; 1], Vec<bool>) {
-    let (x, y) = (0xb5, 0x6e);
+    words_witness_of(0xb5, 0x6e)
+}
+
+/// [`words_witness`] for the inputs `x` and `y`.
+#[cfg(feature = "device-key")]
+fn words_witness_of(x: u8, y: u8) -> (Words, [Fp; 1], Vec<bool>) {
     let words = Words {
         x,
         y,
@@ -440,6 +515,60 @@ fn device_key_proves_as_the_stock_key() {
         |cells, public, inputs| keys.prove(cells, &[public], inputs),
         |public, bytes| keys.verify(&[public], bytes),
     );
+}
+
+// A device's generator is a device proof's only randomness: without entropy
+// the proof fails, and with it the stock verifier accepts the proof.
+#[cfg(all(feature = "device-key", feature = "device-prover"))]
+#[test]
+fn device_proof_draws_randomness_only_from_the_device() {
+    use rand::{TryRng, rngs::SysRng};
+
+    let keys = DeviceKeys::new(separated_word_key);
+    let (words, public, inputs) = words_witness();
+    FRAMES.with(|frames| frames.replace(keys.frames.clone()));
+    let prove = |device| {
+        let advice = keys.split.synthesize(&words, &[&public]).unwrap();
+        keys.split
+            .prove_with_device(advice, &[&public], &inputs, device)
+    };
+    assert!(prove(TEST_DEVICE).is_err());
+    let proof = prove(Device {
+        fill_random: |seed| SysRng.try_fill_bytes(seed).is_ok(),
+        ..TEST_DEVICE
+    })
+    .unwrap();
+    assert!(keys.verify(&[&public], &proof.to_bytes()));
+}
+
+// A generator stuck on one output still gives a proof, but the proof doesn't
+// publish that output, which would give away every mask, and another witness
+// gets other seeds.
+#[cfg(all(feature = "device-key", feature = "device-prover"))]
+#[test]
+fn a_stuck_generator_does_not_expose_the_masks() {
+    const STUCK: u8 = 0xa7;
+    let device = Device {
+        fill_random: |seed| {
+            seed.fill(STUCK);
+            true
+        },
+        ..TEST_DEVICE
+    };
+    let keys = DeviceKeys::new(separated_word_key);
+    FRAMES.with(|frames| frames.replace(keys.frames.clone()));
+    let mixer_seeds = [(0xb5, 0x6e), (0xb4, 0x6e)].map(|(x, y)| {
+        let (words, public, inputs) = words_witness_of(x, y);
+        let advice = keys.split.synthesize(&words, &[&public]).unwrap();
+        let proof = keys
+            .split
+            .prove_with_device(advice, &[&public], &inputs, device)
+            .unwrap();
+        assert!(keys.verify(&[&public], &proof.to_bytes()));
+        proof.binding.mixer_seed
+    });
+    assert!(!mixer_seeds.contains(&[STUCK; 32]));
+    assert_ne!(mixer_seeds[0], mixer_seeds[1]);
 }
 
 // `DeviceKey::from_bytes` reads only bytes of its own format version, for
@@ -505,6 +634,123 @@ fn device_key_bytes_reject_a_corrupted_key() {
             "{len} bytes"
         );
     }
+}
+
+/// Capacities of the buffers the image cache test lends, odd and empty ones
+/// among them, so the cached rows stop partway through a buffer.
+#[cfg(feature = "device-key")]
+const IMAGE_CACHE_CAPACITIES: &[usize] = &[3, 0, 1001, 7];
+
+// With buffers lent for its BitZ row images, as a device build lends them,
+// a device key still proves as the stock key.
+#[cfg(feature = "device-key")]
+#[test]
+fn device_key_proves_as_the_stock_key_with_an_image_cache() {
+    let keys = DeviceKeys::new(separated_word_key);
+    let (words, public, inputs) = words_witness();
+    let bytes = with_image_cache(IMAGE_CACHE_CAPACITIES, || {
+        keys.prove(&words, &[&public], &inputs)
+    })
+    .expect("a proof with cached row images");
+    assert!(keys.verify(&[&public], &bytes));
+}
+
+// A device that lends row-image buffers with something left in them proves
+// as the stock key too: the prover empties each buffer before it fills it.
+#[cfg(all(feature = "device-key", feature = "device-prover"))]
+#[test]
+fn device_proof_empties_the_image_buffers_it_is_lent() {
+    let keys = DeviceKeys::new(separated_word_key);
+    let (words, public, inputs) = words_witness();
+    let expected = keys.prove(&words, &[&public], &inputs);
+    assert!(expected.is_some());
+    let stale = Device {
+        image_cache_buffers: |_| {
+            IMAGE_CACHE_CAPACITIES
+                .iter()
+                .map(|&capacity| {
+                    let mut buffer = Vec::with_capacity(capacity);
+                    buffer.resize(capacity / 2, u128::MAX);
+                    buffer
+                })
+                .collect()
+        },
+        ..TEST_DEVICE
+    };
+    let advice = keys.split.synthesize(&words, &[&public]).unwrap();
+    let proof = with_fixed_randomness(FIXED_RANDOMNESS_KEY, || {
+        keys.split
+            .prove_with_device(advice, &[&public], &inputs, stale)
+    });
+    assert_eq!(proof.ok().map(|proof| proof.to_bytes()), expected);
+}
+
+// A proof whose schedule frames don't come back fails instead of stopping
+// the program: when the device lends no frame, an empty one or a cut one,
+// when it lends them for the witness but not for the ring switch after it,
+// and when a key that left its frames behind proves without a device.
+#[cfg(all(feature = "device-key", feature = "device-prover"))]
+#[test]
+fn a_proof_fails_without_the_keys_schedule_frames() {
+    thread_local! {
+        /// Frames the device that stops lending them has been asked for.
+        static ASKED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+    let keys = DeviceKeys::new(separated_word_key);
+    let (words, public, inputs) = words_witness();
+    FRAMES.with(|frames| frames.replace(keys.frames.clone()));
+    let prove = |device| {
+        let advice = keys.split.synthesize(&words, &[&public]).unwrap();
+        with_fixed_randomness(FIXED_RANDOMNESS_KEY, || {
+            keys.split
+                .prove_with_device(advice, &[&public], &inputs, device)
+        })
+    };
+    let names_the_frame = |proof: Result<HinokiProof, String>| {
+        proof.is_err_and(|error| error.contains("schedule frame"))
+    };
+    assert!(prove(TEST_DEVICE).is_ok());
+    let none = Device {
+        schedule_frame: |_, _| (),
+        ..TEST_DEVICE
+    };
+    let empty = Device {
+        schedule_frame: |_, visit| visit(&[]),
+        ..TEST_DEVICE
+    };
+    let cut = Device {
+        schedule_frame: |index, visit| {
+            FRAMES.with(|frames| {
+                let frame = &frames.borrow()[index];
+                visit(&frame[..frame.len() - 1])
+            })
+        },
+        ..TEST_DEVICE
+    };
+    for device in [none, empty, cut] {
+        assert!(names_the_frame(prove(device)));
+    }
+    // The witness reads every frame once, then the ring switch stops at the
+    // first frame it asks for.
+    let once = Device {
+        schedule_frame: |index, visit| {
+            let asked = ASKED.with(|asked| asked.replace(asked.get() + 1));
+            FRAMES.with(|frames| {
+                let frames = frames.borrow();
+                if asked < frames.len() {
+                    visit(&frames[index]);
+                }
+            })
+        },
+        ..TEST_DEVICE
+    };
+    assert!(prove(once).is_err());
+    assert_eq!(ASKED.with(|asked| asked.get()), keys.frames.len() + 1);
+    assert!(names_the_frame(keys.split.prove_circuit_with_binary(
+        &words,
+        &[&public],
+        &inputs
+    )));
 }
 
 /// Bits per word of the word additions in [`chain_circuit`].

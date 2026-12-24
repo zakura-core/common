@@ -4,6 +4,7 @@
 //! batches the resulting bounded integer column identities in Fq² after
 //! receiving the XOR-masked column sums.
 
+use alloc::{vec, vec::Vec};
 use ff::PrimeField;
 use pasta_curves::pallas::Base as Fp;
 
@@ -44,7 +45,10 @@ impl SumcheckField for Fq2 {
     }
 }
 
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(in crate::proof) struct Layout {
     // Digits are consecutive within each slot, so only the counts are needed.
     limb_counts: Vec<u8>,
@@ -175,7 +179,7 @@ impl Layout {
         let digit_table: Vec<_> = pallas_weights.iter().copied().map(digits).collect();
         let clear = self.column_sums(&digit_table, witness);
         let mask = (1 << self.column_bits) - 1;
-        let columns = std::array::from_fn(|i| clear[i] ^ (column_pads[i] & mask));
+        let columns = core::array::from_fn(|i| clear[i] ^ (column_pads[i] & mask));
         let mixes = self.mixes(&columns, transcript)?;
         let coordinates = mixes.map(Fq2::coordinates);
         let mut weights = Vec::with_capacity(self.chunks.intervals().len());
@@ -323,10 +327,10 @@ impl Proof {
 
 fn digits(value: Fp) -> [u32; LIMBS] {
     let repr = value.to_repr();
-    std::array::from_fn(|limb| {
+    core::array::from_fn(|limb| {
         let bit = limb * LIMB_BITS;
         let byte = bit / 8;
-        let word = u32::from_le_bytes(std::array::from_fn(|i| {
+        let word = u32::from_le_bytes(core::array::from_fn(|i| {
             repr.as_ref().get(byte + i).copied().unwrap_or(0)
         }));
         (word >> (bit % 8)) & LIMB_MASK as u32

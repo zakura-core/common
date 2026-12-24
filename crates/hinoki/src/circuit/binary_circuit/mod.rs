@@ -1,12 +1,21 @@
 //! Binary circuits built from affine forms and quadratic gates over bits.
 
-use std::{collections::HashMap, hash::BuildHasher, ops::Range, sync::Arc};
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::ops::Range;
+#[cfg(feature = "std")]
+use std::{collections::HashMap, hash::BuildHasher, sync::Arc};
+
+// Without `std` only a compiled circuit's emptied side table uses the map.
+#[cfg(not(feature = "std"))]
+use alloc::collections::BTreeMap as HashMap;
 
 use ff::PrimeField;
 use pasta_curves::Fp;
 
 use super::layout::CellAddress;
 
+// The verifier's, so only `std` builds have it.
+#[cfg(feature = "std")]
 pub(crate) mod projection;
 mod span;
 pub(crate) mod word_additions;
@@ -59,12 +68,14 @@ impl PackedWireOffset {
     }
 }
 
+#[cfg(feature = "std")]
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 struct AffineBuilder {
     constant: bool,
     wires: Vec<Wire>,
 }
 
+#[cfg(feature = "std")]
 impl AffineBuilder {
     fn bit(wire: Wire) -> Self {
         Self {
@@ -120,12 +131,14 @@ impl Affine {
 ///
 /// Wires cannot be constructed from unchecked indices. Constants can be used with
 /// any builder; all other wires can only be used with their original builder.
+#[cfg(feature = "std")]
 #[derive(Clone, Debug, Default)]
 pub struct BinaryWire {
     value: AffineBuilder,
     owner: Option<Arc<()>>,
 }
 
+#[cfg(feature = "std")]
 impl BinaryWire {
     /// A constant bit that does not allocate a committed slot.
     pub fn constant(value: bool) -> Self {
@@ -215,10 +228,12 @@ pub struct BinaryCircuit {
     // Effective constants after substituting the derived wires, in gate,
     // left-factor and right-factor order. Derived from the hashed circuit.
     projected_constants: [Vec<u64>; 3],
+    #[cfg(feature = "std")]
     pub(crate) projection: Option<Arc<projection::Plan>>,
     // The digest binds the resulting arithmetic relation.
     pub(super) inline_private_advice: bool,
     // Not part of the digest: it decides only whether a fallback is an error.
+    #[cfg(feature = "std")]
     alignment: Alignment,
     // Set by `compact`, which empties the gate, derivation, addition and input
     // tables and the projection plan. A device key's bytes hold a circuit in
@@ -226,9 +241,11 @@ pub struct BinaryCircuit {
     pub(crate) compact: Option<Box<crate::lowmem::CompactBinary>>,
 }
 
+#[cfg(feature = "std")]
 /// Why a circuit that required aligned projection cannot build a key.
 pub(crate) const NO_ALIGNED_GROUP: &str = "aligned projection formed no group of repeated blocks";
 
+#[cfg(feature = "std")]
 /// Whether, and how strictly, the builder asked for aligned projection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Alignment {
@@ -238,6 +255,7 @@ enum Alignment {
     Required,
 }
 
+#[cfg(feature = "std")]
 /// Repeated blocks grouped by [`BinaryCircuitBuilder::with_aligned_projection`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AlignedProjection {
@@ -256,20 +274,27 @@ impl BinaryCircuit {
     // The checked alignment records both original lengths. These determine
     // sumcheck challenges and proof framing even after the gates are gone.
     pub(crate) fn sumcheck_counts(&self) -> (usize, usize) {
-        self.projection
-            .as_ref()
-            .and_then(|p| p.aligned_counts())
-            .unwrap_or((self.gate_count(), self.product_count()))
+        #[cfg(feature = "std")]
+        if let Some(counts) = self.projection.as_ref().and_then(|p| p.aligned_counts()) {
+            return counts;
+        }
+        (self.gate_count(), self.product_count())
     }
 
     // The aligned plan retains the count after the verifier drops all level indices.
     pub(crate) fn temporary_count(&self) -> usize {
-        self.projection
+        #[cfg(feature = "std")]
+        if let Some(count) = self
+            .projection
             .as_ref()
             .and_then(|plan| plan.aligned_temporary_count())
-            .unwrap_or(self.hidden.len())
+        {
+            return count;
+        }
+        self.hidden.len()
     }
 
+    #[cfg(feature = "std")]
     pub(crate) fn discard_aligned_gates(&mut self) {
         if self.projection.as_ref().is_some_and(|p| p.is_aligned()) {
             *self = Self {
@@ -319,7 +344,7 @@ impl BinaryCircuit {
     pub(crate) fn projection_constant_indices(&self) -> [impl Iterator<Item = usize> + '_; 3] {
         self.projected_constants.each_ref().map(|words| {
             words.iter().copied().enumerate().flat_map(|(i, mut bits)| {
-                std::iter::from_fn(move || {
+                core::iter::from_fn(move || {
                     if bits == 0 {
                         return None;
                     }
@@ -391,6 +416,7 @@ impl BinaryCircuit {
         })
     }
 
+    #[cfg(feature = "std")]
     /// The groups formed by aligned projection, or `None` if it was not
     /// requested. Reports only the circuit; slot packing is decided when
     /// the key is built.
@@ -409,11 +435,13 @@ impl BinaryCircuit {
         })
     }
 
+    #[cfg(feature = "std")]
     /// Whether building the key must fail instead of falling back.
     pub(crate) fn requires_alignment(&self) -> bool {
         self.alignment == Alignment::Required
     }
 
+    #[cfg(feature = "std")]
     /// Refuse a circuit that required aligned projection but formed no
     /// group. Checked for every key layout; slot packing is checked later,
     /// only for a separated witness.
@@ -432,6 +460,7 @@ impl BinaryCircuit {
     }
 
     /// Start building a binary circuit.
+    #[cfg(feature = "std")]
     pub fn builder() -> BinaryCircuitBuilder {
         BinaryCircuitBuilder::default()
     }
@@ -575,6 +604,7 @@ impl BinaryCircuit {
 
     pub(crate) fn absorb(&self, hash: &mut blake2s_simd::State) {
         let hash = &mut crate::transcript::BufferedHasher::new(hash);
+        #[cfg(feature = "std")]
         if let Some(plan) = self.projection.as_ref() {
             plan.absorb_alignment(hash);
         }
@@ -704,7 +734,7 @@ impl BinaryCircuit {
 #[derive(Clone, Copy, Debug, Default)]
 struct FormHasher(u64);
 
-impl std::hash::Hasher for FormHasher {
+impl core::hash::Hasher for FormHasher {
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
         for chunk in bytes.chunks(8) {
@@ -741,9 +771,10 @@ impl std::hash::Hasher for FormHasher {
     }
 }
 
-type FormBuild = std::hash::BuildHasherDefault<FormHasher>;
+type FormBuild = core::hash::BuildHasherDefault<FormHasher>;
 
 /// Constructs a binary circuit while checking every wire's origin and range.
+#[cfg(feature = "std")]
 #[derive(Debug, Default)]
 pub struct BinaryCircuitBuilder {
     circuit: BinaryCircuit,
@@ -756,6 +787,7 @@ pub struct BinaryCircuitBuilder {
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
 }
 
+#[cfg(feature = "std")]
 impl BinaryCircuitBuilder {
     /// Construct an empty builder.
     pub fn new() -> Self {
@@ -1300,8 +1332,10 @@ impl BinaryCircuit {
 /// [`BinaryCircuit`] only through this module, as the `with` of the relation's
 /// field. So the public type has no serde impls, and a key's bytes can't hold
 /// a circuit that isn't compacted.
-#[cfg(feature = "device-key")]
+#[cfg(any(feature = "device-key", feature = "device-prover"))]
 pub(crate) mod stored {
+    use alloc::{boxed::Box, vec::Vec};
+
     use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::Error};
 
     use super::BinaryCircuit;
@@ -1372,7 +1406,7 @@ mod tests {
         circuit.store_wires(vec![Wire::Witness(7)]);
         let range = circuit.store_wires(wires.to_vec());
 
-        assert_eq!(std::mem::size_of::<PackedWireOffset>(), 4);
+        assert_eq!(core::mem::size_of::<PackedWireOffset>(), 4);
         assert_eq!(circuit.wide_wire_offsets.len(), 5);
         assert_eq!(range, 1..1 + wires.len());
         assert!(circuit.offsets(range).eq(wires));

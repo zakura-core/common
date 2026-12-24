@@ -12,6 +12,7 @@ use crate::utilities::hinoki::binary_arx::{
     Mixing, Word, commit_word, constant_word, derive_word, try_word,
 };
 
+pub use super::message_bits;
 use super::{
     BLAKE2B_ROTATIONS, BLOCK_BYTES, BLOCK_WORDS, BinaryCapture, COUNTER_WORD, DIGEST_WORDS,
     MIX_COLUMNS, NIBBLE_BITS, NIBBLES_PER_BYTE, PERSONALIZATION_BYTES, ROUNDS, SIGMA,
@@ -401,14 +402,6 @@ fn compress<const W: usize>(
         circuit.projection_boundary();
     }
     Ok(())
-}
-
-/// The bits of a message, least significant first within each byte. This is the
-/// order of the inputs that [`CapturedHash::bind`] allocates.
-pub fn message_bits(message: &[u8]) -> impl Iterator<Item = bool> + '_ {
-    message
-        .iter()
-        .flat_map(|byte| (0..u8::BITS).map(move |bit| byte >> bit & 1 != 0))
 }
 
 /// A hash that a lane in capture mode delegated: the cells that hold the nibbles of

@@ -17,11 +17,11 @@ pub(crate) mod prelude {
     impl<I: IntoIterator> IntoParallelIterator for I {}
 
     pub(crate) trait ParallelSlice<T> {
-        fn par_chunks_exact(&self, size: usize) -> std::slice::ChunksExact<'_, T>;
+        fn par_chunks_exact(&self, size: usize) -> core::slice::ChunksExact<'_, T>;
     }
 
     impl<T> ParallelSlice<T> for [T] {
-        fn par_chunks_exact(&self, size: usize) -> std::slice::ChunksExact<'_, T> {
+        fn par_chunks_exact(&self, size: usize) -> core::slice::ChunksExact<'_, T> {
             self.chunks_exact(size)
         }
     }
@@ -71,9 +71,9 @@ where
 #[cfg(not(feature = "multicore"))]
 impl<I> TheBestReduce for I
 where
-    I: std::iter::Iterator,
+    I: core::iter::Iterator,
 {
-    type Item = <Self as std::iter::Iterator>::Item;
+    type Item = <Self as core::iter::Iterator>::Item;
 
     fn the_best_reduce(
         self,

@@ -5,7 +5,8 @@
 //! stored explicitly. The inputs to the final opening include the sumcheck
 //! mask and the trace masks under the original witness commitment.
 
-use std::sync::LazyLock;
+use crate::LazyLock;
+use alloc::vec::Vec;
 
 use super::super::{BitLinearMap, Exchange, F, PACKING_LOG, dot};
 use crate::multicore::prelude::*;
@@ -35,7 +36,7 @@ impl TraceBasis {
             assert!(sum == F::ZERO || sum == F::ONE, "trace outside GF(2)");
             trace |= sum.bits() << i;
         }
-        let basis = std::array::from_fn::<_, LANES, _>(|i| F::from_bits(1 << i));
+        let basis = core::array::from_fn::<_, LANES, _>(|i| F::from_bits(1 << i));
         let mut gram = basis.map(|left| {
             basis.iter().enumerate().fold(0, |row, (i, &right)| {
                 let bit = (trace & (left * right).bits()).count_ones() & 1;
@@ -88,7 +89,7 @@ pub(super) fn reduce(
         let (sumcheck, trace) = masks.split_at(claim.sumcheck_weights.len());
         let (seeds, blind) = trace.split_at(LANES);
         let mask_eval = dot(sumcheck, claim.sumcheck_weights);
-        let mut values = std::array::from_fn::<_, LANES, _>(|i| {
+        let mut values = core::array::from_fn::<_, LANES, _>(|i| {
             let seed = seeds[i];
             let bit = claim.target.bits() >> i & 1;
             seed * seed
