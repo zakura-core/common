@@ -53,6 +53,15 @@ pub enum Error {
     #[cfg(feature = "unstable-hinoki")]
     #[cfg_attr(docsrs, doc(cfg(feature = "unstable-hinoki")))]
     BinaryBindingRequired,
+    /// The circuit requires a bit width for the cells of an advice column, and this
+    /// key generation cannot enforce one.
+    ///
+    /// See [`ConstraintSystem::require_advice_width`].
+    ///
+    /// [`ConstraintSystem::require_advice_width`]: crate::plonk::ConstraintSystem::require_advice_width
+    #[cfg(feature = "unstable-hinoki")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-hinoki")))]
+    AdviceWidthRequired,
 }
 
 impl From<io::Error> for Error {
@@ -109,6 +118,11 @@ impl fmt::Display for Error {
             Error::BinaryBindingRequired => write!(
                 f,
                 "The circuit requires a binary circuit to bind cells, which this key generation cannot check"
+            ),
+            #[cfg(feature = "unstable-hinoki")]
+            Error::AdviceWidthRequired => write!(
+                f,
+                "The circuit requires a bit width for advice cells, which this key generation cannot enforce"
             ),
         }
     }

@@ -62,6 +62,14 @@ impl<F: Field> Assembled<F> {
         self.cs.binary_bound_advice.keys().copied()
     }
 
+    /// Returns each advice column whose cells have a required bit width, with the width.
+    pub fn advice_widths(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.cs
+            .advice_widths
+            .iter()
+            .map(|(&column, &width)| (column, width))
+    }
+
     /// Returns the configured context of a binary binding for the advice column.
     pub fn binary_binding_context(&self, column: usize) -> Option<&[u8]> {
         self.cs

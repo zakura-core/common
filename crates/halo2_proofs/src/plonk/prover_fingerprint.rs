@@ -429,7 +429,7 @@ pub fn record_error(error: &super::Error) {
             | Error::TableError(_)
             | Error::IllegalHashFromPrivatePoint => format!("{error:?}"),
             #[cfg(feature = "unstable-hinoki")]
-            Error::BinaryBindingRequired => format!("{error:?}"),
+            Error::BinaryBindingRequired | Error::AdviceWidthRequired => format!("{error:?}"),
         };
         emit(Tag::Error, payload.as_bytes(), true);
     }
