@@ -7,7 +7,10 @@ mod ironwood_join_split;
 pub(super) mod key_switch;
 
 #[cfg(feature = "recovery-circuit")]
-pub use ironwood_join_split::RecoveryBenchmarkFixture;
+pub use ironwood_join_split::{
+    JoinSplitInput, JoinSplitKey, JoinSplitProof, JoinSplitStatement, JoinSplitWitness,
+    JoinSplitWitnessError, RecoveryAnchor, RecoveryBenchmarkFixture,
+};
 #[cfg(feature = "recovery-circuit")]
 pub use key_switch::authorization::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,

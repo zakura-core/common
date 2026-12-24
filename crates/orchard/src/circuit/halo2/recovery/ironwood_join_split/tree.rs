@@ -137,11 +137,21 @@ pub(super) fn parent(level: usize, left: Digest, right: Digest) -> Digest {
 
 /// The root of the rehashed tree, which the join-split takes as its anchor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct RecoveryAnchor {
+pub struct RecoveryAnchor {
     pub(super) root: Digest,
 }
 
 impl RecoveryAnchor {
+    /// Reads the root of the rehashed tree. Every 32-byte string encodes one.
+    pub fn from_bytes(root: [u8; DIGEST_BYTES]) -> Self {
+        Self { root }
+    }
+
+    /// Returns the encoding of the root.
+    pub fn to_bytes(self) -> [u8; DIGEST_BYTES] {
+        self.root
+    }
+
     /// Encode the three limbs independently, so no root bits are lost.
     pub(super) fn limbs(self) -> [Fp; ROOT_LIMBS] {
         core::array::from_fn(|limb| {

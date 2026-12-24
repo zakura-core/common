@@ -1,0 +1,220 @@
+//! The interface that wallets and validators use, on notes of a small rehashed tree.
+
+use std::{sync::OnceLock, vec, vec::Vec};
+
+use rand::{SeedableRng, rngs::StdRng};
+
+use super::super::{
+    api::{
+        JoinSplitInput, JoinSplitKey, JoinSplitProof, JoinSplitStatement, JoinSplitWitness,
+        JoinSplitWitnessError,
+    },
+    tree::{DEPTH, DIGEST_BYTES, LegacyLeaf, RecoveryAnchor, RecoveryTree},
+};
+use crate::{
+    Address, Note, NoteVersion,
+    keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
+    note::{Nullifier, Rho},
+    value::NoteValue,
+};
+
+const SIGHASH: [u8; 32] = [7; 32];
+/// The values of the notes in the pool, all of which the wallet owns.
+const POOL: [u64; 3] = [4, 9, 5];
+
+/// The key, compiled once per test process.
+fn key() -> &'static JoinSplitKey<2> {
+    static KEY: OnceLock<JoinSplitKey<2>> = OnceLock::new();
+    KEY.get_or_init(|| JoinSplitKey::new().unwrap())
+}
+
+fn rng() -> StdRng {
+    StdRng::from_seed([3; 32])
+}
+
+fn address(sk: &SpendingKey, scope: Scope) -> Address {
+    FullViewingKey::from(sk).address(Diversifier::from_bytes([1; 11]), scope)
+}
+
+/// A wallet whose notes are the only ones in the pool.
+struct Wallet {
+    sk: SpendingKey,
+    notes: Vec<Note>,
+    tree: RecoveryTree,
+}
+
+impl Wallet {
+    fn new() -> Self {
+        let sk = SpendingKey::from_bytes([5; 32]).unwrap();
+        let mut rng = rng();
+        let notes: Vec<_> = POOL
+            .iter()
+            .zip([Scope::External, Scope::Internal].into_iter().cycle())
+            .map(|(value, scope)| {
+                let rho = Rho::from_nf_old(Nullifier::dummy(&mut rng));
+                let value = NoteValue::from_raw(*value);
+                Note::new(address(&sk, scope), value, rho, NoteVersion::V3, &mut rng)
+            })
+            .collect();
+        let tree = RecoveryTree::build(notes.iter().map(LegacyLeaf::from)).unwrap();
+        Self { sk, notes, tree }
+    }
+
+    fn input(&self, position: usize) -> JoinSplitInput {
+        let note = self.notes[position];
+        let position = position as u32;
+        let path = self.tree.path(position, LegacyLeaf::from(&note)).unwrap();
+        JoinSplitInput::new(note, position, path.siblings)
+    }
+
+    /// Moves the notes at positions 1 and 2, worth 14, to notes worth `outputs`.
+    fn spend(&self, outputs: [u64; 2]) -> Result<JoinSplitWitness<2>, JoinSplitWitnessError> {
+        self.spend_inputs([self.input(1), self.input(2)], outputs)
+    }
+
+    fn spend_inputs(
+        &self,
+        inputs: [JoinSplitInput; 2],
+        outputs: [u64; 2],
+    ) -> Result<JoinSplitWitness<2>, JoinSplitWitnessError> {
+        let recipient = address(&SpendingKey::from_bytes([6; 32]).unwrap(), Scope::External);
+        let outputs = outputs.map(|value| (recipient, NoteValue::from_raw(value)));
+        JoinSplitWitness::new(self.sk, self.tree.anchor(), inputs, outputs, rng())
+    }
+}
+
+#[test]
+fn a_validator_accepts_only_the_statement_that_a_wallet_proved() {
+    let witness = Wallet::new().spend([7, 6]).unwrap();
+    let statement = witness.statement().clone();
+    assert_eq!(statement.value_balance, 1);
+
+    // The validator has only the encodings.
+    let proof = key().prove(&witness, &SIGHASH).unwrap();
+    let proof = JoinSplitProof::from_bytes(proof.as_bytes().to_vec());
+    let statement = JoinSplitStatement {
+        anchor: RecoveryAnchor::from_bytes(statement.anchor.to_bytes()),
+        ..statement
+    };
+    assert!(key().verify(&statement, &SIGHASH, &proof));
+
+    let rejects = |change: fn(&mut JoinSplitStatement<2>)| {
+        let mut changed = statement.clone();
+        change(&mut changed);
+        assert_ne!(changed, statement);
+        assert!(!key().verify(&changed, &SIGHASH, &proof));
+    };
+    rejects(|statement| {
+        let mut root = statement.anchor.to_bytes();
+        root[DIGEST_BYTES - 1] ^= 1;
+        statement.anchor = RecoveryAnchor::from_bytes(root);
+    });
+    rejects(|statement| statement.nullifiers.swap(0, 1));
+    rejects(|statement| statement.nullifiers[1] = statement.nullifiers[0]);
+    rejects(|statement| statement.commitments.swap(0, 1));
+    rejects(|statement| statement.value_balance = 2);
+    rejects(|statement| statement.value_balance = -1);
+
+    let mut other_sighash = SIGHASH;
+    other_sighash[31] ^= 1;
+    assert!(!key().verify(&statement, &other_sighash, &proof));
+
+    let bytes = proof.as_bytes();
+    let truncated = JoinSplitProof::from_bytes(bytes[..bytes.len() - 1].to_vec());
+    assert!(!key().verify(&statement, &SIGHASH, &truncated));
+    assert!(!key().verify(&statement, &SIGHASH, &JoinSplitProof::from_bytes(vec![])));
+}
+
+#[test]
+fn new_notes_take_the_nullifiers_of_the_old_ones() {
+    let witness = Wallet::new().spend([7, 6]).unwrap();
+    let statement = witness.statement();
+    for (index, note) in witness.outputs().iter().enumerate() {
+        assert_eq!(note.version(), NoteVersion::V3);
+        assert_eq!(note.rho(), Rho::from_nf_old(statement.nullifiers[index]));
+        assert_eq!(statement.commitments[index], note.commitment().into());
+    }
+    let values = witness.outputs().each_ref().map(|note| note.value());
+    assert_eq!(values, [7, 6].map(NoteValue::from_raw));
+}
+
+#[test]
+fn a_note_without_value_needs_no_path() {
+    let wallet = Wallet::new();
+    let rho = Rho::from_nf_old(Nullifier::dummy(&mut rng()));
+    let recipient = address(&wallet.sk, Scope::External);
+    let note = Note::new(recipient, NoteValue::ZERO, rho, NoteVersion::V3, rng());
+    let filler = JoinSplitInput::new(note, 0, [[0; DIGEST_BYTES]; DEPTH]);
+
+    // The outputs are worth more than the inputs, so value enters the pool.
+    let witness = wallet
+        .spend_inputs([wallet.input(0), filler], [4, 3])
+        .unwrap();
+    assert_eq!(witness.statement().value_balance, -3);
+    let proof = key().prove(&witness, &SIGHASH).unwrap();
+    assert!(key().verify(witness.statement(), &SIGHASH, &proof));
+}
+
+#[test]
+fn a_wallet_cannot_build_a_witness_that_would_not_prove() {
+    let wallet = Wallet::new();
+    let error = |inputs, outputs| wallet.spend_inputs(inputs, outputs).unwrap_err();
+
+    // The root recomputed from another position is not the anchor.
+    let mut moved = wallet.input(2);
+    assert_eq!(moved.root(), wallet.tree.anchor());
+    let siblings = wallet
+        .tree
+        .path(2, LegacyLeaf::from(&wallet.notes[2]))
+        .unwrap()
+        .siblings;
+    moved = JoinSplitInput::new(wallet.notes[2], 3, siblings);
+    assert_ne!(moved.root(), wallet.tree.anchor());
+    assert_eq!(
+        error([wallet.input(1), moved], [7, 6]),
+        JoinSplitWitnessError::WrongAnchor(1)
+    );
+
+    assert_eq!(
+        error([wallet.input(1), wallet.input(1)], [7, 6]),
+        JoinSplitWitnessError::RepeatedInput(1)
+    );
+
+    let note = wallet.notes[1];
+    let orchard = Note::from_parts(
+        note.recipient(),
+        note.value(),
+        note.rho(),
+        *note.rseed(),
+        NoteVersion::V2,
+    )
+    .unwrap();
+    assert_eq!(
+        error(
+            [JoinSplitInput::new(orchard, 1, siblings), wallet.input(2)],
+            [7, 6]
+        ),
+        JoinSplitWitnessError::NotIronwood(0)
+    );
+
+    let stranger = SpendingKey::from_bytes([6; 32]).unwrap();
+    let theirs = Note::new(
+        address(&stranger, Scope::External),
+        note.value(),
+        note.rho(),
+        NoteVersion::V3,
+        rng(),
+    );
+    assert_eq!(
+        error(
+            [wallet.input(1), JoinSplitInput::new(theirs, 2, siblings)],
+            [7, 6]
+        ),
+        JoinSplitWitnessError::NotOwned(1)
+    );
+
+    assert_eq!(
+        wallet.spend([u64::MAX, 0]).unwrap_err(),
+        JoinSplitWitnessError::ValueBalance
+    );
+}

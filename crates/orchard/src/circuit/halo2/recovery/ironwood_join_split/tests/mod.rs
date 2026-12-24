@@ -26,6 +26,7 @@ use super::{
     },
 };
 
+mod api;
 mod fixtures;
 mod roots;
 

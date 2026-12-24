@@ -32,7 +32,8 @@
 //! - `gadget::prf_expand` and `gadget::keys` lay out the ZIP 2005 key derivations
 //!   over the BLAKE2b chip. The key switch authorization circuit uses them too;
 //! - `note` encodes the fields of a note and derives its ZIP 2005 randomness;
-//! - `tree` is the rehashed tree, outside the circuit.
+//! - `tree` is the rehashed tree, outside the circuit;
+//! - `api` is what a wallet and a validator use to make and check proofs.
 //!
 //! The pinned fixtures are under `src/circuit_data`. The fixed bases, the Sinsemilla
 //! domains, the note and key types, `AddChip` and `assign_free_advice` come from the
@@ -127,18 +128,24 @@ use self::{
         note_hash_limbs, qr_preimage, qr_preimage_from_parts,
     },
     payment::Config as PaymentConfig,
-    tree::{ROOT_LIMBS, RecoveryAnchor, RecoveryPath},
+    tree::{ROOT_LIMBS, RecoveryPath},
 };
 use super::gadget::{keys, prf_expand};
 use crate::circuit::{AddChip, AddConfig, AddInstruction, assign_free_advice};
 
+mod api;
 mod note;
 mod payment;
 mod proof;
 mod testing;
 mod tree;
 
+pub use api::{
+    JoinSplitInput, JoinSplitKey, JoinSplitProof, JoinSplitStatement, JoinSplitWitness,
+    JoinSplitWitnessError,
+};
 pub use testing::RecoveryBenchmarkFixture;
+pub use tree::RecoveryAnchor;
 #[cfg(test)]
 mod tests;
 

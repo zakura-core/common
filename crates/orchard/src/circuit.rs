@@ -31,6 +31,13 @@ pub use crate::Proof;
 /// A checked fixture for benchmarking the experimental Ironwood recovery prover.
 #[cfg(feature = "recovery-circuit")]
 pub use crate::recovery::RecoveryBenchmarkFixture;
+/// The experimental IronwoodJoinSplit proof, which moves Ironwood notes without relying on
+/// elliptic curves.
+#[cfg(feature = "recovery-circuit")]
+pub use crate::recovery::{
+    JoinSplitInput, JoinSplitKey, JoinSplitProof, JoinSplitStatement, JoinSplitWitness,
+    JoinSplitWitnessError, RecoveryAnchor,
+};
 /// The experimental key switch authorization ZKP, which a hardware wallet makes.
 #[cfg(feature = "recovery-circuit")]
 pub use crate::recovery::{
