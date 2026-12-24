@@ -209,7 +209,8 @@ fn project_layers<'a>(
             product_weights,
             eta,
         };
-        let received = evaluation.temporary_weights(compact);
+        // Without a frame of the schedule there is no proof.
+        let received = evaluation.temporary_weights(compact).ok()?;
         let LayerChallenge { coords, rho } = reduce_layer(
             exchange,
             &mut masks,
@@ -853,8 +854,9 @@ impl<'a> BinaryEvaluation<'a> {
 
     /// The weight that the gates give each temporary product, by place, from a
     /// reverse walk of the schedule. A device key's temporary products aren't
-    /// nested, so none of these depends on the layer's challenges.
-    fn temporary_weights(&self, compact: &CompactBinary) -> Vec<Gf> {
+    /// nested, so none of these depends on the layer's challenges. Fails if the
+    /// walk can't read a schedule frame.
+    fn temporary_weights(&self, compact: &CompactBinary) -> Result<Vec<Gf>, &'static str> {
         let mut received = vec![Gf::ZERO; compact.temporaries.count];
         let mut live = LiveMap::new(compact.live_peak);
         let add = |live: &mut LiveMap, wires: &[u32], weight: Gf| {
@@ -893,8 +895,8 @@ impl<'a> BinaryEvaluation<'a> {
                 index, temporary, ..
             } => received[temporary as usize] = live.take(index | DERIVED),
             Step::Addition { .. } => {}
-        });
-        received
+        })?;
+        Ok(received)
     }
 
     fn constant(&self) -> Gf {

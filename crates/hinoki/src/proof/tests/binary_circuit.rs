@@ -440,6 +440,42 @@ impl DeviceKeys {
         expected
     }
 
+    /// Asserts that the split key makes no proof on a device that lends every
+    /// frame once, for the witness, and that the proof stops at the first
+    /// frame it asks for after that.
+    #[cfg(feature = "device-prover")]
+    fn assert_stops_without_frames<C: Circuit<Fp>>(
+        &self,
+        circuit: &C,
+        instance: &[&[Fp]],
+        inputs: &[bool],
+    ) {
+        thread_local! {
+            /// Frames the device has been asked for.
+            static ASKED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+        }
+        ASKED.with(|asked| asked.set(0));
+        FRAMES.with(|frames| frames.replace(self.frames.clone()));
+        let once = Device {
+            schedule_frame: |index, visit| {
+                let asked = ASKED.with(|asked| asked.replace(asked.get() + 1));
+                FRAMES.with(|frames| {
+                    let frames = frames.borrow();
+                    if asked < frames.len() {
+                        visit(&frames[index]);
+                    }
+                })
+            },
+            ..TEST_DEVICE
+        };
+        let advice = self.split.synthesize(circuit, instance).unwrap();
+        let proof = with_fixed_randomness(FIXED_RANDOMNESS_KEY, || {
+            self.split.prove_with_device(advice, instance, inputs, once)
+        });
+        assert!(proof.is_err());
+        assert_eq!(ASKED.with(|asked| asked.get()), self.frames.len() + 1);
+    }
+
     /// Whether the stock verifier accepts `bytes` as a proof for `instance`.
     pub(super) fn verify(&self, instance: &[&[Fp]], bytes: &[u8]) -> bool {
         HinokiProof::from_bytes(&self.stock, bytes)
@@ -692,10 +728,6 @@ fn device_proof_empties_the_image_buffers_it_is_lent() {
 #[cfg(all(feature = "device-key", feature = "device-prover"))]
 #[test]
 fn a_proof_fails_without_the_keys_schedule_frames() {
-    thread_local! {
-        /// Frames the device that stops lending them has been asked for.
-        static ASKED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-    }
     let keys = DeviceKeys::new(separated_word_key);
     let (words, public, inputs) = words_witness();
     FRAMES.with(|frames| frames.replace(keys.frames.clone()));
@@ -730,22 +762,7 @@ fn a_proof_fails_without_the_keys_schedule_frames() {
     for device in [none, empty, cut] {
         assert!(names_the_frame(prove(device)));
     }
-    // The witness reads every frame once, then the ring switch stops at the
-    // first frame it asks for.
-    let once = Device {
-        schedule_frame: |index, visit| {
-            let asked = ASKED.with(|asked| asked.replace(asked.get() + 1));
-            FRAMES.with(|frames| {
-                let frames = frames.borrow();
-                if asked < frames.len() {
-                    visit(&frames[index]);
-                }
-            })
-        },
-        ..TEST_DEVICE
-    };
-    assert!(prove(once).is_err());
-    assert_eq!(ASKED.with(|asked| asked.get()), keys.frames.len() + 1);
+    keys.assert_stops_without_frames(&words, &[&public], &inputs);
     assert!(names_the_frame(keys.split.prove_circuit_with_binary(
         &words,
         &[&public],
@@ -1445,12 +1462,15 @@ fn temporaries_round_trip_beside_derived_wires() {
         out ^= last;
         let cells = Cells([inputs[0], inputs[1], out]);
         let public = [Fp::from(u64::from(out))];
-        // A device key makes the stock key's proof.
+        // A device key makes the stock key's proof, and none when a frame goes
+        // missing in the walk for the temporary products' weights.
         #[cfg(feature = "device-key")]
         if separated && !nested {
             let keys = DeviceKeys::new(|| layered_key(circuit.clone(), separated));
             let bytes = keys.prove(&cells, &[&public], &inputs).expect("a proof");
             assert!(keys.verify(&[&public], &bytes));
+            #[cfg(feature = "device-prover")]
+            keys.assert_stops_without_frames(&cells, &[&public], &inputs);
         }
         let key = layered_key(circuit, separated);
         let proof = key
