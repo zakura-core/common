@@ -5,9 +5,12 @@
 //! receiving the XOR-masked column sums.
 
 #[cfg(feature = "multicore")]
-use std::sync::OnceLock;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicUsize, Ordering},
+};
 
-use ff::PrimeField;
+use ff::{Field, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
 use super::super::proof_encoding::{read_rounds, take, write_rounds};
@@ -347,66 +350,127 @@ impl Layout {
             .map(|w| w[0] - w[LIMB_BITS].scale(1 << LIMB_BITS))
             .collect();
         let coordinates = mixes.map(Fq2::raw_coordinates);
-        #[cfg(feature = "multicore")]
-        if self.limb_counts.len() >= 2048
-            && cfg!(feature = "experimental-circuit")
-            && crate::multicore::current_num_threads() > 1
-        {
-            let chunk = (self.limb_counts.len() / 16).max(2048);
-            let offsets = self.slot_offsets();
-            let intervals = self.chunks.raw_intervals();
+        if cfg!(feature = "experimental-circuit") {
+            const TOP_LIMB_BITS: usize = 255 % LIMB_BITS; // 15 for LIMB_BITS = 20
+            let full_top: Vec<_> = suffix
+                .windows(TOP_LIMB_BITS + 1)
+                .map(|w| w[0] - w[TOP_LIMB_BITS].scale(1 << TOP_LIMB_BITS))
+                .collect();
             let low_len = low.len();
             let high_len = high.len();
-            let rows = self
-                .limb_counts
-                .par_chunks(chunk)
-                .enumerate()
-                .fold(
-                    || vec![Fq2::ZERO; high_len],
-                    |mut rows, (chunk_idx, counts)| {
-                        let base_slot = chunk_idx * chunk;
-                        for (local, &count) in counts.iter().enumerate() {
-                            let slot = base_slot + local;
-                            let first = offsets[slot] as usize;
-                            let digits = digits(weights[slot]);
-                            for digit in 0..usize::from(count) {
-                                let word = intervals[first + digit].word();
-                                let weight = limb_weight(&digits, &coordinates, digit);
-                                let mut bit = word.bit;
-                                let mut remaining = usize::from(word.width);
-                                if remaining == LIMB_BITS
-                                    && let Some(&interval) = full.get(bit % low_len)
-                                {
-                                    let row = &mut rows[bit / low_len];
-                                    *row = *row + weight * interval;
-                                    continue;
+            let accumulate_word = |word: WordShape, weight: Fq2, rows: &mut [Fq2]| {
+                let mut bit = word.bit;
+                let mut remaining = usize::from(word.width);
+                if remaining == 1 {
+                    let row = &mut rows[bit / low_len];
+                    *row = *row + weight * low[bit % low_len];
+                    return;
+                }
+                if remaining == LIMB_BITS
+                    && let Some(&interval) = full.get(bit % low_len)
+                {
+                    let row = &mut rows[bit / low_len];
+                    *row = *row + weight * interval;
+                    return;
+                }
+                if remaining == TOP_LIMB_BITS
+                    && let Some(&interval) = full_top.get(bit % low_len)
+                {
+                    let row = &mut rows[bit / low_len];
+                    *row = *row + weight * interval;
+                    return;
+                }
+                let mut offset = 0;
+                while remaining != 0 {
+                    let start = bit % low_len;
+                    let len = remaining.min(low_len - start);
+                    let interval = if len == 1 {
+                        low[start]
+                    } else {
+                        suffix[start] - suffix[start + len].scale(1 << len)
+                    };
+                    let prod = weight * interval;
+                    let row = &mut rows[bit / low_len];
+                    *row = *row + if offset == 0 { prod } else { prod.scale(1 << offset) };
+                    bit += len;
+                    remaining -= len;
+                    offset += len;
+                }
+            };
+
+            #[cfg(feature = "multicore")]
+            {
+                let threads = crate::multicore::current_num_threads();
+                if self.limb_counts.len() >= 2048 && threads > 1 {
+                    let offsets = self.slot_offsets();
+                    let intervals = self.chunks.raw_intervals();
+                    let num_workers = threads.min(self.limb_counts.len().div_ceil(1024));
+                    let chunk = (self.limb_counts.len() / (num_workers * 4)).max(512);
+                    let num_chunks = self.limb_counts.len().div_ceil(chunk);
+                    let next_chunk = AtomicUsize::new(0);
+                    let mut worker_rows: Vec<Vec<Fq2>> = (0..num_workers)
+                        .into_par_iter()
+                        .map(|_| {
+                            let mut rows = vec![Fq2::ZERO; high_len];
+                            loop {
+                                let c = next_chunk.fetch_add(1, Ordering::Relaxed);
+                                if c >= num_chunks {
+                                    break;
                                 }
-                                let mut offset = 0;
-                                while remaining != 0 {
-                                    let start = bit % low_len;
-                                    let len = remaining.min(low_len - start);
-                                    let interval =
-                                        suffix[start] - suffix[start + len].scale(1 << len);
-                                    let row = &mut rows[bit / low_len];
-                                    *row = *row + (weight * interval).scale(1 << offset);
-                                    bit += len;
-                                    remaining -= len;
-                                    offset += len;
+                                let start_slot = c * chunk;
+                                let end_slot = (start_slot + chunk).min(self.limb_counts.len());
+                                for slot in start_slot..end_slot {
+                                    let w = weights[slot];
+                                    if w == Fp::ZERO {
+                                        continue;
+                                    }
+                                    let count = usize::from(self.limb_counts[slot]);
+                                    if count == 0 {
+                                        continue;
+                                    }
+                                    let first = offsets[slot] as usize;
+                                    let d = digits_fast(w);
+                                    for digit in 0..count {
+                                        let word = intervals[first + digit].word();
+                                        let weight = limb_weight(&d, &coordinates, digit);
+                                        accumulate_word(word, weight, &mut rows);
+                                    }
                                 }
                             }
+                            rows
+                        })
+                        .collect();
+                    let (first, rest) = worker_rows.split_first_mut().unwrap();
+                    for other in rest.iter() {
+                        for (dst, &src) in first.iter_mut().zip(other) {
+                            *dst = *dst + src;
                         }
-                        rows
-                    },
-                )
-                .reduce(
-                    || vec![Fq2::ZERO; high_len],
-                    |mut a, b| {
-                        for (x, y) in a.iter_mut().zip(b) {
-                            *x = *x + y;
-                        }
-                        a
-                    },
-                );
+                    }
+                    return high
+                        .into_iter()
+                        .zip(first.iter().copied())
+                        .fold(Fq2::ZERO, |acc, (h, row)| acc + h * row);
+                }
+            }
+
+            let mut rows = vec![Fq2::ZERO; high_len];
+            let mut words = self.chunks.intervals();
+            for (slot, &count) in self.limb_counts.iter().enumerate() {
+                let count = usize::from(count);
+                let w = weights[slot];
+                if w == Fp::ZERO {
+                    if count > 0 {
+                        words.nth(count - 1);
+                    }
+                    continue;
+                }
+                let d = digits_fast(w);
+                for digit in 0..count {
+                    let word = words.next().expect("one interval per limb");
+                    let weight = limb_weight(&d, &coordinates, digit);
+                    accumulate_word(word, weight, &mut rows);
+                }
+            }
             return high
                 .into_iter()
                 .zip(rows)
@@ -450,11 +514,12 @@ impl Layout {
 
 #[inline]
 fn limb_weight(digits: &[u32; LIMBS], mixes: &[[u64; 2]; COLUMNS], start: usize) -> Fq2 {
+    let window: &[[u64; 2]; LIMBS] = mixes[start..start + LIMBS].try_into().unwrap();
     let mut weighted = [0u128; 2];
-    for (&digit, mix) in digits.iter().zip(&mixes[start..start + LIMBS]) {
-        let d = u128::from(digit);
-        weighted[0] += d * u128::from(mix[0]);
-        weighted[1] += d * u128::from(mix[1]);
+    for i in 0..LIMBS {
+        let d = u128::from(digits[i]);
+        weighted[0] += d * u128::from(window[i][0]);
+        weighted[1] += d * u128::from(window[i][1]);
     }
     Fq2::from_coordinates(weighted)
 }
@@ -511,6 +576,33 @@ impl Proof {
         let rounds = read_rounds(&mut input, log_bits)?;
         input.is_empty().then_some(Self { columns, rounds })
     }
+}
+
+#[inline]
+fn digits_fast(value: Fp) -> [u32; LIMBS] {
+    const { assert!(LIMB_BITS == 20 && LIMBS == 13) };
+    let repr = value.to_repr();
+    let raw = repr.as_ref();
+    let w0 = u64::from_le_bytes(raw[0..8].try_into().unwrap());
+    let w1 = u64::from_le_bytes(raw[8..16].try_into().unwrap());
+    let w2 = u64::from_le_bytes(raw[16..24].try_into().unwrap());
+    let w3 = u64::from_le_bytes(raw[24..32].try_into().unwrap());
+    const M: u64 = LIMB_MASK;
+    [
+        (w0 & M) as u32,
+        ((w0 >> 20) & M) as u32,
+        ((w0 >> 40) & M) as u32,
+        (((w0 >> 60) | (w1 << 4)) & M) as u32,
+        ((w1 >> 16) & M) as u32,
+        ((w1 >> 36) & M) as u32,
+        (((w1 >> 56) | (w2 << 8)) & M) as u32,
+        ((w2 >> 12) & M) as u32,
+        ((w2 >> 32) & M) as u32,
+        (((w2 >> 52) | (w3 << 12)) & M) as u32,
+        ((w3 >> 8) & M) as u32,
+        ((w3 >> 28) & M) as u32,
+        ((w3 >> 48) & M) as u32,
+    ]
 }
 
 fn digits(value: Fp) -> [u32; LIMBS] {
@@ -579,4 +671,72 @@ fn layout_refuses_intervals_the_limbs_leave_over() {
         Layout::new(vec![2], chunks(), 40).err(),
         Some("fp64 limbs and bit intervals differ in number")
     );
+}
+
+#[test]
+fn fast_digits_and_parallel_evaluate_weights_match_reference() {
+    for value in [
+        Fp::ZERO,
+        Fp::ONE,
+        -Fp::ONE,
+        Fp::from(u64::MAX),
+        Fp::from(0x9e37_79b9_7f4a_7c15u64) * Fp::from(0x5851_f42d_4c95_7f2du64),
+        -Fp::from(0x1234_5678_9abc_def1u64),
+    ] {
+        assert_eq!(digits_fast(value), digits(value));
+    }
+
+    // Exercise >2048 slots (parallel path), zero weights, width 1, 15, 20,
+    // partial widths, and row-boundary-splitting limbs.
+    let mixes = std::array::from_fn(|i| Fq2::from_coordinates([i as u128 * 13 + 7, i as u128 + 3]));
+    let log = 16usize; // 65,536 bits -> low_len = 256, high_len = 256
+    let point: Vec<_> = (0..log)
+        .map(|i| Fq2::from_coordinates([17 + i as u128, i as u128 * 5 + 3]))
+        .collect();
+    let eq = eq_table(&point);
+
+    let mut limb_counts = Vec::new();
+    let mut words = Vec::new();
+    let mut weights = Vec::new();
+    let mut expected = Fq2::ZERO;
+    let mut cursor = 0usize;
+    for slot in 0..2400usize {
+        let w = if slot % 4 == 0 {
+            Fp::ZERO
+        } else {
+            Fp::from((slot as u64 + 1) * 97) * Fp::from(0x1234_5678_9abcu64)
+        };
+        weights.push(w);
+        let widths: &[u8] = match slot % 5 {
+            0 => &[1],
+            1 => &[15],
+            2 => &[20, 15],
+            3 => &[7, 13],
+            _ => &[20, 20, 1],
+        };
+        limb_counts.push(widths.len() as u8);
+        let d = digits(w);
+        for (digit, &width) in widths.iter().enumerate() {
+            let bit = cursor;
+            cursor += usize::from(width);
+            words.push(Interval::new(WordShape { bit, width }).unwrap());
+            let lw = d
+                .iter()
+                .enumerate()
+                .fold(Fq2::ZERO, |sum, (i, &dig)| {
+                    sum + mixes[digit + i].scale(u128::from(dig))
+                });
+            for k in 0..usize::from(width) {
+                expected = expected + (eq[bit + k] * lw).scale(1 << k);
+            }
+        }
+    }
+    let layout = Layout {
+        limb_counts,
+        chunks: BitChunks::from_intervals(words, cursor, log),
+        column_bits: 50,
+        #[cfg(feature = "multicore")]
+        slot_offsets: OnceLock::new(),
+    };
+    assert_eq!(layout.evaluate_weights(&weights, &mixes, &point), expected);
 }
