@@ -53,6 +53,8 @@ zip32 = { version = "0.2.0", default-features = false, optional = true }
 sensei = { workspace = true, optional = true, features = ["aarch64-asm"] }
 
 [dev-dependencies]
+# Bonsai #127 provides the native Bonsai Lite reference until the profile is released.
+bonsai-reference = { package = "zpq-blake2-160", git = "https://github.com/valargroup/bonsai", rev = "eda256ec72d8fb83e125d7354d95f0a0ccbd183c", default-features = false, features = ["lite", "sign"] }
 criterion = "0.5"
 hex = "0.4"
 incrementalmerkletree = { version = "0.8.1", features = ["test-dependencies"] }
