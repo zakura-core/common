@@ -47,7 +47,8 @@ pub struct Device {
 }
 
 /// How the current thread proves. Without `std` there is one mode for the
-/// whole program, so such a build proves one proof at a time.
+/// whole program, so such a build proves one proof at a time: a device proof
+/// that starts while another holds the mode is refused.
 #[derive(Clone, Copy)]
 struct Mode {
     lowmem: bool,
@@ -90,6 +91,13 @@ fn replace_mode(next: Mode) -> Mode {
     MODE.with(|mode| mode.replace(next))
 }
 
+/// Sets the mode and returns the one it replaces, unless a device proof
+/// holds the mode.
+#[cfg(all(feature = "std", feature = "device-prover"))]
+fn claim_mode(next: Mode) -> Option<Mode> {
+    MODE.with(|mode| mode.get().device.is_none().then(|| mode.replace(next)))
+}
+
 #[cfg(not(feature = "std"))]
 static MODE: spin::Mutex<Mode> = spin::Mutex::new(Mode::STOCK);
 
@@ -102,6 +110,17 @@ fn mode() -> Mode {
 #[cfg(not(feature = "std"))]
 fn replace_mode(next: Mode) -> Mode {
     core::mem::replace(&mut *MODE.lock(), next)
+}
+
+/// Sets the mode and returns the one it replaces, unless a device proof
+/// holds the mode. One lock covers the check and the change, so two proofs
+/// that start together can't both take the mode.
+#[cfg(all(not(feature = "std"), feature = "device-prover"))]
+fn claim_mode(next: Mode) -> Option<Mode> {
+    let mut mode = MODE.lock();
+    mode.device
+        .is_none()
+        .then(|| core::mem::replace(&mut *mode, next))
 }
 
 /// Whether the current thread is proving with a [`DeviceKey`].
@@ -155,17 +174,20 @@ impl LowMemory {
     }
 
     /// Switches this thread to low-memory proving with what `device` lends,
-    /// and with seeds hashed under `seed_key`.
+    /// and with seeds hashed under `seed_key`. `None` while a device proof
+    /// holds the mode, since this one would take over its device, its seed
+    /// key and the count of its seeds.
     #[cfg(feature = "device-prover")]
-    fn enter_device(device: Device, seed_key: [u8; 32]) -> Self {
-        Self(replace_mode(Mode {
+    fn enter_device(device: Device, seed_key: [u8; 32]) -> Option<Self> {
+        claim_mode(Mode {
             lowmem: true,
             device: Some(DeviceProof {
                 device,
                 seed_key,
                 draws: 0,
             }),
-        }))
+        })
+        .map(Self)
     }
 
     /// Switches this thread to stock proving.
@@ -500,8 +522,11 @@ impl DeviceKey {
         self.key.domain
     }
 
-    /// [`HinokiKey::key_digest`], which a device checks against the digest
-    /// it pins.
+    /// [`HinokiKey::key_digest`], which names the statement and parameters
+    /// the key proves for. A key read from bytes carries its relation's
+    /// digest beside the relation and doesn't hash the relation again, so
+    /// this digest doesn't show that the bytes are intact: a device pins
+    /// `DeviceKey::bytes_digest` for that, and can check this one after.
     pub fn key_digest(&self) -> [u8; 32] {
         self.key.key_digest()
     }
@@ -526,6 +551,11 @@ impl DeviceKey {
     /// lends the prover. The proof is the one
     /// [`DeviceKey::prove_circuit_with_binary`] makes from the same seeds.
     /// The advice goes once the prover has built its witness.
+    ///
+    /// Fails while another device proof runs on this thread, and without
+    /// `std` anywhere in the program, since the proof's device and seeds are
+    /// the thread's or the program's state. Fails too when `device` doesn't
+    /// lend back a schedule frame the key left out.
     #[cfg(feature = "device-prover")]
     pub fn prove_with_device(
         &self,
@@ -535,7 +565,8 @@ impl DeviceKey {
         device: Device,
     ) -> Result<HinokiProof, String> {
         let DeviceAdvice { selection, values } = advice;
-        let _mode = LowMemory::enter_device(device, self.seed_key(&values, instance, inputs));
+        let _mode = LowMemory::enter_device(device, self.seed_key(&values, instance, inputs))
+            .ok_or("a device proof is already running")?;
         self.key.prove_with_advice(instance, inputs, move |cell| {
             values[selection.rank(cell).expect("compiled advice read")]
         })
@@ -548,6 +579,8 @@ impl DeviceKey {
     fn seed_key(&self, advice: &[Fp], instance: &[&[Fp]], inputs: &[bool]) -> [u8; 32] {
         let mut hasher = crate::suite::domain("zcash/halo2-hinoki/device-seed/v1");
         hasher.update(&self.key_digest());
+        // The count of columns fixes where the advice and the input bits start.
+        hasher.update(&(instance.len() as u64).to_le_bytes());
         for column in instance.iter().chain([&advice]) {
             hasher.update(&(column.len() as u64).to_le_bytes());
             for value in *column {
@@ -631,22 +664,42 @@ mod tests {
     /// Peaks the test sizes tables for, from one bucket to four, so they grow.
     const PEAKS: usize = 4;
 
+    /// A device that lends nothing, for the tests that only enter its mode.
+    #[cfg(feature = "device-prover")]
+    const DEVICE: Device = Device {
+        fill_random: |_| false,
+        image_cache_buffers: |_| Vec::new(),
+        schedule_frame: |_, _| (),
+    };
+
     // A generator that repeats itself gives a proof distinct seeds, and other
     // seeds to a proof with another key.
     #[cfg(feature = "device-prover")]
     #[test]
     fn device_seeds_are_distinct_under_a_stuck_generator() {
-        const DEVICE: Device = Device {
-            fill_random: |_| false,
-            image_cache_buffers: |_| Vec::new(),
-            schedule_frame: |_, _| (),
-        };
         let seeds = [[1; 32], [2; 32]].map(|key| {
-            let _mode = LowMemory::enter_device(DEVICE, key);
+            let _mode = LowMemory::enter_device(DEVICE, key).expect("no proof holds the mode");
             [device_seed(&[0; 32]), device_seed(&[0; 32])]
         });
         let distinct: alloc::collections::BTreeSet<_> = seeds.as_flattened().iter().collect();
         assert_eq!(distinct.len(), seeds.as_flattened().len());
+    }
+
+    // A device proof holds the mode alone: a second is refused and leaves the
+    // first's seeds as they were, and can start once the first is done.
+    #[cfg(feature = "device-prover")]
+    #[test]
+    fn a_second_device_proof_is_refused_until_the_first_ends() {
+        let lone = {
+            let _mode = LowMemory::enter_device(DEVICE, [1; 32]).expect("no proof holds the mode");
+            [device_seed(&[0; 32]), device_seed(&[0; 32])]
+        };
+        let first = LowMemory::enter_device(DEVICE, [1; 32]).expect("no proof holds the mode");
+        let before = device_seed(&[0; 32]);
+        assert!(LowMemory::enter_device(DEVICE, [2; 32]).is_none());
+        assert_eq!([before, device_seed(&[0; 32])], lone);
+        drop(first);
+        assert!(LowMemory::enter_device(DEVICE, [2; 32]).is_some());
     }
 
     // Random adds and takes, then a drain, give each key the sum a plain map
