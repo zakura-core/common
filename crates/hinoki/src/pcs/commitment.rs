@@ -1,9 +1,15 @@
 //! Interleaved Reed–Solomon encoding on binary subspaces and BLAKE2s-256
 //! multiproofs. A Merkle leaf contains all lanes at a single evaluation point.
 
-use std::sync::LazyLock;
+use alloc::{vec, vec::Vec};
+#[cfg(feature = "std")]
+use std::sync::Mutex;
+
+#[cfg(not(feature = "std"))]
+use spin::Mutex;
 
 use crate::{
+    LazyLock,
     binary_field::{F128 as F, ProductSum},
     multicore::prelude::*,
 };
@@ -11,6 +17,18 @@ use crate::{
 pub(crate) type Hash = [u8; blake2s_simd::OUTBYTES];
 /// Salts and secret seeds retain their original width.
 pub(super) type Seed = [u8; blake2s_simd::OUTBYTES];
+
+/// Locks `mutex`, which no holder panics while holding.
+#[cfg(feature = "std")]
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap()
+}
+
+/// Locks `mutex`.
+#[cfg(not(feature = "std"))]
+fn lock<T>(mutex: &Mutex<T>) -> spin::MutexGuard<'_, T> {
+    mutex.lock()
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Code {
@@ -136,7 +154,7 @@ impl Code {
             source,
             levels,
             lower: log,
-            opened: std::sync::Mutex::new(None),
+            opened: Mutex::new(None),
         }
     }
 
@@ -398,7 +416,7 @@ pub(super) struct Oracle {
     // Levels below this one are not stored. Openings encode their cosets again.
     lower: usize,
     // Siblings found while regenerating rows, for the following `open`.
-    opened: std::sync::Mutex<Option<(Vec<usize>, Vec<Hash>)>>,
+    opened: Mutex<Option<(Vec<usize>, Vec<Hash>)>>,
 }
 
 /// Encode one coset of a salted commitment and hash its subtree, returning
@@ -445,7 +463,7 @@ impl Oracle {
             source,
             levels,
             lower: 0,
-            opened: std::sync::Mutex::new(None),
+            opened: Mutex::new(None),
         }
     }
 
@@ -497,7 +515,7 @@ impl Oracle {
     pub(super) fn rows(&self, positions: &[usize]) -> Vec<F> {
         if self.lower > 0 {
             let (rows, siblings) = self.regenerate(positions);
-            *self.opened.lock().unwrap() = Some((positions.to_vec(), siblings));
+            *lock(&self.opened) = Some((positions.to_vec(), siblings));
             return rows;
         }
         match &self.source {
@@ -541,7 +559,7 @@ impl Oracle {
 
     pub(super) fn open(&self, positions: &[usize]) -> Vec<Hash> {
         if self.lower > 0 {
-            let cached = self.opened.lock().unwrap().take();
+            let cached = lock(&self.opened).take();
             return match cached {
                 Some((opened, siblings)) if opened == positions => siblings,
                 _ => self.regenerate(positions).1,
@@ -618,7 +636,7 @@ pub(super) fn verify(
     {
         return false;
     }
-    let mut input: std::collections::VecDeque<_> = hashes.iter().copied().collect();
+    let mut input: alloc::collections::VecDeque<_> = hashes.iter().copied().collect();
     let mut siblings = siblings.iter();
     walk(positions, leaves.ilog2() as usize, |_, position, paired| {
         let hash = input.pop_front().unwrap();

@@ -939,14 +939,15 @@ jobs:
         threads: [multicore, single]
         include:
           # Both run the `device-key` tests. A device proves single-threaded,
-          # and its low-memory mode has to hold on a thread pool too.
+          # and its low-memory mode has to hold on a thread pool too. The
+          # single-threaded jobs also run the `device-prover` tests.
           - threads: multicore
             name_suffix: ""
             features: batch,multicore,unstable-hinoki,device-key
             gadget_features: unstable-hinoki,hinoki/multicore
           - threads: single
             name_suffix: " without multicore"
-            features: batch,unstable-hinoki,device-key
+            features: batch,unstable-hinoki,device-key,device-prover
             gadget_features: unstable-hinoki-temporary-products
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -971,7 +972,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.threads == 'multicore'
         run: >-
           cargo +stable check --locked --release --all-targets
-          -p zakura-hinoki --no-default-features --features halo2_proofs/multicore
+          -p zakura-hinoki --no-default-features --features std,halo2_proofs/multicore
       - name: Run the Hinoki gadget tests
         shell: bash
         env:
@@ -1063,6 +1064,32 @@ jobs:
           -p zakura-hinoki
           --target ${{ matrix.target }}
           --no-default-features
+          --features std
+
+  # A hardware wallet builds the Hinoki prover without std. The target has no
+  # std, so this fails if either crate needs it.
+  hinoki-device-build:
+    name: hinoki / Build the device prover without std
+    needs: changes
+    if: needs.changes.outputs.hinoki == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@ca36e3307eb02aaffd8a9268ae90e586fd4f461e # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned 1.97.0; action uses orphan commits
+        with:
+          targets: thumbv7em-none-eabihf
+      - name: Build target
+        run: >-
+          cargo +1.97.0 build
+          -p zakura-hinoki
+          -p zakura-halo2-gadgets
+          --verbose
+          --target thumbv7em-none-eabihf
+          --no-default-features
+          --features zakura-hinoki/device-prover,zakura-halo2-gadgets/unstable-hinoki
 
   sinsemilla-weighted-test:
     name: sinsemilla / Test weighted Merkle evaluator on Linux
@@ -2237,6 +2264,7 @@ jobs:
       - hinoki-test
       - hinoki-platform-test
       - hinoki-build
+      - hinoki-device-build
       - orchard-test
       - orchard-weighted-test
       - orchard-recovery-test
@@ -2294,6 +2322,7 @@ jobs:
             hinoki-test,
             hinoki-platform-test,
             hinoki-build,
+            hinoki-device-build,
             orchard-test,
             orchard-weighted-test,
             orchard-recovery-test,

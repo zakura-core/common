@@ -22,6 +22,7 @@
 //! This means that $2^K$ has to be at most `degree_bound - 1` in order for
 //! the range check constraint to stay within the degree bound.
 
+use alloc::{format, vec::Vec};
 use ff::PrimeField;
 use halo2_proofs::{
     circuit::{AssignedCell, Region, Value},
@@ -31,12 +32,12 @@ use halo2_proofs::{
 
 use super::{mul_by_inverse_power_of_two, range_check};
 
-use std::marker::PhantomData;
+use core::marker::PhantomData;
 
 /// The running sum $[z_0, ..., z_W]$. If created in strict mode, $z_W = 0$.
 #[derive(Debug)]
 pub struct RunningSum<F: PrimeField>(Vec<AssignedCell<F, F>>);
-impl<F: PrimeField> std::ops::Deref for RunningSum<F> {
+impl<F: PrimeField> core::ops::Deref for RunningSum<F> {
     type Target = Vec<AssignedCell<F, F>>;
 
     fn deref(&self) -> &Vec<AssignedCell<F, F>> {
