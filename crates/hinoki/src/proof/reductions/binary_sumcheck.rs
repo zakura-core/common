@@ -1090,8 +1090,9 @@ impl StreamedProjection<'_> {
     }
 
     /// Visit the scaled weight of every packed address the projection
-    /// touches. An address can be visited more than once.
-    pub(crate) fn for_each(&self, mut visit: impl FnMut(usize, Gf)) {
+    /// touches. An address can be visited more than once. Fails if the walk
+    /// can't read a schedule frame, after it has visited some addresses.
+    pub(crate) fn for_each(&self, mut visit: impl FnMut(usize, Gf)) -> Result<(), &'static str> {
         let relation = self.evaluation.relation;
         let weights = &self.evaluation.gate_weights;
         let products = &self.evaluation.product_weights;
@@ -1167,7 +1168,7 @@ impl StreamedProjection<'_> {
                         emit(slot, live.take(slot));
                     }
                 }
-            });
+            })?;
         }
         live.drain(|key, weight| {
             debug_assert_eq!(key & DERIVED, 0, "derived wires are defined in the walk");
@@ -1175,6 +1176,7 @@ impl StreamedProjection<'_> {
         });
         self.bindings
             .apply(|bit, weight| visit(bit, weight * scale));
+        Ok(())
     }
 }
 

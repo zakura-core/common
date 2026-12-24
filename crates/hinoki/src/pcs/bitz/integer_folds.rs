@@ -67,6 +67,8 @@ impl ImageCache {
         let mut buffers = image_cache_buffers(rows * 2 * size_of::<u128>());
         let mut row = 0;
         for buffer in &mut buffers {
+            // What a lent buffer still holds would be read as images.
+            buffer.clear();
             while row < rows && buffer.len() + 2 <= buffer.capacity() {
                 buffer.extend([0, 1].map(|fold| factored_image(powers, factors, fold, row).bits()));
                 row += 1;

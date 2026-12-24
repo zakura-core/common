@@ -655,6 +655,104 @@ fn device_key_proves_as_the_stock_key_with_an_image_cache() {
     assert!(keys.verify(&[&public], &bytes));
 }
 
+// A device that lends row-image buffers with something left in them proves
+// as the stock key too: the prover empties each buffer before it fills it.
+#[cfg(all(feature = "device-key", feature = "device-prover"))]
+#[test]
+fn device_proof_empties_the_image_buffers_it_is_lent() {
+    let keys = DeviceKeys::new(separated_word_key);
+    let (words, public, inputs) = words_witness();
+    let expected = keys.prove(&words, &[&public], &inputs);
+    assert!(expected.is_some());
+    let stale = Device {
+        image_cache_buffers: |_| {
+            IMAGE_CACHE_CAPACITIES
+                .iter()
+                .map(|&capacity| {
+                    let mut buffer = Vec::with_capacity(capacity);
+                    buffer.resize(capacity / 2, u128::MAX);
+                    buffer
+                })
+                .collect()
+        },
+        ..TEST_DEVICE
+    };
+    let advice = keys.split.synthesize(&words, &[&public]).unwrap();
+    let proof = with_fixed_randomness(FIXED_RANDOMNESS_KEY, || {
+        keys.split
+            .prove_with_device(advice, &[&public], &inputs, stale)
+    });
+    assert_eq!(proof.ok().map(|proof| proof.to_bytes()), expected);
+}
+
+// A proof whose schedule frames don't come back fails instead of stopping
+// the program: when the device lends no frame, an empty one or a cut one,
+// when it lends them for the witness but not for the ring switch after it,
+// and when a key that left its frames behind proves without a device.
+#[cfg(all(feature = "device-key", feature = "device-prover"))]
+#[test]
+fn a_proof_fails_without_the_keys_schedule_frames() {
+    thread_local! {
+        /// Frames the device that stops lending them has been asked for.
+        static ASKED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+    let keys = DeviceKeys::new(separated_word_key);
+    let (words, public, inputs) = words_witness();
+    FRAMES.with(|frames| frames.replace(keys.frames.clone()));
+    let prove = |device| {
+        let advice = keys.split.synthesize(&words, &[&public]).unwrap();
+        with_fixed_randomness(FIXED_RANDOMNESS_KEY, || {
+            keys.split
+                .prove_with_device(advice, &[&public], &inputs, device)
+        })
+    };
+    let names_the_frame = |proof: Result<HinokiProof, String>| {
+        proof.is_err_and(|error| error.contains("schedule frame"))
+    };
+    assert!(prove(TEST_DEVICE).is_ok());
+    let none = Device {
+        schedule_frame: |_, _| (),
+        ..TEST_DEVICE
+    };
+    let empty = Device {
+        schedule_frame: |_, visit| visit(&[]),
+        ..TEST_DEVICE
+    };
+    let cut = Device {
+        schedule_frame: |index, visit| {
+            FRAMES.with(|frames| {
+                let frame = &frames.borrow()[index];
+                visit(&frame[..frame.len() - 1])
+            })
+        },
+        ..TEST_DEVICE
+    };
+    for device in [none, empty, cut] {
+        assert!(names_the_frame(prove(device)));
+    }
+    // The witness reads every frame once, then the ring switch stops at the
+    // first frame it asks for.
+    let once = Device {
+        schedule_frame: |index, visit| {
+            let asked = ASKED.with(|asked| asked.replace(asked.get() + 1));
+            FRAMES.with(|frames| {
+                let frames = frames.borrow();
+                if asked < frames.len() {
+                    visit(&frames[index]);
+                }
+            })
+        },
+        ..TEST_DEVICE
+    };
+    assert!(prove(once).is_err());
+    assert_eq!(ASKED.with(|asked| asked.get()), keys.frames.len() + 1);
+    assert!(names_the_frame(keys.split.prove_circuit_with_binary(
+        &words,
+        &[&public],
+        &inputs
+    )));
+}
+
 /// Bits per word of the word additions in [`chain_circuit`].
 #[cfg(feature = "device-key")]
 const WORD32: usize = u32::BITS as usize;

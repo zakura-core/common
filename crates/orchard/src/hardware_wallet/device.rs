@@ -124,7 +124,8 @@ impl fmt::Debug for KeySwitchWitness {
 impl KeySwitchWitness {
     /// Proves the statement with `key`, taking the proof's randomness, BitZ's row-image
     /// buffers and `key`'s schedule frames from `device`. Returns the bytes of a
-    /// `KeySwitchAuthProof`, or an error when `device` has no randomness to give.
+    /// `KeySwitchAuthProof`, or an error when `device` has no randomness to give or
+    /// doesn't lend a frame back, or another device proof is running.
     pub fn prove(self, key: &KeySwitchDeviceKey, device: Device) -> Result<Vec<u8>, String> {
         key.0
             .prove_with_device(
@@ -182,7 +183,7 @@ mod tests {
     }
 
     /// The shipped key proves on a device what a phone verifies, and only with the
-    /// device's randomness.
+    /// device's randomness and the schedule frames.
     #[test]
     fn shipped_key_proves_what_a_phone_verifies() {
         let vectors = test_vectors();
@@ -206,5 +207,10 @@ mod tests {
             ..DEVICE
         };
         assert!(prove(without_randomness).is_err());
+        let without_frames = Device {
+            schedule_frame: |_, _| (),
+            ..DEVICE
+        };
+        assert!(prove(without_frames).is_err());
     }
 }

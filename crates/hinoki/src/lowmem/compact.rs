@@ -618,7 +618,7 @@ impl CompactBinary {
         // has a weight, so adding it whenever the wire is live bounds the peak.
         let mut live = std::collections::HashSet::<u32>::new();
         let mut peak = 0;
-        compact.for_each_backward(|steps, step| {
+        let walked = compact.for_each_backward(|steps, step| {
             match step {
                 Step::Gate {
                     output,
@@ -661,6 +661,7 @@ impl CompactBinary {
             }
             peak = peak.max(live.len());
         });
+        walked.expect("the schedule's own frames decode");
         compact.live_peak = peak;
         compact
     }
@@ -710,7 +711,12 @@ impl CompactBinary {
         })
     }
 
-    fn decode(&self, index: usize, scratch: &mut Scratch) {
+    /// Decodes chunk `index` into `scratch`. Fails when the chunk's frame was
+    /// moved out of the key and doesn't come back as it was: nothing lends
+    /// it, or what the device lends doesn't decode to the chunk's length.
+    /// Another frame of that length is not caught, which is why a device
+    /// authenticates its frames.
+    fn decode(&self, index: usize, scratch: &mut Scratch) -> Result<(), &'static str> {
         let chunk = &self.chunks[index];
         let len = chunk.raw as usize;
         // Decoding overwrites the buffer, so it is zeroed only when it grows.
@@ -721,7 +727,7 @@ impl CompactBinary {
             scratch
                 .decoder
                 .decode_all(frame, &mut scratch.raw[..len])
-                .expect("the key's own zstd frame decodes")
+                .ok()
         };
         // A device may keep the frames apart from the key, so they can
         // leave memory while the prover isn't walking the schedule.
@@ -729,14 +735,20 @@ impl CompactBinary {
         let written = match super::device() {
             Some(device) if chunk.frame.is_empty() => {
                 let mut written = None;
-                (device.schedule_frame)(index, &mut |frame| written = Some(decode(frame)));
-                written.expect("the device lends the frame")
+                (device.schedule_frame)(index, &mut |frame| written = decode(frame));
+                written
             }
             _ => decode(&chunk.frame),
         };
         #[cfg(not(feature = "device-prover"))]
         let written = decode(&chunk.frame);
-        assert_eq!(written, len);
+        if written != Some(len) {
+            return Err(if chunk.frame.is_empty() {
+                "a schedule frame moved out of the key was not lent back as it was"
+            } else {
+                "a schedule frame of the key does not decode"
+            });
+        }
         let raw = &scratch.raw[..len];
         let steps = &mut scratch.steps;
         steps.clear();
@@ -876,28 +888,39 @@ impl CompactBinary {
                 tag => unreachable!("unknown step tag {tag}"),
             }
         }
+        Ok(())
     }
 
-    /// Visit every step in evaluation order.
-    pub(crate) fn for_each_forward(&self, mut visit: impl FnMut(&Steps, Step)) {
+    /// Visit every step in evaluation order. Fails at the first chunk whose
+    /// frame doesn't come back, after visiting the chunks before it.
+    pub(crate) fn for_each_forward(
+        &self,
+        mut visit: impl FnMut(&Steps, Step),
+    ) -> Result<(), &'static str> {
         let mut scratch = Scratch::default();
         for chunk in 0..self.chunks.len() {
-            self.decode(chunk, &mut scratch);
+            self.decode(chunk, &mut scratch)?;
             for &step in &scratch.steps.steps {
                 visit(&scratch.steps, step);
             }
         }
+        Ok(())
     }
 
-    /// Visit every step in reverse evaluation order.
-    pub(crate) fn for_each_backward(&self, mut visit: impl FnMut(&Steps, Step)) {
+    /// Visit every step in reverse evaluation order. Fails as
+    /// [`Self::for_each_forward`] does.
+    pub(crate) fn for_each_backward(
+        &self,
+        mut visit: impl FnMut(&Steps, Step),
+    ) -> Result<(), &'static str> {
         let mut scratch = Scratch::default();
         for chunk in (0..self.chunks.len()).rev() {
-            self.decode(chunk, &mut scratch);
+            self.decode(chunk, &mut scratch)?;
             for &step in scratch.steps.steps.iter().rev() {
                 visit(&scratch.steps, step);
             }
         }
+        Ok(())
     }
 
     /// `BinaryCircuit::evaluate_recording_products` from the compressed schedule.
@@ -978,7 +1001,7 @@ impl CompactBinary {
                 });
                 bits[output as usize] = evaluate(steps, linear, &bits, &derived) ^ product;
             }
-        });
+        })?;
         Ok(bits)
     }
 }
@@ -1083,7 +1106,7 @@ pub(crate) mod tests {
             let mut scratch = Scratch::default();
             let mut wide_steps = false;
             for chunk in 0..compact.chunks.len() {
-                compact.decode(chunk, &mut scratch);
+                compact.decode(chunk, &mut scratch).unwrap();
                 let steps = &scratch.steps;
                 let held = steps.wires.len() + steps.bits.len();
                 assert!(steps.steps.len() <= CHUNK_STEPS, "{shape:?}");
