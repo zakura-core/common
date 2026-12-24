@@ -3,6 +3,8 @@
 
 use std::borrow::Cow;
 use std::ops::Deref;
+#[cfg(feature = "multicore")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
 
 use crate::{
@@ -65,6 +67,14 @@ impl Code {
         if crate::lowmem::active() && log > 0 {
             return self.commit_salted_roots(message, seed);
         }
+        if cfg!(feature = "experimental-circuit") && log >= 2 {
+            return self.commit_salted_subtrees(message, seed);
+        }
+        self.commit_salted_levels(message, seed)
+    }
+
+    fn commit_salted_levels(self, message: &[F], seed: Seed) -> Oracle {
+        let log = self.message_log - self.lanes_log;
         let rows_per_coset = 1 << log;
         let cosets = self.positions() >> log;
         let basis = NovelBasis::cached_or_new(log);
@@ -126,6 +136,337 @@ impl Code {
         )
     }
 
+    /// Encode cosets and build each L2-hot Merkle subtree immediately while the
+    /// encoded rows stay in private cache, avoiding multi-MiB serial allocations,
+    /// DRAM Merkle re-reads, and multi-level parallel barriers.
+    fn commit_salted_subtrees(self, message: &[F], seed: Seed) -> Oracle {
+        let log = self.message_log - self.lanes_log;
+        let lanes = self.lanes();
+        let cosets = self.positions() >> log;
+        let basis = NovelBasis::cached_or_new(log);
+        let base_stream = crate::suite::salts(&seed);
+
+        // Keep per-subtree allocations <= 128 KiB (`2 * 2048 - 2 = 4,094` hashes = 131,008 B,
+        // just below glibc's default 128 KiB mmap threshold) and per-subtree FFT buffers
+        // <= 512 KiB (32,768 F128s) on multicore so workers stay in private L2 / shared L3.
+        const MAX_SUB_LOG: usize = 11;
+        #[cfg(feature = "multicore")]
+        const L2_ELEMS: usize = 32_768;
+        #[cfg(feature = "multicore")]
+        const STRIP_ELEMS: usize = 1024; // 16 KiB strips stay in L1D during top splits
+
+        #[cfg(feature = "multicore")]
+        let (sub_log, subtrees, roots) = {
+            type SubtreeItem = (usize, Vec<Hash>, Hash);
+            let threads = crate::multicore::current_num_threads();
+            let use_f = crate::binary_field::opt_f_enabled();
+            if threads > 1 && use_f && message.len() >= 4 * L2_ELEMS && log >= 4 {
+                // Large message (e.g. 2 MiB L0): split into `2 * cosets` half-coset tasks
+                // so each worker holds only a 1 MiB `(q0, q1)` buffer (fitting 8 workers
+                // inside an 8 MiB shared L3) and evaluates 512 KiB quarters inside L2.
+                let sub_log = log - 2;
+                let sub_rows = 1usize << sub_log;
+                let quarter_len = message.len() / 4;
+                let twiddles_sub = basis.twiddles_cached(sub_log);
+                let (m01, m23) = message.split_at(2 * quarter_len);
+                let (m0, m1) = m01.split_at(quarter_len);
+                let (m2, m3) = m23.split_at(quarter_len);
+                let num_tasks = 2 * cosets;
+                let num_subtrees = 4 * cosets;
+                let num_workers = threads.min(num_tasks);
+                let next_task = AtomicUsize::new(0);
+                let partials: Vec<Vec<SubtreeItem>> = (0..num_workers)
+                    .into_par_iter()
+                    .map(|_| {
+                        let mut q0 = vec![F::ZERO; quarter_len];
+                        let mut q1 = vec![F::ZERO; quarter_len];
+                        let mut done = Vec::new();
+                        loop {
+                            let half_idx = next_task.fetch_add(1, Ordering::Relaxed);
+                            if half_idx >= num_tasks {
+                                break;
+                            }
+                            let half_first_row = half_idx << (log - 1);
+                            let s_top =
+                                basis.subspace(log - 1, F::from_bits(half_first_row as u128));
+                            let s_mid =
+                                basis.subspace(log - 2, F::from_bits(half_first_row as u128));
+                            let mut off = 0;
+                            while off < quarter_len {
+                                let end = (off + STRIP_ELEMS).min(quarter_len);
+                                binary_field::mul_add_scalar_into(
+                                    &m0[off..end],
+                                    &m2[off..end],
+                                    &mut q0[off..end],
+                                    s_top,
+                                );
+                                binary_field::mul_add_scalar_into(
+                                    &m1[off..end],
+                                    &m3[off..end],
+                                    &mut q1[off..end],
+                                    s_top,
+                                );
+                                binary_field::mul_add_scalar_in_place(
+                                    &mut q0[off..end],
+                                    &q1[off..end],
+                                    s_mid,
+                                );
+                                for (dst, &src) in q1[off..end].iter_mut().zip(&q0[off..end]) {
+                                    *dst += src;
+                                }
+                                off = end;
+                            }
+                            for (q, buf) in [&mut q0, &mut q1].into_iter().enumerate() {
+                                let sub_idx = 2 * half_idx + q;
+                                let first_row = sub_idx << sub_log;
+                                basis.evaluate_coset(
+                                    buf,
+                                    lanes,
+                                    F::from_bits(first_row as u128),
+                                    &twiddles_sub,
+                                );
+                                let mut subtree = vec![[0u8; size_of::<Hash>()]; 2 * sub_rows - 2];
+                                let root = build_subtree_streaming(
+                                    buf,
+                                    lanes,
+                                    first_row,
+                                    sub_log,
+                                    &base_stream,
+                                    &mut subtree,
+                                );
+                                done.push((sub_idx, subtree, root));
+                            }
+                        }
+                        done
+                    })
+                    .collect();
+                let mut subtrees = vec![Vec::new(); num_subtrees];
+                let mut roots = vec![[0u8; size_of::<Hash>()]; num_subtrees];
+                for part in partials {
+                    for (idx, tree, root) in part {
+                        subtrees[idx] = tree;
+                        roots[idx] = root;
+                    }
+                }
+                (sub_log, subtrees, roots)
+            } else if threads > 1 && use_f && message.len() >= 2 * L2_ELEMS && log >= 3 {
+                // Medium message (e.g. 1 MiB 2-note L0): 1-stage split reads `message` once
+                // with zero extra multiplies and evaluates 512 KiB halves inside private L2.
+                let sub_log = log - 1;
+                let sub_rows = 1usize << sub_log;
+                let half_len = message.len() / 2;
+                let twiddles_sub = basis.twiddles_cached(sub_log);
+                let (lo, hi) = message.split_at(half_len);
+                let num_subtrees = 2 * cosets;
+                let num_workers = threads.min(cosets);
+                let next_task = AtomicUsize::new(0);
+                let partials: Vec<Vec<SubtreeItem>> = (0..num_workers)
+                    .into_par_iter()
+                    .map(|_| {
+                        let mut h0 = vec![F::ZERO; half_len];
+                        let mut h1 = vec![F::ZERO; half_len];
+                        let mut done = Vec::new();
+                        loop {
+                            let coset = next_task.fetch_add(1, Ordering::Relaxed);
+                            if coset >= cosets {
+                                break;
+                            }
+                            let first_row = coset << log;
+                            let s_top = basis.subspace(log - 1, F::from_bits(first_row as u128));
+                            let mut off = 0;
+                            while off < half_len {
+                                let end = (off + STRIP_ELEMS).min(half_len);
+                                binary_field::mul_add_scalar_into(
+                                    &lo[off..end],
+                                    &hi[off..end],
+                                    &mut h0[off..end],
+                                    s_top,
+                                );
+                                for ((dst, &u), &b) in h1[off..end]
+                                    .iter_mut()
+                                    .zip(&h0[off..end])
+                                    .zip(&hi[off..end])
+                                {
+                                    *dst = u + b;
+                                }
+                                off = end;
+                            }
+                            for (q, buf) in [&mut h0, &mut h1].into_iter().enumerate() {
+                                let sub_idx = 2 * coset + q;
+                                let sub_first_row = sub_idx << sub_log;
+                                basis.evaluate_coset(
+                                    buf,
+                                    lanes,
+                                    F::from_bits(sub_first_row as u128),
+                                    &twiddles_sub,
+                                );
+                                let mut subtree = vec![[0u8; size_of::<Hash>()]; 2 * sub_rows - 2];
+                                let root = build_subtree_streaming(
+                                    buf,
+                                    lanes,
+                                    sub_first_row,
+                                    sub_log,
+                                    &base_stream,
+                                    &mut subtree,
+                                );
+                                done.push((sub_idx, subtree, root));
+                            }
+                        }
+                        done
+                    })
+                    .collect();
+                let mut subtrees = vec![Vec::new(); num_subtrees];
+                let mut roots = vec![[0u8; size_of::<Hash>()]; num_subtrees];
+                for part in partials {
+                    for (idx, tree, root) in part {
+                        subtrees[idx] = tree;
+                        roots[idx] = root;
+                    }
+                }
+                (sub_log, subtrees, roots)
+            } else if threads > 1 {
+                let sub_log = log.min(MAX_SUB_LOG);
+                let sub_rows = 1usize << sub_log;
+                let subs_per_coset = 1usize << (log - sub_log);
+                let sub_elems = sub_rows * lanes;
+                let num_subtrees = cosets * subs_per_coset;
+                let twiddles = basis.twiddles_cached(log);
+                let num_workers = threads.min(cosets);
+                let next_task = AtomicUsize::new(0);
+                let partials: Vec<Vec<SubtreeItem>> = (0..num_workers)
+                    .into_par_iter()
+                    .map(|_| {
+                        let mut block = vec![F::ZERO; message.len()];
+                        let mut done = Vec::new();
+                        loop {
+                            let coset = next_task.fetch_add(1, Ordering::Relaxed);
+                            if coset >= cosets {
+                                break;
+                            }
+                            let first_row = coset << log;
+                            block.copy_from_slice(message);
+                            basis.evaluate_coset(
+                                &mut block,
+                                lanes,
+                                F::from_bits(first_row as u128),
+                                &twiddles,
+                            );
+                            for q in 0..subs_per_coset {
+                                let sub_idx = coset * subs_per_coset + q;
+                                let sub_first_row = sub_idx << sub_log;
+                                let mut subtree = vec![[0u8; size_of::<Hash>()]; 2 * sub_rows - 2];
+                                let root = build_subtree_streaming(
+                                    &block[q * sub_elems..(q + 1) * sub_elems],
+                                    lanes,
+                                    sub_first_row,
+                                    sub_log,
+                                    &base_stream,
+                                    &mut subtree,
+                                );
+                                done.push((sub_idx, subtree, root));
+                            }
+                        }
+                        done
+                    })
+                    .collect();
+                let mut subtrees = vec![Vec::new(); num_subtrees];
+                let mut roots = vec![[0u8; size_of::<Hash>()]; num_subtrees];
+                for part in partials {
+                    for (idx, tree, root) in part {
+                        subtrees[idx] = tree;
+                        roots[idx] = root;
+                    }
+                }
+                (sub_log, subtrees, roots)
+            } else {
+                // Single-worker: full-coset SIMD FFT (zero extra multiplies, single core
+                // owns L3) with <= 128 KiB heap subtrees and L1D-fused leaf/Merkle strips.
+                let sub_log = log.min(MAX_SUB_LOG);
+                let sub_rows = 1usize << sub_log;
+                let subs_per_coset = 1usize << (log - sub_log);
+                let sub_elems = sub_rows * lanes;
+                let num_subtrees = cosets * subs_per_coset;
+                let twiddles = basis.twiddles_cached(log);
+                let mut block = vec![F::ZERO; message.len()];
+                let mut subtrees = Vec::with_capacity(num_subtrees);
+                let mut roots = Vec::with_capacity(num_subtrees);
+                for coset in 0..cosets {
+                    let first_row = coset << log;
+                    block.copy_from_slice(message);
+                    basis.evaluate_coset(
+                        &mut block,
+                        lanes,
+                        F::from_bits(first_row as u128),
+                        &twiddles,
+                    );
+                    for q in 0..subs_per_coset {
+                        let sub_first_row = (coset * subs_per_coset + q) << sub_log;
+                        let mut subtree = vec![[0u8; size_of::<Hash>()]; 2 * sub_rows - 2];
+                        let root = build_subtree_streaming(
+                            &block[q * sub_elems..(q + 1) * sub_elems],
+                            lanes,
+                            sub_first_row,
+                            sub_log,
+                            &base_stream,
+                            &mut subtree,
+                        );
+                        subtrees.push(subtree);
+                        roots.push(root);
+                    }
+                }
+                (sub_log, subtrees, roots)
+            }
+        };
+        #[cfg(not(feature = "multicore"))]
+        let (sub_log, subtrees, roots) = {
+            let sub_log = log.min(MAX_SUB_LOG);
+            let sub_rows = 1usize << sub_log;
+            let subs_per_coset = 1usize << (log - sub_log);
+            let sub_elems = sub_rows * lanes;
+            let num_subtrees = cosets * subs_per_coset;
+            let twiddles = basis.twiddles_cached(log);
+            let mut block = vec![F::ZERO; message.len()];
+            let mut subtrees = Vec::with_capacity(num_subtrees);
+            let mut roots = Vec::with_capacity(num_subtrees);
+            for coset in 0..cosets {
+                let first_row = coset << log;
+                block.copy_from_slice(message);
+                basis.evaluate_coset(
+                    &mut block,
+                    lanes,
+                    F::from_bits(first_row as u128),
+                    &twiddles,
+                );
+                for q in 0..subs_per_coset {
+                    let sub_first_row = (coset * subs_per_coset + q) << sub_log;
+                    let mut subtree = vec![[0u8; size_of::<Hash>()]; 2 * sub_rows - 2];
+                    let root = build_subtree_streaming(
+                        &block[q * sub_elems..(q + 1) * sub_elems],
+                        lanes,
+                        sub_first_row,
+                        sub_log,
+                        &base_stream,
+                        &mut subtree,
+                    );
+                    subtrees.push(subtree);
+                    roots.push(root);
+                }
+            }
+            (sub_log, subtrees, roots)
+        };
+
+        Oracle::from_subtrees(
+            self,
+            RowSource::Salted {
+                message: message.to_vec(),
+                seed,
+            },
+            sub_log,
+            subtrees,
+            roots,
+        )
+    }
+
     /// [`Self::commit_salted`] keeping only the tree above the coset roots.
     /// Queried cosets are encoded and hashed again when opened.
     fn commit_salted_roots(self, message: &[F], seed: Seed) -> Oracle {
@@ -158,7 +499,7 @@ impl Code {
         Oracle {
             code: self,
             source,
-            levels,
+            tree: TreeStorage::Levels(levels),
             lower: log,
             opened: std::sync::Mutex::new(None),
         }
@@ -630,12 +971,440 @@ fn hash_leaves(codeword: &[F], lanes: usize) -> Vec<Hash> {
     codeword.par_chunks_exact(lanes).map(hash_leaf).collect()
 }
 
+#[cfg(all(
+    target_arch = "x86_64",
+    target_endian = "little",
+    feature = "experimental-hash"
+))]
+#[allow(unsafe_code)]
+mod avx2_leaves {
+    use core::arch::x86_64::{
+        __m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_or_si256, _mm256_permute2x128_si256,
+        _mm256_set1_epi32, _mm256_setr_epi8, _mm256_shuffle_epi8, _mm256_slli_epi32,
+        _mm256_srli_epi32, _mm256_storeu_si256, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64,
+        _mm256_unpacklo_epi32, _mm256_unpacklo_epi64, _mm256_xor_si256,
+    };
+
+    use super::{F, Hash, Seed};
+
+    type Word = __m256i;
+
+    const _: () = assert!(size_of::<F>() == 16);
+
+    const IV: [u32; 8] = [
+        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB,
+        0x5BE0CD19,
+    ];
+
+    const SIGMA: [[usize; 16]; 10] = [
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+        [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
+        [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
+        [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
+        [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
+        [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
+        [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
+        [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
+        [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],
+    ];
+
+    #[inline(always)]
+    unsafe fn splat(x: u32) -> Word {
+        unsafe { _mm256_set1_epi32(x as i32) }
+    }
+
+    #[inline(always)]
+    unsafe fn shuf_rot16() -> Word {
+        unsafe {
+            _mm256_setr_epi8(
+                2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, 2, 3, 0, 1, 6, 7, 4, 5, 10,
+                11, 8, 9, 14, 15, 12, 13,
+            )
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn shuf_rot8() -> Word {
+        unsafe {
+            _mm256_setr_epi8(
+                1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12, 1, 2, 3, 0, 5, 6, 7, 4, 9,
+                10, 11, 8, 13, 14, 15, 12,
+            )
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn transpose_8x8(rows: [Word; 8]) -> [Word; 8] {
+        unsafe {
+            let t0 = _mm256_unpacklo_epi32(rows[0], rows[1]);
+            let t1 = _mm256_unpackhi_epi32(rows[0], rows[1]);
+            let t2 = _mm256_unpacklo_epi32(rows[2], rows[3]);
+            let t3 = _mm256_unpackhi_epi32(rows[2], rows[3]);
+            let t4 = _mm256_unpacklo_epi32(rows[4], rows[5]);
+            let t5 = _mm256_unpackhi_epi32(rows[4], rows[5]);
+            let t6 = _mm256_unpacklo_epi32(rows[6], rows[7]);
+            let t7 = _mm256_unpackhi_epi32(rows[6], rows[7]);
+
+            let s0 = _mm256_unpacklo_epi64(t0, t2);
+            let s1 = _mm256_unpackhi_epi64(t0, t2);
+            let s2 = _mm256_unpacklo_epi64(t1, t3);
+            let s3 = _mm256_unpackhi_epi64(t1, t3);
+            let s4 = _mm256_unpacklo_epi64(t4, t6);
+            let s5 = _mm256_unpackhi_epi64(t4, t6);
+            let s6 = _mm256_unpacklo_epi64(t5, t7);
+            let s7 = _mm256_unpackhi_epi64(t5, t7);
+
+            [
+                _mm256_permute2x128_si256::<0x20>(s0, s4),
+                _mm256_permute2x128_si256::<0x20>(s1, s5),
+                _mm256_permute2x128_si256::<0x20>(s2, s6),
+                _mm256_permute2x128_si256::<0x20>(s3, s7),
+                _mm256_permute2x128_si256::<0x31>(s0, s4),
+                _mm256_permute2x128_si256::<0x31>(s1, s5),
+                _mm256_permute2x128_si256::<0x31>(s2, s6),
+                _mm256_permute2x128_si256::<0x31>(s3, s7),
+            ]
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn mix(
+        v: &mut [Word; 16],
+        [a, b, c, d]: [usize; 4],
+        x: Word,
+        y: Word,
+        r16: Word,
+        r8: Word,
+    ) {
+        unsafe {
+            v[a] = _mm256_add_epi32(_mm256_add_epi32(v[a], v[b]), x);
+            v[d] = _mm256_shuffle_epi8(_mm256_xor_si256(v[d], v[a]), r16);
+            v[c] = _mm256_add_epi32(v[c], v[d]);
+            let t = _mm256_xor_si256(v[b], v[c]);
+            v[b] = _mm256_or_si256(_mm256_srli_epi32::<12>(t), _mm256_slli_epi32::<20>(t));
+
+            v[a] = _mm256_add_epi32(_mm256_add_epi32(v[a], v[b]), y);
+            v[d] = _mm256_shuffle_epi8(_mm256_xor_si256(v[d], v[a]), r8);
+            v[c] = _mm256_add_epi32(v[c], v[d]);
+            let t = _mm256_xor_si256(v[b], v[c]);
+            v[b] = _mm256_or_si256(_mm256_srli_epi32::<7>(t), _mm256_slli_epi32::<25>(t));
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn mix_half_zero(
+        v: &mut [Word; 16],
+        [a, b, c, d]: [usize; 4],
+        m: &[Word; 8],
+        xi: usize,
+        yi: usize,
+        r16: Word,
+        r8: Word,
+    ) {
+        unsafe {
+            v[a] = _mm256_add_epi32(v[a], v[b]);
+            if xi < 8 {
+                v[a] = _mm256_add_epi32(v[a], m[xi]);
+            }
+            v[d] = _mm256_shuffle_epi8(_mm256_xor_si256(v[d], v[a]), r16);
+            v[c] = _mm256_add_epi32(v[c], v[d]);
+            let t = _mm256_xor_si256(v[b], v[c]);
+            v[b] = _mm256_or_si256(_mm256_srli_epi32::<12>(t), _mm256_slli_epi32::<20>(t));
+
+            v[a] = _mm256_add_epi32(v[a], v[b]);
+            if yi < 8 {
+                v[a] = _mm256_add_epi32(v[a], m[yi]);
+            }
+            v[d] = _mm256_shuffle_epi8(_mm256_xor_si256(v[d], v[a]), r8);
+            v[c] = _mm256_add_epi32(v[c], v[d]);
+            let t = _mm256_xor_si256(v[b], v[c]);
+            v[b] = _mm256_or_si256(_mm256_srli_epi32::<7>(t), _mm256_slli_epi32::<25>(t));
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn round(v: &mut [Word; 16], m: &[Word; 16], s: [usize; 16], r16: Word, r8: Word) {
+        unsafe {
+            mix(v, [0, 4, 8, 12], m[s[0]], m[s[1]], r16, r8);
+            mix(v, [1, 5, 9, 13], m[s[2]], m[s[3]], r16, r8);
+            mix(v, [2, 6, 10, 14], m[s[4]], m[s[5]], r16, r8);
+            mix(v, [3, 7, 11, 15], m[s[6]], m[s[7]], r16, r8);
+            mix(v, [0, 5, 10, 15], m[s[8]], m[s[9]], r16, r8);
+            mix(v, [1, 6, 11, 12], m[s[10]], m[s[11]], r16, r8);
+            mix(v, [2, 7, 8, 13], m[s[12]], m[s[13]], r16, r8);
+            mix(v, [3, 4, 9, 14], m[s[14]], m[s[15]], r16, r8);
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn round_half_zero(
+        v: &mut [Word; 16],
+        m: &[Word; 8],
+        s: [usize; 16],
+        r16: Word,
+        r8: Word,
+    ) {
+        unsafe {
+            mix_half_zero(v, [0, 4, 8, 12], m, s[0], s[1], r16, r8);
+            mix_half_zero(v, [1, 5, 9, 13], m, s[2], s[3], r16, r8);
+            mix_half_zero(v, [2, 6, 10, 14], m, s[4], s[5], r16, r8);
+            mix_half_zero(v, [3, 7, 11, 15], m, s[6], s[7], r16, r8);
+            mix_half_zero(v, [0, 5, 10, 15], m, s[8], s[9], r16, r8);
+            mix_half_zero(v, [1, 6, 11, 12], m, s[10], s[11], r16, r8);
+            mix_half_zero(v, [2, 7, 8, 13], m, s[12], s[13], r16, r8);
+            mix_half_zero(v, [3, 4, 9, 14], m, s[14], s[15], r16, r8);
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn compress_full(h: &mut [Word; 8], m: &[Word; 16], t: u32, r16: Word, r8: Word) {
+        unsafe {
+            let mut v = [
+                h[0],
+                h[1],
+                h[2],
+                h[3],
+                h[4],
+                h[5],
+                h[6],
+                h[7],
+                splat(IV[0]),
+                splat(IV[1]),
+                splat(IV[2]),
+                splat(IV[3]),
+                splat(IV[4] ^ t),
+                splat(IV[5]),
+                splat(IV[6]),
+                splat(IV[7]),
+            ];
+            round(&mut v, m, SIGMA[0], r16, r8);
+            round(&mut v, m, SIGMA[1], r16, r8);
+            round(&mut v, m, SIGMA[2], r16, r8);
+            round(&mut v, m, SIGMA[3], r16, r8);
+            round(&mut v, m, SIGMA[4], r16, r8);
+            round(&mut v, m, SIGMA[5], r16, r8);
+            round(&mut v, m, SIGMA[6], r16, r8);
+            round(&mut v, m, SIGMA[7], r16, r8);
+            round(&mut v, m, SIGMA[8], r16, r8);
+            round(&mut v, m, SIGMA[9], r16, r8);
+            for w in 0..8 {
+                h[w] = _mm256_xor_si256(h[w], _mm256_xor_si256(v[w], v[w + 8]));
+            }
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn compress_last_half_zero(
+        h: &mut [Word; 8],
+        m: &[Word; 8],
+        t: u32,
+        r16: Word,
+        r8: Word,
+    ) {
+        unsafe {
+            let mut v = [
+                h[0],
+                h[1],
+                h[2],
+                h[3],
+                h[4],
+                h[5],
+                h[6],
+                h[7],
+                splat(IV[0]),
+                splat(IV[1]),
+                splat(IV[2]),
+                splat(IV[3]),
+                splat(IV[4] ^ t),
+                splat(IV[5]),
+                splat(!IV[6]),
+                splat(IV[7]),
+            ];
+            round_half_zero(&mut v, m, SIGMA[0], r16, r8);
+            round_half_zero(&mut v, m, SIGMA[1], r16, r8);
+            round_half_zero(&mut v, m, SIGMA[2], r16, r8);
+            round_half_zero(&mut v, m, SIGMA[3], r16, r8);
+            round_half_zero(&mut v, m, SIGMA[4], r16, r8);
+            round_half_zero(&mut v, m, SIGMA[5], r16, r8);
+            round_half_zero(&mut v, m, SIGMA[6], r16, r8);
+            round_half_zero(&mut v, m, SIGMA[7], r16, r8);
+            round_half_zero(&mut v, m, SIGMA[8], r16, r8);
+            round_half_zero(&mut v, m, SIGMA[9], r16, r8);
+            for w in 0..8 {
+                h[w] = _mm256_xor_si256(h[w], _mm256_xor_si256(v[w], v[w + 8]));
+            }
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn salted_h_init() -> [Word; 8] {
+        const PERSONAL: &[u8; 8] = b"HinokiA1";
+        let p6 = u32::from_le_bytes([PERSONAL[0], PERSONAL[1], PERSONAL[2], PERSONAL[3]]);
+        let p7 = u32::from_le_bytes([PERSONAL[4], PERSONAL[5], PERSONAL[6], PERSONAL[7]]);
+        unsafe {
+            [
+                splat(IV[0] ^ 0x0101_0020),
+                splat(IV[1]),
+                splat(IV[2]),
+                splat(IV[3]),
+                splat(IV[4]),
+                splat(IV[5]),
+                splat(IV[6] ^ p6),
+                splat(IV[7] ^ p7),
+            ]
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn load_row_32<const LANES: usize>(
+        rows: &[[F; LANES]],
+        base: usize,
+        field_off: usize,
+    ) -> [Word; 8] {
+        unsafe {
+            transpose_8x8(core::array::from_fn(|k| {
+                _mm256_loadu_si256(rows[base + k].as_ptr().add(field_off) as *const __m256i)
+            }))
+        }
+    }
+
+    #[inline(always)]
+    fn join_block(lo: [Word; 8], hi: [Word; 8]) -> [Word; 16] {
+        [
+            lo[0], lo[1], lo[2], lo[3], lo[4], lo[5], lo[6], lo[7], hi[0], hi[1], hi[2], hi[3],
+            hi[4], hi[5], hi[6], hi[7],
+        ]
+    }
+
+    /// Hash full 8-leaf chunks of 16-lane salted leaves (`288 B` = 4 full blocks +
+    /// 1 half-zero last block) directly from `codeword` and `salts` using pure VEX-256 AVX2.
+    pub(super) fn hash_salted_leaves_16(codeword: &[F], salts: &[Seed], out: &mut [Hash]) -> usize {
+        let n = out.len().min(salts.len()) & !7;
+        if n == 0 || !is_x86_feature_detected!("avx2") {
+            return 0;
+        }
+        let rows = codeword.as_chunks::<16>().0;
+        debug_assert!(rows.len() >= n);
+        // SAFETY: `is_x86_feature_detected!("avx2")` checked above; `rows` and `salts` have >= `n` elements.
+        unsafe { hash_salted_leaves_16_inner(&rows[..n], &salts[..n], &mut out[..n]) };
+        n
+    }
+
+    #[target_feature(enable = "avx2")]
+    unsafe fn hash_salted_leaves_16_inner(rows: &[[F; 16]], salts: &[Seed], out: &mut [Hash]) {
+        unsafe {
+            let h_init = salted_h_init();
+            let r16 = shuf_rot16();
+            let r8 = shuf_rot8();
+            for base in (0..out.len()).step_by(8) {
+                let mut h = h_init;
+                let s_lo = transpose_8x8(core::array::from_fn(|k| {
+                    _mm256_loadu_si256(salts[base + k].as_ptr() as *const __m256i)
+                }));
+                let r0 = load_row_32(rows, base, 0);
+                compress_full(&mut h, &join_block(s_lo, r0), 64, r16, r8);
+
+                let r1 = load_row_32(rows, base, 2);
+                let r2 = load_row_32(rows, base, 4);
+                compress_full(&mut h, &join_block(r1, r2), 128, r16, r8);
+
+                let r3 = load_row_32(rows, base, 6);
+                let r4 = load_row_32(rows, base, 8);
+                compress_full(&mut h, &join_block(r3, r4), 192, r16, r8);
+
+                let r5 = load_row_32(rows, base, 10);
+                let r6 = load_row_32(rows, base, 12);
+                compress_full(&mut h, &join_block(r5, r6), 256, r16, r8);
+
+                let r7 = load_row_32(rows, base, 14);
+                compress_last_half_zero(&mut h, &r7, 288, r16, r8);
+
+                let lanes = transpose_8x8(h);
+                for (dst, vec) in out[base..base + 8].iter_mut().zip(lanes) {
+                    _mm256_storeu_si256(dst.as_mut_ptr() as *mut __m256i, vec);
+                }
+            }
+        }
+    }
+
+    /// Hash full 8-leaf chunks of 8-lane salted leaves (`160 B` = 2 full blocks +
+    /// 1 half-zero last block) directly from `codeword` and `salts` using pure VEX-256 AVX2.
+    pub(super) fn hash_salted_leaves_8(codeword: &[F], salts: &[Seed], out: &mut [Hash]) -> usize {
+        let n = out.len().min(salts.len()) & !7;
+        if n == 0 || !is_x86_feature_detected!("avx2") {
+            return 0;
+        }
+        let rows = codeword.as_chunks::<8>().0;
+        debug_assert!(rows.len() >= n);
+        // SAFETY: `is_x86_feature_detected!("avx2")` checked above; `rows` and `salts` have >= `n` elements.
+        unsafe { hash_salted_leaves_8_inner(&rows[..n], &salts[..n], &mut out[..n]) };
+        n
+    }
+
+    #[target_feature(enable = "avx2")]
+    unsafe fn hash_salted_leaves_8_inner(rows: &[[F; 8]], salts: &[Seed], out: &mut [Hash]) {
+        unsafe {
+            let h_init = salted_h_init();
+            let r16 = shuf_rot16();
+            let r8 = shuf_rot8();
+            for base in (0..out.len()).step_by(8) {
+                let mut h = h_init;
+                let s_lo = transpose_8x8(core::array::from_fn(|k| {
+                    _mm256_loadu_si256(salts[base + k].as_ptr() as *const __m256i)
+                }));
+                let r0 = load_row_32(rows, base, 0);
+                compress_full(&mut h, &join_block(s_lo, r0), 64, r16, r8);
+
+                let r1 = load_row_32(rows, base, 2);
+                let r2 = load_row_32(rows, base, 4);
+                compress_full(&mut h, &join_block(r1, r2), 128, r16, r8);
+
+                let r3 = load_row_32(rows, base, 6);
+                compress_last_half_zero(&mut h, &r3, 160, r16, r8);
+
+                let lanes = transpose_8x8(h);
+                for (dst, vec) in out[base..base + 8].iter_mut().zip(lanes) {
+                    _mm256_storeu_si256(dst.as_mut_ptr() as *mut __m256i, vec);
+                }
+            }
+        }
+    }
+}
+
 fn hash_salted_leaves_fixed<const LANES: usize, const BYTES: usize>(
     codeword: &[F],
     salts: &[Seed],
     leaves: &mut [Hash],
 ) {
     const { assert!(BYTES == size_of::<Seed>() + LANES * size_of::<F>()) };
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_endian = "little",
+        feature = "experimental-hash"
+    ))]
+    let done = if leaves.len() >= 8 {
+        match LANES {
+            16 => avx2_leaves::hash_salted_leaves_16(codeword, salts, leaves),
+            8 => avx2_leaves::hash_salted_leaves_8(codeword, salts, leaves),
+            _ => 0,
+        }
+    } else {
+        0
+    };
+    #[cfg(not(all(
+        target_arch = "x86_64",
+        target_endian = "little",
+        feature = "experimental-hash"
+    )))]
+    let done = 0;
+    let codeword = &codeword[done * LANES..];
+    let salts = &salts[done..];
+    let leaves = &mut leaves[done..];
+    if leaves.is_empty() {
+        return;
+    }
+
     const B: usize = 8; // MAX_DEGREE on x86_64; stack-only staging (<= 2,304 B for LANES=16)
     let params = &*SALTED_LEAF_PARAMS;
     let mut bufs = [[0u8; BYTES]; B];
@@ -922,6 +1691,89 @@ fn hash_row(mut hash: blake2s_simd::State, row: &[F]) -> Hash {
     hash.finalize().as_bytes().try_into().unwrap()
 }
 
+fn hash_parents_local(children: &[Hash], out: &mut [Hash]) {
+    if crate::hash_opt::enabled() {
+        hash_parents_slice(children, out);
+    } else {
+        for (dst, pair) in out.iter_mut().zip(children.as_chunks::<2>().0) {
+            *dst = hash_node(&pair[0], &pair[1]);
+        }
+    }
+}
+
+/// Stream salts in 64-row (2 KiB) L1D-resident strips, hash leaves, and fuse
+/// levels 1..=3 into the same L1D pass before finishing the remaining subtree
+/// levels inside L2 cache. Returns the subtree root hash.
+fn build_subtree_streaming(
+    codeword: &[F],
+    lanes: usize,
+    first_row: usize,
+    sub_log: usize,
+    base_stream: &crate::suite::Reader,
+    subtree: &mut [Hash],
+) -> Hash {
+    let sub_rows = 1usize << sub_log;
+    debug_assert!(sub_log >= 2);
+    debug_assert_eq!(codeword.len(), sub_rows * lanes);
+    debug_assert_eq!(subtree.len(), 2 * sub_rows - 2);
+
+    let mut stream = base_stream.clone();
+    stream.set_position((first_row * size_of::<Seed>()) as u64);
+
+    if sub_rows >= 64 {
+        let (l0, rest) = subtree.split_at_mut(sub_rows);
+        let (l1, rest) = rest.split_at_mut(sub_rows / 2);
+        let (l2, rest) = rest.split_at_mut(sub_rows / 4);
+        let (l3, mut higher) = rest.split_at_mut(sub_rows / 8);
+        let mut salt_strip = [[0u8; size_of::<Seed>()]; 64];
+        for strip in 0..(sub_rows / 64) {
+            stream.fill(salt_strip.as_flattened_mut());
+            let row_base = strip * 64;
+            let leaf_out = &mut l0[row_base..row_base + 64];
+            hash_salted_leaves_serial(
+                &codeword[row_base * lanes..(row_base + 64) * lanes],
+                &salt_strip,
+                lanes,
+                leaf_out,
+            );
+            let p1 = &mut l1[strip * 32..strip * 32 + 32];
+            hash_parents_local(leaf_out, p1);
+            let p2 = &mut l2[strip * 16..strip * 16 + 16];
+            hash_parents_local(p1, p2);
+            let p3 = &mut l3[strip * 8..strip * 8 + 8];
+            hash_parents_local(p2, p3);
+        }
+        let mut prev: &[Hash] = l3;
+        let mut count = sub_rows / 16;
+        while count >= 2 {
+            let (cur, rest) = higher.split_at_mut(count);
+            hash_parents_local(prev, cur);
+            prev = cur;
+            higher = rest;
+            count /= 2;
+        }
+        debug_assert_eq!(prev.len(), 2);
+        return hash_node(&prev[0], &prev[1]);
+    }
+
+    let mut salts = [[0u8; size_of::<Seed>()]; 32];
+    let salts = &mut salts[..sub_rows];
+    stream.fill(salts.as_flattened_mut());
+    let (l0, mut higher) = subtree.split_at_mut(sub_rows);
+    hash_salted_leaves_serial(codeword, salts, lanes, l0);
+    let mut prev: &[Hash] = l0;
+    let mut count = sub_rows / 2;
+    while count >= 2 {
+        let (cur, rest) = higher.split_at_mut(count);
+        hash_parents_local(prev, cur);
+        prev = cur;
+        higher = rest;
+        count /= 2;
+    }
+    debug_assert_eq!(prev.len(), 2);
+    hash_node(&prev[0], &prev[1])
+}
+
 enum RowSource {
     #[cfg(test)]
     Encoded(Vec<F>),
@@ -931,10 +1783,61 @@ enum RowSource {
     },
 }
 
+enum TreeStorage {
+    Levels(Vec<Vec<Hash>>),
+    /// Per-subtree flattened Merkle nodes for levels `0..sub_log` plus the upper
+    /// tree from level `sub_log` up to the root (`upper[0]` holds subtree roots).
+    /// Each `subtrees[s]` has length `2 * (1 << sub_log) - 2`, where level `l`
+    /// starts at `2 * (sub_rows - (sub_rows >> l))` with length `sub_rows >> l`.
+    Subtrees {
+        sub_log: usize,
+        subtrees: Vec<Vec<Hash>>,
+        upper: Vec<Vec<Hash>>,
+    },
+}
+
+impl TreeStorage {
+    fn height(&self) -> usize {
+        match self {
+            Self::Levels(levels) => levels.len() - 1,
+            Self::Subtrees { sub_log, upper, .. } => sub_log + upper.len() - 1,
+        }
+    }
+
+    fn root(&self) -> Hash {
+        match self {
+            Self::Levels(levels) => levels.last().unwrap()[0],
+            Self::Subtrees { upper, .. } => upper.last().unwrap()[0],
+        }
+    }
+
+    fn node(&self, level: usize, pos: usize) -> Hash {
+        match self {
+            Self::Levels(levels) => levels[level][pos],
+            Self::Subtrees {
+                sub_log,
+                subtrees,
+                upper,
+            } => {
+                if level >= *sub_log {
+                    upper[level - *sub_log][pos]
+                } else {
+                    let shift = *sub_log - level;
+                    let sub_idx = pos >> shift;
+                    let local = pos & ((1 << shift) - 1);
+                    let sub_rows = 1usize << *sub_log;
+                    let level_off = 2 * (sub_rows - (sub_rows >> level));
+                    subtrees[sub_idx][level_off + local]
+                }
+            }
+        }
+    }
+}
+
 pub(super) struct Oracle {
     code: Code,
     source: RowSource,
-    levels: Vec<Vec<Hash>>,
+    tree: TreeStorage,
     // Levels below this one are not stored. Openings encode their cosets again.
     lower: usize,
     // Siblings found while regenerating rows, for the following `open`.
@@ -1046,10 +1949,41 @@ impl Oracle {
         Self {
             code,
             source,
-            levels,
+            tree: TreeStorage::Levels(levels),
             lower: 0,
             opened: std::sync::Mutex::new(None),
         }
+    }
+
+    fn from_subtrees(
+        code: Code,
+        source: RowSource,
+        sub_log: usize,
+        subtrees: Vec<Vec<Hash>>,
+        roots: Vec<Hash>,
+    ) -> Self {
+        let mut upper = vec![roots];
+        while upper.last().unwrap().len() > 1 {
+            upper.push(hash_parents(upper.last().unwrap()));
+        }
+        Self {
+            code,
+            source,
+            tree: TreeStorage::Subtrees {
+                sub_log,
+                subtrees,
+                upper,
+            },
+            lower: 0,
+            opened: std::sync::Mutex::new(None),
+        }
+    }
+
+    #[cfg(test)]
+    fn leaves(&self) -> Vec<Hash> {
+        (0..self.code.positions())
+            .map(|pos| self.tree.node(0, pos))
+            .collect()
     }
 
     /// Encode the cosets holding sorted distinct `positions` again, returning
@@ -1058,20 +1992,16 @@ impl Oracle {
         let log = self.lower;
         let lanes = self.code.lanes();
         let mut needed = Vec::new();
-        walk(
-            positions,
-            self.levels.len() - 1,
-            |level, position, paired| {
-                if !paired {
-                    needed.push((level, position ^ 1));
-                }
-            },
-        );
+        walk(positions, self.tree.height(), |level, position, paired| {
+            if !paired {
+                needed.push((level, position ^ 1));
+            }
+        });
         let mut siblings: Vec<Hash> = needed
             .iter()
             .map(|&(level, position)| {
                 if level >= log {
-                    self.levels[level][position]
+                    self.tree.node(level, position)
                 } else {
                     [0; size_of::<Hash>()]
                 }
@@ -1167,7 +2097,7 @@ impl Oracle {
     }
 
     pub(super) fn root(&self) -> Hash {
-        self.levels.last().unwrap()[0]
+        self.tree.root()
     }
 
     pub(super) fn open(&self, positions: &[usize]) -> Vec<Hash> {
@@ -1179,15 +2109,11 @@ impl Oracle {
             };
         }
         let mut siblings = Vec::new();
-        walk(
-            positions,
-            self.levels.len() - 1,
-            |level, position, paired| {
-                if !paired {
-                    siblings.push(self.levels[level][position ^ 1]);
-                }
-            },
-        );
+        walk(positions, self.tree.height(), |level, position, paired| {
+            if !paired {
+                siblings.push(self.tree.node(level, position ^ 1));
+            }
+        });
         siblings
     }
 }
@@ -1457,7 +2383,7 @@ mod tests {
                     .collect();
 
                 let streamed = code.commit_salted(&message, seed);
-                assert_eq!(streamed.levels[0], expected_leaves);
+                assert_eq!(streamed.leaves(), expected_leaves);
                 assert_eq!(streamed.rows(&positions), encoded);
                 let scattered = [1, 0, code.positions() - 1, 1, code.positions() / 2];
                 let expected: Vec<_> = scattered
@@ -1597,7 +2523,7 @@ mod tests {
             &[0, 1, 2, 3, 7, 8, 19, 31, 64, 65, 127, 255, 511, leaves - 1],
         ];
         for &positions in query_sets {
-            let hashes: Vec<_> = positions.iter().map(|&p| oracle.levels[0][p]).collect();
+            let hashes: Vec<_> = positions.iter().map(|&p| oracle.tree.node(0, p)).collect();
             let siblings = oracle.open(positions);
             assert!(verify_batched(
                 oracle.root(),
@@ -1651,5 +2577,67 @@ mod tests {
             &[single_root],
             &[[0u8; 32]]
         ));
+    }
+
+    #[test]
+    fn subtree_commit_matches_level_commit_across_geometries() {
+        let seed = [0x6b; 32];
+        // Cover small (< 64-row), L1D-strip (>= 64-row), 1 MiB 1-stage split, and
+        // 2 MiB 2-stage split paths with `log_inv_rate = 1` so all cases run in ms.
+        for code in [
+            Code {
+                message_log: 5,
+                lanes_log: 3,
+                log_inv_rate: 2,
+            },
+            Code {
+                message_log: 9,
+                lanes_log: 3,
+                log_inv_rate: 2,
+            },
+            Code {
+                message_log: 10,
+                lanes_log: 4,
+                log_inv_rate: 2,
+            },
+            Code {
+                message_log: 16,
+                lanes_log: 4,
+                log_inv_rate: 1,
+            },
+            Code {
+                message_log: 17,
+                lanes_log: 4,
+                log_inv_rate: 1,
+            },
+        ] {
+            let message: Vec<F> = (0..1 << code.message_log)
+                .map(|i| F::from_bits(((i as u128) + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15)))
+                .collect();
+            let expected = code.commit_salted_levels(&message, seed);
+            let actual = code.commit_salted_subtrees(&message, seed);
+            assert_eq!(
+                actual.root(),
+                expected.root(),
+                "root mismatch for msg_log={} lanes_log={}",
+                code.message_log,
+                code.lanes_log
+            );
+            assert_eq!(actual.leaves(), expected.leaves());
+            let n = code.positions();
+            let queried = [0, 1, 7, 63, 64, n / 4, n / 2 - 1, n / 2, n - 2, n - 1];
+            let mut queried: Vec<usize> = queried.into_iter().filter(|&p| p < n).collect();
+            queried.sort_unstable();
+            queried.dedup();
+            assert_eq!(actual.open(&queried), expected.open(&queried));
+            let leaf_hashes: Vec<Hash> = queried.iter().map(|&p| actual.tree.node(0, p)).collect();
+            assert!(verify(
+                actual.root(),
+                n,
+                &queried,
+                &leaf_hashes,
+                &actual.open(&queried)
+            ));
+        }
     }
 }

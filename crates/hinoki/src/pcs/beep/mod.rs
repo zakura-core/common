@@ -1,6 +1,7 @@
 //! The scalar BEEP opening, with two groups of folds and a dense
 //! public basis for its packed inner-product claim.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
@@ -272,18 +273,28 @@ impl Policy {
         if crate::binary_field::opt_f_enabled() {
             let lanes_log = self.levels[0].lanes_log;
             let lanes = 1 << lanes_log;
-            let mut lane_sums = vec![F::ZERO; lanes];
-            let mut values = [0; BINDING_BYTES];
-            for (dst, z) in values
-                .as_chunks_mut()
-                .0
-                .iter_mut()
-                .zip(self.binding_points(root, &mixer_seed))
-            {
+            let points = self.binding_points(root, &mixer_seed);
+            let eval_one = |z: F| -> [u8; size_of::<F>()] {
+                let mut lane_sums = vec![F::ZERO; lanes];
                 let (outer, powers) =
                     interleaved_factors(&basis, self.packed_log, lanes_log, z, F::ONE);
                 binary_field::evaluate_rows_kernel(message, &outer, lanes, &mut lane_sums);
-                *dst = dot(&lane_sums, &powers).to_bytes();
+                dot(&lane_sums, &powers).to_bytes()
+            };
+            let mut values = [0; BINDING_BYTES];
+            if cfg!(feature = "experimental-circuit")
+                && points.len() == 2
+                && crate::multicore::current_num_threads() > 1
+            {
+                let (v0, v1) =
+                    crate::multicore::join(|| eval_one(points[0]), || eval_one(points[1]));
+                let chunks = values.as_chunks_mut().0;
+                chunks[0] = v0;
+                chunks[1] = v1;
+                return Binding { mixer_seed, values };
+            }
+            for (dst, z) in values.as_chunks_mut().0.iter_mut().zip(points) {
+                *dst = eval_one(z);
             }
             return Binding { mixer_seed, values };
         }
@@ -561,7 +572,7 @@ fn batch_interleaved_factors(
     {
         let use_f = crate::binary_field::opt_f_enabled();
         let total_rows = weights.len() / lanes;
-        let rows_per_chunk = total_rows.div_ceil(12).max((1024 / lanes).max(1));
+        let rows_per_chunk = total_rows.div_ceil(24).max((1024 / lanes).max(1));
         let chunk_elems = rows_per_chunk * lanes;
         weights
             .par_chunks_mut(chunk_elems)
@@ -836,7 +847,7 @@ fn batch_weights(weights: &mut [F], gamma: &[F], rows: &[Vec<F>]) {
         && crate::multicore::current_num_threads() > 1
     {
         let use_f = crate::binary_field::opt_f_enabled();
-        let chunk = weights.len().div_ceil(12).max(1024);
+        let chunk = weights.len().div_ceil(24).max(1024);
         weights
             .par_chunks_mut(chunk)
             .enumerate()
@@ -880,7 +891,7 @@ fn bind_low(values: &mut Vec<F>, x: F) {
         && cfg!(feature = "experimental-circuit")
         && crate::multicore::current_num_threads() > 1
     {
-        let chunk = (values.len().div_ceil(12).max(2048) + 1) & !1;
+        let chunk = (values.len().div_ceil(24).max(2048) + 1) & !1;
         if crate::binary_field::opt_f_enabled() {
             values
                 .par_chunks_mut(chunk)
@@ -923,8 +934,55 @@ fn bind_low(values: &mut Vec<F>, x: F) {
     values.truncate(values.len() / 2);
 }
 
+fn bind_low_slice_into(src: &[F], dst: &mut [F], x: F) {
+    debug_assert_eq!(src.len(), 2 * dst.len());
+    if crate::binary_field::opt_f_enabled() {
+        const HALF_STRIP: usize = 512; // 1024 F128 = 16 KiB in L1D
+        let mut tmp = [F::ZERO; 2 * HALF_STRIP];
+        let mut pos = 0;
+        while pos < dst.len() {
+            let take = (dst.len() - pos).min(HALF_STRIP);
+            tmp[..2 * take].copy_from_slice(&src[2 * pos..2 * (pos + take)]);
+            binary_field::bind_pairs_in_place(&mut tmp[..2 * take], x);
+            dst[pos..pos + take].copy_from_slice(&tmp[..take]);
+            pos += take;
+        }
+        return;
+    }
+    for (out, pair) in dst.iter_mut().zip(src.as_chunks::<2>().0) {
+        *out = interpolate(pair[0], pair[1], x);
+    }
+}
+
+fn bind_low_cow(values: &mut Cow<'_, [F]>, x: F) {
+    match values {
+        Cow::Owned(vec) => bind_low(vec, x),
+        Cow::Borrowed(slice) => {
+            let half = slice.len() / 2;
+            let mut out = vec![F::ZERO; half];
+            #[cfg(feature = "multicore")]
+            if slice.len() >= 8192
+                && cfg!(feature = "experimental-circuit")
+                && crate::multicore::current_num_threads() > 1
+            {
+                let out_chunk = half.div_ceil(24).max(1024);
+                out.par_chunks_mut(out_chunk)
+                    .enumerate()
+                    .for_each(|(chunk_idx, dst)| {
+                        let base = chunk_idx * out_chunk;
+                        bind_low_slice_into(&slice[2 * base..2 * (base + dst.len())], dst, x);
+                    });
+                *values = Cow::Owned(out);
+                return;
+            }
+            bind_low_slice_into(slice, &mut out, x);
+            *values = Cow::Owned(out);
+        }
+    }
+}
+
 struct Witness<'a> {
-    message: Vec<F>,
+    message: Cow<'a, [F]>,
     initial: &'a Oracle,
     switched: Option<Oracle>,
 }
@@ -1089,9 +1147,12 @@ impl DeferredWeights {
             suffix[s] = suffix[s + 1] * self.gamma0_steps[s];
         }
 
-        let mut weights_final = vec![F::ZERO; final_len];
-        let init_scale = suffix[0];
-        if init_scale != F::ZERO {
+        let fold_initial = || -> Vec<F> {
+            let mut acc = vec![F::ZERO; final_len];
+            let init_scale = suffix[0];
+            if init_scale == F::ZERO {
+                return acc;
+            }
             let mut eq = equality_table(&self.folds);
             if crate::binary_field::opt_f_enabled() {
                 binary_field::mul_scalar_in_place(&mut eq, init_scale);
@@ -1101,10 +1162,7 @@ impl DeferredWeights {
                 }
             }
             let pad_blocks = pads.len() / stride;
-            for (dst, block) in weights_final[..pad_blocks]
-                .iter_mut()
-                .zip(pads.chunks_exact(stride))
-            {
+            for (dst, block) in acc[..pad_blocks].iter_mut().zip(pads.chunks_exact(stride)) {
                 *dst = dot(block, &eq);
             }
 
@@ -1113,18 +1171,18 @@ impl DeferredWeights {
             let start_off = start % stride;
             if start_off != 0 && !active_weights.is_empty() {
                 let take = (stride - start_off).min(active_weights.len());
-                weights_final[first_active_block] +=
+                acc[first_active_block] +=
                     dot(&active_weights[..take], &eq[start_off..start_off + take]);
             }
             let full_start_block = start.div_ceil(stride);
             let full_offset = full_start_block * stride - start;
             if full_offset < active_weights.len() {
                 let full_slice = &active_weights[full_offset..];
-                let dst_slice = &mut weights_final[full_start_block..];
+                let dst_slice = &mut acc[full_start_block..];
                 debug_assert_eq!(full_slice.len(), dst_slice.len() * stride);
                 #[cfg(feature = "multicore")]
-                if full_slice.len() >= 8192 && crate::multicore::current_num_threads() > 1 {
-                    let blocks_per_chunk = dst_slice.len().div_ceil(24).max(16);
+                if full_slice.len() >= 16_384 && crate::multicore::current_num_threads() > 1 {
+                    let blocks_per_chunk = dst_slice.len().div_ceil(12).max(32);
                     dst_slice
                         .par_chunks_mut(blocks_per_chunk)
                         .zip(full_slice.par_chunks(blocks_per_chunk * stride))
@@ -1143,34 +1201,63 @@ impl DeferredWeights {
                     *d += dot(blk, &eq);
                 }
             }
-        }
+            acc
+        };
 
-        let mut scratch = vec![F::ZERO; final_len];
         let use_f = crate::binary_field::opt_f_enabled();
-        for term in &self.terms {
-            let mut scale = term.coeff * suffix[term.scale_step];
-            if scale == F::ZERO {
-                continue;
-            }
-            let mut point = term.point;
-            let mut rem = &self.folds[term.fold_depth..];
-            if let DeferredKind::Interleaved { lanes_log } = term.kind {
-                let (lane_folds, rest) = rem.split_at(lanes_log);
-                for &r in lane_folds {
-                    scale *= F::ONE + r * (F::ONE + point);
-                    point = if use_f { point.square() } else { point * point };
+        let accum_terms = |terms: &[DeferredTerm], out: &mut [F]| {
+            let mut scratch = vec![F::ZERO; final_len];
+            for term in terms {
+                let mut scale = term.coeff * suffix[term.scale_step];
+                if scale == F::ZERO {
+                    continue;
                 }
-                rem = rest;
+                let mut point = term.point;
+                let mut rem = &self.folds[term.fold_depth..];
+                if let DeferredKind::Interleaved { lanes_log } = term.kind {
+                    let (lane_folds, rest) = rem.split_at(lanes_log);
+                    for &r in lane_folds {
+                        scale *= F::ONE + r * (F::ONE + point);
+                        point = if use_f { point.square() } else { point * point };
+                    }
+                    rem = rest;
+                }
+                if scale == F::ZERO {
+                    continue;
+                }
+                basis.fold_and_expand_into(point, scale, rem, final_log, &mut scratch);
+                for (w, &v) in out.iter_mut().zip(&scratch) {
+                    *w += v;
+                }
             }
-            if scale == F::ZERO {
-                continue;
+        };
+
+        #[cfg(feature = "multicore")]
+        if self.terms.len() >= 16 && crate::multicore::current_num_threads() > 1 {
+            let term_chunks = crate::multicore::current_num_threads()
+                .min(self.terms.len() / 8)
+                .max(1);
+            let chunk_size = self.terms.len().div_ceil(term_chunks);
+            let (mut weights_final, term_accs) = crate::multicore::join(fold_initial, || {
+                self.terms
+                    .par_chunks(chunk_size)
+                    .map(|chunk| {
+                        let mut acc = vec![F::ZERO; final_len];
+                        accum_terms(chunk, &mut acc);
+                        acc
+                    })
+                    .collect::<Vec<_>>()
+            });
+            for acc in term_accs {
+                for (w, v) in weights_final.iter_mut().zip(acc) {
+                    *w += v;
+                }
             }
-            basis.fold_and_expand_into(point, scale, rem, final_log, &mut scratch);
-            for (w, &v) in weights_final.iter_mut().zip(&scratch) {
-                *w += v;
-            }
+            return weights_final;
         }
 
+        let mut weights_final = fold_initial();
+        accum_terms(&self.terms, &mut weights_final);
         weights_final
     }
 }
@@ -1319,6 +1406,134 @@ fn verify_deferred(
     None
 }
 
+fn fused_deep_and_sumcheck(
+    message: &[F],
+    weights: &[F],
+    fold_factors: &[(Vec<F>, Vec<F>)],
+    row_lanes: usize,
+) -> (Vec<F>, [F; 2]) {
+    let outer_len = message.len() / row_lanes;
+    let num_factors = fold_factors.len();
+    debug_assert_eq!(message.len(), weights.len());
+    debug_assert!(
+        fold_factors
+            .iter()
+            .all(|(outer, _)| outer.len() == outer_len)
+    );
+
+    #[cfg(feature = "multicore")]
+    let (total_lanes, total_poly) = if crate::multicore::current_num_threads() > 1 {
+        let eval_chunk = |r0: usize, r1: usize| -> (Vec<Vec<F>>, [F; 2]) {
+            let e0 = r0 * row_lanes;
+            let e1 = r1 * row_lanes;
+            let msg_chunk = &message[e0..e1];
+            let w_chunk = &weights[e0..e1];
+            let mut sums = Vec::with_capacity(num_factors);
+            for (outer, _) in fold_factors {
+                let mut lane_sums = vec![F::ZERO; row_lanes];
+                binary_field::evaluate_rows_kernel(
+                    msg_chunk,
+                    &outer[r0..r1],
+                    row_lanes,
+                    &mut lane_sums,
+                );
+                sums.push(lane_sums);
+            }
+            let poly = binary_field::sumcheck_dot_round(msg_chunk, w_chunk);
+            (sums, poly)
+        };
+        let chunk_rows = outer_len.div_ceil(24).max(32);
+        let num_chunks = outer_len.div_ceil(chunk_rows);
+        (0..num_chunks)
+            .into_par_iter()
+            .map(|c| {
+                let r0 = c * chunk_rows;
+                let r1 = (r0 + chunk_rows).min(outer_len);
+                eval_chunk(r0, r1)
+            })
+            .reduce(
+                || (vec![vec![F::ZERO; row_lanes]; num_factors], [F::ZERO; 2]),
+                |(mut acc_l, acc_p), (l, p)| {
+                    for (dst_f, src_f) in acc_l.iter_mut().zip(l) {
+                        for (d, s) in dst_f.iter_mut().zip(src_f) {
+                            *d += s;
+                        }
+                    }
+                    (acc_l, [acc_p[0] + p[0], acc_p[1] + p[1]])
+                },
+            )
+    } else {
+        // Process in L2-hot strips so `message` is streamed from L3 once across all
+        // `fold_factors` and `sumcheck_dot_round`.
+        let strip_rows = (8192 / row_lanes).max(32).min(outer_len);
+        let mut acc_l = vec![vec![F::ZERO; row_lanes]; num_factors];
+        let mut tmp_l = vec![F::ZERO; row_lanes];
+        let mut acc_p = [F::ZERO; 2];
+        let mut r0 = 0;
+        while r0 < outer_len {
+            let r1 = (r0 + strip_rows).min(outer_len);
+            let e0 = r0 * row_lanes;
+            let e1 = r1 * row_lanes;
+            let msg_chunk = &message[e0..e1];
+            let w_chunk = &weights[e0..e1];
+            for (dst, (outer, _)) in acc_l.iter_mut().zip(fold_factors) {
+                binary_field::evaluate_rows_kernel(
+                    msg_chunk,
+                    &outer[r0..r1],
+                    row_lanes,
+                    &mut tmp_l,
+                );
+                for (d, &s) in dst.iter_mut().zip(&tmp_l) {
+                    *d += s;
+                }
+            }
+            let p = binary_field::sumcheck_dot_round(msg_chunk, w_chunk);
+            acc_p[0] += p[0];
+            acc_p[1] += p[1];
+            r0 = r1;
+        }
+        (acc_l, acc_p)
+    };
+    #[cfg(not(feature = "multicore"))]
+    let (total_lanes, total_poly) = {
+        let strip_rows = (8192 / row_lanes).max(32).min(outer_len);
+        let mut acc_l = vec![vec![F::ZERO; row_lanes]; num_factors];
+        let mut tmp_l = vec![F::ZERO; row_lanes];
+        let mut acc_p = [F::ZERO; 2];
+        let mut r0 = 0;
+        while r0 < outer_len {
+            let r1 = (r0 + strip_rows).min(outer_len);
+            let e0 = r0 * row_lanes;
+            let e1 = r1 * row_lanes;
+            let msg_chunk = &message[e0..e1];
+            let w_chunk = &weights[e0..e1];
+            for (dst, (outer, _)) in acc_l.iter_mut().zip(fold_factors) {
+                binary_field::evaluate_rows_kernel(
+                    msg_chunk,
+                    &outer[r0..r1],
+                    row_lanes,
+                    &mut tmp_l,
+                );
+                for (d, &s) in dst.iter_mut().zip(&tmp_l) {
+                    *d += s;
+                }
+            }
+            let p = binary_field::sumcheck_dot_round(msg_chunk, w_chunk);
+            acc_p[0] += p[0];
+            acc_p[1] += p[1];
+            r0 = r1;
+        }
+        (acc_l, acc_p)
+    };
+
+    let mut deep_evals = Vec::with_capacity(2 * num_factors);
+    for (lane_sums, (_, powers)) in total_lanes.iter().zip(fold_factors) {
+        let pair = binary_field::dot_interleaved_pairs(lane_sums.as_chunks::<2>().0, powers);
+        deep_evals.extend_from_slice(&pair);
+    }
+    (deep_evals, total_poly)
+}
+
 fn prove_or_verify(
     policy: &Policy,
     statement: PackedClaim<'_>,
@@ -1332,35 +1547,90 @@ fn prove_or_verify(
         mut weights,
         target,
     } = statement;
-    weights = policy
-        .mask_layout()
-        .extend_weights(&weights, &binding.mixer_seed)?;
-    if weights.len() != 1 << policy.packed_log {
-        return None;
-    }
     let basis = NovelBasis::cached_or_new(policy.packed_log);
     let mut log = policy.packed_log;
     let mut params = policy.params(0, log);
     let initial = policy.security(&params, 0);
-    policy.bind_policy(&mut transcript.challenger, root, &binding.mixer_seed);
-    transcript.challenger.absorb_slice(&binding.values);
-    transcript.challenger.absorb_slice(&context);
-    transcript.challenger.absorb_fields(&weights);
-    transcript.challenger.absorb_slice(&target.to_bytes());
-    let pins = policy.binding_points(root, &binding.mixer_seed);
+
+    let (pins, mut initial_pin_factors) =
+        if cfg!(feature = "experimental-circuit") && witness.is_some() {
+            let layout = policy.mask_layout();
+            let pads = layout.extend_weights_pads(&weights, &binding.mixer_seed)?;
+            let packed_words = 1usize << policy.packed_log;
+            let active_weights = &weights[..layout.active];
+            let zero_gap = packed_words - active_weights.len() - compact_mask::PAD_WORDS;
+            let start = packed_words - active_weights.len();
+            let lanes_log = policy.levels[0].lanes_log;
+            // Overlap the serial 2 MiB BLAKE2s transcript absorption with allocating
+            // and populating `extended_weights` and precomputing the binding factors.
+            let ((), (extended, pins, pin_factors)) = crate::multicore::join(
+                || {
+                    policy.bind_policy(&mut transcript.challenger, root, &binding.mixer_seed);
+                    transcript.challenger.absorb_slice(&binding.values);
+                    transcript.challenger.absorb_slice(&context);
+                    absorb_extended_weights(
+                        &mut transcript.challenger,
+                        &pads,
+                        zero_gap,
+                        active_weights,
+                    );
+                    transcript.challenger.absorb_slice(&target.to_bytes());
+                },
+                || {
+                    let mut extended = vec![F::ZERO; packed_words];
+                    extended[..compact_mask::PAD_WORDS].copy_from_slice(&pads);
+                    extended[start..].copy_from_slice(active_weights);
+                    let pins = policy.binding_points(root, &binding.mixer_seed);
+                    let pin_factors: Vec<_> = pins
+                        .iter()
+                        .map(|&z| interleaved_factors(&basis, log, lanes_log, z, F::ONE))
+                        .collect();
+                    (extended, pins, pin_factors)
+                },
+            );
+            weights = extended;
+            (pins, Some(pin_factors))
+        } else {
+            weights = policy
+                .mask_layout()
+                .extend_weights(&weights, &binding.mixer_seed)?;
+            if weights.len() != 1 << policy.packed_log {
+                return None;
+            }
+            policy.bind_policy(&mut transcript.challenger, root, &binding.mixer_seed);
+            transcript.challenger.absorb_slice(&binding.values);
+            transcript.challenger.absorb_slice(&context);
+            transcript.challenger.absorb_fields(&weights);
+            transcript.challenger.absorb_slice(&target.to_bytes());
+            (policy.binding_points(root, &binding.mixer_seed), None)
+        };
     let (encoded_pins, _) = binding.values.as_chunks();
     let pin_claims: Vec<_> = encoded_pins.iter().copied().map(F::from_bytes).collect();
     transcript.work(initial.batch_work, Work::Batch)?;
     let gamma = transcript.points(pins.len() + 1);
     let mut claim = gamma[0] * target + dot(&gamma[1..], &pin_claims);
-    batch_interleaved(
-        &mut weights,
-        &gamma,
-        &pins,
-        &basis,
-        log,
-        policy.levels[0].lanes_log,
-    );
+    if let Some(pin_factors) = &mut initial_pin_factors {
+        for ((_, powers), &scale) in pin_factors.iter_mut().zip(&gamma[1..]) {
+            for p in powers.iter_mut() {
+                *p *= scale;
+            }
+        }
+        batch_interleaved_factors(
+            &mut weights,
+            gamma[0],
+            pin_factors,
+            1 << policy.levels[0].lanes_log,
+        );
+    } else {
+        batch_interleaved(
+            &mut weights,
+            &gamma,
+            &pins,
+            &basis,
+            log,
+            policy.levels[0].lanes_log,
+        );
+    }
 
     for (level, geometry) in policy.levels.iter().enumerate() {
         let security = policy.security(&params, level);
@@ -1386,17 +1656,25 @@ fn prove_or_verify(
                 FACTORED_BASIS_LANES_LOG
             };
             let mut fold_factors: Vec<(Vec<F>, Vec<F>)> = if factored && witness.is_some() {
-                points
-                    .iter()
-                    .copied()
-                    .map(|z| {
-                        if initial_fold {
-                            interleaved_factors(&basis, log, factored_lanes_log, z, F::ONE)
-                        } else {
-                            basis.split_factors(log, factored_lanes_log, z, F::ONE)
-                        }
-                    })
-                    .collect()
+                let build_factor = |z: F| {
+                    if initial_fold {
+                        interleaved_factors(&basis, log, factored_lanes_log, z, F::ONE)
+                    } else {
+                        basis.split_factors(log, factored_lanes_log, z, F::ONE)
+                    }
+                };
+                #[cfg(feature = "multicore")]
+                if log >= 13
+                    && points.len() >= 2
+                    && cfg!(feature = "experimental-circuit")
+                    && crate::multicore::current_num_threads() > 1
+                {
+                    points.par_iter().copied().map(build_factor).collect()
+                } else {
+                    points.iter().copied().map(build_factor).collect()
+                }
+                #[cfg(not(feature = "multicore"))]
+                points.iter().copied().map(build_factor).collect()
             } else {
                 Vec::new()
             };
@@ -1456,7 +1734,34 @@ fn prove_or_verify(
                     })
                     .collect()
             };
+            let fused_eval = if factored
+                && cfg!(feature = "experimental-circuit")
+                && crate::binary_field::opt_f_enabled()
+                && let Some(state) = &witness
+            {
+                let row_lanes = 1 << (factored_lanes_log + 1);
+                let outer_len = state.message.len() / row_lanes;
+                if outer_len >= 64 {
+                    Some(fused_deep_and_sumcheck(
+                        &state.message,
+                        &weights,
+                        &fold_factors,
+                        row_lanes,
+                    ))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let (fused_deep, fused_poly) = match fused_eval {
+                Some((deep, poly)) => (Some(deep), Some(poly)),
+                None => (None, None),
+            };
             let deep_evaluations = transcript.fields(2 * points.len(), || {
+                if let Some(deep) = fused_deep {
+                    return deep;
+                }
                 let message = &witness.as_ref().unwrap().message;
                 if factored {
                     let row_lanes = 1 << (factored_lanes_log + 1);
@@ -1540,6 +1845,9 @@ fn prove_or_verify(
                     .collect()
             })?;
             let polynomial = transcript.fields(2, || {
+                if let Some(poly) = fused_poly {
+                    return poly.to_vec();
+                }
                 let message = &witness.as_ref().unwrap().message;
                 let (pairs, _) = message.as_chunks::<2>();
                 let (w_pairs, _) = weights.as_chunks::<2>();
@@ -1549,7 +1857,7 @@ fn prove_or_verify(
                     && crate::multicore::current_num_threads() > 1
                 {
                     let use_f = crate::binary_field::opt_f_enabled();
-                    let chunk = pairs.len().div_ceil(12).max(1024);
+                    let chunk = pairs.len().div_ceil(24).max(1024);
                     if use_f {
                         let elem_chunk = chunk * 2;
                         return message
@@ -1599,9 +1907,20 @@ fn prove_or_verify(
             // The constant term and quadratic coefficient determine the
             // linear term through h(0) + h(1) = claim.
             claim = polynomial[0] + x * (claim + (x + F::ONE) * polynomial[1]);
-            bind_low(&mut weights, x);
-            if let Some(state) = &mut witness {
-                bind_low(&mut state.message, x);
+            if cfg!(feature = "experimental-circuit") && witness.is_some() {
+                crate::multicore::join(
+                    || bind_low(&mut weights, x),
+                    || {
+                        if let Some(state) = &mut witness {
+                            bind_low_cow(&mut state.message, x);
+                        }
+                    },
+                );
+            } else {
+                bind_low(&mut weights, x);
+                if let Some(state) = &mut witness {
+                    bind_low_cow(&mut state.message, x);
+                }
             }
 
             transcript.work(security.batch_work, Work::Batch)?;
@@ -1639,8 +1958,9 @@ fn prove_or_verify(
         }
 
         let (next, final_message) = if level + 1 == policy.levels.len() {
-            let message =
-                transcript.fields(1 << log, || witness.as_ref().unwrap().message.clone())?;
+            let message = transcript.fields(1 << log, || {
+                witness.as_ref().unwrap().message.as_ref().to_vec()
+            })?;
             if dot(&weights, &message) != claim {
                 return None;
             }
@@ -1733,7 +2053,61 @@ fn prove_or_verify(
             + dot(pin_coefficients, &pin_claims)
             + dot(query_coefficients, &folded_queries);
         batch_weights(&mut weights, &gamma[..1 + pins.len()], &pins);
-        if crate::binary_field::opt_f_enabled() {
+        #[cfg(feature = "multicore")]
+        let parallel_queries = cfg!(feature = "experimental-circuit")
+            && indices.len() >= 8
+            && (1usize << log) >= 1024
+            && crate::multicore::current_num_threads() > 1;
+        #[cfg(not(feature = "multicore"))]
+        let parallel_queries = false;
+        if parallel_queries {
+            #[cfg(feature = "multicore")]
+            {
+                let len = 1usize << log;
+                let num_chunks = crate::multicore::current_num_threads()
+                    .min(indices.len() / 3)
+                    .max(1);
+                let chunk = indices.len().div_ceil(num_chunks);
+                let use_f = crate::binary_field::opt_f_enabled();
+                let partials: Vec<Vec<F>> = query_coefficients
+                    .par_chunks(chunk)
+                    .zip(indices.par_chunks(chunk))
+                    .map(|(coeffs, idxs)| {
+                        let mut acc = vec![F::ZERO; len];
+                        if use_f {
+                            let mut scratch = vec![F::ZERO; len];
+                            for (&coeff, &i) in coeffs.iter().zip(idxs) {
+                                basis.scaled_at_into(
+                                    log,
+                                    F::from_bits(i as u128),
+                                    coeff,
+                                    &mut scratch,
+                                );
+                                for (w, &v) in acc.iter_mut().zip(&scratch) {
+                                    *w += v;
+                                }
+                            }
+                        } else {
+                            for (&coeff, &i) in coeffs.iter().zip(idxs) {
+                                for (w, v) in acc.iter_mut().zip(basis.scaled_at(
+                                    log,
+                                    F::from_bits(i as u128),
+                                    coeff,
+                                )) {
+                                    *w += v;
+                                }
+                            }
+                        }
+                        acc
+                    })
+                    .collect();
+                for part in partials {
+                    for (weight, value) in weights.iter_mut().zip(part) {
+                        *weight += value;
+                    }
+                }
+            }
+        } else if crate::binary_field::opt_f_enabled() {
             let mut scratch = vec![F::ZERO; 1 << log];
             for (&coeff, i) in query_coefficients.iter().zip(indices) {
                 basis.scaled_at_into(log, F::from_bits(i as u128), coeff, &mut scratch);
@@ -1771,7 +2145,7 @@ pub(super) fn prove(
         .is_some()
         .then(Instant::now);
     let witness = Witness {
-        message: message.to_vec(),
+        message: Cow::Borrowed(message),
         initial: oracle,
         switched: None,
     };
@@ -2323,5 +2697,60 @@ mod tests {
         }
         batch_interleaved_factors(&mut actual_weights, gamma[0], &factors, lanes);
         assert_eq!(actual_weights, expected_weights);
+    }
+
+    #[test]
+    fn fused_deep_and_sumcheck_and_bind_low_cow_match_reference() {
+        for (log, lanes_log, initial_fold) in [(13, 3, true), (12, 3, false)] {
+            let basis = NovelBasis::new(log);
+            let row_lanes = 1 << (lanes_log + 1);
+            let message: Vec<F> = (0..1 << (log + 1))
+                .map(|i| F::from_bits(((i as u128) + 3).wrapping_mul(0x55aa_1337_beef)))
+                .collect();
+            let weights: Vec<F> = (0..1 << (log + 1))
+                .map(|i| F::from_bits(((i as u128) + 7).wrapping_mul(0x9911_cafe_babe)))
+                .collect();
+            let points = [
+                F::ZERO,
+                F::ONE,
+                F::from_bits(0x1234_5678_9abc_def0),
+                F::from_bits(0xfedc_ba98_7654_3210),
+                F::from_bits(u128::MAX),
+            ];
+            let factors: Vec<(Vec<F>, Vec<F>)> = points
+                .iter()
+                .map(|&z| {
+                    if initial_fold {
+                        interleaved_factors(&basis, log, lanes_log, z, F::ONE)
+                    } else {
+                        basis.split_factors(log, lanes_log, z, F::ONE)
+                    }
+                })
+                .collect();
+
+            let (actual_deep, actual_poly) =
+                fused_deep_and_sumcheck(&message, &weights, &factors, row_lanes);
+
+            let mut lane_sums = vec![F::ZERO; row_lanes];
+            let expected_deep: Vec<F> = factors
+                .iter()
+                .flat_map(|(outer, powers)| {
+                    binary_field::evaluate_rows_kernel(&message, outer, row_lanes, &mut lane_sums);
+                    binary_field::dot_interleaved_pairs(lane_sums.as_chunks::<2>().0, powers)
+                })
+                .collect();
+            let expected_poly = binary_field::sumcheck_dot_round(&message, &weights);
+
+            assert_eq!(actual_deep, expected_deep);
+            assert_eq!(actual_poly, expected_poly);
+
+            let x = F::from_bits(0x3141_5926_5358_9793);
+            let mut cow = Cow::Borrowed(message.as_slice());
+            bind_low_cow(&mut cow, x);
+            let cow_out = cow.into_owned();
+            let mut owned = message;
+            bind_low(&mut owned, x);
+            assert_eq!(cow_out, owned);
+        }
     }
 }
