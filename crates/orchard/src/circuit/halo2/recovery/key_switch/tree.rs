@@ -3,8 +3,10 @@
 //! assigns them.
 
 use super::{
-    key_switch_authorization::KeyCommitment,
-    tree::{DEPTH, Digest, Nodes, Personalization, level_tag, path_root, tree_hash},
+    super::ironwood_join_split::tree::{
+        DEPTH, Digest, Nodes, Personalization, level_tag, path_root, tree_hash,
+    },
+    hardware_wallet::KeyCommitment,
 };
 
 const LEAF_TAG: Personalization = *b"IKS1Leaf";
