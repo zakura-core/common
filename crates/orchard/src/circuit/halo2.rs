@@ -1719,27 +1719,6 @@ impl Proof {
 #[cfg(all(test, feature = "verifier-fingerprint"))]
 mod fingerprint;
 
-#[cfg(feature = "recovery-circuit")]
-mod recovery;
-
-/// A checked fixture for benchmarking the experimental Ironwood recovery prover.
-#[cfg(feature = "recovery-circuit")]
-pub use recovery::RecoveryBenchmarkFixture;
-
-/// The rehashed note commitment tree of ZIP 2005 that an IronwoodJoinSplit spends from.
-#[cfg(feature = "recovery-circuit")]
-pub use recovery::{LegacyLeaf, RecoveryAnchor, RecoveryPath, RecoveryTree};
-
-/// The tree of key switches.
-#[cfg(feature = "recovery-circuit")]
-pub use recovery::{KeySwitchPath, KeySwitchRoot, KeySwitchTree};
-
-/// The experimental key switch authorization ZKP, which a hardware wallet makes.
-#[cfg(feature = "recovery-circuit")]
-pub use recovery::{
-    KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
-};
-
 #[cfg(all(test, feature = "prover-fingerprint"))]
 mod prover_fingerprint;
 

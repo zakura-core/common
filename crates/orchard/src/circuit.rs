@@ -20,26 +20,33 @@ use halo2 as selected;
 #[cfg(feature = "backend-sensei")]
 use sensei as selected;
 
+#[cfg(feature = "recovery-circuit")]
+pub(crate) use halo2::gadget::{
+    AddInstruction,
+    add_chip::{AddChip, AddConfig},
+    assign_free_advice,
+};
+
 pub use crate::Proof;
-#[cfg(feature = "prover")]
-pub(crate) use selected::Circuit;
-#[cfg(feature = "prover")]
-pub use selected::ProvingKey;
 /// A checked fixture for benchmarking the experimental Ironwood recovery prover.
 #[cfg(feature = "recovery-circuit")]
-pub use selected::RecoveryBenchmarkFixture;
-pub use selected::VerifyingKey;
+pub use crate::recovery::RecoveryBenchmarkFixture;
 /// The experimental key switch authorization ZKP, which a hardware wallet makes.
 #[cfg(feature = "recovery-circuit")]
-pub use selected::{
+pub use crate::recovery::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
 /// The tree of key switches.
 #[cfg(feature = "recovery-circuit")]
-pub use selected::{KeySwitchPath, KeySwitchRoot, KeySwitchTree};
+pub use crate::recovery::{KeySwitchPath, KeySwitchRoot, KeySwitchTree};
 /// The rehashed note commitment tree of ZIP 2005 that an IronwoodJoinSplit spends from.
 #[cfg(feature = "recovery-circuit")]
-pub use selected::{LegacyLeaf, RecoveryAnchor, RecoveryPath, RecoveryTree};
+pub use crate::recovery::{LegacyLeaf, RecoveryAnchor, RecoveryPath, RecoveryTree};
+#[cfg(feature = "prover")]
+pub(crate) use selected::Circuit;
+#[cfg(feature = "prover")]
+pub use selected::ProvingKey;
+pub use selected::VerifyingKey;
 
 /// Selects which version of the Orchard Action circuit to build.
 ///
