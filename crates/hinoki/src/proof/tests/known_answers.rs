@@ -60,6 +60,29 @@ pub(super) fn check_stored_proof(
     let proof = HinokiProof::from_bytes(key, &bytes).expect("the stored proof decodes");
     assert_eq!(proof.to_bytes(), bytes);
     assert!(key.verify(instance, &proof));
+    assert!(key.verify_bytes(instance, &bytes));
+
+    // Both entry points must reject malformed encodings and altered payloads.
+    let reject = |candidate: &[u8]| {
+        assert!(!key.verify_bytes(instance, candidate), "{file}");
+        assert!(
+            !HinokiProof::from_bytes(key, candidate)
+                .is_some_and(|proof| key.verify(instance, &proof)),
+            "{file}"
+        );
+    };
+    for end in [0, 1, bytes.len() / 2, bytes.len() - 1] {
+        reject(&bytes[..end]);
+    }
+    let mut altered = bytes.clone();
+    altered.push(0);
+    reject(&altered);
+    altered.pop();
+    for i in [0, bytes.len() / 2, bytes.len() - 1] {
+        altered[i] ^= 1;
+        reject(&altered);
+        altered[i] ^= 1;
+    }
     bytes
 }
 

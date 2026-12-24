@@ -1307,3 +1307,21 @@ fn layered_products_verify_the_pinned_proof() {
     assert!(verifier.verify(&[&[Fp::ZERO]], &decoded));
     assert!(!verifier.verify(&[&[Fp::ONE]], &decoded));
 }
+
+#[cfg(feature = "device-key")]
+#[test]
+fn fixed_randomness_proof_matches_reference_build() {
+    let keys = DeviceKeys::new(separated_word_key);
+    let (cells, public, inputs) = words_witness();
+    let bytes = keys
+        .prove(&cells, &[&public], &inputs)
+        .expect("fixed-randomness proof");
+    assert!(keys.verify(&[&public], &bytes));
+    assert!(keys.stock.verify_bytes(&[&public], &bytes));
+    // Common e8141b4c8 produced these bytes with FIXED_RANDOMNESS_KEY.
+    assert_eq!(bytes.len(), 57_786);
+    assert_eq!(
+        blake3::hash(&bytes).to_hex().as_str(),
+        "18f70ad1ec96a5fd9d04a347e244d0a2a887e3269eaec51885fbc22c154c1e5e"
+    );
+}
