@@ -13,6 +13,7 @@ use hinoki::{BinaryCircuitBuilder, BinaryWire};
 #[derive(Clone, Copy)]
 pub(super) enum Block {
     Full,
+    Dense,
     Terminal {
         minimum_words: usize,
         output_bits: usize,
@@ -34,8 +35,8 @@ impl Block {
         // the actual message can be omitted from the mixing step.
         let minimum = match self {
             Self::Terminal { minimum_words, .. } => minimum_words,
-            Self::Full if W == 32 => BLOCK_WORDS - 1,
-            Self::Full => BLOCK_WORDS,
+            Self::Full | Self::Dense if W == 32 => BLOCK_WORDS - 1,
+            Self::Full | Self::Dense => BLOCK_WORDS,
         };
         let words = input_bits.div_ceil(W).max(minimum);
         for (i, bit) in block[..words].iter_mut().flatten().enumerate() {
@@ -47,13 +48,13 @@ impl Block {
             {
                 continue;
             }
-            if circuit.wire_index(bit).is_err() {
+            if matches!(self, Self::Dense) || circuit.wire_index(bit).is_err() {
                 *bit = circuit.assign(core::mem::take(bit), None)?;
             }
         }
-        // Expose only the low 16 counter bits to the repeated layout.
-        // The higher bits and the terminal flag stay literal constants.
-        for (i, word) in [(COUNTER_WORD, 16), (6, W)] {
+        // The dense layout assigns the entire counter and flag words.
+        let counter_bits = if matches!(self, Self::Dense) { W } else { 16 };
+        for (i, word) in [(COUNTER_WORD, counter_bits), (6, W)] {
             if i == 6 && matches!(self, Self::Terminal { .. }) {
                 continue;
             }
@@ -80,7 +81,7 @@ impl Block {
         mut word: Word<W>,
     ) -> Result<Word<W>, &'static str> {
         let take = match self {
-            Self::Full => W,
+            Self::Full | Self::Dense => W,
             Self::Terminal { output_bits, .. } => output_bits.saturating_sub(index * W),
         };
         for bit in word.iter_mut().take(take) {
@@ -90,7 +91,82 @@ impl Block {
     }
 }
 
-const FULL: CompressionLayout = CompressionLayout::Temporary(Block::Full);
+/// How to allocate inputs for repeated BLAKE2 blocks.
+#[derive(Debug, Clone, Copy)]
+pub enum Assignment {
+    /// Reuse direct wires, with optional shorter terminal blocks.
+    Reuse,
+    /// Assign every input and keep every digest bit for layout comparisons.
+    Dense,
+}
+
+impl Assignment {
+    fn layout(self) -> CompressionLayout {
+        CompressionLayout::Temporary(match self {
+            Self::Dense => Block::Dense,
+            Self::Reuse => Block::Full,
+        })
+    }
+
+    /// Hash a byte-aligned message with personalized BLAKE2b-512.
+    /// Returns an error for partial bytes, foreign wires or a full builder.
+    pub fn hash(
+        self,
+        circuit: &mut BinaryCircuitBuilder,
+        personalization: &[u8; 16],
+        message: &[BinaryWire],
+    ) -> Result<Vec<BinaryWire>, &'static str> {
+        let h = initial_state(personalization, super::super::FULL_DIGEST_BYTES)
+            .map(constant_word::<64>);
+        Ok(hash_blocks(circuit, h, 0, message, self.layout())?
+            .into_iter()
+            .flatten()
+            .collect())
+    }
+
+    /// Hash a byte-aligned message with personalized BLAKE2s-256.
+    /// Returns an error for partial bytes, foreign wires or a full builder.
+    pub fn hash_256s(
+        self,
+        circuit: &mut BinaryCircuitBuilder,
+        personalization: &[u8; 8],
+        message: &[BinaryWire],
+    ) -> Result<Vec<BinaryWire>, &'static str> {
+        Ok(hash_blocks(
+            circuit,
+            initial_state_s(personalization),
+            0,
+            message,
+            self.layout(),
+        )?
+        .into_iter()
+        .flatten()
+        .collect())
+    }
+
+    /// Start an unpersonalized, padded BLAKE2b prefix with this assignment.
+    pub fn blake2b(
+        self,
+        circuit: &mut BinaryCircuitBuilder,
+        data: &[BinaryWire],
+    ) -> Result<Prefix<64>, &'static str> {
+        Prefix::new(
+            circuit,
+            initial_state(&[0; 16], super::super::FULL_DIGEST_BYTES).map(constant_word),
+            data,
+            self,
+        )
+    }
+
+    /// Start an unpersonalized, padded BLAKE2s prefix with this assignment.
+    pub fn blake2s(
+        self,
+        circuit: &mut BinaryCircuitBuilder,
+        data: &[BinaryWire],
+    ) -> Result<Prefix<32>, &'static str> {
+        Prefix::new(circuit, initial_state_s(&[0; 8]), data, self)
+    }
+}
 
 /// Hash a byte-aligned message with personalized BLAKE2b-512.
 /// Returns an error for partial bytes, foreign wires or a full builder.
@@ -99,12 +175,7 @@ pub fn hash(
     personalization: &[u8; 16],
     message: &[BinaryWire],
 ) -> Result<Vec<BinaryWire>, &'static str> {
-    let h =
-        initial_state(personalization, super::super::FULL_DIGEST_BYTES).map(constant_word::<64>);
-    Ok(hash_blocks(circuit, h, 0, message, FULL)?
-        .into_iter()
-        .flatten()
-        .collect())
+    Assignment::Reuse.hash(circuit, personalization, message)
 }
 
 /// Hash a byte-aligned message with personalized BLAKE2s-256.
@@ -114,23 +185,19 @@ pub fn hash_256s(
     personalization: &[u8; 8],
     message: &[BinaryWire],
 ) -> Result<Vec<BinaryWire>, &'static str> {
-    Ok(
-        hash_blocks(circuit, initial_state_s(personalization), 0, message, FULL)?
-            .into_iter()
-            .flatten()
-            .collect(),
-    )
+    Assignment::Reuse.hash_256s(circuit, personalization, message)
 }
 
 /// Chaining state after one non-final, zero-padded block of ordinary message data.
 #[derive(Debug)]
-pub struct Prefix<const W: usize>(State<W>);
+pub struct Prefix<const W: usize>(State<W>, Assignment);
 
 impl<const W: usize> Prefix<W> {
     fn new(
         circuit: &mut BinaryCircuitBuilder,
         mut h: State<W>,
         data: &[BinaryWire],
+        assignment: Assignment,
     ) -> Result<Self, &'static str> {
         if data.len() > BLOCK_WORDS * W || !data.len().is_multiple_of(8) {
             return Err("expected at most one block of whole prefix bytes");
@@ -139,8 +206,15 @@ impl<const W: usize> Prefix<W> {
             circuit.validate(wire)?;
         }
         // Count the zero padding as part of the message.
-        compress(circuit, &mut h, data, BLOCK_WORDS * W / 8, false, FULL)?;
-        Ok(Self(h))
+        compress(
+            circuit,
+            &mut h,
+            data,
+            BLOCK_WORDS * W / 8,
+            false,
+            assignment.layout(),
+        )?;
+        Ok(Self(h, assignment))
     }
 }
 
@@ -151,11 +225,7 @@ impl Prefix<64> {
         circuit: &mut BinaryCircuitBuilder,
         data: &[BinaryWire],
     ) -> Result<Self, &'static str> {
-        Self::new(
-            circuit,
-            initial_state(&[0; 16], super::super::FULL_DIGEST_BYTES).map(constant_word),
-            data,
-        )
+        Assignment::Reuse.blake2b(circuit, data)
     }
 
     /// Finish BLAKE2b-512. Rejects empty or partial-byte suffixes, foreign wires and builder errors.
@@ -167,12 +237,16 @@ impl Prefix<64> {
         if suffix.is_empty() {
             return Err("BLAKE2b requires data after a non-final prefix");
         }
-        Ok(
-            hash_blocks(circuit, self.0.clone(), super::BLOCK_BYTES, suffix, FULL)?
-                .into_iter()
-                .flatten()
-                .collect(),
-        )
+        Ok(hash_blocks(
+            circuit,
+            self.0.clone(),
+            super::BLOCK_BYTES,
+            suffix,
+            self.1.layout(),
+        )?
+        .into_iter()
+        .flatten()
+        .collect())
     }
 }
 
@@ -183,7 +257,7 @@ impl Prefix<32> {
         circuit: &mut BinaryCircuitBuilder,
         data: &[BinaryWire],
     ) -> Result<Self, &'static str> {
-        Self::new(circuit, initial_state_s(&[0; 8]), data)
+        Assignment::Reuse.blake2s(circuit, data)
     }
 
     /// Finish with one nonempty block. Commit only the first `output_bytes` of
@@ -209,11 +283,14 @@ impl Prefix<32> {
             return Err("invalid terminal BLAKE2s block or digest prefix length");
         }
         let output_bits = output_bytes * 8;
-        let layout = CompressionLayout::Temporary(Block::Terminal {
-            minimum_words,
-            output_bits,
-            fixed_zero_byte,
-        });
+        let layout = match self.1 {
+            Assignment::Dense => self.1.layout(),
+            Assignment::Reuse => CompressionLayout::Temporary(Block::Terminal {
+                minimum_words,
+                output_bits,
+                fixed_zero_byte,
+            }),
+        };
         let h = hash_blocks(circuit, self.0.clone(), BLOCK_WORDS * 4, suffix, layout)?;
         Ok(h.into_iter().flatten().take(output_bits).collect())
     }
