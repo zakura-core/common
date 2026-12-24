@@ -3,7 +3,7 @@
 use crate::backend::ff::Field;
 use crate::backend::halo2_proofs::{circuit::Value, dev::MockProver, plonk::Circuit};
 use crate::keys::{FullViewingKey, Scope};
-use crate::note::{Nullifier, RandomSeed, Rho};
+use crate::note::{ExtractedNoteCommitment, Nullifier, RandomSeed, Rho};
 use crate::value::{NoteValue, ValueSum};
 use crate::{Note, NoteVersion};
 
@@ -155,7 +155,7 @@ fn a_commitment_cannot_open_to_another_value_than_its_ciphertext() {
         .unwrap();
         let (mut circuit, mut instance) =
             fixture_with_leaves(FIXTURE_INPUTS, FIXTURE_OUTPUTS, |leaves| {
-                leaves[1].cmx = claimed.commitment().into();
+                leaves[1].cmx = ExtractedNoteCommitment::from(claimed.commitment()).to_bytes();
             });
         circuit.inputs[0].note = Value::known(claimed);
         let fvk = FullViewingKey::from(known(circuit.sk.as_ref()).unwrap());

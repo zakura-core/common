@@ -1,0 +1,81 @@
+//! The `rho` of an output that takes the place of a note of a closed pool.
+//!
+//! Two notes with one `rho` can share a nullifier, and an Ironwood note takes its `rho`
+//! from an Ironwood nullifier. A nullifier of a closed pool might equal one of those. So
+//! the `rho` here is a hash of that nullifier to the x-coordinates of Pallas's quadratic
+//! twist, which no Ironwood nullifier can be.
+
+use crate::backend::ff::{FromUniformBytes, PrimeField};
+use crate::backend::halo2_gadgets::{
+    ecc::chip::{SimplifiedSwuConfig, twist_abscissa},
+    utilities::hinoki::{
+        blake2b::DIGEST_WORDS,
+        hash_to_field::{hash_to_field, integers},
+        reduction::{CheckedWord, ReductionConfig},
+    },
+};
+use crate::backend::halo2_proofs::{circuit::Layouter, plonk::Error};
+use crate::note::Rho;
+use hinoki::{BinaryCircuitBuilder, BinaryWire};
+
+use super::{
+    Cell, FIELD_BYTES, Fp, WORD_BITS, WORD_BYTES,
+    static_tree::Pool,
+    wires::{BYTE_BITS, constants},
+};
+
+/// The group whose hash to the base field every hash to an x-coordinate uses.
+pub(super) const CURVE_ID: &str = "pallas";
+/// The domain of the hash. It stands for the number of a ZIP that is not assigned yet.
+const DOMAIN: &str = "z.cash:ZIP-XXXX-rho";
+/// The byte length of the pool identifier in the hash.
+const POOL_BYTES: usize = 8;
+
+/// The integer that the hash from a nullifier of `pool` reduces.
+pub(super) fn integer(pool: Pool, nullifier: &[u8; FIELD_BYTES]) -> [u64; DIGEST_WORDS] {
+    let mut message = pool.name().as_bytes().to_vec();
+    message.resize(POOL_BYTES, 0);
+    message.extend_from_slice(nullifier);
+    integers(DOMAIN, CURVE_ID, &message).expect("the domain separator is short")[0]
+}
+
+/// The `rho` of the output that takes the place of the note of `pool` with `nullifier`, or
+/// `None` if the hash is zero.
+pub(super) fn output_rho(pool: Pool, nullifier: &[u8; FIELD_BYTES]) -> Option<Rho> {
+    let mut bytes = [0; DIGEST_WORDS * WORD_BYTES];
+    for (bytes, word) in bytes
+        .as_chunks_mut()
+        .0
+        .iter_mut()
+        .zip(integer(pool, nullifier))
+    {
+        *bytes = word.to_le_bytes();
+    }
+    let rho = twist_abscissa(Fp::from_uniform_bytes(&bytes))?;
+    Rho::from_bytes(&rho.to_repr()).into_option()
+}
+
+/// [`integer`] over binary wires, from the bits of the nullifier.
+pub(super) fn binary_integer(
+    circuit: &mut BinaryCircuitBuilder,
+    pool: Pool,
+    nullifier: &[BinaryWire],
+) -> Result<[[BinaryWire; WORD_BITS]; DIGEST_WORDS], &'static str> {
+    let mut message = constants(pool.name().as_bytes());
+    message.resize(POOL_BYTES * BYTE_BITS, BinaryWire::constant(false));
+    message.extend_from_slice(nullifier);
+    let [integer] = hash_to_field(circuit, DOMAIN, CURVE_ID, &message)?;
+    Ok(integer)
+}
+
+/// The `rho` in the Pallas relation, from the words of [`integer`].
+pub(super) fn map(
+    reduction: &ReductionConfig,
+    swu: &SimplifiedSwuConfig,
+    mut layouter: impl Layouter<Fp>,
+    integer: &[CheckedWord; DIGEST_WORDS],
+) -> Result<Cell, Error> {
+    let u = reduction.reduce::<Fp>(layouter.namespace(|| "output rho hash"), integer)?;
+    let u = reduction.base_from_words(layouter.namespace(|| "output rho hash"), &u)?;
+    swu.map_to_twist(layouter.namespace(|| "output rho"), &u)
+}

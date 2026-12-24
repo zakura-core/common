@@ -9,7 +9,7 @@ use crate::{
     Note, NoteVersion,
     builder::testing::arb_spendable_note,
     keys::{FullViewingKey, Scope, SpendingKey},
-    note::RandomSeed,
+    note::{ExtractedNoteCommitment, RandomSeed},
     note_encryption::{OrchardDomain, OrchardNoteEncryption},
     value::{NoteValue, ValueSum},
 };
@@ -35,7 +35,7 @@ fn send(note: Note) -> StaticLeaf {
     let encryption = OrchardNoteEncryption::new(None, note, [0; 512]);
     let ciphertext = encryption.encrypt_note_plaintext();
     StaticLeaf {
-        cmx: note.commitment().into(),
+        cmx: ExtractedNoteCommitment::from(note.commitment()).to_bytes(),
         epk: OrchardDomain::epk_bytes(encryption.epk()).0,
         ciphertext: ciphertext[..CIPHERTEXT_BYTES].try_into().unwrap(),
     }

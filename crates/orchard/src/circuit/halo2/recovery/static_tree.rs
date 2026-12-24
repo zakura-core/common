@@ -13,11 +13,15 @@
 
 use alloc::vec::Vec;
 
-use crate::note::ExtractedNoteCommitment;
+use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::hash_256s;
+use hinoki::{BinaryCircuitBuilder, BinaryWire};
 
 use super::{
     FIELD_BYTES,
-    tree::{Digest, LEVEL_BYTE, Personalization, tree_hash},
+    tree::{
+        DIGEST_BYTES, Digest, LEVEL_BYTE, Personalization, ROOT_LIMB_BYTES, ROOT_LIMBS, tree_hash,
+    },
+    wires::{BYTE_BITS, inputs},
 };
 
 /// The height of the tree. The specification has not fixed it. It must cover every position
@@ -61,12 +65,12 @@ fn personalization(mut tag: Personalization, pool: Pool) -> Personalization {
 }
 
 /// The personalization of the hash of a leaf's contents.
-pub(super) fn leaf_tag(pool: Pool) -> Personalization {
+fn leaf_tag(pool: Pool) -> Personalization {
     personalization(LEAF_TAG, pool)
 }
 
 /// The personalization of the hash of a node at `level`, from its two children.
-pub(super) fn node_tag(pool: Pool, level: usize) -> Personalization {
+fn node_tag(pool: Pool, level: usize) -> Personalization {
     let mut tag = NODE_TAG;
     tag[LEVEL_BYTE] = level as u8;
     personalization(tag, pool)
@@ -89,7 +93,8 @@ fn empty(pool: Pool) -> [Digest; DEPTH + 1] {
 /// What the tree keeps of a note: its commitment, and what its owner needs to decrypt it.
 #[derive(Clone, Copy)]
 pub(super) struct StaticLeaf {
-    pub(super) cmx: ExtractedNoteCommitment,
+    /// The encoding of the extracted commitment.
+    pub(super) cmx: [u8; FIELD_BYTES],
     /// The encoding of the ephemeral key.
     pub(super) epk: [u8; FIELD_BYTES],
     pub(super) ciphertext: [u8; CIPHERTEXT_BYTES],
@@ -98,7 +103,7 @@ pub(super) struct StaticLeaf {
 impl StaticLeaf {
     fn encoded(&self) -> [u8; LEAF_BYTES] {
         let mut encoded = [0; LEAF_BYTES];
-        encoded[..FIELD_BYTES].copy_from_slice(&self.cmx.to_bytes());
+        encoded[..FIELD_BYTES].copy_from_slice(&self.cmx);
         encoded[FIELD_BYTES..2 * FIELD_BYTES].copy_from_slice(&self.epk);
         encoded[2 * FIELD_BYTES..].copy_from_slice(&self.ciphertext);
         encoded
@@ -188,6 +193,35 @@ impl StaticTree {
     }
 }
 
+/// The root of the tree of `pool` over binary wires, along a path from the leaf that holds
+/// `leaf`, after the bits of the position of that leaf. They say on which side of its
+/// sibling each node of the path is. The position and the path are the next inputs of the
+/// circuit. The root fills the limbs of an anchor, so zeros follow its digest, as in the
+/// Ironwood tree.
+pub(super) fn root(
+    circuit: &mut BinaryCircuitBuilder,
+    pool: Pool,
+    leaf: &[BinaryWire],
+) -> Result<(Vec<BinaryWire>, Vec<BinaryWire>), &'static str> {
+    let position = inputs(circuit, DEPTH)?;
+    let mut node = hash_256s(circuit, &leaf_tag(pool), leaf)?.concat();
+    for (level, is_right) in position.iter().enumerate() {
+        let mut sibling = inputs(circuit, DIGEST_BYTES * BYTE_BITS)?;
+        for (node, sibling) in node.iter_mut().zip(&mut sibling) {
+            let difference = circuit.derive(node.clone().xor(sibling)?)?;
+            let swap = circuit.and(&difference, is_right)?;
+            *node = circuit.derive(node.clone().xor(&swap)?)?;
+            *sibling = circuit.derive(sibling.clone().xor(&swap)?)?;
+        }
+        let children = [node, sibling].concat();
+        node = hash_256s(circuit, &node_tag(pool, level), &children)?.concat();
+    }
+    for _ in node.len()..ROOT_LIMBS * ROOT_LIMB_BYTES * BYTE_BITS {
+        node.push(circuit.assign(BinaryWire::constant(false), None)?);
+    }
+    Ok((position, node))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,7 +231,7 @@ mod tests {
         const LEAVES: u8 = 5;
         let leaves: Vec<_> = (1..=LEAVES)
             .map(|byte| StaticLeaf {
-                cmx: ExtractedNoteCommitment::from_bytes(&[byte; FIELD_BYTES]).unwrap(),
+                cmx: [byte; FIELD_BYTES],
                 epk: [byte; FIELD_BYTES],
                 ciphertext: [byte; CIPHERTEXT_BYTES],
             })

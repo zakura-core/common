@@ -138,12 +138,14 @@ use super::gadget::{
 mod keys;
 mod note;
 mod orchard_to_ironwood;
+mod output_rho;
 mod payment;
 mod prf_expand;
 mod proof;
 mod static_tree;
 mod testing;
 mod tree;
+mod wires;
 
 pub use orchard_to_ironwood::OrchardRecoveryBenchmarkFixture;
 pub use testing::RecoveryBenchmarkFixture;
@@ -866,7 +868,15 @@ fn public_columns<const N: usize>(
     let mut primary = anchor.limbs().to_vec();
     primary.extend(nullifiers.map(|nf| nf.inner()));
     primary.extend(commitments.map(|cmx| cmx.inner()));
+    instance_columns(primary, sighash, balances)
+}
 
+/// The instance columns of a statement with the given primary column.
+fn instance_columns(
+    primary: Vec<Fp>,
+    sighash: &[u8; SIGHASH_BYTES],
+    balances: &[ValueSum],
+) -> Vec<Vec<Fp>> {
     let sighash = sighash
         .as_chunks::<SIGHASH_WORD_BYTES>()
         .0
