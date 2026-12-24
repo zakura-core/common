@@ -103,6 +103,16 @@ fn bit_sumcheck(
     } = claim;
     let (mut rows, columns): (Vec<_>, Vec<_>) = terms.into_iter().unzip();
     let mut combined = witness.map(|witness| {
+        #[cfg(feature = "multicore")]
+        if columns.len() >= 2
+            && cfg!(feature = "experimental-circuit")
+            && crate::multicore::current_num_threads() > 1
+        {
+            return columns
+                .par_iter()
+                .map(|weights| RowWitness::new(shape, weights, witness))
+                .collect::<Vec<_>>();
+        }
         columns
             .iter()
             .map(|weights| RowWitness::new(shape, weights, witness))
@@ -501,7 +511,22 @@ fn verify_bit_sumcheck(
     let rows = equality_table(row_point);
     let columns = equality_table(column_point);
     let mut weight = terms.into_iter().fold(F::ZERO, |value, (r, c)| {
-        value + dot(&rows, &r) * dot(&columns, &c)
+        #[cfg(feature = "multicore")]
+        let row_dot = if rows.len() >= 8192
+            && cfg!(feature = "experimental-circuit")
+            && crate::multicore::current_num_threads() > 1
+        {
+            let chunk = rows.len().div_ceil(12).max(2048);
+            rows.par_chunks(chunk)
+                .zip(r.par_chunks(chunk))
+                .map(|(a, b)| dot(a, b))
+                .the_best_reduce(|| F::ZERO, |a, b| a + b)
+        } else {
+            dot(&rows, &r)
+        };
+        #[cfg(not(feature = "multicore"))]
+        let row_dot = dot(&rows, &r);
+        value + row_dot * dot(&columns, &c)
     });
     if let Some(binary) = binary {
         weight += binary.evaluate(&rows, &columns);
@@ -545,7 +570,26 @@ fn round(values: &[F], weights: &[F]) -> [F; 2] {
     }
     const BLOCK: usize = 1 << 10;
     #[cfg(feature = "multicore")]
-    let blocks = values.par_chunks(BLOCK).zip(weights.par_chunks(BLOCK));
+    let s2 = cfg!(feature = "experimental-circuit");
+    #[cfg(feature = "multicore")]
+    if s2 && (values.len() < 4096 || crate::multicore::current_num_threads() == 1) {
+        let mut endpoint = ProductSum::default();
+        let mut quadratic = ProductSum::default();
+        let (pairs, _) = values.as_chunks::<2>();
+        for (a, b) in pairs.iter().zip(weights.as_chunks::<2>().0) {
+            endpoint.add(a[0], b[0]);
+            quadratic.add(a[0] + a[1], b[0] + b[1]);
+        }
+        return [endpoint.sum(), quadratic.sum()];
+    }
+    #[cfg(feature = "multicore")]
+    let chunk = if s2 {
+        (values.len().div_ceil(12).max(BLOCK) + 1) & !1
+    } else {
+        BLOCK
+    };
+    #[cfg(feature = "multicore")]
+    let blocks = values.par_chunks(chunk).zip(weights.par_chunks(chunk));
     #[cfg(not(feature = "multicore"))]
     let blocks = values.chunks(BLOCK).zip(weights.chunks(BLOCK));
     blocks
@@ -570,6 +614,24 @@ fn bind(values: &mut Vec<F>, x: F) {
     if crate::binary_field::opt_f_enabled() {
         binary_field::bind_pairs_in_place(values, x);
         values.truncate(values.len() / 2);
+        return;
+    }
+    #[cfg(feature = "multicore")]
+    if values.len() >= 8192
+        && cfg!(feature = "experimental-circuit")
+        && crate::multicore::current_num_threads() > 1
+    {
+        let chunk = (values.len().div_ceil(12).max(2048) + 1) & !1;
+        let next: Vec<F> = values
+            .par_chunks(chunk)
+            .flat_map_iter(|part| {
+                part.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(move |pair| interpolate(pair[0], pair[1], x))
+            })
+            .collect();
+        *values = next;
         return;
     }
     for i in 0..values.len() / 2 {
@@ -609,9 +671,34 @@ impl<'a> RowWitness<'a> {
                 let select = |weight: F, bits: u64| {
                     F::from_bits(weight.bits() & 0u128.wrapping_sub(u128::from(bits & 1)))
                 };
+                let (blocks, _) = weights.as_chunks::<{ u64::BITS as usize }>();
+                #[cfg(feature = "multicore")]
+                if words.len() >= 256
+                    && cfg!(feature = "experimental-circuit")
+                    && crate::multicore::current_num_threads() > 1
+                {
+                    let chunk = words.len().div_ceil(12).max(64);
+                    let [endpoint, quadratic] = words
+                        .par_chunks(chunk)
+                        .zip(blocks.par_chunks(chunk))
+                        .map(|(w_chunk, b_chunk)| {
+                            let mut endpoint = F::ZERO;
+                            let mut quadratic = F::ZERO;
+                            for (&bits, weights) in w_chunk.iter().zip(b_chunk) {
+                                let mut bits = bits;
+                                for pair in weights.as_chunks::<2>().0 {
+                                    endpoint += select(pair[0], bits);
+                                    quadratic += select(pair[0] + pair[1], bits ^ (bits >> 1));
+                                    bits >>= 2;
+                                }
+                            }
+                            [endpoint, quadratic]
+                        })
+                        .the_best_reduce(|| [F::ZERO; 2], sum_pair);
+                    return [endpoint * *coefficient, quadratic * *coefficient];
+                }
                 let mut endpoint = F::ZERO;
                 let mut quadratic = F::ZERO;
-                let (blocks, _) = weights.as_chunks::<{ u64::BITS as usize }>();
                 for (&bits, weights) in words.iter().zip(blocks) {
                     let mut bits = bits;
                     for pair in weights.as_chunks::<2>().0 {
@@ -630,16 +717,47 @@ impl<'a> RowWitness<'a> {
             return self.round(weights);
         };
         let width = 1 << rounds;
+        let per_word = u64::BITS as usize / width;
+        #[cfg(feature = "multicore")]
+        if words.len() >= 256
+            && cfg!(feature = "experimental-circuit")
+            && crate::multicore::current_num_threads() > 1
+        {
+            let use_f = crate::binary_field::opt_f_enabled();
+            let chunk = words.len().div_ceil(12).max(64);
+            let [endpoint, quadratic] = words
+                .par_chunks(chunk)
+                .zip(weights.par_chunks(chunk * per_word))
+                .map(|(w_chunk, wt_chunk)| {
+                    if use_f {
+                        return binary_field::ring_switch_packed_round(
+                            w_chunk, wt_chunk, lookup, width,
+                        );
+                    }
+                    let mut endpoint = ProductSum::default();
+                    let mut quadratic = ProductSum::default();
+                    for (&word, weights) in w_chunk.iter().zip(wt_chunk.chunks_exact(per_word)) {
+                        let mut bits = word;
+                        for pair in weights.as_chunks::<2>().0 {
+                            let a0 = lookup[usize::from(bits as u8)];
+                            let a1 = lookup[usize::from((bits >> width) as u8)];
+                            endpoint.add(a0, pair[0]);
+                            quadratic.add(a0 + a1, pair[0] + pair[1]);
+                            bits >>= 2 * width;
+                        }
+                    }
+                    [endpoint.sum(), quadratic.sum()]
+                })
+                .the_best_reduce(|| [F::ZERO; 2], sum_pair);
+            return [endpoint * *coefficient, quadratic * *coefficient];
+        }
         if crate::binary_field::opt_f_enabled() {
             let [e, q] = binary_field::ring_switch_packed_round(words, weights, lookup, width);
             return [e * *coefficient, q * *coefficient];
         }
         let mut endpoint = ProductSum::default();
         let mut quadratic = ProductSum::default();
-        for (&word, weights) in words
-            .iter()
-            .zip(weights.chunks_exact(u64::BITS as usize / width))
-        {
+        for (&word, weights) in words.iter().zip(weights.chunks_exact(per_word)) {
             let mut bits = word;
             for pair in weights.as_chunks::<2>().0 {
                 let a0 = lookup[usize::from(bits as u8)];

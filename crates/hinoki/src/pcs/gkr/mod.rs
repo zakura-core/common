@@ -157,23 +157,47 @@ impl<'a> Forest<'a> {
         // Transpose groups of 64 columns into row masks. Grids with fewer
         // than eight columns can read the bits directly.
         let columns = if active_columns >= 8 {
-            (0..active_columns.div_ceil(64))
-                .into_par_iter()
-                .map(|block| {
-                    let mut rows = vec![0u64; shape.rows()];
-                    let start = block * 64;
-                    let end = (start + 64).min(active_columns);
-                    let words = shape.rows() / 64;
-                    let columns = &witness.words[start * words..end * words];
-                    for (i, chunk) in rows.as_chunks_mut::<64>().0.iter_mut().enumerate() {
-                        for (word, column) in chunk.iter_mut().zip(columns.chunks_exact(words)) {
-                            *word = column[i];
-                        }
-                        transpose(chunk);
+            let blocks = active_columns.div_ceil(64);
+            let words = shape.rows() / 64;
+            let transpose_block = |block: usize| {
+                let mut rows = vec![0u64; shape.rows()];
+                let start = block * 64;
+                let end = (start + 64).min(active_columns);
+                let columns = &witness.words[start * words..end * words];
+                #[cfg(feature = "multicore")]
+                if words >= 128
+                    && cfg!(feature = "experimental-circuit")
+                    && crate::multicore::current_num_threads() > 1
+                {
+                    let min_len = words.div_ceil(12).max(16);
+                    rows.par_chunks_exact_mut(64)
+                        .enumerate()
+                        .with_min_len(min_len)
+                        .for_each(|(i, chunk)| {
+                            for (word, column) in chunk.iter_mut().zip(columns.chunks_exact(words))
+                            {
+                                *word = column[i];
+                            }
+                            transpose(chunk);
+                        });
+                    return rows;
+                }
+                for (i, chunk) in rows.as_chunks_mut::<64>().0.iter_mut().enumerate() {
+                    for (word, column) in chunk.iter_mut().zip(columns.chunks_exact(words)) {
+                        *word = column[i];
                     }
-                    rows
-                })
-                .collect()
+                    transpose(chunk);
+                }
+                rows
+            };
+            #[cfg(feature = "multicore")]
+            if cfg!(feature = "experimental-circuit") && blocks == 1 {
+                vec![transpose_block(0)]
+            } else {
+                (0..blocks).into_par_iter().map(transpose_block).collect()
+            }
+            #[cfg(not(feature = "multicore"))]
+            (0..blocks).map(transpose_block).collect()
         } else {
             Vec::new()
         };
@@ -228,28 +252,54 @@ impl<'a> Forest<'a> {
         for _ in 4..shape.rows_log - 1 {
             let children = forest.internal.last().unwrap();
             let (left, right) = children.split_at(children.len() / 2);
-            let layer = if crate::binary_field::opt_f_enabled() {
+            let next_layer = if crate::binary_field::opt_f_enabled() {
                 let mut out = vec![F::ZERO; left.len()];
-                const CHUNK: usize = 2048;
                 #[cfg(feature = "multicore")]
-                let iter = left
-                    .par_chunks(CHUNK)
-                    .zip(right.par_chunks(CHUNK))
-                    .zip(out.par_chunks_mut(CHUNK));
+                let use_par = !cfg!(feature = "experimental-circuit")
+                    || (left.len() >= 2048 && crate::multicore::current_num_threads() > 1);
                 #[cfg(not(feature = "multicore"))]
-                let iter = left
-                    .chunks(CHUNK)
-                    .zip(right.chunks(CHUNK))
-                    .zip(out.chunks_mut(CHUNK));
-                iter.for_each(|((l, r), o)| binary_field::mul_slices(l, r, o));
+                let use_par = false;
+                if use_par {
+                    #[cfg(feature = "multicore")]
+                    {
+                        let chunk = if cfg!(feature = "experimental-circuit") {
+                            left.len().div_ceil(12).max(1024)
+                        } else {
+                            2048
+                        };
+                        left.par_chunks(chunk)
+                            .zip(right.par_chunks(chunk))
+                            .zip(out.par_chunks_mut(chunk))
+                            .for_each(|((l, r), o)| binary_field::mul_slices(l, r, o));
+                    }
+                } else {
+                    binary_field::mul_slices(left, right, &mut out);
+                }
                 out
             } else {
-                left.into_par_iter()
-                    .zip(right)
-                    .map(|(&a, &b)| a * b)
-                    .collect()
+                #[cfg(feature = "multicore")]
+                if cfg!(feature = "experimental-circuit")
+                    && (left.len() < 2048 || crate::multicore::current_num_threads() == 1)
+                {
+                    left.iter().zip(right).map(|(&a, &b)| a * b).collect()
+                } else {
+                    let min_len = if cfg!(feature = "experimental-circuit") {
+                        left.len().div_ceil(12).max(1024)
+                    } else {
+                        1
+                    };
+                    left.into_par_iter()
+                        .zip(right)
+                        .with_min_len(min_len)
+                        .map(|(&a, &b)| a * b)
+                        .collect()
+                }
+                #[cfg(not(feature = "multicore"))]
+                {
+                    left.iter().zip(right).map(|(&a, &b)| a * b).collect()
+                }
             };
-            forest.internal.push(layer);
+            forest.internal.push(next_layer);
         }
         forest
     }
@@ -1263,28 +1313,61 @@ impl RoundWeights {
     fn evaluate(&self, a: &[F], b: &[F]) -> [F; 2] {
         let half = a.len() / 2;
         let size = self.low.len();
-        let mut coefficients = (&self.high)
-            .into_par_iter()
-            .enumerate()
-            .map(|(block, &high)| {
-                let start = block * size;
-                if crate::binary_field::opt_f_enabled() {
-                    let [e, q] = binary_field::gkr_eval_block(
-                        &self.low,
-                        &a[start..start + size],
-                        &a[start + half..start + half + size],
-                        &b[start..start + size],
-                        &b[start + half..start + half + size],
-                        self.send_one,
-                    );
-                    return [e * high, q * high];
-                }
-                self.block(high, |j| {
-                    let i = start + j;
-                    [a[i], a[i + half], b[i], b[i + half]]
-                })
+        let use_f = crate::binary_field::opt_f_enabled();
+        let eval_block = |block: usize, high: F| {
+            let start = block * size;
+            if use_f {
+                let [e, q] = binary_field::gkr_eval_block(
+                    &self.low,
+                    &a[start..start + size],
+                    &a[start + half..start + half + size],
+                    &b[start..start + size],
+                    &b[start + half..start + half + size],
+                    self.send_one,
+                );
+                return [e * high, q * high];
+            }
+            self.block(high, |j| {
+                let i = start + j;
+                [a[i], a[i + half], b[i], b[i + half]]
             })
-            .the_best_reduce(|| [F::ZERO; 2], add_round);
+        };
+        #[cfg(feature = "multicore")]
+        let s2 = cfg!(feature = "experimental-circuit");
+        #[cfg(feature = "multicore")]
+        let use_par = !s2
+            || (self.high.len() * size >= 2048
+                && self.high.len() >= 2
+                && crate::multicore::current_num_threads() > 1);
+        #[cfg(feature = "multicore")]
+        let mut coefficients = if use_par {
+            let min_len = if s2 {
+                self.high.len().div_ceil(12).max(1)
+            } else {
+                1
+            };
+            (&self.high)
+                .into_par_iter()
+                .enumerate()
+                .with_min_len(min_len)
+                .map(|(block, &high)| eval_block(block, high))
+                .the_best_reduce(|| [F::ZERO; 2], add_round)
+        } else {
+            self.high
+                .iter()
+                .enumerate()
+                .fold([F::ZERO; 2], |acc, (block, &high)| {
+                    add_round(acc, eval_block(block, high))
+                })
+        };
+        #[cfg(not(feature = "multicore"))]
+        let mut coefficients = self
+            .high
+            .iter()
+            .enumerate()
+            .fold([F::ZERO; 2], |acc, (block, &high)| {
+                add_round(acc, eval_block(block, high))
+            });
         coefficients[0] += self.constant;
         coefficients
     }
@@ -1306,48 +1389,76 @@ impl RoundWeights {
         let (b2, b3) = right_hi.split_at(half / 2);
         let size = self.low.len();
         #[cfg(feature = "multicore")]
-        let blocks = a0
-            .par_chunks_exact_mut(size)
-            .zip(a1.par_chunks_exact_mut(size))
-            .zip(b0.par_chunks_exact_mut(size))
-            .zip(b1.par_chunks_exact_mut(size));
+        let s2 = cfg!(feature = "experimental-circuit");
+        #[cfg(feature = "multicore")]
+        let use_par = !s2
+            || (self.high.len() * size >= 2048
+                && self.high.len() >= 2
+                && crate::multicore::current_num_threads() > 1);
+        let use_f = crate::binary_field::opt_f_enabled();
+        let fold_block = |block: usize, a0: &mut [F], a1: &mut [F], b0: &mut [F], b1: &mut [F]| {
+            let start = block * size;
+            if use_f {
+                let [e, q] = binary_field::gkr_fold_round_block(
+                    &self.low,
+                    a0,
+                    a1,
+                    b0,
+                    b1,
+                    &a2[start..start + size],
+                    &a3[start..start + size],
+                    &b2[start..start + size],
+                    &b3[start..start + size],
+                    challenge,
+                    self.send_one,
+                );
+                let high = self.high[block];
+                return [e * high, q * high];
+            }
+            self.block(self.high[block], |i| {
+                let j = start + i;
+                a0[i] = interpolate(a0[i], a2[j], challenge);
+                a1[i] = interpolate(a1[i], a3[j], challenge);
+                b0[i] = interpolate(b0[i], b2[j], challenge);
+                b1[i] = interpolate(b1[i], b3[j], challenge);
+                [a0[i], a1[i], b0[i], b1[i]]
+            })
+        };
+        #[cfg(feature = "multicore")]
+        let mut coefficients = if use_par {
+            let min_len = if s2 {
+                self.high.len().div_ceil(12).max(1)
+            } else {
+                1
+            };
+            a0.par_chunks_exact_mut(size)
+                .zip(a1.par_chunks_exact_mut(size))
+                .zip(b0.par_chunks_exact_mut(size))
+                .zip(b1.par_chunks_exact_mut(size))
+                .enumerate()
+                .with_min_len(min_len)
+                .map(|(block, (((a0, a1), b0), b1))| fold_block(block, a0, a1, b0, b1))
+                .the_best_reduce(|| [F::ZERO; 2], add_round)
+        } else {
+            a0.chunks_exact_mut(size)
+                .zip(a1.chunks_exact_mut(size))
+                .zip(b0.chunks_exact_mut(size))
+                .zip(b1.chunks_exact_mut(size))
+                .enumerate()
+                .fold([F::ZERO; 2], |acc, (block, (((a0, a1), b0), b1))| {
+                    add_round(acc, fold_block(block, a0, a1, b0, b1))
+                })
+        };
         #[cfg(not(feature = "multicore"))]
-        let blocks = a0
+        let mut coefficients = a0
             .chunks_exact_mut(size)
             .zip(a1.chunks_exact_mut(size))
             .zip(b0.chunks_exact_mut(size))
-            .zip(b1.chunks_exact_mut(size));
-        let mut coefficients = blocks
+            .zip(b1.chunks_exact_mut(size))
             .enumerate()
-            .map(|(block, (((a0, a1), b0), b1))| {
-                let start = block * size;
-                if crate::binary_field::opt_f_enabled() {
-                    let [e, q] = binary_field::gkr_fold_round_block(
-                        &self.low,
-                        a0,
-                        a1,
-                        b0,
-                        b1,
-                        &a2[start..start + size],
-                        &a3[start..start + size],
-                        &b2[start..start + size],
-                        &b3[start..start + size],
-                        challenge,
-                        self.send_one,
-                    );
-                    let high = self.high[block];
-                    return [e * high, q * high];
-                }
-                self.block(self.high[block], |i| {
-                    let j = start + i;
-                    a0[i] = interpolate(a0[i], a2[j], challenge);
-                    a1[i] = interpolate(a1[i], a3[j], challenge);
-                    b0[i] = interpolate(b0[i], b2[j], challenge);
-                    b1[i] = interpolate(b1[i], b3[j], challenge);
-                    [a0[i], a1[i], b0[i], b1[i]]
-                })
-            })
-            .the_best_reduce(|| [F::ZERO; 2], add_round);
+            .fold([F::ZERO; 2], |acc, (block, (((a0, a1), b0), b1))| {
+                add_round(acc, fold_block(block, a0, a1, b0, b1))
+            });
         coefficients[0] += self.constant;
         (coefficients, left, right)
     }

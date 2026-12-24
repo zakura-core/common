@@ -181,6 +181,35 @@ pub(super) fn reduce(
         }
         sums
     } else {
+        #[cfg(feature = "multicore")]
+        if cfg!(feature = "experimental-circuit") && crate::multicore::current_num_threads() > 1 {
+            (0..LANES)
+                .into_par_iter()
+                .with_min_len(LANES.div_ceil(12))
+                .map(|i| {
+                    let beta = F::from_bits(1 << i);
+                    claim.lane_weights.iter().zip(&basis.dual).fold(
+                        F::ZERO,
+                        |sum, (&weight, &dual)| {
+                            sum + dual * batch.at(0, &(beta * weight).to_bytes())
+                        },
+                    )
+                })
+                .collect::<Vec<_>>()
+        } else {
+            (0..LANES)
+                .map(|i| {
+                    let beta = F::from_bits(1 << i);
+                    claim.lane_weights.iter().zip(&basis.dual).fold(
+                        F::ZERO,
+                        |sum, (&weight, &dual)| {
+                            sum + dual * batch.at(0, &(beta * weight).to_bytes())
+                        },
+                    )
+                })
+                .collect::<Vec<_>>()
+        }
+        #[cfg(not(feature = "multicore"))]
         (0..LANES)
             .map(|i| {
                 let beta = F::from_bits(1 << i);
