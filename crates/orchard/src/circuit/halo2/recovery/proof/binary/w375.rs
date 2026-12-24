@@ -72,7 +72,15 @@ impl Position {
     }
     fn address(&self, kind: u8, middle: usize, last: &Index) -> Bits {
         let mut v = bytes(&[self.layer, 0, 0, 0, 0]);
-        let big = |x: &Index| x.chunks_exact(8).rev().flatten().cloned().collect::<Bits>();
+        let big = |x: &Index| {
+            x.as_chunks::<8>()
+                .0
+                .iter()
+                .rev()
+                .flatten()
+                .cloned()
+                .collect::<Bits>()
+        };
         v.extend(big(&self.tree));
         v.extend(bytes(&[kind]));
         if kind == 2 {
@@ -128,7 +136,7 @@ impl Hashes {
         path: &[Wire],
         kind: u8,
     ) -> Bits {
-        for (level, other) in path.chunks_exact(NODE).enumerate() {
+        for (level, other) in path.as_chunks::<NODE>().0.iter().enumerate() {
             let mut pair = vec![Wire::constant(false); 2 * NODE];
             for i in 0..NODE {
                 let delta = g.xor(&node[i], &other[i]).unwrap();
