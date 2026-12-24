@@ -777,7 +777,11 @@ jobs:
   # minutes in a debug build. They are feature-gated out of `cargo test` and run here in
   # release mode, where they take a few minutes.
   orchard-recovery-test:
-    name: orchard / Recovery circuit tests
+    name: orchard / Recovery circuit tests (${{ matrix.feature }})
+    strategy:
+      fail-fast: false
+      matrix:
+        feature: [recovery-circuit, experimental-hinoki]
     needs: changes
     if: needs.changes.outputs.orchard == 'true' || needs.changes.outputs.hinoki == 'true'
     runs-on: ubuntu-latest
@@ -790,12 +794,12 @@ jobs:
       - name: Restore Rust build caches
         uses: ./.github/actions/rust-cache
         with:
-          key: orchard-recovery
+          key: orchard-recovery-${{ matrix.feature }}
       - name: Run tests
         run: >-
           cargo +stable test --verbose --release
           -p zakura-orchard
-          --features recovery-circuit,test-rigidity
+          --features ${{ matrix.feature }},test-rigidity
           --lib circuit::halo2::recovery
       - name: Verify working directory is clean
         run: git diff --exit-code
@@ -1011,6 +1015,16 @@ jobs:
             target: x86_64-unknown-linux-gnu
             rustflags: ""
             features: --features runtime-pclmul
+          - name: x86-64 with all Hinoki features
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: ""
+            features: --all-features
+          - name: x86-64 with serial Hinoki experiments
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: ""
+            features: --no-default-features --features experimental-field,experimental-hash,experimental-circuit,device-key
           - name: x86-64 with pclmulqdq
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
