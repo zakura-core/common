@@ -1078,9 +1078,14 @@ impl VerifierProjection<'_> {
         }
         #[cfg(feature = "multicore")]
         if terms.len() >= 2048 && crate::multicore::current_num_threads() > 1 {
+            struct TermJob<'a> {
+                slice: &'a [(usize, u64)],
+                k_base: usize,
+                slice_start: usize,
+                dst: &'a mut [F],
+            }
             let chunk_size = terms.len().div_ceil(12).max(1024);
-            let mut jobs: Vec<(&[(usize, u64)], usize, usize, &mut [F])> =
-                Vec::with_capacity(terms.len().div_ceil(chunk_size));
+            let mut jobs = Vec::with_capacity(terms.len().div_ceil(chunk_size));
             let mut rest_pad = region_pad;
             let mut cursor_bit = region_start;
             let mut offset = 0;
@@ -1091,24 +1096,29 @@ impl VerifierProjection<'_> {
                 let last_b = slice[slice.len() - 1].0;
                 let (_, tail) = rest_pad.split_at_mut(first_b - cursor_bit);
                 let (dst, next_rest) = tail.split_at_mut(last_b - first_b + 1);
-                jobs.push((slice, k_base + offset, first_b, dst));
+                jobs.push(TermJob {
+                    slice,
+                    k_base: k_base + offset,
+                    slice_start: first_b,
+                    dst,
+                });
                 rest_pad = next_rest;
                 cursor_bit = last_b + 1;
                 offset = end;
             }
-            jobs.into_par_iter().for_each(|(slice, kb, sb, dst)| {
-                self.project_sorted_chunk(slice, kb, scale0, scale1, sb, dst);
+            jobs.into_par_iter().for_each(|job| {
+                self.project_sorted_chunk(
+                    job.slice,
+                    job.k_base,
+                    scale0,
+                    scale1,
+                    job.slice_start,
+                    job.dst,
+                );
             });
             return;
         }
-        self.project_sorted_chunk(
-            terms,
-            k_base,
-            scale0,
-            scale1,
-            region_start,
-            region_pad,
-        );
+        self.project_sorted_chunk(terms, k_base, scale0, scale1, region_start, region_pad);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1364,12 +1374,12 @@ impl VerifierProjection<'_> {
 
             // 3. Two fp64 equation congruences.
             let target_coords = checks.equation.target.raw_coordinates();
-            for coord in 0..COORDINATES {
+            for (coord, &target_coord) in target_coords.iter().enumerate() {
                 let (s0, s1) = self.congruence_scales(prime_fingerprints::COUNT + coord);
                 let masked = checks.fp64_masked[coord];
                 let const_val = negative_image(
                     self.powers,
-                    u128::from(target_coords[coord]) + u128::from(MODULUS) * u128::from(masked),
+                    u128::from(target_coord) + u128::from(MODULUS) * u128::from(masked),
                 );
                 local_target += s0 * self.row_low[0] * (const_val + F::ONE);
 
@@ -1519,7 +1529,8 @@ pub(super) fn reduce(
             let start = pad + 64 * (1 + prime_fingerprints::COUNT + i);
             *dst = masked_quotient(exchange, start, None)?;
         }
-        let prime_len = 1 + bridge.column_terms.len() + bridge.pad_runs.len() * 256 + 2 * QUOTIENT_BITS;
+        let prime_len =
+            1 + bridge.column_terms.len() + bridge.pad_runs.len() * 256 + 2 * QUOTIENT_BITS;
         if prime_len > 2 * shape.rows()
             || equation
                 .terms
@@ -1986,13 +1997,11 @@ mod tests {
 
     #[test]
     fn direct_verifier_projection_matches_reference_including_branch_straddling() {
+        use crate::{BinaryCircuit, HinokiKey, InstanceShape, InstanceValue, OpeningProfile};
         use halo2_proofs::{
             circuit::{Layouter, SimpleFloorPlanner, Value},
             plonk::{Advice, Circuit, Column, ConstraintSystem, Error, Instance, Selector},
             poly::Rotation,
-        };
-        use crate::{
-            BinaryCircuit, HinokiKey, InstanceShape, InstanceValue, OpeningProfile,
         };
 
         #[derive(Clone)]
@@ -2028,7 +2037,13 @@ mod tests {
                         q * (a.clone() * b.clone() * c - a * b * Fp::from(6)),
                     ]
                 });
-                Cfg { a, b, c, q, pub_col }
+                Cfg {
+                    a,
+                    b,
+                    c,
+                    q,
+                    pub_col,
+                }
             }
             fn synthesize(&self, cfg: Cfg, mut layouter: impl Layouter<Fp>) -> Result<(), Error> {
                 let cell = layouter.assign_region(
@@ -2039,12 +2054,8 @@ mod tests {
                             cfg.q.enable(&mut r, row)?;
                             r.assign_advice(|| "a", cfg.a, row, || Value::known(Fp::from(2)))?;
                             r.assign_advice(|| "b", cfg.b, row, || Value::known(Fp::from(3)))?;
-                            let c = r.assign_advice(
-                                || "c",
-                                cfg.c,
-                                row,
-                                || Value::known(Fp::from(6)),
-                            )?;
+                            let c =
+                                r.assign_advice(|| "c", cfg.c, row, || Value::known(Fp::from(6)))?;
                             if row == 0 {
                                 first = Some(c);
                             }
@@ -2163,9 +2174,7 @@ mod tests {
                 let start = layout.first_bit + WORD_BITS * i;
                 let bits = layout.fold_bits();
                 let factors = (0..bits)
-                    .map(|j| {
-                        Factor::power(start + j, POWERS.bit_image(j, (masked >> j) & 1 != 0))
-                    })
+                    .map(|j| Factor::power(start + j, POWERS.bit_image(j, (masked >> j) & 1 != 0)))
                     .collect();
                 ref_trees.push(Tree {
                     lane: width + layout.lane(i),
@@ -2277,8 +2286,14 @@ mod tests {
             assert_eq!(got_target, expected_target, "rows_log={rows_log}");
             assert_eq!(got_pad, expected_pad, "rows_log={rows_log}");
         }
-        assert!(saw_prime_straddle, "expected prime congruence to straddle shape.rows()");
-        assert!(saw_fp64_straddle, "expected fp64 congruence to straddle shape.rows()");
+        assert!(
+            saw_prime_straddle,
+            "expected prime congruence to straddle shape.rows()"
+        );
+        assert!(
+            saw_fp64_straddle,
+            "expected fp64 congruence to straddle shape.rows()"
+        );
     }
 }
 
