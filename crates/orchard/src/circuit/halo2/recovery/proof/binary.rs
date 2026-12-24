@@ -56,6 +56,26 @@ pub(super) fn compile(
     hashes: &[CapturedHash],
     prf_budget: usize,
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
+    let mut builder = bind_paths(circuit, leaves, roots)?;
+    builder.circuit = builder.circuit.with_word_additions(0, prf_budget);
+    let mut hash_bytes = Vec::with_capacity(hashes.len());
+    for hash in hashes {
+        hash.bind(&mut builder.circuit)?;
+        hash_bytes.push(hash.message_bytes());
+    }
+    let circuit = builder.circuit.build()?;
+    let recipe = Recipe {
+        input_count: circuit.input_count(),
+        hash_bytes,
+    };
+    Ok((circuit, recipe))
+}
+
+fn bind_paths(
+    circuit: BinaryCircuitBuilder,
+    leaves: [[CellAddress; LEAF_FIELDS]; NOTES],
+    roots: [[CellAddress; ROOT_LIMBS]; NOTES],
+) -> Result<Builder, &'static str> {
     // Each path must bind its own leaf and root cells. The two notes can
     // have equal values, so check physical addresses before allocating wires.
     let mut cells = BTreeSet::new();
@@ -83,18 +103,7 @@ pub(super) fn compile(
             builder.circuit.bind(cell, bits)?;
         }
     }
-    builder.circuit = builder.circuit.with_word_additions(0, prf_budget);
-    let mut hash_bytes = Vec::with_capacity(hashes.len());
-    for hash in hashes {
-        hash.bind(&mut builder.circuit)?;
-        hash_bytes.push(hash.message_bytes());
-    }
-    let circuit = builder.circuit.build()?;
-    let recipe = Recipe {
-        input_count: circuit.input_count(),
-        hash_bytes,
-    };
-    Ok((circuit, recipe))
+    Ok(builder)
 }
 
 impl Recipe {

@@ -195,6 +195,8 @@ const ROOT_REGION: &str = "BLAKE2s-256 recovery root";
 /// Configuration of the IronwoodJoinSplit circuit.
 #[derive(Clone)]
 struct Config {
+    #[cfg(all(test, feature = "bench-bonsai-lite"))]
+    sighash: Column<InstanceColumn>,
     primary: Column<InstanceColumn>,
     advices: [Column<Advice>; crate::backend::sinsemilla::K],
     /// The leaf and root cells of both paths, which only the binary circuit constrains.
@@ -256,6 +258,8 @@ impl Config {
         // has its own lane for the three additional BLAKE2b compressions.
         let output_hashes = core::array::from_fn(|_| first_hash.second_lane(meta));
         Self {
+            #[cfg(all(test, feature = "bench-bonsai-lite"))]
+            sighash,
             primary,
             advices,
             membership,

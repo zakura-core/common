@@ -795,7 +795,7 @@ jobs:
         run: >-
           cargo +stable test --verbose --release
           -p zakura-orchard
-          --features recovery-circuit,test-rigidity
+          --features recovery-circuit,bench-bonsai-lite,test-rigidity
           --lib circuit::halo2::recovery
       - name: Verify working directory is clean
         run: git diff --exit-code
