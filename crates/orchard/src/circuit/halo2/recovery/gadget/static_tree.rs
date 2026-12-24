@@ -10,32 +10,32 @@
 //!
 //! That is the tree of the specification, except for its hash. The specification has the
 //! address in the key of BLAKE3. This has BLAKE2s-256, as the Ironwood tree of
-//! [`super::tree`] does, with a shorter form of the address in its personalization.
+//! the JoinSplit does, with a shorter form of the address in its personalization.
 
 use alloc::vec::Vec;
 
 use crate::note::ExtractedNoteCommitment;
 
-use super::{
+use super::super::ironwood_join_split::{
     FIELD_BYTES,
     tree::{Digest, Personalization, tree_hash},
 };
 
 /// The height of the tree. The specification has not fixed it. It must cover every position
 /// that the pool used before it closed, and this is the height that its cost model takes.
-pub(super) const DEPTH: usize = 27;
+pub(crate) const DEPTH: usize = 27;
 
 /// A closed pool, by its byte in the addresses of its tree. The compiler refuses two pools
 /// with the same byte.
 #[derive(Clone, Copy)]
 #[repr(u8)]
-pub(super) enum Pool {
+pub(crate) enum Pool {
     Orchard = b'O',
 }
 
 impl Pool {
     /// The identifier of the pool in the specification.
-    pub(super) fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Orchard => "Orchard",
         }
@@ -44,15 +44,15 @@ impl Pool {
 
 /// The layer of the hashes of the leaves' contents. The layer of a node is its level, from
 /// zero for the parents of the leaves.
-pub(super) const LEAF_LAYER: u8 = 0xff;
+pub(crate) const LEAF_LAYER: u8 = 0xff;
 const _: () = assert!(DEPTH <= u32::BITS as usize);
 
 /// The part of a note ciphertext that holds the note itself, without its memo.
-pub(super) const CIPHERTEXT_BYTES: usize = 52;
-pub(super) const LEAF_BYTES: usize = 2 * FIELD_BYTES + CIPHERTEXT_BYTES;
+pub(crate) const CIPHERTEXT_BYTES: usize = 52;
+pub(crate) const LEAF_BYTES: usize = 2 * FIELD_BYTES + CIPHERTEXT_BYTES;
 
 /// The start of an address, before its position: the pool and the layer.
-pub(super) fn domain(pool: Pool, layer: u8) -> [u8; 4] {
+pub(crate) fn domain(pool: Pool, layer: u8) -> [u8; 4] {
     [b'S', b'T', pool as u8, layer]
 }
 
@@ -75,11 +75,11 @@ fn node(pool: Pool, level: usize, position: u32, left: &Digest, right: Option<&D
 
 /// What the tree keeps of a note: its commitment, and what its owner needs to decrypt it.
 #[derive(Clone, Copy)]
-pub(super) struct StaticLeaf {
-    pub(super) cmx: ExtractedNoteCommitment,
+pub(crate) struct StaticLeaf {
+    pub(crate) cmx: ExtractedNoteCommitment,
     /// The encoding of the ephemeral key.
-    pub(super) epk: [u8; FIELD_BYTES],
-    pub(super) ciphertext: [u8; CIPHERTEXT_BYTES],
+    pub(crate) epk: [u8; FIELD_BYTES],
+    pub(crate) ciphertext: [u8; CIPHERTEXT_BYTES],
 }
 
 impl StaticLeaf {
@@ -99,17 +99,17 @@ impl StaticLeaf {
 
 /// A path from a leaf of the tree to its root.
 #[derive(Clone)]
-pub(super) struct StaticPath {
-    pub(super) leaf: StaticLeaf,
-    pub(super) position: u32,
+pub(crate) struct StaticPath {
+    pub(crate) leaf: StaticLeaf,
+    pub(crate) position: u32,
     /// The sibling of the node at each level, from the leaf up. A right child always has one.
-    pub(super) siblings: [Option<Digest>; DEPTH],
+    pub(crate) siblings: [Option<Digest>; DEPTH],
 }
 
 impl StaticPath {
     /// The root that the path computes in the tree of `pool`. There is none if a right child
     /// has no sibling.
-    pub(super) fn root(&self, pool: Pool) -> Option<Digest> {
+    pub(crate) fn root(&self, pool: Pool) -> Option<Digest> {
         let mut digest = self.leaf.digest(pool, self.position);
         for (level, sibling) in self.siblings.iter().enumerate() {
             let (left, right) = if self.position >> level & 1 == 0 {
@@ -124,7 +124,7 @@ impl StaticPath {
 }
 
 /// Every node of a pool's tree, by level.
-pub(super) struct StaticTree {
+pub(crate) struct StaticTree {
     leaves: Vec<StaticLeaf>,
     levels: Vec<Vec<Digest>>,
 }
@@ -132,7 +132,7 @@ pub(super) struct StaticTree {
 impl StaticTree {
     /// Build the tree of `pool` from its leaves in commitment order. There is no tree
     /// without a leaf, or with more leaves than its height allows.
-    pub(super) fn build(pool: Pool, leaves: Vec<StaticLeaf>) -> Option<Self> {
+    pub(crate) fn build(pool: Pool, leaves: Vec<StaticLeaf>) -> Option<Self> {
         if leaves.is_empty() || leaves.len() as u64 > 1 << DEPTH {
             return None;
         }
@@ -155,12 +155,12 @@ impl StaticTree {
         Some(Self { leaves, levels })
     }
 
-    pub(super) fn root(&self) -> Digest {
+    pub(crate) fn root(&self) -> Digest {
         self.levels[DEPTH][0]
     }
 
     /// The path from the leaf at `position`.
-    pub(super) fn path(&self, position: u32) -> Option<StaticPath> {
+    pub(crate) fn path(&self, position: u32) -> Option<StaticPath> {
         let index = position as usize;
         Some(StaticPath {
             leaf: *self.leaves.get(index)?,

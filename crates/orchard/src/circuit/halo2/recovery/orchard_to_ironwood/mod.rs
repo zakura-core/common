@@ -42,7 +42,7 @@
 //! The rest of what [`super`] leaves open applies here too.
 //!
 //! [IronwoodJoinSplit]: super
-//! [`static_tree`]: super::static_tree
+//! [`static_tree`]: super::gadget::static_tree
 
 use alloc::{format, vec::Vec};
 
@@ -58,6 +58,8 @@ use crate::backend::halo2_proofs::{
     circuit::{Layouter, SimpleFloorPlanner, Value},
     plonk::{Circuit, ConstraintSystem, Error},
 };
+use crate::backend::pasta_curves::pallas::{self, Base as Fp, Scalar};
+use crate::circuit::assign_free_advice;
 use crate::constants::{KEY_DIVERSIFICATION_PERSONALIZATION, L_ORCHARD_BASE, OrchardCommitDomains};
 use crate::keys::{Scope, SpendingKey};
 use crate::note::{ExtractedNoteCommitment, Note, Nullifier, Rho};
@@ -65,13 +67,18 @@ use crate::value::ValueSum;
 use zcash_spec::PrfExpand;
 
 use super::{
-    BALANCE_ROW, Cell, Fp, NOTES, NULLIFIER_ROW, OutputNote, SIGHASH_BYTES, Scalar, WORD_BYTES,
-    assign_free_advice, commit_bases, commitment_row, derive_keys,
-    note::{base_bits, point_bits},
-    pallas, public_columns,
-    static_tree::{Pool, StaticPath},
-    tree::RecoveryAnchor,
-    viewing_keys,
+    gadget::{
+        NOTES,
+        static_tree::{Pool, StaticPath},
+    },
+    ironwood_join_split::{
+        BALANCE_ROW, Cell, Config as SharedConfig, NULLIFIER_ROW, OutputNote, SIGHASH_BYTES,
+        WORD_BYTES, commit_bases, commitment_row, derive_keys,
+        note::{base_bits, point_bits},
+        public_columns,
+        tree::RecoveryAnchor,
+        viewing_keys,
+    },
 };
 
 mod binary;
@@ -163,7 +170,7 @@ fn note_words(note: &Note) -> [u64; NOTE_WORDS] {
 /// Configuration of the OrchardToIronwood circuit.
 #[derive(Clone)]
 struct Config {
-    shared: super::Config<NOTES>,
+    shared: SharedConfig<NOTES>,
     swu: SimplifiedSwuConfig,
     words: BoundWordsConfig,
 }
@@ -205,7 +212,7 @@ impl InputNote {
         ivks: &[Cell; 2],
     ) -> Result<OpenedNote, Error> {
         let Config { shared, swu, words } = config;
-        let super::Config {
+        let SharedConfig {
             reduction, curve, ..
         } = shared;
 
@@ -353,7 +360,7 @@ impl Circuit<Fp> for OrchardToIronwood {
     }
 
     fn configure(meta: &mut ConstraintSystem<Fp>) -> Self::Config {
-        let shared = super::Config::configure::<true>(meta);
+        let shared = SharedConfig::configure::<true>(meta);
         let [swu @ .., _] = shared.advices;
         let swu = SimplifiedSwuConfig::configure(meta, swu);
         Config {

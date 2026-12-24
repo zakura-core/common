@@ -17,11 +17,11 @@ use crate::backend::ff::PrimeField;
 pub(super) const DEPTH: usize = MERKLE_DEPTH_ORCHARD;
 const CAPACITY: u64 = 1 << DEPTH;
 /// Three little-endian limbs encode all 256 bits, with the last limb padded to 96 bits.
-pub(super) const ROOT_LIMB_BYTES: usize = 12;
-pub(super) const DIGEST_BYTES: usize = blake2s_simd::OUTBYTES;
+pub(crate) const ROOT_LIMB_BYTES: usize = 12;
+pub(crate) const DIGEST_BYTES: usize = blake2s_simd::OUTBYTES;
 const _: () = assert!(2 * DIGEST_BYTES == blake2s_simd::BLOCKBYTES);
-pub(super) const ROOT_LIMBS: usize = DIGEST_BYTES.div_ceil(ROOT_LIMB_BYTES);
-pub(super) type Digest = [u8; DIGEST_BYTES];
+pub(crate) const ROOT_LIMBS: usize = DIGEST_BYTES.div_ceil(ROOT_LIMB_BYTES);
+pub(crate) type Digest = [u8; DIGEST_BYTES];
 
 /// A path in the Orchard-owned rehashed commitment tree.
 #[derive(Clone)]
@@ -93,7 +93,7 @@ impl LegacyLeaf {
 }
 
 // The final byte of each parent tag is its zero-based height above the leaves.
-pub(super) type Personalization = [u8; blake2s_simd::PERSONALBYTES];
+pub(crate) type Personalization = [u8; blake2s_simd::PERSONALBYTES];
 pub(super) const LEAF_TAG: Personalization = *b"IRW1Leaf";
 const EMPTY_TAG: Personalization = *b"IRW1Empt";
 
@@ -109,7 +109,7 @@ pub(super) fn node_tag(level: usize) -> Personalization {
 }
 
 /// BLAKE2s-256 of `input` under `personal`, which every recovery tree hashes with.
-pub(super) fn tree_hash(personal: Personalization, input: &[u8]) -> Digest {
+pub(crate) fn tree_hash(personal: Personalization, input: &[u8]) -> Digest {
     blake2s_simd::Params::new()
         .hash_length(DIGEST_BYTES)
         .personal(&personal)
@@ -138,8 +138,8 @@ pub(super) fn parent(level: usize, left: Digest, right: Digest) -> Digest {
 
 /// The root of the rehashed tree, which the join-split takes as its anchor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct RecoveryAnchor {
-    pub(super) root: Digest,
+pub(crate) struct RecoveryAnchor {
+    pub(crate) root: Digest,
 }
 
 impl RecoveryAnchor {

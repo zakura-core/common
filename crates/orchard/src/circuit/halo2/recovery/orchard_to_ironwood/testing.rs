@@ -5,6 +5,7 @@ use core::fmt;
 
 use crate::backend::group::GroupEncoding;
 use crate::backend::halo2_proofs::circuit::Value;
+use crate::backend::pasta_curves::pallas;
 use crate::{
     Note, NoteVersion,
     builder::testing::arb_spendable_note,
@@ -21,9 +22,11 @@ use proptest::{
 use zcash_note_encryption::Domain;
 
 use super::super::{
-    NOTES, OutputNote, SIGHASH_BYTES, pallas,
-    static_tree::{CIPHERTEXT_BYTES, Pool, StaticLeaf, StaticTree},
-    tree::RecoveryAnchor,
+    gadget::{
+        NOTES,
+        static_tree::{CIPHERTEXT_BYTES, Pool, StaticLeaf, StaticTree},
+    },
+    ironwood_join_split::{OutputNote, SIGHASH_BYTES, tree::RecoveryAnchor},
 };
 use super::{InputNote, Instance, OrchardToIronwood, output_rho, proof::OrchardRecoveryKey};
 

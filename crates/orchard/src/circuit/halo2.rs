@@ -1719,13 +1719,6 @@ impl Proof {
 #[cfg(all(test, feature = "verifier-fingerprint"))]
 mod fingerprint;
 
-#[cfg(feature = "recovery-circuit")]
-mod recovery;
-
-/// Checked fixtures for benchmarking the experimental recovery provers.
-#[cfg(feature = "recovery-circuit")]
-pub use recovery::{OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture};
-
 #[cfg(all(test, feature = "prover-fingerprint"))]
 mod prover_fingerprint;
 
