@@ -183,12 +183,6 @@ impl<V: DomainVersion> NoteEncryptionDomain<V> {
     pub fn for_compact_action(act: &CompactAction) -> Self {
         Self::from_rho(act.rho())
     }
-
-    /// Constructs a domain that can be used to trial-decrypt an output note whose
-    /// `rho` is known apart from an action, such as a JoinSplit output's.
-    pub fn for_rho(rho: Rho) -> Self {
-        Self::from_rho(rho)
-    }
 }
 
 /// Orchard-specific note encryption logic.
