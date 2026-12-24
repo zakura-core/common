@@ -259,6 +259,12 @@ impl BinaryCircuit {
         self.projection
             .as_ref()
             .and_then(|p| p.aligned_counts())
+            .or_else(|| {
+                self.gates
+                    .is_empty()
+                    .then(|| self.projection.as_ref().map(|p| p.counts()))
+                    .flatten()
+            })
             .unwrap_or((self.gate_count(), self.product_count()))
     }
 
@@ -272,6 +278,18 @@ impl BinaryCircuit {
 
     pub(crate) fn discard_aligned_gates(&mut self) {
         if self.projection.as_ref().is_some_and(|p| p.is_aligned()) {
+            *self = Self {
+                bits: self.bits,
+                projection: self.projection.take(),
+                ..Self::default()
+            };
+        }
+    }
+
+    pub(crate) fn discard_projected_gates(&mut self) {
+        if self.projection.is_some()
+            && (self.hidden.is_empty() || self.projection.as_ref().is_some_and(|p| p.is_aligned()))
+        {
             *self = Self {
                 bits: self.bits,
                 projection: self.projection.take(),

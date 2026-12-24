@@ -414,7 +414,7 @@ impl Plan {
             });
             from = to;
         }
-        Some(Self::new(blocks))
+        Some(Self::new(blocks, (c.gates.len(), c.products.len())))
     }
 }
 

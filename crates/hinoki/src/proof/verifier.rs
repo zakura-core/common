@@ -57,6 +57,9 @@ impl HinokiKey {
     /// mixer. Other layouts retain the gates used by forward evaluation.
     pub fn into_verifier(mut self) -> HinokiVerifier {
         self.relation.discard_witness_program();
+        if cfg!(feature = "experimental-circuit") {
+            self.bits.discard_prover_data();
+        }
         self.advice_selection =
             super::AdviceSelection::new(self.relation.rows, 0, std::iter::empty());
         HinokiVerifier(self)

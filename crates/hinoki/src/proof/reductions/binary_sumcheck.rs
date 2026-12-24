@@ -4,7 +4,10 @@ use crate::{
     BinaryCircuit,
     binary_field::{self, F128 as Gf, ProductSum, equality_table as eq_table, interpolate},
     circuit::{
-        binary_circuit::{Affine, Wire, projection::ProjectedSlots},
+        binary_circuit::{
+            Affine, Wire,
+            projection::{ProjectedSlots, TableWeights, ZeroWeights},
+        },
         relation::{BoundBits, SeparatedBinary},
     },
     multicore::{TheBestReduce, prelude::*},
@@ -12,7 +15,7 @@ use crate::{
     transcript::Blake2sTranscript,
 };
 
-use super::sumcheck::{arity, dot_round, fold_dot_round};
+use super::sumcheck::{arity, dot_round, fold_dot_round, par_fold_dot_round};
 
 #[cfg(test)]
 fn product_sum(left: &[Gf], right: &[Gf]) -> Gf {
@@ -467,22 +470,57 @@ struct ProductTables {
     left_bits: Vec<u8>,
     left: Vec<Gf>,
     right: Vec<Gf>,
+    next_left: Vec<Gf>,
+    next_right: Vec<Gf>,
 }
 
 impl ProductTables {
     const PACKED_ROUNDS: usize = 3;
 
     fn new(source: &ProductSource<'_>, at: Gf) -> Self {
-        let left_bits = source
-            .operands
-            .chunks(8)
-            .map(|operands| {
-                operands
-                    .iter()
-                    .enumerate()
-                    .fold(0, |byte, (i, operand)| byte | (u8::from(operand[0]) << i))
-            })
-            .collect();
+        let left_bits = {
+            #[cfg(feature = "multicore")]
+            let use_par = source.operands.len() >= 16384
+                && cfg!(feature = "experimental-circuit")
+                && crate::multicore::current_num_threads() > 1;
+            #[cfg(feature = "multicore")]
+            if use_par {
+                let min_len = source.operands.len().div_ceil(8).div_ceil(12).max(256);
+                source
+                    .operands
+                    .par_chunks(8)
+                    .with_min_len(min_len)
+                    .map(|operands| {
+                        operands
+                            .iter()
+                            .enumerate()
+                            .fold(0, |byte, (i, operand)| byte | (u8::from(operand[0]) << i))
+                    })
+                    .collect()
+            } else {
+                source
+                    .operands
+                    .chunks(8)
+                    .map(|operands| {
+                        operands
+                            .iter()
+                            .enumerate()
+                            .fold(0, |byte, (i, operand)| byte | (u8::from(operand[0]) << i))
+                    })
+                    .collect()
+            }
+            #[cfg(not(feature = "multicore"))]
+            source
+                .operands
+                .chunks(8)
+                .map(|operands| {
+                    operands
+                        .iter()
+                        .enumerate()
+                        .fold(0, |byte, (i, operand)| byte | (u8::from(operand[0]) << i))
+                })
+                .collect()
+        };
         let right = (0..source.operands.len().div_ceil(2))
             .into_par_iter()
             .map(|pair| {
@@ -494,6 +532,8 @@ impl ProductTables {
             left_bits,
             left: Vec::new(),
             right,
+            next_left: Vec::new(),
+            next_right: Vec::new(),
         }
     }
 
@@ -517,6 +557,36 @@ impl ProductTables {
 
     fn packed_round(&self, point: &[Gf]) -> [Gf; 2] {
         let lookup = Self::lookup(point);
+        #[cfg(feature = "multicore")]
+        if self.right.len() >= 4096
+            && cfg!(feature = "experimental-circuit")
+            && crate::multicore::current_num_threads() > 1
+        {
+            let chunk = (self.right.len().div_ceil(12).max(2048) + 1) & !1;
+            let rounds = point.len();
+            return self
+                .right
+                .par_chunks(chunk)
+                .enumerate()
+                .map(|(chunk_idx, part)| {
+                    let base_pair = chunk_idx * (chunk / 2);
+                    let mut constant = ProductSum::default();
+                    let mut quadratic = ProductSum::default();
+                    for (local_pair, right) in part.chunks(2).enumerate() {
+                        let pair = base_pair + local_pair;
+                        let a0 = self.packed_left(2 * pair, rounds, &lookup);
+                        let (a1, b1) = if let Some(&b1) = right.get(1) {
+                            (self.packed_left(2 * pair + 1, rounds, &lookup), b1)
+                        } else {
+                            (Gf::ZERO, Gf::ZERO)
+                        };
+                        constant.add(a0, right[0]);
+                        quadratic.add(a0 + a1, right[0] + b1);
+                    }
+                    [constant.sum(), quadratic.sum()]
+                })
+                .the_best_reduce(|| [Gf::ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+        }
         let mut constant = ProductSum::default();
         let mut quadratic = ProductSum::default();
         if crate::binary_field::opt_f_enabled() {
@@ -566,10 +636,43 @@ impl ProductTables {
     fn fold(&mut self, point: &[Gf]) -> [Gf; 2] {
         let at = *point.last().expect("a folding challenge");
         if point.len() > Self::PACKED_ROUNDS {
+            if cfg!(feature = "experimental-circuit") {
+                return par_fold_dot_round(
+                    &mut self.left,
+                    &mut self.right,
+                    &mut self.next_left,
+                    &mut self.next_right,
+                    at,
+                );
+            }
             return fold_dot_round(&mut self.left, &mut self.right, at);
         }
         let len = self.right.len();
-        if crate::binary_field::opt_f_enabled() {
+        let next = len.div_ceil(2);
+        #[cfg(feature = "multicore")]
+        let par = len >= 4096
+            && cfg!(feature = "experimental-circuit")
+            && crate::multicore::current_num_threads() > 1;
+        #[cfg(not(feature = "multicore"))]
+        let par = false;
+        if par {
+            #[cfg(feature = "multicore")]
+            {
+                let chunk_out = next.div_ceil(12).max(1024);
+                let chunk_in = chunk_out * 2;
+                self.next_right.resize(next, Gf::ZERO);
+                self.right
+                    .par_chunks(chunk_in)
+                    .zip(self.next_right.par_chunks_mut(chunk_out))
+                    .for_each(|(src, dst)| {
+                        for (out, pair) in dst.iter_mut().zip(src.chunks(2)) {
+                            let hi = pair.get(1).copied().unwrap_or(Gf::ZERO);
+                            *out = interpolate(pair[0], hi, at);
+                        }
+                    });
+                std::mem::swap(&mut self.right, &mut self.next_right);
+            }
+        } else if crate::binary_field::opt_f_enabled() {
             let even = len & !1;
             if even >= 2 {
                 binary_field::bind_pairs_in_place(&mut self.right[..even], at);
@@ -578,19 +681,40 @@ impl ProductTables {
                 let last = self.right[len - 1];
                 self.right[even / 2] = interpolate(last, Gf::ZERO, at);
             }
+            self.right.truncate(next);
         } else {
-            for i in 0..len.div_ceil(2) {
+            for i in 0..next {
                 let lo = self.right[2 * i];
                 let hi = self.right.get(2 * i + 1).copied().unwrap_or(Gf::ZERO);
                 self.right[i] = interpolate(lo, hi, at);
             }
+            self.right.truncate(next);
         }
-        self.right.truncate(len.div_ceil(2));
         if point.len() == Self::PACKED_ROUNDS {
             let lookup = Self::lookup(point);
-            self.left = (0..self.right.len())
-                .map(|i| self.packed_left(i, point.len(), &lookup))
-                .collect();
+            #[cfg(feature = "multicore")]
+            if self.right.len() >= 4096
+                && cfg!(feature = "experimental-circuit")
+                && crate::multicore::current_num_threads() > 1
+            {
+                let rounds = point.len();
+                let min_len = self.right.len().div_ceil(12).max(512);
+                self.left = (0..self.right.len())
+                    .into_par_iter()
+                    .with_min_len(min_len)
+                    .map(|i| self.packed_left(i, rounds, &lookup))
+                    .collect();
+            } else {
+                self.left = (0..self.right.len())
+                    .map(|i| self.packed_left(i, point.len(), &lookup))
+                    .collect();
+            }
+            #[cfg(not(feature = "multicore"))]
+            {
+                self.left = (0..self.right.len())
+                    .map(|i| self.packed_left(i, point.len(), &lookup))
+                    .collect();
+            }
             self.left_bits = Vec::new();
             dot_round(&self.left, &self.right)
         } else {
@@ -705,6 +829,21 @@ impl SlotLayout<'_> {
             self.for_each_fragment(slots, rows, |column, coefficients, weights| {
                 fragments.push((column, coefficients, weights));
             });
+            if fragments.len() >= 128 && cfg!(feature = "experimental-circuit") {
+                let chunk_size = fragments.len().div_ceil(12).max(32);
+                return fragments
+                    .par_chunks(chunk_size)
+                    .map(|chunk| {
+                        let mut acc = Gf::ZERO;
+                        for &(column, coefficients, weights) in chunk {
+                            let mut part = ProductSum::default();
+                            part.add_pairs(coefficients, weights);
+                            acc += part.sum() * columns[column];
+                        }
+                        acc
+                    })
+                    .reduce(|| Gf::ZERO, |a, b| a + b);
+            }
             return fragments
                 .into_par_iter()
                 .map(|(column, coefficients, weights)| {
@@ -819,11 +958,13 @@ impl<'a> BinaryEvaluation<'a> {
             layout: SlotLayout { start, bindings },
             scale: Gf::ONE,
         };
+        let allow_zero_eta =
+            cfg!(feature = "experimental-circuit") && self.relation.gates.is_empty();
         let Some(plan) = self
             .relation
             .projection
             .as_ref()
-            .filter(|plan| self.eta != Gf::ZERO || plan.is_aligned())
+            .filter(|plan| self.eta != Gf::ZERO || plan.is_aligned() || allow_zero_eta)
         else {
             let constant = self.constant();
             return (weights(BinaryProjection::Forward(self)), constant);
@@ -842,14 +983,23 @@ impl<'a> BinaryEvaluation<'a> {
         };
         let mut gates = self.gate_weights;
         let mut products = self.product_weights;
-        for high in gates.hi.iter_mut().chain(&mut products.hi) {
-            *high *= scale;
+        if self.eta != Gf::ZERO {
+            for high in gates.hi.iter_mut().chain(&mut products.hi) {
+                *high *= scale;
+            }
         }
         let (slots, constant) = plan
             .aligned_project((&gates.lo, &gates.hi), (&products.lo, &products.hi), order)
             .unwrap_or_else(|| {
-                if crate::binary_field::opt_f_enabled() {
-                    plan.project_factored((&gates.lo, &gates.hi), (&products.lo, &products.hi))
+                if self.eta == Gf::ZERO {
+                    plan.project_weights(&TableWeights(&gates.lo, &gates.hi), &ZeroWeights)
+                } else if cfg!(feature = "experimental-circuit")
+                    || crate::binary_field::opt_f_enabled()
+                {
+                    plan.project_weights(
+                        &TableWeights(&gates.lo, &gates.hi),
+                        &TableWeights(&products.lo, &products.hi),
+                    )
                 } else {
                     plan.project(|i| gates.at(i), |i| products.at(i))
                 }
@@ -1191,12 +1341,7 @@ impl<'a> BindingWeights<'a> {
         let mut constant = Gf::ZERO;
         let mut weights = crate::suite::weights(&self.seed);
         if crate::hash_opt::enabled() {
-            let mut rem_bytes: usize = self
-                .placement
-                .bindings
-                .iter()
-                .map(|b| b.width * 16)
-                .sum();
+            let mut rem_bytes: usize = self.placement.bindings.iter().map(|b| b.width * 16).sum();
             let mut buf = [0u8; 256]; // 16 weights = 8 BLAKE2Xs blocks per AVX2 batch
             let mut pos = 0usize;
             let mut len = 0usize;
@@ -1661,6 +1806,31 @@ fn project<'a>(
             },
             target,
         ));
+    }
+
+    if cfg!(feature = "experimental-circuit")
+        && permutations.is_none()
+        && let Some(plan) = relation.projection.as_ref().filter(|p| !p.is_aligned())
+    {
+        let (slots, constant, inverse) = if eta == Gf::ZERO {
+            let (slots, constant) =
+                plan.project_weights(&TableWeights(&weights.lo, &weights.hi), &ZeroWeights);
+            (slots, constant, Gf::ONE)
+        } else {
+            let mut scaled_gates = weights.clone();
+            let mut scaled_products = product_weights;
+            for high in scaled_gates.hi.iter_mut().chain(&mut scaled_products.hi) {
+                *high *= eta;
+            }
+            let (slots, constant) = plan.project_weights(
+                &TableWeights(&scaled_gates.lo, &scaled_gates.hi),
+                &TableWeights(&scaled_products.lo, &scaled_products.hi),
+            );
+            (slots, constant, eta.inverse())
+        };
+        target += constant * inverse;
+        let binary_coefficients = slots.into_dense_scaled(inverse);
+        return dense_claim(start, shape, columns, bindings, binary_coefficients, target);
     }
 
     let (mut binary_coefficients, mut derived, constant) =

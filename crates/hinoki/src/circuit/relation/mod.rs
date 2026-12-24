@@ -718,7 +718,11 @@ impl Relation {
         self.witness_polys = Vec::new();
         self.witness_selections = Vec::new();
         self.witness_tables = Vec::new();
-        self.binary.discard_aligned_gates();
+        if cfg!(feature = "experimental-circuit") {
+            self.binary.discard_projected_gates();
+        } else {
+            self.binary.discard_aligned_gates();
+        }
     }
 
     /// Physical advice cells read by the witness program and debug checks.

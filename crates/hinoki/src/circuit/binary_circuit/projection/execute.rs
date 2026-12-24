@@ -49,19 +49,104 @@ impl ProjectedSlots<'_> {
                 &self.buffer[start..start + block.slots.len()]
             })
     }
+
+    /// Extract slot coefficients in exact slot order `0..self.len()`, scaled by `inverse`.
+    /// When `buffer` is already stored contiguously in ascending slot order (independent blocks),
+    /// scales in place with zero extra allocation.
+    pub(crate) fn into_dense_scaled(mut self, inverse: F) -> Vec<F> {
+        let contiguous = self.shared.is_none()
+            && self.offsets.as_deref().is_some_and(|offsets| {
+                self.buffer.len() == self.len()
+                    && offsets
+                        .iter()
+                        .zip(&self.plan.blocks)
+                        .all(|(&off, b)| off == b.slots.start)
+            });
+        if contiguous {
+            if inverse != F::ONE {
+                #[cfg(feature = "multicore")]
+                if crate::multicore::current_num_threads() > 1 && self.buffer.len() >= 8192 {
+                    use crate::multicore::prelude::*;
+                    self.buffer.par_chunks_mut(4096).for_each(|chunk| {
+                        for v in chunk {
+                            *v *= inverse;
+                        }
+                    });
+                    return self.buffer;
+                }
+                for v in &mut self.buffer {
+                    *v *= inverse;
+                }
+            }
+            return self.buffer;
+        }
+        let mut out = Vec::with_capacity(self.len());
+        if inverse == F::ONE {
+            for slice in self.ordered() {
+                out.extend_from_slice(slice);
+            }
+        } else {
+            for slice in self.ordered() {
+                out.extend(slice.iter().map(|&v| v * inverse));
+            }
+        }
+        out
+    }
+}
+
+/// Factored equality weights supporting 4-way batched `independent_products` lookups.
+#[derive(Clone, Copy)]
+pub(crate) struct TableWeights<'a>(pub(crate) &'a [F], pub(crate) &'a [F]);
+
+impl Weights for TableWeights<'_> {
+    #[inline]
+    fn at(&self, i: usize) -> F {
+        let width = self.0.len();
+        debug_assert!(width.is_power_of_two());
+        self.0[i & (width - 1)] * self.1[i >> width.trailing_zeros()]
+    }
+
+    #[inline]
+    fn four(&self, i: usize) -> [F; 4] {
+        let width = self.0.len();
+        debug_assert!(width.is_power_of_two());
+        let start = i & (width - 1);
+        if let Some(row) = self.0[start..].first_chunk::<4>() {
+            let scale = self.1[i >> width.trailing_zeros()];
+            independent_products(*row, [scale; 4])
+        } else {
+            std::array::from_fn(|k| self.at(i + k))
+        }
+    }
+
+    #[inline]
+    fn four_factored(&self, i: usize) -> Option<([F; 4], F)> {
+        let width = self.0.len();
+        debug_assert!(width.is_power_of_two());
+        let start = i & (width - 1);
+        self.0[start..]
+            .first_chunk::<4>()
+            .map(|&row| (row, self.1[i >> width.trailing_zeros()]))
+    }
+}
+
+/// Constant-zero weights for `eta == 0` unaligned projections.
+#[derive(Clone, Copy)]
+pub(crate) struct ZeroWeights;
+
+impl Weights for ZeroWeights {
+    #[inline]
+    fn at(&self, _: usize) -> F {
+        F::ZERO
+    }
+
+    #[inline]
+    fn four(&self, _: usize) -> [F; 4] {
+        [F::ZERO; 4]
+    }
 }
 
 impl Plan {
-    pub(crate) fn project_factored(
-        &self,
-        g: (&[F], &[F]),
-        l: (&[F], &[F]),
-    ) -> (ProjectedSlots<'_>, F) {
-        let gates = super::aligned::Table(g.0, g.1);
-        let products = super::aligned::Table(l.0, l.1);
-        self.project_weights(&gates, &products)
-    }
-
     pub(crate) fn project(
         &self,
         gate: impl Fn(usize) -> F + Sync,
@@ -70,12 +155,19 @@ impl Plan {
         self.project_weights(&gate, &product)
     }
 
-    fn project_weights(
+    pub(crate) fn project_weights(
         &self,
         gate: &(impl Weights + Sync),
         product: &(impl Weights + Sync),
     ) -> (ProjectedSlots<'_>, F) {
         let workers = crate::multicore::current_num_threads();
+        if cfg!(feature = "experimental-circuit") && self.is_independent() {
+            #[cfg(feature = "multicore")]
+            if workers > 1 && self.blocks.len() > 1 {
+                return self.parallel_independent(gate, product);
+            }
+            return self.serial_independent(gate, product);
+        }
         if workers > 1 && self.blocks.len() > 1 {
             return self.parallel_weights(gate, product, workers);
         }
@@ -114,13 +206,130 @@ impl Plan {
         )
     }
 
+    /// Fast 1T path when no block imports derived wires from an earlier block:
+    /// reuses one small L2-resident scratch buffer and writes slots directly in
+    /// ascending order without `pending` allocations.
+    fn serial_independent(
+        &self,
+        gate: &(impl Weights + Sync),
+        product: &(impl Weights + Sync),
+    ) -> (ProjectedSlots<'_>, F) {
+        let bits = self.blocks.last().map_or(0, |b| b.slots.end);
+        let max_work = self.blocks.iter().map(Block::work_len).max().unwrap_or(0);
+        let mut buffer = vec![F::ZERO; bits];
+        let mut work = Vec::with_capacity(max_work);
+        let mut constant = F::ZERO;
+        for block in self.blocks.iter().rev() {
+            work.clear();
+            work.resize(block.work_len(), F::ZERO);
+            block.evaluate(&mut work, gate, product);
+            block.propagate(&mut work);
+            constant += work[0];
+            let n = block.slots.len();
+            for (dst, &src) in buffer[block.slots.clone()].iter_mut().zip(&work[1..1 + n]) {
+                *dst += src;
+            }
+            let imports = &work[block.imports_start()..];
+            for (&(owner, register), &weight) in block.imports.iter().zip(imports) {
+                let dst = self.blocks[owner].slots.start + (register - 1);
+                buffer[dst] += weight;
+            }
+        }
+        (
+            ProjectedSlots {
+                plan: self,
+                buffer,
+                offsets: Some(std::borrow::Cow::Borrowed(self.slot_offsets())),
+                shared: None,
+            },
+            constant,
+        )
+    }
+
+    /// Embarrassingly parallel path when no block imports derived wires:
+    /// dynamically load-balances all blocks across Rayon workers (including
+    /// heterogeneous Zen 5 / Zen 5c cores) with zero round barriers and
+    /// ascending contiguous slot storage.
+    #[cfg(feature = "multicore")]
+    fn parallel_independent(
+        &self,
+        gate: &(impl Weights + Sync),
+        product: &(impl Weights + Sync),
+    ) -> (ProjectedSlots<'_>, F) {
+        use crate::multicore::prelude::*;
+        let bits = self.blocks.last().map_or(0, |b| b.slots.end);
+        let incoming = self.incoming();
+        let mut buffer = vec![F::ZERO; bits];
+        let mut remaining = buffer.as_mut_slice();
+        let mut out_slices = Vec::with_capacity(self.blocks.len());
+        for block in &self.blocks {
+            let (slice, tail) = remaining.split_at_mut(block.slots.len());
+            out_slices.push(slice);
+            remaining = tail;
+        }
+        let mut exports = vec![Box::<[F]>::default(); self.blocks.len()];
+        let min_len = self.blocks.len().div_ceil(16).max(2);
+        thread_local! {
+            static PAR_WORK: std::cell::RefCell<Vec<F>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let constant = self
+            .blocks
+            .par_iter()
+            .zip(out_slices.par_iter_mut())
+            .zip(exports.par_iter_mut())
+            .with_min_len(min_len)
+            .map(|((block, out), export)| {
+                PAR_WORK.with(|cell| {
+                    let mut fallback;
+                    let mut borrowed = cell.try_borrow_mut();
+                    let work: &mut Vec<F> = match &mut borrowed {
+                        Ok(guard) => guard,
+                        Err(_) => {
+                            fallback = Vec::new();
+                            &mut fallback
+                        }
+                    };
+                    work.clear();
+                    work.resize(block.work_len(), F::ZERO);
+                    block.evaluate(work, gate, product);
+                    block.propagate(work);
+                    out.copy_from_slice(&work[1..1 + block.slots.len()]);
+                    if !block.imports.is_empty() {
+                        *export = work[block.imports_start()..block.work_len()].into();
+                    }
+                    work[0]
+                })
+            })
+            .reduce(|| F::ZERO, |a, b| a + b);
+
+        out_slices
+            .into_par_iter()
+            .enumerate()
+            .with_min_len(min_len)
+            .for_each(|(i, output)| {
+                for update in &incoming[i].slots {
+                    output[update.register - 1] += exports[update.source][update.index];
+                }
+            });
+
+        (
+            ProjectedSlots {
+                plan: self,
+                buffer,
+                offsets: Some(std::borrow::Cow::Borrowed(self.slot_offsets())),
+                shared: None,
+            },
+            constant,
+        )
+    }
+
     // Each gate depends only on public weights. Only the reverse substitution
     // has to wait for contributions from later blocks.
     #[cfg(test)]
     fn parallel(
         &self,
-        gate: &(impl Fn(usize) -> F + Sync),
-        product: &(impl Fn(usize) -> F + Sync),
+        gate: &(impl Weights + Sync),
+        product: &(impl Weights + Sync),
         workers: usize,
     ) -> (ProjectedSlots<'_>, F) {
         self.parallel_weights(gate, product, workers)
@@ -340,7 +549,7 @@ fn propagate_fixed<const N: usize, C: Coefficient>(
 }
 
 // A batch always starts at the same table index as a scalar lookup.
-pub(super) trait Weights {
+pub(crate) trait Weights {
     fn at(&self, i: usize) -> F;
 
     fn four(&self, i: usize) -> [F; 4] {
@@ -590,7 +799,8 @@ mod tests {
         let plan = circuit.projection.as_ref().unwrap();
 
         // Force a short final batch even in a build with only one worker.
-        let (slots, constant) = plan.parallel(&|i| F::from_bits(1 << i), &|_| unreachable!(), 2);
+        let (slots, constant) =
+            plan.parallel(&|i: usize| F::from_bits(1u128 << i), &|_| unreachable!(), 2);
         assert_eq!(constant, F::ZERO);
         assert_eq!(slots.len(), circuit.bits);
         let weights: Vec<_> = slots.ordered().flatten().map(|w| w.bits()).collect();
@@ -625,8 +835,11 @@ mod tests {
         assert_eq!(batches[0].len(), 3);
         assert_eq!(batches[1], [1]);
         for width in [2, 4, 8] {
-            let (slots, constant) =
-                plan.parallel(&|i| F::from_bits(1 << i), &|_| unreachable!(), width);
+            let (slots, constant) = plan.parallel(
+                &|i: usize| F::from_bits(1u128 << i),
+                &|_| unreachable!(),
+                width,
+            );
             assert_eq!(constant, F::ZERO);
             let weights: Vec<_> = slots.ordered().flatten().map(|w| w.bits()).collect();
             assert_eq!(weights, [1 ^ 8 ^ 4, 1 ^ 8 ^ 2, 2, 1, 2, 4, 8]);
@@ -686,8 +899,11 @@ mod tests {
         let circuit = builder.build().unwrap();
         let plan = circuit.projection.as_ref().unwrap();
         for width in [2, 3, 4, 8] {
-            let (slots, constant) =
-                plan.parallel(&|i| F::from_bits(1 << i), &|_| unreachable!(), width);
+            let (slots, constant) = plan.parallel(
+                &|i: usize| F::from_bits(1u128 << i),
+                &|_| unreachable!(),
+                width,
+            );
             assert_eq!(constant, F::ZERO);
             assert_eq!(slots.len(), expected.len());
             let weights: Vec<_> = slots.ordered().flatten().map(|w| w.bits()).collect();

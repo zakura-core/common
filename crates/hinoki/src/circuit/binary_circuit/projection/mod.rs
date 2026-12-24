@@ -11,7 +11,7 @@ mod execute;
 mod schedule;
 
 pub(crate) use aligned::slots::SlotOrder;
-pub(crate) use execute::ProjectedSlots;
+pub(crate) use execute::{ProjectedSlots, TableWeights, ZeroWeights};
 
 use std::{
     ops::Range,
@@ -29,13 +29,16 @@ pub(super) struct Boundary {
 #[derive(Debug)]
 pub(crate) struct Plan {
     blocks: Vec<Block>,
+    counts: (usize, usize),
     alignment: Option<aligned::Layout>,
     // Only circuit metadata is shared. Each proof owns all field elements.
     schedules: [OnceLock<schedule::Schedule>; MAX_BATCH],
     incoming: OnceLock<Vec<Incoming>>,
+    independent: OnceLock<bool>,
+    slot_offsets: OnceLock<Vec<usize>>,
 }
 
-const MAX_BATCH: usize = 8;
+const MAX_BATCH: usize = 32;
 
 #[derive(Debug, Default)]
 struct Incoming {
@@ -74,7 +77,7 @@ impl Plan {
     // that is not earlier would arrive after that block has finished and be
     // lost. The compiler only creates backward imports; refuse any other
     // plan once here, while the circuit is built, instead of on each proof.
-    fn new(blocks: Vec<Block>) -> Self {
+    fn new(blocks: Vec<Block>, counts: (usize, usize)) -> Self {
         for (source, block) in blocks.iter().enumerate() {
             for &(owner, _) in &block.imports {
                 assert!(
@@ -85,10 +88,17 @@ impl Plan {
         }
         Self {
             blocks,
+            counts,
             alignment: None,
-            schedules: Default::default(),
-            incoming: Default::default(),
+            schedules: std::array::from_fn(|_| OnceLock::new()),
+            incoming: OnceLock::new(),
+            independent: OnceLock::new(),
+            slot_offsets: OnceLock::new(),
         }
+    }
+
+    pub(in crate::circuit::binary_circuit) fn counts(&self) -> (usize, usize) {
+        self.counts
     }
 }
 
@@ -130,10 +140,10 @@ mod tests {
 
     #[test]
     fn accepts_backward_imports() {
-        let plan = Plan::new(vec![
-            block(0..1, 0..1, vec![]),
-            block(1..2, 1..2, vec![(0, 2)]),
-        ]);
+        let plan = Plan::new(
+            vec![block(0..1, 0..1, vec![]), block(1..2, 1..2, vec![(0, 2)])],
+            (0, 0),
+        );
         for width in [1, 2] {
             assert_eq!(plan.schedule(width).batches, [[1], [0]]);
         }
@@ -142,16 +152,16 @@ mod tests {
     #[test]
     #[should_panic(expected = "which is not earlier")]
     fn refuses_an_import_from_a_later_block() {
-        Plan::new(vec![
-            block(0..1, 0..1, vec![(1, 2)]),
-            block(1..2, 1..2, vec![]),
-        ]);
+        Plan::new(
+            vec![block(0..1, 0..1, vec![(1, 2)]), block(1..2, 1..2, vec![])],
+            (0, 0),
+        );
     }
 
     #[test]
     #[should_panic(expected = "which is not earlier")]
     fn refuses_an_import_from_the_same_block() {
-        Plan::new(vec![block(0..1, 0..1, vec![(0, 2)])]);
+        Plan::new(vec![block(0..1, 0..1, vec![(0, 2)])], (0, 0));
     }
 
     // `Plan::new` refuses such plans, so build this one directly to reach
@@ -164,9 +174,12 @@ mod tests {
                 block(0..1, 0..1, vec![(1, 2)]),
                 block(1..2, 1..2, vec![(0, 2)]),
             ],
+            counts: (0, 0),
             alignment: None,
-            schedules: Default::default(),
-            incoming: Default::default(),
+            schedules: std::array::from_fn(|_| OnceLock::new()),
+            incoming: OnceLock::new(),
+            independent: OnceLock::new(),
+            slot_offsets: OnceLock::new(),
         };
         plan.schedule(1);
     }
