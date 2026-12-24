@@ -8,8 +8,9 @@
 use alloc::{format, string::String, vec, vec::Vec};
 use core::fmt;
 
+use zeroize::Zeroize;
+
 use crate::backend::pasta_curves::pallas::Base as Fp;
-pub use hinoki::Device;
 use hinoki::{DeviceAdvice, DeviceKey};
 
 use super::{
@@ -33,12 +34,55 @@ const KEY_BYTES_DIGEST: &[u8] = include_bytes!(
     "../../../../../circuit_data/circuit_device_key_digest_ironwood_key_switch_authorization"
 );
 
-/// The schedule frames that [`KEY`] leaves out, which a [`Device`] lends the prover:
-/// the frame count, each frame's length and the frames, lengths as little-endian `u32`.
-/// The tests pin and write them with [`KEY`].
+/// The schedule frames that [`KEY`] leaves out, which the prover reads in place: the
+/// frame count, each frame's length and the frames, lengths as little-endian `u32`.
+/// The tests check them against the statement and write them with [`KEY`].
 pub const FRAMES: &[u8] = include_bytes!(
     "../../../../../circuit_data/circuit_device_frames_ironwood_key_switch_authorization.bin"
 );
+
+/// The byte length of each length word in [`FRAMES`].
+const LENGTH_BYTES: usize = size_of::<u32>();
+
+/// What a device lends a key switch authorization proof: its random number generator and
+/// memory for a cache. The schedule frames aren't the device's to lend. The prover reads
+/// [`FRAMES`] itself, so no other bytes can stand in for them.
+#[derive(Clone, Copy, Debug)]
+pub struct Device {
+    /// Fills a seed from a cryptographically secure generator, or returns `false` when it
+    /// can't, which fails the proof instead of proving from a weak seed.
+    pub fill_random: fn(seed: &mut [u8]) -> bool,
+    /// Empty buffers for BitZ's row-image cache, for up to `bytes` of images. None caches
+    /// no images, which is slower.
+    pub image_cache_buffers: fn(bytes: usize) -> Vec<Vec<u128>>,
+}
+
+/// Frame `index` of [`FRAMES`], or `None` if the file holds no such frame.
+fn frame(index: usize) -> Option<&'static [u8]> {
+    let word = |at: usize| -> Option<usize> {
+        let bytes = FRAMES.get(at..at.checked_add(LENGTH_BYTES)?)?;
+        Some(u32::from_le_bytes(bytes.try_into().ok()?) as usize)
+    };
+    // The lengths follow the count, and the frames follow the lengths.
+    let length = |frame: usize| word(LENGTH_BYTES.checked_mul(frame.checked_add(1)?)?);
+    let count = word(0)?;
+    if index >= count {
+        return None;
+    }
+    let mut start = LENGTH_BYTES.checked_mul(count.checked_add(1)?)?;
+    for earlier in 0..index {
+        start = start.checked_add(length(earlier)?)?;
+    }
+    FRAMES.get(start..start.checked_add(length(index)?)?)
+}
+
+/// Lends the prover frame `index` of [`FRAMES`]. The prover fails the proof if it is
+/// lent none.
+fn schedule_frame(index: usize, visit: &mut dyn FnMut(&[u8])) {
+    if let Some(frame) = frame(index) {
+        visit(frame);
+    }
+}
 
 /// The digest of a compressed key that [`KEY_BYTES_DIGEST`] pins.
 pub(crate) fn key_bytes_digest(zstd: &[u8]) -> blake2b_simd::Hash {
@@ -102,19 +146,40 @@ impl KeySwitchDeviceKey {
             &KeySwitchAuth::new(sk, extra, trapdoor),
             &instance_refs(&instance),
         )?;
+        // The preimages hold `sk` and the trapdoor, so overwrite them once their bits
+        // are taken.
+        let mut preimages = preimages(sk, &fvk, extra, trapdoor);
+        let bits = PreimageBits(preimage_bits(&preimages));
+        for preimage in &mut preimages {
+            preimage.as_mut_slice().zeroize();
+        }
         Ok(KeySwitchWitness {
             instance,
-            bits: preimage_bits(&preimages(sk, &fvk, extra, trapdoor)),
+            bits,
             advice,
         })
     }
 }
 
+/// The statement's BLAKE2b input bits, which hold `sk` and the trapdoor.
+struct PreimageBits(Vec<bool>);
+
+/// Overwrites the bits.
+impl Drop for PreimageBits {
+    fn drop(&mut self) {
+        self.0.as_mut_slice().zeroize();
+    }
+}
+
 /// What the prover reads for one proof: the statement's public columns, its BLAKE2b
 /// input bits and its advice.
+///
+/// The input bits are overwritten when the witness is dropped or has proved. The advice
+/// holds `sk` too, and Hinoki frees it, like its own working memory, without overwriting
+/// it.
 pub struct KeySwitchWitness {
     instance: Vec<Vec<Fp>>,
-    bits: Vec<bool>,
+    bits: PreimageBits,
     advice: DeviceAdvice,
 }
 
@@ -125,16 +190,21 @@ impl fmt::Debug for KeySwitchWitness {
 }
 
 impl KeySwitchWitness {
-    /// Proves the statement with `key`, taking the proof's randomness, BitZ's row-image
-    /// buffers and `key`'s schedule frames from `device`. Returns the bytes of a
-    /// `KeySwitchAuthProof`, or an error when `device` has no randomness to give or
-    /// doesn't lend a frame back, or another device proof is running.
+    /// Proves the statement with `key`, taking the proof's randomness and BitZ's
+    /// row-image buffers from `device`, and `key`'s schedule frames from [`FRAMES`].
+    /// Returns the bytes of a `KeySwitchAuthProof`, or an error when `device` has no
+    /// randomness to give or another device proof is running.
     pub fn prove(self, key: &KeySwitchDeviceKey, device: Device) -> Result<Vec<u8>, String> {
+        let device = hinoki::Device {
+            fill_random: device.fill_random,
+            image_cache_buffers: device.image_cache_buffers,
+            schedule_frame,
+        };
         key.0
             .prove_with_device(
                 self.advice,
                 &instance_refs(&self.instance),
-                &self.bits,
+                &self.bits.0,
                 device,
             )
             .map(|proof| proof.to_bytes())
@@ -151,24 +221,10 @@ mod tests {
         recovery::key_switch::authorization::tests::vectors::test_vectors,
     };
 
-    /// The byte length of each length word in [`FRAMES`].
-    const LENGTH_BYTES: usize = size_of::<u32>();
-
-    /// Lends frame `index` of [`FRAMES`].
-    fn schedule_frame(index: usize, visit: &mut dyn FnMut(&[u8])) {
-        let word = |at: usize| {
-            u32::from_le_bytes(FRAMES[at..at + LENGTH_BYTES].try_into().unwrap()) as usize
-        };
-        let length = |frame: usize| word(LENGTH_BYTES * (1 + frame));
-        let start = LENGTH_BYTES * (1 + word(0)) + (0..index).map(length).sum::<usize>();
-        visit(&FRAMES[start..start + length(index)]);
-    }
-
     /// A device whose generator is the host's.
     const DEVICE: Device = Device {
         fill_random: |seed| SysRng.try_fill_bytes(seed).is_ok(),
         image_cache_buffers: |_| Vec::new(),
-        schedule_frame,
     };
 
     /// The distance between the bytes of [`KEY`] that the corruption test damages.
@@ -185,8 +241,30 @@ mod tests {
         }
     }
 
-    /// The shipped key proves on a device what a phone verifies, and only with the
-    /// device's randomness and the schedule frames.
+    /// The prover's frames are the shipped file's, in order: each has the length the
+    /// file gives it, together they are all that follows the lengths, and there is none
+    /// past the last.
+    #[test]
+    fn frames_tile_the_shipped_file() {
+        let word = |at: usize| {
+            u32::from_le_bytes(FRAMES[at..at + LENGTH_BYTES].try_into().unwrap()) as usize
+        };
+        let count = word(0);
+        let frames: Vec<&[u8]> = (0..count).map(|index| frame(index).unwrap()).collect();
+        for (index, frame) in frames.iter().enumerate() {
+            assert_eq!(
+                frame.len(),
+                word(LENGTH_BYTES * (1 + index)),
+                "frame {index}"
+            );
+        }
+        assert_eq!(frames.concat(), FRAMES[LENGTH_BYTES * (1 + count)..]);
+        assert!(frame(count).is_none());
+        assert!(frame(usize::MAX).is_none());
+    }
+
+    /// The shipped key proves on a device what a phone verifies, with the frames the
+    /// prover reads itself, and only with the device's randomness.
     #[test]
     fn shipped_key_proves_what_a_phone_verifies() {
         let vectors = test_vectors();
@@ -210,10 +288,5 @@ mod tests {
             ..DEVICE
         };
         assert!(prove(without_randomness).is_err());
-        let without_frames = Device {
-            schedule_frame: |_, _| (),
-            ..DEVICE
-        };
-        assert!(prove(without_frames).is_err());
     }
 }

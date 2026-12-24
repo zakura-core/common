@@ -204,12 +204,13 @@ pub(crate) fn preimages(
     ]
 }
 
-/// The bits of `preimages`, in the order the binary trace takes them.
+/// The bits of `preimages`, in the order the binary trace takes them. They are
+/// allocated once, so a caller that overwrites them leaves no earlier copy behind.
 pub(crate) fn preimage_bits(preimages: &[Vec<u8>]) -> Vec<bool> {
-    preimages
-        .iter()
-        .flat_map(|preimage| message_bits(preimage))
-        .collect()
+    let bytes: usize = preimages.iter().map(Vec::len).sum();
+    let mut bits = Vec::with_capacity(bytes * u8::BITS as usize);
+    bits.extend(preimages.iter().flat_map(|preimage| message_bits(preimage)));
+    bits
 }
 
 /// The commitment's words, as a public column holds them.

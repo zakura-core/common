@@ -370,5 +370,26 @@ fn device_key_matches_the_statement() {
         return;
     }
     assert_eq!(zstd::bulk::decompress(KEY, key.len()).unwrap(), key);
-    assert_eq!(FRAMES, frames);
+    // The device needs only what the frames decode to, and zstd can compress the same
+    // chunk to other bytes from one of its versions to the next.
+    assert_eq!(decoded_frames(FRAMES), decoded_frames(&frames));
+}
+
+/// Each frame of a frames file, decoded. The file holds the frame count, each frame's
+/// length and the frames, lengths as little-endian `u32`.
+#[cfg(feature = "test-device-key")]
+fn decoded_frames(file: &[u8]) -> Vec<Vec<u8>> {
+    const LENGTH_BYTES: usize = size_of::<u32>();
+    let word =
+        |at: usize| u32::from_le_bytes(file[at..at + LENGTH_BYTES].try_into().unwrap()) as usize;
+    let count = word(0);
+    let mut start = LENGTH_BYTES * (1 + count);
+    let mut frames = Vec::with_capacity(count);
+    for frame in 0..count {
+        let end = start + word(LENGTH_BYTES * (1 + frame));
+        frames.push(zstd::stream::decode_all(&file[start..end]).expect("a zstd frame"));
+        start = end;
+    }
+    assert_eq!(start, file.len(), "bytes follow the last frame");
+    frames
 }
