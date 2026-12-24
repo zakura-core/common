@@ -4,13 +4,12 @@
 //! The caller must constrain the returned failure bit to zero and authenticate
 //! the public key separately.
 
-mod blake2;
 mod witness;
 
 use super::super::super::SIGHASH_BYTES;
 
+use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::temporary::{self, Prefix};
 use alloc::vec::Vec;
-use blake2::{State, add, hash, initial, lit as number, seeded};
 use core::array::from_fn;
 use hinoki::{BinaryCircuitBuilder as Builder, BinaryWire as Wire};
 
@@ -27,6 +26,10 @@ const DIGEST_DOMAIN: &[u8; 16] = b"ZPQDGSv1\0\0\0\0\0\0\0\0";
 const WOTS_DOMAIN: &[u8; 8] = b"ZPQWOTv1";
 type Bits = Vec<Wire>;
 type Index = [Wire; 32];
+
+fn number<const W: usize>(n: u64) -> [Wire; W] {
+    from_fn(|i| Wire::constant((n >> i) & 1 == 1))
+}
 
 fn bytes(data: &[u8]) -> Bits {
     data.iter().flat_map(|b| number::<8>(*b as u64)).collect()
@@ -105,18 +108,42 @@ fn conditional_swap(g: &mut Builder, slots: &mut [Bits], i: usize, distance: usi
     }
 }
 
+/// The address plus one or two nodes fits the final BLAKE2s block.
+/// Keep the first group of single nodes short, then share the parent layout.
+fn short_node(
+    g: &mut Builder,
+    state: &Prefix<32>,
+    message: &[Wire],
+    budget: &core::cell::Cell<usize>,
+) -> Bits {
+    const ADDRESS_BYTES: usize = 22;
+    const SINGLE: usize = ADDRESS_BYTES + BYTES;
+    const PARENT: usize = SINGLE + BYTES;
+    let short = message.len() == SINGLE * 8 && budget.get() > 0;
+    if short {
+        budget.set(budget.get() - 1);
+    }
+    let bytes = if short { SINGLE } else { PARENT };
+    // High address bytes and trailing padding are fixed across these hashes.
+    state
+        .finish(g, message, BYTES, bytes.div_ceil(4), |byte| {
+            matches!(byte, 0..=6 | 14..=16 | 18..=19) || byte >= PARENT
+        })
+        .unwrap()
+}
+
 struct Hashes {
     compact_nodes: core::cell::Cell<usize>,
-    short: State<32>,
-    long: State<64>,
+    short: Prefix<32>,
+    long: Prefix<64>,
 }
 impl Hashes {
     fn node(&self, g: &mut Builder, mut addr: Bits, data: &[Wire]) -> Bits {
         addr.extend_from_slice(data);
         let mut digest = if data.len() <= 2 * NODE {
-            blake2::short_node(g, self.short.clone(), &addr, &self.compact_nodes)
+            short_node(g, &self.short, &addr, &self.compact_nodes)
         } else {
-            hash(g, self.long.clone(), 128, &addr)
+            self.long.finish(g, &addr).unwrap()
         };
         digest.truncate(NODE);
         digest
@@ -165,13 +192,8 @@ fn message_digest(g: &mut Builder, tx: &[Wire], pk: &[Wire], r: &[Wire]) -> Bits
     let seed = &pk[..NODE];
     let header = bytes(&[0, CONTEXT.len() as u8]);
     let message = [r, pk, &header, &bytes(CONTEXT), tx].concat();
-    let inner = hash(g, initial::<64>(MESSAGE_DOMAIN), 0, &message);
-    hash(
-        g,
-        initial::<64>(DIGEST_DOMAIN),
-        0,
-        &[r, seed, &inner].concat(),
-    )
+    let inner = temporary::hash(g, MESSAGE_DOMAIN, &message).unwrap();
+    temporary::hash(g, DIGEST_DOMAIN, &[r, seed, &inner].concat()).unwrap()
 }
 
 fn finish(g: &mut Builder, mut checks: Bits, node: &[Wire], root: &[Wire]) -> Wire {
@@ -211,6 +233,25 @@ fn switch_sources(d: usize) -> impl Iterator<Item = usize> {
     (d..CHAINS).filter(move |&i| sources[i])
 }
 
+/// Add one binary digit to the running count of skipped chains.
+fn increment(g: &mut Builder, count: &[Wire; 8], digit: &Wire) -> [Wire; 8] {
+    let mut carry = digit.clone();
+    from_fn(|i| {
+        let bit = &count[i];
+        let sum = g.xor(bit, &carry).unwrap();
+        if i + 1 < count.len() {
+            // Preserve the carry gate and operand order of the original adder.
+            let factors = if i == 0 {
+                [sum.clone(), bit.clone()]
+            } else {
+                [bit.clone(), sum.clone()]
+            };
+            carry = g.assign(bit.clone(), Some(factors)).unwrap();
+        }
+        g.derive(sum).unwrap()
+    })
+}
+
 type Switch = (usize, usize, Wire);
 
 // The signed values travel with their original chain numbers. A zero digit
@@ -226,9 +267,7 @@ fn compact(g: &mut Builder, digits: &[Wire], rows: &mut [Bits], checks: &mut Bit
         for bit in (0..SWITCH_BITS).rev() {
             row.push(g.and(&active, &skipped[bit]).unwrap());
         }
-        let mut inc = number::<8>(0);
-        inc[0] = digit.clone();
-        skipped = add(g, &skipped, &inc);
+        skipped = increment(g, &skipped, digit);
     }
     // Eight bits cover even the all-ones input. Check the full sum before
     // relying on its bound to omit unreachable switches.
@@ -267,7 +306,7 @@ impl Hashes {
         let addr = pos.address(0, 0, &number(0));
         let block = [seed, &addr, message, &sig[..32]].concat();
         assert_eq!(block.len(), (2 * BYTES + 4 + 22) * 8);
-        let digits = hash(g, initial::<32>(WOTS_DOMAIN), 0, &block);
+        let digits = temporary::hash_256s(g, WOTS_DOMAIN, &block).unwrap();
         let (chains, trailing) = sig[32..].as_chunks::<NODE>();
         assert!(trailing.is_empty());
         let mut rows: Vec<_> = chains.iter().map(|chain| chain.to_vec()).collect();
@@ -304,8 +343,8 @@ fn signature(g: &mut Builder, tx: &[Wire], pk: &[Wire], sig: &[Wire]) -> Wire {
     let mut index = extract(&digest, fors_bits, total);
     let hashes = Hashes {
         compact_nodes: core::cell::Cell::new(SHORT_NODES),
-        short: seeded(g, seed),
-        long: seeded(g, seed),
+        short: Prefix::blake2s(g, seed).unwrap(),
+        long: Prefix::blake2b(g, seed).unwrap(),
     };
     let (fors, mut rest) = rest.split_at(8 * FORS_BYTES);
     let mut node = hashes.fors(
@@ -341,7 +380,7 @@ fn node_prefix_matches_blake2s_before_and_after_the_budget_runs_out() {
         .with_constant_folding()
         .require_aligned_projection();
     let seed: Bits = (0..NODE).map(|_| g.input().unwrap()).collect();
-    let state = seeded::<32>(&mut g, &seed);
+    let state = Prefix::blake2s(&mut g, &seed).unwrap();
     let budget = core::cell::Cell::new(1);
     let mut inputs: Vec<u8> = (0..18).collect();
     let mut outputs = Vec::new();
@@ -349,7 +388,7 @@ fn node_prefix_matches_blake2s_before_and_after_the_budget_runs_out() {
         let mut message = vec![Wire::constant(false); 22 * 8];
         inputs.extend(0..len);
         message.extend((0..usize::from(len) * 8).map(|_| g.input().unwrap()));
-        let digest = blake2::short_node(&mut g, state.clone(), &message, &budget);
+        let digest = short_node(&mut g, &state, &message, &budget);
         assert_eq!(budget.get(), usize::from(len == 36));
         outputs.push(
             digest

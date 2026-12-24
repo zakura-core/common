@@ -137,27 +137,98 @@ fn add_three<const N: usize>(
     add(circuit, &parity, &mut shifted, false)
 }
 
-pub(crate) fn mix<const N: usize>(
+/// How to allocate additions in one mixing step. Both layouts use the same
+/// message order, XORs and rotations.
+#[derive(Clone, Copy)]
+pub(crate) enum Mixing {
+    Standard,
+    #[cfg(feature = "unstable-hinoki-temporary-products")]
+    Temporary {
+        final_use: bool,
+    },
+}
+
+impl Mixing {
+    fn sum<const N: usize>(
+        self,
+        circuit: &mut BinaryCircuitBuilder,
+        a: &Word<N>,
+        b: &mut Word<N>,
+        message: Option<&Word<N>>,
+    ) -> Result<Word<N>, &'static str> {
+        match self {
+            Self::Standard => match message {
+                Some(word) => add_three(circuit, a, b, word),
+                None => add(circuit, a, b, true),
+            },
+            #[cfg(feature = "unstable-hinoki-temporary-products")]
+            Self::Temporary { .. } => {
+                let sum = add_temporary(circuit, a, b)?;
+                match message {
+                    Some(word) => add_temporary(circuit, &sum, word),
+                    None => Ok(sum),
+                }
+            }
+        }
+    }
+
+    pub(crate) fn mix<const N: usize>(
+        self,
+        circuit: &mut BinaryCircuitBuilder,
+        state: &mut [Word<N>],
+        [a, b, c, d]: [usize; 4],
+        message: [Option<&Word<N>>; 2],
+        [r0, r1, r2, r3]: [usize; 4],
+    ) -> Result<(), &'static str> {
+        for (word, [s, t]) in message.into_iter().zip([[r0, r1], [r2, r3]]) {
+            let addend = state[a].clone();
+            state[a] = self.sum(circuit, &addend, &mut state[b], word)?;
+            state[d] = xor_rotated_right(&state[d], &state[a], s)?;
+            let addend = state[c].clone();
+            state[c] = self.sum(circuit, &addend, &mut state[d], None)?;
+            state[b] = xor_rotated_right(&state[b], &state[c], t)?;
+            // An odd rotation moves temporary carries into the next addition.
+            // Commit alternating bits unless this is the last use of the lane.
+            #[cfg(feature = "unstable-hinoki-temporary-products")]
+            if let Self::Temporary { final_use: false } = self
+                && t % 2 == 1
+            {
+                for bit in state[b].iter_mut().step_by(2) {
+                    *bit = circuit.assign(core::mem::take(bit), None)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Alternate temporary and committed carries to bound the product depth.
+#[cfg(feature = "unstable-hinoki-temporary-products")]
+fn add_temporary<const N: usize>(
     circuit: &mut BinaryCircuitBuilder,
-    state: &mut [Word<N>],
-    [a, b, c, d]: [usize; 4],
-    x: &Word<N>,
-    y: &Word<N>,
-    rotations: [usize; 4],
-) -> Result<(), &'static str> {
-    let addend = state[a].clone();
-    state[a] = add_three(circuit, &addend, &mut state[b], x)?;
-    state[d] = xor_rotated_right(&state[d], &state[a], rotations[0])?;
-    let addend = state[c].clone();
-    state[c] = add(circuit, &addend, &mut state[d], true)?;
-    state[b] = xor_rotated_right(&state[b], &state[c], rotations[1])?;
-    let addend = state[a].clone();
-    state[a] = add_three(circuit, &addend, &mut state[b], y)?;
-    state[d] = xor_rotated_right(&state[d], &state[a], rotations[2])?;
-    let addend = state[c].clone();
-    state[c] = add(circuit, &addend, &mut state[d], true)?;
-    state[b] = xor_rotated_right(&state[b], &state[c], rotations[3])?;
-    Ok(())
+    a: &Word<N>,
+    b: &Word<N>,
+) -> Result<Word<N>, &'static str> {
+    let mut carry = BinaryWire::default();
+    try_word(|i| {
+        if circuit.folds_constants()
+            && carry.constant_value() == Some(false)
+            && b[i].constant_value() == Some(false)
+        {
+            return Ok(a[i].clone());
+        }
+        let parity = circuit.xor(&a[i], &b[i])?;
+        let sum = circuit.xor(&parity, &carry)?;
+        if i + 1 < N {
+            let factors = [parity, circuit.xor(&a[i], &carry)?];
+            carry = if i % 2 == 0 {
+                circuit.transient(a[i].clone(), factors)?
+            } else {
+                circuit.assign(a[i].clone(), Some(factors))?
+            };
+        }
+        circuit.derive(sum)
+    })
 }
 
 /// Name each bit of `word`, an addend the caller keeps XORing, as one wire.
