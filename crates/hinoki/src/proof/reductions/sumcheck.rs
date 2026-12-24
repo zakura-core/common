@@ -60,8 +60,24 @@ fn valid_work(work: &blake2s_simd::State, nonce: u64) -> bool {
 }
 
 pub(in crate::proof) fn grind(transcript: &mut Blake2sTranscript) -> u64 {
-    let work = work(transcript);
-    let nonce = (0..).find(|&n| valid_work(&work, n)).unwrap();
+    let mut seed = [0; 32];
+    transcript.fill_sampling_bytes(&mut seed);
+    let nonce = {
+        #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+        let fast = if crate::hash_opt::enabled() {
+            crate::transcript::blake2s_avx2::first_sumcheck_nonce(&seed, WORK_BITS)
+        } else {
+            None
+        };
+        #[cfg(not(all(target_arch = "x86_64", target_endian = "little")))]
+        let fast: Option<u64> = None;
+
+        fast.unwrap_or_else(|| {
+            let mut work = crate::suite::domain("zcash/halo2-blake2s-bitz/work/v1");
+            work.update(&seed);
+            (0..).find(|&n| valid_work(&work, n)).unwrap()
+        })
+    };
     transcript.absorb_slice(&nonce.to_le_bytes());
     nonce
 }
