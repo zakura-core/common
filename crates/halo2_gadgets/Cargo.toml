@@ -39,6 +39,7 @@ blake2b_simd = "1"
 criterion = "0.5"
 halo2_proofs = { workspace = true, features = ["unstable-circuit-fixtures"] }
 halo2_poseidon = { workspace = true, features = ["test-dependencies"] }
+jubjub = { workspace = true }
 proptest = "1.0.0"
 rand = "0.10"
 sinsemilla = { workspace = true, features = ["test-dependencies"] }

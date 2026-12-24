@@ -990,7 +990,8 @@ jobs:
         run: >-
           cargo +stable test --locked --release -p zakura-halo2-gadgets
           --features unstable-hinoki,hinoki/multicore,test-rigidity --lib
-          -- ecc::chip::simplified_swu
+          -- ecc::chip::simplified_swu utilities::hinoki::edwards
+          utilities::hinoki::foreign_field
       - name: Verify working directory is clean
         run: git diff --exit-code
 
