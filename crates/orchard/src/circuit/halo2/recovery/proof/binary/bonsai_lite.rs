@@ -292,6 +292,45 @@ fn restore(g: &mut Builder, rows: &mut [Bits], switches: Vec<Switch>) {
     }
 }
 
+/// Digits with any other sum can come with chains and paths that are all
+/// consistent. Only this check rejects them, so test it by itself.
+#[test]
+fn only_the_fixed_digit_sum_passes_the_skipped_chain_check() {
+    let mut g = Builder::new().with_constant_folding();
+    let digits: Bits = (0..NODE).map(|_| g.input().unwrap()).collect();
+    let mut checks = Bits::new();
+    compact(&mut g, &digits, &mut vec![vec![]; CHAINS], &mut checks);
+    let slots: Vec<_> = checks
+        .into_iter()
+        .map(|bit| {
+            let bit = g.assign(bit, None).unwrap();
+            g.wire_index(&bit).unwrap()
+        })
+        .collect();
+    let circuit = g.build().unwrap();
+    for ones in 0..=CHAINS {
+        // Put the one digits first, then last. Wire `i ^ 7` holds digit `i`.
+        for leading in [true, false] {
+            let input: Vec<_> = (0..NODE)
+                .map(|wire| {
+                    let digit = wire ^ 7;
+                    if leading {
+                        digit < ones
+                    } else {
+                        digit >= CHAINS - ones
+                    }
+                })
+                .collect();
+            let witness = circuit.evaluate(&input).unwrap();
+            assert_eq!(
+                slots.iter().any(|&slot| witness[slot]),
+                ones != sum(),
+                "{ones} one digits"
+            );
+        }
+    }
+}
+
 impl Hashes {
     fn compact_wots(
         &self,
@@ -483,7 +522,7 @@ fn signature_binds_the_transaction_key_and_signature() {
     let slot = g.wire_index(&invalid).unwrap();
     let circuit = g.build().unwrap();
 
-    for (mode, public_key, tx_digest, signature) in &records {
+    for (record, (mode, public_key, tx_digest, signature)) in records.iter().enumerate() {
         let check = |case: &str,
                      digest: &[u8; SIGHASH_BYTES],
                      key: &[u8; KEY],
@@ -502,6 +541,13 @@ fn signature_binds_the_transaction_key_and_signature() {
             assert_eq!(accepted, native, "{mode:?} {case}");
         };
         check("valid", tx_digest, public_key, signature, true);
+        // Bonsai's reject vector is the first record's key and digest, signed
+        // with a randomizer that leaves the forced digest bits nonzero. Its
+        // openings, chains and paths are consistent, so no other check rejects it.
+        if record == 0 {
+            let nonzero = include_bytes!("bonsai_lite/nonzero-grind.sig");
+            check("nonzero forced bits", tx_digest, public_key, nonzero, false);
+        }
         let mut digest = *tx_digest;
         digest[0] ^= 1;
         check("changed transaction", &digest, public_key, signature, false);
