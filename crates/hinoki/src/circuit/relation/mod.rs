@@ -794,20 +794,49 @@ impl Relation {
         let mut packed = Packed::new(self.bits);
         let mut binary_operands =
             Vec::with_capacity(self.binary.product_count() + self.binary.temporary_count());
-        let binary_bits = self
-            .binary
-            .evaluate_recording_products(inputs, |pair| binary_operands.push(pair))?;
-        if let Some(placement) = &self.separated_binary {
-            placement.pack_witness(&binary_bits, &mut packed)?;
+        let used_compact_packed = if cfg!(feature = "experimental-circuit")
+            && let Some(compact) = &self.binary.compact
+            && self
+                .separated_binary
+                .as_ref()
+                .is_none_or(|p| p.order.is_none())
+        {
+            let words = compact
+                .evaluate_packed_recording_products(inputs, |pair| binary_operands.push(pair))?;
+            if let Some(placement) = &self.separated_binary {
+                placement.pack_witness_words(&words, &mut packed)?;
+            } else {
+                for (i, &word) in words.iter().enumerate() {
+                    let width = (self.binary.bits - i * WORD_BITS).min(WORD_BITS);
+                    packed.write(
+                        WordShape {
+                            bit: self.binary_start + i * WORD_BITS,
+                            width: width as u8,
+                        },
+                        word,
+                    )?;
+                }
+            }
+            true
         } else {
-            for (i, word) in binary_bits.chunks(WORD_BITS).enumerate() {
-                packed.write(
-                    WordShape {
-                        bit: self.binary_start + i * WORD_BITS,
-                        width: word.len() as u8,
-                    },
-                    word_from_bits(word),
-                )?;
+            false
+        };
+        if !used_compact_packed {
+            let binary_bits = self
+                .binary
+                .evaluate_recording_products(inputs, |pair| binary_operands.push(pair))?;
+            if let Some(placement) = &self.separated_binary {
+                placement.pack_witness(&binary_bits, &mut packed)?;
+            } else {
+                for (i, word) in binary_bits.chunks(WORD_BITS).enumerate() {
+                    packed.write(
+                        WordShape {
+                            bit: self.binary_start + i * WORD_BITS,
+                            width: word.len() as u8,
+                        },
+                        word_from_bits(word),
+                    )?;
+                }
             }
         }
         let mut values = vec![Fp::ZERO; self.slots.len()];

@@ -763,6 +763,99 @@ impl CompactBinary {
         });
         Ok(bits)
     }
+
+    /// Bit-packed variant of [`Self::evaluate_recording_products`] using `Vec<u64>`
+    /// for both witness slots and derived wires (8x less RAM on devices).
+    pub(crate) fn evaluate_packed_recording_products(
+        &self,
+        values: &[bool],
+        mut record: impl FnMut([bool; 2]),
+    ) -> Result<Vec<u64>, &'static str> {
+        if values.len() != self.inputs.len() {
+            return Err("binary input length mismatch");
+        }
+        let mut bits = vec![0u64; self.bits.div_ceil(64)];
+        let mut derived = vec![0u64; self.derived.div_ceil(64)];
+        #[inline]
+        fn get_bit(words: &[u64], idx: usize) -> bool {
+            (words[idx / 64] >> (idx % 64)) & 1 != 0
+        }
+        #[inline]
+        fn set_bit(words: &mut [u64], idx: usize, val: bool) {
+            let word = &mut words[idx / 64];
+            let mask = 1u64 << (idx % 64);
+            if val {
+                *word |= mask;
+            } else {
+                *word &= !mask;
+            }
+        }
+        for (&slot, &value) in self.inputs.iter().zip(values) {
+            if value {
+                set_bit(&mut bits, slot as usize, true);
+            }
+        }
+        let read = |bits: &[u64], derived: &[u64], wire: u32| {
+            if wire & DERIVED != 0 {
+                get_bit(derived, (wire & !DERIVED) as usize)
+            } else {
+                get_bit(bits, wire as usize)
+            }
+        };
+        let evaluate = |steps: &Steps, form: Form, bits: &[u64], derived: &[u64]| {
+            steps
+                .wires(form)
+                .iter()
+                .fold(form.constant, |sum, &wire| sum ^ read(bits, derived, wire))
+        };
+        self.for_each_forward(|steps, step| match step {
+            Step::Addition {
+                output,
+                width,
+                carry_width,
+                operands,
+                start,
+            } => {
+                let width = width as usize;
+                let inputs = &steps.bits[start as usize..][..width * operands as usize];
+                let total = inputs.chunks_exact(width).fold(0u128, |total, input| {
+                    let word = input.iter().enumerate().fold(0u64, |word, (i, bit)| {
+                        let value = match *bit {
+                            Bit::Constant(value) => value,
+                            Bit::Witness { slot, inverted } => {
+                                get_bit(&bits, slot as usize) ^ inverted
+                            }
+                        };
+                        word | (u64::from(value) << i)
+                    });
+                    total + u128::from(word)
+                });
+                for i in 0..width + carry_width as usize {
+                    set_bit(&mut bits, output as usize + i, (total >> i) & 1 != 0);
+                }
+            }
+            Step::Derived { index, form } => {
+                let val = evaluate(steps, form, &bits, &derived);
+                set_bit(&mut derived, index as usize, val);
+            }
+            Step::Gate {
+                output,
+                linear,
+                factors,
+                ..
+            } => {
+                let product = factors.is_some_and(|(_, left, right)| {
+                    let a = evaluate(steps, left, &bits, &derived);
+                    let b = evaluate(steps, right, &bits, &derived);
+                    record([a, b]);
+                    a & b
+                });
+                let val = evaluate(steps, linear, &bits, &derived) ^ product;
+                set_bit(&mut bits, output as usize, val);
+            }
+        });
+        Ok(bits)
+    }
 }
 
 #[cfg(all(test, feature = "device-key"))]
@@ -917,6 +1010,15 @@ pub(crate) mod tests {
                 compact.evaluate_recording_products(&inputs[1..], |_| ()),
                 Err("binary input length mismatch")
             );
+            let mut packed_operands = Vec::new();
+            let packed = compact
+                .evaluate_packed_recording_products(&inputs, |pair| packed_operands.push(pair))
+                .unwrap();
+            assert_eq!(packed_operands, expected_operands, "{shape:?}");
+            let unpacked: Vec<bool> = (0..compact.bits)
+                .map(|i| (packed[i / 64] >> (i % 64)) & 1 != 0)
+                .collect();
+            assert_eq!(unpacked, expected, "{shape:?}");
         }
     }
 }
