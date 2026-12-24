@@ -1,5 +1,6 @@
 //! Packed witness bit sumcheck kernels for the fp64 proof.
 
+use alloc::{vec, vec::Vec};
 #[cfg(test)]
 use ff::PrimeField;
 #[cfg(test)]
@@ -21,7 +22,10 @@ const MAX_PACKED_ROUNDS: usize = 5;
 
 /// The witness grid fits in 25 address bits. The remaining bits hold a word width.
 #[derive(Clone, Copy)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(super) struct Interval(u32);
 
 impl Interval {
@@ -47,11 +51,14 @@ impl Interval {
 
 /// Run the early rounds over packed words, then materialize the smaller
 /// folded tables in independent chunks.
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(super) struct BitChunks {
     words: Vec<Interval>,
     order: Vec<u32>,
-    offsets: Vec<std::ops::Range<usize>>,
+    offsets: Vec<core::ops::Range<usize>>,
     log: usize,
 }
 
@@ -548,7 +555,7 @@ mod tests {
         );
     }
 
-    fn check_packed_rounds<S: PackedField + std::fmt::Debug>(point: [S; MAX_PACKED_ROUNDS]) {
+    fn check_packed_rounds<S: PackedField + core::fmt::Debug>(point: [S; MAX_PACKED_ROUNDS]) {
         let witness = Packed {
             words: vec![0xf051_8752_9c65_70fb, 0x82bb_e67a_a4dc_125e],
         };

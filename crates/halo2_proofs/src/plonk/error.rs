@@ -1,5 +1,7 @@
-use std::error;
-use std::fmt;
+use alloc::string::String;
+use core::error;
+use core::fmt;
+#[cfg(feature = "std")]
 use std::io;
 
 use super::TableColumn;
@@ -24,6 +26,7 @@ pub enum Error {
     /// Opening error
     Opening,
     /// Transcript error
+    #[cfg(feature = "std")]
     Transcript(io::Error),
     /// `k` is too small for the given circuit.
     NotEnoughRowsAvailable {
@@ -64,6 +67,7 @@ pub enum Error {
     AdviceWidthRequired,
 }
 
+#[cfg(feature = "std")]
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
         // The only place we can get io::Error from is the transcript.
@@ -92,6 +96,7 @@ impl fmt::Display for Error {
             Error::ConstraintSystemFailure => write!(f, "The constraint system is not satisfied"),
             Error::BoundsFailure => write!(f, "An out-of-bounds index was passed to the backend"),
             Error::Opening => write!(f, "Multi-opening proof was invalid"),
+            #[cfg(feature = "std")]
             Error::Transcript(e) => write!(f, "Transcript error: {}", e),
             Error::NotEnoughRowsAvailable { current_k } => write!(
                 f,
@@ -131,6 +136,7 @@ impl fmt::Display for Error {
 impl error::Error for Error {
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match self {
+            #[cfg(feature = "std")]
             Error::Transcript(e) => Some(e),
             _ => None,
         }

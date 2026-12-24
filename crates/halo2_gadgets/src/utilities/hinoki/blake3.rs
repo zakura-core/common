@@ -3,9 +3,10 @@
 use crate::utilities::hinoki::blake2b::{
     Blake2bHasher, CheckedNibble, MIX_COLUMNS, NIBBLE_BITS, NIBBLES_PER_BYTE, Word,
 };
+use alloc::vec::Vec;
 use halo2_proofs::plonk::Error;
 
-#[cfg(feature = "unstable-hinoki")]
+#[cfg(all(feature = "unstable-hinoki", feature = "std"))]
 #[path = "blake3_binary.rs"]
 pub mod binary;
 
