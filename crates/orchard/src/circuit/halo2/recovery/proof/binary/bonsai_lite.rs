@@ -1,6 +1,7 @@
 //! Bonsai Lite signature verification in a Hinoki binary circuit.
-//! The verifier uses a shorter template for the first 64 eligible single-node
-//! hashes, reuses wires, and shares path ordering work.
+//! Ordinary verification uses the actual width of each short hash. Aligned
+//! verification groups repeated rounds by giving later single nodes the
+//! same layout as parents. Both paths share the public seed block.
 //! The caller must constrain the returned failure bit to zero and authenticate
 //! the public key separately.
 
@@ -13,7 +14,7 @@ use alloc::vec::Vec;
 use core::array::from_fn;
 use hinoki::{BinaryCircuitBuilder as Builder, BinaryWire as Wire};
 
-/// Only the first group of single-node hashes uses the shorter block layout.
+/// Number of single-node hashes in the shorter aligned group.
 const SHORT_NODES: usize = 64;
 const NODE: usize = 144;
 /// Node width and public key (seed, root) in bytes.
@@ -109,7 +110,7 @@ fn conditional_swap(g: &mut Builder, slots: &mut [Bits], i: usize, distance: usi
 }
 
 /// The address plus one or two nodes fits the final BLAKE2s block.
-/// Keep the first group of single nodes short, then share the parent layout.
+/// Only aligned projection needs matching input widths across hashes.
 fn short_node(
     g: &mut Builder,
     state: &Prefix<32>,
@@ -119,6 +120,11 @@ fn short_node(
     const ADDRESS_BYTES: usize = 22;
     const SINGLE: usize = ADDRESS_BYTES + BYTES;
     const PARENT: usize = SINGLE + BYTES;
+    if !g.aligned_projection_enabled() {
+        // Use the message's own word count and keep every literal zero constant.
+        // The gadget still assigns derived inputs and counts the exact bytes.
+        return state.finish(g, message, BYTES, 0, |_| true).unwrap();
+    }
     let short = message.len() == SINGLE * 8 && budget.get() > 0;
     if short {
         budget.set(budget.get() - 1);
@@ -368,8 +374,36 @@ fn signature(g: &mut Builder, tx: &[Wire], pk: &[Wire], sig: &[Wire]) -> Wire {
         index = pos.tree;
     }
     assert!(rest.is_empty());
-    assert_eq!(hashes.compact_nodes.get(), 0);
+    if g.aligned_projection_enabled() {
+        assert_eq!(hashes.compact_nodes.get(), 0);
+    }
     finish(g, checks, &node, root)
+}
+
+#[test]
+fn aligned_rounds_group_derived_nodes_and_mixed_width_parents() {
+    // Hinoki groups at least eight matching blocks. After the short group,
+    // neither width alone has enough members to form the second group.
+    const GROUP: usize = 8;
+    let mut g = Builder::new()
+        .with_constant_folding()
+        .with_aligned_projection();
+    let seed: Bits = (0..NODE).map(|_| g.input().unwrap()).collect();
+    let state = Prefix::blake2s(&mut g, &seed).unwrap();
+    let budget = core::cell::Cell::new(GROUP);
+    let [a, b] = from_fn(|_| g.input().unwrap());
+    let derived = g.derive(a.xor(&b).unwrap()).unwrap();
+    let position = Position::new(0, &number(0), HEIGHTS[0]);
+    for i in 0..2 * GROUP {
+        let mut message = position.address(0, 0, &number(i as u64));
+        message.extend(core::iter::repeat_n(derived.clone(), NODE));
+        if i >= GROUP && i % 2 == 1 {
+            message.extend_from_slice(&seed);
+        }
+        short_node(&mut g, &state, &message, &budget);
+    }
+    let projection = g.build().unwrap().aligned_projection().unwrap();
+    assert_eq!(projection.grouped_blocks, 2 * GROUP);
 }
 
 #[test]
@@ -450,6 +484,19 @@ fn path_pair_preserves_both_children_in_either_direction() {
 /// Compare the failure wire with the native verifier on the same fixed-width inputs.
 #[test]
 fn signature_binds_the_transaction_key_and_signature() {
+    let ordinary = check_signature(Builder::new().with_constant_folding());
+    let aligned = check_signature(
+        Builder::new()
+            .with_constant_folding()
+            .require_aligned_projection(),
+    );
+    assert!(
+        ordinary < aligned,
+        "ordinary hashes should omit alignment padding"
+    );
+}
+
+fn check_signature(mut g: Builder) -> usize {
     use bonsai_reference::lite::{self, KeyMode, SigningKey, params};
 
     // Start with Bonsai's public Hinoki vectors, then vary each input independently.
@@ -471,9 +518,7 @@ fn signature_binds_the_transaction_key_and_signature() {
         }
     }
 
-    let mut g = Builder::new()
-        .with_constant_folding()
-        .require_aligned_projection();
+    let aligned = g.aligned_projection_enabled();
     let inputs: Bits = (0..(SIGHASH_BYTES + KEY + SIG_BYTES) * 8)
         .map(|_| g.input().unwrap())
         .collect();
@@ -482,6 +527,7 @@ fn signature_binds_the_transaction_key_and_signature() {
     let invalid = signature(&mut g, tx, pk, sig);
     let slot = g.wire_index(&invalid).unwrap();
     let circuit = g.build().unwrap();
+    assert_eq!(circuit.aligned_projection().is_some(), aligned);
 
     for (mode, public_key, tx_digest, signature) in &records {
         let check = |case: &str,
@@ -530,4 +576,5 @@ fn signature_binds_the_transaction_key_and_signature() {
             check(case, tx_digest, public_key, &changed, false);
         }
     }
+    circuit.bit_count()
 }

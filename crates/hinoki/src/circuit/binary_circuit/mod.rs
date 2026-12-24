@@ -798,6 +798,13 @@ impl BinaryCircuitBuilder {
         self
     }
 
+    /// Whether the caller requested aligned projection, either preferred or required.
+    /// Gadgets can use this to omit padding used only to group repeated blocks.
+    /// See [`BinaryCircuit::aligned_projection`] for the groups that actually formed.
+    pub fn aligned_projection_enabled(&self) -> bool {
+        self.alignment != Alignment::Off
+    }
+
     /// Experimentally inline private arithmetic cells during separated binary
     /// key generation. Rewritten gates have degree at most six and at most
     /// 64 expanded terms. This can change the key digest and require new proofs.
@@ -1353,6 +1360,22 @@ pub(crate) mod stored {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_alignment_requests_enable_grouping_before_build() {
+        let builder = BinaryCircuitBuilder::new();
+        assert!(!builder.aligned_projection_enabled());
+        assert!(
+            builder
+                .with_aligned_projection()
+                .aligned_projection_enabled()
+        );
+        assert!(
+            BinaryCircuitBuilder::new()
+                .require_aligned_projection()
+                .aligned_projection_enabled()
+        );
+    }
 
     #[test]
     fn preserves_packed_and_full_width_wire_offsets() {
