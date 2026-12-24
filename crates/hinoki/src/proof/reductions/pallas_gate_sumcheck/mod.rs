@@ -4,7 +4,8 @@
 
 mod lookup_selection;
 
-use std::ops::Range;
+use alloc::{vec, vec::Vec};
+use core::ops::Range;
 #[cfg(feature = "multicore")]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -81,7 +82,7 @@ impl ProverTables {
                 }
                 table.truncate(keep);
             } else {
-                *table = fold(std::mem::take(table), at);
+                *table = fold(core::mem::take(table), at);
             }
         }
         for selection in &mut self.selections {
@@ -321,7 +322,7 @@ impl Layout {
         }
         let mut selections = Vec::with_capacity(relation.selections.len());
         for selected in &relation.selections {
-            let weights = std::array::from_fn(|_| {
+            let weights = core::array::from_fn(|_| {
                 power *= eta;
                 project(next, power);
                 next += 1;
@@ -573,7 +574,7 @@ impl Layout {
         self.groups
             .iter()
             .map(|group| group.degree)
-            .chain(std::iter::repeat_n(3, self.selections))
+            .chain(core::iter::repeat_n(3, self.selections))
     }
 }
 

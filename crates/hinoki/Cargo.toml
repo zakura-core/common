@@ -15,19 +15,21 @@ readme.workspace = true
 name = "hinoki"
 
 [dependencies]
-blake2s_simd = "1"
+blake2s_simd = { version = "1", default-features = false }
 # The device-key encoding uses BLAKE3 for its integrity digest.
-blake3 = { version = "1.8", optional = true }
-ff = { version = "0.14", default-features = false, features = ["std"] }
+blake3 = { version = "1.8", default-features = false, optional = true }
+ff = { version = "0.14", default-features = false, features = ["alloc"] }
 halo2_proofs = { workspace = true, features = ["unstable-hinoki"] }
 maybe-rayon = { version = "0.1.0", optional = true, default-features = false }
 pasta_curves = { workspace = true, features = ["default"] }
-rand = { version = "0.10", features = ["sys_rng"], default-features = false }
+rand = { version = "0.10", default-features = false }
 # Device-key serialization, for proving on a device without the circuit.
 postcard = { version = "1.1", default-features = false, features = ["alloc"], optional = true }
 # Low-memory device key: zstd frames, encoded on the host and decoded in pure Rust.
 ruzstd = { version = "0.8", default-features = false }
 serde = { version = "1", default-features = false, features = ["alloc", "derive"], optional = true }
+# The device prover's statics and lazily built tables in a build without std.
+spin = { version = "0.9", default-features = false, features = ["lazy", "mutex", "spin_mutex"], optional = true }
 zstd = { version = "0.13", optional = true }
 
 [dev-dependencies]
@@ -35,15 +37,20 @@ proptest = "1"
 
 [features]
 # Use PCLMULQDQ for binary field products when the x86-64 CPU supports it.
-runtime-pclmul = []
+runtime-pclmul = ["std"]
 experimental-field = ["runtime-pclmul"]
-experimental-hash = []
-experimental-circuit = []
-default = ["multicore"]
-multicore = ["halo2_proofs/multicore", "dep:maybe-rayon", "maybe-rayon/threads"]
+experimental-hash = ["std"]
+experimental-circuit = ["std"]
+default = ["multicore", "std"]
+multicore = ["std", "halo2_proofs/multicore", "dep:maybe-rayon", "maybe-rayon/threads"]
+# Without `std` only the device prover is built, on `core` and `alloc`.
+std = ["blake2s_simd/std", "blake3?/std", "ff/std", "halo2_proofs/std", "rand/sys_rng"]
 
 # Serialize a low-memory key for a device prover.
-device-key = ["dep:blake3", "dep:zstd", "dep:serde", "dep:postcard", "pasta_curves/serde"]
+device-key = ["std", "dep:blake3", "dep:zstd", "dep:serde", "dep:postcard", "pasta_curves/serde"]
+# Prove with a low-memory key on a device, which lends the prover its randomness,
+# memory and schedule frames. Without `std` this is the only prover.
+device-prover = ["dep:blake3", "dep:postcard", "dep:serde", "dep:spin", "pasta_curves/serde"]
 
 # Temporary binary products checked in an experimental masked layer. Using one
 # changes a circuit's key and proof format, so the circuit's crate has to opt in.

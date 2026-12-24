@@ -4,6 +4,7 @@
 //! batches the resulting bounded integer column identities in Fq² after
 //! receiving the XOR-masked column sums.
 
+use alloc::{vec, vec::Vec};
 #[cfg(feature = "multicore")]
 use std::sync::{
     OnceLock,
@@ -57,7 +58,10 @@ impl SumcheckField for Fq2 {
     }
 }
 
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(in crate::proof) struct Layout {
     // Digits are consecutive within each slot, so only the counts are needed.
     limb_counts: Vec<u8>,
@@ -271,7 +275,7 @@ impl Layout {
         let digit_table: Vec<_> = pallas_weights.iter().copied().map(to_digits).collect();
         let clear = self.column_sums(&digit_table, witness);
         let mask = (1 << self.column_bits) - 1;
-        let columns = std::array::from_fn(|i| clear[i] ^ (column_pads[i] & mask));
+        let columns = core::array::from_fn(|i| clear[i] ^ (column_pads[i] & mask));
         let mixes = self.mixes(&columns, transcript)?;
         let coordinates = mixes.map(Fq2::raw_coordinates);
         let total_limbs = self.chunks.intervals().len();
@@ -537,7 +541,7 @@ impl Layout {
                 }
                 if use_fp_table && count == LIMBS {
                     let batch: [WordShape; LIMBS] =
-                        std::array::from_fn(|_| words.next().expect("one interval per limb"));
+                        core::array::from_fn(|_| words.next().expect("one interval per limb"));
                     let bit0 = batch[0].bit;
                     let start = bit0 & low_mask;
                     if start <= max_fp_start && is_standard_fp_words(&batch) {
@@ -665,7 +669,7 @@ fn build_fp_slot_table(
             *slot = sum;
         }
         let top0 = full_top[r + (LIMBS - 1) * LIMB_BITS];
-        out.push(std::array::from_fn(|i| {
+        out.push(core::array::from_fn(|i| {
             (cur[i] + mixes[i + (LIMBS - 1)] * top0).raw_coordinates()
         }));
 
@@ -682,7 +686,7 @@ fn build_fp_slot_table(
             }
             cur[0] = c0;
             let top = full_top[s + (LIMBS - 1) * LIMB_BITS];
-            out.push(std::array::from_fn(|i| {
+            out.push(core::array::from_fn(|i| {
                 (cur[i] + mixes[i + (LIMBS - 1)] * top).raw_coordinates()
             }));
             s += LIMB_BITS;
@@ -815,10 +819,10 @@ fn digits_fast(value: Fp) -> [u32; LIMBS] {
 
 fn digits(value: Fp) -> [u32; LIMBS] {
     let repr = value.to_repr();
-    std::array::from_fn(|limb| {
+    core::array::from_fn(|limb| {
         let bit = limb * LIMB_BITS;
         let byte = bit / 8;
-        let word = u32::from_le_bytes(std::array::from_fn(|i| {
+        let word = u32::from_le_bytes(core::array::from_fn(|i| {
             repr.as_ref().get(byte + i).copied().unwrap_or(0)
         }));
         (word >> (bit % 8)) & LIMB_MASK as u32

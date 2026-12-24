@@ -13,8 +13,7 @@ use crate::backend::halo2_gadgets::utilities::hinoki::{
 };
 use crate::backend::halo2_proofs::plonk::Error;
 
-use super::KEY_BYTES;
-use crate::note::PRF_EXPAND_PERSONALIZATION;
+use crate::{hardware_wallet::KEY_BYTES, note::PRF_EXPAND_PERSONALIZATION};
 
 // The domain separators of the `PRF^expand` calls that the circuit constrains.
 //
@@ -24,19 +23,19 @@ use crate::note::PRF_EXPAND_PERSONALIZATION;
 // against the crate's own derivations, which go through `PrfExpand`.
 
 /// The domain of `PrfExpand::ORCHARD_ASK`.
-pub(super) const ASK_DOMAIN: u8 = 0x06;
+pub(crate) const ASK_DOMAIN: u8 = 0x06;
 /// The domain of `PrfExpand::ORCHARD_NK`.
-pub(super) const NK_DOMAIN: u8 = 0x07;
+pub(crate) const NK_DOMAIN: u8 = 0x07;
 /// The domain of `PrfExpand::ORCHARD_RIVK`.
-pub(super) const LEGACY_RIVK_DOMAIN: u8 = 0x08;
+pub(crate) const LEGACY_RIVK_DOMAIN: u8 = 0x08;
 /// The domain of `PrfExpand::PSI`.
-pub(super) const PSI_DOMAIN: u8 = 0x09;
+pub(crate) const PSI_DOMAIN: u8 = 0x09;
 /// The domain of `PrfExpand::ORCHARD_RIVK_INTERNAL`.
-pub(super) const INTERNAL_RIVK_DOMAIN: u8 = 0x83;
+pub(crate) const INTERNAL_RIVK_DOMAIN: u8 = 0x83;
 
 /// `PRF^expand_key(domain || inputs)`, over the nibbles of `key` and of each input.
 /// Returns the digest as eight 64-bit words.
-pub(super) fn prf_expand(
+pub(crate) fn prf_expand(
     hasher: &mut Blake2bHasher<'_, '_>,
     key: &[CheckedNibble],
     domain: u8,

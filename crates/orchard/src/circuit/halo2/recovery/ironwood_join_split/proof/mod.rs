@@ -24,8 +24,8 @@ const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/ironwood-bitz-signed-recovery/native-pa
 /// constants, and sumcheck work threshold.
 const fn pinned_digest(notes: usize) -> &'static [u8] {
     match notes {
-        2 => include_bytes!("../../../../circuit_data/circuit_description_ironwood_recovery"),
-        5 => include_bytes!("../../../../circuit_data/circuit_description_ironwood_recovery_5"),
+        2 => include_bytes!("../../../../../circuit_data/circuit_description_ironwood_recovery"),
+        5 => include_bytes!("../../../../../circuit_data/circuit_description_ironwood_recovery_5"),
         _ => panic!("a JoinSplit has 2 or 5 inputs and outputs"),
     }
 }
@@ -282,6 +282,9 @@ fn instance_columns(notes: usize) -> Vec<Vec<InstanceValue>> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::testing::{
+        FIXTURE_INPUTS, NOTES, fixture_with_output_rho, join_split_fixture,
+    };
     use super::*;
     use crate::backend::ff::{Field, PrimeField};
     use crate::backend::halo2_proofs::{
@@ -289,12 +292,7 @@ mod tests {
         poly::commitment::Params,
     };
     use crate::backend::pasta_curves::vesta;
-    use crate::{
-        circuit::halo2::recovery::testing::{
-            FIXTURE_INPUTS, NOTES, fixture_with_output_rho, join_split_fixture,
-        },
-        value::{NoteValue, ValueSum},
-    };
+    use crate::value::{NoteValue, ValueSum};
     use hinoki::{BinaryCircuit, CellAddress};
 
     #[test]

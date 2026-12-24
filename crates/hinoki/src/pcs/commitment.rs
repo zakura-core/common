@@ -1,13 +1,21 @@
 //! Interleaved Reed–Solomon encoding on binary subspaces and BLAKE2s-256
 //! multiproofs. A Merkle leaf contains all lanes at a single evaluation point.
 
-use std::borrow::Cow;
-use std::ops::Deref;
+use alloc::borrow::Cow;
+use alloc::{vec, vec::Vec};
+use core::ops::Deref;
 #[cfg(feature = "multicore")]
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{LazyLock, OnceLock};
+use core::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(feature = "std")]
+use std::sync::Mutex;
+#[cfg(feature = "std")]
+use std::sync::OnceLock;
+
+#[cfg(not(feature = "std"))]
+use spin::Mutex;
 
 use crate::{
+    LazyLock,
     binary_field::{self, F128 as F, ProductSum},
     multicore::prelude::*,
 };
@@ -15,6 +23,18 @@ use crate::{
 pub(crate) type Hash = [u8; blake2s_simd::OUTBYTES];
 /// Salts and secret seeds retain their original width.
 pub(super) type Seed = [u8; blake2s_simd::OUTBYTES];
+
+/// Locks `mutex`, which no holder panics while holding.
+#[cfg(feature = "std")]
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap()
+}
+
+/// Locks `mutex`.
+#[cfg(not(feature = "std"))]
+fn lock<T>(mutex: &Mutex<T>) -> spin::MutexGuard<'_, T> {
+    mutex.lock()
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Code {
@@ -501,7 +521,7 @@ impl Code {
             source,
             tree: TreeStorage::Levels(levels),
             lower: log,
-            opened: std::sync::Mutex::new(None),
+            opened: Mutex::new(None),
         }
     }
 
@@ -675,6 +695,7 @@ static CACHED_BASIS: LazyLock<NovelBasis> = LazyLock::new(|| {
         inverses: Cow::Owned(inverses),
     }
 });
+#[cfg(feature = "std")]
 static CACHED_TWIDDLES: [OnceLock<Vec<Vec<F>>>; MAX_CACHED_LOG + 1] =
     [const { OnceLock::new() }; MAX_CACHED_LOG + 1];
 
@@ -695,6 +716,7 @@ impl Deref for BasisRef {
 }
 
 enum TwiddlesRef {
+    #[cfg(feature = "std")]
     Static(&'static [Vec<F>]),
     Owned(Vec<Vec<F>>),
 }
@@ -704,6 +726,7 @@ impl Deref for TwiddlesRef {
 
     fn deref(&self) -> &[Vec<F>] {
         match self {
+            #[cfg(feature = "std")]
             Self::Static(t) => t,
             Self::Owned(t) => t,
         }
@@ -720,11 +743,13 @@ impl NovelBasis {
     }
 
     fn twiddles_cached(&self, log: usize) -> TwiddlesRef {
+        #[cfg(feature = "std")]
         if cfg!(feature = "experimental-circuit") && log <= MAX_CACHED_LOG {
-            TwiddlesRef::Static(CACHED_TWIDDLES[log].get_or_init(|| CACHED_BASIS.twiddles(log)))
-        } else {
-            TwiddlesRef::Owned(self.twiddles(log))
+            return TwiddlesRef::Static(
+                CACHED_TWIDDLES[log].get_or_init(|| CACHED_BASIS.twiddles(log)),
+            );
         }
+        TwiddlesRef::Owned(self.twiddles(log))
     }
 
     pub(super) fn new(log: usize) -> Self {
@@ -1540,13 +1565,13 @@ fn hash_parents_slice(children: &[Hash], out: &mut [Hash]) {
     let params = &*NODE_PARAMS;
     let flat = children.as_flattened();
     let all_pairs = flat.as_chunks::<{ 2 * size_of::<Hash>() }>().0;
-    #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+    #[cfg(all(feature = "std", target_arch = "x86_64", target_endian = "little"))]
     let done = if out.len() >= 8 {
         crate::transcript::blake2s_avx2::hash_nodes_batch(all_pairs, out)
     } else {
         0
     };
-    #[cfg(not(all(target_arch = "x86_64", target_endian = "little")))]
+    #[cfg(not(all(feature = "std", target_arch = "x86_64", target_endian = "little")))]
     let done = 0;
     let out = &mut out[done..];
     let rem_pairs = &all_pairs[done..];
@@ -1558,7 +1583,7 @@ fn hash_parents_slice(children: &[Hash], out: &mut [Hash]) {
         let (out_chunks, rem_out) = out.as_chunks_mut::<JOB_CHUNK>();
         for out_chunk in out_chunks {
             let mut jobs: [blake2s_simd::many::HashManyJob<'_>; JOB_CHUNK] =
-                std::array::from_fn(|_| {
+                core::array::from_fn(|_| {
                     blake2s_simd::many::HashManyJob::new(params, pairs.next().unwrap())
                 });
             blake2s_simd::many::hash_many(jobs.iter_mut());
@@ -1569,7 +1594,7 @@ fn hash_parents_slice(children: &[Hash], out: &mut [Hash]) {
         let rem_len = rem_out.len();
         if rem_len >= PARENT_BATCH_MIN {
             let mut jobs: [blake2s_simd::many::HashManyJob<'_>; JOB_CHUNK] =
-                std::array::from_fn(|i| {
+                core::array::from_fn(|i| {
                     let slice: &[u8] = if i < rem_len {
                         pairs.next().unwrap().as_slice()
                     } else {
@@ -1841,7 +1866,7 @@ pub(super) struct Oracle {
     // Levels below this one are not stored. Openings encode their cosets again.
     lower: usize,
     // Siblings found while regenerating rows, for the following `open`.
-    opened: std::sync::Mutex<Option<(Vec<usize>, Vec<Hash>)>>,
+    opened: Mutex<Option<(Vec<usize>, Vec<Hash>)>>,
 }
 
 struct CosetScratch {
@@ -1951,7 +1976,7 @@ impl Oracle {
             source,
             tree: TreeStorage::Levels(levels),
             lower: 0,
-            opened: std::sync::Mutex::new(None),
+            opened: Mutex::new(None),
         }
     }
 
@@ -1975,7 +2000,7 @@ impl Oracle {
                 upper,
             },
             lower: 0,
-            opened: std::sync::Mutex::new(None),
+            opened: Mutex::new(None),
         }
     }
 
@@ -2058,7 +2083,7 @@ impl Oracle {
     pub(super) fn rows(&self, positions: &[usize]) -> Vec<F> {
         if self.lower > 0 {
             let (rows, siblings) = self.regenerate(positions);
-            *self.opened.lock().unwrap() = Some((positions.to_vec(), siblings));
+            *lock(&self.opened) = Some((positions.to_vec(), siblings));
             return rows;
         }
         match &self.source {
@@ -2102,7 +2127,7 @@ impl Oracle {
 
     pub(super) fn open(&self, positions: &[usize]) -> Vec<Hash> {
         if self.lower > 0 {
-            let cached = self.opened.lock().unwrap().take();
+            let cached = lock(&self.opened).take();
             return match cached {
                 Some((opened, siblings)) if opened == positions => siblings,
                 _ => self.regenerate(positions).1,
@@ -2133,7 +2158,7 @@ fn walk(positions: &[usize], height: usize, mut visit: impl FnMut(usize, usize, 
             parents.push(position / 2);
             i += 1 + usize::from(paired);
         }
-        std::mem::swap(&mut active, &mut parents);
+        core::mem::swap(&mut active, &mut parents);
     }
 }
 
@@ -2205,8 +2230,8 @@ fn verify_batched(
         }
         next_hashes.resize(next_pos.len(), [0u8; size_of::<Hash>()]);
         hash_parents_slice(&pairs, &mut next_hashes);
-        std::mem::swap(&mut cur_pos, &mut next_pos);
-        std::mem::swap(&mut cur_hashes, &mut next_hashes);
+        core::mem::swap(&mut cur_pos, &mut next_pos);
+        core::mem::swap(&mut cur_hashes, &mut next_hashes);
     }
     sib_idx == siblings.len() && cur_hashes.first() == Some(&root)
 }
@@ -2232,7 +2257,7 @@ pub(super) fn verify(
     if siblings.len() != sibling_count(positions, leaves) {
         return false;
     }
-    let mut input: std::collections::VecDeque<_> = hashes.iter().copied().collect();
+    let mut input: alloc::collections::VecDeque<_> = hashes.iter().copied().collect();
     let mut siblings = siblings.iter();
     walk(positions, leaves.ilog2() as usize, |_, position, paired| {
         let hash = input.pop_front().unwrap();

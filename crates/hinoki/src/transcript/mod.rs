@@ -1,6 +1,7 @@
 //! Domain-separated BLAKE2s transcripts for the circuit and its opening.
 
 use super::binary_field::F128;
+use alloc::vec::Vec;
 
 #[cfg(feature = "experimental-hash")]
 pub(super) struct Blake2sTranscript(FastBlake2s);
@@ -182,7 +183,7 @@ impl FastBlake2s {
         let mut h = self.h;
         Self::compress(&mut h, &block, self.count + self.buf_len as u64, true);
         let mut out = [0u8; 32];
-        for (dst, word) in out.chunks_exact_mut(4).zip(h) {
+        for (dst, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(h) {
             dst.copy_from_slice(&word.to_le_bytes());
         }
         out
@@ -196,7 +197,7 @@ impl FastBlake2s {
 ))]
 mod blake2s_neon;
 
-#[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+#[cfg(all(feature = "std", target_arch = "x86_64", target_endian = "little"))]
 pub(crate) mod blake2s_avx2;
 
 const WORK_DOMAIN: &str = "Halo2 BitZ opening proof of work v1";
@@ -281,7 +282,7 @@ impl Blake2sTranscript {
 
             // Reuse each field's absorb marker and length across batches. Only the
             // payload changes. Hash just the populated frames of the final batch.
-            let mut frames = vec![ZERO_FIELD_FRAME; FIELDS_PER_BATCH];
+            let mut frames = alloc::vec![ZERO_FIELD_FRAME; FIELDS_PER_BATCH];
             for chunk in fields.chunks(FIELDS_PER_BATCH) {
                 let used = &mut frames[..chunk.len()];
                 for (frame, field) in used.iter_mut().zip(chunk) {
@@ -343,7 +344,7 @@ impl Blake2sTranscript {
         if (12..=32).contains(&bits) {
             return blake2s_neon::first_nonce(digest, bits);
         }
-        #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+        #[cfg(all(feature = "std", target_arch = "x86_64", target_endian = "little"))]
         if crate::hash_opt::enabled()
             && (12..=32).contains(&bits)
             && let Some(nonce) = blake2s_avx2::first_nonce(digest, bits, true)

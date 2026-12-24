@@ -7,6 +7,7 @@
 
 use super::{reduction::CheckedWord, rigidity::Witness};
 use crate::utilities::range_check;
+use alloc::{vec, vec::Vec};
 use ff::PrimeField;
 use halo2_proofs::{
     circuit::{AssignedCell, Layouter, Region, Value},
@@ -15,9 +16,19 @@ use halo2_proofs::{
 };
 use pasta_curves::pallas;
 
-#[cfg(feature = "unstable-hinoki")]
+#[cfg(all(feature = "unstable-hinoki", feature = "std"))]
 #[path = "blake2b_binary.rs"]
 pub mod binary;
+
+/// The bits of a message, least significant first within each byte. This is the
+/// order of the inputs that `binary::CapturedHash::bind` allocates, which a
+/// prover without `std` takes too.
+#[cfg(feature = "unstable-hinoki")]
+pub fn message_bits(message: &[u8]) -> impl Iterator<Item = bool> + '_ {
+    message
+        .iter()
+        .flat_map(|byte| (0..u8::BITS).map(move |bit| byte >> bit & 1 != 0))
+}
 
 type Cell = AssignedCell<pallas::Base, pallas::Base>;
 
@@ -35,7 +46,7 @@ impl CheckedNibble {
     }
 }
 
-const WORD_BYTES: usize = std::mem::size_of::<u64>();
+const WORD_BYTES: usize = core::mem::size_of::<u64>();
 
 /// BLAKE2b parameters from RFC 7693, Sections 2.1, 2.6 and 2.7.
 const IV: [u64; 8] = [

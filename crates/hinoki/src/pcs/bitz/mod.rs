@@ -8,9 +8,15 @@
 mod integer_folds;
 mod prime_fingerprints;
 
+#[cfg(all(test, feature = "device-key"))]
+pub(crate) use integer_folds::with_image_cache;
 #[cfg(feature = "multicore")]
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::{num::NonZeroU32, time::Instant};
+
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::num::NonZeroU32;
+#[cfg(feature = "std")]
+use std::time::Instant;
 
 use ff::{Field, FromUniformBytes, PrimeField};
 use pasta_curves::pallas::Base as Fp;
@@ -44,7 +50,10 @@ const QUOTIENT_LIMIT: u64 = 1 << QUOTIENT_BITS;
 const QUOTIENT_BYTES: usize = QUOTIENT_BITS.div_ceil(8);
 
 #[derive(Clone, Copy)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct Layout {
     pub(crate) shape: Shape,
     first_bit: usize,
@@ -169,7 +178,7 @@ impl Layout {
         for (i, pad) in rounds.as_flattened_mut().iter_mut().enumerate() {
             let slot = &mut witness.words[start + 2 * i..][..2];
             loop {
-                let bytes = std::array::from_fn(|j| slot[j / 8].to_le_bytes()[j % 8]);
+                let bytes = core::array::from_fn(|j| slot[j / 8].to_le_bytes()[j % 8]);
                 if let Some(value) = Fq2::from_bytes(&bytes) {
                     *pad = value;
                     break;
@@ -670,12 +679,12 @@ fn build_prime_factors_verifier(
             .zip(pad_slice.par_chunks_exact_mut(256))
             .for_each(|(run, out_run)| fill_run(run, out_run));
     } else {
-        for (run, out_run) in pad_runs.iter().zip(pad_slice.chunks_exact_mut(256)) {
+        for (run, out_run) in pad_runs.iter().zip(pad_slice.as_chunks_mut::<256>().0) {
             fill_run(run, out_run);
         }
     }
     #[cfg(not(feature = "multicore"))]
-    for (run, out_run) in pad_runs.iter().zip(pad_slice.chunks_exact_mut(256)) {
+    for (run, out_run) in pad_runs.iter().zip(pad_slice.as_chunks_mut::<256>().0) {
         fill_run(run, out_run);
     }
 
@@ -1210,7 +1219,7 @@ impl VerifierProjection<'_> {
 
         let modulus = Canonical::modulus();
         let p_u64: [u64; prime_fingerprints::COUNT] =
-            std::array::from_fn(|p_idx| checks.primes[p_idx].residue(modulus));
+            core::array::from_fn(|p_idx| checks.primes[p_idx].residue(modulus));
         let mut p_scales0 = [F::ZERO; prime_fingerprints::COUNT];
         let mut p_scales1 = [F::ZERO; prime_fingerprints::COUNT];
         for p_idx in 0..prime_fingerprints::COUNT {
@@ -1440,8 +1449,11 @@ pub(super) fn reduce(
     prover: Option<Prover<'_>>,
 ) -> Option<SumClaimGf<'static>> {
     // The verifier runs this too, and must not need a clock.
+    #[cfg(feature = "std")]
     let timing = prover.is_some() && std::env::var_os("HALO2_BITZ_OPENING_TIMINGS").is_some();
+    #[cfg(feature = "std")]
     let now = || timing.then(Instant::now);
+    #[cfg(feature = "std")]
     let start = now();
     let powers = &*POWERS;
     let shape = layout.shape;
@@ -1513,6 +1525,7 @@ pub(super) fn reduce(
             });
         }
     }
+    #[cfg(feature = "std")]
     let folded = now();
     let verifier_checks = if verifier_direct {
         let bridge = pallas_bridge_compact(layout, claim, None);
@@ -1586,6 +1599,7 @@ pub(super) fn reduce(
         }
         None
     };
+    #[cfg(feature = "std")]
     let prepared = now();
     let stored;
     let computed;
@@ -1596,9 +1610,8 @@ pub(super) fn reduce(
     } else {
         match row_factors {
             Some(factors) => {
-                computed = move |fold: usize, row: usize| {
-                    integer_folds::factored_image(powers, factors, fold, row)
-                };
+                let cache = integer_folds::ImageCache::new(powers, factors, shape.rows());
+                computed = move |fold: usize, row: usize| cache.image(powers, factors, fold, row);
                 gkr::Images::Computed(2, &computed)
             }
             None => {
@@ -1727,18 +1740,7 @@ pub(super) fn reduce(
         }
         padding
     };
-    let mut result = if let Some(factors) = row_factors {
-        drop(row_low);
-        integer_folds::factored_row_claim(
-            shape,
-            factors,
-            powers,
-            &data_point,
-            target,
-            active_columns,
-            branches[0],
-        )
-    } else if verifier_fused {
+    let mut result = if verifier_fused {
         let mut result = integer_folds::fused_row_claim_with_rows(
             shape,
             powers,
@@ -1769,10 +1771,10 @@ pub(super) fn reduce(
     };
     // The data forest sees zeroes at pad addresses. Remove its weights
     // there before opening the actual padded witness.
-    if cfg!(feature = "experimental-circuit") && result.row_term.is_none() {
-        let Some((rows, columns)) = result.terms.first() else {
-            unreachable!("one row claim term");
-        };
+    let [(rows, columns)] = result.terms.as_slice() else {
+        unreachable!()
+    };
+    if cfg!(feature = "experimental-circuit") {
         let shape_rows = shape.rows();
         let mut bit = layout.first_bit;
         let mut rem = padding.as_mut_slice();
@@ -1789,47 +1791,9 @@ pub(super) fn reduce(
             rem = rest;
         }
     } else {
-        #[cfg(feature = "multicore")]
-        if padding.len() >= 4096
-            && cfg!(feature = "experimental-circuit")
-            && crate::multicore::current_num_threads() > 1
-        {
-            let first_bit = layout.first_bit;
-            let shape_rows = shape.rows();
-            let min_len = padding.len().div_ceil(12).max(2048);
-            padding
-                .par_iter_mut()
-                .enumerate()
-                .with_min_len(min_len)
-                .for_each(|(offset, weight)| {
-                    let bit = first_bit + offset;
-                    let (row, column) = (bit % shape_rows, bit / shape_rows);
-                    *weight += match (&result.row_term, result.terms.first()) {
-                        (Some((rows, columns)), _) => rows(row) * columns[column],
-                        (None, Some((rows, columns))) => rows[row] * columns[column],
-                        (None, None) => unreachable!("one row claim term"),
-                    };
-                });
-        } else {
-            for (offset, weight) in padding.iter_mut().enumerate() {
-                let bit = layout.first_bit + offset;
-                let (row, column) = (bit % shape_rows_val(shape), bit / shape_rows_val(shape));
-                *weight += match (&result.row_term, result.terms.first()) {
-                    (Some((rows, columns)), _) => rows(row) * columns[column],
-                    (None, Some((rows, columns))) => rows[row] * columns[column],
-                    (None, None) => unreachable!("one row claim term"),
-                };
-            }
-        }
-        #[cfg(not(feature = "multicore"))]
         for (offset, weight) in padding.iter_mut().enumerate() {
             let bit = layout.first_bit + offset;
-            let (row, column) = (bit % shape.rows(), bit / shape.rows());
-            *weight += match (&result.row_term, result.terms.first()) {
-                (Some((rows, columns)), _) => rows(row) * columns[column],
-                (None, Some((rows, columns))) => rows[row] * columns[column],
-                (None, None) => unreachable!("one row claim term"),
-            };
+            *weight += rows[bit % shape.rows()] * columns[bit / shape.rows()];
         }
     }
     if lowmem {
@@ -1840,6 +1804,7 @@ pub(super) fn reduce(
             .extend(padding_terms(shape, layout.first_bit, &padding));
     }
     result.mask_weights = mask_weights;
+    #[cfg(feature = "std")]
     if let (Some(start), Some(folded), Some(prepared)) = (start, folded, prepared) {
         eprintln!(
             "fp64_opening folds_ms={:.3} fingerprints_ms={:.3} gkr_ms={:.3}",
@@ -2022,12 +1987,6 @@ fn project_aux_trees_batched(
         );
     }
     padding
-}
-
-#[cfg(feature = "multicore")]
-#[inline]
-fn shape_rows_val(shape: Shape) -> usize {
-    shape.rows()
 }
 
 fn project_factor(factor: Factor, weight: F, start: usize, weights: &mut [F]) -> F {

@@ -1,6 +1,7 @@
 //! Shared sumcheck rounds, folding, and transcript operations.
 
-use std::ops::{Add, Mul, Sub};
+use alloc::{vec, vec::Vec};
+use core::ops::{Add, Mul, Sub};
 
 use ff::{Field, FromUniformBytes, PrimeField};
 use pasta_curves::pallas::Base as Fp;
@@ -117,13 +118,13 @@ pub(in crate::proof) fn grind(transcript: &mut Blake2sTranscript) -> u64 {
     let mut seed = [0; 32];
     transcript.fill_sampling_bytes(&mut seed);
     let nonce = {
-        #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+        #[cfg(all(feature = "std", target_arch = "x86_64", target_endian = "little"))]
         let fast = if crate::hash_opt::enabled() {
             crate::transcript::blake2s_avx2::first_sumcheck_nonce(&seed, WORK_BITS)
         } else {
             None
         };
-        #[cfg(not(all(target_arch = "x86_64", target_endian = "little")))]
+        #[cfg(not(all(feature = "std", target_arch = "x86_64", target_endian = "little")))]
         let fast: Option<u64> = None;
 
         fast.unwrap_or_else(|| {

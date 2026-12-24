@@ -569,7 +569,7 @@ unsafe fn blake2xs_fill_avx2_inner(root: &[u8; 32], mut index: u32, out: &mut [u
         let r16 = shuf_rot16();
         let r8 = shuf_rot8();
 
-        for chunk in out.chunks_exact_mut(256) {
+        for chunk in out.as_chunks_mut::<256>().0 {
             let h2 = _mm256_xor_si256(iv2, _mm256_add_epi32(splat(index), offsets));
             let mut v = [
                 h0, h1, h2, h3, h4, h5, h6, h7, iv0, iv1, iv2, iv3, v12_init, v13_init, v14_init,
@@ -662,7 +662,12 @@ unsafe fn hash_nodes_batch_avx2(pairs: &[[u8; 64]], out: &mut [[u8; 32]]) {
         let r16 = shuf_rot16();
         let r8 = shuf_rot8();
 
-        for (in_chunk, out_chunk) in pairs.chunks_exact(8).zip(out.chunks_exact_mut(8)) {
+        for (in_chunk, out_chunk) in pairs
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(out.as_chunks_mut::<8>().0)
+        {
             let lo_rows: [Word; 8] =
                 core::array::from_fn(
                     |k| _mm256_loadu_si256(in_chunk[k].as_ptr() as *const __m256i),

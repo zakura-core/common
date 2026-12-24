@@ -1,11 +1,14 @@
 //! Place the arithmetic witness in a prefix of the packed commitment.
 
+#[cfg(feature = "std")]
 use crate::circuit::binary_circuit::{NO_ALIGNED_GROUP, projection::SlotOrder};
-use std::collections::BTreeSet;
+use alloc::{collections::BTreeSet, vec::Vec};
 
+#[cfg(feature = "std")]
+use super::Compiler;
 #[cfg(any(test, not(feature = "experimental-circuit")))]
 use super::word_from_bits;
-use super::{Atom, Compiler, Fp, Packed, PrimeField, Slot, Value, WordShape};
+use super::{Atom, Fp, Packed, PrimeField, Slot, Value, WordShape};
 
 const ARITHMETIC: usize = 0;
 const BOUND_CELL: usize = 1;
@@ -13,13 +16,19 @@ const WORD_ADDITION: usize = 2;
 const BINARY_ONLY: usize = 3;
 const REGIONS: usize = 4;
 
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) enum BoundBits {
     Cell(Slot),
     Constant([u8; 32]),
 }
 
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct BinaryEquality {
     pub start: usize,
     pub width: usize,
@@ -28,7 +37,10 @@ pub(crate) struct BinaryEquality {
 
 const ADDRESS_BLOCK: usize = u64::BITS as usize;
 
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 struct AddressBlock {
     word_additions: u64,
     starts: [u32; 2],
@@ -37,7 +49,7 @@ struct AddressBlock {
 impl AddressBlock {
     fn runs(&self, mut remaining: usize) -> impl Iterator<Item = (usize, usize)> {
         let mut mask = self.word_additions;
-        std::iter::from_fn(move || {
+        core::iter::from_fn(move || {
             if remaining == 0 {
                 return None;
             }
@@ -101,7 +113,10 @@ impl AddressBlock {
 
 /// Binary slots are placed, in order, into either the word-addition region
 /// or the binary-only region. Store the choices and both starts per block.
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 struct BinaryAddresses {
     blocks: Vec<AddressBlock>,
     len: usize,
@@ -146,7 +161,7 @@ impl BinaryAddresses {
     /// Coalesced contiguous packed-address runs for reordered slot indices in `range`.
     fn runs_range(
         &self,
-        range: std::ops::Range<usize>,
+        range: core::ops::Range<usize>,
     ) -> impl Iterator<Item = (usize, usize)> + '_ {
         assert!(range.end <= self.len);
         let mut cursor = range.start;
@@ -157,7 +172,7 @@ impl BinaryAddresses {
         let mut block_mask = 0u64;
         let mut block_next = [0u32; 2];
 
-        std::iter::from_fn(move || {
+        core::iter::from_fn(move || {
             loop {
                 // First drain any remaining sub-runs in the current mixed block.
                 if block_remaining > 0 {
@@ -255,11 +270,15 @@ impl BinaryAddresses {
     }
 }
 
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct SeparatedBinary {
     addresses: BinaryAddresses,
     // Only an aligned circuit has one, and a device key is never aligned.
-    #[cfg_attr(feature = "device-key", serde(skip))]
+    #[cfg(feature = "std")]
+    #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
     pub order: Option<SlotOrder>,
     pub arithmetic_bits: usize,
     pub projection_start: usize,
@@ -268,12 +287,24 @@ pub(crate) struct SeparatedBinary {
 }
 
 impl SeparatedBinary {
+    pub(super) fn has_order(&self) -> bool {
+        #[cfg(feature = "std")]
+        {
+            self.order.is_some()
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            false
+        }
+    }
+
     pub fn address(&self, binary_slot: usize) -> usize {
-        self.addresses.address(
-            self.order
-                .as_ref()
-                .map_or(binary_slot, |o| o.index(binary_slot)),
-        ) as usize
+        #[cfg(feature = "std")]
+        let binary_slot = self
+            .order
+            .as_ref()
+            .map_or(binary_slot, |o| o.index(binary_slot));
+        self.addresses.address(binary_slot) as usize
     }
 
     #[cfg(feature = "experimental-circuit")]
@@ -285,6 +316,7 @@ impl SeparatedBinary {
     /// is evaluated in factored form, visit just the remaining slots.
     pub(crate) fn address_runs(&self, len: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
         let skip = self.addresses.len - len;
+        #[cfg(feature = "std")]
         assert!(skip == 0 || self.order.as_ref().is_some_and(|o| skip == o.prefix));
         self.addresses.runs_range(skip..self.addresses.len)
     }
@@ -292,7 +324,7 @@ impl SeparatedBinary {
     /// Contiguous packed address ranges for an arbitrary range of reordered slot indices.
     pub(crate) fn reordered_address_runs(
         &self,
-        range: std::ops::Range<usize>,
+        range: core::ops::Range<usize>,
     ) -> impl Iterator<Item = (usize, usize)> + '_ {
         self.addresses.runs_range(range)
     }
@@ -306,11 +338,13 @@ impl SeparatedBinary {
     /// resolving `SlotOrder` per segment instead of per bit.
     pub(crate) fn for_each_slot_address_run(
         &self,
-        mut start: usize,
-        mut width: usize,
+        start: usize,
+        width: usize,
         mut visit: impl FnMut(usize, usize),
     ) {
+        #[cfg(feature = "std")]
         if let Some(order) = &self.order {
+            let (mut start, mut width) = (start, width);
             while width > 0 {
                 let (reordered, stride, avail) = order.segment_for(start);
                 let take = width.min(avail);
@@ -326,10 +360,10 @@ impl SeparatedBinary {
                 start += take;
                 width -= take;
             }
-        } else {
-            for (addr, len) in self.addresses.runs_range(start..start + width) {
-                visit(addr, len);
-            }
+            return;
+        }
+        for (addr, len) in self.addresses.runs_range(start..start + width) {
+            visit(addr, len);
         }
     }
 
@@ -340,7 +374,9 @@ impl SeparatedBinary {
         packed: &mut Packed,
     ) -> Result<(), &'static str> {
         assert_eq!(bits.len(), self.addresses.len);
+        #[cfg(feature = "std")]
         let reordered = self.order.as_ref().map(|o| o.reorder(bits));
+        #[cfg(feature = "std")]
         let bits = reordered.as_deref().unwrap_or(bits);
         for (block, bits) in self.addresses.blocks.iter().zip(bits.chunks(ADDRESS_BLOCK)) {
             block.pack(bits, packed)?;
@@ -382,7 +418,7 @@ impl SeparatedBinary {
         words: &[u64],
         packed: &mut Packed,
     ) -> Result<(), &'static str> {
-        assert!(self.order.is_none());
+        assert!(!self.has_order());
         assert_eq!(words.len(), self.addresses.len.div_ceil(ADDRESS_BLOCK));
         for (i, (block, &word)) in self.addresses.blocks.iter().zip(words).enumerate() {
             let width = (self.addresses.len - i * ADDRESS_BLOCK).min(ADDRESS_BLOCK);
@@ -421,6 +457,7 @@ impl SeparatedBinary {
     }
 }
 
+#[cfg(feature = "std")]
 impl Compiler {
     pub(super) fn bind_separated_binary(
         &mut self,
@@ -586,7 +623,7 @@ mod tests {
     #[test]
     fn packs_every_byte_in_little_endian_order() {
         for value in 0..=u8::MAX {
-            let bits: [bool; 8] = std::array::from_fn(|i| value & (1 << i) != 0);
+            let bits: [bool; 8] = core::array::from_fn(|i| value & (1 << i) != 0);
             assert_eq!(word_from_bits(&bits), u64::from(value));
         }
     }

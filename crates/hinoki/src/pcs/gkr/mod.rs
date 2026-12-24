@@ -1,6 +1,8 @@
 //! Batched GKR for the product trees of the integer folds. Tree tables are
 //! indexed by column, fold, then row, from least to most significant.
 
+use alloc::{vec, vec::Vec};
+
 use super::{
     super::binary_field::{self, ProductSum, equality_table, interpolate},
     ARITHMETIC_FOLDS, BitLinearMap, Exchange, F, FOLD_LANES, FOLD_LOG, Packed, Shape,
@@ -133,7 +135,7 @@ impl PackedLayer {
         let mut bound = [[F::ZERO; 4]; 4];
         for (i, weight) in weights[..groups].iter().enumerate() {
             bound[2 * i + 1] = weight.map(|w| w * at);
-            bound[2 * i] = std::array::from_fn(|j| weight[j] + bound[2 * i + 1][j]);
+            bound[2 * i] = core::array::from_fn(|j| weight[j] + bound[2 * i + 1][j]);
         }
         Self::BoundLeaves {
             weights: bound,
@@ -326,7 +328,7 @@ impl<'a> Forest<'a> {
     ) {
         debug_assert!(ROWS <= 4 && CASES == 1 << ROWS);
         let width = self.lanes.columns;
-        let cases: [[F; CASES]; ARITHMETIC_FOLDS] = std::array::from_fn(|i| {
+        let cases: [[F; CASES]; ARITHMETIC_FOLDS] = core::array::from_fn(|i| {
             if i < self.images.len() {
                 cases(rows.map(|row| self.images.at(i, row)))
             } else {
@@ -361,7 +363,7 @@ impl<'a> Forest<'a> {
             |[a, b, c, d]| {
                 let lo = [F::ONE, a, b, a * b];
                 let hi = [F::ONE, c, d, c * d];
-                std::array::from_fn::<_, 16, _>(|i| match i {
+                core::array::from_fn::<_, 16, _>(|i| match i {
                     0..=3 => lo[i],
                     4 | 8 | 12 => hi[i / 4],
                     _ => lo[i % 4] * hi[i / 4],
@@ -393,7 +395,7 @@ impl<'a> Forest<'a> {
                     |[a, b, c, d]| {
                         let even = [F::ONE, a, c, a * c].map(|x| x * (F::ONE + at));
                         let odd = [F::ONE, b, d, b * d].map(|x| x * at);
-                        std::array::from_fn::<_, 16, _>(|i| {
+                        core::array::from_fn::<_, 16, _>(|i| {
                             let low = (i & 1) | ((i >> 1) & 2);
                             let high = ((i >> 1) & 1) | ((i >> 2) & 2);
                             even[low] + odd[high]
@@ -530,7 +532,7 @@ impl<'a> Forest<'a> {
                 );
                 return [e * weight, q * weight];
             }
-            weights.block(weight, |i| std::array::from_fn(|q| values[q * width + i]))
+            weights.block(weight, |i| core::array::from_fn(|q| values[q * width + i]))
         };
         #[cfg(feature = "multicore")]
         let blocks = weights.high.par_iter().enumerate().map_init(scratch, round);
@@ -579,11 +581,11 @@ impl<'a> Forest<'a> {
             .into_par_iter()
             .enumerate()
             .map(|(row, &row_weight)| {
-                let cases: [[[F; 4]; 4]; ARITHMETIC_FOLDS] = std::array::from_fn(|fold| {
+                let cases: [[[F; 4]; 4]; ARITHMETIC_FOLDS] = core::array::from_fn(|fold| {
                     if fold >= self.images.len() {
                         return [[F::ONE; 4]; 4];
                     }
-                    std::array::from_fn(|i| {
+                    core::array::from_fn(|i| {
                         let left = self.images.at(fold, row + i * octant);
                         let right = self.images.at(fold, row + (i + 4) * octant);
                         [F::ONE, left, right, left * right]
@@ -591,7 +593,7 @@ impl<'a> Forest<'a> {
                 });
                 let mut terms: [[ProductSum; 2]; ARITHMETIC_FOLDS] = Default::default();
                 for (block, weights) in columns.chunks(64).enumerate() {
-                    let masks = std::array::from_fn::<_, 4, _>(|i| {
+                    let masks = core::array::from_fn::<_, 4, _>(|i| {
                         [
                             self.mask(row + i * octant, block),
                             self.mask(row + (i + 4) * octant, block),
@@ -604,7 +606,7 @@ impl<'a> Forest<'a> {
                         for (table, [endpoint, quadratic]) in
                             cases[..self.images.len()].iter().zip(&mut terms)
                         {
-                            let [a, b, c, d] = std::array::from_fn(|i| table[i][patterns[i]]);
+                            let [a, b, c, d] = core::array::from_fn(|i| table[i][patterns[i]]);
                             let chosen = if end == 0 { a * c } else { b * d };
                             endpoint.add(weight, chosen);
                             quadratic.add(weight, (a + b) * (c + d));
@@ -739,7 +741,7 @@ impl<'a> Forest<'a> {
             .into_par_iter()
             .enumerate()
             .map(|(row, &row_weight)| {
-                let left_rows = std::array::from_fn(|i| row + i * octant);
+                let left_rows = core::array::from_fn(|i| row + i * octant);
                 let right_rows = left_rows.map(|r| r + 4 * octant);
                 let mut left_sums = [F::ZERO; 2];
                 let mut right_sums = [F::ZERO; 2];
@@ -763,7 +765,7 @@ impl<'a> Forest<'a> {
                 for (fold, &fold_weight) in fold_weights.iter().enumerate().take(self.images.len())
                 {
                     let coefficients = |rows: [usize; 4]| {
-                        std::array::from_fn::<_, 4, _>(|i| {
+                        core::array::from_fn::<_, 4, _>(|i| {
                             first_weights[i] * (self.images.at(fold, rows[i]) + F::ONE)
                         })
                     };
@@ -1484,7 +1486,7 @@ mod tests {
         for (i, word) in witness.words.iter_mut().enumerate() {
             *word = (17 + i as u64).wrapping_mul(0xa2b6_0434_7e5a_a946);
         }
-        let images: [_; ARITHMETIC_FOLDS] = std::array::from_fn(|fold| {
+        let images: [_; ARITHMETIC_FOLDS] = core::array::from_fn(|fold| {
             (0..shape.rows())
                 .map(|row| F::from_bits((1 + row + fold * 73) as u128 * 0x1_5566_ee88_ac75))
                 .collect::<Vec<_>>()
@@ -1600,7 +1602,7 @@ mod tests {
             for (i, word) in witness.words.iter_mut().enumerate() {
                 *word = (17 + i as u64).wrapping_mul(0xa2b6_0434_7e5a_a946);
             }
-            let images: [_; ARITHMETIC_FOLDS] = std::array::from_fn(|fold| {
+            let images: [_; ARITHMETIC_FOLDS] = core::array::from_fn(|fold| {
                 (0..shape.rows())
                     .map(|row| F::from_bits((1 + row + fold * 73) as u128 * 0x1_5566_ee88_ac75))
                     .collect::<Vec<_>>()
@@ -1623,7 +1625,7 @@ mod tests {
                 for row in 0..quarter {
                     for fold in 0..FOLD_LANES {
                         for col in 0..width {
-                            let [a, b, c, d] = std::array::from_fn(|offset| {
+                            let [a, b, c, d] = core::array::from_fn(|offset| {
                                 let row = row + offset * quarter;
                                 if witness.bit(col * shape.rows() + row) {
                                     images.get(fold).map_or(F::ONE, |image| image[row])
@@ -1664,7 +1666,7 @@ mod tests {
                 for end in [0, 1] {
                     let mut expected = [F::ZERO; 2];
                     for (i, &weight) in weights.iter().enumerate() {
-                        let [a, b, c, d] = std::array::from_fn(|j| padded[j * dense_stride + i]);
+                        let [a, b, c, d] = core::array::from_fn(|j| padded[j * dense_stride + i]);
                         let product = if end == 0 { a * c } else { b * d };
                         expected[0] += weight * product;
                         expected[1] += weight * (a + b) * (c + d);

@@ -1,13 +1,14 @@
 //! Batch binary gates and project their terminal claims onto the shared witness.
 
+use alloc::{vec, vec::Vec};
+
+#[cfg(feature = "std")]
+use crate::circuit::binary_circuit::projection::{ProjectedSlots, TableWeights, ZeroWeights};
 use crate::{
     BinaryCircuit,
     binary_field::{self, F128 as Gf, ProductSum, equality_table as eq_table, interpolate},
     circuit::{
-        binary_circuit::{
-            Affine, Wire,
-            projection::{ProjectedSlots, TableWeights, ZeroWeights},
-        },
+        binary_circuit::{Affine, Wire},
         relation::{BoundBits, SeparatedBinary},
     },
     multicore::{TheBestReduce, prelude::*},
@@ -62,11 +63,14 @@ pub(crate) fn masked_circuit<'a>(
     #[cfg(not(feature = "experimental-circuit"))]
     let cached_prover_map: Option<&(Vec<u32>, Vec<u32>)> = None;
 
+    #[cfg(feature = "std")]
     let permutations = if dense_check || (prover.is_some() && cached_prover_map.is_none()) {
         relation.projection.as_ref().and_then(|p| p.permutations())
     } else {
         None
     };
+    #[cfg(not(feature = "std"))]
+    let permutations: Option<[Vec<u32>; 2]> = None;
     let mut ordered = Vec::new();
     let mut indices = Vec::new();
     if cached_prover_map.is_none()
@@ -209,8 +213,9 @@ fn project_layers<'a>(
         *weight *= eta;
     }
     let columns = projection_columns(circuit.start, relation.bits, shape, circuit.separated)?;
+    // Only a stripped, aligned verifier has no level program.
+    #[cfg(feature = "std")]
     if relation.levels.is_empty() {
-        // Only a stripped, aligned verifier has no level program.
         let layer = reduce_layer(
             exchange,
             &mut masks,
@@ -378,6 +383,7 @@ fn reduce_layer(
 }
 
 /// Project a single temporary layer through the aligned verifier's shared blocks.
+#[cfg(feature = "std")]
 fn grouped_claim<'a>(
     circuit: &MaskedCircuit<'a>,
     mut gates: GateWeights,
@@ -642,7 +648,7 @@ impl ProductSource<'_> {
             })
             .the_best_reduce(
                 || [Gf::ZERO; 3],
-                |a, b| std::array::from_fn(|i| a[i] + b[i]),
+                |a, b| core::array::from_fn(|i| a[i] + b[i]),
             )
     }
 }
@@ -1099,6 +1105,7 @@ impl ProductTables {
 /// the circuit at the terminal point or holds a rescaled projection.
 enum BinaryProjection<'a> {
     Forward(BinaryEvaluation<'a>),
+    #[cfg(feature = "std")]
     Prepared {
         slots: ProjectedSlots<'a>,
         inverse: Gf,
@@ -1134,6 +1141,7 @@ impl SlotLayout<'_> {
                 }
             } else {
                 let skip = bindings.placement.slot_count() - (len + deferred_len);
+                #[cfg(feature = "std")]
                 assert!(
                     skip == 0
                         || bindings
@@ -1192,6 +1200,7 @@ impl SlotLayout<'_> {
 
     // Split at column boundaries before distributing work. Each fragment
     // borrows the coefficients and row weights for a single column.
+    #[cfg(feature = "std")]
     fn for_each_fragment<'a>(
         &self,
         slots: &'a ProjectedSlots<'_>,
@@ -1216,6 +1225,7 @@ impl SlotLayout<'_> {
         );
     }
 
+    #[cfg(feature = "std")]
     fn evaluate_slots(
         &self,
         slots: &ProjectedSlots<'_>,
@@ -1291,7 +1301,7 @@ impl SlotLayout<'_> {
 fn fold_columns(sums: &mut [ProductSum], columns: &[Gf]) -> Gf {
     let mut total = ProductSum::default();
     for (sum, &column) in sums.iter_mut().zip(columns) {
-        total.add(std::mem::take(sum).sum(), column);
+        total.add(core::mem::take(sum).sum(), column);
     }
     total.sum()
 }
@@ -1345,6 +1355,7 @@ impl BinaryWeights<'_> {
                     evaluation.evaluate(&slots)
                 }
             }
+            #[cfg(feature = "std")]
             BinaryProjection::Prepared { slots, inverse } => {
                 #[cfg(all(feature = "multicore", feature = "experimental-circuit"))]
                 if crate::multicore::current_num_threads() > 1
@@ -1493,6 +1504,23 @@ struct BinaryEvaluation<'a> {
 }
 
 impl<'a> BinaryEvaluation<'a> {
+    /// Without `std` a circuit has no plan, so its projection stays forward.
+    #[cfg(not(feature = "std"))]
+    fn deferred(
+        self,
+        start: usize,
+        bindings: Option<BindingWeights<'a>>,
+    ) -> (BinaryWeights<'a>, Gf) {
+        let constant = self.constant();
+        let weights = BinaryWeights {
+            projection: BinaryProjection::Forward(self),
+            layout: SlotLayout { start, bindings },
+            scale: Gf::ONE,
+        };
+        (weights, constant)
+    }
+
+    #[cfg(feature = "std")]
     fn deferred(
         self,
         start: usize,
@@ -1630,7 +1658,7 @@ impl<'a> BinaryEvaluation<'a> {
                 if cur_pair.0 != usize::MAX {
                     let coeff =
                         self.product_weights.hi[cur_pair.0] * self.gate_weights.hi[cur_pair.1];
-                    right_total.add(std::mem::take(strip_sum).sum(), coeff);
+                    right_total.add(core::mem::take(strip_sum).sum(), coeff);
                 }
             };
             let mut push_right = |i: usize, gate: usize| {
@@ -1738,7 +1766,7 @@ impl<'a> BinaryEvaluation<'a> {
             .the_best_reduce(|| Gf::ZERO, |a, b| a + b)
     }
 
-    fn evaluate_blocks(&self, blocks: std::ops::Range<usize>, slots: &[Gf], derived: &[Gf]) -> Gf {
+    fn evaluate_blocks(&self, blocks: core::ops::Range<usize>, slots: &[Gf], derived: &[Gf]) -> Gf {
         let lo = &self.gate_weights.lo;
         let start = blocks.start * lo.len();
         let end = (blocks.end * lo.len()).min(self.relation.gates.len());
@@ -1793,8 +1821,8 @@ impl<'a> BinaryEvaluation<'a> {
                         }
                         if boundary {
                             let high = product_hi[product >> self.product_weights.split];
-                            all.add(std::mem::take(&mut left_sum).sum(), high);
-                            all.add(std::mem::take(&mut right_sum).sum(), high * right_high);
+                            all.add(core::mem::take(&mut left_sum).sum(), high);
+                            all.add(core::mem::take(&mut right_sum).sum(), high * right_high);
                         }
                         product += 1;
                     }
@@ -1848,8 +1876,8 @@ impl<'a> BinaryEvaluation<'a> {
                     );
                     if index + 1 == product_lo.len() {
                         let high = product_hi[product >> self.product_weights.split];
-                        all.add(std::mem::take(&mut left_sum).sum(), high);
-                        all.add(std::mem::take(&mut right_sum).sum(), high * right_high);
+                        all.add(core::mem::take(&mut left_sum).sum(), high);
+                        all.add(core::mem::take(&mut right_sum).sum(), high * right_high);
                     }
                     product += 1;
                 }
@@ -2235,8 +2263,9 @@ impl StreamedProjection<'_> {
     }
 
     /// Visit the scaled weight of every packed address the projection
-    /// touches. An address can be visited more than once.
-    pub(crate) fn for_each(&self, mut visit: impl FnMut(usize, Gf)) {
+    /// touches. An address can be visited more than once. Fails if the walk
+    /// can't read a schedule frame, after it has visited some addresses.
+    pub(crate) fn for_each(&self, mut visit: impl FnMut(usize, Gf)) -> Result<(), &'static str> {
         const DERIVED: u32 = 1 << 31;
         let relation = self.evaluation.relation;
         let weights = &self.evaluation.gate_weights;
@@ -2298,7 +2327,7 @@ impl StreamedProjection<'_> {
                         emit(slot, live.take(slot));
                     }
                 }
-            });
+            })?;
         }
         live.drain(|key, weight| {
             debug_assert_eq!(key & DERIVED, 0, "derived wires are defined in the walk");
@@ -2306,6 +2335,7 @@ impl StreamedProjection<'_> {
         });
         self.bindings
             .apply(|bit, weight| visit(bit, weight * scale));
+        Ok(())
     }
 }
 
@@ -2355,7 +2385,7 @@ fn projection_columns(
     bits: usize,
     shape: &Shape,
     placement: Option<&SeparatedBinary>,
-) -> Option<std::ops::Range<usize>> {
+) -> Option<core::ops::Range<usize>> {
     let rows = shape.rows();
     let (first, end) = placement.map_or((start, start.checked_add(bits)?), |placement| {
         (placement.projection_start, placement.end)
@@ -2543,12 +2573,13 @@ fn gate_coefficients(
 fn dense_claim<'a>(
     start: usize,
     shape: &Shape,
-    columns: std::ops::Range<usize>,
+    columns: core::ops::Range<usize>,
     bindings: Option<BindingWeights<'a>>,
-    mut binary_coefficients: Vec<Gf>,
+    #[cfg_attr(not(feature = "std"), allow(unused_mut))] mut binary_coefficients: Vec<Gf>,
     mut target: Gf,
 ) -> Option<SumClaimGf<'a>> {
     let rows = shape.rows();
+    #[cfg(feature = "std")]
     if let Some(order) = bindings.as_ref().and_then(|b| b.placement.order.as_ref()) {
         binary_coefficients = order.reorder(&binary_coefficients);
     }
@@ -2560,7 +2591,7 @@ fn dense_claim<'a>(
     };
     layout.for_each_run(
         binary_coefficients.len(),
-        std::iter::once(binary_coefficients.as_slice()),
+        core::iter::once(binary_coefficients.as_slice()),
         |bit, run| coefficients.copy_run(bit, run),
     );
     drop(binary_coefficients);
@@ -3438,8 +3469,8 @@ mod tests {
     #[test]
     fn streamed_binary_products_match_dense_rounds() {
         let operands: [[bool; 2]; 33] =
-            std::array::from_fn(|i| [i.wrapping_mul(17) % 7 < 3, i.wrapping_mul(31) % 11 < 5]);
-        let gates: [u32; 33] = std::array::from_fn(|i| (2 * i + (i % 2)) as u32);
+            core::array::from_fn(|i| [i.wrapping_mul(17) % 7 < 3, i.wrapping_mul(31) % 11 < 5]);
+        let gates: [u32; 33] = core::array::from_fn(|i| (2 * i + (i % 2)) as u32);
         let weights = GateWeights::factored(&[Gf::from_bits(17); 7]);
         let coordinates = [Gf::from_bits(3), Gf::from_bits(4), Gf::from_bits(7)];
         let dense = eq_table(&coordinates);

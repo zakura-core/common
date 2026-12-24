@@ -1,7 +1,7 @@
 //! Hinoki BLAKE2s suite. Fixed digests use 32-byte BLAKE2s.
 //! Variable streams use BLAKE2Xs with unknown output length, as specified in
 //! https://www.blake2.net/blake2x.pdf sections 2 and 3.
-use std::sync::LazyLock;
+use crate::LazyLock;
 
 use blake2s_simd::{OUTBYTES, Params, State};
 
@@ -155,7 +155,7 @@ fn blake2xs_block_scalar(root: &[u8; OUTBYTES], index: u32) -> [u8; OUTBYTES] {
         h7 ^ v7 ^ v15,
     ];
     let mut out = [0u8; OUTBYTES];
-    for (dst, word) in out.chunks_exact_mut(4).zip(words) {
+    for (dst, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(words) {
         dst.copy_from_slice(&word.to_le_bytes());
     }
     out
@@ -198,7 +198,7 @@ impl Reader {
                 out = &mut out[len..];
             }
 
-            #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+            #[cfg(all(feature = "std", target_arch = "x86_64", target_endian = "little"))]
             if out.len() > OUTBYTES {
                 let base_index = (self.position / OUTBYTES as u64) as u32;
                 if out.len() >= 8 * OUTBYTES {
@@ -239,13 +239,13 @@ impl Reader {
                 if degree >= 8 {
                     while out.len() >= 8 * OUTBYTES {
                         let base_index = (self.position / OUTBYTES as u64) as u32;
-                        let params: [Params; 8] = std::array::from_fn(|j| {
+                        let params: [Params; 8] = core::array::from_fn(|j| {
                             let mut p = base_xof.clone();
                             p.node_offset(UNKNOWN | u64::from(base_index + j as u32));
                             p
                         });
                         let mut jobs: [blake2s_simd::many::HashManyJob<'_>; 8] =
-                            std::array::from_fn(|j| {
+                            core::array::from_fn(|j| {
                                 blake2s_simd::many::HashManyJob::new(&params[j], &self.root)
                             });
                         blake2s_simd::many::hash_many(jobs.iter_mut());
@@ -260,13 +260,13 @@ impl Reader {
                 if degree >= 4 {
                     while out.len() >= 4 * OUTBYTES {
                         let base_index = (self.position / OUTBYTES as u64) as u32;
-                        let params: [Params; 4] = std::array::from_fn(|j| {
+                        let params: [Params; 4] = core::array::from_fn(|j| {
                             let mut p = base_xof.clone();
                             p.node_offset(UNKNOWN | u64::from(base_index + j as u32));
                             p
                         });
                         let mut jobs: [blake2s_simd::many::HashManyJob<'_>; 4] =
-                            std::array::from_fn(|j| {
+                            core::array::from_fn(|j| {
                                 blake2s_simd::many::HashManyJob::new(&params[j], &self.root)
                             });
                         blake2s_simd::many::hash_many(jobs.iter_mut());
@@ -315,6 +315,7 @@ impl Reader {
     }
 }
 
+#[cfg(feature = "std")]
 impl std::io::Read for Reader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         self.fill(buf);

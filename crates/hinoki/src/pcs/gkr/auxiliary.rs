@@ -3,6 +3,7 @@
 //! Store only the prefix of each lane that differs from one.
 
 use super::{F, ProductSum, equality_table, interpolate};
+use alloc::{vec, vec::Vec};
 
 pub(in crate::pcs) struct Tree<'a> {
     lane: usize,
@@ -123,7 +124,7 @@ impl<'a> Tree<'a> {
             }
             values
         } else if level < leaf || last {
-            std::mem::take(&mut self.levels[level])
+            core::mem::take(&mut self.levels[level])
         } else {
             // The leaf prefix is reused at larger depths with a unit sibling.
             self.levels[level].clone()

@@ -9,6 +9,7 @@
 use crate::circuit::binary_circuit::word_additions::Bit;
 #[cfg(feature = "device-key")]
 use crate::circuit::binary_circuit::{Affine, BinaryCircuit, Scheduled, Wire};
+use alloc::{vec, vec::Vec};
 
 /// Steps per chunk, and wires plus word addition operand bits per chunk. They
 /// bound the decoded chunk held during a walk, except that a single larger
@@ -91,7 +92,10 @@ impl Steps {
 }
 
 #[derive(Clone)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 struct Chunk {
     frame: Vec<u8>,
     raw: u32,
@@ -103,7 +107,10 @@ struct Chunk {
 
 /// The binary circuit of a device key. See the module documentation.
 #[derive(Clone)]
-#[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(feature = "device-key", feature = "device-prover"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct CompactBinary {
     chunks: Vec<Chunk>,
     pub(crate) bits: usize,
@@ -118,8 +125,8 @@ pub(crate) struct CompactBinary {
     pub(crate) live_peak: usize,
 }
 
-impl std::fmt::Debug for CompactBinary {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for CompactBinary {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("CompactBinary")
             .field("chunks", &self.chunks.len())
             .field("bytes", &self.heap_bytes())
@@ -495,7 +502,7 @@ impl CompactBinary {
         // has a weight, so adding it whenever the wire is live bounds the peak.
         let mut live = std::collections::HashSet::<u32>::new();
         let mut peak = 0;
-        compact.for_each_backward(|steps, step| {
+        let walked = compact.for_each_backward(|steps, step| {
             match step {
                 Step::Gate {
                     output,
@@ -527,6 +534,7 @@ impl CompactBinary {
             }
             peak = peak.max(live.len());
         });
+        walked.expect("the schedule's own frames decode");
         compact.live_peak = peak;
         compact
     }
@@ -542,6 +550,30 @@ impl CompactBinary {
             + self.product_gates.capacity()
     }
 
+    /// Moves the schedule's zstd frames out, as the frame count, each frame's
+    /// length and the frames, all lengths little-endian `u32`, leaving the
+    /// chunks without frames. See [`super::DeviceKey::into_bytes_and_frames`].
+    #[cfg(feature = "device-key")]
+    pub(crate) fn take_frames(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(
+            &u32::try_from(self.chunks.len())
+                .expect("chunk count fits u32")
+                .to_le_bytes(),
+        );
+        for chunk in &self.chunks {
+            out.extend_from_slice(
+                &u32::try_from(chunk.frame.len())
+                    .expect("frame fits u32")
+                    .to_le_bytes(),
+            );
+        }
+        for chunk in &mut self.chunks {
+            out.extend_from_slice(&core::mem::take(&mut chunk.frame));
+        }
+        out
+    }
+
     /// Gate indices of the product gates, in order.
     pub(crate) fn product_gates(&self) -> impl Iterator<Item = usize> + '_ {
         let mut reader = Reader::new(&self.product_gates);
@@ -552,18 +584,44 @@ impl CompactBinary {
         })
     }
 
-    fn decode(&self, index: usize, scratch: &mut Scratch) {
+    /// Decodes chunk `index` into `scratch`. Fails when the chunk's frame was
+    /// moved out of the key and doesn't come back as it was: nothing lends
+    /// it, or what the device lends doesn't decode to the chunk's length.
+    /// Another frame of that length is not caught, which is why a device
+    /// authenticates its frames.
+    fn decode(&self, index: usize, scratch: &mut Scratch) -> Result<(), &'static str> {
         let chunk = &self.chunks[index];
         let len = chunk.raw as usize;
         // Decoding overwrites the buffer, so it is zeroed only when it grows.
         if scratch.raw.len() < len {
             scratch.raw.resize(len, 0);
         }
-        let written = scratch
-            .decoder
-            .decode_all(&chunk.frame, &mut scratch.raw[..len])
-            .expect("the key's own zstd frame decodes");
-        assert_eq!(written, len);
+        let mut decode = |frame: &[u8]| {
+            scratch
+                .decoder
+                .decode_all(frame, &mut scratch.raw[..len])
+                .ok()
+        };
+        // A device may keep the frames apart from the key, so they can
+        // leave memory while the prover isn't walking the schedule.
+        #[cfg(feature = "device-prover")]
+        let written = match super::device() {
+            Some(device) if chunk.frame.is_empty() => {
+                let mut written = None;
+                (device.schedule_frame)(index, &mut |frame| written = decode(frame));
+                written
+            }
+            _ => decode(&chunk.frame),
+        };
+        #[cfg(not(feature = "device-prover"))]
+        let written = decode(&chunk.frame);
+        if written != Some(len) {
+            return Err(if chunk.frame.is_empty() {
+                "a schedule frame moved out of the key was not lent back as it was"
+            } else {
+                "a schedule frame of the key does not decode"
+            });
+        }
         let raw = &scratch.raw[..len];
         let steps = &mut scratch.steps;
         steps.clear();
@@ -668,28 +726,39 @@ impl CompactBinary {
                 tag => unreachable!("unknown step tag {tag}"),
             }
         }
+        Ok(())
     }
 
-    /// Visit every step in evaluation order.
-    pub(crate) fn for_each_forward(&self, mut visit: impl FnMut(&Steps, Step)) {
+    /// Visit every step in evaluation order. Fails at the first chunk whose
+    /// frame doesn't come back, after visiting the chunks before it.
+    pub(crate) fn for_each_forward(
+        &self,
+        mut visit: impl FnMut(&Steps, Step),
+    ) -> Result<(), &'static str> {
         let mut scratch = Scratch::default();
         for chunk in 0..self.chunks.len() {
-            self.decode(chunk, &mut scratch);
+            self.decode(chunk, &mut scratch)?;
             for &step in &scratch.steps.steps {
                 visit(&scratch.steps, step);
             }
         }
+        Ok(())
     }
 
-    /// Visit every step in reverse evaluation order.
-    pub(crate) fn for_each_backward(&self, mut visit: impl FnMut(&Steps, Step)) {
+    /// Visit every step in reverse evaluation order. Fails as
+    /// [`Self::for_each_forward`] does.
+    pub(crate) fn for_each_backward(
+        &self,
+        mut visit: impl FnMut(&Steps, Step),
+    ) -> Result<(), &'static str> {
         let mut scratch = Scratch::default();
         for chunk in (0..self.chunks.len()).rev() {
-            self.decode(chunk, &mut scratch);
+            self.decode(chunk, &mut scratch)?;
             for &step in scratch.steps.steps.iter().rev() {
                 visit(&scratch.steps, step);
             }
         }
+        Ok(())
     }
 
     /// `BinaryCircuit::evaluate_recording_products` from the compressed schedule.
@@ -760,7 +829,7 @@ impl CompactBinary {
                 });
                 bits[output as usize] = evaluate(steps, linear, &bits, &derived) ^ product;
             }
-        });
+        })?;
         Ok(bits)
     }
 
@@ -853,7 +922,7 @@ impl CompactBinary {
                 let val = evaluate(steps, linear, &bits, &derived) ^ product;
                 set_bit(&mut bits, output as usize, val);
             }
-        });
+        })?;
         Ok(bits)
     }
 }
@@ -952,7 +1021,7 @@ pub(crate) mod tests {
             let mut scratch = Scratch::default();
             let mut wide_steps = false;
             for chunk in 0..compact.chunks.len() {
-                compact.decode(chunk, &mut scratch);
+                compact.decode(chunk, &mut scratch).unwrap();
                 let steps = &scratch.steps;
                 let held = steps.wires.len() + steps.bits.len();
                 assert!(steps.steps.len() <= CHUNK_STEPS, "{shape:?}");

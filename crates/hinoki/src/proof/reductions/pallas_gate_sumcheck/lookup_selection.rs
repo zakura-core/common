@@ -3,8 +3,9 @@
 //! The Boolean axes are the low and middle subset masks, then the query. The first two factors are Boolean-index indicators.
 //! They stay supported on one index per query as their coordinates fold.
 
-use std::ops::Range;
+use core::ops::Range;
 
+use alloc::vec::Vec;
 use ff::Field;
 use pasta_curves::pallas::Base as Fp;
 
@@ -29,9 +30,9 @@ fn high_values<F: Field>(table: &[[F; HIGH_SUBSETS]], bits: [F; HIGH_BITS], resu
     // Select on bits with a fixed access pattern.
     for row in table {
         let half: [F; 8] =
-            std::array::from_fn(|i| F::conditional_select(&row[2 * i], &row[2 * i + 1], lo));
+            core::array::from_fn(|i| F::conditional_select(&row[2 * i], &row[2 * i + 1], lo));
         let quarter: [F; 4] =
-            std::array::from_fn(|i| F::conditional_select(&half[2 * i], &half[2 * i + 1], mid_lo));
+            core::array::from_fn(|i| F::conditional_select(&half[2 * i], &half[2 * i + 1], mid_lo));
         let a = F::conditional_select(&quarter[0], &quarter[1], mid_hi);
         let b = F::conditional_select(&quarter[2], &quarter[3], mid_hi);
         result.push(F::conditional_select(&a, &b, hi));
@@ -84,7 +85,7 @@ fn mix_coordinates(selection: &SplitSelection, mix: Fp) -> Vec<[Fp; HIGH_SUBSETS
     selection
         .coefficients
         .iter()
-        .map(|[x, y]| std::array::from_fn(|i| x[i] + mix * (y[i] - x[i])))
+        .map(|[x, y]| core::array::from_fn(|i| x[i] + mix * (y[i] - x[i])))
         .collect()
 }
 
@@ -101,7 +102,7 @@ impl Prover {
         for row in &selection.rows {
             low.push(value(row.low[0]));
             middle.push(value(row.middle[0]));
-            addresses.push(std::array::from_fn(|i| {
+            addresses.push(core::array::from_fn(|i| {
                 if i < SIDE_BITS {
                     value(row.low[1 << i])
                 } else {
@@ -110,7 +111,7 @@ impl Prover {
             }));
             high_values(
                 &coefficients,
-                std::array::from_fn(|i| value(row.high[1 << i])),
+                core::array::from_fn(|i| value(row.high[1 << i])),
                 &mut high,
             );
             weights.push(batch.equations[row.equation] + batch.equations[row.equation + 1]);
@@ -189,7 +190,7 @@ impl Prover {
     }
 
     pub(super) fn values(&self) -> [Fp; 3] {
-        std::array::from_fn(|i| self.factors[i][0])
+        core::array::from_fn(|i| self.factors[i][0])
     }
 }
 
@@ -224,9 +225,9 @@ impl<'a> Prepared<'a> {
 
         let weights_for_monomials = |at: &[Fp], scale: Fp| -> [Fp; SIDE_SUBSETS] {
             let eq = eq_table(at);
-            let mut weights: [[Fp; 1]; SIDE_SUBSETS] = std::array::from_fn(|i| [eq[i]]);
+            let mut weights: [[Fp; 1]; SIDE_SUBSETS] = core::array::from_fn(|i| [eq[i]]);
             monomial_coefficients(&mut weights, SIDE_BITS);
-            std::array::from_fn(|i| weights[i][0] * scale)
+            core::array::from_fn(|i| weights[i][0] * scale)
         };
         let low = weights_for_monomials(low_pt, a);
         let middle = weights_for_monomials(middle_pt, b);
@@ -240,7 +241,7 @@ impl<'a> Prepared<'a> {
             }
         }
         monomial_coefficients(&mut contracted, HIGH_BITS);
-        let high = std::array::from_fn(|i| contracted[i][0] * c);
+        let high = core::array::from_fn(|i| contracted[i][0] * c);
         let queries = eq_table_len(queries, selection.rows.len());
 
         Self {
@@ -310,7 +311,7 @@ mod tests {
     use crate::circuit::relation::SelectionRow;
 
     fn subset_slots<const N: usize>(index: usize, witness: &mut Vec<Fp>) -> [Option<u32>; N] {
-        std::array::from_fn(|mask| {
+        core::array::from_fn(|mask| {
             let slot = witness.len() as u32;
             let present = mask & index == mask;
             witness.push(Fp::from(u64::from(present)));
@@ -326,8 +327,8 @@ mod tests {
             rows: Vec::new(),
             coefficients: (0..1 << SELECTION_LOG)
                 .map(|i| {
-                    std::array::from_fn(|coordinate| {
-                        std::array::from_fn(|j| {
+                    core::array::from_fn(|coordinate| {
+                        core::array::from_fn(|j| {
                             Fp::from(((i + 3) * (j + 7) * (i + j + coordinate * 13 + 19)) as u64)
                         })
                     })
@@ -378,7 +379,7 @@ mod tests {
             prover.add_coefficients(&mut got);
             assert_eq!(got, expected);
             for table in &mut dense {
-                *table = super::super::fold(std::mem::take(table), challenge);
+                *table = super::super::fold(core::mem::take(table), challenge);
             }
             prover.fold(challenge);
         }

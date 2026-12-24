@@ -1,7 +1,8 @@
 //! The binary commitment field, in the polynomial basis modulo
 //! X^128 + X^7 + X^2 + X + 1. Bit i is the coefficient of X^i.
 
-use std::ops::{Add, AddAssign, Mul, MulAssign, Sub};
+use alloc::{vec, vec::Vec};
+use core::ops::{Add, AddAssign, Mul, MulAssign, Sub};
 
 #[cfg(all(
     target_arch = "x86_64",
@@ -164,7 +165,7 @@ impl Mul for F128 {
             // SAFETY: `use_opt_pclmul128()` verified PCLMULQDQ support.
             return Self(unsafe { x86::mul_128(self.0, rhs.0) });
         }
-        Self(reduce_product(product_parts(self, rhs)))
+        Self(product(self.0, rhs.0))
     }
 }
 
@@ -214,7 +215,7 @@ fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
 #[allow(unsafe_code)]
 fn product_parts(left: F128, right: F128) -> [u128; 3] {
     use core::arch::aarch64::*;
-    use std::mem::transmute;
+    use core::mem::transmute;
 
     // SAFETY: The configured target has NEON and AES/PMULL. These vector
     // types and u128 have the same size and permit every bit pattern.
@@ -245,7 +246,7 @@ fn product_parts(left: F128, right: F128) -> [u128; 3] {
 #[allow(unsafe_code)]
 fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
     use core::arch::aarch64::*;
-    use std::mem::transmute;
+    use core::mem::transmute;
 
     // SAFETY: The configured target has NEON, PMULL, and EOR3, and is
     // little-endian. All transmuted bits are valid.
@@ -291,7 +292,7 @@ pub(crate) fn independent_products<const N: usize>(a: [F128; N], b: [F128; N]) -
         // SAFETY: `use_opt_pclmul128()` verified PCLMULQDQ support.
         return unsafe { x86::independent_products_128::<N>(a, b) };
     }
-    let parts: [[u128; 3]; N] = std::array::from_fn(|i| product_parts(a[i], b[i]));
+    let parts: [[u128; 3]; N] = core::array::from_fn(|i| product_parts(a[i], b[i]));
     parts.map(|p| F128(reduce_product(p)))
 }
 
@@ -436,7 +437,7 @@ fn carryless_x86(a: u64, b: u64) -> u128 {
     unsafe {
         let product =
             _mm_clmulepi64_si128::<0>(_mm_cvtsi64_si128(a as i64), _mm_cvtsi64_si128(b as i64));
-        std::mem::transmute::<_, u128>(product)
+        core::mem::transmute::<_, u128>(product)
     }
 }
 
@@ -463,7 +464,8 @@ fn carryless(a: u64, b: u64) -> u128 {
     test,
     not(any(
         all(target_arch = "aarch64", target_feature = "aes"),
-        all(target_arch = "x86_64", target_feature = "pclmulqdq")
+        all(target_arch = "x86_64", target_feature = "pclmulqdq"),
+        all(target_arch = "arm", not(feature = "std"))
     ))
 ))]
 #[inline]
@@ -471,8 +473,8 @@ fn carryless_portable(a: u64, b: u64) -> u128 {
     // Separate multiplication terms by four bits so the carry bits do
     // not affect the parity of a coefficient. Removing the first nibble
     // leaves at most 15 summands in any occupied position.
-    let [a0, a1, a2, a3] = std::array::from_fn(|i| u128::from(a & (0x1111_1111_1111_1110 << i)));
-    let [b0, b1, b2, b3] = std::array::from_fn(|i| u128::from(b & (0x1111_1111_1111_1111 << i)));
+    let [a0, a1, a2, a3] = core::array::from_fn(|i| u128::from(a & (0x1111_1111_1111_1110 << i)));
+    let [b0, b1, b2, b3] = core::array::from_fn(|i| u128::from(b & (0x1111_1111_1111_1111 << i)));
     const LANE: u128 = 0x1111_1111_1111_1111_1111_1111_1111_1111;
     let low = (0..4).fold(0, |product, i| {
         product ^ ((u128::from(b) << i) & 0u128.wrapping_sub(u128::from((a >> i) & 1)))
@@ -488,9 +490,53 @@ fn carryless_portable(a: u64, b: u64) -> u128 {
     all(
         target_arch = "x86_64",
         any(feature = "runtime-pclmul", target_feature = "pclmulqdq")
-    )
+    ),
+    all(target_arch = "arm", not(feature = "std"))
 )))]
 use carryless_portable as carryless;
+
+/// The reduced product of two field elements' bits.
+#[cfg(not(all(target_arch = "arm", not(feature = "std"))))]
+#[inline(always)]
+fn product(left: u128, right: u128) -> u128 {
+    reduce_product(product_parts(F128(left), F128(right)))
+}
+
+/// The constant-time multiplies that a 32-bit Arm build without `std`, a
+/// device's, links from its firmware, which can make them faster on its core
+/// than [`carryless_portable`]. The firmware defines both symbols with these
+/// C signatures.
+#[cfg(all(target_arch = "arm", not(feature = "std")))]
+#[allow(unsafe_code)]
+mod device {
+    // The firmware returns `u128` as Rust lowers it, in four registers on Arm.
+    #[allow(improper_ctypes)]
+    unsafe extern "C" {
+        /// The carry-less product of `a` and `b`.
+        fn halo2_hinoki_clmul64(a: u64, b: u64) -> u128;
+        /// The product of `a` and `b` in this field, each in two 64-bit
+        /// halves, low half first.
+        fn halo2_hinoki_f128_mul(a_lo: u64, a_hi: u64, b_lo: u64, b_hi: u64) -> u128;
+    }
+
+    /// The carry-less product of `a` and `b`, from the firmware.
+    #[inline(always)]
+    pub(super) fn carryless(a: u64, b: u64) -> u128 {
+        // SAFETY: the firmware defines the symbol with this signature, and it
+        // reads and writes no memory of ours.
+        unsafe { halo2_hinoki_clmul64(a, b) }
+    }
+
+    /// The product of `a` and `b` in this field, from the firmware.
+    #[inline(always)]
+    pub(super) fn product(a: u128, b: u128) -> u128 {
+        // SAFETY: as for `carryless`.
+        unsafe { halo2_hinoki_f128_mul(a as u64, (a >> 64) as u64, b as u64, (b >> 64) as u64) }
+    }
+}
+
+#[cfg(all(target_arch = "arm", not(feature = "std")))]
+use device::{carryless, product};
 
 pub(crate) fn dot(left: &[F128], right: &[F128]) -> F128 {
     // `zip` would silently ignore the tail of the longer side.
@@ -1891,7 +1937,7 @@ mod tests {
     fn independent_lanes_and_paired_sums_match_reference() {
         let a = [F128::ZERO, F128::ONE, F128(u128::MAX), F128(1 << 127)];
         let b = [F128(37), F128(1 << 124), F128(77), F128(u128::MAX)];
-        let expected: [F128; 4] = std::array::from_fn(|i| F128(reference_product(a[i].0, b[i].0)));
+        let expected: [F128; 4] = core::array::from_fn(|i| F128(reference_product(a[i].0, b[i].0)));
         assert_eq!(independent_products(a, b), expected);
         assert_eq!(
             independent_products([a[2], a[3]], [b[2], b[3]]),

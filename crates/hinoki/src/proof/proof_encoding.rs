@@ -1,6 +1,7 @@
 //! Proof wire encoding, including the framing for the packed-witness opening.
 
 use crate::pcs::{Binding, PairedProof, Root};
+use alloc::vec::Vec;
 
 use super::{
     HinokiKey, HinokiProof,
