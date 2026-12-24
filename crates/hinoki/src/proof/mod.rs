@@ -246,10 +246,39 @@ impl HinokiKey {
             arity(relation.equations.len()),
             relation.equations.len(),
         );
-        let mut constant = Fp::ZERO;
-        for (equation, &weight) in relation.equations.iter().zip(&equations) {
-            constant += relation.scaled_coefficient(equation.constant, weight);
-        }
+        #[cfg(feature = "multicore")]
+        let mut constant = if cfg!(feature = "experimental-circuit")
+            && relation.equations.len() >= 8192
+            && crate::multicore::current_num_threads() > 1
+        {
+            use crate::multicore::prelude::*;
+            relation
+                .equations
+                .par_chunks(4096)
+                .zip(equations.par_chunks(4096))
+                .map(|(eqs, ws)| {
+                    let mut sum = Fp::ZERO;
+                    for (equation, &weight) in eqs.iter().zip(ws) {
+                        sum += relation.scaled_coefficient(equation.constant, weight);
+                    }
+                    sum
+                })
+                .reduce(|| Fp::ZERO, |a, b| a + b)
+        } else {
+            let mut sum = Fp::ZERO;
+            for (equation, &weight) in relation.equations.iter().zip(&equations) {
+                sum += relation.scaled_coefficient(equation.constant, weight);
+            }
+            sum
+        };
+        #[cfg(not(feature = "multicore"))]
+        let mut constant = {
+            let mut sum = Fp::ZERO;
+            for (equation, &weight) in relation.equations.iter().zip(&equations) {
+                sum += relation.scaled_coefficient(equation.constant, weight);
+            }
+            sum
+        };
         for &(equation, cell) in &relation.public {
             constant -= equations[equation] * relation.public_cell(instance, cell);
         }
