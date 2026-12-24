@@ -139,7 +139,15 @@ impl<const W: usize> Prefix<W> {
             circuit.validate(wire)?;
         }
         // Count the zero padding as part of the message.
-        compress(circuit, &mut h, data, BLOCK_WORDS * W / 8, false, FULL)?;
+        compress(
+            circuit,
+            &mut h,
+            data,
+            BLOCK_WORDS * W / 8,
+            None,
+            false,
+            FULL,
+        )?;
         Ok(Self(h))
     }
 }

@@ -287,8 +287,8 @@ impl InputNote {
             layouter.namespace(|| "recovery root"),
             self.path
                 .as_ref()
-                .map(|path| Value::known(path.root(Pool::Orchard)))
-                .unwrap_or_else(Value::unknown),
+                .and_then(|path| path.root(Pool::Orchard))
+                .map_or_else(Value::unknown, Value::known),
             &value,
         )?;
 
