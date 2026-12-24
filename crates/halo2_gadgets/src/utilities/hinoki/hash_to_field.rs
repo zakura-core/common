@@ -27,25 +27,27 @@ const LENGTH_AND_INDEX: [u8; 3] = [0, (ELEMENTS * DIGEST_BYTES) as u8, 0];
 const PERSONALIZATION: [u8; PERSONALIZATION_BYTES] = [0; PERSONALIZATION_BYTES];
 
 /// The separator of a hash to the base field of `curve_id` under the group hash's
-/// `domain_prefix`, followed by its length.
-fn domain_separator(domain_prefix: &str, curve_id: &str) -> Vec<u8> {
+/// `domain_prefix`, followed by its length, which has to fit in a byte.
+fn domain_separator(domain_prefix: &str, curve_id: &str) -> Result<Vec<u8>, &'static str> {
     let mut domain = format!("{domain_prefix}-{curve_id}_XMD:BLAKE2b_SSWU_RO_").into_bytes();
-    domain.push(u8::try_from(domain.len()).expect("a domain separator is at most 255 bytes"));
-    domain
+    let length =
+        u8::try_from(domain.len()).map_err(|_| "a domain separator is longer than 255 bytes")?;
+    domain.push(length);
+    Ok(domain)
 }
 
 /// The two 512-bit integers that hashing `message` to the base field of `curve_id` reduces,
 /// under the group hash's `domain_prefix`, as little-endian words.
 ///
-/// # Panics
+/// # Errors
 ///
-/// Panics if the domain separator is longer than 255 bytes.
+/// Returns an error if the domain separator is longer than 255 bytes.
 pub fn integers(
     domain_prefix: &str,
     curve_id: &str,
     message: &[u8],
-) -> [[u64; DIGEST_WORDS]; ELEMENTS] {
-    let domain = domain_separator(domain_prefix, curve_id);
+) -> Result<[[u64; DIGEST_WORDS]; ELEMENTS], &'static str> {
+    let domain = domain_separator(domain_prefix, curve_id)?;
     let hash = |parts: &[&[u8]]| {
         let mut state = blake2b_simd::Params::new()
             .personal(&PERSONALIZATION)
@@ -58,13 +60,13 @@ pub fn integers(
     let first = hash(&[&[0; BLOCK_BYTES], message, &LENGTH_AND_INDEX]);
     let mut previous = [0; DIGEST_BYTES];
     let mut index = 0;
-    [(); ELEMENTS].map(|()| {
+    Ok([(); ELEMENTS].map(|()| {
         index += 1;
         let mixed: [u8; DIGEST_BYTES] = array::from_fn(|i| first[i] ^ previous[i]);
         previous = hash(&[&mixed, &[index]]);
         let words = previous.as_chunks::<{ size_of::<u64>() }>().0;
         array::from_fn(|i| u64::from_be_bytes(words[DIGEST_WORDS - 1 - i]))
-    })
+    }))
 }
 
 /// Compute the first `COUNT` of the [`integers`] of a message.
@@ -75,12 +77,8 @@ pub fn integers(
 ///
 /// # Errors
 ///
-/// Returns an error for an incomplete message byte, wires from a different builder, or if
-/// the builder reaches its capacity.
-///
-/// # Panics
-///
-/// Panics if the domain separator is longer than 255 bytes.
+/// Returns an error for an incomplete message byte, wires from a different builder, a
+/// domain separator longer than 255 bytes, or if the builder reaches its capacity.
 ///
 /// [`ReductionConfig::reduce`]: super::reduction::ReductionConfig::reduce
 pub fn hash_to_field<const COUNT: usize>(
@@ -95,7 +93,7 @@ pub fn hash_to_field<const COUNT: usize>(
             .map(BinaryWire::constant)
             .collect::<Vec<_>>()
     };
-    let domain = constants(&domain_separator(domain_prefix, curve_id));
+    let domain = constants(&domain_separator(domain_prefix, curve_id)?);
 
     let first = [
         &constants(&[0; BLOCK_BYTES]),
@@ -148,7 +146,20 @@ mod tests {
                     (0..WORD_BITS).fold(0, |word, bit| word | u64::from(bits[slot + bit]) << bit)
                 })
             });
-            assert_eq!(actual, integers("z.cash:test", "pallas", message));
+            assert_eq!(actual, integers("z.cash:test", "pallas", message).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_domain_separator_has_at_most_255_bytes() {
+        for (prefix_bytes, fits) in [(227, true), (228, false)] {
+            let prefix = "a".repeat(prefix_bytes);
+            let mut circuit = BinaryCircuitBuilder::new();
+            assert_eq!(integers(&prefix, "pallas", b"").is_ok(), fits);
+            assert_eq!(
+                hash_to_field::<1>(&mut circuit, &prefix, "pallas", &[]).is_ok(),
+                fits
+            );
         }
     }
 }

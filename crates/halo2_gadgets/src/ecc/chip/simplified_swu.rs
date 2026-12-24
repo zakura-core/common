@@ -483,7 +483,7 @@ mod tests {
         use ff::FromUniformBytes;
 
         for message in [&b""[..], b"a", b"a longer message", &[0xff; 40]] {
-            let [first, second] = integers(DOMAIN, "pallas", message).map(|words| {
+            let [first, second] = integers(DOMAIN, "pallas", message).unwrap().map(|words| {
                 let mut bytes = [0; 64];
                 for (bytes, word) in bytes.as_chunks_mut().0.iter_mut().zip(words) {
                     *bytes = word.to_le_bytes();
