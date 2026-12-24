@@ -613,7 +613,6 @@ impl<T: Authorization, V> Bundle<T, V> {
     /// opaque payload variant, or `None` otherwise.
     ///
     /// When present, it has exactly one opaque payload per Action, in Action order.
-    /// A zero payload length still selects the opaque payload variant and returns `Some`.
     pub fn opaque_payloads(&self) -> Option<&OpaquePayloads> {
         self.opaque_payloads.as_ref()
     }
@@ -1380,7 +1379,7 @@ pub(crate) mod tests {
         let mut first = entries[0].as_bytes().to_vec();
         first[0] ^= 1;
         entries[0] = OpaquePayload::from_bytes(first).unwrap();
-        OpaquePayloads::from_payloads(nonempty::NonEmpty::from_vec(entries).unwrap()).unwrap()
+        OpaquePayloads::from_payloads(nonempty::NonEmpty::from_vec(entries).unwrap())
     }
 
     /// The number of actions of the bundles the opaque payload tests generate: more than one,
@@ -1772,17 +1771,14 @@ pub(crate) mod tests {
                 ironwood.authorizing_commitment(TxVersion::V7).unwrap().0
             );
 
-            // Only nonempty payloads have a byte to flip.
-            if opaque_payloads.payload_len().get() > 0 {
-                let changed = with_first_byte_flipped(&opaque_payloads);
-                let changed: [u8; 32] = ironwood
-                    .set_opaque_payloads(changed)
-                    .unwrap()
-                    .commitment(TxVersion::V7)
-                    .unwrap()
-                    .into();
-                prop_assert_ne!(changed, committed);
-            }
+            let changed = with_first_byte_flipped(&opaque_payloads);
+            let changed: [u8; 32] = ironwood
+                .set_opaque_payloads(changed)
+                .unwrap()
+                .commitment(TxVersion::V7)
+                .unwrap()
+                .into();
+            prop_assert_ne!(changed, committed);
         }
 
         #[test]
