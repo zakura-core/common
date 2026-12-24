@@ -29,7 +29,6 @@ use crate::backend::halo2_proofs::{
 
 use super::{
     AddInstruction, Cell, Config, FIELD_WORDS, Fp, ROOT_LIMBS, SIGHASH_WORDS, assign_free_advice,
-    key_switch_tree::{KeySwitchPath, KeySwitchRoot},
 };
 use crate::{
     hardware_wallet::{
@@ -37,6 +36,7 @@ use crate::{
         SIGNATURE_BYTES,
     },
     keys::{FullViewingKey, SpendingKey},
+    recovery::key_switch::tree::{KeySwitchPath, KeySwitchRoot},
 };
 
 /// Region of the cells that the binary circuit binds for the hardware half: the words of

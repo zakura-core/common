@@ -17,7 +17,6 @@ use super::{
     super::{
         FIELD_BYTES, SIGHASH_BYTES, SIGHASH_WORD_BYTES, SIGHASH_WORDS, WORD_BITS,
         authorization::{self, HardwareAuthorization, KEY_WORDS},
-        key_switch_tree::{LEAF_TAG, node_tag},
         tree::ROOT_LIMB_BYTES,
     },
     binary::{
@@ -28,6 +27,7 @@ use super::{
 use crate::{
     hardware_wallet::{COMMITMENT_DOMAIN, CONTEXT, KEY_BYTES, PUBLIC_KEY_BYTES, SIGNATURE_BYTES},
     note::PRF_EXPAND_PERSONALIZATION,
+    recovery::key_switch::tree::{LEAF_TAG, node_tag},
 };
 
 const BYTE_BITS: usize = u8::BITS as usize;
@@ -114,7 +114,7 @@ mod tests {
     use super::{
         super::{
             super::{
-                Fp, IronwoodJoinSplit, KeyCommitment, SpendAuthorization,
+                Fp, IronwoodJoinSplit, SpendAuthorization,
                 authorization::Authorization,
                 key_bytes, row_log,
                 testing::NOTES,
@@ -126,7 +126,7 @@ mod tests {
     };
     use crate::{
         backend::halo2_proofs::{circuit::Value, dev::MockProver},
-        hardware_wallet::{KeyCommitmentExtra, commitment_preimage},
+        hardware_wallet::{KeyCommitment, KeyCommitmentExtra, commitment_preimage},
     };
 
     /// The field circuit accepts a software wallet's payment whatever the unused half

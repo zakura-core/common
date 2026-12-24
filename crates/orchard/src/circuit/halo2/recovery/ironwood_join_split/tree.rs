@@ -14,14 +14,14 @@ use super::{FIELD_BYTES, Fp};
 use crate::backend::ff::PrimeField;
 
 /// The rehashed tree has the depth of the Orchard note commitment tree.
-pub(super) const DEPTH: usize = MERKLE_DEPTH_ORCHARD;
+pub(crate) const DEPTH: usize = MERKLE_DEPTH_ORCHARD;
 const CAPACITY: u64 = 1 << DEPTH;
 /// Three little-endian limbs encode all 256 bits, with the last limb padded to 96 bits.
 pub(super) const ROOT_LIMB_BYTES: usize = 12;
-pub(super) const DIGEST_BYTES: usize = blake2s_simd::OUTBYTES;
+pub(crate) const DIGEST_BYTES: usize = blake2s_simd::OUTBYTES;
 const _: () = assert!(2 * DIGEST_BYTES == blake2s_simd::BLOCKBYTES);
-pub(super) const ROOT_LIMBS: usize = DIGEST_BYTES.div_ceil(ROOT_LIMB_BYTES);
-pub(super) type Digest = [u8; DIGEST_BYTES];
+pub(crate) const ROOT_LIMBS: usize = DIGEST_BYTES.div_ceil(ROOT_LIMB_BYTES);
+pub(crate) type Digest = [u8; DIGEST_BYTES];
 
 /// A path in the Orchard-owned rehashed commitment tree.
 #[derive(Clone)]
@@ -96,7 +96,7 @@ impl LegacyLeaf {
 }
 
 // The final byte of each parent tag is its zero-based height above the leaves.
-pub(super) type Personalization = [u8; blake2s_simd::PERSONALBYTES];
+pub(crate) type Personalization = [u8; blake2s_simd::PERSONALBYTES];
 pub(super) const LEAF_TAG: Personalization = *b"IRW1Leaf";
 const EMPTY_TAG: Personalization = *b"IRW1Empt";
 
@@ -108,7 +108,7 @@ pub(super) fn node_tag(level: usize) -> Personalization {
 }
 
 /// Put the level of an internal node in the last byte of its tree's `tag`.
-pub(super) fn level_tag(mut tag: [u8; 8], level: usize) -> Personalization {
+pub(crate) fn level_tag(mut tag: [u8; 8], level: usize) -> Personalization {
     const _: () = assert!(DEPTH <= 256);
     assert!(level < DEPTH);
     tag[LEVEL_BYTE] = level as u8;
@@ -116,7 +116,7 @@ pub(super) fn level_tag(mut tag: [u8; 8], level: usize) -> Personalization {
 }
 
 /// Hash `input` to a node of the tree that `personal` names.
-pub(super) fn tree_hash(personal: Personalization, input: &[u8]) -> Digest {
+pub(crate) fn tree_hash(personal: Personalization, input: &[u8]) -> Digest {
     blake2s_simd::Params::new()
         .hash_length(DIGEST_BYTES)
         .personal(&personal)
@@ -167,7 +167,7 @@ impl RecoveryAnchor {
 }
 
 /// Encode the three limbs of a root independently, so no bits are lost.
-pub(super) fn root_limbs(root: &Digest) -> [Fp; ROOT_LIMBS] {
+pub(crate) fn root_limbs(root: &Digest) -> [Fp; ROOT_LIMBS] {
     core::array::from_fn(|limb| {
         let mut bytes = [0; size_of::<u128>()];
         let start = limb * ROOT_LIMB_BYTES;
@@ -179,7 +179,7 @@ pub(super) fn root_limbs(root: &Digest) -> [Fp; ROOT_LIMBS] {
 
 /// The root that a path gives for the leaf digest `digest`. `parent` hashes the two
 /// children of a node at each level.
-pub(super) fn path_root(
+pub(crate) fn path_root(
     mut digest: Digest,
     position: u32,
     siblings: &[Digest; DEPTH],
@@ -199,7 +199,7 @@ pub(super) fn path_root(
 /// The populated nodes of a tree of [`DEPTH`] levels, retained to construct Merkle
 /// paths. The caller hashes the leaves and gives the hash of two children at each
 /// level, so that each tree can hash under its own contexts.
-pub(super) struct Nodes {
+pub(crate) struct Nodes {
     levels: Vec<Vec<Digest>>,
     empty: [Digest; DEPTH + 1],
 }
@@ -207,7 +207,7 @@ pub(super) struct Nodes {
 impl Nodes {
     /// Hash the tree over leaf digests in position order, with `empty_leaf` after
     /// them. Returns `None` if there are more leaves than fit.
-    pub(super) fn build(
+    pub(crate) fn build(
         leaves: impl IntoIterator<Item = Digest>,
         empty_leaf: Digest,
         parent: impl Fn(usize, Digest, Digest) -> Digest,
@@ -235,12 +235,12 @@ impl Nodes {
     }
 
     /// The number of leaves.
-    pub(super) fn leaves(&self) -> usize {
+    pub(crate) fn leaves(&self) -> usize {
         self.levels[0].len()
     }
 
     /// The root over every leaf, with empty leaves after them.
-    pub(super) fn root(&self) -> Digest {
+    pub(crate) fn root(&self) -> Digest {
         self.levels[DEPTH]
             .first()
             .copied()
@@ -249,7 +249,7 @@ impl Nodes {
 
     /// The siblings of the leaf at `position`, from the leaf level up, or `None` if
     /// `leaf` is not the digest there.
-    pub(super) fn siblings(&self, position: u32, leaf: Digest) -> Option<[Digest; DEPTH]> {
+    pub(crate) fn siblings(&self, position: u32, leaf: Digest) -> Option<[Digest; DEPTH]> {
         let index = position as usize;
         if *self.levels[0].get(index)? != leaf {
             return None;
