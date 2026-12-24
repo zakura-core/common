@@ -384,8 +384,8 @@ fn inlining_preserves_binary_bindings_and_indexed_lookup_membership() {
         )
         .unwrap()
     };
-    let original = compile(BinaryCircuit::builder());
-    let key = compile(BinaryCircuit::builder().with_private_advice_inlining());
+    let original = compile(BinaryCircuit::builder().without_private_advice_inlining());
+    let key = compile(BinaryCircuit::builder());
     // The binary section pads the arithmetic prefix to a whole column.
     // Check the actual reads before padding: only the lookup tuple remains.
     assert_eq!(original.relation.advice_cells().count(), 4);

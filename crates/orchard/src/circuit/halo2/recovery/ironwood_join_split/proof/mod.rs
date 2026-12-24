@@ -39,12 +39,6 @@ const BALANCE_BITS: u8 = i64::BITS as u8;
 /// Three-operand word additions for delegated BLAKE2b PRFexpand calls.
 pub(crate) const PRF_WORD_BUDGET: usize = 1_400;
 
-fn recovery_builder() -> BinaryCircuitBuilder {
-    BinaryCircuitBuilder::new()
-        .with_constant_folding()
-        .with_private_advice_inlining()
-}
-
 /// BEEP parameters for every Recovery proof: compact masking for zero knowledge,
 /// with fixed Johnson slacks and 18 bits of query grinding.
 pub(crate) const PROFILE: OpeningProfile<'static> = OpeningProfile {
@@ -99,7 +93,7 @@ impl<const N: usize> RecoveryKey<N> {
         profile: OpeningProfile<'_>,
     ) -> Result<Self, String> {
         let (binary, recipe) = binary::compile(
-            recovery_builder(),
+            BinaryCircuitBuilder::new().with_constant_folding(),
             layout.leaves,
             layout.roots,
             &layout.hashes,
@@ -361,7 +355,7 @@ mod tests {
         let layout = layout::Layout::from_circuit(&circuit).unwrap();
         let rejects = |leaves, roots| {
             let result = binary::compile(
-                recovery_builder(),
+                BinaryCircuitBuilder::new().with_constant_folding(),
                 leaves,
                 roots,
                 &layout.hashes,
@@ -415,7 +409,9 @@ mod tests {
         // Halo 2 checks that each cell is bound, and the pinned digest fixes the
         // wires. Free bits can therefore stand in for the two paths here.
         let compile = |cells: &[(CellAddress, usize)]| {
-            let mut binary = recovery_builder().with_word_additions(0, PRF_WORD_BUDGET);
+            let mut binary = BinaryCircuitBuilder::new()
+                .with_constant_folding()
+                .with_word_additions(0, PRF_WORD_BUDGET);
             for &(cell, bits) in cells {
                 let wires: Vec<_> = (0..bits).map(|_| binary.input().unwrap()).collect();
                 binary.bind(cell, &wires).unwrap();
@@ -462,7 +458,7 @@ mod tests {
         let layout = layout::Layout::from_circuit(&circuit).unwrap();
         let compile = |hashes: &[_]| {
             let (binary, _) = binary::compile(
-                recovery_builder(),
+                BinaryCircuitBuilder::new().with_constant_folding(),
                 layout.leaves,
                 layout.roots,
                 hashes,

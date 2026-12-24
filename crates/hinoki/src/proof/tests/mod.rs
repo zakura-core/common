@@ -819,19 +819,28 @@ fn private_advice_inlining_keeps_the_public_increment_constraint() {
     };
     let domain = b"private advice inlining";
     let original = keygen(&circuit, domain, InstanceShape::unbounded([2]), profile).unwrap();
-    let binary = BinaryCircuitBuilder::new()
-        .with_private_advice_inlining()
-        .build()
-        .unwrap();
-    let key = HinokiKey::from_circuit_with_separated_binary(
-        4,
-        &circuit,
-        domain,
-        InstanceShape::unbounded([2]),
-        binary,
-        profile,
-    )
-    .unwrap();
+    let compile = |builder: BinaryCircuitBuilder| {
+        HinokiKey::from_circuit_with_separated_binary(
+            4,
+            &circuit,
+            domain,
+            InstanceShape::unbounded([2]),
+            builder.build().unwrap(),
+            profile,
+        )
+        .unwrap()
+    };
+    let key = compile(BinaryCircuitBuilder::default());
+    let restored = compile(BinaryCircuitBuilder::new().without_private_advice_inlining());
+    assert_eq!(restored.key_digest(), original.key_digest());
+    assert_eq!(
+        compile(BinaryCircuitBuilder::new()).key_digest(),
+        key.key_digest()
+    );
+    assert_eq!(
+        compile(BinaryCircuit::builder()).key_digest(),
+        key.key_digest()
+    );
     assert!(key.relation.bits < original.relation.bits);
     assert_ne!(key.key_digest(), original.key_digest());
     assert_eq!(
