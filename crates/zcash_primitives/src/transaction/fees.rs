@@ -1,7 +1,6 @@
 //! Abstractions and types related to fee calculations.
 
 use crate::transaction::fees::transparent::InputSize;
-use orchard::bundle::opaque_payloads::OpaquePayloadLen;
 use zcash_protocol::{
     consensus::{self, BlockHeight},
     value::Zatoshis,
@@ -18,9 +17,8 @@ pub mod zip317;
 pub struct IronwoodFeeInputs {
     /// Number of Actions, including padding.
     pub action_count: usize,
-    /// Length shared by all payloads. An empty payload has length zero, while
-    /// a bundle without opaque payloads has no length.
-    pub opaque_payload_len: Option<OpaquePayloadLen>,
+    /// Whether the transaction uses Ironwood variant 2.
+    pub has_opaque_payloads: bool,
 }
 
 impl IronwoodFeeInputs {
@@ -28,7 +26,7 @@ impl IronwoodFeeInputs {
     pub fn without_payloads(action_count: usize) -> Self {
         Self {
             action_count,
-            opaque_payload_len: None,
+            has_opaque_payloads: false,
         }
     }
 }
@@ -44,7 +42,7 @@ pub trait FeeRule {
     /// outputs specified, and should NOT compute speculative fees given any additional change
     /// outputs that may need to be created in order for inputs and outputs to balance.
     ///
-    /// Pass the actual Ironwood Action count and optional payload length.
+    /// Pass the actual Ironwood Action count and whether the bundle has opaque payloads.
     /// The fee rule accounts for any payload charges.
     #[allow(clippy::too_many_arguments)]
     fn fee_required<P: consensus::Parameters>(

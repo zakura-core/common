@@ -725,47 +725,6 @@ pub(super) fn reduce(
     Some(result)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{pcs::Wire, transcript::Blake2sTranscript};
-
-    #[test]
-    fn integer_product_binds_the_masked_quotient() {
-        let mut witness = Packed::new(128);
-        witness.words[0] = 3;
-        let pad_address = 64;
-        witness.words[1] = 0x55;
-        let terms = [(0, MODULUS - 9), (1, 12)];
-        let mut exchange = Exchange {
-            transcript: Blake2sTranscript::with_domain("test private congruence"),
-            wire: Wire::new(),
-            compact_work: false,
-        };
-        let factors = congruence(
-            &mut exchange,
-            &POWERS,
-            &terms,
-            3,
-            MODULUS,
-            pad_address,
-            Some(&witness),
-        )
-        .unwrap();
-        let product = |witness: &Packed| {
-            factors
-                .iter()
-                .fold(F::ONE, |value, factor| value * factor.value(witness))
-        };
-        assert_eq!(product(&witness), F::ONE);
-        witness.words[1] ^= 1;
-        assert_ne!(product(&witness), F::ONE);
-        witness.words[1] ^= 1;
-        witness.words[0] ^= 1;
-        assert_ne!(product(&witness), F::ONE);
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Factor {
     // Constants have no address. A bit factor is one plus its coefficient
@@ -832,4 +791,45 @@ fn padding_terms(shape: Shape, start: usize, weights: &[F]) -> Vec<Weights> {
         row = 0;
     }
     terms
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{pcs::Wire, transcript::Blake2sTranscript};
+
+    #[test]
+    fn integer_product_binds_the_masked_quotient() {
+        let mut witness = Packed::new(128);
+        witness.words[0] = 3;
+        let pad_address = 64;
+        witness.words[1] = 0x55;
+        let terms = [(0, MODULUS - 9), (1, 12)];
+        let mut exchange = Exchange {
+            transcript: Blake2sTranscript::with_domain("test private congruence"),
+            wire: Wire::new(),
+            compact_work: false,
+        };
+        let factors = congruence(
+            &mut exchange,
+            &POWERS,
+            &terms,
+            3,
+            MODULUS,
+            pad_address,
+            Some(&witness),
+        )
+        .unwrap();
+        let product = |witness: &Packed| {
+            factors
+                .iter()
+                .fold(F::ONE, |value, factor| value * factor.value(witness))
+        };
+        assert_eq!(product(&witness), F::ONE);
+        witness.words[1] ^= 1;
+        assert_ne!(product(&witness), F::ONE);
+        witness.words[1] ^= 1;
+        witness.words[0] ^= 1;
+        assert_ne!(product(&witness), F::ONE);
+    }
 }
