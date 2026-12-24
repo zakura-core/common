@@ -121,6 +121,8 @@ pub(super) enum SpendAuthority {
         /// The index of the child, whose hardened bit is set.
         index: u32,
     },
+    /// The key itself, from no secret. Only a pre-quantum statement takes it.
+    Underived(Fr),
 }
 
 impl SpendAuthority {
@@ -152,6 +154,19 @@ impl SpendAuthority {
                 let i_l = i[..KEY_BYTES].try_into().expect("half of the output");
                 let digest = prf_expand(&i_l, &[ZIP32_ASK_DOMAIN]);
                 (digest, Fr::from_bytes_wide(&digest) + ask)
+            }
+            // The relation still derives a key, from a parent with this `ask` and zeros,
+            // and does not use it.
+            Self::Underived(ask) => {
+                let parent = Self::Zip32 {
+                    ask: *ask,
+                    nsk: Fr::ZERO,
+                    ovk: [0; KEY_BYTES],
+                    dk: [0; KEY_BYTES],
+                    chain_code: [0; KEY_BYTES],
+                    index: 1 << 31,
+                };
+                (parent.ask().0, *ask)
             }
         }
     }

@@ -188,11 +188,13 @@ pub(super) fn fixture_with(
         .each_ref()
         .map(|input| input.open(&ak).unwrap().nullifier);
     let balance = inputs.iter().map(|input| input.value).sum::<u64>() as i64;
+    let pre_quantum = matches!(keys.authority, SpendAuthority::Underived(_));
     let (circuit, commitments) = recover(keys.authority, inputs, nullifiers, outputs);
     let instance = Instance {
         anchor: RecoveryAnchor { root: tree.root() },
         nullifiers,
         commitments,
+        pre_quantum,
         sighash: [0x5a; SIGHASH_BYTES],
         sapling_balance: ValueSum::from_raw(balance),
         ironwood_balance: ValueSum::from_raw(-(outputs.iter().sum::<u64>() as i64)),

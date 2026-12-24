@@ -135,6 +135,24 @@ fn recovers_sapling_notes_under_a_spending_key() {
 }
 
 #[test]
+fn only_a_pre_quantum_statement_takes_a_key_without_its_derivation() {
+    // The holder of an exported key has the child's `ask`, and not its parent's key.
+    let mut keys = child_keys();
+    keys.authority = SpendAuthority::Underived(keys.authority.ask().1);
+    let (mut circuit, mut instance) =
+        fixture_with(keys, FIXTURE_INPUTS, FIXTURE_OUTPUTS, |_| {}, |_| {});
+    assert!(instance.pre_quantum);
+    assert!(proves(&circuit, &instance));
+
+    // Claim a derived key instead, in the public input and in the witness.
+    instance.pre_quantum = false;
+    assert!(!pallas_accepts(&circuit, &instance));
+    circuit.pre_quantum = Value::known(false);
+    assert!(pallas_accepts(&circuit, &instance));
+    assert!(!proves(&circuit, &instance));
+}
+
+#[test]
 fn a_note_of_another_key_has_no_proof() {
     // The notes are sent to a child, and its sibling tries to recover them.
     let mut keys = child_keys();
