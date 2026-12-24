@@ -1,7 +1,5 @@
-//! The key switch authorization statement as a circuit, which a phone proves with
-//! `KeySwitchAuthKey` and a hardware wallet with `hardware_wallet::device`, and the
-//! ZIP 2005 derivations over the BLAKE2b chip that it shares with the JoinSplit.
-//! `circuit/halo2/recovery/key_switch_authorization.md` describes the statement.
+//! The key switch authorization circuit described in `authorization.md`, which a phone
+//! proves with `KeySwitchAuthKey` and a hardware wallet with `hardware_wallet::device`.
 
 use alloc::{vec, vec::Vec};
 
@@ -17,13 +15,13 @@ use crate::backend::halo2_proofs::{
     circuit::{AssignedCell, Layouter, SimpleFloorPlanner, Value},
     plonk::{Circuit, Column, ConstraintSystem, Error, Instance as InstanceColumn},
 };
-use crate::backend::pasta_curves::pallas::{Base as Fp, Scalar};
+use crate::backend::pasta_curves::pallas::Base as Fp;
 
-use self::{
+use super::super::gadget::{
     keys::{legacy_key_limbs, spend_validating_key_x},
     prf_expand::{ASK_DOMAIN, LEGACY_RIVK_DOMAIN, NK_DOMAIN, prf_expand},
 };
-use super::{
+use super::hardware_wallet::{
     COMMITMENT_DOMAIN, KEY_BYTES, KEY_COMMITMENT_EXTRA_BYTES, KeyCommitment, KeyCommitmentExtra,
     KeyCommitmentTrapdoor, commitment_preimage,
 };
@@ -31,9 +29,6 @@ use crate::{
     keys::{FullViewingKey, SpendingKey},
     note::PRF_EXPAND_PERSONALIZATION,
 };
-
-pub(crate) mod keys;
-pub(crate) mod prf_expand;
 
 type Cell = AssignedCell<Fp, Fp>;
 
@@ -43,8 +38,9 @@ pub(crate) const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/ironwood-key-binding/native-
 /// Pins everything verification takes from the key: the transcript domain, the
 /// compiled relation with its binary bindings, the witness grid and the opening
 /// profile.
-pub(crate) const KEY_DIGEST: &[u8] =
-    include_bytes!("../circuit_data/circuit_description_ironwood_key_switch_authorization");
+pub(crate) const KEY_DIGEST: &[u8] = include_bytes!(
+    "../../../../circuit_data/circuit_description_ironwood_key_switch_authorization"
+);
 
 /// The byte length of the message that a key switch authorization proof signs.
 pub(crate) const KEY_SWITCH_AUTH_MESSAGE_BYTES: usize = 32;

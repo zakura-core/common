@@ -4,11 +4,14 @@ use crate::backend::{
     ff::Field,
     halo2_proofs::{circuit::Value, dev::MockProver},
 };
-use crate::keys::{FullViewingKey, SpendingKey};
+use crate::{
+    keys::{FullViewingKey, SpendingKey},
+    recovery::key_switch::tree::KeySwitchRoot,
+};
 
 use super::{
     super::{
-        Fp, HardwareAuthorization, Instance, IronwoodJoinSplit, KeySwitchRoot, SpendAuthorization,
+        Fp, HardwareAuthorization, Instance, IronwoodJoinSplit, SpendAuthorization,
         authorization::Authorization, key_bytes, proof::RecoveryKey, row_log,
     },
     NOTES,

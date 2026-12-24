@@ -6,14 +6,14 @@ use bonsai_reference::lite::{KeyMode, SigningKey};
 use rand::{SeedableRng, rngs::StdRng};
 
 use super::super::{
-    HardwareAuthorization, JoinSplitWitness, KeyCommitment, KeySwitchRoot, KeySwitchTree,
-    LegacyLeaf, RecoveryPath, RecoveryTree, SIGHASH_BYTES,
+    HardwareAuthorization, JoinSplitWitness, LegacyLeaf, RecoveryPath, RecoveryTree, SIGHASH_BYTES,
 };
 use crate::{
     NoteVersion,
-    hardware_wallet::{CONTEXT, DeviceSecrets, KeyCommitmentExtra},
+    hardware_wallet::{CONTEXT, DeviceSecrets, KeyCommitment, KeyCommitmentExtra},
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
     note::{Note, Nullifier, Rho},
+    recovery::key_switch::tree::{KeySwitchRoot, KeySwitchTree},
     value::NoteValue,
 };
 

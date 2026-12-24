@@ -13,29 +13,32 @@ pub use hinoki::Device;
 use hinoki::{DeviceAdvice, DeviceKey};
 
 use super::{
-    KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor,
-    key_switch::{
+    super::statement::{
         KEY_DIGEST, KEY_SWITCH_AUTH_MESSAGE_BYTES, KeySwitchAuth, TRANSCRIPT_DOMAIN, instance,
         instance_refs, preimage_bits, preimages,
     },
+    KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor,
 };
 use crate::keys::{FullViewingKey, SpendingKey};
 
 /// The statement's low-memory key without its binary schedule's frames, postcard then
 /// zstd. The key switch authorization tests check it against the statement and write
 /// it again when `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` is set.
-pub const KEY: &[u8] =
-    include_bytes!("../circuit_data/circuit_device_key_ironwood_key_switch_authorization.zst");
+pub const KEY: &[u8] = include_bytes!(
+    "../../../../../circuit_data/circuit_device_key_ironwood_key_switch_authorization.zst"
+);
 
 /// The BLAKE2b-256 digest of [`KEY`], which the tests write with it.
-const KEY_BYTES_DIGEST: &[u8] =
-    include_bytes!("../circuit_data/circuit_device_key_digest_ironwood_key_switch_authorization");
+const KEY_BYTES_DIGEST: &[u8] = include_bytes!(
+    "../../../../../circuit_data/circuit_device_key_digest_ironwood_key_switch_authorization"
+);
 
 /// The schedule frames that [`KEY`] leaves out, which a [`Device`] lends the prover:
 /// the frame count, each frame's length and the frames, lengths as little-endian `u32`.
 /// The tests pin and write them with [`KEY`].
-pub const FRAMES: &[u8] =
-    include_bytes!("../circuit_data/circuit_device_frames_ironwood_key_switch_authorization.bin");
+pub const FRAMES: &[u8] = include_bytes!(
+    "../../../../../circuit_data/circuit_device_frames_ironwood_key_switch_authorization.bin"
+);
 
 /// The digest of a compressed key that [`KEY_BYTES_DIGEST`] pins.
 pub(crate) fn key_bytes_digest(zstd: &[u8]) -> blake2b_simd::Hash {
@@ -145,7 +148,7 @@ mod tests {
     use super::*;
     use crate::{
         circuit::{KeySwitchAuthKey, KeySwitchAuthProof},
-        test_vectors::key_switch_authorization::test_vectors,
+        recovery::key_switch::authorization::tests::vectors::test_vectors,
     };
 
     /// The byte length of each length word in [`FRAMES`].

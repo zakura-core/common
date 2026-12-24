@@ -3,16 +3,16 @@
 //! assigns them.
 
 use super::{
-    Fp,
-    key_switch_authorization::KeyCommitment,
-    tree::{
+    super::ironwood_join_split::tree::{
         DEPTH, DIGEST_BYTES, Digest, Nodes, Personalization, ROOT_LIMBS, level_tag, path_root,
         root_limbs, tree_hash,
     },
+    hardware_wallet::KeyCommitment,
 };
+use crate::backend::pasta_curves::pallas::Base as Fp;
 
 /// The tag of a key commitment's leaf.
-pub(super) const LEAF_TAG: Personalization = *b"IKS1Leaf";
+pub(crate) const LEAF_TAG: Personalization = *b"IKS1Leaf";
 const EMPTY_TAG: Personalization = *b"IKS1Empt";
 
 /// Hash the 64 bytes of a key commitment to its leaf.
@@ -21,7 +21,7 @@ fn leaf_digest(commitment: &KeyCommitment) -> Digest {
 }
 
 /// The tag separates internal nodes at every tree level.
-pub(super) fn node_tag(level: usize) -> Personalization {
+pub(crate) fn node_tag(level: usize) -> Personalization {
     level_tag(*b"IKS1Nod\0", level)
 }
 
@@ -46,7 +46,7 @@ impl KeySwitchRoot {
     }
 
     /// The public limbs of the root, encoded as the anchor's are.
-    pub(super) fn limbs(self) -> [Fp; ROOT_LIMBS] {
+    pub(crate) fn limbs(self) -> [Fp; ROOT_LIMBS] {
         root_limbs(&self.0)
     }
 }
@@ -56,9 +56,9 @@ impl KeySwitchRoot {
 #[derive(Clone)]
 pub struct KeySwitchPath {
     /// Siblings from the leaf level up to the root.
-    pub(super) siblings: [Digest; DEPTH],
+    pub(crate) siblings: [Digest; DEPTH],
     /// The position of the leaf.
-    pub(super) position: u32,
+    pub(crate) position: u32,
 }
 
 impl core::fmt::Debug for KeySwitchPath {
@@ -71,7 +71,7 @@ impl core::fmt::Debug for KeySwitchPath {
 
 impl KeySwitchPath {
     /// A path that opens nothing, for a payment that doesn't use the tree.
-    pub(super) fn unused() -> Self {
+    pub(crate) fn unused() -> Self {
         Self {
             siblings: [[0; DIGEST_BYTES]; DEPTH],
             position: 0,

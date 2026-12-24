@@ -7,10 +7,12 @@ use super::{
     Instance, IronwoodJoinSplit, JoinSplitWitness, SIGHASH_BYTES,
     authorization::{Authorization, SpendAuthorization},
     key_bytes,
-    key_switch_tree::KeySwitchRoot,
     proof::{RecoveryKey, RecoveryVerifier},
 };
-use crate::{Proof, backend::halo2_proofs::circuit::Value, keys::FullViewingKey};
+use crate::{
+    Proof, backend::halo2_proofs::circuit::Value, keys::FullViewingKey,
+    recovery::key_switch::tree::KeySwitchRoot,
+};
 
 /// The compiled IronwoodJoinSplit statement with `N` inputs and `N` outputs, shared by
 /// provers and verifiers. `N` is 2 or 5. Another size fails to compile.
@@ -109,14 +111,14 @@ impl<const N: usize> JoinSplitVerifier<N> {
 mod tests {
     use super::*;
     use crate::{
-        circuit::halo2::recovery::{
+        hardware_wallet::KeyCommitmentExtra,
+        keys::SpendingKey,
+        note::Nullifier,
+        recovery::ironwood_join_split::{
             KeySwitchValidityKey, RecoveryAnchor,
             testing::key_switch_root,
             tests::wallet::{FEE, SIGHASH, Wallet},
         },
-        hardware_wallet::KeyCommitmentExtra,
-        keys::SpendingKey,
-        note::Nullifier,
     };
 
     /// Prove a JoinSplit of `N` notes under `authorization` and check that the proof
