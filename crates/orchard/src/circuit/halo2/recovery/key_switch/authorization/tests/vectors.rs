@@ -1,7 +1,7 @@
 //! Test vectors for the key switch authorization commitment.
 //!
 //! Computed with Python's `hashlib`, apart from this crate, from the `sk`, `ak`, `nk`
-//! and `rivk` of the first three [`keys`](super::keys) vectors, which come from
+//! and `rivk` of the first three [`keys`](crate::test_vectors::keys) vectors, which come from
 //! zcash-test-vectors. The labels keep the statement's earlier name, since they
 //! seed the vectors:
 //!
@@ -33,7 +33,7 @@ pub(crate) struct TestVector {
     pub(crate) commitment: [u8; 64],
 }
 
-/// The key switch authorization vectors, in the order of the [`keys`](super::keys) vectors they use.
+/// The key switch authorization vectors, in the order of the [`keys`](crate::test_vectors::keys) vectors they use.
 pub(crate) fn test_vectors() -> Vec<TestVector> {
     vec![
         TestVector {

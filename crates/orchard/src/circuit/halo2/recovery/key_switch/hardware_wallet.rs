@@ -6,9 +6,6 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-#[cfg(feature = "recovery-circuit")]
-pub(crate) mod key_switch;
-
 use crate::{
     keys::{FullViewingKey, SpendingKey},
     note::PRF_EXPAND_PERSONALIZATION,

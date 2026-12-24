@@ -1,35 +1,34 @@
-#![doc = include_str!("key_switch_authorization.md")]
+#![doc = include_str!("authorization.md")]
 
 use alloc::{string::String, vec, vec::Vec};
 use core::fmt;
 
+use crate::backend::ff::PrimeField;
 use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::{
     DIGEST_WORDS,
     binary::{CapturedHash, CapturedHashes},
 };
 use crate::backend::halo2_proofs::plonk::{Circuit, ConstraintSystem};
+use crate::backend::pasta_curves::pallas::Base as Fp;
 use hinoki::{
     BinaryCircuit, BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, InstanceValue,
     OpeningProfile,
 };
 
-use super::{FIELD_BYTES, Fp, KEY_BYTES};
-pub use crate::hardware_wallet::{KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor};
-use crate::{
-    hardware_wallet::{
-        KEY_COMMITMENT_EXTRA_BYTES,
-        key_switch::{
-            COMMITMENT_COLUMN, COMMITMENT_WORD_BYTES, INSTANCE_COLUMNS, KEY_DIGEST,
-            KEY_SWITCH_AUTH_MESSAGE_BYTES, KeySwitchAuth, MESSAGE_COLUMN, MESSAGE_WORD_BYTES,
-            MESSAGE_WORDS, TRANSCRIPT_DOMAIN, instance, instance_refs, preimage_bits, preimages,
-        },
+pub use super::hardware_wallet::{KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor};
+use super::{
+    hardware_wallet::{KEY_BYTES, KEY_COMMITMENT_EXTRA_BYTES},
+    statement::{
+        COMMITMENT_COLUMN, COMMITMENT_WORD_BYTES, INSTANCE_COLUMNS, KEY_DIGEST,
+        KEY_SWITCH_AUTH_MESSAGE_BYTES, KeySwitchAuth, MESSAGE_COLUMN, MESSAGE_WORD_BYTES,
+        MESSAGE_WORDS, TRANSCRIPT_DOMAIN, instance, instance_refs, preimage_bits, preimages,
     },
-    keys::{FullViewingKey, SpendingKey},
 };
+use crate::keys::{FullViewingKey, SpendingKey};
 
 /// The byte length of the raw full viewing key encoding: `ak`, `nk` and
 /// `rivk_ext`, one field encoding each.
-const FVK_BYTES: usize = 3 * FIELD_BYTES;
+const FVK_BYTES: usize = 3 * size_of::<<Fp as PrimeField>::Repr>();
 /// The byte length of a `PRF^expand` domain separator.
 const DOMAIN_BYTES: usize = size_of::<u8>();
 

@@ -6,10 +6,10 @@ use std::{fs, sync::OnceLock};
 use crate::backend::ff::Field;
 
 use super::*;
-use crate::{
-    hardware_wallet::{KEY_COMMITMENT_BYTES, TrapdoorSecret},
-    test_vectors::key_switch_authorization::{TestVector, test_vectors},
-};
+use crate::hardware_wallet::{KEY_COMMITMENT_BYTES, TrapdoorSecret};
+
+mod vectors;
+use vectors::{TestVector, test_vectors};
 
 const DESCRIPTION_PATH: &str =
     "src/circuit_data/circuit_description_ironwood_key_switch_authorization";
@@ -20,7 +20,7 @@ const DEVICE_PROOF_PATH: &str =
 /// Setting `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` with the `test-device-key` feature
 /// proves it again on the host, along with the key digest.
 const DEVICE_PROOF: &[u8] = include_bytes!(
-    "../../../../circuit_data/circuit_proof_test_case_ironwood_key_switch_authorization_device.bin"
+    "../../../../../circuit_data/circuit_proof_test_case_ironwood_key_switch_authorization_device.bin"
 );
 
 /// The key, compiled once per test process.
