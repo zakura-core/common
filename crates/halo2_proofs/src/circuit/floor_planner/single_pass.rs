@@ -1,7 +1,14 @@
-use std::cmp;
+use alloc::{format, string::String, vec, vec::Vec};
+use core::cmp;
+use core::fmt;
+use core::marker::PhantomData;
+
+#[cfg(feature = "std")]
 use std::collections::HashMap;
-use std::fmt;
-use std::marker::PhantomData;
+
+// Without `std` the planner keys its maps in order instead.
+#[cfg(not(feature = "std"))]
+use alloc::collections::BTreeMap as HashMap;
 
 use ff::Field;
 

@@ -11,11 +11,13 @@ compile_error!(
     "The multicore feature flag is not supported on wasm32 architectures without atomics"
 );
 
+#[cfg(feature = "std")]
 pub use maybe_rayon::{
     iter::{IntoParallelIterator, ParallelIterator},
     scope,
 };
 
+#[cfg(feature = "std")]
 /// Runs `a` and `b`, potentially in parallel, and returns both results, like
 /// `rayon::join`.
 ///
@@ -41,6 +43,7 @@ where
     )
 }
 
+#[cfg(feature = "std")]
 fn join_dyn(a: &mut (dyn FnMut() + Send), b: &mut (dyn FnMut() + Send)) {
     maybe_rayon::join(a, b);
 }
@@ -87,7 +90,7 @@ where
 #[cfg(not(feature = "multicore"))]
 impl<T, E, I> TryFoldAndReduce<T, E> for I
 where
-    I: std::iter::Iterator<Item = Result<T, E>>,
+    I: core::iter::Iterator<Item = Result<T, E>>,
 {
     fn try_fold_and_reduce(
         mut self,

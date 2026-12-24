@@ -88,6 +88,7 @@ impl Reader {
     }
 }
 
+#[cfg(feature = "std")]
 impl std::io::Read for Reader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         self.fill(buf);
