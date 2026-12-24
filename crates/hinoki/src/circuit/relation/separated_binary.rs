@@ -3,7 +3,9 @@
 use crate::circuit::binary_circuit::{NO_ALIGNED_GROUP, projection::SlotOrder};
 use std::collections::BTreeSet;
 
-use super::{Atom, Compiler, Fp, Packed, PrimeField, Slot, Value, WordShape, word_from_bits};
+#[cfg(any(test, not(feature = "experimental-circuit")))]
+use super::word_from_bits;
+use super::{Atom, Compiler, Fp, Packed, PrimeField, Slot, Value, WordShape};
 
 const ARITHMETIC: usize = 0;
 const BOUND_CELL: usize = 1;
@@ -52,6 +54,7 @@ impl AddressBlock {
         })
     }
 
+    #[cfg(any(test, not(feature = "experimental-circuit")))]
     fn pack(&self, bits: &[bool], packed: &mut Packed) -> Result<(), &'static str> {
         self.pack_word(word_from_bits(bits), bits.len(), packed)
     }
@@ -273,6 +276,11 @@ impl SeparatedBinary {
         ) as usize
     }
 
+    #[cfg(feature = "experimental-circuit")]
+    pub(crate) fn address_of_reordered(&self, reordered_slot: usize) -> usize {
+        self.addresses.address(reordered_slot) as usize
+    }
+
     /// Contiguous packed address ranges in packing order. When the prefix
     /// is evaluated in factored form, visit just the remaining slots.
     pub(crate) fn address_runs(&self, len: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -325,6 +333,7 @@ impl SeparatedBinary {
         }
     }
 
+    #[cfg(any(test, not(feature = "experimental-circuit")))]
     pub(super) fn pack_witness(
         &self,
         bits: &[bool],
@@ -335,6 +344,35 @@ impl SeparatedBinary {
         let bits = reordered.as_deref().unwrap_or(bits);
         for (block, bits) in self.addresses.blocks.iter().zip(bits.chunks(ADDRESS_BLOCK)) {
             block.pack(bits, packed)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "experimental-circuit")]
+    pub(super) fn pack_witness_u8(
+        &self,
+        bits: &[u8],
+        packed: &mut Packed,
+    ) -> Result<(), &'static str> {
+        assert_eq!(bits.len(), self.addresses.len);
+        let reordered = self.order.as_ref().map(|o| o.reorder_u8_par(bits));
+        let bits = reordered.as_deref().unwrap_or(bits);
+        #[cfg(feature = "multicore")]
+        if bits.len() >= 65_536 && crate::multicore::current_num_threads() > 1 {
+            use crate::multicore::prelude::*;
+            let words: Vec<u64> = bits
+                .par_chunks(ADDRESS_BLOCK)
+                .with_min_len(256)
+                .map(super::word_from_u8)
+                .collect();
+            for (i, (block, &word)) in self.addresses.blocks.iter().zip(&words).enumerate() {
+                let width = (self.addresses.len - i * ADDRESS_BLOCK).min(ADDRESS_BLOCK);
+                block.pack_word(word, width, packed)?;
+            }
+            return Ok(());
+        }
+        for (block, chunk) in self.addresses.blocks.iter().zip(bits.chunks(ADDRESS_BLOCK)) {
+            block.pack_word(super::word_from_u8(chunk), chunk.len(), packed)?;
         }
         Ok(())
     }

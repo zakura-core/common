@@ -46,6 +46,11 @@ impl HinokiKey {
         };
         #[cfg(debug_assertions)]
         self.relation.check_copy_advice(instance, read_advice)?;
+        #[cfg(feature = "experimental-circuit")]
+        let (mut witness, values, operands) =
+            self.relation
+                .witness_from_advice_par(instance, inputs, read_advice)?;
+        #[cfg(not(feature = "experimental-circuit"))]
         let (mut witness, values, operands) =
             self.relation
                 .witness_from_advice(instance, inputs, read_advice)?;

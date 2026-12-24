@@ -29,6 +29,7 @@ type Var = u32;
 const WORD_BITS: usize = u64::BITS as usize;
 const XOR_TABLE_BITS: usize = 4;
 
+#[cfg(any(test, not(feature = "experimental-circuit")))]
 fn word_from_bits(bits: &[bool]) -> u64 {
     debug_assert!(bits.len() <= WORD_BITS);
     let (bytes, tail) = bits.as_chunks::<8>();
@@ -37,6 +38,22 @@ fn word_from_bits(bits: &[bool]) -> u64 {
         let lanes = u64::from_le_bytes(byte.map(u8::from));
         // Multiplying moves the low bit of each byte into the top byte,
         // in little-endian bit order.
+        let contiguous = lanes.wrapping_mul(0x0102_0408_1020_4080) >> 56;
+        word |= contiguous << (i * 8);
+    }
+    for (i, &bit) in tail.iter().enumerate() {
+        word |= u64::from(bit) << (bytes.len() * 8 + i);
+    }
+    word
+}
+
+#[cfg(feature = "experimental-circuit")]
+fn word_from_u8(bits: &[u8]) -> u64 {
+    debug_assert!(bits.len() <= WORD_BITS);
+    let (bytes, tail) = bits.as_chunks::<8>();
+    let mut word = 0;
+    for (i, &byte) in bytes.iter().enumerate() {
+        let lanes = u64::from_le_bytes(byte);
         let contiguous = lanes.wrapping_mul(0x0102_0408_1020_4080) >> 56;
         word |= contiguous << (i * 8);
     }
@@ -290,15 +307,53 @@ impl Slot {
     }
 
     fn write(self, packed: &mut Packed, value: Fp) -> Result<(), &'static str> {
-        let repr = value.to_repr();
-        if usize::from(layout::bits(value)) > self.width {
+        let limbs = repr_limbs(value.to_repr());
+        if repr_bits(&limbs) > self.width {
             return Err("Pallas witness exceeds its packed width");
         }
-        for (word, limb) in self.words().zip(repr.as_chunks::<8>().0) {
-            packed.write(word, u64::from_le_bytes(*limb))?;
+        self.write_limbs(packed, limbs)
+    }
+
+    #[inline]
+    fn write_limbs(self, packed: &mut Packed, limbs: [u64; 4]) -> Result<(), &'static str> {
+        if self.width <= WORD_BITS {
+            if self.width == 0 {
+                return Ok(());
+            }
+            return packed.write(
+                WordShape {
+                    bit: self.bit,
+                    width: self.width as u8,
+                },
+                limbs[0],
+            );
+        }
+        for (word, limb) in self.words().zip(limbs) {
+            packed.write(word, limb)?;
         }
         Ok(())
     }
+}
+
+#[inline]
+fn repr_limbs(repr: [u8; 32]) -> [u64; 4] {
+    let chunks = repr.as_chunks::<8>().0;
+    [
+        u64::from_le_bytes(chunks[0]),
+        u64::from_le_bytes(chunks[1]),
+        u64::from_le_bytes(chunks[2]),
+        u64::from_le_bytes(chunks[3]),
+    ]
+}
+
+#[inline]
+fn repr_bits(limbs: &[u64; 4]) -> usize {
+    for i in (0..4).rev() {
+        if limbs[i] != 0 {
+            return i * 64 + (64 - limbs[i].leading_zeros() as usize);
+        }
+    }
+    0
 }
 
 #[cfg_attr(feature = "device-key", derive(serde::Serialize, serde::Deserialize))]
@@ -786,6 +841,221 @@ impl Relation {
         })
     }
 
+    #[cfg(feature = "experimental-circuit")]
+    pub(crate) fn witness_from_advice_par(
+        &self,
+        instance: &[&[Fp]],
+        inputs: &[bool],
+        advice: impl Fn(usize) -> Fp + Sync,
+    ) -> Result<Witness, &'static str> {
+        if !self.accepts_instance(instance) {
+            return Err("wrong instance columns");
+        }
+        let mut packed = Packed::new(self.bits);
+        let mut binary_operands =
+            Vec::with_capacity(self.binary.product_count() + self.binary.temporary_count());
+        let used_compact_packed = if let Some(compact) = &self.binary.compact
+            && self
+                .separated_binary
+                .as_ref()
+                .is_none_or(|p| p.order.is_none())
+        {
+            let words = compact
+                .evaluate_packed_recording_products(inputs, |pair| binary_operands.push(pair))?;
+            if let Some(placement) = &self.separated_binary {
+                placement.pack_witness_words(&words, &mut packed)?;
+            } else {
+                for (i, &word) in words.iter().enumerate() {
+                    let width = (self.binary.bits - i * WORD_BITS).min(WORD_BITS);
+                    packed.write(
+                        WordShape {
+                            bit: self.binary_start + i * WORD_BITS,
+                            width: width as u8,
+                        },
+                        word,
+                    )?;
+                }
+            }
+            true
+        } else {
+            false
+        };
+        if !used_compact_packed {
+            let binary_bits = self.binary.evaluate_into_u8(inputs, &mut binary_operands)?;
+            if let Some(placement) = &self.separated_binary {
+                placement.pack_witness_u8(&binary_bits, &mut packed)?;
+            } else {
+                for (i, word) in binary_bits.chunks(WORD_BITS).enumerate() {
+                    packed.write(
+                        WordShape {
+                            bit: self.binary_start + i * WORD_BITS,
+                            width: word.len() as u8,
+                        },
+                        word_from_u8(word),
+                    )?;
+                }
+            }
+        }
+
+        let mut values = vec![Fp::ZERO; self.slots.len()];
+        let cell_value = |cell: Cell| {
+            let index = cell as usize;
+            if index < self.advice_len {
+                advice(index)
+            } else {
+                self.public_cell(instance, cell)
+            }
+        };
+
+        // Pass 1: all `Step::Read(var, cell)` are independent of each other and of all other
+        // steps, and allocate unique disjoint slots. Evaluate `advice` + `to_repr()` in parallel.
+        #[cfg(feature = "multicore")]
+        let parallel_reads =
+            self.steps.len() >= 8192 && crate::multicore::current_num_threads() > 1;
+        #[cfg(not(feature = "multicore"))]
+        let parallel_reads = false;
+
+        if parallel_reads {
+            #[cfg(feature = "multicore")]
+            {
+                use crate::multicore::prelude::*;
+                type ReadRow = (Var, Fp, [u64; 4]);
+                let chunk = self.steps.len().div_ceil(24).max(1024);
+                let chunks: Result<Vec<Vec<ReadRow>>, &'static str> = self
+                    .steps
+                    .par_chunks(chunk)
+                    .map(|part| {
+                        let mut out = Vec::with_capacity(part.len());
+                        for step in part {
+                            if let Step::Read(var, cell) = step {
+                                let val = cell_value(*cell);
+                                let limbs = repr_limbs(val.to_repr());
+                                if repr_bits(&limbs) > self.slots[*var as usize].width {
+                                    return Err("Pallas witness exceeds its packed width");
+                                }
+                                out.push((*var, val, limbs));
+                            }
+                        }
+                        Ok(out)
+                    })
+                    .collect();
+                for batch in chunks? {
+                    for (var, val, limbs) in batch {
+                        let idx = var as usize;
+                        values[idx] = val;
+                        self.slots[idx].write_limbs(&mut packed, limbs)?;
+                    }
+                }
+            }
+            for step in &self.steps {
+                let (var, value) = match step {
+                    Step::Read(_, _) => continue,
+                    Step::Evaluate(var, poly) => {
+                        (*var, self.witness_polys[*poly as usize].evaluate(&values))
+                    }
+                    Step::BitProduct {
+                        output,
+                        left,
+                        right,
+                    } => {
+                        let left = packed.bit(self.slots[*left as usize].bit);
+                        let right = packed.bit(self.slots[*right as usize].bit);
+                        let output = *output as usize;
+                        let bit = u64::from(left & right);
+                        packed.write(
+                            WordShape {
+                                bit: self.slots[output].bit,
+                                width: 1,
+                            },
+                            bit,
+                        )?;
+                        values[output] = Fp::from(bit);
+                        continue;
+                    }
+                    Step::Packed(var) => {
+                        values[*var as usize] = self.slots[*var as usize].read(&packed);
+                        continue;
+                    }
+                    Step::Select(selection) => {
+                        let SelectionWitness {
+                            inputs,
+                            table,
+                            selectors,
+                        } = &self.witness_selections[*selection as usize];
+                        let table = &self.witness_tables[*table as usize];
+                        let candidate: Vec<_> =
+                            inputs.iter().map(|value| value.evaluate(&values)).collect();
+                        let chosen = table
+                            .iter()
+                            .position(|row| row == &candidate)
+                            .ok_or("lookup fails")?;
+                        let var = selectors[chosen] as usize;
+                        values[var] = Fp::ONE;
+                        self.slots[var].write(&mut packed, Fp::ONE)?;
+                        continue;
+                    }
+                };
+                values[var as usize] = value;
+                self.slots[var as usize].write(&mut packed, value)?;
+            }
+            return Ok((packed, values, binary_operands));
+        }
+
+        for step in &self.steps {
+            let (var, value) = match step {
+                Step::Read(var, cell) => (*var, cell_value(*cell)),
+                Step::Evaluate(var, poly) => {
+                    (*var, self.witness_polys[*poly as usize].evaluate(&values))
+                }
+                Step::BitProduct {
+                    output,
+                    left,
+                    right,
+                } => {
+                    let left = packed.bit(self.slots[*left as usize].bit);
+                    let right = packed.bit(self.slots[*right as usize].bit);
+                    let output = *output as usize;
+                    let bit = u64::from(left & right);
+                    packed.write(
+                        WordShape {
+                            bit: self.slots[output].bit,
+                            width: 1,
+                        },
+                        bit,
+                    )?;
+                    values[output] = Fp::from(bit);
+                    continue;
+                }
+                Step::Packed(var) => {
+                    values[*var as usize] = self.slots[*var as usize].read(&packed);
+                    continue;
+                }
+                Step::Select(selection) => {
+                    let SelectionWitness {
+                        inputs,
+                        table,
+                        selectors,
+                    } = &self.witness_selections[*selection as usize];
+                    let table = &self.witness_tables[*table as usize];
+                    let candidate: Vec<_> =
+                        inputs.iter().map(|value| value.evaluate(&values)).collect();
+                    let chosen = table
+                        .iter()
+                        .position(|row| row == &candidate)
+                        .ok_or("lookup fails")?;
+                    let var = selectors[chosen] as usize;
+                    values[var] = Fp::ONE;
+                    self.slots[var].write(&mut packed, Fp::ONE)?;
+                    continue;
+                }
+            };
+            values[var as usize] = value;
+            self.slots[var as usize].write(&mut packed, value)?;
+        }
+        Ok((packed, values, binary_operands))
+    }
+
+    #[cfg(any(test, not(feature = "experimental-circuit")))]
     pub(crate) fn witness_from_advice(
         &self,
         instance: &[&[Fp]],
