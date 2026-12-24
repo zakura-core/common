@@ -19,8 +19,9 @@ use super::super::{
 };
 use super::layout::LEAF_FIELDS;
 
-#[cfg(test)]
-mod bonsai_lite;
+// The payment statement for hardware wallets will use these gates.
+#[cfg_attr(not(test), expect(dead_code))]
+pub(super) mod bonsai_lite;
 
 /// Bit width of a serialized Pasta field element, including its unused high bit.
 const FIELD_BITS: usize = FIELD_BYTES * u8::BITS as usize;
