@@ -129,7 +129,11 @@ impl HinokiKey {
         let mut transcript = self.transcript(instance, root, binding);
         transcript.absorb_slice(TRANSCRIPT_TAG);
         check_work(&mut transcript, nonce)?;
-        let mut batch = self.batch(instance, &mut transcript);
+        let mut batch = if cfg!(feature = "experimental-circuit") {
+            self.batch_deferred(instance, &mut transcript)
+        } else {
+            self.batch(instance, &mut transcript)
+        };
         let bridge = masked_pallas::verify(
             self.pallas,
             &self.relation,

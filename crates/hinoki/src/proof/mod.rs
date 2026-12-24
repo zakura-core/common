@@ -27,7 +27,7 @@ use halo2_proofs::plonk::backend::AdviceSelection;
 
 use self::reductions::{
     fp64_bit_sumcheck, masked_pallas,
-    sumcheck::{WORK_BITS, arity, eq_table, sample_eq},
+    sumcheck::{WORK_BITS, arity, eq_table, sample_eq, sample_eq_len},
 };
 
 // This tag is part of the transcript of existing fp64 proofs.
@@ -231,6 +231,34 @@ impl HinokiKey {
             coordinate_mix,
             words,
             constant,
+            deferred: false,
+        }
+    }
+
+    /// Verifier-only variant of [`Self::batch`]: computes only the scalar
+    /// `constant` needed before `reduce_masked`, deferring the `words` linear
+    /// accumulation so `pallas_gate_sumcheck::Layout::project_factors` fuses
+    /// all four slot-accumulation loops into one parallel pass.
+    fn batch_deferred(&self, instance: &[&[Fp]], transcript: &mut Blake2sTranscript) -> Batch {
+        let relation = &self.relation;
+        let (equations, coordinate_mix) = sample_eq_len(
+            transcript,
+            arity(relation.equations.len()),
+            relation.equations.len(),
+        );
+        let mut constant = Fp::ZERO;
+        for (equation, &weight) in relation.equations.iter().zip(&equations) {
+            constant += relation.scaled_coefficient(equation.constant, weight);
+        }
+        for &(equation, cell) in &relation.public {
+            constant -= equations[equation] * relation.public_cell(instance, cell);
+        }
+        Batch {
+            equations,
+            coordinate_mix,
+            words: Vec::new(),
+            constant,
+            deferred: true,
         }
     }
 
@@ -350,4 +378,5 @@ struct Batch {
     coordinate_mix: Fp,
     words: Vec<Fp>,
     constant: Fp,
+    deferred: bool,
 }

@@ -3,10 +3,12 @@
 //! The Boolean axes are the low and middle subset masks, then the query. The first two factors are Boolean-index indicators.
 //! They stay supported on one index per query as their coordinates fold.
 
+use std::ops::Range;
+
 use ff::Field;
 use pasta_curves::pallas::Base as Fp;
 
-use super::{Batch, add_coefficients, eq_table};
+use super::{Batch, add_coefficients, eq_table, eq_table_len};
 use crate::circuit::relation::{
     HIGH_BITS, HIGH_SUBSETS, SELECTION_LOG, SIDE_BITS, SIDE_SUBSETS, SplitSelection,
     monomial_coefficients,
@@ -201,52 +203,98 @@ fn fold_in_place(values: &mut Vec<Fp>, at: Fp) {
     values.truncate(keep);
 }
 
+pub(super) struct Prepared<'a> {
+    selection: &'a SplitSelection,
+    low: [Fp; SIDE_SUBSETS],
+    middle: [Fp; SIDE_SUBSETS],
+    high: [Fp; HIGH_SUBSETS],
+    queries: Vec<Fp>,
+}
+
+impl<'a> Prepared<'a> {
+    pub(super) fn new(
+        selection: &'a SplitSelection,
+        point: &[Fp],
+        [a, b, c]: [Fp; 3],
+        coordinate_mix: Fp,
+    ) -> Self {
+        let (indices, queries) = point.split_at(SELECTION_LOG);
+        let (low_pt, rest) = indices.split_at(SIDE_BITS);
+        let (middle_pt, _) = rest.split_at(SIDE_BITS);
+
+        let weights_for_monomials = |at: &[Fp], scale: Fp| -> [Fp; SIDE_SUBSETS] {
+            let eq = eq_table(at);
+            let mut weights: [[Fp; 1]; SIDE_SUBSETS] = std::array::from_fn(|i| [eq[i]]);
+            monomial_coefficients(&mut weights, SIDE_BITS);
+            std::array::from_fn(|i| weights[i][0] * scale)
+        };
+        let low = weights_for_monomials(low_pt, a);
+        let middle = weights_for_monomials(middle_pt, b);
+
+        let selection_weights = eq_table(indices);
+        let mut contracted = [[Fp::ZERO]; HIGH_SUBSETS];
+        let coefficients = mix_coordinates(selection, coordinate_mix);
+        for (form, weight) in coefficients.iter().zip(selection_weights) {
+            for ([sum], &coefficient) in contracted.iter_mut().zip(form) {
+                *sum += weight * coefficient;
+            }
+        }
+        monomial_coefficients(&mut contracted, HIGH_BITS);
+        let high = std::array::from_fn(|i| contracted[i][0] * c);
+        let queries = eq_table_len(queries, selection.rows.len());
+
+        Self {
+            selection,
+            low,
+            middle,
+            high,
+            queries,
+        }
+    }
+
+    pub(super) fn row_count(&self) -> usize {
+        self.selection.rows.len()
+    }
+
+    pub(super) fn project_range(
+        &self,
+        range: Range<usize>,
+        equations: &[Fp],
+        words: &mut [Fp],
+    ) {
+        for (row, &query) in self.selection.rows[range.clone()]
+            .iter()
+            .zip(&self.queries[range])
+        {
+            for (&slot, &weight) in row.low.iter().zip(&self.low) {
+                if let Some(slot) = slot {
+                    words[slot as usize] += query * weight;
+                }
+            }
+            for (&slot, &weight) in row.middle.iter().zip(&self.middle) {
+                if let Some(slot) = slot {
+                    words[slot as usize] += query * weight;
+                }
+            }
+            let eq_sum = query * (equations[row.equation] + equations[row.equation + 1]);
+            for (&slot, &coefficient) in row.high.iter().zip(&self.high) {
+                if let Some(slot) = slot {
+                    words[slot as usize] += eq_sum * coefficient;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 pub(super) fn project(
     selection: &SplitSelection,
     point: &[Fp],
-    [a, b, c]: [Fp; 3],
+    weights: [Fp; 3],
     batch: &mut Batch,
 ) {
-    let (indices, queries) = point.split_at(SELECTION_LOG);
-    let (low, rest) = indices.split_at(SIDE_BITS);
-    let (middle, _) = rest.split_at(SIDE_BITS);
-
-    let weights_for_monomials = |at: &[Fp]| {
-        let mut weights: Vec<_> = eq_table(at).into_iter().map(|weight| [weight]).collect();
-        monomial_coefficients(&mut weights, SIDE_BITS);
-        weights
-    };
-    let low = weights_for_monomials(low);
-    let middle = weights_for_monomials(middle);
-    let selection_weights = eq_table(indices);
-    let mut contracted = [[Fp::ZERO]; HIGH_SUBSETS];
-    let coefficients = mix_coordinates(selection, batch.coordinate_mix);
-    for (form, weight) in coefficients.iter().zip(selection_weights) {
-        for ([sum], &coefficient) in contracted.iter_mut().zip(form) {
-            *sum += weight * coefficient;
-        }
-    }
-    monomial_coefficients(&mut contracted, HIGH_BITS);
-
-    for (row, query) in selection.rows.iter().zip(eq_table(queries)) {
-        let mut update = |slot: Option<u32>, weight| {
-            if let Some(slot) = slot {
-                batch.words[slot as usize] += weight;
-            }
-        };
-        let a = a * query;
-        for (&slot, &[weight]) in row.low.iter().zip(&low) {
-            update(slot, a * weight);
-        }
-        let b = b * query;
-        for (&slot, &[weight]) in row.middle.iter().zip(&middle) {
-            update(slot, b * weight);
-        }
-        let c = c * query * (batch.equations[row.equation] + batch.equations[row.equation + 1]);
-        for (&slot, [coefficient]) in row.high.iter().zip(contracted) {
-            update(slot, c * coefficient);
-        }
-    }
+    let prepared = Prepared::new(selection, point, weights, batch.coordinate_mix);
+    prepared.project_range(0..prepared.row_count(), &batch.equations, &mut batch.words);
 }
 
 #[cfg(test)]
@@ -313,6 +361,7 @@ mod tests {
             coordinate_mix: equation_point[0],
             words: vec![Fp::ZERO; witness.len()],
             constant: Fp::ZERO,
+            deferred: false,
         };
         let mut prover = Prover::new(&selection, &initial_batch, &witness);
         for &challenge in &point {
@@ -335,6 +384,7 @@ mod tests {
                 coordinate_mix: equation_point[0],
                 words: vec![Fp::ZERO; witness.len()],
                 constant: Fp::ZERO,
+                deferred: false,
             };
             project(&selection, &point, weights, &mut batch);
             let got: Fp = batch.words.iter().zip(&witness).map(|(w, v)| *w * v).sum();

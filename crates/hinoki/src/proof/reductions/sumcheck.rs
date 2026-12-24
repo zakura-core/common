@@ -27,19 +27,38 @@ pub(in crate::proof) fn sample(transcript: &mut Blake2sTranscript) -> Fp {
 }
 
 pub(in crate::proof) fn eq_table<S: SumcheckField>(point: &[S]) -> Vec<S> {
-    let mut table = vec![S::SC_ZERO; 1 << point.len()];
-    table[0] = S::SC_ONE;
+    eq_table_len(point, 1 << point.len())
+}
+
+/// Evaluate the first `limit` entries of `eq(point, ·)` without computing or
+/// allocating unused high entries past `limit`.
+pub(in crate::proof) fn eq_table_len<S: SumcheckField>(point: &[S], limit: usize) -> Vec<S> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let full = 1usize << point.len();
+    let limit = limit.min(full);
+    let used_bits = arity(limit);
+    let tail_scale = point[used_bits..]
+        .iter()
+        .fold(S::SC_ONE, |acc, &x| acc * (S::SC_ONE - x));
+    let mut table = vec![S::SC_ZERO; limit];
+    table[0] = tail_scale;
     #[cfg(feature = "multicore")]
-    let parallel = point.len() >= 12
-        && cfg!(feature = "experimental-circuit")
-        && crate::multicore::current_num_threads() > 1;
-    for (i, &at) in point.iter().enumerate() {
+    let threads = crate::multicore::current_num_threads();
+    #[cfg(feature = "multicore")]
+    let parallel = used_bits >= 11 && cfg!(feature = "experimental-circuit") && threads > 1;
+    for (i, &at) in point[..used_bits].iter().enumerate() {
         let half = 1 << i;
-        let (lo, hi) = table[..2 * half].split_at_mut(half);
+        let hi_len = (limit - half).min(half);
+        let one_minus_at = S::SC_ONE - at;
+        let (lo, hi) = table.split_at_mut(half);
+        let hi = &mut hi[..hi_len];
         #[cfg(feature = "multicore")]
-        if parallel && half >= 2048 {
-            let chunk = half.div_ceil(12).max(1024);
-            lo.par_chunks_mut(chunk)
+        if parallel && half >= 1024 {
+            let chunk = half.div_ceil(threads * 2).max(256);
+            lo[..hi_len]
+                .par_chunks_mut(chunk)
                 .zip(hi.par_chunks_mut(chunk))
                 .for_each(|(lo, hi)| {
                     for (l, h) in lo.iter_mut().zip(hi) {
@@ -47,20 +66,38 @@ pub(in crate::proof) fn eq_table<S: SumcheckField>(point: &[S]) -> Vec<S> {
                         *l = *l - *h;
                     }
                 });
+            if hi_len < half {
+                lo[hi_len..half].par_chunks_mut(chunk).for_each(|lo| {
+                    for l in lo {
+                        *l = *l * one_minus_at;
+                    }
+                });
+            }
             continue;
         }
-        for (l, h) in lo.iter_mut().zip(hi) {
+        for (l, h) in lo[..hi_len].iter_mut().zip(hi) {
             *h = *l * at;
             *l = *l - *h;
+        }
+        for l in &mut lo[hi_len..half] {
+            *l = *l * one_minus_at;
         }
     }
     table
 }
 
 pub(in crate::proof) fn sample_eq(transcript: &mut Blake2sTranscript, log: usize) -> (Vec<Fp>, Fp) {
+    sample_eq_len(transcript, log, 1 << log)
+}
+
+pub(in crate::proof) fn sample_eq_len(
+    transcript: &mut Blake2sTranscript,
+    log: usize,
+    limit: usize,
+) -> (Vec<Fp>, Fp) {
     let point = (0..log).map(|_| sample(transcript)).collect::<Vec<_>>();
     let low = point.first().copied().unwrap_or(Fp::ZERO);
-    (eq_table(&point), low)
+    (eq_table_len(&point, limit), low)
 }
 
 fn work(transcript: &mut Blake2sTranscript) -> blake2s_simd::State {
@@ -635,5 +672,17 @@ mod tests {
             assert_eq!(a2, a1, "left len={len}");
             assert_eq!(b2, b1, "right len={len}");
         }
+    }
+
+    #[test]
+    fn eq_table_len_matches_full_eq_table() {
+        let point: Vec<Fp> = (0..13).map(|i| Fp::from((i * 97 + 19) as u64)).collect();
+        let full = eq_table(&point);
+        for limit in [0, 1, 2, 3, 4, 7, 8, 9, 1023, 1024, 1025, 4095, 4096, 5120, 8191, 8192] {
+            let got = eq_table_len(&point, limit);
+            assert_eq!(got, full[..limit], "limit={limit}");
+        }
+        assert_eq!(eq_table_len::<Fp>(&[], 0), Vec::<Fp>::new());
+        assert_eq!(eq_table_len::<Fp>(&[], 1), vec![Fp::ONE]);
     }
 }
