@@ -300,7 +300,7 @@ pub(super) struct TailSplit {
     block_idx: usize,
     subs: Vec<SubBlock>,
     /// Indices into `subs` sorted by descending `work_len` for LPT scheduling.
-    lpt_order: Vec<usize>,
+    pub(super) lpt_order: Vec<usize>,
 }
 
 /// Captured weights for deferring the self-contained tail block until terminal
@@ -314,9 +314,11 @@ pub(super) struct DeferredTail {
 }
 
 impl DeferredTail {
-    pub(super) fn evaluate(
+    /// Evaluate a single LPT-ordered sub-block `lpt_idx` directly against `(rows, columns)`.
+    pub(super) fn evaluate_sub(
         &self,
         plan: &Plan,
+        lpt_idx: usize,
         rows: &[F],
         columns: &[F],
         placement: &crate::circuit::relation::SeparatedBinary,
@@ -342,63 +344,146 @@ impl DeferredTail {
         let row_mask = row_len - 1;
         let row_log = row_len.trailing_zeros();
 
-        let eval_sub = |&sub_idx: &usize| -> F {
-            let sub = &tail.subs[sub_idx];
-            with_tls_work(sub.block.work_len(), |work| {
-                sub.block.evaluate_at_f(
-                    work,
-                    &gates,
-                    &products,
-                    p.gate + sub.gate_offset,
-                    p.product + sub.product_offset,
-                );
-                sub.block.propagate_f(work);
-                let coeffs = &work[1..1 + sub.slot_range.len()];
-                let mut off = 0usize;
-                let mut cur_col = usize::MAX;
-                let mut col_sum = ProductSum::default();
-                let mut total = ProductSum::default();
-                for (mut bit, mut len) in placement.reordered_address_runs(
-                    reordered_base + sub.slot_range.start..reordered_base + sub.slot_range.end,
-                ) {
-                    while len != 0 {
-                        let row = bit & row_mask;
-                        let col = bit >> row_log;
-                        let take = len.min(row_len - row);
-                        if col != cur_col {
-                            if cur_col != usize::MAX {
-                                total.add(std::mem::take(&mut col_sum).sum(), columns[cur_col]);
-                            }
-                            cur_col = col;
+        let sub = &tail.subs[tail.lpt_order[lpt_idx]];
+        with_tls_work(sub.block.work_len(), |work| {
+            sub.block.evaluate_at_f(
+                work,
+                &gates,
+                &products,
+                p.gate + sub.gate_offset,
+                p.product + sub.product_offset,
+            );
+            sub.block.propagate_f(work);
+            let coeffs = &work[1..1 + sub.slot_range.len()];
+            let mut off = 0usize;
+            let mut cur_col = usize::MAX;
+            let mut col_sum = ProductSum::default();
+            let mut total = ProductSum::default();
+            for (mut bit, mut len) in placement.reordered_address_runs(
+                reordered_base + sub.slot_range.start..reordered_base + sub.slot_range.end,
+            ) {
+                while len != 0 {
+                    let row = bit & row_mask;
+                    let col = bit >> row_log;
+                    let take = len.min(row_len - row);
+                    if col != cur_col {
+                        if cur_col != usize::MAX {
+                            total.add(std::mem::take(&mut col_sum).sum(), columns[cur_col]);
                         }
-                        col_sum.add_pairs(&coeffs[off..off + take], &rows[row..row + take]);
-                        off += take;
-                        bit += take;
-                        len -= take;
+                        cur_col = col;
                     }
+                    col_sum.add_pairs(&coeffs[off..off + take], &rows[row..row + take]);
+                    off += take;
+                    bit += take;
+                    len -= take;
                 }
-                debug_assert_eq!(off, coeffs.len());
-                if cur_col != usize::MAX {
-                    total.add(col_sum.sum(), columns[cur_col]);
-                }
-                total.sum()
-            })
-        };
+            }
+            debug_assert_eq!(off, coeffs.len());
+            if cur_col != usize::MAX {
+                total.add(col_sum.sum(), columns[cur_col]);
+            }
+            total.sum()
+        })
+    }
 
+    pub(super) fn evaluate(
+        &self,
+        plan: &Plan,
+        rows: &[F],
+        columns: &[F],
+        placement: &crate::circuit::relation::SeparatedBinary,
+    ) -> F {
+        let tail = plan
+            .tail_split()
+            .expect("deferred tail requires a cached TailSplit");
+        let n = tail.lpt_order.len();
         #[cfg(feature = "multicore")]
-        if tail.subs.len() > 1 && crate::multicore::current_num_threads() > 1 {
+        if n > 1 && crate::multicore::current_num_threads() > 1 {
             use crate::multicore::prelude::*;
-            return tail
-                .lpt_order
-                .par_iter()
-                .with_min_len(1)
-                .map(eval_sub)
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            let next = AtomicUsize::new(0);
+            let workers = crate::multicore::current_num_threads().min(n);
+            return (0..workers)
+                .into_par_iter()
+                .map(|_| {
+                    let mut acc = F::ZERO;
+                    loop {
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        if idx >= n {
+                            break;
+                        }
+                        acc += self.evaluate_sub(plan, idx, rows, columns, placement);
+                    }
+                    acc
+                })
                 .reduce(|| F::ZERO, |a, b| a + b);
         }
-        tail.lpt_order
-            .iter()
-            .fold(F::ZERO, |acc, idx| acc + eval_sub(idx))
+        (0..n).fold(F::ZERO, |acc, idx| {
+            acc + self.evaluate_sub(plan, idx, rows, columns, placement)
+        })
     }
+}
+
+#[cfg(feature = "experimental-circuit")]
+fn split_rows_for_runs<'a>(
+    rows_vecs: &'a mut [Vec<F>],
+    first_bit: usize,
+    row_log: usize,
+    task_runs: &[Vec<(usize, usize)>],
+) -> Vec<Vec<&'a mut [F]>> {
+    let rows = 1usize << row_log;
+    let row_mask = rows - 1;
+    let mut piece_counts = Vec::with_capacity(task_runs.len());
+    let mut pieces: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
+    for (task_id, runs) in task_runs.iter().enumerate() {
+        let mut p_idx = 0usize;
+        for &(mut bit, mut len) in runs {
+            while len != 0 {
+                let rel = bit - first_bit;
+                let col = rel >> row_log;
+                let row = rel & row_mask;
+                let take = len.min(rows - row);
+                pieces.push((col, row, row + take, task_id, p_idx));
+                p_idx += 1;
+                bit += take;
+                len -= take;
+            }
+        }
+        piece_counts.push(p_idx);
+    }
+    pieces.sort_unstable_by_key(|&(col, row_start, ..)| (col, row_start));
+
+    let mut out: Vec<Vec<Option<&'a mut [F]>>> = piece_counts
+        .iter()
+        .map(|&n| {
+            let mut v = Vec::with_capacity(n);
+            v.resize_with(n, || None);
+            v
+        })
+        .collect();
+
+    let mut p_cursor = 0usize;
+    for (col, col_vec) in rows_vecs.iter_mut().enumerate() {
+        let mut rem = col_vec.as_mut_slice();
+        let mut cur_row = 0usize;
+        while p_cursor < pieces.len() && pieces[p_cursor].0 == col {
+            let (_, row_start, row_end, task_id, p_idx) = pieces[p_cursor];
+            p_cursor += 1;
+            assert!(
+                row_start >= cur_row,
+                "overlapping packed address runs in aligned_project_into_rows"
+            );
+            let (_, after) = rem.split_at_mut(row_start - cur_row);
+            let (slice, rest) = after.split_at_mut(row_end - row_start);
+            out[task_id][p_idx] = Some(slice);
+            cur_row = row_end;
+            rem = rest;
+        }
+    }
+    debug_assert_eq!(p_cursor, pieces.len());
+    out.into_iter()
+        .map(|v| v.into_iter().map(Option::unwrap).collect())
+        .collect()
 }
 
 fn with_tls_work<R>(len: usize, f: impl FnOnce(&mut [F]) -> R) -> R {
@@ -1407,41 +1492,7 @@ impl Plan {
         let gates = Table(g.0, g.1);
         let products = Table(l.0, l.1);
 
-        // 1. Evaluate shared group templates (in parallel when multiple groups exist).
-        let build_template = |&i: &usize| -> Template<3> {
-            let b = &self.blocks[i];
-            let p = layout.positions[i];
-            let (gs, gl) = gates.split(p.width);
-            let (ls, ll) = products.split(p.width);
-            let scales = gs.into_iter().zip(ls).map(|(x, y)| [x, y, x * y]).collect();
-            let mut work = vec![Components([F::ZERO; 3]); b.work_len()];
-            b.evaluate_at(
-                &mut work,
-                &Table(&gl, g.1),
-                &Table(&ll, l.1),
-                p.gate / p.width,
-                p.product / p.width,
-            );
-            b.propagate_components(&mut work);
-            work.copy_within(b.imports_start().., 1 + b.slots.len());
-            work.truncate(1 + b.slots.len() + b.imports.len());
-            Template {
-                components: work,
-                scales,
-            }
-        };
-        #[cfg(feature = "multicore")]
-        let templates: Vec<Template<3>> =
-            if layout.groups.len() > 1 && crate::multicore::current_num_threads() > 1 {
-                use crate::multicore::prelude::*;
-                layout.groups.par_iter().map(build_template).collect()
-            } else {
-                layout.groups.iter().map(build_template).collect()
-            };
-        #[cfg(not(feature = "multicore"))]
-        let templates: Vec<Template<3>> = layout.groups.iter().map(build_template).collect();
-
-        // 2. Plan output buffer layout (ascending slot order) and optional deferred tail.
+        // 1. Plan output buffer layout (ascending slot order) and optional deferred tail.
         let tail_split = self.tail_split();
         let split_block_idx = tail_split.map(|t| t.block_idx);
         let defer_tail_active = defer_tail && order.is_some() && tail_split.is_some();
@@ -1467,7 +1518,9 @@ impl Plan {
 
         let mut buffer = vec![F::ZERO; total_buf_len];
         // Split `buffer` into disjoint per-block (or per-subblock) mutable slices.
-        enum EvalTask<'b> {
+        // Ungrouped blocks & sub-blocks do NOT depend on `templates`, so they overlap with
+        // template construction in Wave 1; grouped blocks run in Wave 2 right after.
+        enum IndepTask<'b> {
             Block {
                 block_idx: usize,
                 out: &'b mut [F],
@@ -1479,23 +1532,22 @@ impl Plan {
                 out: &'b mut [F],
                 work_len: usize,
             },
-            Grouped {
-                block_idx: usize,
-                out: Option<&'b mut [F]>,
-                work_len: usize,
-            },
         }
-        impl EvalTask<'_> {
+        impl IndepTask<'_> {
             fn work_len(&self) -> usize {
                 match self {
-                    Self::Block { work_len, .. }
-                    | Self::Sub { work_len, .. }
-                    | Self::Grouped { work_len, .. } => *work_len,
+                    Self::Block { work_len, .. } | Self::Sub { work_len, .. } => *work_len,
                 }
             }
         }
+        struct GroupedTask<'b> {
+            block_idx: usize,
+            out: Option<&'b mut [F]>,
+            work_len: usize,
+        }
 
-        let mut tasks: Vec<EvalTask<'_>> = Vec::with_capacity(self.blocks.len() + 32);
+        let mut indep_tasks: Vec<IndepTask<'_>> = Vec::with_capacity(self.blocks.len() + 32);
+        let mut grouped_tasks: Vec<GroupedTask<'_>> = Vec::with_capacity(self.blocks.len());
         let mut remaining = buffer.as_mut_slice();
         for (i, b) in self.blocks.iter().enumerate() {
             let p = layout.positions[i];
@@ -1508,7 +1560,7 @@ impl Plan {
                     None
                 };
                 let work_len = b.imports.len() + if order.is_none() { b.slots.len() } else { 0 };
-                tasks.push(EvalTask::Grouped {
+                grouped_tasks.push(GroupedTask {
                     block_idx: i,
                     out,
                     work_len,
@@ -1527,7 +1579,7 @@ impl Plan {
                 for (sub_idx, sub) in ts.subs.iter().enumerate() {
                     let (sub_out, tail_slice) = block_slice.split_at_mut(sub.slot_range.len());
                     block_slice = tail_slice;
-                    tasks.push(EvalTask::Sub {
+                    indep_tasks.push(IndepTask::Sub {
                         block_idx: i,
                         sub_idx,
                         out: sub_out,
@@ -1536,7 +1588,7 @@ impl Plan {
                 }
                 debug_assert!(block_slice.is_empty());
             } else {
-                tasks.push(EvalTask::Block {
+                indep_tasks.push(IndepTask::Block {
                     block_idx: i,
                     out: block_slice,
                     work_len: b.work_len(),
@@ -1544,14 +1596,38 @@ impl Plan {
             }
         }
         debug_assert!(remaining.is_empty());
-        // Longest Processing Time first for P+E heterogeneous core load balance.
-        tasks.sort_unstable_by_key(|t| std::cmp::Reverse(t.work_len()));
+        // Longest Processing Time first for heterogeneous core load balance.
+        indep_tasks.sort_unstable_by_key(|t| std::cmp::Reverse(t.work_len()));
+        grouped_tasks.sort_unstable_by_key(|t| std::cmp::Reverse(t.work_len));
 
-        // 3. Execute all tasks + deferred tail constants in parallel.
+        // 2. Wave 1: Build shared group templates concurrently with independent blocks & deferred constants.
+        let build_template = |&i: &usize| -> Template<3> {
+            let b = &self.blocks[i];
+            let p = layout.positions[i];
+            let (gs, gl) = gates.split(p.width);
+            let (ls, ll) = products.split(p.width);
+            let scales = gs.into_iter().zip(ls).map(|(x, y)| [x, y, x * y]).collect();
+            let mut work = vec![Components([F::ZERO; 3]); b.work_len()];
+            b.evaluate_at(
+                &mut work,
+                &Table(&gl, g.1),
+                &Table(&ll, l.1),
+                p.gate / p.width,
+                p.product / p.width,
+            );
+            b.propagate_components(&mut work);
+            work.copy_within(b.imports_start().., 1 + b.slots.len());
+            work.truncate(1 + b.slots.len() + b.imports.len());
+            Template {
+                components: work,
+                scales,
+            }
+        };
+
         type TaskExport = Option<(usize, Box<[F]>)>;
-        let run_task = |task: EvalTask<'_>| -> (F, TaskExport) {
+        let run_indep = |task: IndepTask<'_>| -> (F, TaskExport) {
             match task {
-                EvalTask::Block { block_idx, out, .. } => {
+                IndepTask::Block { block_idx, out, .. } => {
                     let b = &self.blocks[block_idx];
                     let p = layout.positions[block_idx];
                     with_tls_work(b.work_len(), |work| {
@@ -1569,7 +1645,7 @@ impl Plan {
                         (work[0], export)
                     })
                 }
-                EvalTask::Sub {
+                IndepTask::Sub {
                     block_idx,
                     sub_idx,
                     out,
@@ -1589,31 +1665,6 @@ impl Plan {
                         out.copy_from_slice(&work[1..1 + sub.slot_range.len()]);
                         (work[0], None)
                     })
-                }
-                EvalTask::Grouped { block_idx, out, .. } => {
-                    let b = &self.blocks[block_idx];
-                    let p = layout.positions[block_idx];
-                    let t = &templates[p.group];
-                    let factors = t.scales[p.lane];
-                    let mut c0 = [F::ZERO; 1];
-                    combine_components(&t.components[0..1], factors, &mut c0);
-                    let n = b.slots.len();
-                    if let Some(slot_out) = out {
-                        combine_components(&t.components[1..1 + n], factors, slot_out);
-                    }
-                    let export = if b.imports.is_empty() {
-                        None
-                    } else {
-                        let imp_len = b.imports.len();
-                        let mut imp_out = vec![F::ZERO; imp_len];
-                        combine_components(
-                            &t.components[1 + n..1 + n + imp_len],
-                            factors,
-                            &mut imp_out,
-                        );
-                        Some((block_idx, imp_out.into_boxed_slice()))
-                    };
-                    (c0[0], export)
                 }
             }
         };
@@ -1639,33 +1690,94 @@ impl Plan {
         };
 
         #[cfg(feature = "multicore")]
-        let (task_results, deferred_const) = if crate::multicore::current_num_threads() > 1 {
-            use crate::multicore::prelude::*;
-            crate::multicore::join(
-                || {
-                    tasks
-                        .into_par_iter()
-                        .with_min_len(1)
-                        .map(run_task)
-                        .collect::<Vec<_>>()
-                },
-                eval_deferred_const,
-            )
-        } else {
-            (
-                tasks.into_iter().map(run_task).collect::<Vec<_>>(),
-                eval_deferred_const(),
-            )
-        };
+        let (templates, (indep_results, deferred_const)) =
+            if crate::multicore::current_num_threads() > 1 {
+                use crate::multicore::prelude::*;
+                crate::multicore::join(
+                    || {
+                        if layout.groups.len() > 1 {
+                            layout
+                                .groups
+                                .par_iter()
+                                .map(build_template)
+                                .collect::<Vec<_>>()
+                        } else {
+                            layout.groups.iter().map(build_template).collect::<Vec<_>>()
+                        }
+                    },
+                    || {
+                        crate::multicore::join(
+                            || {
+                                indep_tasks
+                                    .into_par_iter()
+                                    .with_min_len(1)
+                                    .map(run_indep)
+                                    .collect::<Vec<_>>()
+                            },
+                            eval_deferred_const,
+                        )
+                    },
+                )
+            } else {
+                (
+                    layout.groups.iter().map(build_template).collect::<Vec<_>>(),
+                    (
+                        indep_tasks.into_iter().map(run_indep).collect::<Vec<_>>(),
+                        eval_deferred_const(),
+                    ),
+                )
+            };
         #[cfg(not(feature = "multicore"))]
-        let (task_results, deferred_const) = (
-            tasks.into_iter().map(run_task).collect::<Vec<_>>(),
-            eval_deferred_const(),
+        let (templates, (indep_results, deferred_const)) = (
+            layout.groups.iter().map(build_template).collect::<Vec<_>>(),
+            (
+                indep_tasks.into_iter().map(run_indep).collect::<Vec<_>>(),
+                eval_deferred_const(),
+            ),
         );
+
+        // 3. Wave 2: Combine grouped blocks from finished templates.
+        let run_grouped = |task: GroupedTask<'_>| -> (F, TaskExport) {
+            let block_idx = task.block_idx;
+            let b = &self.blocks[block_idx];
+            let p = layout.positions[block_idx];
+            let t = &templates[p.group];
+            let factors = t.scales[p.lane];
+            let mut c0 = [F::ZERO; 1];
+            combine_components(&t.components[0..1], factors, &mut c0);
+            let n = b.slots.len();
+            if let Some(slot_out) = task.out {
+                combine_components(&t.components[1..1 + n], factors, slot_out);
+            }
+            let export = if b.imports.is_empty() {
+                None
+            } else {
+                let imp_len = b.imports.len();
+                let mut imp_out = vec![F::ZERO; imp_len];
+                combine_components(&t.components[1 + n..1 + n + imp_len], factors, &mut imp_out);
+                Some((block_idx, imp_out.into_boxed_slice()))
+            };
+            (c0[0], export)
+        };
+        #[cfg(feature = "multicore")]
+        let grouped_results: Vec<(F, TaskExport)> =
+            if !grouped_tasks.is_empty() && crate::multicore::current_num_threads() > 1 {
+                use crate::multicore::prelude::*;
+                grouped_tasks
+                    .into_par_iter()
+                    .with_min_len(1)
+                    .map(run_grouped)
+                    .collect()
+            } else {
+                grouped_tasks.into_iter().map(run_grouped).collect()
+            };
+        #[cfg(not(feature = "multicore"))]
+        let grouped_results: Vec<(F, TaskExport)> =
+            grouped_tasks.into_iter().map(run_grouped).collect();
 
         let mut constant = deferred_const;
         let mut exports: Vec<Box<[F]>> = vec![Box::default(); self.blocks.len()];
-        for (c, exp) in task_results {
+        for (c, exp) in indep_results.into_iter().chain(grouped_results) {
             constant += c;
             if let Some((idx, slice)) = exp {
                 exports[idx] = slice;
@@ -1674,23 +1786,73 @@ impl Plan {
 
         // 4. Gather incoming slot updates into `buffer` (for ungrouped/dense) and `updates` (for grouped).
         let incoming = self.incoming();
-        let mut updates = Vec::new();
+        #[cfg(feature = "multicore")]
+        let updates: Vec<(usize, Vec<(usize, F)>)> = if order.is_some() {
+            if crate::multicore::current_num_threads() > 1 && incoming.len() >= 16 {
+                use crate::multicore::prelude::*;
+                incoming
+                    .par_iter()
+                    .enumerate()
+                    .filter_map(|(owner, inc)| {
+                        if inc.slots.is_empty() || layout.positions[owner].width <= 1 {
+                            return None;
+                        }
+                        let block_updates: Vec<(usize, F)> = inc
+                            .slots
+                            .iter()
+                            .map(|u| (u.register, exports[u.source][u.index]))
+                            .collect();
+                        Some((owner, block_updates))
+                    })
+                    .collect()
+            } else {
+                incoming
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(owner, inc)| {
+                        if inc.slots.is_empty() || layout.positions[owner].width <= 1 {
+                            return None;
+                        }
+                        let block_updates: Vec<(usize, F)> = inc
+                            .slots
+                            .iter()
+                            .map(|u| (u.register, exports[u.source][u.index]))
+                            .collect();
+                        Some((owner, block_updates))
+                    })
+                    .collect()
+            }
+        } else {
+            Vec::new()
+        };
+        #[cfg(not(feature = "multicore"))]
+        let updates: Vec<(usize, Vec<(usize, F)>)> = if order.is_some() {
+            incoming
+                .iter()
+                .enumerate()
+                .filter_map(|(owner, inc)| {
+                    if inc.slots.is_empty() || layout.positions[owner].width <= 1 {
+                        return None;
+                    }
+                    let block_updates: Vec<(usize, F)> = inc
+                        .slots
+                        .iter()
+                        .map(|u| (u.register, exports[u.source][u.index]))
+                        .collect();
+                    Some((owner, block_updates))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         for (owner, inc) in incoming.iter().enumerate() {
-            if inc.slots.is_empty() {
+            if inc.slots.is_empty() || (order.is_some() && layout.positions[owner].width > 1) {
                 continue;
             }
-            if order.is_some() && layout.positions[owner].width > 1 {
-                let mut block_updates = Vec::with_capacity(inc.slots.len());
-                for u in &inc.slots {
-                    block_updates.push((u.register, exports[u.source][u.index]));
-                }
-                updates.push((owner, block_updates));
-            } else {
-                let start = offsets[owner];
-                let out = &mut buffer[start..start + self.blocks[owner].slots.len()];
-                for u in &inc.slots {
-                    out[u.register - 1] += exports[u.source][u.index];
-                }
+            let start = offsets[owner];
+            let out = &mut buffer[start..start + self.blocks[owner].slots.len()];
+            for u in &inc.slots {
+                out[u.register - 1] += exports[u.source][u.index];
             }
         }
 
@@ -1717,6 +1879,584 @@ impl Plan {
             },
             constant,
         ))
+    }
+
+    /// Zero-copy fused prover projection: evaluates aligned templates, ungrouped blocks,
+    /// tail sub-blocks, and incoming updates directly into column-major `rows_vecs` scaled
+    /// by `inverse`, eliminating intermediate `buffer`, `into_dense_scaled`, `SlotOrder::reorder`,
+    /// and `copy_run` allocations and passes.
+    #[cfg(feature = "experimental-circuit")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn aligned_project_into_rows(
+        &self,
+        g: (&[F], &[F]),
+        l: (&[F], &[F]),
+        inverse: F,
+        placement: &crate::circuit::relation::SeparatedBinary,
+        columns: Range<usize>,
+        row_log: usize,
+    ) -> Option<(Vec<Vec<F>>, F)> {
+        let layout = self.alignment.as_ref()?;
+        let order = placement.order.as_ref()?;
+        if !self.is_independent() || self.blocks.iter().any(|b| b.hidden_len != 0) {
+            return None;
+        }
+        let gates = Table(g.0, g.1);
+        let products = Table(l.0, l.1);
+        let rows = 1usize << row_log;
+        let row_mask = rows - 1;
+        let first_bit = columns.start * rows;
+        let num_cols = columns.len();
+
+        // 1. Allocate output column buffers in parallel so page faults scale across cores.
+        #[cfg(feature = "multicore")]
+        let mut rows_vecs: Vec<Vec<F>> = if crate::multicore::current_num_threads() > 1 {
+            use crate::multicore::prelude::*;
+            (0..num_cols)
+                .into_par_iter()
+                .map(|_| vec![F::ZERO; rows])
+                .collect()
+        } else {
+            (0..num_cols).map(|_| vec![F::ZERO; rows]).collect()
+        };
+        #[cfg(not(feature = "multicore"))]
+        let mut rows_vecs: Vec<Vec<F>> = (0..num_cols).map(|_| vec![F::ZERO; rows]).collect();
+
+        // 2. Plan disjoint packed-address runs for every independent task and grouped chunk.
+        let tail_split = self.tail_split();
+        let split_block_idx = tail_split.map(|t| t.block_idx);
+
+        enum RowTaskMeta {
+            Block {
+                block_idx: usize,
+                work_len: usize,
+            },
+            Sub {
+                block_idx: usize,
+                sub_idx: usize,
+                work_len: usize,
+            },
+            GroupChunk {
+                group_idx: usize,
+                slot_range: Range<usize>,
+                width: usize,
+            },
+        }
+
+        let mut task_metas: Vec<RowTaskMeta> = Vec::with_capacity(self.blocks.len() + 128);
+        let mut task_runs: Vec<Vec<(usize, usize)>> = Vec::with_capacity(self.blocks.len() + 128);
+
+        // Grouped chunks (all grouped slots occupy contiguous reordered prefixes per group).
+        for (group_idx, &rep_id) in layout.groups.iter().enumerate() {
+            let b = &self.blocks[rep_id];
+            let p = layout.positions[rep_id];
+            let width = p.width;
+            let n = b.slots.len();
+            if n == 0 {
+                continue;
+            }
+            let first_reordered = order.index(b.slots.start) - p.lane;
+            let chunk_slots = (16_384 / width).max(64);
+            let mut s_lo = 0usize;
+            while s_lo < n {
+                let s_hi = (s_lo + chunk_slots).min(n);
+                let runs: Vec<(usize, usize)> = placement
+                    .reordered_address_runs(
+                        first_reordered + s_lo * width..first_reordered + s_hi * width,
+                    )
+                    .collect();
+                task_metas.push(RowTaskMeta::GroupChunk {
+                    group_idx,
+                    slot_range: s_lo..s_hi,
+                    width,
+                });
+                task_runs.push(runs);
+                s_lo = s_hi;
+            }
+        }
+
+        // Ungrouped blocks and split tail sub-blocks.
+        for (i, b) in self.blocks.iter().enumerate() {
+            if layout.positions[i].width > 1 {
+                continue;
+            }
+            if b.slots.is_empty() {
+                task_metas.push(RowTaskMeta::Block {
+                    block_idx: i,
+                    work_len: b.work_len(),
+                });
+                task_runs.push(Vec::new());
+                continue;
+            }
+            let r_base = order.index(b.slots.start);
+            if split_block_idx == Some(i)
+                && let Some(ts) = tail_split
+                && ts.subs.len() > 1
+            {
+                for (sub_idx, sub) in ts.subs.iter().enumerate() {
+                    let runs: Vec<(usize, usize)> = placement
+                        .reordered_address_runs(
+                            r_base + sub.slot_range.start..r_base + sub.slot_range.end,
+                        )
+                        .collect();
+                    task_metas.push(RowTaskMeta::Sub {
+                        block_idx: i,
+                        sub_idx,
+                        work_len: sub.block.work_len(),
+                    });
+                    task_runs.push(runs);
+                }
+            } else {
+                let runs: Vec<(usize, usize)> = placement
+                    .reordered_address_runs(r_base..r_base + b.slots.len())
+                    .collect();
+                task_metas.push(RowTaskMeta::Block {
+                    block_idx: i,
+                    work_len: b.work_len(),
+                });
+                task_runs.push(runs);
+            }
+        }
+
+        // Safely split `rows_vecs` into disjoint per-task `&mut [F]` slices.
+        let task_slices = split_rows_for_runs(&mut rows_vecs, first_bit, row_log, &task_runs);
+
+        enum IndepRowTask<'b> {
+            Block {
+                block_idx: usize,
+                dst: Vec<&'b mut [F]>,
+                work_len: usize,
+            },
+            Sub {
+                block_idx: usize,
+                sub_idx: usize,
+                dst: Vec<&'b mut [F]>,
+                work_len: usize,
+            },
+        }
+        impl IndepRowTask<'_> {
+            fn work_len(&self) -> usize {
+                match self {
+                    Self::Block { work_len, .. } | Self::Sub { work_len, .. } => *work_len,
+                }
+            }
+        }
+        struct GroupChunkTask<'b> {
+            group_idx: usize,
+            slot_range: Range<usize>,
+            width: usize,
+            dst: Vec<&'b mut [F]>,
+        }
+
+        let mut indep_tasks = Vec::new();
+        let mut group_chunks = Vec::new();
+        for (meta, dst) in task_metas.into_iter().zip(task_slices) {
+            match meta {
+                RowTaskMeta::Block {
+                    block_idx,
+                    work_len,
+                } => indep_tasks.push(IndepRowTask::Block {
+                    block_idx,
+                    dst,
+                    work_len,
+                }),
+                RowTaskMeta::Sub {
+                    block_idx,
+                    sub_idx,
+                    work_len,
+                } => indep_tasks.push(IndepRowTask::Sub {
+                    block_idx,
+                    sub_idx,
+                    dst,
+                    work_len,
+                }),
+                RowTaskMeta::GroupChunk {
+                    group_idx,
+                    slot_range,
+                    width,
+                } => group_chunks.push(GroupChunkTask {
+                    group_idx,
+                    slot_range,
+                    width,
+                    dst,
+                }),
+            }
+        }
+        indep_tasks.sort_unstable_by_key(|t| std::cmp::Reverse(t.work_len()));
+
+        // 3. Wave 1: Build templates (with scales pre-multiplied by `inverse`) concurrently
+        //    with all ungrouped blocks & tail sub-blocks writing directly into `rows_vecs`.
+        struct ScaledTemplate {
+            components: Vec<Components<3>>,
+            scales: Vec<[F; 3]>,
+            // Transposed lane scales for contiguous SIMD writes across all `width` lanes.
+            s0: Vec<F>,
+            s1: Vec<F>,
+            s2: Vec<F>,
+        }
+
+        let build_template = |&i: &usize| -> ScaledTemplate {
+            let b = &self.blocks[i];
+            let p = layout.positions[i];
+            let (gs, gl) = gates.split(p.width);
+            let (ls, ll) = products.split(p.width);
+            let mut scales = Vec::with_capacity(p.width);
+            let mut s0 = Vec::with_capacity(p.width);
+            let mut s1 = Vec::with_capacity(p.width);
+            let mut s2 = Vec::with_capacity(p.width);
+            for (x, y) in gs.into_iter().zip(ls) {
+                let a = x * inverse;
+                let b_s = y * inverse;
+                let c = (x * y) * inverse;
+                scales.push([a, b_s, c]);
+                s0.push(a);
+                s1.push(b_s);
+                s2.push(c);
+            }
+            let mut work = vec![Components([F::ZERO; 3]); b.work_len()];
+            b.evaluate_at(
+                &mut work,
+                &Table(&gl, g.1),
+                &Table(&ll, l.1),
+                p.gate / p.width,
+                p.product / p.width,
+            );
+            b.propagate_components(&mut work);
+            work.copy_within(b.imports_start().., 1 + b.slots.len());
+            work.truncate(1 + b.slots.len() + b.imports.len());
+            ScaledTemplate {
+                components: work,
+                scales,
+                s0,
+                s1,
+                s2,
+            }
+        };
+
+        let scale_slice = |slice: &mut [F]| {
+            if inverse == F::ONE || slice.is_empty() {
+                return;
+            }
+            if crate::binary_field::opt_f_enabled() {
+                crate::binary_field::mul_scalar_in_place(slice, inverse);
+            } else {
+                for v in slice {
+                    *v *= inverse;
+                }
+            }
+        };
+        let copy_to_slices = |src: &[F], dst: &mut [&mut [F]]| {
+            let mut off = 0usize;
+            for slice in dst.iter_mut() {
+                let n = slice.len();
+                slice.copy_from_slice(&src[off..off + n]);
+                off += n;
+            }
+            debug_assert_eq!(off, src.len());
+        };
+
+        type RowExport = Option<(usize, Box<[F]>)>;
+        let run_indep = |task: IndepRowTask<'_>| -> (F, RowExport) {
+            match task {
+                IndepRowTask::Block {
+                    block_idx, mut dst, ..
+                } => {
+                    let b = &self.blocks[block_idx];
+                    let p = layout.positions[block_idx];
+                    with_tls_work(b.work_len(), |work| {
+                        b.evaluate_at_f(work, &gates, &products, p.gate, p.product);
+                        b.propagate_f(work);
+                        let n = b.slots.len();
+                        scale_slice(&mut work[1..1 + n]);
+                        copy_to_slices(&work[1..1 + n], &mut dst);
+                        let export = if b.imports.is_empty() {
+                            None
+                        } else {
+                            let imp_start = b.imports_start();
+                            let imp_end = b.work_len();
+                            scale_slice(&mut work[imp_start..imp_end]);
+                            Some((block_idx, Box::<[F]>::from(&work[imp_start..imp_end])))
+                        };
+                        (work[0] * inverse, export)
+                    })
+                }
+                IndepRowTask::Sub {
+                    block_idx,
+                    sub_idx,
+                    mut dst,
+                    ..
+                } => {
+                    let p = layout.positions[block_idx];
+                    let sub = &tail_split.unwrap().subs[sub_idx];
+                    with_tls_work(sub.block.work_len(), |work| {
+                        sub.block.evaluate_at_f(
+                            work,
+                            &gates,
+                            &products,
+                            p.gate + sub.gate_offset,
+                            p.product + sub.product_offset,
+                        );
+                        sub.block.propagate_f(work);
+                        let n = sub.slot_range.len();
+                        scale_slice(&mut work[1..1 + n]);
+                        copy_to_slices(&work[1..1 + n], &mut dst);
+                        (work[0] * inverse, None)
+                    })
+                }
+            }
+        };
+
+        #[cfg(feature = "multicore")]
+        let (templates, indep_results) = if crate::multicore::current_num_threads() > 1 {
+            use crate::multicore::prelude::*;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            crate::multicore::join(
+                || {
+                    if layout.groups.len() > 1 {
+                        layout
+                            .groups
+                            .par_iter()
+                            .map(build_template)
+                            .collect::<Vec<_>>()
+                    } else {
+                        layout.groups.iter().map(build_template).collect::<Vec<_>>()
+                    }
+                },
+                || {
+                    let n = indep_tasks.len();
+                    if n == 0 {
+                        return Vec::new();
+                    }
+                    let next = AtomicUsize::new(0);
+                    let slots: Vec<std::sync::Mutex<Option<IndepRowTask<'_>>>> = indep_tasks
+                        .into_iter()
+                        .map(|t| std::sync::Mutex::new(Some(t)))
+                        .collect();
+                    let workers = crate::multicore::current_num_threads().min(n);
+                    (0..workers)
+                        .into_par_iter()
+                        .map(|_| {
+                            let mut local = Vec::new();
+                            loop {
+                                let k = next.fetch_add(1, Ordering::Relaxed);
+                                if k >= n {
+                                    break;
+                                }
+                                let task = slots[k].lock().unwrap().take().unwrap();
+                                local.push(run_indep(task));
+                            }
+                            local
+                        })
+                        .flatten()
+                        .collect::<Vec<_>>()
+                },
+            )
+        } else {
+            (
+                layout.groups.iter().map(build_template).collect::<Vec<_>>(),
+                indep_tasks.into_iter().map(run_indep).collect::<Vec<_>>(),
+            )
+        };
+        #[cfg(not(feature = "multicore"))]
+        let (templates, indep_results) = (
+            layout.groups.iter().map(build_template).collect::<Vec<_>>(),
+            indep_tasks.into_iter().map(run_indep).collect::<Vec<_>>(),
+        );
+
+        // 4. Wave 2: Materialize grouped slots directly into `rows_vecs` + grouped exports.
+        let run_group_chunk = |mut chunk: GroupChunkTask<'_>| {
+            let t = &templates[chunk.group_idx];
+            let width = chunk.width;
+            let s0 = &t.s0;
+            let s1 = &t.s1;
+            let s2 = &t.s2;
+            let use_simd = crate::binary_field::opt_f_enabled();
+            let mut cur_s = 0usize;
+            let mut cur_off = 0usize;
+            let mut scratch = Vec::new();
+            let fill_row = |dst: &mut [F], [c0, c1, c2]: [F; 3]| {
+                if use_simd {
+                    crate::binary_field::mul_scalar_into(s0, dst, c0);
+                    crate::binary_field::mul_add_scalar_in_place(dst, s1, c1);
+                    crate::binary_field::mul_add_scalar_in_place(dst, s2, c2);
+                } else {
+                    for l in 0..width {
+                        dst[l] = s0[l] * c0 + s1[l] * c1 + s2[l] * c2;
+                    }
+                }
+            };
+            for j in chunk.slot_range {
+                let comp = t.components[1 + j].0;
+                while cur_s < chunk.dst.len() && cur_off == chunk.dst[cur_s].len() {
+                    cur_s += 1;
+                    cur_off = 0;
+                }
+                if cur_s < chunk.dst.len() && chunk.dst[cur_s].len() - cur_off >= width {
+                    fill_row(&mut chunk.dst[cur_s][cur_off..cur_off + width], comp);
+                    cur_off += width;
+                } else {
+                    if scratch.len() < width {
+                        scratch.resize(width, F::ZERO);
+                    }
+                    fill_row(&mut scratch[..width], comp);
+                    let mut rem = &scratch[..width];
+                    while !rem.is_empty() {
+                        let avail = chunk.dst[cur_s].len() - cur_off;
+                        let take = rem.len().min(avail);
+                        chunk.dst[cur_s][cur_off..cur_off + take].copy_from_slice(&rem[..take]);
+                        rem = &rem[take..];
+                        cur_off += take;
+                        if cur_off == chunk.dst[cur_s].len() {
+                            cur_s += 1;
+                            cur_off = 0;
+                        }
+                    }
+                }
+            }
+        };
+
+        let grouped_block_ids: Vec<usize> = (0..self.blocks.len())
+            .filter(|&i| layout.positions[i].width > 1)
+            .collect();
+        let run_grouped_meta = |&block_idx: &usize| -> (F, RowExport) {
+            let b = &self.blocks[block_idx];
+            let p = layout.positions[block_idx];
+            let t = &templates[p.group];
+            let factors = t.scales[p.lane];
+            let mut c0 = [F::ZERO; 1];
+            combine_components(&t.components[0..1], factors, &mut c0);
+            let n = b.slots.len();
+            let export = if b.imports.is_empty() {
+                None
+            } else {
+                let imp_len = b.imports.len();
+                let mut imp_out = vec![F::ZERO; imp_len];
+                combine_components(&t.components[1 + n..1 + n + imp_len], factors, &mut imp_out);
+                Some((block_idx, imp_out.into_boxed_slice()))
+            };
+            (c0[0], export)
+        };
+
+        #[cfg(feature = "multicore")]
+        let grouped_results: Vec<(F, RowExport)> = if crate::multicore::current_num_threads() > 1 {
+            use crate::multicore::prelude::*;
+            let (_, g_res) = crate::multicore::join(
+                || group_chunks.into_par_iter().for_each(run_group_chunk),
+                || {
+                    grouped_block_ids
+                        .par_iter()
+                        .map(run_grouped_meta)
+                        .collect::<Vec<_>>()
+                },
+            );
+            g_res
+        } else {
+            for chunk in group_chunks {
+                run_group_chunk(chunk);
+            }
+            grouped_block_ids.iter().map(run_grouped_meta).collect()
+        };
+        #[cfg(not(feature = "multicore"))]
+        let grouped_results: Vec<(F, RowExport)> = {
+            for chunk in group_chunks {
+                run_group_chunk(chunk);
+            }
+            grouped_block_ids.iter().map(run_grouped_meta).collect()
+        };
+
+        let mut constant = F::ZERO;
+        let mut exports: Vec<Box<[F]>> = vec![Box::default(); self.blocks.len()];
+        for (c, exp) in indep_results.into_iter().chain(grouped_results) {
+            constant += c;
+            if let Some((idx, slice)) = exp {
+                exports[idx] = slice;
+            }
+        }
+
+        // 5. Wave 3: Add incoming slot updates into `rows_vecs` in parallel per column.
+        let incoming = self.incoming();
+        let owner_updates = |(owner, inc): (usize, &super::Incoming)| -> Vec<(usize, F)> {
+            if inc.slots.is_empty() {
+                return Vec::new();
+            }
+            let width = layout.positions[owner].width;
+            let mut out = Vec::with_capacity(inc.slots.len());
+            if width > 1 {
+                let first = placement.address(self.blocks[owner].slots.start);
+                for u in &inc.slots {
+                    out.push((first + (u.register - 1) * width, exports[u.source][u.index]));
+                }
+            } else {
+                let r_base = order.index(self.blocks[owner].slots.start);
+                for u in &inc.slots {
+                    let bit = placement.address_of_reordered(r_base + u.register - 1);
+                    out.push((bit, exports[u.source][u.index]));
+                }
+            }
+            out
+        };
+
+        #[cfg(feature = "multicore")]
+        let per_owner: Vec<Vec<(usize, F)>> =
+            if crate::multicore::current_num_threads() > 1 && incoming.len() >= 16 {
+                use crate::multicore::prelude::*;
+                incoming
+                    .par_iter()
+                    .enumerate()
+                    .map(owner_updates)
+                    .filter(|v| !v.is_empty())
+                    .collect()
+            } else {
+                incoming
+                    .iter()
+                    .enumerate()
+                    .map(owner_updates)
+                    .filter(|v| !v.is_empty())
+                    .collect()
+            };
+        #[cfg(not(feature = "multicore"))]
+        let per_owner: Vec<Vec<(usize, F)>> = incoming
+            .iter()
+            .enumerate()
+            .map(owner_updates)
+            .filter(|v| !v.is_empty())
+            .collect();
+
+        if !per_owner.is_empty() {
+            let mut by_col: Vec<Vec<(usize, F)>> = vec![Vec::new(); num_cols];
+            for batch in per_owner {
+                for (bit, w) in batch {
+                    let rel = bit - first_bit;
+                    by_col[rel >> row_log].push((rel & row_mask, w));
+                }
+            }
+            #[cfg(feature = "multicore")]
+            if crate::multicore::current_num_threads() > 1 {
+                use crate::multicore::prelude::*;
+                rows_vecs
+                    .par_iter_mut()
+                    .zip(&by_col)
+                    .for_each(|(col_rows, updates)| {
+                        for &(row, w) in updates {
+                            col_rows[row] += w;
+                        }
+                    });
+            } else {
+                for (col_rows, updates) in rows_vecs.iter_mut().zip(&by_col) {
+                    for &(row, w) in updates {
+                        col_rows[row] += w;
+                    }
+                }
+            }
+            #[cfg(not(feature = "multicore"))]
+            for (col_rows, updates) in rows_vecs.iter_mut().zip(&by_col) {
+                for &(row, w) in updates {
+                    col_rows[row] += w;
+                }
+            }
+        }
+
+        Some((rows_vecs, constant))
     }
 
     pub(crate) fn hidden_order(&self) -> Vec<u32> {
