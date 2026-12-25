@@ -135,16 +135,25 @@ rejects sums above the cap.
 ### 4.3 Binary hash checks
 
 The application supplies binary gates and binds bit intervals to Halo 2 cells
-at key generation. The Pallas circuit recomputes the note commitment coordinate
-`cmx` and uses the note's `rho`. The binary circuit hashes `cmx || rho` and
-follows the supplied BLAKE2s-256 Merkle path. Recovery trees personalize BLAKE2s
-with an eight-byte pool tag, `ZcashIRW` for Ironwood, `ZcashORC` for Orchard,
-and `ZcashSAP` for Sapling.
-The deterministic salt is `LE32(layer) || LE32(position)`, where the position is the index of
-the leftmost leaf under the node, counting dummy outputs. A leaf uses
-layer 255 and its own position. Parents use layers 0 through 31 from
-bottom to top. At layer $l$ the circuit clears the low
-$l+1$ bits of the same position used for routing.
+at key generation. The binary circuit hashes the leaf and follows the supplied
+BLAKE2s-256 Merkle path. Each pool has its own eight-byte personalization tag,
+leaf encoding and range of parent layers, counted from the bottom up.
+
+| Pool | Tag | Leaf fields in order | Leaf bytes | Parent layers |
+| --- | --- | --- | ---: | --- |
+| Ironwood | `ZcashIRW` | `cmx`, `rho` | 64 | 0–31 |
+| Orchard | `ZcashORC` | `cmx`, `rho`, `epk`, ciphertext prefix | 148 | 0–26 |
+| Sapling | `ZcashSAP` | `cmu`, `epk`, ciphertext prefix | 116 | 0–26 |
+
+For Ironwood, the Pallas circuit recomputes the note commitment coordinate
+`cmx` and uses the note's `rho`. The closed Orchard and Sapling pools include
+the 32-byte ephemeral key `epk` and the first 52 bytes of the note ciphertext.
+Their current tree depth of 27 is a cost model assumption.
+
+All three trees use the deterministic salt `LE32(layer) || LE32(position)`.
+A leaf uses layer 255 and its original commitment position, counting dummy
+outputs. A parent uses the position of its leftmost leaf. At parent layer
+$l$ the circuit clears the low $l+1$ bits of the position used for routing.
 
 The tree fills from the left. A parent hashes the left digest alone (32 bytes)
 or both digests in order (64 bytes), each in a single final compression.
