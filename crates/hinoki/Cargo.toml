@@ -47,6 +47,9 @@ device-key = ["std", "dep:blake3", "dep:zstd", "dep:serde", "dep:postcard", "pas
 # memory and schedule frames. Without `std` this is the only prover.
 device-prover = ["dep:blake3", "dep:postcard", "dep:serde", "dep:spin", "pasta_curves/serde"]
 
+# Schedule independent aligned blocks across workers.
+parallel-projection = ["multicore"]
+
 # Temporary binary products checked in an experimental masked layer. Using one
 # changes a circuit's key and proof format, so the circuit's crate has to opt in.
 unstable-temporary-products = []

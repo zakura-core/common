@@ -886,6 +886,11 @@ impl BinaryCircuitBuilder {
     /// [`BinaryCircuit::aligned_projection`] reports the groups formed before
     /// packing. [`Self::require_aligned_projection`] makes either fallback
     /// a key construction error.
+    ///
+    /// The opt-in `parallel-projection` feature enables `multicore`. For
+    /// independent aligned blocks the key can store extra instructions
+    /// that let workers split the final block during proving and verification.
+    /// This schedule leaves the key digest and slot order unchanged.
     pub fn with_aligned_projection(mut self) -> Self {
         self.alignment = Alignment::Preferred;
         self
@@ -1287,6 +1292,8 @@ impl BinaryCircuitBuilder {
                 projection::Plan::compile(&circuit, self.projection_blocks).map(|mut plan| {
                     if self.alignment != Alignment::Off {
                         plan.align(circuit.gates.len(), circuit.products.len());
+                        #[cfg(feature = "parallel-projection")]
+                        plan.prepare_parallel_projection(&circuit);
                     }
                     Arc::new(plan)
                 });

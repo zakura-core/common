@@ -1,6 +1,8 @@
 //! Interleave repeated blocks over the low coordinates of both sumchecks.
 //! Only the index assignments are part of the key. All weights are proof-local.
 
+#[cfg(feature = "parallel-projection")]
+mod parallel;
 pub(super) mod slots;
 use super::{
     Plan, ProjectedSlots,
@@ -29,6 +31,8 @@ pub(super) struct Layout {
     gates: usize,
     products: usize,
     temporary_products: usize,
+    #[cfg(feature = "parallel-projection")]
+    parallel: Option<parallel::Schedule>,
 }
 
 impl Plan {
@@ -161,6 +165,8 @@ impl Plan {
             gates,
             products,
             temporary_products: hidden_count,
+            #[cfg(feature = "parallel-projection")]
+            parallel: None,
         });
     }
 
@@ -260,6 +266,16 @@ struct Template<const N: usize> {
     scales: Vec<[F; N]>,
 }
 
+impl<const N: usize> Template<N> {
+    fn combine(&self, lane: usize, j: usize) -> F {
+        let mut sum = ProductSum::default();
+        for (v, s) in self.components[j].0.into_iter().zip(self.scales[lane]) {
+            sum.add(v, s);
+        }
+        sum.sum()
+    }
+}
+
 enum Templates {
     Ordinary(Vec<Template<3>>),
     Layered(Vec<Template<7>>),
@@ -314,67 +330,87 @@ impl Plan {
         let layout = self.alignment.as_ref()?;
         let gates = Table(g.0, g.1);
         let products = Table(l.0, l.1);
-        let templates: Vec<_> = layout
+        let template = |&i: &usize| {
+            let b = &self.blocks[i];
+            let p = layout.positions[i];
+            let (gs, gl) = gates.split(p.width);
+            let (ls, ll) = products.split(p.width);
+            let (hs, hl) = if b.hidden_len > 0 {
+                let (lo, hi, _, _) = hidden?;
+                Table(lo, hi).split(p.width)
+            } else {
+                (vec![], vec![])
+            };
+            let scales = gs
+                .into_iter()
+                .zip(ls)
+                .enumerate()
+                .map(|(lane, (x, y))| {
+                    let mut scales = [F::ZERO; N];
+                    scales[..3].copy_from_slice(&[x, y, x * y]);
+                    if let Some(&z) = hs.get(lane) {
+                        scales[3..].copy_from_slice(&[z, z * x, z * y, z * x * y]);
+                    }
+                    scales
+                })
+                .collect();
+            // Gates seed x, y and x*y. A single layer of products adds
+            // z and its products with each of those three scales.
+            let mut work = vec![Components([F::ZERO; N]); b.work_len()];
+            b.evaluate_at(
+                &mut work,
+                &Table(&gl, g.1),
+                &Table(&ll, l.1),
+                p.gate / p.width,
+                p.product / p.width,
+            );
+            if b.hidden_len == 0 {
+                b.propagate(&mut work);
+            } else {
+                let (_, hi, left, right) = hidden?;
+                b.layer_propagate(&mut work, |k, w| {
+                    let q = Table(&hl, hi).at(p.hidden / p.width + k);
+                    let mut a = [F::ZERO; N];
+                    let mut b = [F::ZERO; N];
+                    a[3] = q * left;
+                    let scale = q * right;
+                    for (out, &term) in b[4..].iter_mut().zip(&w.0[..3]) {
+                        *out = term * scale;
+                    }
+                    [Components(a), Components(b)]
+                });
+            }
+            work.copy_within(b.imports_start().., 1 + b.slots.len());
+            work.truncate(1 + b.slots.len() + b.imports.len());
+            Some(Template {
+                components: work,
+                scales,
+            })
+        };
+        #[cfg(feature = "parallel-projection")]
+        if let Some(schedule) = &layout.parallel
+            && crate::multicore::current_num_threads() > 1
+        {
+            use crate::multicore::prelude::*;
+            let templates = layout
+                .groups
+                .par_iter()
+                .map(template)
+                .collect::<Option<Vec<_>>>()?;
+            return Some(schedule.evaluate(
+                self,
+                layout,
+                [gates, products],
+                order,
+                templates,
+                store,
+            ));
+        }
+        let templates = layout
             .groups
             .iter()
-            .map(|&i| {
-                let b = &self.blocks[i];
-                let p = layout.positions[i];
-                let (gs, gl) = gates.split(p.width);
-                let (ls, ll) = products.split(p.width);
-                let (hs, hl) = if b.hidden_len > 0 {
-                    let (lo, hi, _, _) = hidden?;
-                    Table(lo, hi).split(p.width)
-                } else {
-                    (vec![], vec![])
-                };
-                let scales = gs
-                    .into_iter()
-                    .zip(ls)
-                    .enumerate()
-                    .map(|(lane, (x, y))| {
-                        let mut scales = [F::ZERO; N];
-                        scales[..3].copy_from_slice(&[x, y, x * y]);
-                        if let Some(&z) = hs.get(lane) {
-                            scales[3..].copy_from_slice(&[z, z * x, z * y, z * x * y]);
-                        }
-                        scales
-                    })
-                    .collect();
-                // Gates seed x, y and x*y. A single layer of products adds
-                // z and its products with each of those three scales.
-                let mut work = vec![Components([F::ZERO; N]); b.work_len()];
-                b.evaluate_at(
-                    &mut work,
-                    &Table(&gl, g.1),
-                    &Table(&ll, l.1),
-                    p.gate / p.width,
-                    p.product / p.width,
-                );
-                if b.hidden_len == 0 {
-                    b.propagate(&mut work);
-                } else {
-                    let (_, hi, left, right) = hidden?;
-                    b.layer_propagate(&mut work, |k, w| {
-                        let q = Table(&hl, hi).at(p.hidden / p.width + k);
-                        let mut a = [F::ZERO; N];
-                        let mut b = [F::ZERO; N];
-                        a[3] = q * left;
-                        let scale = q * right;
-                        for (out, &term) in b[4..].iter_mut().zip(&w.0[..3]) {
-                            *out = term * scale;
-                        }
-                        [Components(a), Components(b)]
-                    });
-                }
-                work.copy_within(b.imports_start().., 1 + b.slots.len());
-                work.truncate(1 + b.slots.len() + b.imports.len());
-                Some(Template {
-                    components: work,
-                    scales,
-                })
-            })
-            .collect::<Option<_>>()?;
+            .map(template)
+            .collect::<Option<Vec<_>>>()?;
 
         let prefix = order.map_or(0, |o| o.prefix);
         let bits = self.blocks.last()?.slots.end - prefix;
@@ -446,14 +482,7 @@ impl Plan {
                 continue;
             }
             let t = &templates[p.group];
-            let factors = t.scales[p.lane];
-            let combine = |j: usize| {
-                let mut sum = ProductSum::default();
-                for (v, s) in t.components[j].0.into_iter().zip(factors) {
-                    sum.add(v, s);
-                }
-                sum.sum()
-            };
+            let combine = |j| t.combine(p.lane, j);
             constant += combine(0);
             if order.is_some() {
                 if !pending[i].is_empty() {

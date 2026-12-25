@@ -755,6 +755,21 @@ struct BinaryEvaluation<'a> {
     eta: Gf,
 }
 
+#[cfg(feature = "std")]
+fn scale_projection(gates: &mut GateWeights, products: &mut GateWeights, eta: Gf) -> Gf {
+    // The original weights are g, l and l * (eta * g). Scaling both
+    // tables by eta gives G, L and L * G, all scaled by the same eta.
+    // Only the high halves change. Undo the scale on the constant here
+    // and on the slot contribution at the terminal evaluation.
+    // With zero eta both product coefficients already vanish, so
+    // leave the gate weights unscaled and use the same index layout.
+    let scale = if eta == Gf::ZERO { Gf::ONE } else { eta };
+    for high in gates.hi.iter_mut().chain(&mut products.hi) {
+        *high *= scale;
+    }
+    scale
+}
+
 impl<'a> BinaryEvaluation<'a> {
     /// Without `std` a circuit has no plan, so its projection stays forward.
     #[cfg(not(feature = "std"))]
@@ -794,22 +809,9 @@ impl<'a> BinaryEvaluation<'a> {
             return (weights(BinaryProjection::Forward(self)), constant);
         };
 
-        // The original weights are g, l and l * (eta * g). Scaling both
-        // tables by eta gives G, L and L * G, all scaled by the same eta.
-        // Only the high halves change. Undo the scale on the constant here
-        // and on the slot contribution at the terminal evaluation.
-        // With zero eta both product coefficients already vanish, so
-        // leave the gate weights unscaled and use the same index layout.
-        let scale = if self.eta == Gf::ZERO {
-            Gf::ONE
-        } else {
-            self.eta
-        };
         let mut gates = self.gate_weights;
         let mut products = self.product_weights;
-        for high in gates.hi.iter_mut().chain(&mut products.hi) {
-            *high *= scale;
-        }
+        let scale = scale_projection(&mut gates, &mut products, self.eta);
         let (slots, constant) = plan
             .aligned_project((&gates.lo, &gates.hi), (&products.lo, &products.hi), order)
             .unwrap_or_else(|| plan.project(|i| gates.at(i), |i| products.at(i)));
@@ -1273,6 +1275,32 @@ fn project<'a>(
         ));
     }
 
+    #[cfg(feature = "parallel-projection")]
+    if let Some(plan) = &relation.projection
+        && permutations.is_some()
+        && plan.use_parallel_projection()
+    {
+        // Apply the same common scale as the aligned verifier. The dense
+        // claim still handles slot order, bindings and packing.
+        let mut gates = weights.clone();
+        let inverse = scale_projection(&mut gates, &mut product_weights, eta).inverse();
+        let (slots, constant) = plan.aligned_project(
+            (&gates.lo, &gates.hi),
+            (&product_weights.lo, &product_weights.hi),
+            None,
+        )?;
+        let mut coefficients = slots.into_parallel_coefficients();
+        coefficients.par_iter_mut().for_each(|x| *x *= inverse);
+        return dense_claim(
+            start,
+            shape,
+            columns,
+            bindings,
+            coefficients,
+            target + constant * inverse,
+        );
+    }
+
     let (mut binary_coefficients, mut derived, constant) =
         gate_coefficients(relation, weights, &product_weights, eta, permutations);
     target += constant;
@@ -1664,6 +1692,134 @@ mod tests {
     fn packs_grouped_slots(binary: BinaryCircuit, rows: usize) -> Result<bool, String> {
         let relation = compile_blocks(binary, Some(rows))?;
         Ok(relation.separated_binary.unwrap().order.is_some())
+    }
+
+    #[cfg(feature = "parallel-projection")]
+    fn projection_with_tail(blocks: usize, depth: usize, linked: bool) -> BinaryCircuit {
+        use crate::BinaryWire;
+        let mut b = BinaryCircuitBuilder::new().require_aligned_projection();
+        let mut x = b.input().unwrap();
+        let y = b.input().unwrap();
+        b.projection_boundary();
+        for _ in 0..blocks {
+            for _ in 0..65 {
+                let left = x.clone().xor(&BinaryWire::constant(true)).unwrap();
+                x = b.assign(x, Some([left, y.clone()])).unwrap();
+            }
+            b.projection_boundary();
+        }
+        // Two chains in the same final block. A single reference to the
+        // preceding chain must prevent the split.
+        let mut link = BinaryWire::constant(false);
+        for chain in 0..2 {
+            let mut a = b.input().unwrap();
+            let c = b.input().unwrap();
+            for step in 0..depth + chain {
+                let d = b
+                    .derive(
+                        a.clone()
+                            .xor(&c)
+                            .unwrap()
+                            .xor(&BinaryWire::constant(step % 3 == 0))
+                            .unwrap(),
+                    )
+                    .unwrap();
+                let left = if step == 0 { d.xor(&link).unwrap() } else { d };
+                a = b.assign(a, Some([left, c.clone()])).unwrap();
+            }
+            if linked {
+                link = a;
+            }
+        }
+        b.build().unwrap()
+    }
+
+    #[cfg(feature = "parallel-projection")]
+    #[test]
+    fn only_independent_chains_use_the_parallel_schedule() {
+        let check = |workers, linked, expected| {
+            let circuit = projection_with_tail(8, 2048, linked);
+            let plan = circuit.projection.as_ref().unwrap();
+            maybe_rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| assert_eq!(plan.use_parallel_projection(), expected));
+        };
+        check(1, false, false);
+        check(2, true, false);
+        check(2, false, true);
+    }
+
+    #[cfg(feature = "parallel-projection")]
+    proptest::proptest! {
+        #[test]
+        fn aligned_coefficients_match_the_original_gates(
+            blocks in 8usize..26,
+            depth in 2047usize..2112,
+            point in proptest::array::uniform16(proptest::num::u128::ANY),
+            scale in proptest::num::u128::ANY,
+        ) {
+            check_projection(blocks, depth, point.map(Gf::from_bits), Gf::from_bits(scale));
+        }
+    }
+
+    #[cfg(feature = "parallel-projection")]
+    fn check_projection(blocks: usize, depth: usize, point: [Gf; 16], scale: Gf) {
+        let circuit = projection_with_tail(blocks, depth, false);
+        let plan = circuit.projection.as_ref().unwrap();
+        let maps = plan.permutations().unwrap();
+        let gates = GateWeights::factored(&point[..arity(maps[0].len())]);
+        let order = plan.slot_order(256, 0, |_| true).unwrap();
+        for eta in [Gf::ZERO, Gf::ONE, scale] {
+            let mut products = GateWeights::factored(&point[16 - arity(maps[1].len())..]);
+            for x in &mut products.hi {
+                *x *= eta;
+            }
+            // Walk the original gates before rescaling. Substitute the
+            // original definitions without reading the compiled plan.
+            let (mut direct, mut derived, mut constant) =
+                gate_coefficients(&circuit, &gates, &products, eta, Some(&maps));
+            for (i, form) in circuit.derived.iter().enumerate().rev() {
+                let x = derived[i];
+                constant += accumulate(&circuit, &mut direct, &mut derived, form, x);
+            }
+            let mut g = gates.clone();
+            let inverse = scale_projection(&mut g, &mut products, eta).inverse();
+            let project = |order| {
+                plan.aligned_project((&g.lo, &g.hi), (&products.lo, &products.hi), order)
+                    .unwrap()
+            };
+            let (dense, c) = project(None);
+            assert_eq!(c * inverse, constant);
+            assert!(
+                dense
+                    .ordered()
+                    .flatten()
+                    .map(|x| *x * inverse)
+                    .eq(direct.iter().copied())
+            );
+            let (packed, c) = project(Some(&order));
+            assert_eq!(c * inverse, constant);
+            let expected = order.reorder(&direct);
+            assert!(
+                packed
+                    .ordered()
+                    .flatten()
+                    .map(|x| *x * inverse)
+                    .eq(expected[order.prefix..].iter().copied())
+            );
+            let rows = eq_table(&point[..8]);
+            let cols = eq_table(&point[8..]);
+            let mut total = Gf::ZERO;
+            for (i, &x) in expected[..order.prefix].iter().enumerate() {
+                total += x * rows[i % rows.len()] * cols[i / rows.len()];
+            }
+            assert_eq!(
+                packed.shared_value(&rows, &cols, |i| order.index(i)) * inverse,
+                total
+            );
+        }
     }
 
     #[test]

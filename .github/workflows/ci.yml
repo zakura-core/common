@@ -1032,6 +1032,11 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             rustflags: ""
+          - name: Parallel aligned projection
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: ""
+            features: --features parallel-projection
           # A device has 32-bit pointers, so this run also tests its key.
           - name: i686
             os: ubuntu-latest

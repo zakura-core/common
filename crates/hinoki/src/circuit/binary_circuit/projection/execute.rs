@@ -15,6 +15,18 @@ pub(crate) struct ProjectedSlots<'a> {
 }
 
 impl ProjectedSlots<'_> {
+    #[cfg(feature = "parallel-projection")]
+    pub(crate) fn into_parallel_coefficients(self) -> Vec<F> {
+        assert!(self.shared.is_none());
+        assert!(self.offsets.as_ref().is_some_and(|offsets| {
+            offsets
+                .iter()
+                .zip(&self.plan.blocks)
+                .all(|(&offset, b)| offset == b.slots.start)
+        }));
+        self.buffer
+    }
+
     pub(crate) fn shared_value(
         &self,
         rows: &[F],

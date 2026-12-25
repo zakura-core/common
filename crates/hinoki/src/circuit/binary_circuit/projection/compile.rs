@@ -248,11 +248,19 @@ impl Plan {
         c: &BinaryCircuit,
         cuts: Vec<Boundary>,
     ) -> Option<Self> {
+        Self::compile_blocks(c, Boundary::default(), cuts).map(Self::new)
+    }
+
+    pub(super) fn compile_blocks(
+        c: &BinaryCircuit,
+        mut from: Boundary,
+        cuts: Vec<Boundary>,
+    ) -> Option<Vec<Block>> {
         let mut layered_pool = HashSet::new();
         let mut pool = HashSet::new();
         let mut programs = Programs::default();
         let mut blocks: Vec<Block> = Vec::new();
-        let mut from = Boundary::default();
+        let isolated = from != Boundary::default();
         for to in cuts.into_iter().chain([Boundary::at(c)]) {
             if to == from {
                 continue;
@@ -283,6 +291,8 @@ impl Plan {
                         Wire::Derived(i) if derived.contains(&(i as usize)) => {
                             base + (i as usize - derived.start)
                         }
+                        // A separately compiled suffix cannot import a register.
+                        _ if isolated => return None,
                         _ => *indices.entry(wire).or_insert_with(|| {
                             let index = base + derived.len() + imports.len();
                             imports.push(match wire {
@@ -414,7 +424,7 @@ impl Plan {
             });
             from = to;
         }
-        Some(Self::new(blocks))
+        Some(blocks)
     }
 }
 
