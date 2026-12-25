@@ -4,7 +4,7 @@
 //! The caller must constrain the returned failure bit to zero and authenticate
 //! the public key separately.
 
-mod witness;
+pub(in super::super) mod witness;
 
 use super::super::super::SIGHASH_BYTES;
 
@@ -19,6 +19,8 @@ const NODE: usize = 144;
 /// Node width and public key (seed, root) in bytes.
 const BYTES: usize = NODE / 8;
 const KEY: usize = 2 * BYTES;
+/// The signing context of Bonsai's public Hinoki vectors.
+#[cfg(test)]
 const CONTEXT: &[u8; 6] = b"ZcashT";
 /// Bonsai Lite domain separators, padded to the BLAKE2 personalization field.
 const MESSAGE_DOMAIN: &[u8; 16] = b"ZPQMSGv1\0\0\0\0\0\0\0\0";
@@ -188,10 +190,28 @@ impl Hashes {
         self.node(g, pos.address(4, 0, &number(0)), &roots)
     }
 }
-fn message_digest(g: &mut Builder, tx: &[Wire], pk: &[Wire], r: &[Wire]) -> Bits {
+
+/// The bytes that frame a signing context: a zero, then its length. Bonsai's signer and
+/// verifier refuse a context of more than 255 bytes, which doesn't fit that byte.
+fn context_header(context: &[u8]) -> [u8; 2] {
+    let length = u8::try_from(context.len()).expect("a Bonsai context is at most 255 bytes");
+    [0, length]
+}
+
+/// A cast would wrap the length, and hash a long context as a short one and more message.
+#[test]
+#[should_panic(expected = "a Bonsai context is at most 255 bytes")]
+fn a_context_too_long_for_its_length_byte_is_refused() {
+    use bonsai_reference::lite::MAX_CONTEXT_BYTES;
+
+    assert_eq!(context_header(&[0; MAX_CONTEXT_BYTES]), [0, u8::MAX]);
+    context_header(&[0; MAX_CONTEXT_BYTES + 1]);
+}
+
+fn message_digest(g: &mut Builder, context: &[u8], tx: &[Wire], pk: &[Wire], r: &[Wire]) -> Bits {
     let seed = &pk[..NODE];
-    let header = bytes(&[0, CONTEXT.len() as u8]);
-    let message = [r, pk, &header, &bytes(CONTEXT), tx].concat();
+    let header = bytes(&context_header(context));
+    let message = [r, pk, &header, &bytes(context), tx].concat();
     let inner = temporary::hash(g, MESSAGE_DOMAIN, &message).unwrap();
     temporary::hash(g, DIGEST_DOMAIN, &[r, seed, &inner].concat()).unwrap()
 }
@@ -372,11 +392,26 @@ const FORS_BYTES: usize = TREES * (FORS_HEIGHT + 1) * BYTES;
 const SIG_BYTES: usize =
     BYTES + FORS_BYTES + HEIGHTS.len() * (4 + CHAINS * BYTES) + (HEIGHTS[0] + HEIGHTS[1]) * BYTES;
 
-fn signature(g: &mut Builder, tx: &[Wire], pk: &[Wire], sig: &[Wire]) -> Wire {
+/// Gates that check a Bonsai Lite signature on `tx` under the signing context `context`,
+/// returning a bit set when it fails. The chain values of `sig` come in the order that
+/// [`witness::pack`] puts them.
+///
+/// Panics unless `tx` is a digest of [`SIGHASH_BYTES`] bytes and `context` has at most
+/// 255 bytes, which is all that Bonsai's signer takes.
+pub(in super::super) fn signature(
+    g: &mut Builder,
+    context: &[u8],
+    tx: &[Wire],
+    pk: &[Wire],
+    sig: &[Wire],
+) -> Wire {
+    // The gates would hash a `tx` of any length, but `witness::pack` takes only a digest.
+    // A `pk` or `sig` of the wrong length already fails below.
+    assert_eq!(tx.len(), SIGHASH_BYTES * 8);
     let heights = HEIGHTS;
     let (seed, root) = pk.split_at(NODE);
     let (r, rest) = sig.split_at(NODE);
-    let digest = message_digest(g, tx, pk, r);
+    let digest = message_digest(g, context, tx, pk, r);
     let (trees, fors_height, forced) = (TREES, FORS_HEIGHT, 6);
     let (fors_bits, total): (usize, usize) = (trees * fors_height, heights.iter().sum());
     let mut index = extract(&digest, fors_bits, total);
@@ -594,7 +629,7 @@ fn signature_binds_the_transaction_key_and_signature() {
         .collect();
     let (tx, rest) = inputs.split_at(SIGHASH_BYTES * 8);
     let (pk, sig) = rest.split_at(KEY * 8);
-    let invalid = signature(&mut g, tx, pk, sig);
+    let invalid = signature(&mut g, CONTEXT, tx, pk, sig);
     let slot = g.wire_index(&invalid).unwrap();
     let circuit = g.build().unwrap();
 
@@ -609,7 +644,7 @@ fn signature_binds_the_transaction_key_and_signature() {
             let witness: Vec<_> = digest
                 .iter()
                 .chain(key)
-                .chain(&witness::pack(digest, key, sig))
+                .chain(&witness::pack(CONTEXT, digest, key, sig))
                 .copied()
                 .flat_map(super::byte_bits)
                 .collect();
@@ -651,5 +686,41 @@ fn signature_binds_the_transaction_key_and_signature() {
             changed[offset] ^= 1;
             check(case, tx_digest, public_key, &changed, false);
         }
+    }
+}
+
+/// A payment's context accepts a signature that the released signer made under it, and
+/// not one under another context.
+#[test]
+fn signature_binds_the_payment_context() {
+    use crate::hardware_wallet::CONTEXT as PAYMENT;
+    use bonsai_reference::lite::{KeyMode, SigningKey};
+
+    let mut g = Builder::new()
+        .with_constant_folding()
+        .require_aligned_projection();
+    let inputs: Bits = (0..(SIGHASH_BYTES + KEY + SIG_BYTES) * 8)
+        .map(|_| g.input().unwrap())
+        .collect();
+    let (tx, rest) = inputs.split_at(SIGHASH_BYTES * 8);
+    let (pk, sig) = rest.split_at(KEY * 8);
+    let invalid = signature(&mut g, PAYMENT, tx, pk, sig);
+    let slot = g.wire_index(&invalid).unwrap();
+    let circuit = g.build().unwrap();
+
+    let digest: [u8; SIGHASH_BYTES] = from_fn(|i| i as u8);
+    let key = SigningKey::from_seed(KeyMode::Regular, &mut [1; 36], [2; BYTES]);
+    let public_key = key.public_key();
+    for context in [PAYMENT, CONTEXT] {
+        let sig = key.sign(&digest, context).unwrap();
+        let witness: Vec<_> = digest
+            .iter()
+            .chain(&public_key)
+            .chain(&witness::pack(PAYMENT, &digest, &public_key, &sig))
+            .copied()
+            .flat_map(super::byte_bits)
+            .collect();
+        let accepted = !circuit.evaluate(&witness).unwrap()[slot];
+        assert_eq!(accepted, context == PAYMENT);
     }
 }

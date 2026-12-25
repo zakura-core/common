@@ -17,7 +17,7 @@ use core::arch::x86_64::{
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::WORK_DOMAIN;
+use super::{SUMCHECK_WORK_DOMAIN, WORK_DOMAIN};
 use crate::multicore::prelude::*;
 use crate::suite::PERSONAL;
 
@@ -355,14 +355,13 @@ fn first_nonce_parallel(work: &OpeningWork, bits: u32, threads: usize) -> Option
     }
 }
 
-/// AVX2 8-lane PoW search for `proof::reductions::sumcheck::grind`
-/// (`domain = "zcash/halo2-blake2s-bitz/work/v1"`, `WORK_BITS = 10`, checks word 0).
+/// The first nonce for the sumcheck work of `proof::reductions::sumcheck::grind`,
+/// whose leading zeros are counted in word 0.
 pub(crate) fn first_sumcheck_nonce(seed: &[u8; 32], bits: u32) -> Option<u64> {
     if !is_x86_feature_detected!("avx2") || !(1..=32).contains(&bits) {
         return None;
     }
-    const SUMCHECK_DOMAIN: &str = "zcash/halo2-blake2s-bitz/work/v1";
-    const PREFIX_LEN: usize = 8 + SUMCHECK_DOMAIN.len() + 32;
+    const PREFIX_LEN: usize = 8 + SUMCHECK_WORK_DOMAIN.len() + 32;
     const { assert!(PREFIX_LEN == 72) };
 
     let mut h = IV;
@@ -373,8 +372,8 @@ pub(crate) fn first_sumcheck_nonce(seed: &[u8; 32], bits: u32) -> Option<u64> {
     let mut bytes = [0u8; 128];
     let mut dst = &mut bytes[..];
     for part in [
-        &(SUMCHECK_DOMAIN.len() as u64).to_le_bytes()[..],
-        SUMCHECK_DOMAIN.as_bytes(),
+        &(SUMCHECK_WORK_DOMAIN.len() as u64).to_le_bytes()[..],
+        SUMCHECK_WORK_DOMAIN.as_bytes(),
         seed,
     ] {
         let (out, rest) = dst.split_at_mut(part.len());
@@ -828,7 +827,7 @@ mod tests {
             [0x5a; 32],
             core::array::from_fn(|i| (i * 17) as u8),
         ] {
-            let mut work = crate::suite::domain("zcash/halo2-blake2s-bitz/work/v1");
+            let mut work = crate::suite::domain(SUMCHECK_WORK_DOMAIN);
             work.update(&seed);
             let expected = (0u64..).find(|&n| {
                 let d = work.clone().update(&n.to_le_bytes()).finalize();

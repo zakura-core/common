@@ -14,37 +14,39 @@ use hinoki::{CellAddress, CircuitLayout, advice_column_index};
 
 use super::super::{
     Config, Fp, IronwoodJoinSplit, PRF_EXPAND_PERSONALIZATION, ROOT_LIMBS, ROOT_REGION,
-    payment::LEAF_REGION, row_log,
+    bonsai_payment, payment::LEAF_REGION, row_log,
 };
 use super::preimages;
 
 /// Each membership leaf hashes the commitment and rho.
 pub(super) const LEAF_FIELDS: usize = 2;
 
-/// The cells of a JoinSplit of `N` inputs and outputs that the binary circuit binds.
+/// The cells of a JoinSplit of `N` inputs that the binary circuit binds.
 #[derive(Debug)]
-pub(super) struct Layout<const N: usize> {
-    pub(super) leaves: [[CellAddress; LEAF_FIELDS]; N],
-    pub(super) roots: [[CellAddress; ROOT_LIMBS]; N],
+pub(crate) struct Layout<const N: usize> {
+    pub(crate) leaves: [[CellAddress; LEAF_FIELDS]; N],
+    pub(crate) roots: [[CellAddress; ROOT_LIMBS]; N],
     /// Every delegated BLAKE2b call, in synthesis order.
-    pub(super) hashes: Vec<CapturedHash>,
+    pub(crate) hashes: Vec<CapturedHash>,
     pub(super) circuit_layout: CircuitLayout,
+    /// The cells of a payment's signature check, which no other statement has.
+    pub(super) signature: Vec<CellAddress>,
 }
 
 impl<const N: usize> Layout<N> {
     pub(super) fn from_circuit<const BINARY_BLAKE2B: bool>(
         circuit: &IronwoodJoinSplit<N, BINARY_BLAKE2B>,
     ) -> Result<Self, String> {
-        let config = Config::configure::<BINARY_BLAKE2B>(&mut ConstraintSystem::default());
-        let lengths = preimages::lengths(N);
+        let config = Config::<N>::configure::<BINARY_BLAKE2B>(&mut ConstraintSystem::default());
+        let lengths = preimages::lengths(N, N);
         Self::discover(circuit, &config, BINARY_BLAKE2B.then_some(&lengths[..]))
     }
 
     /// Find the cells of a circuit that is built on `config`. If it delegates its
     /// hashes, they must have `hash_lengths`.
-    pub(super) fn discover(
+    pub(crate) fn discover<const M: usize>(
         circuit: &impl Circuit<Fp>,
-        config: &Config<N>,
+        config: &Config<N, M>,
         hash_lengths: Option<&[usize]>,
     ) -> Result<Self, String> {
         // Every lane shares the capture columns of the first.
@@ -53,17 +55,21 @@ impl<const N: usize> Layout<N> {
             .map(CapturedHashes::new);
         let mut leaves = BTreeMap::<_, Vec<CellAddress>>::new();
         let mut roots = BTreeMap::<_, Vec<CellAddress>>::new();
-        let synthesized = CircuitLayout::from_circuit(row_log(N), circuit, |region, name, cell| {
-            if name == LEAF_REGION {
-                leaves.entry(region).or_default().push(cell);
-            } else if name == ROOT_REGION {
-                roots.entry(region).or_default().push(cell);
-            }
-            if let Some(hashes) = &mut hashes {
-                hashes.visit(region, cell);
-            }
-        })
-        .map_err(|error| format!("recovery layout synthesis: {error:?}"))?;
+        let mut signature = Vec::new();
+        let synthesized =
+            CircuitLayout::from_circuit(row_log(N, M), circuit, |region, name, cell| {
+                if name == LEAF_REGION {
+                    leaves.entry(region).or_default().push(cell);
+                } else if name == ROOT_REGION {
+                    roots.entry(region).or_default().push(cell);
+                } else if name == bonsai_payment::REGION {
+                    signature.push(cell);
+                }
+                if let Some(hashes) = &mut hashes {
+                    hashes.visit(region, cell);
+                }
+            })
+            .map_err(|error| format!("recovery layout synthesis: {error:?}"))?;
         // Key generation looks for missing bindings only where the circuit requires them.
         if synthesized
             .binary_binding_context(config.membership)
@@ -105,6 +111,13 @@ impl<const N: usize> Layout<N> {
             return Err("recovery leaf or root cell outside the membership column".into());
         }
 
+        // The binary circuit binds these cells in the order of their rows, which orders
+        // them only within one column.
+        if signature.iter().any(|&(column, _)| column != membership) {
+            return Err("signature check cell outside the membership column".into());
+        }
+        signature.sort_unstable_by_key(|&(_, row)| row);
+
         let hashes = match (hashes, hash_lengths) {
             (Some(hashes), Some(lengths)) => {
                 let hashes = hashes.finish()?;
@@ -136,6 +149,7 @@ impl<const N: usize> Layout<N> {
             roots,
             hashes,
             circuit_layout: synthesized,
+            signature,
         })
     }
 }

@@ -1,4 +1,5 @@
-//! The key switch authorization circuit described in `authorization.md`.
+//! The key switch authorization circuit described in `authorization.md`, which a phone
+//! proves with `KeySwitchAuthKey` and a hardware wallet with `hardware_wallet::device`.
 
 use alloc::{vec, vec::Vec};
 
@@ -6,8 +7,8 @@ use crate::backend::ff::PrimeField;
 use crate::backend::halo2_gadgets::{
     ecc::chip::CompleteCurveConfig,
     utilities::hinoki::{
-        blake2b::{Blake2bConfig, Blake2bHasher, message_bits},
-        reduction::ReductionConfig,
+        blake2b::{Blake2bConfig, Blake2bHasher, DIGEST_WORDS, message_bits},
+        reduction::{CheckedWord, ReductionConfig},
     },
 };
 use crate::backend::halo2_proofs::{
@@ -143,28 +144,48 @@ impl Circuit<Fp> for KeySwitchAuth {
         let ak = config
             .reduction
             .base_words(layouter.namespace(|| "canonical ak"), &ak)?;
-        let commitment = layouter.assign_region(
-            || "key commitment",
-            |mut region| {
-                let mut hasher = Blake2bHasher::new(&config.hash, &mut region)?;
-                let trapdoor = hasher.assign_preimage(&self.trapdoor.transpose_array())?;
-                let ak = hasher.encode_words(ak.iter())?;
-                let nk = hasher.encode_words(keys.nk.iter())?;
-                let rivk_ext = hasher.encode_words(keys.external_rivk.iter())?;
-                let extra = hasher.assign_preimage(&self.extra.transpose_array())?;
-                prf_expand(
-                    &mut hasher,
-                    &trapdoor,
-                    COMMITMENT_DOMAIN,
-                    &[&ak, &nk, &rivk_ext, &extra],
-                )
-            },
+        let commitment = key_commitment(
+            &config.hash,
+            &mut layouter,
+            self.trapdoor,
+            [&*ak, &*keys.nk, &*keys.external_rivk],
+            self.extra,
         )?;
         for (row, word) in commitment.iter().enumerate() {
             layouter.constrain_instance(word.cell(), config.commitment, row)?;
         }
         Ok(())
     }
+}
+
+/// Hash the canonical words of `ak`, `nk` and `rivk_ext` with a witnessed `trapdoor`
+/// and `extra`, and return the words of the commitment. The key switch validity
+/// statement opens its commitment with this too, so both hash the same preimage.
+pub(crate) fn key_commitment(
+    hash: &Blake2bConfig,
+    layouter: &mut impl Layouter<Fp>,
+    trapdoor: Value<[u8; KEY_BYTES]>,
+    keys: [&[CheckedWord]; 3],
+    extra: Value<[u8; KEY_COMMITMENT_EXTRA_BYTES]>,
+) -> Result<[CheckedWord; DIGEST_WORDS], Error> {
+    layouter.assign_region(
+        || "key commitment",
+        |mut region| {
+            let mut hasher = Blake2bHasher::new(hash, &mut region)?;
+            let trapdoor = hasher.assign_preimage(&trapdoor.transpose_array())?;
+            let [ak, nk, rivk_ext] = keys;
+            let ak = hasher.encode_words(ak.iter())?;
+            let nk = hasher.encode_words(nk.iter())?;
+            let rivk_ext = hasher.encode_words(rivk_ext.iter())?;
+            let extra = hasher.assign_preimage(&extra.transpose_array())?;
+            prf_expand(
+                &mut hasher,
+                &trapdoor,
+                COMMITMENT_DOMAIN,
+                &[&ak, &nk, &rivk_ext, &extra],
+            )
+        },
+    )
 }
 
 /// The inputs of the statement's BLAKE2b calls, in synthesis order.
@@ -183,11 +204,23 @@ pub(crate) fn preimages(
     ]
 }
 
-/// The bits of `preimages`, in the order the binary trace takes them.
+/// The bits of `preimages`, in the order the binary trace takes them. They are
+/// allocated once, so a caller that overwrites them leaves no earlier copy behind.
 pub(crate) fn preimage_bits(preimages: &[Vec<u8>]) -> Vec<bool> {
-    preimages
+    let bytes: usize = preimages.iter().map(Vec::len).sum();
+    let mut bits = Vec::with_capacity(bytes * u8::BITS as usize);
+    bits.extend(preimages.iter().flat_map(|preimage| message_bits(preimage)));
+    bits
+}
+
+/// The commitment's words, as a public column holds them.
+pub(crate) fn commitment_words(commitment: &KeyCommitment) -> Vec<Fp> {
+    commitment
+        .to_bytes()
+        .as_chunks::<COMMITMENT_WORD_BYTES>()
+        .0
         .iter()
-        .flat_map(|preimage| message_bits(preimage))
+        .map(|word| Fp::from(u64::from_le_bytes(*word)))
         .collect()
 }
 
@@ -197,13 +230,7 @@ pub(crate) fn instance(
     message: &[u8; KEY_SWITCH_AUTH_MESSAGE_BYTES],
 ) -> Vec<Vec<Fp>> {
     let mut columns = vec![Vec::new(); INSTANCE_COLUMNS];
-    columns[COMMITMENT_COLUMN] = commitment
-        .to_bytes()
-        .as_chunks::<COMMITMENT_WORD_BYTES>()
-        .0
-        .iter()
-        .map(|word| Fp::from(u64::from_le_bytes(*word)))
-        .collect();
+    columns[COMMITMENT_COLUMN] = commitment_words(commitment);
     columns[MESSAGE_COLUMN] = message
         .as_chunks::<MESSAGE_WORD_BYTES>()
         .0

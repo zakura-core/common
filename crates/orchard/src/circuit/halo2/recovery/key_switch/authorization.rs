@@ -231,4 +231,4 @@ fn compile(profile: OpeningProfile<'_>) -> Result<HinokiKey, String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -10,6 +10,37 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-25
+
+### Added
+
+- Added the `device-key` feature for preparing serialized proving keys and
+  `device-prover` for using them on devices without `std` ([#956](https://github.com/zakura-core/common/pull/956),
+  [#960](https://github.com/zakura-core/common/pull/960)).
+- Hinoki enforces the widths that a circuit requires with
+  `ConstraintSystem::require_advice_width`, at no cost beyond the bits of each
+  cell ([#1010](https://github.com/zakura-core/common/pull/1010)).
+- Added an experimental masked layer for temporary binary products, behind
+  the `unstable-temporary-products` feature
+  ([#988](https://github.com/zakura-core/common/pull/988)).
+- Hinoki callers can opt into eliminating private arithmetic cells when
+  the rewritten gates fit within degree six ([#998](https://github.com/zakura-core/common/pull/998)).
+
+### Changed
+
+- Switched codeword commitments to personalized BLAKE2s-256, transcripts,
+  key digests and proof of work to BLAKE2s, and byte streams to BLAKE2Xs.
+  Regenerate proofs, key digests and serialized device keys
+  ([#981](https://github.com/zakura-core/common/pull/981),
+  [#982](https://github.com/zakura-core/common/pull/982),
+  [#1022](https://github.com/zakura-core/common/pull/1022)).
+- Sped up proof-of-work searches on x86-64 with AVX2 and on AArch64.
+  With `multicore`, workers share larger searches ([#1046](https://github.com/zakura-core/common/pull/1046),
+  [#1052](https://github.com/zakura-core/common/pull/1052)).
+- `BinaryCircuitBuilder::build` now returns a `Result` so that a temporary
+  product without a following gate reports a construction error
+  ([#988](https://github.com/zakura-core/common/pull/988)).
+
 ## [0.1.0] - 2026-12-23
 
 ### Added

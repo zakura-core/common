@@ -1489,6 +1489,7 @@ fn both_verifiers_reject_an_incorrect_temporary_product() {
     let pair = &mut key.relation.binary.hidden[0].factors;
     let original = pair[1].clone();
     pair[1] = pair[0].clone();
+    key.relation.binary.forget_evaluation();
     assert_eq!(
         key.relation.binary.evaluate(&inputs).unwrap().last(),
         Some(&true)
@@ -1498,6 +1499,7 @@ fn both_verifiers_reject_an_incorrect_temporary_product() {
         .prove_circuit_with_binary(&Cells([true, false, true]), &[&public], &inputs)
         .unwrap();
     key.relation.binary.hidden[0].factors[1] = original;
+    key.relation.binary.forget_evaluation();
     assert!(!key.verify(&[&public], &proof));
     let verifier = key.into_verifier();
     let decoded = verifier.decode_proof(&proof.to_bytes()).unwrap();
