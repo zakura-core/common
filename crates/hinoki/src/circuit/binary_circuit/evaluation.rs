@@ -20,13 +20,11 @@ const WORD: usize = u64::BITS as usize;
 const ADDITION: u32 = 0;
 /// A count of consecutive derived forms, then the first form.
 const DERIVED: u32 = 1;
-/// A derived form and the two factors of its temporary product.
-const TEMPORARY: u32 = 2;
 /// A count of consecutive gates, the derived forms before each with whether
 /// the gates have a product in the top bit, the first output and the stride
 /// of the outputs. Then the first gate's forms, each with its lags: the
 /// derived forms, the linear form and the factors.
-const GATES: u32 = 3;
+const GATES: u32 = 2;
 
 /// The top bit of a form's wire count holds its constant.
 const FLAG: u32 = 1 << (u32::BITS - 1);
@@ -223,14 +221,12 @@ pub(super) struct Program(Vec<u32>);
 struct Compiler<'a> {
     circuit: &'a BinaryCircuit,
     code: Vec<u32>,
-    // The next gate, derived form, derivation step, product, addition and
-    // temporary product.
+    // The next gate, derived form, derivation step, product and addition.
     gate: usize,
     derived: usize,
     step: usize,
     product: usize,
     addition: usize,
-    temporary: usize,
 }
 
 /// A wire that keeps its distance to each member of a group: its kind, zero
@@ -285,10 +281,6 @@ impl Compiler<'_> {
     /// the next gate are appended already.
     fn run_len(&self) -> usize {
         let circuit = self.circuit;
-        // A temporary product is evaluated on its own.
-        if !circuit.hidden.is_empty() {
-            return 1;
-        }
         let (mut derived, mut step, mut product) = (self.derived, self.step, self.product);
         let mut visit = |gate: usize| {
             let stepped = circuit
@@ -431,30 +423,15 @@ impl Compiler<'_> {
         while self.derived < through {
             let at = self.derived;
             let first = &circuit.derived[at];
-            // A temporary product is evaluated on its own.
-            let temporary = circuit.hidden.get(self.temporary);
-            if let Some(product) = temporary.filter(|product| product.derived_index as usize == at)
-            {
-                self.code.push(TEMPORARY);
-                self.form(first, false)?;
-                self.form(&product.factors[0], false)?;
-                self.form(&product.factors[1], false)?;
-                self.temporary += 1;
-                self.derived += 1;
-                continue;
-            }
             // Consecutive forms over the same wires, each moved by a
             // constant stride from the one before, as the bits of a word
             // are.
-            let limit = temporary.map_or(through, |product| {
-                (product.derived_index as usize).clamp(at, through)
-            });
             let mut len = 1;
             let mut by = [0; 2];
-            if at + 1 < limit && circuit.derived[at + 1].span == first.span {
+            if at + 1 < through && circuit.derived[at + 1].span == first.span {
                 by = strides(first, &circuit.derived[at + 1]);
                 len = 2;
-                while at + len < limit
+                while at + len < through
                     && circuit.derived[at + len].span == first.span
                     && strides(&circuit.derived[at + len - 1], &circuit.derived[at + len]) == by
                 {
@@ -591,7 +568,6 @@ impl Program {
             step: 0,
             product: 0,
             addition: 0,
-            temporary: 0,
         };
         while compiler.gate < circuit.gates.len() {
             compiler.additions();
@@ -603,9 +579,6 @@ impl Program {
             }
         }
         compiler.additions();
-        if compiler.temporary != circuit.hidden.len() {
-            return Err("unevaluated product");
-        }
         compiler.code.shrink_to_fit();
         Ok(Self(compiler.code))
     }
@@ -626,8 +599,6 @@ impl Program {
         for (&slot, &value) in circuit.inputs.iter().zip(values) {
             bits.set(slot as usize, value);
         }
-        // The factors of each temporary product, in the order of their forms.
-        let mut temporary = Vec::with_capacity(circuit.hidden.len());
         // Where the next derived value goes.
         let mut frontier = circuit.bits;
         let mut forms = Vec::new();
@@ -659,13 +630,6 @@ impl Program {
                         bits.write(frontier + start, len, form.word(&bits, start, len));
                     }
                     frontier += count;
-                }
-                TEMPORARY => {
-                    let [form, left, right] =
-                        [(); 3].map(|()| Form::read(code, &mut at, false).word(&bits, 0, 1) != 0);
-                    temporary.push([left, right]);
-                    bits.set(frontier, form ^ (left & right));
-                    frontier += 1;
                 }
                 GATES => {
                     let count = code[at] as usize;
@@ -768,9 +732,6 @@ impl Program {
                 }
                 _ => unreachable!("a program holds only its own operations"),
             }
-        }
-        for pair in temporary {
-            record(pair);
         }
         Ok(bits.unpack(circuit.bits))
     }
@@ -883,7 +844,6 @@ mod tests {
         mut g: BinaryCircuitBuilder,
         width: usize,
         steps: usize,
-        temporary: bool,
         seed: u64,
     ) -> (BinaryCircuit, Vec<bool>) {
         let mut stream = Stream(seed | 1);
@@ -933,15 +893,6 @@ mod tests {
                     let [x, y]: [[BinaryWire; 64]; 2] = [x, y].map(|word| word.try_into().unwrap());
                     g.add_words(&[&x, &y]).unwrap().to_vec()
                 }
-                8 if temporary => {
-                    let word = x.iter().zip(&y).map(|(x, y)| {
-                        g.transient(x.clone(), [y.clone(), x.clone().xor(y).unwrap()])
-                            .unwrap()
-                    });
-                    let word: Word = word.collect();
-                    // A gate has to follow the last temporary product.
-                    add(&mut g, &word, &y, true)
-                }
                 _ => xor(&mut g, &x, &y, false),
             };
             if stream.next(4) == 0 {
@@ -962,7 +913,7 @@ mod tests {
         let program = Program::new(circuit).unwrap();
         let bits = program.evaluate(circuit, inputs, |pair| pairs.push(pair));
         let mut expected = Vec::new();
-        let reference = circuit.evaluate_reference(inputs, |pair| expected.push(pair));
+        let reference = circuit.evaluate_gates(inputs, |pair| expected.push(pair));
         assert_eq!(bits, reference);
         assert_eq!(pairs, expected);
     }
@@ -981,11 +932,6 @@ mod tests {
                     at += 1;
                     Form::read(&code, &mut at, false);
                     grouped[1] += if count > 1 { count } else { 0 };
-                }
-                TEMPORARY => {
-                    for _ in 0..3 {
-                        Form::read(&code, &mut at, false);
-                    }
                 }
                 _ => {
                     let forms =
@@ -1046,7 +992,7 @@ mod tests {
                 if seed % 3 == 0 {
                     g = g.with_word_additions(4, 0);
                 }
-                let (circuit, inputs) = circuit(g, width, 12, seed % 5 == 0, seed * 977 + 13);
+                let (circuit, inputs) = circuit(g, width, 12, seed * 977 + 13);
                 check(&circuit, &inputs);
                 let grouped = grouped(&circuit);
                 gates = [gates[0] + grouped[0], gates[1] + grouped[1]];
@@ -1054,6 +1000,25 @@ mod tests {
         }
         // The circuits have to exercise the groups, not only single gates.
         assert!(gates[0] > 20_000 && gates[1] > 20_000, "{gates:?}");
+    }
+
+    #[test]
+    fn a_circuit_with_temporary_products_keeps_no_program() {
+        let mut g = BinaryCircuitBuilder::new();
+        let [x, y] = [(); 2].map(|()| g.input().unwrap());
+        let product = g
+            .transient(BinaryWire::constant(false), [x.clone(), y.clone()])
+            .unwrap();
+        g.assign(product, None).unwrap();
+        let circuit = g.build().unwrap();
+        assert_eq!(circuit.hidden.len(), 1);
+        circuit.prepare_evaluation().unwrap();
+        let mut pairs = Vec::new();
+        let bits = circuit
+            .evaluate_recording_products(&[true, true], |pair| pairs.push(pair))
+            .unwrap();
+        assert_eq!((bits.last(), pairs), (Some(&true), vec![[true, true]]));
+        assert!(circuit.evaluation.get().is_none());
     }
 
     #[test]

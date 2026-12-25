@@ -240,8 +240,9 @@ pub struct BinaryCircuit {
     pub(crate) bindings: Vec<Binding>,
     pub(crate) additions: Vec<word_additions::Addition>,
     // The evaluation schedule of the tables above, made with a proving key
-    // or else by the first evaluation. Not part of the digest. Code that
-    // changes a table afterwards has to call `forget_evaluation`.
+    // or else by the first evaluation, unless the circuit has temporary
+    // products. Not part of the digest. Code that changes a table afterwards
+    // has to call `forget_evaluation`.
     #[cfg(feature = "std")]
     evaluation: std::sync::OnceLock<Result<evaluation::Program, &'static str>>,
     // Effective constants after substituting the derived wires, in gate,
@@ -450,7 +451,6 @@ impl BinaryCircuit {
         }
     }
 
-    #[cfg(any(test, debug_assertions))]
     fn evaluate_affine(&self, affine: &Affine, values: &[bool]) -> bool {
         self.fold_wires(affine, affine.constant(), |sum, wire| {
             let index = match wire {
@@ -524,7 +524,7 @@ impl BinaryCircuit {
     /// not. It is a function of the circuit alone.
     #[cfg(feature = "std")]
     pub(crate) fn prepare_evaluation(&self) -> Result<(), &'static str> {
-        if self.compact.is_some() {
+        if self.compact.is_some() || !self.hidden.is_empty() {
             return Ok(());
         }
         self.evaluation
@@ -623,6 +623,11 @@ impl BinaryCircuit {
         if values.len() != self.inputs.len() {
             return Err("binary input length mismatch");
         }
+        // The schedule packs no gates in a circuit with temporary products, so
+        // it would only repeat the tables: 2 GB for a 5x5 payment's circuit.
+        if !self.hidden.is_empty() {
+            return self.evaluate_gates(values, record);
+        }
         #[cfg(feature = "std")]
         let program = self
             .evaluation
@@ -644,7 +649,7 @@ impl BinaryCircuit {
                 record(pair);
             })?;
             let mut expected = Vec::with_capacity(pairs.len());
-            let reference = self.evaluate_reference(values, |pair| expected.push(pair))?;
+            let reference = self.evaluate_gates(values, |pair| expected.push(pair))?;
             assert!(
                 bits == reference && pairs == expected,
                 "the evaluation program disagrees with the gates"
@@ -655,8 +660,7 @@ impl BinaryCircuit {
 
     /// Evaluate the uncompacted gates one at a time, in the order of the
     /// tables.
-    #[cfg(any(test, debug_assertions))]
-    fn evaluate_reference(
+    fn evaluate_gates(
         &self,
         values: &[bool],
         mut record: impl FnMut([bool; 2]),
