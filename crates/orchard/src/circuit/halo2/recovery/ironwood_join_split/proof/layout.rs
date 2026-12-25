@@ -110,6 +110,11 @@ impl<const N: usize> Layout<N> {
             return Err("recovery leaf or root cell outside the membership column".into());
         }
 
+        // The binary circuit binds these cells in the order of their rows, which orders
+        // them only within one column.
+        if signature.iter().any(|&(column, _)| column != membership) {
+            return Err("signature check cell outside the membership column".into());
+        }
         signature.sort_unstable_by_key(|&(_, row)| row);
 
         let hashes = match (hashes, hash_lengths) {
