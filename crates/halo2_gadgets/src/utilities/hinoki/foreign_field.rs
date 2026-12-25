@@ -59,6 +59,9 @@ const QUOTIENT_TOP_BITS: usize = TOP_BITS + 4;
 const QUOTIENT_OFFSET_BITS: usize = 258;
 /// A carry is witnessed with 2^72 added, in 73 bits.
 const CARRY_BITS: usize = 73;
+// A carry counts 2^136 in its half of a congruence, and the two have to stay below `p`. A
+// carry of 119 bits lets a half wrap around `p`, and a false congruence then holds.
+const _: () = assert!(CARRY_BITS + 2 * LIMB_BITS < pallas::Base::NUM_BITS as usize);
 /// The most products and other terms of a congruence.
 const PRODUCTS: usize = 3;
 const TERMS: usize = 2;
@@ -624,7 +627,7 @@ fn floor_div(a: &BigInt, b: &BigInt) -> BigInt {
 mod tests {
     use halo2_proofs::{
         circuit::SimpleFloorPlanner,
-        dev::MockProver,
+        dev::{MockProver, VerifyFailure},
         plonk::{Circuit, Instance},
     };
     use hinoki::{
@@ -671,6 +674,9 @@ mod tests {
         Quotient,
         /// The modulus, as non-zero, with carries that hold modulo `p` alone.
         Carries,
+        /// A product whose two sides differ by `p`. The first half of its congruence wraps
+        /// around `p` once, which takes a carry of 119 bits.
+        Wrap,
     }
 
     /// The quotient of a congruence as a prover picked it, with the carries that satisfy
@@ -833,6 +839,29 @@ mod tests {
                         config.witness(layouter.namespace(|| "inverse"), self.known(inverse))?;
                     config.assign(layouter, &[(1, &m, &inverse)], &[], -1, &witness)
                 }
+                Some(Forged::Wrap) => {
+                    // `a b + p` is `t` more than a multiple of the modulus, and `a b` is not.
+                    let [a, b] = Self::start();
+                    let total = &a * &b + order();
+                    let t = &total % modulus();
+                    let congruence = Congruence {
+                        products: vec![(1.into(), [split(&a), split(&b)])],
+                        terms: vec![((-1).into(), split(&t))],
+                        constant: 0.into(),
+                        quotient: split(&(offset + (&total - &t) / modulus())),
+                    };
+                    let witness = solve(&config, &congruence);
+                    // The quotient and the second carry fit, so that the first carry alone
+                    // does not.
+                    assert!(natural(&witness.0[LIMBS - 1]).bits() <= QUOTIENT_TOP_BITS as u64);
+                    assert_eq!(natural(&witness.1[0]).bits(), 119);
+                    assert!(natural(&witness.1[1]).bits() <= CARRY_BITS as u64);
+                    let a = config.witness(layouter.namespace(|| "a"), self.known(a))?;
+                    let b = config.witness(layouter.namespace(|| "b"), self.known(b))?;
+                    let t = config.witness(layouter.namespace(|| "t"), self.known(t))?;
+                    let witness = self.known(witness);
+                    config.assign(layouter, &[(1, &a, &b)], &[(-1, &t)], 0, &witness)
+                }
             }
         }
     }
@@ -860,6 +889,9 @@ mod tests {
         assert!(prover.verify().is_err());
     }
 
+    /// A lie about one cell shows that something pins the cell. It does not show that each
+    /// equation of the gate is needed, since another may refuse the same lie. The forged
+    /// witnesses of `hinoki_rejects_what_one_equation_of_the_gate_refuses` show that.
     #[cfg(feature = "test-rigidity")]
     #[test]
     fn every_witness_is_pinned() {
@@ -982,5 +1014,119 @@ mod tests {
     #[test]
     fn hinoki_rejects_carries_wider_than_their_column() {
         only_a_width_refuses(Forged::Carries);
+    }
+
+    /// A carry counts 2^136 in its half of a congruence. With a carry of 119 bits the half
+    /// wraps around `p` once, which no smaller carry does, and a product that is false by
+    /// `p` holds.
+    #[test]
+    fn hinoki_rejects_a_carry_of_119_bits() {
+        only_a_width_refuses(Forged::Wrap);
+    }
+
+    /// `a b = t (mod m)` for a fixed `b`, with the quotient and the carries of `a`. A prover
+    /// tells `told` in place of `a`, and adds `carry` to the second carry.
+    #[derive(Clone)]
+    struct Product {
+        a: BigUint,
+        b: BigUint,
+        told: BigUint,
+        carry: u64,
+    }
+
+    impl Circuit<pallas::Base> for Product {
+        type Config = ForeignFieldConfig;
+        type FloorPlanner = SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            self.clone()
+        }
+
+        fn configure(meta: &mut ConstraintSystem<pallas::Base>) -> Self::Config {
+            ForeignFieldConfig::configure(meta, &modulus())
+        }
+
+        fn synthesize(
+            &self,
+            config: Self::Config,
+            mut layouter: impl Layouter<pallas::Base>,
+        ) -> Result<(), Error> {
+            let product = &self.a * &self.b;
+            let t = &product % modulus();
+            let offset = BigUint::from(1u8) << QUOTIENT_OFFSET_BITS;
+            let congruence = Congruence {
+                products: vec![(1.into(), [split(&self.a), split(&self.b)])],
+                terms: vec![((-1).into(), split(&t))],
+                constant: 0.into(),
+                quotient: split(&(offset + (&product - &t) / modulus())),
+            };
+            let (quotient, mut carries) = solve(&config, &congruence);
+            carries[1] += pallas::Base::from(self.carry);
+            let told = Value::known(self.told.clone());
+            let a = config.witness(layouter.namespace(|| "a"), told)?;
+            let b = config.constant(layouter.namespace(|| "b"), &self.b)?;
+            let t = config.witness(layouter.namespace(|| "t"), Value::known(t))?;
+            let witness = Value::known((quotient, carries));
+            config.assign(layouter, &[(1, &a, &b)], &[(-1, &t)], 0, &witness)
+        }
+    }
+
+    /// Checks that a prover who adds `added` to `a` and `carry` to the second carry breaks
+    /// equation `equation` of the gate and no other, by the mock prover, and that Hinoki
+    /// has no proof of it. Every cell fits its column, so no width refuses the witness.
+    fn only_an_equation_refuses(b: BigUint, added: BigUint, carry: u64, equation: usize) {
+        // The limbs of `a` have room for what is added to them.
+        let a = ((modulus() / 3u8) >> LIMB_BITS << LIMB_BITS) + 12345u32;
+        let honest = Product {
+            told: a.clone(),
+            a,
+            b,
+            carry: 0,
+        };
+        let forged = Product {
+            told: &honest.a + added,
+            carry,
+            ..honest.clone()
+        };
+        let key = HinokiKey::from_circuit_with_separated_binary(
+            ROW_LOG,
+            &honest,
+            b"foreign field test",
+            InstanceShape::new([[InstanceValue::Field; 0]; 0]),
+            BinaryCircuitBuilder::new().build().unwrap(),
+            PROFILE,
+        )
+        .unwrap();
+        let proves = |circuit: &Product| {
+            let proof = key.prove_circuit_with_binary(circuit, &[], &[]);
+            proof.is_ok_and(|proof| key.verify(&[], &proof))
+        };
+        assert!(proves(&honest));
+
+        let prover = MockProver::run(8, &forged, vec![]).unwrap();
+        let failures = prover.verify().unwrap_err();
+        let [VerifyFailure::ConstraintNotSatisfied { constraint, .. }] = &failures[..] else {
+            panic!("one equation refuses: {failures:?}");
+        };
+        let gate = (0, "foreign field congruence").into();
+        assert_eq!(*constraint, (gate, equation, "").into());
+        assert!(!proves(&forged), "equation {equation}");
+    }
+
+    /// The gate checks a congruence modulo `p`, and its two halves modulo 2^272. Each of the
+    /// three refuses a witness that the other two accept:
+    ///
+    /// - With `b = 2^68`, one more in the last limb of `a` adds 2^272 to the product. The
+    ///   halves and the carries are the same, and only the congruence modulo `p` is off.
+    /// - A multiple of `p` is nothing modulo `p`. With `b = p`, 2^18 more in the first limb
+    ///   of `a` adds 2^136 to the second half, which one more in its carry takes up, and
+    ///   only the first half is off.
+    /// - With `b = p`, one more in the third limb of `a` changes the second half alone.
+    #[test]
+    fn hinoki_rejects_what_one_equation_of_the_gate_refuses() {
+        let power = |bits: usize| BigUint::from(1u8) << bits;
+        only_an_equation_refuses(power(LIMB_BITS), power(3 * LIMB_BITS), 0, 0);
+        only_an_equation_refuses(order(), power(18), 1, 1);
+        only_an_equation_refuses(order(), power(2 * LIMB_BITS), 0, 2);
     }
 }
