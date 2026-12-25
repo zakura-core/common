@@ -1,6 +1,6 @@
 //! The BLAKE2s-256 tree that the recovery proof opens. A leaf hashes the canonical
 //! encoding of a note’s extracted commitment and rho. Each hash binds its layer
-//! and the position of its leftmost leaf in the personalization field.
+//! and the position of its leftmost leaf in the BLAKE2s salt.
 
 use alloc::vec::Vec;
 
@@ -99,28 +99,29 @@ impl LegacyLeaf {
     }
 }
 
-// The first word selects the pool and layer. The second is the little-endian
-// position of the leftmost leaf below this node, including dummy outputs.
 pub(crate) type Personalization = [u8; blake2s_simd::PERSONALBYTES];
-pub(super) const LEAF_LAYER: u8 = 0xff;
+/// Identify the Ironwood recovery tree independently of each node's address.
+pub(super) const PERSONALIZATION: Personalization = *b"ZcashIRW";
+/// Reserve layer 255 for leaves, above the range of parent layers.
+pub(crate) const LEAF_LAYER: u8 = 0xff;
 const _: () = assert!(DEPTH == u32::BITS as usize);
 
-pub(super) fn domain(layer: u8) -> [u8; 4] {
-    [b'I', b'R', b'W', layer]
-}
-
-fn address(layer: u8, position: u32) -> Personalization {
-    let mut tag = [0; blake2s_simd::PERSONALBYTES];
-    tag[..4].copy_from_slice(&domain(layer));
-    tag[4..].copy_from_slice(&position.to_le_bytes());
-    tag
-}
-
-/// BLAKE2s-256 of `input` under `personal`, which every recovery tree hashes with.
-pub(crate) fn tree_hash(personal: Personalization, input: &[u8]) -> Digest {
+/// Every recovery tree uses the same little-endian salt layout. Positions count
+/// dummy outputs and identify the leftmost leaf below the node.
+pub(crate) fn tree_hash(
+    personal: Personalization,
+    layer: u8,
+    position: u32,
+    input: &[u8],
+) -> Digest {
+    let mut salt = [0; blake2s_simd::SALTBYTES];
+    let (height, start) = salt.split_at_mut(size_of::<u32>());
+    height.copy_from_slice(&u32::from(layer).to_le_bytes());
+    start.copy_from_slice(&position.to_le_bytes());
     blake2s_simd::Params::new()
         .hash_length(DIGEST_BYTES)
         .personal(&personal)
+        .salt(&salt)
         .hash(input)
         .as_bytes()
         .try_into()
@@ -128,21 +129,20 @@ pub(crate) fn tree_hash(personal: Personalization, input: &[u8]) -> Digest {
 }
 
 fn leaf_digest(position: u32, leaf: &[u8; 2 * FIELD_BYTES]) -> Digest {
-    tree_hash(address(LEAF_LAYER, position), leaf)
+    tree_hash(PERSONALIZATION, LEAF_LAYER, position, leaf)
 }
 
 /// A missing right child makes the message 32 bytes long, even when a present
 /// right child would have been all zero. Both lengths fit one BLAKE2s block.
 fn parent(level: usize, position: u32, left: Digest, right: Option<Digest>) -> Digest {
     let leftmost = position & (u32::MAX << level << 1);
-    let tag = address(level as u8, leftmost);
     let Some(right) = right else {
-        return tree_hash(tag, &left);
+        return tree_hash(PERSONALIZATION, level as u8, leftmost, &left);
     };
     let mut input = [0; 2 * DIGEST_BYTES];
     input[..DIGEST_BYTES].copy_from_slice(&left);
     input[DIGEST_BYTES..].copy_from_slice(&right);
-    tree_hash(tag, &input)
+    tree_hash(PERSONALIZATION, level as u8, leftmost, &input)
 }
 
 /// The root of the rehashed tree, which the join-split takes as its anchor.
@@ -256,8 +256,8 @@ fn blake2s_tree_vectors() {
     assert_eq!(
         digest,
         [
-            141, 13, 73, 121, 149, 101, 77, 116, 188, 131, 45, 98, 195, 140, 97, 1, 175, 58, 167,
-            245, 220, 145, 143, 68, 104, 197, 146, 220, 100, 55, 150, 53
+            214, 236, 129, 155, 226, 142, 23, 36, 71, 85, 127, 163, 101, 13, 236, 157, 162, 40, 87,
+            20, 127, 230, 188, 142, 200, 19, 77, 101, 177, 13, 44, 45
         ]
     );
     // An odd leaf is the right child of its pair.
@@ -265,8 +265,8 @@ fn blake2s_tree_vectors() {
     assert_eq!(
         pair,
         [
-            166, 85, 221, 199, 10, 11, 77, 132, 137, 96, 189, 78, 43, 97, 138, 243, 195, 194, 41,
-            116, 80, 223, 21, 61, 55, 244, 67, 215, 181, 250, 25, 208
+            149, 113, 26, 216, 21, 149, 101, 215, 150, 99, 165, 173, 117, 172, 167, 71, 138, 90,
+            63, 244, 49, 153, 230, 253, 35, 235, 81, 104, 160, 65, 215, 236
         ]
     );
     let mut root = leaf_digest(0, &leaf);
@@ -281,8 +281,8 @@ fn blake2s_tree_vectors() {
     assert_eq!(
         root,
         [
-            245, 128, 22, 216, 80, 16, 14, 102, 21, 9, 50, 24, 160, 70, 101, 176, 58, 212, 77, 131,
-            93, 225, 209, 196, 139, 245, 45, 171, 34, 37, 75, 226
+            116, 225, 203, 246, 220, 219, 65, 250, 232, 4, 59, 41, 247, 224, 163, 42, 111, 180,
+            144, 27, 254, 17, 78, 44, 232, 204, 232, 16, 187, 116, 157, 50
         ]
     );
     assert!(RecoveryTree::build([]).is_none());
