@@ -1237,7 +1237,7 @@ impl Builder {
     /// encrypted under hybrid keys bound to `hybrid_payload`.
     ///
     /// The caller must also call [`Self::enable_opaque_payloads`] with a
-    /// [`FillerPayload::Generator`] (either [`OutputPayloads::filler_only`] or a matching
+    /// [`opaque_payloads::FillerPayload::Generator`] (either [`OutputPayloads::filler_only`] or a matching
     /// full output list).
     pub fn add_hybrid_output(
         &mut self,
@@ -1323,7 +1323,7 @@ impl Builder {
     /// `outCiphertext` will be encrypted under hybrid keys bound to `hybrid_payload`.
     ///
     /// The caller must also call [`Self::enable_opaque_payloads`] with a
-    /// [`FillerPayload::Generator`] (either [`OutputPayloads::filler_only`] or a matching
+    /// [`opaque_payloads::FillerPayload::Generator`] (either [`OutputPayloads::filler_only`] or a matching
     /// full output list).
     pub fn add_hybrid_change_output(
         &mut self,
