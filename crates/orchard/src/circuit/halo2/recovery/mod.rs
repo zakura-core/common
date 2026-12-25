@@ -11,11 +11,16 @@ mod orchard_recovery;
 mod sapling_recovery;
 
 #[cfg(feature = "recovery-circuit")]
-pub use ironwood_join_split::RecoveryBenchmarkFixture;
+pub use ironwood_join_split::{
+    Instance as JoinSplitInstance, JoinSplitWitness, LegacyLeaf, RecoveryAnchor,
+    RecoveryBenchmarkFixture, RecoveryPath, RecoveryTree,
+};
 #[cfg(feature = "recovery-circuit")]
 pub use key_switch::authorization::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
+#[cfg(feature = "recovery-circuit")]
+pub use key_switch::validity::KeySwitchValidityKey;
 #[cfg(feature = "recovery-circuit")]
 pub use orchard_recovery::OrchardRecoveryBenchmarkFixture;
 #[cfg(feature = "recovery-circuit")]

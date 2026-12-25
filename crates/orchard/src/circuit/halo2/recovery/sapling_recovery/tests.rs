@@ -36,7 +36,7 @@ use super::{
 /// of an input, the selections and the comparisons are in the binary relation, which this
 /// does not check.
 fn pallas_accepts(circuit: &SaplingRecovery, instance: &Instance) -> bool {
-    MockProver::run(row_log(NOTES), circuit, instance.to_halo2_instance())
+    MockProver::run(row_log(NOTES, NOTES), circuit, instance.to_halo2_instance())
         .unwrap()
         .verify()
         .is_ok()
@@ -74,7 +74,14 @@ fn proves_with_bits(
 #[cfg(feature = "test-rigidity")]
 fn pallas_refuses_a_lie(site: &str, nth: usize) -> bool {
     let (circuit, instance) = fixture(FIXTURE_INPUTS);
-    let run = || MockProver::run(row_log(NOTES), &circuit, instance.to_halo2_instance()).unwrap();
+    let run = || {
+        MockProver::run(
+            row_log(NOTES, NOTES),
+            &circuit,
+            instance.to_halo2_instance(),
+        )
+        .unwrap()
+    };
     let (_, sites) = rigidity::sites(run);
     let named = sites.iter().enumerate().filter(|(_, name)| *name == site);
     let (assignment, _) = named.clone().nth(nth).expect("the site is assigned");
@@ -112,9 +119,13 @@ fn the_model_derives_what_sapling_derives() {
 #[test]
 fn recovers_sapling_notes_under_a_zip_32_child() {
     let (circuit, instance) = fixture(FIXTURE_INPUTS);
-    MockProver::run(row_log(NOTES), &circuit, instance.to_halo2_instance())
-        .unwrap()
-        .assert_satisfied();
+    MockProver::run(
+        row_log(NOTES, NOTES),
+        &circuit,
+        instance.to_halo2_instance(),
+    )
+    .unwrap()
+    .assert_satisfied();
     let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
     let proof = key.prove(&circuit, &instance).unwrap().to_bytes();
     let public = instance.to_halo2_instance();

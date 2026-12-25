@@ -46,7 +46,7 @@ impl SaplingRecoveryKey {
         let [mut coordinates, mut variable_digits, mut fixed_digits] = [(); 3].map(|()| Vec::new());
         let [mut words, mut nullifiers, mut roots] = [(); 3].map(|()| Vec::new());
         let [mut pre_quantum, mut conditions] = [None; 2];
-        CircuitLayout::from_circuit(row_log(NOTES), circuit, |region, name, cell| {
+        CircuitLayout::from_circuit(row_log(NOTES, NOTES), circuit, |region, name, cell| {
             match name {
                 COORDINATE_REGION => coordinates.push(cell),
                 VARIABLE_DIGITS_REGION => variable_digits.push(cell),
@@ -77,7 +77,7 @@ impl SaplingRecoveryKey {
         let binary = compile(&cells, &hashes.finish()?)?;
         let input_bits = binary.input_count();
         let key = HinokiKey::from_circuit_with_separated_binary(
-            row_log(NOTES),
+            row_log(NOTES, NOTES),
             circuit,
             TRANSCRIPT_DOMAIN,
             // The anchor and each nullifier are digests, and the flag follows them.

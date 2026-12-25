@@ -25,7 +25,7 @@ pub(crate) type Digest = [u8; DIGEST_BYTES];
 
 /// A path in the Orchard-owned rehashed commitment tree.
 #[derive(Clone)]
-pub(super) struct RecoveryPath {
+pub struct RecoveryPath {
     /// The canonical encoding of the extracted commitment followed by rho.
     pub(super) leaf: [u8; 2 * FIELD_BYTES],
     /// Only a left child may lack a sibling.
@@ -45,7 +45,7 @@ impl core::fmt::Debug for RecoveryPath {
 impl RecoveryPath {
     /// The path of a zero-value input, whose root the statement does not compare with
     /// the anchor. `leaf` is the leaf of the input's own note.
-    pub(super) fn dummy(leaf: LegacyLeaf) -> Self {
+    pub fn dummy(leaf: LegacyLeaf) -> Self {
         Self {
             leaf: leaf.encoded(),
             siblings: [None; DEPTH],
@@ -68,8 +68,9 @@ impl RecoveryPath {
     }
 }
 
+/// A leaf of the rehashed tree: a note's extracted commitment and its `rho`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct LegacyLeaf {
+pub struct LegacyLeaf {
     cmx: ExtractedNoteCommitment,
     rho: Rho,
 }
@@ -84,6 +85,12 @@ impl From<&Note> for LegacyLeaf {
 }
 
 impl LegacyLeaf {
+    /// Constructs the leaf of a note from its extracted commitment and `rho`, which
+    /// are public on the chain.
+    pub fn from_parts(cmx: ExtractedNoteCommitment, rho: Rho) -> Self {
+        Self { cmx, rho }
+    }
+
     pub(super) fn encoded(self) -> [u8; 2 * FIELD_BYTES] {
         let mut encoded = [0; 2 * FIELD_BYTES];
         encoded[..FIELD_BYTES].copy_from_slice(&self.cmx.to_bytes());
@@ -140,11 +147,21 @@ fn parent(level: usize, position: u32, left: Digest, right: Option<Digest>) -> D
 
 /// The root of the rehashed tree, which the join-split takes as its anchor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RecoveryAnchor {
+pub struct RecoveryAnchor {
     pub(crate) root: Digest,
 }
 
 impl RecoveryAnchor {
+    /// Constructs an anchor from the bytes of a tree root.
+    pub fn from_bytes(root: [u8; 32]) -> Self {
+        Self { root }
+    }
+
+    /// Returns the bytes of the root.
+    pub fn to_bytes(&self) -> [u8; 32] {
+        self.root
+    }
+
     /// Encode the three limbs independently, so no root bits are lost.
     pub(crate) fn limbs(self) -> [Fp; ROOT_LIMBS] {
         core::array::from_fn(|limb| {
@@ -157,14 +174,24 @@ impl RecoveryAnchor {
     }
 }
 
-/// Retain populated nodes so fixtures can construct Merkle paths.
-pub(super) struct RecoveryTree {
+/// The rehashed tree, with its populated nodes retained to construct Merkle paths.
+pub struct RecoveryTree {
     levels: Vec<Vec<Digest>>,
 }
 
+impl core::fmt::Debug for RecoveryTree {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("RecoveryTree")
+            .field("leaves", &self.levels[0].len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl RecoveryTree {
-    /// Use the original commitment position order, including dummy outputs.
-    pub(super) fn build(leaves: impl IntoIterator<Item = LegacyLeaf>) -> Option<Self> {
+    /// Hash the tree over `leaves`. Use the original commitment position order,
+    /// including dummy outputs. Returns `None` for no leaves, or more than fit.
+    pub fn build(leaves: impl IntoIterator<Item = LegacyLeaf>) -> Option<Self> {
         let mut first = Vec::new();
         for leaf in leaves {
             if first.len() as u64 == CAPACITY {
@@ -193,14 +220,15 @@ impl RecoveryTree {
         Some(Self { levels })
     }
 
-    pub(super) fn anchor(&self) -> RecoveryAnchor {
+    /// The root over every leaf.
+    pub fn anchor(&self) -> RecoveryAnchor {
         RecoveryAnchor {
             root: self.levels[DEPTH][0],
         }
     }
 
     /// Return a path only if the supplied commitment and rho match the stored leaf.
-    pub(super) fn path(&self, position: u32, leaf: LegacyLeaf) -> Option<RecoveryPath> {
+    pub fn path(&self, position: u32, leaf: LegacyLeaf) -> Option<RecoveryPath> {
         let index = position as usize;
         let stored = self.levels[0].get(index)?;
         let leaf = leaf.encoded();

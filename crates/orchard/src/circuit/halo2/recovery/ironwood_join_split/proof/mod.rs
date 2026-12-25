@@ -13,8 +13,8 @@ use super::{
     tree::{DIGEST_BYTES, ROOT_LIMB_BYTES, RecoveryPath},
 };
 
-mod binary;
-mod layout;
+pub(crate) mod binary;
+pub(crate) mod layout;
 pub(crate) mod preimages;
 
 /// Preserve the domain of the original signed recovery transcript.
@@ -33,7 +33,7 @@ const fn pinned_digest(notes: usize) -> &'static [u8] {
 const BALANCE_BITS: u8 = i64::BITS as u8;
 
 /// Three-operand word additions for delegated BLAKE2b PRFexpand calls.
-const PRF_WORD_BUDGET: usize = 1_400;
+pub(crate) const PRF_WORD_BUDGET: usize = 1_400;
 
 /// BEEP parameters for every Recovery proof: compact masking for zero knowledge,
 /// with fixed Johnson slacks and 18 bits of query grinding.
@@ -96,7 +96,7 @@ impl<const N: usize> RecoveryKey<N> {
             PRF_WORD_BUDGET,
         )?;
         let key = HinokiKey::from_circuit_with_separated_binary(
-            const { row_log(N) },
+            const { row_log(N, N) },
             circuit,
             TRANSCRIPT_DOMAIN,
             instance_shape(N),
@@ -207,7 +207,7 @@ fn witness_inputs<const N: usize, const BINARY_BLAKE2B: bool>(
         .map_err(String::from)
 }
 
-pub(super) fn paths<const N: usize>(inputs: &[InputNote; N]) -> Result<[RecoveryPath; N], String> {
+pub(crate) fn paths<const N: usize>(inputs: &[InputNote; N]) -> Result<[RecoveryPath; N], String> {
     inputs
         .iter()
         .map(|input| {
@@ -229,13 +229,28 @@ pub(crate) fn instance_refs(instances: &[Vec<Fp>]) -> Vec<&[Fp]> {
 /// independently of any particular witness.
 fn instance_shape(notes: usize) -> InstanceShape {
     debug_assert_eq!(NULLIFIER_ROW, ROOT_ROW + ROOT_LIMBS);
-    shape(1, primary_len(notes) - ROOT_LIMBS, 0, BALANCE_ROW + 1)
+    shape(
+        1,
+        primary_len(notes, notes) - ROOT_LIMBS,
+        0,
+        BALANCE_ROW + 1,
+    )
 }
 
 /// The shape of a statement whose primary column holds `digests` digests, each in the limbs
 /// of an anchor, then `fields` field elements, and then `flags` bits, with the value balances
 /// of `pools` pools.
 pub(crate) fn shape(digests: usize, fields: usize, flags: usize, pools: usize) -> InstanceShape {
+    InstanceShape::new(shape_columns(digests, fields, flags, pools))
+}
+
+/// The bounds of each public value of [`shape`], by column.
+pub(crate) fn shape_columns(
+    digests: usize,
+    fields: usize,
+    flags: usize,
+    pools: usize,
+) -> Vec<Vec<InstanceValue>> {
     // The last limb of a digest holds the bytes that the others leave.
     let limbs = (0..digests * ROOT_LIMBS).map(|limb| {
         let bytes = (DIGEST_BYTES - limb % ROOT_LIMBS * ROOT_LIMB_BYTES).min(ROOT_LIMB_BYTES);
@@ -252,7 +267,7 @@ pub(crate) fn shape(digests: usize, fields: usize, flags: usize, pools: usize) -
             SIGHASH_WORDS
         ];
     columns[BALANCE_COLUMN] = vec![InstanceValue::Signed(BALANCE_BITS); pools];
-    InstanceShape::new(columns)
+    columns
 }
 
 #[cfg(test)]
@@ -393,7 +408,7 @@ mod tests {
                 hash.bind(&mut binary).unwrap();
             }
             HinokiKey::from_circuit_with_separated_binary(
-                row_log(NOTES),
+                row_log(NOTES, NOTES),
                 &circuit,
                 TRANSCRIPT_DOMAIN,
                 instance_shape(NOTES),
@@ -417,7 +432,7 @@ mod tests {
         // The Pallas layout checks BLAKE2b in its gates, but membership remains
         // with the binary circuit, which the native backend does not have.
         let (circuit, _) = join_split_fixture();
-        let params = Params::<vesta::Affine>::new(row_log(NOTES));
+        let params = Params::<vesta::Affine>::new(row_log(NOTES, NOTES));
         assert!(matches!(
             keygen_vk(&params, &circuit),
             Err(Error::BinaryBindingRequired)
@@ -439,7 +454,7 @@ mod tests {
             )
             .unwrap();
             HinokiKey::from_circuit_with_separated_binary(
-                row_log(NOTES),
+                row_log(NOTES, NOTES),
                 &circuit,
                 TRANSCRIPT_DOMAIN,
                 instance_shape(NOTES),
@@ -457,7 +472,7 @@ mod tests {
         }
         assert!(
             HinokiKey::from_circuit_with_separated_binary(
-                row_log(NOTES),
+                row_log(NOTES, NOTES),
                 &circuit,
                 TRANSCRIPT_DOMAIN,
                 instance_shape(NOTES),
@@ -485,7 +500,7 @@ mod tests {
         };
         assert!(accepts(&preimages));
         // Each delegated hash is of the bytes that the field circuit captured.
-        for call in 0..preimages::calls(NOTES) {
+        for call in 0..preimages::calls(NOTES, NOTES) {
             let mut changed = preimages.clone();
             let middle = changed[call].len() / 2;
             changed[call][middle] ^= 1;
@@ -502,8 +517,8 @@ mod tests {
         assert_eq!(known.leaves, unknown.leaves);
         assert_eq!(known.roots, unknown.roots);
         assert_eq!(known.hashes, unknown.hashes);
-        assert_eq!(known.hashes.len(), preimages::calls(NOTES));
-        for (hash, length) in known.hashes.iter().zip(preimages::lengths(NOTES)) {
+        assert_eq!(known.hashes.len(), preimages::calls(NOTES, NOTES));
+        for (hash, length) in known.hashes.iter().zip(preimages::lengths(NOTES, NOTES)) {
             assert_eq!(hash.message_bytes(), length);
             assert_eq!(
                 hash.personalization(),

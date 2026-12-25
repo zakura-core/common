@@ -47,7 +47,7 @@ impl OrchardRecoveryKey {
         let mut fields = BTreeSet::new();
         let mut words = BTreeSet::new();
         let mut roots = BTreeSet::new();
-        CircuitLayout::from_circuit(row_log(NOTES), circuit, |region, name, cell| {
+        CircuitLayout::from_circuit(row_log(NOTES, NOTES), circuit, |region, name, cell| {
             match name {
                 FIELDS_REGION => _ = fields.insert((region, cell)),
                 WORDS_REGION => _ = words.insert((region, cell)),
@@ -68,7 +68,7 @@ impl OrchardRecoveryKey {
         let binary = compile(&cells, &hashes.finish()?)?;
         let input_bits = binary.input_count();
         let key = HinokiKey::from_circuit_with_separated_binary(
-            row_log(NOTES),
+            row_log(NOTES, NOTES),
             circuit,
             TRANSCRIPT_DOMAIN,
             // The anchor is the only digest, and what each input reveals is a field element.

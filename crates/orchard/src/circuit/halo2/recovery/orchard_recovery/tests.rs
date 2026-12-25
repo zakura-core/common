@@ -32,7 +32,7 @@ use super::{
 
 /// Whether the Pallas relation accepts the witness. It does not check any hash of an input.
 fn pallas_accepts(circuit: &OrchardRecovery, instance: &Instance) -> bool {
-    MockProver::run(row_log(NOTES), circuit, instance.to_halo2_instance())
+    MockProver::run(row_log(NOTES, NOTES), circuit, instance.to_halo2_instance())
         .unwrap()
         .verify()
         .is_ok()
@@ -59,9 +59,13 @@ fn proves(key: &OrchardRecoveryKey, circuit: &OrchardRecovery, instance: &Instan
 #[test]
 fn spends_orchard_notes_of_both_scopes() {
     let (circuit, instance) = fixture(FIXTURE_INPUTS);
-    MockProver::run(row_log(NOTES), &circuit, instance.to_halo2_instance())
-        .unwrap()
-        .assert_satisfied();
+    MockProver::run(
+        row_log(NOTES, NOTES),
+        &circuit,
+        instance.to_halo2_instance(),
+    )
+    .unwrap()
+    .assert_satisfied();
     // A verifier compiles the key without any witness.
     let key = OrchardRecoveryKey::from_circuit(&circuit.without_witnesses()).unwrap();
     let proof = key.prove(&circuit, &instance).unwrap().to_bytes();
@@ -142,7 +146,13 @@ fn the_bit_of_an_input_without_a_value_follows_its_value() {
     let lies = ["inverse of a value", "no value"].into_iter().zip(claims);
     for (index, (site, claim)) in lies.enumerate() {
         let honest = core::mem::replace(&mut instance.nullifiers[index], claim);
-        let run = || MockProver::run(row_log(NOTES), &circuit, instance.to_halo2_instance());
+        let run = || {
+            MockProver::run(
+                row_log(NOTES, NOTES),
+                &circuit,
+                instance.to_halo2_instance(),
+            )
+        };
         let (_, sites) = rigidity::sites(run);
         let mut named = sites.iter().enumerate().filter(|(_, name)| *name == site);
         let (assignment, _) = named.nth(index).unwrap();

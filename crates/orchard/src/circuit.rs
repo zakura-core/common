@@ -28,11 +28,19 @@ pub(crate) use halo2::gadget::{
 };
 
 pub use crate::Proof;
-/// The experimental key switch authorization ZKP, which a hardware wallet makes.
+/// The notes of an IronwoodJoinSplit with their paths, and its public values.
+#[cfg(feature = "recovery-circuit")]
+pub use crate::recovery::{JoinSplitInstance, JoinSplitWitness};
+/// The experimental key switch ZKPs: authorization, which a hardware wallet makes, and
+/// validity, which the wallet with its viewing keys makes.
 #[cfg(feature = "recovery-circuit")]
 pub use crate::recovery::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
+    KeySwitchValidityKey,
 };
+/// The rehashed note commitment tree of ZIP 2005 that an IronwoodJoinSplit spends from.
+#[cfg(feature = "recovery-circuit")]
+pub use crate::recovery::{LegacyLeaf, RecoveryAnchor, RecoveryPath, RecoveryTree};
 /// Checked fixtures for benchmarking the experimental recovery provers.
 #[cfg(feature = "recovery-circuit")]
 pub use crate::recovery::{

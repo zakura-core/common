@@ -9,12 +9,13 @@ use alloc::{vec, vec::Vec};
 
 use crate::backend::{ff::PrimeField, halo2_proofs::circuit::Value};
 
+use crate::hardware_wallet::{KEY_COMMITMENT_EXTRA_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS};
 use crate::keys::{
     CommitIvkRandomness, NullifierDerivingKey, SpendAuthorizingKey, SpendValidatingKey, SpendingKey,
 };
 
 use super::super::{
-    FIELD_BYTES, InputNote, IronwoodJoinSplit, KEY_BYTES, OutputNote,
+    FIELD_BYTES, InputNote, IronwoodJoinSplit, JoinSplitWitness, KEY_BYTES, OutputNote, key_bytes,
     note::{PREIMAGE_BYTES, qr_preimage, qr_preimage_from_parts},
     prf_expand::{ASK_DOMAIN, INTERNAL_RIVK_DOMAIN, LEGACY_RIVK_DOMAIN, NK_DOMAIN, PSI_DOMAIN},
 };
@@ -23,10 +24,11 @@ use super::super::{
 const DOMAIN_BYTES: usize = 1;
 /// `ask`, `nk`, external `rivk`, and internal `rivk` are shared by all notes.
 const SHARED_KEY_CALLS: usize = 4;
+/// The calls that derive `ask`, `nk` and external `rivk` from `sk`. They come first, and
+/// the key switch validity statement, which witnesses those keys, omits them.
+const SPENDING_KEY_CALLS: usize = SHARED_KEY_CALLS - 1;
 /// Each input and output note derives `psi` and `rcm`.
 const CALLS_PER_NOTE: usize = 2;
-/// Every action has one input and one output note.
-const NOTES_PER_ACTION: usize = 2;
 /// The size of the key-only PRF preimages.
 const KEY_PREIMAGE_BYTES: usize = KEY_BYTES + DOMAIN_BYTES;
 /// The internal-rivk PRF additionally absorbs canonical `ak` and `nk`.
@@ -34,16 +36,20 @@ const INTERNAL_PREIMAGE_BYTES: usize = KEY_PREIMAGE_BYTES + 2 * FIELD_BYTES;
 /// `psi` absorbs the note's canonical `rho` after the key and domain byte.
 const PSI_PREIMAGE_BYTES: usize = KEY_PREIMAGE_BYTES + FIELD_BYTES;
 
-/// The number of calls in a JoinSplit of `notes` inputs and outputs. Every call is
-/// present even when an input or output has zero value.
-pub(super) const fn calls(notes: usize) -> usize {
-    SHARED_KEY_CALLS + notes * NOTES_PER_ACTION * CALLS_PER_NOTE
+/// The key commitment absorbs `ak`, `nk`, `rivk_ext` and the `extra` bytes.
+const COMMITMENT_PREIMAGE_BYTES: usize =
+    KEY_PREIMAGE_BYTES + 3 * FIELD_BYTES + KEY_COMMITMENT_EXTRA_BYTES;
+
+/// The number of calls in a JoinSplit of `inputs` and `outputs`. Every call is present
+/// even when an input or output has zero value.
+pub(super) const fn calls(inputs: usize, outputs: usize) -> usize {
+    SHARED_KEY_CALLS + (inputs + outputs) * CALLS_PER_NOTE
 }
 
-/// The exact call lengths of a JoinSplit of `notes` inputs and outputs, in synthesis
-/// order, independent of witness values.
-pub(super) fn lengths(notes: usize) -> Vec<usize> {
-    let mut lengths = vec![KEY_PREIMAGE_BYTES; calls(notes)];
+/// The exact call lengths of a JoinSplit of `inputs` and `outputs`, in synthesis order,
+/// independent of witness values.
+pub(super) fn lengths(inputs: usize, outputs: usize) -> Vec<usize> {
+    let mut lengths = vec![KEY_PREIMAGE_BYTES; calls(inputs, outputs)];
     lengths[SHARED_KEY_CALLS - 1] = INTERNAL_PREIMAGE_BYTES;
     for note in lengths[SHARED_KEY_CALLS..]
         .as_chunks_mut::<CALLS_PER_NOTE>()
@@ -52,6 +58,14 @@ pub(super) fn lengths(notes: usize) -> Vec<usize> {
         note[0] = PSI_PREIMAGE_BYTES;
         note[1] = PREIMAGE_BYTES;
     }
+    lengths
+}
+
+/// The call lengths of a key switch validity statement: the JoinSplit's without the
+/// calls on `sk`, then the commitment's.
+pub(crate) fn validity_lengths() -> Vec<usize> {
+    let mut lengths = lengths(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS).split_off(SPENDING_KEY_CALLS);
+    lengths.push(COMMITMENT_PREIMAGE_BYTES);
     lengths
 }
 
@@ -65,24 +79,39 @@ pub(super) fn lengths(notes: usize) -> Vec<usize> {
 pub(super) fn capture<const N: usize, const BINARY_BLAKE2B: bool>(
     circuit: &IronwoodJoinSplit<N, BINARY_BLAKE2B>,
 ) -> Result<Vec<Vec<u8>>, &'static str> {
-    let mut preimages = Vec::with_capacity(calls(N));
+    let mut preimages = Vec::with_capacity(calls(N, N));
     preimages.extend(keys(known(circuit.sk.as_ref())?));
     push_note_calls(&mut preimages, &circuit.inputs, &circuit.outputs)?;
 
     debug_assert_eq!(
         preimages.iter().map(Vec::len).collect::<Vec<_>>(),
-        lengths(N)
+        lengths(N, N)
     );
     Ok(preimages)
 }
 
-/// Encode the `psi` and `rcm` calls of each input and its corresponding output.
+/// Encode the hash inputs of a key switch validity statement, in the order of its
+/// synthesis. `commitment` is the preimage of its key commitment.
+pub(crate) fn capture_validity(
+    witness: &JoinSplitWitness<KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS>,
+    commitment: Vec<u8>,
+) -> Result<Vec<Vec<u8>>, &'static str> {
+    let (inputs, outputs) = witness.notes();
+    let [ak, nk, rivk] = key_bytes(witness.viewing_key());
+    let mut preimages = vec![prf(&rivk, INTERNAL_RIVK_DOMAIN, &[&ak, &nk])];
+    push_note_calls(&mut preimages, &inputs, &outputs)?;
+    preimages.push(commitment);
+    Ok(preimages)
+}
+
+/// Encode the `psi` and `rcm` calls of each input and its corresponding output, if it
+/// has one.
 fn push_note_calls(
     preimages: &mut Vec<Vec<u8>>,
     inputs: &[InputNote],
     outputs: &[OutputNote],
 ) -> Result<(), &'static str> {
-    for (input, output) in inputs.iter().zip(outputs) {
+    for (index, input) in inputs.iter().enumerate() {
         let input = known(input.note.as_ref())?;
         preimages.push(prf(
             input.rseed().as_bytes(),
@@ -90,7 +119,9 @@ fn push_note_calls(
             &[&input.rho().to_bytes()],
         ));
         preimages.push(qr_preimage(input).to_vec());
-        preimages.extend(output_note(output)?);
+        if let Some(output) = outputs.get(index) {
+            preimages.extend(output_note(output)?);
+        }
     }
     Ok(())
 }
@@ -208,7 +239,7 @@ mod tests {
                 }),
             };
             let calls = capture(&circuit).unwrap();
-            prop_assert_eq!(calls.iter().map(Vec::len).collect::<Vec<_>>(), lengths(NOTES));
+            prop_assert_eq!(calls.iter().map(Vec::len).collect::<Vec<_>>(), lengths(NOTES, NOTES));
             let sk = known(circuit.sk.as_ref()).unwrap();
             prop_assert_eq!(digest(&calls[0]), PrfExpand::ORCHARD_ASK.with(sk.to_bytes()));
             prop_assert_eq!(digest(&calls[1]), PrfExpand::ORCHARD_NK.with(sk.to_bytes()));
@@ -233,7 +264,7 @@ mod tests {
             for output in &mut circuit.outputs {
                 output.value = Value::known(NoteValue::ZERO);
             }
-            prop_assert_eq!(capture(&circuit).unwrap().iter().map(Vec::len).collect::<Vec<_>>(), lengths(NOTES));
+            prop_assert_eq!(capture(&circuit).unwrap().iter().map(Vec::len).collect::<Vec<_>>(), lengths(NOTES, NOTES));
             prop_assert!(capture(&circuit.without_witnesses()).is_err());
         }
     }
