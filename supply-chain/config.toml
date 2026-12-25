@@ -198,6 +198,11 @@ criteria = "safe-to-deploy"
 version = "1.3.3"
 criteria = "safe-to-run"
 
+[[exemptions.bindgen]]
+version = "0.73.2"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
+
 [[exemptions.bip0039]]
 version = "0.12.0"
 criteria = "safe-to-deploy"
@@ -284,6 +289,11 @@ version = "0.5.2"
 criteria = "safe-to-deploy"
 notes = "ChaCha20 backend migration; pending dependency review."
 
+[[exemptions.clang-sys]]
+version = "1.9.1"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
+
 [[exemptions.clap]]
 version = "4.6.6"
 criteria = "safe-to-deploy"
@@ -316,6 +326,11 @@ criteria = "safe-to-deploy"
 version = "0.23.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.core-models]]
+version = "0.0.7"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
+
 [[exemptions.corez]]
 version = "0.1.1"
 criteria = "safe-to-deploy"
@@ -336,6 +351,11 @@ criteria = "safe-to-deploy"
 [[exemptions.cpufeatures]]
 version = "0.3.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.crabgrind]]
+version = "0.4.0"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
 
 [[exemptions.crc32fast]]
 version = "1.5.0"
@@ -542,6 +562,11 @@ criteria = "safe-to-deploy"
 version = "0.12.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.glob]]
+version = "0.3.4"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
+
 [[exemptions.group]]
 version = "0.13.0"
 criteria = "safe-to-deploy"
@@ -562,6 +587,36 @@ criteria = "safe-to-deploy"
 version = "0.17.1"
 criteria = "safe-to-deploy"
 notes = "Benchmark/profiling dependency alignment; pending review."
+
+[[exemptions.hax-lib]]
+version = "0.3.7"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
+
+[[exemptions.hax-lib]]
+version = "0.4.2"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
+
+[[exemptions.hax-lib-macros]]
+version = "0.3.7"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
+
+[[exemptions.hax-lib-macros]]
+version = "0.4.2"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
+
+[[exemptions.hax-lib-macros-types]]
+version = "0.3.7"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
+
+[[exemptions.hax-lib-macros-types]]
+version = "0.4.2"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
 
 [[exemptions.heapless]]
 version = "0.7.17"
@@ -661,6 +716,36 @@ criteria = "safe-to-deploy"
 [[exemptions.libc]]
 version = "0.2.189"
 criteria = "safe-to-deploy"
+
+[[exemptions.libcrux-intrinsics]]
+version = "0.0.10"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
+
+[[exemptions.libcrux-ml-kem]]
+version = "0.0.12"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
+
+[[exemptions.libcrux-platform]]
+version = "0.0.4"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
+
+[[exemptions.libcrux-secrets]]
+version = "0.0.8"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
+
+[[exemptions.libcrux-sha3]]
+version = "0.0.12"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
+
+[[exemptions.libcrux-traits]]
+version = "0.0.10"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
 
 [[exemptions.libloading]]
 version = "0.8.9"
@@ -799,6 +884,11 @@ criteria = "safe-to-run"
 version = "0.2.21"
 criteria = "safe-to-deploy"
 
+[[exemptions.prettyplease]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
+
 [[exemptions.proc-macro-crate]]
 version = "3.5.0"
 criteria = "safe-to-deploy"
@@ -929,6 +1019,11 @@ criteria = "safe-to-deploy"
 [[exemptions.rustc-demangle]]
 version = "0.1.28"
 criteria = "safe-to-deploy"
+
+[[exemptions.rustc-hash]]
+version = "2.1.5"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
 
 [[exemptions.rustix]]
 version = "1.1.4"
@@ -1139,7 +1234,8 @@ criteria = "safe-to-deploy"
 
 [[exemptions.uuid]]
 version = "1.24.0"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
+notes = "Optional regtest-mlkem dependency of Orchard, pending review."
 
 [[exemptions.version_check]]
 version = "0.9.5"
