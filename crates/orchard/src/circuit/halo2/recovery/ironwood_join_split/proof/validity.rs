@@ -9,8 +9,8 @@ use hinoki::{BinaryCircuitBuilder, HinokiKey, HinokiProof, InstanceShape, Instan
 
 use super::{
     super::{
-        Fp, Instance, JoinSplitWitness, SIGHASH_BYTES, key_switch_validity::KeySwitchValidity,
-        row_log,
+        BALANCE_ROW, Fp, Instance, JoinSplitWitness, SIGHASH_BYTES,
+        key_switch_validity::KeySwitchValidity, row_log,
     },
     PRF_WORD_BUDGET, PROFILE, binary, distinct_nullifiers, instance_columns, instance_refs,
     layout::Layout,
@@ -87,7 +87,7 @@ impl KeySwitchValidityKey {
             PRF_WORD_BUDGET,
             None,
         )?;
-        let mut columns = instance_columns(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS);
+        let mut columns = instance_columns(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, BALANCE_ROW + 1);
         columns.push(vec![InstanceValue::Unsigned(u64::BITS as u8); DIGEST_WORDS]);
         let key = HinokiKey::from_circuit_with_separated_binary(
             const { row_log(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS) },

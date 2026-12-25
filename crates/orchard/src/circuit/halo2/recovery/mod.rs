@@ -1,10 +1,12 @@
-//! Ironwood recovery and key switch proofs.
+//! The recovery statements and the key switch proofs.
 
 #[cfg(feature = "recovery-circuit")]
 mod gadget;
 #[cfg(feature = "recovery-circuit")]
 mod ironwood_join_split;
 pub(super) mod key_switch;
+#[cfg(feature = "recovery-circuit")]
+mod orchard_to_ironwood;
 
 #[cfg(feature = "recovery-circuit")]
 pub use ironwood_join_split::{
@@ -16,3 +18,5 @@ pub use ironwood_join_split::{
 pub use key_switch::authorization::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
+#[cfg(feature = "recovery-circuit")]
+pub use orchard_to_ironwood::OrchardRecoveryBenchmarkFixture;
