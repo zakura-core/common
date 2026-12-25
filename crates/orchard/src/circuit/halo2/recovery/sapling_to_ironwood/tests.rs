@@ -213,6 +213,35 @@ fn only_a_pre_quantum_statement_takes_a_key_without_its_derivation() {
 }
 
 #[test]
+fn the_public_flag_is_the_bit_that_selects_the_key() {
+    // The binary relation takes `ask` as it is when the first bit of its witness is set.
+    // That bit is bound to the cell of the public flag, and nothing else refuses a witness
+    // in which the two differ. First, a key as it is without the flag.
+    let mut keys = child_keys();
+    keys.authority = SpendAuthority::Underived(keys.authority.ask().1);
+    let (mut circuit, mut instance) =
+        fixture_with(keys, FIXTURE_INPUTS, FIXTURE_OUTPUTS, |_| {}, |_| {});
+    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
+    assert!(proves_with(&key, &circuit, &instance));
+    instance.pre_quantum = false;
+    circuit.pre_quantum = Value::known(false);
+    assert!(pallas_accepts(&circuit, &instance));
+    let mut bits = key.witness_bits(&circuit).unwrap();
+    bits[0] = true;
+    assert!(!proves_with_bits(&key, &circuit, &instance, &bits));
+
+    // Then a derived key with the flag.
+    let (mut circuit, mut instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    assert!(proves_with(&key, &circuit, &instance));
+    instance.pre_quantum = true;
+    circuit.pre_quantum = Value::known(true);
+    assert!(pallas_accepts(&circuit, &instance));
+    let mut bits = key.witness_bits(&circuit).unwrap();
+    bits[0] = false;
+    assert!(!proves_with_bits(&key, &circuit, &instance, &bits));
+}
+
+#[test]
 fn a_note_of_another_key_has_no_proof() {
     // The notes are sent to a child, and its sibling tries to recover them.
     let mut keys = child_keys();
