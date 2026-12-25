@@ -43,10 +43,9 @@ pub(crate) const DEPTH: usize = 27;
 
 /// A closed pool whose notes can be recovered.
 #[derive(Clone, Copy)]
-#[repr(u8)]
 pub(crate) enum Pool {
-    Orchard = b'O',
-    Sapling = b'S',
+    Orchard,
+    Sapling,
 }
 
 impl Pool {
