@@ -228,14 +228,8 @@ pub(crate) fn instance_refs(instances: &[Vec<Fp>]) -> Vec<&[Fp]> {
 /// Pin the signed statement shape of a JoinSplit of `notes` inputs and outputs,
 /// independently of any particular witness.
 fn instance_shape(notes: usize) -> InstanceShape {
-    recovery_shape(notes, BALANCE_ROW + 1)
-}
-
-/// The shape of a recovery statement of `notes` inputs and outputs, with the value
-/// balances of `pools` pools.
-fn recovery_shape(notes: usize, pools: usize) -> InstanceShape {
     debug_assert_eq!(NULLIFIER_ROW, ROOT_ROW + ROOT_LIMBS);
-    shape(1, primary_len(notes) - ROOT_LIMBS, 0, pools)
+    shape(1, primary_len(notes) - ROOT_LIMBS, 0, BALANCE_ROW + 1)
 }
 
 /// The shape of a statement whose primary column holds `digests` digests, each in the limbs

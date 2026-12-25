@@ -850,29 +850,11 @@ struct Instance<const N: usize> {
 
 impl<const N: usize> Instance<N> {
     fn to_halo2_instance(&self) -> Vec<Vec<Fp>> {
-        public_columns(
-            self.anchor,
-            &self.nullifiers,
-            &self.commitments,
-            &self.sighash,
-            &[self.value_balance],
-        )
+        let mut primary = self.anchor.limbs().to_vec();
+        primary.extend(self.nullifiers.map(|nf| nf.inner()));
+        primary.extend(self.commitments.map(|cmx| cmx.inner()));
+        instance_columns(primary, &self.sighash, &[self.value_balance])
     }
-}
-
-/// The instance columns of a recovery statement, with a row of the balance column for each
-/// pool in `balances`.
-fn public_columns<const N: usize>(
-    anchor: RecoveryAnchor,
-    nullifiers: &[Nullifier; N],
-    commitments: &[ExtractedNoteCommitment; N],
-    sighash: &[u8; SIGHASH_BYTES],
-    balances: &[ValueSum],
-) -> Vec<Vec<Fp>> {
-    let mut primary = anchor.limbs().to_vec();
-    primary.extend(nullifiers.map(|nf| nf.inner()));
-    primary.extend(commitments.map(|cmx| cmx.inner()));
-    instance_columns(primary, sighash, balances)
 }
 
 /// The instance columns of a statement with the given primary column.
