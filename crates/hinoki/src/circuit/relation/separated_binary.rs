@@ -415,12 +415,23 @@ impl SeparatedBinary {
 
     pub(super) fn pack_witness_words(
         &self,
-        words: &[u64],
+        witness: &Packed,
         packed: &mut Packed,
     ) -> Result<(), &'static str> {
-        assert!(!self.has_order());
-        assert_eq!(words.len(), self.addresses.len.div_ceil(ADDRESS_BLOCK));
-        for (i, (block, &word)) in self.addresses.blocks.iter().zip(words).enumerate() {
+        #[cfg(feature = "std")]
+        let reordered = self
+            .order
+            .as_ref()
+            .map(|order| order.reorder_packed(witness, self.addresses.len))
+            .transpose()?;
+        #[cfg(feature = "std")]
+        let witness = reordered.as_ref().unwrap_or(witness);
+
+        assert_eq!(
+            witness.words.len(),
+            self.addresses.len.div_ceil(ADDRESS_BLOCK)
+        );
+        for (i, (block, &word)) in self.addresses.blocks.iter().zip(&witness.words).enumerate() {
             let width = (self.addresses.len - i * ADDRESS_BLOCK).min(ADDRESS_BLOCK);
             block.pack_word(word, width, packed)?;
         }

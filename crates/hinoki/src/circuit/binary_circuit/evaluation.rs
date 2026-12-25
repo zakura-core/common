@@ -53,7 +53,7 @@ fn distance(from: u32, to: u32) -> i64 {
 }
 
 /// Bits packed into words, lowest bit first.
-struct Bits(Vec<u64>);
+pub(super) struct Bits(Vec<u64>);
 
 impl Bits {
     fn new(len: usize) -> Self {
@@ -108,7 +108,7 @@ impl Bits {
     }
 
     /// The first `len` bits, one to a `bool`.
-    fn unpack(&self, len: usize) -> Vec<bool> {
+    pub(super) fn unpack(&self, len: usize) -> Vec<bool> {
         let mut bits = Vec::with_capacity(len.next_multiple_of(WORD));
         for &word in &self.0[..len.div_ceil(WORD)] {
             for byte in word.to_le_bytes() {
@@ -120,6 +120,24 @@ impl Bits {
         }
         bits.truncate(len);
         bits
+    }
+
+    /// Keep only the witness bits, clearing derived bits in the last word.
+    pub(super) fn into_words(mut self, len: usize) -> Vec<u64> {
+        self.0.truncate(len.div_ceil(WORD));
+        let tail = len % WORD;
+        if tail != 0 {
+            *self.0.last_mut().unwrap() &= low(tail);
+        }
+        self.0
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn agrees_with(&self, expected: &[bool]) -> bool {
+        expected
+            .iter()
+            .enumerate()
+            .all(|(i, &bit)| self.get(i) == bit)
     }
 }
 
@@ -622,7 +640,7 @@ impl Program {
         circuit: &BinaryCircuit,
         values: &[bool],
         mut record: impl FnMut([bool; 2]),
-    ) -> Result<Vec<bool>, &'static str> {
+    ) -> Result<Bits, &'static str> {
         if values.len() != circuit.inputs.len() {
             return Err("binary input length mismatch");
         }
@@ -777,7 +795,7 @@ impl Program {
                 _ => unreachable!("a program holds only its own operations"),
             }
         }
-        Ok(bits.unpack(circuit.bits))
+        Ok(bits)
     }
 }
 
@@ -955,7 +973,9 @@ mod tests {
     fn check(circuit: &BinaryCircuit, inputs: &[bool]) {
         let mut pairs = Vec::new();
         let program = Program::new(circuit).unwrap();
-        let bits = program.evaluate(circuit, inputs, |pair| pairs.push(pair));
+        let bits = program
+            .evaluate(circuit, inputs, |pair| pairs.push(pair))
+            .map(|bits| bits.unpack(circuit.bits));
         let mut expected = Vec::new();
         let reference = circuit.evaluate_gates(inputs, |pair| expected.push(pair));
         assert_eq!(bits, reference);

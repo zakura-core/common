@@ -1,8 +1,13 @@
 //! Put the repeated, binary-only slots first. All remaining slots retain
 //! their relative order, including every arithmetic word-addition interval.
 use super::{F, Plan, ProductSum, Table, Template, Templates, Weights};
-use crate::circuit::binary_circuit::NO_ALIGNED_GROUP;
+use crate::circuit::{
+    binary_circuit::NO_ALIGNED_GROUP,
+    relation::{Packed, WordShape},
+};
 use std::ops::Range;
+
+const WORD_BITS: usize = u64::BITS as usize;
 
 struct Segment {
     source: Range<usize>,
@@ -212,6 +217,87 @@ impl SlotOrder {
             return dst;
         }
         self.reorder(input)
+    }
+
+    /// Apply the permutation to packed bits. Contiguous segments copy
+    /// whole words and interleaved segments spread a word into their lanes.
+    pub(crate) fn reorder_packed(
+        &self,
+        input: &Packed,
+        len: usize,
+    ) -> Result<Packed, &'static str> {
+        let mut dst = Packed::new(len);
+        for segment in &self.segments {
+            match segment.stride {
+                1 => {
+                    for offset in (0..segment.source.len()).step_by(WORD_BITS) {
+                        let width = (segment.source.len() - offset).min(WORD_BITS) as u8;
+                        let word = input.read(WordShape {
+                            bit: segment.source.start + offset,
+                            width,
+                        });
+                        dst.write(
+                            WordShape {
+                                bit: segment.first + offset,
+                                width,
+                            },
+                            word,
+                        )?;
+                    }
+                }
+                2 => interleave::<2>(segment, input, &mut dst),
+                4 => interleave::<4>(segment, input, &mut dst),
+                8 => interleave::<8>(segment, input, &mut dst),
+                16 => interleave::<16>(segment, input, &mut dst),
+                32 => interleave::<32>(segment, input, &mut dst),
+                stride => {
+                    for (i, bit) in segment.source.clone().enumerate() {
+                        let to = segment.first + i * stride;
+                        dst.words[to / WORD_BITS] |= u64::from(input.bit(bit)) << (to % WORD_BITS);
+                    }
+                }
+            }
+        }
+        Ok(dst)
+    }
+}
+
+/// Move the low `64 / STRIDE` bits to positions 0, STRIDE, 2 * STRIDE, etc.
+/// Each step splits a group in two and fills the gaps with zeros.
+#[inline]
+fn spread<const STRIDE: usize>(mut word: u64) -> u64 {
+    let mut half = WORD_BITS / STRIDE / 2;
+    while half > 0 {
+        let repeat = u64::MAX / ((1 << (half * STRIDE)) - 1);
+        let mask = repeat * ((1 << half) - 1);
+        word = (word | (word << ((STRIDE - 1) * half))) & mask;
+        half /= 2;
+    }
+    word
+}
+
+fn interleave<const STRIDE: usize>(segment: &Segment, input: &Packed, dst: &mut Packed) {
+    let bits_per_word = WORD_BITS / STRIDE;
+    let mask = (1 << bits_per_word) - 1;
+    let shift = segment.first % WORD_BITS;
+    let words = &mut dst.words[segment.first / WORD_BITS..];
+    let mut index = 0;
+    for offset in (0..segment.source.len()).step_by(WORD_BITS) {
+        let width = (segment.source.len() - offset).min(WORD_BITS);
+        let word = input.read(WordShape {
+            bit: segment.source.start + offset,
+            width: width as u8,
+        });
+        for bit in (0..width).step_by(bits_per_word) {
+            let take = (width - bit).min(bits_per_word);
+            let spaced = spread::<STRIDE>((word >> bit) & mask);
+            words[index] |= spaced << shift;
+            // An unaligned lane can spill into the next word.
+            if shift + (take - 1) * STRIDE >= WORD_BITS {
+                words[index + 1] |= spaced >> (WORD_BITS - shift);
+            }
+            index += 1;
+        }
     }
 }
 
@@ -495,5 +581,63 @@ impl Shared {
             .iter()
             .fold(F::ZERO, |acc, meta| acc + eval_update_block(meta));
         tmpl_sum + upd_sum
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_order_matches_bit_order_at_unaligned_boundaries() {
+        for stride in [2, 4, 8, 16, 32, 64, 128] {
+            let group_start = 6;
+            let lane_len = 69;
+            let group_end = group_start + stride * lane_len;
+            let len = group_end + 75;
+            let mut segments = vec![
+                Segment {
+                    source: 0..3,
+                    first: 0,
+                    stride: 2,
+                },
+                Segment {
+                    source: 3..6,
+                    first: 1,
+                    stride: 2,
+                },
+            ];
+            segments.extend((0..stride).map(|lane| {
+                let start = group_start + lane * lane_len;
+                Segment {
+                    source: start..start + lane_len,
+                    first: group_start + lane,
+                    stride,
+                }
+            }));
+            segments.push(Segment {
+                source: group_end..len,
+                first: group_end,
+                stride: 1,
+            });
+            let order = SlotOrder {
+                segments,
+                prefix: group_end,
+            };
+
+            let bits: Vec<_> = (0..len)
+                .map(|i| (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 60 & 1 != 0)
+                .collect();
+            let mut packed = Packed::new(len);
+            for (bit, &value) in bits.iter().enumerate() {
+                packed
+                    .write(WordShape { bit, width: 1 }, u64::from(value))
+                    .unwrap();
+            }
+            let actual = order.reorder_packed(&packed, len).unwrap();
+            for (bit, expected) in order.reorder(&bits).into_iter().enumerate() {
+                assert_eq!(actual.bit(bit), expected, "stride {stride}, bit {bit}");
+            }
+        }
     }
 }

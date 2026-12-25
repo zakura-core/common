@@ -14,7 +14,7 @@ use alloc::collections::BTreeMap as HashMap;
 use ff::PrimeField;
 use pasta_curves::Fp;
 
-use super::layout::CellAddress;
+use super::{layout::CellAddress, relation::Packed};
 
 #[cfg(feature = "experimental-circuit")]
 mod eval;
@@ -520,11 +520,16 @@ impl BinaryCircuit {
         self.bits
     }
 
+    /// Whether the serial evaluator uses a compiled schedule.
+    pub(super) fn uses_serial_schedule(&self) -> bool {
+        self.compact.is_none() && self.hidden.is_empty()
+    }
+
     /// Make the evaluation schedule now, so that the first evaluation does
     /// not. It is a function of the circuit alone.
     #[cfg(feature = "std")]
     pub(crate) fn prepare_evaluation(&self) -> Result<(), &'static str> {
-        if self.compact.is_some() || !self.hidden.is_empty() {
+        if !self.uses_serial_schedule() {
             return Ok(());
         }
         self.evaluation
@@ -565,6 +570,18 @@ impl BinaryCircuit {
             .as_deref()
     }
 
+    #[cfg(feature = "experimental-circuit")]
+    fn parallel_evaluation(&self) -> Option<&eval::EvalPlan> {
+        self.eval_plan
+            .get_or_init(|| eval::EvalPlan::build(self).map(Arc::new))
+            .as_deref()
+    }
+
+    #[cfg(feature = "experimental-circuit")]
+    pub(super) fn has_parallel_evaluation(&self) -> bool {
+        self.parallel_evaluation().is_some()
+    }
+
     /// Evaluate into `u8` witness bits (`0`/`1`) and append product operand pairs directly.
     #[cfg(feature = "experimental-circuit")]
     pub(crate) fn evaluate_into_u8(
@@ -576,10 +593,7 @@ impl BinaryCircuit {
             let bits = compact.evaluate_recording_products(values, |pair| operands.push(pair))?;
             return Ok(bits.into_iter().map(u8::from).collect());
         }
-        if let Some(plan) = self
-            .eval_plan
-            .get_or_init(|| eval::EvalPlan::build(self).map(Arc::new))
-        {
+        if let Some(plan) = self.parallel_evaluation() {
             return plan.evaluate_u8(self, values, operands);
         }
         let bits = self.evaluate_recording_products_serial(values, |pair| operands.push(pair))?;
@@ -597,10 +611,7 @@ impl BinaryCircuit {
             return compact.evaluate_recording_products(values, record);
         }
         #[cfg(feature = "experimental-circuit")]
-        if let Some(plan) = self
-            .eval_plan
-            .get_or_init(|| eval::EvalPlan::build(self).map(Arc::new))
-        {
+        if let Some(plan) = self.parallel_evaluation() {
             let mut record = record;
             let mut ops = Vec::with_capacity(self.products.len());
             let bits = plan.evaluate_u8(self, values, &mut ops)?;
@@ -620,13 +631,35 @@ impl BinaryCircuit {
         if let Some(compact) = &self.compact {
             return compact.evaluate_recording_products(values, record);
         }
-        if values.len() != self.inputs.len() {
-            return Err("binary input length mismatch");
-        }
         // The schedule packs no gates in a circuit with temporary products, so
         // it would only repeat the tables: 2 GB for a 5x5 payment's circuit.
         if !self.hidden.is_empty() {
             return self.evaluate_gates(values, record);
+        }
+        self.evaluate_schedule(values, record)
+            .map(|bits| bits.unpack(self.bits))
+    }
+
+    /// Evaluate the serial schedule and retain its packed witness words.
+    pub(super) fn evaluate_packed(
+        &self,
+        values: &[bool],
+        record: impl FnMut([bool; 2]),
+    ) -> Result<Packed, &'static str> {
+        debug_assert!(self.uses_serial_schedule());
+        let words = self
+            .evaluate_schedule(values, record)?
+            .into_words(self.bits);
+        Ok(Packed { words })
+    }
+
+    fn evaluate_schedule(
+        &self,
+        values: &[bool],
+        record: impl FnMut([bool; 2]),
+    ) -> Result<evaluation::Bits, &'static str> {
+        if values.len() != self.inputs.len() {
+            return Err("binary input length mismatch");
         }
         #[cfg(feature = "std")]
         let program = self
@@ -651,7 +684,7 @@ impl BinaryCircuit {
             let mut expected = Vec::with_capacity(pairs.len());
             let reference = self.evaluate_gates(values, |pair| expected.push(pair))?;
             assert!(
-                bits == reference && pairs == expected,
+                bits.agrees_with(&reference) && pairs == expected,
                 "the evaluation program disagrees with the gates"
             );
             Ok(bits)

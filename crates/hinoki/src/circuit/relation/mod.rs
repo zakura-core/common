@@ -108,7 +108,7 @@ impl Packed {
         ((self.words[index] >> shift) | hi) & at.max() as u64
     }
 
-    fn write(&mut self, at: WordShape, value: u64) -> Result<(), &'static str> {
+    pub(super) fn write(&mut self, at: WordShape, value: u64) -> Result<(), &'static str> {
         if u128::from(value) > at.max() {
             return Err("integer witness exceeds its width");
         }
@@ -889,6 +889,47 @@ impl Relation {
         })
     }
 
+    fn compact_witness_words(
+        &self,
+        inputs: &[bool],
+        record: impl FnMut([bool; 2]),
+    ) -> Result<Option<Packed>, &'static str> {
+        let Some(compact) = &self.binary.compact else {
+            return Ok(None);
+        };
+        if self
+            .separated_binary
+            .as_ref()
+            .is_some_and(|p| p.has_order())
+        {
+            return Ok(None);
+        }
+        let words = compact.evaluate_packed_recording_products(inputs, record)?;
+        Ok(Some(Packed { words }))
+    }
+
+    fn place_witness_words(
+        &self,
+        binary: &Packed,
+        packed: &mut Packed,
+    ) -> Result<(), &'static str> {
+        if let Some(placement) = &self.separated_binary {
+            return placement.pack_witness_words(binary, packed);
+        }
+        for (i, &word) in binary.words.iter().enumerate() {
+            let offset = i * WORD_BITS;
+            let width = (self.binary.bit_count() - offset).min(WORD_BITS);
+            packed.write(
+                WordShape {
+                    bit: self.binary_start + offset,
+                    width: width as u8,
+                },
+                word,
+            )?;
+        }
+        Ok(())
+    }
+
     #[cfg(feature = "experimental-circuit")]
     pub(crate) fn witness_from_advice_par(
         &self,
@@ -902,33 +943,16 @@ impl Relation {
         let mut packed = Packed::new(self.bits);
         let mut binary_operands =
             Vec::with_capacity(self.binary.product_count() + self.binary.temporary_count());
-        let used_compact_packed = if let Some(compact) = &self.binary.compact
-            && self
-                .separated_binary
-                .as_ref()
-                .is_none_or(|p| !p.has_order())
+        if let Some(binary) =
+            self.compact_witness_words(inputs, |pair| binary_operands.push(pair))?
         {
-            let words = compact
-                .evaluate_packed_recording_products(inputs, |pair| binary_operands.push(pair))?;
-            if let Some(placement) = &self.separated_binary {
-                placement.pack_witness_words(&words, &mut packed)?;
-            } else {
-                for (i, &word) in words.iter().enumerate() {
-                    let width = (self.binary.bits - i * WORD_BITS).min(WORD_BITS);
-                    packed.write(
-                        WordShape {
-                            bit: self.binary_start + i * WORD_BITS,
-                            width: width as u8,
-                        },
-                        word,
-                    )?;
-                }
-            }
-            true
+            self.place_witness_words(&binary, &mut packed)?;
+        } else if self.binary.uses_serial_schedule() && !self.binary.has_parallel_evaluation() {
+            let binary = self
+                .binary
+                .evaluate_packed(inputs, |pair| binary_operands.push(pair))?;
+            self.place_witness_words(&binary, &mut packed)?;
         } else {
-            false
-        };
-        if !used_compact_packed {
             let binary_bits = self.binary.evaluate_into_u8(inputs, &mut binary_operands)?;
             if let Some(placement) = &self.separated_binary {
                 placement.pack_witness_u8(&binary_bits, &mut packed)?;
@@ -1116,34 +1140,19 @@ impl Relation {
         let mut packed = Packed::new(self.bits);
         let mut binary_operands =
             Vec::with_capacity(self.binary.product_count() + self.binary.temporary_count());
-        let used_compact_packed = if cfg!(feature = "experimental-circuit")
-            && let Some(compact) = &self.binary.compact
-            && self
-                .separated_binary
-                .as_ref()
-                .is_none_or(|p| !p.has_order())
-        {
-            let words = compact
-                .evaluate_packed_recording_products(inputs, |pair| binary_operands.push(pair))?;
-            if let Some(placement) = &self.separated_binary {
-                placement.pack_witness_words(&words, &mut packed)?;
-            } else {
-                for (i, &word) in words.iter().enumerate() {
-                    let width = (self.binary.bits - i * WORD_BITS).min(WORD_BITS);
-                    packed.write(
-                        WordShape {
-                            bit: self.binary_start + i * WORD_BITS,
-                            width: width as u8,
-                        },
-                        word,
-                    )?;
-                }
-            }
-            true
+        let compact = if cfg!(feature = "experimental-circuit") {
+            self.compact_witness_words(inputs, |pair| binary_operands.push(pair))?
         } else {
-            false
+            None
         };
-        if !used_compact_packed {
+        if let Some(binary) = compact {
+            self.place_witness_words(&binary, &mut packed)?;
+        } else if self.binary.uses_serial_schedule() {
+            let binary = self
+                .binary
+                .evaluate_packed(inputs, |pair| binary_operands.push(pair))?;
+            self.place_witness_words(&binary, &mut packed)?;
+        } else {
             let binary_bits = self
                 .binary
                 .evaluate_recording_products(inputs, |pair| binary_operands.push(pair))?;
