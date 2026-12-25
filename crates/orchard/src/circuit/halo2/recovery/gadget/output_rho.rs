@@ -94,11 +94,13 @@ mod tests {
     #[test]
     fn the_hash_takes_the_name_of_the_pool() {
         let nullifier = [7; FIELD_BYTES];
-        let message = [&b"Orchard\0"[..], &nullifier].concat();
-        assert_eq!(
-            integer(Pool::Orchard, &nullifier),
-            integers(DOMAIN, CURVE_ID, &message).unwrap()[0]
-        );
+        for (pool, name) in [(Pool::Orchard, b"Orchard\0"), (Pool::Sapling, b"Sapling\0")] {
+            let message = [&name[..], &nullifier].concat();
+            assert_eq!(
+                integer(pool, &nullifier),
+                integers(DOMAIN, CURVE_ID, &message).unwrap()[0]
+            );
+        }
     }
 
     #[test]
