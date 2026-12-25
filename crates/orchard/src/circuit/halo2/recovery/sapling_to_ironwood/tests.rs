@@ -1,7 +1,7 @@
 //! Checks of the SaplingToIronwood circuit and of its proof.
 
 use jubjub::Fr;
-use sapling::keys::{ExpandedSpendingKey, FullViewingKey, NullifierDerivingKey};
+use sapling::keys::{ExpandedSpendingKey, FullViewingKey, NullifierDerivingKey, SaplingIvk};
 use zip32::ChildIndex;
 
 use crate::backend::ff::{Field, PrimeField};
@@ -215,6 +215,25 @@ fn only_a_pre_quantum_statement_takes_a_key_without_its_derivation() {
     circuit.pre_quantum = Value::known(false);
     assert!(pallas_accepts(&circuit, &instance));
     assert!(!proves_with(&key, &circuit, &instance));
+}
+
+#[test]
+fn a_spend_authorizing_key_of_zero_has_no_proof() {
+    // The `ak` of a zero `ask` is the identity. Send the notes to addresses of the viewing
+    // keys with that `ak`, so that nothing else is wrong with the statement.
+    let mut keys = child_keys();
+    keys.authority = SpendAuthority::Underived(Fr::ZERO);
+    let ak = keys.authority.ak();
+    let (honest, _) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    for ((address, _), input) in keys.recipients.iter_mut().zip(&honest.inputs) {
+        let (input, _) = known(input.as_ref()).unwrap();
+        let ivk = SaplingIvk(input.open(&ak).unwrap().ivk);
+        *address = ivk.to_payment_address(*address.diversifier()).unwrap();
+    }
+    let (circuit, instance) = fixture_with(keys, FIXTURE_INPUTS, FIXTURE_OUTPUTS, |_| {}, |_| {});
+    assert!(instance.pre_quantum);
+    assert!(!pallas_accepts(&circuit, &instance));
+    assert!(!proves(&circuit, &instance));
 }
 
 #[test]

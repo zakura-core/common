@@ -29,7 +29,8 @@
 //! note's full viewing key can make such a statement for it, so consensus has to limit the
 //! total that they take out of the Sapling pool, which is the sum of their public Sapling
 //! balances. The flag does not affect the balances: an address still fixes the viewing key
-//! and the nullifier of its notes.
+//! and the nullifier of its notes. The key cannot be zero, as the spend validating key of a
+//! Sapling spend cannot be the identity.
 //!
 //! # Division between the relations
 //!
@@ -319,6 +320,10 @@ impl SaplingToIronwood {
             derived.map(|(_, ask)| scalar_digits(&ask)),
         )?;
         let ak = edwards.fixed_sum(layouter.namespace(|| "ak"), &Bases::get().spend, &digits)?;
+        // Sapling refuses an `ak` of small order. This one is a multiple of a generator of
+        // the subgroup, so that leaves the identity, which a pre-quantum statement could
+        // reach with an `ask` of zero.
+        edwards.nonzero(layouter.namespace(|| "ak is not the identity"), ak.u())?;
         encode(edwards, layouter.namespace(|| "encoded ak"), &ak)
     }
 
