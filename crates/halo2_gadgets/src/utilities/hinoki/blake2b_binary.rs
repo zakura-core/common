@@ -150,23 +150,9 @@ fn finish_256s(
     Ok(h)
 }
 
-/// The initial BLAKE2s-256 state of a hash at an address in a tree. The personalization is
-/// `domain`, then `position` as a little-endian word.
-fn addressed_state_s(
-    circuit: &BinaryCircuitBuilder,
-    domain: [u8; 4],
-    position: &Word<32>,
-) -> Result<State<32>, &'static str> {
-    let mut personalization = [0; 8];
-    personalization[..domain.len()].copy_from_slice(&domain);
-    let mut h = initial_state_s(&personalization);
-    let word = try_word(|bit| circuit.xor(&h[7][bit], &position[bit]))?;
-    h[7] = word;
-    Ok(h)
-}
-
-/// Hash as [`hash_256s`] does, at an address in a tree that the circuit computes. The
-/// personalization is the four bytes of `domain`, then `position` as a little-endian word.
+/// Like [`hash_256s`], with a fixed four-byte prefix and a circuit-supplied
+/// second personalization word. The salt stays zero. For recovery tree
+/// addresses use [`hash_256s_leaf_at`] or [`hash_256s_node_at`].
 ///
 /// # Errors
 ///
@@ -177,11 +163,53 @@ pub fn hash_256s_at(
     position: &[BinaryWire; 32],
     message: &[BinaryWire],
 ) -> Result<[[BinaryWire; 32]; 8], &'static str> {
-    let h = addressed_state_s(circuit, domain, position)?;
+    let mut personalization = [0; 8];
+    personalization[..domain.len()].copy_from_slice(&domain);
+    let mut h = initial_state_s(&personalization);
+    h[7] = try_word(|bit| circuit.xor(&h[7][bit], &position[bit]))?;
     finish_256s(circuit, h, message)
 }
 
-/// Hash the 32-byte children of a tree node at the address that [`hash_256s_at`] describes.
+/// Fixed parameters for a layer of a position-bound BLAKE2s tree.
+#[derive(Clone, Copy, Debug)]
+pub struct TreeDomain {
+    /// The eight-byte personalization identifying the tree.
+    pub personalization: [u8; 8],
+    /// The first little-endian salt word. The upper three bytes are zero.
+    pub layer: u8,
+}
+
+impl TreeDomain {
+    /// BLAKE2s places salt in words 4 and 5, before personalization in 6 and 7.
+    fn initial_state(
+        self,
+        circuit: &BinaryCircuitBuilder,
+        position: &Word<32>,
+    ) -> Result<State<32>, &'static str> {
+        let mut h = initial_state_s(&self.personalization);
+        h[4] = constant_word(u64::from(IV_S[4] ^ u32::from(self.layer)));
+        h[5] = try_word(|bit| circuit.xor(&h[5][bit], &position[bit]))?;
+        Ok(h)
+    }
+}
+
+/// Hash a byte-aligned leaf with the tree's personalization and the little-endian
+/// salt words `layer` and `position`. The message may span multiple blocks.
+///
+/// # Errors
+///
+/// Rejects incomplete bytes, foreign wires or a full builder.
+pub fn hash_256s_leaf_at(
+    circuit: &mut BinaryCircuitBuilder,
+    domain: TreeDomain,
+    position: &[BinaryWire; 32],
+    message: &[BinaryWire],
+) -> Result<[[BinaryWire; 32]; 8], &'static str> {
+    let h = domain.initial_state(circuit, position)?;
+    finish_256s(circuit, h, message)
+}
+
+/// Hash two 32-byte children at a tree position using the selected domain.
 /// If `has_right` is zero, the message is `left` alone, and `right` has no effect.
 ///
 /// # Errors
@@ -189,7 +217,7 @@ pub fn hash_256s_at(
 /// Rejects children of another length, foreign wires or a full builder.
 pub fn hash_256s_node_at(
     circuit: &mut BinaryCircuitBuilder,
-    domain: [u8; 4],
+    domain: TreeDomain,
     position: &[BinaryWire; 32],
     [left, right]: [&[BinaryWire]; 2],
     has_right: &BinaryWire,
@@ -201,12 +229,12 @@ pub fn hash_256s_node_at(
     for wire in left.iter().chain(right).chain([has_right]) {
         circuit.validate(wire)?;
     }
-    let mut h = addressed_state_s(circuit, domain, position)?;
+    let mut h = domain.initial_state(circuit, position)?;
     // Give the layer byte and position fixed slots so all levels share rounds.
-    for bit in &mut h[6][24..] {
+    for bit in &mut h[4][..u8::BITS as usize] {
         *bit = circuit.assign(core::mem::take(bit), None)?;
     }
-    h[7] = commit_word(circuit, h[7].clone())?;
+    h[5] = commit_word(circuit, h[5].clone())?;
     compress(
         circuit,
         &mut h,
@@ -1257,7 +1285,10 @@ mod tests {
                     assert!(
                         hash_256s_node_at(
                             &mut builder,
-                            [0; 4],
+                            TreeDomain {
+                                personalization: [0; 8],
+                                layer: 0
+                            },
                             &position,
                             children,
                             &BinaryWire::constant(present)
@@ -1295,7 +1326,46 @@ mod tests {
     }
 
     #[test]
-    fn an_address_is_a_personalization() {
+    fn salted_node_matches_blake2s() {
+        // Python hashlib.blake2s with salt = struct.pack("<II", layer, position).
+        let domain = TreeDomain {
+            personalization: *b"testTree",
+            layer: 3,
+        };
+        let position = 0x8123_4560;
+        let block: [u8; 64] = array::from_fn(|i| i as u8);
+        let vectors: [(bool, [u8; 32]); 2] = [
+            (
+                false,
+                [
+                    234, 123, 62, 166, 120, 219, 92, 76, 63, 182, 163, 213, 168, 27, 120, 133, 56,
+                    241, 194, 79, 12, 211, 61, 255, 117, 33, 255, 180, 194, 132, 174, 97,
+                ],
+            ),
+            (
+                true,
+                [
+                    24, 84, 32, 160, 44, 252, 173, 125, 72, 181, 139, 7, 68, 214, 52, 175, 141, 35,
+                    102, 75, 254, 174, 127, 68, 104, 32, 139, 182, 166, 152, 234, 25,
+                ],
+            ),
+        ];
+        for (present, expected) in vectors {
+            let actual = evaluate_256s(
+                &block,
+                position,
+                present,
+                |circuit, message, position, has_right| {
+                    let (left, right) = message.split_at(message.len() / 2);
+                    hash_256s_node_at(circuit, domain, position, [left, right], has_right)
+                },
+            );
+            assert_eq!(actual, message_bits(&expected).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn varying_personalization_matches_fixed_bytes() {
         const DOMAIN: [u8; 4] = *b"tree";
         let position = 0x8123_4567u32;
         let mut personalization = [0; 8];
@@ -1317,19 +1387,27 @@ mod tests {
             );
             assert_eq!(actual, expected(&bytes[..len]), "{len} bytes");
         }
-        // Without its right child, a node hashes the left one alone.
-        for (has_right, len) in [(true, 64), (false, 32)] {
-            let actual = evaluate_256s(
-                &bytes[..64],
-                position,
-                has_right,
-                |circuit, message, position, has_right| {
-                    let (left, right) = message.split_at(message.len() / 2);
-                    hash_256s_node_at(circuit, DOMAIN, position, [left, right], has_right)
-                },
-            );
-            assert_eq!(actual, expected(&bytes[..len]), "{len} bytes");
-        }
+    }
+
+    #[test]
+    fn salted_leaf_spans_two_blocks() {
+        let bytes: [u8; 116] = array::from_fn(|i| i as u8);
+        let domain = TreeDomain {
+            personalization: *b"testTree",
+            layer: 255,
+        };
+        let bits = evaluate_256s(
+            &bytes,
+            0x8123_4567,
+            false,
+            |circuit, message, position, _| hash_256s_leaf_at(circuit, domain, position, message),
+        );
+        // Independent Python hashlib vector with the same two little-endian salt words.
+        let expected = [
+            210, 14, 46, 180, 223, 209, 135, 63, 198, 1, 239, 200, 69, 192, 55, 157, 111, 5, 94,
+            225, 201, 164, 183, 132, 129, 140, 130, 227, 192, 65, 203, 12,
+        ];
+        assert_eq!(bits, message_bits(&expected).collect::<Vec<_>>());
     }
 
     #[test]
