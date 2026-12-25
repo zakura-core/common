@@ -52,6 +52,21 @@ fn proves_with(key: &SaplingRecoveryKey, circuit: &SaplingToIronwood, instance: 
         .is_ok_and(|proof| key.decode_and_verify(&instance.to_halo2_instance(), &proof.to_bytes()))
 }
 
+/// Whether Hinoki proves the witness under `key` with `bits` as the witness of the binary
+/// relation, and the proof verifies.
+fn proves_with_bits(
+    key: &SaplingRecoveryKey,
+    circuit: &SaplingToIronwood,
+    instance: &Instance,
+    bits: &[bool],
+) -> bool {
+    let public = instance.to_halo2_instance();
+    let columns = instance_refs(&public);
+    key.key
+        .prove_circuit_with_binary(circuit, &columns, bits)
+        .is_ok_and(|proof| key.key.verify(&columns, &proof))
+}
+
 #[test]
 fn the_model_derives_what_sapling_derives() {
     let child = parent().derive_child(ChildIndex::hardened(5));
@@ -137,7 +152,14 @@ fn recovers_sapling_notes_under_a_spending_key() {
         |_| {},
         |_| {},
     );
-    assert!(proves(&circuit, &instance));
+    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
+    assert!(proves_with(&key, &circuit, &instance));
+
+    // A spending key adds nothing of a parent's to the hash: with a parent's `ask` of
+    // one in the witness, after the selector and the spending key, the key is the same.
+    let mut bits = key.witness_bits(&circuit).unwrap();
+    bits[1 + KEY_BYTES * 8] = true;
+    assert!(proves_with_bits(&key, &circuit, &instance, &bits));
 }
 
 #[test]
