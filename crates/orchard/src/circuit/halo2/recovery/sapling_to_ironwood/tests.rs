@@ -202,14 +202,19 @@ fn only_a_pre_quantum_statement_takes_a_key_without_its_derivation() {
     let (mut circuit, mut instance) =
         fixture_with(keys, FIXTURE_INPUTS, FIXTURE_OUTPUTS, |_| {}, |_| {});
     assert!(instance.pre_quantum);
-    assert!(proves(&circuit, &instance));
+    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
+    let proof = key.prove(&circuit, &instance).unwrap().to_bytes();
+    assert!(key.decode_and_verify(&instance.to_halo2_instance(), &proof));
+
+    // The proof does not verify as one of a statement without the flag.
+    instance.pre_quantum = false;
+    assert!(!key.decode_and_verify(&instance.to_halo2_instance(), &proof));
 
     // Claim a derived key instead, in the public input and in the witness.
-    instance.pre_quantum = false;
     assert!(!pallas_accepts(&circuit, &instance));
     circuit.pre_quantum = Value::known(false);
     assert!(pallas_accepts(&circuit, &instance));
-    assert!(!proves(&circuit, &instance));
+    assert!(!proves_with(&key, &circuit, &instance));
 }
 
 #[test]
