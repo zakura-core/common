@@ -138,7 +138,8 @@ The application supplies binary gates and binds bit intervals to Halo 2 cells
 at key generation. The Pallas circuit recomputes the note commitment coordinate
 `cmx` and uses the note's `rho`. The binary circuit hashes `cmx || rho` and
 follows the supplied BLAKE2s-256 Merkle path. Recovery trees personalize BLAKE2s
-with an eight-byte pool tag, `ZcashIRW` for Ironwood and `ZcashORC` for Orchard.
+with an eight-byte pool tag, `ZcashIRW` for Ironwood, `ZcashORC` for Orchard,
+and `ZcashSAP` for Sapling.
 The deterministic salt is `LE32(layer) || LE32(position)`, where the position is the index of
 the leftmost leaf under the node, counting dummy outputs. A leaf uses
 layer 255 and its own position. Parents use layers 0 through 31 from
