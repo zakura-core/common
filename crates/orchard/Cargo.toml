@@ -39,6 +39,8 @@ nonempty = { version = "0.11", default-features = false }
 once_cell = { version = "1", features = ["race", "alloc"], default-features = false }
 proptest = { version = ">=1.0.0, <1.7.0", optional = true }
 rand = { version = "0.10", default-features = false }
+# The key switch device prover's key, zstd decoded in pure Rust.
+ruzstd = { version = "0.8", default-features = false, optional = true }
 sapling = { workspace = true, features = ["wallet"], optional = true }
 serde = { version = "1.0", features = ["derive"], default-features = false }
 subtle = { version = "2.6", default-features = false }
@@ -65,6 +67,8 @@ rand = { version = "0.10", features = ["thread_rng"], default-features = false }
 rand_chacha = "0.10"
 rayon = "1"
 shardtree = "0.6"
+# Compresses the key switch device key the tests pin and write.
+zstd = "0.13"
 
 zcash_note_encryption = { workspace = true, features = ["alloc", "pre-zip-212"] }
 
@@ -94,8 +98,9 @@ std = ["corez/std", "sensei?/std", "orchard-legacy?/std"]
 test-dependencies = ["wallet", "sensei?/test-dependencies", "orchard-legacy?/test-dependencies", "proptest", "rand/std", "rand/std_rng"]
 # Enables witness replacement in the Recovery circuit tests.
 test-rigidity = ["orchard-legacy?/test-rigidity"]
-# Lets the key switch authorization tests write the device prover's data again.
-test-device-key = ["hinoki?/device-key"]
+# Lets the key switch authorization tests check the shipped device key, and write the
+# device prover's data again.
+test-device-key = ["hinoki/device-key", "key-switch-device"]
 # Backend-specific components and typed witnesses for external circuit composition.
 circuit-composition = ["backend-halo2", "prover"]
 unstable-frost = ["dep:visibility"]
@@ -112,6 +117,9 @@ hardware-wallet = []
 # backend. The Bonsai Lite tests use temporary products. The recovery circuits
 # themselves use the ordinary layout.
 recovery-circuit = ["backend-halo2", "circuit", "dep:blake2s_simd", "dep:hinoki", "dep:jubjub", "dep:sapling", "hardware-wallet", "orchard-legacy/hinoki-temporary-products", "test-dependencies"]
+# The key switch authorization prover a hardware wallet runs without `std`, with the
+# key it proves from. See `hardware_wallet::device`.
+key-switch-device = ["backend-halo2", "dep:hinoki", "dep:ruzstd", "hardware-wallet", "hinoki/device-prover", "orchard-legacy/device-prover"]
 weighted-merkle = []
 x86_64-asm = ["sensei?/x86_64-asm", "orchard-legacy?/x86_64-asm"]
 aarch64-asm = ["sensei?/aarch64-asm", "orchard-legacy?/aarch64-asm"]
@@ -153,6 +161,10 @@ required-features = ["test-dependencies", "circuit", "zip32-addresses"]
 [[test]]
 name = "join_split"
 required-features = ["recovery-circuit"]
+
+[[test]]
+name = "key_switch_device"
+required-features = ["key-switch-device"]
 
 [[test]]
 name = "composition_api"

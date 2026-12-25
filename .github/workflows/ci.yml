@@ -795,8 +795,24 @@ jobs:
         run: >-
           cargo +stable test --verbose --release
           -p zakura-orchard
-          --features recovery-circuit,test-rigidity
+          --features recovery-circuit,test-rigidity,test-device-key
           --lib recovery::
+      # A hardware wallet builds `key-switch-device` alone, for a target that the no_std
+      # job compiles and no job can run. The two steps below pin one proof: the first
+      # verifies it as a phone does, and the second makes it in the device's feature
+      # set, where Hinoki builds without std.
+      - name: Verify the key switch device prover's pinned proof
+        run: >-
+          cargo +stable test --verbose --release
+          -p zakura-orchard
+          --features recovery-circuit,test-rigidity,test-device-key
+          --test key_switch_device
+      - name: Run the key switch device prover in a device's feature set
+        run: >-
+          cargo +stable test --verbose --release
+          -p zakura-orchard
+          --no-default-features --features backend-halo2,key-switch-device
+          --test key_switch_device
       - name: Verify working directory is clean
         run: git diff --exit-code
 
@@ -1178,6 +1194,13 @@ jobs:
         run: >-
           cargo +1.97.0 build -p zakura-orchard
           --no-default-features --features backend-${{ matrix.backend }}
+          --target ${{ matrix.target }}
+          --verbose
+      - name: Build the key switch device prover
+        if: matrix.backend == 'halo2' && matrix.target == 'thumbv7em-none-eabihf'
+        run: >-
+          cargo +1.97.0 build -p zakura-orchard
+          --no-default-features --features backend-halo2,key-switch-device
           --target ${{ matrix.target }}
           --verbose
 

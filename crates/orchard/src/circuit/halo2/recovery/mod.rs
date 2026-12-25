@@ -1,6 +1,6 @@
 //! The recovery statements and the key switch proofs.
 
-#[cfg(feature = "recovery-circuit")]
+#[cfg(any(feature = "recovery-circuit", feature = "key-switch-device"))]
 mod gadget;
 #[cfg(feature = "recovery-circuit")]
 mod ironwood_join_split;
