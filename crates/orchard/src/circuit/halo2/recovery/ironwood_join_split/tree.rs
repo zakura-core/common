@@ -286,3 +286,62 @@ fn blake2s_tree_vectors() {
     assert_eq!(anchor.root, root);
     assert_eq!(anchor.to_bytes(), root);
 }
+
+/// Frozen Python hashlib vectors for trees of several notes. Each half of the leaf at a
+/// position holds that position as four little-endian bytes, eight times over.
+#[test]
+fn trees_of_several_notes_match_frozen_vectors() {
+    let leaf = |position: u32| {
+        let bytes: [u8; FIELD_BYTES] = core::array::from_fn(|i| position.to_le_bytes()[i % 4]);
+        LegacyLeaf {
+            cmx: ExtractedNoteCommitment::from_bytes(&bytes).unwrap(),
+            rho: Rho::from_bytes(&bytes).unwrap(),
+        }
+    };
+    let tree = |notes: u32| RecoveryTree::build((0..notes).map(leaf)).unwrap();
+    for (notes, root) in [
+        (
+            1,
+            "84ff9c378b2a0340c67b93225a2333139ea4c07b74a25e4a155b32363beda504",
+        ),
+        (
+            2,
+            "db0968fc1aeb90acfaac8c2354bb0cceedfa7470c707abc36984c7f7e55b23db",
+        ),
+        (
+            3,
+            "82e18b7a6f70276dc03454d80a2c152372bf109bb57b26fe543748223a815e82",
+        ),
+        (
+            5,
+            "ea6c0e05452d82bbb2511208bc20de1df1161d806a726c55d58cec67e8a9a29e",
+        ),
+        (
+            8,
+            "3bf7c3a616ca9d01ea8af04b75408b301f51213ad3810c5751a45e48ceea050e",
+        ),
+        (
+            13,
+            "d7b4ecf47efa4ac71d888832bf0462f097b74b6e34cf04b290c94522b7085268",
+        ),
+    ] {
+        assert_eq!(
+            hex::encode(tree(notes).anchor().root),
+            root,
+            "{notes} notes"
+        );
+    }
+
+    // The path of the note at position 9 in the tree of 13 notes.
+    let tree = tree(13);
+    let path = tree.path(9, leaf(9)).unwrap();
+    let siblings = path.siblings.iter().flatten().map(hex::encode);
+    assert!(siblings.eq([
+        "3d5efbbd0371adbf4d99f949a77c7e9d760e508c79eda205e7197613c9faf901",
+        "1a6e225f13bc67830462a2654ee4b7e2b6ad0a008c4e8463e58946ae2d26c5ec",
+        "f085229aa0ea3e211e6c65094648bc4ec31c94f8b9a6620673c11903ac4f40d6",
+        "b14e9829ea1d93ff9453e0734ab0ab6032f06805e36c46647b4a1235e5e047ab",
+    ]));
+    assert!(path.siblings[4..].iter().all(Option::is_none));
+    assert_eq!(path.native_root().unwrap(), tree.anchor().root);
+}

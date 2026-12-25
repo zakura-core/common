@@ -7,7 +7,7 @@ use rand::{SeedableRng, rngs::StdRng};
 use super::super::{
     api::{
         JoinSplitInput, JoinSplitKey, JoinSplitProof, JoinSplitStatement, JoinSplitWitness,
-        JoinSplitWitnessError,
+        JoinSplitWitnessError, MissingLeftSibling,
     },
     tree::{DEPTH, DIGEST_BYTES, LegacyLeaf, RecoveryAnchor, RecoveryTree},
 };
@@ -191,6 +191,61 @@ fn a_note_without_value_needs_no_path() {
     assert_eq!(witness.statement().value_balance, ValueSum::from(-3));
     let proof = key().prove(&witness, &SIGHASH).unwrap();
     assert!(key().verify(witness.statement(), &SIGHASH, &proof));
+}
+
+#[test]
+fn a_proof_opens_paths_with_and_without_absent_siblings() {
+    let wallet = Wallet::new();
+    let note = wallet.notes[0];
+    let sibling = Some([9; DIGEST_BYTES]);
+    let left_siblings_only = |position: u32| {
+        core::array::from_fn(|level| sibling.filter(|_| position >> level & 1 == 1))
+    };
+    let position = 0x8000_0005;
+    let paths = [
+        (position, left_siblings_only(position)),
+        (position, [sibling; DEPTH]),
+    ];
+    let roots = paths.map(|(position, siblings)| {
+        let input = JoinSplitInput::new(note, position, siblings).unwrap();
+        let anchor = input.root();
+        let outputs = [4, 0].map(|value| (wallet.recipient(0), NoteValue::from_raw(value)));
+        let inputs = [input, wallet.filler()];
+        let witness = JoinSplitWitness::new(wallet.sk, anchor, inputs, outputs, rng()).unwrap();
+        let proof = key().prove(&witness, &SIGHASH).unwrap();
+        assert!(key().verify(witness.statement(), &SIGHASH, &proof));
+        anchor
+    });
+    assert_ne!(roots[0], roots[1]);
+}
+
+#[test]
+fn a_path_needs_every_sibling_on_the_left() {
+    let note = Wallet::new().notes[0];
+    for level in 0..DEPTH {
+        let mut siblings = [Some([9; DIGEST_BYTES]); DEPTH];
+        siblings[level] = None;
+        let on_the_right = 1 << level;
+        assert_eq!(
+            JoinSplitInput::new(note, on_the_right, siblings).unwrap_err(),
+            MissingLeftSibling
+        );
+        assert!(JoinSplitInput::new(note, !on_the_right, siblings).is_ok());
+    }
+}
+
+#[test]
+fn a_path_leads_to_the_anchor_only_from_its_own_position() {
+    let wallet = Wallet::new();
+    for (index, note) in wallet.notes.iter().enumerate() {
+        let siblings = wallet.siblings(index);
+        // Every position in the tree, and the same place in the tree's other half.
+        for position in [0, 1, 2, 3, index as u32 | 1 << 31] {
+            let input = JoinSplitInput::new(*note, position, siblings);
+            let leads_to_anchor = input.is_ok_and(|input| input.root() == wallet.tree.anchor());
+            assert_eq!(leads_to_anchor, position == index as u32);
+        }
+    }
 }
 
 #[test]
