@@ -190,9 +190,27 @@ impl Hashes {
         self.node(g, pos.address(4, 0, &number(0)), &roots)
     }
 }
+
+/// The bytes that frame a signing context: a zero, then its length. Bonsai's signer and
+/// verifier refuse a context of more than 255 bytes, which doesn't fit that byte.
+fn context_header(context: &[u8]) -> [u8; 2] {
+    let length = u8::try_from(context.len()).expect("a Bonsai context is at most 255 bytes");
+    [0, length]
+}
+
+/// A cast would wrap the length, and hash a long context as a short one and more message.
+#[test]
+#[should_panic(expected = "a Bonsai context is at most 255 bytes")]
+fn a_context_too_long_for_its_length_byte_is_refused() {
+    use bonsai_reference::lite::MAX_CONTEXT_BYTES;
+
+    assert_eq!(context_header(&[0; MAX_CONTEXT_BYTES]), [0, u8::MAX]);
+    context_header(&[0; MAX_CONTEXT_BYTES + 1]);
+}
+
 fn message_digest(g: &mut Builder, context: &[u8], tx: &[Wire], pk: &[Wire], r: &[Wire]) -> Bits {
     let seed = &pk[..NODE];
-    let header = bytes(&[0, context.len() as u8]);
+    let header = bytes(&context_header(context));
     let message = [r, pk, &header, &bytes(context), tx].concat();
     let inner = temporary::hash(g, MESSAGE_DOMAIN, &message).unwrap();
     temporary::hash(g, DIGEST_DOMAIN, &[r, seed, &inner].concat()).unwrap()
@@ -377,6 +395,9 @@ const SIG_BYTES: usize =
 /// Gates that check a Bonsai Lite signature on `tx` under the signing context `context`,
 /// returning a bit set when it fails. The chain values of `sig` come in the order that
 /// [`witness::pack`] puts them.
+///
+/// Panics unless `tx` is a digest of [`SIGHASH_BYTES`] bytes and `context` has at most
+/// 255 bytes, which is all that Bonsai's signer takes.
 pub(in super::super) fn signature(
     g: &mut Builder,
     context: &[u8],
@@ -384,6 +405,9 @@ pub(in super::super) fn signature(
     pk: &[Wire],
     sig: &[Wire],
 ) -> Wire {
+    // The gates would hash a `tx` of any length, but `witness::pack` takes only a digest.
+    // A `pk` or `sig` of the wrong length already fails below.
+    assert_eq!(tx.len(), SIGHASH_BYTES * 8);
     let heights = HEIGHTS;
     let (seed, root) = pk.split_at(NODE);
     let (r, rest) = sig.split_at(NODE);
