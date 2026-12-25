@@ -28,9 +28,6 @@ pub(crate) use halo2::gadget::{
 };
 
 pub use crate::Proof;
-/// A checked fixture for benchmarking the experimental Ironwood recovery prover.
-#[cfg(feature = "recovery-circuit")]
-pub use crate::recovery::RecoveryBenchmarkFixture;
 /// The notes of an IronwoodJoinSplit with their paths, and its public values.
 #[cfg(feature = "recovery-circuit")]
 pub use crate::recovery::{JoinSplitInstance, JoinSplitWitness};
@@ -44,6 +41,9 @@ pub use crate::recovery::{
 /// The rehashed note commitment tree of ZIP 2005 that an IronwoodJoinSplit spends from.
 #[cfg(feature = "recovery-circuit")]
 pub use crate::recovery::{LegacyLeaf, RecoveryAnchor, RecoveryPath, RecoveryTree};
+/// Checked fixtures for benchmarking the experimental recovery provers.
+#[cfg(feature = "recovery-circuit")]
+pub use crate::recovery::{OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture};
 #[cfg(feature = "prover")]
 pub(crate) use selected::Circuit;
 #[cfg(feature = "prover")]

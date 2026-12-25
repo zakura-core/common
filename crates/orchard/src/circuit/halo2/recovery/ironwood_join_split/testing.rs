@@ -149,17 +149,6 @@ pub(super) fn fixture_with_output_rho<const N: usize>(
         let seed = RandomSeed::from_bytes(*note.rseed().as_bytes(), &rho).unwrap();
         Note::from_parts(note.recipient(), note.value(), rho, seed, NoteVersion::V3).unwrap()
     });
-    let output_notes = notes_out.each_ref().map(|note| {
-        let g_d = note.recipient().g_d();
-        let pk_d = note.recipient().pk_d().inner();
-        OutputNote {
-            g_d: Value::known(g_d.to_affine()),
-            pk_d: Value::known(pk_d.to_affine()),
-            value: Value::known(note.value()),
-            rho: Value::known(note.rho()),
-            rseed: Value::known(*note.rseed()),
-        }
-    });
     let instance = Instance {
         anchor: tree.anchor(),
         nullifiers,
@@ -170,7 +159,7 @@ pub(super) fn fixture_with_output_rho<const N: usize>(
     let circuit = IronwoodJoinSplit {
         sk: Value::known(sk),
         inputs: input_notes,
-        outputs: output_notes,
+        outputs: notes_out.each_ref().map(OutputNote::known),
     };
     (circuit, instance)
 }
