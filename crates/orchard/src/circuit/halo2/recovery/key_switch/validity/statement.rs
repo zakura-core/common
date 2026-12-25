@@ -33,18 +33,19 @@ use crate::backend::halo2_proofs::{
     plonk::{Circuit, Column, ConstraintSystem, Error, Instance as InstanceColumn},
 };
 
-use super::{
-    Config, FIELD_BYTES, Fp, InputNote, KEY_BYTES, KeyWords, OutputNote, join_split, key_bytes,
-    viewing_keys,
-};
-use crate::{
-    hardware_wallet::{
-        KEY_COMMITMENT_EXTRA_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, KeyCommitmentExtra,
-        KeyCommitmentTrapdoor,
+use crate::backend::pasta_curves::pallas::Base as Fp;
+
+use super::super::{
+    super::ironwood_join_split::{
+        Config, FIELD_BYTES, InputNote, KeyWords, OutputNote, join_split, key_bytes, viewing_keys,
     },
-    keys::FullViewingKey,
-    recovery::key_switch::statement::key_commitment,
+    hardware_wallet::{
+        KEY_BYTES, KEY_COMMITMENT_EXTRA_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS,
+        KeyCommitmentExtra, KeyCommitmentTrapdoor,
+    },
+    statement::key_commitment,
 };
+use crate::keys::FullViewingKey;
 
 /// The key switch validity circuit, with its private inputs.
 pub(super) struct KeySwitchValidity {

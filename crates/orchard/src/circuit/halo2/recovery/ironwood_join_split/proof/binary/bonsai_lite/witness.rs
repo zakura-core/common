@@ -5,7 +5,7 @@
 
 use super::{
     BYTES, CHAINS, DIGEST_DOMAIN, FORS_BYTES, FORS_HEIGHT, HEIGHTS, KEY, MESSAGE_DOMAIN, SIG_BYTES,
-    SIGHASH_BYTES, SWITCH_BITS, TREES, WOTS_DOMAIN, switch_sources,
+    SIGHASH_BYTES, SWITCH_BITS, TREES, WOTS_DOMAIN, context_header, switch_sources,
 };
 use alloc::vec::Vec;
 use core::array::from_fn;
@@ -120,7 +120,8 @@ impl Tree<'_> {
 
 /// Given a native signature, reorder only the chain values. There is no mode
 /// selector or validity shortcut: malformed fixed-width inputs also go through
-/// the circuit so the differential tests can observe its failure bit.
+/// the circuit so the differential tests can observe its failure bit. A `context` of
+/// more than 255 bytes panics, as it does in the gates.
 pub(in super::super::super) fn pack(
     context: &[u8],
     tx: &[u8; SIGHASH_BYTES],
@@ -134,7 +135,7 @@ pub(in super::super::super) fn pack(
         .to_state()
         .update(randomizer)
         .update(pk)
-        .update(&[0, context.len() as u8])
+        .update(&context_header(context))
         .update(context)
         .update(tx)
         .finalize();

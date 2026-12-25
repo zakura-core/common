@@ -65,7 +65,7 @@ pub(super) fn lengths(inputs: usize, outputs: usize) -> Vec<usize> {
 
 /// The call lengths of a key switch validity statement: the JoinSplit's without the
 /// calls on `sk`, then the commitment's.
-pub(super) fn validity_lengths() -> Vec<usize> {
+pub(crate) fn validity_lengths() -> Vec<usize> {
     let mut lengths = lengths(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS).split_off(SPENDING_KEY_CALLS);
     lengths.push(COMMITMENT_PREIMAGE_BYTES);
     lengths
@@ -102,7 +102,7 @@ pub(super) fn capture<const N: usize, const BINARY_BLAKE2B: bool>(
 
 /// Encode the hash inputs of a key switch validity statement, in the order of its
 /// synthesis. `commitment` is the preimage of its key commitment.
-pub(super) fn capture_validity(
+pub(crate) fn capture_validity(
     witness: &JoinSplitWitness<KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS>,
     commitment: Vec<u8>,
 ) -> Result<Vec<Vec<u8>>, &'static str> {

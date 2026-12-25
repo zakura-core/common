@@ -33,7 +33,7 @@
 //!
 //! - The specification is a draft. It leaves open the ZIP numbers in the hashes' domains,
 //!   the height of the tree, and the number of inputs. The [`static_tree`] says how its
-//!   hash differs from the specification's.
+//!   hash and its positions differ from the specification's.
 //! - An input whose diversified base is the identity has no witness. The specification
 //!   gives a constant for this case. No input is known that reaches it.
 //! - The statement does not check the authentication tag of the ciphertext, the memo, or
