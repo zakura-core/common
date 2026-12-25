@@ -6,7 +6,8 @@
 //! on the chain instead. The leaves of the pool's [`static_tree`] hash each note
 //! commitment with its ephemeral key and ciphertext. Once, the circuit derives the spend
 //! authorizing key by hashing, from a spending key or by one step of ZIP 32 from a
-//! parent's key. For each input, it:
+//! parent's key, unless the statement is [pre-quantum](#pre-quantum-statements). For each
+//! input, it:
 //!
 //! - takes a nullifier deriving key in the subgroup, and derives the incoming viewing key;
 //! - derives the key of the note ciphertext from that key and the ephemeral key, and so
@@ -20,6 +21,17 @@
 //!
 //! The output notes are those of the [IronwoodJoinSplit] statement, with the `rho` of
 //! [`output_rho`](mod@output_rho). Sapling and Ironwood each have a public value balance.
+//!
+//! # Pre-quantum statements
+//!
+//! A user can have a spend authorizing key and not the secret it derives from, such as an
+//! extended spending key that was exported without its wallet's seed. A public flag marks a
+//! statement that takes the key itself. Whoever can find discrete logarithms and has a
+//! note's full viewing key can make such a statement for it, so consensus has to limit the
+//! total that they take out of the Sapling pool, which is the sum of their public Sapling
+//! balances. The flag does not affect the balances: an address still fixes the viewing key
+//! and the nullifier of its notes. The key cannot be zero, as the spend validating key of a
+//! Sapling spend cannot be the identity.
 //!
 //! # Division between the relations
 //!
@@ -38,6 +50,8 @@
 //!   the height of the tree, the numbers of inputs and outputs, and which lead byte is
 //!   allowed at which position. This model allows both everywhere. The [`static_tree`]
 //!   says how its hash differs from the specification's.
+//! - The specification has a limit on the Sapling balance of each statement as a public
+//!   input, and no flag. Here the limit on pre-quantum statements is for consensus to keep.
 //! - An ephemeral key or a diversified base that is not encoded canonically in its leaf
 //!   or its hash has no witness, as in the protocol since NU5 (ZIP 216). What the
 //!   statement needs of points of small order is not settled.
@@ -97,9 +111,10 @@ use native::{
     scalar_digits, words,
 };
 
-// The rows of the primary column after the anchor: the limbs of each nullifier, and then
-// the commitment of each output.
+// The rows of the primary column after the anchor: the limbs of each nullifier, the
+// commitment of each output, and the pre-quantum flag.
 const COMMITMENT_ROW: usize = NULLIFIER_ROW + NOTES * ROOT_LIMBS;
+const PRE_QUANTUM_ROW: usize = COMMITMENT_ROW + NOTES;
 
 /// The rows of the balance column.
 const SAPLING_BALANCE_ROW: usize = BALANCE_ROW;
@@ -120,6 +135,8 @@ const FIXED_DIGITS_REGION: &str = "Sapling recovery fixed base digits";
 const WORDS_REGION: &str = "Sapling recovery words";
 /// The limbs of a nullifier.
 const NULLIFIER_REGION: &str = "Sapling recovery nullifier";
+/// The flag of a pre-quantum statement.
+const PRE_QUANTUM_REGION: &str = "Sapling recovery pre-quantum flag";
 /// A cell that is one. The binary relation binds it to the conjunction of its conditions.
 const CONDITIONS_REGION: &str = "Sapling recovery conditions";
 
@@ -226,6 +243,8 @@ fn clear_cofactor(
 
 /// The SaplingToIronwood circuit, with its private inputs.
 struct SaplingToIronwood {
+    /// Whether the statement takes `ask` without its derivation.
+    pre_quantum: Value<bool>,
     authority: Value<SpendAuthority>,
     /// Each input note, with what the statement derives for it.
     inputs: [Value<(InputNote, Opened)>; NOTES],
@@ -254,19 +273,35 @@ impl SaplingToIronwood {
             Some(Value::known((input, opened)))
         });
         Some(Self {
+            pre_quantum: Value::known(matches!(authority, SpendAuthority::Underived(_))),
             authority: Value::known(authority),
             inputs: [first?, second?],
             outputs,
         })
     }
 
-    /// Spend authority: derive `ask` by hashing, and give the binary relation `ak`.
+    /// Spend authority: give the binary relation the flag that says whether `ask` has to be
+    /// derived, what it needs to derive it by hashing, and `ak`.
     fn derive_ak(
         &self,
         config: &Config,
         mut layouter: impl Layouter<Fp>,
         edwards: &Edwards<Fq>,
     ) -> Result<(), Error> {
+        let shared = &config.shared;
+        let pre_quantum = layouter.assign_region(
+            || PRE_QUANTUM_REGION,
+            |mut region| {
+                region.witness(
+                    || "pre-quantum flag",
+                    shared.membership,
+                    0,
+                    || self.pre_quantum.map(|flag| Fp::from(u64::from(flag))),
+                )
+            },
+        )?;
+        layouter.constrain_instance(pre_quantum.cell(), shared.primary, PRE_QUANTUM_ROW)?;
+
         let derived = self.authority.as_ref().map(SpendAuthority::ask);
         let hash = config.words.witness(
             layouter.namespace(|| "ask hash"),
@@ -281,6 +316,10 @@ impl SaplingToIronwood {
             derived.map(|(_, ask)| scalar_digits(&ask)),
         )?;
         let ak = edwards.fixed_sum(layouter.namespace(|| "ak"), &Bases::get().spend, &digits)?;
+        // Sapling refuses an `ak` of small order. This one is a multiple of a generator of
+        // the subgroup, so that leaves the identity, which a pre-quantum statement could
+        // reach with an `ask` of zero.
+        edwards.nonzero(layouter.namespace(|| "ak is not the identity"), ak.u())?;
         encode(edwards, layouter.namespace(|| "encoded ak"), &ak)
     }
 
@@ -457,6 +496,7 @@ impl Circuit<Fp> for SaplingToIronwood {
 
     fn without_witnesses(&self) -> Self {
         Self {
+            pre_quantum: Value::unknown(),
             authority: Value::unknown(),
             inputs: core::array::from_fn(|_| Value::unknown()),
             outputs: core::array::from_fn(|_| OutputNote::unknown()),
@@ -550,6 +590,9 @@ struct Instance {
     nullifiers: [[u8; FIELD_BYTES]; NOTES],
     /// The extracted commitment of each Ironwood output.
     commitments: [ExtractedNoteCommitment; NOTES],
+    /// Whether the statement takes a spend authorizing key without its derivation. Consensus
+    /// has to limit the total of `sapling_balance` over these.
+    pre_quantum: bool,
     /// The transaction digest that the proof is made over.
     sighash: [u8; SIGHASH_BYTES],
     /// The value leaving the Sapling pool.
@@ -559,12 +602,13 @@ struct Instance {
 }
 
 impl Instance {
-    /// The instance columns: the limbs of the anchor and of each nullifier and then the
-    /// commitments, the transaction digest, and the balances.
+    /// The instance columns: the limbs of the anchor and of each nullifier, the commitments
+    /// and then the pre-quantum flag, the transaction digest, and the balances.
     fn to_halo2_instance(&self) -> Vec<Vec<Fp>> {
         let mut primary = self.anchor.limbs().to_vec();
         primary.extend(self.nullifiers.iter().flat_map(|nf| nullifier_limbs(*nf)));
         primary.extend(self.commitments.iter().map(|cmx| cmx.inner()));
+        primary.push(Fp::from(u64::from(self.pre_quantum)));
         let mut balances = [ValueSum::zero(); BALANCES];
         balances[SAPLING_BALANCE_ROW] = self.sapling_balance;
         balances[IRONWOOD_BALANCE_ROW] = self.ironwood_balance;

@@ -20,7 +20,7 @@ use super::super::{
 };
 use super::{
     BALANCES, CONDITIONS_REGION, COORDINATE_REGION, FIXED_DIGITS_REGION, Instance,
-    NULLIFIER_REGION, SaplingToIronwood, VARIABLE_DIGITS_REGION, WORDS_REGION,
+    NULLIFIER_REGION, PRE_QUANTUM_REGION, SaplingToIronwood, VARIABLE_DIGITS_REGION, WORDS_REGION,
     binary::{Cells, compile, witness_input, witness_keys},
 };
 
@@ -47,7 +47,7 @@ impl SaplingRecoveryKey {
         // binds them.
         let [mut coordinates, mut variable_digits, mut fixed_digits] = [(); 3].map(|()| Vec::new());
         let [mut words, mut nullifiers, mut roots] = [(); 3].map(|()| Vec::new());
-        let mut conditions = None;
+        let [mut pre_quantum, mut conditions] = [None; 2];
         CircuitLayout::from_circuit(row_log(NOTES), circuit, |region, name, cell| {
             match name {
                 COORDINATE_REGION => coordinates.push(cell),
@@ -56,6 +56,7 @@ impl SaplingRecoveryKey {
                 WORDS_REGION => words.push(cell),
                 NULLIFIER_REGION => nullifiers.push(cell),
                 ROOT_REGION => roots.push(cell),
+                PRE_QUANTUM_REGION => pre_quantum = Some(cell),
                 CONDITIONS_REGION => conditions = Some(cell),
                 _ => {}
             }
@@ -72,6 +73,7 @@ impl SaplingRecoveryKey {
             words,
             nullifiers,
             roots,
+            pre_quantum: pre_quantum.ok_or("missing the cell of the pre-quantum flag")?,
             conditions: conditions.ok_or("missing the cell of the conditions")?,
         };
         let binary = compile(&cells, &hashes.finish()?)?;
@@ -80,7 +82,7 @@ impl SaplingRecoveryKey {
             row_log(NOTES),
             circuit,
             TRANSCRIPT_DOMAIN,
-            shape(1 + NOTES, NOTES, BALANCES),
+            shape(1 + NOTES, NOTES, 1, BALANCES),
             binary,
             PROFILE,
         )?;
@@ -106,9 +108,10 @@ impl SaplingRecoveryKey {
 
     /// Encode the witness of the binary relation.
     pub(super) fn witness_bits(&self, circuit: &SaplingToIronwood) -> Result<Vec<bool>, String> {
+        let pre_quantum = preimages::known(circuit.pre_quantum)?;
         let authority = preimages::known(circuit.authority.as_ref())?;
         let mut bits = Vec::with_capacity(self.input_bits);
-        bits.extend(witness_keys(authority));
+        bits.extend(witness_keys(pre_quantum, authority));
         for input in &circuit.inputs {
             let (input, opened) = preimages::known(input.as_ref())?;
             bits.extend(witness_input(input, opened));

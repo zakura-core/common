@@ -1,7 +1,7 @@
 //! Checks of the SaplingToIronwood circuit and of its proof.
 
 use jubjub::Fr;
-use sapling::keys::{ExpandedSpendingKey, FullViewingKey, NullifierDerivingKey};
+use sapling::keys::{ExpandedSpendingKey, FullViewingKey, NullifierDerivingKey, SaplingIvk};
 use zip32::ChildIndex;
 
 use crate::backend::ff::{Field, PrimeField};
@@ -172,9 +172,10 @@ fn recovers_sapling_notes_under_a_spending_key() {
     assert!(proves_with(&key, &circuit, &instance));
 
     // A spending key adds nothing of a parent's to the hash: with a parent's `ask` of
-    // one in the witness, after the selector and the spending key, the key is the same.
+    // one in the witness, after the flag, the selector and the spending key, the key is
+    // the same.
     let mut bits = key.witness_bits(&circuit).unwrap();
-    bits[1 + KEY_BYTES * 8] = true;
+    bits[2 + KEY_BYTES * 8] = true;
     assert!(proves_with_bits(&key, &circuit, &instance, &bits));
 }
 
@@ -191,6 +192,77 @@ fn a_scalar_is_the_reduction_of_its_hash() {
 fn the_conditions_of_the_binary_relation_have_to_hold() {
     // The binary relation binds one cell to the conjunction of its conditions.
     assert!(pallas_refuses_a_lie("hold", 0));
+}
+
+#[test]
+fn only_a_pre_quantum_statement_takes_a_key_without_its_derivation() {
+    // The holder of an exported key has the child's `ask`, and not its parent's key.
+    let mut keys = child_keys();
+    keys.authority = SpendAuthority::Underived(keys.authority.ask().1);
+    let (mut circuit, mut instance) =
+        fixture_with(keys, FIXTURE_INPUTS, FIXTURE_OUTPUTS, |_| {}, |_| {});
+    assert!(instance.pre_quantum);
+    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
+    let proof = key.prove(&circuit, &instance).unwrap().to_bytes();
+    assert!(key.decode_and_verify(&instance.to_halo2_instance(), &proof));
+
+    // The proof does not verify as one of a statement without the flag.
+    instance.pre_quantum = false;
+    assert!(!key.decode_and_verify(&instance.to_halo2_instance(), &proof));
+
+    // Claim a derived key instead, in the public input and in the witness.
+    assert!(!pallas_accepts(&circuit, &instance));
+    circuit.pre_quantum = Value::known(false);
+    assert!(pallas_accepts(&circuit, &instance));
+    assert!(!proves_with(&key, &circuit, &instance));
+}
+
+#[test]
+fn a_spend_authorizing_key_of_zero_has_no_proof() {
+    // The `ak` of a zero `ask` is the identity. Send the notes to addresses of the viewing
+    // keys with that `ak`, so that nothing else is wrong with the statement.
+    let mut keys = child_keys();
+    keys.authority = SpendAuthority::Underived(Fr::ZERO);
+    let ak = keys.authority.ak();
+    let (honest, _) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    for ((address, _), input) in keys.recipients.iter_mut().zip(&honest.inputs) {
+        let (input, _) = known(input.as_ref()).unwrap();
+        let ivk = SaplingIvk(input.open(&ak).unwrap().ivk);
+        *address = ivk.to_payment_address(*address.diversifier()).unwrap();
+    }
+    let (circuit, instance) = fixture_with(keys, FIXTURE_INPUTS, FIXTURE_OUTPUTS, |_| {}, |_| {});
+    assert!(instance.pre_quantum);
+    assert!(!pallas_accepts(&circuit, &instance));
+    assert!(!proves(&circuit, &instance));
+}
+
+#[test]
+fn the_public_flag_is_the_bit_that_selects_the_key() {
+    // The binary relation takes `ask` as it is when the first bit of its witness is set.
+    // That bit is bound to the cell of the public flag, and nothing else refuses a witness
+    // in which the two differ. First, a key as it is without the flag.
+    let mut keys = child_keys();
+    keys.authority = SpendAuthority::Underived(keys.authority.ask().1);
+    let (mut circuit, mut instance) =
+        fixture_with(keys, FIXTURE_INPUTS, FIXTURE_OUTPUTS, |_| {}, |_| {});
+    let key = SaplingRecoveryKey::from_circuit(&circuit).unwrap();
+    assert!(proves_with(&key, &circuit, &instance));
+    instance.pre_quantum = false;
+    circuit.pre_quantum = Value::known(false);
+    assert!(pallas_accepts(&circuit, &instance));
+    let mut bits = key.witness_bits(&circuit).unwrap();
+    bits[0] = true;
+    assert!(!proves_with_bits(&key, &circuit, &instance, &bits));
+
+    // Then a derived key with the flag.
+    let (mut circuit, mut instance) = fixture(FIXTURE_INPUTS, FIXTURE_OUTPUTS);
+    assert!(proves_with(&key, &circuit, &instance));
+    instance.pre_quantum = true;
+    circuit.pre_quantum = Value::known(true);
+    assert!(pallas_accepts(&circuit, &instance));
+    let mut bits = key.witness_bits(&circuit).unwrap();
+    bits[0] = false;
+    assert!(!proves_with_bits(&key, &circuit, &instance, &bits));
 }
 
 #[test]

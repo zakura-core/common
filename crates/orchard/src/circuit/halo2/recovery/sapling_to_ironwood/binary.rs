@@ -53,6 +53,7 @@ pub(super) struct Cells {
     pub(super) words: Vec<CellAddress>,
     pub(super) nullifiers: Vec<CellAddress>,
     pub(super) roots: Vec<CellAddress>,
+    pub(super) pre_quantum: CellAddress,
     pub(super) conditions: CellAddress,
 }
 
@@ -90,7 +91,7 @@ pub(super) fn compile(
         roots: cells.roots.iter(),
         conditions: Vec::new(),
     };
-    let ak = relation.derive_ak()?;
+    let ak = relation.derive_ak(cells.pre_quantum)?;
     while relation.coordinates.len() != 0 {
         relation.open(&ak)?;
     }
@@ -297,8 +298,12 @@ impl Relation<'_> {
         Ok(scalar[..SCALAR_BITS].to_vec())
     }
 
-    /// Derive `ask` in one of two ways, and return the encoding of `ak`.
-    fn derive_ak(&mut self) -> Result<Vec<BinaryWire>, &'static str> {
+    /// Derive `ask` in one of two ways, or take any `ask` if the bit that this binds to
+    /// `pre_quantum` is set. Return the encoding of `ak`.
+    fn derive_ak(&mut self, pre_quantum: CellAddress) -> Result<Vec<BinaryWire>, &'static str> {
+        let underived = self.circuit.input()?;
+        self.circuit
+            .bind(pre_quantum, slice::from_ref(&underived))?;
         let from_spending_key = self.circuit.input()?;
         let sk = self.inputs(KEY_BITS)?;
         let [ask, nsk, ovk, dk, chain_code] = [(); 5].map(|()| self.inputs(KEY_BITS));
@@ -338,7 +343,10 @@ impl Relation<'_> {
             .iter()
             .map(|bit| circuit.and(bit, &zip32))
             .collect::<Result<Vec<_>, _>>()?;
-        let ask = add_scalars(circuit, &reduced, &addend)?;
+        let derived = add_scalars(circuit, &reduced, &addend)?;
+        // Nothing else depends on the parent's key in a pre-quantum statement, so its `ask`
+        // holds the one that the prover has.
+        let ask = select(circuit, &underived, &ask[..SCALAR_BITS], &derived)?;
         self.digits(FIXED_WINDOW, &ask)?;
         self.point()
     }
@@ -453,7 +461,7 @@ fn point_bits(point: &AffinePoint) -> impl Iterator<Item = bool> {
 
 /// Encode the witness of the key derivation in the order that [`Relation::derive_ak`]
 /// allocates it.
-pub(super) fn witness_keys(authority: &SpendAuthority) -> Vec<bool> {
+pub(super) fn witness_keys(pre_quantum: bool, authority: &SpendAuthority) -> Vec<bool> {
     let mut parts = [[0; KEY_BYTES]; 6];
     let mut index = 0;
     match authority {
@@ -469,8 +477,10 @@ pub(super) fn witness_keys(authority: &SpendAuthority) -> Vec<bool> {
             parts[1..].copy_from_slice(&[ask.to_repr(), nsk.to_repr(), *ovk, *dk, *chain_code]);
             index = *child;
         }
+        SpendAuthority::Underived(ask) => parts[1] = ask.to_repr(),
     }
-    let mut bits = vec![matches!(authority, SpendAuthority::SpendingKey(_))];
+    let from_spending_key = matches!(authority, SpendAuthority::SpendingKey(_));
+    let mut bits = vec![pre_quantum, from_spending_key];
     bits.extend(message_bits(parts.as_flattened()));
     bits.extend(message_bits(&index.to_le_bytes()).take(INDEX_BITS));
     let (hash, _) = authority.ask();
