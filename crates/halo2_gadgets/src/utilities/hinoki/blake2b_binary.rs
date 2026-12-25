@@ -177,6 +177,83 @@ pub fn hash_256s_with_shared_rounds(
     Ok(digest)
 }
 
+/// The initial BLAKE2s-256 state of a hash at an address in a tree. The personalization is
+/// `domain`, then `position` as a little-endian word.
+fn addressed_state_s(
+    circuit: &BinaryCircuitBuilder,
+    domain: [u8; 4],
+    position: &Word<32>,
+) -> Result<State<32>, &'static str> {
+    let mut personalization = [0; 8];
+    personalization[..domain.len()].copy_from_slice(&domain);
+    let mut h = initial_state_s(&personalization);
+    let word = try_word(|bit| circuit.xor(&h[7][bit], &position[bit]))?;
+    h[7] = word;
+    Ok(h)
+}
+
+/// Hash as [`hash_256s`] does, at an address in a tree that the circuit computes. The
+/// personalization is the four bytes of `domain`, then `position` as a little-endian word.
+///
+/// # Errors
+///
+/// Rejects incomplete bytes, foreign wires or a full builder.
+pub fn hash_256s_at(
+    circuit: &mut BinaryCircuitBuilder,
+    domain: [u8; 4],
+    position: &[BinaryWire; 32],
+    message: &[BinaryWire],
+) -> Result<[[BinaryWire; 32]; 8], &'static str> {
+    let h = addressed_state_s(circuit, domain, position)?;
+    let mut h = hash_blocks(circuit, h, 0, message, CompressionLayout::Standard)?;
+    for word in &mut h {
+        *word = commit_word(circuit, word.clone())?;
+    }
+    Ok(h)
+}
+
+/// Hash the 32-byte children of a tree node at the address that [`hash_256s_at`] describes.
+/// If `has_right` is zero, the message is `left` alone, and `right` has no effect.
+///
+/// # Errors
+///
+/// Rejects children of another length, foreign wires or a full builder.
+pub fn hash_256s_node_at(
+    circuit: &mut BinaryCircuitBuilder,
+    domain: [u8; 4],
+    position: &[BinaryWire; 32],
+    [left, right]: [&[BinaryWire]; 2],
+    has_right: &BinaryWire,
+) -> Result<[[BinaryWire; 32]; 8], &'static str> {
+    const CHILD_BITS: usize = BLOCK_WORDS * 32 / 2;
+    if left.len() != CHILD_BITS || right.len() != CHILD_BITS {
+        return Err("a BLAKE2s tree node has 32-byte children");
+    }
+    for wire in left {
+        circuit.validate(wire)?;
+    }
+    let mut block = left.to_vec();
+    for bit in right {
+        block.push(circuit.and(bit, has_right)?);
+    }
+    let mut h = addressed_state_s(circuit, domain, position)?;
+    let count = block.len() / u8::BITS as usize;
+    let layout = CompressionLayout::Standard;
+    compress(
+        circuit,
+        &mut h,
+        &block,
+        count,
+        Some(has_right),
+        true,
+        layout,
+    )?;
+    for word in &mut h {
+        *word = commit_word(circuit, word.clone())?;
+    }
+    Ok(h)
+}
+
 type State<const W: usize = WORD_BITS> = [Word<W>; DIGEST_WORDS];
 
 /// The constrained chaining value after one non-final BLAKE2b-512 block.
@@ -216,6 +293,7 @@ impl BlockPrefix {
             &mut h,
             block,
             BLOCK_BYTES,
+            None,
             false,
             CompressionLayout::Standard,
         )?;
@@ -303,16 +381,28 @@ fn hash_blocks<const W: usize>(
         let end = ((index + 1) * block_bits).min(message.len());
         let bits = &message[index * block_bits..end];
         let count = prefix_bytes + end / u8::BITS as usize;
-        compress(circuit, &mut h, bits, count, index + 1 == blocks, layout)?;
+        compress(
+            circuit,
+            &mut h,
+            bits,
+            count,
+            None,
+            index + 1 == blocks,
+            layout,
+        )?;
     }
     Ok(h)
 }
 
+/// Compress one block. `count` is the number of message bytes up to its end. If
+/// `second_half` is there and zero, the message stops halfway through the block, and the
+/// caller has cleared the bits after that.
 fn compress<const W: usize>(
     circuit: &mut BinaryCircuitBuilder,
     h: &mut State<W>,
     bits: &[BinaryWire],
     count: usize,
+    second_half: Option<&BinaryWire>,
     last: bool,
     layout: CompressionLayout,
 ) -> Result<(), &'static str> {
@@ -337,6 +427,16 @@ fn compress<const W: usize>(
             constant_word(iv[i - DIGEST_WORDS])
         }
     });
+    if let Some(second_half) = second_half {
+        let half_bytes = BLOCK_WORDS * W / u8::BITS as usize / 2;
+        let changed = count ^ (count - half_bytes);
+        let absent = circuit.xor(second_half, &BinaryWire::constant(true))?;
+        for (i, bit) in state[DIGEST_WORDS + COUNTER_WORD].iter_mut().enumerate() {
+            if changed >> i & 1 == 1 {
+                *bit = circuit.xor(bit, &absent)?;
+            }
+        }
+    }
     let words = match layout {
         CompressionLayout::Aligned if bits.len() == BLOCK_WORDS * W => {
             // Keep each aligned tree input in a committed slot.
@@ -1197,6 +1297,69 @@ mod tests {
         for range in [end..end + 1, end..0] {
             let mut builder = BinaryCircuitBuilder::new();
             assert!(hash_256s_with_shared_rounds(&mut builder, &tag, &[], range).is_err());
+        }
+    }
+
+    /// The digest of `hash` for a message, a position and a flag that are all inputs.
+    fn evaluate_256s(
+        message: &[u8],
+        position: u32,
+        flag: bool,
+        hash: impl FnOnce(
+            &mut BinaryCircuitBuilder,
+            &[BinaryWire],
+            &Word<32>,
+            &BinaryWire,
+        ) -> Result<State<32>, &'static str>,
+    ) -> Vec<bool> {
+        let mut builder = BinaryCircuitBuilder::new().with_constant_folding();
+        let mut inputs: Vec<_> = message_bits(message).collect();
+        let message: Vec<_> = inputs.iter().map(|_| builder.input().unwrap()).collect();
+        let address = array::from_fn(|_| builder.input().unwrap());
+        let wire = builder.input().unwrap();
+        inputs.extend((0..32).map(|bit| position >> bit & 1 == 1));
+        inputs.push(flag);
+        let digest = hash(&mut builder, &message, &address, &wire).unwrap();
+        let slots = digest.map(|word| word.map(|bit| builder.wire_index(&bit).unwrap()));
+        let bits = builder.build().unwrap().evaluate(&inputs).unwrap();
+        slots.into_iter().flatten().map(|slot| bits[slot]).collect()
+    }
+
+    #[test]
+    fn an_address_is_a_personalization() {
+        const DOMAIN: [u8; 4] = *b"tree";
+        let position = 0x8123_4567u32;
+        let mut personalization = [0; 8];
+        personalization[..4].copy_from_slice(&DOMAIN);
+        personalization[4..].copy_from_slice(&position.to_le_bytes());
+        let expected = |message: &[u8]| {
+            evaluate_256s(message, 0, false, |circuit, message, _, _| {
+                hash_256s(circuit, &personalization, message)
+            })
+        };
+        // One block that is not full, and two blocks.
+        let bytes: [u8; 116] = array::from_fn(|i| i as u8);
+        for len in [0, 33, 116] {
+            let actual = evaluate_256s(
+                &bytes[..len],
+                position,
+                false,
+                |circuit, message, position, _| hash_256s_at(circuit, DOMAIN, position, message),
+            );
+            assert_eq!(actual, expected(&bytes[..len]), "{len} bytes");
+        }
+        // Without its right child, a node hashes the left one alone.
+        for (has_right, len) in [(true, 64), (false, 32)] {
+            let actual = evaluate_256s(
+                &bytes[..64],
+                position,
+                has_right,
+                |circuit, message, position, has_right| {
+                    let (left, right) = message.split_at(message.len() / 2);
+                    hash_256s_node_at(circuit, DOMAIN, position, [left, right], has_right)
+                },
+            );
+            assert_eq!(actual, expected(&bytes[..len]), "{len} bytes");
         }
     }
 

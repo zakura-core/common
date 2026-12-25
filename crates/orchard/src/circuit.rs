@@ -28,14 +28,14 @@ pub(crate) use halo2::gadget::{
 };
 
 pub use crate::Proof;
-/// A checked fixture for benchmarking the experimental Ironwood recovery prover.
-#[cfg(feature = "recovery-circuit")]
-pub use crate::recovery::RecoveryBenchmarkFixture;
 /// The experimental key switch authorization ZKP, which a hardware wallet makes.
 #[cfg(feature = "recovery-circuit")]
 pub use crate::recovery::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
+/// Checked fixtures for benchmarking the experimental recovery provers.
+#[cfg(feature = "recovery-circuit")]
+pub use crate::recovery::{OrchardRecoveryBenchmarkFixture, RecoveryBenchmarkFixture};
 #[cfg(feature = "prover")]
 pub(crate) use selected::Circuit;
 #[cfg(feature = "prover")]
