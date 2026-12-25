@@ -15,7 +15,15 @@ const FIELDS_PER_BATCH: usize = 512;
 ))]
 mod blake2s_neon;
 
+// AVX2 is detected at runtime, which needs `std`.
+#[cfg(all(feature = "std", target_arch = "x86_64", target_endian = "little"))]
+pub(crate) mod blake2s_avx2;
+
 const WORK_DOMAIN: &str = "Halo2 BitZ opening proof of work v1";
+
+// The sumcheck rounds grind under their own domain. The batched search
+// hashes the same message, so both read the label from here.
+pub(crate) const SUMCHECK_WORK_DOMAIN: &str = "zcash/halo2-blake2s-bitz/work/v1";
 
 const HEADER_LEN: usize = 1 + size_of::<u64>();
 
@@ -101,6 +109,13 @@ impl Blake2sTranscript {
         ))]
         if (12..=32).contains(&bits) {
             return blake2s_neon::first_nonce(digest, bits);
+        }
+        // The AVX2 search declines when the CPU lacks AVX2.
+        #[cfg(all(feature = "std", target_arch = "x86_64", target_endian = "little"))]
+        if (12..=32).contains(&bits)
+            && let Some(nonce) = blake2s_avx2::first_nonce(digest, bits, true)
+        {
+            return Some(nonce);
         }
         let seed = Self::work_seed(digest, bits);
         (0..=u64::MAX).find(|&nonce| Self::valid_work(&seed, nonce, bits))
