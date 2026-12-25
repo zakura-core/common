@@ -678,16 +678,15 @@ impl Program {
                         core::array::from_fn(|i| own.get(i).is_some_and(|form| form.lags != 0));
                     // The outputs before the current gate, the most recent
                     // in the top bit. The first gates of the run read the
-                    // slots before it in their place.
+                    // slots before it in their place: a form with a lag of
+                    // three reads the third, second and first slot before.
                     let read = forms.iter().fold(0, |read, form| read | form.lags);
-                    let mut recent =
-                        (0..WORD)
-                            .filter(|lag| read >> lag & 1 != 0)
-                            .fold(0u64, |recent, lag| {
-                                let behind = output_stride * (lag as isize + 1);
-                                let value = bits.get(first_output.wrapping_add_signed(-behind));
-                                recent | u64::from(value) << (WORD - 1 - lag)
-                            });
+                    let furthest = WORD - read.leading_zeros() as usize;
+                    let mut recent = (0..furthest).fold(0u64, |recent, lag| {
+                        let behind = output_stride * (lag as isize + 1);
+                        let value = bits.get(first_output.wrapping_add_signed(-behind));
+                        recent | u64::from(value) << (WORD - 1 - lag)
+                    });
                     for start in (0..count).step_by(WORD) {
                         let len = (count - start).min(WORD);
                         // Each form's sum over its settled wires.
@@ -1050,6 +1049,53 @@ mod tests {
         }
         // The circuits have to exercise the groups, not only single gates.
         assert!(gates[0] > 20_000 && gates[1] > 20_000, "{gates:?}");
+    }
+
+    #[test]
+    fn a_form_that_reads_only_a_far_output_reads_every_slot_before_the_run() {
+        // The gate `lag` before the first gates of the run is a slot before
+        // the run: with a lag of three, the second gate reads the slot two
+        // before the first output, which no form reads at a lag of two.
+        for lag in [2, 3, 5, 64] {
+            for width in [lag + 1, 70, 150] {
+                let mut g = BinaryCircuitBuilder::new();
+                let [x, y]: [Word; 2] =
+                    [(); 2].map(|()| (0..width).map(|_| g.input().unwrap()).collect());
+                // The slots just before the first output.
+                let mut recent: Word = (0..lag).map(|_| g.input().unwrap()).collect();
+                let mut sums = Word::new();
+                for (x, y) in x.iter().zip(&y) {
+                    sums.push(g.derive(x.clone().xor(&recent[0]).unwrap()).unwrap());
+                    recent.push(g.assign(y.clone(), None).unwrap());
+                    recent.remove(0);
+                }
+                for sum in &sums {
+                    g.assign(sum.clone(), None).unwrap();
+                }
+                let circuit = g.build().unwrap();
+                assert_eq!(grouped(&circuit)[0], 2 * width);
+                for seed in 0..20 {
+                    let mut stream = Stream(seed + 1);
+                    let mut inputs: Vec<_> =
+                        (0..2 * width + lag).map(|_| stream.next(2) == 1).collect();
+                    if seed == 0 {
+                        // Only the slots before the run are set.
+                        inputs[..2 * width].fill(false);
+                        inputs[2 * width..].fill(true);
+                    }
+                    check(&circuit, &inputs);
+                    let bits = circuit.evaluate(&inputs).unwrap();
+                    for i in 0..width {
+                        let before = if i < lag {
+                            inputs[2 * width + i]
+                        } else {
+                            inputs[width + i - lag]
+                        };
+                        assert_eq!(bits[bits.len() - width + i], inputs[i] ^ before);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
