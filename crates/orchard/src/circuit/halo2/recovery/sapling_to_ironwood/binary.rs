@@ -501,3 +501,47 @@ pub(super) fn witness_input(input: &InputNote, opened: &Opened) -> Vec<bool> {
     bits.extend(point_bits(&opened.rho));
     bits
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether the conditions of a relation that takes one coordinate hold for the bits of
+    /// `integer`.
+    fn is_coordinate(integer: [u8; FIELD_BYTES]) -> bool {
+        let cells = [[(0, 0), (0, 1), (0, 2), (0, 3)]];
+        let mut relation = Relation {
+            circuit: BinaryCircuitBuilder::new(),
+            coordinates: cells.iter(),
+            variable_digits: [].iter(),
+            fixed_digits: [].iter(),
+            words: [].iter(),
+            nullifiers: [].iter(),
+            roots: [].iter(),
+            conditions: Vec::new(),
+        };
+        relation.coordinate().unwrap();
+        let Relation {
+            mut circuit,
+            conditions,
+            ..
+        } = relation;
+        let [canonical] = &conditions[..] else {
+            panic!("a coordinate has one condition");
+        };
+        let canonical = circuit.assign(canonical.clone(), None).unwrap();
+        let slot = circuit.wire_index(&canonical).unwrap();
+        let bits: Vec<_> = message_bits(&integer).take(VALUE_BITS).collect();
+        circuit.build().unwrap().evaluate(&bits).unwrap()[slot]
+    }
+
+    #[test]
+    fn a_coordinate_is_below_the_modulus() {
+        let largest = (-Fq::ONE).to_repr();
+        assert!(is_coordinate(largest));
+        // The modulus encodes zero a second time, and so gives a point a second hash.
+        let mut modulus = largest;
+        modulus[0] += 1;
+        assert!(!is_coordinate(modulus));
+    }
+}
