@@ -518,6 +518,9 @@ impl BinaryCircuit {
         if let Some(compact) = &self.compact {
             return compact.evaluate_recording_products(values, record);
         }
+        if values.len() != self.inputs.len() {
+            return Err("binary input length mismatch");
+        }
         #[cfg(feature = "std")]
         let program = self
             .evaluation
