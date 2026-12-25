@@ -1837,6 +1837,26 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             .map_err(Error::IronwoodBuild)
     }
 
+    /// Encrypt Ironwood payments and change using the localnet hybrid profile.
+    #[cfg(feature = "regtest-mlkem")]
+    pub fn enable_regtest_hybrid<FE>(
+        &mut self,
+        receivers: &[Option<orchard::regtest_mlkem::Receiver>],
+    ) -> Result<(), Error<FE>> {
+        if self.params.network_type() != consensus::NetworkType::Regtest {
+            return Err(Error::IronwoodBuild(
+                orchard::builder::BuildError::InvalidHybridOutput,
+            ));
+        }
+        self.check_ironwood_opaque_payloads(self.proposed_version)
+            .map_err(Error::IronwoodOpaquePayloads)?;
+        self.ironwood_builder
+            .as_mut()
+            .ok_or(Error::IronwoodBuilderNotAvailable)?
+            .enable_regtest_hybrid(receivers)
+            .map_err(Error::IronwoodBuild)
+    }
+
     /// Adds a Sapling note to be spent in this transaction.
     ///
     /// Returns an error if the given Merkle path does not have the same anchor as the

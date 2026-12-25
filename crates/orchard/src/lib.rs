@@ -93,6 +93,8 @@ pub mod primitives;
 #[cfg(feature = "hardware-wallet")]
 #[path = "circuit/halo2/recovery/mod.rs"]
 mod recovery;
+#[cfg(feature = "regtest-mlkem")]
+pub mod regtest_mlkem;
 #[cfg(test)]
 mod rng_compat;
 #[cfg_attr(feature = "backend-halo2", path = "backend/halo2/spec.rs")]

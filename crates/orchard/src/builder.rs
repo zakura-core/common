@@ -240,6 +240,9 @@ pub enum BuildError {
     AnchorDeferralUnsupported,
     /// Only Ironwood bundles can carry opaque payloads.
     OpaquePayloadsNotSupported,
+    /// The local payment profile requires matching receivers and outgoing keys.
+    #[cfg(feature = "regtest-mlkem")]
+    InvalidHybridOutput,
     /// A PCZT cannot represent opaque payloads.
     OpaquePayloadsInPczt,
     /// Each requested output, including change, needs one payload.
@@ -309,6 +312,8 @@ impl fmt::Display for BuildError {
                 "Anchors can be deferred only for bundle formats whose txid digest \
                  excludes the anchor.",
             ),
+            #[cfg(feature = "regtest-mlkem")]
+            InvalidHybridOutput => f.write_str("Invalid regtest hybrid output configuration"),
             OpaquePayloadsNotSupported => {
                 f.write_str("Only Ironwood bundles can carry opaque payloads.")
             }
@@ -565,6 +570,8 @@ pub struct OutputInfo {
     /// value, and classifies it as a dummy output it tolerates -- rather than reconstructing the
     /// expected ciphertext and rejecting the mismatch.
     randomized_ciphertext: bool,
+    #[cfg(feature = "regtest-mlkem")]
+    hybrid: Option<crate::regtest_mlkem::Prepared>,
 }
 
 impl OutputInfo {
@@ -582,6 +589,8 @@ impl OutputInfo {
             value,
             memo,
             note_version,
+            #[cfg(feature = "regtest-mlkem")]
+            hybrid: None,
             randomized_ciphertext: false,
         }
     }
@@ -604,6 +613,8 @@ impl OutputInfo {
             value: NoteValue::ZERO,
             memo: [0u8; 512],
             note_version,
+            #[cfg(feature = "regtest-mlkem")]
+            hybrid: None,
             randomized_ciphertext: matches!(spent_scope, Scope::External),
         }
     }
@@ -636,6 +647,20 @@ impl OutputInfo {
         let note = Note::new(self.recipient, self.value, rho, self.note_version, &mut rng);
         let cm_new = note.commitment();
         let cmx = cm_new.into();
+
+        #[cfg(feature = "regtest-mlkem")]
+        if let Some(hybrid) = &self.hybrid {
+            return (
+                note,
+                cmx,
+                hybrid.encrypt(
+                    &note,
+                    &self.memo,
+                    self.ovk.as_ref().expect("checked before encapsulation"),
+                    cv_net,
+                ),
+            );
+        }
 
         // The Orchard and Ironwood encryptor aliases share encryption behavior;
         // `Note::version()` selects the note plaintext lead byte.
@@ -1003,7 +1028,70 @@ impl Builder {
         if self.bundle_version.value_pool() != ValuePool::Ironwood {
             return Err(BuildError::OpaquePayloadsNotSupported);
         }
+        #[cfg(feature = "regtest-mlkem")]
+        if self
+            .outputs
+            .iter()
+            .chain(self.changes.iter().map(|c| &c.output))
+            .any(|o| o.hybrid.is_some())
+        {
+            return Err(BuildError::InvalidHybridOutput);
+        }
         self.opaque_payloads = Some(payloads);
+        Ok(())
+    }
+
+    /// Select hybrid encryption for payments followed by change. An explicit
+    /// None requests native delivery with a fresh disposable payload.
+    #[cfg(feature = "regtest-mlkem")]
+    pub fn enable_regtest_hybrid(
+        &mut self,
+        receivers: &[Option<crate::regtest_mlkem::Receiver>],
+    ) -> Result<(), BuildError> {
+        use crate::bundle::opaque_payloads::OpaquePayload;
+        use opaque_payloads::FillerPayload;
+        if self.bundle_version.value_pool() != ValuePool::Ironwood
+            || self.opaque_payloads.is_some()
+            || receivers.len() != self.outputs.len() + self.changes.len()
+            || receivers.iter().all(Option::is_none)
+        {
+            return Err(BuildError::InvalidHybridOutput);
+        }
+        let outputs = self
+            .outputs
+            .iter_mut()
+            .chain(self.changes.iter_mut().map(|c| &mut c.output))
+            .collect::<Vec<_>>();
+        for (output, receiver) in outputs.iter().zip(receivers) {
+            if receiver
+                .as_ref()
+                .is_some_and(|r| r.address() != output.recipient || output.ovk.is_none())
+            {
+                return Err(BuildError::InvalidHybridOutput);
+            }
+        }
+        let disposable = || {
+            OpaquePayload::from_bytes(crate::regtest_mlkem::dummy().to_vec())
+                .expect("fixed payload")
+        };
+        let payloads = outputs
+            .into_iter()
+            .zip(receivers)
+            .map(|(output, receiver)| {
+                let Some(receiver) = receiver else {
+                    return disposable();
+                };
+                let prepared = receiver.prepare();
+                let payload =
+                    OpaquePayload::from_bytes(prepared.payload.to_vec()).expect("fixed payload");
+                output.hybrid = Some(prepared);
+                payload
+            })
+            .collect();
+        self.opaque_payloads = Some(OutputPayloads::new(
+            payloads,
+            FillerPayload::Generator(alloc::sync::Arc::new(move |_| disposable())),
+        ));
         Ok(())
     }
 

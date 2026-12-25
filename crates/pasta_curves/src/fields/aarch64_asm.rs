@@ -181,14 +181,14 @@ pub(super) fn sub(lhs: &Limbs, rhs: &Limbs, modulus: &Limbs) -> Limbs {
 }
 
 unsafe extern "C" {
-    fn pasta_curves_sqr_n_mont_pasta(
+    fn zakura_v8_pasta_curves_sqr_n_mont_pasta(
         out: *mut Limbs,
         value: *const Limbs,
         count: usize,
         modulus: *const Limbs,
         inv: u64,
     );
-    fn pasta_curves_sqr_n_mul_mont_pasta(
+    fn zakura_v8_pasta_curves_sqr_n_mul_mont_pasta(
         out: *mut Limbs,
         value: *const Limbs,
         count: usize,
@@ -196,7 +196,7 @@ unsafe extern "C" {
         modulus: *const Limbs,
         inv: u64,
     );
-    fn pasta_curves_from_mont_pasta(
+    fn zakura_v8_pasta_curves_from_mont_pasta(
         out: *mut Limbs,
         value: *const Limbs,
         modulus: *const Limbs,
@@ -649,7 +649,7 @@ pub(super) fn sqr_n(value: &Limbs, count: usize, modulus: &Limbs, inv: u64) -> L
     // SAFETY: All pointers refer to four initialized `u64` limbs for the
     // duration of the call. The backend writes exactly four limbs to `out`.
     unsafe {
-        pasta_curves_sqr_n_mont_pasta(&mut out, value, count, modulus, inv);
+        zakura_v8_pasta_curves_sqr_n_mont_pasta(&mut out, value, count, modulus, inv);
     }
     out
 }
@@ -680,7 +680,7 @@ pub(super) fn sqr_n_mul(
     // SAFETY: All pointers refer to four initialized `u64` limbs for the
     // duration of the call. The backend writes exactly four limbs to `out`.
     unsafe {
-        pasta_curves_sqr_n_mul_mont_pasta(&mut out, value, count, rhs, modulus, inv);
+        zakura_v8_pasta_curves_sqr_n_mul_mont_pasta(&mut out, value, count, rhs, modulus, inv);
     }
     out
 }
@@ -692,7 +692,7 @@ pub(super) fn from_mont(value: &Limbs, modulus: &Limbs, inv: u64) -> Limbs {
     // SAFETY: All pointers refer to four initialized `u64` limbs for the
     // duration of the call. The backend writes exactly four limbs to `out`.
     unsafe {
-        pasta_curves_from_mont_pasta(&mut out, value, modulus, inv);
+        zakura_v8_pasta_curves_from_mont_pasta(&mut out, value, modulus, inv);
     }
     out
 }

@@ -155,10 +155,18 @@ fn nu9_builder() -> Builder<LocalNetwork, ()> {
 /// [`PAYMENT`] to each of [`recipients`] in Ironwood with the supplied payloads,
 /// and returns any rest to the transparent address.
 fn build_with(output_payloads: OutputPayloads) -> (BuildResult, TxOut) {
+    funded_payments(recipients(), |builder| {
+        builder
+            .enable_ironwood_opaque_payloads::<Infallible>(output_payloads)
+            .unwrap();
+    })
+}
+
+fn funded_payments(
+    destinations: Vec<Recipient>,
+    configure: impl FnOnce(&mut Builder<LocalNetwork, ()>),
+) -> (BuildResult, TxOut) {
     let mut builder = nu9_builder();
-    builder
-        .enable_ironwood_opaque_payloads::<Infallible>(output_payloads)
-        .unwrap();
 
     let mut signing_set = TransparentSigningSet::new();
     let tsk = AccountPrivKey::from_seed(&nu9_network(), &[0u8; 32], AccountId::ZERO).unwrap();
@@ -171,7 +179,7 @@ fn build_with(output_payloads: OutputPayloads) -> (BuildResult, TxOut) {
     builder
         .add_transparent_p2pkh_input(pubkey, OutPoint::fake(), coin.clone())
         .unwrap();
-    for recipient in recipients() {
+    for recipient in destinations {
         builder
             .add_ironwood_output::<Infallible>(
                 Some(sender().ovk()),
@@ -181,6 +189,7 @@ fn build_with(output_payloads: OutputPayloads) -> (BuildResult, TxOut) {
             )
             .unwrap();
     }
+    configure(&mut builder);
     // One transparent input and one transparent output count as one logical action, as
     // the input alone does, so the rest does not change the fee.
     let fee = builder.get_fee(&zip317::FeeRule::standard()).unwrap();
@@ -810,4 +819,71 @@ fn built_transactions_pay_for_each_payload_chunk() {
         }),
         Ok(Some((zip317::MARGINAL_FEE * logical_actions).unwrap())),
     );
+}
+
+#[cfg(feature = "regtest-mlkem")]
+#[test]
+fn regtest_hybrid_signed_payments_restore_from_seed() {
+    use ::orchard::regtest_mlkem::{Receiver, account, recover};
+    let mut receivers = vec![];
+    let destinations = (0..3)
+        .map(|index| {
+            let (sk, kem) = account(&[9; 32], index).unwrap();
+            let fvk = FullViewingKey::from(&sk);
+            let address = fvk.address_at(0u32, Scope::External);
+            receivers.push(Some(Receiver::hybrid(&kem.receiver(address)).unwrap()));
+            Recipient { fvk, address }
+        })
+        .collect();
+    let (built, coin) = funded_payments(destinations, |builder| {
+        builder
+            .enable_regtest_hybrid::<Infallible>(&receivers)
+            .unwrap();
+        assert!(
+            builder
+                .enable_ironwood_opaque_payloads::<Infallible>(OutputPayloads::new(
+                    vec![],
+                    FillerPayload::Random
+                ))
+                .is_err()
+        );
+    });
+    let tx = assert_full_node_accepts(
+        built.transaction(),
+        &[coin],
+        &VerifyingKey::build(circuit_version()),
+    );
+    let bundle = tx.ironwood_bundle().unwrap();
+    let entries = bundle.opaque_payloads().unwrap();
+    for index in 0..3 {
+        let (sk, kem) = account(&[9; 32], index).unwrap();
+        let fvk = FullViewingKey::from(&sk);
+        let ivk = PreparedIncomingViewingKey::new(&fvk.to_ivk(Scope::External));
+        let mut found = 0;
+        for (action, payload) in bundle.actions().iter().zip(entries.payloads()) {
+            assert!(
+                try_note_decryption(&IronwoodDomain::for_action(action), &ivk, action).is_none()
+            );
+            let Some((note, address, memo)) = kem.decrypt(&ivk, action, payload) else {
+                continue;
+            };
+            found += 1;
+            assert_eq!(note.value().inner(), PAYMENT.into_u64());
+            assert_eq!(address, fvk.address_at(0u32, Scope::External));
+            assert_eq!(
+                recover(&sender().ovk(), action, payload).unwrap(),
+                (note, address, memo)
+            );
+            let (_, other) = account(&[8; 32], index).unwrap();
+            assert!(other.decrypt(&ivk, action, payload).is_none());
+            assert!(kem.decrypt(&sender().ivk(), action, payload).is_none());
+            for pos in [0, 1567, 1568, 1599] {
+                let mut changed = payload.to_vec();
+                changed[pos] ^= 1;
+                assert!(kem.decrypt(&ivk, action, &changed).is_none());
+                assert!(recover(&sender().ovk(), action, &changed).is_none());
+            }
+        }
+        assert_eq!(found, 1);
+    }
 }
