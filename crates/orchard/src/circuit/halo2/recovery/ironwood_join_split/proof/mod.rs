@@ -13,15 +13,13 @@ use super::{
     tree::{DIGEST_BYTES, ROOT_LIMB_BYTES, RecoveryPath},
 };
 
-mod binary;
-mod layout;
+pub(crate) mod binary;
+pub(crate) mod layout;
 mod payment;
 pub(crate) mod preimages;
 mod signature;
-mod validity;
 
 pub use payment::{BonsaiAuthorization, JoinSplitKey, JoinSplitVerifier};
-pub use validity::KeySwitchValidityKey;
 
 /// Preserve the domain of the original signed recovery transcript.
 const TRANSCRIPT_DOMAIN: &[u8] = b"zcash/ironwood-bitz-signed-recovery/native-pallas/v1";
@@ -39,7 +37,7 @@ const fn pinned_digest(notes: usize) -> &'static [u8] {
 const BALANCE_BITS: u8 = i64::BITS as u8;
 
 /// Three-operand word additions for delegated BLAKE2b PRFexpand calls.
-const PRF_WORD_BUDGET: usize = 1_400;
+pub(crate) const PRF_WORD_BUDGET: usize = 1_400;
 
 /// BEEP parameters for every Recovery proof: compact masking for zero knowledge,
 /// with fixed Johnson slacks and 18 bits of query grinding.
@@ -214,7 +212,7 @@ fn witness_inputs<const N: usize, const BINARY_BLAKE2B: bool>(
         .map_err(String::from)
 }
 
-pub(super) fn paths<const N: usize>(inputs: &[InputNote; N]) -> Result<[RecoveryPath; N], String> {
+pub(crate) fn paths<const N: usize>(inputs: &[InputNote; N]) -> Result<[RecoveryPath; N], String> {
     inputs
         .iter()
         .map(|input| {
@@ -252,7 +250,7 @@ pub(crate) fn shape(digests: usize, fields: usize, flags: usize, pools: usize) -
 }
 
 /// The bounds of each public value of [`shape`], by column.
-fn shape_columns(
+pub(crate) fn shape_columns(
     digests: usize,
     fields: usize,
     flags: usize,

@@ -13,13 +13,15 @@ mod sapling_recovery;
 #[cfg(feature = "recovery-circuit")]
 pub use ironwood_join_split::{
     BonsaiAuthorization, Instance as JoinSplitInstance, JoinSplitKey, JoinSplitVerifier,
-    JoinSplitWitness, KeySwitchValidityKey, LegacyLeaf, RecoveryAnchor, RecoveryBenchmarkFixture,
-    RecoveryPath, RecoveryTree,
+    JoinSplitWitness, LegacyLeaf, RecoveryAnchor, RecoveryBenchmarkFixture, RecoveryPath,
+    RecoveryTree,
 };
 #[cfg(feature = "recovery-circuit")]
 pub use key_switch::authorization::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
+#[cfg(feature = "recovery-circuit")]
+pub use key_switch::validity::KeySwitchValidityKey;
 #[cfg(feature = "recovery-circuit")]
 pub use orchard_recovery::OrchardRecoveryBenchmarkFixture;
 #[cfg(feature = "recovery-circuit")]

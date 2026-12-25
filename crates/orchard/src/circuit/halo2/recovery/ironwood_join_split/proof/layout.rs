@@ -23,11 +23,11 @@ pub(super) const LEAF_FIELDS: usize = 2;
 
 /// The cells of a JoinSplit of `N` inputs that the binary circuit binds.
 #[derive(Debug)]
-pub(super) struct Layout<const N: usize> {
-    pub(super) leaves: [[CellAddress; LEAF_FIELDS]; N],
-    pub(super) roots: [[CellAddress; ROOT_LIMBS]; N],
+pub(crate) struct Layout<const N: usize> {
+    pub(crate) leaves: [[CellAddress; LEAF_FIELDS]; N],
+    pub(crate) roots: [[CellAddress; ROOT_LIMBS]; N],
     /// Every delegated BLAKE2b call, in synthesis order.
-    pub(super) hashes: Vec<CapturedHash>,
+    pub(crate) hashes: Vec<CapturedHash>,
     /// The cells of a payment's signature check, which no other statement has.
     pub(super) signature: Vec<CellAddress>,
 }
@@ -43,7 +43,7 @@ impl<const N: usize> Layout<N> {
 
     /// Find the cells of a circuit that is built on `config`. If it delegates its
     /// hashes, they must have `hash_lengths`.
-    pub(super) fn discover<const M: usize>(
+    pub(crate) fn discover<const M: usize>(
         circuit: &impl Circuit<Fp>,
         config: &Config<N, M>,
         hash_lengths: Option<&[usize]>,
