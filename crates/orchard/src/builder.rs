@@ -579,12 +579,13 @@ pub struct OutputInfo {
     memo: [u8; 512],
     note_version: NoteVersion,
     /// When set, `build` fills `enc_ciphertext` with random bytes instead of encrypting the
-    /// note to `recipient`. This is used only for the zero-valued output that a builder with
-    /// cross-address actions disabled pairs with a real external-scope spend, which is addressed
-    /// to the spent note's own receiver. A real ciphertext there would trial-decrypt under that
-    /// receiver's incoming viewing key in the same action that carries the spend's nullifier,
-    /// letting anyone who holds the ivk -- including a quantum adversary who recovered it from
-    /// the published address -- detect the spend. The note and its commitment are unchanged.
+    /// note to `recipient`. This is used for the zero-valued dummy output that a builder with
+    /// cross-address actions disabled pairs with a real spend (both external and internal
+    /// scopes, per ZIP 2006 and ZIP 326), which is addressed to the spent note's own receiver.
+    /// A real ciphertext there would trial-decrypt under that receiver's incoming viewing key
+    /// in the same action that carries the spend's nullifier, letting anyone who holds the
+    /// ivk detect the spend (and causing hybrid accounts to flag internal spend-paired
+    /// dummies as refused ECDH-only notes). The note and its commitment are unchanged.
     ///
     /// In a PCZT the output still carries its explicit `recipient`, `value`, and `rseed` with no
     /// `user_address`, so a signer fails to recover anything from the ciphertext, reads the zero
@@ -628,22 +629,16 @@ impl OutputInfo {
     /// Constructs the zero-valued output that a builder with cross-address actions
     /// disabled pairs with a real spend.
     ///
-    /// `recipient` is the spent note's own receiver. For external-scope spends, the output's
-    /// `enc_ciphertext` is randomized rather than encrypted to it (see the
-    /// `randomized_ciphertext` field). Internal-scope spends do not have the same external-address
-    /// exposure, so the deterministic ciphertext remains decryptable.
-    fn fabricated_for_spend(
-        note_version: NoteVersion,
-        recipient: Address,
-        spent_scope: Scope,
-    ) -> Self {
+    /// `recipient` is the spent note's own receiver. Per ZIP 2006 and ZIP 326, `enc_ciphertext`
+    /// is always randomized for non-dummy spend-paired dummy outputs regardless of scope.
+    fn fabricated_for_spend(note_version: NoteVersion, recipient: Address) -> Self {
         Self {
             ovk: None,
             recipient,
             value: NoteValue::ZERO,
             memo: [0u8; 512],
             note_version,
-            randomized_ciphertext: matches!(spent_scope, Scope::External),
+            randomized_ciphertext: true,
             hybrid: None,
         }
     }
@@ -1252,7 +1247,9 @@ impl Builder {
         memo: [u8; 512],
         hybrid_payload: HybridOutputPayload,
     ) -> Result<(), OutputError> {
-        if self.bundle_version.value_pool() != ValuePool::Ironwood {
+        if self.bundle_version.value_pool() != ValuePool::Ironwood
+            || matches!(self.bundle_type, BundleType::Coinbase)
+        {
             return Err(OutputError::HybridNotSupported);
         }
         if !self.flags.outputs_enabled() {
@@ -1337,7 +1334,9 @@ impl Builder {
         memo: [u8; 512],
         hybrid_payload: HybridOutputPayload,
     ) -> Result<(), OutputError> {
-        if self.bundle_version.value_pool() != ValuePool::Ironwood {
+        if self.bundle_version.value_pool() != ValuePool::Ironwood
+            || matches!(self.bundle_type, BundleType::Coinbase)
+        {
             return Err(OutputError::HybridNotSupported);
         }
         if !self.flags.outputs_enabled() {
@@ -1457,6 +1456,10 @@ impl Builder {
                             return Err(BuildError::HybridPayloadMismatch { output_index });
                         }
                     }
+                }
+            } else if payloads.is_filler_only() {
+                if !payloads.is_generator() {
+                    return Err(BuildError::HybridRequiresGeneratorFiller);
                 }
             } else if requested.len() != outputs {
                 return Err(BuildError::PayloadCountMismatch {
@@ -1785,8 +1788,7 @@ fn build_bundle<B, R: Rng>(
         let mut pairs = Vec::with_capacity(num_actions);
 
         for (spend_idx, spend) in spends.into_iter().enumerate() {
-            let output =
-                OutputInfo::fabricated_for_spend(note_version, spend.note.recipient(), spend.scope);
+            let output = OutputInfo::fabricated_for_spend(note_version, spend.note.recipient());
             pairs.push((Some(spend_idx), None, spend, output));
         }
 
@@ -3404,7 +3406,7 @@ mod tests {
 
     #[test]
     #[cfg(feature = "wallet")]
-    fn cross_address_disabled_spend_output_randomization_depends_on_scope() {
+    fn cross_address_disabled_spend_output_always_randomizes_ciphertext() {
         fn spend_paired_output_decrypts(spend_scope: Scope) -> bool {
             let mut rng = OsRng;
             let spend_sk = SpendingKey::random(&mut rng);
@@ -3441,7 +3443,59 @@ mod tests {
         }
 
         assert!(!spend_paired_output_decrypts(Scope::External));
-        assert!(spend_paired_output_decrypts(Scope::Internal));
+        assert!(!spend_paired_output_decrypts(Scope::Internal));
+    }
+
+    #[test]
+    fn coinbase_builder_rejects_hybrid_outputs() {
+        let mut rng = OsRng;
+        let sk = SpendingKey::random(&mut rng);
+        let fvk = FullViewingKey::from(&sk);
+        let recipient = fvk.address(
+            crate::keys::Diversifier::from_bytes(Default::default()),
+            Scope::External,
+        );
+        let version = BundleVersion::ironwood_v3();
+        let mut builder = Builder::new(
+            BundleType::Coinbase,
+            version,
+            Flags::from_parts(false, true, true),
+            Anchor::empty_tree(),
+        )
+        .unwrap();
+        let payload = crate::bundle::opaque_payloads::OpaquePayload::from_bytes(
+            vec![0x11; crate::bundle::opaque_payloads::OPAQUE_PAYLOAD_LEN],
+        )
+        .unwrap();
+        let hybrid = crate::note_encryption::hybrid::HybridOutputPayload::new(
+            payload,
+            crate::note_encryption::hybrid::HybridContribution::from_bytes([0x22; 32]),
+            crate::note_encryption::hybrid::default_hybrid_context(),
+        );
+        assert_eq!(
+            builder.add_hybrid_output(None, recipient, NoteValue::ZERO, [0; 512], hybrid),
+            Err(OutputError::HybridNotSupported)
+        );
+        let payload2 = crate::bundle::opaque_payloads::OpaquePayload::from_bytes(
+            vec![0x33; crate::bundle::opaque_payloads::OPAQUE_PAYLOAD_LEN],
+        )
+        .unwrap();
+        let hybrid2 = crate::note_encryption::hybrid::HybridOutputPayload::new(
+            payload2,
+            crate::note_encryption::hybrid::HybridContribution::from_bytes([0x44; 32]),
+            crate::note_encryption::hybrid::default_hybrid_context(),
+        );
+        assert_eq!(
+            builder.add_hybrid_change_output(
+                fvk,
+                None,
+                recipient,
+                NoteValue::ZERO,
+                [0; 512],
+                hybrid2
+            ),
+            Err(OutputError::HybridNotSupported)
+        );
     }
 
     #[test]

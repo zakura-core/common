@@ -90,8 +90,13 @@ pub const HYBRID_RECEIVER_TAG: u8 = 0x01;
 pub const ECDH_ONLY_RECEIVER_LEN: usize = 1 + ADDRESS_LEN;
 /// Total raw length of a hybrid ML-KEM-1024 receiver (`1,612`).
 pub const HYBRID_RECEIVER_LEN: usize = 1 + ADDRESS_LEN + MLKEM1024_EK_LEN;
+/// Byte length of a raw Ironwood full viewing key (`ak || nk || rivk`).
+pub const FULL_VIEWING_KEY_LEN: usize = 96;
+/// Byte length of a raw hybrid viewing key (`fvk(96) || d(32) || z(32) || ovk_hybrid(32)`).
+pub const HYBRID_VIEWING_KEY_LEN: usize = FULL_VIEWING_KEY_LEN + MLKEM1024_SEED_LEN + HASH_SIZE;
 
 const _: () = assert!(HYBRID_PAYLOAD_LEN == OPAQUE_PAYLOAD_LEN);
+const _: () = assert!(HYBRID_VIEWING_KEY_LEN == 192);
 const _: () = assert!(MLKEM1024_POLY_COEFFS == 1_024);
 const _: () = assert!(MLKEM1024_EK_LEN == 1_568);
 const _: () = assert!(MLKEM1024_CT_LEN == 1_568);
@@ -461,6 +466,93 @@ pub fn split_hybrid_payload(
         ct.try_into().expect("prefix is 1,568 bytes"),
         aux.try_into().expect("suffix is 32 bytes"),
     )
+}
+
+/// Raw hybrid viewing key (`fvk(96) || d(32) || z(32) || ovk_hybrid(32)`, 192 bytes).
+///
+/// Components are not cryptographically bound to each other on import; parsing checks only
+/// exact length and canonical Orchard full viewing key validity (including both IVKs).
+#[derive(Clone)]
+pub struct HybridViewingKey {
+    fvk: crate::keys::FullViewingKey,
+    kem_seed: [u8; MLKEM1024_SEED_LEN],
+    ovk_hybrid: OutgoingViewingKey,
+}
+
+impl fmt::Debug for HybridViewingKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HybridViewingKey(..)")
+    }
+}
+
+impl Drop for HybridViewingKey {
+    fn drop(&mut self) {
+        self.kem_seed.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for HybridViewingKey {}
+
+impl HybridViewingKey {
+    /// Derives a hybrid viewing key from a hybrid spending key (`use_qsk = false`).
+    pub fn from_hybrid_spending_key(sk_hybrid: &crate::keys::SpendingKey) -> Self {
+        let sk_bytes = Zeroizing::new(*sk_hybrid.to_bytes());
+        let kem_seed = derive_kem_seed(&sk_bytes);
+        let ovk_bytes = derive_ovk_hybrid(&sk_bytes);
+        Self {
+            fvk: crate::keys::FullViewingKey::from(sk_hybrid),
+            kem_seed: *kem_seed,
+            ovk_hybrid: OutgoingViewingKey::from(*ovk_bytes),
+        }
+    }
+
+    /// Returns the hybrid full viewing key.
+    pub fn fvk(&self) -> &crate::keys::FullViewingKey {
+        &self.fvk
+    }
+
+    /// Returns the 64-byte ML-KEM-1024 deterministic key generation seed (`d || z`).
+    pub fn kem_seed(&self) -> &[u8; MLKEM1024_SEED_LEN] {
+        &self.kem_seed
+    }
+
+    /// Returns the hybrid outgoing viewing key.
+    pub fn ovk_hybrid(&self) -> &OutgoingViewingKey {
+        &self.ovk_hybrid
+    }
+
+    /// Serializes to the 192-byte raw encoding `ak || nk || rivk || d || z || ovk_hybrid`.
+    pub fn to_bytes(&self) -> Zeroizing<[u8; HYBRID_VIEWING_KEY_LEN]> {
+        let mut out = Zeroizing::new([0u8; HYBRID_VIEWING_KEY_LEN]);
+        out[..FULL_VIEWING_KEY_LEN].copy_from_slice(&self.fvk.to_bytes());
+        out[FULL_VIEWING_KEY_LEN..FULL_VIEWING_KEY_LEN + MLKEM1024_SEED_LEN]
+            .copy_from_slice(&self.kem_seed);
+        out[FULL_VIEWING_KEY_LEN + MLKEM1024_SEED_LEN..].copy_from_slice(self.ovk_hybrid.as_ref());
+        out
+    }
+
+    /// Parses a 192-byte raw hybrid viewing key, validating canonical Orchard FVK encoding
+    /// and both derived incoming viewing keys. Does not bind components to one another.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != HYBRID_VIEWING_KEY_LEN {
+            return None;
+        }
+        let fvk_bytes: &[u8; FULL_VIEWING_KEY_LEN] = bytes[..FULL_VIEWING_KEY_LEN]
+            .try_into()
+            .expect("length checked");
+        let fvk = crate::keys::FullViewingKey::from_bytes(fvk_bytes)?;
+        let mut kem_seed = [0u8; MLKEM1024_SEED_LEN];
+        kem_seed.copy_from_slice(
+            &bytes[FULL_VIEWING_KEY_LEN..FULL_VIEWING_KEY_LEN + MLKEM1024_SEED_LEN],
+        );
+        let mut ovk_bytes = [0u8; HASH_SIZE];
+        ovk_bytes.copy_from_slice(&bytes[FULL_VIEWING_KEY_LEN + MLKEM1024_SEED_LEN..]);
+        Some(Self {
+            fvk,
+            kem_seed,
+            ovk_hybrid: OutgoingViewingKey::from(ovk_bytes),
+        })
+    }
 }
 
 /// Stateless credit/refusal policy classification for a decrypted output sent to a hybrid receiver.
@@ -929,6 +1021,9 @@ fn try_open_compact_with_key(
 /// addressed to `ivk`, and must re-derive the action's note commitment and ephemeral
 /// key. Returns the note, its recipient and its memo, or `None` if any input differs
 /// from the sender's or a check fails.
+///
+/// This KEM-agnostic helper accepts an arbitrary `payload` slice; callers must enforce the
+/// scheme's required payload length (see `try_mlkem1024_note_decryption` for fixed 1,600 B).
 pub fn try_hybrid_note_decryption<T>(
     ivk: &PreparedIncomingViewingKey,
     action: &Action<T>,
@@ -954,6 +1049,10 @@ pub fn try_hybrid_note_decryption<T>(
 /// As with classical compact trial decryption, no Poly1305 tag is available in the
 /// compact view; validity is confirmed by parsing the v3 note plaintext and checking that
 /// it re-derives `cmx` and `ephemeral_key`.
+///
+/// This KEM-agnostic helper accepts an arbitrary `payload` slice; callers must enforce the
+/// scheme's required payload length (see `try_compact_mlkem1024_note_decryption` for fixed
+/// 1,600 B).
 pub fn try_compact_hybrid_note_decryption(
     ivk: &PreparedIncomingViewingKey,
     action: &CompactAction,
@@ -1038,6 +1137,9 @@ pub fn try_compact_hybrid_or_ecdh_note_decryption(
 /// note key `K`. Internally computes `ZTxIdIrnPaylLeaf(payload)` via
 /// [`opaque_payload_leaf_hash`] and delegates to
 /// [`try_hybrid_output_recovery_with_leaf_hash`].
+///
+/// This KEM-agnostic helper accepts an arbitrary `payload` slice; callers must enforce the
+/// scheme's required payload length (see `try_mlkem1024_output_recovery` for fixed 1,600 B).
 pub fn try_hybrid_output_recovery<T>(
     ovk: &OutgoingViewingKey,
     action: &Action<T>,
@@ -1234,6 +1336,49 @@ mod mlkem1024_helpers {
             },
         ))
     }
+    /// Fixed 1,600-byte ML-KEM-1024 wrapper around [`super::try_hybrid_note_decryption`].
+    /// Returns `None` if `payload.len() != 1,600`.
+    pub fn try_mlkem1024_note_decryption<T>(
+        ivk: &crate::keys::PreparedIncomingViewingKey,
+        action: &crate::action::Action<T>,
+        payload: &[u8],
+        contribution: &HybridContribution,
+        context: &super::HybridContext,
+    ) -> Option<(crate::Note, crate::Address, [u8; 512])> {
+        if payload.len() != HYBRID_PAYLOAD_LEN {
+            return None;
+        }
+        super::try_hybrid_note_decryption(ivk, action, payload, contribution, context)
+    }
+
+    /// Fixed 1,600-byte ML-KEM-1024 wrapper around
+    /// [`super::try_compact_hybrid_note_decryption`]. Returns `None` if `payload.len() != 1,600`.
+    pub fn try_compact_mlkem1024_note_decryption(
+        ivk: &crate::keys::PreparedIncomingViewingKey,
+        action: &crate::note_encryption::CompactAction,
+        payload: &[u8],
+        contribution: &HybridContribution,
+        context: &super::HybridContext,
+    ) -> Option<(crate::Note, crate::Address)> {
+        if payload.len() != HYBRID_PAYLOAD_LEN {
+            return None;
+        }
+        super::try_compact_hybrid_note_decryption(ivk, action, payload, contribution, context)
+    }
+
+    /// Fixed 1,600-byte ML-KEM-1024 wrapper around [`super::try_hybrid_output_recovery`].
+    /// Returns `None` if `payload.len() != 1,600`.
+    pub fn try_mlkem1024_output_recovery<T>(
+        ovk: &crate::keys::OutgoingViewingKey,
+        action: &crate::action::Action<T>,
+        payload: &[u8],
+        context: &super::HybridContext,
+    ) -> Option<(crate::Note, crate::Address, [u8; 512])> {
+        if payload.len() != HYBRID_PAYLOAD_LEN {
+            return None;
+        }
+        super::try_hybrid_output_recovery(ovk, action, payload, context)
+    }
 }
 
 #[cfg(all(feature = "mlkem1024", feature = "prover"))]
@@ -1241,7 +1386,8 @@ pub use mlkem1024_helpers::throwaway_mlkem1024_filler;
 #[cfg(feature = "mlkem1024")]
 pub use mlkem1024_helpers::{
     MlKem1024KeyPair, encapsulate_mlkem1024, encapsulate_mlkem1024_with_coins,
-    throwaway_mlkem1024_payload,
+    throwaway_mlkem1024_payload, try_compact_mlkem1024_note_decryption,
+    try_mlkem1024_note_decryption, try_mlkem1024_output_recovery,
 };
 
 #[cfg(test)]
@@ -2151,6 +2297,75 @@ mod tests {
         {
             let kp = super::MlKem1024KeyPair::from_hybrid_spending_key(&sk_bytes);
             assert_no_leak(&format!("{kp:?}"), kem_seed.as_ref());
+        }
+        let hvk = super::HybridViewingKey::from_hybrid_spending_key(&sk);
+        assert_no_leak(&format!("{hvk:?}"), hvk.kem_seed());
+        assert_no_leak(&format!("{hvk:?}"), hvk.ovk_hybrid().as_ref());
+    }
+
+    #[test]
+    fn hybrid_viewing_key_round_trips_and_validates() {
+        let sk_bytes = [
+            0x7e, 0x74, 0x69, 0xfd, 0x91, 0x27, 0x94, 0xc3, 0xf0, 0x0b, 0x02, 0xdb, 0x2d, 0xad,
+            0x2a, 0x6c, 0x67, 0xd1, 0x1c, 0x40, 0xe6, 0xe0, 0xba, 0x58, 0xc4, 0x84, 0x97, 0x73,
+            0x0b, 0xe6, 0x31, 0x1b,
+        ];
+        let sk = crate::keys::SpendingKey::from_bytes(sk_bytes).unwrap();
+        let hvk = super::HybridViewingKey::from_hybrid_spending_key(&sk);
+        let raw = hvk.to_bytes();
+        assert_eq!(raw.len(), super::HYBRID_VIEWING_KEY_LEN);
+        let parsed = super::HybridViewingKey::from_bytes(raw.as_ref()).unwrap();
+        assert_eq!(parsed.fvk().to_bytes(), hvk.fvk().to_bytes());
+        assert_eq!(parsed.kem_seed(), hvk.kem_seed());
+        assert_eq!(parsed.ovk_hybrid().as_ref(), hvk.ovk_hybrid().as_ref());
+
+        assert!(super::HybridViewingKey::from_bytes(&raw[..191]).is_none());
+        let mut bad = *raw;
+        bad[..96].fill(0xff);
+        assert!(super::HybridViewingKey::from_bytes(&bad).is_none());
+    }
+
+    #[cfg(feature = "mlkem1024")]
+    #[test]
+    fn mlkem1024_wrappers_reject_wrong_payload_length() {
+        let to = party(0x11);
+        let from = party(0x22);
+        let sent = send(&to.address, 0x33);
+        let action = hybrid_action(&sent, Some(&from), &binding());
+        let compact = super::CompactAction::from_parts(
+            *action.nullifier(),
+            *action.cmx(),
+            super::EphemeralKeyBytes(action.encrypted_note().epk_bytes),
+            action.encrypted_note().enc_ciphertext[..52]
+                .try_into()
+                .unwrap(),
+        );
+        let short = alloc::vec![0u8; super::HYBRID_PAYLOAD_LEN - 1];
+        let long = alloc::vec![0u8; super::HYBRID_PAYLOAD_LEN + 1];
+        for bad in [short.as_slice(), long.as_slice()] {
+            assert!(
+                super::try_mlkem1024_note_decryption(
+                    &to.ivk,
+                    &action,
+                    bad,
+                    &contribution(),
+                    &context()
+                )
+                .is_none()
+            );
+            assert!(
+                super::try_compact_mlkem1024_note_decryption(
+                    &to.ivk,
+                    &compact,
+                    bad,
+                    &contribution(),
+                    &context()
+                )
+                .is_none()
+            );
+            assert!(
+                super::try_mlkem1024_output_recovery(&from.ovk, &action, bad, &context()).is_none()
+            );
         }
     }
 }

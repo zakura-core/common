@@ -40,6 +40,7 @@ impl fmt::Debug for FillerPayload {
 pub struct OutputPayloads {
     pub(super) requested_outputs: Vec<OpaquePayload>,
     filler: FillerPayload,
+    filler_only: bool,
 }
 
 impl OutputPayloads {
@@ -49,15 +50,19 @@ impl OutputPayloads {
         Self {
             requested_outputs,
             filler,
+            filler_only: false,
         }
     }
 
     /// Creates a payload plan with no separate positional output list.
     /// Hybrid outputs carry their own bound payload; any remaining action uses `filler`.
+    /// Requires a [`FillerPayload::Generator`] so every action carries uniform payloads
+    /// even in bundles without hybrid outputs.
     pub fn filler_only(filler: FillerPayload) -> Self {
         Self {
             requested_outputs: Vec::new(),
             filler,
+            filler_only: true,
         }
     }
 
@@ -67,6 +72,10 @@ impl OutputPayloads {
 
     pub(super) fn is_generator(&self) -> bool {
         matches!(self.filler, FillerPayload::Generator(_))
+    }
+
+    pub(super) fn is_filler_only(&self) -> bool {
+        self.filler_only
     }
 
     #[cfg(feature = "prover")]
@@ -268,6 +277,60 @@ mod tests {
             try_note_decryption(&IronwoodDomain::for_action(action), &internal, action).unwrap();
         assert_eq!(address, change_address);
         assert_eq!(note.value(), NoteValue::from_raw(PAID_VALUE));
+    }
+
+    #[test]
+    fn filler_only_requires_generator_for_classical_bundles() {
+        let mut bad = ironwood_builder(
+            BundleVersion::ironwood_v3().default_flags(),
+            Anchor::empty_tree(),
+        );
+        bad.add_output(
+            None,
+            fvk(2).address(
+                crate::keys::Diversifier::from_bytes(Default::default()),
+                Scope::External,
+            ),
+            NoteValue::ZERO,
+            [0; 512],
+        )
+        .unwrap();
+        bad.enable_opaque_payloads(OutputPayloads::filler_only(FillerPayload::Random))
+            .unwrap();
+        assert!(matches!(
+            bad.build::<i64>(rng()),
+            Err(BuildError::HybridRequiresGeneratorFiller)
+        ));
+
+        let mut good = ironwood_builder(
+            BundleVersion::ironwood_v3().default_flags(),
+            Anchor::empty_tree(),
+        );
+        good.add_output(
+            None,
+            fvk(2).address(
+                crate::keys::Diversifier::from_bytes(Default::default()),
+                Scope::External,
+            ),
+            NoteValue::ZERO,
+            [0; 512],
+        )
+        .unwrap();
+        good.enable_opaque_payloads(OutputPayloads::filler_only(FillerPayload::Generator(
+            alloc::sync::Arc::new(|r| {
+                let mut bytes = alloc::vec![0x7a; 1600];
+                r.fill_bytes(&mut bytes[1568..]);
+                OpaquePayload::from_bytes(bytes).unwrap()
+            }),
+        )))
+        .unwrap();
+        let (bundle, _) = good.build::<i64>(rng()).unwrap().unwrap();
+        let entries = bundle.opaque_payloads().unwrap();
+        assert_eq!(entries.payloads().count(), 2);
+        for bytes in entries.payloads() {
+            assert_eq!(bytes.len(), 1600);
+            assert_eq!(&bytes[..1568], &[0x7a; 1568]);
+        }
     }
 
     #[test]

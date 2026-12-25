@@ -87,6 +87,9 @@ impl SpendingKey {
         // whether ask = 0; the adjustment to potentially negate ask is not
         // needed. Also, `from` would panic on ask = 0.
         let ask = SpendAuthorizingKey::derive_inner(&sk);
+        if crate::backend::scalar_is_zero(&ask) {
+            return CtOption::new(sk, subtle::Choice::from(0));
+        }
         // If ivk is 0 or ⊥, discard this key.
         let fvk = (&sk).into();
         let external_ivk = KeyAgreementPrivateKey::derive_inner(&fvk);
