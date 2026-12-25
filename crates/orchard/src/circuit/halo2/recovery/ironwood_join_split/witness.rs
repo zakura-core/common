@@ -109,12 +109,12 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
     }
 
     /// The viewing key that the inputs are under.
-    pub(super) fn viewing_key(&self) -> &FullViewingKey {
+    pub(crate) fn viewing_key(&self) -> &FullViewingKey {
         &self.fvk
     }
 
     /// The circuit's private inputs for each note.
-    pub(super) fn notes(&self) -> ([InputNote; N], [OutputNote; M]) {
+    pub(crate) fn notes(&self) -> ([InputNote; N], [OutputNote; M]) {
         let inputs = core::array::from_fn(|index| {
             let (note, scope) = &self.notes.inputs[index];
             InputNote {

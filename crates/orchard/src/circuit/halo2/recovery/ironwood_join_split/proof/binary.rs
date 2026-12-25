@@ -36,7 +36,7 @@ const ROOT_LIMB_BITS: usize = ROOT_LIMB_BYTES * u8::BITS as usize;
 
 /// The input count and hash lengths needed to encode binary witnesses.
 #[derive(Debug)]
-pub(super) struct Recipe {
+pub(crate) struct Recipe {
     input_count: usize,
     hash_bytes: Vec<usize>,
 }
@@ -47,7 +47,7 @@ pub(super) struct Recipe {
 /// The field circuit decides from the note value whether to compare each
 /// computed root with the public anchor. All limbs of every computed root
 /// are bound even when that membership check is disabled.
-pub(super) fn compile<const N: usize>(
+pub(crate) fn compile<const N: usize>(
     circuit: BinaryCircuitBuilder,
     leaves: [[CellAddress; LEAF_FIELDS]; N],
     roots: [[CellAddress; ROOT_LIMBS]; N],
@@ -97,7 +97,7 @@ pub(super) fn compile<const N: usize>(
 
 impl Recipe {
     /// Encode inputs without rebuilding, pruning, or otherwise changing gates.
-    pub(super) fn witness_inputs(
+    pub(crate) fn witness_inputs(
         &self,
         paths: &[RecoveryPath],
         hash_preimages: &[Vec<u8>],

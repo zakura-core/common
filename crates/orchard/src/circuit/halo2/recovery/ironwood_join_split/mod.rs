@@ -95,6 +95,7 @@
 //! [JoinSplit cost model]: https://zcash.github.io/pqzcash/interim-pq-protocol/shielded/ironwood-joinsplit.html#elliptic-curve-operations
 //! [SinsemillaCommit]: https://zips.z.cash/protocol/protocol.pdf#concretesinsemillacommit
 //! [ZIP 2005]: https://zips.z.cash/zip-2005
+//! [`KeySwitchValidityKey`]: super::key_switch::validity::KeySwitchValidityKey
 
 use alloc::{vec, vec::Vec};
 
@@ -136,7 +137,6 @@ use self::{
 use super::gadget::{keys, prf_expand};
 use crate::circuit::{AddChip, AddConfig, AddInstruction, assign_free_advice};
 
-mod key_switch_validity;
 pub(super) mod note;
 mod payment;
 pub(super) mod proof;
@@ -144,12 +144,11 @@ mod testing;
 pub(super) mod tree;
 mod witness;
 
-pub use proof::KeySwitchValidityKey;
 pub use testing::RecoveryBenchmarkFixture;
 pub use tree::{LegacyLeaf, RecoveryAnchor, RecoveryPath, RecoveryTree};
 pub use witness::JoinSplitWitness;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub(super) type Cell = AssignedCell<Fp, Fp>;
 
@@ -189,12 +188,12 @@ const fn commitment_row(inputs: usize) -> usize {
 }
 
 /// The length of the primary column of a JoinSplit of `inputs` and `outputs`.
-const fn primary_len(inputs: usize, outputs: usize) -> usize {
+pub(super) const fn primary_len(inputs: usize, outputs: usize) -> usize {
     commitment_row(inputs) + outputs
 }
 
 /// The column of `SigHash`, as little-endian words that fit a field element.
-const SIGHASH_COLUMN: usize = 1;
+pub(super) const SIGHASH_COLUMN: usize = 1;
 /// The byte length of a transaction digest.
 pub(super) const SIGHASH_BYTES: usize = 32;
 const SIGHASH_WORD_BYTES: usize = size_of::<u128>();
@@ -449,7 +448,7 @@ impl RootConfig {
 }
 
 /// The private inputs for one input of the join-split.
-struct InputNote {
+pub(crate) struct InputNote {
     /// The note to recover, with its `rseed`.
     note: Value<Note>,
     /// The diversified base of the address of the note. It is witnessed apart from
@@ -462,7 +461,7 @@ struct InputNote {
 }
 
 /// The private inputs for one output of the join-split.
-struct OutputNote {
+pub(crate) struct OutputNote {
     g_d: Value<pallas::Affine>,
     pk_d: Value<pallas::Affine>,
     value: Value<NoteValue>,
@@ -500,7 +499,7 @@ pub(super) struct KeyWords {
 
 impl KeyWords {
     /// Witness the keys, whose encodings the circuit checks.
-    fn witness(
+    pub(super) fn witness(
         reduction: &ReductionConfig,
         mut layouter: impl Layouter<Fp>,
         keys: Value<[[u8; FIELD_BYTES]; 3]>,
@@ -517,13 +516,13 @@ impl KeyWords {
     }
 
     /// The words of each key, in the order of [`key_bytes`].
-    fn words(&self) -> [&[CheckedWord]; 3] {
+    pub(super) fn words(&self) -> [&[CheckedWord]; 3] {
         [&self.ak, &self.nk, &self.rivk]
     }
 }
 
 /// `ak`, `nk` and the external `rivk`, as [`FullViewingKey::to_bytes`] encodes them.
-fn key_bytes(fvk: &FullViewingKey) -> [[u8; FIELD_BYTES]; 3] {
+pub(super) fn key_bytes(fvk: &FullViewingKey) -> [[u8; FIELD_BYTES]; 3] {
     let keys = fvk.to_bytes();
     let (keys, _) = keys.as_chunks::<FIELD_BYTES>();
     [keys[0], keys[1], keys[2]]
@@ -603,7 +602,7 @@ pub(super) fn viewing_keys<const N: usize, const M: usize>(
 
 impl InputNote {
     /// An input without witnesses.
-    fn unknown() -> Self {
+    pub(super) fn unknown() -> Self {
         Self {
             note: Value::unknown(),
             g_d: Value::unknown(),
@@ -704,7 +703,7 @@ impl InputNote {
 
 impl OutputNote {
     /// An output without witnesses.
-    fn unknown() -> Self {
+    pub(super) fn unknown() -> Self {
         Self {
             g_d: Value::unknown(),
             pk_d: Value::unknown(),
@@ -715,7 +714,7 @@ impl OutputNote {
     }
 
     /// An output with the witnesses of `note`.
-    fn known(note: &Note) -> Self {
+    pub(super) fn known(note: &Note) -> Self {
         Self {
             g_d: Value::known(note.recipient().g_d().to_affine()),
             pk_d: Value::known(note.recipient().pk_d().inner().to_affine()),
@@ -834,7 +833,7 @@ impl<const N: usize, const BINARY_BLAKE2B: bool> Circuit<Fp>
 /// Open each input under `nk` and `ivks`, commit to each output, expose their
 /// nullifiers and commitments, and enforce the balance. Output `i` takes its `rho` from
 /// input `i`, so inputs past the last output have none.
-fn join_split<const N: usize, const M: usize>(
+pub(super) fn join_split<const N: usize, const M: usize>(
     config: &Config<N, M>,
     mut layouter: impl Layouter<Fp>,
     nk: &Cell,
@@ -882,15 +881,15 @@ fn join_split<const N: usize, const M: usize>(
 #[derive(Clone, Debug)]
 pub struct Instance<const N: usize, const M: usize = N> {
     /// The anchor of the rehashed commitment tree.
-    anchor: RecoveryAnchor,
+    pub(super) anchor: RecoveryAnchor,
     /// The nullifier of each input.
-    nullifiers: [Nullifier; N],
+    pub(super) nullifiers: [Nullifier; N],
     /// The extracted commitment of each output.
-    commitments: [ExtractedNoteCommitment; M],
+    pub(super) commitments: [ExtractedNoteCommitment; M],
     /// The transaction digest that the proof is made over.
-    sighash: [u8; SIGHASH_BYTES],
+    pub(super) sighash: [u8; SIGHASH_BYTES],
     /// The signed net value leaving the pool.
-    value_balance: ValueSum,
+    pub(super) value_balance: ValueSum,
 }
 
 impl<const N: usize, const M: usize> Instance<N, M> {
@@ -913,7 +912,7 @@ impl<const N: usize, const M: usize> Instance<N, M> {
         }
     }
 
-    fn to_halo2_instance(&self) -> Vec<Vec<Fp>> {
+    pub(super) fn to_halo2_instance(&self) -> Vec<Vec<Fp>> {
         let mut primary = self.anchor.limbs().to_vec();
         primary.extend(self.nullifiers.map(|nf| nf.inner()));
         primary.extend(self.commitments.map(|cmx| cmx.inner()));
