@@ -15,7 +15,7 @@ use super::{
 
 mod binary;
 mod layout;
-mod preimages;
+pub(crate) mod preimages;
 mod validity;
 
 pub use validity::KeySwitchValidityKey;
@@ -40,7 +40,7 @@ const PRF_WORD_BUDGET: usize = 1_400;
 
 /// BEEP parameters for every Recovery proof: compact masking for zero knowledge,
 /// with fixed Johnson slacks and 18 bits of query grinding.
-pub(super) const PROFILE: OpeningProfile<'static> = OpeningProfile {
+pub(crate) const PROFILE: OpeningProfile<'static> = OpeningProfile {
     ladder: "beep-mask-pallas-compact:6-8~14-10",
     recursive_k: 3,
     query_grinding: 18,
@@ -182,7 +182,7 @@ impl<const N: usize> RecoveryKey<N> {
 /// Membership alone allows the same note in two slots. Enforce distinct
 /// nullifiers here, including for zero-valued inputs. A transaction validator
 /// must also check other proofs and the spent nullifier set.
-fn distinct_nullifiers<const N: usize>(instances: &[&[Fp]]) -> bool {
+pub(crate) fn distinct_nullifiers<const N: usize>(instances: &[&[Fp]]) -> bool {
     let Some(nullifiers) = instances
         .get(PRIMARY_COLUMN)
         .and_then(|column| column.get(NULLIFIER_ROW..commitment_row(N)))
@@ -224,18 +224,25 @@ pub(super) fn paths<const N: usize>(inputs: &[InputNote; N]) -> Result<[Recovery
         .map_err(|_| "expected one recovery path per input".into())
 }
 
-fn instance_refs(instances: &[Vec<Fp>]) -> Vec<&[Fp]> {
+pub(crate) fn instance_refs(instances: &[Vec<Fp>]) -> Vec<&[Fp]> {
     instances.iter().map(Vec::as_slice).collect()
 }
 
 /// Pin the signed statement shape of a JoinSplit of `notes` inputs and outputs,
 /// independently of any particular witness.
 fn instance_shape(notes: usize) -> InstanceShape {
-    InstanceShape::new(instance_columns(notes, notes))
+    recovery_shape(notes, BALANCE_ROW + 1)
 }
 
-/// The bounds of each public value of a JoinSplit of `inputs` and `outputs`, by column.
-fn instance_columns(inputs: usize, outputs: usize) -> Vec<Vec<InstanceValue>> {
+/// The shape of a recovery statement of `notes` inputs and outputs, with the value
+/// balances of `pools` pools.
+pub(crate) fn recovery_shape(notes: usize, pools: usize) -> InstanceShape {
+    InstanceShape::new(instance_columns(notes, notes, pools))
+}
+
+/// The bounds of each public value of a statement of `inputs` and `outputs`, by column,
+/// with the value balances of `pools` pools.
+fn instance_columns(inputs: usize, outputs: usize, pools: usize) -> Vec<Vec<InstanceValue>> {
     let mut columns = vec![Vec::new(); INSTANCE_COLUMNS];
     columns[PRIMARY_COLUMN] = vec![InstanceValue::Field; primary_len(inputs, outputs)];
     for (limb, value) in columns[PRIMARY_COLUMN][ROOT_ROW..ROOT_ROW + ROOT_LIMBS]
@@ -251,7 +258,7 @@ fn instance_columns(inputs: usize, outputs: usize) -> Vec<Vec<InstanceValue>> {
             InstanceValue::Unsigned((SIGHASH_WORD_BYTES * u8::BITS as usize) as u8);
             SIGHASH_WORDS
         ];
-    columns[BALANCE_COLUMN] = vec![InstanceValue::Signed(BALANCE_BITS); BALANCE_ROW + 1];
+    columns[BALANCE_COLUMN] = vec![InstanceValue::Signed(BALANCE_BITS); pools];
     columns
 }
 
