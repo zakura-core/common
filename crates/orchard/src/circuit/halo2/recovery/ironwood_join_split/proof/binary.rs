@@ -20,10 +20,8 @@ use super::super::{
         node_tag,
     },
 };
-use super::layout::LEAF_FIELDS;
+use super::{super::bonsai_payment, layout::LEAF_FIELDS, signature};
 
-// The payment statement for hardware wallets will use these gates.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(super) mod bonsai_lite;
 
 /// Bit width of a serialized Pasta field element, including its unused high bit.
@@ -45,7 +43,8 @@ pub(super) struct Recipe {
 }
 
 /// Bind every membership path to the field circuit, and add every delegated hash,
-/// which the BLAKE2b gadget binds to the cells that it captured.
+/// which the BLAKE2b gadget binds to the cells that it captured. A payment also has the
+/// cells of its signature check.
 ///
 /// The field circuit decides from the note value whether to compare each
 /// computed root with the public anchor. All limbs of every computed root
@@ -56,6 +55,7 @@ pub(super) fn compile<const N: usize>(
     roots: [[CellAddress; ROOT_LIMBS]; N],
     hashes: &[CapturedHash],
     prf_budget: usize,
+    signature_cells: Option<&[CellAddress; bonsai_payment::CELLS]>,
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
     // Each path must bind its own leaf and root cells. Two notes can
     // have equal values, so check physical addresses before allocating wires.
@@ -90,6 +90,9 @@ pub(super) fn compile<const N: usize>(
         hash.bind(&mut builder.circuit)?;
         hash_bytes.push(hash.message_bytes());
     }
+    if let Some(cells) = signature_cells {
+        signature::add(&mut builder.circuit, cells)?;
+    }
     let circuit = builder.circuit.build()?;
     let recipe = Recipe {
         input_count: circuit.input_count(),
@@ -100,10 +103,12 @@ pub(super) fn compile<const N: usize>(
 
 impl Recipe {
     /// Encode inputs without rebuilding, pruning, or otherwise changing gates.
+    /// `signature` is the witness of a payment's signature check, and empty otherwise.
     pub(super) fn witness_inputs(
         &self,
         paths: &[RecoveryPath],
         hash_preimages: &[Vec<u8>],
+        signature: &[bool],
     ) -> Result<Vec<bool>, &'static str> {
         if hash_preimages.len() != self.hash_bytes.len()
             || hash_preimages
@@ -138,6 +143,7 @@ impl Recipe {
                 .iter()
                 .flat_map(|message| message_bits(message)),
         );
+        inputs.extend(signature);
         if inputs.len() != self.input_count {
             return Err("recovery binary input length mismatch");
         }
@@ -293,7 +299,7 @@ mod tests {
             let recipe = Recipe { input_count: circuit.input_count(), hash_bytes: Vec::new() };
             let expected_inputs = NOTES * (LEAF_FIELDS * CANONICAL_BITS + DEPTH * (1 + DIGEST_BYTES * u8::BITS as usize));
             prop_assert_eq!(circuit.input_count(), expected_inputs);
-            let inputs = recipe.witness_inputs(&paths, &[]).unwrap();
+            let inputs = recipe.witness_inputs(&paths, &[], &[]).unwrap();
             let bits = circuit.evaluate(&inputs).unwrap();
             for (path, slots) in paths.iter().zip(root_slots) {
                 let actual: Vec<_> = slots.iter().map(|&slot| bits[slot]).collect();
@@ -307,19 +313,19 @@ mod tests {
                 let mut invalid = paths.clone();
                 let high_byte = (coordinate + 1) * FIELD_BYTES - 1;
                 invalid[0].leaf[high_byte] |= 1 << (u8::BITS - 1);
-                prop_assert!(recipe.witness_inputs(&invalid, &[]).is_err());
+                prop_assert!(recipe.witness_inputs(&invalid, &[], &[]).is_err());
 
                 let mut invalid = paths.clone();
                 let mut modulus = (-Fp::from(1)).to_repr();
                 // p - 1 is even, so adding one changes only its low bit.
                 modulus[0] += 1;
                 invalid[0].leaf[coordinate * FIELD_BYTES..(coordinate + 1) * FIELD_BYTES].copy_from_slice(&modulus);
-                prop_assert!(recipe.witness_inputs(&invalid, &[]).is_err());
+                prop_assert!(recipe.witness_inputs(&invalid, &[], &[]).is_err());
             }
-            prop_assert!(recipe.witness_inputs(&paths, &[vec![]]).is_err());
+            prop_assert!(recipe.witness_inputs(&paths, &[vec![]], &[]).is_err());
             let expects_message = Recipe { input_count: recipe.input_count, hash_bytes: vec![1] };
-            prop_assert!(expects_message.witness_inputs(&paths, &[vec![]]).is_err());
-            prop_assert!(expects_message.witness_inputs(&paths, &[vec![0; 2]]).is_err());
+            prop_assert!(expects_message.witness_inputs(&paths, &[vec![]], &[]).is_err());
+            prop_assert!(expects_message.witness_inputs(&paths, &[vec![0; 2]], &[]).is_err());
         }
     }
 }

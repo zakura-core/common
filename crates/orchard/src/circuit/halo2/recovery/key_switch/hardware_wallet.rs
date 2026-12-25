@@ -13,8 +13,10 @@ mod join_split;
 pub use join_split::JoinSplitNotes;
 
 use crate::{
+    backend::ff::PrimeField,
     keys::{FullViewingKey, SpendingKey},
     note::{Nullifier, PRF_EXPAND_PERSONALIZATION},
+    spec::to_scalar,
 };
 
 /// The inputs of each JoinSplit in a key switch. A wallet with fewer notes fills the rest
@@ -63,16 +65,22 @@ const CHAINS: usize = NODE;
 /// Bits of the counter in front of each one-time signature.
 const COUNTER: usize = 32;
 /// Bonsai public key bytes: the public seed and the root.
-const PUBLIC_KEY_BYTES: usize = 2 * NODE / 8;
+pub(crate) const PUBLIC_KEY_BYTES: usize = 2 * NODE / 8;
 /// Bonsai signature bytes: the randomizer, FORS, then a one-time signature and a path
 /// for each layer.
-const SIGNATURE_BYTES: usize = (NODE
+pub(crate) const SIGNATURE_BYTES: usize = (NODE
     + FORS_TREES * (1 + FORS_HEIGHT) * NODE
     + HEIGHTS.len() * (COUNTER + CHAINS * NODE)
     + TOTAL_HEIGHT * NODE)
     / 8;
 /// The signing context of a hardware wallet payment. Not assigned yet.
 pub(crate) const CONTEXT: &[u8] = b"Zcash Ironwood HW spend";
+/// The BLAKE2b personalization that derives `qk` from a Bonsai public key, in
+/// [`bonsai_qk`]. ZIP 2005 derives `qk` from a secret with another hash, so neither kind
+/// of `qk` can pass for the other. Not assigned yet.
+pub(crate) const BONSAI_QK_PERSONALIZATION: &[u8; 16] = b"Zcash_Bonsai_qk_";
+/// The `PRF^expand` domain of `H^rivk_ext` in ZIP 2005, which derives `rivk_ext` from `qk`.
+pub(crate) const QK_RIVK_DOMAIN: u8 = 0x0d;
 
 /// The commitment `C` to a wallet's keys and to `extra`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,6 +237,36 @@ fn prf_expand<const N: usize>(key: &[u8; KEY_BYTES], t_parts: &[&[u8]]) -> [u8; 
         .expect("N is at most the 64 bytes of PRF^expand")
 }
 
+/// The viewing key of the addresses that commit to the Bonsai key `public_key`, for the
+/// wallet of `fvk`. Spending their notes takes a signature from that key.
+///
+/// It keeps `ak` and `nk`, and derives `rivk_ext` from them and `public_key` as
+/// `H^rivk_ext_qk(ak, nk)` of ZIP 2005, with `qk` a hash of `public_key`. Whoever holds
+/// `fvk` can derive it for any key, so a hardware wallet must derive it from its own key
+/// to recognize an address as its own.
+///
+/// Returns `None` if an incoming viewing key would be zero, which is as unlikely as for
+/// any other viewing key.
+pub fn bonsai_viewing_key(
+    fvk: &FullViewingKey,
+    public_key: &[u8; PUBLIC_KEY_BYTES],
+) -> Option<FullViewingKey> {
+    let mut keys = fvk.to_bytes();
+    let (ak_nk, rivk) = keys.split_at_mut(2 * KEY_BYTES);
+    let digest = prf_expand(&bonsai_qk(public_key), &[&[QK_RIVK_DOMAIN], ak_nk]);
+    rivk.copy_from_slice(&to_scalar(digest).to_repr());
+    FullViewingKey::from_bytes(&keys)
+}
+
+/// The quantum intermediate key `qk` of ZIP 2005 for a Bonsai key: the first 32 bytes of
+/// its hash under [`BONSAI_QK_PERSONALIZATION`].
+pub(crate) fn bonsai_qk(public_key: &[u8; PUBLIC_KEY_BYTES]) -> [u8; KEY_BYTES] {
+    let digest = blake2b_simd::Params::new()
+        .personal(BONSAI_QK_PERSONALIZATION)
+        .hash(public_key);
+    *digest.as_bytes().first_chunk().expect("64 bytes")
+}
+
 /// The input of `PRF^expand` that gives the commitment: `r || D || fvk || extra`.
 pub(crate) fn commitment_preimage(
     fvk: &FullViewingKey,
@@ -331,6 +369,30 @@ mod tests {
         0xe4, 0x60, 0x42, 0x4e, 0x83, 0x41, 0xd2, 0xf4, 0x42, 0x2b, 0xea, 0xb1, 0x34, 0x71, 0xe5,
         0x0c, 0x75, 0x89,
     ];
+
+    /// The `rivk_ext` of the first [`keys`](crate::test_vectors::keys) vector's `ak` and
+    /// `nk`, for a Bonsai key with the bytes `0..36`:
+    ///
+    /// ```python
+    /// qk = hashlib.blake2b(pk, digest_size=64, person=b"Zcash_Bonsai_qk_").digest()[:32]
+    /// wide = hashlib.blake2b(qk + b"\x0d" + ak + nk, digest_size=64,
+    ///     person=b"Zcash_ExpandSeed").digest()
+    /// rivk_ext = int.from_bytes(wide, "little") % r_P
+    /// ```
+    const BONSAI_RIVK: [u8; KEY_BYTES] = [
+        0x47, 0x9b, 0xb3, 0x2a, 0x20, 0xe8, 0x75, 0x9f, 0x95, 0xab, 0x5d, 0xdf, 0x53, 0xef, 0x70,
+        0x59, 0x6d, 0x16, 0x4f, 0x0e, 0x89, 0xd9, 0x66, 0x7e, 0x19, 0xc5, 0xdc, 0x86, 0xfe, 0x74,
+        0x63, 0x2d,
+    ];
+
+    #[test]
+    fn bonsai_viewing_key_matches_an_independent_vector() {
+        let fvk = FullViewingKey::from(&SpendingKey::from_bytes(test_vectors()[0].sk).unwrap());
+        let public_key = core::array::from_fn(|index| index as u8);
+        let changed = bonsai_viewing_key(&fvk, &public_key).unwrap().to_bytes();
+        assert_eq!(changed[..64], fvk.to_bytes()[..64]);
+        assert_eq!(changed[64..], BONSAI_RIVK);
+    }
 
     /// The phone and the device derive the same commitment for a key switch, and another
     /// first nullifier gives one with nothing in common.

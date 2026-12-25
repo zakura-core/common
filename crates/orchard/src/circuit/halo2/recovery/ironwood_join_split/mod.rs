@@ -19,8 +19,9 @@
 //! - exposes the signed sum of input note values minus output note values, over
 //!   the integers.
 //!
-//! [`KeySwitchValidityKey`] proves the statement of a key switch, which has 10 inputs and 2
-//! outputs, and opens a key commitment instead of showing `sk`.
+//! Two other statements share everything but how they authorize the spend. A payment
+//! checks a Bonsai signature ([`JoinSplitKey`]). A key switch has 10 inputs and 2 outputs,
+//! and opens a key commitment ([`KeySwitchValidityKey`]).
 //!
 //! # Relation to the Action circuit
 //!
@@ -124,7 +125,7 @@ use crate::{
 };
 
 use self::{
-    keys::{internal_rivk_limbs, legacy_key_limbs, spend_validating_key_x},
+    keys::{legacy_key_limbs, rivk_limbs, spend_validating_key_x},
     note::{
         POINT_BITS, PSI_WORD, RHO_WORD, VALUE_WORD, base_bits, bind_point_encoding, note_commit,
         note_hash_limbs, qr_preimage, qr_preimage_from_parts,
@@ -132,9 +133,10 @@ use self::{
     payment::Config as PaymentConfig,
     tree::ROOT_LIMBS,
 };
-use super::gadget::{keys, prf_expand};
+use super::gadget::{keys, prf_expand, prf_expand::INTERNAL_RIVK_DOMAIN};
 use crate::circuit::{AddChip, AddConfig, AddInstruction, assign_free_advice};
 
+mod bonsai_payment;
 mod key_switch_validity;
 mod note;
 mod payment;
@@ -143,7 +145,7 @@ mod testing;
 mod tree;
 mod witness;
 
-pub use proof::KeySwitchValidityKey;
+pub use proof::{BonsaiAuthorization, JoinSplitKey, JoinSplitVerifier, KeySwitchValidityKey};
 pub use testing::RecoveryBenchmarkFixture;
 pub use tree::{LegacyLeaf, RecoveryAnchor, RecoveryPath, RecoveryTree};
 pub use witness::JoinSplitWitness;
@@ -216,6 +218,7 @@ const ROOT_REGION: &str = "BLAKE2s-256 recovery root";
 #[derive(Clone)]
 struct Config<const N: usize, const M: usize = N> {
     primary: Column<InstanceColumn>,
+    sighash: Column<InstanceColumn>,
     advices: [Column<Advice>; crate::backend::sinsemilla::K],
     /// The leaf and root cells of every path, which only the binary circuit constrains.
     membership: Column<Advice>,
@@ -234,8 +237,8 @@ impl<const N: usize, const M: usize> Config<N, M> {
         // `SIGHASH_COLUMN` and `BALANCE_COLUMN`.
         let primary = meta.instance_column();
         meta.enable_equality(primary);
-        // No constraint reads `SigHash`: the verifier binds it to the proof through the
-        // transcript.
+        // The verifier binds `SigHash` to every proof through the transcript. Only a payment
+        // also constrains it, for its signature.
         let sighash = meta.instance_column();
         meta.enable_equality(sighash);
         let balance = meta.instance_column();
@@ -280,6 +283,7 @@ impl<const N: usize, const M: usize> Config<N, M> {
         let output_hashes = core::array::from_fn(|_| first_hash.second_lane(meta));
         Self {
             primary,
+            sighash,
             advices,
             membership,
             input_hashes,
@@ -508,10 +512,11 @@ fn viewing_keys<const N: usize, const M: usize>(
     } = config;
     let randomness_hash = &config.input_hashes[1];
     let nk = reduction.base_from_words(layouter.namespace(|| "nk"), &keys.nk)?;
-    let internal_rivk = internal_rivk_limbs(
+    let internal_rivk = rivk_limbs(
         randomness_hash,
         reduction,
         layouter.namespace(|| "internal rivk"),
+        INTERNAL_RIVK_DOMAIN,
         &keys.rivk,
         &keys.ak,
         &keys.nk,

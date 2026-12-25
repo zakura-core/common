@@ -15,9 +15,12 @@ use super::{
 
 mod binary;
 mod layout;
+mod payment;
 mod preimages;
+mod signature;
 mod validity;
 
+pub use payment::{BonsaiAuthorization, JoinSplitKey, JoinSplitVerifier};
 pub use validity::KeySwitchValidityKey;
 
 /// Preserve the domain of the original signed recovery transcript.
@@ -97,6 +100,7 @@ impl<const N: usize> RecoveryKey<N> {
             layout.roots,
             &layout.hashes,
             PRF_WORD_BUDGET,
+            None,
         )?;
         let key = HinokiKey::from_circuit_with_separated_binary(
             const { row_log(N, N) },
@@ -206,7 +210,7 @@ fn witness_inputs<const N: usize, const BINARY_BLAKE2B: bool>(
         Vec::new()
     };
     recipe
-        .witness_inputs(paths, &preimages)
+        .witness_inputs(paths, &preimages, &[])
         .map_err(String::from)
 }
 
@@ -334,6 +338,7 @@ mod tests {
                 roots,
                 &layout.hashes,
                 PRF_WORD_BUDGET,
+                None,
             );
             assert_eq!(result.unwrap_err(), "repeated recovery leaf or root cell");
         };
@@ -436,6 +441,7 @@ mod tests {
                 layout.roots,
                 hashes,
                 PRF_WORD_BUDGET,
+                None,
             )
             .unwrap();
             HinokiKey::from_circuit_with_separated_binary(
@@ -478,7 +484,7 @@ mod tests {
         let paths = paths(&circuit.inputs).unwrap();
         let preimages = preimages::capture(&circuit).unwrap();
         let accepts = |preimages: &[Vec<u8>]| {
-            let inputs = key.recipe.witness_inputs(&paths, preimages).unwrap();
+            let inputs = key.recipe.witness_inputs(&paths, preimages, &[]).unwrap();
             key.key
                 .prove_circuit_with_binary(&circuit, &instances, &inputs)
                 .is_ok_and(|proof| key.key.verify(&instances, &proof))

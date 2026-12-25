@@ -14,7 +14,7 @@ use hinoki::{CellAddress, CircuitLayout, advice_column_index};
 
 use super::super::{
     Config, Fp, IronwoodJoinSplit, PRF_EXPAND_PERSONALIZATION, ROOT_LIMBS, ROOT_REGION,
-    payment::LEAF_REGION, row_log,
+    bonsai_payment, payment::LEAF_REGION, row_log,
 };
 use super::preimages;
 
@@ -28,6 +28,8 @@ pub(super) struct Layout<const N: usize> {
     pub(super) roots: [[CellAddress; ROOT_LIMBS]; N],
     /// Every delegated BLAKE2b call, in synthesis order.
     pub(super) hashes: Vec<CapturedHash>,
+    /// The cells of a payment's signature check, which no other statement has.
+    pub(super) signature: Vec<CellAddress>,
 }
 
 impl<const N: usize> Layout<N> {
@@ -52,12 +54,15 @@ impl<const N: usize> Layout<N> {
             .map(CapturedHashes::new);
         let mut leaves = BTreeMap::<_, Vec<CellAddress>>::new();
         let mut roots = BTreeMap::<_, Vec<CellAddress>>::new();
+        let mut signature = Vec::new();
         let synthesized =
             CircuitLayout::from_circuit(row_log(N, M), circuit, |region, name, cell| {
                 if name == LEAF_REGION {
                     leaves.entry(region).or_default().push(cell);
                 } else if name == ROOT_REGION {
                     roots.entry(region).or_default().push(cell);
+                } else if name == bonsai_payment::REGION {
+                    signature.push(cell);
                 }
                 if let Some(hashes) = &mut hashes {
                     hashes.visit(region, cell);
@@ -105,6 +110,8 @@ impl<const N: usize> Layout<N> {
             return Err("recovery leaf or root cell outside the membership column".into());
         }
 
+        signature.sort_unstable_by_key(|&(_, row)| row);
+
         let hashes = match (hashes, hash_lengths) {
             (Some(hashes), Some(lengths)) => {
                 let hashes = hashes.finish()?;
@@ -135,6 +142,7 @@ impl<const N: usize> Layout<N> {
             leaves,
             roots,
             hashes,
+            signature,
         })
     }
 }
