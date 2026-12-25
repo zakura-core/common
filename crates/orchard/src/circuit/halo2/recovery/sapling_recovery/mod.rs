@@ -48,8 +48,8 @@
 //!
 //! - The specification is a draft. It leaves open the ZIP numbers in the hashes' domains,
 //!   the height of the tree, the number of inputs, and which lead byte is allowed at which
-//!   position. This model allows both everywhere. The [`static_tree`]
-//!   says how its hash differs from the specification's.
+//!   position. This model allows both everywhere. The [`static_tree`] says how its hash
+//!   and its positions differ from the specification's.
 //! - The specification has a limit on the Sapling balance of each statement as a public
 //!   input, and no flag. Here the limit on pre-quantum statements is for consensus to keep.
 //! - An ephemeral key or a diversified base that is not encoded canonically in its leaf

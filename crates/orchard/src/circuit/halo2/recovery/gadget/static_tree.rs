@@ -12,6 +12,11 @@
 //! That is the tree of the specification, except for its hash. The specification has the
 //! address in the key of BLAKE3. This has BLAKE2s-256, as the Ironwood tree of
 //! the JoinSplit does, with a shorter form of the address in its personalization.
+//!
+//! The specification also has an input's position be at most that of the tree's last leaf.
+//! The statements here do not check that. A path to the tree's root already gives it, so
+//! the bound only adds something for an input without a value, which needs no path. The
+//! specification's argument does not need it.
 
 use alloc::vec::Vec;
 
